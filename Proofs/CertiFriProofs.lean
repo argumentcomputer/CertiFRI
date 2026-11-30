@@ -168,6 +168,9 @@ import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 import CertiFriProofs.Exec.Stark.JohnsonPinning
 import CertiFriProofs.Exec.Stark.JohnsonPinnedBatch
 import CertiFriProofs.Exec.Stark.PinnedLink
+import CertiFriProofs.Exec.Stark.StatePinned
+import CertiFriProofs.Exec.Stark.ShardGoodPinned
+import CertiFriProofs.Exec.Stark.SoundnessPinnedSponge
 import CertiFriProofs.Exec.Stark.LookupsGeneral
 import CertiFriProofs.Exec.Stark.ShapeZk
 import CertiFriProofs.Exec.Stark.HidingMmcs

@@ -131,8 +131,19 @@ The rest of this section can be proved.
   messages with multiplicities in the field, up to trailing zeros. Balance
   over the integers follows when the multiplicities are integers whose
   absolute values add up to less than the characteristic
-  (`Theory/Stark/BalanceInt.lean`). That a circuit's multiplicities are such
-  integers is not proved for any circuit.
+  (`Theory/Stark/BalanceInt.lean`). For systems with table receivers, whose
+  multiplicity is a free column, field balance gives table balance
+  (`Theory/Stark/BalanceReceiver.lean`): every message the senders use with a
+  nonzero net count is a table message, and the receivers of a message take
+  minus that count in sum; with distinct table messages, integer balance and
+  equal multisets of messages sent and received. The batch corollaries
+  (`Exec/Stark/BalanceReceiverBatch.lean`) come with checks for the sender
+  classification, booleanity from `c * (c - 1)` zeros, channel arity, and
+  distinct entries of a fixed table. Missing: `itemWeightBound < p` for a
+  real system; that the decoded fixed columns are the key's fixed trace;
+  distinctness of the receivers across the batch (a table active in two
+  shards repeats its entries); and any check that a main-trace table has
+  distinct entries.
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

@@ -478,7 +478,7 @@ in the style of `Audit128.lean`, to be folded into it on merge.
 | `checkers` | M1 | `CertiFri/Stark/Admissible.lean` (executable, Mathlib-free); `Exec/Stark/AdmissibleSound.lean` |
 | `ud160` | M2, digest corollaries of M9 | `P3/GoldilocksExt3Ud160.lean`; `P3/Digest32Budget.lean` |
 | `johnson-lookups` | M3, M4 | `Exec/Stark/LookupsGeneral.lean`; `Exec/Stark/JohnsonLookups.lean`; `P3/GoldilocksExt3JohnsonLookups.lean` |
-| `int-balance` | M5 | `Theory/Stark/BalanceWeight.lean`; `Exec/Stark/BalanceIntBatch.lean` |
+| `int-balance` | M5 | `Theory/Stark/BalanceWeight.lean`; `Exec/Stark/BalanceIntBatch.lean`; `Theory/Stark/{BalanceReceiver,LookupRoles,Booleanity,ChannelArity,FixedTable,SweepNodes}.lean`; `Exec/Stark/BalanceReceiverBatch.lean` |
 | `hiding-shape` | M6 | `CertiFri/Stark/VerifierZk.lean` (executable); `Exec/Stark/ShapeZk.lean` |
 | `byte-link` | M7 | `P3/EncodingInjective.lean`; `P3/ChallengerUniform.lean`; `P3/ByteLink.lean` |
 | `verify-bytes` | M8 | `CertiFriP3/Wire.lean`, `CertiFriP3/VerifyBytes.lean` (executable); `P3/WireRoundTrip.lean` |
@@ -526,12 +526,45 @@ covered (G5).
 **G4, integer balance.** The per-entry weight plan covers senders only.
 Table receivers use a prover-chosen main-trace column as the multiplicity
 (`m(0)` in tables, `var(0)` in `u32_add` and `blake3` in `multi-stark`), so
-no weight bound holds for them. They need a different argument: if each
-table entry occurs once per fingerprint, the free column lifts to minus the
-count of the other uses of that entry. That argument is not written.
-Selectors are not small integers in the model either (`isFirstRow` is `n` on
-row 0). Booleanity of a column is a per-row hypothesis not yet derived from
-the circuit's constraints, and nothing discharges the arity condition.
+no weight bound holds for them. The receiver argument is now proved
+(`Theory/Stark/BalanceReceiver.lean`). With senders `S` lifted to integers
+whose absolute values add up to less than `p`, and receivers `T` with any
+multiplicities in the field, field balance of `S ++ T` gives
+`TableBalanceBy key S T`: every key the senders use with a nonzero net
+integer multiplicity is the key of a receiver's message (membership), and the
+receivers of one key have multiplicities adding up to minus the image of that
+net multiplicity (counting). When the receivers' keys are pairwise distinct,
+each receiver's multiplicity is the image of minus the net sender count of
+its entry, and `S` followed by those integers is balanced over the integers
+(`TableBalanceBy.intBalancedBy_of_nodup`). When an entry repeats across rows
+only the sum over its rows is determined, and the individual multiplicities
+need not be images of integers: the counting statement is all that holds.
+Messages are lifted from fingerprints to lists by `HasArity`
+(`TableBalanceBy.id_of_injOn`).
+
+At the batch: `LookupRoles.lean` classifies lookups (`lookupRecv`: a receiver
+unless the weight analysis bounds the multiplicity), tags the messages of a
+batch (`batchMsgsT`) and bounds the senders by `batchWeight`;
+`Exec/Stark/BalanceReceiverBatch.lean` gives `tableBalance_allItems_of_checks`
+and `tableBalance_of_batchLookupsBalanced` for `allItems`, and
+`tableBalance_itemsJ_of_checks` for the joint witness of the Johnson theorems.
+Booleanity is derived from zeros `c * (c - 1)`, `(c - 1) * c` or `c * c - c`
+(`Booleanity.lean`, `boolZeroCols`), with the connection to `ConstraintFail`
+and `CircCFail`. Arity is checked by `systemArityOk` and `preambleArityOk`
+(channel tag as a constant first argument, `ChannelArity.lean`). A table on
+the fixed trace has a distinctness check over the key's fixed trace values
+(`fixedTableOk`, `FixedTable.lean`). Selectors are excluded from the
+checkable multiplicities: on the trace rows `isFirstRow` is `n` or `0`,
+`isLastRow` is `n * g` or `0`, `isTransition` is `g ^ r - g⁻¹`, and
+multi-stark's compiler rejects selectors in lookups.
+
+Still to be supplied by a system: `itemWeightBound < p`; the bounds on the
+preamble messages; for the distinct-entry conclusions, distinctness of the
+receivers' messages across the whole batch (a table active in two shards
+repeats its entries); for a fixed table, that the decoded fixed columns are
+the images of the key's fixed trace (a property of the key commitment, not
+proved); for a main-trace table, distinctness forced by the circuit's own
+constraints, for which there is no check.
 
 **G5, hiding shape.** A Lean verifier for the hiding shape now exists
 (`CertiFri/Stark/VerifierZk.lean`, compile-checked), with a `hidingMmcs`

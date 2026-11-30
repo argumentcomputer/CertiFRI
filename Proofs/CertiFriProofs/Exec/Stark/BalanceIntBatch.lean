@@ -50,8 +50,8 @@ messages sent and received, under a bound on the weight of the batch.
 * The multiplicities of the circuits are bounded (`Circuit.MultiplicityBounded`
   or `Circuit.MultBoundedAt` on the rows), and those of the preamble messages
   are images of integers bounded by `wmsg`. A table whose multiplicity is a
-  main-trace column chosen by the prover is not covered: nothing bounds such a
-  column.
+  main-trace column chosen by the prover is not covered here: nothing bounds
+  such a column. `Exec/Stark/BalanceReceiverBatch.lean` treats tables.
 * For the multisets of messages, the first `k` arguments of every message fix
   its length (`HasArity`); otherwise messages that differ by trailing zeros are
   identified.

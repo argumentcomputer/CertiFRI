@@ -58,7 +58,8 @@ sound:
   `BoolCols boolCol v`: on the row `v` each of them is `0` or `1`. That a
   column is boolean is a consequence of other constraints of the circuit
   (a zero `b * (b - 1)`) on the rows of the trace, not a property of the
-  graph alone, so it is a hypothesis on the row.
+  graph alone, so it is a hypothesis on the row; `Booleanity.lean` derives it
+  from such zeros.
 
 The selectors are not in the analysis: on the rows of the trace domain the
 first-row selector is the number of rows on the first row, and the other two

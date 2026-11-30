@@ -152,6 +152,13 @@ import CertiFriProofs.Audit128.Ud160
 import CertiFriProofs.Exec.Stark.AdmissibleNum
 import CertiFriProofs.Exec.Stark.AdmissibleSound
 import CertiFriProofs.Exec.Stark.BalanceIntBatch
+import CertiFriProofs.Exec.Stark.BalanceReceiverBatch
+import CertiFriProofs.Theory.Stark.BalanceReceiver
+import CertiFriProofs.Theory.Stark.Booleanity
+import CertiFriProofs.Theory.Stark.ChannelArity
+import CertiFriProofs.Theory.Stark.FixedTable
+import CertiFriProofs.Theory.Stark.LookupRoles
+import CertiFriProofs.Theory.Stark.SweepNodes
 import CertiFriProofs.Exec.Stark.JohnsonLookups
 import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 import CertiFriProofs.Exec.Stark.LookupsGeneral

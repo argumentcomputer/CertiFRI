@@ -28,3 +28,9 @@ name = "CertiFriTest"
 [[lean_exe]]
 name = "certifri-bench"
 root = "CertiFriTest.Bench"
+
+# Runs the `v6-zk` verifier on vectors written by `CertiFriTest/vectors/stark_zk`
+# and compares its verdicts with multi-stark's. Not built by default.
+[[lean_exe]]
+name = "certifri-zk-diff"
+root = "CertiFriTest.ZkDiff"

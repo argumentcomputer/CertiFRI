@@ -16,6 +16,7 @@ import CertiFriTest.P3.Fri
 import CertiFriTest.P3.FriTensor
 import CertiFriTest.Stark.Arith
 import CertiFriTest.Stark.MultiStark
+import CertiFriTest.Stark.Zk
 
 /-!
 # Tests

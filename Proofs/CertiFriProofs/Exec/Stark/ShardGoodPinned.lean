@@ -9,12 +9,13 @@ idealised challenger `uChallengerTensor`, and its link with the state function o
 
 ## The chain of a shard
 
-`nextMsgPinned`: the messages of the rounds of a shard of the pinned batch verifier. Round `0`:
+`nextMsgPinned multiArity`: the messages of the rounds of a shard of the pinned batch verifier,
+binary or with variable-arity folding. Round `0`:
 the first message of the batch (its challenge is `z₀`); round `1`: the claimed values at `z₀`
 (`β`); round `2`: `β` (`γ`); round `3`: `γ`, the position of the shard and the commitment to the
 lookup traces with the lookup sums (`α`); round `4`: the commitment to the quotients (`ζ`);
 round `5`: the values of the pinned opening claims, at `ζ`, its successor and `z₀`; then the
-rounds of the opening protocol of the pinned shape.
+rounds of the opening protocol of the pinned shape (`pinnedTailMsg`), binary or variable-arity.
 
 ## Contents
 
@@ -45,11 +46,20 @@ variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionO
 
 section Chain
 
-variable (M : StarkModel F EF K) (sys : System F D)
+variable (multiArity : Bool) (M : StarkModel F EF K) (sys : System F D)
   (proof : Proof F EF D (Array (List D)) (Array (List D))) (m0 pm mid : RawMsg F EF D)
   (pins : Array (Array EF))
 
-/-- Raw message of round `i` of the chain of a shard of the pinned batch verifier. -/
+/-- The messages of the opening protocol of the pinned shape `shape` after its first one (the
+claimed values): those of the binary protocol (`messages`) or, with `multiArity`, of the
+variable-arity protocol with the schedule of the shape (`messagesMulti`). -/
+def pinnedTailMsg {InputProof CommitProof : Type} (params : FriParams) (shape : ClaimShape)
+    (fp : FriProof F EF D InputProof CommitProof) (j : ℕ) : RawMsg F EF D :=
+  bif multiArity then messagesMulti params (scheduleOfShape params shape) #[] #[] #[] fp j
+  else messages params shape #[] #[] #[] fp j
+
+/-- Raw message of round `i` of the chain of a shard of the pinned batch verifier, binary or,
+with `multiArity`, variable-arity. -/
 noncomputable def nextMsgPinned :
     (i : ℕ) → Transcript (RawMsg F EF D) (UTensorChal K fslots slots width) i → RawMsg F EF D
   | 0, _ => m0
@@ -59,8 +69,8 @@ noncomputable def nextMsgPinned :
   | 4, _ => [.digest proof.quotientCommit]
   | 5, t => (claimValues (openingClaimsPinned sys proof (rep M (tLastField t))
       (rep M (tFieldAt (chalsOf t) 0)) pins)).toList.map .ext
-  | j + 6, _ => messages sys.fri (starkShapePinned sys M.extData.d proof.active proof.logDegrees)
-      #[] #[] #[] proof.openingProof (j + 1)
+  | j + 6, _ => pinnedTailMsg multiArity sys.fri
+      (starkShapePinned sys M.extData.d proof.active proof.logDegrees) proof.openingProof (j + 1)
 
 end Chain
 
@@ -631,7 +641,7 @@ theorem shard_goodPinned_of_doomedL (M : StarkModel F EF K) (sys : System F D)
     (hraw0 : rawAt msgs 0 = ms 0)
     (hraw : ∀ j, j + 1 < msgs.length → rawAt msgs (j + 1) = ms (j + 2))
     (hans : ∀ j < msgs.length, tAnsAt chals j = answer fFS ms (j + 1))
-    {z0 : EF} (hdl : sdoomedPinShardL M sys V θ B z0 y msgs chals)
+    {z0 : EF} (hdl : sdoomedPinShardL M sys (pinPcsBin M sys θ) V θ B z0 y msgs chals)
     (hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
       comAt msgs 0 root = committedRow l_h root)
     (hc2 : comAt msgs 2 proof.stage2Commit = committedRow l_h proof.stage2Commit)

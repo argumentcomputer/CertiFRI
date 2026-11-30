@@ -20,7 +20,9 @@ The state function `sdoomedPinnedL` is the conjunction of
   the rounds of a shard sit at the indices of the batch verifier without pinning, so the views
   of `Exec/Stark/StateTensor.lean` (`tViewOf`, `comOf`, `valuesOf`) apply unchanged. The opening
   protocol is that of the pinned shape (`starkShapePinned`, `SupportedP`), with the points `ζ`,
-  its successor and `z₀` (`shapePointsP`).
+  its successor and `z₀` (`shapePointsP`). Its state is a parameter `Pd : PinPcsState`: the
+  binary protocol gives `pinPcsBin`, the variable-arity one `pinPcsMulti`
+  (`Exec/Stark/StatePinnedMulti.lean`). The other rounds do not depend on the arity.
 
 The second message determines the claimed values: two arrays of the layout fixed by the headers
 (`pinsOk`) with the same message are equal (`pinnedMessage_injective`).
@@ -32,11 +34,16 @@ The second message determines the claimed values: two arrays of the layout fixed
 * `fractionLE_sdoomedPinnedL`: one round of the state function, with the errors `roundErrP`:
   `z₀`: `B.shards * circuits * C(L, 2) * 2 ^ maxLogDegree / |K|`; `β`, `γ`: `2 * itemBound / |K|`
   and `2 * itemBound * lenBound / |K|`; `α`: `L * (constraintBound - 1) / |K|`;
-  `ζ`: `L * zetaBound / |K| + cosetBound / |K|`; the rounds of the opening protocol: `εpcs`.
+  `ζ`: `L * zetaBound / |K| + cosetBound / |K|`; the rounds of the opening protocol: `εpcs`,
+  for any state `Pd` whose rounds have error `εpcs` (`PinPcsStep`).
+* `pinPcsStep_bin`: the rounds of the binary opening protocol have error `εpcs`, from the tensor
+  PCS bound `RbrSound` at the pinned shape.
 * `prob_not_goodLogPinnedSponge_le`: the bad-log bound `N * εmax + 3 * N ^ 2 / (2 * |D|)`.
-* `good_of_sdoomedPinShardL`: an accepted transcript in the state has, for every active circuit,
-  a tuple of its Johnson ball that takes the claimed values at `z₀` and satisfies every
-  constraint.
+* `pcsDoomed_of_sdoomedPinShardL`: in the state, an accepted shard whose constraints fail has its
+  opening protocol in the state `Pd`.
+* `good_of_sdoomedPinShardL`: an accepted transcript in the state, with the binary opening
+  protocol, has, for every active circuit, a tuple of its Johnson ball that takes the claimed
+  values at `z₀` and satisfies every constraint.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -383,6 +390,31 @@ def PcsDoomedP (θ : ℝ) (z0 : EF) {v : ShardView F EF D K} (hs : SupportedP M 
     (min (msgs.length - 4) (hs.params.rounds + 2))
     (pcsTP msgs chals z0 hs (min (msgs.length - 4) (hs.params.rounds + 2)))
 
+/-- **A state of the opening protocol of a shard under pinning**: for the point `z0`, a supported
+view and a chain with the rounds of a shard at the indices of the batch verifier without pinning,
+whether the opening protocol of the pinned shape is in its doomed state. The binary opening
+protocol gives `pinPcsBin`; the variable-arity one gives `pinPcsMulti`
+(`Exec/Stark/StatePinnedMulti.lean`). -/
+abbrev PinPcsState (M : StarkModel F EF K) (sys : System F D) (fslots slots width : ℕ) : Type :=
+  EF → (v : ShardView F EF D K) → SupportedP M sys v → List (IMsg F EF D K) →
+    List (UTensorAns K fslots slots width) → Prop
+
+variable (M sys) in
+/-- The state of the binary opening protocol of the pinned shape at agreement `θ`. -/
+def pinPcsBin (θ : ℝ) : PinPcsState M sys fslots slots width :=
+  fun z0 _ hs msgs chals => PcsDoomedP msgs chals θ z0 hs
+
+/-- **One round of a state of the opening protocol of the pinned shape**, with error `ε`: from a
+chain whose opening protocol has started (its first message is the claimed values, at index `4`
+of the chain without the second round) and is in the state, the state survives one more round
+except for a fraction `ε` of the challenges. -/
+def PinPcsStep [Fintype K] (Pd : PinPcsState M sys fslots slots width) (ε : ℝ) : Prop :=
+  ∀ (z0 : EF) (v : ShardView F EF D K) (hs : SupportedP M sys v) (msgs : List (IMsg F EF D K))
+    (chals : List (UTensorAns K fslots slots width)) (m : IMsg F EF D K),
+    4 ≤ msgs.length → chals.length = msgs.length → (5 ≤ msgs.length → Pd z0 v hs msgs chals) →
+      FractionLE
+        (fun c : UTensorAns K fslots slots width => ¬ Pd z0 v hs (msgs ++ [m]) (chals ++ [c])) ε
+
 variable (M sys) in
 /-- **The executable checks of a shard under pinning pass**, for opened values with the
 flattening `values`: there is a proof with the header, the commitments and the lookup sums of the
@@ -434,26 +466,28 @@ def ShardView.ZFailP (θ : ℝ) (z0 : EF) (pins : Array (Array EF)) (v : ShardVi
     v.α v.ζ
 
 /-- **The part of the pinned state function about one shard**, on a chain with the rounds of a
-shard at the indices of the batch verifier without pinning. -/
-def shardDoomedP (θ : ℝ) (z0 : EF) (pins : Array (Array EF)) {v : ShardView F EF D K}
-    (hs : SupportedP M sys v) : Prop :=
+shard at the indices of the batch verifier without pinning, with the state `Pd` of the opening
+protocol. -/
+def shardDoomedP (Pd : PinPcsState M sys fslots slots width) (θ : ℝ) (z0 : EF)
+    (pins : Array (Array EF)) {v : ShardView F EF D K} (hs : SupportedP M sys v) : Prop :=
   v.CFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) →
     (msgs.length = 3 → v.AFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs))) ∧
     (4 ≤ msgs.length → (v.ZFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) ∧ v.Off M sys) ∧
-      (5 ≤ msgs.length → v.CheckP M sys z0 pins (valuesOf msgs) →
-        PcsDoomedP msgs chals θ z0 hs))
+      (5 ≤ msgs.length → v.CheckP M sys z0 pins (valuesOf msgs) → Pd z0 v hs msgs chals))
 
 variable (M sys) in
 /-- **The shard part of the pinned state function**, on a chain with the rounds of a shard at
-the indices of the batch verifier without pinning, for the point `z0` and the message of claimed
-values `y`: for the preamble of the first message, the header of the shard the chain is about, and
-every supported view of it, the shard is in `shardDoomedP` with the shard's claimed values. -/
-def sdoomedPinShardL (V : Variant F EF D) (θ : ℝ) (B : Bounds) (z0 : EF) (y : RawMsg F EF D)
+the indices of the batch verifier without pinning, for the state `Pd` of the opening protocol,
+the point `z0` and the message of claimed values `y`: for the preamble of the first message, the
+header of the shard the chain is about, and every supported view of it, the shard is in
+`shardDoomedP` with the shard's claimed values. -/
+def sdoomedPinShardL (Pd : PinPcsState M sys fslots slots width) (V : Variant F EF D) (θ : ℝ)
+    (B : Bounds) (z0 : EF) (y : RawMsg F EF D)
     (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width)) : Prop :=
   ∀ pre, V.dec0 (rawAt msgs 0) = some pre → PreOk sys B pre →
     (3 ≤ msgs.length → ∀ hdr, pre.headers[V.shard (rawAt msgs 2)]? = some hdr →
       ∀ hs : SupportedP M sys (tViewOf M msgs chals hdr),
-        shardDoomedP msgs chals θ z0 ((pinsOf sys pre y).getD (V.shard (rawAt msgs 2)) #[]) hs)
+        shardDoomedP msgs chals Pd θ z0 ((pinsOf sys pre y).getD (V.shard (rawAt msgs 2)) #[]) hs)
 
 variable {msgs chals}
 
@@ -499,18 +533,22 @@ private theorem pcsDoomedP_iff {θ : ℝ} {z0 : EF} {v : ShardView F EF D K} {hs
         (pcsTP msgs chals z0 hs n) := by
   subst hn; rfl
 
+variable {Pd : PinPcsState M sys fslots slots width}
+
+omit [Inhabited D] in
 private theorem shardDoomedP_three {θ : ℝ} {z0 : EF} {pins : Array (Array EF)}
     {v : ShardView F EF D K} {hs : SupportedP M sys v} (hm : msgs.length = 3) :
-    shardDoomedP msgs chals θ z0 pins hs ↔
+    shardDoomedP msgs chals Pd θ z0 pins hs ↔
       (v.CFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) →
         v.AFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs))) := by
   unfold shardDoomedP
   exact ⟨fun h hcf => (h hcf).1 hm,
     fun h hcf => ⟨fun _ => h hcf, fun h4 => absurd h4 (by omega)⟩⟩
 
+omit [Inhabited D] in
 private theorem shardDoomedP_four {θ : ℝ} {z0 : EF} {pins : Array (Array EF)}
     {v : ShardView F EF D K} {hs : SupportedP M sys v} (hm : msgs.length = 4) :
-    shardDoomedP msgs chals θ z0 pins hs ↔
+    shardDoomedP msgs chals Pd θ z0 pins hs ↔
       (v.CFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) →
         v.ZFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) ∧ v.Off M sys) := by
   unfold shardDoomedP
@@ -518,12 +556,13 @@ private theorem shardDoomedP_four {θ : ℝ} {z0 : EF} {pins : Array (Array EF)}
     fun h hcf => ⟨fun h3 => absurd h3 (by omega),
       fun _ => ⟨h hcf, fun h5 => absurd h5 (by omega)⟩⟩⟩
 
+omit [Inhabited D] in
 private theorem shardDoomedP_of_five_le {θ : ℝ} {z0 : EF} {pins : Array (Array EF)}
     {v : ShardView F EF D K} {hs : SupportedP M sys v} (hm : 5 ≤ msgs.length) :
-    shardDoomedP msgs chals θ z0 pins hs ↔
+    shardDoomedP msgs chals Pd θ z0 pins hs ↔
       (v.CFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) →
         (v.ZFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs)) ∧ v.Off M sys) ∧
-          (v.CheckP M sys z0 pins (valuesOf msgs) → PcsDoomedP msgs chals θ z0 hs)) := by
+          (v.CheckP M sys z0 pins (valuesOf msgs) → Pd z0 v hs msgs chals)) := by
   unfold shardDoomedP
   exact ⟨fun h hcf => ⟨((h hcf).2 (by omega)).1, ((h hcf).2 (by omega)).2 hm⟩,
     fun h hcf => ⟨fun h3 => absurd h3 (by omega), fun _ => ⟨(h hcf).1, fun _ => (h hcf).2⟩⟩⟩
@@ -559,7 +598,7 @@ theorem aFailP_congr {θ : ℝ} {z0 : EF} {pins : Array (Array EF)} {v : ShardVi
 variable {V : Variant F EF D} {θ : ℝ} {B : Bounds} {z0 : EF} {y : RawMsg F EF D}
 
 private theorem sdoomedPinShardL_short (hm : msgs.length < 3) :
-    sdoomedPinShardL M sys V θ B z0 y msgs chals :=
+    sdoomedPinShardL M sys Pd V θ B z0 y msgs chals :=
   fun _ _ _ h => absurd h (by omega)
 
 private theorem fractionLE_of_shardP [Fintype K] {ε : ℝ} (h0 : 0 ≤ ε) (hm : 1 ≤ msgs.length)
@@ -569,11 +608,11 @@ private theorem fractionLE_of_shardP [Fintype K] {ε : ℝ} (h0 : 0 ≤ ε) (hm 
         FractionLE
           (fun c : UTensorAns K fslots slots width =>
             ¬ ∀ hs : SupportedP M sys (tViewOf M (msgs ++ [m]) (chals ++ [c]) hdr),
-              shardDoomedP (msgs ++ [m]) (chals ++ [c]) θ z0
+              shardDoomedP (msgs ++ [m]) (chals ++ [c]) Pd θ z0
                 ((pinsOf sys pre y).getD (V.shard (rawAt (msgs ++ [m]) 2)) #[]) hs) ε) :
     FractionLE
       (fun c : UTensorAns K fslots slots width =>
-        ¬ sdoomedPinShardL M sys V θ B z0 y (msgs ++ [m]) (chals ++ [c])) ε := by
+        ¬ sdoomedPinShardL M sys Pd V θ B z0 y (msgs ++ [m]) (chals ++ [c])) ε := by
   have hraw : rawAt (msgs ++ [m]) 0 = rawAt msgs 0 := rawAt_append_of_ltT m (by omega)
   have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False) ε :=
     FractionLE.false.mono_right h0
@@ -595,6 +634,7 @@ private theorem fractionLE_of_shardP [Fintype K] {ε : ℝ} (h0 : 0 ≤ ε) (hm 
     rw [hh] at hh'; cases hh'
     exact hgood
 
+omit [Inhabited D] in
 private theorem fractionLE_alpha_roundP [Fintype K] (hfpos : 0 < fslots) {L : ℕ}
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
@@ -604,7 +644,7 @@ private theorem fractionLE_alpha_roundP [Fintype K] (hfpos : 0 < fslots) {L : �
     FractionLE
       (fun c : UTensorAns K fslots slots width =>
         ¬ ∀ hs : SupportedP M sys { v with α := c.field },
-          shardDoomedP msgs (chals ++ [c]) θ z0 pins hs)
+          shardDoomedP msgs (chals ++ [c]) Pd θ z0 pins hs)
       (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) := by
   have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
       (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) :=
@@ -620,6 +660,7 @@ private theorem fractionLE_alpha_roundP [Fintype K] (hfpos : 0 < fslots) {L : �
   · exact hnone.mono_left fun c hc => hc fun hs =>
       (shardDoomedP_three hm).mpr fun hcf => absurd hcf hCF
 
+omit [Inhabited D] in
 private theorem fractionLE_zeta_roundP [Fintype K] (hfpos : 0 < fslots) {L : ℕ}
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
@@ -628,11 +669,11 @@ private theorem fractionLE_zeta_roundP [Fintype K] (hfpos : 0 < fslots) {L : ℕ
     (hact : v.hdr.active.size ≤ sys.circuits.size)
     (hdeg : ∀ pos, v.hdr.logDegrees.getD pos 0 ≤ sys.maxLogDegree) (hm : msgs.length = 3)
     (m : IMsg F EF D K) (q : D)
-    (hd : ∀ hs : SupportedP M sys v, shardDoomedP msgs chals θ z0 pins hs) :
+    (hd : ∀ hs : SupportedP M sys v, shardDoomedP msgs chals Pd θ z0 pins hs) :
     FractionLE
       (fun c : UTensorAns K fslots slots width =>
         ¬ ∀ hs : SupportedP M sys { v with quot := q, ζ := c.field },
-          shardDoomedP (msgs ++ [m]) (chals ++ [c]) θ z0 pins hs)
+          shardDoomedP (msgs ++ [m]) (chals ++ [c]) Pd θ z0 pins hs)
       (L * (zetaBound sys / Fintype.card K) + cosetBound sys / Fintype.card K) := by
   have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
       (L * (zetaBound sys / Fintype.card K) + cosetBound sys / Fintype.card K) :=
@@ -665,22 +706,15 @@ private theorem fractionLE_zeta_roundP [Fintype K] (hfpos : 0 < fslots) {L : ℕ
   rw [not_or, not_not, not_not] at hno
   exact hc fun hs => (shardDoomedP_four hlen).mpr fun _ => hno
 
+omit [Inhabited D] in
 private theorem fractionLE_pcs_roundP [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
-    (hfslots : defaultTensorChallengeCap ≤ fslots)
-    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
-    (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width) {pins : Array (Array EF)}
+    (hstep : PinPcsStep Pd εpcs) {pins : Array (Array EF)}
     {v : ShardView F EF D K} (hs : SupportedP M sys v)
-    (hpcs : RbrSound (hs.params.rounds + 2)
-      (grindDoomed (powBits sys.fri (v.pshape M sys))
-        (PcsRbr.doomedTensor hs.params.ldt hs.params.shift (pinTensorCoord M sys hs) θ
-          hs.params.queries))
-      fun _ => εpcs)
     (hm : 4 ≤ msgs.length) (hc : chals.length = msgs.length) (m : IMsg F EF D K)
-    (hd : shardDoomedP msgs chals θ z0 pins hs) :
+    (hd : shardDoomedP msgs chals Pd θ z0 pins hs) :
     FractionLE
       (fun c : UTensorAns K fslots slots width =>
-        ¬ shardDoomedP (msgs ++ [m]) (chals ++ [c]) θ z0 pins hs) εpcs := by
+        ¬ shardDoomedP (msgs ++ [m]) (chals ++ [c]) Pd θ z0 pins hs) εpcs := by
   have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False) εpcs :=
     FractionLE.false.mono_right hεpcs
   have hlen : (msgs ++ [m]).length = msgs.length + 1 := by
@@ -698,6 +732,33 @@ private theorem fractionLE_pcs_roundP [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ 
   swap
   · exact hnone.mono_left fun c hc' => hc' ((shardDoomedP_of_five_le (by omega)).mpr
       fun _ => ⟨hZF', fun hck => absurd hck hCk⟩)
+  have hprev : 5 ≤ msgs.length → Pd z0 v hs msgs chals := fun h5 => by
+    rw [valuesOf_appendT h5 m] at hCk
+    exact hP h5 hCk
+  refine (hstep z0 v hs msgs chals m hm hc hprev).mono_left fun c hc' hgd => hc' ?_
+  exact (shardDoomedP_of_five_le (by omega)).mpr fun _ => ⟨hZF', fun _ => hgd⟩
+
+/-- **One round of the state of the binary opening protocol of the pinned shape**, from the
+tensor PCS bound `RbrSound` at the pinned shape of every supported shard. -/
+theorem pinPcsStep_bin [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedP M sys v),
+      RbrSound (hs.params.rounds + 2)
+        (grindDoomed (powBits sys.fri (v.pshape M sys))
+          (PcsRbr.doomedTensor hs.params.ldt hs.params.shift (pinTensorCoord M sys hs) θ
+            hs.params.queries))
+        fun _ => εpcs) :
+    PinPcsStep (pinPcsBin (fslots := fslots) (slots := slots) (width := width) M sys θ) εpcs := by
+  intro z0 v hs msgs chals m hm hc hprev
+  show FractionLE (fun c : UTensorAns K fslots slots width =>
+    ¬ PcsDoomedP (msgs ++ [m]) (chals ++ [c]) θ z0 hs) εpcs
+  have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False) εpcs :=
+    FractionLE.false.mono_right hεpcs
+  have hlen : (msgs ++ [m]).length = msgs.length + 1 := by
+    rw [List.length_append, List.length_singleton]
   rcases Nat.lt_or_ge (msgs.length - 4) (hs.params.rounds + 2) with hj | hj
   · obtain ⟨j, hj'⟩ : ∃ j, msgs.length = 4 + j := ⟨msgs.length - 4, by omega⟩
     have hdoom : grindDoomed (powBits sys.fri (v.pshape M sys))
@@ -706,9 +767,7 @@ private theorem fractionLE_pcs_roundP [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ 
         (pcsTP msgs chals z0 hs j) := by
       rcases Nat.eq_zero_or_pos j with rfl | hpos
       · exact grindDoomed_nil (doomedTensor_zero _ _ _ _ _ _)
-      · have h5 : 5 ≤ msgs.length := by omega
-        rw [valuesOf_appendT h5 m] at hCk
-        exact (pcsDoomedP_iff (by omega)).mp (hP h5 hCk)
+      · exact (pcsDoomedP_iff (by omega)).mp (hprev (by omega))
     have hbits : powBits sys.fri (v.pshape M sys) j ≤ width := by
       unfold powBits; split_ifs <;> omega
     have hfslots_v : tensorNumChallenges (maxWidth (v.pshape M sys)) +
@@ -719,41 +778,29 @@ private theorem fractionLE_pcs_roundP [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ 
       hs.params (maxWidth (v.pshape M sys))
       (maxOpeningsPerHeight sys.fri.logBlowup (v.pshape M sys))
       (powBits sys.fri (v.pshape M sys)) j hfslots_v hfpos hslots hbits (hs.two.trans hwidth)
-      (hpcs j (by omega) (pcsTP msgs chals z0 hs j) (pcsMsgP (msgs ++ [m]) z0 hs j) hdoom)
+      (hpcs v hs j (by omega) (pcsTP msgs chals z0 hs j) (pcsMsgP (msgs ++ [m]) z0 hs j) hdoom)
     refine hbound.mono_left fun c hc' hgd => hc' ?_
-    refine (shardDoomedP_of_five_le (by omega)).mpr fun _ => ⟨hZF', fun _ => ?_⟩
     refine (pcsDoomedP_iff (n := j + 1) (by omega)).mpr ?_
     rw [pcsTP_append_succ z0 hs m c hj' (hc.trans hj')]
     exact hgd
-  · have h5 : 5 ≤ msgs.length := by omega
-    refine hnone.mono_left fun c hc' => hc' ?_
-    refine (shardDoomedP_of_five_le (by omega)).mpr fun _ => ⟨hZF', fun hck => ?_⟩
-    rw [valuesOf_appendT h5 m] at hck
+  · refine hnone.mono_left fun c hc' => hc' ?_
     refine (pcsDoomedP_iff (n := hs.params.rounds + 2) (by omega)).mpr ?_
     rw [pcsTP_append z0 hs m c (hs.params.rounds + 2) (by omega) (by omega)]
-    exact (pcsDoomedP_iff (by omega)).mp (hP h5 hck)
+    exact (pcsDoomedP_iff (by omega)).mp (hprev (by omega))
 
-/-- **One round of the shard part of the pinned state function.** The errors are those of the
-Johnson theorem without pinning (`roundErrJ`), at the shard's indices. -/
+/-- **One round of the shard part of the pinned state function**, for a state `Pd` of the opening
+protocol whose rounds have error `εpcs` (`PinPcsStep`). The errors are those of the Johnson
+theorem without pinning (`roundErrJ`), at the shard's indices. -/
 theorem fractionLE_sdoomedPinShardL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
       L + 1)
-    (hfslots : defaultTensorChallengeCap ≤ fslots)
-    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
-    (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
-    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedP M sys v),
-      RbrSound (hs.params.rounds + 2)
-        (grindDoomed (powBits sys.fri (v.pshape M sys))
-          (PcsRbr.doomedTensor hs.params.ldt hs.params.shift (pinTensorCoord M sys hs) θ
-            hs.params.queries))
-        fun _ => εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots) (hstep : PinPcsStep Pd εpcs)
     (hlen : chals.length = msgs.length) (m : IMsg F EF D K)
-    (hd : sdoomedPinShardL M sys V θ B z0 y msgs chals) :
+    (hd : sdoomedPinShardL M sys Pd V θ B z0 y msgs chals) :
     FractionLE
       (fun c : UTensorAns K fslots slots width =>
-        ¬ sdoomedPinShardL M sys V θ B z0 y (msgs ++ [m]) (chals ++ [c]))
+        ¬ sdoomedPinShardL M sys Pd V θ B z0 y (msgs ++ [m]) (chals ++ [c]))
       (roundErrJ M sys L εpcs msgs.length) := by
   have hfpos : 0 < fslots := lt_of_lt_of_le (by decide) hfslots
   unfold roundErrJ
@@ -763,7 +810,7 @@ theorem fractionLE_sdoomedPinShardL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs 
   · refine fractionLE_of_shardP (by positivity) (by omega) m
       fun pre hdec hpre hdr hh => ?_
     have hok := hpre.header hdr (Array.mem_of_getElem? hh)
-    refine (fractionLE_alpha_roundP (msgs := msgs ++ [m]) (chals := chals) (z0 := z0)
+    refine (fractionLE_alpha_roundP (msgs := msgs ++ [m]) (chals := chals) (Pd := Pd) (z0 := z0)
       (pins := (pinsOf sys pre y).getD (V.shard (rawAt (msgs ++ [m]) 2)) #[]) hfpos
       hθ0 hθ1 hgap hL (v := tViewOf M (msgs ++ [m]) chals hdr) hok.active.le
       (by rw [List.length_append, h2, List.length_singleton])).mono_left
@@ -787,8 +834,8 @@ theorem fractionLE_sdoomedPinShardL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs 
     have hv := fun c : UTensorAns K fslots slots width =>
       tViewOf_append (M := M) (chals := chals) hdr h4 (by omega) m c
     by_cases hsup : SupportedP M sys (tViewOf M msgs chals hdr)
-    · refine (fractionLE_pcs_roundP hεpcs hfslots hslots hcommit hquery hwidth hsup
-        (hpcs _ hsup) h4 hlen m ((hd pre hdec hpre) (by omega) hdr hh hsup)).mono_left
+    · refine (fractionLE_pcs_roundP hεpcs hstep hsup h4 hlen m
+        ((hd pre hdec hpre) (by omega) hdr hh hsup)).mono_left
         fun c hc hgood => hc ?_
       rw [hv c]
       exact fun _ => hgood
@@ -798,11 +845,19 @@ theorem fractionLE_sdoomedPinShardL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs 
 
 /-! ### The accepted transcript -/
 
-private theorem claimsFail_pcsMsgP (hfixed : sys.FixedOk)
+/-- **The claims of the first message of the binary opening protocol of the pinned shape fail at
+agreement `θ`**, for a shard whose checks pass (`CheckP`), which fails the check at `ζ` for every
+tuple of its Johnson balls that takes the claimed values at `z0`, with `ζ` off the cosets. -/
+theorem claimsFail_firstMessageP (hfixed : sys.FixedOk)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1) {pins : Array (Array EF)}
-    {v : ShardView F EF D K} (hs : SupportedP M sys v) (hcheck : v.CheckP M sys z0 pins (valuesOf msgs))
+    {v : ShardView F EF D K} (hs : SupportedP M sys v)
+    (hcheck : v.CheckP M sys z0 pins (valuesOf msgs))
     (hZF : v.ZFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs))) (hoff : v.Off M sys) :
-    ClaimsFail hs.params.ldt hs.params.shift θ (pcsMsgP msgs z0 hs 0).claims := by
+    ClaimsFail hs.params.ldt hs.params.shift θ
+      (hs.params.claims (view M.toFieldModel sys.fri (v.pshape M sys)
+        (firstMessage (v.commitments sys) (shapePointsP (F := F) (v.pshape M sys) (rep M v.ζ) z0)
+          (valuesOf msgs)))
+        (M.baseRows (comOf sys v msgs))) := by
   obtain ⟨proof, hact, hst1, hst2, hq, haccs, hlog, hshape, hpins, hvals, hcons, hzeta, hz0⟩ :=
     hcheck
   have hrep : ∀ x : K, M.ext.toModel (rep M x) = x := fun x => Function.surjInv_eq M.surj x
@@ -818,7 +873,11 @@ private theorem claimsFail_pcsMsgP (hfixed : sys.FixedOk)
             (firstMessage (v.commitments sys) (shapePointsP (F := F) shape (rep M v.ζ) z0)
               (valuesOf msgs)))
           (M.baseRows (comOf sys v msgs))) →
-      ClaimsFail hs.params.ldt hs.params.shift θ (pcsMsgP msgs z0 hs 0).claims := by
+      ClaimsFail hs.params.ldt hs.params.shift θ
+        (hs.params.claims (view M.toFieldModel sys.fri (v.pshape M sys)
+          (firstMessage (v.commitments sys) (shapePointsP (F := F) (v.pshape M sys) (rep M v.ζ) z0)
+            (valuesOf msgs)))
+          (M.baseRows (comOf sys v msgs))) := by
     intro shape htwo h; subst h; exact id
   have hZF' : ZetaFailJW M sys (PinOk sys (M.ext.toModel z0) (pinVals M pins)) θ
       (M.baseRows (comOf sys v msgs)) proof.active proof.logDegrees
@@ -844,17 +903,47 @@ private theorem claimsFail_pcsMsgP (hfixed : sys.FixedOk)
     hvals] at hcf
   exact key _ htwoP heq hcf
 
+private theorem claimsFail_pcsMsgP (hfixed : sys.FixedOk)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1) {pins : Array (Array EF)}
+    {v : ShardView F EF D K} (hs : SupportedP M sys v)
+    (hcheck : v.CheckP M sys z0 pins (valuesOf msgs))
+    (hZF : v.ZFailP M sys θ z0 pins (M.baseRows (comOf sys v msgs))) (hoff : v.Off M sys) :
+    ClaimsFail hs.params.ldt hs.params.shift θ (pcsMsgP msgs z0 hs 0).claims :=
+  claimsFail_firstMessageP hfixed hθρ hθ1 hs hcheck hZF hoff
+
 theorem claimsOf_ungrind_pcsTP {v : ShardView F EF D K} (hs : SupportedP M sys v) :
     ∀ j, claimsOf (ungrind (pcsTP msgs chals z0 hs (j + 1))) = (pcsMsgP msgs z0 hs 0).claims
   | 0 => rfl
   | j + 1 => claimsOf_ungrind_pcsTP hs j
 
-/-- **An accepted transcript in the shard part of the pinned state has, for every active
-circuit, a tuple of its Johnson ball that takes the claimed values at `z0` and satisfies every
-constraint.** -/
+/-- **The opening protocol of an accepted shard whose constraints fail is in the state.** In the
+shard part of the pinned state, for a chain at least as long as the first message of the opening
+protocol whose checks pass, if every tuple of the Johnson balls of some active circuit that takes
+the claimed values at `z0` fails some constraint, then the shard fails the check at `ζ`, `ζ` is
+off the cosets, and the opening protocol is in the state `Pd`. -/
+theorem pcsDoomed_of_sdoomedPinShardL (hd : sdoomedPinShardL M sys Pd V θ B z0 y msgs chals)
+    {pre : BatchPreamble F D} (hdec : V.dec0 (rawAt msgs 0) = some pre) (hpre : PreOk sys B pre)
+    {hdr : ShardHeader F D} (hhdr : pre.headers[V.shard (rawAt msgs 2)]? = some hdr)
+    (hs : SupportedP M sys (tViewOf M msgs chals hdr)) (hlen : 5 ≤ msgs.length)
+    (hcheck : (tViewOf M msgs chals hdr).CheckP M sys z0
+      ((pinsOf sys pre y).getD (V.shard (rawAt msgs 2)) #[]) (valuesOf msgs))
+    (hCF : (tViewOf M msgs chals hdr).CFailP M sys θ z0
+      ((pinsOf sys pre y).getD (V.shard (rawAt msgs 2)) #[])
+      (M.baseRows (comOf sys (tViewOf M msgs chals hdr) msgs))) :
+    ((tViewOf M msgs chals hdr).ZFailP M sys θ z0
+        ((pinsOf sys pre y).getD (V.shard (rawAt msgs 2)) #[])
+        (M.baseRows (comOf sys (tViewOf M msgs chals hdr) msgs)) ∧
+      (tViewOf M msgs chals hdr).Off M sys) ∧
+      Pd z0 (tViewOf M msgs chals hdr) hs msgs chals := by
+  obtain ⟨hZF, hP⟩ := ((hd pre hdec hpre) (by omega) hdr hhdr hs hCF).2 (by omega)
+  exact ⟨hZF, hP hlen hcheck⟩
+
+/-- **An accepted transcript in the shard part of the pinned state, with the binary opening
+protocol, has, for every active circuit, a tuple of its Johnson ball that takes the claimed values
+at `z0` and satisfies every constraint.** -/
 theorem good_of_sdoomedPinShardL (hfixed : sys.FixedOk)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
-    (hd : sdoomedPinShardL M sys V θ B z0 y msgs chals)
+    (hd : sdoomedPinShardL M sys (pinPcsBin M sys θ) V θ B z0 y msgs chals)
     {pre : BatchPreamble F D} (hdec : V.dec0 (rawAt msgs 0) = some pre) (hpre : PreOk sys B pre)
     {hdr : ShardHeader F D} (hhdr : pre.headers[V.shard (rawAt msgs 2)]? = some hdr)
     (hs : SupportedP M sys (tViewOf M msgs chals hdr))
@@ -868,8 +957,8 @@ theorem good_of_sdoomedPinShardL (hfixed : sys.FixedOk)
       ((pinsOf sys pre y).getD (V.shard (rawAt msgs 2)) #[])
       (M.baseRows (comOf sys (tViewOf M msgs chals hdr) msgs)) := by
   intro hCF
-  obtain ⟨hZF, hP⟩ := ((hd pre hdec hpre) (by omega) hdr hhdr hs hCF).2 (by omega)
-  have hgd := (pcsDoomedP_iff (n := hs.params.rounds + 2) (by omega)).mp (hP (by omega) hcheck)
+  obtain ⟨hZF, hP⟩ := pcsDoomed_of_sdoomedPinShardL hd hdec hpre hhdr hs (by omega) hcheck hCF
+  have hgd := (pcsDoomedP_iff (n := hs.params.rounds + 2) (by omega)).mp hP
   have hfail : ClaimsFail hs.params.ldt hs.params.shift θ
       (claimsOf (ungrind (pcsTP msgs chals z0 hs (hs.params.rounds + 2)))) := by
     rw [claimsOf_ungrind_pcsTP hs (hs.params.rounds + 1)]
@@ -979,11 +1068,12 @@ def PinPrefixDoomed (msgs : List (IMsg F EF D K))
 
 /-- **The state function of the pinned batch verifier**: the pinned lookup rounds, and the shard
 part of the pinned state on the chain without its second round, at the point `z₀` of the first
-challenge and with the claimed values of the second message. -/
-def sdoomedPinnedL (msgs : List (IMsg F EF D K))
+challenge and with the claimed values of the second message, for the state `Pd` of the opening
+protocol. -/
+def sdoomedPinnedL (Pd : PinPcsState M sys fslots slots width) (msgs : List (IMsg F EF D K))
     (chals : List (UTensorAns K fslots slots width)) : Prop :=
   PinPrefixDoomed M sys V θ B msgs chals ∧
-    sdoomedPinShardL M sys V θ B (rep M (tFieldAt chals 0)) (rawAt msgs 1) (shiftP msgs)
+    sdoomedPinShardL M sys Pd V θ B (rep M (tFieldAt chals 0)) (rawAt msgs 1) (shiftP msgs)
       (chals.drop 1)
 
 /-- The errors of the pinned lookup rounds: `z₀`, `β`, `γ`. -/
@@ -1002,8 +1092,8 @@ noncomputable def roundErrP [Fintype K] (L : ℕ) (εpcs : ℝ) (i : ℕ) : ℝ 
 
 variable {M sys V θ B}
 
-theorem sdoomedPinnedL_nil :
-    sdoomedPinnedL (fslots := fslots) (slots := slots) (width := width) M sys V θ B [] [] :=
+theorem sdoomedPinnedL_nil {Pd : PinPcsState M sys fslots slots width} :
+    sdoomedPinnedL M sys V θ B Pd [] [] :=
   ⟨fun _ _ _ _ => trivial, fun _ _ _ h => absurd h (by simp [shiftP])⟩
 
 omit [Inhabited D] [DecidableEq D] in
@@ -1120,35 +1210,27 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
       List.take_append_of_le_length (by omega)]
     exact hd pre hdec hpre htwo
 
-/-- **One round of the state function of the pinned batch verifier.** The error is
-`roundErrP`. -/
-theorem fractionLE_sdoomedPinnedL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
+/-- **One round of the state function of the pinned batch verifier**, for a state `Pd` of the
+opening protocol whose rounds have error `εpcs` (`PinPcsStep`). The error is `roundErrP`. -/
+theorem fractionLE_sdoomedPinnedL [Fintype K] {Pd : PinPcsState M sys fslots slots width} {L : ℕ}
+    {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
       L + 1)
-    (hfslots : defaultTensorChallengeCap ≤ fslots)
-    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
-    (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
-    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedP M sys v),
-      RbrSound (hs.params.rounds + 2)
-        (grindDoomed (powBits sys.fri (v.pshape M sys))
-          (PcsRbr.doomedTensor hs.params.ldt hs.params.shift (pinTensorCoord M sys hs) θ
-            hs.params.queries))
-        fun _ => εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots) (hstep : PinPcsStep Pd εpcs)
     {msgs : List (IMsg F EF D K)} {chals : List (UTensorAns K fslots slots width)}
     (hlen : chals.length = msgs.length) (m : IMsg F EF D K)
-    (hd : sdoomedPinnedL M sys V θ B msgs chals) :
+    (hd : sdoomedPinnedL M sys V θ B Pd msgs chals) :
     FractionLE
       (fun c : UTensorAns K fslots slots width =>
-        ¬ sdoomedPinnedL M sys V θ B (msgs ++ [m]) (chals ++ [c]))
+        ¬ sdoomedPinnedL M sys V θ B Pd (msgs ++ [m]) (chals ++ [c]))
       (roundErrP M sys B L εpcs msgs.length) := by
   obtain ⟨hdP, hdS⟩ := hd
   have hfpos : 0 < fslots := lt_of_lt_of_le (by decide) hfslots
   have hS : FractionLE
       (fun c : UTensorAns K fslots slots width =>
-        ¬ sdoomedPinShardL M sys V θ B (rep M (tFieldAt (chals ++ [c]) 0)) (rawAt (msgs ++ [m]) 1)
-          (shiftP (msgs ++ [m])) ((chals ++ [c]).drop 1))
+        ¬ sdoomedPinShardL M sys Pd V θ B (rep M (tFieldAt (chals ++ [c]) 0))
+          (rawAt (msgs ++ [m]) 1) (shiftP (msgs ++ [m])) ((chals ++ [c]).drop 1))
       (roundErrJ M sys L εpcs (msgs.length - 1)) := by
     by_cases h2 : 2 ≤ msgs.length
     · have hz : ∀ c : UTensorAns K fslots slots width,
@@ -1161,8 +1243,7 @@ theorem fractionLE_sdoomedPinnedL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs : 
       have hlen' : (chals.drop 1).length = (shiftP msgs).length := by
         rw [List.length_drop, length_shiftP h2, hlen]
       have h := fractionLE_sdoomedPinShardL (V := V) (B := B) (z0 := rep M (tFieldAt chals 0))
-        (y := rawAt msgs 1) hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit hquery hwidth hpcs hlen'
-        m hdS
+        (y := rawAt msgs 1) hεpcs hθ0 hθ1 hgap hL hfslots hstep hlen' m hdS
       rw [length_shiftP h2] at h
       refine h.mono_left fun c hc hgood => hc ?_
       rw [hz c, hy, shiftP_append h2, hdrop c]
@@ -1177,31 +1258,24 @@ theorem fractionLE_sdoomedPinnedL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs : 
 
 variable [DecidableEq F] [DecidableEq EF]
 
-/-- **Bad sponge logs for the state function of the pinned batch verifier.** -/
+/-- **Bad sponge logs for the state function of the pinned batch verifier**, for a state `Pd` of
+the opening protocol whose rounds have error `εpcs`. -/
 theorem prob_not_goodLogPinnedSponge_le [Fintype K] [Fintype D] [Nonempty D] (s₀ : D)
+    {Pd : PinPcsState M sys fslots slots width}
     (r : ℕ) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs) (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
     (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
       L + 1)
-    (hfslots : defaultTensorChallengeCap ≤ fslots)
-    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
-    (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
-    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedP M sys v),
-      RbrSound (hs.params.rounds + 2)
-        (grindDoomed (powBits sys.fri (v.pshape M sys))
-          (PcsRbr.doomedTensor hs.params.ldt hs.params.shift (pinTensorCoord M sys hs) θ
-            hs.params.queries))
-        fun _ => εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots) (hstep : PinPcsStep Pd εpcs)
     (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
     {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {N : ℕ}
     (hc : c.QueryBound N) :
-    prob (fun _ l => ¬ GoodLogSponge (sdoomedPinnedL M sys V θ B) s₀ r l) c []
+    prob (fun _ l => ¬ GoodLogSponge (sdoomedPinnedL M sys V θ B Pd) s₀ r l) c []
       ≤ N * εmax + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card D) :=
   prob_not_goodLogSponge_le h0
     (fun msgs _ hlen hd m =>
-      (fractionLE_sdoomedPinnedL hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit hquery hwidth hpcs
-        hlen m hd).mono_right (hε msgs.length))
+      (fractionLE_sdoomedPinnedL hεpcs hθ0 hθ1 hgap hL hfslots hstep hlen m hd).mono_right
+        (hε msgs.length))
     hc
 
 end StatePinnedFull

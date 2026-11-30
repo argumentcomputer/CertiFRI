@@ -15,7 +15,10 @@ the item matters.
 - [ ] **The Rust verifier of multi-stark is not the Lean verifier.** The two
   are connected by tests only: the Lean verifier accepts four proofs made by
   multi-stark, derives the same challenges, and rejects tampered ones
-  (`CertiFriTest/Stark/MultiStark.lean`). Nothing is proved about the Rust
+  (`CertiFriTest/Stark/MultiStark.lean`); the byte-level verifier of a
+  profile (`Profile.verifyBytes`) accepts five `v6` batch proofs written by
+  the Rust prover and rejects changed ones
+  (`CertiFriTest/Stark/V6Bytes.lean`). Nothing is proved about the Rust
   code. To close: run the compiled Lean verifier as the check, or as a second
   check, in production; the trusted base is then the Lean compiler and
   runtime. Short of that, compare the two verifiers on many more proofs,

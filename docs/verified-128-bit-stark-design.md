@@ -228,8 +228,10 @@ Design: pin `B` per profile and check everything numeric in one function.
 ```lean
 structure Profile where
   fri : FriParams
-  bounds : Bounds
-  L : Nat            -- 1 for unique decoding
+  bounds : BatchBounds
+  listSize : Nat     -- L; 1 for unique decoding
+  zk : Bool
+  rejectInactivePreprocessed : Bool := false
 
 def Profile.numericOk (P : Profile) (sys : System Goldilocks D) : Bool
 theorem Profile.numericOk_sound :
@@ -490,8 +492,11 @@ import only Mathlib, `CertiFri` or `CertiFriP3` were compile-checked; the rest
 were not. The pass changed the design in the following places.
 
 **G1, design A.** Bounding `pcsErrTensor` concretely needs two more size
-hypotheses, `maxWidthBound sys 3 ≤ 2^32` and `maxOpeningsBound sys ≤ 2^32`.
-They belong in `numericOk`, which does not check them yet. Constraint
+hypotheses, `maxWidthBound sys 3 ≤ 2^32` and `maxOpeningsBound sys ≤ 2^32`,
+and `sys.maxLogDegree ≤ 32`. The companion check `Admissible.openingOk`
+computes all three; `soundness_verifyBatchTensorPrunedSponge{,_lookups}_ud160_checked`
+(`P3/GoldilocksExt3Checked.lean`) take it with `admissible` and `numericOk`
+at `L = 1` in place of every hypothesis on the system and the bounds. Constraint
 soundness and lookup balance are separate theorems, each with the full
 per-query bound; the target theorem needs either a combined event or a
 union bound that doubles the error.
@@ -508,7 +513,15 @@ probability bounds for both Endpoint 1 profiles. The headline is
 satisfaction and balance, and concrete instances for both Endpoint 1
 profiles. Beyond the hypotheses of the constraint-only Johnson theorems it
 assumes `sys.circuits.size = 1`, `LookupsPlain` for that circuit,
-`(2 : K) ≠ 0`, and `B.shards = 1`. It covers the batch verifier only.
+`(2 : K) ≠ 0`, and `B.shards = 1`. It covers the batch verifier only. The
+`_checked` forms of the two instances (`P3/GoldilocksExt3Checked.lean`)
+replace every hypothesis on the system and the bounds by `admissible`,
+`numericOk` (whose lookup rounds carry the factor `L`) and `singleOk` (one
+circuit, one shard); the `_digest32` corollaries (`P3/Digest32Budget.lean`)
+and their `_checked` forms give `≤ N' / 2^128` under `6 N' ≤ 2^128`. The
+instances for `ultraCompact400KBZk` apply its FRI parameters to the
+non-hiding proof shape; acceptance by the hiding-shape verifier is not
+covered (G5).
 
 **G4, integer balance.** The per-entry weight plan covers senders only.
 Table receivers use a prover-chosen main-trace column as the multiplicity
@@ -549,11 +562,37 @@ Sampling is exact, as claimed. The challenger's `exhausted` flag is reset on
 rehash, so failing closed relies on `Challenger.ok` being checked before the
 next sample; that is not proved for the whole verifier.
 
-**G7, byte verifier.** `Profile.verifyBytes` exists and compiles, with
-decoders that fail closed. No `v6` STARK test vector exists in this
-repository, so nothing yet shows the Lean verifier accepts a shipped proof.
-Generating vectors from `multi-stark` is the first step of any further work.
-`Profile` and `BatchBounds` are defined in two packages and need unifying.
+**G7, byte verifier.** `Profile.verifyBytes` exists, with decoders that fail
+closed. `Profile` and `BatchBounds` have one definition
+(`CertiFri/Stark/Admissible.lean`), with the FRI parameters, the bounds, `L`,
+`zk` and `rejectInactivePreprocessed`.
+
+`CertiFriTest/Stark/V6Bytes.lean` runs it on five `v6` batch fixtures written
+by the Rust prover (`CertiFriTest/vectors/stark/v6-bytes`, taken from Ix's
+`Tests/Fixtures/MultiStark`): one and two circuits, with and without a fixed
+table, one and two shards, batch messages. For each, under a profile with the
+key's FRI parameters and the batch's sizes as bounds, the verifier accepts,
+and rejects after a flipped byte of the proof (four positions), of the claims
+(two) or of the key, a truncated proof, one shard fewer in the bounds, a
+shorter length bound, another query count, or a hiding profile. On every key
+`admissible`, `numericOk` at `L = 1` and `openingOk` are `true`; `singleOk`
+is `true` only for the one-circuit, one-shard fixture. Proofs of a fixed
+table at another height are rejected. The fixtures fold by two with `77`
+queries and `10` bits of query grinding, so they exercise the decoders and the
+binary-folding verifier, not the Endpoint 1 profiles (8-ary folding,
+`verifyBatchTensorMultiArity`) or any parameters with a 128-bit theorem.
+
+Two differences from Ix's verifier show up on the fixtures. A proof with a
+nonzero commit grinding witness at zero commit grinding bits is accepted: at
+zero bits the witness is not absorbed, as in Plonky3, and Ix additionally
+requires it to be zero. A batch with an inactive circuit that has a fixed
+trace (the second shard of `two_shard`) is accepted, as by the Rust verifier;
+Ix rejects it. A profile can ask for Ix's behaviour with
+`rejectInactivePreprocessed := true` (default `false`): `verifyBytes` then
+checks `Admissible.fixedActiveOk` on the preamble before verifying, and
+`Profile.verifyBytes_fixedActive` states that every accepted batch activates,
+in every shard, every circuit with a fixed trace. The test covers both
+settings on `two_shard`.
 
 **Zero-knowledge model.** `SoundnessZk.minZkLogDegree` is
 `nextPow2Log (2 Q + 2 D)` and does not account for arity, while the Rust

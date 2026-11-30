@@ -115,6 +115,22 @@ theorem _root_.CertiFri.Stark.Profile.numericOk_sound {P : Profile} {p d : ℕ}
       Admissible.boundsMax sys P.bounds < p :=
   Admissible.numericOk_sound (L := P.listSize) (B := P.bounds) h
 
+/-- **What the pinning check says**: the round of the pinning point of the
+pinned batch verifier, `B.shards · circuits · C(L, 2) · 2 ^ maxLogDegree`
+points, within budget. -/
+theorem _root_.CertiFri.Stark.Admissible.pinningOk_sound {p d L : ℕ} {B : BatchBounds}
+    {sys : System F D} (h : Admissible.pinningOk p d L B sys = true) :
+    4 * 2 ^ 128 * (B.toBounds.shards * sys.circuits.size * (L.choose 2 * 2 ^ sys.maxLogDegree)) ≤
+      3 * p ^ d := by
+  have h' := Admissible.pinningOk_spec h
+  rwa [← Nat.choose_two_right] at h'
+
+/-- **What the main-width check says**: every circuit has a main column, the
+hypothesis `hmainW` of the pinned theorems. -/
+theorem _root_.CertiFri.Stark.Admissible.mainWidthOk_sound {sys : System F D}
+    (h : Admissible.mainWidthOk sys = true) : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+  fun c hc => Admissible.mainWidthOk_spec h c (Array.mem_toList_iff.mp hc)
+
 /-- **What the opening check says**: the hypotheses `hW`, `hO` and `htwo` of
 the unique-decoding opening bound. -/
 theorem _root_.CertiFri.Stark.Admissible.openingOk_sound {d : ℕ} {sys : System F D}

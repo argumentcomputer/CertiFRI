@@ -189,6 +189,7 @@ import CertiFriProofs.P3.Digest32Budget
 import CertiFriProofs.P3.GoldilocksExt3Checked
 import CertiFriProofs.P3.EncodingInjective
 import CertiFriProofs.P3.GoldilocksExt3JohnsonLookups
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned
 import CertiFriProofs.P3.GoldilocksExt3JohnsonStarkZk
 import CertiFriProofs.P3.GoldilocksExt3Ud160
 import CertiFriProofs.P3.VerifyBytesCovered

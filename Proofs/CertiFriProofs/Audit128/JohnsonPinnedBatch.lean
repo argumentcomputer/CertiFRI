@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Stark.JohnsonPinnedBatch
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned
 
 /-!
 # Axiom audit of the pinned link and of the pinned batch verifier
@@ -6,8 +7,12 @@ import CertiFriProofs.Exec.Stark.JohnsonPinnedBatch
 Pins (via `#guard_msgs` on `#print axioms`) the axioms of the constraint rounds restricted to the
 tuples that satisfy a condition fixed beforehand (`Exec/Stark/JohnsonBall.lean`), of the link
 between the opening at the pinning point and the pinned values (`Exec/Stark/PinnedLink.lean`),
-and of the round-event statement for the executable pinned batch verifier
-(`Exec/Stark/JohnsonPinnedBatch.lean`): the standard axioms only.
+of the round-event statement for the executable pinned batch verifier
+(`Exec/Stark/JohnsonPinnedBatch.lean`), of the state function and the sponge soundness of the
+pinned batch verifier (`Exec/Stark/StatePinned.lean`, `Exec/Stark/ShardGoodPinned.lean`,
+`Exec/Stark/SoundnessPinnedSponge.lean`), of its `GoldilocksExt3` instance
+(`P3/GoldilocksExt3JohnsonPinned.lean`) and of the pinning checks
+(`Exec/Stark/AdmissibleSound.lean`): the standard axioms only.
 -/
 
 namespace CertiFri.Audit128
@@ -67,5 +72,119 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.Exec.Stark.exists_balanced_of_verifyBatchPinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.exists_balanced_of_verifyBatchPinned
+
+/-- info: 'CertiFri.Exec.Stark.pinnedMessage_injective' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.pinnedMessage_injective
+
+/-- info: 'CertiFri.Exec.Stark.pinsOf_pinnedMessage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.pinsOf_pinnedMessage
+
+/-- info: 'CertiFri.Exec.Stark.claimPoints_openingClaimsPinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.claimPoints_openingClaimsPinned
+
+/-- info: 'CertiFri.Exec.Stark.fractionLE_sdoomedPinShardL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_sdoomedPinShardL
+
+/-- info: 'CertiFri.Exec.Stark.fractionLE_sdoomedPinnedL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_sdoomedPinnedL
+
+/-- info: 'CertiFri.Exec.Stark.prob_not_goodLogPinnedSponge_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.prob_not_goodLogPinnedSponge_le
+
+/-- info: 'CertiFri.Exec.Stark.good_of_sdoomedPinShardL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.good_of_sdoomedPinShardL
+
+/-- info: 'CertiFri.Exec.Stark.verifyClaimsFromTensor_ufree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyClaimsFromTensor_ufree
+
+/-- info: 'CertiFri.Exec.Stark.run_of_verifyClaimsFromTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.run_of_verifyClaimsFromTensor
+
+/-- info: 'CertiFri.Exec.Stark.pinnedChallenges_ufree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.pinnedChallenges_ufree
+
+/-- info: 'CertiFri.Exec.Stark.mainChallenges_ufree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.mainChallenges_ufree
+
+/-- info: 'CertiFri.Exec.Stark.shard_goodPinned_of_doomedL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.shard_goodPinned_of_doomedL
+
+/-- info: 'CertiFri.Exec.Stark.unprune_checkPinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.unprune_checkPinned
+
+/-- info: 'CertiFri.Exec.Stark.shard_goodPinnedPrunedSponge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.shard_goodPinnedPrunedSponge
+
+/-- info: 'CertiFri.Exec.Stark.pinnedDoomed_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.pinnedDoomed_congr
+
+/-- info: 'CertiFri.Exec.Stark.pinnedMessage_ne_nil' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.pinnedMessage_ne_nil
+
+/-- info: 'CertiFri.Exec.Stark.verifyBatchPinnedPrunedSpongeJ_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchPinnedPrunedSpongeJ_good
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyBatchPinnedPrunedSpongeJ' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchPinnedPrunedSpongeJ
+
+/-- info: 'CertiFri.Stark.Admissible.pinningOk_sound' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms CertiFri.Stark.Admissible.pinningOk_sound
+
+/-- info: 'CertiFri.Stark.Admissible.mainWidthOk_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Stark.Admissible.mainWidthOk_sound
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.roundErrP_le_128' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.roundErrP_le_128
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorP_v6_569' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorP_v6_569
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_checked' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked
 
 end CertiFri.Audit128

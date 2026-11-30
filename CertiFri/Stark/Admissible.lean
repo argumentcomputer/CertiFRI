@@ -230,6 +230,19 @@ def openingOk (d : Nat) (sys : System F D) : Bool :=
   decide (maxWidthBound sys d ≤ 2 ^ 32) && decide (maxOpeningsBound sys ≤ 2 ^ 32) &&
     decide (sys.maxLogDegree ≤ 32)
 
+/-- **The pinning check** of a system and size bounds, over an extension with
+`p ^ d` elements and Johnson balls of at most `L` tuples: the round of the
+pinning point `z₀` of the pinned batch verifier, at most
+`shards · circuits · (L (L − 1) / 2) · 2 ^ maxLogDegree` points, is within
+`(3 / 4) / 2 ^ 128`. -/
+def pinningOk (p d L : Nat) (B : BatchBounds) (sys : System F D) : Bool :=
+  securityOk p d (B.shards * sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree))
+
+/-- Every circuit of the system has a main column, so that a shard of the pinned
+verifier always has a value claimed at `z₀`. -/
+def mainWidthOk (sys : System F D) : Bool :=
+  sys.circuits.all fun c => decide (0 < c.mainWidth)
+
 /-- **One circuit and one shard**: the system has exactly one circuit and the
 size bounds allow one shard. Lookup balance in the Johnson regime is proved
 for this case only, where the stage-1 Johnson ball has at most `L` tuples. -/
@@ -375,6 +388,22 @@ theorem singleOk_spec {B : BatchBounds} {sys : System F D} (h : singleOk B sys =
     sys.circuits.size = 1 ∧ B.shards = 1 := by
   simp only [singleOk, Bool.and_eq_true, beq_iff_eq] at h
   exact h
+
+/-- What the pinning check says. -/
+theorem pinningOk_spec {p d L : Nat} {B : BatchBounds} {sys : System F D}
+    (h : pinningOk p d L B sys = true) :
+    4 * 2 ^ 128 * (B.shards * sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree)) ≤
+      3 * p ^ d := by
+  simpa [pinningOk, securityOk] using h
+
+/-- What the main-width check says. -/
+theorem mainWidthOk_spec {sys : System F D} (h : mainWidthOk sys = true) :
+    ∀ c ∈ sys.circuits, 0 < c.mainWidth := by
+  intro c hc
+  unfold mainWidthOk at h
+  rw [Array.all_eq_true] at h
+  obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem hc
+  simpa using h i hi
 
 /-- What the check of active fixed traces says: in every shard, every circuit
 with a fixed trace is active. -/

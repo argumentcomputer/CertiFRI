@@ -298,29 +298,103 @@ fixed commitment), the pinned values are absorbed after `z₀` and before `β`,
 in the order `SelPinned` indexes them; `PinnedDoomed` bounds each lookup round
 for every choice of the values. No protocol problem was found.
 
+### The probability bound (binary arity)
+
+Files `Exec/Stark/StatePinned.lean`, `Exec/Stark/ShardGoodPinned.lean`,
+`Exec/Stark/SoundnessPinnedSponge.lean`, `P3/GoldilocksExt3JohnsonPinned.lean`;
+axioms pinned in `Audit128/JohnsonPinnedBatch.lean`.
+
+The interaction model of the pinned transcript is a parallel of the one of
+`Exec/Stark/SoundnessTensorSponge.lean`, not a generalisation of it: the shard
+layer there is written against `openingClaims`, `starkShape` and
+`checkAfterChallengesTensor` (the claims, the shape and the round indices of
+the verifier without pinning), and the pinned verifier differs in all three.
+What is shared is reused: the sponge layer (`GoodLogSponge`,
+`prob_not_goodLogSponge_le`, `deriveSpongeA`) is generic in the state function
+and the message function; the views of a shard (`tViewOf`, `comOf`,
+`valuesOf`) are read off the chain with its second round removed (`shiftP`),
+where the rounds of a shard sit at the indices of the verifier without
+pinning; the compiled tensor verifier and the restoration of pruned paths
+(`unprune_verifyWithTensor_pruned`) are generic in the claims.
+
+* `nextMsgPinned`: the chain of a shard. Rounds `0` (first message, `z₀`),
+  `1` (`pinnedMessage`, `β`), `2` (`β`, `γ`), `3` (`γ`, shard position,
+  lookup trace and sums, `α`), `4` (quotient, `ζ`), `5` (values of
+  `openingClaimsPinned`), then the opening protocol of `starkShapePinned`.
+* `pinsOf`, `pinnedMessage_injective`, `pinsOf_pinnedMessage`: the claimed
+  values are determined by the message the verifier absorbs, given the layout
+  the headers fix (`pinsOk`), so the `β` round is bounded for the one array of
+  claimed values the message encodes.
+* `sdoomedPinnedL` (state function): `PinnedDoomed` at the first three
+  challenges, with the claimed values of round `1`, conjoined with
+  `sdoomedPinShardL`, the Johnson state of the shard restricted by `PinOk`,
+  whose opening protocol is that of the pinned shape (`SupportedP`,
+  `pcsTP`, points `shapePointsP`: `ζ`, `ζ·g`, `z₀`).
+* `roundErrP`, `fractionLE_sdoomedPinnedL`, `prob_not_goodLogPinnedSponge_le`:
+  round errors `z₀`: `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`
+  (`z₀` off the cosets is the verifier's own check); `β`: `2 · itemBound/|K|`;
+  `γ`: `2 · itemBound · lenBound/|K|`; `α`: `L · (constraintBound − 1)/|K|`;
+  `ζ`: `L · zetaBound/|K| + cosetBound/|K|`; the opening rounds: `εpcs`, for an
+  `RbrSound` hypothesis at the pinned shape. Bad-log bound
+  `N · εmax + 3N²/(2|D|)`.
+* `shard_goodPinned_of_doomedL`, `unprune_checkPinned`,
+  `shard_goodPinnedPrunedSponge`: an accepted shard (pruned paths) in a good
+  log has, for every active circuit, a Johnson-ball tuple that takes the
+  claimed values at `z₀` and satisfies every constraint.
+* `verifyBatchPinnedPrunedSpongeJ_good` and
+  **`soundness_verifyBatchPinnedPrunedSpongeJ`**: for `verifyBatchTensorPinned`
+  with pruned paths over the incremental sponge, any number of circuits and
+  shards,
+  `Pr[accepts ∧ BatchCoveredPinned ∧ BatchViolatesPinnedJ] ≤ N'·εmax + 3N'²/(2|D|)`,
+  `N' = Q + B.shards · shardQueriesPinnedSponge`. `BatchViolatesPinnedJ`: no
+  choice of one tuple per pair, each in its Johnson ball and satisfying every
+  constraint, with `SelPinned` at the `z₀` the verifier drew and the values it
+  absorbed, has balanced messages over the whole batch (`batchItemsJ`).
+  Hypotheses on the system: plain lookups, `FixedOk`, `HeightOk`,
+  characteristic not two, and every circuit has a main column (`hmainW`).
+* **`soundness_verifyBatchPinnedPrunedSpongeJ_v6_569`** over `GoldilocksExt3`
+  at `logBlowup = 2`, `128 ≤ numQueries`, `queryPowBits = 20`,
+  `θ = 569/1024`, `L = 5`, per-query error `(3/4)/2^128`, under `hC`, `hZ`,
+  `hβ : 4·2^128·(2·itemBound) ≤ 3p³`, `hγ : 4·2^128·(2·itemBound·lenBound) ≤ 3p³`
+  and `hpin : 4·2^128·(B.shards·circuits·10·2^maxLogDegree) ≤ 3p³`. The PCS
+  hypothesis is discharged by `rbrSound_pcsTensor_johnson_v6_569_1024_full` at
+  `starkShapePinned` (`rbrSound_pcsTensorP_v6_569`): the pinned verifier
+  checks `tensorCapOk` on the pinned claims, which `SupportedP` carries.
+  `_digest32`: `≤ N'/2^128` for `6N' ≤ 2^128` with the 32-byte digest.
+  `_checked`, `_digest32_checked`: the hypotheses on the system and the bounds
+  replaced by `System.admissible`, `Admissible.numericOk` at `L = 5` (its
+  lookup rounds carry the factor `L`, so they imply `hβ`, `hγ`),
+  `Admissible.pinningOk` and `Admissible.mainWidthOk`
+  (`CertiFri/Stark/Admissible.lean`, soundness in `AdmissibleSound.lean`).
+
+`hmainW` is a modelling condition, not a protocol problem: when a batch
+claims no value at `z₀` (every active circuit without fixed or main column),
+the challenger squeezes `β` right after `z₀` without absorbing anything, so
+`z₀` and `β` are two outputs of one squeeze; the chain `nextMsgPinned` does not
+model that case, and every circuit of a real system has main columns.
+
 ### Not proved, and what it needs
 
-* **The probability bound for the pinned verifier.** Every round event above
-  has a proved bound, but they are not yet composed over the sponge oracle.
-  That needs the pinned transcript in the interaction model of
-  `Exec/Stark/SoundnessTensorSponge.lean`: one more verifier challenge (`z₀`,
-  not absorbed back) and one more prover message (the pinned values) before
-  `β`, so every round index of `IMsg`, `chalsOf`, `tViewOf`, `pcsTTensor`,
-  `ShardTranscript` and the state function shifts by one; a pinned
-  `shard_good…` lemma tying `shardOkPinned` to the logical transcript; the
-  state function `PinnedDoomed` conjoined with the restricted constraint
-  state; and the tensor PCS `RbrSound` hypothesis at `starkShapePinned`
-  (pinning raises `kOpen` by at most one, §8). With those, the bound is
-  `N' · εmax + 3N'²/(2|D|)` with round errors: `z₀`
-  `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`; `β`, `γ` the
-  unique-decoding lookup errors; `α`, `ζ` as in the unpinned Johnson theorem;
-  the PCS rounds at the pinned shape.
-* **The concrete GoldilocksExt3 instance**, its 32-byte-digest corollary and
-  its `Bool` checks, which depend on the bound above. With `L = 5`
-  (`C(5,2) = 10`) and `|K| = p³`, the `z₀` round is below `(3/4)/2^128` when
-  `B.shards · circuits · 2^maxLogDegree ≤ 0.075 · p³ / 2^128 ≈ 2^60.2`.
+* **The multi-arity pinned verifier** (`verifyBatchTensorMultiArityPinned`):
+  the same construction over the multi-arity opening protocol
+  (`verifyClaimsFromTensorMultiArity`, `paramsMulti`, `doomedTensorMulti`,
+  `messagesMulti`). The state function, the shard link and the experiment are
+  written for the binary opening protocol; the multi-arity counterparts of
+  `pcsTP`, `fractionLE_sdoomedPinShardL` (opening rounds),
+  `run_of_verifyClaimsFromTensor`, `unprune_checkPinned` and the experiment
+  remain to be written, following `Exec/MultiArity/StarkState.lean` and the
+  multi-arity part of `SoundnessTensorSponge.lean`.
+* **The byte-level link** from `Profile.verifyBytesPinned` to
+  `verifyBatchTensorPinned` (decoding, the key's pinning flag and the seed).
+* **Integer balance** from field balance (`balanced_int_of_balanced`) needs the
+  weight bound on the messages, as for the verifier without pinning.
+* **The hiding proof shape** is not covered, as for the verifier without
+  pinning.
 * **A per-shard factor `L` instead of `L^circuits`** needs a joint ball across
   the circuits of a shard, from a PCS statement on the lifted domain.
+
+With `L = 5` (`C(5,2) = 10`) and `|K| = p³`, `hpin` holds when
+`B.shards · circuits · 2^maxLogDegree ≤ 0.075 · p³ / 2^128 ≈ 2^60.2`.
 
 ## 8. Design C: the executable protocol
 

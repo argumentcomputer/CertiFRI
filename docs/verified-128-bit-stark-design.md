@@ -254,13 +254,34 @@ of its transcript (`Exec/Stark/PinnedLink.lean`,
   pair is in its Johnson ball, satisfies every constraint, takes the pinned
   values (`SelPinned`), and the messages of the whole batch are balanced.
 
-Not proved: the probability bound. Each round event has a proved bound, but
-composing them over the sponge oracle needs the pinned transcript (one more
-challenge and one more prover message before `β`) in the interaction model of
-`Exec/Stark/SoundnessTensorSponge.lean` (`IMsg`, `chalsOf`, `ShardTranscript`,
-the state function and its round indices), the PCS `RbrSound` hypothesis at the
-shape `starkShapePinned`, and the concrete GoldilocksExt3 instance. For
-the unchanged protocol the same file proves the `L ^ P` union bound over
+The probability bound for the pinned verifier, binary arity, is proved
+(`Exec/Stark/StatePinned.lean`, `Exec/Stark/ShardGoodPinned.lean`,
+`Exec/Stark/SoundnessPinnedSponge.lean`, `P3/GoldilocksExt3JohnsonPinned.lean`;
+details in `docs/multi-circuit-johnson-balance.md` §7):
+
+- `soundness_verifyBatchPinnedPrunedSpongeJ`: for `verifyBatchTensorPinned`
+  with pruned paths over the incremental sponge, any number of circuits and
+  shards, the probability of acceptance within the bounds while no choice of
+  one Johnson-ball tuple per pair, satisfying every constraint and taking at
+  `z₀` the values the verifier absorbed, has balanced messages over the whole
+  batch is at most `N'·εmax + 3N'²/(2|D|)`, for `εmax` above the round errors
+  `roundErrP` (`z₀`: `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`;
+  `β`, `γ`: the unique-decoding lookup errors; `α`, `ζ`: as in the Johnson
+  theorem; opening rounds: an `RbrSound` bound at `starkShapePinned`).
+- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569` over `GoldilocksExt3`
+  (`logBlowup = 2`, `128 ≤ numQueries`, `queryPowBits = 20`, `θ = 569/1024`,
+  `L = 5`), per-query error `(3/4)/2^128`, under `hC`, `hZ`, the
+  unique-decoding `hβ`, `hγ` and the pinning bound
+  `4·2^128·(B.shards·circuits·10·2^maxLogDegree) ≤ 3p³`; its 32-byte-digest
+  form `_digest32` (`≤ N'/2^128` for `6N' ≤ 2^128`) and the `Bool`-check
+  forms `_checked`, `_digest32_checked` (`System.admissible`,
+  `Admissible.numericOk`, `Admissible.pinningOk`, `Admissible.mainWidthOk`).
+
+Not proved: the same bound for the multi-arity pinned verifier
+(`verifyBatchTensorMultiArityPinned`); the byte-level link from
+`Profile.verifyBytesPinned`; integer balance (weight bound, as without
+pinning); the hiding proof shape. For
+the unchanged protocol `Exec/Stark/JohnsonPinning.lean` proves the `L ^ P` union bound over
 selections (`fractionLE_selBetaFail`, `fractionLE_selGammaFail`,
 `balanced_of_sel_johnson`), and `Exec/Stark/JohnsonLookupsBatch.lean` lifts it
 to the batch verifiers for any number of circuits and shards

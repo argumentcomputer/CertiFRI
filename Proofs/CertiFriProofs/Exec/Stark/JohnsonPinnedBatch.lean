@@ -26,9 +26,9 @@ fraction of challenges that cause it:
 * the opening proof of each shard: the pinned opening claims do not fail
   (`PinnedClaimsFail`), which is what a sound PCS gives for an accepted opening proof.
 
-What this file does not do is compose these round bounds into a probability over the sponge
-oracle: that needs the pinned transcript (one more challenge, `z₀`, and one more prover message,
-the pinned values, before `β`) in the interaction model of `Exec/Stark/SoundnessTensorSponge.lean`.
+The composition of these round bounds into a probability over the sponge oracle, for the binary
+arity, is in `Exec/Stark/SoundnessPinnedSponge.lean`, through the state function of
+`Exec/Stark/StatePinned.lean`.
 
 ## Contents
 

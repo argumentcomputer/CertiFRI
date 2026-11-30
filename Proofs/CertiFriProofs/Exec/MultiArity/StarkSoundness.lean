@@ -456,24 +456,24 @@ section BuildTM
 
 variable {Msg Msg' : Type} {C : ℕ → Type}
 
-private def mkTTM (m : ℕ → Msg) (c : ∀ j, C j) : (i : ℕ) → Transcript Msg C i
+def mkTTM (m : ℕ → Msg) (c : ∀ j, C j) : (i : ℕ) → Transcript Msg C i
   | 0 => .nil
   | i + 1 => (mkTTM m c i).snoc (m i) (c i)
 
-private theorem msgs_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
+theorem msgs_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
     (mkTTM m c i).msgs = (List.range i).map m := by
   induction i with
   | zero => rfl
   | succ i ih =>
     rw [mkTTM, Transcript.msgs_snoc, ih, List.range_succ, List.map_append, List.map_singleton]
 
-private theorem mapIdx_mkTTM (g : ℕ → Msg → Msg') (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
+theorem mapIdx_mkTTM (g : ℕ → Msg → Msg') (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
     (mkTTM m c i).mapIdx g = mkTTM (fun j => g j (m j)) c i := by
   induction i with
   | zero => rfl
   | succ i ih => rw [mkTTM, Transcript.mapIdx_snoc, ih, mkTTM]
 
-private theorem msgAt_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i j : ℕ) :
+theorem msgAt_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i j : ℕ) :
     Compiled.msgAt (mkTTM m c (i + 1)) j = m (min j i) := by
   rw [mkTTM, Compiled.msgAt, msgs_mkTTM, List.getD_eq_getElem?_getD, List.getElem?_map]
   rcases Nat.lt_or_ge j i with h | h
@@ -512,14 +512,14 @@ private theorem chalsOf_mkTTM {U : Type} (m : ℕ → Msg) (c : ℕ → U) (i : 
 variable {nc : ℕ → ℕ} {S : MultiLdtInstance K} {W M q : ℕ}
 
 omit [DecidableEq K] in
-private theorem claimsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i : ℕ) :
+theorem claimsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i : ℕ) :
     claimsOf (mkTTM m c (i + 1)) = (m 0).claims := by
   induction i with
   | zero => rfl
   | succ i ih => exact ih
 
 omit [DecidableEq K] in
-private theorem wordsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k : ℕ) :
+theorem wordsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k : ℕ) :
     wordsOf (mkTTM m c i) k = if k + 1 < i then (m (k + 1)).word else 0 := by
   induction i with
   | zero => rfl
@@ -536,14 +536,14 @@ private theorem wordsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i 
         · rw [ite_eq_right hlt, ite_eq_right (by omega)]
 
 omit [DecidableEq K] in
-private theorem tensorOfMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j) (i : ℕ) :
+theorem tensorOfMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j) (i : ℕ) :
     tensorOfMulti (mkTTM m c (i + 1)) = (c 0).tensor := by
   induction i with
   | zero => rfl
   | succ i ih => exact ih
 
 omit [DecidableEq K] in
-private theorem betasOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
+theorem betasOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
     (i k : ℕ) :
     betasOfTensorMulti (mkTTM m c i) k = if k + 1 < i then (c (k + 1)).field else 0 := by
   induction i with
@@ -561,11 +561,11 @@ private theorem betasOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTenso
         · rw [ite_eq_right hlt, ite_eq_right (by omega)]
 
 omit [DecidableEq K] in
-private theorem queriesOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
+theorem queriesOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
     (i : ℕ) : queriesOfTensorMulti (mkTTM m c (i + 1)) = (c i).points := rfl
 
 omit [DecidableEq K] in
-private theorem acceptsTensorMulti_mkTTM_congr
+theorem acceptsTensorMulti_mkTTM_congr
     {coord : ∀ j, Fin (nc j) → Fin M × Fin W} {m m' : ℕ → PcsRbr.Msg K nc}
     {c : ∀ j, ChalTensorMulti S W M q j} {i : ℕ} {s : K} (h0 : (m' 0).claims = (m 0).claims)
     (hw : ∀ k < i, (m' (k + 1)).word = (m (k + 1)).word)
@@ -707,7 +707,7 @@ private theorem extsOf_secondTM {InputProof CommitProof : Type} (γ : EF) {mid :
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_succ_of_lt {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_succ_of_lt {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) {i : ℕ} (hi : i < arities.length) :
     messagesMulti params arities commitments points values proof (i + 1) =
@@ -719,7 +719,7 @@ private theorem messagesMulti_succ_of_lt {InputProof CommitProof : Type} (params
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_of_gt {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_of_gt {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) {j : ℕ} (hj : arities.length < j) :
     messagesMulti params arities commitments points values proof j =
@@ -729,7 +729,7 @@ private theorem messagesMulti_of_gt {InputProof CommitProof : Type} (params : Fr
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_succ_congr {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_succ_congr {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments commitments' : Array D) (points points' values values' : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) (j : ℕ) :
     messagesMulti params arities commitments points values proof (j + 1) =
@@ -739,7 +739,7 @@ private theorem messagesMulti_succ_congr {InputProof CommitProof : Type} (params
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_min {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_min {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) (j : ℕ) :
     messagesMulti params arities commitments points values proof (min j (arities.length + 1)) =
@@ -2831,7 +2831,7 @@ theorem queryBound_shardCompTensorMultiPruned
 
 omit [FieldOps EF] [ExtensionOps F EF] [Field K] [DecidableEq K] [DecidableEq D] [Inhabited D]
   [DecidableEq F] [DecidableEq EF] in
-private lemma withPaths_friShapeOkMultiArity (arities : List ℕ) (params : FriParams)
+lemma withPaths_friShapeOkMultiArity (arities : List ℕ) (params : FriParams)
     (shape : ClaimShape) (commitments : Array D) (points values : Array EF)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D))
     (inPaths comPaths : Array (Array (List D))) :
@@ -2940,7 +2940,7 @@ private theorem commitChecksMulti_of_open (friMmcs : Mmcs EF D) {numQueries n : 
   exact hv
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-private theorem unprune_verifyWithTensorMulti_pruned
+theorem unprune_verifyWithTensorMulti_pruned
     (f : ∀ x, STAns F EF D K fslots slots width x)
     (params : FriParams) (shape : ClaimShape) (arities : List ℕ)
     (hpos : ∀ a ∈ arities, 0 < a) (hsum : arities.sum ≤ logMaxHeight params.logBlowup shape)

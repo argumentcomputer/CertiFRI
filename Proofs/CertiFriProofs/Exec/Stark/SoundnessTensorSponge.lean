@@ -263,7 +263,7 @@ private theorem digestsIn_messages_le_one {InputProof CommitProof : Type} (param
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem digestsIn_messagesMulti_le_one {InputProof CommitProof : Type} (params : FriParams)
+theorem digestsIn_messagesMulti_le_one {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) (j : ℕ) :
     (digestsIn (messagesMulti params arities commitments points values proof (j + 1))).length ≤ 1 := by

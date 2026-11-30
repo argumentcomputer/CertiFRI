@@ -65,12 +65,17 @@ The rest of this section can be proved.
 
 - [ ] **The hashers.** The model hashes a row as the oracle's answer to the row
   of its values in the field (`inputHasher`, `friHasher`). The code hashes
-  bytes (`CertiFriP3/Hashers.lean`). Missing: the byte encoding of a row and of
-  a pair of digests is injective, and the encodings of leaves and of inner
-  nodes cannot collide. With that, BLAKE3 as a random oracle on bytes gives
-  the ideal hashers. This needs the byte encoding of a field element
-  (`Goldilocks.pushBytes`, `Goldilocks.ofCanonical?`) to be injective, which
-  is not proved either.
+  bytes (`CertiFriP3/Hashers.lean`). Proved: the byte encodings of rows, pairs
+  of digests and transcripts are injective and domain-separated
+  (`P3/EncodingInjective.lean`). Not induced: with `friHasher` hashing an
+  extension row as one row of `K`, no field-level oracle reproduces both byte
+  hashers (`no_induced_hashers`), and a row-kind tag does not help, since the
+  byte hasher merges a base row of length `3k` with an extension row of
+  length `k`. Proved: with the folding-round hasher hashing base coordinates
+  (`friHasherFlat`), one field-level oracle reproduces both
+  (`induced_hashers_flat`). Missing: switching the ideal model to
+  `friHasherFlat` (compiled model, PCS round-by-round analysis and the `Exec`
+  refinements). No hasher format change is needed.
 - [ ] **The challenger.** The model's challenger (`uChallenger`) returns
   independent uniform challenges, proof-of-work bits and query indices as one
   answer of the oracle to everything absorbed so far. The code
@@ -78,11 +83,18 @@ The rest of this section can be proved.
   `SerializingChallenger64<Goldilocks, HashChallenger<u8, Blake3, 32>>`: a hash
   chain over bytes with nothing added to delimit the values, field elements by
   rejection sampling of 64-bit words (cut off after a fixed number of
-  rejections), bits and indices from the low bits of a word. Missing: a
-  theorem that the second is close to the first when BLAKE3 is a random
-  oracle, with the distance as an explicit term, and that what is absorbed
-  determines the messages (the encoding of the transcript is injective for the
-  model's messages, `Exec/Stark/Encode.lean`, but not proved for the bytes).
+  rejections), bits and indices from the low bits of a word. Proved: sampling
+  is exact over a uniform word stream (`P3/ChallengerUniform.lean`); a failed
+  sample makes the whole verifier reject (`P3/ByteFailClosed.lean`); the
+  encoding of observations is prefix-free for fixed kinds, hash chains are
+  unique without a digest collision, collisions have probability at most
+  `N(N-1)/2^257`, and the kinds of every message are fixed by the key and the
+  sizes of the proof (`P3/ByteTranscript.lean`); the byte verifiers make at
+  most `byteBatchQueries` hashes (`P3/ByteQueries.lean`). Missing: the hybrid
+  reduction itself, stated as `ByteLinkObligation` and
+  `ByteLinkObligationMultiArity` (`P3/ByteLink.lean`); the byte-level
+  soundness theorems and the random-oracle statement for
+  `Profile.verifyBytes` follow from it (`P3/ByteLinkSoundness.lean`).
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's

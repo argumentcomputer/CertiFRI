@@ -171,8 +171,12 @@ import CertiFriProofs.Exec.Stark.HidingMmcs
 import CertiFriProofs.Exec.Stark.JohnsonZk
 import CertiFriProofs.Exec.Stark.StateZk
 import CertiFriProofs.P3.Budget128Arith
+import CertiFriProofs.P3.ByteFailClosed
 import CertiFriProofs.P3.ByteLink
+import CertiFriProofs.P3.ByteLinkSoundness
 import CertiFriProofs.P3.ByteOracle
+import CertiFriProofs.P3.ByteQueries
+import CertiFriProofs.P3.ByteTranscript
 import CertiFriProofs.P3.ChallengerUniform
 import CertiFriProofs.P3.ChallengerUniformCore
 import CertiFriProofs.P3.Digest32Budget

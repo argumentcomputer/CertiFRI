@@ -386,6 +386,15 @@ by the oracle at the byte level, implies acceptance by
 `batchTensorPrunedSpongeAccepts` of the decoded attempt, up to the error from
 item 3. This is its own milestone.
 
+Status: items 1 and 4 are proved (`P3/EncodingInjective.lean`,
+`P3/ByteQueries.lean`), item 3 is proved together with the fail-closed
+property for the whole verifier (`P3/ChallengerUniform.lean`,
+`P3/ByteFailClosed.lean`), and item 2 has its deterministic core and the
+collision bound (`P3/ByteTranscript.lean`). The theorem itself is stated as
+`ByteLinkObligation` (binary) and `ByteLinkObligationMultiArity`, and the
+byte-level statements follow from it (`P3/ByteLinkSoundness.lean`). The G6
+entry under "Corrections" lists what remains.
+
 ## G7: one Lean verifier
 
 Ix's entry point is
@@ -518,7 +527,7 @@ in the style of `Audit128.lean`, to be folded into it on merge.
 | `johnson-lookups` | M3, M4 | `Exec/Stark/LookupsGeneral.lean`; `Exec/Stark/JohnsonLookups.lean`; `P3/GoldilocksExt3JohnsonLookups.lean` |
 | `int-balance` | M5 | `Theory/Stark/BalanceWeight.lean`; `Exec/Stark/BalanceIntBatch.lean`; `Theory/Stark/{BalanceReceiver,LookupRoles,Booleanity,ChannelArity,FixedTable,SweepNodes}.lean`; `Exec/Stark/BalanceReceiverBatch.lean` |
 | `hiding-shape` | M6 | `CertiFri/Stark/VerifierZk.lean` (executable); `Exec/Stark/ShapeZk.lean` |
-| `byte-link` | M7 | `P3/EncodingInjective.lean`; `P3/ChallengerUniform.lean`; `P3/ByteLink.lean` |
+| `byte-link` | M7 | `P3/EncodingInjective.lean`; `P3/ChallengerUniform.lean`; `P3/ByteOracle.lean`; `P3/ByteQueries.lean`; `P3/ByteFailClosed.lean`; `P3/ByteTranscript.lean`; `P3/ByteLink.lean`; `P3/ByteLinkSoundness.lean` |
 | `verify-bytes` | M8 | `CertiFriP3/Wire.lean`, `CertiFriP3/VerifyBytes.lean` (executable); `P3/WireRoundTrip.lean` |
 
 M9's `Profile.soundness` and M10 wait for these to land and build.
@@ -632,24 +641,61 @@ Merkle model of the opening protocol, and hiding counterparts of the
 deterministic shard lemmas. Lookup balance and more than one active circuit
 are also open, so `verifyBytes` still rejects zero-knowledge profiles.
 
-**G6, byte link.** The link cannot be proved as stated.
+**G6, byte link.** The link is stated for both verifiers and its
+deterministic parts are proved; the reduction itself is not.
 
-1. The ideal hasher takes model-field rows with no row-kind tag. A base row
-   and its embedding in the extension are one ideal query and two byte
-   inputs; a base row of length `3k` and an extension row of length `k` are
-   one byte input. No injective encoding induces the ideal oracle. Either
-   add a row-kind tag to the ideal `HashQuery`, or prove that such pairs are
-   never both queried because commitments are used in fixed roles.
-2. The byte challenger hashes the previous digest and undelimited
-   observation bytes with no round index. The link needs a hybrid argument
-   with a collision term of order `N² / 2^256` and a proof that each round's
-   message kinds are determined.
-3. The query count needs an instrumented byte verifier; worst-case rejection
-   sampling uses up to 64 hashes per base sample.
+1. **Leaf queries.** The ideal hasher takes model-field rows with no
+   row-kind tag. A base row and its embedding in the extension are one ideal
+   query and two byte inputs (`induced_hashers_collide`,
+   `no_induced_hashers`); a base row of length `3k` and an extension row of
+   length `k` are one byte input. A row-kind tag on the ideal query removes
+   the first mismatch and creates the second, so it is not the fix. Nor is a
+   role argument: which matrices share a height, and so the widths of the
+   input-tree leaves, depend on the prover's `active` and `logDegrees`, and
+   nothing keeps them away from `2^a` and `3·2^a`. The fix is the ideal model
+   the code implements: the folding-round hasher hashes the base coordinates
+   of a row (`friHasherFlat`). With it one field-level oracle reproduces both
+   byte hashers for every byte oracle (`induced_hashers_flat`). Changing
+   `friHasher` touches the compiled model's reading of the folding-round rows
+   (`Theory/Compiled/*`, `Theory/MultiArity/CompiledTensor.lean`,
+   `Theory/PcsRbr*`) and every `Exec` file that uses `friHasher`; it is not
+   done. No change to the hasher format is needed: `flatten3` is injective,
+   so Merkle binding to base-coordinate rows is binding to extension rows.
+2. **Transcript.** Proved (`P3/ByteTranscript.lean`): the encoding of
+   observations is prefix-free for fixed kinds, a hash input
+   `d ++ bytes(m)` determines `d` and `m`, chains of transcript hashes of
+   equal length and kinds ending in the same digest are equal in a log
+   without a digest collision (`ByteChain.unique`), and a byte-level
+   experiment of `N` queries has such a collision with probability at most
+   `N(N-1)/2^257`. The kinds of the STARK and FRI messages are functions of
+   the key and of sizes in the proof (`batchFirstMessage_kinds`, ...); the
+   batch preamble is self-delimiting except for the activation bitmaps. Not
+   proved: the hybrid that turns these into the reduction.
+3. **Query count.** Proved (`P3/ByteQueries.lean`): the byte verifiers of
+   batches of at most `S` shards, binary and multi-arity, are computed with
+   at most `byteBatchQueries q S = 2·768 + S·(50721 + 6985 q)` queries,
+   `q = numQueries`. The transcript term charges one hash per sampled word,
+   so 256 per base element and 768 per extension element; this exceeds the
+   sponge steps the field-level experiment charges, so the obligation is
+   restated with the byte count. The verifier does not bound the number of
+   shards; the counted verifier is `verifyBatchBoundedOf S`, which rejects
+   more than `S` headers first, as `verifyBytes` does.
+4. **Fail-closed.** Proved (`P3/ByteFailClosed.lean`): from a state that is
+   not exhausted, both verifiers give the same verdict with a challenger in
+   which a failed sample is absorbing, and with that challenger a failure in
+   the lookup, constraint, batching or folding challenges makes the batch,
+   the shard or the opening proof reject.
+5. **Multi-arity.** `ByteLinkObligationMultiArity` states the link for
+   `verifyBatchTensorMultiArity`.
+6. **Composition.** `P3/ByteLinkSoundness.lean` composes the obligations with
+   the 160-query unique-decoding, the Johnson and the joint-witness theorems:
+   the byte-level error is the field-level error at `Q' Q + S · shardQueries`
+   plus `ε Q`. `Profile.verifyBytesOf_keyedDigest` identifies
+   `verifyBytes` with the byte verifier at keyed BLAKE3, and
+   `verifyBytes_soundness_of_link` is the random-oracle statement for it;
+   nothing is proved about BLAKE3.
 
-Sampling is exact, as claimed. The challenger's `exhausted` flag is reset on
-rehash, so failing closed relies on `Challenger.ok` being checked before the
-next sample; that is not proved for the whole verifier.
+Sampling is exact, as claimed.
 
 **G7, byte verifier.** `Profile.verifyBytes` exists, with decoders that fail
 closed. `Profile` and `BatchBounds` have one definition

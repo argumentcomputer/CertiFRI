@@ -1,8 +1,11 @@
-import CertiFriProofs.P3.ByteLink
+import CertiFriProofs.P3.ByteLinkSoundness
+import CertiFriProofs.P3.ByteTranscript
 
 /-!
 # Axiom pins for the byte link (`P3/EncodingInjective.lean`, `P3/ChallengerUniformCore.lean`,
-`P3/ChallengerUniform.lean`, `P3/ByteOracle.lean`, `P3/ByteLink.lean`)
+`P3/ChallengerUniform.lean`, `P3/ByteOracle.lean`, `P3/ByteQueries.lean`,
+`P3/ByteFailClosed.lean`, `P3/ByteLink.lean`, `P3/ByteTranscript.lean`,
+`P3/ByteLinkSoundness.lean`)
 
 * Encodings: the executable `v6` hashers and challenger hash the byte encodings
   of rows, pairs of digests and transcripts with keyed BLAKE3, and distinct
@@ -10,10 +13,20 @@ import CertiFriProofs.P3.ByteLink
 * Sampling: rejection sampling of Goldilocks and `GoldilocksExt3` elements over
   a uniform word stream returns each element with the same probability, at most
   `1 / p` per base coordinate.
-* Link: the `v6` verifier against a byte-level oracle, its equality with the
-  executable verifier at keyed BLAKE3, and the field-level hasher obstruction.
+* Link: the `v6` verifiers (binary and multi-arity) against a byte-level
+  oracle, their equality with the executable verifiers at keyed BLAKE3, the
+  field-level hasher obstruction, and the ideal model that removes it.
+* Query count: the byte-level verifiers of batches of at most `S` shards are
+  computed with at most `byteBatchQueries numQueries S` oracle queries.
+* Fail-closed: a failed rejection sample makes the whole verifier reject.
+* Transcript: prefix-free encoding for fixed kinds, uniqueness of hash chains
+  without collisions, the collision bound, and the kinds of the messages.
+* Byte-level statements: the field-level theorems composed with the link,
+  and the random-oracle statement for `Profile.verifyBytes`.
 
-`ByteLink.ByteLinkObligation` is a definition, not a theorem, and is not pinned.
+`ByteLink.ByteLinkObligation` and `ByteLink.ByteLinkObligationMultiArity` are
+definitions, not theorems, and are not pinned; every byte-level statement is an
+implication from one of them.
 -/
 
 namespace CertiFri.Audit128.ByteLink
@@ -189,5 +202,181 @@ namespace CertiFri.Audit128.ByteLink
 /-- info: 'CertiFri.P3.ByteLink.byteExperiment_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ByteLink.byteExperiment_accepts
+
+/-! ## Query count, fail-closed sampling, transcript chain and the byte-level statements
+(`P3/ByteQueries.lean`, `P3/ByteFailClosed.lean`, `P3/ByteTranscript.lean`,
+`P3/ByteLinkSoundness.lean`) -/
+
+/-- info: 'CertiFri.P3.ByteOracle.verifyBatchMultiArityOf_keyedDigest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteOracle.verifyBatchMultiArityOf_keyedDigest
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_sampleWord' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_sampleWord
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_sampleExt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_sampleExt
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_prunedVerify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_prunedVerify
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_verifyFromTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_verifyFromTensor
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_verifyFromTensorMultiArity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_verifyFromTensorMultiArity
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_verifyBatchBoundedOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_verifyBatchBoundedOf
+
+/-- info: 'CertiFri.P3.ByteQueries.qc_verifyBatchMultiArityBoundedOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteQueries.qc_verifyBatchMultiArityBoundedOf
+
+/-- info: 'CertiFri.P3.FailClosed.verifyBatchTensor_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyBatchTensor_strict
+
+/-- info: 'CertiFri.P3.FailClosed.verifyBatchTensorMultiArity_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyBatchTensorMultiArity_strict
+
+/-- info: 'CertiFri.P3.FailClosed.verifyBatchOf_eq_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyBatchOf_eq_strict
+
+/-- info: 'CertiFri.P3.FailClosed.verifyBatchMultiArityOf_eq_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyBatchMultiArityOf_eq_strict
+
+/-- info: 'CertiFri.P3.FailClosed.verifyFromTensor_strict_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyFromTensor_strict_none
+
+/-- info: 'CertiFri.P3.FailClosed.tailAfterSchedule_strict_of_none' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.tailAfterSchedule_strict_of_none
+
+/-- info: 'CertiFri.P3.FailClosed.checkAfterChallengesTensor_strict_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.checkAfterChallengesTensor_strict_none
+
+/-- info: 'CertiFri.P3.FailClosed.verifyBatchTensor_strict_lookup_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyBatchTensor_strict_lookup_none
+
+/-- info: 'CertiFri.P3.FailClosed.verifyBatchTensorMultiArity_strict_lookup_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.FailClosed.verifyBatchTensorMultiArity_strict_lookup_none
+
+/-- info: 'CertiFri.P3.ByteLink.induced_hashers_flat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLink.induced_hashers_flat
+
+/-- info: 'CertiFri.P3.ByteLink.exists_computesVerifyBatchBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLink.exists_computesVerifyBatchBounded
+
+/-- info: 'CertiFri.P3.ByteLink.exists_computesVerifyBatchMultiArityBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLink.exists_computesVerifyBatchMultiArityBounded
+
+/-- info: 'CertiFri.P3.ByteTranscript.obs3ListBytes_append_inj' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.obs3ListBytes_append_inj
+
+/-- info: 'CertiFri.P3.ByteTranscript.stepInput_injective' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.stepInput_injective
+
+/-- info: 'CertiFri.P3.ByteTranscript.observeAll_input' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.observeAll_input
+
+/-- info: 'CertiFri.P3.ByteTranscript.ByteChain.unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.ByteChain.unique
+
+/-- info: 'CertiFri.P3.ByteTranscript.prob_digestCollision_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.prob_digestCollision_le
+
+/-- info: 'CertiFri.P3.ByteTranscript.prob_byteExperiment_digestCollision_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.prob_byteExperiment_digestCollision_le
+
+/-- info: 'CertiFri.P3.ByteTranscript.batchFirstMessage_kinds' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.batchFirstMessage_kinds
+
+/-- info: 'CertiFri.P3.ByteTranscript.secondMessage_kinds' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.secondMessage_kinds
+
+/-- info: 'CertiFri.P3.ByteTranscript.finalMessageMulti_kinds' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteTranscript.finalMessageMulti_kinds
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundness_of_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundness_of_link
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessMultiArity_of_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessMultiArity_of_link
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundness_ud160_digest32' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundness_ud160_digest32
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundness_lookups_ud160_digest32' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundness_lookups_ud160_digest32
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_v6_569' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_v6_569
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_v6_71' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_v6_71
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_compact400KBBalanced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_compact400KBBalanced
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_ultraCompact400KBZk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJ_ultraCompact400KBZk
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessJBL_compact400KBBalanced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJBL_compact400KBBalanced
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.byteSoundnessJBL_ultraCompact400KBZk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJBL_ultraCompact400KBZk
+
+/-- info: 'CertiFri.P3.Profile.verifyBytesOf_keyedDigest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.Profile.verifyBytesOf_keyedDigest
+
+/-- info: 'CertiFri.P3.Profile.verifyBytesOf_accepts' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.Profile.verifyBytesOf_accepts
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.verifyBytes_soundness_of_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.verifyBytes_soundness_of_link
+
+/-- info: 'CertiFri.P3.ByteLinkSoundness.verifyBytes_soundness_of_link_multiArity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.ByteLinkSoundness.verifyBytes_soundness_of_link_multiArity
 
 end CertiFri.Audit128.ByteLink

@@ -18,8 +18,12 @@ This file replaces keyed BLAKE3 by an arbitrary function
   challenger with every keyed BLAKE3 evaluation answered by `G`;
 * `verifyBatchOf sep G init sys batch`: `Stark.verifyBatchTensor` with Plonky3's
   pruned Merkle proofs, against `G`;
-* `verifyBatchOf_keyedDigest`: with `G = keyedDigest`, this is the executable
-  `v6` verifier with `baseHasherSep`, `ext3HasherSep` and `challenger3Sep`.
+* `verifyBatchMultiArityOf sep G init sys batch`: the same for
+  `Stark.verifyBatchTensorMultiArity`, the verifier of the profiles that fold
+  with arities above two;
+* `verifyBatchOf_keyedDigest`, `verifyBatchMultiArityOf_keyedDigest`: with
+  `G = keyedDigest`, these are the executable `v6` verifiers with
+  `baseHasherSep`, `ext3HasherSep` and `challenger3Sep`.
 
 So the executable verifier is the byte-level verifier at one particular
 oracle, and modelling keyed BLAKE3 as a random oracle on keyed inputs is
@@ -70,6 +74,30 @@ def verifyBatchOf (sep : DomainSep) (G : DomainSep.KeyedInput → Digest) (init 
   Stark.verifyBatchTensor (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
     (challengerOf sep G) init sys batch
 
+/-- The multi-arity tensor-batched multi-shard STARK verifier with pruned
+Merkle proofs, with keyed BLAKE3 answered by `G`. -/
+def verifyBatchMultiArityOf (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
+    (init : ChallengerState) (sys : Stark.System Goldilocks Digest)
+    (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) : Bool :=
+  Stark.verifyBatchTensorMultiArity (prunedMmcs (baseHasherOf sep G))
+    (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys batch
+
+/-- The byte-level verifier of batches of at most `S` shards: a batch with more
+headers is rejected before anything is hashed. -/
+def verifyBatchBoundedOf (S : ℕ) (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
+    (init : ChallengerState) (sys : Stark.System Goldilocks Digest)
+    (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) : Bool :=
+  decide (batch.preamble.headers.size ≤ S) && verifyBatchOf sep G init sys batch
+
+/-- The multi-arity byte-level verifier of batches of at most `S` shards. -/
+def verifyBatchMultiArityBoundedOf (S : ℕ) (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
+    (init : ChallengerState) (sys : Stark.System Goldilocks Digest)
+    (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) : Bool :=
+  decide (batch.preamble.headers.size ≤ S) && verifyBatchMultiArityOf sep G init sys batch
+
 theorem merkleHasher_ext {T D : Type} {H₁ H₂ : MerkleHasher T D} (h₁ : H₁.hashRows = H₂.hashRows)
     (h₂ : H₁.compress = H₂.compress) : H₁ = H₂ := by
   cases H₁
@@ -107,6 +135,18 @@ theorem verifyBatchOf_keyedDigest (sep : DomainSep) (init : ChallengerState)
       Stark.verifyBatchTensor (prunedMmcs (baseHasherSep sep)) (prunedMmcs (ext3HasherSep sep))
         (challenger3Sep sep) init sys batch := by
   unfold verifyBatchOf
+  rw [baseHasherOf_keyedDigest, ext3HasherOf_keyedDigest, challengerOf_keyedDigest]
+
+/-- At the oracle `keyedDigest` the multi-arity byte-level verifier is the
+executable multi-arity `v6` verifier. -/
+theorem verifyBatchMultiArityOf_keyedDigest (sep : DomainSep) (init : ChallengerState)
+    (sys : Stark.System Goldilocks Digest)
+    (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) :
+    verifyBatchMultiArityOf sep keyedDigest init sys batch =
+      Stark.verifyBatchTensorMultiArity (prunedMmcs (baseHasherSep sep))
+        (prunedMmcs (ext3HasherSep sep)) (challenger3Sep sep) init sys batch := by
+  unfold verifyBatchMultiArityOf
   rw [baseHasherOf_keyedDigest, ext3HasherOf_keyedDigest, challengerOf_keyedDigest]
 
 /-- A nonempty row of base elements and the same row embedded in the cubic

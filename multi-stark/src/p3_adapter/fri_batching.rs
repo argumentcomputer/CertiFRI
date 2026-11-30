@@ -131,11 +131,7 @@ pub const fn tensor_htensor_within_cap(
 ) -> bool {
     let k_col = tensor_num_challenges(max_width);
     let k_open = tensor_num_challenges(max_openings_per_height);
-    log_max_height <= 32
-        && k_col
-            .saturating_add(k_open)
-            .saturating_add(log_max_height)
-            <= cap_exp
+    log_max_height <= 32 && k_col.saturating_add(k_open).saturating_add(log_max_height) <= cap_exp
 }
 
 /// Expands `challenges` into `len` multilinear tensor weights where index
@@ -1344,7 +1340,12 @@ mod tests {
         assert!(tensor_shape_within_tier2_cap(16384, 64, 20, 32));
         assert!(tensor_shape_within_tier2_cap(1 << 16, 1 << 16, 32, 32));
         // Rejects k_col + k_open = 33 > 32 or H = 33 > 32.
-        assert!(!tensor_shape_within_tier2_cap((1 << 16) + 1, 1 << 16, 20, 32));
+        assert!(!tensor_shape_within_tier2_cap(
+            (1 << 16) + 1,
+            1 << 16,
+            20,
+            32
+        ));
         assert!(!tensor_shape_within_tier2_cap(1, 1, 33, 32));
     }
 
@@ -1413,7 +1414,10 @@ mod tests {
                 .map(|_| CommitPhaseMultiStep {
                     log_arity: 1,
                     sibling_values: vec![],
-                    opening_proof: <ExtensionMmcs<Goldilocks, ExtVal3, SpillableMmcs> as CapValidatingMmcs<ExtVal3>>::empty_multi_proof(),
+                    opening_proof:
+                        <ExtensionMmcs<Goldilocks, ExtVal3, SpillableMmcs> as CapValidatingMmcs<
+                            ExtVal3,
+                        >>::empty_multi_proof(),
                 })
                 .collect(),
         };

@@ -2240,7 +2240,7 @@ theorem johnson_77_256_compact400KB_le {q pow : ℕ} (hq : 58 ≤ q) (hpow : 28 
   have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
   calc (77 : ℝ) ^ 58 * (2 : ℝ) ^ 128
       ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 364) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
-    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 364 * (2 : ℝ) ^ 128) := by ring
+    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 364 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
 
 /-- Query-phase soundness for `FriParams.ultraCompact400KBZk` at the optimal Tier-0
 agreement parameter `θ = 37 / 128` (`lb = 4, q ≥ 55, queryPow ≥ 30`, `128.48` query bits):
@@ -2289,7 +2289,7 @@ theorem johnson_37_128_ultraCompact400KB_le {q pow : ℕ} (hq : 55 ≤ q) (hpow 
   have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
   calc (37 : ℝ) ^ 55 * (2 : ℝ) ^ 128
       ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 287) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
-    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 287 * (2 : ℝ) ^ 128) := by ring
+    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 287 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
 
 /-! ### Master Unconditional Multi-Arity Johnson Profile Schema over `GoldilocksExt3` -/
 

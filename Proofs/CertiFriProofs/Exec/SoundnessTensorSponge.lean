@@ -2447,7 +2447,7 @@ theorem johnson_569_1024_ge_128_pow20_le_three_quarters_128 {q : ℕ} (hq : 128 
     pow_le_pow_of_le_one (by norm_num) (by norm_num) hq
   have h569 : (569 : ℕ) ^ 128 * 4 ≤ 3 * 2 ^ 1172 := by
     have h32 : (569 : ℕ) ^ 32 * 100 ≤ 92 * (2 ^ 146 * 2 ^ 147) := by norm_num
-    rw [← pow_add] at h32
+    rw [← pow_add, show 146 + 147 = 293 by decide] at h32
     have hpow := Nat.pow_le_pow_left h32 4
     have h92 : (92 : ℕ) ^ 4 * 4 ≤ 3 * 100 ^ 4 := by norm_num
     have hmul : (569 : ℕ) ^ 128 * 100 ^ 4 * 4 ≤ 3 * 100 ^ 4 * 2 ^ 1172 := by
@@ -2473,7 +2473,7 @@ theorem johnson_569_1024_ge_128_pow20_le_three_quarters_128 {q : ℕ} (hq : 128 
     have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
     calc (569 : ℝ) ^ 128 * (2 : ℝ) ^ 128
         ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 1172) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
-      _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 1172 * (2 : ℝ) ^ 128) := by ring
+      _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 1172 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
   exact (div_le_div_of_nonneg_right hmono (by positivity)).trans hbase
 
 /-- Shared exact-budget arithmetic core for unconditional Johnson-regime

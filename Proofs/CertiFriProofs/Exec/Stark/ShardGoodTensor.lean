@@ -443,12 +443,6 @@ private theorem check_of_proofT (M : StarkModel F EF K) (sys : System F D)
     v.Check M sys (claimValues (openingClaims sys proof (rep M v.ζ))) :=
   ⟨forgetProofsT proof, h1, h2, h3, h4, h5, h6, hshape, rfl, hc, hz⟩
 
-omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem baseRows_congrSG (M : StarkModel F EF K) {com com' : Compiled.Committed K D}
-    {root : D} (h : com root = com' root) :
-    M.baseRows com root = M.baseRows com' root := by
-  funext dims mi i; unfold StarkModel.baseRows; rw [h]
-
 omit [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 private theorem colPoly_congrSG (M : StarkModel F EF K) (lb : ℕ) (θ : ℝ)
     {com com' : Compiled.Committed K D} {root : D} (h : com root = com' root)
@@ -936,9 +930,9 @@ theorem shard_goodTensor_of_doomedL (M : StarkModel F EF K) (sys : System F D) (
   refine ⟨fun hfail => hgl ?_, fun hbal => ?_⟩
   · rw [e0, e1, hv2, hv3, hva] at hfail
     exact (constraintFail_congrSG
-      (baseRows_congrSG M (hcomOf _ (.inl rfl)).symm)
-      (baseRows_congrSG M (hcomOf _ (.inr (.inl rfl))).symm)
-      fun root hroot => baseRows_congrSG M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
+      (baseRows_congr M (hcomOf _ (.inl rfl)).symm)
+      (baseRows_congr M (hcomOf _ (.inr (.inl rfl))).symm)
+      fun root hroot => baseRows_congr M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
   · rw [e0, e1]
     exact balance_of_sdoomedTensorL hdl hdec' hpre (by omega) hbal
 
@@ -1588,9 +1582,9 @@ theorem shard_goodTensorJ_of_doomedL (M : StarkModel F EF K) (sys : System F D)
   refine hgl ?_
   rw [e0, e1, hv2, hv3, hva] at hfail
   exact (constraintFailJ_congr
-    (baseRows_congrSG M (hcomOf _ (.inl rfl)).symm)
-    (baseRows_congrSG M (hcomOf _ (.inr (.inl rfl))).symm)
-    fun root hroot => baseRows_congrSG M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
+    (baseRows_congr M (hcomOf _ (.inl rfl)).symm)
+    (baseRows_congr M (hcomOf _ (.inr (.inl rfl))).symm)
+    fun root hroot => baseRows_congr M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
 
 end JohnsonShard
 

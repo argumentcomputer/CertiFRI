@@ -611,17 +611,6 @@ private theorem getD_mem_circuits_of_activeT {active : Array Bool}
   rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hlt, Option.getD_some]
   exact Array.getElem_mem hlt
 
-omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem sizes_of_shapeOkT {InputProof CommitProof : Type}
-    {proof : Proof F EF D InputProof CommitProof} (hshape : Stark.shapeOk sys proof = true) :
-    proof.active.size = sys.circuits.size ∧ 0 < (activeIndices proof.active).length ∧
-      proof.intermediateAccumulators.size = (activeIndices proof.active).length := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq] at hshape
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, hact⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, haccs⟩, -⟩, -⟩ := hshape
-  refine ⟨hsize, List.length_pos_iff.mpr fun hnil => ?_, haccs⟩
-  rw [hnil] at hact; cases hact
-
 omit [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 theorem toModel_residualT (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
     {com com' : Compiled.Committed K D} {InputProof CommitProof : Type}
@@ -640,7 +629,7 @@ theorem toModel_residualT (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 
       M.ext.toModel β + (fpPoly it.2).eval (M.ext.toModel γ) ≠ 0) :
     M.ext.toModel (Stark.residual proof) =
       lookupSum (M.ext.toModel β) (M.ext.toModel γ) (headerItems M sys θ com' hdr) := by
-  obtain ⟨hsize, hact, haccs⟩ := sizes_of_shapeOkT sys hshape
+  obtain ⟨hsize, hact, haccs⟩ := sizes_of_shapeOk hshape
   obtain ⟨act, stage1, logs, claims⟩ := hdr
   dsimp only at hactive hstage1 hlogs hclaims hfail
   subst hactive hstage1 hlogs

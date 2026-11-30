@@ -451,6 +451,27 @@ theorem fractionLE_lookupGammaFailJ_bounds [Fintype K] {L : ℕ} {B : Bounds}
   fractionLE_lookupGammaFailJ hθ0 hθ1 hgap hL hh (fun s => length_itemsJ_le hpre hhdr hp s)
     (fun s => length_args_itemsJ_le hpre hhdr hp s) b
 
+/-- The lookup event at `β` only reads the committed rows under the commitments
+to the main traces and to the fixed traces. -/
+theorem lookupBetaFailJ_congr {com com' : Compiled.Committed K D} {pre : BatchPreamble F D}
+    {hdr : ShardHeader F D} {p : ℕ × ℕ} {b : K}
+    (h1 : com hdr.stage1Commit = com' hdr.stage1Commit)
+    (h3 : ∀ root, sys.preprocessedCommit = some root → com root = com' root) :
+    LookupBetaFailJ M sys θ com pre hdr p b ↔ LookupBetaFailJ M sys θ com' pre hdr p b := by
+  unfold LookupBetaFailJ
+  exact exists_congr fun _ => and_congr_left' (inBall1_congr h1 h3)
+
+/-- The lookup event at `γ` only reads the committed rows under the commitments
+to the main traces and to the fixed traces. -/
+theorem lookupGammaFailJ_congr {com com' : Compiled.Committed K D} {pre : BatchPreamble F D}
+    {hdr : ShardHeader F D} {p : ℕ × ℕ} {b c : K}
+    (h1 : com hdr.stage1Commit = com' hdr.stage1Commit)
+    (h3 : ∀ root, sys.preprocessedCommit = some root → com root = com' root) :
+    LookupGammaFailJ M sys θ com pre hdr p b c ↔
+      LookupGammaFailJ M sys θ com' pre hdr p b c := by
+  unfold LookupGammaFailJ
+  exact exists_congr fun _ => and_congr_left' (inBall1_congr h1 h3)
+
 end Challenges
 
 /-! ## One witness for constraints and balance -/

@@ -231,7 +231,7 @@ omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq E
 /-- What the shape check says about the sizes: the bitmap has one bit per
 circuit, some circuit is active, and there is one lookup sum per active
 circuit. -/
-private theorem sizes_of_shapeOk {InputProof CommitProof : Type}
+theorem sizes_of_shapeOk {InputProof CommitProof : Type}
     {proof : Proof F EF D InputProof CommitProof} (hshape : Stark.shapeOk sys proof = true) :
     proof.active.size = sys.circuits.size ∧ 0 < (activeIndices proof.active).length ∧
       proof.intermediateAccumulators.size = (activeIndices proof.active).length := by
@@ -241,6 +241,20 @@ private theorem sizes_of_shapeOk {InputProof CommitProof : Type}
   refine ⟨hsize, List.length_pos_iff.mpr fun hnil => ?_, haccs⟩
   rw [hnil] at hact
   cases hact
+
+omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- For a system of one circuit, a proof that passes the shape check has that circuit as its
+only active circuit. -/
+theorem activeIndices_eq_of_shapeOk {InputProof CommitProof : Type}
+    {proof : Proof F EF D InputProof CommitProof} (hone : sys.circuits.size = 1)
+    (hshape : Stark.shapeOk sys proof = true) : activeIndices proof.active = [0] := by
+  obtain ⟨hsize, hpos, -⟩ := sizes_of_shapeOk hshape
+  unfold activeIndices at hpos ⊢
+  rw [hsize, hone] at hpos ⊢
+  simp only [List.range_one, List.filter_cons, List.filter_nil] at hpos ⊢
+  split at hpos
+  · next h => simp [h]
+  · simp at hpos
 
 omit [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- **The residual of a shard is the lookup sum of its messages.** Take a proof

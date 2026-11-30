@@ -118,18 +118,6 @@ info: 'CertiFri.P3.GoldilocksExt3.prob_not_goodLogTensorMultiSpongeJBL_ultraComp
 #print axioms CertiFri.Exec.Stark.lookupGammaFailJ_congr
 
 /--
-info: 'CertiFri.Exec.Stark.shard_goodTensorMultiSpongeJBL_of_derive_verify' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in
-#print axioms CertiFri.Exec.Stark.shard_goodTensorMultiSpongeJBL_of_derive_verify
-
-/-- info: 'CertiFri.Exec.Stark.shard_goodTensorMultiPrunedSpongeJBL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Exec.Stark.shard_goodTensorMultiPrunedSpongeJBL
-
-/--
 info: 'CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJBL_good' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
@@ -144,18 +132,6 @@ info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL'
 -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL
-
-/--
-info: 'CertiFri.Exec.Stark.shard_goodTensorSpongeJBL_of_derive_verify' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in
-#print axioms CertiFri.Exec.Stark.shard_goodTensorSpongeJBL_of_derive_verify
-
-/-- info: 'CertiFri.Exec.Stark.shard_goodTensorPrunedSpongeJBL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Exec.Stark.shard_goodTensorPrunedSpongeJBL
 
 /-- info: 'CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJBL_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -184,5 +160,25 @@ info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpo
 -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk
+
+/-- info: 'CertiFri.Exec.Stark.not_lookupFailJ_of_shardTranscript' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.not_lookupFailJ_of_shardTranscript
+
+/-- info: 'CertiFri.Exec.Stark.exists_balanced_of_batchChecks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.exists_balanced_of_batchChecks
+
+/--
+info: 'CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJ_good' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJ_good
+
+/-- info: 'CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJ_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJ_good
 
 end CertiFri.Audit128

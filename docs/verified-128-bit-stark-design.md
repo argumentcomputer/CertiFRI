@@ -39,6 +39,14 @@ rest is checkers, restated theorems and plumbing.
 | Endpoint 1 balanced | `(lb 4, q 58, pow 28)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 8` | unique decoding only |
 | Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape; hiding shape at the state-function level only (G5) | unique decoding only |
 
+With stage-1 pinning (`verifyBatchPinned`, Design C below) all three get
+Johnson-regime lookup balance jointly with the constraints, for any number of
+circuits and shards: the first with the binary pinned verifier at `L = 5`,
+the two Endpoint 1 profiles with the variable-arity pinned verifier at
+`L = 8` and `L = 10` (non-hiding shape), each under its size hypotheses (G2,
+including the pinning bound). The byte-level link from the pinned
+wire format is not proved.
+
 Lookup balance matters most where the Johnson regime is most needed: IxVM's
 memory and cross-circuit calls are LogUp messages, so constraint satisfaction
 alone says nothing about a multi-circuit, multi-shard execution.
@@ -254,33 +262,51 @@ of its transcript (`Exec/Stark/PinnedLink.lean`,
   pair is in its Johnson ball, satisfies every constraint, takes the pinned
   values (`SelPinned`), and the messages of the whole batch are balanced.
 
-The probability bound for the pinned verifier, binary arity, is proved
-(`Exec/Stark/StatePinned.lean`, `Exec/Stark/ShardGoodPinned.lean`,
-`Exec/Stark/SoundnessPinnedSponge.lean`, `P3/GoldilocksExt3JohnsonPinned.lean`;
-details in `docs/multi-circuit-johnson-balance.md` §7):
+The probability bound for the pinned verifier is proved for both arities, one
+proof with the arity as a parameter (`Exec/Stark/StatePinned.lean`,
+`Exec/Stark/ShardGoodPinned.lean`, `Exec/Stark/StatePinnedMulti.lean`,
+`Exec/Stark/SoundnessPinnedSponge.lean`,
+`Exec/Stark/SoundnessPinnedSpongeMulti.lean`,
+`Exec/Stark/SoundnessPinnedBatch.lean`, `P3/GoldilocksExt3JohnsonPinned.lean`,
+`P3/GoldilocksExt3JohnsonPinnedMulti.lean`; details in
+`docs/multi-circuit-johnson-balance.md` §7):
 
-- `soundness_verifyBatchPinnedPrunedSpongeJ`: for `verifyBatchTensorPinned`
-  with pruned paths over the incremental sponge, any number of circuits and
-  shards, the probability of acceptance within the bounds while no choice of
-  one Johnson-ball tuple per pair, satisfying every constraint and taking at
-  `z₀` the values the verifier absorbed, has balanced messages over the whole
-  batch is at most `N'·εmax + 3N'²/(2|D|)`, for `εmax` above the round errors
-  `roundErrP` (`z₀`: `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`;
-  `β`, `γ`: the unique-decoding lookup errors; `α`, `ζ`: as in the Johnson
-  theorem; opening rounds: an `RbrSound` bound at `starkShapePinned`).
-- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569` over `GoldilocksExt3`
-  (`logBlowup = 2`, `128 ≤ numQueries`, `queryPowBits = 20`, `θ = 569/1024`,
-  `L = 5`), per-query error `(3/4)/2^128`, under `hC`, `hZ`, the
-  unique-decoding `hβ`, `hγ` and the pinning bound
+- `soundness_verifyBatchPinnedPrunedSpongeJ multiArity`: for
+  `verifyBatchPinned multiArity` (`verifyBatchTensorPinned`, binary;
+  `verifyBatchTensorMultiArityPinned`, variable arity) with pruned paths over
+  the incremental sponge, any number of circuits and shards, the probability
+  of acceptance within the bounds while no choice of one Johnson-ball tuple per
+  pair, satisfying every constraint and taking at `z₀` the values the verifier
+  absorbed, has balanced messages over the whole batch is at most
+  `N'·εmax + 3N'²/(2|D|)`, for `εmax` above the round errors `roundErrP`
+  (`z₀`: `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`; `β`, `γ`: the
+  unique-decoding lookup errors; `α`, `ζ`: as in the Johnson theorem; opening
+  rounds: an `RbrSound` bound at `starkShapePinned`, binary, or multi-arity
+  with the schedule `scheduleOfShape` of the pinned shape and
+  `0 < maxLogArity`: `PinnedPcsRbr multiArity`). Per arity:
+  `soundness_verifyBatchTensorPinnedPrunedSpongeJ`,
+  `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ`.
+- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569` (binary) over
+  `GoldilocksExt3` (`logBlowup = 2`, `128 ≤ numQueries`, `queryPowBits = 20`,
+  `θ = 569/1024`, `L = 5`), per-query error `(3/4)/2^128`, under `hC`, `hZ`,
+  the unique-decoding `hβ`, `hγ` and the pinning bound
   `4·2^128·(B.shards·circuits·10·2^maxLogDegree) ≤ 3p³`; its 32-byte-digest
   form `_digest32` (`≤ N'/2^128` for `6N' ≤ 2^128`) and the `Bool`-check
   forms `_checked`, `_digest32_checked` (`System.admissible`,
   `Admissible.numericOk`, `Admissible.pinningOk`, `Admissible.mainWidthOk`).
+- `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced`
+  (`θ = 77/256`, `L = 8`, pinning bound with `C(8,2) = 28`) and
+  `_ultraCompact400KBZk` (`θ = 37/128`, `L = 10`, `C(10,2) = 45`), variable
+  arity, over `GoldilocksExt3` at the Endpoint 1 FRI parameters
+  (`sys.fri = FriParams.compact400KBBalanced` or `.ultraCompact400KBZk`),
+  per-query error `(3/4)/2^128`, each with `_digest32`, `_checked` and
+  `_digest32_checked`. The zero-knowledge profile's parameters are applied to
+  the non-hiding proof shape only.
 
-Not proved: the same bound for the multi-arity pinned verifier
-(`verifyBatchTensorMultiArityPinned`); the byte-level link from
-`Profile.verifyBytesPinned`; integer balance (weight bound, as without
-pinning); the hiding proof shape. For
+Not proved: a variable-arity pinned instance at the `v6` parameters (no
+multi-arity Johnson PCS bound exists at `logBlowup = 2`, `θ = 569/1024`); the
+byte-level link from `Profile.verifyBytesPinned`; integer balance (weight
+bound, as without pinning); the hiding proof shape. For
 the unchanged protocol `Exec/Stark/JohnsonPinning.lean` proves the `L ^ P` union bound over
 selections (`fractionLE_selBetaFail`, `fractionLE_selGammaFail`,
 `balanced_of_sel_johnson`), and `Exec/Stark/JohnsonLookupsBatch.lean` lifts it

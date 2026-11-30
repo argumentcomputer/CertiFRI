@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Stark.JohnsonPinning
+import CertiFriProofs.Exec.Stark.JohnsonLookupsBatch
 
 /-!
 # Axiom audit of the pinning lemma and of the lookup rounds over selections
@@ -7,7 +8,9 @@ Pins (via `#guard_msgs` on `#print axioms`) the axioms of the pinning lemma
 for a set of tuples and for the stage-1 balls of a batch, of the pinned and
 the unpinned lookup rounds over selections of one stage-1 tuple per pair
 (shard, circuit), and of the joint-witness theorems across circuits and shards
-(`Exec/Stark/JohnsonPinning.lean`): the standard axioms only.
+(`Exec/Stark/JohnsonPinning.lean`), and of the soundness theorems of the batch
+verifiers with the lookup rounds over selections
+(`Exec/Stark/JohnsonLookupsBatch.lean`): the standard axioms only.
 -/
 
 namespace CertiFri.Audit128
@@ -111,5 +114,66 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.Exec.Stark.balanced_of_sel_johnson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.balanced_of_sel_johnson
+
+
+/-- info: 'CertiFri.Exec.Stark.fractionLE_selLookupDoomedJ' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_selLookupDoomedJ
+
+/-- info: 'CertiFri.Exec.Stark.fractionLE_sdoomedTensorJBS' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_sdoomedTensorJBS
+
+/-- info: 'CertiFri.Exec.Stark.fractionLE_sdoomedTensorMultiJBS' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_sdoomedTensorMultiJBS
+
+/-- info: 'CertiFri.Exec.Stark.prob_not_goodLogTensorSpongeJBS_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.prob_not_goodLogTensorSpongeJBS_le
+
+/-- info: 'CertiFri.Exec.Stark.prob_not_goodLogTensorMultiSpongeJBS_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.prob_not_goodLogTensorMultiSpongeJBS_le
+
+/-- info: 'CertiFri.Exec.Stark.not_selFailJ_of_shardTranscript' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.not_selFailJ_of_shardTranscript
+
+/-- info: 'CertiFri.Exec.Stark.exists_balanced_of_batchChecksS' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.exists_balanced_of_batchChecksS
+
+/-- info: 'CertiFri.Exec.Stark.not_batchViolatesBalancedSelJ_of_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.not_batchViolatesBalancedSelJ_of_facts
+
+/-- info: 'CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJBS_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJBS_good
+
+/--
+info: 'CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJBS_good' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJBS_good
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBS' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBS
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBS' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBS
 
 end CertiFri.Audit128

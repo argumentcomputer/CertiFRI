@@ -235,7 +235,11 @@ opens the stage-1 matrices at `z₀` and the Johnson constraint events restated
 over the ball members consistent with those claims; neither is written. For
 the unchanged protocol the same file proves the `L ^ P` union bound over
 selections (`fractionLE_selBetaFail`, `fractionLE_selGammaFail`,
-`balanced_of_sel_johnson`), useful only for a handful of pairs.
+`balanced_of_sel_johnson`), and `Exec/Stark/JohnsonLookupsBatch.lean` lifts it
+to the batch verifiers for any number of circuits and shards
+(`soundness_verifyBatchTensor{,MultiArity}PrunedSpongeJBS`, lookup rounds
+`L ^ (B.shards · circuits)` times the unique-decoding errors), useful only for a
+handful of pairs.
 
 Recommendation: A for the multi-circuit profiles now; B for Endpoint 1. C is
 the only route found to 128-bit cross-shard balance at 128 queries.

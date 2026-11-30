@@ -161,6 +161,7 @@ import CertiFriProofs.Theory.Stark.FixedTable
 import CertiFriProofs.Theory.Stark.LookupRoles
 import CertiFriProofs.Theory.Stark.SweepNodes
 import CertiFriProofs.Exec.Stark.JohnsonLookups
+import CertiFriProofs.Exec.Stark.JohnsonLookupsBatch
 import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 import CertiFriProofs.Exec.Stark.JohnsonPinning
 import CertiFriProofs.Exec.Stark.LookupsGeneral

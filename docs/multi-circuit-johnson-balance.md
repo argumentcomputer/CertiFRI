@@ -98,8 +98,9 @@ of `w` (`θ = 0.5557`). Asymmetric splits trade agreements:
 With `m` codewords at common agreement `a`, the agreement sets are pairwise
 `ρ`-intersecting, and the Cauchy–Schwarz (Johnson) argument on the
 indicator sum gives `m ≤ (a − ρ)/(a² − ρ)`: `m ≤ 5` at `a = θ`, `m ≤ 2` at
-`a = 5/8`. Three codewords force `a ≤ (1 + 3ρ)/3 = 7/12` when the pairwise
-intersections are disjoint.
+`a = 5/8`. Three codewords force `a ≤ (1 + 3ρ)/3 = 7/12` by inclusion–exclusion
+(`3a − 3ρ ≤ 1`), so a three-way choice costs `2^20 · (12/7)^128 = 2^119.5` per
+shard for `log₂ 3` bits: worse per bit than two-way choices at `5/8`.
 
 ## 3. Passing the query phase with a chosen codeword
 
@@ -239,6 +240,16 @@ The rounds of the variant (state function `PinnedDoomed`, challenges `z₀`,
 For the protocol as it stands, the same file proves the honest union bound:
 `fractionLE_selBetaFail{,_bounds}`, `fractionLE_selGammaFail{,_bounds}`
 (factor `L^P`, `P ≤ B.shards · circuits`) and `balanced_of_sel_johnson`.
+`Exec/Stark/JohnsonLookupsBatch.lean` carries it to the executable verifiers:
+`soundness_verifyBatchTensorPrunedSpongeJBS` and
+`soundness_verifyBatchTensorMultiArityPrunedSpongeJBS` bound, for any number
+of circuits and shards, the probability that the pruned tensor batch verifier
+accepts while no choice of one Johnson-ball tuple per pair is both
+constraint-satisfying and balanced over the whole batch, by
+`N · εmax + 3N²/(2|D|)` with `εmax` above `roundErrJBS` (lookup rounds
+`L^(B.shards · circuits)` times the unique-decoding errors). This generalises
+the one-circuit, one-shard theorem of design B; it is a 128-bit statement only
+for a handful of pairs (one shard with a few circuits).
 
 With the shipped numbers (`L = 5`, `2^k ≤ 2^32`, `P ≤ 2^24` pairs), the `z₀`
 round costs `2^24 · 10 · 2^32 / 2^192 ≈ 2^-132.7`, and `β, γ` cost the
@@ -261,10 +272,5 @@ unique-decoding errors.
 * **The tensor cap.** One more opening point on the stage-1 matrices raises
   `maxOpeningsPerHeight`, so `kOpen` may grow by one; whether IxVM's shapes
   stay inside `kCol + kOpen ≤ 32` is unchecked.
-* **The end-to-end theorem for the unpinned protocol** with the `L^P` factor,
-  against `verifyBatchTensor`: the state function over selections, the
-  multi-shard glue from the per-shard transcripts and the verifier's
-  `foldl` over residuals. The abstract rounds and the deterministic core are
-  proved; the plumbing is not.
 * **A per-shard factor `L` instead of `L^circuits`** needs a joint ball across
   the circuits of a shard, from a PCS statement on the lifted domain.

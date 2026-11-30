@@ -893,7 +893,7 @@ theorem queryBound_shardCompTensorPruned
 
 omit [FieldOps EF] [ExtensionOps F EF] [Field K] [DecidableEq K] [DecidableEq D] [Inhabited D]
   [DecidableEq F] [DecidableEq EF] in
-private lemma withPaths_friShapeOk (params : FriParams) (shape : ClaimShape)
+lemma withPaths_friShapeOk (params : FriParams) (shape : ClaimShape)
     (commitments : Array D) (points values : Array EF)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D))
     (inPaths comPaths : Array (Array (List D))) :
@@ -918,7 +918,7 @@ private lemma withPaths_friShapeOk (params : FriParams) (shape : ClaimShape)
   cases pproof.openingProof.inputOpenings[b]? <;> rfl
 
 omit [Field K] [DecidableEq K] [DecidableEq D] [Inhabited D] [DecidableEq F] [DecidableEq EF] in
-private lemma withPaths_queryResultTensor (params : FriParams) (shape : ClaimShape)
+lemma withPaths_queryResultTensor (params : FriParams) (shape : ClaimShape)
     (points values : Array EF) (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D))
     (inPaths comPaths : Array (Array (List D))) (ch : TensorChallenges EF) (t : ℕ) :
     queryResultTensor (F := F) params shape points values
@@ -942,7 +942,7 @@ private lemma withPaths_queryResultTensor (params : FriParams) (shape : ClaimSha
   rw [hqr, hsib]
   rfl
 
-private lemma mapM_id_eq_some_of_forall {α : Type*} (l : List (Option α)) (r : List α)
+lemma mapM_id_eq_some_of_forall {α : Type*} (l : List (Option α)) (r : List α)
     (hlen : l.length = r.length)
     (h : ∀ i (hi : i < r.length), l[i]'(hlen ▸ hi) = some r[i]) :
     l.mapM id = some r := by
@@ -985,7 +985,7 @@ private lemma withPaths_nextMsgTensor (pproof : Proof F EF D (PrunedPaths D) (Pr
           | succ j => rfl
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-private theorem unprune_verifyWithTensor_pruned
+theorem unprune_verifyWithTensor_pruned
     (f : ∀ x, STAns F EF D K fslots slots width x)
     (params : FriParams) (shape : ClaimShape)
     (htwo : logMaxHeight params.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))

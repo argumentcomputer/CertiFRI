@@ -353,7 +353,7 @@ theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
     exact Nat.zero_le _
 
 omit [FieldOps F] [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] in
-private theorem length_starkShape_leS (sys : System F D) (d : ℕ) (active : Array Bool)
+theorem length_starkShape_leS (sys : System F D) (d : ℕ) (active : Array Bool)
     (logDegrees : Array ℕ) : (starkShape sys d active logDegrees).length ≤ 4 := by
   unfold starkShape
   cases sys.preprocessedCommit <;> exact Nat.le_of_ble_eq_true rfl

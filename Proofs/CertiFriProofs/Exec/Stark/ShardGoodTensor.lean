@@ -25,24 +25,24 @@ section BuildTensor
 
 variable {Msg Msg' : Type} {C : ℕ → Type}
 
-private def mkTT (m : ℕ → Msg) (c : ∀ j, C j) : (i : ℕ) → Transcript Msg C i
+def mkTT (m : ℕ → Msg) (c : ∀ j, C j) : (i : ℕ) → Transcript Msg C i
   | 0 => .nil
   | i + 1 => (mkTT m c i).snoc (m i) (c i)
 
-private theorem msgs_mkTT (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
+theorem msgs_mkTT (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
     (mkTT m c i).msgs = (List.range i).map m := by
   induction i with
   | zero => rfl
   | succ i ih =>
     rw [mkTT, Transcript.msgs_snoc, ih, List.range_succ, List.map_append, List.map_singleton]
 
-private theorem mapIdx_mkTT (g : ℕ → Msg → Msg') (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
+theorem mapIdx_mkTT (g : ℕ → Msg → Msg') (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
     (mkTT m c i).mapIdx g = mkTT (fun j => g j (m j)) c i := by
   induction i with
   | zero => rfl
   | succ i ih => rw [mkTT, Transcript.mapIdx_snoc, ih, mkTT]
 
-private theorem msgAt_mkTT (m : ℕ → Msg) (c : ∀ j, C j) (i j : ℕ) :
+theorem msgAt_mkTT (m : ℕ → Msg) (c : ∀ j, C j) (i j : ℕ) :
     Compiled.msgAt (mkTT m c (i + 1)) j = m (min j i) := by
   rw [mkTT, Compiled.msgAt, msgs_mkTT, List.getD_eq_getElem?_getD, List.getElem?_map]
   rcases Nat.lt_or_ge j i with h | h
@@ -64,14 +64,14 @@ private theorem mentions_of_supports_mkTT {X' : Type} {Y' : X' → Type}
       have hlast := List.getElem?_concat_length (l := (mkTT m c j).msgs) (a := m j)
       rwa [Transcript.length_msgs] at hlast
 
-private theorem fsTranscript_eq_mkTT {X' : Type} {Y' : X' → Type}
+theorem fsTranscript_eq_mkTT {X' : Type} {Y' : X' → Type}
     (f : ∀ x : FSQuery Msg C X', FSAnswer C Y' x) (ms : ℕ → Msg) (i : ℕ) :
     fsTranscript f ms i = mkTT ms (answer f ms) i := by
   induction i with
   | zero => rfl
   | succ i ih => exact congrArg (fun t => t.snoc (ms i) (answer f ms i)) ih
 
-private theorem chalsOf_mkTT {U : Type} (m : ℕ → Msg) (c : ℕ → U) (i : ℕ) :
+theorem chalsOf_mkTT {U : Type} (m : ℕ → Msg) (c : ℕ → U) (i : ℕ) :
     chalsOf (mkTT (C := fun _ => U) m c i) = (List.range i).map c := by
   induction i with
   | zero => rfl
@@ -80,13 +80,13 @@ private theorem chalsOf_mkTT {U : Type} (m : ℕ → Msg) (c : ℕ → U) (i : �
 
 variable {K : Type} [Field K] {nc : ℕ → ℕ} {S : LdtInstance K} {W M q : ℕ}
 
-private theorem claimsOf_mkTT (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i : ℕ) :
+theorem claimsOf_mkTT (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i : ℕ) :
     claimsOf (mkTT m c (i + 1)) = (m 0).claims := by
   induction i with
   | zero => rfl
   | succ i ih => exact ih
 
-private theorem wordsOf_mkTT (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k : ℕ) :
+theorem wordsOf_mkTT (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k : ℕ) :
     wordsOf (mkTT m c i) k = if k + 1 < i then (m (k + 1)).word else 0 := by
   induction i with
   | zero => rfl
@@ -102,13 +102,13 @@ private theorem wordsOf_mkTT (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k
         · rw [ite_eq_left hlt, ite_eq_left (Nat.lt_succ_of_lt hlt)]
         · rw [ite_eq_right hlt, ite_eq_right (by omega)]
 
-private theorem tensorOf_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W M q j) (i : ℕ) :
+theorem tensorOf_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W M q j) (i : ℕ) :
     tensorOf (mkTT m c (i + 1)) = (c 0).tensor := by
   induction i with
   | zero => rfl
   | succ i ih => exact ih
 
-private theorem betasOfTensor_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W M q j) (i k : ℕ) :
+theorem betasOfTensor_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W M q j) (i k : ℕ) :
     betasOfTensor (mkTT m c i) k = if k + 1 < i then (c (k + 1)).field else 0 := by
   induction i with
   | zero => rfl
@@ -124,10 +124,10 @@ private theorem betasOfTensor_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W 
         · rw [ite_eq_left hlt, ite_eq_left (Nat.lt_succ_of_lt hlt)]
         · rw [ite_eq_right hlt, ite_eq_right (by omega)]
 
-private theorem queriesOfTensor_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W M q j) (i : ℕ) :
+theorem queriesOfTensor_mkTT (m : ℕ → Msg) (c : ∀ j, ChalTensor S W M q j) (i : ℕ) :
     queriesOfTensor (mkTT m c (i + 1)) = (c i).points := rfl
 
-private theorem acceptsTensor_mkTT_congr [DecidableEq K]
+theorem acceptsTensor_mkTT_congr [DecidableEq K]
     {coord : ∀ j, Fin (nc j) → Fin M × Fin W} {m m' : ℕ → PcsRbr.Msg K nc}
     {c : ∀ j, ChalTensor S W M q j} {i : ℕ} {s : K} (h0 : (m' 0).claims = (m 0).claims)
     (hw : ∀ k < i, (m' (k + 1)).word = (m (k + 1)).word)
@@ -160,7 +160,7 @@ variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionO
 section ReadingTensor
 
 omit [DecidableEq K] in
-private theorem tLastField_fsTranscriptA {Msg X' : Type} {Y' : X' → Type}
+theorem tLastField_fsTranscriptA {Msg X' : Type} {Y' : X' → Type}
     (f : ∀ x : FSQuery Msg (UTensorChal K fslots slots width) X',
       FSAnswer (UTensorChal K fslots slots width) Y' x)
     (next : ∀ i, Transcript Msg (UTensorChal K fslots slots width) i → Msg) (j : ℕ) :
@@ -187,12 +187,12 @@ private theorem comAt_interpTensor {i j : ℕ} (hj : j < i) (hr : j < r) :
   rw [comAt, getElem?_msgs_mapIdx_mkTT _ _ _ hj, interpTensor, ite_eq_left hr]; rfl
 
 omit [DecidableEq K] in
-private theorem tAnsAt_chalsOf_mkTT {Msg : Type} (m : ℕ → Msg) {i j : ℕ} (hj : j < i) :
+theorem tAnsAt_chalsOf_mkTT {Msg : Type} (m : ℕ → Msg) {i j : ℕ} (hj : j < i) :
     tAnsAt (chalsOf (mkTT (C := UTensorChal K fslots slots width) m c i)) j = c j := by
   rw [chalsOf_mkTT, tAnsAt, List.getElem?_map, List.getElem?_range hj]; rfl
 
 omit [DecidableEq K] in
-private theorem tAnsAt_chalsOf_fsTranscriptA {Msg X' : Type} {Y' : X' → Type}
+theorem tAnsAt_chalsOf_fsTranscriptA {Msg X' : Type} {Y' : X' → Type}
     (f : ∀ x : FSQuery Msg (UTensorChal K fslots slots width) X',
       FSAnswer (UTensorChal K fslots slots width) Y' x)
     (next : ∀ i, Transcript Msg (UTensorChal K fslots slots width) i → Msg) {i j : ℕ} (hj : j < i) :
@@ -202,7 +202,7 @@ private theorem tAnsAt_chalsOf_fsTranscriptA {Msg X' : Type} {Y' : X' → Type}
   exact tAnsAt_chalsOf_mkTT _ _ hj
 
 omit [Field K] [DecidableEq K] in
-private theorem tBits_eq_zero (u : UTensorAns K fslots slots width) (k : ℕ) {b : ℕ} (hb : b = 0) :
+theorem tBits_eq_zero (u : UTensorAns K fslots slots width) (k : ℕ) {b : ℕ} (hb : b = 0) :
     u.bits k b = 0 := by
   subst hb; exact Nat.lt_one_iff.mp (u.bits_lt k 0)
 
@@ -243,27 +243,27 @@ variable {InputProof CommitProof : Type}
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_of_baseT {mid : RawMsg F EF D}
+theorem digestsIn_of_baseT {mid : RawMsg F EF D}
     (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a) : digestsIn mid = [] := by
   rw [digestsIn, List.filterMap_eq_nil_iff]
   intro o ho; obtain ⟨a, rfl⟩ := hmid o ho; rfl
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem extsOf_of_baseT {mid : RawMsg F EF D}
+theorem extsOf_of_baseT {mid : RawMsg F EF D}
     (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a) : extsOf mid = [] := by
   rw [extsOf, List.filterMap_eq_nil_iff]
   intro o ho; obtain ⟨a, rfl⟩ := hmid o ho; rfl
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem extsOf_map_extT (l : List EF) :
+theorem extsOf_map_extT (l : List EF) :
     extsOf (l.map (Observation.ext (F := F) (D := D))) = l := by
   simp [extsOf, List.filterMap_map]
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_secondT (γ : EF) {mid : RawMsg F EF D}
+theorem digestsIn_secondT (γ : EF) {mid : RawMsg F EF D}
     (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a) (proof : Proof F EF D InputProof CommitProof) :
     digestsIn (.ext γ :: (mid ++ secondMessage proof)) = [proof.stage2Commit] := by
   have h := digestsIn_of_baseT hmid
@@ -272,7 +272,7 @@ private theorem digestsIn_secondT (γ : EF) {mid : RawMsg F EF D}
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem extsOf_secondT (γ : EF) {mid : RawMsg F EF D}
+theorem extsOf_secondT (γ : EF) {mid : RawMsg F EF D}
     (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a) (proof : Proof F EF D InputProof CommitProof) :
     extsOf (.ext γ :: (mid ++ secondMessage proof)) =
       γ :: proof.intermediateAccumulators.toList := by
@@ -285,7 +285,7 @@ variable (params : FriParams) (shape : ClaimShape) (commitments : Array D)
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messages_succ_of_ltT {i : ℕ} (hi : i < numRounds params shape) :
+theorem messages_succ_of_ltT {i : ℕ} (hi : i < numRounds params shape) :
     messages params shape commitments points values proof (i + 1) =
       .digest (proof.commitPhaseCommits.getD i default) ::
         (if params.commitPowBits = 0 then []
@@ -295,7 +295,7 @@ private theorem messages_succ_of_ltT {i : ℕ} (hi : i < numRounds params shape)
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messages_of_gtT {j : ℕ} (hj : numRounds params shape < j) :
+theorem messages_of_gtT {j : ℕ} (hj : numRounds params shape < j) :
     messages params shape commitments points values proof j =
       finalMessage (numRounds params shape) proof.finalPoly ++
         (if params.queryPowBits = 0 then [] else [.base proof.queryPowWitness]) := by
@@ -303,7 +303,7 @@ private theorem messages_of_gtT {j : ℕ} (hj : numRounds params shape < j) :
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messages_succ_congrT (commitments' : Array D) (points' values' : Array EF)
+theorem messages_succ_congrT (commitments' : Array D) (points' values' : Array EF)
     (j : ℕ) :
     messages params shape commitments points values proof (j + 1) =
       messages params shape commitments' points' values' proof (j + 1) := by
@@ -311,7 +311,7 @@ private theorem messages_succ_congrT (commitments' : Array D) (points' values' :
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messages_minT (j : ℕ) :
+theorem messages_minT (j : ℕ) :
     messages params shape commitments points values proof (min j (numRounds params shape + 1)) =
       messages params shape commitments points values proof j := by
   rcases Nat.lt_or_ge (numRounds params shape + 1) j with h | h
@@ -489,7 +489,7 @@ private theorem constraintFail_congrSG {M : StarkModel F EF K} {sys : System F D
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem mem_commitmentsT {sys : System F D} {v : ShardView F EF D K} {root : D}
+theorem mem_commitmentsT {sys : System F D} {v : ShardView F EF D K} {root : D}
     (hroot : root ∈ (v.commitments sys).toList) :
     root = v.hdr.stage1Commit ∨ root = v.stage2 ∨ root = v.quot ∨
       sys.preprocessedCommit = some root := by
@@ -511,7 +511,7 @@ private theorem mem_commitmentsT {sys : System F D} {v : ShardView F EF D K} {ro
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq F] [DecidableEq EF] in
-private theorem comOf_eqT {sys : System F D} {msgs : List (IMsg F EF D K)}
+theorem comOf_eqT {sys : System F D} {msgs : List (IMsg F EF D K)}
     {v : ShardView F EF D K} {c : Compiled.Committed K D}
     (h0 : ∀ root, root = v.hdr.stage1Commit ∨ sys.preprocessedCommit = some root →
       comAt msgs 0 root = c root)
@@ -554,7 +554,7 @@ private theorem commitments_openingClaimsT {sys : System F D}
   cases sys.preprocessedCommit <;> simp
 
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem baseRows_of_opensT (M : StarkModel F EF K) {Mq : Type} {Cq : ℕ → Type}
+theorem baseRows_of_opensT (M : StarkModel F EF K) {Mq : Type} {Cq : ℕ → Type}
     [DecidableEq (FSQuery Mq Cq (HashQuery K D))]
     {l l₁ : Log (MerkleAnswer Mq Cq K D)} (hl₁ : l₁ <+: l)
     (hl : ¬ LogCollision hashObs l) {com : Compiled.Committed K D} {root : D}

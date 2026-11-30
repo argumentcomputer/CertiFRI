@@ -136,4 +136,5 @@ import CertiFriProofs.Theory.Zk.SaltedMerkle
 import CertiFriProofs.Exec.Zk.V6ZkHvzk
 import CertiFriProofs.Exec.Zk.VerifierZk
 import CertiFriProofs.Exec.Zk.Stark.Link
+import CertiFriProofs.Exec.Zk.Stark.Soundness
 import CertiFriProofs.Audit128

@@ -71,7 +71,8 @@ What this module proves over `GoldilocksExt3` (`Fp3Model`, `p^3 ≈ 2^192`) and
      bounds under 64-byte `Digest64`.
 
 4. **Checked predicates & constructive negative controls for all 4 `v6-zk` guardrails:**
-   * Trap 1: `N ≥ next_pow2(2Q + 2D)` (`minZkLogDegree`),
+   * Trap 1: `N ≥ next_pow2(Q · 2 ^ max(a, 1) + 2D)` for folding arity `2 ^ a`
+     (`minZkLogDegree`, the floor of `min_zk_log_degree` and of the Lean verifier),
    * Trap 2: `W_R ≥ 4` (`ZK_RANDOMIZER_WIDTH`),
    * Trap 3: `1 ≤ logBlowup ∧ zkQuotientDegree maxConstraintDegree ≤ 2 ^ logBlowup`,
    * Trap 4: `v6` ↔ `v6-zk` domain separation.
@@ -709,10 +710,13 @@ theorem nextPow2Log_le_of_le_pow {n k : ℕ} (h : n ≤ 2 ^ k) : nextPow2Log n �
     have hlog : Nat.log2 (n - 1) < k := (Nat.log2_lt (by omega)).mpr hlt
     omega
 
-/-- Minimum `v6-zk` trace log-height `log₂(next_pow2(2 * Q + 2 * D))`,
-matching `multi-stark/v6-zk` `p3_adapter::zk::min_zk_log_degree`. -/
-def minZkLogDegree (numQueries extDegree : ℕ) : ℕ :=
-  nextPow2Log (2 * numQueries + 2 * extDegree)
+/-- Minimum `v6-zk` trace log-height
+`log₂(next_pow2(Q · 2 ^ max(a, 1) + 2 * D))` for `Q` queries, an extension of degree `D` and
+folding arity at most `2 ^ a`, matching `min_zk_log_degree` (`multi-stark/src/p3_adapter/zk.rs`)
+and `CertiFri.Stark.minZkLogDegree`, the floor the hiding verifier enforces (`shapeOkZk`). Each
+query opens a coset of `2 ^ a` points of every committed polynomial, at least two. -/
+def minZkLogDegree (numQueries extDegree maxLogArity : ℕ) : ℕ :=
+  nextPow2Log (numQueries * 2 ^ max maxLogArity 1 + 2 * extDegree)
 
 /-- `v6-zk` quotient degree multiple `next_pow2(max(d, 1))`, matching
 `multi-stark/v6-zk` `Circuit::quotient_degree_for(is_zk = true)`. -/
@@ -745,6 +749,8 @@ structure ZkConfig where
   logBlowup : ℕ
   numQueries : ℕ
   extDegree : ℕ
+  /-- The largest log-arity of a folding round (`max_log_arity`). -/
+  maxLogArity : ℕ
   randomizerWidth : ℕ
   maxConstraintDegree : ℕ
   leafDomain : Blake3Domain
@@ -755,7 +761,8 @@ structure ZkConfig where
 
 /-- **All 4 `multi-stark/v6-zk` Guardrails:**
 1. **Trap 1 (Min trace height & Goldilocks two-adicity):**
-   `minZkLogDegree numQueries extDegree ≤ logTraceHeight` (so `N ≥ 2Q + 2D`)
+   `minZkLogDegree numQueries extDegree maxLogArity ≤ logTraceHeight`
+   (so `N ≥ Q · 2 ^ max(a, 1) + 2D`, the floor of `min_zk_log_degree`)
    AND `logTraceHeight + 1 + logBlowup ≤ 32` (2× doubled LDE fits in `2^32`).
 2. **Trap 2 (Randomizer width):** `W_R ≥ 4` (`ZK_RANDOMIZER_WIDTH`).
 3. **Trap 3 (Quotient degree vs `log_blowup`):**
@@ -765,8 +772,8 @@ structure ZkConfig where
    (`ZkMerkleLeaf`, `ZkMerkleCompress`, `ZkTranscriptSingle`/`ZkTranscriptBatch`,
    `ZkVerifyingKey`). -/
 def ZkGuardrailsOk (cfg : ZkConfig) : Prop :=
-  -- Trap 1: min trace height N ≥ next_pow2(2Q + 2D) and 2× LDE fits in 2^32
-  minZkLogDegree cfg.numQueries cfg.extDegree ≤ cfg.logTraceHeight ∧
+  -- Trap 1: min trace height N ≥ next_pow2(Q · 2 ^ max(a, 1) + 2D) and 2× LDE fits in 2^32
+  minZkLogDegree cfg.numQueries cfg.extDegree cfg.maxLogArity ≤ cfg.logTraceHeight ∧
   cfg.logTraceHeight + 1 + cfg.logBlowup ≤ GOLDILOCKS_TWO_ADICITY ∧
   -- Trap 2: W_R ≥ 4
   ZK_RANDOMIZER_WIDTH ≤ cfg.randomizerWidth ∧
@@ -779,11 +786,21 @@ def ZkGuardrailsOk (cfg : ZkConfig) : Prop :=
   (cfg.transcriptDomain = .zkTranscriptSingle ∨ cfg.transcriptDomain = .zkTranscriptBatch) ∧
   cfg.vkDomain = .zkVerifyingKey
 
-/-- Under `ZkGuardrailsOk`, the unblinded trace height `2 ^ logTraceHeight`
-strictly satisfies `2 * Q + 2 * D ≤ 2 ^ logTraceHeight`. -/
+/-- Under `ZkGuardrailsOk`, the unblinded trace height `2 ^ logTraceHeight` is at least the
+number of opened points of a committed polynomial, `Q · 2 ^ max(a, 1)`, plus `2 * D`. -/
 theorem zkGuardrails_trace_height_ge {cfg : ZkConfig} (h : ZkGuardrailsOk cfg) :
-    2 * cfg.numQueries + 2 * cfg.extDegree ≤ 2 ^ cfg.logTraceHeight :=
+    cfg.numQueries * 2 ^ max cfg.maxLogArity 1 + 2 * cfg.extDegree ≤ 2 ^ cfg.logTraceHeight :=
   (le_two_pow_nextPow2Log _).trans (Nat.pow_le_pow_right two_pos h.1)
+
+/-- Under `ZkGuardrailsOk`, `2 * Q + 2 * D ≤ 2 ^ logTraceHeight`: every folding round has arity
+at least two. -/
+theorem zkGuardrails_two_queries_le {cfg : ZkConfig} (h : ZkGuardrailsOk cfg) :
+    2 * cfg.numQueries + 2 * cfg.extDegree ≤ 2 ^ cfg.logTraceHeight := by
+  have h2 : 2 ≤ 2 ^ max cfg.maxLogArity 1 :=
+    (pow_one 2).symm.le.trans (Nat.pow_le_pow_right two_pos (le_max_right _ _))
+  have hmul : 2 * cfg.numQueries ≤ cfg.numQueries * 2 ^ max cfg.maxLogArity 1 := by
+    rw [Nat.mul_comm]; exact Nat.mul_le_mul_left _ h2
+  exact (Nat.add_le_add_right hmul _).trans (zkGuardrails_trace_height_ge h)
 
 /-- Under `ZkGuardrailsOk`, all four active BLAKE3 domains are strictly in the
 `v6-zk` namespace and pairwise distinct from every non-ZK `v6` and `plain` domain. -/
@@ -804,12 +821,14 @@ theorem zkGuardrails_domains_disjoint_from_nonZk {cfg : ZkConfig} (h : ZkGuardra
 
 /-! ### Canonical `v6-zk` 128-bit Profiles (Positive Certificates) -/
 
-/-- Canonical `v6-zk` 128-bit UD profile `(lb=2, q=160, D=3, logN=9, W_R=4, maxDeg=3)`. -/
+/-- Canonical `v6-zk` 128-bit UD profile `(lb=2, q=160, D=3, logN=9, W_R=4, maxDeg=3)`, binary
+folding. -/
 def zkProfileUd128 : ZkConfig where
   logTraceHeight := 9
   logBlowup := 2
   numQueries := 160
   extDegree := 3
+  maxLogArity := 1
   randomizerWidth := 4
   maxConstraintDegree := 3
   leafDomain := .zkMerkleLeaf
@@ -817,12 +836,14 @@ def zkProfileUd128 : ZkConfig where
   transcriptDomain := .zkTranscriptSingle
   vkDomain := .zkVerifyingKey
 
-/-- Canonical `v6-zk` 128-bit Johnson profile `(lb=2, q=128, D=3, logN=9, W_R=4, maxDeg=3)`. -/
+/-- Canonical `v6-zk` 128-bit Johnson profile `(lb=2, q=128, D=3, logN=9, W_R=4, maxDeg=3)`,
+binary folding. -/
 def zkProfileJohnsonLb2 : ZkConfig where
   logTraceHeight := 9
   logBlowup := 2
   numQueries := 128
   extDegree := 3
+  maxLogArity := 1
   randomizerWidth := 4
   maxConstraintDegree := 3
   leafDomain := .zkMerkleLeaf
@@ -830,12 +851,14 @@ def zkProfileJohnsonLb2 : ZkConfig where
   transcriptDomain := .zkTranscriptSingle
   vkDomain := .zkVerifyingKey
 
-/-- Canonical `v6-zk` 128-bit Native Shrinker profile `(lb=3, q=78, D=3, logN=8, W_R=4, maxDeg=5)`. -/
+/-- Canonical `v6-zk` 128-bit Native Shrinker profile
+`(lb=3, q=78, D=3, logN=8, W_R=4, maxDeg=5)`, binary folding. -/
 def zkProfileJohnsonLb3 : ZkConfig where
   logTraceHeight := 8
   logBlowup := 3
   numQueries := 78
   extDegree := 3
+  maxLogArity := 1
   randomizerWidth := 4
   maxConstraintDegree := 5
   leafDomain := .zkMerkleLeaf
@@ -843,12 +866,15 @@ def zkProfileJohnsonLb3 : ZkConfig where
   transcriptDomain := .zkTranscriptSingle
   vkDomain := .zkVerifyingKey
 
-/-- Canonical `v6-zk` 128-bit Native Shrinker profile `(lb=4, q=58, D=3, logN=7, W_R=4, maxDeg=9)`. -/
+/-- Canonical `v6-zk` 128-bit Native Shrinker profile
+`(lb=4, q=58, D=3, logN=9, W_R=4, maxDeg=9)` with 8-ary folding (`FriParams.compact400KBBalanced`):
+the least trace height `min_zk_log_degree` admits is `2 ^ 9`, since `58 · 8 + 6 = 470`. -/
 def zkProfileJohnsonLb4 : ZkConfig where
-  logTraceHeight := 7
+  logTraceHeight := 9
   logBlowup := 4
   numQueries := 58
   extDegree := 3
+  maxLogArity := 3
   randomizerWidth := 4
   maxConstraintDegree := 9
   leafDomain := .zkMerkleLeaf
@@ -875,6 +901,17 @@ is strictly REJECTED by `ZkGuardrailsOk`. -/
 theorem negControl_zk_trap1_small_trace :
     ¬ ZkGuardrailsOk { zkProfileUd128 with logTraceHeight := 8 } := by
   intro h
+  have h1 := h.1
+  revert h1
+  decide
+
+/-- **Negative Control (Trap 1, arity):** with 8-ary folding a query opens eight points of every
+committed polynomial, so `logTraceHeight = 8` (`N = 256 < 58 · 8 + 2 · 3 = 470`) is REJECTED for
+the `lb = 4` profile, although it clears the binary floor `2 · 58 + 2 · 3 = 122`. -/
+theorem negControl_zk_trap1_arity :
+    nextPow2Log (2 * 58 + 2 * 3) ≤ 8 ∧
+    ¬ ZkGuardrailsOk { zkProfileJohnsonLb4 with logTraceHeight := 8 } := by
+  refine ⟨by decide, fun h => ?_⟩
   have h1 := h.1
   revert h1
   decide

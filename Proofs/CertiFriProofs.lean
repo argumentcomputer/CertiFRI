@@ -146,6 +146,7 @@ import CertiFriProofs.Exec.Zk.V6ZkHvzk
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink
 import CertiFriProofs.Audit128.Checkers
+import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
@@ -166,6 +167,9 @@ import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 import CertiFriProofs.Exec.Stark.JohnsonPinning
 import CertiFriProofs.Exec.Stark.LookupsGeneral
 import CertiFriProofs.Exec.Stark.ShapeZk
+import CertiFriProofs.Exec.Stark.HidingMmcs
+import CertiFriProofs.Exec.Stark.JohnsonZk
+import CertiFriProofs.Exec.Stark.StateZk
 import CertiFriProofs.P3.Budget128Arith
 import CertiFriProofs.P3.ByteLink
 import CertiFriProofs.P3.ByteOracle
@@ -175,6 +179,7 @@ import CertiFriProofs.P3.Digest32Budget
 import CertiFriProofs.P3.GoldilocksExt3Checked
 import CertiFriProofs.P3.EncodingInjective
 import CertiFriProofs.P3.GoldilocksExt3JohnsonLookups
+import CertiFriProofs.P3.GoldilocksExt3JohnsonStarkZk
 import CertiFriProofs.P3.GoldilocksExt3Ud160
 import CertiFriProofs.P3.VerifyBytesCovered
 import CertiFriProofs.P3.WireRoundTrip

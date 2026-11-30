@@ -37,7 +37,7 @@ rest is checkers, restated theorems and plumbing.
 |---|---|---|---|---|
 | IxVM, recursion, aggregation | `(lb 2, q 128, pow 20)` | `verifyBatchTensor` | Johnson, `L = 5` | unique decoding only |
 | Endpoint 1 balanced | `(lb 4, q 58, pow 28)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 8` | unique decoding only |
-| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape only (G5) | unique decoding only |
+| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape; hiding shape at the state-function level only (G5) | unique decoding only |
 
 Lookup balance matters most where the Johnson regime is most needed: IxVM's
 memory and cross-circuit calls are LogUp messages, so constraint satisfaction
@@ -604,15 +604,33 @@ the images of the key's fixed trace (a property of the key commitment, not
 proved); for a main-trace table, distinctness forced by the circuit's own
 constraints, for which there is no check.
 
-**G5, hiding shape.** A Lean verifier for the hiding shape now exists
-(`CertiFri/Stark/VerifierZk.lean`, compile-checked), with a `hidingMmcs`
-wrapper for salted leaves. Soundness is not a corollary of the existing
-theorems: the opening claims are on doubled domains with extra matrices, the
-commitment scheme changes, and with more than one active circuit the
-boundary term reads a decoded mask polynomial. With one active circuit the
-check at `ζ` does reduce to the non-hiding identity. The `ζ`-round error
-roughly doubles. See `docs/hiding-shape-soundness.md` on the `hiding-shape`
-branch.
+**G5, hiding shape.** A Lean verifier for the hiding shape exists
+(`CertiFri/Stark/VerifierZk.lean`), with a `hidingMmcs` wrapper for salted
+leaves. With one active circuit the check at `ζ` reduces to the non-hiding
+identity for `System.hidingView`. Proved for one active circuit, in the
+Johnson regime, multi-arity (`docs/hiding-shape-soundness.md`):
+
+- the hiding Johnson balls (degree `2 ^ (k + 1)`, coset `2 ^ (k + 1 + lb)`),
+  the `α` and `ζ` rounds and the coset round
+  (`Exec/Stark/JohnsonZk.lean`), with the Johnson list bound shared with the
+  ordinary shape (`exists_wordBallFinset`);
+- the link `claimsFail_of_zetaFailJZk`: accepted hiding checks and a failing
+  `ζ` check make the hiding opening claims fail;
+- the hiding state function `sdoomedTensorMultiJLZk`, its round errors
+  (`ζ` round `L · zetaBoundZk / |K| + cosetBoundZk / |K|`), the bad-log bound
+  `prob_not_goodLogTensorMultiSpongeJZk_le`, and `good_of_sdoomedTensorMultiJLZk`
+  (`Exec/Stark/StateZk.lean`); the PCS rounds are the shape-generic theorems
+  at `hidingShape`;
+- the `GoldilocksExt3` instance for `ultraCompact400KBZk` with per-query error
+  `(3 / 4) / 2 ^ 128` under `4 · 2 ^ 128 · (10 · zetaBoundZk + cosetBoundZk) ≤ 3 p ^ 3`
+  (`P3/GoldilocksExt3JohnsonStarkZk.lean`);
+- binding of `hidingMmcs (prunedMmcs H)` (`hidingMmcs_prunedMmcs_binding`).
+
+Not proved: the end-to-end statement about `verifyBatchTensorMultiArityZk`
+against the oracle. It needs a salted leaf in the ideal hasher and the
+Merkle model of the opening protocol, and hiding counterparts of the
+deterministic shard lemmas. Lookup balance and more than one active circuit
+are also open, so `verifyBytes` still rejects zero-knowledge profiles.
 
 **G6, byte link.** The link cannot be proved as stated.
 
@@ -665,13 +683,15 @@ checks `Admissible.fixedActiveOk` on the preamble before verifying, and
 in every shard, every circuit with a fixed trace. The test covers both
 settings on `two_shard`.
 
-**Zero-knowledge model.** `SoundnessZk.minZkLogDegree` is
-`nextPow2Log (2 Q + 2 D)` and does not account for arity, while the Rust
-`min_zk_log_degree` uses `Q << max(arity, 1)`. The compact profile's HVZK
-theorem needs `log N ≥ 10` and the prover admits 9, covered only by a
-variant with an extra hypothesis. The model has one randomizer and one trace
-height; the prover commits at least four randomizer columns and allows a
-height per circuit.
+**Zero-knowledge model.** `SoundnessZk.minZkLogDegree` now takes the folding
+arity and is the floor of `min_zk_log_degree` and of the Lean verifier,
+`log₂ next_pow2(Q · 2 ^ max(a, 1) + 2 D)`. The `lb = 4, q = 58` profile, which
+is 8-ary, needs `log N ≥ 9`, not 7. The HVZK theorems need a higher floor than
+the verifier enforces: every opened point and its successor are blinded, so
+they assume `2 · Q · 2 ^ a + 2 ≤ N` (`log N ≥ 10` for the compact profile),
+or `Q · 2 ^ a + 2 ≤ N` for query sets closed under the trace generator
+(`_logN9`). The model has one randomizer and one trace height; the prover
+commits at least four randomizer columns and allows a height per circuit.
 
 **Direction.** Soundness theorems here are about the Lean verifier. For them
 to apply, the Lean verifier must be the one deployed: natively through

@@ -351,6 +351,66 @@ theorem inBall_quot_congr {com com' : Compiled.Committed K D} {active : Array Bo
   unfold InBall
   simp only [hw]
 
+/-- **Lemma B, for any family of words.** In the Johnson regime `ρ < θ ^ 2` with
+`ρ = 2 ^ (-lb)`, the tuples of polynomials of degree at most `2 ^ h` that agree jointly with the
+words `u` on a set holding a fraction `θ` of the coset of `2 ^ (h + lb)` points lie in a finset of
+at most `L` tuples whenever `(θ - ρ) / (θ ^ 2 - ρ) < L + 1`, independently of the number of
+words. -/
+theorem exists_wordBallFinset (M : StarkModel F EF K) (lb h : ℕ) {m : ℕ} (u : Fin m → K → K)
+    {θ : ℝ} {L : ℕ} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ lb < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ lb) / (θ ^ 2 - (1 / 2 : ℝ) ^ lb) < L + 1)
+    (hh : h + lb ≤ TwoAdicOps.twoAdicity (F := F)) :
+    ∃ S : Finset (Fin m → K[X]), S.card ≤ L ∧
+      ∀ v : Fin m → K[X], (∀ i, (v i).degree < (2 ^ h + 1 : ℕ)) →
+        (∃ B ⊆ M.coset (h + lb), θ * (M.coset (h + lb)).card ≤ B.card ∧
+          ∀ x ∈ B, ∀ i : Fin m, u i x = (v i).eval x) → v ∈ S := by
+  set ρ : ℝ := (1 / 2 : ℝ) ^ lb
+  set Dc := M.coset (h + lb)
+  set Ball : (Fin m → K[X]) → Prop := fun v => (∀ i, (v i).degree < (2 ^ h + 1 : ℕ)) ∧
+    ∃ B ⊆ Dc, θ * (Dc.card : ℝ) ≤ B.card ∧ ∀ x ∈ B, ∀ i : Fin m, u i x = (v i).eval x
+  have hcard : Dc.card = 2 ^ (h + lb) := M.card_coset hh
+  set A : ℕ := ⌈θ * (Dc.card : ℝ)⌉₊
+  have hρn : ρ * (Dc.card : ℝ) = (2 : ℝ) ^ h := by
+    rw [hcard, Nat.cast_pow, Nat.cast_ofNat, pow_add, ← mul_assoc, mul_comm ρ, mul_assoc]
+    dsimp only [ρ]
+    rw [← mul_pow, show (1 / 2 : ℝ) * 2 = 1 by norm_num, one_pow, mul_one]
+  have hDpos : (0 : ℝ) < Dc.card := by rw [hcard]; positivity
+  have hθA : θ * (Dc.card : ℝ) ≤ A := Nat.le_ceil _
+  -- Any finite subfamily of the ball has at most `L` elements.
+  have hsub : ∀ t : Finset (Fin m → K[X]), (∀ v ∈ t, Ball v) → t.card ≤ L := by
+    intro t ht
+    have hJ : Dc.card * ((2 ^ h + 1) - 1) < A ^ 2 := by
+      have hA0 : (0 : ℝ) ≤ θ * Dc.card := by positivity
+      have hlt : (Dc.card : ℝ) * ((2 : ℝ) ^ h) < (A : ℝ) ^ 2 := by
+        have h1 : (Dc.card : ℝ) * (2 : ℝ) ^ h = ρ * (Dc.card : ℝ) ^ 2 := by
+          rw [← hρn]; ring
+        have h2 : ρ * (Dc.card : ℝ) ^ 2 < θ ^ 2 * (Dc.card : ℝ) ^ 2 :=
+          mul_lt_mul_of_pos_right hgap (by positivity)
+        have h3 : θ ^ 2 * (Dc.card : ℝ) ^ 2 ≤ (A : ℝ) ^ 2 := by
+          rw [← mul_pow]; exact pow_le_pow_left₀ hA0 hθA 2
+        linarith
+      rw [Nat.add_sub_cancel]
+      exact_mod_cast hlt
+    have hj := card_correlatedTuples_le_johnson (D := Dc) (d := 2 ^ h + 1) (A := A) (u := u) hJ
+      (L := t) (fun v hv i => (ht v hv).1 i) (fun v hv => by
+        obtain ⟨-, B, hBD, hB, hagree⟩ := ht v hv
+        have hBsub : B ⊆ tupleAgreeSet Dc u v := fun x hx =>
+          Finset.mem_filter.mpr ⟨hBD hx, fun i => hagree x hx i⟩
+        exact (Nat.ceil_le.mpr hB).trans (Finset.card_le_card hBsub))
+    have hrel := johnsonListBound_le_rel' (n := Dc.card) (d := 2 ^ h + 1) (A := A) (ρ := ρ)
+      (θ := θ) (Finset.card_pos.mpr (Finset.card_pos.mp (by rw [hcard]; positivity))) hθ0 hθ1
+      (by rw [Nat.add_sub_cancel, hρn]; push_cast; rfl) hgap hθA
+    have hlt : (t.card : ℝ) < L + 1 := lt_of_le_of_lt ((Nat.cast_le.mpr hj).trans hrel) hL
+    exact Nat.lt_succ_iff.mp (by exact_mod_cast hlt)
+  -- Hence the ball is finite.
+  have hfin : {v : Fin m → K[X] | Ball v}.Finite := by
+    by_contra hinf
+    obtain ⟨t, ht, htc⟩ := Set.Infinite.exists_subset_card_eq hinf (L + 1)
+    have := hsub t fun v hv => ht hv
+    omega
+  exact ⟨hfin.toFinset, hsub _ fun v hv => (Set.Finite.mem_toFinset hfin).mp hv,
+    fun v hdeg hB => (Set.Finite.mem_toFinset hfin).mpr ⟨hdeg, hB⟩⟩
+
 /-- **Lemma B (per-circuit Johnson list).** In the Johnson regime `ρ < θ ^ 2` with `ρ = 2 ^ (-lb)`,
 the Johnson ball of an active circuit whose coset exists in the field lies in a finset of at most
 `L` tuples whenever `(θ - ρ) / (θ ^ 2 - ρ) < L + 1` — independently of the number of columns. -/
@@ -362,55 +422,10 @@ theorem exists_ballFinset (com : Compiled.Committed K D) (active : Array Bool)
     (hh : logDegrees.getD p.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F)) :
     ∃ S : Finset (Fin m → K[X]), S.card ≤ L ∧
       ∀ v : Fin m → K[X], InBall M sys com active logDegrees stage1 stage2 quot θ p v → v ∈ S := by
-  set k := logDegrees.getD p.2 0
-  set lb := sys.fri.logBlowup
-  set ρ : ℝ := (1 / 2 : ℝ) ^ lb
-  set Dc := M.coset (k + lb)
-  have hcard : Dc.card = 2 ^ (k + lb) := M.card_coset hh
-  set A : ℕ := ⌈θ * (Dc.card : ℝ)⌉₊
-  set u : Fin m → K → K := fun i => circWord M sys com active logDegrees stage1 stage2 quot p i
-  have hρn : ρ * (Dc.card : ℝ) = (2 : ℝ) ^ k := by
-    rw [hcard, Nat.cast_pow, Nat.cast_ofNat, pow_add, ← mul_assoc, mul_comm ρ, mul_assoc]
-    dsimp only [ρ]
-    rw [← mul_pow, show (1 / 2 : ℝ) * 2 = 1 by norm_num, one_pow, mul_one]
-  have hDpos : (0 : ℝ) < Dc.card := by rw [hcard]; positivity
-  have hθA : θ * (Dc.card : ℝ) ≤ A := Nat.le_ceil _
-  -- Any finite subfamily of the ball has at most `L` elements.
-  have hsub : ∀ t : Finset (Fin m → K[X]),
-      (∀ v ∈ t, InBall M sys com active logDegrees stage1 stage2 quot θ p v) → t.card ≤ L := by
-    intro t ht
-    have hJ : Dc.card * ((2 ^ k + 1) - 1) < A ^ 2 := by
-      have hA0 : (0 : ℝ) ≤ θ * Dc.card := by positivity
-      have hlt : (Dc.card : ℝ) * ((2 : ℝ) ^ k) < (A : ℝ) ^ 2 := by
-        have h1 : (Dc.card : ℝ) * (2 : ℝ) ^ k = ρ * (Dc.card : ℝ) ^ 2 := by
-          rw [← hρn]; ring
-        have h2 : ρ * (Dc.card : ℝ) ^ 2 < θ ^ 2 * (Dc.card : ℝ) ^ 2 :=
-          mul_lt_mul_of_pos_right hgap (by positivity)
-        have h3 : θ ^ 2 * (Dc.card : ℝ) ^ 2 ≤ (A : ℝ) ^ 2 := by
-          rw [← mul_pow]; exact pow_le_pow_left₀ hA0 hθA 2
-        linarith
-      rw [Nat.add_sub_cancel]
-      exact_mod_cast hlt
-    have hj := card_correlatedTuples_le_johnson (D := Dc) (d := 2 ^ k + 1) (A := A) (u := u) hJ
-      (L := t) (fun v hv i => (ht v hv).1 i) (fun v hv => by
-        obtain ⟨-, B, hBD, hB, hagree⟩ := ht v hv
-        have hBsub : B ⊆ tupleAgreeSet Dc u v := fun x hx =>
-          Finset.mem_filter.mpr ⟨hBD hx, fun i => hagree x hx i⟩
-        exact (Nat.ceil_le.mpr hB).trans (Finset.card_le_card hBsub))
-    have hrel := johnsonListBound_le_rel' (n := Dc.card) (d := 2 ^ k + 1) (A := A) (ρ := ρ)
-      (θ := θ) (Finset.card_pos.mpr (Finset.card_pos.mp (by rw [hcard]; positivity))) hθ0 hθ1
-      (by rw [Nat.add_sub_cancel, hρn]; push_cast; rfl) hgap hθA
-    have hlt : (t.card : ℝ) < L + 1 := lt_of_le_of_lt ((Nat.cast_le.mpr hj).trans hrel) hL
-    exact Nat.lt_succ_iff.mp (by exact_mod_cast hlt)
-  -- Hence the ball is finite.
-  have hfin : {v : Fin m → K[X] |
-      InBall M sys com active logDegrees stage1 stage2 quot θ p v}.Finite := by
-    by_contra hinf
-    obtain ⟨t, ht, htc⟩ := Set.Infinite.exists_subset_card_eq hinf (L + 1)
-    have := hsub t fun v hv => ht hv
-    omega
-  exact ⟨hfin.toFinset, hsub _ fun v hv => (Set.Finite.mem_toFinset hfin).mp hv,
-    fun v hv => (Set.Finite.mem_toFinset hfin).mpr hv⟩
+  obtain ⟨S, hS, hmem⟩ := exists_wordBallFinset M sys.fri.logBlowup (logDegrees.getD p.2 0)
+    (fun i : Fin m => circWord M sys com active logDegrees stage1 stage2 quot p i) hθ0 hθ1 hgap hL
+    hh
+  exact ⟨S, hS, fun v hv => hmem v hv.1 hv.2⟩
 
 end Ball
 

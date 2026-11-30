@@ -3717,8 +3717,11 @@ where
             "v6-zk requires randomizer width W_R >= {} (got {randomizer_width})",
             crate::p3_adapter::zk::ZK_RANDOMIZER_WIDTH
         );
-        let min_log_degree =
-            crate::p3_adapter::zk::min_zk_log_degree(fri_parameters.num_queries, EF::D);
+        let min_log_degree = crate::p3_adapter::zk::min_zk_log_degree(
+            fri_parameters.num_queries,
+            EF::D,
+            fri_parameters.max_log_arity,
+        );
         let max_log_degree = Val::TWO_ADICITY
             .checked_sub(1 + commitment_parameters.log_blowup)
             .expect("log_blowup exceeds field two-adicity");

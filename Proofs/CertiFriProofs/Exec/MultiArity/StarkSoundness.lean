@@ -229,7 +229,7 @@ theorem checkAfterChallengesTensorMultiArity_ufreeTensor (M : StarkModel F EF K)
   obtain ⟨hζ, a3'⟩ := a3.sampleExt_zero f M.toFieldModel
   simp only [checkAfterChallengesTensorMultiArity, mainChallenges, Bool.and_eq_true] at h
   rw [hα, hζ] at h
-  obtain ⟨⟨hz, hv⟩, hc⟩ := h
+  obtain ⟨⟨⟨hz, _htcap⟩, hv⟩, hc⟩ := h
   rw [verifyClaimsFromTensorMultiArity, Bool.and_eq_true] at hv
   obtain ⟨hu, hvf⟩ := hv
   rw [verifyFromTensorMultiArity, verifyFromTensorWithSchedule, Bool.and_eq_true] at hvf
@@ -2960,9 +2960,17 @@ theorem unprune_of_checkAfterChallengesTensorMultiArity_pruned
         (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).state sys.fri shape arities
         vals (pproof.withPaths inPaths comPaths).openingProof = ch := by
       dsimp only [vals]; rw [hζ_eq]; exact hch.symm
+    have htcap : tensorCapOk sys.fri
+        (claimShape (openingClaims sys pproof
+          (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta)) = true := by
+      simp only [checkAfterChallengesTensorMultiArity, Bool.and_eq_true] at hcheck
+      exact hcheck.1.1.2
     simp only [checkAfterChallengesTensorMultiArity, verifyClaimsFromTensorMultiArity,
       verifyFromTensorMultiArity, verifyFromTensorWithSchedule, Bool.and_eq_true]
-    change (zetaOk pproof (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true ∧
+    change (((zetaOk pproof (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true ∧
+        tensorCapOk sys.fri
+          (claimShape (openingClaims sys pproof
+            (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta)) = true) ∧
         widthsUniform (openingClaims sys pproof
           (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta) = true ∧
         Fri.shapeOkMultiArity
@@ -3002,11 +3010,12 @@ theorem unprune_of_checkAfterChallengesTensorMultiArity_pruned
             (pproof.withPaths inPaths comPaths).openingProof) = true) ∧
       constraintsOk sys pproof β γ acc
         (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).alpha
-        (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true
-    rw [hα_s, hζ_st]
-    refine ⟨⟨by rw [hζ_eq]; exact hz, by rw [hζ_eq]; exact hu, ?_, ?_⟩, by rw [hζ_eq]; exact hc⟩
-    · rw [hsh_t, withPaths_friShapeOkMultiArity]; exact hfs_t
-    · suffices ∀ sh : ClaimShape, sh = shape →
+        (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true)
+    refine ⟨⟨⟨by rw [hζ_st, hζ_eq]; exact hz, htcap⟩, by rw [hζ_st, hζ_eq]; exact hu, ?_, ?_⟩,
+      by rw [hα_s, hζ_st, hζ_eq]; exact hc⟩
+    · rw [hζ_st, hsh_t, withPaths_friShapeOkMultiArity]; exact hfs_t
+    · rw [hζ_st]
+      suffices ∀ sh : ClaimShape, sh = shape →
           verifyWithTensorMulti (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
             (merkleMmcs (friHasher M.toFieldModel (hasherOf f))) sys.fri sh
             (scheduleOfShape sys.fri sh) coms pts vals

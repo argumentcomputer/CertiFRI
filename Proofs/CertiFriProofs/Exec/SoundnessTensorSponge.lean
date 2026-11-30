@@ -2300,6 +2300,299 @@ theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_uniqueDecoding_128
 
 /-! ### Unconditional 128-Bit Johnson-Regime Soundness for Executable `Fri.verifyTensor` -/
 
+/-- `(lb = 2, q ≥ 128, queryPow = 20)` at `θ = 569 / 1024` (`128.51` query bits,
+exact Tier-0 optimum for `v6`, raising `htensor` headroom to `2 ^ 37.26`). -/
+theorem johnson_569_1024_ge_128_pow20_le_three_quarters_128 {q : ℕ} (hq : 128 ≤ q) :
+    ((569 / 1024 : ℝ) ^ q) / (2 : ℝ) ^ 20 ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+  have hmono : (569 / 1024 : ℝ) ^ q ≤ (569 / 1024 : ℝ) ^ 128 :=
+    pow_le_pow_of_le_one (by norm_num) (by norm_num) hq
+  have h569 : (569 : ℕ) ^ 128 * 4 ≤ 3 * 2 ^ 1172 := by
+    have h32 : (569 : ℕ) ^ 32 * 100 ≤ 92 * (2 ^ 146 * 2 ^ 147) := by norm_num
+    rw [← pow_add] at h32
+    have hpow := Nat.pow_le_pow_left h32 4
+    have h92 : (92 : ℕ) ^ 4 * 4 ≤ 3 * 100 ^ 4 := by norm_num
+    have hmul : (569 : ℕ) ^ 128 * 100 ^ 4 * 4 ≤ 3 * 100 ^ 4 * 2 ^ 1172 := by
+      calc (569 : ℕ) ^ 128 * 100 ^ 4 * 4
+          = ((569 ^ 32 * 100) ^ 4) * 4 := by rw [mul_pow, ← pow_mul]
+        _ ≤ ((92 * 2 ^ 293) ^ 4) * 4 := Nat.mul_le_mul_right 4 hpow
+        _ = (92 ^ 4 * 4) * 2 ^ 1172 := by rw [mul_pow, ← pow_mul, mul_right_comm]
+        _ ≤ (3 * 100 ^ 4) * 2 ^ 1172 := Nat.mul_le_mul_right _ h92
+    refine Nat.le_of_mul_le_mul_left ?_ (show 0 < (100 : ℕ) ^ 4 by decide)
+    calc (100 : ℕ) ^ 4 * (569 ^ 128 * 4) = 569 ^ 128 * 100 ^ 4 * 4 := by
+          rw [← mul_assoc, mul_comm (100 ^ 4) (569 ^ 128)]
+      _ ≤ 3 * 100 ^ 4 * 2 ^ 1172 := hmul
+      _ = 100 ^ 4 * (3 * 2 ^ 1172) := by rw [mul_comm 3 (100 ^ 4), mul_assoc]
+  have h128 : ((569 / 1024 : ℝ) ^ 128) / (2 : ℝ) ^ 20 = (569 : ℝ) ^ 128 / (2 : ℝ) ^ 1300 := by
+    rw [div_pow, div_div, show (1024 : ℝ) = (2 : ℝ) ^ 10 by norm_num, ← pow_mul, ← pow_add]
+  have h1300 : (2 : ℝ) ^ 1300 = (2 : ℝ) ^ 1172 * (2 : ℝ) ^ 128 := by rw [← pow_add]
+  have hbase : ((569 / 1024 : ℝ) ^ 128) / (2 : ℝ) ^ 20 ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+    rw [h128, h1300, div_le_div_iff₀ (by positivity) (by positivity)]
+    have h569_r : (569 : ℝ) ^ 128 * 4 ≤ 3 * (2 : ℝ) ^ 1172 := by exact_mod_cast h569
+    have hdiv : (569 : ℝ) ^ 128 ≤ (3 / 4 : ℝ) * (2 : ℝ) ^ 1172 := by
+      rw [div_mul_eq_mul_div, le_div_iff₀ (by norm_num : (0 : ℝ) < 4)]
+      exact h569_r
+    have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
+    calc (569 : ℝ) ^ 128 * (2 : ℝ) ^ 128
+        ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 1172) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
+      _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 1172 * (2 : ℝ) ^ 128) := by ring
+  exact (div_le_div_of_nonneg_right hmono (by positivity)).trans hbase
+
+/-- Shared exact-budget arithmetic core for unconditional Johnson-regime
+`Fri.verifyTensor` soundness over `GoldilocksExt3` (discharging `CurveListCA`
+internally via `curveListCA_fp3`, with zero unproven proximity assumptions and
+using the exact `(3 / 4) * Goldilocks.order ^ 3 / 2 ^ 128 ≈ 2 ^ 63.585` budget
+instead of the conservative `2 ^ 63` shortcut). -/
+private theorem goldilocksExt3_soundnessTensor_sponge_johnson_of_profile_exact_aux
+    (D : Type) [Fintype D] [Nonempty D] [DecidableEq D] [Inhabited D]
+    (lb p q Rmax Lmax LJ_ub Hmax ClaimExp : ℕ)
+    (params : FriParams) (shape : ClaimShape)
+    (hbl : params.logBlowup = lb) (hlb : 1 ≤ lb)
+    (hmax : Fri.logMaxHeight params.logBlowup shape ≤ Hmax) (hmax32 : Hmax ≤ 32)
+    (hheight : params.logFinalHeight ≤ Fri.logMaxHeight params.logBlowup shape)
+    (htensor : 2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+        Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) *
+        2 ^ Fri.logMaxHeight params.logBlowup shape ≤ 2 ^ ClaimExp)
+    (hq : ((p : ℝ) / q) ^ params.numQueries / 2 ^ params.queryPowBits ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128)
+    (hq_pos : 0 < q) (hpq : p ≤ q) (hgap_nat : q ^ 2 < 2 ^ lb * p ^ 2)
+    (hR : (2 * q ^ 2) / (2 ^ lb * p ^ 2 - q ^ 2) + 1 ≤ Rmax)
+    (hL : (2 * q ^ 2 * p * 2 ^ lb + q ^ 3 + 2 * (2 ^ lb * p ^ 2 - q ^ 2) * p * 2 ^ lb) /
+      ((2 ^ lb * p ^ 2 - q ^ 2) * q) ≤ Lmax)
+    (hLJ : (((p : ℝ) / q - (1 / 2 : ℝ) ^ lb) /
+        (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ lb)) * (1 - (p : ℝ) / q) ≤ LJ_ub)
+    (hα_exact : 4 * 2 ^ 128 * (curveListRatioBound (2 ^ lb) Rmax Lmax + 2 ^ lb * LJ_ub) *
+      2 ^ ClaimExp ≤ 3 * 2 ^ lb * Goldilocks.order ^ 3)
+    (hβ_exact : 4 * 2 ^ 128 * (2 * curveListRatioBound (2 ^ lb) Rmax Lmax + 2 ^ lb * LJ_ub) *
+      2 ^ Hmax ≤ 3 * 2 ^ lb * Goldilocks.order ^ 3)
+    (s₀ : D) {A : Type*}
+    {adv : OracleComp (SpongeTensorOracleAnswer (D := D) goldilocksExt3_fieldModel params shape
+      (goldilocksExt3_wellFormed params shape (hmax.trans hmax32))) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → Attempt Goldilocks GoldilocksExt3 D) :
+    let wf := goldilocksExt3_wellFormed params shape (hmax.trans hmax32)
+    let P := modelParams goldilocksExt3_fieldModel params shape wf
+    let N : ℕ := Q + (P.batches + (P.rounds + 2)) + P.verifierQueries
+    prob (fun res l =>
+        (∃ f : ∀ x, SpongeTensorOracleAnswer (D := D) goldilocksExt3_fieldModel params shape wf x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            spongeAcceptsTensor goldilocksExt3_fieldModel params shape wf s₀ f (attempt res.1) = true) ∧
+        ClaimsFail P.ldt P.shift ((p : ℝ) / q)
+          (P.claims (view goldilocksExt3_fieldModel params shape
+            (Fri.firstMessage (attempt res.1).commitments
+              (attempt res.1).points (attempt res.1).values)) (spongeCommittedRow l)))
+      (spongeExperimentTensor goldilocksExt3_fieldModel params shape wf s₀ adv attempt) [] ≤
+      (N : ℝ) * ((3 / 4 : ℝ) / (2 : ℝ) ^ 128) + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  intro wf P N
+  set H := Fri.logMaxHeight params.logBlowup shape
+  set B : ℕ := 2 ^ lb
+  have hB2 : 2 ≤ B := by
+    calc 2 = 2 ^ 1 := by decide
+      _ ≤ 2 ^ lb := Nat.pow_le_pow_right two_pos hlb
+  have hp_pos : 0 < p := by
+    by_contra hp0
+    have hpz : p = 0 := by omega
+    subst hpz
+    have hq2_pos : 0 < q ^ 2 := pow_pos hq_pos 2
+    simp at hgap_nat
+  have hθ0 : (0 : ℝ) < (p : ℝ) / q := div_pos (Nat.cast_pos.mpr hp_pos) (Nat.cast_pos.mpr hq_pos)
+  have hθ1 : (p : ℝ) / q ≤ 1 := by
+    rw [div_le_one (Nat.cast_pos.mpr hq_pos)]
+    exact_mod_cast hpq
+  have hgap : (1 / 2 : ℝ) ^ params.logBlowup < ((p : ℝ) / q) ^ 2 := by
+    rw [hbl, div_pow, one_pow, div_pow]
+    have hgap_r : ((q : ℝ) ^ 2) < (2 : ℝ) ^ lb * (p : ℝ) ^ 2 := by exact_mod_cast hgap_nat
+    rw [div_lt_div_iff₀ (by positivity) (by positivity), one_mul, mul_comm ((p : ℝ) ^ 2)]
+    exact hgap_r
+  set Cd := curveListRatioBound B Rmax Lmax
+  set cT : ℝ := ((Cd : ℝ) / (B : ℝ)) * (2 : ℝ) ^ H
+  have hcT0 : 0 ≤ cT := by positivity
+  have hT : ∀ (j k : ℕ), j ≤ Fri.numRounds params shape → 2 ≤ k →
+      (CurveListCAProof.curveListThreshold (2 ^ (H - j))
+        (2 ^ (Fri.numRounds params shape - j) * 2 ^ params.logFinalPolyLen)
+        ⌈((p : ℝ) / q) * (2 : ℝ) ^ (H - j)⌉₊ k : ℝ) ≤ ((k - 1 : ℕ) : ℝ) * cT := by
+    intro j k hj hk
+    set nj : ℕ := 2 ^ (H - j)
+    set dj : ℕ := 2 ^ (Fri.numRounds params shape - j) * 2 ^ params.logFinalPolyLen
+    set Aj : ℕ := ⌈((p : ℝ) / q) * (nj : ℝ)⌉₊
+    have hH_eq : H = Fri.numRounds params shape + lb + params.logFinalPolyLen := by
+      have h1 : Fri.numRounds params shape = H - params.logFinalHeight := rfl
+      have h2 : params.logFinalHeight ≤ H := hheight
+      unfold FriParams.logFinalHeight at h1 h2
+      rw [hbl] at h1 h2
+      omega
+    have hnj_eq : nj = B * dj := by
+      dsimp only [nj, dj, B]
+      rw [← pow_add, ← pow_add]
+      congr 1
+      omega
+    have hdj_pos : 1 ≤ dj := Nat.mul_pos (pow_pos two_pos _) (pow_pos two_pos _)
+    have hnj_pos : 0 < nj := pow_pos two_pos _
+    have hprod_pos : (0 : ℝ) < ((p : ℝ) / q) * (nj : ℝ) :=
+      mul_pos hθ0 (Nat.cast_pos.mpr hnj_pos)
+    have hAj_pos : 1 ≤ Aj := Nat.ceil_pos.mpr hprod_pos
+    have hAj_le : Aj ≤ nj := by
+      apply Nat.ceil_le.mpr
+      calc ((p : ℝ) / q) * (nj : ℝ) ≤ 1 * (nj : ℝ) :=
+            mul_le_mul_of_nonneg_right hθ1 (Nat.cast_nonneg _)
+        _ = (nj : ℝ) := one_mul _
+    have hAj_lo : p * nj ≤ q * Aj := by
+      have h1 : ((p : ℝ) / q) * (nj : ℝ) ≤ (Aj : ℝ) := Nat.le_ceil _
+      have hq_r : (0 : ℝ) < (q : ℝ) := Nat.cast_pos.mpr hq_pos
+      have h2 : (p : ℝ) * (nj : ℝ) ≤ (q : ℝ) * (Aj : ℝ) := by
+        have := mul_le_mul_of_nonneg_left h1 hq_r.le
+        field_simp [hq_r.ne'] at this
+        linarith
+      exact_mod_cast h2
+    have hAj_hi : q * (Aj - 1) < p * nj := by
+      have h1 : (Aj : ℝ) < ((p : ℝ) / q) * (nj : ℝ) + 1 := Nat.ceil_lt_add_one hprod_pos.le
+      have hq_r : (0 : ℝ) < (q : ℝ) := Nat.cast_pos.mpr hq_pos
+      have h2 : (q : ℝ) * ((Aj - 1 : ℕ) : ℝ) < (p : ℝ) * (nj : ℝ) := by
+        rw [Nat.cast_sub hAj_pos, Nat.cast_one]
+        have hsub : (Aj : ℝ) - 1 < ((p : ℝ) / q) * (nj : ℝ) := by linarith
+        have := mul_lt_mul_of_pos_left hsub hq_r
+        field_simp [hq_r.ne'] at this
+        linarith
+      exact_mod_cast h2
+    have hnat1 : CurveListCAProof.curveListThreshold nj dj Aj k ≤
+        (k - 1) * CurveListCAProof.curveListCoeff nj dj Aj :=
+      CurveListCAProof.curveListThreshold_le_mul_coeff nj dj Aj k hk
+    have hnat2 : CurveListCAProof.curveListCoeff nj dj Aj ≤ Cd * dj :=
+      curveListCoeff_le_of_ratio hdj_pos hB2 hnj_eq hq_pos hgap_nat hAj_lo hAj_hi hAj_le hAj_pos hR hL
+    have hnat : CurveListCAProof.curveListThreshold nj dj Aj k ≤ (k - 1) * (Cd * dj) :=
+      hnat1.trans (Nat.mul_le_mul_left (k - 1) hnat2)
+    have hdj_le : (dj : ℝ) ≤ (2 : ℝ) ^ H / (B : ℝ) := by
+      have hBdj : B * dj ≤ 2 ^ H := by
+        rw [← hnj_eq]
+        exact Nat.pow_le_pow_right two_pos (Nat.sub_le H j)
+      have hBdj_r : (B : ℝ) * (dj : ℝ) ≤ (2 : ℝ) ^ H := by exact_mod_cast hBdj
+      rw [le_div_iff₀ (by positivity)]
+      linarith
+    have hcast : ((CurveListCAProof.curveListThreshold nj dj Aj k : ℕ) : ℝ) ≤
+        ((k - 1 : ℕ) : ℝ) * ((Cd : ℝ) * (dj : ℝ)) := by
+      exact_mod_cast hnat
+    have hnj_cast : ((nj : ℕ) : ℝ) = (2 : ℝ) ^ (H - j) := by
+      dsimp only [nj]; push_cast; rfl
+    rw [← hnj_cast]
+    refine hcast.trans ?_
+    dsimp only [cT]
+    have hstep : (Cd : ℝ) * (dj : ℝ) ≤ ((Cd : ℝ) / (B : ℝ)) * (2 : ℝ) ^ H := by
+      calc (Cd : ℝ) * (dj : ℝ) ≤ (Cd : ℝ) * ((2 : ℝ) ^ H / (B : ℝ)) :=
+            mul_le_mul_of_nonneg_left hdj_le (Nat.cast_nonneg _)
+        _ = ((Cd : ℝ) / (B : ℝ)) * (2 : ℝ) ^ H := by ring
+    exact mul_le_mul_of_nonneg_left hstep (Nat.cast_nonneg _)
+  have hBpos : (0 : ℝ) < (B : ℝ) := by positivity
+  have hord_pos : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 3 := by
+    have : 0 < Goldilocks.order := by unfold Goldilocks.order; decide
+    positivity
+  have hLJ' : (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+      (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+      ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H) ≤ (LJ_ub : ℝ) * (2 : ℝ) ^ H := by
+    rw [hbl, ← mul_assoc]
+    exact mul_le_mul_of_nonneg_right hLJ (by positivity)
+  have hcard : (Fintype.card Fp3Model : ℝ) = (Goldilocks.order : ℝ) ^ 3 := by
+    rw [Fp3Model.card_fp3Model, Nat.cast_pow]
+  have hεα : ((2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+        Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) : ℕ) : ℝ) *
+      (cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+          (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+        ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H)) /
+      Fintype.card Fp3Model ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+    rw [hcard]
+    have hcr : ((2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+        Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) : ℕ) : ℝ) *
+        (2 : ℝ) ^ H ≤ (2 : ℝ) ^ ClaimExp := by exact_mod_cast htensor
+    have hcomb1 : cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+          (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+          ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H) ≤
+        (((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ H := by
+      have hdiv : ((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ) = (Cd : ℝ) / (B : ℝ) + (LJ_ub : ℝ) := by
+        field_simp [hBpos.ne']
+      rw [hdiv, add_mul]
+      exact add_le_add le_rfl hLJ'
+    have hnum : ((2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+          Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) : ℕ) : ℝ) *
+        (cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+            (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+          ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H)) ≤
+        (((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ ClaimExp := by
+      calc _ ≤ ((2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+              Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) : ℕ) : ℝ) *
+            ((((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ H) :=
+            mul_le_mul_of_nonneg_left hcomb1 (Nat.cast_nonneg _)
+        _ = (((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) *
+            (((2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+              Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) : ℕ) : ℝ) *
+            (2 : ℝ) ^ H) := by ring
+        _ ≤ (((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ ClaimExp :=
+            mul_le_mul_of_nonneg_left hcr
+              (div_nonneg (add_nonneg (Nat.cast_nonneg _)
+                (mul_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))) hBpos.le)
+    refine (div_le_div_of_nonneg_right hnum hord_pos.le).trans ?_
+    rw [div_le_div_iff₀ hord_pos (by positivity)]
+    have hα_r : (4 : ℝ) * (2 : ℝ) ^ 128 * ((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) * (2 : ℝ) ^ ClaimExp ≤
+        3 * (B : ℝ) * (Goldilocks.order : ℝ) ^ 3 := by exact_mod_cast hα_exact
+    have hdiv_r : ((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ) * (2 : ℝ) ^ ClaimExp * (2 : ℝ) ^ 128 ≤
+        (3 / 4 : ℝ) * (Goldilocks.order : ℝ) ^ 3 := by
+      have hmul : (4 * (B : ℝ)) *
+          (((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ) * (2 : ℝ) ^ ClaimExp * (2 : ℝ) ^ 128) =
+          4 * (2 : ℝ) ^ 128 * ((Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) * (2 : ℝ) ^ ClaimExp := by
+        field_simp [hBpos.ne']
+      have hrhs : (4 * (B : ℝ)) * ((3 / 4 : ℝ) * (Goldilocks.order : ℝ) ^ 3) =
+          3 * (B : ℝ) * (Goldilocks.order : ℝ) ^ 3 := by ring
+      nlinarith
+    exact hdiv_r
+  have hεβ : (2 * cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+          (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+        ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H)) /
+      Fintype.card Fp3Model / 2 ^ params.commitPowBits ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+    rw [hcard]
+    have hLJ_nn : 0 ≤ (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+        (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+        ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H) := by
+      have hnum_nn : 0 ≤ (p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup := by
+        have h1 : ((p : ℝ) / q) ^ 2 ≤ (p : ℝ) / q := by nlinarith
+        linarith
+      have hden_pos : 0 < ((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup := sub_pos.mpr hgap
+      have h1m : 0 ≤ 1 - (p : ℝ) / q := sub_nonneg.mpr hθ1
+      positivity
+    have h2H : (2 : ℝ) ^ H ≤ (2 : ℝ) ^ Hmax := by
+      exact_mod_cast Nat.pow_le_pow_right two_pos hmax
+    have hnum : 2 * cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+        (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+        ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H) ≤
+        ((2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ Hmax := by
+      have hdiv : (2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ) =
+          2 * ((Cd : ℝ) / (B : ℝ)) + (LJ_ub : ℝ) := by field_simp [hBpos.ne']
+      calc 2 * cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
+              (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+              ((1 - (p : ℝ) / q) * (2 : ℝ) ^ H)
+          ≤ 2 * (((Cd : ℝ) / (B : ℝ)) * (2 : ℝ) ^ H) + (LJ_ub : ℝ) * (2 : ℝ) ^ H :=
+            add_le_add le_rfl hLJ'
+        _ = (2 * ((Cd : ℝ) / (B : ℝ)) + (LJ_ub : ℝ)) * (2 : ℝ) ^ H := by ring
+        _ = ((2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ H := by rw [← hdiv]
+        _ ≤ ((2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ)) * (2 : ℝ) ^ Hmax :=
+            mul_le_mul_of_nonneg_left h2H
+              (div_nonneg (add_nonneg (mul_nonneg (by norm_num) (Nat.cast_nonneg _))
+                (mul_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))) hBpos.le)
+    have hpow1 : (1 : ℝ) ≤ (2 : ℝ) ^ params.commitPowBits := by
+      exact_mod_cast Nat.one_le_pow params.commitPowBits 2 two_pos
+    refine (div_le_self (div_nonneg (by linarith) hord_pos.le) hpow1).trans
+      ((div_le_div_of_nonneg_right hnum hord_pos.le).trans ?_)
+    rw [div_le_div_iff₀ hord_pos (by positivity)]
+    have hβ_r : (4 : ℝ) * (2 : ℝ) ^ 128 * (2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) * (2 : ℝ) ^ Hmax ≤
+        3 * (B : ℝ) * (Goldilocks.order : ℝ) ^ 3 := by exact_mod_cast hβ_exact
+    have hmul : (4 * (B : ℝ)) *
+        ((2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) / (B : ℝ) * (2 : ℝ) ^ Hmax * (2 : ℝ) ^ 128) =
+        4 * (2 : ℝ) ^ 128 * (2 * (Cd : ℝ) + (B : ℝ) * (LJ_ub : ℝ)) * (2 : ℝ) ^ Hmax := by
+      field_simp [hBpos.ne']
+    have hrhs : (4 * (B : ℝ)) * ((3 / 4 : ℝ) * (Goldilocks.order : ℝ) ^ 3) =
+        3 * (B : ℝ) * (Goldilocks.order : ℝ) ^ 3 := by ring
+    nlinarith
+  have hmain := soundnessTensor_sponge_johnson_of_curveListCA goldilocksExt3_fieldModel params shape
+    wf s₀ curveListCA_fp3 hheight hθ0 hθ1 hgap hcT0 hT
+    (εmax := (3 / 4 : ℝ) / (2 : ℝ) ^ 128) hεα hεβ hq hadv attempt
+  have hNcast : (N : ℝ) = (Q : ℝ) + (P.batches + (P.rounds + 2)) + P.verifierQueries := by
+    dsimp only [N]; push_cast; ring
+  rwa [← hNcast] at hmain
+
 /-- Shared arithmetic core for unconditional Johnson-regime `Fri.verifyTensor`
 soundness over `GoldilocksExt3` (discharging `CurveListCA` internally via
 `curveListCA_fp3`, with zero unproven proximity assumptions). -/
@@ -2598,9 +2891,9 @@ theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_of_profile
 
 /-- **Unconditional 32-byte `BLAKE3-256` (`Digest`) Johnson-regime soundness for
 executable `Fri.verifyTensor` (`lb = 2, q ≥ 128, queryPow = 20, θ = 71 / 128`):**
-ZERO unproven proximity assumptions! Covers all shapes with `logMaxHeight ≤ 32`
-and `2 ^ (kCol + kOpen) * 2 ^ logMaxHeight ≤ 2 ^ 36` (e.g. `d ≤ 2 ^ 23` with
-up to `2048` tensor claims). -/
+ZERO unproven proximity assumptions! Uses the exact `(3 / 4) * p ^ 3 / 2 ^ 128 ≈ 2 ^ 63.585`
+budget to lift the Tier-0 cap from `2 ^ 36` to **`2 ^ 37`** for all shapes with
+`logMaxHeight ≤ 32`. -/
 theorem goldilocksExt3_soundnessTensor_sponge_johnson_128_blake3_unconditional
     (params : FriParams) (shape : ClaimShape)
     (hbl : params.logBlowup = 2) (hqn : 128 ≤ params.numQueries) (hqpow : params.queryPowBits = 20)
@@ -2608,7 +2901,7 @@ theorem goldilocksExt3_soundnessTensor_sponge_johnson_128_blake3_unconditional
     (hheight : params.logFinalHeight ≤ Fri.logMaxHeight params.logBlowup shape)
     (htensor : 2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
         Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) *
-        2 ^ Fri.logMaxHeight params.logBlowup shape ≤ 2 ^ 36)
+        2 ^ Fri.logMaxHeight params.logBlowup shape ≤ 2 ^ 37)
     (s₀ : Digest) {A : Type*}
     {adv : OracleComp (SpongeTensorOracleAnswer (D := Digest) goldilocksExt3_fieldModel params shape
       (goldilocksExt3_wellFormed params shape hmax)) A}
@@ -2629,16 +2922,19 @@ theorem goldilocksExt3_soundnessTensor_sponge_johnson_128_blake3_unconditional
   have hcardD : (Fintype.card Digest : ℝ) = (2 : ℝ) ^ 256 := by
     rw [card_digest, Nat.cast_pow, Nat.cast_ofNat]
   simpa only [Nat.cast_ofNat, hcardD] using
-    goldilocksExt3_soundnessTensor_sponge_johnson_of_profile_aux Digest
-      2 71 128 9 28 3 27 32 36 params shape hbl (by decide) hmax le_rfl hheight htensor
+    goldilocksExt3_soundnessTensor_sponge_johnson_of_profile_exact_aux Digest
+      2 71 128 9 28 3 32 37 params shape hbl (by decide) hmax le_rfl hheight htensor
       (by rw [hqpow]; exact johnson_71_128_ge_128_pow20_le_three_quarters_128 hqn)
       (by decide) (by decide) (by decide) (by decide) (by decide)
-      (by norm_num) (by decide) (by decide) (by decide) s₀ hadv attempt
+      (by norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+      s₀ hadv attempt
 
 /-- **100% Unconditional 128-Bit Johnson Soundness for `Fri.verifyTensor`
 (`lb = 2, q ≥ 128, queryPow = 20`, `Digest64` `BLAKE2b-512`):**
 ZERO `CurveListCA` / `BatchedLineListCA` hypothesis! Literal `≤ N / 2 ^ 128`
-at `θ = 71 / 128` for `2 ^ (kCol + kOpen) * 2 ^ logMaxHeight ≤ 2 ^ 36` and
+at `θ = 71 / 128` for `2 ^ (kCol + kOpen) * 2 ^ logMaxHeight ≤ 2 ^ 37` and
 `N ≤ 2 ^ 128`. -/
 theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_128_unconditional
     (params : FriParams) (shape : ClaimShape)
@@ -2647,7 +2943,7 @@ theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_128_uncondition
     (hheight : params.logFinalHeight ≤ Fri.logMaxHeight params.logBlowup shape)
     (htensor : 2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
         Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) *
-        2 ^ Fri.logMaxHeight params.logBlowup shape ≤ 2 ^ 36)
+        2 ^ Fri.logMaxHeight params.logBlowup shape ≤ 2 ^ 37)
     (s₀ : Digest64) {A : Type*}
     {adv : OracleComp (SpongeTensorOracleAnswer (D := Digest64) goldilocksExt3_fieldModel params shape
       (goldilocksExt3_wellFormed params shape hmax)) A}
@@ -2672,12 +2968,76 @@ theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_128_uncondition
               (attempt res.1).points (attempt res.1).values)) (spongeCommittedRow l)))
       (spongeExperimentTensor goldilocksExt3_fieldModel params shape wf s₀ adv attempt) [] ≤
       (N : ℝ) / (2 : ℝ) ^ 128 := by
-  simpa only [Nat.cast_ofNat] using
-    goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_of_profile
-      2 71 128 9 28 3 27 32 36 params shape hbl (by decide) hmax le_rfl hheight htensor
-      (by rw [hqpow]; exact johnson_71_128_ge_128_pow20_le_three_quarters_128 hqn)
-      (by decide) (by decide) (by decide) (by decide) (by decide)
-      (by norm_num) (by decide) (by decide) (by decide) s₀ hadv hN attempt
+  intro wf P N
+  have hmain := goldilocksExt3_soundnessTensor_sponge_johnson_of_profile_exact_aux Digest64
+    2 71 128 9 28 3 32 37 params shape hbl (by decide) hmax le_rfl hheight htensor
+    (by rw [hqpow]; exact johnson_71_128_ge_128_pow20_le_three_quarters_128 hqn)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by norm_num)
+    (by unfold curveListRatioBound Goldilocks.order; norm_num)
+    (by unfold curveListRatioBound Goldilocks.order; norm_num)
+    s₀ hadv attempt
+  dsimp only at hmain
+  simp only [Nat.cast_ofNat] at hmain
+  have hcol := digest64_sponge_collision_le_quarter_128 (N := N) hN
+  refine hmain.trans ?_
+  calc (N : ℝ) * ((3 / 4 : ℝ) / (2 : ℝ) ^ 128) + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card Digest64)
+      ≤ (N : ℝ) * ((3 / 4 : ℝ) / (2 : ℝ) ^ 128) + (N : ℝ) / (4 * (2 : ℝ) ^ 128) :=
+        add_le_add le_rfl hcol
+    _ = (N : ℝ) / (2 : ℝ) ^ 128 := by ring
+
+/-- **100% Unconditional 128-Bit Johnson Soundness for `Fri.verifyTensor`
+(`lb = 2, q ≥ 128, queryPow = 20, θ = 569 / 1024`, `Digest64` `BLAKE2b-512`):**
+optimal Tier-0 agreement parameter (`2 ^ 37.26` cap headroom). -/
+theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_569_1024_unconditional
+    (params : FriParams) (shape : ClaimShape)
+    (hbl : params.logBlowup = 2) (hqn : 128 ≤ params.numQueries) (hqpow : params.queryPowBits = 20)
+    (hmax : Fri.logMaxHeight params.logBlowup shape ≤ 32)
+    (hheight : params.logFinalHeight ≤ Fri.logMaxHeight params.logBlowup shape)
+    (htensor : 2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
+        Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight params.logBlowup shape)) *
+        2 ^ Fri.logMaxHeight params.logBlowup shape ≤ 2 ^ 37)
+    (s₀ : Digest64) {A : Type*}
+    {adv : OracleComp (SpongeTensorOracleAnswer (D := Digest64) goldilocksExt3_fieldModel params shape
+      (goldilocksExt3_wellFormed params shape hmax)) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (hN : Q + ((modelParams goldilocksExt3_fieldModel params shape
+        (goldilocksExt3_wellFormed params shape hmax)).batches +
+      ((modelParams goldilocksExt3_fieldModel params shape
+        (goldilocksExt3_wellFormed params shape hmax)).rounds + 2)) +
+      (modelParams goldilocksExt3_fieldModel params shape
+        (goldilocksExt3_wellFormed params shape hmax)).verifierQueries ≤ 2 ^ 128)
+    (attempt : A → Attempt Goldilocks GoldilocksExt3 Digest64) :
+    let wf := goldilocksExt3_wellFormed params shape hmax
+    let P := modelParams goldilocksExt3_fieldModel params shape wf
+    let N : ℕ := Q + (P.batches + (P.rounds + 2)) + P.verifierQueries
+    prob (fun res l =>
+        (∃ f : ∀ x, SpongeTensorOracleAnswer (D := Digest64) goldilocksExt3_fieldModel params shape wf x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            spongeAcceptsTensor goldilocksExt3_fieldModel params shape wf s₀ f (attempt res.1) = true) ∧
+        ClaimsFail P.ldt P.shift (569 / 1024)
+          (P.claims (view goldilocksExt3_fieldModel params shape
+            (Fri.firstMessage (attempt res.1).commitments
+              (attempt res.1).points (attempt res.1).values)) (spongeCommittedRow l)))
+      (spongeExperimentTensor goldilocksExt3_fieldModel params shape wf s₀ adv attempt) [] ≤
+      (N : ℝ) / (2 : ℝ) ^ 128 := by
+  intro wf P N
+  have hmain := goldilocksExt3_soundnessTensor_sponge_johnson_of_profile_exact_aux Digest64
+    2 569 1024 9 27 3 32 37 params shape hbl (by decide) hmax le_rfl hheight htensor
+    (by rw [hqpow]; exact johnson_569_1024_ge_128_pow20_le_three_quarters_128 hqn)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by norm_num)
+    (by unfold curveListRatioBound Goldilocks.order; norm_num)
+    (by unfold curveListRatioBound Goldilocks.order; norm_num)
+    s₀ hadv attempt
+  dsimp only at hmain
+  simp only [Nat.cast_ofNat] at hmain
+  have hcol := digest64_sponge_collision_le_quarter_128 (N := N) hN
+  refine hmain.trans ?_
+  calc (N : ℝ) * ((3 / 4 : ℝ) / (2 : ℝ) ^ 128) + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card Digest64)
+      ≤ (N : ℝ) * ((3 / 4 : ℝ) / (2 : ℝ) ^ 128) + (N : ℝ) / (4 * (2 : ℝ) ^ 128) :=
+        add_le_add le_rfl hcol
+    _ = (N : ℝ) / (2 : ℝ) ^ 128 := by ring
 
 /-- **100% Unconditional 128-Bit Johnson Soundness for `Fri.verifyTensor`
 (`lb = 2, q ≥ 118, queryPow = 20`, `Digest64` `BLAKE2b-512`):**

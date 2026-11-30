@@ -178,7 +178,7 @@ theorem checkAfterChallengesTensor_ufreeTensor (inputMmcs : Mmcs F D) (friMmcs :
   obtain ⟨hζ, a3'⟩ := a3.sampleExt_zero f M.toFieldModel
   simp only [checkAfterChallengesTensor, mainChallenges, Bool.and_eq_true] at h
   rw [hα, hζ] at h
-  obtain ⟨⟨hz, hv⟩, hc⟩ := h
+  obtain ⟨⟨⟨hz, _htcap⟩, hv⟩, hc⟩ := h
   rw [verifyClaimsFromTensor, Bool.and_eq_true] at hv
   obtain ⟨hu, hvf⟩ := hv
   rw [verifyFromTensor, Bool.and_eq_true] at hvf

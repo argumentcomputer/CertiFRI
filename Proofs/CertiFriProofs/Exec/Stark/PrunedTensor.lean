@@ -1462,9 +1462,17 @@ theorem unprune_of_checkAfterChallengesTensor_pruned
         (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).state sys.fri shape vals
         (pproof.withPaths inPaths comPaths).openingProof = ch := by
       dsimp only [vals]; rw [hζ_eq]; exact hch.symm
+    have htcap : tensorCapOk sys.fri
+        (claimShape (openingClaims sys pproof
+          (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta)) = true := by
+      simp only [checkAfterChallengesTensor, Bool.and_eq_true] at hcheck
+      exact hcheck.1.1.2
     simp only [checkAfterChallengesTensor, verifyClaimsFromTensor,
       verifyFromTensor, Bool.and_eq_true]
-    change (zetaOk pproof (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true ∧
+    change (((zetaOk pproof (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true ∧
+        tensorCapOk sys.fri
+          (claimShape (openingClaims sys pproof
+            (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta)) = true) ∧
         widthsUniform (openingClaims sys pproof
           (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta) = true ∧
         Fri.shapeOk sys.fri
@@ -1497,11 +1505,12 @@ theorem unprune_of_checkAfterChallengesTensor_pruned
             (pproof.withPaths inPaths comPaths).openingProof) = true) ∧
       constraintsOk sys pproof β γ acc
         (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).alpha
-        (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true
-    rw [hα_s, hζ_st]
-    refine ⟨⟨by rw [hζ_eq]; exact hz, by rw [hζ_eq]; exact hu, ?_, ?_⟩, by rw [hζ_eq]; exact hc⟩
-    · rw [hsh_t, withPaths_friShapeOk]; exact hfs_t
-    · suffices ∀ sh : ClaimShape, sh = shape →
+        (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true)
+    refine ⟨⟨⟨by rw [hζ_st, hζ_eq]; exact hz, htcap⟩, by rw [hζ_st, hζ_eq]; exact hu, ?_, ?_⟩,
+      by rw [hα_s, hζ_st, hζ_eq]; exact hc⟩
+    · rw [hζ_st, hsh_t, withPaths_friShapeOk]; exact hfs_t
+    · rw [hζ_st]
+      suffices ∀ sh : ClaimShape, sh = shape →
           verifyWithTensor (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
             (merkleMmcs (friHasher M.toFieldModel (hasherOf f))) sys.fri sh coms pts vals
             (pproof.withPaths inPaths comPaths).openingProof

@@ -470,28 +470,52 @@ def checkAfterChallenges (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
       (openingClaims sys proof ch.zeta) proof.openingProof
     && constraintsOk sys proof beta gamma acc ch.alpha ch.zeta
 
+/-- Default Tier-0 proved `htensor` exponent cap (`2 ^ (kCol + kOpen) * 2 ^ logMaxHeight ≤ 2 ^ cap`)
+matching `goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_128_unconditional` (`2 ^ 37`),
+`goldilocksExt3_compact400KBBalanced_sponge_blake2b512` (`2 ^ 38`), and
+`goldilocksExt3_ultraCompact400KBZk_sponge_blake2b512` (`2 ^ 37`). -/
+def defaultTensorCapExp (params : FriParams) : Nat :=
+  if 4 ≤ params.logBlowup && 58 ≤ params.numQueries then 38 else 37
+
+/-- Runtime `htensor` guard for tensor-batched FRI: checks that the proof's opening
+shape fits within `logMaxHeight ≤ 32` and the proved tensor claim cap
+`2 ^ (kCol + kOpen) * 2 ^ logMaxHeight ≤ 2 ^ capExp` (equivalently
+`kCol + kOpen + logMaxHeight ≤ capExp`). -/
+def tensorCapOk (params : FriParams) (shape : ClaimShape)
+    (capExp : Nat := defaultTensorCapExp params) : Bool :=
+  let kCol := tensorNumChallenges (maxWidth shape)
+  let kOpen := tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape)
+  let h := logMaxHeight params.logBlowup shape
+  decide (h ≤ 32) && decide (kCol + kOpen + h ≤ capExp)
+
 /-- Tensor-batched counterpart of `checkAfterChallenges`, verifying the PCS
-openings via `Fri.verifyClaimsFromTensor` (`FriBatching::Tensor`). -/
+openings via `Fri.verifyClaimsFromTensor` (`FriBatching::Tensor`) and enforcing
+the runtime `tensorCapOk` guard. -/
 def checkAfterChallengesTensor (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
     (chal : Challenger σ F EF D) (sys : System F D)
     (proof : Proof F EF D inputMmcs.MultiProof friMmcs.MultiProof) (s : σ)
     (beta gamma acc : EF) : Bool :=
   let ch := mainChallenges chal s proof
+  let claims := openingClaims sys proof ch.zeta
   zetaOk proof ch.zeta
+    && tensorCapOk sys.fri (claimShape claims)
     && verifyClaimsFromTensor inputMmcs friMmcs chal ch.state sys.fri
-      (openingClaims sys proof ch.zeta) proof.openingProof
+      claims proof.openingProof
     && constraintsOk sys proof beta gamma acc ch.alpha ch.zeta
 
 /-- Multi-arity tensor-batched counterpart of `checkAfterChallenges`, using
-`Fri.verifyClaimsFromTensorMultiArity` for the PCS opening proof. -/
+`Fri.verifyClaimsFromTensorMultiArity` for the PCS opening proof and enforcing
+the runtime `tensorCapOk` guard. -/
 def checkAfterChallengesTensorMultiArity (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
     (chal : Challenger σ F EF D) (sys : System F D)
     (proof : Proof F EF D inputMmcs.MultiProof friMmcs.MultiProof)
     (s : σ) (beta gamma acc : EF) : Bool :=
   let ch := mainChallenges chal s proof
+  let claims := openingClaims sys proof ch.zeta
   zetaOk proof ch.zeta
+    && tensorCapOk sys.fri (claimShape claims)
     && verifyClaimsFromTensorMultiArity inputMmcs friMmcs chal ch.state sys.fri
-      (openingClaims sys proof ch.zeta) proof.openingProof
+      claims proof.openingProof
     && constraintsOk sys proof beta gamma acc ch.alpha ch.zeta
 
 /-- The lookup sum leaving the last active circuit of a proof; zero if the

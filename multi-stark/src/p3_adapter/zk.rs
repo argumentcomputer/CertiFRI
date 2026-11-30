@@ -156,15 +156,20 @@ pub fn csprng_extension_vec<EF: ExtensionField<Val>>(count: usize) -> Vec<EF> {
 /// Minimum admissible `log2(trace_height)` for Protocol `v6-zk` (Trap 1).
 ///
 /// In 2× odd-coset blinding (`T(X) = T_0(X) + Z_H(X) b(X)` with `deg(b) < N`),
-/// `Q` FRI queries plus out-of-domain openings at `(zeta, zeta * g)` impose up
-/// to `2 * Q + 2 * D` base-field linear constraints on `b` (each query can
-/// expose `T(x_j)` directly and `T(g x_j)` indirectly via the quotient
-/// relation, and each OOD opening over $\mathbb{F}_{p^D}$ imposes `D` base-field
-/// equations). Enforcing `N >= (2 * Q + 2 * D).next_power_of_two()` strictly
-/// exceeds both `next_pow2(Q + 2)` and the full transition + OOD degree budget.
+/// each of the `Q` FRI queries opens a full coset of size `A = 2^{max_log_arity}`
+/// at the top multi-arity fold step (`A >= 2`), while the out-of-domain openings
+/// at `(zeta, zeta * g)` impose up to `2 * D` base-field linear constraints on `b`.
+/// Enforcing `N >= ((Q << max(max_log_arity, 1)) + 2 * D).next_power_of_two()`
+/// matches the CertiFRI multi-arity HVZK condition `Q * 2^{max_log_arity} + 2 * D <= N`
+/// (e.g. `logN >= 9` for 8-ary `Q = 55`, `D = 3`).
 #[inline]
-pub const fn min_zk_log_degree(num_queries: usize, ext_degree: usize) -> usize {
-    let min_rows = (2 * num_queries + 2 * ext_degree).next_power_of_two();
+pub const fn min_zk_log_degree(
+    num_queries: usize,
+    ext_degree: usize,
+    max_log_arity: usize,
+) -> usize {
+    let eff_log_arity = if max_log_arity == 0 { 1 } else { max_log_arity };
+    let min_rows = ((num_queries << eff_log_arity) + 2 * ext_degree).next_power_of_two();
     log2_strict_usize(min_rows)
 }
 

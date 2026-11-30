@@ -1164,9 +1164,28 @@ info: @johnson_35_128_ultraCompact400KB_le : ∀ {q pow : ℕ}, 55 ≤ q → 30 
 #guard_msgs in
 #check @johnson_35_128_ultraCompact400KB_le
 
+/--
+info: @johnson_77_256_compact400KB_le : ∀ {q pow : ℕ}, 58 ≤ q → 28 ≤ pow → (77 / 256) ^ q / 2 ^ pow ≤ 3 / 4 / 2 ^ 128
+-/
+#guard_msgs in
+#check @johnson_77_256_compact400KB_le
+
+/--
+info: @johnson_37_128_ultraCompact400KB_le : ∀ {q pow : ℕ}, 55 ≤ q → 30 ≤ pow → (37 / 128) ^ q / 2 ^ pow ≤ 3 / 4 / 2 ^ 128
+-/
+#guard_msgs in
+#check @johnson_37_128_ultraCompact400KB_le
+
+/--
+info: @johnson_569_1024_ge_128_pow20_le_three_quarters_128 : ∀ {q : ℕ}, 128 ≤ q → (569 / 1024) ^ q / 2 ^ 20 ≤ 3 / 4 / 2 ^ 128
+-/
+#guard_msgs in
+#check @johnson_569_1024_ge_128_pow20_le_three_quarters_128
+
 /-- Signature lock: **100% UNCONDITIONAL** literal `≤ N / 2 ^ 128` 8-ary multi-arity tensor-FRI
 Johnson soundness for `FriParams.compact400KBBalanced` (`lb = 4, maxLogArity = 3, logFinalPolyLen = 8,
-queries = 58, queryPow = 28`) under 64B RFC 7693 `BLAKE2b-512` and incremental sponge chaining. -/
+queries = 58, queryPow = 28`, optimal Tier-0 `θ = 77 / 256`, **`2 ^ 38`** cap) under 64B RFC 7693
+`BLAKE2b-512` and incremental sponge chaining. -/
 example (shape : ClaimShape) (arities : List ℕ)
     (hmax : Fri.logMaxHeight FriParams.compact400KBBalanced.logBlowup shape ≤ 32)
     (hpos : ∀ a ∈ arities, 0 < a)
@@ -1175,7 +1194,7 @@ example (shape : ClaimShape) (arities : List ℕ)
     (htensor : 2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
         Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight
           FriParams.compact400KBBalanced.logBlowup shape)) *
-        2 ^ Fri.logMaxHeight FriParams.compact400KBBalanced.logBlowup shape ≤ 2 ^ 33)
+        2 ^ Fri.logMaxHeight FriParams.compact400KBBalanced.logBlowup shape ≤ 2 ^ 38)
     (s₀ : Digest64) {A : Type*}
     {adv : OracleComp (SpongeTensorMultiOracleAnswer (D := Digest64) goldilocksExt3_fieldModel
       FriParams.compact400KBBalanced shape arities
@@ -1204,7 +1223,7 @@ example (shape : ClaimShape) (arities : List ℕ)
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             spongeAcceptsTensorMulti goldilocksExt3_fieldModel FriParams.compact400KBBalanced shape
               arities wf hpos hsum s₀ f (attempt res.1) = true) ∧
-        PcsRbr.ClaimsFailMulti P.ldt P.shift (35 / 128)
+        PcsRbr.ClaimsFailMulti P.ldt P.shift (77 / 256)
           (P.claims (viewMulti goldilocksExt3_fieldModel FriParams.compact400KBBalanced shape arities
             (Fri.firstMessage (attempt res.1).commitments
               (attempt res.1).points (attempt res.1).values)) (spongeCommittedRow l)))
@@ -1216,7 +1235,8 @@ example (shape : ClaimShape) (arities : List ℕ)
 
 /-- Signature lock: **100% UNCONDITIONAL** literal `≤ N / 2 ^ 128` 8-ary multi-arity tensor-FRI
 Johnson soundness for `FriParams.ultraCompact400KBZk` (`lb = 4, maxLogArity = 3, logFinalPolyLen = 8,
-queries = 55, queryPow = 30`) under 64B RFC 7693 `BLAKE2b-512` and incremental sponge chaining. -/
+queries = 55, queryPow = 30`, optimal Tier-0 `θ = 37 / 128`, **`2 ^ 37`** cap) under 64B RFC 7693
+`BLAKE2b-512` and incremental sponge chaining. -/
 example (shape : ClaimShape) (arities : List ℕ)
     (hmax : Fri.logMaxHeight FriParams.ultraCompact400KBZk.logBlowup shape ≤ 32)
     (hpos : ∀ a ∈ arities, 0 < a)
@@ -1225,7 +1245,7 @@ example (shape : ClaimShape) (arities : List ℕ)
     (htensor : 2 ^ (Fri.tensorNumChallenges (Fri.maxWidth shape) +
         Fri.tensorNumChallenges (Fri.maxOpeningsPerHeight
           FriParams.ultraCompact400KBZk.logBlowup shape)) *
-        2 ^ Fri.logMaxHeight FriParams.ultraCompact400KBZk.logBlowup shape ≤ 2 ^ 33)
+        2 ^ Fri.logMaxHeight FriParams.ultraCompact400KBZk.logBlowup shape ≤ 2 ^ 37)
     (s₀ : Digest64) {A : Type*}
     {adv : OracleComp (SpongeTensorMultiOracleAnswer (D := Digest64) goldilocksExt3_fieldModel
       FriParams.ultraCompact400KBZk shape arities
@@ -1254,7 +1274,7 @@ example (shape : ClaimShape) (arities : List ℕ)
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             spongeAcceptsTensorMulti goldilocksExt3_fieldModel FriParams.ultraCompact400KBZk shape
               arities wf hpos hsum s₀ f (attempt res.1) = true) ∧
-        PcsRbr.ClaimsFailMulti P.ldt P.shift (35 / 128)
+        PcsRbr.ClaimsFailMulti P.ldt P.shift (37 / 128)
           (P.claims (viewMulti goldilocksExt3_fieldModel FriParams.ultraCompact400KBZk shape arities
             (Fri.firstMessage (attempt res.1).commitments
               (attempt res.1).points (attempt res.1).values)) (spongeCommittedRow l)))

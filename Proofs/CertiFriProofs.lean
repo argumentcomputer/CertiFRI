@@ -134,6 +134,12 @@ import CertiFriProofs.Exec.Stark.SpongeGoodLogTensor
 import CertiFriProofs.Exec.Stark.SoundnessTensorSponge
 import CertiFriProofs.P3.GoldilocksExt3MultiAritySoundness
 import CertiFriProofs.P3.GoldilocksExt3JohnsonStark
+import CertiFriProofs.Theory.PcsRbrTensorJoint
+import CertiFriProofs.Exec.Stark.JohnsonShardBall
+import CertiFriProofs.Exec.Stark.JohnsonShardLink
+import CertiFriProofs.Exec.Stark.StateTensorJohnsonLogup
+import CertiFriProofs.Exec.Stark.SoundnessTensorJohnsonLogup
+import CertiFriProofs.P3.GoldilocksExt3JohnsonLogup
 import CertiFriProofs.Theory.Zk.PolyBlinding
 import CertiFriProofs.Theory.Zk.SaltedMerkle
 import CertiFriProofs.Exec.Zk.V6ZkHvzk

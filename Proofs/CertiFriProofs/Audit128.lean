@@ -6,6 +6,7 @@ import CertiFriProofs.Exec.SoundnessZk
 import CertiFriProofs.P3.GoldilocksExt3Soundness
 import CertiFriProofs.P3.GoldilocksExt3MultiAritySoundness
 import CertiFriProofs.P3.GoldilocksExt3JohnsonStark
+import CertiFriProofs.P3.GoldilocksExt3JohnsonLogup
 import CertiFriProofs.Theory.Zk.PolyBlinding
 import CertiFriProofs.Theory.Zk.SaltedMerkle
 import CertiFriProofs.Exec.Zk.V6ZkHvzk
@@ -2443,5 +2444,157 @@ info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpo
 -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ_ultraCompact400KBZk
+
+/-! ### Milestone 5: Single-shard (`S = 1`) Johnson-regime STARK soundness + LogUp balance -/
+
+/--
+info: 'CertiFri.PcsRbr.rbrSound_grind_tensorJoint' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.PcsRbr.rbrSound_grind_tensorJoint
+
+/--
+info: 'CertiFri.PcsRbr.rbrSound_grind_tensorMultiJoint' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.PcsRbr.rbrSound_grind_tensorMultiJoint
+
+/--
+info: 'CertiFri.Exec.Stark.exists_shardBallFinset' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.exists_shardBallFinset
+
+/--
+info: 'CertiFri.Exec.Stark.fractionLE_shardBalPoly_beta' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_shardBalPoly_beta
+
+/--
+info: 'CertiFri.Exec.Stark.fractionLE_shardBalPoly_gamma' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_shardBalPoly_gamma
+
+/--
+info: 'CertiFri.Exec.Stark.claimsFailJoint_of_shardZFailJ' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.claimsFailJoint_of_shardZFailJ
+
+/--
+info: 'CertiFri.Exec.Stark.fractionLE_sdoomedTensorJ1L' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.fractionLE_sdoomedTensorJ1L
+
+/--
+info: 'CertiFri.Exec.Stark.good_and_bal_of_sdoomedTensorJ1L' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.good_and_bal_of_sdoomedTensorJ1L
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.roundErrJ1_le_128' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.roundErrJ1_le_128
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1_v6_569' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1_v6_569
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1_v6_569_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1_v6_569_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1_v6_71_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1_v6_71_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorPrunedSpongeJ1_v6_569_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorPrunedSpongeJ1_v6_569_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_digest64
 
 end CertiFri.Audit128

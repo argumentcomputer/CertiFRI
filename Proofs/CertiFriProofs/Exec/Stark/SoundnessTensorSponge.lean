@@ -131,14 +131,14 @@ theorem outcome_deriveSpongeA_ne_none {s₀ : D}
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_base_nil {mid : RawMsg F EF D}
+theorem digestsIn_base_nil {mid : RawMsg F EF D}
     (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a) : digestsIn mid = [] := by
   rw [digestsIn, List.filterMap_eq_nil_iff]
   intro o ho; obtain ⟨a, rfl⟩ := hmid o ho; rfl
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_batchFirstMessageS (sys : System F D) (pre : BatchPreamble F D) :
+theorem digestsIn_batchFirstMessageS (sys : System F D) (pre : BatchPreamble F D) :
     digestsIn (batchFirstMessage (EF := EF) sys pre) =
       sys.preprocessedCommit.toList ++ pre.headers.toList.map (·.stage1Commit) := by
   have happ : ∀ m m' : RawMsg F EF D, digestsIn (m ++ m') = digestsIn m ++ digestsIn m' :=
@@ -195,7 +195,7 @@ private theorem digestsIn_batchFirstMessageS (sys : System F D) (pre : BatchPrea
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_firstMessage_eq {InputProof CommitProof : Type} (sys : System F D)
+theorem digestsIn_firstMessage_eq {InputProof CommitProof : Type} (sys : System F D)
     (proof : Proof F EF D InputProof CommitProof) (claims : Array (Array F)) :
     digestsIn (firstMessage sys proof claims) =
       sys.preprocessedCommit.toList ++ [proof.stage1Commit] := by
@@ -227,7 +227,7 @@ private theorem digestsIn_firstMessage_eq {InputProof CommitProof : Type} (sys :
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_firstMessage_le {InputProof CommitProof : Type} (sys : System F D)
+theorem digestsIn_firstMessage_le {InputProof CommitProof : Type} (sys : System F D)
     (B : Bounds) (hshards : 1 ≤ B.shards)
     (proof : Proof F EF D InputProof CommitProof) (claims : Array (Array F)) :
     (digestsIn (firstMessage sys proof claims)).length ≤ B.shards + 1 := by
@@ -238,7 +238,7 @@ private theorem digestsIn_firstMessage_le {InputProof CommitProof : Type} (sys :
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_batchFirstMessage_le (sys : System F D) (B : Bounds)
+theorem digestsIn_batchFirstMessage_le (sys : System F D) (B : Bounds)
     {pre : BatchPreamble F D} (hsh : pre.headers.size ≤ B.shards) :
     (digestsIn (batchFirstMessage (EF := EF) sys pre)).length ≤ B.shards + 1 := by
   rw [digestsIn_batchFirstMessageS, List.length_append, List.length_map, Array.length_toList]
@@ -273,7 +273,7 @@ private theorem digestsIn_messagesMulti_le_one {InputProof CommitProof : Type} (
   · simp [digestsIn, finalMessageMulti, List.filterMap_append, List.filterMap_map]
 
 omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_nextMsgTensor_le (M : StarkModel F EF K) (sys : System F D)
+theorem digestsIn_nextMsgTensor_le (M : StarkModel F EF K) (sys : System F D)
     (B : Bounds) (proof : Proof F EF D (Array (List D)) (Array (List D))) (m0 mid : RawMsg F EF D)
     (hm0 : (digestsIn m0).length ≤ B.shards + 1) (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
     (j : ℕ) (t : Transcript (RawMsg F EF D) (UTensorChal K fslots slots width) j) :
@@ -291,7 +291,7 @@ private theorem digestsIn_nextMsgTensor_le (M : StarkModel F EF K) (sys : System
   | k + 5 => exact digestsIn_messages_le_one sys.fri _ #[] #[] #[] proof.openingProof k
 
 omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem digestsIn_nextMsgTensorMulti_le (M : StarkModel F EF K) (sys : System F D)
+theorem digestsIn_nextMsgTensorMulti_le (M : StarkModel F EF K) (sys : System F D)
     (B : Bounds) (proof : Proof F EF D (Array (List D)) (Array (List D))) (m0 mid : RawMsg F EF D)
     (hm0 : (digestsIn m0).length ≤ B.shards + 1) (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
     (j : ℕ) (t : Transcript (RawMsg F EF D) (UTensorChal K fslots slots width) j) :
@@ -309,7 +309,7 @@ private theorem digestsIn_nextMsgTensorMulti_le (M : StarkModel F EF K) (sys : S
   | k + 5 => exact digestsIn_messagesMulti_le_one sys.fri _ #[] #[] #[] proof.openingProof k
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
+theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
     (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
     (hshape : Stark.shapeOk sys proof = true) {claims : Array (Array F)}
     (hclaims : claims.size ≤ B.claims) (hlen : ∀ c ∈ claims, c.size ≤ B.len) :
@@ -328,7 +328,7 @@ private theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : Syst
     exact Nat.zero_le _
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
+theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
     (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
     (hshape : Stark.shapeOk sys proof = true) {hdr : ShardHeader F D}
     (hactive : hdr.active = proof.active) (hlogs : hdr.logDegrees = proof.logDegrees)
@@ -355,7 +355,7 @@ private theorem length_starkShape_leS (sys : System F D) (d : ℕ) (active : Arr
   cases sys.preprocessedCommit <;> exact Nat.le_of_ble_eq_true rfl
 
 omit [DecidableEq K] in
-private theorem tAnsAt_chalsOf_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
+theorem tAnsAt_chalsOf_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
     (f : ∀ x : FSQuery Msg (UTensorChal K fslots slots width) X',
       FSAnswer (UTensorChal K fslots slots width) Y' x)
     (next : ∀ i, Transcript Msg (UTensorChal K fslots slots width) i → Msg) {i j : ℕ} (hj : j < i) :
@@ -384,7 +384,7 @@ private theorem tAnsAt_chalsOf_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type
       rw [heq]; rfl
 
 omit [DecidableEq K] in
-private theorem tLastField_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
+theorem tLastField_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
     (f : ∀ x : FSQuery Msg (UTensorChal K fslots slots width) X',
       FSAnswer (UTensorChal K fslots slots width) Y' x)
     (next : ∀ i, Transcript Msg (UTensorChal K fslots slots width) i → Msg) (j : ℕ) :
@@ -396,7 +396,7 @@ private theorem tLastField_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
   rw [← fsTranscriptA_eq_fsTranscript]
 
 omit [Field K] [DecidableEq K] in
-private theorem getElem?_msgs_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
+theorem getElem?_msgs_fsTranscriptA_S {Msg X' : Type} {Y' : X' → Type}
     (f : ∀ x : FSQuery Msg (UTensorChal K fslots slots width) X',
       FSAnswer (UTensorChal K fslots slots width) Y' x)
     (next : ∀ i, Transcript Msg (UTensorChal K fslots slots width) i → Msg) {i j : ℕ} (hj : j < i) :
@@ -1527,7 +1527,7 @@ noncomputable def restoreShardPathsHashM
       | _, _ => .pure none
 
 omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem run_restoreShardPathsHashM
+theorem run_restoreShardPathsHashM
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D))
     (htwo : logMaxHeight sys.fri.logBlowup
@@ -1869,7 +1869,7 @@ theorem queryBound_batchExperimentTensorStarkPrunedSponge {A : Type}
     ((queryBound_shardsCompTensorPrunedSponge s₀ M sys B _ _ 0).mono
       (Nat.mul_le_mul_right _ (List.length_take_le _ _))).bind fun _ => queryBound_pure _ 0
 
-private theorem outcome_shardsCompTensorPrunedSponge (m0 : RawMsg F EF D)
+theorem outcome_shardsCompTensorPrunedSponge (m0 : RawMsg F EF D)
     (proofs : List (Proof F EF D (PrunedPaths D) (PrunedPaths D))) (i₀ : ℕ)
     {l l' : Log (STAnsSponge F EF D K fslots slots width)} {b : Bool}
     (h : Outcome (shardsCompTensorPrunedSponge s₀ M sys B m0 proofs i₀) l b l') (k : ℕ)
@@ -2620,7 +2620,7 @@ noncomputable def restoreShardPathsMultiHashM
       | _, _ => .pure none
 
 omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-private theorem run_restoreShardPathsMultiHashM
+theorem run_restoreShardPathsMultiHashM
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D))
     (htwo : logMaxHeight sys.fri.logBlowup
@@ -2947,7 +2947,7 @@ theorem queryBound_batchExperimentTensorMultiStarkPrunedSponge {A : Type}
     ((queryBound_shardsCompTensorMultiPrunedSponge s₀ M sys hcap B _ _ 0).mono
       (Nat.mul_le_mul_right _ (List.length_take_le _ _))).bind fun _ => queryBound_pure _ 0
 
-private theorem outcome_shardsCompTensorMultiPrunedSponge (m0 : RawMsg F EF D)
+theorem outcome_shardsCompTensorMultiPrunedSponge (m0 : RawMsg F EF D)
     (proofs : List (Proof F EF D (PrunedPaths D) (PrunedPaths D))) (i₀ : ℕ)
     {l l' : Log (STAnsSponge F EF D K fslots slots width)} {b : Bool}
     (h : Outcome (shardsCompTensorMultiPrunedSponge s₀ M sys hcap B m0 proofs i₀) l b l') (k : ℕ)

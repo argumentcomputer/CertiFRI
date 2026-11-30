@@ -17,12 +17,21 @@ tests (`Tests/Fixtures/MultiStark`):
 * `two_shard`: the key of `grouped_prep`, two shards, each with one circuit
   active, so each leaves the other circuit inactive; the second shard leaves
   the circuit with the fixed table inactive;
-* `memseg_two_shard`: one circuit, two shards, two batch messages.
+* `memseg_two_shard`: one circuit, two shards, two batch messages;
+* `pinned_three_shard`, `pinned_three_shard_8ary`: the circuits of
+  `grouped_prep` in three shards with stage-1 pinning
+  (`CertiFri/Stark/Pinned.lean`), at the multi-circuit profile's parameters
+  and folding by eight;
+* `ep1_balanced`, `ep1_compact`: the circuit of `single_no_prep` at the two
+  Endpoint 1 parameter sets.
 
-All five keys fold by two (`maxLogArity = 1`) with blowup `16`, `77` queries,
-no commit grinding and `10` bits of query grinding. These are not the
+The first five keys fold by two (`maxLogArity = 1`) with blowup `16`, `77`
+queries, no commit grinding and `10` bits of query grinding. These are not the
 parameters of any profile with a 128-bit theorem; the test is about the
-decoders and the verifier, not about the parameters.
+decoders and the verifier, not about the parameters. The parameters of the
+other fixtures are given in their section below. All fixtures are written by
+`multi-stark/tests/v6_byte_fixtures.rs`; the first five are those of Ix's
+generator, byte for byte, with the pinning flag added to the key.
 
 For each fixture the test builds a `Profile` with the key's FRI parameters and
 the batch's sizes as bounds, and checks that `Profile.verifyBytes` accepts,
@@ -42,7 +51,7 @@ This is a test on a handful of proofs. Nothing is proved here.
 
 namespace CertiFriTest.Stark.V6Bytes
 
-open CertiFri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
+open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
 
 /-! ## Reading the files -/
 
@@ -268,5 +277,219 @@ def belowFloorFri : FriParams :=
 -- rejected under those of the other fixtures.
 #guard accepts { profile belowFloor with fri := belowFloorFri } belowFloor
 #guard !accepts (profile belowFloor) belowFloor
+
+/-! ## Stage-1 pinning
+
+`pinned_three_shard` is the key of `grouped_prep` with the pinning flag, at the
+parameters of the multi-circuit profile (blowup `4`, folding by two, `128`
+queries, `20` bits of query grinding), proved in three shards: both circuits,
+the first alone, the second (with the fixed table) alone.
+`pinned_three_shard_8ary` is the same batch folding by eight (blowup `16`, `58`
+queries, `8` bits of query grinding). `pinned_three_shard/no_z0_opening` has
+the pinned transcript and the claimed values of `pinned_three_shard`, but shard
+proofs whose opening proofs do not open the stage-1 columns at `z₀`.
+
+`ep1_balanced` and `ep1_compact` are the circuit of `single_no_prep`, without
+pinning, at the two Endpoint 1 parameter sets: blowup `16`, folding by eight,
+`58` queries and `28` bits of query grinding, and `55` queries and `30` bits. -/
+
+def pinnedThreeShard : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/proof.bin"
+  bounds := ⟨3, 1, 0, 3⟩
+
+def pinnedThreeShard8ary : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard_8ary/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard_8ary/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard_8ary/proof.bin"
+  bounds := ⟨3, 1, 0, 3⟩
+
+def ep1Balanced : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/ep1_balanced/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/ep1_balanced/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/ep1_balanced/proof.bin"
+  bounds := ⟨1, 1, 0, 4⟩
+
+def ep1Compact : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/ep1_compact/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/ep1_compact/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/ep1_compact/proof.bin"
+  bounds := ⟨1, 1, 0, 4⟩
+
+/-- The multi-circuit profile's FRI parameters. -/
+def multiCircuitFri : FriParams :=
+  { logBlowup := 2, logFinalPolyLen := 0, maxLogArity := 1, numQueries := 128,
+    commitPowBits := 0, queryPowBits := 20 }
+
+/-- The FRI parameters of `pinned_three_shard_8ary`. -/
+def eightAryFri : FriParams :=
+  { logBlowup := 4, logFinalPolyLen := 0, maxLogArity := 3, numQueries := 58,
+    commitPowBits := 0, queryPowBits := 8 }
+
+/-- Endpoint 1, balanced. -/
+def ep1BalancedFri : FriParams :=
+  { logBlowup := 4, logFinalPolyLen := 0, maxLogArity := 3, numQueries := 58,
+    commitPowBits := 0, queryPowBits := 28 }
+
+/-- Endpoint 1, compact. -/
+def ep1CompactFri : FriParams :=
+  { logBlowup := 4, logFinalPolyLen := 0, maxLogArity := 3, numQueries := 55,
+    commitPowBits := 0, queryPowBits := 30 }
+
+/-- A profile with the given FRI parameters, the fixture's sizes as bounds,
+unique decoding, no hiding, and the given pinning flag. -/
+def profileOf (fri : FriParams) (f : Fixture) (pinning : Bool) : Profile where
+  fri := fri
+  bounds := f.bounds
+  listSize := 1
+  zk := false
+  stage1Pinning := pinning
+
+/-- The profile selects the verifier and accepts the fixture. -/
+def acceptsAny (P : Profile) (f : Fixture) : Bool :=
+  P.verifyBytesAny f.system f.claims f.proof
+
+/-- The byte offset of the claimed values at `z₀` in a pinned proof: the
+proof's length minus that of the list of claimed values (a `u64` length per
+list, `24` bytes per value). -/
+def pinnedOffset (f : Fixture) : Nat :=
+  match decodeBatchPinned f.proof with
+  | some pb =>
+    f.proof.size - (8 + pb.pinned.foldl (fun acc shard =>
+      acc + 8 + shard.foldl (fun acc row => acc + 8 + 24 * row.size) 0) 0)
+  | none => 0
+
+/-- The bytes with the `24`-byte blocks at `i` and `j` exchanged. -/
+def swapBlocks (bs : ByteArray) (i j : Nat) : ByteArray :=
+  let a := bs.extract i (i + 24)
+  let b := bs.extract j (j + 24)
+  (bs.extract 0 i ++ b ++ bs.extract (i + 24) j ++ a ++ bs.extract (j + 24) bs.size)
+
+/-- The key bytes with the pinning flag (the eighth parameter, at byte `52`)
+set to `v`. -/
+def withFlag (key : ByteArray) (v : UInt8) : ByteArray :=
+  if h : 52 < key.size then key.set 52 v h else key
+
+/-- `pinned_three_shard` with its shard proofs made without the `z₀` openings. -/
+def noZ0Opening : ByteArray :=
+  include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/no_z0_opening/proof.bin"
+
+/-- Changes to a pinned fixture, each of which must make the verifier the
+profile selects reject. -/
+def pinnedChanges (fri : FriParams) (f : Fixture) : List (String × Bool) :=
+  let P := profileOf fri f true
+  let n := f.proof.size
+  let o := pinnedOffset f
+  -- The first value: after the list's length, the first shard's and the first
+  -- circuit's.
+  let first := o + 24
+  let any (vk claims proof : ByteArray) := P.verifyBytesAny vk claims proof
+  [("first pinned value", any f.system f.claims (flipByte f.proof first)),
+   ("last pinned value", any f.system f.claims (flipByte f.proof (n - 24))),
+   ("pinned values swapped", any f.system f.claims (swapBlocks f.proof first (first + 24))),
+   ("pinned values dropped", any f.system f.claims (f.proof.extract 0 o)),
+   ("proof byte 12", any f.system f.claims (flipByte f.proof 12)),
+   ("proof middle byte", any f.system f.claims (flipByte f.proof (o / 2))),
+   ("truncated proof", any f.system f.claims (f.proof.extract 0 (n - 1))),
+   ("claims last byte", any f.system (flipByte f.claims (f.claims.size - 1)) f.proof),
+   ("key without the flag", any (withFlag f.system 0) f.claims f.proof),
+   ("key flag 2", any (withFlag f.system 2) f.claims f.proof),
+   ("profile without pinning", acceptsAny (profileOf fri f false) f),
+   ("pinned profile, verifyBytes", P.verifyBytes f.system f.claims f.proof),
+   ("unpinned profile, unpinned key",
+     (profileOf fri f false).verifyBytesAny (withFlag f.system 0) f.claims f.proof),
+   ("one shard fewer", acceptsAny { P with bounds := { f.bounds with shards := 2 } } f),
+   ("one more query", acceptsAny { P with fri := { fri with numQueries := fri.numQueries + 1 } } f),
+   ("hiding", acceptsAny { P with zk := true } f)]
+
+/-- The names of the changes after which the verifier still accepts. -/
+def acceptedPinnedChanges (fri : FriParams) (f : Fixture) : List String :=
+  (pinnedChanges fri f).filterMap fun (name, ok) => if ok then some name else none
+
+#guard pinnedOffset pinnedThreeShard != 0
+#guard acceptsAny (profileOf multiCircuitFri pinnedThreeShard true) pinnedThreeShard
+#guard acceptsAny (profileOf eightAryFri pinnedThreeShard8ary true) pinnedThreeShard8ary
+#guard (profileOf multiCircuitFri pinnedThreeShard true).verifyBytesPinned
+  pinnedThreeShard.system pinnedThreeShard.claims pinnedThreeShard.proof
+#guard acceptedPinnedChanges multiCircuitFri pinnedThreeShard == []
+#guard acceptedPinnedChanges eightAryFri pinnedThreeShard8ary == []
+
+-- The shard proofs must open the stage-1 columns at `z₀`.
+#guard !acceptsAny (profileOf multiCircuitFri pinnedThreeShard true)
+  { pinnedThreeShard with proof := noZ0Opening }
+#guard (decodeBatchPinned noZ0Opening).isSome
+
+-- A pinned profile rejects a key and a proof without pinning, and a key of an
+-- unpinned fixture with the flag set.
+#guard !acceptsAny (profileOf fixtureFri groupedPrep true) groupedPrep
+#guard !acceptsAny (profileOf fixtureFri twoShard true)
+  { twoShard with system := withFlag twoShard.system 1 }
+#guard acceptsAny (profileOf fixtureFri twoShard false) twoShard
+#guard !acceptsAny (profileOf fixtureFri twoShard false)
+  { twoShard with system := withFlag twoShard.system 1 }
+
+-- `verifyBytesAny` is `verifyBytes` on the unpinned fixtures.
+#guard [groupedPrep, singleNoPrep, prepFirst, twoShard, memsegTwoShard].all fun f =>
+  acceptsAny (profile f) f
+
+/-- The pinned key's system, built whatever its flag. -/
+def pinnedSystem? (f : Fixture) : Option (System Goldilocks Digest) :=
+  (decodeKey f.system).bind Key.toPinnedSystem
+
+#guard (pinnedSystem? pinnedThreeShard).isSome
+#guard (system? pinnedThreeShard).isNone
+#guard (pinnedSystem? groupedPrep).isNone
+
+/-! ### The tensor batching under pinning
+
+For every shard of a pinned fixture: the largest width, the largest number of
+opening groups at one height, and the largest log height of its opening claims
+(`openingClaimsPinned`), with `kCol + kOpen` against the cap `32`
+(`tensorCapOk`). -/
+
+/-- `(maxWidth, maxOpeningsPerHeight, logMaxHeight, kCol + kOpen)` of each
+shard's opening claims; the opening points are irrelevant to the shape. -/
+def pinnedShapes (f : Fixture) : List (Nat × Nat × Nat × Nat) :=
+  match pinnedSystem? f, decodeBatchPinned f.proof with
+  | some sys, some pb =>
+    (pb.batch.proofs.toList.zip pb.pinned.toList).map fun (proof, pins) =>
+      let shape := claimShape (openingClaimsPinned sys proof default default pins)
+      let w := maxWidth shape
+      let m := maxOpeningsPerHeight sys.fri.logBlowup shape
+      (w, m, logMaxHeight sys.fri.logBlowup shape, tensorNumChallenges w + tensorNumChallenges m)
+  | _, _ => []
+
+/-- The same for the claims without pinning (`openingClaims`). -/
+def plainShapes (f : Fixture) : List (Nat × Nat × Nat × Nat) :=
+  match pinnedSystem? f, decodeBatchPinned f.proof with
+  | some sys, some pb =>
+    pb.batch.proofs.toList.map fun proof =>
+      let shape := claimShape (openingClaims sys proof default)
+      let w := maxWidth shape
+      let m := maxOpeningsPerHeight sys.fri.logBlowup shape
+      (w, m, logMaxHeight sys.fri.logBlowup shape, tensorNumChallenges w + tensorNumChallenges m)
+  | _, _ => []
+
+-- Every matrix has the same height. Shard 0 has both circuits active: five
+-- opening groups per circuit (stage 1 and stage 2 at two points, the quotient
+-- at one) and two for the fixed table, `12`; pinning adds one per main matrix
+-- and one for the fixed table, `15`. Shard 1 has the first circuit alone and
+-- the fixed table inactive (one group), `6` and `7`; shard 2 the second alone,
+-- `7` and `9`, which takes `kOpen` from `3` to `4`. The widest matrix has six
+-- columns (`kCol = 3`).
+#guard pinnedShapes pinnedThreeShard == [(6, 15, 4, 7), (6, 7, 4, 6), (6, 9, 4, 7)]
+#guard plainShapes pinnedThreeShard == [(6, 12, 4, 7), (6, 6, 4, 6), (6, 7, 4, 6)]
+#guard pinnedShapes pinnedThreeShard8ary == [(6, 15, 6, 7), (6, 7, 6, 6), (6, 9, 6, 7)]
+
+/-! ## Endpoint 1 parameters, without pinning -/
+
+#guard acceptsAny (profileOf ep1BalancedFri ep1Balanced false) ep1Balanced
+#guard acceptsAny (profileOf ep1CompactFri ep1Compact false) ep1Compact
+#guard (profileOf ep1BalancedFri ep1Balanced false).verifyBytes ep1Balanced.system ep1Balanced.claims
+  ep1Balanced.proof
+#guard !acceptsAny (profileOf ep1BalancedFri ep1Balanced true) ep1Balanced
+#guard !acceptsAny (profileOf ep1CompactFri ep1Balanced false) ep1Balanced
+#guard !acceptsAny (profileOf ep1BalancedFri ep1Compact false) ep1Compact
 
 end CertiFriTest.Stark.V6Bytes

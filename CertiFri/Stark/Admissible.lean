@@ -79,7 +79,11 @@ besides the verifying key.
   scheme.
 * `rejectInactivePreprocessed`: whether a batch is rejected when one of its
   shards leaves a circuit with a fixed trace inactive. multi-stark accepts
-  such batches; the soundness theorems do not need the restriction. -/
+  such batches; the soundness theorems do not need the restriction.
+* `stage1Pinning`: whether batches pin their stage-1 columns at an
+  out-of-domain point before the lookup challenges
+  (`CertiFri/Stark/Pinned.lean`). The key must carry the same flag. Meant for
+  multi-circuit, multi-shard profiles. -/
 structure Profile where
   /-- The parameters of the opening proof. -/
   fri : FriParams
@@ -91,6 +95,8 @@ structure Profile where
   zk : Bool
   /-- Whether every circuit with a fixed trace must be active in every shard. -/
   rejectInactivePreprocessed : Bool := false
+  /-- Whether batches pin their stage-1 columns before the lookup challenges. -/
+  stage1Pinning : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 namespace Admissible

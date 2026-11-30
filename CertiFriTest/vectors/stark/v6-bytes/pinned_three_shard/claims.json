@@ -1,0 +1,21 @@
+{
+  "description": "2 circuits (fixed table, grouped lookups), 3 shards, stage-1 pinning, multi-circuit profile",
+  "claims": [[1, 1, 1], [1, 1, 1]],
+  "log_blowup": 2,
+  "cap_height": 0,
+  "log_final_poly_len": 0,
+  "max_log_arity": 1,
+  "num_queries": 128,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 20,
+  "stage_1_pinning": 1,
+  "num_shards": 3,
+  "num_circuits": 2,
+  "num_messages": 0,
+  "system_bytes_len": 357,
+  "proof_bytes_len": 116365,
+  "claims_bytes_len": 72,
+  "system_digest": "470fb00436bd1781fb038b8244ba7e5276e7986d0ed4587a84f413647833e476",
+  "proof_digest": "bcd481eb36c3daa757a0afaea9b5db6f5ed436827d4400ebeeee31bc2913226a",
+  "claims_digest": "aef53524d843c7ab9470752b5c71a066da4e798666020a5568c03b5f2d2b4d74"
+}

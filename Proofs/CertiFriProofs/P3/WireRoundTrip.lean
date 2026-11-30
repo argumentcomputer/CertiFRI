@@ -290,7 +290,17 @@ theorem keyCircuit_inverts : Inverts keyCircuit encKeyCircuit KeyCircuit.WireOk 
     bind_enc u16_inverts h.lookups_size, bind_many lookup_inverts h.lookups rfl]
   rfl
 
-/-- The parameters of a key fit a `u16` each. -/
+theorem flag16_inverts : Inverts flag16 encFlag16 (fun _ => True) := by
+  intro b _ rest
+  cases b
+  · simp only [flag16, encFlag16, Bool.false_eq_true, ↓reduceIte,
+      bind_enc u16_inverts (show (0 : Nat) < 65536 by decide)]
+    rfl
+  · simp only [flag16, encFlag16, ↓reduceIte, Nat.one_ne_zero,
+      bind_enc u16_inverts (show (1 : Nat) < 65536 by decide)]
+    rfl
+
+/-- The numeric parameters of a key fit a `u16` each. -/
 structure KeyParams.WireOk (p : KeyParams) : Prop where
   logBlowup : p.logBlowup < 65536
   capHeight : p.capHeight < 65536
@@ -306,7 +316,7 @@ theorem keyParams_inverts : Inverts keyParams encKeyParams KeyParams.WireOk := b
     bind_enc u16_inverts h.logBlowup, bind_enc u16_inverts h.capHeight,
     bind_enc u16_inverts h.logFinalPolyLen, bind_enc u16_inverts h.maxLogArity,
     bind_enc u16_inverts h.numQueries, bind_enc u16_inverts h.commitPowBits,
-    bind_enc u16_inverts h.queryPowBits]
+    bind_enc u16_inverts h.queryPowBits, bind_enc flag16_inverts trivial]
   rfl
 
 theorem keyCommit_inverts :

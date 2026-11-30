@@ -1,4 +1,4 @@
-import CertiFri.Stark.System
+import CertiFri.Stark.Pinned
 import CertiFriP3.GoldilocksExt3
 import CertiFriP3.Digest
 import CertiFriP3.Pruned
@@ -33,13 +33,17 @@ The claims are a `Vec<Vec<Val>>`. A batch proof is multi-stark's `BatchProof`
 (`src/batch.rs`): the preamble (headers, then messages) and the shard proofs
 (`Proof`, `src/prover.rs`), whose opening proof is Plonky3's `FriProof` with
 one `BatchMultiOpening` per input commitment and pruned Merkle multi-proofs
-(`PrunedMerklePaths`).
+(`PrunedMerklePaths`). Under stage-1 pinning the shard proofs are followed by
+the claimed values at `z₀`, a `Vec<Vec<Vec<Challenge>>>` (`decodeBatchPinned`);
+without pinning nothing follows them.
 
 **The key** is the dense `v6` verifying-key format of Ix's `stark-key` crate
 (`to_bytes`, `from_bytes`): `u16` header fields, `u16` node identifiers, the
 variable's source and row packed into the node tag, small and large constants
 under distinct tags, then the preprocessed commitment and the preprocessed
-index of each circuit (`0xFFFF` for none). See `Key`.
+index of each circuit (`0xFFFF` for none). The eighth `u16` parameter is the
+stage-1 pinning flag, `0` or `1`; it is bound into the challenger seed. See
+`Key`.
 
 ## Failing closed
 
@@ -48,7 +52,8 @@ Every decoder rejects (`none`):
 * input that ends early, and bytes left over after the value;
 * a field element or a large constant of `p` or more, and a large constant
   below `2 ^ 16` (which has a small encoding);
-* a `bool` or `Option` tag other than `0` or `1`, and an unknown node tag;
+* a `bool` or `Option` tag or a pinning flag other than `0` or `1`, and an
+  unknown node tag;
 * a key with another protocol version, extension degree or FRI batching.
 
 A length is read as a number and the elements are then read one by one, so a
@@ -266,8 +271,9 @@ The dense `v6` key of `stark-key`:
 ```text
 u16 protocol_version = 6, u16 extension_degree = 3, u16 fri_batching = 1
 32 bytes vk_digest
-u16 x 7  log_blowup, cap_height, log_final_poly_len, max_log_arity,
-         num_queries, commit_proof_of_work_bits, query_proof_of_work_bits
+u16 x 8  log_blowup, cap_height, log_final_poly_len, max_log_arity,
+         num_queries, commit_proof_of_work_bits, query_proof_of_work_bits,
+         stage_1_pinning (0 or 1)
 u16 circuit count, then each circuit:
   u16 main_width, u16 preprocessed_width, u32 preprocessed_height,
   u16 max_constraint_degree, u8 lookup_group_size,
@@ -301,6 +307,9 @@ structure KeyParams where
   commitPowBits : Nat
   /-- Grinding bits before the query indices. -/
   queryPowBits : Nat
+  /-- Whether batches pin their stage-1 columns before the lookup challenges
+  (`CertiFri/Stark/Pinned.lean`). Bound into the challenger seed (`v6Seed`). -/
+  stage1Pinning : Bool
   deriving Repr, DecidableEq, Inhabited
 
 /-- The FRI parameters of a key. -/
@@ -449,7 +458,17 @@ def encKeyCircuit (c : KeyCircuit) : List UInt8 :=
     ++ encU16 c.graph.zeros.size ++ encMany encU16 c.graph.zeros
     ++ encU16 c.graph.lookups.size ++ encMany encLookup c.graph.lookups
 
-/-- The seven parameters of the header. -/
+/-- A flag as a `u16`: `0` or `1`. -/
+def flag16 : Decoder Bool := do
+  let v ← u16
+  if v = 0 then pure false
+  else if v = 1 then pure true
+  else fail
+
+/-- A flag as a `u16`. -/
+def encFlag16 (b : Bool) : List UInt8 := encU16 (if b then 1 else 0)
+
+/-- The eight parameters of the header. -/
 def keyParams : Decoder KeyParams := do
   let logBlowup ← u16
   let capHeight ← u16
@@ -458,13 +477,15 @@ def keyParams : Decoder KeyParams := do
   let numQueries ← u16
   let commitPowBits ← u16
   let queryPowBits ← u16
+  let stage1Pinning ← flag16
   pure ⟨logBlowup, capHeight, logFinalPolyLen, maxLogArity, numQueries, commitPowBits,
-    queryPowBits⟩
+    queryPowBits, stage1Pinning⟩
 
-/-- The seven parameters of the header. -/
+/-- The eight parameters of the header. -/
 def encKeyParams (p : KeyParams) : List UInt8 :=
   encU16 p.logBlowup ++ encU16 p.capHeight ++ encU16 p.logFinalPolyLen ++ encU16 p.maxLogArity
     ++ encU16 p.numQueries ++ encU16 p.commitPowBits ++ encU16 p.queryPowBits
+    ++ encFlag16 p.stage1Pinning
 
 /-- The preprocessed commitment: a tag byte, then the roots with a `u16`
 count if the tag is `1`. -/
@@ -770,13 +791,14 @@ def KeyCircuit.toCircuit (c : KeyCircuit) : Circuit Goldilocks where
   constraintCount := c.constraintCount
   maxConstraintDegree := c.maxConstraintDegree
 
-/-- **The system a key describes.** The largest log trace height is
-`twoAdicity - logBlowup`, as in multi-stark's `v6` configuration.
+/-- **The system a key describes**, whatever its pinning flag. The largest log
+trace height is `twoAdicity - logBlowup`, as in multi-stark's `v6`
+configuration.
 
 The verifier here opens commitments of a single root only, so the key must
 have cap height `0`, and its preprocessed commitment, if any, exactly one
 root; otherwise there is no system. -/
-def Key.toSystem (k : Key) : Option (System Goldilocks Digest) :=
+def Key.buildSystem (k : Key) : Option (System Goldilocks Digest) :=
   if k.params.capHeight != 0 then none
   else
     let commit? : Option (Option Digest) :=
@@ -792,6 +814,18 @@ def Key.toSystem (k : Key) : Option (System Goldilocks Digest) :=
         preprocessedIndices := k.preprocessedIndices
         fri := k.params.toFriParams
         maxLogDegree := twoAdicity - k.params.logBlowup }
+
+/-- **The system of a key without stage-1 pinning**, the one the verifiers of
+`CertiFri/Stark/Verifier.lean` check batches against: none for a key with the
+pinning flag set. -/
+def Key.toSystem (k : Key) : Option (System Goldilocks Digest) :=
+  if k.params.stage1Pinning then none else k.buildSystem
+
+/-- **The system of a key with stage-1 pinning**, the one the verifiers of
+`CertiFri/Stark/Pinned.lean` check batches against: none for a key without the
+pinning flag. -/
+def Key.toPinnedSystem (k : Key) : Option (System Goldilocks Digest) :=
+  if k.params.stage1Pinning then k.buildSystem else none
 
 /-! ## Batch proofs -/
 
@@ -885,5 +919,21 @@ def batch : Decoder Batch := do
 
 /-- Decode a batch proof; fails on trailing bytes. -/
 def decodeBatch (bytes : ByteArray) : Option Batch := run batch bytes
+
+/-- The batch proofs under stage-1 pinning the verifier reads. -/
+abbrev PinnedBatch : Type :=
+  PinnedBatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest) (PrunedPaths Digest)
+
+/-- A batch proof under stage-1 pinning: a batch proof (`batch`), then the
+claimed values at `z₀` as a `Vec<Vec<Vec<Challenge>>>` (shard, active circuit,
+column), which multi-stark writes after the shard proofs
+(`BatchProof::to_bytes`). -/
+def pinnedBatch : Decoder PinnedBatch := do
+  let b ← batch
+  let pinned ← vec (vec (vec ext3))
+  pure { batch := b, pinned }
+
+/-- Decode a batch proof under stage-1 pinning; fails on trailing bytes. -/
+def decodeBatchPinned (bytes : ByteArray) : Option PinnedBatch := run pinnedBatch bytes
 
 end CertiFri.P3.Wire

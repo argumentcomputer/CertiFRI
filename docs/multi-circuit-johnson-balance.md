@@ -265,12 +265,125 @@ unique-decoding errors.
   consistent with every claim of its level, including the one at `z₀`. The
   constraint events (`ConstraintFailJ`, `AlphaFailJ`, `ZetaFailJ`) have to be
   restated over the members consistent with the `z₀` claims.
-* **An executable verifier for the variant** and its transcript plumbing
-  (`batchFirstMessage` extended with `z₀` and the claimed values, an extra
-  opening point per stage-1 matrix, `z₀` off every LDE coset). None is
-  written; the existing verifier is unchanged.
-* **The tensor cap.** One more opening point on the stage-1 matrices raises
-  `maxOpeningsPerHeight`, so `kOpen` may grow by one; whether IxVM's shapes
-  stay inside `kCol + kOpen ≤ 32` is unchecked.
+* **The link from the executable verifier of §8 to the state function.** The
+  executable protocol absorbs the claimed values in the order `SelPinned`
+  indexes them (shard, active circuit, fixed columns then main columns, the
+  layout of `w1`), but no theorem yet relates `verifyBatchPinned` to
+  `PinnedDoomed`.
 * **A per-shard factor `L` instead of `L^circuits`** needs a joint ball across
   the circuits of a shard, from a PCS statement on the lifted domain.
+
+## 8. Design C: the executable protocol
+
+Rust: `multi-stark/src/batch.rs` ("Stage-1 pinning"), `src/pinning.rs`,
+`prove_after_challenges_pinned` / `verify_after_challenges_pinned`. Lean:
+`CertiFri/Stark/Pinned.lean` (`verifyBatchPinned`, `verifyBatchTensorPinned`,
+`verifyBatchTensorMultiArityPinned`), `CertiFriP3/Wire.lean`
+(`decodeBatchPinned`, the key's flag), `CertiFriP3/VerifyBytes.lean`
+(`Profile.verifyBytesPinned`, `Profile.verifyBytesAny`). The verifiers without
+pinning (`verifyBatchTensor` and the rest) are unchanged; the single-proof
+protocol is not pinned.
+
+### The flag and its domain separation
+
+Pinning is a per-system option: `ProofConfig::stage_1_pinning`, set with
+`GoldilocksV6Config::with_stage_1_pinning`, meant for multi-circuit,
+multi-shard systems and left off for one circuit in one shard. It is carried
+
+* in the key, as an eighth `u16` parameter after `query_proof_of_work_bits`
+  (`0` or `1`, anything else rejected; `KeyParams.stage1Pinning`);
+* in the challenger seed: `build_v6_challenger_seed` (and `v6Seed`) append the
+  `u64` `1` after the seven parameters when it is set. Every transcript
+  continues the seed with the extension degree as a `u64` (`3`), so no pinned
+  transcript is an unpinned one and conversely;
+* in the profile (`Profile.stage1Pinning`). `Profile.verifyBytes` rejects a
+  pinned profile and a pinned key; `Profile.verifyBytesPinned` rejects an
+  unpinned profile and an unpinned key.
+
+### Transcript order (batch)
+
+1. Seed; `observe_shape` / `v6BatchInit` and `shapeMessage`; the fixed
+   commitment; the number of headers and every header (activation bitmap,
+   stage-1 commitment, log heights, claims); the messages
+   (`batchFirstMessage`).
+2. Squeeze `z₀ ∈ K` (one extension element, not absorbed back).
+3. Absorb every claimed value at `z₀` as an extension element: for each shard
+   in order, for each active circuit in active order, the fixed columns (only
+   if the circuit has a fixed trace), then the main columns, in column order.
+   No lengths; the layout is checked against the headers first.
+4. Squeeze `β`, absorb it, squeeze `γ`, absorb it (`lookupChallenges`).
+5. Each shard forks as before: absorb its position, the stage-2 commitment and
+   accumulators, squeeze `α`, absorb the quotient commitment, squeeze `ζ`, run
+   the opening proof.
+
+### Opening claims of a shard
+
+Commitments in the order stage 1, stage 2, quotient, fixed (as without
+pinning). Under stage 1, every active circuit's main matrix is opened at `ζ`,
+`ζ·g`, `z₀`; under the fixed commitment, every active circuit's fixed matrix
+at `ζ`, `ζ·g`, `z₀`, an inactive one at `ζ`; stage 2 at `ζ`, `ζ·g`; the
+quotient at `ζ`. `z₀` comes last in its matrix's list; the order of points
+within a matrix does not change the cost. The verifier rejects `z₀ = 0`, and a
+`z₀` with `z₀^(2^k) = 1` (trace domain) or `(z₀/g)^(2^(k+logBlowup)) = 1`
+(the committed coset, `g` the coset shift) for any active height `2^k` of the
+shard (`pinningPointOk`).
+
+### Proof layout
+
+`BatchProof::to_bytes`: the preamble, the shard proofs (bincode, as before),
+then, under pinning only, `Vec<Vec<Vec<Challenge>>>`: per shard, per active
+circuit, the claimed values (fixed then main). The shard proofs do not repeat
+the values at `z₀`: their opened-value rows are those of an unpinned proof.
+Without pinning the bytes are exactly those of the unpinned protocol.
+
+### Effect on the tensor batching
+
+`kOpen = ⌈log₂ M⌉`, `M` the largest number of (matrix, point) groups at one
+height. Per active circuit at a height: stage 1 (2), stage 2 (2), quotient (1),
+fixed if any (2): 5 or 7 groups, an inactive fixed trace 1. Pinning adds one
+to stage 1 and one to an active fixed trace: 6 or 9. Since `9/7 < 2`, `kOpen`
+grows by at most one; `kCol` and `logMaxHeight` do not change (no new matrix).
+
+* Fixtures (`pinned_three_shard`, `W = 6`, `kCol = 3`): `M` per shard
+  `12, 6, 7` → `15, 7, 9`; `kCol + kOpen` `7, 6, 6` → `7, 6, 7`.
+* `2^8` circuits, all at one height (worst case for `M`), each with a fixed
+  trace: `M = 1792 → 2304`, `kOpen = 11 → 12`; with `W ≤ 2^16`,
+  `kCol + kOpen ≤ 16 + 12 = 28 ≤ 32`. `M ≤ 2^16` holds up to 7281 circuits at
+  one height. The trace height (up to `2^32` committed rows) only enters
+  `logMaxHeight ≤ 32`, which pinning does not touch. The Tier-2 cap
+  (`tensorCapOk`, `kCol + kOpen ≤ 32`) is not at risk. The Tier-0 `htensor`
+  budget `kCol + kOpen + logMaxHeight ≤ 37` (38), which the verifier does not
+  check, loses at most one unit.
+
+### Cost (analytic)
+
+Notation for one shard: `A` active circuits, `F` of them with a fixed trace;
+`w_c = f_c + m_c` fixed plus main width of circuit `c`; `S = Σ_c w_c` over
+active circuits; `n_c` trace rows, `N_c = 2^logBlowup · n_c` committed rows;
+`D = 3`; `Q` queries.
+
+* **Proof size**, per shard: `S` extension elements, `24·S` bytes, plus
+  `8·(A + 1)` bytes of lengths; plus 8 bytes per batch. Nothing else changes:
+  the query openings of the input matrices are per matrix, not per point, and
+  the FRI layers are the same size.
+* **Transcript**: one squeeze (`z₀`) and `Σ_shards S` extension absorptions in
+  the shared transcript, once per batch; in each shard's opening proof the PCS
+  absorbs `A + F` more points and `S` more values (the claims are absorbed
+  before the batching challenges).
+* **Verifier, per query**: for each of the `A + F` pinned matrices one more
+  opening term at its height: one more denominator `z₀ − x` in the batched
+  inversion and one more column combination of the claimed values against the
+  opened row (at most `w_c` extension-by-base products). No extra Merkle
+  hashing. Per shard, once: `pinningPointOk`, `2·A` repeated squarings of at
+  most `32` steps each.
+* **Prover**: before `β`, the values at `z₀` by barycentric evaluation: per
+  active circuit one batch inversion of `n_c` elements and `n_c · m_c`
+  extension-by-base products (the fixed columns once per circuit per batch);
+  the PCS evaluates the same columns again at `z₀` when it opens (another
+  `n_c · w_c`). In the batched-opening quotient, the matrix is compressed once
+  (`rowwise_packed_dot_product`, `O(N_c · w_c)`, shared by all its points), so
+  `z₀` costs one more inverse-denominator table of `N` elements per committed
+  height and, per pinned matrix, one more pass of three extension
+  multiplications per committed row (`O(N_c)`, independent of the width). With
+  `Retention::Regenerate` the witness of each shard is built once more, to
+  evaluate the main columns at `z₀` from the raw traces without recommitting.

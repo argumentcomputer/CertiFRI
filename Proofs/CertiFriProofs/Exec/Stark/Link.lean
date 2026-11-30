@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Stark.Shard
+import CertiFriProofs.Exec.Stark.JohnsonBall
 
 /-!
 # A failing check at the out-of-domain point makes the opening claims fail
@@ -454,5 +455,523 @@ theorem claimsFail_of_zetaFail [Inhabited D] {InputProof CommitProof : Type} (hf
       apply_ite M.ext.toModel]
   rw [hpub]
   exact key
+
+/-! ## The Johnson-regime link (Lemma A + D, no unique-decoding margin) -/
+
+omit [DecidableEq K] in
+/-- `opened_row` for an arbitrary family of polynomials `Pf` explaining the claims. -/
+theorem opened_rowWith [Inhabited D] (M : StarkModel F EF K) (lb : ℕ)
+    (Pf : D → Array Dimensions → ℕ → ℕ → ℕ → K[X]) {claims : Array (CommitmentOpening EF D)}
+    (huni : widthsUniform claims = true)
+    (heval : ∀ r ∈ claimRefs lb (claimShape claims),
+      (Pf ((claims.map (·.commitment)).getD r.batch default)
+          (batchDims lb ((claimShape claims).getD r.batch [])) r.matrix r.col r.logHeight).eval
+          (M.ext.toModel ((claimPoints claims).getD r.pointIdx 0)) =
+        M.ext.toModel ((claimValues claims).getD r.valueIdx 0))
+    {b mi p k w : ℕ} {root : D} {ms : Array (MatrixOpening EF)} {pts : List EF}
+    {rows : Array (Array EF)} {x : EF} (hb : claims[b]? = some ⟨root, ms⟩)
+    (hm : ms[mi]? = some (matrixOpening k pts rows)) (hx : pts[p]? = some x)
+    (hrows : rowsOk rows pts.length w = true) :
+    (rows.map fun row => row.map M.ext.toModel).getD p #[] =
+      Array.ofFn (n := w) fun j =>
+        (Pf root (batchDims lb ((claimShape claims).getD b [])) mi j.val (k + lb)).eval
+          (M.ext.toModel x) := by
+  obtain ⟨row, hrow, hsize⟩ := getElem?_of_rowsOk hrows (List.getElem?_eq_some_iff.mp hx).1
+  have hpo := matrixOpening_points (k := k) hx hrow
+  rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, hrow, Option.map_some, Option.getD_some]
+  refine Array.ext (by rw [Array.size_map, Array.size_ofFn, hsize]) fun j h₁ h₂ => ?_
+  have hj : j < row.size := by rwa [Array.size_map] at h₁
+  obtain ⟨r, hr, hrb, hrm, hrc, hrh, hrp, hrv⟩ :=
+    @exists_claimRef _ _ ⟨0⟩ lb claims huni _ _ _ _ _ _ _ hb hm hpo hj
+  have hrh' : r.logHeight = k + lb := hrh
+  have hrp' : (claimPoints claims).getD r.pointIdx 0 = x := hrp
+  have hrv' : (claimValues claims).getD r.valueIdx 0 = row[j] := by
+    rw [show (claimValues claims).getD r.valueIdx 0 = row.getD j 0 from hrv,
+      Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hj, Option.getD_some]
+  have hcom : (claims.map (·.commitment)).getD b default = root := by
+    rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, hb, Option.map_some, Option.getD_some]
+  have h := heval r hr
+  rw [hrb, hrm, hrc, hrh', hrp', hcom] at h
+  rw [Array.getElem_map, Array.getElem_ofFn, h, hrv']
+
+/-- Every column of an opened matrix is named by a claim of the shape of the claims, at the
+committed height of the matrix. -/
+theorem exists_claimRef_col [Inhabited D] (lb : ℕ) {claims : Array (CommitmentOpening EF D)}
+    (huni : widthsUniform claims = true) {b mi p k w j : ℕ} {root : D}
+    {ms : Array (MatrixOpening EF)} {pts : List EF} {rows : Array (Array EF)} {x : EF}
+    (hb : claims[b]? = some ⟨root, ms⟩) (hm : ms[mi]? = some (matrixOpening k pts rows))
+    (hx : pts[p]? = some x) (hrows : rowsOk rows pts.length w = true) (hj : j < w) :
+    ∃ r ∈ claimRefs lb (claimShape claims), r.batch = b ∧ r.matrix = mi ∧ r.col = j ∧
+      r.logHeight = k + lb ∧ (claims.map (·.commitment)).getD r.batch default = root := by
+  obtain ⟨row, hrow, hsize⟩ := getElem?_of_rowsOk hrows (List.getElem?_eq_some_iff.mp hx).1
+  have hpo := matrixOpening_points (k := k) hx hrow
+  obtain ⟨r, hr, hrb, hrm, hrc, hrh, -, -⟩ :=
+    @exists_claimRef _ _ ⟨0⟩ lb claims huni _ _ _ _ _ _ _ hb hm hpo (by rw [hsize]; exact hj)
+  refine ⟨r, hr, hrb, hrm, hrc, hrh, ?_⟩
+  rw [hrb, Array.getD_eq_getD_getElem?, Array.getElem?_map, hb, Option.map_some,
+    Option.getD_some]
+
+/-- **One decoder per height (Lemma A, packaged).** If the claims of a shape do not fail, then
+there are agreement sets `Bsel`, one per height, such that every claimed column agrees on the set
+of its height with its decoding `Pf` on that set, a polynomial of the committed degree, and `Pf`
+takes the claimed value at the opening point — provided the opening points lie off the cosets
+and the agreement `θ` is above the rate. -/
+theorem exists_decoder_of_not_claimsFail [Inhabited D] (params : FriParams) (shape : ClaimShape)
+    (hshape : logMaxHeight params.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))
+    (hθρ : (1 / 2 : ℝ) ^ params.logBlowup < θ) (commitments : Array D) (points values : Array EF)
+    (hpoints : points.size = (pointRefs params.logBlowup shape).length)
+    (hfinal : ∀ m ∈ shape.flatten, params.logFinalHeight ≤ m.logDegree + params.logBlowup)
+    (hpoint : ∀ c ∈ claimRefs params.logBlowup shape,
+      M.ext.toModel (points.getD c.pointIdx 0) ∉ M.coset c.logHeight)
+    (hnf : ¬ PcsRbr.ClaimsFail
+      (modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)).ldt
+      (modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)).shift θ
+      ((modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)).claims
+        (view M.toFieldModel params shape (firstMessage commitments points values)) com)) :
+    ∃ (Bsel : ℕ → Finset K) (Pf : D → Array Dimensions → ℕ → ℕ → ℕ → K[X]),
+      (∀ root dims mi col ht, Pf root dims mi col ht =
+        decodeOnSet (Bsel (logMaxHeight params.logBlowup shape - ht))
+          (2 ^ (ht - params.logBlowup)) (M.colWord com root dims mi col ht)) ∧
+      ∀ c ∈ claimRefs params.logBlowup shape,
+        Bsel (logMaxHeight params.logBlowup shape - c.logHeight) ⊆ M.coset c.logHeight ∧
+        θ * (M.coset c.logHeight).card ≤
+          (Bsel (logMaxHeight params.logBlowup shape - c.logHeight)).card ∧
+        (∀ x ∈ Bsel (logMaxHeight params.logBlowup shape - c.logHeight),
+          M.colWord com (commitments.getD c.batch default)
+              (batchDims params.logBlowup (shape.getD c.batch [])) c.matrix c.col c.logHeight x =
+            (Pf (commitments.getD c.batch default)
+              (batchDims params.logBlowup (shape.getD c.batch [])) c.matrix c.col
+              c.logHeight).eval x) ∧
+        (Pf (commitments.getD c.batch default)
+            (batchDims params.logBlowup (shape.getD c.batch [])) c.matrix c.col c.logHeight).eval
+            (M.ext.toModel (points.getD c.pointIdx 0)) =
+          M.ext.toModel (values.getD c.valueIdx 0) := by
+  obtain ⟨Bsel, hBsel⟩ := exists_agreement_of_not_claimsFail M params shape hshape commitments
+    points values com hpoints hfinal hnf
+  refine ⟨Bsel, fun root dims mi col ht => decodeOnSet
+    (Bsel (logMaxHeight params.logBlowup shape - ht)) (2 ^ (ht - params.logBlowup))
+    (M.colWord com root dims mi col ht), fun _ _ _ _ _ => rfl, fun c hc => ?_⟩
+  obtain ⟨hBD, hB, Q, hQ, hQz, hQB⟩ := hBsel c hc
+  have hz := hpoint c hc
+  have hQB' : ∀ x ∈ Bsel (logMaxHeight params.logBlowup shape - c.logHeight),
+      M.colWord com (commitments.getD c.batch default)
+        (batchDims params.logBlowup (shape.getD c.batch [])) c.matrix c.col c.logHeight x =
+        Q.eval x :=
+    fun x hx => hQB x hx fun e => hz (e ▸ hBD hx)
+  obtain ⟨m, hm, hrh⟩ := exists_matrix_of_mem_claimRefs shape hc
+  have hle : c.logHeight ≤ logMaxHeight params.logBlowup shape := by
+    rw [hrh]; exact CertiFri.Exec.le_logMaxHeight hm
+  have hcard : (M.coset c.logHeight).card = 2 ^ c.logHeight := M.card_coset (hle.trans hshape)
+  have hcardB : 2 ^ (c.logHeight - params.logBlowup) + 1 ≤
+      (Bsel (logMaxHeight params.logBlowup shape - c.logHeight)).card := by
+    have hρ : (1 / 2 : ℝ) ^ params.logBlowup * (2 : ℝ) ^ c.logHeight =
+        (2 : ℝ) ^ (c.logHeight - params.logBlowup) := by
+      rw [hrh, Nat.add_sub_cancel, pow_add, ← mul_assoc, mul_comm ((1 / 2 : ℝ) ^ _),
+        mul_assoc, ← mul_pow]
+      norm_num
+    have hlt : ((2 ^ (c.logHeight - params.logBlowup) : ℕ) : ℝ) <
+        (Bsel (logMaxHeight params.logBlowup shape - c.logHeight)).card := by
+      rw [hcard] at hB
+      push_cast
+      rw [← hρ]
+      have h2 : (0 : ℝ) < (2 : ℝ) ^ c.logHeight := by positivity
+      calc (1 / 2 : ℝ) ^ params.logBlowup * (2 : ℝ) ^ c.logHeight <
+            θ * (2 : ℝ) ^ c.logHeight := mul_lt_mul_of_pos_right hθρ h2
+        _ ≤ _ := by exact_mod_cast hB
+    exact Nat.cast_lt.mp hlt
+  have hPfQ : decodeOnSet (Bsel (logMaxHeight params.logBlowup shape - c.logHeight))
+      (2 ^ (c.logHeight - params.logBlowup))
+      (M.colWord com (commitments.getD c.batch default)
+        (batchDims params.logBlowup (shape.getD c.batch [])) c.matrix c.col c.logHeight) = Q :=
+    decodeOnSet_eq hcardB hQ hQB'
+  refine ⟨hBD, hB, fun x hx => ?_, ?_⟩
+  · beta_reduce
+    rw [hPfQ]; exact hQB' x hx
+  · beta_reduce
+    rw [hPfQ]; exact hQz
+
+section JohnsonLink
+
+variable (M)
+
+private theorem circWord_pre_eq {sys : System F D} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot root : D} {ci pos j : ℕ}
+    (hroot : sys.preprocessedCommit = some root)
+    (hj : j < (sys.circuits.getD ci default).preprocessedWidth) :
+    circWord M sys com active logDegrees stage1 stage2 quot (ci, pos) j =
+      M.colWord com root
+        (batchDims sys.fri.logBlowup ((starkShape sys M.extData.d active logDegrees).getD 3 []))
+        (fixedRank sys ci) j (logDegrees.getD pos 0 + sys.fri.logBlowup) := by
+  simp only [circWord, hj, ↓reduceIte, hroot]
+
+private theorem circWord_main_eq {sys : System F D} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {ci pos j : ℕ}
+    (hj : j < (sys.circuits.getD ci default).mainWidth) :
+    circWord M sys com active logDegrees stage1 stage2 quot (ci, pos)
+        ((sys.circuits.getD ci default).preprocessedWidth + j) =
+      M.colWord com stage1
+        (batchDims sys.fri.logBlowup ((starkShape sys M.extData.d active logDegrees).getD 0 []))
+        pos j (logDegrees.getD pos 0 + sys.fri.logBlowup) := by
+  have h1 : ¬ (sys.circuits.getD ci default).preprocessedWidth + j <
+      (sys.circuits.getD ci default).preprocessedWidth := by omega
+  have h2 : (sys.circuits.getD ci default).preprocessedWidth + j <
+      (sys.circuits.getD ci default).preprocessedWidth +
+        (sys.circuits.getD ci default).mainWidth := by omega
+  simp only [circWord, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left]
+
+private theorem circWord_stage2_eq {sys : System F D} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {ci pos j : ℕ}
+    (hj : j < (sys.circuits.getD ci default).stage2Width) :
+    circWord M sys com active logDegrees stage1 stage2 quot (ci, pos)
+        ((sys.circuits.getD ci default).preprocessedWidth +
+          (sys.circuits.getD ci default).mainWidth + j) =
+      M.colWord com stage2
+        (batchDims sys.fri.logBlowup ((starkShape sys M.extData.d active logDegrees).getD 1 []))
+        pos j (logDegrees.getD pos 0 + sys.fri.logBlowup) := by
+  have h1 : ¬ (sys.circuits.getD ci default).preprocessedWidth +
+      (sys.circuits.getD ci default).mainWidth + j <
+      (sys.circuits.getD ci default).preprocessedWidth := by omega
+  have h2 : ¬ (sys.circuits.getD ci default).preprocessedWidth +
+      (sys.circuits.getD ci default).mainWidth + j <
+      (sys.circuits.getD ci default).preprocessedWidth +
+        (sys.circuits.getD ci default).mainWidth := by omega
+  have h3 : (sys.circuits.getD ci default).preprocessedWidth +
+      (sys.circuits.getD ci default).mainWidth + j < w12 (sys.circuits.getD ci default) := by
+    unfold w12; omega
+  have h : (sys.circuits.getD ci default).preprocessedWidth +
+      (sys.circuits.getD ci default).mainWidth + j - (sys.circuits.getD ci default).preprocessedWidth -
+        (sys.circuits.getD ci default).mainWidth = j := by omega
+  simp only [circWord, h1, h2, h3, ↓reduceIte, h]
+
+private theorem circWord_quot_eq {sys : System F D} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {ci pos j : ℕ} :
+    circWord M sys com active logDegrees stage1 stage2 quot (ci, pos)
+        (w12 (sys.circuits.getD ci default) + j) =
+      M.colWord com quot
+        (batchDims sys.fri.logBlowup ((starkShape sys M.extData.d active logDegrees).getD 2 []))
+        pos j (logDegrees.getD pos 0 + sys.fri.logBlowup) := by
+  have h1 : ¬ w12 (sys.circuits.getD ci default) + j <
+      (sys.circuits.getD ci default).preprocessedWidth := by unfold w12; omega
+  have h2 : ¬ w12 (sys.circuits.getD ci default) + j <
+      (sys.circuits.getD ci default).preprocessedWidth +
+        (sys.circuits.getD ci default).mainWidth := by unfold w12; omega
+  have h3 : ¬ w12 (sys.circuits.getD ci default) + j < w12 (sys.circuits.getD ci default) := by
+    omega
+  simp only [circWord, h1, h2, h3, ↓reduceIte, Nat.add_sub_cancel_left]
+
+variable {M}
+
+set_option maxHeartbeats 400000 in
+/-- **The Johnson-regime link (no `StrictMargin`).** Let a proof pass the shape check and the
+executable constraint checks for `β, γ, acc0, α, ζ`, with `ζ` usable, the first domain existing
+in the field, no column shorter than the final height, `ζ` off the cosets of the proof, and the
+agreement `θ` above the rate (`2 ^ (-lb) < θ ≤ 1`). If some active circuit fails the check at `ζ`
+for *every* tuple of its Johnson ball (`ZetaFailJ`), then the opening claims of the proof fail.
+
+The claims at each height share one agreement set (`exists_agreement_of_not_claimsFail`), on
+which every column decodes to one polynomial (`decodeOnSet_eq`, Lemma A); the decoded columns of
+the failing circuit form a tuple of its Johnson ball whose values at `ζ` and its successor are the
+opened values, which pass the executable check — a contradiction. -/
+theorem claimsFail_of_zetaFailJ [Inhabited D] {InputProof CommitProof : Type}
+    (hfixed : sys.FixedOk) (proof : Proof F EF D InputProof CommitProof)
+    (hshape : shapeOk sys proof = true) (β γ acc0 α ζ : EF)
+    (hcheck : constraintsOk sys proof β γ acc0 α ζ = true) (hzeta : zetaOk proof ζ = true)
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShape sys M.extData.d proof.active proof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (hfinal : ∀ m ∈ (starkShape sys M.extData.d proof.active proof.logDegrees).flatten,
+      sys.fri.logFinalHeight ≤ m.logDegree + sys.fri.logBlowup)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    (hoff : OffCosets M sys proof.active proof.logDegrees (M.ext.toModel ζ))
+    (hfail : ZetaFailJ M sys θ com proof.active proof.logDegrees proof.stage1Commit
+      proof.stage2Commit proof.quotientCommit (M.ext.toModel β) (M.ext.toModel γ)
+      (M.ext.toModel acc0) (proof.intermediateAccumulators.map M.ext.toModel) (M.ext.toModel α)
+      (M.ext.toModel ζ)) :
+    PcsRbr.ClaimsFail
+      (modelParams M.toFieldModel sys.fri
+        (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).ldt
+      (modelParams M.toFieldModel sys.fri
+        (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).shift θ
+      ((modelParams M.toFieldModel sys.fri
+        (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).claims
+        (view M.toFieldModel sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (firstMessage ((openingClaims sys proof ζ).map (·.commitment))
+            (claimPoints (openingClaims sys proof ζ)) (claimValues (openingClaims sys proof ζ))))
+        com) := by
+  by_contra hnf
+  have hsh : claimShape (openingClaims sys proof ζ) =
+      starkShape sys M.extData.d proof.active proof.logDegrees := by
+    rw [claimShape_openingClaims sys proof hshape ζ, M.degree_eq]
+  have huni := widthsUniform_openingClaims sys proof hshape ζ
+  -- No opening point lies in the coset of a column it is claimed for.
+  have hpoint : ∀ r ∈ claimRefs sys.fri.logBlowup
+      (starkShape sys M.extData.d proof.active proof.logDegrees),
+      M.ext.toModel ((claimPoints (openingClaims sys proof ζ)).getD r.pointIdx 0) ∉
+        M.coset r.logHeight := by
+    intro r hr
+    rw [← hsh] at hr
+    obtain ⟨c, hc, m, hm, po, hpo, hh, hpt⟩ :=
+      exists_point_of_mem_claimRefs sys.fri.logBlowup (openingClaims sys proof ζ) hr 0
+    have hmem : (⟨m.logDegree, claimedWidth m, m.points.size⟩ : MatrixShape) ∈
+        (starkShape sys M.extData.d proof.active proof.logDegrees).flatten := by
+      rw [← hsh]
+      exact List.mem_flatten.mpr ⟨_, List.mem_map_of_mem (Array.mem_toList_iff.mpr hc),
+        List.mem_map_of_mem (Array.mem_toList_iff.mpr hm)⟩
+    have hm' := hoff _ hmem
+    rw [hpt, hh]
+    rcases point_of_mem_openingClaims sys proof ζ hc hm hpo with h | h
+    · rw [h]
+      exact hm'.1
+    · rw [h, nextPoint, M.ext.map_mul, M.embed]
+      exact hm'.2
+  -- One agreement set per height explains every claim, through one decoder per height.
+  have hsz : (claimPoints (openingClaims sys proof ζ)).size = (pointRefs sys.fri.logBlowup
+      (starkShape sys M.extData.d proof.active proof.logDegrees)).length := by
+    rw [← hsh]; exact size_claimPoints _ _
+  have hdec := exists_decoder_of_not_claimsFail (M := M) (com := com) sys.fri _ htwo hθρ _ _ _
+    hsz hfinal hpoint hnf
+  rcases hdec with ⟨Bsel, hdec⟩
+  rcases hdec with ⟨Pf, hdec⟩
+  have hPf := hdec.1
+  have hagree := hdec.2
+  clear hdec
+  have heval : ∀ r ∈ claimRefs sys.fri.logBlowup (claimShape (openingClaims sys proof ζ)),
+      (Pf (((openingClaims sys proof ζ).map (·.commitment)).getD r.batch default)
+          (batchDims sys.fri.logBlowup ((claimShape (openingClaims sys proof ζ)).getD r.batch []))
+          r.matrix r.col r.logHeight).eval
+          (M.ext.toModel ((claimPoints (openingClaims sys proof ζ)).getD r.pointIdx 0)) =
+        M.ext.toModel ((claimValues (openingClaims sys proof ζ)).getD r.valueIdx 0) := by
+    rw [hsh]
+    exact fun r hr => (hagree r hr).2.2.2
+  -- The circuit that fails for every tuple of its Johnson ball.
+  obtain ⟨⟨ci, pos⟩, hp, hall⟩ := hfail
+  obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := shapeOk_active hshape hp
+  obtain ⟨⟨ms0, hb0, hm0⟩, ⟨ms1, hb1, hm1⟩, ms2, hb2, hm2⟩ := openingClaims_traces sys proof ζ hp
+  have hpos : pos < (activeIndices proof.active).length :=
+    (List.getElem?_eq_some_iff.mp (List.mem_zipIdx_iff_getElem?.mp hp)).1
+  have hktwo : proof.logDegrees.getD pos 0 + sys.fri.logBlowup ≤
+      TwoAdicOps.twoAdicity (F := F) :=
+    (height_le_logMaxHeight_of_mem (d := M.extData.d) hp).trans htwo
+  have hprim := M.generator (proof.logDegrees.getD pos 0) ((Nat.le_add_right _ _).trans hktwo)
+  have hnext : M.ext.toModel (nextPoint (F := F) (proof.logDegrees.getD pos 0) ζ) =
+      M.ext.toModel ζ * M.gen (proof.logDegrees.getD pos 0) := by
+    rw [nextPoint, M.ext.map_mul, M.embed]
+    rfl
+  have hqw : (sys.circuits.getD ci default).quotientDegree * ExtensionOps.degree (F := F) (EF := EF)
+      = qwOf M (sys.circuits.getD ci default) := by
+    rw [qwOf, M.degree_eq]
+  obtain ⟨w₀, hw₀⟩ : ∃ w₀ : Fin (w12 (sys.circuits.getD ci default) +
+      qwOf M (sys.circuits.getD ci default)) → K[X], ∀ i, w₀ i =
+        decodeOnSet (Bsel (logMaxHeight sys.fri.logBlowup
+          (starkShape sys M.extData.d proof.active proof.logDegrees) -
+            (proof.logDegrees.getD pos 0 + sys.fri.logBlowup)))
+          (2 ^ proof.logDegrees.getD pos 0)
+          (circWord M sys com proof.active proof.logDegrees proof.stage1Commit
+            proof.stage2Commit proof.quotientCommit (ci, pos) i) :=
+    ⟨fun i => decodeOnSet (Bsel (logMaxHeight sys.fri.logBlowup
+          (starkShape sys M.extData.d proof.active proof.logDegrees) -
+            (proof.logDegrees.getD pos 0 + sys.fri.logBlowup)))
+          (2 ^ proof.logDegrees.getD pos 0)
+          (circWord M sys com proof.active proof.logDegrees proof.stage1Commit
+            proof.stage2Commit proof.quotientCommit (ci, pos) i), fun _ => rfl⟩
+  have hPfk : ∀ root dims mi col, Pf root dims mi col
+      (proof.logDegrees.getD pos 0 + sys.fri.logBlowup) =
+      decodeOnSet (Bsel (logMaxHeight sys.fri.logBlowup
+          (starkShape sys M.extData.d proof.active proof.logDegrees) -
+            (proof.logDegrees.getD pos 0 + sys.fri.logBlowup)))
+        (2 ^ proof.logDegrees.getD pos 0)
+        (M.colWord com root dims mi col (proof.logDegrees.getD pos 0 + sys.fri.logBlowup)) := by
+    intro root dims mi col
+    rw [hPf, Nat.add_sub_cancel]
+  -- Every column of the circuit is named by a claim at the height of the circuit.
+  have hcolClaim : ∀ i : Fin (w12 (sys.circuits.getD ci default) +
+      qwOf M (sys.circuits.getD ci default)),
+      ∃ r ∈ claimRefs sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees),
+      r.logHeight = proof.logDegrees.getD pos 0 + sys.fri.logBlowup ∧
+      circWord M sys com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+          proof.quotientCommit (ci, pos) i =
+        M.colWord com (((openingClaims sys proof ζ).map (·.commitment)).getD r.batch default)
+          (batchDims sys.fri.logBlowup
+            ((starkShape sys M.extData.d proof.active proof.logDegrees).getD r.batch []))
+          r.matrix r.col r.logHeight := by
+    intro ⟨i, hi⟩
+    by_cases h1 : i < (sys.circuits.getD ci default).preprocessedWidth
+    · have hsome : sys.preprocessedIndices.getD ci none ≠ none := by
+        intro hn
+        have hw : (sys.circuits.getD ci default).preprocessedWidth = 0 :=
+          hfixed ci (by rw [hn]; rfl)
+        omega
+      obtain ⟨root, hroot⟩ : ∃ root, sys.preprocessedCommit = some root := by
+        cases hpc : sys.preprocessedCommit with
+        | none => exact absurd (hnoCommit hpc) hsome
+        | some root => exact ⟨root, rfl⟩
+      obtain ⟨ms3, hb3, hm3⟩ := openingClaims_fixed sys proof ζ hroot hp hci hsome
+      obtain ⟨r, hr, hrb, hrm, hrc, hrh, hcom⟩ := exists_claimRef_col sys.fri.logBlowup huni hb3
+        hm3 (p := 0) (x := ζ) rfl (hrowsPre hsome) h1
+      rw [hsh] at hr
+      refine ⟨r, hr, hrh, ?_⟩
+      show circWord M sys com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+        proof.quotientCommit (ci, pos) i = _
+      rw [circWord_pre_eq M hroot h1, hcom, hrb, hrm, hrc, hrh]
+    by_cases h2 : i < (sys.circuits.getD ci default).preprocessedWidth +
+        (sys.circuits.getD ci default).mainWidth
+    · obtain ⟨r, hr, hrb, hrm, hrc, hrh, hcom⟩ := exists_claimRef_col sys.fri.logBlowup huni hb0
+        hm0 (p := 0) (x := ζ) (j := i - (sys.circuits.getD ci default).preprocessedWidth) rfl
+        hrows1 (by omega)
+      rw [hsh] at hr
+      refine ⟨r, hr, hrh, ?_⟩
+      have hi' : i = (sys.circuits.getD ci default).preprocessedWidth +
+          (i - (sys.circuits.getD ci default).preprocessedWidth) := by omega
+      show circWord M sys com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+        proof.quotientCommit (ci, pos) i = _
+      rw [hi', circWord_main_eq M (by omega), hcom, hrb, hrm, hrc, hrh]
+    by_cases h3 : i < w12 (sys.circuits.getD ci default)
+    · have h3' : i < (sys.circuits.getD ci default).preprocessedWidth +
+          (sys.circuits.getD ci default).mainWidth + (sys.circuits.getD ci default).stage2Width :=
+        h3
+      obtain ⟨r, hr, hrb, hrm, hrc, hrh, hcom⟩ := exists_claimRef_col sys.fri.logBlowup huni hb1
+        hm1 (p := 0) (x := ζ) (j := i - (sys.circuits.getD ci default).preprocessedWidth -
+          (sys.circuits.getD ci default).mainWidth) rfl hrows2 (by omega)
+      rw [hsh] at hr
+      refine ⟨r, hr, hrh, ?_⟩
+      have hi' : i = (sys.circuits.getD ci default).preprocessedWidth +
+          (sys.circuits.getD ci default).mainWidth +
+            (i - (sys.circuits.getD ci default).preprocessedWidth -
+              (sys.circuits.getD ci default).mainWidth) := by omega
+      show circWord M sys com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+        proof.quotientCommit (ci, pos) i = _
+      rw [hi', circWord_stage2_eq M (by omega), hcom, hrb, hrm, hrc, hrh]
+    · obtain ⟨r, hr, hrb, hrm, hrc, hrh, hcom⟩ := exists_claimRef_col sys.fri.logBlowup huni hb2
+        hm2 (p := 0) (x := ζ) (j := i - w12 (sys.circuits.getD ci default)) rfl hrowsQ
+        (by rw [hqw]; omega)
+      rw [hsh] at hr
+      refine ⟨r, hr, hrh, ?_⟩
+      have hi' : i = w12 (sys.circuits.getD ci default) +
+          (i - w12 (sys.circuits.getD ci default)) := by omega
+      show circWord M sys com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+        proof.quotientCommit (ci, pos) i = _
+      rw [hi', circWord_quot_eq M, hcom, hrb, hrm, hrc, hrh]
+  -- The decoded tuple lies in the Johnson ball of the circuit.
+  have hball : InBall M sys com proof.active proof.logDegrees proof.stage1Commit
+      proof.stage2Commit proof.quotientCommit θ (ci, pos) w₀ := by
+    refine ⟨fun i => by rw [hw₀]; exact degree_decodeOnSet_lt _ _ _, ?_⟩
+    by_cases hex : Nonempty (Fin (w12 (sys.circuits.getD ci default) +
+        qwOf M (sys.circuits.getD ci default)))
+    · obtain ⟨i₀⟩ := hex
+      obtain ⟨r₀, hr₀, hrh₀, -⟩ := hcolClaim i₀
+      obtain ⟨hBD, hB, -, -⟩ := hagree r₀ hr₀
+      rw [hrh₀] at hBD hB
+      refine ⟨_, hBD, hB, fun x hx i => ?_⟩
+      obtain ⟨r, hr, hrh, hword⟩ := hcolClaim i
+      obtain ⟨-, -, hag, -⟩ := hagree r hr
+      have hx' : x ∈ Bsel (logMaxHeight sys.fri.logBlowup
+          (starkShape sys M.extData.d proof.active proof.logDegrees) - r.logHeight) := by
+        rw [hrh]; exact hx
+      have hPfr : Pf (((openingClaims sys proof ζ).map (·.commitment)).getD r.batch default)
+          (batchDims sys.fri.logBlowup
+            ((starkShape sys M.extData.d proof.active proof.logDegrees).getD r.batch []))
+          r.matrix r.col r.logHeight = w₀ i := by
+        rw [hw₀, hword, hPf, hrh, Nat.add_sub_cancel]
+      rw [← hPfr, congrFun hword x]
+      exact hag x hx'
+    · refine ⟨M.coset (proof.logDegrees.getD pos 0 + sys.fri.logBlowup), subset_rfl, ?_,
+        fun x _ i => absurd ⟨i⟩ hex⟩
+      have h0 : (0 : ℝ) ≤ (M.coset (proof.logDegrees.getD pos 0 + sys.fri.logBlowup)).card :=
+        Nat.cast_nonneg _
+      exact mul_le_of_le_one_left h0 hθ1
+  -- The decoded columns explain the opened rows.
+  have hmain : ∀ (p : ℕ) (x : EF),
+      [ζ, nextPoint (F := F) (proof.logDegrees.getD pos 0) ζ][p]? = some x →
+      ((proof.stage1Opened.getD pos #[]).map fun row => row.map M.ext.toModel).getD p #[] =
+        Array.ofFn (n := (sys.circuits.getD ci default).mainWidth) fun j =>
+          ((colsOfTuple (sys.circuits.getD ci default) (qwOf M (sys.circuits.getD ci default))
+            w₀).main j.val).eval (M.ext.toModel x) := by
+    intro p x hx
+    rw [opened_rowWith M sys.fri.logBlowup Pf huni heval hb0 hm0 hx hrows1, hsh]
+    refine Array.ext (by simp) fun j h₁ _ => ?_
+    have hj : j < (sys.circuits.getD ci default).mainWidth := by simpa using h₁
+    rw [Array.getElem_ofFn, Array.getElem_ofFn,
+      colsOfTuple_main _ _ _ hj (by unfold w12; omega), hw₀, hPfk]
+    dsimp only
+    rw [circWord_main_eq M hj]
+  have hs2 : ∀ (p : ℕ) (x : EF),
+      [ζ, nextPoint (F := F) (proof.logDegrees.getD pos 0) ζ][p]? = some x →
+      ((proof.stage2Opened.getD pos #[]).map fun row => row.map M.ext.toModel).getD p #[] =
+        Array.ofFn (n := (sys.circuits.getD ci default).stage2Width) fun j =>
+          ((colsOfTuple (sys.circuits.getD ci default) (qwOf M (sys.circuits.getD ci default))
+            w₀).stage2 j.val).eval (M.ext.toModel x) := by
+    intro p x hx
+    rw [opened_rowWith M sys.fri.logBlowup Pf huni heval hb1 hm1 hx hrows2, hsh]
+    refine Array.ext (by simp) fun j h₁ _ => ?_
+    have hj : j < (sys.circuits.getD ci default).stage2Width := by simpa using h₁
+    rw [Array.getElem_ofFn, Array.getElem_ofFn,
+      colsOfTuple_stage2 _ _ _ hj (by unfold w12; omega), hw₀, hPfk]
+    dsimp only
+    rw [circWord_stage2_eq M hj]
+  have hpre : ∀ (p : ℕ) (x : EF),
+      [ζ, nextPoint (F := F) (proof.logDegrees.getD pos 0) ζ][p]? = some x →
+      ((preprocessedRows sys proof ci).map fun row => row.map M.ext.toModel).getD p #[] =
+        Array.ofFn (n := (sys.circuits.getD ci default).preprocessedWidth) fun j =>
+          ((colsOfTuple (sys.circuits.getD ci default) (qwOf M (sys.circuits.getD ci default))
+            w₀).pre j.val).eval (M.ext.toModel x) := by
+    intro p x hx
+    by_cases hnone : sys.preprocessedIndices.getD ci none = none
+    · have hw : (sys.circuits.getD ci default).preprocessedWidth = 0 :=
+        hfixed ci (by rw [hnone]; rfl)
+      have hrows : preprocessedRows sys proof ci = #[] := by rw [preprocessedRows, hnone]
+      rw [hrows, getD_map_map, Array.getD_eq_getD_getElem?, Array.getElem?_empty,
+        Option.getD_none, Array.map_empty]
+      exact Array.ext (by rw [Array.size_ofFn, hw]; rfl) fun i h₁ _ => absurd h₁ (Nat.not_lt_zero i)
+    · rcases hroot : sys.preprocessedCommit with _ | root
+      · exact absurd (hnoCommit hroot) hnone
+      · obtain ⟨ms3, hb3, hm3⟩ := openingClaims_fixed sys proof ζ hroot hp hci hnone
+        rw [opened_rowWith M sys.fri.logBlowup Pf huni heval hb3 hm3 hx (hrowsPre hnone), hsh]
+        refine Array.ext (by simp) fun j h₁ _ => ?_
+        have hj : j < (sys.circuits.getD ci default).preprocessedWidth := by simpa using h₁
+        rw [Array.getElem_ofFn, Array.getElem_ofFn,
+          colsOfTuple_pre _ _ _ hj (by unfold w12; omega), hw₀, hPfk]
+        dsimp only
+        rw [circWord_pre_eq M hroot hj]
+  have hquot : ∀ i < (sys.circuits.getD ci default).quotientDegree * M.extData.d,
+      (((proof.quotientOpened.getD pos #[]).getD 0 #[]).map M.ext.toModel).getD i 0 =
+        ((colsOfTuple (sys.circuits.getD ci default) (qwOf M (sys.circuits.getD ci default))
+          w₀).quotient i).eval (M.ext.toModel ζ) := by
+    intro i hi
+    have h := opened_rowWith M sys.fri.logBlowup Pf huni heval hb2 hm2 (p := 0) (x := ζ)
+      (w := (sys.circuits.getD ci default).quotientDegree * M.extData.d) rfl
+      (by rw [M.degree_eq]; exact hrowsQ)
+    rw [getD_map_map] at h
+    rw [h, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, dite_eq_left hi, Option.getD_some,
+      hsh, colsOfTuple_quotient _ _ _ (show i < qwOf M (sys.circuits.getD ci default) from hi)
+        (by have : i < qwOf M (sys.circuits.getD ci default) := hi; omega), hw₀, hPfk]
+    dsimp only
+    rw [circWord_quot_eq M]
+  -- The executable check is the check on the decoded tuple.
+  have hcirc := (circuitOk_iff M _ _ _ _ _ _ _ _ _ _ _ _).mp
+    (List.all_eq_true.mp hcheck (ci, pos) hp)
+  have key := (circuitCheck_iff_eval M.base.toModel M.extData (sys.circuits.getD ci default)
+    hprim.pow_eq_one (hprim.ne_zero (pow_ne_zero _ two_ne_zero)) _ _ _ _ _
+    ((zetaOk_model M proof ζ hzeta).2 pos hpos)
+    (colsOfTuple (sys.circuits.getD ci default) (qwOf M (sys.circuits.getD ci default)) w₀)
+    (hpre 0 ζ rfl) (by have h := hpre 1 _ rfl; rwa [hnext] at h) (hmain 0 ζ rfl)
+    (by have h := hmain 1 _ rfl; rwa [hnext] at h) (hs2 0 ζ rfl)
+    (by have h := hs2 1 _ rfl; rwa [hnext] at h) hquot).mp hcirc
+  have hpub : shardPublics M (M.ext.toModel β) (M.ext.toModel γ) (M.ext.toModel acc0)
+      (proof.intermediateAccumulators.map M.ext.toModel) pos =
+      M.extData.publics (M.ext.toModel β) (M.ext.toModel γ)
+        (M.ext.toModel (if pos = 0 then acc0 else proof.intermediateAccumulators.getD (pos - 1) 0))
+        (M.ext.toModel (proof.intermediateAccumulators.getD pos 0)) := by
+    rw [shardPublics, accIn, accOut, toModel_getD_array_map, toModel_getD_array_map,
+      apply_ite M.ext.toModel]
+  have hz := hall w₀ hball
+  unfold CircZFail at hz
+  dsimp only at hz
+  rw [hpub] at hz
+  exact hz key
+
+end JohnsonLink
 
 end CertiFri.Exec.Stark

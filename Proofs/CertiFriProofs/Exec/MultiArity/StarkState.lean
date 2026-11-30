@@ -1,5 +1,6 @@
 import CertiFriProofs.Exec.Stark.GoodLogTensor
 import CertiFriProofs.Exec.MultiArity.TensorExec
+import CertiFriProofs.Exec.Stark.StateTensorJohnson
 
 /-!
 # State function and round-by-round soundness of multi-arity tensor-batched STARKs
@@ -1688,6 +1689,452 @@ theorem good_of_sdoomedTensorMultiL (hfixed : sys.FixedOk)
   exact not_grindDoomedTensorMulti_of_accepts _ hpow hfail hacc hgd
 
 end StateTensorMulti
+
+/-! ## 4J. Johnson-regime multi-arity tensor STARK state function (`sdoomedTensorMultiJL`)
+
+Multi-arity counterpart of `Exec/Stark/StateTensorJohnson.lean`: the shard events are the
+per-circuit Johnson-ball events (`CFailJ`, `AFailJ`, `ZFailJ`), the shape support is `SupportedJ`
+(no decoding margin, runtime tensor cap), and the opening protocol is the multi-arity one. -/
+
+section StateTensorMultiJ
+
+variable {fslots slots width : ℕ}
+
+/-- The multi-arity tensor-batched opening protocol of a shard is in its doomed state at
+agreement `θ` (Johnson regime). -/
+def PcsDoomedTensorMultiJ {M : StarkModel F EF K} {sys : System F D} (θ : ℝ)
+    (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width))
+    {v : ShardView F EF D K} (hs : SupportedJ M sys v) (hcap : 0 < sys.fri.maxLogArity) : Prop :=
+  grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+    (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+      (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries)
+    (min (msgs.length - 4) ((hs.sup.paramsMulti hcap).rounds + 2))
+    (pcsTTensorMulti msgs chals hs.sup hcap
+      (min (msgs.length - 4) ((hs.sup.paramsMulti hcap).rounds + 2)))
+
+/-- The part of the Johnson-regime multi-arity state function about one shard. -/
+def shardDoomedTensorMultiJ {M : StarkModel F EF K} {sys : System F D} (θ : ℝ)
+    (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width))
+    {v : ShardView F EF D K} (hs : SupportedJ M sys v) (hcap : 0 < sys.fri.maxLogArity) : Prop :=
+  v.CFailJ M sys θ (M.baseRows (comOf sys v msgs)) →
+    (msgs.length = 3 → v.AFailJ M sys θ (M.baseRows (comOf sys v msgs))) ∧
+    (4 ≤ msgs.length → (v.ZFailJ M sys θ (M.baseRows (comOf sys v msgs)) ∧ v.Off M sys) ∧
+      (5 ≤ msgs.length → v.Check M sys (valuesOf msgs) →
+        PcsDoomedTensorMultiJ θ msgs chals hs hcap))
+
+/-- **The Johnson-regime multi-arity tensor STARK state function**, on messages and challenges. -/
+def sdoomedTensorMultiJL (M : StarkModel F EF K) (sys : System F D)
+    (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (θ : ℝ) (B : Bounds)
+    (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width)) : Prop :=
+  ∀ pre, V.dec0 (rawAt msgs 0) = some pre → PreOk sys B pre →
+    (3 ≤ msgs.length → ∀ hdr, pre.headers[V.shard (rawAt msgs 2)]? = some hdr →
+      ∀ hs : SupportedJ M sys (tViewOf M msgs chals hdr), shardDoomedTensorMultiJ θ msgs chals hs hcap)
+
+variable {M : StarkModel F EF K} {sys : System F D} {hcap : 0 < sys.fri.maxLogArity}
+  {V : Variant F EF D} {θ : ℝ} {B : Bounds}
+  {msgs : List (IMsg F EF D K)} {chals : List (UTensorAns K fslots slots width)}
+
+private theorem pcsDoomedTensorMultiJ_iff {v : ShardView F EF D K} {hs : SupportedJ M sys v}
+    {n : ℕ} (hn : min (msgs.length - 4) ((hs.sup.paramsMulti hcap).rounds + 2) = n) :
+    PcsDoomedTensorMultiJ θ msgs chals hs hcap ↔
+      grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+        (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+          (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries) n
+        (pcsTTensorMulti msgs chals hs.sup hcap n) := by
+  subst hn; rfl
+
+private theorem shardDoomedTensorMultiJ_three {v : ShardView F EF D K} {hs : SupportedJ M sys v}
+    (hm : msgs.length = 3) :
+    shardDoomedTensorMultiJ θ msgs chals hs hcap ↔
+      (v.CFailJ M sys θ (M.baseRows (comOf sys v msgs)) →
+        v.AFailJ M sys θ (M.baseRows (comOf sys v msgs))) := by
+  unfold shardDoomedTensorMultiJ
+  exact ⟨fun h hcf => (h hcf).1 hm,
+    fun h hcf => ⟨fun _ => h hcf, fun h4 => absurd h4 (by omega)⟩⟩
+
+private theorem shardDoomedTensorMultiJ_four {v : ShardView F EF D K} {hs : SupportedJ M sys v}
+    (hm : msgs.length = 4) :
+    shardDoomedTensorMultiJ θ msgs chals hs hcap ↔
+      (v.CFailJ M sys θ (M.baseRows (comOf sys v msgs)) →
+        v.ZFailJ M sys θ (M.baseRows (comOf sys v msgs)) ∧ v.Off M sys) := by
+  unfold shardDoomedTensorMultiJ
+  exact ⟨fun h hcf => ((h hcf).2 (by omega)).1,
+    fun h hcf => ⟨fun h3 => absurd h3 (by omega),
+      fun _ => ⟨h hcf, fun h5 => absurd h5 (by omega)⟩⟩⟩
+
+private theorem shardDoomedTensorMultiJ_of_five_le {v : ShardView F EF D K}
+    {hs : SupportedJ M sys v} (hm : 5 ≤ msgs.length) :
+    shardDoomedTensorMultiJ θ msgs chals hs hcap ↔
+      (v.CFailJ M sys θ (M.baseRows (comOf sys v msgs)) →
+        (v.ZFailJ M sys θ (M.baseRows (comOf sys v msgs)) ∧ v.Off M sys) ∧
+          (v.Check M sys (valuesOf msgs) → PcsDoomedTensorMultiJ θ msgs chals hs hcap)) := by
+  unfold shardDoomedTensorMultiJ
+  exact ⟨fun h hcf => ⟨((h hcf).2 (by omega)).1, ((h hcf).2 (by omega)).2 hm⟩,
+    fun h hcf => ⟨fun h3 => absurd h3 (by omega), fun _ => ⟨(h hcf).1, fun _ => (h hcf).2⟩⟩⟩
+
+private theorem sdoomedTensorMultiJL_short (hm : msgs.length < 3) :
+    sdoomedTensorMultiJL M sys hcap V θ B msgs chals :=
+  fun _ _ _ h => absurd h (by omega)
+
+private theorem fractionLE_of_shardTMJ [Fintype K] {ε : ℝ} (h0 : 0 ≤ ε) (hm : 1 ≤ msgs.length)
+    (m : IMsg F EF D K)
+    (h : ∀ pre, V.dec0 (rawAt msgs 0) = some pre → PreOk sys B pre →
+      ∀ hdr, pre.headers[V.shard (rawAt (msgs ++ [m]) 2)]? = some hdr →
+        FractionLE
+          (fun c : UTensorAns K fslots slots width =>
+            ¬ ∀ hs : SupportedJ M sys (tViewOf M (msgs ++ [m]) (chals ++ [c]) hdr),
+              shardDoomedTensorMultiJ θ (msgs ++ [m]) (chals ++ [c]) hs hcap) ε) :
+    FractionLE
+      (fun c : UTensorAns K fslots slots width =>
+        ¬ sdoomedTensorMultiJL M sys hcap V θ B (msgs ++ [m]) (chals ++ [c])) ε := by
+  have hraw : rawAt (msgs ++ [m]) 0 = rawAt msgs 0 := rawAt_append_of_ltTM m (by omega)
+  have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False) ε :=
+    FractionLE.false.mono_right h0
+  rcases hdec : V.dec0 (rawAt msgs 0) with _ | pre
+  · refine hnone.mono_left fun c hc => hc fun pre' hdec' => ?_
+    rw [hraw, hdec] at hdec'; cases hdec'
+  by_cases hpre : PreOk sys B pre
+  swap
+  · refine hnone.mono_left fun c hc => hc fun pre' hdec' hpre' => ?_
+    rw [hraw, hdec] at hdec'; cases hdec'
+    exact absurd hpre' hpre
+  rcases hh : pre.headers[V.shard (rawAt (msgs ++ [m]) 2)]? with _ | hdr
+  · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ _ hdr' hh' => ?_
+    rw [hraw, hdec] at hdec'; cases hdec'
+    rw [hh] at hh'; cases hh'
+  · refine (h pre hdec hpre hdr hh).mono_left fun c hc hgood => hc fun pre' hdec' _ _ hdr' hh' => ?_
+    rw [hraw, hdec] at hdec'; cases hdec'
+    rw [hh] at hh'; cases hh'
+    exact hgood
+
+private theorem fractionLE_alpha_roundTMJ [Fintype K] (hfpos : 0 < fslots) {L : ℕ}
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    {v : ShardView F EF D K} (hact : v.hdr.active.size ≤ sys.circuits.size)
+    (hm : msgs.length = 3) :
+    FractionLE
+      (fun c : UTensorAns K fslots slots width =>
+        ¬ ∀ hs : SupportedJ M sys { v with α := c.field },
+          shardDoomedTensorMultiJ θ msgs (chals ++ [c]) hs hcap)
+      (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) := by
+  have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
+      (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) :=
+    FractionLE.false.mono_right (by positivity)
+  by_cases htwo : logMaxHeight sys.fri.logBlowup (v.shape M sys) ≤ TwoAdicOps.twoAdicity (F := F)
+  swap
+  · exact hnone.mono_left fun c hc => hc fun hs => absurd hs.sup.two htwo
+  by_cases hCF : v.CFailJ M sys θ (M.baseRows (comOf sys v msgs))
+  · refine (fractionLE_tensorField hfpos
+      (fractionLE_alphaFailJ hθ0 hθ1 hgap hL htwo hact hCF)).mono_left
+      fun c hc hAF => hc fun hs => ?_
+    exact (shardDoomedTensorMultiJ_three hm).mpr fun _ => hAF
+  · exact hnone.mono_left fun c hc => hc fun hs =>
+      (shardDoomedTensorMultiJ_three hm).mpr fun hcf => absurd hcf hCF
+
+private theorem fractionLE_zeta_roundTMJ [Fintype K] (hfpos : 0 < fslots) {L : ℕ}
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    {v : ShardView F EF D K} (hact : v.hdr.active.size ≤ sys.circuits.size)
+    (hdeg : ∀ pos, v.hdr.logDegrees.getD pos 0 ≤ sys.maxLogDegree) (hm : msgs.length = 3)
+    (m : IMsg F EF D K) (q : D)
+    (hd : ∀ hs : SupportedJ M sys v, shardDoomedTensorMultiJ θ msgs chals hs hcap) :
+    FractionLE
+      (fun c : UTensorAns K fslots slots width =>
+        ¬ ∀ hs : SupportedJ M sys { v with quot := q, ζ := c.field },
+          shardDoomedTensorMultiJ θ (msgs ++ [m]) (chals ++ [c]) hs hcap)
+      (L * (zetaBound sys / Fintype.card K) + cosetBound sys / Fintype.card K) := by
+  have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
+      (L * (zetaBound sys / Fintype.card K) + cosetBound sys / Fintype.card K) :=
+    FractionLE.false.mono_right (by positivity)
+  have hlen : (msgs ++ [m]).length = 4 := by rw [List.length_append, hm, List.length_singleton]
+  have h1 := baseRows_comOf_appendTM M sys v (le_of_eq hm.symm) m (.inl rfl)
+  have h2 := baseRows_comOf_appendTM M sys v (le_of_eq hm.symm) m (.inr (.inr rfl))
+  have h3 : ∀ root, sys.preprocessedCommit = some root →
+      M.baseRows (comOf sys v (msgs ++ [m])) root = M.baseRows (comOf sys v msgs) root :=
+    fun root hroot => baseRows_comOf_appendTM M sys v (le_of_eq hm.symm) m (.inr (.inl hroot))
+  by_cases hsup : SupportedJ M sys v
+  swap
+  · exact hnone.mono_left fun c hc => hc fun hs =>
+      absurd (supportedJ_congr (v' := v) (v := { v with quot := q, ζ := c.field }) rfl hs) hsup
+  by_cases hCF : v.CFailJ M sys θ (M.baseRows (comOf sys v msgs))
+  swap
+  · refine hnone.mono_left fun c hc => hc fun hs => ?_
+    refine (shardDoomedTensorMultiJ_four hlen).mpr fun hcf => ?_
+    exact absurd ((cFailJ_congr (θ := θ) (v := v) q h1.symm h2.symm
+      fun root hroot => (h3 root hroot).symm).mpr hcf) hCF
+  have hAF0 := (shardDoomedTensorMultiJ_three hm).mp (hd hsup) hCF
+  have htwo := hsup.sup.two
+  refine ((fractionLE_tensorField hfpos
+    ((fractionLE_zetaFailJ (com := M.baseRows (comOf sys v (msgs ++ [m]))) (quot := q)
+      (α := v.α) hθ0 hθ1 hgap hL htwo hact hdeg
+      ((aFailJ_congr (v := v) q v.ζ h1.symm h2.symm fun root hroot => (h3 root hroot).symm).mp
+        hAF0)).or
+    (fractionLE_offCosets hsup.sup.active hsup.sup.height hsup.sup.two))).mono_left
+    fun c hc => ?_).mono_right (le_of_eq rfl)
+  by_contra hno
+  rw [not_or, not_not, not_not] at hno
+  exact hc fun hs => (shardDoomedTensorMultiJ_four hlen).mpr fun _ => hno
+
+private theorem fractionLE_pcs_roundTMJ [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : fslotsBound sys M.extData.d ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width) {v : ShardView F EF D K}
+    (hs : SupportedJ M sys v)
+    (hpcs : RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+        (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+          (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries))
+      fun _ => εpcs)
+    (hm : 4 ≤ msgs.length) (hc : chals.length = msgs.length) (m : IMsg F EF D K)
+    (hd : shardDoomedTensorMultiJ θ msgs chals hs hcap) :
+    FractionLE
+      (fun c : UTensorAns K fslots slots width =>
+        ¬ shardDoomedTensorMultiJ θ (msgs ++ [m]) (chals ++ [c]) hs hcap) εpcs := by
+  have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False) εpcs :=
+    FractionLE.false.mono_right hεpcs
+  have hlen : (msgs ++ [m]).length = msgs.length + 1 := by
+    rw [List.length_append, List.length_singleton]
+  have hcom : comOf sys v (msgs ++ [m]) = comOf sys v msgs := comOf_appendTM sys v hm m
+  by_cases hCF : v.CFailJ M sys θ (M.baseRows (comOf sys v msgs))
+  swap
+  · refine hnone.mono_left fun c hc' => hc' fun hcf => ?_
+    rw [hcom] at hcf; exact absurd hcf hCF
+  obtain ⟨hZF, hP⟩ := (hd hCF).2 hm
+  have hZF' : v.ZFailJ M sys θ (M.baseRows (comOf sys v (msgs ++ [m]))) ∧ v.Off M sys := by
+    rw [hcom]; exact hZF
+  by_cases hCk : v.Check M sys (valuesOf (msgs ++ [m]))
+  swap
+  · exact hnone.mono_left fun c hc' => hc' ((shardDoomedTensorMultiJ_of_five_le (by omega)).mpr
+      fun _ => ⟨hZF', fun hck => absurd hck hCk⟩)
+  rcases Nat.lt_or_ge (msgs.length - 4) ((hs.sup.paramsMulti hcap).rounds + 2) with hj | hj
+  · obtain ⟨j, hj'⟩ : ∃ j, msgs.length = 4 + j := ⟨msgs.length - 4, by omega⟩
+    have hdoom : grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+        (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+          (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries) j
+        (pcsTTensorMulti msgs chals hs.sup hcap j) := by
+      rcases Nat.eq_zero_or_pos j with rfl | hpos
+      · exact grindDoomed_nil (doomedTensorMulti_zero _ _ _ _ _ _)
+      · have h5 : 5 ≤ msgs.length := by omega
+        rw [valuesOf_appendTM h5 m] at hCk
+        exact (pcsDoomedTensorMultiJ_iff (by omega)).mp (hP h5 hCk)
+    have hbits : powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)) j ≤ width := by
+      unfold powBitsMulti; split_ifs <;> omega
+    have hfslots_v : tensorNumChallenges (maxWidth (v.shape M sys)) +
+        tensorNumChallenges (maxOpeningsPerHeight sys.fri.logBlowup (v.shape M sys)) ≤ fslots :=
+      (tensorNumChallenges_starkShape_le_fslotsBound sys M.extData.d hs.sup.active.le
+        v.hdr.logDegrees).trans hfslots
+    have hfpos : 0 < fslots := lt_of_lt_of_le (pos_fslotsBound sys M.extData.d) hfslots
+    have hbound := fractionLE_pcsChalTensorMulti (fslots := fslots) (slots := slots)
+      (width := width) (hs.sup.paramsMulti hcap) (maxWidth (v.shape M sys))
+      (maxOpeningsPerHeight sys.fri.logBlowup (v.shape M sys))
+      (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys))) j hfslots_v hfpos hslots
+      hbits (hs.sup.two.trans hwidth)
+      (hpcs j (by omega) (pcsTTensorMulti msgs chals hs.sup hcap j)
+        (pcsMsgMulti (msgs ++ [m]) hs.sup hcap j) hdoom)
+    refine hbound.mono_left fun c hc' hgd => hc' ?_
+    refine (shardDoomedTensorMultiJ_of_five_le (by omega)).mpr fun _ => ⟨hZF', fun _ => ?_⟩
+    refine (pcsDoomedTensorMultiJ_iff (n := j + 1) (by omega)).mpr ?_
+    rw [pcsTTensorMulti_append_succ hs.sup hcap m c hj' (hc.trans hj')]
+    exact hgd
+  · have h5 : 5 ≤ msgs.length := by omega
+    refine hnone.mono_left fun c hc' => hc' ?_
+    refine (shardDoomedTensorMultiJ_of_five_le (by omega)).mpr fun _ => ⟨hZF', fun hck => ?_⟩
+    rw [valuesOf_appendTM h5 m] at hck
+    refine (pcsDoomedTensorMultiJ_iff (n := (hs.sup.paramsMulti hcap).rounds + 2)
+      (by omega)).mpr ?_
+    rw [pcsTTensorMulti_append hs.sup hcap m c ((hs.sup.paramsMulti hcap).rounds + 2) (by omega)
+      (by omega)]
+    exact (pcsDoomedTensorMultiJ_iff (by omega)).mp (hP h5 hck)
+
+/-- **One round of the Johnson-regime multi-arity tensor STARK state function.** -/
+theorem fractionLE_sdoomedTensorMultiJL [Fintype K] {L : ℕ} {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (hfslots : fslotsBound sys M.extData.d ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedJ M sys v),
+      RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+          (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+            (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries))
+        fun _ => εpcs)
+    (hlen : chals.length = msgs.length) (m : IMsg F EF D K)
+    (hd : sdoomedTensorMultiJL M sys hcap V θ B msgs chals) :
+    FractionLE
+      (fun c : UTensorAns K fslots slots width =>
+        ¬ sdoomedTensorMultiJL M sys hcap V θ B (msgs ++ [m]) (chals ++ [c]))
+      (roundErrJ M sys L εpcs msgs.length) := by
+  have hfpos : 0 < fslots := lt_of_lt_of_le (pos_fslotsBound sys M.extData.d) hfslots
+  unfold roundErrJ
+  split_ifs with h01 h2 h3
+  · refine (FractionLE.false.mono_right le_rfl).mono_left fun c hc => hc ?_
+    exact sdoomedTensorMultiJL_short (by rw [List.length_append, List.length_singleton]; omega)
+  · refine fractionLE_of_shardTMJ (by positivity) (by omega) m
+      fun pre hdec hpre hdr hh => ?_
+    have hok := hpre.header hdr (Array.mem_of_getElem? hh)
+    refine (fractionLE_alpha_roundTMJ (hcap := hcap) (θ := θ) (msgs := msgs ++ [m])
+      (chals := chals) hfpos hθ0 hθ1 hgap hL (v := tViewOf M (msgs ++ [m]) chals hdr)
+      hok.active.le (by rw [List.length_append, h2, List.length_singleton])).mono_left
+      fun c hc hgood => hc ?_
+    rw [tViewOf_append_twoM hdr (hlen.trans h2) c]
+    exact hgood
+  · refine fractionLE_of_shardTMJ (by positivity) (by omega) m
+      fun pre hdec hpre hdr hh => ?_
+    rw [rawAt_append_of_ltTM m (by omega)] at hh
+    have hok := hpre.header hdr (Array.mem_of_getElem? hh)
+    refine (fractionLE_zeta_roundTMJ hfpos hθ0 hθ1 hgap hL (v := tViewOf M msgs chals hdr)
+      hok.active.le hok.logDegree_le h3 m ((digestsIn m.1).getD 0 default)
+      ((hd pre hdec hpre) (by omega) hdr hh)).mono_left fun c hc hgood => hc ?_
+    rw [tViewOf_append_threeM hdr h3 (hlen.trans h3) m c]
+    exact hgood
+  · have h4 : 4 ≤ msgs.length := by omega
+    refine fractionLE_of_shardTMJ hεpcs (by omega) m fun pre hdec hpre hdr hh => ?_
+    rw [rawAt_append_of_ltTM m (by omega)] at hh
+    have hv := fun c : UTensorAns K fslots slots width =>
+      tViewOf_appendM (M := M) (chals := chals) hdr h4 (by omega) m c
+    by_cases hsup : SupportedJ M sys (tViewOf M msgs chals hdr)
+    · refine (fractionLE_pcs_roundTMJ hεpcs hfslots hslots hcommit hquery hwidth hsup
+        (hpcs _ hsup) h4 hlen m ((hd pre hdec hpre) (by omega) hdr hh hsup)).mono_left
+        fun c hc hgood => hc ?_
+      rw [hv c]
+      exact fun _ => hgood
+    · refine (FractionLE.false.mono_right hεpcs).mono_left fun c hc => hc ?_
+      rw [hv c]
+      exact fun hs => absurd hs hsup
+
+/-- The empty Johnson-regime multi-arity tensor STARK transcript is doomed. -/
+theorem sdoomedTensorMultiJL_nil :
+    sdoomedTensorMultiJL (fslots := fslots) (slots := slots) (width := width)
+      M sys hcap V θ B [] [] :=
+  sdoomedTensorMultiJL_short (by simp)
+
+private theorem claimsFailMulti_pcsMsgMultiJ (hfixed : sys.FixedOk)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1) {v : ShardView F EF D K}
+    (hs : SupportedJ M sys v) (hcheck : v.Check M sys (valuesOf msgs))
+    (hZF : v.ZFailJ M sys θ (M.baseRows (comOf sys v msgs))) (hoff : v.Off M sys) :
+    ClaimsFailMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift θ
+      (pcsMsgMulti msgs hs.sup hcap 0).claims := by
+  obtain ⟨proof, hact, hst1, hst2, hq, haccs, hlog, hshape, hvals, hcons, hzeta⟩ := hcheck
+  have hrep : ∀ x : K, M.ext.toModel (rep M x) = x := fun x => Function.surjInv_eq M.surj x
+  have heq : starkShape sys M.extData.d proof.active proof.logDegrees = v.shape M sys := by
+    unfold ShardView.shape; rw [hact, hlog]
+  have hact_ne : ¬ (activeIndices proof.active).isEmpty := by
+    have h := hshape
+    simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+    exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
+  have hfl_ne : (v.shape M sys).flatten ≠ [] := by
+    rw [← heq]
+    exact starkShape_flatten_ne_nil sys M.extData.d hact_ne proof.logDegrees
+  have hvalid : scheduleValid sys.fri (v.shape M sys)
+      (scheduleOfShape sys.fri (v.shape M sys)) = true :=
+    scheduleValid_scheduleOfShape hcap hfl_ne hs.sup.final
+  have hbin : ClaimsFail hs.sup.params.ldt hs.sup.params.shift θ
+      (hs.sup.params.claims (view M.toFieldModel sys.fri (v.shape M sys)
+        (firstMessage (v.commitments sys) (shapePoints (F := F) (v.shape M sys) (rep M v.ζ))
+          (valuesOf msgs)))
+        (M.baseRows (comOf sys v msgs))) := by
+    have key : ∀ (shape : ClaimShape)
+        (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F)),
+        shape = v.shape M sys →
+        ClaimsFail (modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri _ htwo)).ldt
+          (modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri _ htwo)).shift θ
+          ((modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri _ htwo)).claims
+            (view M.toFieldModel sys.fri shape
+              (firstMessage (v.commitments sys) (shapePoints (F := F) shape (rep M v.ζ))
+                (valuesOf msgs)))
+            (M.baseRows (comOf sys v msgs))) →
+        ClaimsFail hs.sup.params.ldt hs.sup.params.shift θ
+          (hs.sup.params.claims (view M.toFieldModel sys.fri (v.shape M sys)
+            (firstMessage (v.commitments sys) (shapePoints (F := F) (v.shape M sys) (rep M v.ζ))
+              (valuesOf msgs)))
+            (M.baseRows (comOf sys v msgs))) := by
+      intro shape htwo h; subst h; exact id
+    have hZF' : ZetaFailJ M sys θ (M.baseRows (comOf sys v msgs)) proof.active proof.logDegrees
+        proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel (rep M v.β))
+        (M.ext.toModel (rep M v.γ)) (M.ext.toModel v.acc0)
+        (proof.intermediateAccumulators.map M.ext.toModel) (M.ext.toModel (rep M v.α))
+        (M.ext.toModel (rep M v.ζ)) := by
+      rw [hact, hlog, hst1, hst2, hq, haccs]; simp only [hrep]; exact hZF
+    have hoff' : OffCosets M sys proof.active proof.logDegrees (M.ext.toModel (rep M v.ζ)) := by
+      rw [hact, hlog, hrep]; exact hoff
+    have hcf := claimsFail_of_zetaFailJ hfixed proof hshape (rep M v.β) (rep M v.γ) v.acc0
+      (rep M v.α) (rep M v.ζ) hcons hzeta (by rw [heq]; exact hs.sup.two)
+      (by rw [heq]; exact hs.sup.final) hθρ hθ1 hoff' hZF'
+    rw [map_commitment_openingClaimsTM v proof _ hst1 hst2 hq,
+      claimPoints_openingClaims sys proof hshape, ← M.degree_eq, hvals] at hcf
+    exact key _ (by rw [heq]; exact hs.sup.two) heq hcf
+  exact claimsFailMulti_of_claimsFail M.toFieldModel sys.fri (v.shape M sys)
+    (scheduleOfShape sys.fri (v.shape M sys)) (M.wellFormed sys.fri _ hs.sup.two) hvalid _ _
+    (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap) hbin
+
+/-- **An accepted Johnson-regime multi-arity tensor STARK transcript that is doomed has, for every
+active circuit, a tuple of its Johnson ball satisfying every constraint.** -/
+theorem good_of_sdoomedTensorMultiJL (hfixed : sys.FixedOk)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    (hd : sdoomedTensorMultiJL M sys hcap V θ B msgs chals)
+    {pre : BatchPreamble F D} (hdec : V.dec0 (rawAt msgs 0) = some pre) (hpre : PreOk sys B pre)
+    {hdr : ShardHeader F D} (hhdr : pre.headers[V.shard (rawAt msgs 2)]? = some hdr)
+    (hs : SupportedJ M sys (tViewOf M msgs chals hdr))
+    (hlen : msgs.length = 4 + ((hs.sup.paramsMulti hcap).rounds + 2))
+    (hcheck : (tViewOf M msgs chals hdr).Check M sys (valuesOf msgs))
+    (hpow : PowPasses (pcsTTensorMulti msgs chals hs.sup hcap
+      ((hs.sup.paramsMulti hcap).rounds + 2)))
+    (hacc : AcceptsTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+      (starkTensorCoordMulti M sys hs.sup hcap)
+      (ungrind (pcsTTensorMulti msgs chals hs.sup hcap ((hs.sup.paramsMulti hcap).rounds + 2)))) :
+    ¬ (tViewOf M msgs chals hdr).CFailJ M sys θ
+      (M.baseRows (comOf sys (tViewOf M msgs chals hdr) msgs)) := by
+  intro hCF
+  obtain ⟨hZF, hP⟩ := ((hd pre hdec hpre) (by omega) hdr hhdr hs hCF).2 (by omega)
+  have hgd := (pcsDoomedTensorMultiJ_iff (n := (hs.sup.paramsMulti hcap).rounds + 2)
+    (by omega)).mp (hP (by omega) hcheck)
+  have hfail : ClaimsFailMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift θ
+      (claimsOf (ungrind (pcsTTensorMulti msgs chals hs.sup hcap
+        ((hs.sup.paramsMulti hcap).rounds + 2)))) := by
+    rw [claimsOf_ungrind_pcsTTensorMulti hs.sup hcap ((hs.sup.paramsMulti hcap).rounds + 1)]
+    exact claimsFailMulti_pcsMsgMultiJ hfixed hθρ hθ1 hs hcheck hZF.1 hZF.2
+  exact not_grindDoomedTensorMulti_of_accepts _ hpow hfail hacc hgd
+
+
+omit [Inhabited D] [DecidableEq D] in
+/-- **Reduction to non-empty shapes (multi-arity).** A multi-arity tensor PCS `RbrSound` bound for
+Johnson-supported shards needs only be proved for shards with at least one committed matrix. -/
+theorem rbrSound_pcsTensorMultiJ_of_nonempty [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hθ1 : θ ≤ 1) (v : ShardView F EF D K) (hs : SupportedJ M sys v)
+    (h : (v.shape M sys).flatten ≠ [] →
+      RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+          (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+            (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries))
+        fun _ => εpcs) :
+    RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+        (PcsRbr.doomedTensorMulti (hs.sup.paramsMulti hcap).ldt (hs.sup.paramsMulti hcap).shift
+          (starkTensorCoordMulti M sys hs.sup hcap) θ (hs.sup.paramsMulti hcap).queries))
+      fun _ => εpcs := by
+  by_cases hne : (v.shape M sys).flatten = []
+  swap
+  · exact h hne
+  have hnil : claimRefs sys.fri.logBlowup (v.shape M sys) = [] := by
+    have hlen_p : (pointRefs sys.fri.logBlowup (v.shape M sys)).length = 0 := by
+      rw [length_pointRefs_eq, hne]; rfl
+    have hpnil : pointRefs sys.fri.logBlowup (v.shape M sys) = [] :=
+      List.eq_nil_of_length_eq_zero hlen_p
+    simp [claimRefs, hpnil]
+  have hzero : ∀ j, (hs.sup.paramsMulti hcap).numClaims j = 0 := fun j => by
+    show (levelClaims sys.fri.logBlowup (v.shape M sys) _ _).length = 0
+    rw [levelClaims, hnil]; rfl
+  intro i hi t msg hd
+  exact (FractionLE.false.mono_right hεpcs).mono_left fun c hc => hc fun _ =>
+    doomedTensorMulti_of_not_claimsFail (not_claimsFailMulti_of_forall_eq_zero hθ1 hzero _)
+
+end StateTensorMultiJ
 
 /-! ## 5. Good logs for the multi-arity tensor STARK experiment -/
 

@@ -41,44 +41,44 @@ def tFieldAt (j : ℕ) : K := (tAnsAt chals j).field
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
-private theorem rawAt_append_of_ltT {msgs : List (IMsg F EF D K)} (m : IMsg F EF D K)
+theorem rawAt_append_of_ltT {msgs : List (IMsg F EF D K)} (m : IMsg F EF D K)
     {j : ℕ} (hj : j < msgs.length) : rawAt (msgs ++ [m]) j = rawAt msgs j := by
   unfold rawAt; rw [List.getElem?_append_left hj]
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
-private theorem comAt_append_of_ltT {msgs : List (IMsg F EF D K)} (m : IMsg F EF D K)
+theorem comAt_append_of_ltT {msgs : List (IMsg F EF D K)} (m : IMsg F EF D K)
     {j : ℕ} (hj : j < msgs.length) : comAt (msgs ++ [m]) j = comAt msgs j := by
   unfold comAt; rw [List.getElem?_append_left hj]
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
-private theorem rawAt_append_lengthT (msgs : List (IMsg F EF D K)) (m : IMsg F EF D K) :
+theorem rawAt_append_lengthT (msgs : List (IMsg F EF D K)) (m : IMsg F EF D K) :
     rawAt (msgs ++ [m]) msgs.length = m.1 := by
   unfold rawAt; rw [List.getElem?_concat_length]; rfl
 
 omit [DecidableEq K] in
-private theorem tAnsAt_append_of_lt (c : UTensorAns K fslots slots width) {j : ℕ}
+theorem tAnsAt_append_of_lt (c : UTensorAns K fslots slots width) {j : ℕ}
     (hj : j < chals.length) : tAnsAt (chals ++ [c]) j = tAnsAt chals j := by
   unfold tAnsAt; rw [List.getElem?_append_left hj]
 
 omit [DecidableEq K] in
-private theorem tAnsAt_append_length (c : UTensorAns K fslots slots width) :
+theorem tAnsAt_append_length (c : UTensorAns K fslots slots width) :
     tAnsAt (chals ++ [c]) chals.length = c := by
   unfold tAnsAt; rw [List.getElem?_concat_length]; rfl
 
 omit [DecidableEq K] in
-private theorem tFieldAt_append_of_lt (c : UTensorAns K fslots slots width) {j : ℕ}
+theorem tFieldAt_append_of_lt (c : UTensorAns K fslots slots width) {j : ℕ}
     (hj : j < chals.length) : tFieldAt (chals ++ [c]) j = tFieldAt chals j := by
   unfold tFieldAt; rw [tAnsAt_append_of_lt chals c hj]
 
 omit [DecidableEq K] in
-private theorem tFieldAt_append_length (c : UTensorAns K fslots slots width) :
+theorem tFieldAt_append_length (c : UTensorAns K fslots slots width) :
     tFieldAt (chals ++ [c]) chals.length = c.field := by
   unfold tFieldAt; rw [tAnsAt_append_length]
 
 omit [DecidableEq K] in
-private theorem tFieldAt_append_of_gt (c : UTensorAns K fslots slots width) {j : ℕ}
+theorem tFieldAt_append_of_gt (c : UTensorAns K fslots slots width) {j : ℕ}
     (hj : chals.length < j) : tFieldAt (chals ++ [c]) j = tFieldAt chals j := by
   unfold tFieldAt tAnsAt
   rw [List.getElem?_eq_none (by rw [List.length_append, List.length_singleton]; omega),
@@ -91,7 +91,7 @@ section RowsTensor
 variable {M : StarkModel F EF K} {sys : System F D} {θ : ℝ} {com com' : Compiled.Committed K D}
 
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] in
-private theorem baseRows_congrT (M : StarkModel F EF K) {root : D} (h : com root = com' root) :
+theorem baseRows_congrT (M : StarkModel F EF K) {root : D} (h : com root = com' root) :
     M.baseRows com root = M.baseRows com' root := by
   funext dims mi i; unfold StarkModel.baseRows; rw [h]
 
@@ -224,7 +224,7 @@ def sdoomedTensor (i : ℕ)
 
 variable {M sys V θ B msgs chals}
 
-private theorem length_chalsOfT {Msg U : Type} :
+theorem length_chalsOfT {Msg U : Type} :
     ∀ {i : ℕ} (t : Transcript Msg (fun _ => U) i), (chalsOf t).length = i
   | _, .nil => rfl
   | _, .snoc t _ c => by
@@ -232,7 +232,7 @@ private theorem length_chalsOfT {Msg U : Type} :
     rw [List.length_append, length_chalsOfT t, List.length_singleton]
 
 omit [DecidableEq K] [DecidableEq D] in
-private theorem tViewOf_append_two (hdr : ShardHeader F D) (hc : chals.length = 2)
+theorem tViewOf_append_two (hdr : ShardHeader F D) (hc : chals.length = 2)
     (c : UTensorAns K fslots slots width) :
     tViewOf M msgs (chals ++ [c]) hdr = { tViewOf M msgs chals hdr with α := c.field } := by
   have h0 := tFieldAt_append_of_lt chals c (show 0 < chals.length by omega)
@@ -243,7 +243,7 @@ private theorem tViewOf_append_two (hdr : ShardHeader F D) (hc : chals.length = 
   simp only [tViewOf, h0, h1, h2, h3]
 
 omit [DecidableEq K] [DecidableEq D] in
-private theorem tViewOf_append_three (hdr : ShardHeader F D) (hm : msgs.length = 3)
+theorem tViewOf_append_three (hdr : ShardHeader F D) (hm : msgs.length = 3)
     (hc : chals.length = 3) (m : IMsg F EF D K) (c : UTensorAns K fslots slots width) :
     tViewOf M (msgs ++ [m]) (chals ++ [c]) hdr =
       { tViewOf M msgs chals hdr with quot := (digestsIn m.1).getD 0 default, ζ := c.field } := by
@@ -258,7 +258,7 @@ private theorem tViewOf_append_three (hdr : ShardHeader F D) (hm : msgs.length =
   simp only [tViewOf, r2, r3, h0, h1, h2, h3]
 
 omit [DecidableEq K] [DecidableEq D] in
-private theorem tViewOf_append (hdr : ShardHeader F D) (hm : 4 ≤ msgs.length)
+theorem tViewOf_append (hdr : ShardHeader F D) (hm : 4 ≤ msgs.length)
     (hc : 4 ≤ chals.length) (m : IMsg F EF D K) (c : UTensorAns K fslots slots width) :
     tViewOf M (msgs ++ [m]) (chals ++ [c]) hdr = tViewOf M msgs chals hdr := by
   have r2 := rawAt_append_of_ltT m (show 2 < msgs.length by omega)
@@ -271,13 +271,13 @@ private theorem tViewOf_append (hdr : ShardHeader F D) (hm : 4 ≤ msgs.length)
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
-private theorem valuesOf_appendT (hm : 5 ≤ msgs.length) (m : IMsg F EF D K) :
+theorem valuesOf_appendT (hm : 5 ≤ msgs.length) (m : IMsg F EF D K) :
     valuesOf (msgs ++ [m]) = valuesOf msgs := by
   unfold valuesOf; rw [rawAt_append_of_ltT m (by omega)]
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] in
-private theorem comOf_appendT (sys : System F D) (v : ShardView F EF D K) (hm : 4 ≤ msgs.length)
+theorem comOf_appendT (sys : System F D) (v : ShardView F EF D K) (hm : 4 ≤ msgs.length)
     (m : IMsg F EF D K) : comOf sys v (msgs ++ [m]) = comOf sys v msgs := by
   unfold comOf
   rw [comAt_append_of_ltT m (show 0 < msgs.length by omega),
@@ -285,7 +285,7 @@ private theorem comOf_appendT (sys : System F D) (v : ShardView F EF D K) (hm : 
     comAt_append_of_ltT m (show 3 < msgs.length by omega)]
 
 omit [DecidableEq K] [Inhabited D] in
-private theorem baseRows_comOf_appendT (M : StarkModel F EF K) (sys : System F D)
+theorem baseRows_comOf_appendT (M : StarkModel F EF K) (sys : System F D)
     (v : ShardView F EF D K) (hm : 3 ≤ msgs.length) (m : IMsg F EF D K) {root : D}
     (hroot : root = v.hdr.stage1Commit ∨ sys.preprocessedCommit = some root ∨ root = v.stage2) :
     M.baseRows (comOf sys v (msgs ++ [m])) root = M.baseRows (comOf sys v msgs) root := by
@@ -298,7 +298,7 @@ private theorem baseRows_comOf_appendT (M : StarkModel F EF K) (sys : System F D
   · have h2 : root = v.stage2 := by tauto
     rw [ite_eq_right h1, ite_eq_right h1, ite_eq_left h2, ite_eq_left h2]
 
-private theorem pcsMsg_appendT {v : ShardView F EF D K} (hs : Supported M sys θ v)
+theorem pcsMsg_appendT {v : ShardView F EF D K} (hs : Supported M sys θ v)
     (m : IMsg F EF D K) {k : ℕ} (hk : 4 + k < msgs.length) :
     pcsMsg (msgs ++ [m]) hs k = pcsMsg msgs hs k := by
   rcases k with _ | k
@@ -306,7 +306,7 @@ private theorem pcsMsg_appendT {v : ShardView F EF D K} (hs : Supported M sys θ
       comOf_appendT sys v (show 4 ≤ msgs.length by omega) m]
   · simp only [pcsMsg, rawAt_append_of_ltT m hk, comAt_append_of_ltT m hk]
 
-private theorem pcsTTensor_append {v : ShardView F EF D K} (hs : Supported M sys θ v)
+theorem pcsTTensor_append {v : ShardView F EF D K} (hs : Supported M sys θ v)
     (m : IMsg F EF D K) (c : UTensorAns K fslots slots width) :
     ∀ j, 4 + j ≤ msgs.length → 4 + j ≤ chals.length →
       pcsTTensor (msgs ++ [m]) (chals ++ [c]) hs j = pcsTTensor msgs chals hs j
@@ -316,7 +316,7 @@ private theorem pcsTTensor_append {v : ShardView F EF D K} (hs : Supported M sys
       pcsMsg_appendT hs m (show 4 + j < msgs.length by omega),
       tAnsAt_append_of_lt chals c (show 4 + j < chals.length by omega)]
 
-private theorem pcsTTensor_append_succ {v : ShardView F EF D K} (hs : Supported M sys θ v)
+theorem pcsTTensor_append_succ {v : ShardView F EF D K} (hs : Supported M sys θ v)
     (m : IMsg F EF D K) (c : UTensorAns K fslots slots width) {j : ℕ} (hm : msgs.length = 4 + j)
     (hc : chals.length = 4 + j) :
     pcsTTensor (msgs ++ [m]) (chals ++ [c]) hs (j + 1) =
@@ -714,13 +714,13 @@ theorem balance_of_sdoomedTensorL (hd : sdoomedTensorL M sys V θ B msgs chals)
       (C (tFieldAt chals 0))).eval (tFieldAt chals 1) ≠ 0 :=
   ((hd pre hdec hpre).1 hbal).2 hlen
 
-private theorem claimsOf_ungrind_pcsTTensor {v : ShardView F EF D K} (hs : Supported M sys θ v) :
+theorem claimsOf_ungrind_pcsTTensor {v : ShardView F EF D K} (hs : Supported M sys θ v) :
     ∀ j, claimsOf (ungrind (pcsTTensor msgs chals hs (j + 1))) = (pcsMsg msgs hs 0).claims
   | 0 => rfl
   | j + 1 => claimsOf_ungrind_pcsTTensor hs j
 
 omit [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] in
-private theorem map_commitment_openingClaimsT (v : ShardView F EF D K)
+theorem map_commitment_openingClaimsT (v : ShardView F EF D K)
     (proof : Proof F EF D Unit Unit) (ζ : EF) (h1 : proof.stage1Commit = v.hdr.stage1Commit)
     (h2 : proof.stage2Commit = v.stage2) (h3 : proof.quotientCommit = v.quot) :
     (openingClaims sys proof ζ).map (·.commitment) = v.commitments sys := by

@@ -61,6 +61,7 @@ import CertiFriProofs.Exec.Stark.Arith
 import CertiFriProofs.Exec.Stark.Columns
 import CertiFriProofs.Exec.Stark.Shard
 import CertiFriProofs.Exec.Stark.Link
+import CertiFriProofs.Exec.Stark.JohnsonBall
 import CertiFriProofs.Theory.Compiled.AcceptsCom
 import CertiFriProofs.Exec.Stark.Preamble
 import CertiFriProofs.Exec.Stark.Encode
@@ -113,6 +114,7 @@ import CertiFriProofs.Exec.Stark.FreeTensor
 import CertiFriProofs.Exec.Stark.PcsSoundTensor
 import CertiFriProofs.Exec.Stark.RunTensor
 import CertiFriProofs.Exec.Stark.StateTensor
+import CertiFriProofs.Exec.Stark.StateTensorJohnson
 import CertiFriProofs.Exec.Stark.GoodLogTensor
 import CertiFriProofs.Exec.Stark.ChainTensor
 import CertiFriProofs.Exec.Stark.ShardGoodTensor
@@ -131,6 +133,7 @@ import CertiFriProofs.Exec.MultiArity.StarkSoundness
 import CertiFriProofs.Exec.Stark.SpongeGoodLogTensor
 import CertiFriProofs.Exec.Stark.SoundnessTensorSponge
 import CertiFriProofs.P3.GoldilocksExt3MultiAritySoundness
+import CertiFriProofs.P3.GoldilocksExt3JohnsonStark
 import CertiFriProofs.Theory.Zk.PolyBlinding
 import CertiFriProofs.Theory.Zk.SaltedMerkle
 import CertiFriProofs.Exec.Zk.V6ZkHvzk

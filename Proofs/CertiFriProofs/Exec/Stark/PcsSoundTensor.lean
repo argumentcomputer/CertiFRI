@@ -151,7 +151,7 @@ theorem maxWidth_starkShape_le (sys : System F D) (d : ℕ) {active : Array Bool
       split at hopt <;> cases hopt <;> exact hcw
     · cases hm
 
-private theorem length_pointRefs_eq (lb : ℕ) (shape : ClaimShape) :
+theorem length_pointRefs_eq (lb : ℕ) (shape : ClaimShape) :
     (pointRefs lb shape).length = (shape.flatten.map (·.numPoints)).sum := by
   have h1 : ∀ (l : List (List MatrixShape)) (k : ℕ),
       ((l.zipIdx k).flatMap fun (mats, batch) =>

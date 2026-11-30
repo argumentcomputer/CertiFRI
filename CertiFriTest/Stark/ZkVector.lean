@@ -140,9 +140,23 @@ def parseZkVector (text : String) : Parse ZkVector := do
 
 /-! ## Running the verifier -/
 
-/-- The verifier on a vector's statement, with its own configuration. -/
+/-- The arity-aware height floor of the vector's FRI parameters. -/
+def arityFloor (v : ZkVector) : Nat :=
+  minZkLogDegree v.system.fri.numQueries 3 v.system.fri.maxLogArity
+
+/-- A vector made by the e815d47 multi-stark ix pins: its configuration (and
+so its challenger seed) has the legacy floor, not the arity-aware one. -/
+def legacy (v : ZkVector) : Bool := v.zk.minLogDegree != arityFloor v
+
+/-- The configuration the verifier enforces: multi-stark's, with the
+arity-aware floor (which ix enforces outside the seed for a legacy prover). -/
+def enforced (v : ZkVector) : ZkParams :=
+  { v.zk with minLogDegree := max v.zk.minLogDegree (arityFloor v) }
+
+/-- The verifier on a vector's statement, with the enforced configuration and
+the seed of the prover that made the vector. -/
 def accepts (v : ZkVector) (claims : Array (Array Goldilocks)) (proof : ZkProof) : Bool :=
-  verifyV6Zk v.zk v.zk.minLogDegree v.system v.vkDigest claims proof
+  verifyV6Zk (enforced v) v.zk.minLogDegree v.system v.vkDigest claims proof
 
 /-- The challenger state before the lookup challenges, and the challenges
 `β, γ, α, ζ` the Lean transcript derives. -/
@@ -163,9 +177,9 @@ def diagnose (v : ZkVector) : List (String × Bool) :=
   let acc := claimsAccumulator lc.1 lc.2.1 v.claims
   let ch := mainChallenges chal lc.2.2 proof
   let claims := openingClaimsZk sys proof ch.zeta
-  [("shapeOkZk", shapeOkZk v.zk sys proof),
+  [("shapeOkZk", shapeOkZk (enforced v) sys proof),
     ("residual", residual proof == 0),
-    ("powAdmissible", powAdmissible v.zk sys.fri proof.openingProof),
+    ("powAdmissible", powAdmissible (enforced v) sys.fri proof.openingProof),
     ("claimsAccumulator", acc.1),
     ("zetaOkZk", zetaOkZk sys proof ch.zeta),
     ("tensorCapOk", tensorCapOk sys.fri (claimShape claims)),
@@ -273,31 +287,37 @@ must be `true`.
 * `tamper:<name>`: the verifier's verdict on the tampered proof is
   multi-stark's.
 * `reject:<what>`: statements multi-stark was not run on that must fail: a
-  wrong verifying-key digest, the legacy seed, the non-ZK quotient width, and
-  an inflated height floor. -/
+  wrong verifying-key digest, the seed of the other height floor (legacy for
+  a current vector, arity-aware for a vector of the e815d47 prover ix pins),
+  a height floor above the proof's trace, and a wrong randomizer width.
+
+A vector of the e815d47 prover (`legacy`) is checked with its own seed and the
+arity-aware floor enforced, as ix 6cb0725a2 does. -/
 def checks (v : ZkVector) : List (String × Bool) :=
   let zp := v6ZkParams v.system.fri
   let ch := challenges v
   let ep1 := v.name.startsWith "zk_ep1"
+  let other := if legacy v then arityFloor v else minZkLogDegreeLegacy v.system.fri.numQueries 3
   [("seed", v6ZkSeed v.system.fri v.zk.randomizerWidth v.zk.minLogDegree == v.seed),
-    ("params", zp == v.zk),
+    ("params", { zp with minLogDegree := v.zk.minLogDegree } == v.zk
+      && (!legacy v || v.zk.minLogDegree == minZkLogDegreeLegacy v.system.fri.numQueries 3)),
     ("quotientDegreesZk", v.system.circuits.map (·.quotientDegreeZk) == v.quotientDegreesZk),
     ("challenges", ch.1 == v.beta && ch.2.1 == v.gamma && ch.2.2.1 == v.alpha && ch.2.2.2 == v.zeta),
     ("accepts", accepts v v.claims v.proof),
-    ("accepts:ep1", !ep1 || verifyEp1Zk v.system v.vkDigest v.claims v.proof)]
+    ("accepts:ep1", !ep1 || (if legacy v then verifyEp1ZkIxPin else verifyEp1Zk)
+      v.system v.vkDigest v.claims v.proof)]
   ++ v.tampers.toList.map (fun (name, rust) =>
     let (c, p) := tamper name v.claims v.proof
     ("tamper:" ++ name, accepts v c p == rust))
-  ++ [("reject:vk_digest", !verifyV6Zk v.zk v.zk.minLogDegree v.system (flipD v.vkDigest) v.claims v.proof),
-    ("reject:legacy_seed",
-      v.zk.minLogDegree == minZkLogDegreeLegacy v.system.fri.numQueries 3
-        || !verifyV6Zk v.zk (minZkLogDegreeLegacy v.system.fri.numQueries 3) v.system v.vkDigest
-          v.claims v.proof),
+  ++ [("reject:vk_digest",
+      !verifyV6Zk (enforced v) v.zk.minLogDegree v.system (flipD v.vkDigest) v.claims v.proof),
+    ("reject:other_seed", other == v.zk.minLogDegree
+      || !verifyV6Zk (enforced v) other v.system v.vkDigest v.claims v.proof),
     ("reject:floor",
-      !verifyV6Zk { v.zk with minLogDegree := (v.proof.logDegrees.foldl max 0) + 1 } v.zk.minLogDegree
-        v.system v.vkDigest v.claims v.proof),
+      !verifyV6Zk { enforced v with minLogDegree := (v.proof.logDegrees.foldl max 0) + 1 }
+        v.zk.minLogDegree v.system v.vkDigest v.claims v.proof),
     ("reject:randomizer_width",
-      !verifyV6Zk { v.zk with randomizerWidth := v.zk.randomizerWidth + 1 } v.zk.minLogDegree
+      !verifyV6Zk { enforced v with randomizerWidth := v.zk.randomizerWidth + 1 } v.zk.minLogDegree
         v.system v.vkDigest v.claims v.proof)]
 
 /-- Whether every check passes. -/

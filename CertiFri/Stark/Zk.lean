@@ -199,8 +199,9 @@ def openingClaimsZk (sys : System F D) (proof : Proof F EF D InputProof CommitPr
   let base := openingClaims sys proof zeta
   let maskMat := matrixOpening (minLogDegree proof) [zeta] (proof.stage2Opened.getD n #[])
   let randMat := matrixOpening (maxLogDegreeOf proof) [zeta] (proof.quotientOpened.getD n #[])
-  let withMask := base.modify 1 fun c =>
-    if masked proof then { c with matrices := c.matrices.push maskMat } else c
+  let withMask :=
+    if masked proof then base.modify 1 (fun c => { c with matrices := c.matrices.push maskMat })
+    else base
   doubleDomains (withMask.modify 2 fun c => { c with matrices := c.matrices.push randMat })
 
 end Openings

@@ -120,16 +120,29 @@ def verifyV6Zk (zp : ZkParams) (seedMinLogDegree : Nat) (sys : System Goldilocks
 def ep1Profiles : List FriParams :=
   [FriParams.ultraCompact400KBZk, FriParams.compact400KBBalanced]
 
-/-- **The Endpoint 1 `v6-zk` verifier**: the system is one circuit whose
-height is fixed by a fixed trace (`check_endpoint1_outer_layout`), its FRI
-parameters are an Endpoint 1 profile, and the proof passes `verifyV6Zk` with
-the configuration multi-stark derives for that profile. -/
-def verifyEp1Zk (sys : System Goldilocks Digest) (vkDigest : Digest)
-    (claims : Array (Array Goldilocks)) (proof : ZkProof) : Bool :=
-  let zp := v6ZkParams sys.fri
+/-- The Endpoint 1 `v6-zk` verifier for a prover whose challenger seed binds
+`seedMinLogDegree`: the system is one circuit whose height is fixed by a fixed
+trace (`check_endpoint1_outer_layout`), its FRI parameters are an Endpoint 1
+profile, and the proof passes `verifyV6Zk` with the configuration multi-stark
+derives for that profile (arity-aware height floor, `W_R = 4`). -/
+def verifyEp1ZkWithSeed (seedMinLogDegree : Nat) (sys : System Goldilocks Digest)
+    (vkDigest : Digest) (claims : Array (Array Goldilocks)) (proof : ZkProof) : Bool :=
   ep1Profiles.contains sys.fri
     && sys.circuits.size == 1
     && (sys.preprocessedIndices.getD 0 none).isSome
-    && verifyV6Zk zp zp.minLogDegree sys vkDigest claims proof
+    && verifyV6Zk (v6ZkParams sys.fri) seedMinLogDegree sys vkDigest claims proof
+
+/-- **The Endpoint 1 `v6-zk` verifier** for multi-stark at CertiFRI 2c2f50a and
+later, whose seed binds the arity-aware floor. -/
+def verifyEp1Zk (sys : System Goldilocks Digest) (vkDigest : Digest)
+    (claims : Array (Array Goldilocks)) (proof : ZkProof) : Bool :=
+  verifyEp1ZkWithSeed (v6ZkParams sys.fri).minLogDegree sys vkDigest claims proof
+
+/-- The Endpoint 1 `v6-zk` verifier for the e815d47 multi-stark ix pins, whose
+seed binds the legacy floor `minZkLogDegreeLegacy` while ix enforces the
+arity-aware floor on the trace heights (ix 6cb0725a2). -/
+def verifyEp1ZkIxPin (sys : System Goldilocks Digest) (vkDigest : Digest)
+    (claims : Array (Array Goldilocks)) (proof : ZkProof) : Bool :=
+  verifyEp1ZkWithSeed (minZkLogDegreeLegacy sys.fri.numQueries 3) sys vkDigest claims proof
 
 end CertiFri.P3

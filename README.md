@@ -58,6 +58,12 @@ quadratic one. See [TODO.md](TODO.md), section 1.
   `P3.Goldilocks.soundness_verifyBatch`; see
   [What is proved about it](#what-is-proved-about-it).
 - **What remains** is listed in [TODO.md](TODO.md).
+- **Tensor-batched STARKs over the cubic extension (multi-stark v6 and EP1)**
+  are proved sound with incremental-sponge chaining (collision term
+  `3 N ^ 2 / (2 |D|)`, independent of the number of shards). This holds both
+  up to the unique-decoding radius and **beyond it, in the Johnson regime**,
+  with per-query error `(3 / 4) / 2 ^ 128`. See
+  [Tensor-batched STARK soundness](#tensor-batched-stark-soundness-v6-ep1).
 
 ## The verifier
 
@@ -389,6 +395,64 @@ bound (`PcsSound.lean`); the refinement of the executable checks
 - The exact degree: a decoded column has degree at most `2 ^ k`, one more than
   an honest column of a trace of `2 ^ k` rows.
 - The Plonky3 instantiation, as for the commitment scheme.
+
+## Tensor-batched STARK soundness (v6, EP1)
+
+These results are over `GoldilocksExt3` (`Fp3Model`, `|K| = p ^ 3`). All of them
+use only `propext`, `Classical.choice` and `Quot.sound`, with no `sorry`. They are
+locked by `#guard_msgs` in `Proofs/CertiFriProofs/Audit128.lean`.
+
+- **Tensor PCS, unconditional over full Goldilocks.** These theorems discharge
+  `BatchedLineListCA` from `curveListCA_fp3`, so they carry no proximity
+  hypothesis:
+  - `P3.GoldilocksExt3.rbrSound_pcsTensor_johnson_v6_full` (`θ = 71 / 128`) and
+    `..._v6_569_1024_full`;
+  - `rbrSound_pcsTensorMulti_compact400KBBalanced_full` (`θ = 77 / 256`) and
+    `..._ultraCompact400KBZk_full` (`θ = 37 / 128`).
+
+  The round error is `(3 / 4) / 2 ^ 128`. They hold for every shape with
+  `kCol + kOpen ≤ 32` and `logMaxHeight ≤ 32`, a domain that includes IxVM's
+  shapes. The executable verifier enforces this domain at runtime:
+  `checkAfterChallengesTensor` checks `tensorCapOk` (`CertiFri/Stark/Verifier.lean`).
+- **Sponge chaining (`c = 3 / 2`).** In `Exec/Stark/SoundnessTensorSponge.lean`,
+  binary and multi-arity, unpruned and pruned MMCS, single proof and batch.
+  The collision term is `3 N ^ 2 / (2 |D|)`, independent of `B.shards` and
+  `maxRounds`.
+- **Johnson-regime STARK soundness (DEEP-ALI, Lemmas A–E).** This applies
+  beyond the unique-decoding radius (`2 ^ (-lb) < θ ^ 2`) and needs no
+  `StrictMargin`. The construction:
+  1. All claims at one height are explained by one decoder on one agreement
+     set (`Exec.Stark.exists_decoder_of_not_claimsFail`, `decodeOnSet_eq`).
+  2. Each circuit's interleaved Johnson ball has at most `L` tuples
+     (`exists_ballFinset`).
+  3. The constraint and out-of-domain rounds are quantified over that ball
+     (`ConstraintFailJ`, `ZetaFailJ`).
+
+  The resulting state functions are `sdoomedTensorJL` and
+  `sdoomedTensorMultiJL`. Their round error `roundErrJ` carries the Johnson
+  factor `L` only, independently of the number of circuits, heights and
+  shards. The generic theorems are
+  `soundness_verify{,Batch}Tensor{,MultiArity}PrunedSpongeJ`.
+  The concrete instances are in `P3/GoldilocksExt3JohnsonStark.lean`:
+  - `soundness_verifyBatchTensorPrunedSpongeJ_v6_569` (`L = 5`);
+  - its `BLAKE2b-512` corollary `..._digest64`, which is literally
+    `≤ N / 2 ^ 128`;
+  - `soundness_verifyBatchTensorMultiArityPrunedSpongeJ_compact400KBBalanced`
+    (`L = 8`) and `..._ultraCompact400KBZk` (`L = 10`).
+
+  Each instance holds for any number of shards. It assumes explicit
+  system-size bounds (`L · constraintBound` and `L · zetaBound + cosetBound`
+  below `≈ 2 ^ 63.6`) and `lb ≥ 1`.
+
+  What it concludes: every active circuit of every shard of an accepted batch
+  has a tuple in its Johnson ball (polynomials of the committed degree that
+  agree with the committed columns on a `θ`-fraction of the coset) that
+  satisfies all of its constraints.
+
+  **No lookup-balance claim is made in the Johnson regime.** LogUp items range
+  over all circuits and shards, so a list-decoding union bound would cost
+  `L ^ (#circuits · S)`. Lookup balance is proved up to the unique-decoding
+  radius only.
 
 ## The fields
 

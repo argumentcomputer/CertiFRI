@@ -38,7 +38,14 @@ the item matters.
   `StarkModel`. No theorem here covers a v6 proof. `CertiFri/TensorBatching.lean`
   and `Exec/SoundnessTensor.lean` hold the tensor weights and a proximity
   property of them (`Tensor2DMCA`), which no verifier and no soundness theorem
-  uses.
+  uses. *Update:* this paragraph predates the tensor-batched verifier
+  (`Stark.verifyBatchTensor`, `checkAfterChallengesTensor`) and the
+  `GoldilocksExt3` model (`P3/GoldilocksExt3*.lean`). Both are now proved
+  sound, up to the unique-decoding radius and in the Johnson regime; see the
+  README section "Tensor-batched STARK soundness". The v6 transcript preamble
+  (verifying-key digest, extension degree, modulus tag) is not modelled by the
+  Lean port itself. ix supplies it through the initial challenger state
+  (`v6BatchInit`, passed to the unchanged `verifyBatchTensor`).
 - [ ] **There is no decoder for multi-stark's proof format.** The tests read
   proofs from JSON files written by Rust programs of this repository
   (`CertiFriTest/vectors`). Running the Lean verifier on production proofs
@@ -83,16 +90,36 @@ The rest of this section can be proved.
 
 ## 3. The statement of soundness
 
-- [ ] **The proved error is for the unique-decoding radius.** The parameters
-  of multi-stark's v5 configuration (blowup 4, 100 queries, 20 proof-of-work
-  bits; ix's v6 default has 128 queries) are chosen for the conjectured
-  security of FRI; inside the unique-decoding radius the proved
-  query error is about `2 ^ -88`, and the batching error is larger (README,
-  "What is proved"). For the opening
-  proof alone, a larger radius can be supplied as a hypothesis about
-  Reed–Solomon codes (`Exec.soundness`). For the STARK the columns are defined
-  by unique decoding (`decodeT`), so a larger radius needs a different
-  argument (list decoding, with a term for the number of codewords).
+- [x] **The proved error is for the unique-decoding radius.** Constraint soundness
+  of the tensor-batched STARK is now also proved in the Johnson regime
+  (`2 ^ (-lb) < θ ^ 2`), by list decoding with per-circuit Johnson balls.
+  - Theorems: `Exec.Stark.soundness_verify{,Batch}Tensor{,MultiArity}PrunedSpongeJ`.
+  - Concrete `v6` / `EP1` instances with per-query error `(3 / 4) / 2 ^ 128`
+    are in `P3/GoldilocksExt3JohnsonStark.lean` (see the README).
+
+  What remains open is listed in the next four items.
+- [ ] **Lookup balance in the Johnson regime.** The Johnson theorems conclude
+  constraint satisfaction for a tuple in each circuit's Johnson ball. They do
+  not conclude balance of the lookup messages: LogUp items range over all
+  circuits and shards, so a union bound over the decoded tuples costs
+  `L ^ (#circuits · S)`. Balance is proved up to the unique-decoding radius
+  only.
+  - Feasible next step: a balance corollary for single-circuit, single-shard
+    systems (`StarkShrinker`), where the factor is just `L ≤ 10`. It needs:
+    - a pre+main Johnson ball fixed at round 0;
+    - the `β, γ` rounds quantified over that ball;
+    - the LogUp sum identity (`Exec/Stark/Lookups.lean`) re-derived for the
+      decoded tuple instead of `shardCols`.
+- [ ] **System-size hypotheses of the Johnson instances.** The concrete theorems
+  assume `4 · 2 ^ 128 · L · (constraintBound - 1) ≤ 3 p ^ 3` and
+  `4 · 2 ^ 128 · (L · zetaBound + cosetBound) ≤ 3 p ^ 3`. These are not
+  checked for any concrete system (IxVM, `StarkShrinker`).
+- [ ] **Blowup at least 2 in the Johnson regime.** `shard_goodTensorJ_of_doomedL`
+  needs `1 ≤ logBlowup`: it builds `Supported` at the trivial agreement `1`.
+- [ ] **Runtime tensor cap.** Both the Johnson and the Tier-2 PCS theorems rely
+  on `tensorCapOk` (`logMaxHeight ≤ 32`, `kCol + kOpen ≤ 32`), which
+  `checkAfterChallengesTensor{,MultiArity}` enforces. Shapes outside this
+  domain are rejected, not covered.
 - [ ] **The system is fixed before the adversary runs.** The transcript
   absorbs the sizes of the circuits, not their constraint graphs. For a
   verifying key fixed in advance this is the right statement; an adversary

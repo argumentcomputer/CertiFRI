@@ -199,3 +199,4 @@ import CertiFriProofs.Theory.Stark.MultiplicityWeight
 import CertiFriProofs.Exec.Stark.StatePinnedMulti
 import CertiFriProofs.Exec.Stark.SoundnessPinnedSpongeMulti
 import CertiFriProofs.Exec.Stark.SoundnessPinnedBatch
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti

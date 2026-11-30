@@ -564,7 +564,12 @@ fn fp3_v6_batch_proof_retain_regenerate_and_messages() {
         let zero_ef = <ExtVal3 as PrimeCharacteristicRing>::ZERO;
         for shard_idx in 0..2 {
             let residual = system
-                .verify_batch_shard(&decoded.preamble, shard_idx, &decoded.proofs[shard_idx])
+                .verify_batch_shard(
+                    &decoded.preamble,
+                    &[],
+                    shard_idx,
+                    &decoded.proofs[shard_idx],
+                )
                 .unwrap();
             assert_ne!(
                 residual, zero_ef,
@@ -1024,7 +1029,12 @@ fn v6_fp3_canonical_deserialization_and_tamper_rejection() {
     malformed_batch.preamble.headers[1].log_degrees.pop();
     assert!(
         system
-            .verify_batch_shard(&malformed_batch.preamble, 0, &malformed_batch.proofs[0])
+            .verify_batch_shard(
+                &malformed_batch.preamble,
+                &[],
+                0,
+                &malformed_batch.proofs[0]
+            )
             .is_err(),
         "verify_batch_shard must reject malformed non-target shard headers"
     );
@@ -1255,7 +1265,7 @@ fn v6_fp3_rejects_merkle_cap_forgery_and_grinding() {
     ];
     let batch_a = system.prove_batch(&key, shards, messages_a);
     let _ = system
-        .verify_batch_shard(&batch_a.preamble, 0, &batch_a.proofs[0])
+        .verify_batch_shard(&batch_a.preamble, &[], 0, &batch_a.proofs[0])
         .unwrap();
 
     let r1 = batch_a.preamble.headers[1].stage_1_trace.roots()[0];
@@ -1269,7 +1279,7 @@ fn v6_fp3_rejects_merkle_cap_forgery_and_grinding() {
     let (_, beta_b, gamma_b) = system.batch_challenger(&preamble_b);
     assert_eq!((beta_a, gamma_a), (beta_b, gamma_b));
     assert!(matches!(
-        system.verify_batch_shard(&preamble_b, 0, &batch_a.proofs[0]),
+        system.verify_batch_shard(&preamble_b, &[], 0, &batch_a.proofs[0]),
         Err(VerificationError::BatchShapeMismatch)
     ));
 
@@ -1533,7 +1543,7 @@ fn v6_fp3_rejects_preprocessed_malleability_and_bad_preamble_dimensions() {
     ];
     let batch = sys_prep.prove_batch(&key_prep, shards, vec![]);
     let _ = sys_prep
-        .verify_batch_shard(&batch.preamble, 0, &batch.proofs[0])
+        .verify_batch_shard(&batch.preamble, &[], 0, &batch.proofs[0])
         .unwrap();
 
     // Non-target shard 1 claims wrong preprocessed height for circuit 0 (256-row byte table).
@@ -1541,7 +1551,7 @@ fn v6_fp3_rejects_preprocessed_malleability_and_bad_preamble_dimensions() {
     bad_prep.headers[1].active[0] = true;
     bad_prep.headers[1].log_degrees.insert(0, 4);
     assert!(matches!(
-        sys_prep.verify_batch_shard(&bad_prep, 0, &batch.proofs[0]),
+        sys_prep.verify_batch_shard(&bad_prep, &[], 0, &batch.proofs[0]),
         Err(VerificationError::BatchShapeMismatch)
     ));
 
@@ -1554,7 +1564,7 @@ fn v6_fp3_rejects_preprocessed_malleability_and_bad_preamble_dimensions() {
         u8::try_from(sys_prep.config.max_log_quotient_domain()).unwrap();
     assert!(usize::from(bad_quot.headers[1].log_degrees[0]) <= sys_prep.config.max_log_degree());
     assert!(matches!(
-        sys_prep.verify_batch_shard(&bad_quot, 0, &batch.proofs[0]),
+        sys_prep.verify_batch_shard(&bad_quot, &[], 0, &batch.proofs[0]),
         Err(VerificationError::BatchShapeMismatch)
     ));
 }

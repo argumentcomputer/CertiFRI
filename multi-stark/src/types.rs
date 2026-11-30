@@ -2861,12 +2861,21 @@ where
     commitment_parameters: CommitmentParameters,
     fri_parameters: FriParameters,
     fri_batching: FriBatching,
+    stage_1_pinning: bool,
 }
 
+/// The `v6` challenger seed: the tag `multi-stark/v6`, then as little-endian
+/// `u64`s the extension degree, the modulus tag and its parameter, the FRI
+/// batching tag and the seven commitment and FRI parameters. With stage-1
+/// pinning ([`ProofConfig::stage_1_pinning`]) one more `u64`, `1`, follows.
+/// Every transcript continues the seed with the extension degree observed as
+/// a `u64` (`2` or `3`, never `1`), so no transcript of one setting is a
+/// transcript of the other.
 fn build_v6_challenger_seed<EF: crate::traits::ExtensionOf<Val>>(
     commitment_parameters: CommitmentParameters,
     fri_parameters: FriParameters,
     fri_batching: FriBatching,
+    stage_1_pinning: bool,
 ) -> Vec<u8> {
     let modulus = EF::MODULUS;
     let modulus_param = match modulus {
@@ -2889,6 +2898,9 @@ fn build_v6_challenger_seed<EF: crate::traits::ExtensionOf<Val>>(
     ];
     for p in params {
         seed.extend_from_slice(&p.to_le_bytes());
+    }
+    if stage_1_pinning {
+        seed.extend_from_slice(&1u64.to_le_bytes());
     }
     seed
 }
@@ -2995,8 +3007,12 @@ where
             DomainMappedPcs::new(inner)
         };
 
-        let challenger_seed =
-            build_v6_challenger_seed::<EF>(commitment_parameters, fri_parameters, fri_batching);
+        let challenger_seed = build_v6_challenger_seed::<EF>(
+            commitment_parameters,
+            fri_parameters,
+            fri_batching,
+            false,
+        );
         let max_log_degree = Val::TWO_ADICITY - commitment_parameters.log_blowup;
         let max_quotient_degree = 1 << commitment_parameters.log_blowup;
         Self {
@@ -3009,7 +3025,22 @@ where
             commitment_parameters,
             fri_parameters,
             fri_batching,
+            stage_1_pinning: false,
         }
+    }
+
+    /// Turns stage-1 pinning of batches on or off
+    /// ([`ProofConfig::stage_1_pinning`]) and updates the challenger seed.
+    /// Meant for systems proved in batches of several circuits or shards.
+    pub fn with_stage_1_pinning(mut self, enabled: bool) -> Self {
+        self.stage_1_pinning = enabled;
+        self.challenger_seed = build_v6_challenger_seed::<EF>(
+            self.commitment_parameters,
+            self.fri_parameters,
+            self.fri_batching,
+            enabled,
+        );
+        self
     }
 
     /// Public protocol-domain seed used by the `v6` challenger.
@@ -3042,7 +3073,8 @@ where
             self.fri_parameters,
             fri_batching,
             device,
-        );
+        )
+        .with_stage_1_pinning(self.stage_1_pinning);
         match spill {
             Some(dir) => cfg.with_disk_spill(dir),
             None => cfg.without_disk_spill(),
@@ -3085,6 +3117,10 @@ where
 
     fn protocol_version(&self) -> ProtocolVersion {
         ProtocolVersion::V6
+    }
+
+    fn stage_1_pinning(&self) -> bool {
+        self.stage_1_pinning
     }
 
     fn initialise_challenger(&self) -> Self::Challenger {

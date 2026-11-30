@@ -11,6 +11,7 @@ pub mod expr;
 pub mod graph;
 pub mod lookup;
 pub mod p3_adapter;
+pub mod pinning;
 pub mod plonkish;
 pub mod prover;
 pub mod system;

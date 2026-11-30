@@ -125,12 +125,10 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn byte_system(
-        config: GoldilocksBlake3Config,
-    ) -> (
-        System<GoldilocksBlake3Config>,
-        ProverKey<GoldilocksBlake3Config>,
-    ) {
+    pub(crate) fn byte_system<SC>(config: SC) -> (System<SC>, ProverKey<SC>)
+    where
+        SC: crate::config::ProofConfig<Pcs: crate::traits::Pcs<F = Val>>,
+    {
         let byte_table = LookupAir::new(U32CS::ByteTable, U32CS::ByteTable.lookups());
         // Exercise circuit-local logUp grouping end to end: 13 degree-1
         // messages in pairs (6 pairs + a singleton tail) — constraint degree
@@ -147,10 +145,10 @@ pub(crate) mod tests {
     }
 
     impl AddCalls {
-        pub(crate) fn witness(
-            &self,
-            system: &System<GoldilocksBlake3Config>,
-        ) -> SystemWitness<Val> {
+        pub(crate) fn witness<SC>(&self, system: &System<SC>) -> SystemWitness<Val>
+        where
+            SC: crate::config::ProofConfig<Pcs: crate::traits::Pcs<F = Val>>,
+        {
             let byte_width = 1;
             let add_width = 14;
             let mut byte_trace = RowMajorMatrix::new(vec![Val::ZERO; byte_width * 256], byte_width);

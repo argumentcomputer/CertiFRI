@@ -277,6 +277,15 @@ pub struct Stage1<SC: ProofConfig> {
     pub lookups: Vec<LookupValues<Val<SC>>>,
 }
 
+/// Where a proof continues from after the lookup challenges: the two
+/// challenges and the lookup sum entering its first circuit.
+#[derive(Clone, Copy)]
+pub(crate) struct AfterChallenges<EF> {
+    pub(crate) lookup_argument_challenge: EF,
+    pub(crate) fingerprint_challenge: EF,
+    pub(crate) acc: EF,
+}
+
 /// Observes length-prefixed claims: the claim count, then each claim's
 /// length and elements, so distinct claim structures (e.g. `[[a, b]]` vs
 /// `[[a], [b]]`) yield distinct transcripts.
@@ -766,11 +775,47 @@ where
         &self,
         key: &ProverKey<SC>,
         stage_1: Stage1<SC>,
-        mut challenger: SC::Challenger,
+        challenger: SC::Challenger,
         lookup_argument_challenge: SC::Challenge,
         fingerprint_challenge: SC::Challenge,
-        mut acc: SC::Challenge,
+        acc: SC::Challenge,
     ) -> Proof<SC> {
+        self.prove_after_challenges_pinned(
+            key,
+            stage_1,
+            challenger,
+            AfterChallenges {
+                lookup_argument_challenge,
+                fingerprint_challenge,
+                acc,
+            },
+            None,
+        )
+    }
+
+    /// [`Self::prove_after_challenges`], with the stage-1 columns also opened
+    /// at the pinning point when `pin` is given (a batch shard under stage-1
+    /// pinning, see [`crate::batch`]).
+    ///
+    /// Under pinning, the opening proof opens the main matrix of every active
+    /// circuit and the fixed matrix of every active circuit that has one at
+    /// `ζ`, `ζ·g` and then `z₀`, in that order; the other matrices are opened
+    /// as without pinning. The values at `z₀` are those of `pin`, which the
+    /// verifier holds already, so they are left out of the proof's opened
+    /// values.
+    pub(crate) fn prove_after_challenges_pinned(
+        &self,
+        key: &ProverKey<SC>,
+        stage_1: Stage1<SC>,
+        mut challenger: SC::Challenger,
+        start: AfterChallenges<SC::Challenge>,
+        pin: Option<crate::pinning::StagePin<'_, SC::Challenge>>,
+    ) -> Proof<SC> {
+        let AfterChallenges {
+            lookup_argument_challenge,
+            fingerprint_challenge,
+            mut acc,
+        } = start;
         let pcs = self.config.pcs();
         let is_zk = self.config.is_zk();
         let Stage1 {
@@ -1066,14 +1111,17 @@ where
         let mut round1_openings = vec![];
         let mut round2_openings = vec![];
         let mut round3_openings = vec![];
+        let pin_point = pin.map(|pin| pin.point);
         for (&ci, &log_degree) in active_indices.iter().zip(&log_degrees) {
             let trace_domain = pcs.natural_domain_for_degree(1 << log_degree);
             let zeta_next = trace_domain.next_point(zeta);
-            round1_openings.push(if self.opens_next_row(ci, crate::expr::Source::Main) {
+            let mut points = if self.opens_next_row(ci, crate::expr::Source::Main) {
                 vec![zeta, zeta_next]
             } else {
                 vec![zeta]
-            });
+            };
+            points.extend(pin_point);
+            round1_openings.push(points);
             round2_openings.push(vec![zeta, zeta_next]);
             // One wide matrix per circuit holds all its quotient slices.
             round3_openings.push(vec![zeta]);
@@ -1109,13 +1157,14 @@ where
                     Some(pos) => {
                         let trace_domain = pcs.natural_domain_for_degree(1 << log_degrees[pos]);
                         let zeta_next = trace_domain.next_point(zeta);
-                        round0_openings.push(
+                        let mut points =
                             if self.opens_next_row(ci, crate::expr::Source::Preprocessed) {
                                 vec![zeta, zeta_next]
                             } else {
                                 vec![zeta]
-                            },
-                        );
+                            };
+                        points.extend(pin_point);
+                        round0_openings.push(points);
                     }
                     None => {
                         round0_openings.push(if self.config.omit_inactive_preprocessed_openings() {
@@ -1138,11 +1187,36 @@ where
         let (opened_values, opening_proof) = pcs.open(rounds, &mut challenger);
         drop(_g);
         let mut opened_values_iter = opened_values.into_iter();
-        let stage_1_opened_values = opened_values_iter.next().unwrap();
+        let mut stage_1_opened_values = opened_values_iter.next().unwrap();
         let stage_2_opened_values = opened_values_iter.next().unwrap();
         let quotient_opened_values = opened_values_iter.next().unwrap();
-        let preprocessed_opened_values = opened_values_iter.next();
+        let mut preprocessed_opened_values = opened_values_iter.next();
         debug_assert!(opened_values_iter.next().is_none());
+        if let Some(pin) = pin {
+            // The values at `z₀` were claimed before the lookup challenges;
+            // drop them from the opened values and check they agree.
+            for (pos, &ci) in active_indices.iter().enumerate() {
+                let main_at_pin = stage_1_opened_values[pos]
+                    .pop()
+                    .expect("main matrix opened at z0");
+                let fixed_at_pin = self.preprocessed_indices[ci].map(|slot| {
+                    preprocessed_opened_values
+                        .as_mut()
+                        .expect("system has a preprocessed commitment")[slot]
+                        .pop()
+                        .expect("fixed matrix opened at z0")
+                });
+                let claimed = &pin.values[pos];
+                let fixed_width = fixed_at_pin.as_ref().map_or(0, Vec::len);
+                assert!(
+                    fixed_at_pin
+                        .as_deref()
+                        .is_none_or(|fixed| fixed == &claimed[..fixed_width])
+                        && main_at_pin == claimed[fixed_width..],
+                    "circuit {ci}: claimed stage-1 values at z0 disagree with the opening"
+                );
+            }
+        }
         let log_degrees = log_degrees
             .into_iter()
             .map(|n| n.try_into().unwrap())

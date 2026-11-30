@@ -209,6 +209,18 @@ pub trait ProofConfig {
         false
     }
 
+    /// Pin the stage-1 columns of a batch before its lookup challenges (see
+    /// [`crate::batch`], "Stage-1 pinning"). A batch transcript then draws a
+    /// shared out-of-domain point `z₀` after the preamble, absorbs the
+    /// claimed values of every active circuit's fixed and main columns at
+    /// `z₀`, and only then draws `β` and `γ`; every shard's opening proof
+    /// also opens those columns at `z₀`. Configurations enabling this must
+    /// bind it in their challenger seed, so that a proof made under one
+    /// setting never verifies under the other. Single proofs are unaffected.
+    fn stage_1_pinning(&self) -> bool {
+        false
+    }
+
     /// Largest log2 domain for computing the unsliced quotient.
     fn max_log_quotient_domain(&self) -> usize {
         self.max_log_degree()

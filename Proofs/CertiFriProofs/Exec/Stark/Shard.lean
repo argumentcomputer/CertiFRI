@@ -186,7 +186,7 @@ variable {EF : Type}
 /-- The claims about a matrix whose rows pass `rowsOk` for the number of its
 opening points have the log-height, the width and the number of points of the
 check. -/
-private theorem shape_matrixOpening (k : ℕ) {points : List EF} {rows : Array (Array EF)} {w : ℕ}
+theorem shape_matrixOpening (k : ℕ) {points : List EF} {rows : Array (Array EF)} {w : ℕ}
     (hpts : points ≠ []) (h : rowsOk rows points.length w = true) :
     (⟨(matrixOpening k points rows).logDegree, claimedWidth (matrixOpening k points rows),
       (matrixOpening k points rows).points.size⟩ : MatrixShape) = ⟨k, w, points.length⟩ := by
@@ -205,7 +205,7 @@ private theorem shape_matrixOpening (k : ℕ) {points : List EF} {rows : Array (
 
 /-- In the claims about a matrix whose rows pass `rowsOk`, every opening point
 has as many values as the first. -/
-private theorem uniform_matrixOpening (k : ℕ) (points : List EF) {rows : Array (Array EF)}
+theorem uniform_matrixOpening (k : ℕ) (points : List EF) {rows : Array (Array EF)}
     {count w : ℕ} (h : rowsOk rows count w = true) :
     (matrixOpening k points rows).points.all
       (fun p => p.values.size == claimedWidth (matrixOpening k points rows)) = true := by
@@ -229,7 +229,7 @@ private theorem uniform_matrixOpening (k : ℕ) (points : List EF) {rows : Array
 
 /-- An opening point of the claims about a matrix is one of the points the
 claims are built from. -/
-private theorem point_mem_of_mem_matrixOpening {k : ℕ} {points : List EF}
+theorem point_mem_of_mem_matrixOpening {k : ℕ} {points : List EF}
     {rows : Array (Array EF)} {po : PointOpening EF}
     (h : po ∈ (matrixOpening k points rows).points) : po.point ∈ points := by
   simp only [matrixOpening, List.mem_toArray, List.mem_map] at h
@@ -238,14 +238,14 @@ private theorem point_mem_of_mem_matrixOpening {k : ℕ} {points : List EF}
 
 /-- A circuit found among the active circuits is at the position it is found
 at. -/
-private theorem mem_zipIdx_of_idxOf? {act : List ℕ} {ci pos : ℕ}
+theorem mem_zipIdx_of_idxOf? {act : List ℕ} {ci pos : ℕ}
     (h : act.idxOf? ci = some pos) : (ci, pos) ∈ act.zipIdx := by
   obtain ⟨hlt, heq, -⟩ := List.idxOf?_eq_some_iff.mp h
   rw [List.mem_zipIdx_iff_getElem?, List.getElem?_eq_getElem hlt, heq]
 
 /-- The shapes of the claims about one commitment to traces of the active
 circuits, each opened at `n` points. -/
-private theorem map_shape_traces (act : List ℕ) (logDegrees : Array ℕ)
+theorem map_shape_traces (act : List ℕ) (logDegrees : Array ℕ)
     (opened : Array (Array (Array EF))) (points : ℕ → List EF) (width : ℕ → ℕ) (n : ℕ)
     (hpts : ∀ k, points k ≠ [] ∧ (points k).length = n)
     (h : ∀ p ∈ act.zipIdx, rowsOk (opened.getD p.2 #[]) n (width p.1) = true) :
@@ -410,7 +410,7 @@ omit [TwoAdicOps F] in
 two rows of the main trace and of the lookup trace, one of the quotient, and
 two of the fixed trace if the circuit has one, each of the width of its
 matrix. -/
-private theorem rowsOk_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
+theorem rowsOk_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
     {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOk sys proof = true)
     {p : ℕ × ℕ} (hp : p ∈ (activeIndices proof.active).zipIdx) :
     rowsOk (proof.stage1Opened.getD p.2 #[]) 2 (sys.circuits.getD p.1 default).mainWidth = true ∧
@@ -435,7 +435,7 @@ private theorem rowsOk_of_shapeOk {InputProof CommitProof : Type} {sys : System 
 omit [TwoAdicOps F] in
 /-- What the shape check says about the rows opened for the fixed trace of an
 inactive circuit: one row of the width of the fixed trace. -/
-private theorem rowsOk_fixed_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
+theorem rowsOk_fixed_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
     {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOk sys proof = true)
     {ci : ℕ} (hci : ci < sys.circuits.size) (hact : ci ∉ activeIndices proof.active)
     (hn : (sys.preprocessedIndices.getD ci none).isNone = false) :

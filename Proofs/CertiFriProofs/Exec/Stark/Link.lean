@@ -62,7 +62,7 @@ private theorem length_flatMap_zipIdx {α β : Type} (f : α × ℕ → List β)
       List.sum_cons]
 
 /-- Entry `i` of a list mapped over its indexed elements. -/
-private theorem getElem?_map_zipIdx {α β : Type} (f : α × ℕ → β) {l : List α} {a : α} {i : ℕ}
+theorem getElem?_map_zipIdx {α β : Type} (f : α × ℕ → β) {l : List α} {a : α} {i : ℕ}
     (h : (a, i) ∈ l.zipIdx) : (l.zipIdx.map f).toArray[i]? = some (f (a, i)) := by
   rw [List.getElem?_toArray, List.getElem?_map, List.getElem?_zipIdx,
     List.mem_zipIdx_iff_getElem?.mp h, Option.map_some, Option.map_some, Nat.zero_add]
@@ -93,7 +93,7 @@ private theorem getElem?_filterMap {α β : Type} (f : α → Option β) {l : Li
         exact ih ha
 
 /-- The position of an element of a list without duplicates. -/
-private theorem idxOf?_of_mem_zipIdx {l : List ℕ} (hl : l.Nodup) {a i : ℕ}
+theorem idxOf?_of_mem_zipIdx {l : List ℕ} (hl : l.Nodup) {a i : ℕ}
     (h : (a, i) ∈ l.zipIdx) : l.idxOf? a = some i := by
   have hi := List.mem_zipIdx_iff_getElem?.mp h
   obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hi
@@ -106,7 +106,7 @@ private theorem idxOf?_of_mem_zipIdx {l : List ℕ} (hl : l.Nodup) {a i : ℕ}
 
 /-- `getElem?_filterMap` for a list of consecutive numbers, the entries with a
 value counted with any test that tells them. -/
-private theorem getElem?_filterMap_range {β : Type} (f : ℕ → Option β) (q : ℕ → Bool)
+theorem getElem?_filterMap_range {β : Type} (f : ℕ → Option β) (q : ℕ → Bool)
     (hq : ∀ c, (f c).isSome = q c) {n i : ℕ} (hi : i < n) {y : β} (hy : f i = some y) :
     ((List.range n).filterMap f)[((List.range i).filter q).length]? = some y := by
   have h := getElem?_filterMap f (List.getElem?_range hi) hy
@@ -129,7 +129,7 @@ section Claims
 variable {EF D : Type}
 
 /-- Nested claims have one opening point per point of their shape. -/
-private theorem size_claimPoints (lb : ℕ) (claims : Array (CommitmentOpening EF D)) :
+theorem size_claimPoints (lb : ℕ) (claims : Array (CommitmentOpening EF D)) :
     (claimPoints claims).size = (pointRefs lb (claimShape claims)).length := by
   rw [pointRefs, length_flatMap_zipIdx _ (fun mats => (mats.map (·.numPoints)).sum)
     (fun p => length_flatMap_zipIdx _ (·.numPoints) (fun q => List.length_replicate) p.1 0)]
@@ -137,7 +137,7 @@ private theorem size_claimPoints (lb : ℕ) (claims : Array (CommitmentOpening E
     List.length_map, Array.length_toList, Function.comp_def]
 
 /-- A row of rows that pass `rowsOk`. -/
-private theorem getElem?_of_rowsOk {rows : Array (Array EF)} {count width p : ℕ}
+theorem getElem?_of_rowsOk {rows : Array (Array EF)} {count width p : ℕ}
     (h : rowsOk rows count width = true) (hp : p < count) :
     ∃ row, rows[p]? = some row ∧ row.size = width := by
   rw [rowsOk, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at h
@@ -145,7 +145,7 @@ private theorem getElem?_of_rowsOk {rows : Array (Array EF)} {count width p : �
   exact ⟨rows[p], Array.getElem?_eq_getElem hlt, by simpa using h.2 _ (Array.getElem_mem hlt)⟩
 
 /-- The opening of a matrix at its point number `p`. -/
-private theorem matrixOpening_points {k p : ℕ} {pts : List EF} {rows : Array (Array EF)} {x : EF}
+theorem matrixOpening_points {k p : ℕ} {pts : List EF} {rows : Array (Array EF)} {x : EF}
     {row : Array EF} (hx : pts[p]? = some x) (hrow : rows[p]? = some row) :
     (matrixOpening k pts rows).points[p]? = some ⟨x, row⟩ := by
   rw [matrixOpening, List.getElem?_toArray, List.getElem?_map,
@@ -203,7 +203,7 @@ omit [TwoAdicOps F] in
 /-- **What the shape check says of an active circuit**: it is a circuit of the
 system, it has no fixed trace if the system has no commitment to fixed traces,
 and its opened rows have the numbers and the widths of its matrices. -/
-private theorem shapeOk_active {InputProof CommitProof : Type}
+theorem shapeOk_active {InputProof CommitProof : Type}
     {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) {ci pos : ℕ}
     (hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
     ci < sys.circuits.size ∧
@@ -594,7 +594,7 @@ section JohnsonLink
 
 variable (M)
 
-private theorem circWord_pre_eq {sys : System F D} {com : Compiled.Committed K D}
+theorem circWord_pre_eq {sys : System F D} {com : Compiled.Committed K D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot root : D} {ci pos j : ℕ}
     (hroot : sys.preprocessedCommit = some root)
     (hj : j < (sys.circuits.getD ci default).preprocessedWidth) :
@@ -604,7 +604,7 @@ private theorem circWord_pre_eq {sys : System F D} {com : Compiled.Committed K D
         (fixedRank sys ci) j (logDegrees.getD pos 0 + sys.fri.logBlowup) := by
   simp only [circWord, hj, ↓reduceIte, hroot]
 
-private theorem circWord_main_eq {sys : System F D} {com : Compiled.Committed K D}
+theorem circWord_main_eq {sys : System F D} {com : Compiled.Committed K D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {ci pos j : ℕ}
     (hj : j < (sys.circuits.getD ci default).mainWidth) :
     circWord M sys com active logDegrees stage1 stage2 quot (ci, pos)
@@ -619,7 +619,7 @@ private theorem circWord_main_eq {sys : System F D} {com : Compiled.Committed K 
         (sys.circuits.getD ci default).mainWidth := by omega
   simp only [circWord, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left]
 
-private theorem circWord_stage2_eq {sys : System F D} {com : Compiled.Committed K D}
+theorem circWord_stage2_eq {sys : System F D} {com : Compiled.Committed K D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {ci pos j : ℕ}
     (hj : j < (sys.circuits.getD ci default).stage2Width) :
     circWord M sys com active logDegrees stage1 stage2 quot (ci, pos)
@@ -643,7 +643,7 @@ private theorem circWord_stage2_eq {sys : System F D} {com : Compiled.Committed 
         (sys.circuits.getD ci default).mainWidth = j := by omega
   simp only [circWord, h1, h2, h3, ↓reduceIte, h]
 
-private theorem circWord_quot_eq {sys : System F D} {com : Compiled.Committed K D}
+theorem circWord_quot_eq {sys : System F D} {com : Compiled.Committed K D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {ci pos j : ℕ} :
     circWord M sys com active logDegrees stage1 stage2 quot (ci, pos)
         (w12 (sys.circuits.getD ci default) + j) =

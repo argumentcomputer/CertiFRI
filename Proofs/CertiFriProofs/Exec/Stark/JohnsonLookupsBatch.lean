@@ -463,7 +463,7 @@ theorem not_selFailJ_of_shardTranscript {M : StarkModel F EF K} {sys : System F 
 
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- The sums of a fold of residuals, in the model. -/
-private theorem toModel_foldl_residual {M : StarkModel F EF K} {IP CP : Type}
+theorem toModel_foldl_residual {M : StarkModel F EF K} {IP CP : Type}
     (proofs : List (Proof F EF D IP CP)) (m : EF) :
     M.ext.toModel (proofs.foldl (fun total proof => total + Stark.residual proof) m) =
       M.ext.toModel m + (proofs.map fun proof => M.ext.toModel (Stark.residual proof)).sum := by
@@ -475,7 +475,7 @@ private theorem toModel_foldl_residual {M : StarkModel F EF K} {IP CP : Type}
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- The residual of a proof with a lookup sum, in the model, is the last
 modelled lookup sum, whatever the default. -/
-private theorem toModel_residual {M : StarkModel F EF K} {IP CP : Type}
+theorem toModel_residual {M : StarkModel F EF K} {IP CP : Type}
     {proof : Proof F EF D IP CP} (h : 0 < proof.intermediateAccumulators.size) (x : K) :
     M.ext.toModel (Stark.residual proof) =
       (proof.intermediateAccumulators.map M.ext.toModel).back?.getD x := by

@@ -22,8 +22,11 @@ that agree *jointly* with the committed columns of one active circuit on a commo
 * `CircCFail`, `CircAFail`, `CircZFail`: the constraint, folded-constraint and out-of-domain
   failures of one circuit for arbitrary columns.
 * `ConstraintFailJ`, `AlphaFailJ`, `ZetaFailJ` (**Lemma C**): *some* active circuit fails for
-  *every* tuple of its Johnson ball.
-* `fractionLE_alphaFailJ`, `fractionLE_zetaFailJ`: the constraint and out-of-domain challenges
+  *every* tuple of its Johnson ball. `ConstraintFailJW`, `AlphaFailJW`, `ZetaFailJW`: the same for
+  the tuples that satisfy a condition `ok` fixed beforehand (for example their values at a pinning
+  point); the unrestricted events are the case `ok = True`.
+* `fractionLE_alphaFailJW`, `fractionLE_zetaFailJW`, and their instances `fractionLE_alphaFailJ`,
+  `fractionLE_zetaFailJ`: the constraint and out-of-domain challenges
   cost a factor `L` (the Johnson list size) over the unique-decoding bounds, **independently of
   the number of circuits, of their heights, and of the number of shards**.
 -/
@@ -195,7 +198,7 @@ def projTuple (c : Circuit F) {qw : ℕ} (w : Fin (w12 c + qw) → K[X]) : Fin (
   fun i => w (Fin.castLE (Nat.le_add_right _ _) i)
 
 omit [FieldOps F] [TwoAdicOps F] [DecidableEq K] in
-private theorem tupleAt_projTuple (c : Circuit F) {qw : ℕ} (w : Fin (w12 c + qw) → K[X]) {i : ℕ}
+theorem tupleAt_projTuple (c : Circuit F) {qw : ℕ} (w : Fin (w12 c + qw) → K[X]) {i : ℕ}
     (hi : i < w12 c) : tupleAt (projTuple c w) i = tupleAt w i := by
   unfold tupleAt projTuple
   rw [dite_eq_left hi, dite_eq_left (show i < w12 c + qw by omega)]
@@ -474,6 +477,49 @@ def CircZFail (logDegrees : Array ℕ) (β γ acc0 : K) (accs : Array K) (p : �
 /-- The number of quotient coordinates of a circuit. -/
 def qwOf (c : Circuit F) : ℕ := c.quotientDegree * M.extData.d
 
+/-- **Lemma C, constraint round, restricted.** Some active circuit fails some constraint for
+every tuple of its Johnson ball whose coordinates satisfy `ok`. With `ok` always true this is
+`ConstraintFailJ`; a condition fixed before the constraint challenge (such as the values of the
+stage-1 columns at a pinning point) only removes tuples from the ball. -/
+def ConstraintFailJW (ok : ℕ × ℕ → (ℕ → K[X]) → Prop) (θ : ℝ) (com : Compiled.Committed K D)
+    (active : Array Bool) (logDegrees : Array ℕ) (stage1 stage2 quot : D) (β γ acc0 : K)
+    (accs : Array K) : Prop :=
+  ∃ p ∈ (activeIndices active).zipIdx,
+    ∀ v : Fin (w12 (sys.circuits.getD p.1 default)) → K[X],
+      InBall M sys com active logDegrees stage1 stage2 quot θ p v → ok p (tupleAt v) →
+        CircCFail M sys logDegrees β γ acc0 accs p
+          (colsOfTuple (sys.circuits.getD p.1 default) (qwOf M (sys.circuits.getD p.1 default)) v)
+
+/-- **Lemma C, `α` round, restricted.** Some active circuit has a non-zero folded constraint for
+every tuple of its Johnson ball whose coordinates satisfy `ok`. -/
+def AlphaFailJW (ok : ℕ × ℕ → (ℕ → K[X]) → Prop) (θ : ℝ) (com : Compiled.Committed K D)
+    (active : Array Bool) (logDegrees : Array ℕ) (stage1 stage2 quot : D) (β γ acc0 : K)
+    (accs : Array K) (α : K) : Prop :=
+  ∃ p ∈ (activeIndices active).zipIdx,
+    ∀ v : Fin (w12 (sys.circuits.getD p.1 default)) → K[X],
+      InBall M sys com active logDegrees stage1 stage2 quot θ p v → ok p (tupleAt v) →
+        CircAFail M sys logDegrees β γ acc0 accs p
+          (colsOfTuple (sys.circuits.getD p.1 default) (qwOf M (sys.circuits.getD p.1 default)) v)
+          α
+
+/-- **Lemma C, `ζ` round, restricted.** Some active circuit fails the check at `ζ` for every
+tuple (with quotient) of its Johnson ball whose coordinates satisfy `ok`. -/
+def ZetaFailJW (ok : ℕ × ℕ → (ℕ → K[X]) → Prop) (θ : ℝ) (com : Compiled.Committed K D)
+    (active : Array Bool) (logDegrees : Array ℕ) (stage1 stage2 quot : D) (β γ acc0 : K)
+    (accs : Array K) (α ζ : K) : Prop :=
+  ∃ p ∈ (activeIndices active).zipIdx,
+    ∀ w : Fin (w12 (sys.circuits.getD p.1 default) + qwOf M (sys.circuits.getD p.1 default)) →
+        K[X],
+      InBall M sys com active logDegrees stage1 stage2 quot θ p w → ok p (tupleAt w) →
+        CircZFail M sys logDegrees β γ acc0 accs p
+          (colsOfTuple (sys.circuits.getD p.1 default) (qwOf M (sys.circuits.getD p.1 default)) w)
+          α ζ
+
+/-- A condition on tuples that reads only the `pre`, `main` and `stage2` coordinates of the
+circuit, so that it survives dropping the quotient coordinates. -/
+def OkReads (ok : ℕ × ℕ → (ℕ → K[X]) → Prop) : Prop :=
+  ∀ p (f g : ℕ → K[X]), (∀ i < w12 (sys.circuits.getD p.1 default), f i = g i) → ok p f → ok p g
+
 /-- **Lemma C, constraint round.** Some active circuit fails some constraint for *every* tuple
 of its Johnson ball. -/
 def ConstraintFailJ (θ : ℝ) (com : Compiled.Committed K D) (active : Array Bool)
@@ -566,10 +612,37 @@ theorem height_le_logMaxHeight_of_mem {sys : System F D} {d : ℕ} {active : Arr
     exact List.mem_append_left _ (List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩))
   exact CertiFri.Exec.le_logMaxHeight hmem
 
-/-- **The constraint challenge (Johnson).** If some active circuit fails some constraint for
-every tuple of its Johnson ball, then for all but a fraction `L * (constraintBound - 1) / |K|` of
-the `α` it has a non-zero folded constraint for every tuple of its Johnson ball. -/
-theorem fractionLE_alphaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Committed K D}
+omit [FieldOps F] [TwoAdicOps F] [DecidableEq K] in
+/-- The trivial condition reads nothing. -/
+theorem okReads_true : OkReads sys (K := K) fun _ _ => True := fun _ _ _ _ h => h
+
+theorem constraintFailJ_iff {θ : ℝ} {com : Compiled.Committed K D} {active : Array Bool}
+    {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K} {accs : Array K} :
+    ConstraintFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs ↔
+      ConstraintFailJW M sys (fun _ _ => True) θ com active logDegrees stage1 stage2 quot β γ
+        acc0 accs := by
+  simp [ConstraintFailJ, ConstraintFailJW]
+
+theorem alphaFailJ_iff {θ : ℝ} {com : Compiled.Committed K D} {active : Array Bool}
+    {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K} {accs : Array K} {α : K} :
+    AlphaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ↔
+      AlphaFailJW M sys (fun _ _ => True) θ com active logDegrees stage1 stage2 quot β γ
+        acc0 accs α := by
+  simp [AlphaFailJ, AlphaFailJW]
+
+theorem zetaFailJ_iff {θ : ℝ} {com : Compiled.Committed K D} {active : Array Bool}
+    {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K} {accs : Array K} {α ζ : K} :
+    ZetaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ζ ↔
+      ZetaFailJW M sys (fun _ _ => True) θ com active logDegrees stage1 stage2 quot β γ
+        acc0 accs α ζ := by
+  simp [ZetaFailJ, ZetaFailJW]
+
+/-- **The constraint challenge (Johnson), restricted.** If some active circuit fails some
+constraint for every tuple of its Johnson ball satisfying `ok`, then for all but a fraction
+`L * (constraintBound - 1) / |K|` of the `α` it has a non-zero folded constraint for every such
+tuple. -/
+theorem fractionLE_alphaFailJW [Fintype K] {ok : ℕ × ℕ → (ℕ → K[X]) → Prop} {θ : ℝ} {L : ℕ}
+    {com : Compiled.Committed K D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K}
     {accs : Array K} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
     (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
@@ -578,23 +651,24 @@ theorem fractionLE_alphaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.C
     (htwo : logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d active logDegrees) ≤
       TwoAdicOps.twoAdicity (F := F))
     (hact : active.size ≤ sys.circuits.size)
-    (h : ConstraintFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs) :
+    (h : ConstraintFailJW M sys ok θ com active logDegrees stage1 stage2 quot β γ acc0 accs) :
     FractionLE
-      (fun α : K => ¬ AlphaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α)
+      (fun α : K =>
+        ¬ AlphaFailJW M sys ok θ com active logDegrees stage1 stage2 quot β γ acc0 accs α)
       (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) := by
   obtain ⟨p, hp, hall⟩ := h
   obtain ⟨S, hS, hmemS⟩ := exists_ballFinset (M := M) (sys := sys) com active logDegrees stage1
     stage2 quot p (w12 (sys.circuits.getD p.1 default)) hθ0 hθ1 hgap hL
     ((height_le_logMaxHeight_of_mem hp).trans htwo)
   have hone : ∀ v ∈ S, FractionLE (fun α : K =>
-      InBall M sys com active logDegrees stage1 stage2 quot θ p v ∧
+      (InBall M sys com active logDegrees stage1 stage2 quot θ p v ∧ ok p (tupleAt v)) ∧
         ¬ CircAFail M sys logDegrees β γ acc0 accs p
           (colsOfTuple (sys.circuits.getD p.1 default) (qwOf M (sys.circuits.getD p.1 default)) v)
           α)
       ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K) := by
     intro v _
-    by_cases hv : InBall M sys com active logDegrees stage1 stage2 quot θ p v
-    · obtain ⟨r, hr, idx, hne⟩ := hall v hv
+    by_cases hv : InBall M sys com active logDegrees stage1 stage2 quot θ p v ∧ ok p (tupleAt v)
+    · obtain ⟨r, hr, idx, hne⟩ := hall v hv.1 hv.2
       have hsize : (circRowVals M sys logDegrees β γ acc0 accs p
           (colsOfTuple (sys.circuits.getD p.1 default) (qwOf M (sys.circuits.getD p.1 default)) v)
           (M.gen (logDegrees.getD p.2 0) ^ r)).size ≤ constraintBound sys M.extData.d := by
@@ -616,17 +690,38 @@ theorem fractionLE_alphaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.C
     · exact (FractionLE.false.mono_right (by positivity)).mono_left fun α h => hv h.1
   refine (fractionLE_exists_mem_finset (by positivity) hS hone).mono_left fun α hα => ?_
   by_contra hno
-  refine hα ⟨p, hp, fun v hv => ?_⟩
+  refine hα ⟨p, hp, fun v hv hok => ?_⟩
   by_contra hfail
-  exact hno ⟨v, hmemS v hv, hv, hfail⟩
+  exact hno ⟨v, hmemS v hv, ⟨hv, hok⟩, hfail⟩
 
-/-- **The out-of-domain point (Johnson).** If some active circuit has a non-zero folded
-constraint for every tuple of its Johnson ball, then for all but a fraction
-`L * zetaBound / |K|` of the `ζ` it fails the check at `ζ` for every tuple (with quotient) of its
-Johnson ball. -/
-theorem fractionLE_zetaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Committed K D}
+/-- **The constraint challenge (Johnson).** If some active circuit fails some constraint for
+every tuple of its Johnson ball, then for all but a fraction `L * (constraintBound - 1) / |K|` of
+the `α` it has a non-zero folded constraint for every tuple of its Johnson ball. -/
+theorem fractionLE_alphaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Committed K D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K}
-    {accs : Array K} {α : K} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    {accs : Array K} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (htwo : logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d active logDegrees) ≤
+      TwoAdicOps.twoAdicity (F := F))
+    (hact : active.size ≤ sys.circuits.size)
+    (h : ConstraintFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs) :
+    FractionLE
+      (fun α : K => ¬ AlphaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α)
+      (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) :=
+  (fractionLE_alphaFailJW hθ0 hθ1 hgap hL htwo hact (constraintFailJ_iff.mp h)).mono_left
+    fun _ hα hA => hα (alphaFailJ_iff.mpr hA :
+      AlphaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs _)
+
+/-- **The out-of-domain point (Johnson), restricted.** If some active circuit has a non-zero
+folded constraint for every tuple of its Johnson ball satisfying `ok`, and `ok` reads only the
+`pre`, `main` and `stage2` coordinates, then for all but a fraction `L * zetaBound / |K|` of the
+`ζ` it fails the check at `ζ` for every such tuple (with quotient). -/
+theorem fractionLE_zetaFailJW [Fintype K] {ok : ℕ × ℕ → (ℕ → K[X]) → Prop} {θ : ℝ} {L : ℕ}
+    {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K}
+    {accs : Array K} {α : K} (hok : OkReads sys ok) (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
     (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
       L + 1)
@@ -634,10 +729,10 @@ theorem fractionLE_zetaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Co
       TwoAdicOps.twoAdicity (F := F))
     (hact : active.size ≤ sys.circuits.size)
     (hdeg : ∀ pos, logDegrees.getD pos 0 ≤ sys.maxLogDegree)
-    (h : AlphaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α) :
+    (h : AlphaFailJW M sys ok θ com active logDegrees stage1 stage2 quot β γ acc0 accs α) :
     FractionLE
       (fun ζ : K =>
-        ¬ ZetaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ζ)
+        ¬ ZetaFailJW M sys ok θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ζ)
       (L * (zetaBound sys / Fintype.card K)) := by
   obtain ⟨p, hp, hall⟩ := h
   set c := sys.circuits.getD p.1 default
@@ -660,16 +755,17 @@ theorem fractionLE_zetaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Co
             c.zetaDegree (2 ^ k) (2 ^ k)).foldr max 0)
         (getD_mem_circuitsJ hact hp)))
   have hone : ∀ w ∈ S, FractionLE (fun ζ : K =>
-      InBall M sys com active logDegrees stage1 stage2 quot θ p w ∧
+      (InBall M sys com active logDegrees stage1 stage2 quot θ p w ∧ ok p (tupleAt w)) ∧
         ¬ CircZFail M sys logDegrees β γ acc0 accs p (colsOfTuple c (qwOf M c) w) α ζ)
       (zetaBound sys / Fintype.card K) := by
     intro w _
-    by_cases hw : InBall M sys com active logDegrees stage1 stage2 quot θ p w
-    · have hA := hall (projTuple c w) (inBall_projTuple hw)
+    by_cases hw : InBall M sys com active logDegrees stage1 stage2 quot θ p w ∧ ok p (tupleAt w)
+    · have hA := hall (projTuple c w) (inBall_projTuple hw.1)
+        (hok p _ _ (fun i hi => (tupleAt_projTuple c w hi).symm) hw.2)
       obtain ⟨hpre, hmain, hs2⟩ := colsOfTuple_projTuple c (qwOf M c) w
       obtain ⟨r, -, hne⟩ := (circAFail_congr hpre hmain hs2).mp hA
       refine ((fractionLE_zeta (n := 2 ^ k) M.base.toModel M.extData.basis M.extData.d
-        M.extData.table c (M.gen k) (degLE_colsOfTuple c (qwOf M c) hw.1)
+        M.extData.table c (M.gen k) (degLE_colsOfTuple c (qwOf M c) hw.1.1)
         (shardPublics M β γ acc0 accs p.2)
         (deltaScaled M.extData.d (2 ^ k) (M.gen k) (shardPublics M β γ acc0 accs p.2)) α
         ⟨M.gen k ^ r, ?_, ?_⟩).mono_left fun ζ hζ' => ?_).mono_right hbound
@@ -679,9 +775,32 @@ theorem fractionLE_zetaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Co
     · exact (FractionLE.false.mono_right (by positivity)).mono_left fun ζ h => hw h.1
   refine (fractionLE_exists_mem_finset (by positivity) hS hone).mono_left fun ζ hζ => ?_
   by_contra hno
-  refine hζ ⟨p, hp, fun w hw => ?_⟩
+  refine hζ ⟨p, hp, fun w hw hok' => ?_⟩
   by_contra hfail
-  exact hno ⟨w, hmemS w hw, hw, hfail⟩
+  exact hno ⟨w, hmemS w hw, ⟨hw, hok'⟩, hfail⟩
+
+/-- **The out-of-domain point (Johnson).** If some active circuit has a non-zero folded
+constraint for every tuple of its Johnson ball, then for all but a fraction
+`L * zetaBound / |K|` of the `ζ` it fails the check at `ζ` for every tuple (with quotient) of its
+Johnson ball. -/
+theorem fractionLE_zetaFailJ [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K}
+    {accs : Array K} {α : K} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (htwoS : logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d active logDegrees) ≤
+      TwoAdicOps.twoAdicity (F := F))
+    (hact : active.size ≤ sys.circuits.size)
+    (hdeg : ∀ pos, logDegrees.getD pos 0 ≤ sys.maxLogDegree)
+    (h : AlphaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α) :
+    FractionLE
+      (fun ζ : K =>
+        ¬ ZetaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ζ)
+      (L * (zetaBound sys / Fintype.card K)) :=
+  (fractionLE_zetaFailJW okReads_true hθ0 hθ1 hgap hL htwoS hact hdeg
+    (alphaFailJ_iff.mp h)).mono_left fun _ hζ hZ => hζ (zetaFailJ_iff.mpr hZ :
+      ZetaFailJ M sys θ com active logDegrees stage1 stage2 quot β γ acc0 accs α _)
 
 end CircuitEvents
 

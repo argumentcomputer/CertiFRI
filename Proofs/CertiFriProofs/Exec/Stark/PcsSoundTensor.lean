@@ -659,4 +659,152 @@ theorem rbrSound_pcsTensor_johnson_of_curveListCA [Fintype K]
       rw [powBits_last, roundErrorTensor_succ_of_not_lt (Nat.not_lt.mpr hk)]
       exact hq
 
+/-- **Unconditional logarithmic-scaling Johnson-regime `RbrSound` for tensor-batched FRI**
+(Tier 2: eliminates the exponential `2 ^ (kCol + kOpen)` factor via
+`batchedLineListCA_of_curveListCA`!). The batching round error carries the linear factor
+`kCol + kOpen` instead of `2 ^ (kCol + kOpen)`, holding unconditionally over any
+`CurveListCA` field `K` (in particular `Fp3Model`) whenever the field-size side condition
+`hKM` holds. -/
+theorem rbrSound_pcsTensor_johnson_log_of_curveListCA [Fintype K]
+    (m : FieldModel F EF K) (params : FriParams) (shape : ClaimShape)
+    (wf : WellFormed m params shape)
+    {T : ℕ → ℕ → ℕ → ℕ → ℕ} (hca : CurveListCA K T)
+    (hheight : params.logFinalHeight ≤ logMaxHeight params.logBlowup shape)
+    {θ : ℝ} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ params.logBlowup < θ ^ 2)
+    {cT : ℝ} (hcT0 : 0 ≤ cT)
+    (hT : ∀ (j k : ℕ), j ≤ numRounds params shape → 2 ≤ k →
+      (T (2 ^ (logMaxHeight params.logBlowup shape - j))
+        (2 ^ (numRounds params shape - j) * 2 ^ params.logFinalPolyLen)
+        ⌈θ * (2 : ℝ) ^ (logMaxHeight params.logBlowup shape - j)⌉₊ k : ℝ) ≤
+        ((k - 1 : ℕ) : ℝ) * cT)
+    (hKM : (cT + ((θ - (1 / 2 : ℝ) ^ params.logBlowup) /
+          (θ ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+        ((1 - θ) * (2 : ℝ) ^ logMaxHeight params.logBlowup shape) + 1) *
+      (2 : ℝ) ^ (tensorNumChallenges (maxWidth shape) +
+        tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape)) ≤ Fintype.card K)
+    {εmax : ℝ}
+    (hα : ((tensorNumChallenges (maxWidth shape) +
+          tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape) : ℕ) : ℝ) *
+        (cT + 2 * ((θ - (1 / 2 : ℝ) ^ params.logBlowup) /
+            (θ ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+          ((1 - θ) * (2 : ℝ) ^ logMaxHeight params.logBlowup shape)) /
+        Fintype.card K ≤ εmax)
+    (hβ : (2 * cT + ((θ - (1 / 2 : ℝ) ^ params.logBlowup) /
+            (θ ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
+          ((1 - θ) * (2 : ℝ) ^ logMaxHeight params.logBlowup shape)) /
+        Fintype.card K / 2 ^ params.commitPowBits ≤ εmax)
+    (hq : θ ^ params.numQueries / 2 ^ params.queryPowBits ≤ εmax) :
+    let P := modelParams m params shape wf
+    RbrSound (P.rounds + 2)
+      (grindDoomed (powBits params shape)
+        (PcsRbr.doomedTensor P.ldt P.shift (tensorCoord params shape) θ P.queries))
+      (fun _ => εmax) := by
+  intro P
+  let W := maxWidth shape
+  let Mopen := maxOpeningsPerHeight params.logBlowup shape
+  have hn : P.n = P.rounds + params.logBlowup + params.logFinalPolyLen := by
+    show logMaxHeight params.logBlowup shape =
+      numRounds params shape + params.logBlowup + params.logFinalPolyLen
+    unfold numRounds FriParams.logFinalHeight at *
+    omega
+  have hfinal : P.finalDegree = 2 ^ params.logFinalPolyLen := rfl
+  let ρ : ℝ := (1 / 2 : ℝ) ^ params.logBlowup
+  let LJ : ℝ := (θ - ρ) / (θ ^ 2 - ρ)
+  have hcard_dom : ∀ j ≤ P.rounds, (twoAdicDomain P.ω P.n j).card = 2 ^ (P.n - j) := fun j hj =>
+    card_twoAdicDomain P.prim (hj.trans P.rounds_le)
+  have hdeg_le : ∀ j ≤ P.rounds,
+      ((2 ^ (P.rounds - j) * P.finalDegree : ℕ) : ℝ) ≤
+        ρ * ((twoAdicDomain P.ω P.n j).card : ℝ) := by
+    intro j hj
+    have hcard := Compose.card_twoAdicDomain_eq_mul_degree hn P.prim hj
+    have hinv : (2 : ℝ) ^ params.logBlowup * ρ = 1 := by
+      dsimp only [ρ]; rw [← mul_pow]; norm_num
+    refine le_of_eq ?_
+    rw [hcard, hfinal]; push_cast
+    linear_combination -((2 : ℝ) ^ (P.rounds - j) * (2 : ℝ) ^ params.logFinalPolyLen) * hinv
+  let εbatch : ℝ := ((tensorNumChallenges W + tensorNumChallenges Mopen : ℕ) : ℝ) *
+      ((cT + 2 * LJ * ((1 - θ) * (2 : ℝ) ^ P.n)) / Fintype.card K)
+  have hmca : ∀ j ≤ P.rounds,
+      Tensor2DMCA ((twoAdicDomain P.ω P.n j).image (P.shift * ·))
+        (2 ^ (P.rounds - j) * P.finalDegree) W Mopen θ εbatch := by
+    intro j hj
+    have hcard_img : ((twoAdicDomain P.ω P.n j).image (P.shift * ·)).card = 2 ^ (P.n - j) := by
+      rw [Finset.card_image_of_injective _ (mul_right_injective₀ P.shift_ne)]
+      exact hcard_dom j hj
+    have hne : ((twoAdicDomain P.ω P.n j).image (P.shift * ·)).Nonempty :=
+      Finset.card_pos.mp (by rw [hcard_img]; exact pow_pos two_pos _)
+    have hcard_le : (((twoAdicDomain P.ω P.n j).image (P.shift * ·)).card : ℝ) ≤ (2 : ℝ) ^ P.n := by
+      rw [hcard_img]
+      exact_mod_cast Nat.pow_le_pow_right two_pos (Nat.sub_le P.n j)
+    have hd_img : ((2 ^ (P.rounds - j) * P.finalDegree : ℕ) : ℝ) ≤
+        ρ * (((twoAdicDomain P.ω P.n j).image (P.shift * ·)).card : ℝ) := by
+      rw [Finset.card_image_of_injective _ (mul_right_injective₀ P.shift_ne)]
+      exact hdeg_le j hj
+    have hTj : (T ((twoAdicDomain P.ω P.n j).image (P.shift * ·)).card
+        (2 ^ (P.rounds - j) * P.finalDegree)
+        ⌈θ * (((twoAdicDomain P.ω P.n j).image (P.shift * ·)).card : ℝ)⌉₊ 2 : ℝ) ≤ cT := by
+      rw [hcard_img, hfinal]
+      push_cast
+      have h := hT j 2 hj le_rfl
+      norm_num at h
+      simpa [P, modelParams] using h
+    exact tensor2DMCA_johnson_of_curveListCA_of_card_le hca _ hne _ W Mopen
+      hθ0 hθ1 hd_img hgap hTj hcard_le hKM
+  have hε₀ : ∀ j ≤ P.rounds,
+      εbatch ≤ ((tensorNumChallenges W + tensorNumChallenges Mopen : ℕ) : ℝ) *
+        (cT + 2 * LJ * ((1 - θ) * (2 : ℝ) ^ P.n)) / Fintype.card K := by
+    intro _ _
+    dsimp only [εbatch]
+    exact le_of_eq (by ring)
+  let εβ_val : ℝ := (2 * cT + LJ * ((1 - θ) * (2 : ℝ) ^ P.n)) / Fintype.card K
+  have hstep : ∀ i < P.rounds,
+      StepMCA (twoAdicDomain P.ω P.n i) (twoAdicDomain P.ω P.n (i + 1))
+        (2 ^ (P.rounds - (i + 1)) * P.finalDegree) θ εβ_val := by
+    intro i hi
+    have hi1 : i + 1 ≤ P.rounds := hi
+    have hn1 : 1 ≤ P.n := by have := P.rounds_le; omega
+    have hcard_i1 : (twoAdicDomain P.ω P.n (i + 1)).card = 2 ^ (P.n - (i + 1)) :=
+      hcard_dom (i + 1) hi1
+    have hcard_le : ((twoAdicDomain P.ω P.n (i + 1)).card : ℝ) ≤ (2 : ℝ) ^ (P.n - 1) := by
+      rw [hcard_i1]
+      exact_mod_cast Nat.pow_le_pow_right two_pos (by omega)
+    have hTi : (T (twoAdicDomain P.ω P.n (i + 1)).card
+        (2 ^ (P.rounds - (i + 1)) * P.finalDegree)
+        ⌈θ * ((twoAdicDomain P.ω P.n (i + 1)).card : ℝ)⌉₊ 3 : ℝ) ≤ 2 * cT := by
+      rw [hcard_i1, hfinal]
+      push_cast
+      have h := hT (i + 1) 3 hi1 (by omega)
+      norm_num at h
+      exact h
+    have hst := stepMCA_of_curveListCA_of_card_le hca (P.ldt.step i hi)
+      (2 ^ (P.rounds - (i + 1)) * P.finalDegree)
+      hθ0 hθ1 (hdeg_le (i + 1) hi1) hgap (by positivity) hTi hcard_le
+    have h2pow : 2 * (2 : ℝ) ^ (P.n - 1) = (2 : ℝ) ^ P.n := by
+      conv_rhs => rw [← Nat.sub_add_cancel hn1, pow_succ']
+    have heq : (2 * cT + 2 * (LJ * ((1 - θ) * (2 : ℝ) ^ (P.n - 1)))) / Fintype.card K = εβ_val := by
+      dsimp only [εβ_val]
+      have : 2 * (LJ * ((1 - θ) * (2 : ℝ) ^ (P.n - 1))) =
+          LJ * ((1 - θ) * (2 * (2 : ℝ) ^ (P.n - 1))) := by ring
+      rw [this, h2pow]
+    rwa [heq] at hst
+  have hrbr := rbrSound_grind_tensor P.ldt P.shift_ne (tensorCoord params shape)
+    (fun j _ => tensorCoord_injective params shape j) hθ0.le P.queries (powBits params shape)
+    hmca hε₀ hstep
+  intro i hi t msg hd
+  refine (hrbr i hi t msg hd).mono_right ?_
+  beta_reduce
+  rcases i with _ | k
+  · rw [powBits_zero, pow_zero, div_one, roundErrorTensor_zero]
+    exact hα
+  · rcases Nat.lt_or_ge k P.ldt.rounds with hk | hk
+    · rw [powBits_succ_of_lt params shape hk, roundErrorTensor_succ_of_lt hk]
+      exact hβ
+    · obtain rfl : k = numRounds params shape := by
+        have hR : P.ldt.rounds = numRounds params shape := rfl
+        have hR' : P.rounds = numRounds params shape := rfl
+        omega
+      rw [powBits_last, roundErrorTensor_succ_of_not_lt (Nat.not_lt.mpr hk)]
+      exact hq
+
 end CertiFri.Exec.Stark

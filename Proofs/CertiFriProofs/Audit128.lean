@@ -2171,4 +2171,102 @@ info: 'CertiFri.P3.Exec.goldilocksExt3_v6Zk_hvzk_with_tensor4_span' depends on a
 #guard_msgs in
 #print axioms goldilocksExt3_v6Zk_hvzk_with_tensor4_span
 
+/-! ## Tier-2 Full-Goldilocks (`kCol + kOpen ≤ 32`, `logMaxHeight ≤ 32`) `BatchedLineListCA` Discharge Audit -/
+
+/-- info: 'CertiFri.batchedLineListCA_of_curveListCA' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.batchedLineListCA_of_curveListCA
+
+/-- info: 'CertiFri.tensor2DMCA_johnson_of_curveListCA' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.tensor2DMCA_johnson_of_curveListCA
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_soundnessTensor_sponge_johnson_128_blake3_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_soundnessTensor_sponge_johnson_128_blake3_full
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_128_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_128_full
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_569_1024_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_soundnessTensor_sponge_blake2b512_johnson_569_1024_full
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_compact400KBBalanced_sponge_blake3_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_compact400KBBalanced_sponge_blake3_full
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_compact400KBBalanced_sponge_blake2b512_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_compact400KBBalanced_sponge_blake2b512_full
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_ultraCompact400KBZk_sponge_blake3_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_ultraCompact400KBZk_sponge_blake3_full
+
+/--
+info: 'CertiFri.P3.Exec.goldilocksExt3_ultraCompact400KBZk_sponge_blake2b512_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms goldilocksExt3_ultraCompact400KBZk_sponge_blake2b512_full
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensor_johnson_v6_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensor_johnson_v6_full
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensor_johnson_v6_569_1024_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensor_johnson_v6_569_1024_full
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorMulti_compact400KBBalanced_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorMulti_compact400KBBalanced_full
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorMulti_ultraCompact400KBZk_full' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorMulti_ultraCompact400KBZk_full
+
 end CertiFri.Audit128

@@ -1,0 +1,582 @@
+# Design: a formally verified 128-bit statement for the shipped STARKs
+
+Status: proposal, revised after review, 2026-11-30.
+Baseline: `remediation/t4-certifri` at `4f563b7` (PR #8). Theorem and file
+names are from that commit.
+
+## Problem
+
+Downstream (Ix) wants to state: *if the byte-level verifier accepts a key, a
+list of public claims and a proof, under the shipped parameters, then those
+claims are sound with error at most `N / 2^128` in the classical
+random-oracle model*, with every hypothesis discharged for the systems it
+actually runs.
+
+PR #8 proves most of the cryptographic core. Seven gaps separate it from that
+statement.
+
+| # | Gap | Where it shows up |
+|---|---|---|
+| G1 | No lookup-balance theorem in the Johnson regime | `rbrSound_sdoomedTensorJ` has round errors `0, 0` for `β, γ` |
+| G2 | Numeric hypotheses are assumed: system size, and the batch bounds `B` | `hC`, `hZ`; `BoundsLE sys B N`; `roundErr` uses `itemBound sys B`, `lenBound sys B` |
+| G3 | Accepted batches outside the size bounds are outside the theorem | the bounded event is `accepts ∧ BatchCoveredPruned B a ∧ bad` |
+| G4 | Side conditions have no checker here; integer balance needs a weight bound | `Circuit.LookupsPlain`, `FixedOk`, `HeightOk`, `balanced_int_of_balanced` |
+| G5 | The shipped zero-knowledge proof shape is not accepted by the Lean verifier | `shapeOk` requires one quotient matrix per active circuit |
+| G6 | The theorems are about a verifier run with ideal primitives | `batchTensorPrunedSpongeAccepts` uses oracle-backed hashers and challenger |
+| G7 | Downstream re-implements the Lean verifier | Ix's `verifyBatchBytes` refines `verifyBatchTensor` only conditionally |
+
+The shipped 32-byte digest is *not* a gap for a bounded adversary; see
+"The digest" below.
+
+G1 needs new mathematics. G5 and G6 need new proofs about existing code. The
+rest is checkers, restated theorems and plumbing.
+
+### What each shipped profile gets today
+
+| Profile | Parameters | Verifier | Constraints | Lookup balance |
+|---|---|---|---|---|
+| IxVM, recursion, aggregation | `(lb 2, q 128, pow 20)` | `verifyBatchTensor` | Johnson, `L = 5` | unique decoding only |
+| Endpoint 1 balanced | `(lb 4, q 58, pow 28)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 8` | unique decoding only |
+| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape only (G5) | unique decoding only |
+
+Lookup balance matters most where the Johnson regime is most needed: IxVM's
+memory and cross-circuit calls are LogUp messages, so constraint satisfaction
+alone says nothing about a multi-circuit, multi-shard execution.
+
+## Goals
+
+1. One theorem per shipped profile bounding the probability that the
+   byte-level verifier accepts `(key, claims, proof)` while no witness both
+   satisfies every constraint and has integer-balanced lookup messages that
+   include those claims.
+2. Every hypothesis is a parameter equation, a bound on the adversary's
+   queries, or a `Bool` check that evaluates to `true` on the pinned key.
+3. No `covered` side condition on the adversary's output: the verifier
+   enforces the size bounds.
+
+## Non-goals
+
+- Quantum adversaries. All theorems stay classical.
+- Knowledge soundness with an efficient extractor.
+- Completeness of the STARK verifier.
+- Refinement of the Rust `multi-stark` binary to the Lean verifier.
+
+## G1: lookup balance beyond unique decoding
+
+### Why the direct approach fails
+
+In unique decoding each committed column decodes to one polynomial, so the
+lookup messages are a function of the transcript and each of the `β` and `γ`
+rounds is one Schwartz–Zippel event.
+
+In the Johnson regime each circuit of each shard has up to `L` candidate
+tuples. Balance is a property of a *choice* of one tuple per circuit per
+shard, because the verifier checks that the accumulated sums of all circuits
+and shards add to zero. A union bound over choices costs
+`L ^ (circuits · S)`. With `L = 5` and 20 circuits in one shard that is a loss
+of 46 bits.
+
+Three designs follow. A covers multi-circuit systems now, B covers the
+single-circuit profiles, C is the route to Johnson-regime balance for
+multi-circuit systems.
+
+### Design A: unique-decoding parameters where lookups cross circuits
+
+For IxVM, recursion and aggregation, use `(lb 2, q 160, pow 20)`.
+
+What exists:
+
+- `soundness_verifyBatchTensorPrunedSponge_lookups`
+  (`P3/GoldilocksExt3Soundness.lean`), for any `δ` with
+  `2 δ + (1/2)^lb < 1`, strictly.
+- `goldilocksExt3_soundnessTensor_sponge_uniqueDecoding_128_blake3`, the
+  160-query FRI instance, at `δ = 3/8`.
+
+These do not compose as they stand: at `lb = 2`, `δ = 3/8` gives
+`2 δ + 1/4 = 1`, which fails the strict inequality.
+
+Fix: instantiate at `δ = 3071/8192`.
+
+- `2 δ + 1/4 = 8190/8192 < 1`.
+- `(1 − δ)^160 / 2^20 = (5121/8192)^160 / 2^20 ≈ 2^-128.45`, below
+  `(3/4)/2^128 ≈ 2^-128.42`. The margin is thin, so prove it by `norm_num`
+  on exact rationals.
+
+To do: the query-phase lemma at this radius, then the remaining STARK round
+bounds (`roundErr` at rounds 0–3 and the PCS rounds) at the same radius, then
+the concrete instance pinned in `Audit128`.
+
+Cost downstream: 160 queries in place of 128, about 25% more Merkle paths and
+query hashing in every proof and in the recursive verifier. No protocol
+change; new verifying keys.
+
+This does not help Endpoint 1: at `lb 4` unique decoding needs roughly twice
+the queries.
+
+### Design B: Johnson balance for one circuit and one shard
+
+For one circuit and one shard the union bound is over `L` tuples. This covers
+the shrinker and Endpoint 1.
+
+**Statement.** The bad event must name one witness for both properties:
+
+```
+accepts ∧ ¬ ∃ t ∈ ball, constraintsHold t ∧ balanced (items t)
+```
+
+Stating "some tuple satisfies the constraints" and "some tuple is balanced"
+separately would let different tuples witness each.
+
+**Lookup event.** Use `balPoly` (`Theory/Stark/Balance.lean`), not a test
+that the lookup sum is zero. `balPoly items` is nonzero when the items are
+unbalanced, and where it does not vanish no denominator is zero and the sum
+is nonzero. A zero-sum test alone misses the poles `β + fp(γ) = 0`.
+
+**Proof plan.**
+
+1. **Fix the stage-1 ball before `β`.** After the stage-1 commitment the
+   `pre ++ main` columns have at most `L` tuples in their Johnson ball
+   (`exists_ballFinset` at that width).
+2. **Two rounds over that ball.** For each tuple `s` of the stage-1 ball with
+   unbalanced items, `balPoly (items s)` is a nonzero polynomial in `β` over
+   polynomials in `γ`. Bound the `β` round and the `γ` round separately, as
+   `roundErr` does at rounds 0 and 1, each multiplied by `L`:
+   `L · 2 · itemBound / |K|` and `L · 2 · itemBound · lenBound / |K|`.
+3. **Connect to the final witness.** `good_of_sdoomedTensorJL` gives a tuple
+   over `pre ++ main ++ stage2` satisfying every constraint;
+   `ConstraintFailJ` already quantifies at width `w12`, and `projTuple` drops
+   only the quotient. A second projection, to `pre ++ main`, is new: define
+   it, and prove it lands in the stage-1 ball with the same `θ` and degree
+   bound.
+4. **Generalise the sum identity.** `Exec/Stark/Lookups.lean` proves that the
+   verifier's checks on the accumulators give the lookup-sum identity for
+   `shardCols`. Generalise to any column assignment satisfying the
+   constraints, then instantiate at `shardCols` (existing theorems, unchanged)
+   and at `colsOfTuple`.
+5. **Conclude.** The stage-2 constraints make the witness's accumulator the
+   lookup sum of its stage-1 projection; the verifier's check makes the sums
+   cancel; outside the bad `β`, `γ` events that forces balance for that same
+   tuple.
+6. **Instances.** `_lookups` variants of the two Endpoint 1 Johnson
+   theorems. The zero-knowledge one also needs G5.
+
+The one-shard restriction is a hypothesis `B.shards = 1` that the verifier
+must enforce (G3).
+
+Risk: step 4 touches a 600-line file that other theorems depend on. Land it
+as a pure generalisation with `Audit128` unchanged before adding the Johnson
+use.
+
+### Design C: pin the stage-1 tuple with an early out-of-domain sample
+
+To get Johnson-regime balance for multi-circuit, multi-shard systems, make
+the candidate tuple unique before `β` is drawn. This is a protocol change.
+
+Protocol sketch, as a new version. The batch transcript is shared across
+shards (`CertiFri/Stark/Verifier.lean`, `verifyBatchTensor`), so the order
+matters:
+
+1. Absorb every shard's header and stage-1 commitment.
+2. Draw one shared `z₀` from the extension field.
+3. For every shard and circuit, absorb the claimed values at `z₀` of every
+   preprocessed and main column.
+4. Draw the shared `β`, then `γ`. Continue as now.
+5. The PCS opens the stage-1 matrices at `z₀` as well and checks the claimed
+   values.
+
+Why it should work: two distinct tuples in a ball differ in some column, and
+two distinct polynomials of degree at most `2^k` agree at a random point with
+probability at most `2^k / |K|`. Except with probability
+`C(L, 2) · 2^k / |K|` per circuit per shard, at most one tuple of the ball
+matches the claimed values, and the union over circuits and shards is
+additive. With `L = 10`, `2^k = 2^32` and `2^24` circuit-shard pairs this is
+about `2^-130`.
+
+Costs and unknowns:
+
+- One more opening point on the stage-1 matrices uses part of the
+  `kCol + kOpen ≤ 32` tensor cap.
+- One extension element per stage-1 column per shard in the proof.
+- New protocol version: Rust, the Lean verifier, downstream in-circuit
+  verifiers and all keys.
+- The argument is a sketch and the figure a back-of-envelope estimate. The
+  interaction of the extra opening point with tensor batching is not worked
+  out.
+
+Recommendation: A and B now. Cost C separately once B has exercised the
+ball-projection machinery, which C reuses.
+
+## G2: numeric hypotheses
+
+Two groups of numbers are assumed.
+
+**System size.** The Johnson instances assume
+
+```
+4 · 2^128 · (L · (constraintBound sys 3 − 1))    ≤ 3 · p^3
+4 · 2^128 · (L · zetaBound sys + cosetBound sys)  ≤ 3 · p^3
+```
+
+**Batch bounds.** Every theorem is relative to a `Bounds` value `B` (shards,
+claims, messages, lengths) and a query budget `N` with `BoundsLE sys B N`.
+The lookup rounds' errors are `2 · itemBound sys B / |K|` and
+`2 · itemBound sys B · lenBound sys B / |K|`, so `B` enters the error
+directly. A check on the key alone cannot discharge these.
+
+Design: pin `B` per profile and check everything numeric in one function.
+
+```lean
+structure Profile where
+  fri : FriParams
+  bounds : Bounds
+  L : Nat            -- 1 for unique decoding
+
+def Profile.numericOk (P : Profile) (sys : System Goldilocks D) : Bool
+theorem Profile.numericOk_sound :
+    P.numericOk sys = true → hC ∧ hZ ∧ lookupRoundsBelow128 ∧ BoundsLE sys P.bounds N₀
+```
+
+The right-hand side lists whatever the concrete instance consumes, including
+the lookup-round bounds with the factor `L` from design B. The quantities are
+folds over the circuits, so evaluation is cheap; real systems are far inside
+the limits (`cosetBound` is about `2^45` for 256 circuits at height `2^32`).
+
+## G3: the verifier must enforce coverage
+
+The bounded event is `accepts ∧ BatchCoveredPruned B a ∧ bad`. An accepted
+batch with more shards, claims or messages than `B` is outside the theorem.
+
+Design: make coverage a consequence of acceptance.
+
+```lean
+def batchCoveredOk (B : Bounds) (a : BAttemptPruned F EF D) : Bool
+theorem batchCoveredOk_sound : batchCoveredOk B a = true → BatchCoveredPruned B a
+```
+
+The profile verifier (G7) checks `batchCoveredOk P.bounds` before running
+`verifyBatchTensor`. The target theorem then drops the `covered` conjunct.
+Under design B, `P.bounds.shards = 1`, so a multi-shard batch is rejected
+rather than silently uncovered.
+
+Downstream has runtime limits on batch rows and lookups already; `P.bounds`
+must be chosen at or above them so honest proofs still pass.
+
+## G4: side conditions and integer balance
+
+**`LookupsPlain`.** Ix has an executable system-wide checker with a soundness
+proof (`checkCertiFriSystemLookupsPlain_sound` in
+`Ix/Cert/MultiStark/GraphAirBridge.lean`). Move it here; it is stated over
+`CertiFri.Stark.System` and closes a `TODO.md` item.
+
+**`FixedOk`, `HeightOk`.** Add `Bool` checkers with soundness lemmas if these
+are not already decidable.
+
+**Integer balance.** `balanced_int_of_balanced` needs integer lifts of the
+multiplicities whose absolute values sum below `p`, over *all* items of the
+batch. A bound on the number of entries (`rows · lookups per row`) is not
+that. Three pieces are needed:
+
+1. **Per-entry weight.** For each circuit, a bound `w` on `|multiplicity|` of
+   any lookup on any row, with a proof that the graph's multiplicity
+   expression takes integer values within `[-w, w]`. This is a property of
+   the circuit's constraints (for example boolean selectors); it needs either
+   a checker for a syntactic class of multiplicity expressions or a
+   per-system proof supplied downstream.
+2. **Batch weight.** The items are every shard's circuit lookups on every
+   row, every public claim with multiplicity one, and the preamble's messages
+   with their own multiplicities (`Exec/Stark/Preamble.lean`). Prove
+   `Σ |m| ≤ shards · Σ_c rows_c · lookups_c · w_c + claims + Σ |preamble m|`
+   and add `that < p` to `numericOk`, with the preamble multiplicities bounded
+   by a verifier check.
+3. **Message equality.** The conclusion groups items by fingerprint
+   polynomial, so two messages that differ by trailing zeros are identified.
+   To conclude equality of message lists, prove an encoding lemma for the
+   systems in use: for example every message of a channel has a fixed arity,
+   or carries its length.
+
+Bundle the key-only checks as `System.admissible : Bool`.
+
+## G5: the hiding proof shape
+
+`shapeOk` (`CertiFri/Stark/Verifier.lean`) requires
+`quotientOpened.size = act.length`. The shipped zero-knowledge verifier
+(`multi-stark/src/verifier.rs`) expects one more matrix, the randomizer
+`R(X)`, and `2 · quotientDegree` slices per circuit. Selecting
+`ultraCompact400KBZk` sets FRI parameters only; the Lean STARK verifier would
+reject a shipped zero-knowledge proof, and no soundness theorem covers the
+hiding shape.
+
+Design:
+
+1. A Lean verifier variant for the hiding shape: the extra matrix, doubled
+   quotient slicing, salted leaves.
+2. Soundness for it. The quotient identity changes (the randomizer enters
+   the batched opening), so `ZetaFailJ` and the size bound `zetaBound` need
+   hiding counterparts. Salts only extend the hashed leaves.
+3. Test vectors from shipped zero-knowledge proofs, as for the other
+   verifiers.
+
+Until this lands, the compact Endpoint 1 profile has a zero-knowledge theorem
+(`goldilocksExt3_ultraCompact400KBZk_hvzk`) and no soundness theorem for the
+proofs it ships.
+
+## G6: from ideal primitives to the byte verifier
+
+`batchTensorPrunedSpongeAccepts` runs the verifier with Merkle hashers and a
+challenger backed by the oracle. The byte verifier runs it with BLAKE3 over
+byte encodings and a concrete challenger. Moving the decoder does not relate
+the two; `TODO.md` section 2 lists the obligations. They are:
+
+1. **Encoding injectivity.** The byte encoding of a row and of a pair of
+   digests is injective, and leaf and inner-node encodings are
+   domain-separated, so a concrete hash call corresponds to exactly one
+   oracle query.
+2. **Transcript encoding.** Each observation maps injectively to bytes, so
+   distinct ideal transcripts give distinct concrete ones.
+3. **Challenge sampling.** The ideal challenger returns uniform field
+   elements; the concrete one derives them from hash output. If the
+   derivation rejects or reduces, the distributions differ and the difference
+   is an explicit additive error term, to be computed and carried into the
+   final bound.
+4. **Query count.** The number of concrete hash calls per verification is at
+   most `shardQueriesPrunedSponge`, so `N` counts what it claims to.
+
+Result: a theorem that the byte verifier's acceptance, with BLAKE3 replaced
+by the oracle at the byte level, implies acceptance by
+`batchTensorPrunedSpongeAccepts` of the decoded attempt, up to the error from
+item 3. This is its own milestone.
+
+## G7: one Lean verifier
+
+Ix's entry point is
+
+```lean
+verifyBatchBytes (vkBytes claimsBytes proofBytes : ByteArray) : Bool
+```
+
+It decodes all three, runs the verifier to obtain the claims the proof
+carries, and compares them with the caller's expected claims. The comparison
+is what binds a proof to a statement.
+
+Design: provide the same entry point here, per profile.
+
+```lean
+def Profile.verifyBytes (P : Profile) (vkBytes claimsBytes proofBytes : ByteArray) : Bool
+```
+
+It must:
+
+- decode the key and check `sys.fri = P.fri` and `sys.admissible`;
+- decode the expected claims and the proof;
+- check `batchCoveredOk P.bounds` (G3);
+- dispatch to `verifyBatchTensor` or `verifyBatchTensorMultiArity` according
+  to `P.fri.maxLogArity`, and to the hiding variant for zero-knowledge
+  profiles (G5);
+- compare the verified claims with the expected claims.
+
+A decoding bug in the proof can only cause rejection. A decoding bug in the
+claims or the key changes the statement, so those two decoders need
+specification: round-trip lemmas against an encoder, and test vectors from
+`multi-stark`.
+
+Downstream then deletes its verifier and its refinement residuals.
+
+## The digest
+
+With `|D| = 2^256` the bound is `N · (3/4)/2^128 + 3 N² / (2 · 2^256)`. Put
+`x = N / 2^128`; the bound is `3x/4 + 3x²/2`, which is at most `x` exactly
+when `x ≤ 1/6`.
+
+So for the shipped 32-byte digest:
+
+> if `6 N ≤ 2^128`, the error is at most `N / 2^128`.
+
+`N` counts the verifier's queries as well as the adversary's. This is a
+literal 128-bit statement for every adversary below about `2^125.4` queries,
+and needs no change to the hash. Deliver it as a corollary per profile,
+alongside the unrestricted bound. The `_digest64` corollaries remain the ones
+without the side condition.
+
+Any additive error from G6 item 3 must be folded in before this corollary is
+stated.
+
+## The target theorem
+
+Per profile `P`, over the byte-level oracle experiment of G6:
+
+```lean
+theorem Profile.soundness (P : Profile) (vkBytes : ByteArray)
+    (hkey : P.keyOk vkBytes = true)          -- decodes; fri = P.fri; admissible; numericOk
+    (hadv : adv.QueryBound Q) (hN : 6 * N' ≤ 2 ^ 128) :
+    prob (fun out =>
+        P.verifyBytes vkBytes out.claims out.proof = true ∧
+        ¬ ∃ w, Witness P vkBytes out w ∧
+               constraintsHold w ∧ intBalanced (items w ++ claimItems out.claims))
+      ≤ N' / 2 ^ 128
+```
+
+`N' = Q + P.bounds.shards * shardQueries`. `Witness` is the decoded columns
+under design A and a member of the Johnson ball under design B.
+
+## Milestones
+
+| # | Deliverable | Depends on | Acceptance |
+|---|---|---|---|
+| M0 | Merge PR #8 | — | downstream pin is a commit on `main` |
+| M1 | `Profile`, `numericOk`, `batchCoveredOk`, `admissible`; `LookupsPlain` checker moved from Ix | M0 | instances restated over `Bool`; a test evaluates the checks on a `multi-stark` fixture key |
+| M2 | Design A: query lemma at `δ = 3071/8192`, round bounds, concrete instance | M1 | literal-error STARK-with-lookups theorem at `(2, 160, 0, 20)` in `Audit128` |
+| M3 | Generalised LogUp sum identity | M0 | existing `_lookups` theorems unchanged as corollaries |
+| M4 | Design B: stage-1 projection, joint-witness theorem, balanced Endpoint 1 instance | M1, M3 | `β`, `γ` round errors are `L ·` the unique-decoding ones; one witness for both properties |
+| M5 | Integer balance: per-entry weight, batch weight, message equality | M1 | target theorem states integer balance over the full batch item list |
+| M6 | Hiding-shape verifier and soundness | M0 | shipped zero-knowledge vectors accepted; compact Endpoint 1 instance of M4 |
+| M7 | Ideal-to-byte link with explicit error term | M0 | theorem relating byte-level acceptance to `batchTensorPrunedSpongeAccepts` |
+| M8 | `Profile.verifyBytes` with claims, key and claims decoders specified | M1, M7 | downstream removes its duplicate verifier |
+| M9 | `6 N ≤ 2^128` corollaries and `Profile.soundness` | M2 or M4, M5, M7, M8 | one theorem per profile |
+| M10 | Costed proposal for design C | M4 | separate document |
+
+After M0, M1, M3, M6 and M7 are independent of each other. M7 and M5 are on
+every profile's path. M2 completes IxVM at the cost of 160 queries; M4 and M6
+complete Endpoint 1 at its shipped parameters.
+
+## Resolved while preparing the work packages
+
+- **Challenge sampling (G6 item 3).** `CertiFriP3/Challenger.lean` samples a
+  base element by rejection (`sampleBaseWith`, at most `rejectionFuel = 256`
+  words) and fails closed when the fuel runs out; extension elements are
+  three such samples. Conditional on success the element is exactly uniform,
+  and failure makes the verifier reject. So the error term is zero for
+  soundness. M7 has to prove exactly that: over a uniform byte stream the
+  accepted sample is uniform on the field.
+- **Design A starting point.** `P3/GoldilocksExt3Soundness.lean` already has
+  `soundness_verifyBatchTensorPrunedSponge_lookups_digest32` for any `δ`
+  with strict margin; the bound is `N' · starkErrTensor … δ + 3 N'² / (2|D|)`.
+  M2 is: bound `starkErrTensor starkModel sys B (3071/8192)` by
+  `(3/4)/2^128` under `numericOk`, then specialise.
+- **Bounds.** `Bounds` has `shards`, `claims`, `messages`, `len`
+  (`Exec/Stark/Preamble.lean`); `itemBound` and `lenBound` are defined there;
+  `BoundsLE` is in `Exec/Stark/Encode.lean`.
+- **Endpoint 1 circuit count.** The shrinker packs its definitions into one
+  circuit only in its `pack_single_circuit` mode
+  (`crates/stark-shrinker/src/circuit_merge.rs` downstream). Design B
+  therefore states `sys.circuits.size = 1` and `B.shards = 1` as hypotheses,
+  and applies only to keys built in that mode.
+- **Stage-1 projection.** `ConstraintFailJ` quantifies over tuples of width
+  `w12 c = pre + main + stage2`, and `projTuple` drops only the quotient. The
+  projection to `pre + main` does not exist and is part of M4.
+
+## Work packages
+
+Each package is a branch off `4f563b7` in its own worktree. New material goes
+in new files so packages do not collide; existing theorems are not edited.
+Axiom pins go in a per-package file `Proofs/CertiFriProofs/Audit128/<Pkg>.lean`
+in the style of `Audit128.lean`, to be folded into it on merge.
+
+| Pkg | Milestones | New files (under `Proofs/CertiFriProofs/` unless noted) |
+|---|---|---|
+| `checkers` | M1 | `CertiFri/Stark/Admissible.lean` (executable, Mathlib-free); `Exec/Stark/AdmissibleSound.lean` |
+| `ud160` | M2, digest corollaries of M9 | `P3/GoldilocksExt3Ud160.lean`; `P3/Digest32Budget.lean` |
+| `johnson-lookups` | M3, M4 | `Exec/Stark/LookupsGeneral.lean`; `Exec/Stark/JohnsonLookups.lean`; `P3/GoldilocksExt3JohnsonLookups.lean` |
+| `int-balance` | M5 | `Theory/Stark/BalanceWeight.lean`; `Exec/Stark/BalanceIntBatch.lean` |
+| `hiding-shape` | M6 | `CertiFri/Stark/VerifierZk.lean` (executable); `Exec/Stark/ShapeZk.lean` |
+| `byte-link` | M7 | `P3/EncodingInjective.lean`; `P3/ChallengerUniform.lean`; `P3/ByteLink.lean` |
+| `verify-bytes` | M8 | `CertiFriP3/Wire.lean`, `CertiFriP3/VerifyBytes.lean` (executable); `P3/WireRoundTrip.lean` |
+
+M9's `Profile.soundness` and M10 wait for these to land and build.
+
+## Corrections from the first implementation pass
+
+The work packages were written without building `CertiFriProofs`. Files that
+import only Mathlib, `CertiFri` or `CertiFriP3` were compile-checked; the rest
+were not. The pass changed the design in the following places.
+
+**G1, design A.** Bounding `pcsErrTensor` concretely needs two more size
+hypotheses, `maxWidthBound sys 3 ≤ 2^32` and `maxOpeningsBound sys ≤ 2^32`.
+They belong in `numericOk`, which does not check them yet. Constraint
+soundness and lookup balance are separate theorems, each with the full
+per-query bound; the target theorem needs either a combined event or a
+union bound that doubles the error.
+
+**G1, design B.** The plan holds. The `pre ++ main` projection lands in a
+stage-1 ball with the same `θ` and degree bound, because those words never
+read the stage-2 or quotient commitments. Delivered: the generalised sum
+identity, the stage-1 ball and its size bound, both lookup-round events and
+their fraction bounds, the deterministic joint-witness core
+(`balanced_of_johnson`), the extended state function, and bad-log
+probability bounds for both Endpoint 1 profiles. Not delivered: the
+headline probability theorem. It needs copies of the sponge soundness
+wrappers that also extract the lookup events at the transcript, which in
+turn needs private helpers in `Exec/Stark/SoundnessTensorSponge.lean` made
+public. The headline additionally assumes `LookupsPlain`, `(2 : K) ≠ 0`, one
+active circuit, and `B.shards = 1`.
+
+**G4, integer balance.** The per-entry weight plan covers senders only.
+Table receivers use a prover-chosen main-trace column as the multiplicity
+(`m(0)` in tables, `var(0)` in `u32_add` and `blake3` in `multi-stark`), so
+no weight bound holds for them. They need a different argument: if each
+table entry occurs once per fingerprint, the free column lifts to minus the
+count of the other uses of that entry. That argument is not written.
+Selectors are not small integers in the model either (`isFirstRow` is `n` on
+row 0). Booleanity of a column is a per-row hypothesis not yet derived from
+the circuit's constraints, and nothing discharges the arity condition.
+
+**G5, hiding shape.** A Lean verifier for the hiding shape now exists
+(`CertiFri/Stark/VerifierZk.lean`, compile-checked), with a `hidingMmcs`
+wrapper for salted leaves. Soundness is not a corollary of the existing
+theorems: the opening claims are on doubled domains with extra matrices, the
+commitment scheme changes, and with more than one active circuit the
+boundary term reads a decoded mask polynomial. With one active circuit the
+check at `ζ` does reduce to the non-hiding identity. The `ζ`-round error
+roughly doubles. See `docs/hiding-shape-soundness.md` on the `hiding-shape`
+branch.
+
+**G6, byte link.** The link cannot be proved as stated.
+
+1. The ideal hasher takes model-field rows with no row-kind tag. A base row
+   and its embedding in the extension are one ideal query and two byte
+   inputs; a base row of length `3k` and an extension row of length `k` are
+   one byte input. No injective encoding induces the ideal oracle. Either
+   add a row-kind tag to the ideal `HashQuery`, or prove that such pairs are
+   never both queried because commitments are used in fixed roles.
+2. The byte challenger hashes the previous digest and undelimited
+   observation bytes with no round index. The link needs a hybrid argument
+   with a collision term of order `N² / 2^256` and a proof that each round's
+   message kinds are determined.
+3. The query count needs an instrumented byte verifier; worst-case rejection
+   sampling uses up to 64 hashes per base sample.
+
+Sampling is exact, as claimed. The challenger's `exhausted` flag is reset on
+rehash, so failing closed relies on `Challenger.ok` being checked before the
+next sample; that is not proved for the whole verifier.
+
+**G7, byte verifier.** `Profile.verifyBytes` exists and compiles, with
+decoders that fail closed. No `v6` STARK test vector exists in this
+repository, so nothing yet shows the Lean verifier accepts a shipped proof.
+Generating vectors from `multi-stark` is the first step of any further work.
+`Profile` and `BatchBounds` are defined in two packages and need unifying.
+
+**Zero-knowledge model.** `SoundnessZk.minZkLogDegree` is
+`nextPow2Log (2 Q + 2 D)` and does not account for arity, while the Rust
+`min_zk_log_degree` uses `Q << max(arity, 1)`. The compact profile's HVZK
+theorem needs `log N ≥ 10` and the prover admits 9, covered only by a
+variant with an extra hypothesis. The model has one randomizer and one trace
+height; the prover commits at least four randomizer columns and allows a
+height per circuit.
+
+**Direction.** Soundness theorems here are about the Lean verifier. For them
+to apply, the Lean verifier must be the one deployed: natively through
+`verifyBytes`, and in-circuit by compiling the same source. The Rust
+verifier then matters only for completeness. Zero knowledge remains a claim
+about the Rust prover.
+
+## Open questions
+
+1. Is 25% more queries acceptable for IxVM, or is design C worth its
+   protocol change?
+2. Is the shipped Endpoint 1 batch always one shard, so `B.shards = 1`
+   rejects no honest proof?
+3. Which syntactic class of multiplicity expressions covers the systems in
+   use, so the per-entry weight bound can be checked and not proved per
+   system?
+4. Can the kernel evaluate `keyOk` on a real IxVM key in reasonable time?
+5. Under design C, do IxVM's shapes stay inside `kCol + kOpen ≤ 32` with the
+   extra opening point?

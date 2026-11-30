@@ -8,6 +8,8 @@ import CertiFriP3.PrimeField
 import CertiFriP3.Quartic
 import CertiFriP3.BabyBear
 import CertiFriP3.Bn254
+import CertiFriP3.VerifyBytes
+import CertiFriP3.Wire
 
 /-!
 # The Plonky3 instantiation

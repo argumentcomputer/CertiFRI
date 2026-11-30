@@ -76,6 +76,19 @@ and shards add to zero. A union bound over choices costs
 `L ^ (circuits · S)`. With `L = 5` and 20 circuits in one shard that is a loss
 of 46 bits.
 
+The loss across shards is real, not an artefact of the proof
+(`docs/multi-circuit-johnson-balance.md`). Shards fork after `β, γ`, so an
+adversary can commit each shard's stage-1 word at agreement `5/8` with two
+constraint-satisfying codewords, choose per shard after `β, γ` (a subset-sum
+over `K` with about 256 shards), and then grind each shard's FRI queries
+separately at `2^20 · (8/5)^128 = 2^106.8` queries per shard. Total about
+`2^114.8` queries for a batch in which no selection is balanced: cross-shard
+balance for the multi-circuit profile sits between that and the
+unique-decoding level `2^-106.8` per query, below the 128-bit target. Only the
+subset-sum step is heuristic. Within one shard the shared query positions
+bound the adversary's freedom by the shard's joint Johnson list (`L`), not
+`L ^ circuits`; the proofs do not yet exploit that.
+
 Three designs follow. A covers multi-circuit systems now, B covers the
 single-circuit profiles, C is the route to Johnson-regime balance for
 multi-circuit systems.
@@ -199,12 +212,33 @@ Costs and unknowns:
 - One extension element per stage-1 column per shard in the proof.
 - New protocol version: Rust, the Lean verifier, downstream in-circuit
   verifiers and all keys.
-- The argument is a sketch and the figure a back-of-envelope estimate. The
-  interaction of the extra opening point with tensor batching is not worked
-  out.
+- The interaction of the extra opening point with tensor batching is not
+  worked out.
 
-Recommendation: A and B now. Cost C separately once B has exercised the
-ball-projection machinery, which C reuses.
+What is proved (`Exec/Stark/JohnsonPinning.lean`, pins in
+`Audit128/JohnsonPinning.lean`):
+
+- The pinning lemma `fractionLE_pinFails` (`C(L,2) · d / |K|` for a set of at
+  most `L` tuples of degree at most `d`), its stage-1 ball form
+  `fractionLE_pinFail1`, and the additive union over all pairs of a batch
+  `fractionLE_pinFailBatch` (`B.shards · circuits · C(L,2) · 2^maxLogDegree / |K|`).
+- The three rounds of the variant as a state function, `PinnedDoomed`, with
+  errors as above for `z₀` and the unique-decoding lookup errors for `β` and
+  `γ` (`fractionLE_pinnedDoomed_{zero,one,two}`, `_bounds`), for every choice
+  of the claimed values made after `z₀`.
+- The joint-witness core across circuits and shards,
+  `balanced_of_pinned_johnson`.
+
+The abstract theorem assumes that the constraint witness matches the claimed
+values at `z₀` (`SelPinned`). Discharging it needs an executable variant that
+opens the stage-1 matrices at `z₀` and the Johnson constraint events restated
+over the ball members consistent with those claims; neither is written. For
+the unchanged protocol the same file proves the `L ^ P` union bound over
+selections (`fractionLE_selBetaFail`, `fractionLE_selGammaFail`,
+`balanced_of_sel_johnson`), useful only for a handful of pairs.
+
+Recommendation: A for the multi-circuit profiles now; B for Endpoint 1. C is
+the only route found to 128-bit cross-shard balance at 128 queries.
 
 ## G2: numeric hypotheses
 
@@ -644,7 +678,9 @@ about the Rust prover.
 ## Open questions
 
 1. Is 25% more queries acceptable for IxVM, or is design C worth its
-   protocol change?
+   protocol change? Keeping 128 queries without C is not an option for
+   batches of more than about 64 shards
+   (`docs/multi-circuit-johnson-balance.md`).
 2. Is the shipped Endpoint 1 batch always one shard, so `B.shards = 1`
    rejects no honest proof?
 3. Which syntactic class of multiplicity expressions covers the systems in

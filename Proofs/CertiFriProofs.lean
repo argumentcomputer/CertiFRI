@@ -148,6 +148,7 @@ import CertiFriProofs.Audit128.ByteLink
 import CertiFriProofs.Audit128.Checkers
 import CertiFriProofs.Audit128.IntBalance
 import CertiFriProofs.Audit128.JohnsonLookups
+import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.Ud160
 import CertiFriProofs.Exec.Stark.AdmissibleNum
 import CertiFriProofs.Exec.Stark.AdmissibleSound
@@ -161,6 +162,7 @@ import CertiFriProofs.Theory.Stark.LookupRoles
 import CertiFriProofs.Theory.Stark.SweepNodes
 import CertiFriProofs.Exec.Stark.JohnsonLookups
 import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
+import CertiFriProofs.Exec.Stark.JohnsonPinning
 import CertiFriProofs.Exec.Stark.LookupsGeneral
 import CertiFriProofs.Exec.Stark.ShapeZk
 import CertiFriProofs.P3.Budget128Arith

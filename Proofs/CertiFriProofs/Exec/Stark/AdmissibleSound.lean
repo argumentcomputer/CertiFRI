@@ -1,6 +1,8 @@
 import CertiFri.Stark.Admissible
 import CertiFriProofs.Exec.Stark.AdmissibleNum
-import CertiFriProofs.P3.GoldilocksExt3JohnsonStark
+import CertiFriProofs.Exec.Stark.Lookups
+import CertiFriProofs.Exec.Stark.PcsSoundTensor
+import CertiFriProofs.Exec.Stark.PrunedTensor
 
 /-!
 # What the checks of `CertiFri/Stark/Admissible.lean` prove
@@ -8,32 +10,28 @@ import CertiFriProofs.P3.GoldilocksExt3JohnsonStark
 The executable checks on a verifying key and on the sizes of a batch
 (`CertiFri.Stark.Admissible`) are stated there in terms of their own
 definitions. This file turns a `true` result into the hypotheses the soundness
-theorems take, and restates the concrete Johnson-regime instances with those
-checks in place of their numeric and structural hypotheses.
+theorems take. The concrete `GoldilocksExt3` instances restated over these
+checks are in `P3/GoldilocksExt3Checked.lean`.
 
 ## Contents
 
 * `BatchBounds.toBounds`: the size bounds of a profile, as the proofs read them.
   `Admissible.constraintBound_eq`, `zetaBound_eq`, `cosetBound_eq`,
-  `itemBound_eq`, `lenBound_eq`: the executable bounds are the bounds of the
-  proofs, by definition.
+  `itemBound_eq`, `lenBound_eq`, `maxWidthBound_eq`, `maxOpeningsBound_eq`:
+  the executable bounds are the bounds of the proofs, by definition.
 * `Admissible.numericOk_sound`, `Profile.numericOk_sound`: the numeric check
   gives the size hypotheses `hC` and `hZ` of the Johnson instances, the lookup
   rounds within budget with the list factor `L`, `BoundsLE`, and the bound
   below the characteristic.
+* `Admissible.openingOk_sound`: the width, opening and height hypotheses of the
+  unique-decoding opening bound.
+* `Admissible.singleOk_sound`: one circuit, whose lookups are plain if the key
+  is admissible, and bounds of one shard.
 * `Admissible.batchCoveredOk_sound`: a batch that passes the coverage check is
   `BatchCoveredPruned`.
 * `Admissible.fixedOk_sound`, `heightOk_sound`, `lookupsPlainOk_sound`,
   `System.admissible_sound`: `System.FixedOk`, `System.HeightOk` and
   `Circuit.LookupsPlain` for every circuit.
-* `GoldilocksExt3.lookupRoundErr_le_128`: over `GoldilocksExt3`, the two
-  lookup rounds of `roundErr`, multiplied by `L`, are within
-  `(3 / 4) / 2 ^ 128`.
-* `GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ_v6_569_checked` and
-  the other `_checked` theorems: the Johnson-regime instances of
-  `P3/GoldilocksExt3JohnsonStark.lean`, with `System.admissible` and
-  `Admissible.numericOk` in place of `hfixed`, `hheightOk`, `hN`, `hNp`, `hC`
-  and `hZ`.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -75,6 +73,14 @@ theorem _root_.CertiFri.Stark.Admissible.lenBound_eq (sys : System F D) (B : Bat
     Admissible.lenBound sys B = lenBound sys B.toBounds :=
   rfl
 
+theorem _root_.CertiFri.Stark.Admissible.maxWidthBound_eq (sys : System F D) (d : ℕ) :
+    Admissible.maxWidthBound sys d = maxWidthBound sys d :=
+  rfl
+
+theorem _root_.CertiFri.Stark.Admissible.maxOpeningsBound_eq (sys : System F D) :
+    Admissible.maxOpeningsBound sys = maxOpeningsBound sys :=
+  rfl
+
 /-! ## The numeric check -/
 
 /-- **What the numeric check says**: the size hypotheses of the Johnson
@@ -108,6 +114,13 @@ theorem _root_.CertiFri.Stark.Profile.numericOk_sound {P : Profile} {p d : ℕ}
       BoundsLE sys P.bounds.toBounds (Admissible.boundsMax sys P.bounds) ∧
       Admissible.boundsMax sys P.bounds < p :=
   Admissible.numericOk_sound (L := P.listSize) (B := P.bounds) h
+
+/-- **What the opening check says**: the hypotheses `hW`, `hO` and `htwo` of
+the unique-decoding opening bound. -/
+theorem _root_.CertiFri.Stark.Admissible.openingOk_sound {d : ℕ} {sys : System F D}
+    (h : Admissible.openingOk d sys = true) :
+    maxWidthBound sys d ≤ 2 ^ 32 ∧ maxOpeningsBound sys ≤ 2 ^ 32 ∧ sys.maxLogDegree ≤ 32 :=
+  Admissible.openingOk_spec h
 
 /-! ## The size bounds of a batch -/
 
@@ -162,181 +175,20 @@ theorem _root_.CertiFri.Stark.System.admissible_sound {sys : System F D}
   exact ⟨Admissible.fixedOk_sound hf, Admissible.heightOk_sound hh,
     Admissible.lookupsPlainOk_sound hl⟩
 
+/-- **One circuit and one shard**, for an admissible key: the hypotheses
+`hone`, `hplain` and `hshards` of the Johnson-regime lookup-balance
+theorems. -/
+theorem _root_.CertiFri.Stark.Admissible.singleOk_sound {B : BatchBounds} {sys : System F D}
+    (hadm : sys.admissible = true) (h : Admissible.singleOk B sys = true) :
+    sys.circuits.size = 1 ∧ (sys.circuits.getD 0 default).LookupsPlain ∧
+      B.toBounds.shards = 1 := by
+  obtain ⟨hone, hshards⟩ := Admissible.singleOk_spec h
+  obtain ⟨-, -, hplain⟩ := System.admissible_sound hadm
+  have hmem : sys.circuits.getD 0 default ∈ sys.circuits := by
+    rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega), Option.getD_some]
+    exact Array.getElem_mem _
+  exact ⟨hone, hplain _ hmem, hshards⟩
+
 end Checks
 
 end CertiFri.Exec.Stark
-
-namespace CertiFri.P3.GoldilocksExt3
-
-open CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark
-  CertiFri.Oracle CertiFri.PcsRbr OracleComp CertiFri.P3.Exec
-
-section LookupRounds
-
-variable {D : Type}
-
-/-- **The lookup rounds over `GoldilocksExt3`**: under the numeric check with
-list size `L`, the errors of the two lookup rounds of the STARK (`β` and `γ`),
-multiplied by `L`, are at most `(3 / 4) / 2 ^ 128`. -/
-theorem lookupRoundErr_le_128 (sys : System Goldilocks D) {L : ℕ} {B : BatchBounds}
-    (hnum : Admissible.numericOk Goldilocks.order 3 L B sys = true) (εpcs : ℝ) {i : ℕ}
-    (hi : i < 2) :
-    (L : ℝ) * roundErr starkModel sys B.toBounds εpcs i ≤ (3 / 4 : ℝ) / 2 ^ 128 := by
-  obtain ⟨-, -, h0, h1, -, -⟩ := Admissible.numericOk_sound hnum
-  have hpos : 0 < Fintype.card Fp3Model := Fintype.card_pos
-  unfold roundErr
-  split_ifs with hi0 hi1
-  · exact mul_div_card_le_128 h0 Fp3Model.card_fp3Model hpos
-  · exact mul_div_card_le_128 h1 Fp3Model.card_fp3Model hpos
-  all_goals exact absurd hi (by omega)
-
-end LookupRounds
-
-section JohnsonStark
-
-variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
-  {fslots slots width : ℕ} (B : BatchBounds)
-
-/-- `soundness_verifyBatchTensorPrunedSpongeJ_v6_569` with the checks of an
-admissible key and the numeric check at `L = 5` in place of its structural and
-numeric hypotheses. -/
-theorem soundness_verifyBatchTensorPrunedSpongeJ_v6_569_checked (s₀ : D)
-    (sys : System Goldilocks D)
-    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
-    (hqpow : sys.fri.queryPowBits = 20) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 5 B sys = true)
-    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
-    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : 32 ≤ width) {A : Type}
-    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
-    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
-    prob (fun out l =>
-        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
-          (∀ x y, l.dlookup x = some y → f x = y) ∧
-            batchTensorPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
-            BatchCoveredPruned B.toBounds (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
-      (batchExperimentTensorStarkPrunedSponge s₀ starkModel sys B.toBounds adv attempt) [] ≤
-      (Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
-          (2 * Fintype.card D) := by
-  obtain ⟨hC, hZ, -, -, hN, hNp⟩ := Admissible.numericOk_sound hnum
-  obtain ⟨hfixed, hheightOk, -⟩ := CertiFri.Stark.System.admissible_sound hadm
-  exact soundness_verifyBatchTensorPrunedSpongeJ_v6_569 B.toBounds s₀ sys hbl hqn hqpow hfixed
-    hheightOk hN hNp hC hZ hfslots hslots hcommit hquery hwidth hadv attempt
-
-/-- `soundness_verifyBatchTensorPrunedSpongeJ_v6_569_digest64` with the checks
-of an admissible key and the numeric check at `L = 5` in place of its
-structural and numeric hypotheses. -/
-theorem soundness_verifyBatchTensorPrunedSpongeJ_v6_569_digest64_checked (s₀ : Digest64)
-    (sys : System Goldilocks Digest64)
-    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
-    (hqpow : sys.fri.queryPowBits = 20) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 5 B sys = true)
-    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
-    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : 32 ≤ width) {A : Type}
-    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width) A}
-    {Q : ℕ} (hadv : adv.QueryBound Q)
-    (hQ : Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 ≤ 2 ^ 128)
-    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest64) :
-    prob (fun out l =>
-        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width x,
-          (∀ x y, l.dlookup x = some y → f x = y) ∧
-            batchTensorPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
-            BatchCoveredPruned B.toBounds (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
-      (batchExperimentTensorStarkPrunedSponge s₀ starkModel sys B.toBounds adv attempt) [] ≤
-      ((Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
-  obtain ⟨hC, hZ, -, -, hN, hNp⟩ := Admissible.numericOk_sound hnum
-  obtain ⟨hfixed, hheightOk, -⟩ := CertiFri.Stark.System.admissible_sound hadm
-  exact soundness_verifyBatchTensorPrunedSpongeJ_v6_569_digest64 B.toBounds s₀ sys hbl hqn hqpow
-    hfixed hheightOk hN hNp hC hZ hfslots hslots hcommit hquery hwidth hadv hQ attempt
-
-/-- `soundness_verifyBatchTensorPrunedSpongeJ_v6_71` with the checks of an
-admissible key and the numeric check at `L = 5` in place of its structural and
-numeric hypotheses. -/
-theorem soundness_verifyBatchTensorPrunedSpongeJ_v6_71_checked (s₀ : D)
-    (sys : System Goldilocks D)
-    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
-    (hqpow : sys.fri.queryPowBits = 20) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 5 B sys = true)
-    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
-    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
-    (hwidth : 32 ≤ width) {A : Type}
-    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
-    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
-    prob (fun out l =>
-        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
-          (∀ x y, l.dlookup x = some y → f x = y) ∧
-            batchTensorPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
-            BatchCoveredPruned B.toBounds (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJ s₀ starkModel sys (71 / 128) l f (attempt out.1))
-      (batchExperimentTensorStarkPrunedSponge s₀ starkModel sys B.toBounds adv attempt) [] ≤
-      (Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
-          (2 * Fintype.card D) := by
-  obtain ⟨hC, hZ, -, -, hN, hNp⟩ := Admissible.numericOk_sound hnum
-  obtain ⟨hfixed, hheightOk, -⟩ := CertiFri.Stark.System.admissible_sound hadm
-  exact soundness_verifyBatchTensorPrunedSpongeJ_v6_71 B.toBounds s₀ sys hbl hqn hqpow hfixed
-    hheightOk hN hNp hC hZ hfslots hslots hcommit hquery hwidth hadv attempt
-
-/-- `soundness_verifyBatchTensorMultiArityPrunedSpongeJ_compact400KBBalanced`
-with the checks of an admissible key and the numeric check at `L = 8` in place
-of its structural and numeric hypotheses. -/
-theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ_compact400KBBalanced_checked (s₀ : D)
-    (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
-    (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true)
-    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
-    {A : Type}
-    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
-    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
-    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
-    prob (fun out l =>
-        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
-          (∀ x y, l.dlookup x = some y → f x = y) ∧
-            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
-            BatchCoveredPruned B.toBounds (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
-      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv
-        attempt) [] ≤
-      (Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
-          (2 * Fintype.card D) := by
-  obtain ⟨hC, hZ, -, -, hN, hNp⟩ := Admissible.numericOk_sound hnum
-  obtain ⟨hfixed, hheightOk, -⟩ := CertiFri.Stark.System.admissible_sound hadm
-  exact soundness_verifyBatchTensorMultiArityPrunedSpongeJ_compact400KBBalanced B.toBounds s₀ sys
-    hfri hfixed hheightOk hN hNp hC hZ hfslots hslots hwidth hadv attempt
-
-/-- `soundness_verifyBatchTensorMultiArityPrunedSpongeJ_ultraCompact400KBZk`
-with the checks of an admissible key and the numeric check at `L = 10` in place
-of its structural and numeric hypotheses. -/
-theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ_ultraCompact400KBZk_checked (s₀ : D)
-    (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
-    (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true)
-    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
-    {A : Type}
-    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
-    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
-    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
-    prob (fun out l =>
-        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
-          (∀ x y, l.dlookup x = some y → f x = y) ∧
-            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
-            BatchCoveredPruned B.toBounds (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
-      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv
-        attempt) [] ≤
-      (Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
-          (2 * Fintype.card D) := by
-  obtain ⟨hC, hZ, -, -, hN, hNp⟩ := Admissible.numericOk_sound hnum
-  obtain ⟨hfixed, hheightOk, -⟩ := CertiFri.Stark.System.admissible_sound hadm
-  exact soundness_verifyBatchTensorMultiArityPrunedSpongeJ_ultraCompact400KBZk B.toBounds s₀ sys
-    hfri hfixed hheightOk hN hNp hC hZ hfslots hslots hwidth hadv attempt
-
-end JohnsonStark
-
-end CertiFri.P3.GoldilocksExt3

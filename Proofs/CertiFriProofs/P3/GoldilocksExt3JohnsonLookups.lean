@@ -29,8 +29,9 @@ In a good log the lookup events did not happen at the drawn challenges for the
 stage-1 ball of the first active circuit of the first shard, so for a system of
 one circuit and a batch of one shard the tuple of the Johnson ball that
 satisfies the constraints also has balanced lookup messages
-(`balanced_of_johnson`). The zero-knowledge preset is covered for the proof
-shape the Lean verifier accepts, as in `Exec/Stark/StateTensorJohnson.lean`.
+(`balanced_of_johnson`). The zero-knowledge preset is covered for the ordinary
+(non-hiding) proof shape only, as in `Exec/Stark/StateTensorJohnson.lean`; the
+hiding shape (`CertiFri/Stark/VerifierZk.lean`) is not.
 -/
 
 namespace CertiFri.P3.GoldilocksExt3
@@ -121,7 +122,11 @@ theorem prob_not_goodLogTensorMultiSpongeJBL_compact400KBBalanced (s₀ : D)
 
 /-- **Bad sponge logs with the lookup rounds for `FriParams.ultraCompact400KBZk`
 (`θ = 37 / 128`, `L = 10`)**, multi-arity, over `GoldilocksExt3`: per-query
-error `(3 / 4) / 2 ^ 128`. -/
+error `(3 / 4) / 2 ^ 128`.
+
+The state function is that of the ordinary (non-hiding) proof shape, with the
+FRI parameters of the zero-knowledge profile. The hiding-shape verifier
+(`CertiFri/Stark/VerifierZk.lean`) is not covered. -/
 theorem prob_not_goodLogTensorMultiSpongeJBL_ultraCompact400KBZk (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
     (V : Variant Goldilocks GoldilocksExt3 D) (r : ℕ)
@@ -196,7 +201,13 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalance
 /-- **Constraints and lookup balance with one witness for
 `FriParams.ultraCompact400KBZk` (`θ = 37 / 128`, `L = 10`)**, for a system of one
 circuit with plain lookups and bounds of one shard, with per-query error
-`(3 / 4) / 2 ^ 128`, for the proof shape the Lean verifier accepts. -/
+`(3 / 4) / 2 ^ 128`.
+
+The theorem applies the FRI parameters of the zero-knowledge profile to the
+ordinary (non-hiding) proof shape that `Stark.verifyBatchTensorMultiArity`
+accepts. Acceptance by the hiding-shape verifier
+(`CertiFri/Stark/VerifierZk.lean`), which reads a randomizer matrix and twice
+as many quotient chunks per circuit, is not covered by it. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
     (hone : sys.circuits.size = 1) (hplain : (sys.circuits.getD 0 default).LookupsPlain)

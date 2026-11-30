@@ -1,3 +1,4 @@
+import CertiFri.Stark.Admissible
 import CertiFri.Stark.Verifier
 import CertiFriP3.Wire
 import CertiFriP3.DomainSep
@@ -7,13 +8,13 @@ import CertiFriP3.DomainSep
 
 `Profile.verifyBytes P vkBytes claimsBytes proofBytes` decides whether a batch
 proof, given as bytes, proves the public claims given as bytes for the
-verifying key given as bytes, under the parameters a profile `P` fixes. It
-decodes the three inputs (`CertiFriP3/Wire.lean`), checks the key against the
-profile and the batch against the profile's size bounds, runs the STARK
-verifier of this library (`Stark.verifyBatchTensor`, or
-`Stark.verifyBatchTensorMultiArity` for folding arities above two) with the
-concrete primitives of multi-stark `v6`, and compares the claims the verified
-batch carries with the expected ones.
+verifying key given as bytes, under the parameters a profile `P`
+(`CertiFri/Stark/Admissible.lean`) fixes. It decodes the three inputs
+(`CertiFriP3/Wire.lean`), checks the key against the profile and the batch
+against the profile's size bounds, runs the STARK verifier of this library
+(`Stark.verifyBatchTensor`, or `Stark.verifyBatchTensorMultiArity` for folding
+arities above two) with the concrete primitives of multi-stark `v6`, and
+compares the claims the verified batch carries with the expected ones.
 
 ## The primitives
 
@@ -40,75 +41,14 @@ wrong decoding of the proof can only make the verifier reject.
 
 The messages of a batch are not compared with anything: which messages are
 admissible is the application's policy, as in multi-stark. Neither are
-application limits beyond the profile's bounds.
+application limits beyond the profile's bounds, except, when the profile asks
+for it, that no shard leaves a circuit with a fixed trace inactive
+(`Profile.rejectInactivePreprocessed`).
 -/
 
 namespace CertiFri.P3
 
 open CertiFri CertiFri.Stark CertiFri.P3.Wire
-
-/-- Bounds on the sizes of what a batch prover sends: the number of shards,
-the number of public claims of a shard, the number of messages of a batch, and
-the length of a claim or of a message. The soundness theorems of the proofs
-package are stated for batches within such bounds (`Bounds`,
-`BatchCoveredPruned`). -/
-structure BatchBounds where
-  /-- The largest number of shards. -/
-  shards : Nat
-  /-- The largest number of public claims of one shard. -/
-  claims : Nat
-  /-- The largest number of messages of a batch. -/
-  messages : Nat
-  /-- The largest length of a claim or of a message. -/
-  len : Nat
-  deriving Repr, DecidableEq, Inhabited
-
-/-- **A verification profile**: the parameters a deployment fixes for every
-proof it accepts.
-
-* `fri`: the FRI parameters. A key is accepted only if it has exactly these.
-  Its `maxLogArity` is the folding arity: `1` (or `0`) folds by two, more
-  selects the multi-arity verifier (`multiArity`).
-* `bounds`: the largest batch accepted; a larger one is rejected before it is
-  verified.
-* `L`: the list size of the proximity regime the soundness of the profile is
-  stated in; `1` for unique decoding. The verifier does not read it.
-* `zk`: whether proofs are made with the hiding (zero-knowledge) commitment
-  scheme. -/
-structure Profile where
-  /-- The FRI parameters of every accepted key. -/
-  fri : FriParams
-  /-- The size bounds of every accepted batch. -/
-  bounds : BatchBounds
-  /-- The list size of the proximity regime of the soundness statement. -/
-  L : Nat
-  /-- Whether proofs are hiding. -/
-  zk : Bool
-  deriving Repr, DecidableEq, Inhabited
-
-/-- Whether a profile folds by more than two in some round. -/
-def Profile.multiArity (P : Profile) : Bool := decide (1 < P.fri.maxLogArity)
-
-/-- **The batch is within the bounds**: at most `B.shards` headers, each with
-at most `B.claims` claims of length at most `B.len`, and at most `B.messages`
-messages of length at most `B.len`. -/
-def batchCoveredOk {F EF D InputProof CommitProof : Type} (B : BatchBounds)
-    (b : BatchProof F EF D InputProof CommitProof) : Bool :=
-  decide (b.preamble.headers.size ≤ B.shards)
-    && b.preamble.headers.all (fun h =>
-      decide (h.claims.size ≤ B.claims) && h.claims.all (fun c => decide (c.size ≤ B.len)))
-    && decide (b.preamble.messages.size ≤ B.messages)
-    && b.preamble.messages.all (fun m => decide (m.args.size ≤ B.len))
-
-theorem batchCoveredOk_sound {F EF D InputProof CommitProof : Type} {B : BatchBounds}
-    {b : BatchProof F EF D InputProof CommitProof} (h : batchCoveredOk B b = true) :
-    b.preamble.headers.size ≤ B.shards
-      ∧ (∀ hd ∈ b.preamble.headers, hd.claims.size ≤ B.claims ∧ ∀ c ∈ hd.claims, c.size ≤ B.len)
-      ∧ b.preamble.messages.size ≤ B.messages
-      ∧ ∀ m ∈ b.preamble.messages, m.args.size ≤ B.len := by
-  simp only [batchCoveredOk, Bool.and_eq_true, decide_eq_true_eq, Array.all_eq_true'] at h
-  obtain ⟨⟨⟨hs, hh⟩, hm⟩, hl⟩ := h
-  exact ⟨hs, hh, hm, hl⟩
 
 /-- The bytes multi-stark's `v6` challenger starts from
 (`build_v6_challenger_seed`): the tag `multi-stark/v6`, then as `u64`s the
@@ -139,6 +79,15 @@ def v6FriMmcs : Mmcs GoldilocksExt3 Digest := prunedMmcs (ext3HasherSep .v6Batch
 def batchClaims (b : Batch) : Array (Array Goldilocks) :=
   b.preamble.headers.foldl (fun acc h => acc ++ h.claims) #[]
 
+end CertiFri.P3
+
+namespace CertiFri.Stark
+
+open CertiFri.P3 CertiFri.P3.Wire
+
+/-- Whether a profile folds by more than two in some round. -/
+def Profile.multiArity (P : Profile) : Bool := decide (1 < P.fri.maxLogArity)
+
 /-- The STARK verifier of the profile on a decoded batch, from the challenger
 state `init`: `Stark.verifyBatchTensorMultiArity` if the profile folds by more
 than two, `Stark.verifyBatchTensor` otherwise. -/
@@ -149,6 +98,14 @@ def Profile.verifyBatch (P : Profile) (init : ChallengerState) (sys : System Gol
   else
     verifyBatchTensor v6InputMmcs v6FriMmcs challenger3V6Batch init sys b
 
+/-- The batch passes the profile's checks on its preamble: it is within the
+size bounds (`Admissible.batchCoveredOk`) and, if the profile rejects inactive
+fixed traces, every shard activates every circuit with a fixed trace
+(`Admissible.fixedActiveOk`). -/
+def Profile.preambleOk (P : Profile) (sys : System Goldilocks Digest) (b : Batch) : Bool :=
+  Admissible.batchCoveredOk P.bounds b &&
+    (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+
 /-- **The byte-level verifier of a profile.** Accept `proofBytes` as a batch
 proof of the claims `claimsBytes` for the key `vkBytes`. In order:
 
@@ -158,7 +115,9 @@ proof of the claims `claimsBytes` for the key `vkBytes`. In order:
 2. the key decodes and passes its checks (`decodeKey`), describes a system
    (`Key.toSystem`), and has the profile's FRI parameters;
 3. the expected claims and the batch decode (`decodeClaims`, `decodeBatch`);
-4. the batch is within the profile's bounds (`batchCoveredOk`);
+4. the preamble passes the profile's checks (`Profile.preambleOk`): the batch
+   is within the profile's bounds and, if the profile asks for it, leaves no
+   circuit with a fixed trace inactive;
 5. the STARK verifier accepts the batch (`Profile.verifyBatch`), from the
    `v6` initial state of the key (`v6BatchInit`);
 6. the claims the batch carries are the expected claims. -/
@@ -175,21 +134,21 @@ def Profile.verifyBytes (P : Profile) (vkBytes claimsBytes proofBytes : ByteArra
         else
           match decodeClaims claimsBytes, decodeBatch proofBytes with
           | some expected, some b =>
-            batchCoveredOk P.bounds b
+            P.preambleOk sys b
               && P.verifyBatch (v6BatchInit key) sys b
               && decide (batchClaims b = expected)
           | _, _ => false
 
 /-- **What acceptance means**, unfolded: the profile is not hiding, the three
-inputs decode, the key has the profile's FRI parameters, the batch is within
-the bounds, the STARK verifier accepts it, and it carries the expected
-claims. -/
+inputs decode, the key has the profile's FRI parameters, the preamble passes
+the profile's checks, the STARK verifier accepts the batch, and it carries the
+expected claims. -/
 theorem Profile.verifyBytes_eq_true {P : Profile} {vkBytes claimsBytes proofBytes : ByteArray}
     (h : P.verifyBytes vkBytes claimsBytes proofBytes = true) :
     P.zk = false ∧ ∃ key sys expected b,
       decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
         ∧ decodeClaims claimsBytes = some expected ∧ decodeBatch proofBytes = some b
-        ∧ batchCoveredOk P.bounds b = true
+        ∧ P.preambleOk sys b = true
         ∧ P.verifyBatch (v6BatchInit key) sys b = true
         ∧ batchClaims b = expected := by
   unfold Profile.verifyBytes at h
@@ -219,6 +178,37 @@ theorem Profile.verifyBytes_eq_true {P : Profile} {vkBytes claimsBytes proofByte
   · simp only [hzk, ↓reduceIte] at h
     exact absurd h Bool.false_ne_true
 
+/-- What the profile's checks on the preamble say: the size bounds hold, and
+if the profile rejects inactive fixed traces, every shard activates every
+circuit with a fixed trace. -/
+theorem Profile.preambleOk_spec {P : Profile} {sys : System Goldilocks Digest} {b : Batch}
+    (h : P.preambleOk sys b = true) :
+    Admissible.batchCoveredOk P.bounds b = true ∧
+      (P.rejectInactivePreprocessed = true → Admissible.fixedActiveOk sys b.preamble = true) := by
+  simp only [Profile.preambleOk, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+  refine ⟨h.1, fun hr => ?_⟩
+  rcases h.2 with h' | h'
+  · rw [hr] at h'; exact absurd h' (by decide)
+  · exact h'
+
+/-- **Acceptance under a profile that rejects inactive fixed traces.** The key
+and the batch decode, the STARK verifier accepts the batch, and in every shard
+of the batch every circuit with a fixed trace (a position under the fixed-trace
+commitment, or a nonzero fixed-trace height) is active. -/
+theorem Profile.verifyBytes_fixedActive {P : Profile} (hflag : P.rejectInactivePreprocessed = true)
+    {vkBytes claimsBytes proofBytes : ByteArray}
+    (h : P.verifyBytes vkBytes claimsBytes proofBytes = true) :
+    ∃ key sys b, decodeKey vkBytes = some key ∧ key.toSystem = some sys
+      ∧ decodeBatch proofBytes = some b
+      ∧ P.verifyBatch (v6BatchInit key) sys b = true
+      ∧ ∀ hdr ∈ b.preamble.headers, ∀ ci < sys.circuits.size,
+          ((sys.preprocessedIndices.getD ci none).isSome ∨
+              (sys.circuits.getD ci default).preprocessedHeight ≠ 0) →
+            hdr.active.getD ci false = true := by
+  obtain ⟨-, key, sys, -, b, hk, hs, -, -, hb, hpre, hv, -⟩ := Profile.verifyBytes_eq_true h
+  exact ⟨key, sys, b, hk, hs, hb, hv,
+    Admissible.fixedActiveOk_spec ((Profile.preambleOk_spec hpre).2 hflag)⟩
+
 /-- A hiding profile accepts nothing. -/
 theorem Profile.verifyBytes_zk {P : Profile} (hzk : P.zk = true)
     (vkBytes claimsBytes proofBytes : ByteArray) :
@@ -226,4 +216,4 @@ theorem Profile.verifyBytes_zk {P : Profile} (hzk : P.zk = true)
   unfold Profile.verifyBytes
   simp only [hzk, ↓reduceIte]
 
-end CertiFri.P3
+end CertiFri.Stark

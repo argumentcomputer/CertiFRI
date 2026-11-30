@@ -1,5 +1,5 @@
 import CertiFriP3.VerifyBytes
-import CertiFriProofs.Exec.Stark.PrunedTensor
+import CertiFriProofs.Exec.Stark.AdmissibleSound
 
 /-!
 # Acceptance by the byte-level verifier implies coverage
@@ -11,18 +11,9 @@ the STARK verifier, so the coverage conjunct holds for every batch it accepts:
 `Profile.verifyBytes_covered`.
 -/
 
-namespace CertiFri.P3
+namespace CertiFri.Stark
 
-open CertiFri.Stark CertiFri.Exec.Stark CertiFri.P3.Wire
-
-/-- The bounds of the proofs package with the sizes of a `BatchBounds`. -/
-def BatchBounds.toBounds (B : BatchBounds) : Bounds :=
-  ⟨B.shards, B.claims, B.messages, B.len⟩
-
-theorem batchCoveredOk_covered {B : BatchBounds} {b : Batch} (h : batchCoveredOk B b = true) :
-    BatchCoveredPruned B.toBounds b := by
-  obtain ⟨hs, hh, hm, hl⟩ := batchCoveredOk_sound h
-  exact ⟨hs, hh, hm, hl⟩
+open CertiFri.Exec.Stark CertiFri.P3 CertiFri.P3.Wire
 
 /-- **Acceptance by the byte-level verifier.** If `P.verifyBytes` accepts, the
 profile is not hiding, the key, the expected claims and the batch decode, the
@@ -38,8 +29,9 @@ theorem Profile.verifyBytes_covered {P : Profile} {vkBytes claimsBytes proofByte
         ∧ BatchCoveredPruned P.bounds.toBounds b
         ∧ P.verifyBatch (v6BatchInit key) sys b = true
         ∧ batchClaims b = expected := by
-  obtain ⟨hzk, key, sys, expected, b, hk, hs, hf, hc, hb, hcov, hv, hcl⟩ :=
+  obtain ⟨hzk, key, sys, expected, b, hk, hs, hf, hc, hb, hpre, hv, hcl⟩ :=
     Profile.verifyBytes_eq_true h
-  exact ⟨hzk, key, sys, expected, b, hk, hs, hf, hc, hb, batchCoveredOk_covered hcov, hv, hcl⟩
+  exact ⟨hzk, key, sys, expected, b, hk, hs, hf, hc, hb,
+    Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hpre).1, hv, hcl⟩
 
-end CertiFri.P3
+end CertiFri.Stark

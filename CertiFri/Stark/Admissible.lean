@@ -26,14 +26,24 @@ propositions the theorems use in `Proofs/CertiFriProofs/Exec/Stark/AdmissibleSou
 ## Contents
 
 * `BatchBounds`: the size bounds of a batch. `Profile`: the parameters of the
-  opening proof, the size bounds and the Johnson list size `L` of a deployment.
+  opening proof, the size bounds, the Johnson list size `L`, whether proofs
+  are hiding, and whether inactive fixed traces are rejected. The byte-level
+  verifier of a profile is `Profile.verifyBytes` (`CertiFriP3/VerifyBytes.lean`).
 * `Admissible.constraintBound`, `zetaBound`, `cosetBound`, `itemBound`,
-  `lenBound`: the degree and size bounds the round errors of the STARK are
-  made of. They are equal by definition to the ones of the proofs.
+  `lenBound`, `maxWidthBound`, `maxOpeningsBound`: the degree and size bounds
+  the round errors of the STARK are made of. They are equal by definition to
+  the ones of the proofs.
 * `Admissible.numericOk`: every round error, the lookup rounds multiplied by
   `L`, is at most `(3 / 4) / 2 ^ 128` over an extension with `p ^ d`
   elements, and every number the bounds allow is below `p`.
+* `Admissible.openingOk`: the widths, the number of opening points and the
+  trace heights are within the tensor batching of the opening proof
+  (`2 ^ 32` each), as the unique-decoding opening bound needs.
+* `Admissible.singleOk`: one circuit and bounds of one shard, as the
+  Johnson-regime lookup-balance theorems need.
 * `Admissible.batchCoveredOk`: a batch is within the size bounds.
+* `Admissible.fixedActiveOk`: every shard of a batch activates every circuit
+  with a fixed trace.
 * `Admissible.fixedOk`, `heightOk`, `lookupsPlainOk`, and their conjunction
   `System.admissible`: the checks on the verifying key alone.
 -/
@@ -54,10 +64,22 @@ structure BatchBounds where
   len : Nat
   deriving Repr, DecidableEq, Inhabited
 
-/-- What a deployment of the verifier fixes besides the verifying key: the
-parameters of the opening proof, the size bounds a batch must respect, and the
-list size `L` of the Johnson balls the round errors are taken over (`1` up to
-the unique-decoding radius). -/
+/-- **A verification profile**: what a deployment of the verifier fixes
+besides the verifying key.
+
+* `fri`: the parameters of the opening proof. A key is accepted only if it has
+  exactly these. Its `maxLogArity` is the folding arity: `1` (or `0`) folds by
+  two, more selects the multi-arity verifier.
+* `bounds`: the size bounds of a batch; a larger batch is rejected before it
+  is verified.
+* `listSize`: the list size `L` of the Johnson balls the round errors of the
+  soundness statement are taken over; `1` up to the unique-decoding radius.
+  The verifier does not read it.
+* `zk`: whether proofs are made with the hiding (zero-knowledge) commitment
+  scheme.
+* `rejectInactivePreprocessed`: whether a batch is rejected when one of its
+  shards leaves a circuit with a fixed trace inactive. multi-stark accepts
+  such batches; the soundness theorems do not need the restriction. -/
 structure Profile where
   /-- The parameters of the opening proof. -/
   fri : FriParams
@@ -65,6 +87,10 @@ structure Profile where
   bounds : BatchBounds
   /-- The list size of the Johnson balls. -/
   listSize : Nat
+  /-- Whether proofs are hiding. -/
+  zk : Bool
+  /-- Whether every circuit with a fixed trace must be active in every shard. -/
+  rejectInactivePreprocessed : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 namespace Admissible
@@ -145,6 +171,20 @@ def boundsMax (sys : System F D) (B : BatchBounds) : Nat :=
   max (max (max sys.circuits.size sys.maxLogDegree) (max B.shards B.claims))
     (max B.messages B.len)
 
+/-- The width of the widest matrix a circuit of the system commits, for an
+extension of degree `d`: its main trace, its lookup trace, its quotient
+(`quotientDegree` chunks of `d` columns each), or its fixed trace. -/
+def maxWidthBound (sys : System F D) (d : Nat) : Nat :=
+  (sys.circuits.toList.map fun c =>
+    max (max c.mainWidth c.stage2Width) (max (c.quotientDegree * d) c.preprocessedWidth)).foldr
+    max 0
+
+/-- A bound on the number of opening points at one height in a shard: two for
+the main trace, two for the lookup trace, one for the quotient and two for the
+fixed trace of each circuit. -/
+def maxOpeningsBound (sys : System F D) : Nat :=
+  7 * sys.circuits.size
+
 /-! ## The numeric check -/
 
 /-- `x / p ^ d ≤ (3 / 4) / 2 ^ 128`, cleared of denominators: a round whose
@@ -175,6 +215,21 @@ def _root_.CertiFri.Stark.Profile.numericOk (P : Profile) (p d : Nat) (sys : Sys
     Bool :=
   Admissible.numericOk p d P.listSize P.bounds sys
 
+/-- **The opening check** of a system, for an extension of degree `d`: no
+committed matrix is wider than `2 ^ 32` columns, a shard has at most `2 ^ 32`
+opening points at one height, and no trace is taller than `2 ^ 32` rows. These
+bound the number of tensor-batching challenges, which the opening bound of the
+unique-decoding regime counts. -/
+def openingOk (d : Nat) (sys : System F D) : Bool :=
+  decide (maxWidthBound sys d ≤ 2 ^ 32) && decide (maxOpeningsBound sys ≤ 2 ^ 32) &&
+    decide (sys.maxLogDegree ≤ 32)
+
+/-- **One circuit and one shard**: the system has exactly one circuit and the
+size bounds allow one shard. Lookup balance in the Johnson regime is proved
+for this case only, where the stage-1 Johnson ball has at most `L` tuples. -/
+def singleOk (B : BatchBounds) (sys : System F D) : Bool :=
+  sys.circuits.size == 1 && B.shards == 1
+
 /-! ## The size bounds of a batch -/
 
 /-- The preamble of a batch is within the size bounds: few enough shards,
@@ -190,6 +245,20 @@ def preambleCoveredOk (B : BatchBounds) (pre : BatchPreamble F D) : Bool :=
 def batchCoveredOk {EF InputProof CommitProof : Type} (B : BatchBounds)
     (a : BatchProof F EF D InputProof CommitProof) : Bool :=
   preambleCoveredOk B a.preamble
+
+/-- The circuit at position `ci` has a fixed trace: a position under the
+commitment to the fixed traces, or a nonzero fixed-trace height. -/
+def hasFixed (sys : System F D) (ci : Nat) : Bool :=
+  (sys.preprocessedIndices.getD ci none).isSome ||
+    (sys.circuits.getD ci default).preprocessedHeight != 0
+
+/-- **Every shard activates every circuit with a fixed trace.** The verifier
+of this library, like multi-stark's, accepts a shard in which such a circuit
+is inactive; its fixed trace is then opened at one point and constrains
+nothing. Some deployments forbid it. Only the preamble is read. -/
+def fixedActiveOk (sys : System F D) (pre : BatchPreamble F D) : Bool :=
+  pre.headers.all fun h =>
+    (List.range sys.circuits.size).all fun ci => h.active.getD ci false || !hasFixed sys ci
 
 /-! ## The checks on the verifying key -/
 
@@ -288,6 +357,34 @@ theorem batchCoveredOk_spec {EF InputProof CommitProof : Type} {B : BatchBounds}
       a.preamble.messages.size ≤ B.messages ∧
       ∀ m ∈ a.preamble.messages, m.args.size ≤ B.len :=
   preambleCoveredOk_spec h
+
+/-- What the opening check says. -/
+theorem openingOk_spec {d : Nat} {sys : System F D} (h : openingOk d sys = true) :
+    maxWidthBound sys d ≤ 2 ^ 32 ∧ maxOpeningsBound sys ≤ 2 ^ 32 ∧ sys.maxLogDegree ≤ 32 := by
+  simp only [openingOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+/-- What the check of one circuit and one shard says. -/
+theorem singleOk_spec {B : BatchBounds} {sys : System F D} (h : singleOk B sys = true) :
+    sys.circuits.size = 1 ∧ B.shards = 1 := by
+  simp only [singleOk, Bool.and_eq_true, beq_iff_eq] at h
+  exact h
+
+/-- What the check of active fixed traces says: in every shard, every circuit
+with a fixed trace is active. -/
+theorem fixedActiveOk_spec {sys : System F D} {pre : BatchPreamble F D}
+    (h : fixedActiveOk sys pre = true) :
+    ∀ hdr ∈ pre.headers, ∀ ci < sys.circuits.size,
+      ((sys.preprocessedIndices.getD ci none).isSome ∨
+          (sys.circuits.getD ci default).preprocessedHeight ≠ 0) →
+        hdr.active.getD ci false = true := by
+  intro hdr hmem ci hci hfix
+  have hc := List.all_eq_true.mp (Array.all_eq_true_iff_forall_mem.mp h hdr hmem) ci
+    (List.mem_range.mpr hci)
+  have hf : hasFixed sys ci = true := by
+    simp only [hasFixed, Bool.or_eq_true, bne_iff_ne, ne_eq]
+    exact hfix
+  simpa [hf] using hc
 
 /-- The default circuit, read past the last circuit, has no fixed trace. -/
 private theorem default_circuit_preprocessed :

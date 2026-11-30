@@ -2,6 +2,7 @@ import CertiFriProofs.Exec.Stark.LookupsGeneral
 import CertiFriProofs.Exec.Stark.JohnsonLookups
 import CertiFriProofs.P3.GoldilocksExt3JohnsonLookups
 import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
+import CertiFriProofs.P3.Digest32Budget
 
 /-!
 # Axiom audit of the Johnson-regime lookup rounds
@@ -12,7 +13,9 @@ stage-1 ball, the two lookup rounds and the state functions with the lookup
 rounds (`Exec/Stark/JohnsonLookups.lean`), and of their `GoldilocksExt3`
 instances (`P3/GoldilocksExt3JohnsonLookups.lean`), and of the soundness
 theorems with one witness for constraints and lookup balance
-(`Exec/Stark/JohnsonLookupsSoundness.lean`): the standard axioms only.
+(`Exec/Stark/JohnsonLookupsSoundness.lean`) and their literal `N / 2 ^ 128`
+corollaries for the 32-byte digest (`P3/Digest32Budget.lean`): the standard
+axioms only.
 -/
 
 namespace CertiFri.Audit128
@@ -180,5 +183,21 @@ info: 'CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJ_good' depend
 /-- info: 'CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJ_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJ_good
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalanced_digest32' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalanced_digest32
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk_digest32' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk_digest32
 
 end CertiFri.Audit128

@@ -135,7 +135,11 @@ theorem rbrSound_pcsTensorMultiJ_compact400KBBalanced (sys : System Goldilocks D
 
 omit [Inhabited D] [DecidableEq D] in
 /-- **Johnson multi-arity tensor PCS bound for every Johnson-supported
-`FriParams.ultraCompact400KBZk` shard (`θ = 37 / 128`).** -/
+`FriParams.ultraCompact400KBZk` shard (`θ = 37 / 128`).**
+
+The FRI parameters of the zero-knowledge profile are applied to the ordinary
+(non-hiding) proof shape. The openings of a hiding-shape proof, checked by
+`CertiFri/Stark/VerifierZk.lean`, are not covered. -/
 theorem rbrSound_pcsTensorMultiJ_ultraCompact400KBZk (sys : System Goldilocks D)
     (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hcap : 0 < sys.fri.maxLogArity)
     (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedJ starkModel sys v) :
@@ -294,7 +298,13 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ_compact400KBBalanced 
     (roundErrJ_le_128 sys 8 hC hZ) (by positivity) hadv attempt
 
 /-- **Johnson-regime `EP1` STARK soundness for `FriParams.ultraCompact400KBZk`
-(`θ = 37 / 128`, `L = 10`)**, for ANY number of shards. -/
+(`θ = 37 / 128`, `L = 10`)**, for ANY number of shards.
+
+The theorem applies the FRI parameters of the zero-knowledge profile to the
+ordinary (non-hiding) proof shape that `Stark.verifyBatchTensorMultiArity`
+accepts. Acceptance by the hiding-shape verifier
+(`CertiFri/Stark/VerifierZk.lean`), which reads a randomizer matrix and twice
+as many quotient chunks per circuit, is not covered by it. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ_ultraCompact400KBZk (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)

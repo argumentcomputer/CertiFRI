@@ -363,13 +363,13 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteLinkSoundness.byteSoundnessJBL_ultraCompact400KBZk
 
-/-- info: 'CertiFri.P3.Profile.verifyBytesOf_keyedDigest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesOf_keyedDigest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
-#print axioms CertiFri.P3.Profile.verifyBytesOf_keyedDigest
+#print axioms CertiFri.Stark.Profile.verifyBytesOf_keyedDigest
 
-/-- info: 'CertiFri.P3.Profile.verifyBytesOf_accepts' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesOf_accepts' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
-#print axioms CertiFri.P3.Profile.verifyBytesOf_accepts
+#print axioms CertiFri.Stark.Profile.verifyBytesOf_accepts
 
 /-- info: 'CertiFri.P3.ByteLinkSoundness.verifyBytes_soundness_of_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

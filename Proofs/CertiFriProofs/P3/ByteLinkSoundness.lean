@@ -409,9 +409,9 @@ end MultiArity
 section VerifyBytes
 
 /-- `Profile.verifyBytes` with keyed BLAKE3 answered by the oracle `G`: the
-same decoding and checks, and the STARK verifier against `G`
+same decoding and preamble checks, and the STARK verifier against `G`
 (`verifyBatchOf`, `verifyBatchMultiArityOf` at the `v6` batch keys). -/
-def _root_.CertiFri.P3.Profile.verifyBytesOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
+def _root_.CertiFri.Stark.Profile.verifyBytesOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
     (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
   if P.zk then false
   else
@@ -425,13 +425,13 @@ def _root_.CertiFri.P3.Profile.verifyBytesOf (P : Profile) (G : DomainSep.KeyedI
         else
           match decodeClaims claimsBytes, decodeBatch proofBytes with
           | some expected, some b =>
-            batchCoveredOk P.bounds b
+            P.preambleOk sys b
               && (if P.multiArity then verifyBatchMultiArityOf .v6Batch G (v6BatchInit key) sys b
                 else verifyBatchOf .v6Batch G (v6BatchInit key) sys b)
               && decide (batchClaims b = expected)
           | _, _ => false
 
-theorem _root_.CertiFri.P3.Profile.verifyBatch_eq_keyedDigest (P : Profile)
+theorem _root_.CertiFri.Stark.Profile.verifyBatch_eq_keyedDigest (P : Profile)
     (init : ChallengerState) (sys : System Goldilocks Digest) (b : Batch) :
     P.verifyBatch init sys b =
       if P.multiArity then verifyBatchMultiArityOf .v6Batch keyedDigest init sys b
@@ -441,7 +441,7 @@ theorem _root_.CertiFri.P3.Profile.verifyBatch_eq_keyedDigest (P : Profile)
 
 /-- **At the keyed BLAKE3 digest, the byte-level verifier of a profile is
 `Profile.verifyBytes`.** -/
-theorem _root_.CertiFri.P3.Profile.verifyBytesOf_keyedDigest (P : Profile)
+theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_keyedDigest (P : Profile)
     (vkBytes claimsBytes proofBytes : ByteArray) :
     P.verifyBytesOf keyedDigest vkBytes claimsBytes proofBytes =
       P.verifyBytes vkBytes claimsBytes proofBytes := by
@@ -457,7 +457,7 @@ theorem _root_.CertiFri.P3.Profile.verifyBytesOf_keyedDigest (P : Profile)
 /-- What acceptance by `verifyBytesOf P G` means: the inputs decode, the key
 has the profile's parameters, the batch is within the bounds, and the bounded
 byte-level verifier accepts it against `G`. -/
-theorem _root_.CertiFri.P3.Profile.verifyBytesOf_accepts {P : Profile}
+theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_accepts {P : Profile}
     {G : DomainSep.KeyedInput → Digest} {vkBytes claimsBytes proofBytes : ByteArray}
     (h : P.verifyBytesOf G vkBytes claimsBytes proofBytes = true) :
     P.zk = false ∧ ∃ key sys expected b,
@@ -490,8 +490,9 @@ theorem _root_.CertiFri.P3.Profile.verifyBytesOf_accepts {P : Profile}
             | some b =>
               simp only [hc, hb, Bool.and_eq_true, decide_eq_true_eq] at h
               obtain ⟨⟨hcov, hv⟩, hcl⟩ := h
-              have hsh := (batchCoveredOk_sound hcov).1
-              refine ⟨key, sys, expected, b, rfl, hs, hf, rfl, rfl, batchCoveredOk_covered hcov,
+              have hcv := Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hcov).1
+              have hsh : b.preamble.headers.size ≤ P.bounds.shards := hcv.shards
+              refine ⟨key, sys, expected, b, rfl, hs, hf, rfl, rfl, hcv,
                 ?_, hcl⟩
               cases hm : P.multiArity
               · simp only [hm, Bool.false_eq_true, ↓reduceIte] at hv ⊢

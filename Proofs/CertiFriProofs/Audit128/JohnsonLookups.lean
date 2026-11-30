@@ -1,6 +1,7 @@
 import CertiFriProofs.Exec.Stark.LookupsGeneral
 import CertiFriProofs.Exec.Stark.JohnsonLookups
 import CertiFriProofs.P3.GoldilocksExt3JohnsonLookups
+import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 
 /-!
 # Axiom audit of the Johnson-regime lookup rounds
@@ -9,7 +10,9 @@ Pins (via `#guard_msgs` on `#print axioms`) the axioms of the lookup-sum
 identity for arbitrary columns (`Exec/Stark/LookupsGeneral.lean`), of the
 stage-1 ball, the two lookup rounds and the state functions with the lookup
 rounds (`Exec/Stark/JohnsonLookups.lean`), and of their `GoldilocksExt3`
-instances (`P3/GoldilocksExt3JohnsonLookups.lean`): the standard axioms only.
+instances (`P3/GoldilocksExt3JohnsonLookups.lean`), and of the soundness
+theorems with one witness for constraints and lookup balance
+(`Exec/Stark/JohnsonLookupsSoundness.lean`): the standard axioms only.
 -/
 
 namespace CertiFri.Audit128
@@ -105,5 +108,81 @@ info: 'CertiFri.P3.GoldilocksExt3.prob_not_goodLogTensorMultiSpongeJBL_ultraComp
 -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.prob_not_goodLogTensorMultiSpongeJBL_ultraCompact400KBZk
+
+/-- info: 'CertiFri.Exec.Stark.lookupBetaFailJ_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.lookupBetaFailJ_congr
+
+/-- info: 'CertiFri.Exec.Stark.lookupGammaFailJ_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.lookupGammaFailJ_congr
+
+/--
+info: 'CertiFri.Exec.Stark.shard_goodTensorMultiSpongeJBL_of_derive_verify' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.shard_goodTensorMultiSpongeJBL_of_derive_verify
+
+/-- info: 'CertiFri.Exec.Stark.shard_goodTensorMultiPrunedSpongeJBL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.shard_goodTensorMultiPrunedSpongeJBL
+
+/--
+info: 'CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJBL_good' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJBL_good
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL
+
+/--
+info: 'CertiFri.Exec.Stark.shard_goodTensorSpongeJBL_of_derive_verify' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.shard_goodTensorSpongeJBL_of_derive_verify
+
+/-- info: 'CertiFri.Exec.Stark.shard_goodTensorPrunedSpongeJBL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.shard_goodTensorPrunedSpongeJBL
+
+/-- info: 'CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJBL_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJBL_good
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBL' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBL
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalanced' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalanced
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk
 
 end CertiFri.Audit128

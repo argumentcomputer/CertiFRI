@@ -153,6 +153,7 @@ import CertiFriProofs.Exec.Stark.AdmissibleNum
 import CertiFriProofs.Exec.Stark.AdmissibleSound
 import CertiFriProofs.Exec.Stark.BalanceIntBatch
 import CertiFriProofs.Exec.Stark.JohnsonLookups
+import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 import CertiFriProofs.Exec.Stark.LookupsGeneral
 import CertiFriProofs.Exec.Stark.ShapeZk
 import CertiFriProofs.P3.Budget128Arith

@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.GoldilocksExt3JohnsonStark
 import CertiFriProofs.Exec.Stark.JohnsonLookups
+import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 
 /-!
 # The Johnson state function with the lookup rounds over `GoldilocksExt3`
@@ -17,6 +18,12 @@ Concrete instances of the Johnson state functions with the lookup rounds
   probability that a computation of at most `N` sponge queries leaves a log that
   is not good for the state function with the lookup rounds is at most
   `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 |D|)`.
+* `soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalanced` and
+  `_ultraCompact400KBZk`: for a system of one circuit with plain lookups and
+  bounds of one shard, the probability that the pruned multi-arity batch
+  verifier accepts an attempt within the bounds for which no tuple of the
+  Johnson ball of the circuit both satisfies every constraint and has balanced
+  lookup messages is at most `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 |D|)`.
 
 In a good log the lookup events did not happen at the drawn challenges for the
 stage-1 ball of the first active circuit of the first shard, so for a system of
@@ -140,6 +147,93 @@ theorem prob_not_goodLogTensorMultiSpongeJBL_ultraCompact400KBZk (s₀ : D)
     (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
     (fun v hs => rbrSound_pcsTensorMultiJ_ultraCompact400KBZk sys hfri hcap v hs)
     (roundErrJB_le_128 sys B 10 hC hZ hβ hγ) (by positivity) hc
+
+/-- **Constraints and lookup balance with one witness for
+`FriParams.compact400KBBalanced` (`θ = 77 / 256`, `L = 8`)**: incremental-sponge
+pruned `Stark.verifyBatchTensorMultiArity` over `GoldilocksExt3`, for a system of
+one circuit with plain lookups and bounds of one shard, with per-query error
+`(3 / 4) / 2 ^ 128`. The event is that the verifier accepts an attempt within the
+bounds for which no tuple of the Johnson ball of the circuit both satisfies
+every constraint and has balanced lookup messages. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_compact400KBBalanced (s₀ : D)
+    (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hone : sys.circuits.size = 1) (hplain : (sys.circuits.getD 0 default).LookupsPlain)
+    (hshards : B.shards = 1)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
+    (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 128 * (8 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (8 * (2 * itemBound sys B)) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (8 * (2 * itemBound sys B * lenBound sys B)) ≤
+      3 * Goldilocks.order ^ 3)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesBalancedTensorPrunedSpongeJ s₀ starkModel sys (77 / 256) l f
+              (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) := by
+  intro hcap
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact soundness_verifyBatchTensorMultiArityPrunedSpongeJBL s₀ starkModel sys hcap (77 / 256) B
+    hone hplain Fp3Model.two_ne_zero hshards hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by omega) (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 8)
+    (by rw [hlb]; norm_num) (by positivity) hfslots
+    (by rw [hfri]; exact hslots) (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
+    (fun v hs => rbrSound_pcsTensorMultiJ_compact400KBBalanced sys hfri hcap v hs)
+    (roundErrJB_le_128 sys B 8 hC hZ hβ hγ) (by positivity) hadv attempt
+
+/-- **Constraints and lookup balance with one witness for
+`FriParams.ultraCompact400KBZk` (`θ = 37 / 128`, `L = 10`)**, for a system of one
+circuit with plain lookups and bounds of one shard, with per-query error
+`(3 / 4) / 2 ^ 128`, for the proof shape the Lean verifier accepts. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJBL_ultraCompact400KBZk (s₀ : D)
+    (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hone : sys.circuits.size = 1) (hplain : (sys.circuits.getD 0 default).LookupsPlain)
+    (hshards : B.shards = 1)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
+    (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 128 * (10 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 128 * (10 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (10 * (2 * itemBound sys B)) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (10 * (2 * itemBound sys B * lenBound sys B)) ≤
+      3 * Goldilocks.order ^ 3)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesBalancedTensorPrunedSpongeJ s₀ starkModel sys (37 / 128) l f
+              (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) := by
+  intro hcap
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact soundness_verifyBatchTensorMultiArityPrunedSpongeJBL s₀ starkModel sys hcap (37 / 128) B
+    hone hplain Fp3Model.two_ne_zero hshards hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by omega) (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 10)
+    (by rw [hlb]; norm_num) (by positivity) hfslots
+    (by rw [hfri]; exact hslots) (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
+    (fun v hs => rbrSound_pcsTensorMultiJ_ultraCompact400KBZk sys hfri hcap v hs)
+    (roundErrJB_le_128 sys B 10 hC hZ hβ hγ) (by positivity) hadv attempt
 
 end JohnsonLookupStark
 

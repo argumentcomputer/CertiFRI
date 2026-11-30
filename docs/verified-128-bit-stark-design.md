@@ -502,12 +502,13 @@ read the stage-2 or quotient commitments. Delivered: the generalised sum
 identity, the stage-1 ball and its size bound, both lookup-round events and
 their fraction bounds, the deterministic joint-witness core
 (`balanced_of_johnson`), the extended state function, and bad-log
-probability bounds for both Endpoint 1 profiles. Not delivered: the
-headline probability theorem. It needs copies of the sponge soundness
-wrappers that also extract the lookup events at the transcript, which in
-turn needs private helpers in `Exec/Stark/SoundnessTensorSponge.lean` made
-public. The headline additionally assumes `LookupsPlain`, `(2 : K) ≠ 0`, one
-active circuit, and `B.shards = 1`.
+probability bounds for both Endpoint 1 profiles. The headline is
+`soundness_verifyBatchTensor{,MultiArity}PrunedSpongeJBL`
+(`Exec/Stark/JohnsonLookupsSoundness.lean`), with one witness for constraint
+satisfaction and balance, and concrete instances for both Endpoint 1
+profiles. Beyond the hypotheses of the constraint-only Johnson theorems it
+assumes `sys.circuits.size = 1`, `LookupsPlain` for that circuit,
+`(2 : K) ≠ 0`, and `B.shards = 1`. It covers the batch verifier only.
 
 **G4, integer balance.** The per-entry weight plan covers senders only.
 Table receivers use a prover-chosen main-trace column as the multiplicity

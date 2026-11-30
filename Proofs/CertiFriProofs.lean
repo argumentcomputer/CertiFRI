@@ -128,6 +128,8 @@ import CertiFriProofs.Exec.MultiArity.TensorExec
 import CertiFriProofs.Exec.MultiArity.SpongeSoundness
 import CertiFriProofs.Exec.MultiArity.StarkState
 import CertiFriProofs.Exec.MultiArity.StarkSoundness
+import CertiFriProofs.Exec.Stark.SpongeGoodLogTensor
+import CertiFriProofs.Exec.Stark.SoundnessTensorSponge
 import CertiFriProofs.P3.GoldilocksExt3MultiAritySoundness
 import CertiFriProofs.Theory.Zk.PolyBlinding
 import CertiFriProofs.Theory.Zk.SaltedMerkle

@@ -597,7 +597,7 @@ private theorem fractionLE_pcs_roundT [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ 
     rw [pcsTTensor_append hs m c (hs.params.rounds + 2) (by omega) (by omega)]
     exact (pcsDoomedTensor_iff (by omega)).mp (hP h5 hck)
 
-private theorem fractionLE_sdoomedTensorL [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
+theorem fractionLE_sdoomedTensorL [Fintype K] {εpcs : ℝ} (hεpcs : 0 ≤ εpcs)
     (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := F))
     (hfslots : fslotsBound sys M.extData.d ≤ fslots)
     (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)

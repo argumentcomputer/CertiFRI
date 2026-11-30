@@ -2269,4 +2269,60 @@ info: 'CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorMulti_ultraCompact400KBZk_fu
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.rbrSound_pcsTensorMulti_ultraCompact400KBZk_full
 
+/-! ## Milestone 3: Incremental Sponge STARK Chaining (`c = 3 / 2`, Independent of `B.shards` & `maxRounds`) -/
+
+/--
+info: 'CertiFri.Exec.Stark.prob_not_goodLogSponge_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.prob_not_goodLogSponge_le
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSponge_digest32' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSponge_digest32
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSponge_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSponge_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSponge_lookups_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSponge_lookups_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSponge_compact400KBBalanced_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSponge_compact400KBBalanced_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSponge_ultraCompact400KBZk_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSponge_ultraCompact400KBZk_digest64
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSponge_lookups_digest64' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSponge_lookups_digest64
+
 end CertiFri.Audit128

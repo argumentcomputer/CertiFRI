@@ -1653,4 +1653,322 @@ theorem soundness_verifyBatchTensorMultiArityPruned_ultraCompact400KBZk_digest64
 
 end ConcreteMultiDigests
 
+/-! ## 5. Incremental Sponge Chaining (`c = 3 / 2`) Multi-Arity Tensor STARK Soundness -/
+
+section TensorMultiSponge
+
+variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
+  {fslots slots width : ℕ} (s₀ : D) (sys : System Goldilocks D)
+  (hcap : 0 < sys.fri.maxLogArity) (B : Bounds) {δ : ℝ}
+
+/-- **Unconditional pruned-MMCS incremental-sponge (`c = 3 / 2`) soundness of
+`Stark.verifyTensorMultiArity`** over `GoldilocksExt3`. -/
+theorem soundness_verifyTensorMultiArityPrunedSponge (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) (hshards : 1 ≤ B.shards) {N : ℕ} (hN : BoundsLE sys B N)
+    (hNp : N < Goldilocks.order) (htwo : sys.maxLogDegree ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            CoveredPruned B (attempt out.1) ∧
+            ViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) :=
+  soundness_verifyTensorMultiArityPrunedSponge_ud s₀ starkModel sys hcap B hδ hrate hfixed
+    hheightOk hshards hN (Fp3Model.natCast_inj_le hNp) htwo hfslots hslots hcommit hquery hwidth
+    hadv attempt
+
+/-- **Unconditional pruned-MMCS incremental-sponge (`c = 3 / 2`) soundness of
+`Stark.verifyBatchTensorMultiArity`** over `GoldilocksExt3`. Collision term
+`3 * N ^ 2 / (2 * |D|)` is completely independent of `B.shards` and `maxRounds`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (htwo : sys.maxLogDegree ≤ 32) (hfslots : fslotsBound sys 3 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) :=
+  soundness_verifyBatchTensorMultiArityPrunedSponge_ud s₀ starkModel sys hcap B hδ hrate hfixed
+    hheightOk hN (Fp3Model.natCast_inj_le hNp) htwo hfslots hslots hcommit hquery hwidth hadv
+    attempt
+
+/-- **Unconditional pruned-MMCS incremental-sponge (`c = 3 / 2`) lookup balance for
+`Stark.verifyBatchTensorMultiArity`** over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_lookups (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1)
+    (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (htwo : sys.maxLogDegree ≤ 32) (hfslots : fslotsBound sys 3 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            ¬ BatchLookupsBalancedTensorPrunedSponge starkModel sys (1 - δ) B l (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) :=
+  soundness_verifyBatchTensorMultiArityPrunedSponge_lookups_ud s₀ starkModel sys hcap B hδ hrate
+    hplain Fp3Model.two_ne_zero hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp) htwo hfslots
+    hslots hcommit hquery hwidth hadv attempt
+
+end TensorMultiSponge
+
+section ConcreteMultiSpongeDigests
+
+variable {fslots slots width : ℕ} (B : Bounds) {δ : ℝ}
+
+/-- **`BLAKE3-256` (`Digest`, `c = 3 / 2`) incremental-sponge pruned batch multi-arity tensor STARK
+soundness** over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_digest32 (s₀ : Digest)
+    (sys : System Goldilocks Digest) (hcap : 0 < sys.fri.maxLogArity) (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (htwo : sys.maxLogDegree ≤ 32) (hfslots : fslotsBound sys 3 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 256) := by
+  have h := soundness_verifyBatchTensorMultiArityPrunedSponge s₀ sys hcap B hδ hrate hfixed
+    hheightOk hN hNp htwo hfslots hslots hcommit hquery hwidth hadv attempt
+  rwa [card_digest, Nat.cast_pow, Nat.cast_ofNat] at h
+
+/-- **`BLAKE2b-512` (`Digest64`, `c = 3 / 2`) incremental-sponge pruned batch multi-arity tensor
+STARK soundness** over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_digest64 (s₀ : Digest64)
+    (sys : System Goldilocks Digest64) (hcap : 0 < sys.fri.maxLogArity) (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (htwo : sys.maxLogDegree ≤ 32) (hfslots : fslotsBound sys 3 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest64) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 512) := by
+  have h := soundness_verifyBatchTensorMultiArityPrunedSponge s₀ sys hcap B hδ hrate hfixed
+    hheightOk hN hNp htwo hfslots hslots hcommit hquery hwidth hadv attempt
+  rwa [card_digest64, Nat.cast_pow, Nat.cast_ofNat] at h
+
+/-- **`BLAKE3-256` (`Digest`, `c = 3 / 2`) incremental-sponge pruned batch multi-arity tensor STARK
+lookup balance** over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_lookups_digest32 (s₀ : Digest)
+    (sys : System Goldilocks Digest) (hcap : 0 < sys.fri.maxLogArity) (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1)
+    (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (htwo : sys.maxLogDegree ≤ 32) (hfslots : fslotsBound sys 3 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            ¬ BatchLookupsBalancedTensorPrunedSponge starkModel sys (1 - δ) B l (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 256) := by
+  have h := soundness_verifyBatchTensorMultiArityPrunedSponge_lookups s₀ sys hcap B hδ hrate hplain
+    hfixed hheightOk hN hNp htwo hfslots hslots hcommit hquery hwidth hadv attempt
+  rwa [card_digest, Nat.cast_pow, Nat.cast_ofNat] at h
+
+/-- **`BLAKE2b-512` (`Digest64`, `c = 3 / 2`) incremental-sponge pruned batch multi-arity tensor
+STARK lookup balance** over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_lookups_digest64 (s₀ : Digest64)
+    (sys : System Goldilocks Digest64) (hcap : 0 < sys.fri.maxLogArity) (hδ : 0 ≤ δ)
+    (hrate : 2 * δ + (1 / 2) ^ sys.fri.logBlowup < 1)
+    (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (htwo : sys.maxLogDegree ≤ 32) (hfslots : fslotsBound sys 3 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest64) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            ¬ BatchLookupsBalancedTensorPrunedSponge starkModel sys (1 - δ) B l (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 512) := by
+  have h := soundness_verifyBatchTensorMultiArityPrunedSponge_lookups s₀ sys hcap B hδ hrate hplain
+    hfixed hheightOk hN hNp htwo hfslots hslots hcommit hquery hwidth hadv attempt
+  rwa [card_digest64, Nat.cast_pow, Nat.cast_ofNat] at h
+
+/-- **Concrete `FriParams.compact400KBBalanced` (`c = 3 / 2` sponge, `BLAKE3-256`)** pruned batch
+multi-arity tensor STARK soundness over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_compact400KBBalanced_digest32
+    (s₀ : Digest) (sys : System Goldilocks Digest) (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hδ : 0 ≤ δ) (hrate : 2 * δ + 1 / 16 < 1) (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order) (htwo : sys.maxLogDegree ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 256) := by
+  intro hcap
+  exact soundness_verifyBatchTensorMultiArityPrunedSponge_digest32 B s₀ sys hcap hδ
+    (by rw [hfri]; simpa [FriParams.compact400KBBalanced] using (by norm_num; exact hrate :
+      2 * δ + (1 / 2 : ℝ) ^ 4 < 1))
+    hfixed hheightOk hN hNp htwo hfslots (by rw [hfri]; exact hslots)
+    (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega)
+    hwidth hadv attempt
+
+/-- **Concrete `FriParams.compact400KBBalanced` (`c = 3 / 2` sponge, `BLAKE2b-512`)** pruned batch
+multi-arity tensor STARK soundness over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_compact400KBBalanced_digest64
+    (s₀ : Digest64) (sys : System Goldilocks Digest64)
+    (hfri : sys.fri = FriParams.compact400KBBalanced) (hδ : 0 ≤ δ) (hrate : 2 * δ + 1 / 16 < 1)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
+    (hNp : N < Goldilocks.order) (htwo : sys.maxLogDegree ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest64) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 512) := by
+  intro hcap
+  exact soundness_verifyBatchTensorMultiArityPrunedSponge_digest64 B s₀ sys hcap hδ
+    (by rw [hfri]; simpa [FriParams.compact400KBBalanced] using (by norm_num; exact hrate :
+      2 * δ + (1 / 2 : ℝ) ^ 4 < 1))
+    hfixed hheightOk hN hNp htwo hfslots (by rw [hfri]; exact hslots)
+    (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega)
+    hwidth hadv attempt
+
+/-- **Concrete `FriParams.ultraCompact400KBZk` (`c = 3 / 2` sponge, `BLAKE3-256`)** pruned batch
+multi-arity tensor STARK soundness over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_ultraCompact400KBZk_digest32
+    (s₀ : Digest) (sys : System Goldilocks Digest) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hδ : 0 ≤ δ) (hrate : 2 * δ + 1 / 16 < 1) (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order) (htwo : sys.maxLogDegree ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 256) := by
+  intro hcap
+  exact soundness_verifyBatchTensorMultiArityPrunedSponge_digest32 B s₀ sys hcap hδ
+    (by rw [hfri]; simpa [FriParams.ultraCompact400KBZk] using (by norm_num; exact hrate :
+      2 * δ + (1 / 2 : ℝ) ^ 4 < 1))
+    hfixed hheightOk hN hNp htwo hfslots (by rw [hfri]; exact hslots)
+    (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega)
+    hwidth hadv attempt
+
+/-- **Concrete `FriParams.ultraCompact400KBZk` (`c = 3 / 2` sponge, `BLAKE2b-512`)** pruned batch
+multi-arity tensor STARK soundness over `GoldilocksExt3`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSponge_ultraCompact400KBZk_digest64
+    (s₀ : Digest64) (sys : System Goldilocks Digest64)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hδ : 0 ≤ δ) (hrate : 2 * δ + 1 / 16 < 1)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
+    (hNp : N < Goldilocks.order) (htwo : sys.maxLogDegree ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → BAttemptPruned Goldilocks GoldilocksExt3 Digest64) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest64 Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            BatchCoveredPruned B (attempt out.1) ∧
+            BatchViolatesTensorPrunedSponge s₀ starkModel sys (1 - δ) l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) * starkErrTensor starkModel sys B δ +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * (2 : ℝ) ^ 512) := by
+  intro hcap
+  exact soundness_verifyBatchTensorMultiArityPrunedSponge_digest64 B s₀ sys hcap hδ
+    (by rw [hfri]; simpa [FriParams.ultraCompact400KBZk] using (by norm_num; exact hrate :
+      2 * δ + (1 / 2 : ℝ) ^ 4 < 1))
+    hfixed hheightOk hN hNp htwo hfslots (by rw [hfri]; exact hslots)
+    (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega)
+    hwidth hadv attempt
+
+end ConcreteMultiSpongeDigests
+
 end CertiFri.P3.GoldilocksExt3

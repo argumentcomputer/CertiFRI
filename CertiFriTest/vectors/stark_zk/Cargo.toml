@@ -1,0 +1,22 @@
+[package]
+name = "certifri-stark-zk-vectors"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "Generator of the multi-stark v6-zk proofs that the Lean tests of the v6-zk STARK verifier read."
+
+# This package is its own workspace: it is not a member of any enclosing one.
+[workspace]
+
+# multi-stark is the crate of this repository (`multi-stark/`), whose
+# `GoldilocksBlake3V6ZkConfig` the Lean verifier `CertiFri.Stark.verifyZk` is a
+# port of. Plonky3 is the revision multi-stark builds on. `parallel` is on so
+# that the 28- and 30-bit grinding of the Endpoint 1 profiles takes seconds; the
+# grinding search still returns the least witness.
+[dependencies]
+multi-stark = { path = "../../../multi-stark", features = ["parallel"] }
+p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "3152b14a89067c83775a8076cc262ffc48a1fd7c" }
+
+[profile.release]
+debug = false

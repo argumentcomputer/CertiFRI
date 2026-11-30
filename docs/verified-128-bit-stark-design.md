@@ -229,10 +229,37 @@ What is proved (`Exec/Stark/JohnsonPinning.lean`, pins in
 - The joint-witness core across circuits and shards,
   `balanced_of_pinned_johnson`.
 
-The abstract theorem assumes that the constraint witness matches the claimed
-values at `z₀` (`SelPinned`). Discharging it needs an executable variant that
-opens the stage-1 matrices at `z₀` and the Johnson constraint events restated
-over the ball members consistent with those claims; neither is written. For
+The executable variant exists (`CertiFri/Stark/Pinned.lean`,
+`verifyBatchPinned`; see `docs/multi-circuit-johnson-balance.md` §8), and the
+link from it to `SelPinned` is proved, as a statement about the round events
+of its transcript (`Exec/Stark/PinnedLink.lean`,
+`Exec/Stark/JohnsonPinnedBatch.lean`, pins in
+`Audit128/JohnsonPinnedBatch.lean`):
+
+- The Johnson constraint events restricted to the tuples satisfying a condition
+  fixed beforehand (`ConstraintFailJW`, `AlphaFailJW`, `ZetaFailJW`), with the
+  same `α` and `ζ` errors as the unrestricted ones (`fractionLE_alphaFailJW`,
+  `fractionLE_zetaFailJW`; the unrestricted theorems are now their instances).
+- The pinned link `claimsFail_of_zetaFailJPinned`: if a shard passes its pinned
+  checks while every Johnson-ball tuple of some circuit that takes the pinned
+  values at `z₀` fails the check at `ζ`, its pinned opening claims fail. The
+  decoder of each height explains the opened values at `ζ`, `ζ·g` and `z₀`
+  alike, so the ball member the constraint argument uses takes the pinned
+  values. `z₀` off the cosets is checked by the verifier (`pinningPointOk`,
+  `pinningPointOk_model`), so it costs nothing.
+- `exists_balanced_of_verifyBatchPinned` (both arities, any challenger): if
+  `verifyBatchPinned` accepts, the pinned lookup state survived `z₀`, `β`, `γ`,
+  and in every shard the `α` and `ζ` events of the pinned constraint argument
+  did not happen and the pinned opening claims do not fail, then one tuple per
+  pair is in its Johnson ball, satisfies every constraint, takes the pinned
+  values (`SelPinned`), and the messages of the whole batch are balanced.
+
+Not proved: the probability bound. Each round event has a proved bound, but
+composing them over the sponge oracle needs the pinned transcript (one more
+challenge and one more prover message before `β`) in the interaction model of
+`Exec/Stark/SoundnessTensorSponge.lean` (`IMsg`, `chalsOf`, `ShardTranscript`,
+the state function and its round indices), the PCS `RbrSound` hypothesis at the
+shape `starkShapePinned`, and the concrete GoldilocksExt3 instance. For
 the unchanged protocol the same file proves the `L ^ P` union bound over
 selections (`fractionLE_selBetaFail`, `fractionLE_selGammaFail`,
 `balanced_of_sel_johnson`), and `Exec/Stark/JohnsonLookupsBatch.lean` lifts it

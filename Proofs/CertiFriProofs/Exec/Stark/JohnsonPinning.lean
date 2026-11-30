@@ -54,7 +54,8 @@ The state-function results are about an abstract protocol: they assume that the
 claimed values at `z₀` are absorbed before `β` and that every member of a ball
 the final witness comes from matches them (`SelPinned`). For a verifier that
 opens the stage-1 matrices at `z₀`, the latter is what the opening proof
-establishes; that refinement is not part of this file.
+establishes: `Exec/Stark/PinnedLink.lean` and `Exec/Stark/JohnsonPinnedBatch.lean`
+prove it for `verifyBatchPinned`.
 -/
 
 namespace CertiFri.Exec.Stark

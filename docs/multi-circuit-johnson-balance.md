@@ -255,21 +255,70 @@ With the shipped numbers (`L = 5`, `2^k ≤ 2^32`, `P ≤ 2^24` pairs), the `z�
 round costs `2^24 · 10 · 2^32 / 2^192 ≈ 2^-132.7`, and `β, γ` cost the
 unique-decoding errors.
 
+### The link to the executable verifier
+
+Files `Exec/Stark/PinnedLink.lean` and `Exec/Stark/JohnsonPinnedBatch.lean`,
+axioms pinned in `Audit128/JohnsonPinnedBatch.lean`.
+
+* `ConstraintFailJW`, `AlphaFailJW`, `ZetaFailJW` (`Exec/Stark/JohnsonBall.lean`):
+  the Johnson constraint events over the ball members satisfying a condition
+  `ok` fixed before `α`; `fractionLE_alphaFailJW`, `fractionLE_zetaFailJW` give
+  the errors of the unrestricted events (`L · (constraintBound − 1)/|K|`,
+  `L · zetaBound/|K|`), which are now their instances at `ok = True`. Under
+  pinning `ok` is `PinOk`: the `pre` and `main` coordinates take the pinned
+  values at `z₀`. The values are absorbed before `β`, so they are fixed
+  before `α`.
+* `starkShapePinned`, `claimShape_openingClaimsPinned`: the claim shape of
+  `openingClaimsPinned` (three points on every active main and fixed matrix).
+  `forget_starkShapePinned`: up to the number of points it is `starkShape`, so
+  the first domain, the widths and the heights do not change.
+* `claimsFail_of_zetaFailJPinned` (**the PCS link**): if a shard passes its
+  pinned checks while, for some active circuit, every Johnson-ball tuple that
+  takes the pinned values at `z₀` fails the check at `ζ`, the pinned opening
+  claims fail. When they do not fail, each height has one agreement set and one
+  decoder (`exists_decoder_of_not_claimsFail`, `decodeOnSet_eq`); the decoded
+  tuple of the circuit is in its ball, explains the opened rows at `ζ` and
+  `ζ·g`, and its `pre` and `main` columns take the claimed values at `z₀`,
+  which are the pinned values (the third row of the main and fixed matrices).
+  `z₀` off the cosets of the shard is checked by the verifier
+  (`pinningPointOk_model`), so this costs no round error.
+* `exists_balanced_of_verifyBatchPinned`: for `verifyBatchPinned` (both
+  arities, any challenger), if it accepts, `PinnedDoomed` holds at the `z₀`,
+  `β`, `γ` it draws with the values it absorbed, and in every shard the `α`
+  and `ζ` events of the pinned constraint argument did not happen and the
+  pinned opening claims do not fail (`PinnedClaimsFail`), then there is one
+  tuple per (shard, active circuit) in its Johnson ball, satisfying every
+  constraint, with `SelPinned`, whose messages over the whole batch are
+  balanced. This discharges the `SelPinned` hypothesis of
+  `balanced_of_pinned_johnson` for the executable verifier.
+
+The executable transcript matches the abstract rounds: `z₀` is squeezed after
+`batchFirstMessage` (every header, hence every stage-1 commitment, and the
+fixed commitment), the pinned values are absorbed after `z₀` and before `β`,
+in the order `SelPinned` indexes them; `PinnedDoomed` bounds each lookup round
+for every choice of the values. No protocol problem was found.
+
 ### Not proved, and what it needs
 
-* **The link from the PCS to `SelPinned`.** The abstract theorem assumes that
-  the tuple the constraint argument produces matches the claimed values at
-  `z₀`. For a verifier that opens the stage-1 matrices at `z₀` this is what
-  the Johnson-regime PCS gives when `z₀` is one of the opening points of those
-  matrices: the negation of `ClaimsFail` provides a member of the ball
-  consistent with every claim of its level, including the one at `z₀`. The
-  constraint events (`ConstraintFailJ`, `AlphaFailJ`, `ZetaFailJ`) have to be
-  restated over the members consistent with the `z₀` claims.
-* **The link from the executable verifier of §8 to the state function.** The
-  executable protocol absorbs the claimed values in the order `SelPinned`
-  indexes them (shard, active circuit, fixed columns then main columns, the
-  layout of `w1`), but no theorem yet relates `verifyBatchPinned` to
-  `PinnedDoomed`.
+* **The probability bound for the pinned verifier.** Every round event above
+  has a proved bound, but they are not yet composed over the sponge oracle.
+  That needs the pinned transcript in the interaction model of
+  `Exec/Stark/SoundnessTensorSponge.lean`: one more verifier challenge (`z₀`,
+  not absorbed back) and one more prover message (the pinned values) before
+  `β`, so every round index of `IMsg`, `chalsOf`, `tViewOf`, `pcsTTensor`,
+  `ShardTranscript` and the state function shifts by one; a pinned
+  `shard_good…` lemma tying `shardOkPinned` to the logical transcript; the
+  state function `PinnedDoomed` conjoined with the restricted constraint
+  state; and the tensor PCS `RbrSound` hypothesis at `starkShapePinned`
+  (pinning raises `kOpen` by at most one, §8). With those, the bound is
+  `N' · εmax + 3N'²/(2|D|)` with round errors: `z₀`
+  `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`; `β`, `γ` the
+  unique-decoding lookup errors; `α`, `ζ` as in the unpinned Johnson theorem;
+  the PCS rounds at the pinned shape.
+* **The concrete GoldilocksExt3 instance**, its 32-byte-digest corollary and
+  its `Bool` checks, which depend on the bound above. With `L = 5`
+  (`C(5,2) = 10`) and `|K| = p³`, the `z₀` round is below `(3/4)/2^128` when
+  `B.shards · circuits · 2^maxLogDegree ≤ 0.075 · p³ / 2^128 ≈ 2^60.2`.
 * **A per-shard factor `L` instead of `L^circuits`** needs a joint ball across
   the circuits of a shard, from a PCS statement on the lifted domain.
 

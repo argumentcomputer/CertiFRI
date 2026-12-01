@@ -40,9 +40,11 @@ use crate::p3_adapter::zk::{
 };
 
 /// Maximum concatenated leaf row payload (in bytes, excluding the 16-byte leaf
-/// salt) that the device BLAKE3 leaf kernel hashes directly in a 32 KiB chunk
-/// tree (`4094` Goldilocks columns + `2` `u64` salt words = `32 KiB`).
-pub(crate) const MAX_DEVICE_LEAF_ROW_BYTES_ZK: usize = 32 * 1024 - ZK_LEAF_SALT_BYTES;
+/// salt) that the device BLAKE3 leaf kernel hashes directly through its
+/// streaming CV stack (`131_070` Goldilocks columns + `2` `u64` salt words =
+/// `1 MiB`).
+pub(crate) const MAX_DEVICE_LEAF_ROW_BYTES_ZK: usize =
+    super::mmcs::MAX_DEVICE_LEAF_ROW_BYTES - ZK_LEAF_SALT_BYTES;
 
 /// Returns heights whose concatenated leaf payload exceeds
 /// [`MAX_DEVICE_LEAF_ROW_BYTES_ZK`] and therefore must be salted and hashed on
@@ -1699,16 +1701,16 @@ mod tests {
     #[test]
     fn wide_height_groups_zk_leave_room_for_leaf_salt() {
         let d = |width, height| Dimensions { width, height };
-        // 4094 Goldilocks columns + 16-byte leaf salt = exactly 32 KiB.
-        assert!(host_hashed_heights_zk([d(4094, 8)]).is_empty());
+        // 131_070 Goldilocks columns + 16-byte leaf salt = exactly 1 MiB.
+        assert!(host_hashed_heights_zk([d(131_070, 8)]).is_empty());
         assert_eq!(
-            host_hashed_heights_zk([d(4095, 8)])
+            host_hashed_heights_zk([d(131_071, 8)])
                 .into_iter()
                 .collect::<Vec<_>>(),
             vec![8]
         );
         assert_eq!(
-            host_hashed_heights_zk([d(3000, 16), d(1095, 16), d(10, 4)])
+            host_hashed_heights_zk([d(80_000, 16), d(51_071, 16), d(10, 4)])
                 .into_iter()
                 .collect::<Vec<_>>(),
             vec![16]

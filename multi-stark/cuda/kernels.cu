@@ -39,6 +39,7 @@ using namespace multi_stark_cuda;
 constexpr unsigned int THREADS = 256;
 constexpr unsigned int MAX_BLOCKS = 65535;
 constexpr size_t BLAKE3_CHUNK_BYTES = 1024;
+constexpr size_t MAX_DEVICE_LEAF_ROW_BYTES = size_t(1024) * 1024;
 constexpr uint32_t BLAKE3_CHUNK_START = 1U << 0;
 constexpr uint32_t BLAKE3_CHUNK_END = 1U << 1;
 constexpr uint32_t BLAKE3_PARENT = 1U << 2;
@@ -256,10 +257,20 @@ __device__ __forceinline__ void blake3_chunk(
                 ? ((length - block_offset) < 64 ? length - block_offset : 64)
                 : 0;
         uint32_t block[16];
+        if (block_length == 64 &&
+            (reinterpret_cast<uintptr_t>(bytes + block_offset) & 3U) == 0) {
+            const uint32_t* words =
+                reinterpret_cast<const uint32_t*>(bytes + block_offset);
 #pragma unroll
-        for (unsigned int word = 0; word < 16; ++word) {
-            block[word] = load_u32_le(bytes + block_offset, block_length,
-                                      static_cast<size_t>(word) * 4);
+            for (unsigned int word = 0; word < 16; ++word) {
+                block[word] = words[word];
+            }
+        } else {
+#pragma unroll
+            for (unsigned int word = 0; word < 16; ++word) {
+                block[word] = load_u32_le(bytes + block_offset, block_length,
+                                          static_cast<size_t>(word) * 4);
+            }
         }
         uint32_t flags = domain_flags | (block_index == 0 ? BLAKE3_CHUNK_START : 0U);
         const bool last = block_index + 1 == blocks;
@@ -2240,10 +2251,45 @@ __global__ void goldilocks_ops_kernel(uint64_t* sums, uint64_t* differences,
     }
 }
 
-// A single-chunk message has no chunk tree to reduce. Assigning one thread
-// per row keeps every lane doing useful compression instead of leaving 31
-// lanes idle in the warp-per-row kernel, with the same chunk primitive and
-// little-endian digest encoding.
+__device__ __forceinline__ void blake3_store_digest(uint8_t* digest,
+                                                    const uint32_t output[8]) {
+#pragma unroll
+    for (unsigned int word = 0; word < 8; ++word) {
+        const uint32_t value = output[word];
+        digest[word * 4] = static_cast<uint8_t>(value);
+        digest[word * 4 + 1] = static_cast<uint8_t>(value >> 8);
+        digest[word * 4 + 2] = static_cast<uint8_t>(value >> 16);
+        digest[word * 4 + 3] = static_cast<uint8_t>(value >> 24);
+    }
+}
+
+template <unsigned int GROUP_SIZE>
+__device__ __forceinline__ void blake3_reduce_wave_subwarp(
+    uint32_t cv[8], unsigned int sub_lane, size_t valid, bool is_only_wave,
+    Blake3DomainMode domain) {
+    size_t count = valid;
+#pragma unroll
+    for (unsigned int step = 1; step < GROUP_SIZE; step <<= 1) {
+        uint32_t right[8];
+#pragma unroll
+        for (unsigned int word = 0; word < 8; ++word) {
+            right[word] = __shfl_down_sync(0xffffffffU, cv[word], step, GROUP_SIZE);
+        }
+        if (count > 1) {
+            const bool final_root = is_only_wave && count == 2;
+            if ((sub_lane & ((step << 1) - 1)) == 0) {
+                const size_t idx = sub_lane / step;
+                if (idx + 1 < count) {
+                    blake3_parent(cv, right, final_root, cv, domain);
+                }
+            }
+            count = (count + 1) >> 1;
+        }
+    }
+}
+
+// Single-chunk rows (<= 1 KiB): one thread per row keeps every lane busy
+// with zero warp shuffles or shared memory.
 __global__ void blake3_hash_short_rows_kernel(uint8_t* digests,
                                               const uint8_t* messages,
                                               size_t message_bytes,
@@ -2255,95 +2301,121 @@ __global__ void blake3_hash_short_rows_kernel(uint8_t* digests,
         uint32_t output[8];
         blake3_chunk(messages + index * message_bytes, message_bytes, 0, true,
                      output, domain);
-        uint8_t* digest = digests + index * 32;
-#pragma unroll
-        for (unsigned int word = 0; word < 8; ++word) {
-            const uint32_t value = output[word];
-            digest[word * 4] = static_cast<uint8_t>(value);
-            digest[word * 4 + 1] = static_cast<uint8_t>(value >> 8);
-            digest[word * 4 + 2] = static_cast<uint8_t>(value >> 16);
-            digest[word * 4 + 3] = static_cast<uint8_t>(value >> 24);
+        blake3_store_digest(digests + index * 32, output);
+    }
+}
+
+// Sub-warp rows (2..16 chunks): GROUP_SIZE lanes cooperate per row using
+// warp shuffles only (0 shared memory), avoiding 87.5-93.75% idle lanes on
+// 2-4 chunk rows.
+template <unsigned int GROUP_SIZE>
+__global__ void blake3_hash_rows_subwarp_t(uint8_t* digests,
+                                           const uint8_t* messages,
+                                           size_t message_bytes,
+                                           size_t message_count,
+                                           Blake3DomainMode domain) {
+    constexpr unsigned int GROUPS_PER_WARP = 32U / GROUP_SIZE;
+    const unsigned int sub_lane = threadIdx.x & (GROUP_SIZE - 1U);
+    const size_t group_index =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / GROUP_SIZE;
+    const size_t group_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) / GROUP_SIZE;
+    const size_t total_groups =
+        ((message_count + GROUPS_PER_WARP - 1) / GROUPS_PER_WARP) * GROUPS_PER_WARP;
+    const size_t chunks =
+        message_bytes == 0 ? 1 : (message_bytes + BLAKE3_CHUNK_BYTES - 1) / BLAKE3_CHUNK_BYTES;
+
+    for (size_t row = group_index; row < total_groups; row += group_stride) {
+        const bool row_valid = row < message_count;
+        uint32_t cv[8] = {};
+        if (row_valid && sub_lane < chunks) {
+            const uint8_t* message = messages + row * message_bytes;
+            const size_t chunk_offset = static_cast<size_t>(sub_lane) * BLAKE3_CHUNK_BYTES;
+            const size_t chunk_length =
+                chunk_offset < message_bytes
+                    ? ((message_bytes - chunk_offset) < BLAKE3_CHUNK_BYTES
+                           ? message_bytes - chunk_offset
+                           : BLAKE3_CHUNK_BYTES)
+                    : 0;
+            blake3_chunk(message + chunk_offset, chunk_length, sub_lane,
+                         chunks == 1, cv, domain);
+        }
+        blake3_reduce_wave_subwarp<GROUP_SIZE>(cv, sub_lane, chunks, true, domain);
+        if (row_valid && sub_lane == 0) {
+            blake3_store_digest(digests + row * 32, cv);
         }
     }
 }
 
-// One warp owns one message. Chunk compression is distributed across lanes;
-// lane zero then reduces the (at most 32) chunk chaining values into the root.
-// This matches the BLAKE3 tree shape while exposing parallelism within wide
-// Merkle leaves instead of assigning a long row to one scalar CUDA thread.
-__global__ void blake3_hash_rows_kernel(uint8_t* digests,
-                                        const uint8_t* messages,
-                                        size_t message_bytes,
-                                        size_t message_count,
-                                        Blake3DomainMode domain) {
-    __shared__ uint32_t chunk_values[THREADS / 32][32][8];
+// Wide rows (17..1024 chunks, up to 1 MiB): one warp per row streams waves of
+// 32 chunks into a 6-deep BLAKE3 CV stack (1.5 KiB SMEM/block, zero local
+// memory spill).
+__global__ void blake3_hash_rows_wide_kernel(uint8_t* digests,
+                                             const uint8_t* messages,
+                                             size_t message_bytes,
+                                             size_t message_count,
+                                             Blake3DomainMode domain) {
+    __shared__ uint32_t wave_stack[THREADS / 32][6][8];
     const unsigned int lane = threadIdx.x & 31U;
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const size_t warp_index =
         static_cast<size_t>(blockIdx.x) * (blockDim.x / 32) + warp_in_block;
     const size_t warp_stride =
         static_cast<size_t>(gridDim.x) * (blockDim.x / 32);
+    const size_t chunks =
+        message_bytes == 0 ? 1 : (message_bytes + BLAKE3_CHUNK_BYTES - 1) / BLAKE3_CHUNK_BYTES;
+    const size_t num_waves = (chunks + 31) / 32;
 
-    for (size_t message_index = warp_index; message_index < message_count;
-         message_index += warp_stride) {
-        const uint8_t* message = messages + message_index * message_bytes;
-        const size_t chunks = message_bytes == 0 ? 1 : (message_bytes + 1023) / 1024;
-        if (lane < chunks) {
-            const size_t chunk_offset = static_cast<size_t>(lane) * 1024;
-            const size_t chunk_length =
-                chunk_offset < message_bytes
-                    ? ((message_bytes - chunk_offset) < 1024
-                           ? message_bytes - chunk_offset
-                           : 1024)
-                    : 0;
-            uint32_t chunk_output[8];
-            blake3_chunk(message + chunk_offset, chunk_length, lane,
-                         chunks == 1, chunk_output, domain);
-#pragma unroll
-            for (unsigned int word = 0; word < 8; ++word) {
-                chunk_values[warp_in_block][lane][word] = chunk_output[word];
+    for (size_t row = warp_index; row < message_count; row += warp_stride) {
+        const uint8_t* message = messages + row * message_bytes;
+        unsigned int stack_top = 0;
+        for (size_t wave = 0; wave < num_waves; ++wave) {
+            const size_t base = wave * 32;
+            const size_t valid = (chunks - base < 32) ? (chunks - base) : 32;
+            const bool is_only_wave = num_waves == 1;
+            const bool is_last_wave = wave + 1 == num_waves;
+            uint32_t cv[8] = {};
+            if (lane < valid) {
+                const size_t chunk_idx = base + lane;
+                const size_t chunk_offset = chunk_idx * BLAKE3_CHUNK_BYTES;
+                const size_t chunk_length =
+                    chunk_offset < message_bytes
+                        ? ((message_bytes - chunk_offset) < BLAKE3_CHUNK_BYTES
+                               ? message_bytes - chunk_offset
+                               : BLAKE3_CHUNK_BYTES)
+                        : 0;
+                blake3_chunk(message + chunk_offset, chunk_length, chunk_idx,
+                             chunks == 1, cv, domain);
             }
-        }
-        __syncwarp();
-
-        if (lane == 0) {
-            size_t count = chunks;
-            while (count > 1) {
-                const bool root_level = count == 2;
-                size_t next_count = 0;
-                for (size_t index = 0; index + 1 < count; index += 2) {
-                    uint32_t parent[8];
-                    blake3_parent(chunk_values[warp_in_block][index],
-                                  chunk_values[warp_in_block][index + 1],
-                                  root_level, parent, domain);
+            blake3_reduce_wave_subwarp<32>(cv, lane, valid, is_only_wave, domain);
+            if (lane == 0) {
+                if (is_only_wave) {
+                    blake3_store_digest(digests + row * 32, cv);
+                } else if (!is_last_wave) {
+                    size_t total_waves = wave + 1;
+                    while ((total_waves & 1U) == 0) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
+                        total_waves >>= 1;
+                    }
 #pragma unroll
                     for (unsigned int word = 0; word < 8; ++word) {
-                        chunk_values[warp_in_block][next_count][word] = parent[word];
+                        wave_stack[warp_in_block][stack_top][word] = cv[word];
                     }
-                    ++next_count;
-                }
-                if ((count & 1U) != 0) {
-#pragma unroll
-                    for (unsigned int word = 0; word < 8; ++word) {
-                        chunk_values[warp_in_block][next_count][word] =
-                            chunk_values[warp_in_block][count - 1][word];
+                    ++stack_top;
+                } else {
+                    while (stack_top > 1) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
                     }
-                    ++next_count;
+                    blake3_parent(wave_stack[warp_in_block][0], cv, true, cv,
+                                  domain);
+                    blake3_store_digest(digests + row * 32, cv);
                 }
-                count = next_count;
-            }
-
-            uint8_t* digest = digests + message_index * 32;
-#pragma unroll
-            for (unsigned int word = 0; word < 8; ++word) {
-                const uint32_t value = chunk_values[warp_in_block][0][word];
-                digest[word * 4] = static_cast<uint8_t>(value);
-                digest[word * 4 + 1] = static_cast<uint8_t>(value >> 8);
-                digest[word * 4 + 2] = static_cast<uint8_t>(value >> 16);
-                digest[word * 4 + 3] = static_cast<uint8_t>(value >> 24);
             }
         }
-        __syncwarp();
     }
 }
 
@@ -2363,6 +2435,16 @@ __global__ void blake3_hash_digest_pairs_kernel(
     }
 }
 
+unsigned int blocks_for_groups(size_t message_count, unsigned int group_size) {
+    if (message_count == 0) {
+        return 0;
+    }
+    const unsigned int groups_per_block = THREADS / group_size;
+    const size_t required =
+        (message_count + groups_per_block - 1) / groups_per_block;
+    return static_cast<unsigned int>(required < MAX_BLOCKS ? required : MAX_BLOCKS);
+}
+
 cudaError_t launch_blake3_rows(
     uint8_t* digests, const uint8_t* messages, size_t message_bytes,
     size_t message_count,
@@ -2373,13 +2455,29 @@ cudaError_t launch_blake3_rows(
             digests, messages, message_bytes, message_count, domain);
         return cudaGetLastError();
     }
-    constexpr unsigned int WARPS_PER_BLOCK = THREADS / 32;
-    const size_t required =
-        (message_count + WARPS_PER_BLOCK - 1) / WARPS_PER_BLOCK;
-    const unsigned int blocks = static_cast<unsigned int>(
-        required < MAX_BLOCKS ? required : MAX_BLOCKS);
-    blake3_hash_rows_kernel<<<blocks, THREADS, 0, cudaStreamPerThread>>>(
-        digests, messages, message_bytes, message_count, domain);
+    const size_t chunks =
+        (message_bytes + BLAKE3_CHUNK_BYTES - 1) / BLAKE3_CHUNK_BYTES;
+    if (chunks <= 2) {
+        blake3_hash_rows_subwarp_t<2><<<blocks_for_groups(message_count, 2), THREADS, 0,
+                                        cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else if (chunks <= 4) {
+        blake3_hash_rows_subwarp_t<4><<<blocks_for_groups(message_count, 4), THREADS, 0,
+                                        cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else if (chunks <= 8) {
+        blake3_hash_rows_subwarp_t<8><<<blocks_for_groups(message_count, 8), THREADS, 0,
+                                        cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else if (chunks <= 16) {
+        blake3_hash_rows_subwarp_t<16><<<blocks_for_groups(message_count, 16), THREADS, 0,
+                                         cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else {
+        blake3_hash_rows_wide_kernel<<<blocks_for_groups(message_count, 32), THREADS, 0,
+                                       cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    }
     return cudaGetLastError();
 }
 
@@ -2392,49 +2490,418 @@ cudaError_t launch_blake3_digest_pairs(
     return cudaGetLastError();
 }
 
-__global__ void gather_resident_lde_group(
-    uint64_t* output, const uint64_t* const* columns, const size_t* strides,
-    size_t row_start, size_t rows, size_t width) {
-    const size_t count = rows * width;
-    const size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         index < count; index += grid_stride) {
-        const size_t column = index % width;
-        const size_t row = row_start + index / width;
-        output[index] = columns[column][row * strides[column]];
+// Per-matrix descriptor for direct-read BLAKE3 leaf hashing (eliminates both
+// per-column pointer tables and intermediate `combined_rows` staging copies).
+struct LeafMatrixDesc {
+    const uint64_t* values;
+    uint32_t width;
+    uint32_t col_prefix;
+};
+
+constexpr size_t INLINE_LEAF_MATRICES = 64;
+
+struct InlineLeafMatrixTable {
+    LeafMatrixDesc descs[INLINE_LEAF_MATRICES];
+    uint32_t count;
+};
+
+struct InlineDescSource {
+    InlineLeafMatrixTable table;
+    __device__ __forceinline__ const LeafMatrixDesc* ptr() const {
+        return table.descs;
+    }
+    __device__ __forceinline__ uint32_t len() const { return table.count; }
+};
+
+struct PtrDescSource {
+    const LeafMatrixDesc* descs;
+    uint32_t count;
+    __device__ __forceinline__ const LeafMatrixDesc* ptr() const {
+        return descs;
+    }
+    __device__ __forceinline__ uint32_t len() const { return count; }
+};
+
+__device__ __forceinline__ void blake3_chunk_lde(
+    const LeafMatrixDesc* descs, uint32_t matrix_count, size_t total_width,
+    size_t output_stride, size_t height, size_t row, size_t chunk_idx,
+    bool root, bool salted, Blake3SaltSeed seed, uint32_t output[8],
+    Blake3DomainMode domain) {
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const size_t w_start = chunk_idx * CHUNK_WORDS;
+    const size_t w_end =
+        (w_start + CHUNK_WORDS < output_stride) ? (w_start + CHUNK_WORDS) : output_stride;
+    const size_t chunk_words = w_end - w_start;
+    const size_t blocks = (chunk_words + 7) / 8;
+
+    uint32_t m = matrix_count;
+    const uint64_t* cur_row = nullptr;
+    uint32_t cur_width = 0;
+    uint32_t local_col = 0;
+    if (w_start < total_width) {
+        uint32_t lo = 0;
+        uint32_t hi = matrix_count;
+        while (lo + 1 < hi) {
+            const uint32_t mid = lo + ((hi - lo) >> 1);
+            if (descs[mid].col_prefix <= w_start) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        m = lo;
+        cur_width = descs[m].width;
+        cur_row = descs[m].values + row * static_cast<size_t>(cur_width);
+        local_col = static_cast<uint32_t>(w_start - descs[m].col_prefix);
+    }
+
+    uint64_t salt[2] = {0, 0};
+    if (salted && w_end > total_width) {
+        blake3_derive_leaf_salt(seed.words, static_cast<uint64_t>(height),
+                                static_cast<uint64_t>(row), salt);
+    }
+
+    uint32_t chaining_value[8];
+    const uint32_t domain_flags = blake3_domain_flags(domain);
+    const uint32_t* init_cv = blake3_leaf_cv(domain);
+#pragma unroll
+    for (unsigned int i = 0; i < 8; ++i) {
+        chaining_value[i] = init_cv[i];
+    }
+
+    for (size_t block_index = 0; block_index < blocks; ++block_index) {
+        const size_t w_base = w_start + block_index * 8;
+        const size_t block_words = (w_end - w_base < 8) ? (w_end - w_base) : 8;
+        uint32_t block[16];
+        if (m < matrix_count && block_words == 8 && local_col + 8 <= cur_width) {
+            const uint64_t* ptr = cur_row + local_col;
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                const uint64_t v = ptr[i];
+                block[2 * i] = static_cast<uint32_t>(v);
+                block[2 * i + 1] = static_cast<uint32_t>(v >> 32);
+            }
+            local_col += 8;
+            if (local_col == cur_width) {
+                ++m;
+                if (m < matrix_count) {
+                    cur_width = descs[m].width;
+                    cur_row = descs[m].values + row * static_cast<size_t>(cur_width);
+                    local_col = 0;
+                }
+            }
+        } else {
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                uint64_t v = 0;
+                if (i < block_words) {
+                    const size_t w = w_base + i;
+                    if (m < matrix_count) {
+                        v = cur_row[local_col++];
+                        if (local_col == cur_width) {
+                            ++m;
+                            if (m < matrix_count) {
+                                cur_width = descs[m].width;
+                                cur_row = descs[m].values + row * static_cast<size_t>(cur_width);
+                                local_col = 0;
+                            }
+                        }
+                    } else {
+                        v = salt[w - total_width];
+                    }
+                }
+                block[2 * i] = static_cast<uint32_t>(v);
+                block[2 * i + 1] = static_cast<uint32_t>(v >> 32);
+            }
+        }
+        uint32_t flags = domain_flags | (block_index == 0 ? BLAKE3_CHUNK_START : 0U);
+        const bool last = block_index + 1 == blocks;
+        if (last) {
+            flags |= BLAKE3_CHUNK_END;
+            if (root) {
+                flags |= BLAKE3_ROOT;
+            }
+        }
+        uint32_t compressed[16];
+        blake3_compress(chaining_value, block, static_cast<uint64_t>(chunk_idx),
+                        static_cast<uint32_t>(block_words * sizeof(uint64_t)),
+                        flags, compressed);
+        if (last) {
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                output[i] = compressed[i];
+            }
+        } else {
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                chaining_value[i] = compressed[i];
+            }
+        }
     }
 }
 
-__global__ void gather_resident_lde_group_strided(
-    uint64_t* output, const uint64_t* const* columns, const size_t* strides,
-    size_t row_start, size_t rows, size_t width, size_t output_stride) {
-    const size_t count = rows * width;
+template <typename DescSource>
+__global__ void blake3_hash_lde_short_t(uint8_t* digests, DescSource source,
+                                        size_t total_width,
+                                        size_t output_stride, size_t height,
+                                        bool salted, Blake3SaltSeed seed,
+                                        Blake3DomainMode domain) {
+    const LeafMatrixDesc* descs = source.ptr();
+    const uint32_t matrix_count = source.len();
     const size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         index < count; index += grid_stride) {
-        const size_t column = index % width;
-        const size_t local_row = index / width;
-        const size_t row = row_start + local_row;
-        output[local_row * output_stride + column] =
-            columns[column][row * strides[column]];
+    for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         row < height; row += grid_stride) {
+        uint32_t output[8];
+        blake3_chunk_lde(descs, matrix_count, total_width, output_stride, height,
+                         row, 0, true, salted, seed, output, domain);
+        blake3_store_digest(digests + row * 32, output);
     }
 }
 
-__global__ void fill_leaf_salts_kernel(
-    uint64_t* output, size_t output_stride, size_t salt_col_offset,
-    uint64_t height, size_t row_start, size_t rows, Blake3SaltSeed seed) {
-    const size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t local_row =
-             static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         local_row < rows; local_row += grid_stride) {
-        uint64_t salt[2];
-        blake3_derive_leaf_salt(seed.words, height,
-                                static_cast<uint64_t>(row_start + local_row),
-                                salt);
-        uint64_t* dst = output + local_row * output_stride + salt_col_offset;
-        dst[0] = salt[0];
-        dst[1] = salt[1];
+template <typename DescSource, unsigned int GROUP_SIZE>
+__global__ void blake3_hash_lde_subwarp_t(uint8_t* digests, DescSource source,
+                                          size_t total_width,
+                                          size_t output_stride, size_t height,
+                                          bool salted, Blake3SaltSeed seed,
+                                          Blake3DomainMode domain) {
+    constexpr unsigned int GROUPS_PER_WARP = 32U / GROUP_SIZE;
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const LeafMatrixDesc* descs = source.ptr();
+    const uint32_t matrix_count = source.len();
+    const unsigned int sub_lane = threadIdx.x & (GROUP_SIZE - 1U);
+    const size_t group_index =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / GROUP_SIZE;
+    const size_t group_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) / GROUP_SIZE;
+    const size_t total_groups =
+        ((height + GROUPS_PER_WARP - 1) / GROUPS_PER_WARP) * GROUPS_PER_WARP;
+    const size_t chunks = (output_stride + CHUNK_WORDS - 1) / CHUNK_WORDS;
+
+    for (size_t row = group_index; row < total_groups; row += group_stride) {
+        const bool row_valid = row < height;
+        uint32_t cv[8] = {};
+        if (row_valid && sub_lane < chunks) {
+            blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
+                             height, row, sub_lane, chunks == 1, salted, seed,
+                             cv, domain);
+        }
+        blake3_reduce_wave_subwarp<GROUP_SIZE>(cv, sub_lane, chunks, true, domain);
+        if (row_valid && sub_lane == 0) {
+            blake3_store_digest(digests + row * 32, cv);
+        }
     }
+}
+
+template <typename DescSource>
+__global__ void blake3_hash_lde_wide_t(uint8_t* digests, DescSource source,
+                                       size_t total_width,
+                                       size_t output_stride, size_t height,
+                                       bool salted, Blake3SaltSeed seed,
+                                       Blake3DomainMode domain) {
+    __shared__ uint32_t wave_stack[THREADS / 32][6][8];
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const LeafMatrixDesc* descs = source.ptr();
+    const uint32_t matrix_count = source.len();
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int warp_in_block = threadIdx.x >> 5;
+    const size_t warp_index =
+        static_cast<size_t>(blockIdx.x) * (blockDim.x / 32) + warp_in_block;
+    const size_t warp_stride =
+        static_cast<size_t>(gridDim.x) * (blockDim.x / 32);
+    const size_t chunks = (output_stride + CHUNK_WORDS - 1) / CHUNK_WORDS;
+    const size_t num_waves = (chunks + 31) / 32;
+
+    for (size_t row = warp_index; row < height; row += warp_stride) {
+        unsigned int stack_top = 0;
+        for (size_t wave = 0; wave < num_waves; ++wave) {
+            const size_t base = wave * 32;
+            const size_t valid = (chunks - base < 32) ? (chunks - base) : 32;
+            const bool is_only_wave = num_waves == 1;
+            const bool is_last_wave = wave + 1 == num_waves;
+            uint32_t cv[8] = {};
+            if (lane < valid) {
+                blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
+                                 height, row, base + lane, chunks == 1, salted,
+                                 seed, cv, domain);
+            }
+            blake3_reduce_wave_subwarp<32>(cv, lane, valid, is_only_wave, domain);
+            if (lane == 0) {
+                if (is_only_wave) {
+                    blake3_store_digest(digests + row * 32, cv);
+                } else if (!is_last_wave) {
+                    size_t total_waves = wave + 1;
+                    while ((total_waves & 1U) == 0) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
+                        total_waves >>= 1;
+                    }
+#pragma unroll
+                    for (unsigned int word = 0; word < 8; ++word) {
+                        wave_stack[warp_in_block][stack_top][word] = cv[word];
+                    }
+                    ++stack_top;
+                } else {
+                    while (stack_top > 1) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
+                    }
+                    blake3_parent(wave_stack[warp_in_block][0], cv, true, cv,
+                                  domain);
+                    blake3_store_digest(digests + row * 32, cv);
+                }
+            }
+        }
+    }
+}
+
+template <typename DescSource>
+cudaError_t launch_blake3_lde_source(uint8_t* digests, DescSource source,
+                                     size_t total_width, size_t output_stride,
+                                     size_t height, bool salted,
+                                     Blake3SaltSeed seed,
+                                     Blake3DomainMode domain) {
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const size_t chunks = (output_stride + CHUNK_WORDS - 1) / CHUNK_WORDS;
+    if (chunks <= 1) {
+        blake3_hash_lde_short_t<DescSource><<<blocks_for(height), THREADS, 0,
+                                              cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 2) {
+        blake3_hash_lde_subwarp_t<DescSource, 2><<<blocks_for_groups(height, 2),
+                                                   THREADS, 0,
+                                                   cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 4) {
+        blake3_hash_lde_subwarp_t<DescSource, 4><<<blocks_for_groups(height, 4),
+                                                   THREADS, 0,
+                                                   cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 8) {
+        blake3_hash_lde_subwarp_t<DescSource, 8><<<blocks_for_groups(height, 8),
+                                                   THREADS, 0,
+                                                   cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 16) {
+        blake3_hash_lde_subwarp_t<DescSource, 16><<<blocks_for_groups(height, 16),
+                                                    THREADS, 0,
+                                                    cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else {
+        blake3_hash_lde_wide_t<DescSource><<<blocks_for_groups(height, 32),
+                                             THREADS, 0, cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    }
+    return cudaGetLastError();
+}
+
+constexpr size_t LEAF_DESC_RING_SLOTS = 8;
+
+struct LeafDescRingSlot {
+    LeafMatrixDesc* pinned = nullptr;
+    size_t capacity = 0;
+    cudaEvent_t copy_done = nullptr;
+    bool busy = false;
+};
+
+struct LeafDescRing {
+    LeafDescRingSlot slots[LEAF_DESC_RING_SLOTS];
+    size_t next = 0;
+};
+
+LeafDescRing leaf_desc_rings[MAX_CUDA_DEVICES];
+pthread_mutex_t leaf_desc_ring_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+cudaError_t launch_blake3_lde_descs(uint8_t* digests,
+                                    const LeafMatrixDesc* host_descs,
+                                    size_t matrix_count, size_t total_width,
+                                    size_t output_stride, size_t height,
+                                    bool salted, Blake3SaltSeed seed,
+                                    Blake3DomainMode domain) {
+    if (matrix_count == 0) {
+        return cudaErrorInvalidValue;
+    }
+    if (matrix_count <= INLINE_LEAF_MATRICES) {
+        InlineDescSource source{};
+        source.table.count = static_cast<uint32_t>(matrix_count);
+        for (size_t i = 0; i < matrix_count; ++i) {
+            source.table.descs[i] = host_descs[i];
+        }
+        return launch_blake3_lde_source(digests, source, total_width,
+                                        output_stride, height, salted, seed,
+                                        domain);
+    }
+    if (matrix_count > UINT32_MAX) {
+        return cudaErrorInvalidValue;
+    }
+
+    const int dev = current_device_index();
+    const size_t desc_bytes = matrix_count * sizeof(LeafMatrixDesc);
+    LeafMatrixDesc* device_descs = nullptr;
+
+    pthread_mutex_lock(&leaf_desc_ring_mutex);
+    LeafDescRing& ring = leaf_desc_rings[dev];
+    LeafDescRingSlot& slot = ring.slots[ring.next++ % LEAF_DESC_RING_SLOTS];
+    cudaError_t status = cudaSuccess;
+    if (slot.busy && slot.copy_done != nullptr) {
+        status = cudaEventSynchronize(slot.copy_done);
+        slot.busy = false;
+    }
+    if (status == cudaSuccess && slot.capacity < matrix_count) {
+        const size_t new_cap = matrix_count > 256 ? matrix_count : 256;
+        if (slot.pinned != nullptr) {
+            status = cudaFreeHost(slot.pinned);
+            if (status == cudaSuccess) {
+                slot.pinned = nullptr;
+                slot.capacity = 0;
+            }
+        }
+        if (status == cudaSuccess) {
+            status = cudaMallocHost(reinterpret_cast<void**>(&slot.pinned),
+                                    new_cap * sizeof(LeafMatrixDesc));
+            if (status == cudaSuccess) {
+                slot.capacity = new_cap;
+            }
+        }
+    }
+    if (status == cudaSuccess && slot.copy_done == nullptr) {
+        status = cudaEventCreateWithFlags(&slot.copy_done,
+                                          cudaEventDisableTiming);
+    }
+    if (status == cudaSuccess) {
+        std::memcpy(slot.pinned, host_descs, desc_bytes);
+        status = cudaMalloc(reinterpret_cast<void**>(&device_descs), desc_bytes);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(device_descs, slot.pinned, desc_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaEventRecord(slot.copy_done, cudaStreamPerThread);
+        slot.busy = (status == cudaSuccess);
+    }
+    pthread_mutex_unlock(&leaf_desc_ring_mutex);
+
+    if (status == cudaSuccess) {
+        PtrDescSource source{device_descs, static_cast<uint32_t>(matrix_count)};
+        status = launch_blake3_lde_source(digests, source, total_width,
+                                          output_stride, height, salted, seed,
+                                          domain);
+    }
+    if (device_descs != nullptr) {
+        const cudaError_t free_status = cudaFree(device_descs);
+        if (status == cudaSuccess) {
+            status = free_status;
+        }
+    }
+    return status;
 }
 
 cudaError_t hash_resident_lde_group(
@@ -2443,18 +2910,20 @@ cudaError_t hash_resident_lde_group(
     const uint8_t* salt_seed = nullptr) {
     const bool salted = salt_seed != nullptr;
     const size_t salt_words = salted ? 2 : 0;
-    const size_t max_words = (32 * 1024) / sizeof(uint64_t) - salt_words;
+    const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
     size_t total_width = 0;
+    size_t matrix_count = 0;
     for (size_t index = 0; index < handle_count; ++index) {
         const ResidentLde* lde = static_cast<const ResidentLde*>(handles[index]);
-        if (lde != nullptr && lde->height == height) {
+        if (lde != nullptr && lde->height == height && lde->width != 0) {
             if (lde->width > SIZE_MAX - total_width) {
                 return cudaErrorInvalidValue;
             }
             total_width += lde->width;
+            ++matrix_count;
         }
     }
-    if (total_width == 0 || total_width > max_words) {
+    if (total_width == 0 || total_width > max_words || matrix_count == 0) {
         return cudaErrorInvalidValue;
     }
     const size_t output_stride = total_width + salt_words;
@@ -2462,91 +2931,32 @@ cudaError_t hash_resident_lde_group(
         return cudaErrorInvalidValue;
     }
 
-    constexpr size_t ROW_STAGING_BYTES = size_t(32) << 20;
-    const size_t row_bytes = output_stride * sizeof(uint64_t);
-    const size_t rows_per_chunk =
-        (ROW_STAGING_BYTES / row_bytes) > 0 ? (ROW_STAGING_BYTES / row_bytes) : 1;
     const Blake3SaltSeed seed_words =
         salted ? load_salt_seed_host(salt_seed) : Blake3SaltSeed{};
-    const uint64_t** host_columns =
-        new (std::nothrow) const uint64_t*[total_width];
-    size_t* host_strides = new (std::nothrow) size_t[total_width];
-    if (host_columns == nullptr || host_strides == nullptr) {
-        delete[] host_columns;
-        delete[] host_strides;
-        return cudaErrorMemoryAllocation;
+    LeafMatrixDesc inline_buf[INLINE_LEAF_MATRICES];
+    LeafMatrixDesc* heap_buf = nullptr;
+    LeafMatrixDesc* descs = inline_buf;
+    if (matrix_count > INLINE_LEAF_MATRICES) {
+        heap_buf = new (std::nothrow) LeafMatrixDesc[matrix_count];
+        if (heap_buf == nullptr) {
+            return cudaErrorMemoryAllocation;
+        }
+        descs = heap_buf;
     }
-    size_t column_offset = 0;
+    size_t out_idx = 0;
+    uint32_t prefix = 0;
     for (size_t index = 0; index < handle_count; ++index) {
         const ResidentLde* lde = static_cast<const ResidentLde*>(handles[index]);
-        if (lde == nullptr || lde->height != height) {
+        if (lde == nullptr || lde->height != height || lde->width == 0) {
             continue;
         }
-        for (size_t column = 0; column < lde->width; ++column) {
-            host_columns[column_offset] = lde->values + column;
-            host_strides[column_offset++] = lde->width;
-        }
+        descs[out_idx++] = {lde->values, static_cast<uint32_t>(lde->width), prefix};
+        prefix += static_cast<uint32_t>(lde->width);
     }
-    DeviceBuffer device_columns;
-    DeviceBuffer device_strides;
-    cudaError_t status = device_columns.allocate(total_width);
-    if (status == cudaSuccess) {
-        status = device_strides.allocate(total_width);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_columns.get(), host_columns,
-                            total_width * sizeof(uint64_t*),
-                            cudaMemcpyHostToDevice);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_strides.get(), host_strides,
-                            total_width * sizeof(size_t),
-                            cudaMemcpyHostToDevice);
-    }
-    delete[] host_columns;
-    delete[] host_strides;
-    DeviceBuffer combined_rows;
-    if (status == cudaSuccess) {
-        status = combined_rows.allocate(
-            (height < rows_per_chunk ? height : rows_per_chunk) * output_stride);
-    }
-    for (size_t row_start = 0; status == cudaSuccess && row_start < height;
-         row_start += rows_per_chunk) {
-        const size_t rows =
-            (height - row_start < rows_per_chunk) ? height - row_start
-                                                   : rows_per_chunk;
-        const size_t count = rows * total_width;
-        if (salted) {
-            gather_resident_lde_group_strided<<<blocks_for(count), THREADS, 0,
-                                                cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width, output_stride);
-            status = cudaGetLastError();
-            if (status == cudaSuccess) {
-                fill_leaf_salts_kernel<<<blocks_for(rows), THREADS, 0,
-                                         cudaStreamPerThread>>>(
-                    combined_rows.get(), output_stride, total_width,
-                    static_cast<uint64_t>(height), row_start, rows, seed_words);
-                status = cudaGetLastError();
-            }
-        } else {
-            gather_resident_lde_group<<<blocks_for(count), THREADS, 0,
-                                        cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width);
-            status = cudaGetLastError();
-        }
-        if (status == cudaSuccess) {
-            status = launch_blake3_rows(
-                digests + row_start * 32,
-                reinterpret_cast<const uint8_t*>(combined_rows.get()), row_bytes,
-                rows, domain);
-        }
-    }
+    const cudaError_t status = launch_blake3_lde_descs(
+        digests, descs, out_idx, total_width, output_stride, height, salted,
+        seed_words, domain);
+    delete[] heap_buf;
     return status;
 }
 
@@ -2559,6 +2969,7 @@ cudaError_t hash_partitioned_lde_group(
     bool has_host = false;
     bool has_resident = false;
     size_t total_width = 0;
+    size_t active_matrices = 0;
     for (size_t index = 0; index < matrix_count; ++index) {
         if (heights[index] != height) {
             continue;
@@ -2569,6 +2980,9 @@ cudaError_t hash_partitioned_lde_group(
         total_width += widths[index];
         has_host = has_host || host_values[index] != nullptr;
         has_resident = has_resident || handles[index] != nullptr;
+        if (widths[index] != 0) {
+            ++active_matrices;
+        }
     }
     if (!has_host) {
         return hash_resident_lde_group(digests, handles, matrix_count, height,
@@ -2576,8 +2990,9 @@ cudaError_t hash_partitioned_lde_group(
     }
     const bool salted = salt_seed != nullptr;
     const size_t salt_words = salted ? 2 : 0;
-    const size_t max_words = (32 * 1024) / sizeof(uint64_t) - salt_words;
-    if (!has_resident || total_width == 0 || total_width > max_words) {
+    const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
+    if (!has_resident || total_width == 0 || total_width > max_words ||
+        active_matrices == 0) {
         return cudaErrorInvalidValue;
     }
     const size_t output_stride = total_width + salt_words;
@@ -2585,23 +3000,28 @@ cudaError_t hash_partitioned_lde_group(
         return cudaErrorInvalidValue;
     }
 
-    const uint64_t** host_columns =
-        new (std::nothrow) const uint64_t*[total_width];
-    size_t* host_strides = new (std::nothrow) size_t[total_width];
+    LeafMatrixDesc inline_buf[INLINE_LEAF_MATRICES];
+    LeafMatrixDesc* heap_buf = nullptr;
+    LeafMatrixDesc* descs = inline_buf;
+    if (active_matrices > INLINE_LEAF_MATRICES) {
+        heap_buf = new (std::nothrow) LeafMatrixDesc[active_matrices];
+        if (heap_buf == nullptr) {
+            return cudaErrorMemoryAllocation;
+        }
+        descs = heap_buf;
+    }
     void** registered = new (std::nothrow) void*[matrix_count]();
-    if (host_columns == nullptr || host_strides == nullptr ||
-        registered == nullptr) {
-        delete[] host_columns;
-        delete[] host_strides;
-        delete[] registered;
+    if (registered == nullptr) {
+        delete[] heap_buf;
         return cudaErrorMemoryAllocation;
     }
 
     cudaError_t status = cudaSuccess;
-    size_t column_offset = 0;
+    size_t out_idx = 0;
+    uint32_t prefix = 0;
     for (size_t index = 0; status == cudaSuccess && index < matrix_count;
          ++index) {
-        if (heights[index] != height) {
+        if (heights[index] != height || widths[index] == 0) {
             continue;
         }
         const uint64_t* values = nullptr;
@@ -2622,77 +3042,18 @@ cudaError_t hash_partitioned_lde_group(
             status = cudaHostGetDevicePointer(&mapped, host, 0);
             values = static_cast<const uint64_t*>(mapped);
         }
-        for (size_t column = 0; status == cudaSuccess && column < widths[index];
-             ++column) {
-            host_columns[column_offset] = values + column;
-            host_strides[column_offset++] = widths[index];
+        if (status == cudaSuccess) {
+            descs[out_idx++] = {values, static_cast<uint32_t>(widths[index]), prefix};
+            prefix += static_cast<uint32_t>(widths[index]);
         }
     }
 
-    DeviceBuffer device_columns;
-    DeviceBuffer device_strides;
-    DeviceBuffer combined_rows;
-    constexpr size_t ROW_STAGING_BYTES = size_t(32) << 20;
-    const size_t row_bytes = output_stride * sizeof(uint64_t);
-    const size_t rows_per_chunk =
-        (ROW_STAGING_BYTES / row_bytes) > 0 ? (ROW_STAGING_BYTES / row_bytes) : 1;
     const Blake3SaltSeed seed_words =
         salted ? load_salt_seed_host(salt_seed) : Blake3SaltSeed{};
     if (status == cudaSuccess) {
-        status = device_columns.allocate(total_width);
-    }
-    if (status == cudaSuccess) {
-        status = device_strides.allocate(total_width);
-    }
-    if (status == cudaSuccess) {
-        status = combined_rows.allocate(
-            (height < rows_per_chunk ? height : rows_per_chunk) * output_stride);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_columns.get(), host_columns,
-                            total_width * sizeof(uint64_t*),
-                            cudaMemcpyHostToDevice);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_strides.get(), host_strides,
-                            total_width * sizeof(size_t), cudaMemcpyHostToDevice);
-    }
-    for (size_t row_start = 0; status == cudaSuccess && row_start < height;
-         row_start += rows_per_chunk) {
-        const size_t rows =
-            (height - row_start < rows_per_chunk) ? height - row_start
-                                                   : rows_per_chunk;
-        const size_t count = rows * total_width;
-        if (salted) {
-            gather_resident_lde_group_strided<<<blocks_for(count), THREADS, 0,
-                                                cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width, output_stride);
-            status = cudaGetLastError();
-            if (status == cudaSuccess) {
-                fill_leaf_salts_kernel<<<blocks_for(rows), THREADS, 0,
-                                         cudaStreamPerThread>>>(
-                    combined_rows.get(), output_stride, total_width,
-                    static_cast<uint64_t>(height), row_start, rows, seed_words);
-                status = cudaGetLastError();
-            }
-        } else {
-            gather_resident_lde_group<<<blocks_for(count), THREADS, 0,
-                                        cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width);
-            status = cudaGetLastError();
-        }
-        if (status == cudaSuccess) {
-            status = launch_blake3_rows(
-                digests + row_start * 32,
-                reinterpret_cast<const uint8_t*>(combined_rows.get()), row_bytes,
-                rows, domain);
-        }
+        status = launch_blake3_lde_descs(digests, descs, out_idx, total_width,
+                                         output_stride, height, salted,
+                                         seed_words, domain);
     }
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
@@ -2706,9 +3067,8 @@ cudaError_t hash_partitioned_lde_group(
             }
         }
     }
-    delete[] host_columns;
-    delete[] host_strides;
     delete[] registered;
+    delete[] heap_buf;
     return status;
 }
 
@@ -5610,7 +5970,7 @@ int blake3_hash_rows_impl(
     int device_id, uint8_t* digests, const uint8_t* messages,
     size_t message_bytes, size_t message_count, Blake3DomainMode domain) {
     if (digests == nullptr || messages == nullptr || message_count == 0 ||
-        message_bytes == 0 || message_bytes > 32 * 1024 ||
+        message_bytes == 0 || message_bytes > MAX_DEVICE_LEAF_ROW_BYTES ||
         !product_fits(message_bytes, message_count) ||
         !product_fits(static_cast<size_t>(32), message_count)) {
         return static_cast<int>(cudaErrorInvalidValue);
@@ -5664,7 +6024,7 @@ extern "C" int multi_stark_cuda_blake3_merkle_root(
     int device_id, uint8_t* root, const uint8_t* rows, size_t row_bytes,
     size_t row_count) {
     if (root == nullptr || rows == nullptr || row_bytes == 0 ||
-        row_bytes > 32 * 1024 || !is_power_of_two(row_count) ||
+        row_bytes > MAX_DEVICE_LEAF_ROW_BYTES || !is_power_of_two(row_count) ||
         !product_fits(row_bytes, row_count)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
@@ -5716,7 +6076,7 @@ extern "C" int multi_stark_cuda_merkle_create(
     int device_id, void** handle, uint8_t* root, const uint8_t* rows,
     size_t row_bytes, size_t row_count) {
     if (handle == nullptr || root == nullptr || rows == nullptr ||
-        row_bytes == 0 || row_bytes > 32 * 1024 ||
+        row_bytes == 0 || row_bytes > MAX_DEVICE_LEAF_ROW_BYTES ||
         !is_power_of_two(row_count) || !product_fits(row_bytes, row_count) ||
         row_count > SIZE_MAX / 64) {
         return static_cast<int>(cudaErrorInvalidValue);
@@ -5862,7 +6222,7 @@ extern "C" int multi_stark_cuda_mixed_merkle_create(
     }
     for (size_t level = 0; level < level_count; ++level) {
         if (level_rows[level] == nullptr || level_row_bytes[level] == 0 ||
-            level_row_bytes[level] > 32 * 1024 ||
+            level_row_bytes[level] > MAX_DEVICE_LEAF_ROW_BYTES ||
             !is_power_of_two(level_heights[level]) ||
             (level > 0 && level_heights[level] >= level_heights[level - 1]) ||
             !product_fits(level_row_bytes[level], level_heights[level])) {

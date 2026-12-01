@@ -4562,12 +4562,15 @@ fn check_cuda(status: i32, operation: &str) {
 /// Hashes fixed-width byte rows with the first-party CUDA BLAKE3 kernel.
 ///
 /// This is the byte-compatible leaf/node primitive used by the resident
-/// Merkle backend. Messages may span up to 32 BLAKE3 chunks (32 KiB).
+/// Merkle backend. Messages may span up to 1,024 BLAKE3 chunks (1 MiB).
 #[must_use]
 pub fn blake3_hash_rows(device_id: i32, messages: &[u8], message_bytes: usize) -> Vec<[u8; 32]> {
     assert!(device_id >= 0, "CUDA device id must be non-negative");
     assert!(message_bytes != 0, "BLAKE3 rows must not be empty");
-    assert!(message_bytes <= 32 * 1024, "BLAKE3 rows exceed 32 KiB");
+    assert!(
+        message_bytes <= mmcs::MAX_DEVICE_LEAF_ROW_BYTES,
+        "BLAKE3 rows exceed 1 MiB"
+    );
     assert!(
         messages.len().is_multiple_of(message_bytes),
         "message buffer is not a whole number of rows"
@@ -6959,9 +6962,15 @@ mod tests {
         let mut rng = SmallRng::seed_from_u64(0xb1a3e3);
         for message_bytes in [
             1usize, 3, 4, 7, 8, 16, 31, 32, 63, 64, 65, 127, 128, 129, 511, 512, 513, 1023, 1024,
-            1025, 2048, 3072, 4264, 7400, 32768,
+            1025, 2048, 3072, 4264, 7400, 16384, 16385, 32768, 32769, 40008, 65536, 98304,
+            131072,
         ] {
-            for message_count in [1, 31, 32, 33, 255, 256, 257, 513] {
+            let counts: &[usize] = if message_bytes > 32 * 1024 {
+                &[1, 7, 33]
+            } else {
+                &[1, 31, 32, 33, 255, 256, 257, 513]
+            };
+            for &message_count in counts {
                 let messages: Vec<u8> = (0..message_bytes * message_count)
                     .map(|_| rng.random())
                     .collect();
@@ -6988,6 +6997,123 @@ mod tests {
                         "message_bytes={message_bytes}, count={message_count}, index={index}"
                     );
                 }
+            }
+        }
+
+        // Exact 1 MiB (1,024 chunks, 131,072 Goldilocks columns) boundary check.
+        let max_bytes = mmcs::MAX_DEVICE_LEAF_ROW_BYTES;
+        let max_rows: Vec<u8> = (0..max_bytes * 2).map(|_| rng.random()).collect();
+        let gpu_max = blake3_hash_rows(0, &max_rows, max_bytes);
+        for (index, message) in max_rows.chunks_exact(max_bytes).enumerate() {
+            let expected: [u8; 32] = Blake3.hash_iter(message.iter().copied());
+            assert_eq!(gpu_max[index], expected, "1 MiB row index={index}");
+        }
+    }
+
+    #[test]
+    fn direct_read_lde_leaf_hashing_matches_cpu_wide_and_salted() {
+        use crate::p3_adapter::domain_blake3::DomainBlake3;
+        use crate::p3_adapter::zk::derive_leaf_salt;
+        use p3_symmetric::SerializingHasher;
+
+        let device = configured_device();
+        let mut rng = SmallRng::seed_from_u64(0x1eaf_b1a3_e301);
+        let salt_seed = [0xA5u8; 32];
+
+        let make_mat = |rng: &mut SmallRng, height: usize, width: usize| {
+            RowMajorMatrix::new(
+                (0..height * width)
+                    .map(|_| Goldilocks::from_u64(rng.random::<u64>() % Goldilocks::ORDER_U64))
+                    .collect(),
+                width,
+            )
+        };
+
+        // Cover 1 col .. >5,000 cols (>32 KiB), sub-warp sizes 1/2/4/8/16/32,
+        // salt straddling a 1024-byte chunk boundary (127, 128 cols),
+        // hybrid resident+host matrices, and >64 matrices (async ring path).
+        let cases: &[(&str, usize, Vec<usize>, bool)] = &[
+            ("single_1col", 64, vec![1], false),
+            ("subwarp2_split", 64, vec![3, 129, 7], false),
+            ("subwarp4_split", 32, vec![100, 150, 200], false),
+            ("subwarp8_hybrid", 32, vec![300, 400, 250], true),
+            ("salt_boundary_127", 32, vec![127], false),
+            ("salt_boundary_128", 32, vec![128], false),
+            ("wide_over_32kib_5120cols", 16, vec![2000, 3120], false),
+            ("wide_hybrid_6000cols", 8, vec![2500, 3500], true),
+            ("many_matrices_80_ring", 16, vec![5; 80], false),
+        ];
+
+        for (label, height, widths, hybrid) in cases {
+            let matrices: Vec<RowMajorMatrix<Goldilocks>> = widths
+                .iter()
+                .map(|&w| make_mat(&mut rng, *height, w))
+                .collect();
+            let resident_storage: Vec<Option<CudaLde>> = matrices
+                .iter()
+                .enumerate()
+                .map(|(idx, mat)| {
+                    if *hybrid && idx % 2 == 1 {
+                        None
+                    } else {
+                        Some(CudaLde::from_row_major_matrix(device, mat))
+                    }
+                })
+                .collect();
+            let resident_refs: Vec<Option<&CudaLde>> =
+                resident_storage.iter().map(Option::as_ref).collect();
+            let host_refs: Vec<Option<&RowMajorMatrix<Goldilocks>>> = matrices
+                .iter()
+                .enumerate()
+                .map(|(idx, mat)| {
+                    if *hybrid && idx % 2 == 1 {
+                        Some(mat)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            // Plain & v6 unsalted parity.
+            for (use_v6, domain) in [
+                (false, Blake3Domain::Plain),
+                (true, Blake3Domain::MerkleLeaf),
+            ] {
+                let actual = CudaMixedMerkleTree::hash_hybrid_height_group_with_domain(
+                    device,
+                    &resident_refs,
+                    &host_refs,
+                    use_v6,
+                );
+                let hasher = SerializingHasher::new(DomainBlake3::new(domain));
+                for (row, got) in actual.iter().enumerate() {
+                    let expected: [u8; 32] =
+                        hasher.hash_iter(matrices.iter().flat_map(|m| m.row(row).unwrap()));
+                    assert_eq!(*got, expected, "{label} v6={use_v6} row={row}");
+                }
+            }
+
+            // v6-zk salted parity (including salt straddling chunk boundaries & >32 KiB).
+            let actual_zk = CudaMixedMerkleTree::hash_hybrid_height_group_v6zk(
+                device,
+                &resident_refs,
+                &host_refs,
+                &salt_seed,
+            );
+            let zk_domain = Blake3Domain::ZkMerkleLeaf;
+            for (row, got) in actual_zk.iter().enumerate() {
+                let salt = derive_leaf_salt(&salt_seed, *height, row);
+                let mut bytes = Vec::with_capacity(
+                    widths.iter().sum::<usize>() * size_of::<Goldilocks>() + 16,
+                );
+                for mat in &matrices {
+                    for val in mat.row(row).unwrap() {
+                        bytes.extend_from_slice(&val.as_canonical_u64().to_le_bytes());
+                    }
+                }
+                bytes.extend_from_slice(&salt);
+                let expected = zk_domain.hash_bytes(&bytes);
+                assert_eq!(*got, expected, "{label} v6-zk row={row}");
             }
         }
     }

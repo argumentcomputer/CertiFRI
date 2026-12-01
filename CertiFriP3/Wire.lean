@@ -10,9 +10,9 @@ import CertiFriP3.DomainSep
 Decoders from bytes to the types the STARK verifier of this library reads
 (`CertiFri.Stark.System`, `CertiFri.Stark.BatchProof`), for the Goldilocks
 field, its cubic extension `GoldilocksExt3`, 32-byte BLAKE3 digests and
-Plonky3's pruned Merkle proofs. Encoders are given for the claims and for the
-key, so that the decoders of the two inputs that fix the statement can be
-specified by round trips (`Proofs/CertiFriProofs/P3/WireRoundTrip.lean`).
+Plonky3's pruned Merkle proofs. Encoders are given for the claims, for the
+batch messages and for the key, so that the decoders of the inputs that fix
+the statement can be specified by round trips (`Proofs/CertiFriProofs/P3/WireRoundTrip.lean`).
 
 ## The formats
 
@@ -29,10 +29,11 @@ integers (`standard().with_little_endian().with_fixed_int_encoding()`, the
   the value;
 * a Merkle cap (`MerkleCap`) is a `Vec` of 32-byte digests.
 
-The claims are a `Vec<Vec<Val>>`. A batch proof is multi-stark's `BatchProof`
-(`src/batch.rs`): the preamble (headers, then messages) and the shard proofs
-(`Proof`, `src/prover.rs`), whose opening proof is Plonky3's `FriProof` with
-one `BatchMultiOpening` per input commitment and pruned Merkle multi-proofs
+The claims are a `Vec<Vec<Val>>`; the batch messages a `Vec<BatchMessage>`,
+each its arguments (`Vec<Val>`) and its multiplicity (`Val`). A batch proof is
+multi-stark's `BatchProof` (`src/batch.rs`): the preamble (headers, then messages)
+and the shard proofs (`Proof`, `src/prover.rs`), whose opening proof is Plonky3's
+`FriProof` with one `BatchMultiOpening` per input commitment and pruned Merkle multi-proofs
 (`PrunedMerklePaths`). Under stage-1 pinning the shard proofs are followed by
 the claimed values at `z₀`, a `Vec<Vec<Vec<Challenge>>>` (`decodeBatchPinned`);
 without pinning nothing follows them.
@@ -935,5 +936,46 @@ def pinnedBatch : Decoder PinnedBatch := do
 
 /-- Decode a batch proof under stage-1 pinning; fails on trailing bytes. -/
 def decodeBatchPinned (bytes : ByteArray) : Option PinnedBatch := run pinnedBatch bytes
+
+/-! ## Batch messages
+
+The messages of a batch are part of the statement a batch proof is checked
+against, as the claims are: the byte-level verifiers take them as an input and
+compare them with the messages the proof carries. Their encoding is the one
+they have inside a batch proof, a bincode `Vec<BatchMessage>`. -/
+
+instance : DecidableEq (BatchMessage Goldilocks) := fun a b =>
+  if h : a.args = b.args ∧ a.multiplicity = b.multiplicity then
+    isTrue (by cases a; cases b; cases h.1; cases h.2; rfl)
+  else isFalse fun e => h (by cases e; exact ⟨rfl, rfl⟩)
+
+/-- Batch messages: a bincode `Vec<BatchMessage>`. -/
+def messages : Decoder (Array (BatchMessage Goldilocks)) := vec batchMessage
+
+/-- One batch message: its arguments as a bincode `Vec<Val>`, then its
+multiplicity. -/
+def encBatchMessage (m : BatchMessage Goldilocks) : List UInt8 :=
+  encVec encFelt m.args ++ encFelt m.multiplicity
+
+/-- Batch messages, as a bincode `Vec<BatchMessage>`. -/
+def encMessages (ms : Array (BatchMessage Goldilocks)) : List UInt8 :=
+  encVec encBatchMessage ms
+
+/-- Decode batch messages; fails on trailing bytes. -/
+def decodeMessages (bytes : ByteArray) : Option (Array (BatchMessage Goldilocks)) :=
+  run messages bytes
+
+/-- Encode batch messages. -/
+def encodeMessages (ms : Array (BatchMessage Goldilocks)) : ByteArray :=
+  ⟨(encMessages ms).toArray⟩
+
+/-- The messages a batch proof carries, if it decodes. -/
+def batchMessagesOf (proofBytes : ByteArray) : Option (Array (BatchMessage Goldilocks)) :=
+  (decodeBatch proofBytes).map (·.preamble.messages)
+
+/-- The messages a batch proof under stage-1 pinning carries, if it decodes. -/
+def pinnedBatchMessagesOf (proofBytes : ByteArray) :
+    Option (Array (BatchMessage Goldilocks)) :=
+  (decodeBatchPinned proofBytes).map (·.batch.preamble.messages)
 
 end CertiFri.P3.Wire

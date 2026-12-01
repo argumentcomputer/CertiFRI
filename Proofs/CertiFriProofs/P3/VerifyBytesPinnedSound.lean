@@ -45,8 +45,8 @@ For a key that decodes to a pinned system `sys` passing the checks of an admissi
 commit-phase proof of work: with `N = pinnedBatchQueries q S` (`2304 + S · (50721 + 6985 q)`,
 `q` the number of queries of FRI, `S` the profile's bound on the number of shards) and
 `M = (S + 11) · (Q + N)`, an adversary in the byte-level experiment with at most `Q` queries
-outputs claims and a proof that `Profile.verifyBytesPinnedOf P G` accepts, for an oracle `G`
-that agrees with the final log, while the decoded batch is bad for every ideal log and oracle,
+outputs claims, messages and a proof that `Profile.verifyBytesPinnedOf P G` accepts, for an
+oracle `G` that agrees with the final log, while the decoded batch is bad for every ideal log and oracle,
 with probability at most
 `(M + S · shardQueriesPinnedSponge) / 2 ^ 128 + ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256
 + M (M + 1) / 2 ^ 257`, whenever `6 · (M + S · shardQueriesPinnedSponge) ≤ 2 ^ 128`. -/
@@ -65,15 +65,16 @@ theorem verifyBytesPinned_soundness_v6_569_final {P : Profile} {vkBytes : ByteAr
       ∀ (A : Type) (adv : OracleComp ByteAns A) (Q : ℕ), adv.QueryBound Q →
         6 * (c * (Q + N) + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32) ≤
           2 ^ 128 →
-        ∀ output : A → ByteArray × ByteArray,
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
           prob (fun out l =>
               (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
-                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
+                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2.1
+                  (output out.1).2.2 = true) ∧
               ∀ (l' : Log (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model 32 slots 64))
                 (f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model 32 slots 64 x),
                 BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l' f
-                  (pinnedBatchOf (output out.1).2))
-            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2) [] ≤
+                  (pinnedBatchOf (output out.1).2.2))
+            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2.2) [] ≤
             ((c * (Q + N) + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32 :
               ℕ) : ℝ) / 2 ^ 128 +
               ((((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +

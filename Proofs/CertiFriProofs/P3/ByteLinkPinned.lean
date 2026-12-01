@@ -100,7 +100,7 @@ theorem Profile.verifyBatchPinned_eq_keyedDigest (P : Profile) (init : Challenge
 /-- `Profile.verifyBytesPinned` with keyed BLAKE3 answered by the oracle `G`: the same decoding,
 key and profile checks and preamble checks, and the pinned STARK verifier against `G`. -/
 def Profile.verifyBytesPinnedOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
-    (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) : Bool :=
   if P.zk || !P.stage1Pinning then false
   else
     match decodeKey vkBytes with
@@ -111,19 +111,20 @@ def Profile.verifyBytesPinnedOf (P : Profile) (G : DomainSep.KeyedInput → Dige
       | some sys =>
         if sys.fri ≠ P.fri then false
         else
-          match decodeClaims claimsBytes, decodeBatchPinned proofBytes with
-          | some expected, some pb =>
+          match decodeClaims claimsBytes, decodeMessages messagesBytes,
+            decodeBatchPinned proofBytes with
+          | some expected, some msgs, some pb =>
             P.pinnedPreambleChecks sys pb.batch
               && verifyBatchPinnedOf P.multiArity .v6Batch G (v6BatchInit key) sys pb
-              && decide (batchClaims pb.batch = expected)
-          | _, _ => false
+              && carriesStatement pb.batch expected msgs
+          | _, _, _ => false
 
 /-- **At the keyed BLAKE3 digest, the pinned byte-level verifier of a profile is
 `Profile.verifyBytesPinned`.** -/
 theorem Profile.verifyBytesPinnedOf_keyedDigest (P : Profile)
-    (vkBytes claimsBytes proofBytes : ByteArray) :
-    P.verifyBytesPinnedOf keyedDigest vkBytes claimsBytes proofBytes =
-      P.verifyBytesPinned vkBytes claimsBytes proofBytes := by
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) :
+    P.verifyBytesPinnedOf keyedDigest vkBytes claimsBytes messagesBytes proofBytes =
+      P.verifyBytesPinned vkBytes claimsBytes messagesBytes proofBytes := by
   unfold Profile.verifyBytesPinnedOf Profile.verifyBytesPinned
   simp only [Profile.verifyBatchPinned_eq_keyedDigest]
   rfl
@@ -139,16 +140,17 @@ def Profile.pinnedBatchCheckOf (P : Profile) (key : Key) (sys : System Goldilock
 /-- **What acceptance by `verifyBytesPinnedOf P G` means**: the inputs decode, the key carries
 the pinning flag and describes a system with the profile's FRI parameters, the batch is within
 the profile's size bounds and row budgets, the byte-level check of the profile accepts it
-against `G`, and it carries the expected claims. -/
+against `G`, and it carries the expected claims and messages. -/
 theorem Profile.verifyBytesPinnedOf_accepts {P : Profile} {G : DomainSep.KeyedInput → Digest}
-    {vkBytes claimsBytes proofBytes : ByteArray}
-    (h : P.verifyBytesPinnedOf G vkBytes claimsBytes proofBytes = true) :
-    P.zk = false ∧ P.stage1Pinning = true ∧ ∃ key sys expected pb,
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytesPinnedOf G vkBytes claimsBytes messagesBytes proofBytes = true) :
+    P.zk = false ∧ P.stage1Pinning = true ∧ ∃ key sys expected msgs pb,
       decodeKey vkBytes = some key ∧ key.toPinnedSystem = some sys ∧ sys.fri = P.fri
-        ∧ decodeClaims claimsBytes = some expected ∧ decodeBatchPinned proofBytes = some pb
+        ∧ decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs
+        ∧ decodeBatchPinned proofBytes = some pb
         ∧ Exec.Stark.BatchCoveredPinned sys P.bounds.toBounds pb
         ∧ P.pinnedBatchCheckOf key sys G pb = true
-        ∧ batchClaims pb.batch = expected := by
+        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs := by
   unfold Profile.verifyBytesPinnedOf at h
   cases hzk : P.zk <;> cases hp : P.stage1Pinning <;>
     simp only [hzk, hp, Bool.or_false, Bool.or_true, Bool.not_false, Bool.not_true,
@@ -167,17 +169,20 @@ theorem Profile.verifyBytesPinnedOf_accepts {P : Profile} {G : DomainSep.KeyedIn
         cases hc : decodeClaims claimsBytes with
         | none => simp only [hc] at h; exact absurd h Bool.false_ne_true
         | some expected =>
+          cases hm : decodeMessages messagesBytes with
+          | none => simp only [hc, hm] at h; exact absurd h Bool.false_ne_true
+          | some msgs =>
           cases hb : decodeBatchPinned proofBytes with
-          | none => simp only [hc, hb] at h; exact absurd h Bool.false_ne_true
+          | none => simp only [hc, hm, hb] at h; exact absurd h Bool.false_ne_true
           | some pb =>
-            simp only [hc, hb, Bool.and_eq_true, decide_eq_true_eq] at h
-            obtain ⟨⟨hpre, hv⟩, hcl⟩ := h
+            simp only [hc, hm, hb, carriesStatement, Bool.and_eq_true, decide_eq_true_eq] at h
+            obtain ⟨⟨hpre, hv⟩, hcl, hml⟩ := h
             have hpre' := hpre
             simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks,
               Bool.and_eq_true] at hpre'
-            refine ⟨key, sys, expected, pb, rfl, hs, hf, rfl, rfl,
+            refine ⟨key, sys, expected, msgs, pb, rfl, hs, hf, rfl, rfl, rfl,
               ⟨Admissible.batchCoveredOk_sound hpre'.1.1,
-                Admissible.rowBudgetOk_sound hpre'.2⟩, ?_, hcl⟩
+                Admissible.rowBudgetOk_sound hpre'.2⟩, ?_, hcl, hml⟩
             simp only [Profile.pinnedBatchCheckOf, hpre, hv, Bool.and_self]
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true
@@ -244,11 +249,12 @@ For a key that decodes to a pinned system `sys` with the checks of an admissible
 (`System.admissible`, `Admissible.pinningOk` at `L = 5` for the profile's bounds,
 `Admissible.mainWidthOk`), a binary profile with those FRI parameters, and the obligation
 `ByteLinkObligationPinned` at `θ = 569 / 1024`: an adversary in the byte-level experiment with
-at most `Q` queries outputs claims and a proof that `Profile.verifyBytesPinnedOf P G` accepts,
-for an oracle `G` that agrees with the final log, while the decoded batch is bad for every ideal
-log and oracle (no choice of one Johnson-ball tuple per (shard, active circuit) satisfying every
-constraint, taking the absorbed values at `z₀`, has balanced lookup messages over the batch),
-with probability at most `N' / 2 ^ 128 + ε Q`, `N' = Q' Q + S_max · shardQueriesPinnedSponge`.
+at most `Q` queries outputs claims, messages and a proof that
+`Profile.verifyBytesPinnedOf P G` accepts, for an oracle `G` that agrees with the final log,
+while the decoded batch is bad for every ideal log and oracle (no choice of one Johnson-ball
+tuple per (shard, active circuit) satisfying every constraint, taking the absorbed values at
+`z₀`, has balanced lookup messages over the batch), with probability at most
+`N' / 2 ^ 128 + ε Q`, `N' = Q' Q + S_max · shardQueriesPinnedSponge`.
 
 The FRI parameters are required of the profile only: the verifier rejects every key whose FRI
 parameters differ from the profile's (`sys.fri ≠ P.fri`), so for such a key the event is empty. -/
@@ -268,17 +274,18 @@ theorem verifyBytesPinned_soundness_v6_569 {P : Profile} {vkBytes : ByteArray} {
       ∀ (A : Type) (adv : OracleComp ByteAns A) (Q : ℕ), adv.QueryBound Q →
         6 * (Q' Q + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32) ≤
           2 ^ 128 →
-        ∀ output : A → ByteArray × ByteArray,
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
           prob (fun out l =>
               (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
-                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
+                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2.1
+                  (output out.1).2.2 = true) ∧
               ∀ (l' : Log (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots
                   width))
                 (f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots
                   width x),
                 BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l' f
-                  (pinnedBatchOf (output out.1).2))
-            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2) [] ≤
+                  (pinnedBatchOf (output out.1).2.2))
+            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2.2) [] ≤
             ((Q' Q + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32 : ℕ) :
               ℝ) / 2 ^ 128 + ε Q := by
   obtain ⟨verifyM, hv, hred⟩ := hlink
@@ -287,7 +294,8 @@ theorem verifyBytesPinned_soundness_v6_569 {P : Profile} {vkBytes : ByteArray} {
   swap
   · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l _ hE => ?_).trans ?_
     · obtain ⟨⟨G, -, hacc⟩, -⟩ := hE
-      obtain ⟨-, -, key', sys', -, -, hk', hs', hf', -⟩ := Profile.verifyBytesPinnedOf_accepts hacc
+      obtain ⟨-, -, key', sys', -, -, -, hk', hs', hf', -⟩ :=
+        Profile.verifyBytesPinnedOf_accepts hacc
       rw [hk] at hk'
       cases hk'
       rw [hs] at hs'
@@ -295,16 +303,16 @@ theorem verifyBytesPinned_soundness_v6_569 {P : Profile} {vkBytes : ByteArray} {
       exact hf hf'
     · rw [prob_false]
       exact add_nonneg (by positivity) (hε Q)
-  obtain ⟨adv', hq', hle⟩ := hred A adv Q hadv fun a => pinnedBatchOf (output a).2
+  obtain ⟨adv', hq', hle⟩ := hred A adv Q hadv fun a => pinnedBatchOf (output a).2.2
   refine (prob_mono_of_outcome fun out l hout hE => ?_).trans (hle.trans (add_le_add ?_ le_rfl))
   · obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
-    obtain ⟨-, -, key', sys', -, pb, hk', hs', -, -, hb, -, hchk, -⟩ :=
+    obtain ⟨-, -, key', sys', -, -, pb, hk', hs', -, -, -, hb, -, hchk, -⟩ :=
       Profile.verifyBytesPinnedOf_accepts hacc
     rw [hk] at hk'
     cases hk'
     rw [hs] at hs'
     cases hs'
-    have hbo : pinnedBatchOf (output out.1).2 = pb := by simp [pinnedBatchOf, hb]
+    have hbo : pinnedBatchOf (output out.1).2.2 = pb := by simp [pinnedBatchOf, hb]
     refine ⟨?_, hbad⟩
     rw [byteExperiment_accepts hv adv _ hout G hG, hbo]
     exact hchk
@@ -313,7 +321,7 @@ theorem verifyBytesPinned_soundness_v6_569 {P : Profile} {vkBytes : ByteArray} {
     have hqpow' : sys.fri.queryPowBits = 20 := hf ▸ hqpow
     have hideal := soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked P.bounds s₀ sys
       hbl' hqn' hqpow' hadm hpinOk hmainOk hfslots (hf ▸ hslots) (hf ▸ hcommit) (hf ▸ hquery)
-      hwidth hq' hQ (fun a => pinnedBatchOf (output a).2)
+      hwidth hq' hQ (fun a => pinnedBatchOf (output a).2.2)
     rw [hma]
     refine (prob_mono (fun out l hE => ?_) _ _).trans hideal
     obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
@@ -419,17 +427,18 @@ theorem verifyBytesPinned_soundness_v6_569_of_simulation {P : Profile} {vkBytes 
       ∀ (A : Type) (adv : OracleComp ByteAns A) (Q : ℕ), adv.QueryBound Q →
         6 * (c * (Q + N) + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32) ≤
           2 ^ 128 →
-        ∀ output : A → ByteArray × ByteArray,
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
           prob (fun out l =>
               (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
-                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
+                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2.1
+                  (output out.1).2.2 = true) ∧
               ∀ (l' : Log (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots
                   width))
                 (f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots
                   width x),
                 BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l' f
-                  (pinnedBatchOf (output out.1).2))
-            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2) [] ≤
+                  (pinnedBatchOf (output out.1).2.2))
+            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2.2) [] ≤
             ((c * (Q + N) + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32 :
               ℕ) : ℝ) / 2 ^ 128 +
               ((((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +

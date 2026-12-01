@@ -43,18 +43,25 @@ between the two by the profile's flag.
 
 ## The statement a proof is bound to
 
-A batch carries its claims in its shard headers. The verifier checks the batch
-against the claims it carries; the comparison with the expected claims, in
-shard order, is what makes acceptance a statement about the expected claims.
-The decoders of the key and of the claims therefore fix the statement, and are
-specified by round trips (`Proofs/CertiFriProofs/P3/WireRoundTrip.lean`). A
-wrong decoding of the proof can only make the verifier reject.
+A batch carries its claims in its shard headers and its messages in its
+preamble; both enter the lookup sum the verifier checks. The verifier checks
+the batch against the claims and messages it carries; the comparison with the
+expected claims, in shard order, and with the expected messages, in order, is
+what makes acceptance a statement about the expected claims and messages. The
+decoders of the key, of the claims and of the messages therefore fix the
+statement, and are specified by round trips
+(`Proofs/CertiFriProofs/P3/WireRoundTrip.lean`). A wrong decoding of the proof
+can only make the verifier reject.
+
+The messages are the caller's: which messages are admissible is the
+application's policy, as in multi-stark (for ix, `validate_preamble`). A
+caller that learns them from the proof (`Wire.pinnedBatchMessagesOf`) applies
+its policy to them before passing them in; acceptance then states balance
+against exactly those messages.
 
 ## What is not checked here
 
-The messages of a batch are not compared with anything: which messages are
-admissible is the application's policy, as in multi-stark. Neither are
-application limits beyond the profile's bounds, except, when the profile asks
+Application limits beyond the profile's bounds, except, when the profile asks
 for it, that no shard leaves a circuit with a fixed trace inactive
 (`Profile.rejectInactivePreprocessed`).
 -/
@@ -96,6 +103,12 @@ def v6FriMmcs : Mmcs GoldilocksExt3 Digest := prunedMmcs (ext3HasherSep .v6Batch
 def batchClaims (b : Batch) : Array (Array Goldilocks) :=
   b.preamble.headers.foldl (fun acc h => acc ++ h.claims) #[]
 
+/-- The batch carries the expected claims, in shard order, and the expected
+messages, in order. -/
+def carriesStatement (b : Batch) (claims : Array (Array Goldilocks))
+    (messages : Array (BatchMessage Goldilocks)) : Bool :=
+  decide (batchClaims b = claims) && decide (b.preamble.messages = messages)
+
 end CertiFri.P3
 
 namespace CertiFri.Stark
@@ -130,7 +143,8 @@ def Profile.preambleOk (P : Profile) (sys : System Goldilocks Digest) (b : Batch
   P.preambleChecks sys b && !P.stage1Pinning
 
 /-- **The byte-level verifier of a profile.** Accept `proofBytes` as a batch
-proof of the claims `claimsBytes` for the key `vkBytes`. In order:
+proof of the claims `claimsBytes` and the batch messages `messagesBytes` for the
+key `vkBytes`. In order:
 
 1. a hiding profile is rejected: proofs made with the hiding commitment
    scheme carry a randomizer matrix and twice as many quotient chunks per
@@ -138,15 +152,18 @@ proof of the claims `claimsBytes` for the key `vkBytes`. In order:
 2. the key decodes and passes its checks (`decodeKey`), describes a system
    without stage-1 pinning (`Key.toSystem`), and has the profile's FRI
    parameters;
-3. the expected claims and the batch decode (`decodeClaims`, `decodeBatch`);
+3. the expected claims, the expected messages and the batch decode
+   (`decodeClaims`, `decodeMessages`, `decodeBatch`);
 4. the preamble passes the profile's checks (`Profile.preambleOk`): the batch
    is within the profile's bounds and, if the profile asks for it, leaves no
    circuit with a fixed trace inactive, and the profile does not ask for
    stage-1 pinning;
 5. the STARK verifier accepts the batch (`Profile.verifyBatch`), from the
    `v6` initial state of the key (`v6BatchInit`);
-6. the claims the batch carries are the expected claims. -/
-def Profile.verifyBytes (P : Profile) (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
+6. the claims and the messages the batch carries are the expected ones
+   (`carriesStatement`). -/
+def Profile.verifyBytes (P : Profile) (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) :
+    Bool :=
   if P.zk then false
   else
     match decodeKey vkBytes with
@@ -157,25 +174,27 @@ def Profile.verifyBytes (P : Profile) (vkBytes claimsBytes proofBytes : ByteArra
       | some sys =>
         if sys.fri ≠ P.fri then false
         else
-          match decodeClaims claimsBytes, decodeBatch proofBytes with
-          | some expected, some b =>
+          match decodeClaims claimsBytes, decodeMessages messagesBytes, decodeBatch proofBytes with
+          | some expected, some msgs, some b =>
             P.preambleOk sys b
               && P.verifyBatch (v6BatchInit key) sys b
-              && decide (batchClaims b = expected)
-          | _, _ => false
+              && carriesStatement b expected msgs
+          | _, _, _ => false
 
-/-- **What acceptance means**, unfolded: the profile is not hiding, the three
+/-- **What acceptance means**, unfolded: the profile is not hiding, the four
 inputs decode, the key has the profile's FRI parameters, the preamble passes
 the profile's checks, the STARK verifier accepts the batch, and it carries the
-expected claims. -/
-theorem Profile.verifyBytes_eq_true {P : Profile} {vkBytes claimsBytes proofBytes : ByteArray}
-    (h : P.verifyBytes vkBytes claimsBytes proofBytes = true) :
-    P.zk = false ∧ ∃ key sys expected b,
+expected claims and messages. -/
+theorem Profile.verifyBytes_eq_true {P : Profile}
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes = true) :
+    P.zk = false ∧ ∃ key sys expected msgs b,
       decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
-        ∧ decodeClaims claimsBytes = some expected ∧ decodeBatch proofBytes = some b
+        ∧ decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs
+        ∧ decodeBatch proofBytes = some b
         ∧ P.preambleOk sys b = true
         ∧ P.verifyBatch (v6BatchInit key) sys b = true
-        ∧ batchClaims b = expected := by
+        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs := by
   unfold Profile.verifyBytes at h
   cases hzk : P.zk
   · simp only [hzk, Bool.false_eq_true, ↓reduceIte] at h
@@ -193,11 +212,16 @@ theorem Profile.verifyBytes_eq_true {P : Profile} {vkBytes claimsBytes proofByte
           cases hc : decodeClaims claimsBytes with
           | none => simp only [hc] at h; exact absurd h Bool.false_ne_true
           | some expected =>
-            cases hb : decodeBatch proofBytes with
-            | none => simp only [hc, hb] at h; exact absurd h Bool.false_ne_true
-            | some b =>
-              simp only [hc, hb, Bool.and_eq_true, decide_eq_true_eq] at h
-              exact ⟨key, sys, expected, b, rfl, hs, hf, rfl, rfl, h.1.1, h.1.2, h.2⟩
+            cases hm : decodeMessages messagesBytes with
+            | none => simp only [hc, hm] at h; exact absurd h Bool.false_ne_true
+            | some msgs =>
+              cases hb : decodeBatch proofBytes with
+              | none => simp only [hc, hm, hb] at h; exact absurd h Bool.false_ne_true
+              | some b =>
+                simp only [hc, hm, hb, carriesStatement, Bool.and_eq_true,
+                  decide_eq_true_eq] at h
+                exact ⟨key, sys, expected, msgs, b, rfl, hs, hf, rfl, rfl, rfl, h.1.1,
+                  h.1.2, h.2.1, h.2.2⟩
         · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
           exact absurd h Bool.false_ne_true
   · simp only [hzk, ↓reduceIte] at h
@@ -222,8 +246,8 @@ and the batch decode, the STARK verifier accepts the batch, and in every shard
 of the batch every circuit with a fixed trace (a position under the fixed-trace
 commitment, or a nonzero fixed-trace height) is active. -/
 theorem Profile.verifyBytes_fixedActive {P : Profile} (hflag : P.rejectInactivePreprocessed = true)
-    {vkBytes claimsBytes proofBytes : ByteArray}
-    (h : P.verifyBytes vkBytes claimsBytes proofBytes = true) :
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes = true) :
     ∃ key sys b, decodeKey vkBytes = some key ∧ key.toSystem = some sys
       ∧ decodeBatch proofBytes = some b
       ∧ P.verifyBatch (v6BatchInit key) sys b = true
@@ -231,25 +255,25 @@ theorem Profile.verifyBytes_fixedActive {P : Profile} (hflag : P.rejectInactiveP
           ((sys.preprocessedIndices.getD ci none).isSome ∨
               (sys.circuits.getD ci default).preprocessedHeight ≠ 0) →
             hdr.active.getD ci false = true := by
-  obtain ⟨-, key, sys, -, b, hk, hs, -, -, hb, hpre, hv, -⟩ := Profile.verifyBytes_eq_true h
+  obtain ⟨-, key, sys, -, -, b, hk, hs, -, -, -, hb, hpre, hv, -⟩ := Profile.verifyBytes_eq_true h
   exact ⟨key, sys, b, hk, hs, hb, hv,
     Admissible.fixedActiveOk_spec ((Profile.preambleOk_spec hpre).2 hflag)⟩
 
 /-- A hiding profile accepts nothing. -/
 theorem Profile.verifyBytes_zk {P : Profile} (hzk : P.zk = true)
-    (vkBytes claimsBytes proofBytes : ByteArray) :
-    P.verifyBytes vkBytes claimsBytes proofBytes = false := by
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) :
+    P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes = false := by
   unfold Profile.verifyBytes
   simp only [hzk, ↓reduceIte]
 
 /-- The byte-level verifier without stage-1 pinning accepts nothing under a
 profile that asks for pinning. -/
 theorem Profile.verifyBytes_pinned {P : Profile} (hpin : P.stage1Pinning = true)
-    (vkBytes claimsBytes proofBytes : ByteArray) :
-    P.verifyBytes vkBytes claimsBytes proofBytes = false := by
-  cases h : P.verifyBytes vkBytes claimsBytes proofBytes
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) :
+    P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes = false := by
+  cases h : P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes
   · rfl
-  · obtain ⟨_, _, _, _, _, _, _, _, _, _, hpre, _, _⟩ := Profile.verifyBytes_eq_true h
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hpre, _, _⟩ := Profile.verifyBytes_eq_true h
     simp [Profile.preambleOk, hpin] at hpre
 
 /-! ## Stage-1 pinning -/
@@ -273,8 +297,9 @@ def Profile.pinnedPreambleChecks (P : Profile) (sys : System Goldilocks Digest) 
   P.preambleChecks sys b && Admissible.rowBudgetOk sys P.bounds b.preamble
 
 /-- **The byte-level verifier of a profile with stage-1 pinning.** Accept
-`proofBytes` as a batch proof under pinning of the claims `claimsBytes` for the
-key `vkBytes`. As `Profile.verifyBytes`, except:
+`proofBytes` as a batch proof under pinning of the claims `claimsBytes` and the
+batch messages `messagesBytes` for the key `vkBytes`. As `Profile.verifyBytes`,
+except:
 
 * the profile must ask for pinning (`stage1Pinning`), and the key must carry
   the pinning flag (`Key.toPinnedSystem`); the flag is in the challenger seed
@@ -283,7 +308,8 @@ key `vkBytes`. As `Profile.verifyBytes`, except:
   (`Profile.pinnedPreambleChecks`);
 * the proof is decoded with its claimed values at `z₀` (`decodeBatchPinned`),
   and checked by `Profile.verifyBatchPinned`. -/
-def Profile.verifyBytesPinned (P : Profile) (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
+def Profile.verifyBytesPinned (P : Profile)
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) : Bool :=
   if P.zk || !P.stage1Pinning then false
   else
     match decodeKey vkBytes with
@@ -294,34 +320,38 @@ def Profile.verifyBytesPinned (P : Profile) (vkBytes claimsBytes proofBytes : By
       | some sys =>
         if sys.fri ≠ P.fri then false
         else
-          match decodeClaims claimsBytes, decodeBatchPinned proofBytes with
-          | some expected, some pb =>
+          match decodeClaims claimsBytes, decodeMessages messagesBytes,
+            decodeBatchPinned proofBytes with
+          | some expected, some msgs, some pb =>
             P.pinnedPreambleChecks sys pb.batch
               && P.verifyBatchPinned (v6BatchInit key) sys pb
-              && decide (batchClaims pb.batch = expected)
-          | _, _ => false
+              && carriesStatement pb.batch expected msgs
+          | _, _, _ => false
 
 /-- **The byte-level verifier a profile selects**: `Profile.verifyBytesPinned`
 if the profile asks for stage-1 pinning, `Profile.verifyBytes` otherwise. A key
 whose pinning flag differs from the profile's is rejected either way. -/
-def Profile.verifyBytesAny (P : Profile) (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
-  if P.stage1Pinning then P.verifyBytesPinned vkBytes claimsBytes proofBytes
-  else P.verifyBytes vkBytes claimsBytes proofBytes
+def Profile.verifyBytesAny (P : Profile)
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) : Bool :=
+  if P.stage1Pinning then P.verifyBytesPinned vkBytes claimsBytes messagesBytes proofBytes
+  else P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes
 
 /-- **What acceptance under pinning means**, unfolded: the profile is not
-hiding and asks for pinning, the three inputs decode, the key carries the
+hiding and asks for pinning, the four inputs decode, the key carries the
 pinning flag and has the profile's FRI parameters, the preamble passes the
 profile's checks, the pinned STARK verifier accepts the batch, and it carries
-the expected claims. -/
-theorem Profile.verifyBytesPinned_eq_true {P : Profile} {vkBytes claimsBytes proofBytes : ByteArray}
-    (h : P.verifyBytesPinned vkBytes claimsBytes proofBytes = true) :
-    P.zk = false ∧ P.stage1Pinning = true ∧ ∃ key sys expected pb,
+the expected claims and messages. -/
+theorem Profile.verifyBytesPinned_eq_true {P : Profile}
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytesPinned vkBytes claimsBytes messagesBytes proofBytes = true) :
+    P.zk = false ∧ P.stage1Pinning = true ∧ ∃ key sys expected msgs pb,
       decodeKey vkBytes = some key ∧ key.params.stage1Pinning = true
         ∧ key.toPinnedSystem = some sys ∧ sys.fri = P.fri
-        ∧ decodeClaims claimsBytes = some expected ∧ decodeBatchPinned proofBytes = some pb
+        ∧ decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs
+        ∧ decodeBatchPinned proofBytes = some pb
         ∧ P.pinnedPreambleChecks sys pb.batch = true
         ∧ P.verifyBatchPinned (v6BatchInit key) sys pb = true
-        ∧ batchClaims pb.batch = expected := by
+        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs := by
   unfold Profile.verifyBytesPinned at h
   cases hzk : P.zk <;> cases hp : P.stage1Pinning <;>
     simp only [hzk, hp, Bool.or_false, Bool.or_true, Bool.not_false, Bool.not_true,
@@ -345,11 +375,16 @@ theorem Profile.verifyBytesPinned_eq_true {P : Profile} {vkBytes claimsBytes pro
         cases hc : decodeClaims claimsBytes with
         | none => simp only [hc] at h; exact absurd h Bool.false_ne_true
         | some expected =>
-          cases hb : decodeBatchPinned proofBytes with
-          | none => simp only [hc, hb] at h; exact absurd h Bool.false_ne_true
-          | some pb =>
-            simp only [hc, hb, Bool.and_eq_true, decide_eq_true_eq] at h
-            exact ⟨key, sys, expected, pb, rfl, hflag, hs, hf, rfl, rfl, h.1.1, h.1.2, h.2⟩
+          cases hm : decodeMessages messagesBytes with
+          | none => simp only [hc, hm] at h; exact absurd h Bool.false_ne_true
+          | some msgs =>
+            cases hb : decodeBatchPinned proofBytes with
+            | none => simp only [hc, hm, hb] at h; exact absurd h Bool.false_ne_true
+            | some pb =>
+              simp only [hc, hm, hb, carriesStatement, Bool.and_eq_true,
+                decide_eq_true_eq] at h
+              exact ⟨key, sys, expected, msgs, pb, rfl, hflag, hs, hf, rfl, rfl, rfl, h.1.1,
+                h.1.2, h.2.1, h.2.2⟩
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true
 
@@ -358,14 +393,14 @@ byte-level verifier accepts only a batch of at most one shard and no messages,
 which the pinned STARK verifier accepts and which carries the expected claims:
 a single proof under stage-1 pinning is a pinned batch of one shard. -/
 theorem Profile.verifyBytesPinned_oneShard {P : Profile}
-    {vkBytes claimsBytes proofBytes : ByteArray}
-    (h : P.oneShard.verifyBytesPinned vkBytes claimsBytes proofBytes = true) :
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.oneShard.verifyBytesPinned vkBytes claimsBytes messagesBytes proofBytes = true) :
     ∃ key sys pb, decodeKey vkBytes = some key ∧ key.toPinnedSystem = some sys
       ∧ decodeBatchPinned proofBytes = some pb
       ∧ pb.batch.preamble.headers.size ≤ 1 ∧ pb.batch.preamble.messages.size = 0
       ∧ P.oneShard.verifyBatchPinned (v6BatchInit key) sys pb = true
       ∧ decodeClaims claimsBytes = some (batchClaims pb.batch) := by
-  obtain ⟨-, -, key, sys, expected, pb, hk, -, hs, -, hc, hb, hpre, hv, hcl⟩ :=
+  obtain ⟨-, -, key, sys, expected, -, pb, hk, -, hs, -, hc, -, hb, hpre, hv, hcl, -⟩ :=
     Profile.verifyBytesPinned_eq_true h
   simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks, Bool.and_eq_true] at hpre
   obtain ⟨hshards, -, hmsgs, -⟩ := Admissible.batchCoveredOk_spec hpre.1.1

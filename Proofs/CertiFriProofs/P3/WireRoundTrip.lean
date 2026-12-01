@@ -1,14 +1,16 @@
 import CertiFriP3.Wire
 
 /-!
-# Round trips of the claims and key codecs
+# Round trips of the claims, messages and key codecs
 
-The decoders of the public claims and of the verifying key fix the statement
-the byte-level verifier (`CertiFriP3/VerifyBytes.lean`) checks a proof against,
-so they are specified here: each reads back what its encoder writes.
+The decoders of the public claims, of the batch messages and of the verifying
+key fix the statement the byte-level verifier (`CertiFriP3/VerifyBytes.lean`)
+checks a proof against, so they are specified here: each reads back what its encoder writes.
 
 * `decodeClaims_encodeClaims`: `decodeClaims (encodeClaims cs) = some cs` for
   every list of claims whose lengths fit a `u64`.
+* `decodeMessages_encodeMessages`: `decodeMessages (encodeMessages ms) = some ms`
+  for every list of batch messages whose lengths fit a `u64`.
 * `decodeKey_encodeKey`: `decodeKey (encodeKey k) = some k` for every key whose
   fields fit their wire widths (`Key.WireOk`) and that passes the checks of a
   key (`Key.check`).
@@ -166,6 +168,32 @@ theorem claims_inverts : Inverts claims encClaims ClaimsWireOk := by
 theorem decodeClaims_encodeClaims (cs : Array (Array Goldilocks)) (h : ClaimsWireOk cs) :
     decodeClaims (encodeClaims cs) = some cs :=
   run_mk (claims_inverts cs h [])
+
+/-! ## Batch messages -/
+
+/-- A batch message fits the wire format: its number of arguments fits a
+`u64`. -/
+def MessageWireOk (m : BatchMessage Goldilocks) : Prop :=
+  m.args.size < 18446744073709551616
+
+theorem batchMessage_inverts : Inverts batchMessage encBatchMessage MessageWireOk := by
+  intro m h rest
+  simp only [batchMessage, encBatchMessage, List.append_assoc,
+    bind_enc (vec_inverts felt_inverts) ⟨h, fun _ _ => trivial⟩, bind_enc felt_inverts trivial]
+  rfl
+
+/-- The batch messages fit the wire format: their number, and the number of
+arguments of each, fit a `u64`. -/
+def MessagesWireOk (ms : Array (BatchMessage Goldilocks)) : Prop :=
+  ms.size < 18446744073709551616 ∧ ∀ m ∈ ms, MessageWireOk m
+
+theorem messages_inverts : Inverts messages encMessages MessagesWireOk :=
+  fun ms h rest => vec_inverts batchMessage_inverts ms h rest
+
+/-- **The messages decoder reads back the messages encoder.** -/
+theorem decodeMessages_encodeMessages (ms : Array (BatchMessage Goldilocks))
+    (h : MessagesWireOk ms) : decodeMessages (encodeMessages ms) = some ms :=
+  run_mk (messages_inverts ms h [])
 
 /-! ## Keys -/
 

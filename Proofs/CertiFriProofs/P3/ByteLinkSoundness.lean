@@ -44,8 +44,8 @@ is the field-level error at `N(Q)` plus `ε Q`:
 answered by `G`; at `G = keyedDigest` it is `Profile.verifyBytes`
 (`Profile.verifyBytesOf_keyedDigest`). `verifyBytes_soundness_of_link` and its
 multi-arity counterpart bound the probability that an adversary in the
-byte-level experiment outputs claims and a proof that `verifyBytesOf P G`
-accepts for an oracle `G` consistent with the final log, while the decoded
+byte-level experiment outputs claims, messages and a proof that
+`verifyBytesOf P G` accepts for an oracle `G` consistent with the final log, while the decoded
 batch is bad. That is the random-oracle statement for `verifyBytes`: it is
 about a uniformly random `G`. Nothing is proved about keyed BLAKE3 itself;
 applying the statement to the deployed verifier is the assumption that keyed
@@ -412,7 +412,7 @@ section VerifyBytes
 same decoding and preamble checks, and the STARK verifier against `G`
 (`verifyBatchOf`, `verifyBatchMultiArityOf` at the `v6` batch keys). -/
 def _root_.CertiFri.Stark.Profile.verifyBytesOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
-    (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) : Bool :=
   if P.zk then false
   else
     match decodeKey vkBytes with
@@ -423,13 +423,14 @@ def _root_.CertiFri.Stark.Profile.verifyBytesOf (P : Profile) (G : DomainSep.Key
       | some sys =>
         if sys.fri ≠ P.fri then false
         else
-          match decodeClaims claimsBytes, decodeBatch proofBytes with
-          | some expected, some b =>
+          match decodeClaims claimsBytes, decodeMessages messagesBytes,
+            decodeBatch proofBytes with
+          | some expected, some msgs, some b =>
             P.preambleOk sys b
               && (if P.multiArity then verifyBatchMultiArityOf .v6Batch G (v6BatchInit key) sys b
                 else verifyBatchOf .v6Batch G (v6BatchInit key) sys b)
-              && decide (batchClaims b = expected)
-          | _, _ => false
+              && carriesStatement b expected msgs
+          | _, _, _ => false
 
 theorem _root_.CertiFri.Stark.Profile.verifyBatch_eq_keyedDigest (P : Profile)
     (init : ChallengerState) (sys : System Goldilocks Digest) (b : Batch) :
@@ -442,32 +443,35 @@ theorem _root_.CertiFri.Stark.Profile.verifyBatch_eq_keyedDigest (P : Profile)
 /-- **At the keyed BLAKE3 digest, the byte-level verifier of a profile is
 `Profile.verifyBytes`.** -/
 theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_keyedDigest (P : Profile)
-    (vkBytes claimsBytes proofBytes : ByteArray) :
-    P.verifyBytesOf keyedDigest vkBytes claimsBytes proofBytes =
-      P.verifyBytes vkBytes claimsBytes proofBytes := by
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) :
+    P.verifyBytesOf keyedDigest vkBytes claimsBytes messagesBytes proofBytes =
+      P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes := by
   unfold Profile.verifyBytesOf Profile.verifyBytes
   simp only [Profile.verifyBatch_eq_keyedDigest]
   rcases decodeKey vkBytes with _ | key
   · rfl
   rcases hs : key.toSystem with _ | sys
   · simp only [hs]
-  rcases decodeClaims claimsBytes with _ | e <;> rcases decodeBatch proofBytes with _ | b <;>
-    simp only [hs]
+  rcases decodeClaims claimsBytes with _ | e <;>
+    rcases decodeMessages messagesBytes with _ | ms <;>
+    rcases decodeBatch proofBytes with _ | b <;> simp only [hs]
 
 /-- What acceptance by `verifyBytesOf P G` means: the inputs decode, the key
 has the profile's parameters, the batch is within the bounds, and the bounded
 byte-level verifier accepts it against `G`. -/
 theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_accepts {P : Profile}
-    {G : DomainSep.KeyedInput → Digest} {vkBytes claimsBytes proofBytes : ByteArray}
-    (h : P.verifyBytesOf G vkBytes claimsBytes proofBytes = true) :
-    P.zk = false ∧ ∃ key sys expected b,
+    {G : DomainSep.KeyedInput → Digest}
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytesOf G vkBytes claimsBytes messagesBytes proofBytes = true) :
+    P.zk = false ∧ ∃ key sys expected msgs b,
       decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
-        ∧ decodeClaims claimsBytes = some expected ∧ decodeBatch proofBytes = some b
+        ∧ decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs
+        ∧ decodeBatch proofBytes = some b
         ∧ BatchCoveredPruned P.bounds.toBounds b
         ∧ (if P.multiArity
             then verifyBatchMultiArityBoundedOf P.bounds.shards .v6Batch G (v6BatchInit key) sys b
             else verifyBatchBoundedOf P.bounds.shards .v6Batch G (v6BatchInit key) sys b) = true
-        ∧ batchClaims b = expected := by
+        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs := by
   unfold Profile.verifyBytesOf at h
   cases hzk : P.zk
   · simp only [hzk, Bool.false_eq_true, ↓reduceIte] at h
@@ -485,15 +489,19 @@ theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_accepts {P : Profile}
           cases hc : decodeClaims claimsBytes with
           | none => simp only [hc] at h; exact absurd h Bool.false_ne_true
           | some expected =>
+            cases hms : decodeMessages messagesBytes with
+            | none => simp only [hc, hms] at h; exact absurd h Bool.false_ne_true
+            | some msgs =>
             cases hb : decodeBatch proofBytes with
-            | none => simp only [hc, hb] at h; exact absurd h Bool.false_ne_true
+            | none => simp only [hc, hms, hb] at h; exact absurd h Bool.false_ne_true
             | some b =>
-              simp only [hc, hb, Bool.and_eq_true, decide_eq_true_eq] at h
-              obtain ⟨⟨hcov, hv⟩, hcl⟩ := h
+              simp only [hc, hms, hb, carriesStatement, Bool.and_eq_true,
+                decide_eq_true_eq] at h
+              obtain ⟨⟨hcov, hv⟩, hcl, hml⟩ := h
               have hcv := Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hcov).1
               have hsh : b.preamble.headers.size ≤ P.bounds.shards := hcv.shards
-              refine ⟨key, sys, expected, b, rfl, hs, hf, rfl, rfl, hcv,
-                ?_, hcl⟩
+              refine ⟨key, sys, expected, msgs, b, rfl, hs, hf, rfl, rfl, rfl, hcv,
+                ?_, hcl, hml⟩
               cases hm : P.multiArity
               · simp only [hm, Bool.false_eq_true, ↓reduceIte] at hv ⊢
                 simp [verifyBatchBoundedOf, hsh, hv]
@@ -513,8 +521,8 @@ variable {s₀ : Digest} {fslots slots width : ℕ} {Q' : ℕ → ℕ} {ε : ℕ
 /-- **Random-oracle soundness of `Profile.verifyBytes`, binary profiles, from
 the link.** For a key that decodes to the system `sys`, a profile that folds by
 two, and the link for the key's initial state: an adversary in the byte-level
-experiment outputs claims and a proof that `verifyBytesOf P G` accepts, for an
-oracle `G` that agrees with the final log, while the decoded batch is bad for
+experiment outputs claims, messages and a proof that `verifyBytesOf P G` accepts,
+for an oracle `G` that agrees with the final log, while the decoded batch is bad for
 every log, with probability at most `bound (Q' Q) + ε Q`, whenever every
 field-level adversary meets `bound` (as the field-level theorems give). -/
 theorem verifyBytes_soundness_of_link {P : Profile} {vkBytes : ByteArray} {key : Key}
@@ -536,25 +544,26 @@ theorem verifyBytes_soundness_of_link {P : Profile} {vkBytes : ByteArray} {key :
         (fun G a => verifyBatchBoundedOf P.bounds.shards .v6Batch G (v6BatchInit key) sys a)
         (byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
       ∀ (A : Type) (adv : OracleComp ByteAns A) (Q : ℕ), adv.QueryBound Q →
-        ∀ output : A → ByteArray × ByteArray,
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
           prob (fun out l =>
               (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
-                P.verifyBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
+                P.verifyBytesOf G vkBytes (output out.1).1 (output out.1).2.1 (output out.1).2.2 =
+                  true) ∧
               ∀ (l' : Log (IAns fslots slots width)) (f : ∀ x, IAns fslots slots width x),
-                Bad l' f (batchOf (output out.1).2))
-            (byteExperiment verifyM adv fun a => batchOf (output a).2) [] ≤
+                Bad l' f (batchOf (output out.1).2.2))
+            (byteExperiment verifyM adv fun a => batchOf (output a).2.2) [] ≤
             bound (Q' Q) + ε Q := by
   obtain ⟨verifyM, hv, hbound⟩ := byteSoundness_of_link hlink Bad bound hideal
   refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
   refine (prob_mono_of_outcome fun out l hout hE => ?_).trans (hbound A adv Q hadv _)
   obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
-  obtain ⟨-, key', sys', expected, b, hk', hs', -, -, hb, hcov, hver, -⟩ :=
+  obtain ⟨-, key', sys', expected, -, b, hk', hs', -, -, -, hb, hcov, hver, -⟩ :=
     Profile.verifyBytesOf_accepts hacc
   rw [hk] at hk'
   cases hk'
   rw [hs] at hs'
   cases hs'
-  have hbo : batchOf (output out.1).2 = b := by simp [batchOf, hb]
+  have hbo : batchOf (output out.1).2.2 = b := by simp [batchOf, hb]
   simp only [hma, Bool.false_eq_true, ↓reduceIte] at hver
   refine ⟨?_, hbo ▸ hcov, hbad⟩
   rw [byteExperiment_accepts hv adv _ hout G hG, hbo]
@@ -583,25 +592,26 @@ theorem verifyBytes_soundness_of_link_multiArity {P : Profile} {vkBytes : ByteAr
           sys a)
         (byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
       ∀ (A : Type) (adv : OracleComp ByteAns A) (Q : ℕ), adv.QueryBound Q →
-        ∀ output : A → ByteArray × ByteArray,
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
           prob (fun out l =>
               (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
-                P.verifyBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
+                P.verifyBytesOf G vkBytes (output out.1).1 (output out.1).2.1 (output out.1).2.2 =
+                  true) ∧
               ∀ (l' : Log (IAns fslots slots width)) (f : ∀ x, IAns fslots slots width x),
-                Bad l' f (batchOf (output out.1).2))
-            (byteExperiment verifyM adv fun a => batchOf (output a).2) [] ≤
+                Bad l' f (batchOf (output out.1).2.2))
+            (byteExperiment verifyM adv fun a => batchOf (output a).2.2) [] ≤
             bound (Q' Q) + ε Q := by
   obtain ⟨verifyM, hv, hbound⟩ := byteSoundnessMultiArity_of_link hlink Bad bound hideal
   refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
   refine (prob_mono_of_outcome fun out l hout hE => ?_).trans (hbound A adv Q hadv _)
   obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
-  obtain ⟨-, key', sys', expected, b, hk', hs', -, -, hb, hcov, hver, -⟩ :=
+  obtain ⟨-, key', sys', expected, -, b, hk', hs', -, -, -, hb, hcov, hver, -⟩ :=
     Profile.verifyBytesOf_accepts hacc
   rw [hk] at hk'
   cases hk'
   rw [hs] at hs'
   cases hs'
-  have hbo : batchOf (output out.1).2 = b := by simp [batchOf, hb]
+  have hbo : batchOf (output out.1).2.2 = b := by simp [batchOf, hb]
   simp only [hma, ↓reduceIte] at hver
   refine ⟨?_, hbo ▸ hcov, hbad⟩
   rw [byteExperiment_accepts hv adv _ hout G hG, hbo]

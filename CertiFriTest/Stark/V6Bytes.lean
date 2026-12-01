@@ -36,11 +36,11 @@ other fixtures are given in their section below. All fixtures are written by
 generator, byte for byte, with the pinning flag added to the key.
 
 For each fixture the test builds a `Profile` with the key's FRI parameters and
-the batch's sizes as bounds, and checks that `Profile.verifyBytes` accepts,
-that it rejects after any of a set of changes to the proof, the claims or the
-profile, and the values of the key checks (`System.admissible`,
-`Admissible.numericOk` at `L = 1`, `Admissible.openingOk`,
-`Admissible.singleOk`). It also checks the effect of
+the batch's sizes as bounds, and checks that `Profile.verifyBytes` accepts
+with the messages the proof carries (`messagesOf`), that it rejects after any
+of a set of changes to the proof, the claims, the messages or the profile,
+and the values of the key checks (`System.admissible`, `Admissible.numericOk`
+at `L = 1`, `Admissible.openingOk`, `Admissible.singleOk`). It also checks the effect of
 `Profile.rejectInactivePreprocessed` on `two_shard`, and a set of proofs
 changed by multi-stark's own fixture generator: a fixed table proved at a
 height other than its own (`prep_first/logdeg_*`), a nonzero commit
@@ -146,6 +146,20 @@ def system? (f : Fixture) : Option (System Goldilocks Digest) :=
 def batch? (f : Fixture) : Option Batch :=
   decodeBatch f.proof
 
+/-- The expected messages of a fixture: the messages its proof carries, read
+with the pinned decoder or, failing that, the unpinned one, encoded as the
+verifiers take them. -/
+def messagesOf (f : Fixture) : ByteArray :=
+  encodeMessages ((pinnedBatchMessagesOf f.proof).getD ((batchMessagesOf f.proof).getD #[]))
+
+/-- The expected messages of a fixture with the multiplicity of the first one
+negated, or one pulled message added if there is none. -/
+def otherMessages (f : Fixture) : ByteArray :=
+  let ms := (pinnedBatchMessagesOf f.proof).getD ((batchMessagesOf f.proof).getD #[])
+  encodeMessages <| match ms[0]? with
+    | some m => ms.set! 0 { m with multiplicity := -m.multiplicity }
+    | none => #[{ args := #[Goldilocks.ofNat 16, 1, 0], multiplicity := -1 }]
+
 /-- The bytes with the low bit of the byte at `i` flipped. -/
 def flipByte (bs : ByteArray) (i : Nat) : ByteArray :=
   if h : i < bs.size then bs.set i (bs[i] ^^^ 1) h else bs
@@ -154,21 +168,23 @@ def flipByte (bs : ByteArray) (i : Nat) : ByteArray :=
 
 /-- The profile accepts the fixture. -/
 def accepts (P : Profile) (f : Fixture) : Bool :=
-  P.verifyBytes f.system f.claims f.proof
+  P.verifyBytes f.system f.claims (messagesOf f) f.proof
 
 /-- Changes to the proof, the claims or the profile, each of which must make
 the verifier reject. -/
 def changes (f : Fixture) : List (String × Bool) :=
   let P := profile f
   let n := f.proof.size
-  [("proof byte 12", P.verifyBytes f.system f.claims (flipByte f.proof 12)),
-   ("proof middle byte", P.verifyBytes f.system f.claims (flipByte f.proof (n / 2))),
-   ("proof tail byte", P.verifyBytes f.system f.claims (flipByte f.proof (n - 17))),
-   ("proof last byte", P.verifyBytes f.system f.claims (flipByte f.proof (n - 1))),
-   ("truncated proof", P.verifyBytes f.system f.claims (f.proof.extract 0 (n - 1))),
-   ("claims first byte", P.verifyBytes f.system (flipByte f.claims 0) f.proof),
-   ("claims last byte", P.verifyBytes f.system (flipByte f.claims (f.claims.size - 1)) f.proof),
-   ("key last byte", P.verifyBytes (flipByte f.system (f.system.size - 1)) f.claims f.proof),
+  [("proof byte 12", P.verifyBytes f.system f.claims (messagesOf f) (flipByte f.proof 12)),
+   ("proof middle byte", P.verifyBytes f.system f.claims (messagesOf f) (flipByte f.proof (n / 2))),
+   ("proof tail byte", P.verifyBytes f.system f.claims (messagesOf f) (flipByte f.proof (n - 17))),
+   ("proof last byte", P.verifyBytes f.system f.claims (messagesOf f) (flipByte f.proof (n - 1))),
+   ("truncated proof", P.verifyBytes f.system f.claims (messagesOf f) (f.proof.extract 0 (n - 1))),
+   ("claims first byte", P.verifyBytes f.system (flipByte f.claims 0) (messagesOf f) f.proof),
+   ("claims last byte", P.verifyBytes f.system (flipByte f.claims (f.claims.size - 1)) (messagesOf f) f.proof),
+   ("key last byte", P.verifyBytes (flipByte f.system (f.system.size - 1)) f.claims (messagesOf f) f.proof),
+   ("other messages", P.verifyBytes f.system f.claims (otherMessages f) f.proof),
+   ("messages last byte", P.verifyBytes f.system f.claims (flipByte (messagesOf f) ((messagesOf f).size - 1)) f.proof),
    ("one shard fewer", accepts { P with bounds := { f.bounds with shards := f.bounds.shards - 1 } } f),
    ("shorter claims and messages", accepts { P with bounds := { f.bounds with len := f.bounds.len - 1 } } f),
    ("one more query", accepts { P with fri := { fixtureFri with numQueries := 78 } } f),
@@ -352,7 +368,7 @@ def profileOf (fri : FriParams) (f : Fixture) (pinning : Bool) : Profile where
 
 /-- The profile selects the verifier and accepts the fixture. -/
 def acceptsAny (P : Profile) (f : Fixture) : Bool :=
-  P.verifyBytesAny f.system f.claims f.proof
+  P.verifyBytesAny f.system f.claims (messagesOf f) f.proof
 
 /-- The byte offset of the claimed values at `z₀` in a pinned proof: the
 proof's length minus that of the list of claimed values (a `u64` length per
@@ -388,21 +404,22 @@ def pinnedChanges (fri : FriParams) (f : Fixture) : List (String × Bool) :=
   -- The first value: after the list's length, the first shard's and the first
   -- circuit's.
   let first := o + 24
-  let any (vk claims proof : ByteArray) := P.verifyBytesAny vk claims proof
-  [("first pinned value", any f.system f.claims (flipByte f.proof first)),
-   ("last pinned value", any f.system f.claims (flipByte f.proof (n - 24))),
-   ("pinned values swapped", any f.system f.claims (swapBlocks f.proof first (first + 24))),
-   ("pinned values dropped", any f.system f.claims (f.proof.extract 0 o)),
-   ("proof byte 12", any f.system f.claims (flipByte f.proof 12)),
-   ("proof middle byte", any f.system f.claims (flipByte f.proof (o / 2))),
-   ("truncated proof", any f.system f.claims (f.proof.extract 0 (n - 1))),
-   ("claims last byte", any f.system (flipByte f.claims (f.claims.size - 1)) f.proof),
-   ("key without the flag", any (withFlag f.system 0) f.claims f.proof),
-   ("key flag 2", any (withFlag f.system 2) f.claims f.proof),
+  let any (vk claims msgs proof : ByteArray) := P.verifyBytesAny vk claims msgs proof
+  [("first pinned value", any f.system f.claims (messagesOf f) (flipByte f.proof first)),
+   ("last pinned value", any f.system f.claims (messagesOf f) (flipByte f.proof (n - 24))),
+   ("pinned values swapped", any f.system f.claims (messagesOf f) (swapBlocks f.proof first (first + 24))),
+   ("pinned values dropped", any f.system f.claims (messagesOf f) (f.proof.extract 0 o)),
+   ("proof byte 12", any f.system f.claims (messagesOf f) (flipByte f.proof 12)),
+   ("proof middle byte", any f.system f.claims (messagesOf f) (flipByte f.proof (o / 2))),
+   ("truncated proof", any f.system f.claims (messagesOf f) (f.proof.extract 0 (n - 1))),
+   ("claims last byte", any f.system (flipByte f.claims (f.claims.size - 1)) (messagesOf f) f.proof),
+   ("other messages", any f.system f.claims (otherMessages f) f.proof),
+   ("key without the flag", any (withFlag f.system 0) f.claims (messagesOf f) f.proof),
+   ("key flag 2", any (withFlag f.system 2) f.claims (messagesOf f) f.proof),
    ("profile without pinning", acceptsAny (profileOf fri f false) f),
-   ("pinned profile, verifyBytes", P.verifyBytes f.system f.claims f.proof),
+   ("pinned profile, verifyBytes", P.verifyBytes f.system f.claims (messagesOf f) f.proof),
    ("unpinned profile, unpinned key",
-     (profileOf fri f false).verifyBytesAny (withFlag f.system 0) f.claims f.proof),
+     (profileOf fri f false).verifyBytesAny (withFlag f.system 0) f.claims (messagesOf f) f.proof),
    ("one shard fewer",
      acceptsAny { P with bounds := { f.bounds with shards := f.bounds.shards - 1 } } f),
    ("row budget one fewer",
@@ -420,7 +437,8 @@ def acceptedPinnedChanges (fri : FriParams) (f : Fixture) : List String :=
 #guard acceptsAny (profileOf multiCircuitFri pinnedThreeShard true) pinnedThreeShard
 #guard acceptsAny (profileOf eightAryFri pinnedThreeShard8ary true) pinnedThreeShard8ary
 #guard (profileOf multiCircuitFri pinnedThreeShard true).verifyBytesPinned
-  pinnedThreeShard.system pinnedThreeShard.claims pinnedThreeShard.proof
+  pinnedThreeShard.system pinnedThreeShard.claims (messagesOf pinnedThreeShard)
+  pinnedThreeShard.proof
 #guard acceptedPinnedChanges multiCircuitFri pinnedThreeShard == []
 #guard acceptedPinnedChanges eightAryFri pinnedThreeShard8ary == []
 
@@ -601,7 +619,8 @@ def pinnedOneShard8ary : Fixture where
 
 #guard acceptsAny (profileOf ep1BalancedFri ep1Balanced false) ep1Balanced
 #guard acceptsAny (profileOf ep1CompactFri ep1Compact false) ep1Compact
-#guard (profileOf ep1BalancedFri ep1Balanced false).verifyBytes ep1Balanced.system ep1Balanced.claims
+#guard (profileOf ep1BalancedFri ep1Balanced false).verifyBytes ep1Balanced.system
+  ep1Balanced.claims (messagesOf ep1Balanced)
   ep1Balanced.proof
 #guard !acceptsAny (profileOf ep1BalancedFri ep1Balanced true) ep1Balanced
 #guard !acceptsAny (profileOf ep1CompactFri ep1Balanced false) ep1Balanced

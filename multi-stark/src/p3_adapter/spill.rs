@@ -147,6 +147,20 @@ impl SpillFile {
         }
     }
 
+    /// Wraps an already-opened read-only file (such as a verified prover-key
+    /// cache artifact) for positional reads without unlinking or deleting it on
+    /// drop.
+    pub(crate) fn from_readonly_file(file: File) -> Arc<Self> {
+        ACTIVE_SPILL_FILES.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self {
+            file,
+            #[cfg(not(unix))]
+            remove_on_drop: None,
+            #[cfg(not(unix))]
+            io_lock: Mutex::new(()),
+        })
+    }
+
     fn read_exact_at(&self, offset: u64, buf: &mut [u8]) {
         if buf.is_empty() {
             return;
@@ -492,7 +506,7 @@ pub struct SpilledMatrix {
 }
 
 impl SpilledMatrix {
-    fn single(file: Arc<SpillFile>, offset: u64, height: usize, width: usize) -> Self {
+    pub(crate) fn single(file: Arc<SpillFile>, offset: u64, height: usize, width: usize) -> Self {
         Self {
             panels: Arc::from([SpillPanel {
                 file,
@@ -1272,6 +1286,11 @@ impl SpilledMerkleTree {
             .expect("original_traces lock poisoned");
         guard.clear();
     }
+
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    pub(crate) fn into_digests(self) -> MerkleDigests {
+        self.digests
+    }
 }
 
 pub(super) fn block_rows_for_group(
@@ -1546,6 +1565,86 @@ impl<M> SpillableMmcsData<M> {
             }
             SpillableMmcsDataInner::Spilled { tree, .. } => tree.release_original_traces(),
         }
+    }
+}
+
+/// Borrowed view of a [`SpillableMmcsData`] instance for streaming cache
+/// persistence without forcing spilled LDE matrices into RAM.
+#[cfg_attr(feature = "cuda", allow(dead_code))]
+pub(crate) enum SpillableCacheSnapshot<'a> {
+    InMemory {
+        leaves: &'a [RowMajorMatrix<Val>],
+        digests: &'a MerkleDigests,
+        retained_traces: &'a [Option<RowMajorMatrix<Val>>],
+    },
+    Spilled {
+        matrices: &'a [SpilledMatrix],
+        digests: &'a MerkleDigests,
+        original_traces: &'a [Option<SpilledMatrix>],
+    },
+}
+
+#[cfg_attr(feature = "cuda", allow(dead_code))]
+impl SpillableMmcsData<RowMajorMatrix<Val>> {
+    pub(crate) fn with_cache_snapshot<R>(
+        &self,
+        f: impl FnOnce(SpillableCacheSnapshot<'_>) -> R,
+    ) -> R {
+        match &self.0 {
+            SpillableMmcsDataInner::InMemory {
+                tree,
+                retained_traces,
+            } => {
+                let guard = retained_traces
+                    .lock()
+                    .expect("retained_traces lock poisoned");
+                f(SpillableCacheSnapshot::InMemory {
+                    leaves: &tree.leaves,
+                    digests: &tree.digests,
+                    retained_traces: &guard,
+                })
+            }
+            SpillableMmcsDataInner::Spilled { tree, .. } => {
+                let guard = tree
+                    .original_traces
+                    .lock()
+                    .expect("original_traces lock poisoned");
+                f(SpillableCacheSnapshot::Spilled {
+                    matrices: &tree.matrices,
+                    digests: &tree.digests,
+                    original_traces: &guard,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_cached_spilled(
+        matrices: Vec<SpilledMatrix>,
+        digests: MerkleDigests,
+        original_traces: Vec<Option<SpilledMatrix>>,
+    ) -> Self {
+        let count = matrices.len();
+        let materialized = (0..count).map(|_| OnceLock::new()).collect();
+        Self(SpillableMmcsDataInner::Spilled {
+            tree: SpilledMerkleTree {
+                matrices,
+                digests,
+                original_traces: Mutex::new(original_traces),
+            },
+            materialized,
+            materialize: SpilledMatrix::read_all,
+        })
+    }
+
+    pub(crate) fn from_cached_in_memory(
+        leaves: Vec<RowMajorMatrix<Val>>,
+        digests: MerkleDigests,
+        retained_traces: Vec<Option<RowMajorMatrix<Val>>>,
+    ) -> Self {
+        Self(SpillableMmcsDataInner::InMemory {
+            tree: FastInMemoryMerkleTree { leaves, digests },
+            retained_traces: Mutex::new(retained_traces),
+        })
     }
 }
 

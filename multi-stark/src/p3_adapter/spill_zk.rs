@@ -639,6 +639,116 @@ impl<M> HidingSpillableMmcsData<M> {
     }
 }
 
+/// Borrowed view of a [`HidingSpillableMmcsData`] instance for streaming cache
+/// persistence without forcing spilled LDE matrices into RAM.
+#[cfg_attr(feature = "cuda", allow(dead_code))]
+pub(crate) enum HidingSpillableCacheSnapshot<'a> {
+    InMemory {
+        leaves: &'a [RowMajorMatrix<Val>],
+        digests: &'a MerkleDigests,
+        salt_seed: [u8; 32],
+        retained_traces: &'a [Option<RowMajorMatrix<Val>>],
+    },
+    Spilled {
+        matrices: &'a [SpilledMatrix],
+        digests: &'a MerkleDigests,
+        salt_seed: [u8; 32],
+        original_traces: &'a [Option<SpilledMatrix>],
+    },
+}
+
+#[cfg_attr(feature = "cuda", allow(dead_code))]
+impl HidingSpillableMmcsData<RowMajorMatrix<Val>> {
+    pub(crate) fn with_cache_snapshot<R>(
+        &self,
+        f: impl FnOnce(HidingSpillableCacheSnapshot<'_>) -> R,
+    ) -> R {
+        match &self.0 {
+            HidingSpillableMmcsDataInner::InMemory {
+                tree,
+                retained_traces,
+            } => {
+                let guard = retained_traces
+                    .lock()
+                    .expect("retained_traces lock poisoned");
+                f(HidingSpillableCacheSnapshot::InMemory {
+                    leaves: &tree.leaves,
+                    digests: &tree.digests,
+                    salt_seed: tree.salt_seed,
+                    retained_traces: &guard,
+                })
+            }
+            HidingSpillableMmcsDataInner::Spilled { tree, .. } => {
+                let guard = tree
+                    .original_traces
+                    .lock()
+                    .expect("original_traces lock poisoned");
+                f(HidingSpillableCacheSnapshot::Spilled {
+                    matrices: &tree.matrices,
+                    digests: &tree.digests,
+                    salt_seed: tree.salt_seed,
+                    original_traces: &guard,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_cached_spilled(
+        matrices: Vec<SpilledMatrix>,
+        digests: MerkleDigests,
+        salt_seed: [u8; 32],
+        original_traces: Vec<Option<SpilledMatrix>>,
+    ) -> Self {
+        let count = matrices.len();
+        let materialized = (0..count).map(|_| OnceLock::new()).collect();
+        Self(HidingSpillableMmcsDataInner::Spilled {
+            tree: SpilledHidingMerkleTree {
+                matrices,
+                digests,
+                salt_seed,
+                original_traces: Mutex::new(original_traces),
+            },
+            materialized,
+            materialize: SpilledMatrix::read_all,
+        })
+    }
+
+    pub(crate) fn from_cached_in_memory(
+        leaves: Vec<RowMajorMatrix<Val>>,
+        digests: MerkleDigests,
+        salt_seed: [u8; 32],
+        retained_traces: Vec<Option<RowMajorMatrix<Val>>>,
+    ) -> Self {
+        Self(HidingSpillableMmcsDataInner::InMemory {
+            tree: FastInMemoryHidingMerkleTree {
+                leaves,
+                digests,
+                salt_seed,
+            },
+            retained_traces: Mutex::new(retained_traces),
+        })
+    }
+}
+
+/// Builds salted binary BLAKE3 [`MerkleDigests`] from spilled LDE matrices.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+pub(crate) fn build_salted_merkle_digests_from_spilled(
+    matrices: Vec<SpilledMatrix>,
+    leaf_domain: Blake3Domain,
+    compress_domain: Blake3Domain,
+    salt_seed: [u8; 32],
+) -> MerkleDigests {
+    SpilledHidingMerkleTree::build_with_prehashed(
+        matrices,
+        Vec::new(),
+        Vec::new(),
+        leaf_domain,
+        compress_domain,
+        salt_seed,
+    )
+    .digests
+}
+
 /// CPU hiding MMCS for Protocol `v6-zk` using domain-separated BLAKE3
 /// (`ZkMerkleLeaf`, `ZkMerkleCompress`) and zero-storage on-the-fly BLAKE3-CTR
 /// 128-bit leaf salts.

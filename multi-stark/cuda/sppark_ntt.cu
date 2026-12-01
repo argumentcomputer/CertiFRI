@@ -473,7 +473,6 @@ int run_coset_lde_group(int device, GroupSource source, const MultiStarkNttPlan*
     if (status != cudaSuccess) return static_cast<int>(status);
     uint64_t* a = scratch;
     uint64_t* b = scratch + columns * height;
-    const bool fused_forward = plan->forward_group >= 4 && plan->forward_group < columns;
     int result = 0;
     for (size_t first = 0; result == 0 && first < width; first += columns) {
         const size_t count = width - first < columns ? width - first : columns;
@@ -481,38 +480,19 @@ int run_coset_lde_group(int device, GroupSource source, const MultiStarkNttPlan*
             source, height, first, count, height, a);
         result = static_cast<int>(cudaGetLastError());
         if (result == 0) result = transform_columns(device, a, log_height, 1, 1, count, height, plan->inverse_group);
-        if (fused_forward) {
-            for (size_t s = 0; result == 0 && s < count; s += plan->forward_group) {
-                const size_t sub = count - s < plan->forward_group ? count - s : plan->forward_group;
-                const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(sub));
-                shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
-                    a + s * height, shift_powers, height, log_height, extended_height, b);
-                result = static_cast<int>(cudaGetLastError());
-                if (result == 0 && log_extended > 0) {
-                    result = ntt_batch_device(device, b, log_extended, 1, 0, 0,
-                                              static_cast<uint32_t>(sub), extended_height);
-                }
-                if (result == 0) {
-                    scatter_group_tiles<<<tile_grid(extended_height, sub), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
-                        b, extended_height, extended_height, source, first + s, sub);
-                    result = static_cast<int>(cudaGetLastError());
-                }
-            }
-        } else {
-            if (result == 0) {
-                const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(count));
-                shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
-                    a, shift_powers, height, log_height, extended_height, b);
-                result = static_cast<int>(cudaGetLastError());
-            }
-            if (result == 0) {
-                result = transform_columns(device, b, log_extended, 1, 0, count, extended_height, plan->forward_group);
-            }
-            if (result == 0) {
-                scatter_group_tiles<<<tile_grid(extended_height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
-                    b, extended_height, extended_height, source, first, count);
-                result = static_cast<int>(cudaGetLastError());
-            }
+        if (result == 0) {
+            const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(count));
+            shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
+                a, shift_powers, height, log_height, extended_height, b);
+            result = static_cast<int>(cudaGetLastError());
+        }
+        if (result == 0) {
+            result = transform_columns(device, b, log_extended, 1, 0, count, extended_height, plan->forward_group);
+        }
+        if (result == 0) {
+            scatter_group_tiles<<<tile_grid(extended_height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+                b, extended_height, extended_height, source, first, count);
+            result = static_cast<int>(cudaGetLastError());
         }
     }
     const cudaError_t freed = cudaFreeAsync(scratch, cudaStreamPerThread);
@@ -528,12 +508,9 @@ int run_forward_group(int device, GroupSource source, const MultiStarkNttPlan* p
     cudaError_t status =
         cudaMallocAsync(reinterpret_cast<void**>(&panel), plan->scratch_bytes, cudaStreamPerThread);
     if (status != cudaSuccess) return static_cast<int>(status);
-    const size_t step = (plan->forward_group >= 4 && plan->forward_group < columns)
-                            ? plan->forward_group
-                            : columns;
     int result = 0;
-    for (size_t first = 0; result == 0 && first < width; first += step) {
-        const size_t count = width - first < step ? width - first : step;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
         gather_group_tiles<<<tile_grid(height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
             source, height, first, count, height, panel);
         result = static_cast<int>(cudaGetLastError());
@@ -578,39 +555,20 @@ extern "C" int multi_stark_sppark_coset_lde(int device, const uint64_t* trace, u
     if (status != cudaSuccess) return static_cast<int>(status);
     uint64_t* a = scratch;
     uint64_t* b = scratch + columns * height;
-    const bool fused_forward = plan->forward_group >= 4 && plan->forward_group < columns;
     int result = 0;
     for (size_t first = 0; result == 0 && first < width; first += columns) {
         const size_t count = width - first < columns ? width - first : columns;
         result = static_cast<int>(gather_panel(trace, height, width, first, count, height, a));
         if (result == 0) result = transform_columns(device, a, log_height, 1, 1, count, height, plan->inverse_group);
-        if (fused_forward) {
-            for (size_t s = 0; result == 0 && s < count; s += plan->forward_group) {
-                const size_t sub = count - s < plan->forward_group ? count - s : plan->forward_group;
-                const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(sub));
-                shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
-                    a + s * height, shift_powers, height, log_height, extended_height, b);
-                result = static_cast<int>(cudaGetLastError());
-                if (result == 0 && log_extended > 0) {
-                    result = ntt_batch_device(device, b, log_extended, 1, 0, 0,
-                                              static_cast<uint32_t>(sub), extended_height);
-                }
-                if (result == 0) {
-                    result = static_cast<int>(
-                        scatter_panel(b, extended_height, extended_height, width, first + s, sub, values));
-                }
-            }
-        } else {
-            if (result == 0) {
-                const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(count));
-                shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
-                    a, shift_powers, height, log_height, extended_height, b);
-                result = static_cast<int>(cudaGetLastError());
-            }
-            if (result == 0) result = transform_columns(device, b, log_extended, 1, 0, count, extended_height, plan->forward_group);
-            if (result == 0)
-                result = static_cast<int>(scatter_panel(b, extended_height, extended_height, width, first, count, values));
+        if (result == 0) {
+            const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(count));
+            shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
+                a, shift_powers, height, log_height, extended_height, b);
+            result = static_cast<int>(cudaGetLastError());
         }
+        if (result == 0) result = transform_columns(device, b, log_extended, 1, 0, count, extended_height, plan->forward_group);
+        if (result == 0)
+            result = static_cast<int>(scatter_panel(b, extended_height, extended_height, width, first, count, values));
     }
     const cudaError_t freed = cudaFreeAsync(scratch, cudaStreamPerThread);
     if (result == 0) result = static_cast<int>(freed);
@@ -671,12 +629,9 @@ extern "C" int multi_stark_sppark_forward(int device, uint64_t* values, const Mu
     uint64_t* panel = nullptr;
     status = cudaMallocAsync(reinterpret_cast<void**>(&panel), plan->scratch_bytes, cudaStreamPerThread);
     if (status != cudaSuccess) return static_cast<int>(status);
-    const size_t step = (plan->forward_group >= 4 && plan->forward_group < columns)
-                            ? plan->forward_group
-                            : columns;
     int result = 0;
-    for (size_t first = 0; result == 0 && first < width; first += step) {
-        const size_t count = width - first < step ? width - first : step;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
         result = static_cast<int>(gather_panel(values, height, width, first, count, height, panel));
         if (result == 0) result = transform_columns(device, panel, log_height, 1, 0, count, height, plan->forward_group);
         if (result == 0)

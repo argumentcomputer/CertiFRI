@@ -592,3 +592,432 @@ theorem junkDigest_outcome {st : St fslots slots} {l l' : CLog fslots slots}
   obtain ⟨r, l₁, h₁, h₂⟩ := outcome_bind.mp h
   obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₂
   exact spareC_outcome h₁ hs
+
+/-! ## The step -/
+
+open Classical in
+/-- The field-level Merkle query of a byte-level Merkle hash, if `x` is one. -/
+noncomputable def merkleQ (sep : DomainSep) (x : DomainSep.KeyedInput) :
+    Option (HashQuery Fp3Model Digest) :=
+  if h : ∃ r : Array Goldilocks, x = (HashCall.leaf r).input sep then
+    some (.rows ((Classical.choose h).map GoldilocksExt3.starkModel.toFieldModel.base.toModel))
+  else if h : ∃ p : Digest × Digest, x = (HashCall.node p.1 p.2).input sep then
+    some (.node (Classical.choose h).1 (Classical.choose h).2)
+  else none
+
+open Classical in
+/-- The bytes of a byte-level transcript hash, if `x` is one. -/
+noncomputable def transcriptP (sep : DomainSep) (x : DomainSep.KeyedInput) : Option ByteArray :=
+  if h : ∃ b, x = (HashCall.transcript b).input sep then some (Classical.choose h) else none
+
+/-- The coordinate query of a Merkle query. -/
+def otherQ (q : HashQuery Fp3Model Digest) : Σ x : IdealQ, Fin (idealN fslots slots x) :=
+  otherCoord fslots slots q
+
+/-- A Merkle hash: the answer of the field-level Merkle query of the same row or pair. -/
+noncomputable def merkleDigest (q : HashQuery Fp3Model Digest) (st : St fslots slots) :
+    OracleComp (CA fslots slots) (Digest × St fslots slots) :=
+  if st.clog.dlookup (otherQ q) = none then
+    (query (otherQ (fslots := fslots) (slots := slots) q)).bind fun a =>
+      .pure ((a : Digest), { st with clog := st.clog ++ [⟨otherQ q, a⟩] })
+  else junkDigest st
+
+/-- The sponge steps of the chunks of a message but the last, from step `i` and state `s`;
+returns the squeeze query. -/
+noncomputable def absorbSteps : ℕ → Digest → List SMsg → St fslots slots →
+    OracleComp (CA fslots slots) (Sq × St fslots slots)
+  | i, s, [], st => .pure ((i, s, .squeeze []), st)
+  | i, s, [c], st => .pure ((i, s, c), st)
+  | i, s, c :: c' :: r, st => (qryC st.clog (i, s, c) stateJ).bind fun p =>
+      absorbSteps (i + 1) p.1 (c' :: r) { st with clog := p.2 }
+
+/-- **A new round** with message `m` after the rounds `hist`, from step `i` and state `s`. -/
+noncomputable def roundStep (G : Grammar) (hist : List RawMsg) (i : ℕ) (s : Digest) (m : RawMsg)
+    (st : St fslots slots) : OracleComp (CA fslots slots) (Digest × St fslots slots) :=
+  if (CertiFri.Exec.digestsIn m).length ≤ G.maxDigests then
+    (absorbSteps i s (splitToSponge m) st).bind fun p =>
+      if p.2.clog.dlookup (coordQ p.1 stateJ) = none then
+        (qryC p.2.clog p.1 stateJ).bind fun r =>
+          genDigest W ⟨hist ++ [m], p.1.1 + 1, p.1, r.1, reqsOf (G.sched (hist ++ [m]))⟩
+            { p.2 with clog := r.2 }
+      else junkDigest p.2
+  else junkDigest st
+
+open Classical in
+/-- A transcript hash of the bytes `P`. -/
+noncomputable def transcriptStep (G : Grammar) (s₀ : Digest) (P : ByteArray)
+    (st : St fslots slots) : OracleComp (CA fslots slots) (Digest × St fslots slots) :=
+  if hI : ∃ rest, P = G.initBytes ++ rest then
+    match G.parse [] (Classical.choose hI) with
+    | some m => roundStep W G [] 0 s₀ m st
+    | none => junkDigest st
+  else if hD : ∃ (d : Digest) (rest : ByteArray), P = d.toBytes ++ rest then
+    match st.digs.lookup (Classical.choose hD) with
+    | none => junkDigest st
+    | some info =>
+      if (Classical.choose (Classical.choose_spec hD)).size = 0 then
+        if info.terminal then junkDigest st else genDigest W info.rr st
+      else if info.terminal then
+        match G.parse info.rr.hist (Classical.choose (Classical.choose_spec hD)) with
+        | some m => roundStep W G info.rr.hist info.rr.stepAfter info.rr.state m st
+        | none => junkDigest st
+      else junkDigest st
+  else junkDigest st
+
+/-- **The step of the simulator** on a fresh byte-level query. -/
+noncomputable def simStep (sep : DomainSep) (G : Grammar) (s₀ : Digest) (st : St fslots slots)
+    (x : DomainSep.KeyedInput) : OracleComp (CA fslots slots) (Digest × St fslots slots) :=
+  match merkleQ sep x with
+  | some q => merkleDigest q st
+  | none =>
+    match transcriptP sep x with
+    | some P => transcriptStep W G s₀ P st
+    | none => junkDigest st
+
+/-! ## Every fresh query gets a uniform digest -/
+
+/-- A computation of a digest and a state answers uniformly from the log `l`. -/
+def UnifFrom (c : OracleComp (CA fslots slots) (Digest × St fslots slots))
+    (l : CLog fslots slots) : Prop :=
+  ∀ H : Digest → ℝ, expect (fun q _ => H q.1) c l = (∑ d, H d) / Fintype.card Digest
+
+omit [NeZero fslots] [NeZero slots] in
+theorem unifFrom_bind {β : Type} {c : OracleComp (CA fslots slots) β}
+    {k : β → OracleComp (CA fslots slots) (Digest × St fslots slots)} (ρ : β → CLog fslots slots)
+    {l : CLog fslots slots} (hc : ∀ p l', Outcome c l p l' → ρ p = l')
+    (hk : ∀ p, UnifFrom (k p) (ρ p)) : UnifFrom (c.bind k) l := fun H => by
+  rw [expect_bind]
+  refine (expect_congr_of_outcome (g := fun _ _ => (∑ d, H d) / Fintype.card Digest)
+    fun p l' hp => ?_).trans (expect_const _ _ _)
+  rw [← hc p l' hp]
+  exact hk p H
+
+omit [NeZero fslots] [NeZero slots] in
+theorem absorbSteps_outcome :
+    ∀ (i : ℕ) (s : Digest) (cs : List SMsg) {st : St fslots slots} {l l' : CLog fslots slots}
+      {p : Sq × St fslots slots}, Outcome (absorbSteps i s cs st) l p l' → st.clog = l →
+        p.2.clog = l'
+  | _, _, [], _, _, _, _, h, hs => by
+    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h
+    exact hs
+  | _, _, [_], _, _, _, _, h, hs => by
+    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h
+    exact hs
+  | i, s, c :: c' :: r, st, l, l', p, h, hs => by
+    obtain ⟨q, l₁, h₁, h₂⟩ := outcome_bind.mp h
+    exact absorbSteps_outcome (i + 1) q.1 (c' :: r) h₂ (qryC_outcome h₁ hs)
+
+omit [NeZero fslots] [NeZero slots] in
+theorem unifFrom_junk (st : St fslots slots) : UnifFrom (junkDigest st) st.clog :=
+  junkDigest_uniform rfl
+
+theorem unifFrom_genDigest (rr : RoundRec) (st : St fslots slots) :
+    UnifFrom (genDigest W rr st) st.clog :=
+  genDigest_uniform W rr rfl
+
+omit [NeZero fslots] [NeZero slots] in
+theorem unifFrom_merkle (q : HashQuery Fp3Model Digest) (st : St fslots slots) :
+    UnifFrom (merkleDigest q st) st.clog := fun H => by
+  unfold merkleDigest
+  split_ifs with h
+  · rw [query_bind, expect_queryBind_of_fresh h]
+    simp only [expect_pure]
+    rfl
+  · exact unifFrom_junk st H
+
+theorem unifFrom_roundStep (G : Grammar) (hist : List RawMsg) (i : ℕ) (s : Digest) (m : RawMsg)
+    (st : St fslots slots) : UnifFrom (roundStep W G hist i s m st) st.clog := by
+  unfold roundStep
+  split_ifs
+  · refine unifFrom_bind (fun p => p.2.clog) (fun p l' hp => absorbSteps_outcome _ _ _ hp rfl)
+      fun p => ?_
+    split_ifs
+    · exact unifFrom_bind (fun r => r.2) (fun r l' hr => qryC_outcome hr rfl) fun r =>
+        unifFrom_genDigest W _ _
+    · exact unifFrom_junk _
+  · exact unifFrom_junk _
+
+theorem unifFrom_transcriptStep (G : Grammar) (s₀ : Digest) (P : ByteArray)
+    (st : St fslots slots) : UnifFrom (transcriptStep W G s₀ P st) st.clog := by
+  unfold transcriptStep
+  split
+  · split
+    · exact unifFrom_roundStep W G _ _ _ _ st
+    · exact unifFrom_junk st
+  · split
+    · split
+      · exact unifFrom_junk st
+      · split
+        · split
+          · exact unifFrom_junk st
+          · exact unifFrom_genDigest W _ st
+        · split
+          · split
+            · exact unifFrom_roundStep W G _ _ _ _ st
+            · exact unifFrom_junk st
+          · exact unifFrom_junk st
+    · exact unifFrom_junk st
+
+/-- **The simulator answers every query with a uniform digest.** -/
+theorem unifFrom_simStep (sep : DomainSep) (G : Grammar) (s₀ : Digest) (st : St fslots slots)
+    (x : DomainSep.KeyedInput) : UnifFrom (simStep W sep G s₀ st x) st.clog := by
+  unfold simStep
+  split
+  · exact unifFrom_merkle _ st
+  · split
+    · exact unifFrom_transcriptStep W G s₀ _ st
+    · exact unifFrom_junk st
+
+/-! ## The coordinate log of the state is the log -/
+
+/-- A computation that keeps the coordinate log of the state equal to the log, from `l`. -/
+def SyncFrom {β : Type} (ρ : β → CLog fslots slots) (c : OracleComp (CA fslots slots) β)
+    (l : CLog fslots slots) : Prop :=
+  ∀ p l', Outcome c l p l' → ρ p = l'
+
+omit [NeZero fslots] [NeZero slots] in
+theorem syncFrom_bind {β γ : Type} {ρ : β → CLog fslots slots} {ρ' : γ → CLog fslots slots}
+    {c : OracleComp (CA fslots slots) β} {k : β → OracleComp (CA fslots slots) γ}
+    {l : CLog fslots slots} (hc : SyncFrom ρ c l) (hk : ∀ p, SyncFrom ρ' (k p) (ρ p)) :
+    SyncFrom ρ' (c.bind k) l := fun r l' h => by
+  obtain ⟨p, l₁, h₁, h₂⟩ := outcome_bind.mp h
+  exact hk p r l' (hc p l₁ h₁ ▸ h₂)
+
+omit [NeZero fslots] [NeZero slots] in
+theorem syncFrom_junk (st : St fslots slots) :
+    SyncFrom (fun p : Digest × St fslots slots => p.2.clog) (junkDigest st) st.clog :=
+  fun _ _ h => junkDigest_outcome h rfl
+
+theorem syncFrom_genDigest (rr : RoundRec) (st : St fslots slots) :
+    SyncFrom (fun p : Digest × St fslots slots => p.2.clog) (genDigest W rr st) st.clog :=
+  fun _ _ h => genDigest_outcome W rr h rfl
+
+omit [NeZero fslots] [NeZero slots] in
+theorem syncFrom_merkle (q : HashQuery Fp3Model Digest) (st : St fslots slots) :
+    SyncFrom (fun p : Digest × St fslots slots => p.2.clog) (merkleDigest q st) st.clog := by
+  unfold merkleDigest
+  split_ifs with h
+  · intro p l' hp
+    obtain ⟨a, l₁, h₁, h₂⟩ := outcome_bind.mp hp
+    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₂
+    rcases outcome_query.mp h₁ with ⟨hx, -⟩ | ⟨-, rfl⟩
+    · rw [h] at hx
+      cases hx
+    · rfl
+  · exact syncFrom_junk st
+
+theorem syncFrom_roundStep (G : Grammar) (hist : List RawMsg) (i : ℕ) (s : Digest) (m : RawMsg)
+    (st : St fslots slots) :
+    SyncFrom (fun p : Digest × St fslots slots => p.2.clog) (roundStep W G hist i s m st)
+      st.clog := by
+  unfold roundStep
+  split_ifs
+  · refine syncFrom_bind (ρ := fun p : Sq × St fslots slots => p.2.clog)
+      (fun p l' hp => absorbSteps_outcome _ _ _ hp rfl) fun p => ?_
+    split_ifs
+    · exact syncFrom_bind (ρ := fun r : ChalB 64 (stateJ (fslots := fslots) (slots := slots)) ×
+          CLog fslots slots => r.2) (fun r l' hr => qryC_outcome hr rfl) fun r =>
+        syncFrom_genDigest W _ _
+    · exact syncFrom_junk _
+  · exact syncFrom_junk _
+
+theorem syncFrom_transcriptStep (G : Grammar) (s₀ : Digest) (P : ByteArray)
+    (st : St fslots slots) :
+    SyncFrom (fun p : Digest × St fslots slots => p.2.clog) (transcriptStep W G s₀ P st)
+      st.clog := by
+  unfold transcriptStep
+  split
+  · split
+    · exact syncFrom_roundStep W G _ _ _ _ st
+    · exact syncFrom_junk st
+  · split
+    · split
+      · exact syncFrom_junk st
+      · split
+        · split
+          · exact syncFrom_junk st
+          · exact syncFrom_genDigest W _ st
+        · split
+          · split
+            · exact syncFrom_roundStep W G _ _ _ _ st
+            · exact syncFrom_junk st
+          · exact syncFrom_junk st
+    · exact syncFrom_junk st
+
+theorem syncFrom_simStep (sep : DomainSep) (G : Grammar) (s₀ : Digest) (st : St fslots slots)
+    (x : DomainSep.KeyedInput) :
+    SyncFrom (fun p : Digest × St fslots slots => p.2.clog) (simStep W sep G s₀ st x)
+      st.clog := by
+  unfold simStep
+  split
+  · exact syncFrom_merkle _ st
+  · split
+    · exact syncFrom_transcriptStep W G s₀ _ st
+    · exact syncFrom_junk st
+
+/-! ## The number of coordinate queries -/
+
+omit [NeZero fslots] [NeZero slots] in
+theorem queryBound_qryC (cl : CLog fslots slots) (q : Sq) (j : ChalIdx fslots slots) :
+    (qryC cl q j).QueryBound 1 := fun _ => trivial
+
+omit [NeZero fslots] in
+theorem queryBound_spareWord (cl : CLog fslots slots) : (spareWord cl).QueryBound 1 :=
+  ((queryBound_qryC _ _ _).bind fun _ => queryBound_pure _ 0).mono le_rfl
+
+omit [NeZero slots] in
+theorem queryBound_fieldCoord (cl : CLog fslots slots) (q : Sq) (k : ℕ) (c : Fin 3) :
+    (fieldCoord cl q k c).QueryBound 1 := by
+  unfold fieldCoord
+  split_ifs <;> exact queryBound_qryC _ _ _
+
+omit [NeZero fslots] in
+theorem queryBound_bitsCoord (cl : CLog fslots slots) (q : Sq) (t : ℕ) :
+    (bitsCoord cl q t).QueryBound 1 := by
+  unfold bitsCoord
+  split_ifs
+  · exact ((queryBound_qryC _ _ _).bind fun _ => queryBound_pure _ 0).mono le_rfl
+  · exact queryBound_spareWord cl
+  · exact queryBound_spareWord cl
+
+theorem queryBound_wordStep (rr : RoundRec) (st : St fslots slots) :
+    (wordStep rr st).QueryBound 2 := by
+  unfold wordStep
+  split
+  · refine ((queryBound_spareWord _).bind (m := 1) fun p => ?_).mono (by norm_num)
+    split_ifs
+    · exact ((queryBound_fieldCoord _ _ _ _).bind fun _ => queryBound_pure _ 0).mono le_rfl
+    · exact queryBound_pure _ _
+  · exact (((queryBound_bitsCoord _ _ _).bind fun _ => queryBound_pure _ 0).mono
+      (by norm_num))
+  · exact (((queryBound_spareWord _).bind fun _ => queryBound_pure _ 0).mono (by norm_num))
+
+theorem queryBound_genWords (rr : RoundRec) :
+    ∀ (n : ℕ) (st : St fslots slots), (genWords rr n st).QueryBound (2 * n)
+  | 0, _ => trivial
+  | n + 1, st => ((queryBound_wordStep rr st).bind fun p =>
+      (queryBound_genWords rr n p.2).bind fun _ => queryBound_pure _ 0).mono (by omega)
+
+theorem queryBound_genDigest (rr : RoundRec) (st : St fslots slots) :
+    (genDigest W rr st).QueryBound 8 :=
+  ((queryBound_genWords rr 4 st).bind fun _ => queryBound_pure _ 0).mono (by norm_num)
+
+omit [NeZero fslots] [NeZero slots] in
+theorem queryBound_junk (st : St fslots slots) : (junkDigest st).QueryBound 1 :=
+  ((queryBound_qryC _ _ _).bind fun _ => queryBound_pure _ 0).mono le_rfl
+
+omit [NeZero fslots] [NeZero slots] in
+theorem queryBound_merkle (q : HashQuery Fp3Model Digest) (st : St fslots slots) :
+    (merkleDigest q st).QueryBound 1 := by
+  unfold merkleDigest
+  split_ifs
+  · exact fun _ => trivial
+  · exact queryBound_junk st
+
+omit [NeZero fslots] [NeZero slots] in
+theorem queryBound_absorbSteps :
+    ∀ (i : ℕ) (s : Digest) (cs : List SMsg) (st : St fslots slots),
+      (absorbSteps i s cs st).QueryBound cs.length
+  | _, _, [], _ => trivial
+  | _, _, [_], _ => trivial
+  | i, s, c :: c' :: r, st =>
+    ((queryBound_qryC _ _ stateJ).bind fun p => queryBound_absorbSteps (i + 1) p.1 (c' :: r) _).mono
+      (by simp only [List.length_cons]; omega)
+
+theorem queryBound_roundStep (G : Grammar) (hist : List RawMsg) (i : ℕ) (s : Digest)
+    (m : RawMsg) (st : St fslots slots) :
+    (roundStep W G hist i s m st).QueryBound (G.maxDigests + 10) := by
+  unfold roundStep
+  split_ifs with hm
+  · have hlen := length_splitToSponge_le (F := Goldilocks) (EF := GoldilocksExt3) (D := Digest) m
+    refine ((queryBound_absorbSteps i s _ st).bind fun p => ?_).mono
+      (show (splitToSponge m).length + 9 ≤ G.maxDigests + 10 by omega)
+    split_ifs
+    · exact ((queryBound_qryC _ _ _).bind fun r => queryBound_genDigest W _ _).mono (by norm_num)
+    · exact (queryBound_junk _).mono (by norm_num)
+  · exact (queryBound_junk _).mono (by omega)
+
+/-- A query bound, as a predicate that case splits do not unfold. -/
+@[irreducible] def QB {β : Type} (c : OracleComp (CA fslots slots) β) (n : ℕ) : Prop :=
+  c.QueryBound n
+
+omit [NeZero fslots] [NeZero slots] in
+theorem qb_iff {β : Type} {c : OracleComp (CA fslots slots) β} {n : ℕ} : QB c n ↔ c.QueryBound n := by
+  unfold QB
+  rfl
+
+theorem queryBound_transcriptStep (G : Grammar) (s₀ : Digest) (P : ByteArray)
+    (st : St fslots slots) : (transcriptStep W G s₀ P st).QueryBound (G.maxDigests + 10) := by
+  refine qb_iff.mp ?_
+  unfold transcriptStep
+  split
+  · split
+    · exact qb_iff.mpr (queryBound_roundStep W G _ _ _ _ st)
+    · exact qb_iff.mpr ((queryBound_junk st).mono (by omega))
+  · split
+    · split
+      · exact qb_iff.mpr ((queryBound_junk st).mono (by omega))
+      · split
+        · split
+          · exact qb_iff.mpr ((queryBound_junk st).mono (by omega))
+          · exact qb_iff.mpr ((queryBound_genDigest W _ st).mono (by omega))
+        · split
+          · split
+            · exact qb_iff.mpr (queryBound_roundStep W G _ _ _ _ st)
+            · exact qb_iff.mpr ((queryBound_junk st).mono (by omega))
+          · exact qb_iff.mpr ((queryBound_junk st).mono (by omega))
+    · exact qb_iff.mpr ((queryBound_junk st).mono (by omega))
+
+theorem queryBound_simStep (sep : DomainSep) (G : Grammar) (s₀ : Digest) (st : St fslots slots)
+    (x : DomainSep.KeyedInput) : (simStep W sep G s₀ st x).QueryBound (G.maxDigests + 10) := by
+  unfold simStep
+  split
+  · exact (queryBound_merkle _ st).mono (by omega)
+  · split
+    · exact queryBound_transcriptStep W G s₀ _ st
+    · exact (queryBound_junk st).mono (by omega)
+
+/-! ## The simulator -/
+
+variable (sep : DomainSep) (G : Grammar) (s₀ : Digest)
+
+/-- The initial state: nothing answered. -/
+def St.init : St fslots slots := ⟨[], [], []⟩
+
+/-- **The states the simulator reaches**: from the empty logs, by answering fresh byte-level
+queries. -/
+inductive Reach : Log ByteAns → St fslots slots → CLog fslots slots → Prop
+  | init : Reach [] St.init []
+  | step {l : Log ByteAns} {st : St fslots slots} {l' : CLog fslots slots}
+      {x : DomainSep.KeyedInput} {p : Digest × St fslots slots} {l'' : CLog fslots slots} :
+      Reach l st l' → l.dlookup x = none → Outcome (simStep W sep G s₀ st x) l' p l'' →
+      Reach (l ++ [⟨x, p.1⟩]) p.2 l''
+
+theorem Reach.clog {l : Log ByteAns} {st : St fslots slots} {l' : CLog fslots slots}
+    (h : Reach W sep G s₀ l st l') : st.clog = l' := by
+  induction h with
+  | init => rfl
+  | step _ _ hp ih => exact syncFrom_simStep W sep G s₀ _ _ _ _ (ih ▸ hp)
+
+/-- **The transcript simulator from its soundness**: every field of
+`ByteLinkHybrid.TranscriptSimulator` but `sound` is proved for every grammar; `sound` is the
+statement `hsound` about the states the simulator reaches. -/
+noncomputable def simulator {Att : Type} (z₀ : Digest)
+    (accepts : (∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x) → Att → Bool)
+    (Accepts : Log ByteAns → Att → Prop)
+    (hsound : ∀ l st l' L a, Reach W sep G s₀ l st l' → CoordsOf (idealCoords fslots slots 64) L l' →
+      ¬ ByteLinkHybrid.HybridBad z₀ l → ¬ ByteLinkHybrid.SpongeBad s₀ L → Accepts l a →
+      ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
+        (∀ x y, L.dlookup x = some y → f x = y) → accepts f a = true) :
+    ByteLinkHybrid.IdealSimulator fslots slots 64 s₀ z₀ accepts Accepts (G.maxDigests + 10) where
+  σ := St fslots slots
+  init := St.init
+  step st _ x := simStep W sep G s₀ st x
+  Inv := Reach W sep G s₀
+  inv_init := .init
+  queryBound st _ x := queryBound_simStep W sep G s₀ st x
+  fresh _ _ _ _ hinv hx _ _ hq := .step hinv hx hq
+  uniform l st l' x hinv _ h := by
+    rw [← hinv.clog]
+    exact unifFrom_simStep W sep G s₀ st x h
+  sound l st l' L a hinv hco hb hb' hacc f hf := hsound l st l' L a hinv hco hb hb' hacc f hf

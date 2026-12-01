@@ -44,14 +44,15 @@ Johnson-regime lookup balance jointly with the constraints, for any number of
 circuits and shards: the first with the binary pinned verifier at `L = 5`,
 the two Endpoint 1 profiles with the variable-arity pinned verifier at
 `L = 8` and `L = 10` (non-hiding shape), each under its size hypotheses (G2,
-including the pinning bound). The byte-level link from the pinned
-wire format is not proved. A proof of one shard of a multi-circuit system is a
-pinned batch of one shard (multi-stark's `prove_one_shard`,
-`Profile.oneShard`), covered by the same theorems at `B.shards = 1`
-(`soundness_oneShard*`, `P3/GoldilocksExt3JohnsonPinnedOneShard.lean`);
-without pinning the proved bound covers at most 26, 20 and 18 circuits in one
-shard at `L = 5`, `8`, `10`, fewer at realistic sizes
-(`docs/multi-circuit-johnson-balance.md` §9).
+including the pinning bound). The byte-level statement for the pinned
+binary verifier is proved from one named obligation
+(`verifyBytesPinned_soundness_v6_569`, "The pinned byte-level statement"
+below). A proof of one shard of a multi-circuit system needs no pinning: the
+unpinned verifier is 128-bit for one shard with any number of circuits at all
+three parameter sets (`soundness_verifyBatchTensor{,MultiArity}PrunedSpongeJ1_*`,
+`P3/GoldilocksExt3JohnsonLogup.lean`, `docs/multi-circuit-johnson-balance.md`
+§9); a pinned batch of one shard (`prove_one_shard`, `Profile.oneShard`,
+`soundness_oneShard*`) is covered as well.
 
 Lookup balance matters most where the Johnson regime is most needed: IxVM's
 memory and cross-circuit calls are LogUp messages, so constraint satisfaction
@@ -500,7 +501,41 @@ property for the whole verifier (`P3/ChallengerUniform.lean`,
 collision bound (`P3/ByteTranscript.lean`). The theorem itself is stated as
 `ByteLinkObligation` (binary) and `ByteLinkObligationMultiArity`, and the
 byte-level statements follow from it (`P3/ByteLinkSoundness.lean`). The G6
-entry under "Corrections" lists what remains.
+entry under "Corrections" lists what remains. For the pinned verifier the
+same composition is `P3/ByteLinkPinned.lean`, with the obligation
+`ByteLinkObligationPinned` (next section).
+
+Why the obligation is not proved, and what proving it needs:
+
+* **The ideal model hashes folding rows differently.** The ideal verifier
+  hashes an extension row `e` as the field-level row `ext.toModel e` and a
+  base row `r` as `base.toModel r`, so `r` and its embedding are one query
+  (`induced_hashers_collide`); the byte verifier hashes `e` as the base row
+  `flatten3 e`, so `e` and `flatten3 e` are one query. No field-level oracle
+  reproduces both byte hashers (`no_induced_hashers`), so a reduction that
+  keeps the attempt and simulates `G` by the ideal oracle cannot make the
+  ideal verifier recompute the byte verifier's leaf digests. With the
+  folding-round hasher of the ideal model replaced by `friHasherFlat`
+  (`induced_hashers_flat`) the simulation is exact for the Merkle hashes. That
+  replacement reaches every soundness proof that extracts folding-round rows
+  from the log (`friHasher` is used in about twenty proof files, down to the
+  FRI round-by-round state functions), so the soundness theorems must be
+  re-proved for the flat model, with extraction reading an extension row back
+  from a base-coordinate row of three times the width.
+* **The transcript.** The byte challenger chains keyed BLAKE3 over byte
+  encodings and samples by rejection; the ideal challenger is a sponge with
+  uniform challenges. A hybrid argument must program the ideal sponge from the
+  byte chain: injectivity of the encodings and the uniqueness of collision-free
+  chains (`P3/ByteTranscript.lean`), the exact distribution of rejection
+  sampling (`P3/ChallengerUniform.lean`) and fail-closed sampling
+  (`P3/ByteFailClosed.lean`) are proved; the probabilistic hybrid over an
+  oracle computation is not. Its loss is a collision term of order
+  `(Q + N)^2 / 2^256`.
+* The obligation is stated for the bad event of the theorem only, not for
+  every property of attempts: with the current ideal model an attempt-preserving
+  reduction is not expected to hold for arbitrary events (an event can ask for
+  an extension leaf that shares its digest with a base leaf, which the byte
+  model gives for free and the ideal model only with a collision).
 
 ## G7: one Lean verifier
 
@@ -573,6 +608,55 @@ theorem Profile.soundness (P : Profile) (vkBytes : ByteArray)
 
 `N' = Q + P.bounds.shards * shardQueries`. `Witness` is the decoded columns
 under design A and a member of the Johnson ball under design B.
+
+## The pinned byte-level statement
+
+`CertiFri.P3.ByteLinkPinned.verifyBytesPinned_soundness_v6_569`
+(`Proofs/CertiFriProofs/P3/ByteLinkPinned.lean`), the multi-shard headline as
+far as it is proved. For a key `vkBytes` that decodes (`decodeKey`) to `key`
+with pinned system `sys` (`key.toPinnedSystem`) and a profile `P`, under the
+hypotheses below: there is a computation `verifyM` of the byte-level check, and
+for every byte-level adversary with at most `Q` queries with
+`6 · N' ≤ 2^128` and every output map to (claims, proof) bytes,
+
+    Pr[ ∃ G agreeing with the final log, P.verifyBytesPinnedOf G vk claims proof
+        ∧ ∀ ideal log l and oracle f,
+            BatchViolatesPinnedJ s₀ starkModel sys (569/1024) l f (decoded batch) ]
+      ≤ N' / 2^128 + ε Q,      N' = Q' Q + S_max · shardQueriesPinnedSponge.
+
+`P.verifyBytesPinnedOf keyedDigest = P.verifyBytesPinned`
+(`Profile.verifyBytesPinnedOf_keyedDigest`): the executable verifier is the one
+at keyed BLAKE3, and the statement is about a uniformly random `G` (the random
+oracle model for keyed BLAKE3). `BatchViolatesPinnedJ`: no choice of one tuple
+per (shard, active circuit), each in its Johnson ball, satisfying every
+constraint and taking at `z₀` the values the verifier absorbed, has balanced
+lookup messages over the whole batch. The event asks this for every ideal log
+and oracle, as the byte-level statements without pinning do
+(`P3/ByteLinkSoundness.lean`): it is a property of the decoded batch alone. A
+statement that reads the committed rows off the byte-level log would need
+extraction from that log, which is part of the obligation's proof.
+
+Hypotheses, classified:
+
+| Hypothesis | Kind |
+|---|---|
+| `decodeKey vkBytes = some key`, `key.toPinnedSystem = some sys` | enforced: `verifyBytesPinned` rejects otherwise (statement is about that key) |
+| `P.multiArity = false` (`P.fri.maxLogArity ≤ 1`), `P.fri.logBlowup = 2`, `128 ≤ P.fri.numQueries`, `P.fri.queryPowBits = 20` | choice of profile; the key's FRI parameters are enforced: `verifyBytesPinned` rejects every key with `sys.fri ≠ P.fri` (all of `logBlowup`, `logFinalPolyLen`, `maxLogArity`, `numQueries`, `commitPowBits`, `queryPowBits`). Keys at other parameters, e.g. `(lb 3, 78 q, commit pow 0, pow 20)`, are not covered by this instance and are rejected by a profile at `(2, 128, 0, 20)` |
+| `sys.admissible = true` (`FixedOk`, `HeightOk`, plain lookups) | key check the caller must run once per key; `verifyBytesPinned` does not |
+| `Admissible.pinningOk p 3 5 P.bounds sys = true` (`hC`, `hZ`, `hpin`, `hβ`, `hγ`, `BoundsLE`, `boundsMax < p`) | key-and-profile check the caller must run once; `verifyBytesPinned` does not |
+| `Admissible.mainWidthOk sys = true` (`hmainW`: every circuit has a main column) | key check the caller must run once. A modelling condition: with no value claimed at `z₀` the challenger squeezes `β` right after `z₀` without absorbing, which the chain `nextMsgPinned` does not model |
+| size bounds and row budgets of the batch (`BatchCoveredPinned`) | enforced on every proof (`pinnedPreambleChecks`; `verifyBytesPinnedOf_accepts`) |
+| `z₀` off the trace domains and the committed cosets of the shard | enforced on every proof (`pinningPointOk`, inside the pinned verifier) |
+| `6 · N' ≤ 2^128` | model assumption: query bound of the adversary |
+| `32 ≤ fslots`, `numQueries + 1 ≤ slots`, `commitPowBits, queryPowBits ≤ width`, `32 ≤ width` | parameters of the ideal oracle's answer types only; always satisfiable |
+| `0 ≤ ε Q` | property of the obligation's loss |
+| `ByteLinkObligationPinned P key sys s₀ fslots slots width N Q' ε (569/1024)` | **unproved obligation** (G6 above) |
+
+The ideal-model theorem behind it is
+`soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked`.
+Downstream's multi-shard batches run exactly the covered parameters
+(`(2, 128, 0, 20)`, binary folding, `log_final_poly_len = 0`, `cap_height = 0`,
+tensor batching, non-hiding).
 
 ## Milestones
 

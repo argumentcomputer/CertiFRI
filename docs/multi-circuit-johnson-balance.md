@@ -26,15 +26,13 @@ after seeing `β, γ`. The unique-decoding level of this profile is
 Within **one shard** the picture is different: all matrices of a shard share
 one set of FRI query positions, so the attacker's freedom is bounded by the
 Johnson list of the shard taken jointly (at most `L = 5`), not `L^circuits`.
-The present proofs work per circuit and therefore pay `L^circuits`; removing
-that factor needs a joint (cross-circuit, cross-height) ball from the PCS
-layer, which is not proved. Without pinning, the proved bound reaches 128 bits
-for at most 26 circuits in one shard at `L = 5` (20 at `L = 8`, 18 at
-`L = 10`) even with a single lookup message, and for about 8 to 18 at
-realistic sizes (§9). Proofs of one shard of a multi-circuit system are
-therefore made as pinned batches of one shard, whose bound does not grow with
-the number of circuits beyond `C(L,2) · rows` points in the `z₀` round, `rows`
-the row budget the verifier enforces on the shard headers (§7, §9).
+This is proved: the joint ball of a shard (one agreement set across circuits
+and heights, `Theory/PcsRbrTensorJoint.lean`, `Exec/Stark/JohnsonShardBall.lean`)
+gives the unpinned verifier a 128-bit bound for one shard with any number of
+circuits at all three parameter sets, lookup rounds paying the factor `L`
+(`soundness_verifyBatchTensor{,MultiArity}PrunedSpongeJ1_*`). Proofs of one
+shard of a multi-circuit system therefore do not need pinning (§9); pinned
+proofs of one shard remain covered as well.
 
 Design C (an out-of-domain sample `z₀` after the stage-1 commitments, with the
 stage-1 matrices opened at `z₀` before `β`) removes the exponential factor:
@@ -467,23 +465,36 @@ model that case, and every circuit of a real system has main columns.
 
 ### Not proved, and what it needs
 
-* **A variable-arity instance at the `v6` parameters**: the generic theorem
-  applies once a multi-arity Johnson PCS bound at `logBlowup = 2`, `128`
-  queries, `θ = 569/1024` is proved (e.g. from
-  `rbrSound_pcsTensorMulti_johnson`); none exists, pinned or not.
-* **The byte-level link** from `Profile.verifyBytesPinned` to
-  `verifyBatchTensorPinned` and `verifyBatchTensorMultiArityPinned` (decoding,
-  the key's pinning flag and the seed). The coverage conjunct alone is proved:
-  `Profile.verifyBytesPinned_covered` (`P3/VerifyBytesPinnedCovered.lean`)
-  gives `BatchCoveredPinned`, size bounds and row budgets, for every batch the
-  pinned byte-level verifier accepts.
+* **A variable-arity instance at the `v6` parameters**: not needed by the
+  multi-shard profile in use, which folds by two
+  (`max_log_arity = 1`, `log_final_poly_len = 0`). The multi-arity Johnson PCS
+  lemma `rbrSound_pcsTensorMulti_johnson_log_of_profile`
+  (`P3/GoldilocksExt3MultiAritySoundness.lean`) is generic in the arity
+  schedule and the final polynomial length; by hand its numeric side
+  conditions hold at `(lb 2, θ = 569/1024, ≥ 128 q, pow 20)` with the
+  constants of the binary instance (`Rmax = 9`, `Lmax = 27`, `LJ = 3`,
+  `Hmax = Kmax = 32`; the `α` condition with about `0.27` bits to spare), so
+  such an instance should be a short corollary if it is ever needed. It is not
+  stated.
+* **The byte-level link**, partly. Proved (`P3/ByteLinkPinned.lean`):
+  the pinned verifier against a byte-level oracle `G`
+  (`verifyBatchPinnedOf`) and `Profile.verifyBytesPinnedOf`, equal to the
+  executable verifiers at keyed BLAKE3; acceptance decodes the key, claims and
+  batch, fixes the key's pinned system with the profile's FRI parameters and
+  gives `BatchCoveredPinned` (`Profile.verifyBytesPinnedOf_accepts`); and the
+  byte-level statement `verifyBytesPinned_soundness_v6_569` from one named
+  obligation, `ByteLinkObligationPinned` (a reduction from the byte-level
+  experiment to `batchExperimentPinnedSponge` for the bad event). The
+  obligation is not proved; see the design document, G6.
 * **Integer balance** from field balance (`balanced_int_of_balanced`) needs the
   weight bound on the messages, as for the verifier without pinning.
 * **The hiding proof shape** is not covered, as for the verifier without
   pinning.
-* **A per-shard factor `L` instead of `L^circuits`** without pinning needs a
-  joint ball across the circuits of a shard, from a PCS statement on the lifted
-  domain. Pinned proofs of one shard do not need it (§9).
+* **A per-shard factor `L` instead of `L^circuits` without pinning** is
+  proved for one shard (§9). For several shards it would not suffice: the
+  cross-shard attack of §4 needs only per-shard freedom. The pinned theorem
+  carries no `L^circuits` anywhere (`α`, `ζ`: `L`; `β`, `γ`: none; `z₀`:
+  `C(L,2) · rows`), so the joint ball does not tighten it.
 
 With `L = 5` (`C(5,2) = 10`) and `|K| = p³`, `hpin` holds when
 `rows ≤ 0.075 · p³ / 2^128 ≈ 2^60.26`; with `L = 8` (`C(8,2) = 28`) when it is
@@ -673,83 +684,64 @@ Single (non-batch) proofs of one shard of a multi-circuit system are made in
 the Johnson regime at `(logBlowup 2, 128 queries, pow 20)`, `θ = 569/1024`,
 `L = 5`, and at the two Endpoint 1 parameter sets folding by eight,
 `(logBlowup 4, 58 queries, pow 28)`, `L = 8`, and `(logBlowup 4, 55 queries,
-pow 30)`, `L = 10`. This section asks whether the unpinned protocol is
-128-bit there, and for how many circuits.
+pow 30)`, `L = 10`.
 
-### What limits the unpinned bound
+**One shard does not need pinning.** The unpinned batch verifier is 128-bit
+for one shard with any number of circuits at all three parameter sets, with
+the lookup rounds paying the factor `L`, not `L^circuits`
+(`P3/GoldilocksExt3JohnsonLogup.lean`):
 
-There is no Johnson-regime theorem for the single-proof verifier
-(`verifyTensor`, its own transcript): every Johnson theorem is about a batch
-verifier. A proof of one shard is covered by the batch theorems at
-`B.shards = 1`. Without pinning that is
-`soundness_verifyBatchTensor{,MultiArity}PrunedSpongeJBS`, whose round errors
-are `roundErrJBS = selLookupErrJ + roundErrJ`:
+* `soundness_verifyBatchTensorPrunedSpongeJ1_v6_569` (binary, `L = 5`),
+  `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced`
+  (`L = 8`) and `_ultraCompact400KBZk` (`L = 10`), each with a `_digest64`
+  form, and the single-proof forms `soundness_verifyTensor*PrunedSpongeJ1_*`.
+  Event: the unpinned verifier (`verifyBatchTensor`,
+  `verifyBatchTensorMultiArity`, pruned paths, incremental sponge) accepts a
+  batch with `B.shards = 1` within the size bounds while no single shard-wide
+  tuple in the joint Johnson ball (`InShardBall`: one `θ`-dense agreement set
+  of the top committed domain shared by all active circuits and heights)
+  satisfies every constraint of every active circuit and has balanced lookup
+  messages (`SingleShardSoundJ`). Bound `N · (3/4)/2^128 + 3N²/(2|D|)`.
+* Round errors (`roundErrJ1`): `β`: `L · 2 · itemBound/|K|`; `γ`:
+  `L · 2 · itemBound · lenBound/|K|`; `α`: `L · (constraintBound − 1)/|K|`;
+  `ζ`: `L · zetaBound/|K| + cosetBound/|K|`; opening rounds: the joint
+  tensor PCS bound.
+* The PCS statement behind it (`Theory/PcsRbrTensorJoint.lean`,
+  `doomedTensorJoint`, `doomedTensorMultiJoint`): if the opening claims of a
+  shard fail jointly, i.e. there is no single agreement set of density `θ` on
+  the top domain on which every committed matrix of every height is explained
+  by low-degree polynomials consistent with the claims, the opening protocol
+  rejects except with the Johnson round errors. The list of joint
+  explanations has size at most `L` (`JohnsonShardBall.lean`, pullback of the
+  interleaved Johnson list to the top shard domain), so a union bound over
+  that list costs `L` for every challenge drawn before the openings.
+* Hypotheses: `B.shards = 1`, plain lookups, `FixedOk`, `HeightOk`, the
+  numeric conditions `hB`, `hG`, `hC`, `hZ` at `L` with the worst-case
+  `itemBound` (the shape of `Admissible.numericOk`), and a height cap:
+  `maxLogDegree ≤ 29` at `v6`, `≤ 28` for `compact400KBBalanced`, `≤ 27` for
+  `ultraCompact400KBZk`.
 
-* the constraint (`α`) and out-of-domain (`ζ`) rounds carry the factor `L`,
-  one ball per circuit, independently of the number of circuits;
-* the opening rounds carry no factor;
-* the two lookup rounds carry `L^P`, `P = B.shards · circuits` pairs
-  (`selLookupErrJ`, from the union bound over selections of
-  `fractionLE_selBetaFail`, `fractionLE_selGammaFail`):
-  `β`: `L^P · 2 · itemBound / |K|`, `γ`: `L^P · 2 · itemBound · lenBound / |K|`.
+What this changes:
 
-The `γ` round binds (`lenBound ≥ 1`). A round of `x` points out of `p³` is
-within the per-query budget when `4 · 2^128 · x ≤ 3p³`, that is
-`x ≤ 3p³ / 2^130 = 2^63.585` (`log₂ p = 64 − 3.4·10⁻¹⁰`). For one shard with
-`C` circuits, each with at least one lookup, `itemBound ≥ C · 2^k` with
-`k = maxLogDegree`, and the condition is
+* Downstream can prove single multi-circuit proofs of one shard without
+  pinning and save the `z₀` opening point on every pinned matrix; the
+  constraint and lookup statement is the same, a joint tuple instead of one
+  tuple per circuit.
+* The pinned one-shard corollaries below stay: they are instances of the batch
+  theorem at `B.shards = 1` and cost no code. Their lookup rounds carry no `L`
+  and use the row budget instead of the worst-case `itemBound`, and they have
+  no height cap beyond `openingOk`; the unpinned theorem has no `z₀` round and
+  no `hmainW`.
+* For several shards the unpinned bound is still `L^(shards · circuits)`
+  (`soundness_verifyBatchTensor*PrunedSpongeJBS`) and the lookup argument of
+  §4 is an attack, not a limit of the proof; pinning is what covers multi-shard
+  batches. The joint ball does not help across shards: each shard has its own
+  opening proof and query positions.
 
-    C · log₂ L + 1 + log₂(itemBound · lenBound) ≤ 63.585.
-
-The largest admissible `C`, with `itemBound · lenBound = C · 2^k · s` (`s`: the
-lookups per circuit times the message length):
-
-| | `L = 5` | `L = 8` | `L = 10` |
-|---|---|---|---|
-| `itemBound · lenBound = 1` (no bound is weaker) | 26 | 20 | 18 |
-| `k = 16`, `s = 1` | 18 | 14 | 12 |
-| `k = 16`, `s = 2^6` | 15 | 12 | 11 |
-| `k = 20`, `s = 1` | 16 | 12 | 11 |
-| `k = 20`, `s = 2^6` | 14 | 11 | 10 |
-| `k = 24`, `s = 1` | 14 | 11 | 10 |
-| `k = 24`, `s = 2^6` | 12 | 9 | 8 |
-
-For example `L = 5`, `k = 20`, `s = 2^6`, `C = 14`: `14 · 2.322 + 1 + 3.81 + 20
-+ 6 = 63.31 ≤ 63.585`; `C = 15` gives `65.73`. (The row of §6 at
-`itemBound · lenBound ≈ 2^45`: `5^7 · 2^46 = 2^62.25` fits, `5^8 · 2^46 =
-2^64.58` does not, so `P ≤ 7`.) Systems of a few dozen circuits are beyond
-every row: the existing theorems do not give 128 bits for them at any of the
-three profiles, and never beyond 26, 20 and 18 circuits.
-
-### Attack, or a limit of the proof?
-
-The attack of §4 needs freedom that multiplies across forks: each shard passes
-its own query phase with its own choice, after `β, γ`. One shard has one
-opening proof and one set of query positions for all its matrices (§1, §3).
-Lift every stage-1 column of every circuit to the largest committed coset: a
-column of a circuit of height `2^{k_c}` becomes a polynomial in `x^{2^{j_c}}`
-of degree below `ρ · n`, so the columns of all circuits, stacked, form a word
-of an interleaved code each of whose coordinates is a subcode of the
-Reed–Solomon code of rate `ρ` on the lifted coset. The interleaved code has
-relative distance `1 − ρ`, and the Johnson bound of §2 applies to it
-unchanged: at most `L` codewords, that is at most `L` selections of one tuple
-per circuit, agree with the committed word on a fraction `θ` of the lifted
-coset. Selections that differ in one circuit are different codewords of the
-interleaved code. A query passes for the selection the prover follows only on
-that selection's joint agreement set, so a selection outside the list passes
-the query phase with probability below `θ^128`, which with the proof of work
-is the Johnson query error `2^-128.5` the constraint rounds already pay. After
-`β, γ` the prover therefore chooses among at most `L` selections, and the `γ`
-event costs `L · 2 · itemBound · lenBound / |K|`, as for one circuit
-(Design B).
-
-So no attack is known for one shard, and the argument above says that none
-does better than the factor `L`: the limit is the proof technique. The proved
-PCS statement (`ClaimsFail`) gives one agreement set per height level, and the
-constraint and lookup events are stated circuit by circuit, so the proofs take
-one ball per circuit and pay `L^circuits`. Removing it needs a joint ball
-across circuits and heights from the PCS layer on the lifted domain, which is
-not proved, and which the argument above only sketches.
+The analysis that preceded this result (the unpinned per-circuit bound pays
+`L^circuits` and admits at most 26, 20 and 18 circuits at the three parameter
+sets; the lifted-domain argument says the true factor is `L`) is what
+`PcsRbrTensorJoint.lean` and `JohnsonShardBall.lean` now prove.
 
 ### What is done: pinned proofs of one shard
 

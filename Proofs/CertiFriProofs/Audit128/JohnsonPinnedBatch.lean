@@ -1,6 +1,7 @@
 import CertiFriProofs.Exec.Stark.JohnsonPinnedBatch
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedOneShard
 import CertiFriP3.VerifyBytes
+import CertiFriProofs.P3.VerifyBytesPinnedCovered
 
 /-!
 # Axiom audit of the pinned link and of the pinned batch verifier
@@ -148,7 +149,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.soundness_verifyBatchPinnedPrunedSpongeJ
 
-/-- info: 'CertiFri.Stark.Admissible.pinningOk_sound' depends on axioms: [propext] -/
+/-- info: 'CertiFri.Stark.Admissible.pinningOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.pinningOk_sound
 
@@ -384,12 +385,28 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32_checked
 
-/-- info: 'CertiFri.Stark.Admissible.pinningOk_of_shards_eq_one' depends on axioms: [propext] -/
+/-- info: 'CertiFri.Stark.Admissible.rowBudgetOk_spec' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
-#print axioms CertiFri.Stark.Admissible.pinningOk_of_shards_eq_one
+#print axioms CertiFri.Stark.Admissible.rowBudgetOk_spec
+
+/-- info: 'CertiFri.Stark.Admissible.rowBudgetOk_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Stark.Admissible.rowBudgetOk_sound
+
+/-- info: 'CertiFri.Stark.Admissible.rowItemBound_eq' does not depend on any axioms -/
+#guard_msgs in
+#print axioms CertiFri.Stark.Admissible.rowItemBound_eq
+
+/-- info: 'CertiFri.Stark.Admissible.pinningOk_spec' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Stark.Admissible.pinningOk_spec
 
 /-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_oneShard' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinned_oneShard
+
+/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_covered' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Stark.Profile.verifyBytesPinned_covered
 
 end CertiFri.Audit128

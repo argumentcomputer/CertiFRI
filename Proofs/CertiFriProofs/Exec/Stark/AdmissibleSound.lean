@@ -23,6 +23,10 @@ checks are in `P3/GoldilocksExt3Checked.lean`.
   gives the size hypotheses `hC` and `hZ` of the Johnson instances, the lookup
   rounds within budget with the list factor `L`, `BoundsLE`, and the bound
   below the characteristic.
+* `Admissible.pinningOk_sound`, `Admissible.rowBudgetOk_sound`,
+  `Admissible.rowItemBound_eq`: the numeric hypotheses of the pinned
+  soundness theorems, with the pinning and lookup rounds bounded through the
+  row budgets, and a preamble within the row budgets (`RowBudgetOk`).
 * `Admissible.openingOk_sound`: the width, opening and height hypotheses of the
   unique-decoding opening bound.
 * `Admissible.singleOk_sound`: one circuit, whose lookups are plain if the key
@@ -46,6 +50,8 @@ def _root_.CertiFri.Stark.BatchBounds.toBounds (B : BatchBounds) : Bounds where
   claims := B.claims
   messages := B.messages
   len := B.len
+  rows := B.rows
+  lookupRows := B.lookupRows
 
 section Checks
 
@@ -115,15 +121,35 @@ theorem _root_.CertiFri.Stark.Profile.numericOk_sound {P : Profile} {p d : ℕ}
       Admissible.boundsMax sys P.bounds < p :=
   Admissible.numericOk_sound (L := P.listSize) (B := P.bounds) h
 
-/-- **What the pinning check says**: the round of the pinning point of the
-pinned batch verifier, `B.shards · circuits · C(L, 2) · 2 ^ maxLogDegree`
-points, within budget. -/
+/-- **What the numeric check of the pinned verifier says**: the size hypotheses
+of the Johnson rounds (`hC`, `hZ`), the round of the pinning point
+(`C(L, 2) · rows` points), the two lookup rounds of unique decoding under the
+row budget (`2 · rowItemBound`, `2 · rowItemBound · lenBound` points), all
+within budget, and `BoundsLE` at a number below the characteristic. -/
 theorem _root_.CertiFri.Stark.Admissible.pinningOk_sound {p d L : ℕ} {B : BatchBounds}
     {sys : System F D} (h : Admissible.pinningOk p d L B sys = true) :
-    4 * 2 ^ 128 * (B.toBounds.shards * sys.circuits.size * (L.choose 2 * 2 ^ sys.maxLogDegree)) ≤
-      3 * p ^ d := by
-  have h' := Admissible.pinningOk_spec h
-  rwa [← Nat.choose_two_right] at h'
+    4 * 2 ^ 128 * (L * (constraintBound sys d - 1)) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (L * zetaBound sys + cosetBound sys) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (L.choose 2 * B.toBounds.rows) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (2 * rowItemBound B.toBounds) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤ 3 * p ^ d ∧
+      BoundsLE sys B.toBounds (Admissible.boundsMax sys B) ∧ Admissible.boundsMax sys B < p := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hp⟩ := Admissible.pinningOk_spec h
+  rw [← Nat.choose_two_right] at hpin
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  exact ⟨hC, hZ, hpin, hβ, hγ, ⟨hc, hl, hs, hcl, hm, hlen⟩, hp⟩
+
+theorem _root_.CertiFri.Stark.Admissible.rowItemBound_eq (B : BatchBounds) :
+    Admissible.rowItemBound B = rowItemBound B.toBounds :=
+  rfl
+
+/-- **What the row-budget check says**: the preamble is within the row budgets
+of the proofs (`RowBudgetOk`). -/
+theorem _root_.CertiFri.Stark.Admissible.rowBudgetOk_sound {B : BatchBounds} {sys : System F D}
+    {pre : BatchPreamble F D} (h : Admissible.rowBudgetOk sys B pre = true) :
+    RowBudgetOk sys B.toBounds pre :=
+  let h' := Admissible.rowBudgetOk_spec h
+  ⟨h'.2.1, h'.2.2⟩
 
 /-- **What the main-width check says**: every circuit has a main column, the
 hypothesis `hmainW` of the pinned theorems. -/

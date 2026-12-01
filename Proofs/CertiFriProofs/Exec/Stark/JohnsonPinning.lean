@@ -14,8 +14,10 @@ Two distinct tuples of polynomials of degree at most `d` differ in some
 coordinate, and that coordinate's difference has at most `d` roots. So at most
 a fraction `C(L, 2) * d / |K|` of the points `z₀` let two distinct members of
 a set of at most `L` tuples agree at `z₀` on every coordinate. Outside that
-fraction the values at `z₀` determine at most one member. Over the `P` pairs of
-a batch the union is additive: `P * C(L, 2) * d / |K|`. Once the claimed values
+fraction the values at `z₀` determine at most one member. Over the pairs of a
+batch the union is additive: `C(L, 2) * Σ d / |K|`, the sum of the degree
+bounds `2 ^ k` of the pairs, which the headers fix before `z₀` and the row
+budget `rows` bounds (`RowBudgetOk`). Once the claimed values
 at `z₀` are fixed, the selection they pin is unique, and each lookup challenge
 is a single Schwartz–Zippel event with no factor `L`.
 
@@ -28,9 +30,13 @@ is a single Schwartz–Zippel event with no factor `L`.
   tuples.
 * `PinFail1`, `fractionLE_pinFail1`: the pinning lemma for the stage-1 ball of
   one active circuit, at degree `2 ^ k`.
-* `shardPairs`, `PinFailBatch`, `fractionLE_pinFailBatch`: the union over all
-  pairs (shard, active circuit) of a preamble within the bounds, additive:
-  `B.shards * circuits * C(L, 2) * 2 ^ maxLogDegree / |K|`.
+* `shardPairs`, `sum_shardPairs_eq_preambleRows`: the pairs (shard, active
+  circuit) of a preamble, whose weighted trace heights sum to the rows of the
+  preamble (`Admissible.preambleRows`).
+* `PinFailBatch`, `fractionLE_pinFailBatch`: the union over all pairs of a
+  preamble within the row budget, additive: `C(L, 2) * rows / |K|`.
+* `length_batchItemsJ_le_rows`: the lookup messages of a batch, at most
+  `rowItemBound` under the row budget `lookupRows`.
 * `Selection`, `batchItemsJ`, `SelInBall1`, `SelPinned`: selections of one
   stage-1 tuple per pair, the lookup messages of the whole batch for a
   selection, and the selections that the claimed values at `z₀` pin.
@@ -39,7 +45,8 @@ is a single Schwartz–Zippel event with no factor `L`.
   `2 * n / |K|` and `2 * n * len / |K|`, the unique-decoding errors.
 * `PinnedDoomed`, `fractionLE_pinnedDoomed_zero`, `_one`, `_two`: the three
   rounds `z₀`, `β`, `γ` as a state function, each round bounded for every
-  choice of the claimed values made after `z₀`.
+  choice of the claimed values made after `z₀`; `_one_bounds`, `_two_bounds`:
+  `2 * rowItemBound / |K|` and `2 * rowItemBound * lenBound / |K|`.
 * `SelBetaFail`, `SelGammaFail`, `fractionLE_selBetaFail`,
   `fractionLE_selGammaFail`: without pinning, the lookup challenges of a batch
   with `P` pairs cost the union bound `L ^ P` over selections.
@@ -240,6 +247,41 @@ theorem length_shardPairs_le {sys : System F D} {B : Bounds} {pre : BatchPreambl
   · rw [List.length_map, List.length_zipIdx, Array.length_toList, smul_eq_mul]
     exact Nat.mul_le_mul_right _ hpre.shards
 
+omit [FieldOps F] [TwoAdicOps F] in
+/-- **The weighted rows of a preamble are a sum over its pairs**: for every pair
+(shard, active circuit), the trace height `2 ^ k` of its header times the
+weight `w` of its circuit (`Admissible.preambleRows`). -/
+theorem sum_shardPairs_eq_preambleRows (sys : System F D) (w : Circuit F → ℕ)
+    (pre : BatchPreamble F D) :
+    ((shardPairs pre).map fun q =>
+      2 ^ q.2.1.logDegrees.getD q.2.2.2 0 * w (sys.circuits.getD q.2.2.1 default)).sum =
+      Admissible.preambleRows w sys pre := by
+  have hl : ∀ l : List (ShardHeader F D × ℕ),
+      ((l.flatMap fun e => (activeIndices e.1.active).zipIdx.map fun p => (e.2, e.1, p)).map
+        fun q : ℕ × ShardHeader F D × (ℕ × ℕ) =>
+          2 ^ q.2.1.logDegrees.getD q.2.2.2 0 * w (sys.circuits.getD q.2.2.1 default)).sum =
+        (l.map fun e => Admissible.headerRows w sys e.1).sum := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons e l ih =>
+      rw [List.flatMap_cons, List.map_append, List.sum_append, ih, List.map_cons, List.sum_cons,
+        List.map_map]
+      rfl
+  rw [shardPairs, hl, Admissible.preambleRows]
+  conv_rhs => rw [← List.zipIdx_map_fst 0 pre.headers.toList, List.map_map]
+  rfl
+
+omit [FieldOps F] [TwoAdicOps F] in
+/-- The rows of a preamble within the row budgets: the trace heights of its
+pairs sum to at most `B.rows`. -/
+theorem sum_shardPairs_le_rows {sys : System F D} {B : Bounds} {pre : BatchPreamble F D}
+    (h : RowBudgetOk sys B pre) :
+    ((shardPairs pre).map fun q => 2 ^ q.2.1.logDegrees.getD q.2.2.2 0).sum ≤ B.rows := by
+  have e := sum_shardPairs_eq_preambleRows sys (fun _ => 1) pre
+  simp only [Nat.mul_one] at e
+  exact e ▸ h.rows
+
 variable (M : StarkModel F EF K) (sys : System F D)
 
 /-- **`z` fails to pin some stage-1 ball of the batch**: for some pair
@@ -252,30 +294,27 @@ def PinFailBatch (com : Compiled.Committed K D) (θ : ℝ) (pre : BatchPreamble 
 
 variable {M sys}
 
-/-- **The pinning round, over a batch.** For a preamble within the bounds whose
-trace domains exist in the field, at most a fraction
-`B.shards * circuits * C(L, 2) * 2 ^ maxLogDegree / |K|` of the points `z`
-fail to pin some stage-1 ball: the union over pairs is additive. -/
+/-- **The pinning round, over a batch.** For a preamble within the row budget
+`rows` whose trace domains exist in the field, at most a fraction
+`C(L, 2) * rows / |K|` of the points `z` fail to pin some stage-1 ball: the
+union over pairs is additive, a pair of trace height `2 ^ k` contributing
+`C(L, 2) * 2 ^ k / |K|`. -/
 theorem fractionLE_pinFailBatch [Fintype K] (com : Compiled.Committed K D) {θ : ℝ} {B : Bounds}
-    {pre : BatchPreamble F D} (hpre : PreOk sys B pre) {L : ℕ}
+    {pre : BatchPreamble F D} (hrows : RowBudgetOk sys B pre) {L : ℕ}
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
       L + 1)
     (htwo : ∀ q ∈ shardPairs pre,
       q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F)) :
-    FractionLE (PinFailBatch M sys com θ pre)
-      ((B.shards * sys.circuits.size : ℕ) *
-        (L.choose 2 * (((2 ^ sys.maxLogDegree : ℕ) : ℝ) / Fintype.card K))) := by
-  have hl := FractionLE.exists_mem_list (shardPairs pre)
+    FractionLE (PinFailBatch M sys com θ pre) ((L.choose 2 * B.rows : ℕ) / Fintype.card K) := by
+  have hl := FractionLE.exists_mem_list_nat (shardPairs pre)
     (p := fun q => PinFail1 M sys com q.2.1.active q.2.1.logDegrees q.2.1.stage1Commit θ q.2.2)
-    (ε := L.choose 2 * (((2 ^ sys.maxLogDegree : ℕ) : ℝ) / Fintype.card K)) fun q hq => by
-      refine (fractionLE_pinFail1 com _ _ _ q.2.2 hθ0 hθ1 hgap hL (htwo q hq)).mono_right ?_
-      refine mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _))
-        (Nat.cast_nonneg _)
-      exact Nat.cast_le.mpr (Nat.pow_le_pow_right (by norm_num)
-        ((hpre.header _ (header_mem_of_mem_shardPairs hq).1).logDegree_le _))
-  refine hl.mono_right (mul_le_mul_of_nonneg_right (Nat.cast_le.mpr (length_shardPairs_le hpre))
-    (by positivity))
+    (fun q => L.choose 2 * 2 ^ q.2.1.logDegrees.getD q.2.2.2 0) fun q hq =>
+      (fractionLE_pinFail1 com _ _ _ q.2.2 hθ0 hθ1 hgap hL (htwo q hq)).mono_right
+        (le_of_eq (by push_cast; ring))
+  refine hl.mono_right (div_le_div_of_nonneg_right (Nat.cast_le.mpr ?_) (Nat.cast_nonneg _))
+  rw [List.sum_map_mul_left]
+  exact Nat.mul_le_mul_left _ (sum_shardPairs_le_rows hrows)
 
 end Pairs
 
@@ -396,6 +435,46 @@ theorem length_batchItemsJ_le {B : Bounds} {pre : BatchPreamble F D} (hpre : Pre
     exact hshard e he
   · rw [List.length_map, List.length_zipIdx, Array.length_toList, smul_eq_mul]
     exact Nat.mul_le_mul_right _ hpre.shards
+
+omit [DecidableEq K] in
+/-- **The number of lookup messages of a batch for a selection** is at most
+`rowItemBound`, for a preamble within the size bounds and the row budget
+`lookupRows`: the messages the traces send are one per row and lookup of every
+pair, as many as the lookup rows of the preamble. -/
+theorem length_batchItemsJ_le_rows {B : Bounds} {pre : BatchPreamble F D}
+    (hpre : PreOk sys B pre) (hrows : RowBudgetOk sys B pre) (sel : Selection (K := K) sys) :
+    (batchItemsJ M sys pre sel).length ≤ rowItemBound B := by
+  have hshard : ∀ e : ShardHeader F D × ℕ,
+      (claimItems M e.1.claims ++ (activeIndices e.1.active).zipIdx.flatMap fun p =>
+        stage1Items M sys e.1 p (sel e.2 p)).length =
+        e.1.claims.size + Admissible.headerRows (fun c => c.graph.lookups.size) sys e.1 := by
+    intro e
+    rw [List.length_append, claimItems, List.length_map, Array.length_toList, List.length_flatMap,
+      Admissible.headerRows]
+    exact congrArg (e.1.claims.size + ·) (congrArg List.sum (List.map_congr_left fun p _ =>
+      length_stage1Items e.1 p (sel e.2 p)))
+  have hclaims : ((pre.headers.toList.zipIdx).map fun e : ShardHeader F D × ℕ =>
+      e.1.claims.size).sum ≤ B.shards * B.claims := by
+    refine (List.sum_le_length_nsmul _ B.claims fun x hx => ?_).trans ?_
+    · obtain ⟨e, he, rfl⟩ := List.mem_map.mp hx
+      exact (hpre.header _ (Array.mem_toList_iff.mp
+        (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp he)))).claims
+    · rw [List.length_map, List.length_zipIdx, Array.length_toList, smul_eq_mul]
+      exact Nat.mul_le_mul_right _ hpre.shards
+  have hlookups : ((pre.headers.toList.zipIdx).map fun e : ShardHeader F D × ℕ =>
+      Admissible.headerRows (fun c => c.graph.lookups.size) sys e.1).sum ≤ B.lookupRows := by
+    have e : ((pre.headers.toList.zipIdx).map fun e : ShardHeader F D × ℕ =>
+        Admissible.headerRows (fun c => c.graph.lookups.size) sys e.1) =
+        pre.headers.toList.map (Admissible.headerRows (fun c => c.graph.lookups.size) sys) := by
+      conv_rhs => rw [← List.zipIdx_map_fst 0 pre.headers.toList, List.map_map]
+      rfl
+    rw [e]
+    exact hrows.lookupRows
+  rw [batchItemsJ, List.length_append, List.length_flatMap, List.map_congr_left fun e _ => hshard e,
+    List.sum_map_add, rowItemBound]
+  refine Nat.add_le_add (Nat.add_le_add hclaims hlookups) ?_
+  rw [msgItems, List.length_map, Array.length_toList]
+  exact hpre.messages
 
 omit [DecidableEq K] in
 /-- **The lookup messages of a batch for a selection have length at most
@@ -542,10 +621,10 @@ def PinnedDoomed (com : Compiled.Committed K D) (θ : ℝ) (pre : BatchPreamble 
 variable {M sys}
 
 /-- **Round `z₀`.** For every choice of the claimed values, at most a fraction
-`B.shards * circuits * C(L, 2) * 2 ^ maxLogDegree / |K|` of the points `z₀`
-leave the pinned state. -/
+`C(L, 2) * rows / |K|` of the points `z₀` leave the pinned state, for a
+preamble within the row budget `rows`. -/
 theorem fractionLE_pinnedDoomed_zero [Fintype K] (com : Compiled.Committed K D) {θ : ℝ}
-    {B : Bounds} {pre : BatchPreamble F D} (hpre : PreOk sys B pre) {L : ℕ}
+    {B : Bounds} {pre : BatchPreamble F D} (hrows : RowBudgetOk sys B pre) {L : ℕ}
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
     (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
       L + 1)
@@ -553,9 +632,8 @@ theorem fractionLE_pinnedDoomed_zero [Fintype K] (com : Compiled.Committed K D) 
       q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
     (y : ℕ → ℕ × ℕ → ℕ → K) :
     FractionLE (fun z => ¬ PinnedDoomed M sys com θ pre y [z])
-      ((B.shards * sys.circuits.size : ℕ) *
-        (L.choose 2 * (((2 ^ sys.maxLogDegree : ℕ) : ℝ) / Fintype.card K))) :=
-  (fractionLE_pinFailBatch com hpre hθ0 hθ1 hgap hL htwo).mono_left fun _ h => not_not.mp h
+      ((L.choose 2 * B.rows : ℕ) / Fintype.card K) :=
+  (fractionLE_pinFailBatch com hrows hθ0 hθ1 hgap hL htwo).mono_left fun _ h => not_not.mp h
 
 /-- **Round `β`.** From a pinned state, for every choice of the claimed values,
 at most a fraction `2 * n / |K|` of the values of `β` leave it. -/
@@ -582,22 +660,26 @@ theorem fractionLE_pinnedDoomed_two [Fintype K] {com : Compiled.Committed K D} {
     by_contra hno
     exact h ⟨hd.1, hd.2, hno⟩
 
-/-- **Round `β` with the size bounds**: the error is `2 * itemBound / |K|`. -/
+/-- **Round `β` with the size bounds and the row budgets**: the error is
+`2 * rowItemBound / |K|`. -/
 theorem fractionLE_pinnedDoomed_one_bounds [Fintype K] {com : Compiled.Committed K D} {θ : ℝ}
-    {B : Bounds} {pre : BatchPreamble F D} (hpre : PreOk sys B pre) {y : ℕ → ℕ × ℕ → ℕ → K}
+    {B : Bounds} {pre : BatchPreamble F D} (hpre : PreOk sys B pre)
+    (hrows : RowBudgetOk sys B pre) {y : ℕ → ℕ × ℕ → ℕ → K}
     {z : K} (hd : PinnedDoomed M sys com θ pre y [z]) :
     FractionLE (fun b => ¬ PinnedDoomed M sys com θ pre y [z, b])
-      ((2 * itemBound sys B : ℕ) / Fintype.card K) :=
-  fractionLE_pinnedDoomed_one hd (length_batchItemsJ_le hpre)
+      ((2 * rowItemBound B : ℕ) / Fintype.card K) :=
+  fractionLE_pinnedDoomed_one hd (length_batchItemsJ_le_rows hpre hrows)
 
-/-- **Round `γ` with the size bounds**: the error is
-`2 * itemBound * lenBound / |K|`. -/
+/-- **Round `γ` with the size bounds and the row budgets**: the error is
+`2 * rowItemBound * lenBound / |K|`. -/
 theorem fractionLE_pinnedDoomed_two_bounds [Fintype K] {com : Compiled.Committed K D} {θ : ℝ}
-    {B : Bounds} {pre : BatchPreamble F D} (hpre : PreOk sys B pre) {y : ℕ → ℕ × ℕ → ℕ → K}
+    {B : Bounds} {pre : BatchPreamble F D} (hpre : PreOk sys B pre)
+    (hrows : RowBudgetOk sys B pre) {y : ℕ → ℕ × ℕ → ℕ → K}
     {z b : K} (hd : PinnedDoomed M sys com θ pre y [z, b]) :
     FractionLE (fun c => ¬ PinnedDoomed M sys com θ pre y [z, b, c])
-      ((2 * itemBound sys B * lenBound sys B : ℕ) / Fintype.card K) :=
-  fractionLE_pinnedDoomed_two hd (length_batchItemsJ_le hpre) (length_args_batchItemsJ_le hpre)
+      ((2 * rowItemBound B * lenBound sys B : ℕ) / Fintype.card K) :=
+  fractionLE_pinnedDoomed_two hd (length_batchItemsJ_le_rows hpre hrows)
+    (length_args_batchItemsJ_le hpre)
 
 end PinnedRounds
 

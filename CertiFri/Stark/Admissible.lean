@@ -1,6 +1,7 @@
 import CertiFri.Params
 import CertiFri.Stark.Logup
 import CertiFri.Stark.System
+import CertiFri.Stark.Verifier
 
 /-!
 # Checks on a verifying key and on the sizes of a batch
@@ -17,7 +18,8 @@ about the adversary:
 * numeric inequalities between the size of the system, the size bounds of a
   batch and the order of the field, which make every round error at most
   `(3 / 4) / 2 ^ 128`;
-* that an accepted batch is within the size bounds (`BatchCoveredPruned`).
+* that an accepted batch is within the size bounds (`BatchCoveredPruned`) and,
+  under stage-1 pinning, within the row budgets (`BatchCoveredPinned`).
 
 This file computes each of them as a `Bool`. What a `true` result means is
 stated here in terms of these definitions (`*_spec`), and in terms of the
@@ -41,9 +43,15 @@ propositions the theorems use in `Proofs/CertiFriProofs/Exec/Stark/AdmissibleSou
 * `Admissible.openingOk`: the widths, the number of opening points and the
   trace heights are within the tensor batching of the opening proof
   (`2 ^ 32` each), as the unique-decoding opening bound needs.
-* `Admissible.pinningOk`, `Admissible.mainWidthOk`: the round of the pinning
-  point is within `(3 / 4) / 2 ^ 128`, and every circuit has a main column, as
-  the soundness theorems of the pinned verifier need.
+* `Admissible.headerRows`, `preambleRows`, `rowItemBound`: the rows of a
+  batch, read off its headers, weighted per circuit; the number of lookup
+  messages of a batch within the row budget.
+* `Admissible.rowBudgetOk`: a batch is within the row budgets of the bounds,
+  checked on its headers by the pinned byte-level verifier.
+* `Admissible.pinningOk`, `Admissible.mainWidthOk`: every round error of the
+  pinned verifier is within `(3 / 4) / 2 ^ 128`, with the pinning round and
+  the lookup rounds bounded through the row budgets, and every circuit has a
+  main column, as the soundness theorems of the pinned verifier need.
 * `Admissible.singleOk`: one circuit and bounds of one shard, as the
   Johnson-regime lookup-balance theorems without pinning need.
 * `Admissible.batchCoveredOk`: a batch is within the size bounds.
@@ -56,8 +64,14 @@ propositions the theorems use in `Proofs/CertiFriProofs/Exec/Stark/AdmissibleSou
 namespace CertiFri.Stark
 
 /-- Bounds on the sizes of what a prover sends: the number of shards, the
-number of public claims of a shard, the number of messages of a batch, and the
-length of a claim or of a message. -/
+number of public claims of a shard, the number of messages of a batch, the
+length of a claim or of a message, and two row budgets of a batch.
+
+The row budgets bound sums over the pairs (shard, active circuit) of a batch,
+read off the shard headers (`Admissible.preambleRows`): `rows` bounds the sum
+of the trace heights `2 ^ k`, `lookupRows` the sum of the trace heights times
+the number of lookups of the circuit. Only the verifier with stage-1 pinning
+reads them (`Admissible.rowBudgetOk`). -/
 structure BatchBounds where
   /-- The number of shards. -/
   shards : Nat
@@ -67,6 +81,11 @@ structure BatchBounds where
   messages : Nat
   /-- The length of a claim or of a message. -/
   len : Nat
+  /-- The sum of the trace heights of the active circuits of all shards. -/
+  rows : Nat
+  /-- The sum of the trace heights of the active circuits of all shards, each
+  times the number of lookups of its circuit. -/
+  lookupRows : Nat
   deriving Repr, DecidableEq, Inhabited
 
 /-- **A verification profile**: what a deployment of the verifier fixes
@@ -76,7 +95,8 @@ besides the verifying key.
   exactly these. Its `maxLogArity` is the folding arity: `1` (or `0`) folds by
   two, more selects the multi-arity verifier.
 * `bounds`: the size bounds of a batch; a larger batch is rejected before it
-  is verified.
+  is verified. Under stage-1 pinning this includes the row budgets
+  `bounds.rows` and `bounds.lookupRows`, checked on the shard headers.
 * `listSize`: the list size `L` of the Johnson balls the round errors of the
   soundness statement are taken over; `1` up to the unique-decoding radius.
   The verifier does not read it.
@@ -105,11 +125,9 @@ structure Profile where
   deriving Repr, DecidableEq, Inhabited
 
 /-- **The profile of proofs of one shard** under `P`: batches of at most one
-shard and no messages, otherwise as `P`. Under stage-1 pinning a single proof
-is a pinned batch of one shard (multi-stark's `prove_one_shard`), checked by
-`Profile.verifyBytesPinned` of this profile; its pinning check
-(`Admissible.pinningOk`) then bounds `circuits · C(L, 2) · 2 ^ maxLogDegree`
-alone. -/
+shard and no messages, otherwise as `P` (row budgets included). Under stage-1
+pinning a single proof is a pinned batch of one shard (multi-stark's
+`prove_one_shard`), checked by `Profile.verifyBytesPinned` of this profile. -/
 def Profile.oneShard (P : Profile) : Profile :=
   { P with bounds := { P.bounds with shards := 1, messages := 0 } }
 
@@ -184,6 +202,40 @@ def lenBound (sys : System F D) (B : BatchBounds) : Nat :=
   max B.len ((sys.circuits.toList.map fun c =>
     (c.graph.lookups.toList.map fun l => l.args.size).foldr max 0).foldr max 0)
 
+/-- The rows of the active circuits of a shard header, each trace height
+`2 ^ k` (read off the header) times the weight `w` of its circuit. -/
+def headerRows (w : Circuit F → Nat) (sys : System F D) (h : ShardHeader F D) : Nat :=
+  ((activeIndices h.active).zipIdx.map fun p =>
+    2 ^ h.logDegrees.getD p.2 0 * w (sys.circuits.getD p.1 default)).sum
+
+/-- The weighted rows of all shards of a preamble (`headerRows`). With the
+weight `1` this is the sum of the trace heights of the pairs (shard, active
+circuit); with the number of lookups of the circuit, the number of lookup
+messages the traces send. -/
+def preambleRows (w : Circuit F → Nat) (sys : System F D) (pre : BatchPreamble F D) : Nat :=
+  (pre.headers.toList.map (headerRows w sys)).sum
+
+/-- Every log trace height of every header is at most `maxLogDegree`. The
+verifier rejects any other header later (`shapeOk`); checked first here, it
+keeps the sums of `rowBudgetOk` within `2 ^ maxLogDegree` per term. -/
+def logDegreesOk (sys : System F D) (pre : BatchPreamble F D) : Bool :=
+  pre.headers.all fun h => h.logDegrees.all fun k => decide (k ≤ sys.maxLogDegree)
+
+/-- **The row budgets of a batch**, checked on its headers alone: every log
+trace height is supported, the trace heights of the pairs (shard, active
+circuit) sum to at most `B.rows`, and the trace heights times the number of
+lookups of the circuit sum to at most `B.lookupRows`. -/
+def rowBudgetOk (sys : System F D) (B : BatchBounds) (pre : BatchPreamble F D) : Bool :=
+  logDegreesOk sys pre &&
+    decide (preambleRows (fun _ => 1) sys pre ≤ B.rows) &&
+    decide (preambleRows (fun c => c.graph.lookups.size) sys pre ≤ B.lookupRows)
+
+/-- A bound on the number of lookup messages of a batch within the size bounds
+and the row budget `lookupRows`: the claims of every shard, the messages the
+traces send, and the messages of the batch. -/
+def rowItemBound (B : BatchBounds) : Nat :=
+  B.shards * B.claims + B.lookupRows + B.messages
+
 /-- The largest number that the soundness theorems need to be distinguished
 from the others in the field: the number of circuits, the largest log trace
 height, and the size bounds. -/
@@ -244,24 +296,30 @@ def openingOk (d : Nat) (sys : System F D) : Bool :=
   decide (maxWidthBound sys d ≤ 2 ^ 32) && decide (maxOpeningsBound sys ≤ 2 ^ 32) &&
     decide (sys.maxLogDegree ≤ 32)
 
-/-- **The pinning check** of a system and size bounds, over an extension with
-`p ^ d` elements and Johnson balls of at most `L` tuples: the round of the
-pinning point `z₀` of the pinned batch verifier, at most
-`shards · circuits · (L (L − 1) / 2) · 2 ^ maxLogDegree` points, is within
-`(3 / 4) / 2 ^ 128`. It is the hypothesis `hpin` of the pinned soundness
-theorems. The byte-level verifier does not run it: it is a check on a key and
-a profile, which whoever accepts the key for the profile must run, once per
-key, before relying on those theorems (as for `numericOk`, `mainWidthOk` and
-`System.admissible`). -/
-def pinningOk (p d L : Nat) (B : BatchBounds) (sys : System F D) : Bool :=
-  securityOk p d (B.shards * sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree))
+/-- **The numeric check of the pinned batch verifier** of a system and size
+bounds, over an extension with `p ^ d` elements and Johnson balls of at most
+`L` tuples:
 
-/-- With bounds of one shard, the pinning check is about the circuits alone. -/
-theorem pinningOk_of_shards_eq_one {p d L : Nat} {B : BatchBounds} {sys : System F D}
-    (h : B.shards = 1) :
-    pinningOk p d L B sys =
-      securityOk p d (sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree)) := by
-  simp [pinningOk, h]
+* the constraint round: `L · (constraintBound − 1)` points;
+* the out-of-domain round: `L · zetaBound + cosetBound` points;
+* the round of the pinning point `z₀`: `(L (L − 1) / 2) · rows` points;
+* the two lookup rounds, after pinning those of unique decoding:
+  `2 · rowItemBound` and `2 · rowItemBound · lenBound` points;
+
+each within `(3 / 4) / 2 ^ 128`; and every number the bounds allow is below
+`p`. The rounds of `z₀` and of the lookups read the row budgets of the bounds,
+which the pinned byte-level verifier enforces on the headers of every batch
+(`rowBudgetOk`). The verifier does not run this check: it is a check on a key
+and a profile, which whoever accepts the key for the profile must run, once
+per key, before relying on the pinned soundness theorems (as for
+`mainWidthOk` and `System.admissible`). -/
+def pinningOk (p d L : Nat) (B : BatchBounds) (sys : System F D) : Bool :=
+  securityOk p d (L * (constraintBound sys d - 1)) &&
+    securityOk p d (L * zetaBound sys + cosetBound sys) &&
+    securityOk p d (L * (L - 1) / 2 * B.rows) &&
+    securityOk p d (2 * rowItemBound B) &&
+    securityOk p d (2 * rowItemBound B * lenBound sys B) &&
+    decide (boundsMax sys B < p)
 
 /-- Every circuit of the system has a main column, so that a shard of the pinned
 verifier always has a value claimed at `z₀`. -/
@@ -414,12 +472,32 @@ theorem singleOk_spec {B : BatchBounds} {sys : System F D} (h : singleOk B sys =
   simp only [singleOk, Bool.and_eq_true, beq_iff_eq] at h
   exact h
 
-/-- What the pinning check says. -/
+/-- What the pinning check says, in terms of the bounds of this file. -/
 theorem pinningOk_spec {p d L : Nat} {B : BatchBounds} {sys : System F D}
     (h : pinningOk p d L B sys = true) :
-    4 * 2 ^ 128 * (B.shards * sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree)) ≤
-      3 * p ^ d := by
-  simpa [pinningOk, securityOk] using h
+    4 * 2 ^ 128 * (L * (constraintBound sys d - 1)) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (L * zetaBound sys + cosetBound sys) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (L * (L - 1) / 2 * B.rows) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * p ^ d ∧
+      4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * p ^ d ∧
+      boundsMax sys B < p := by
+  simp only [pinningOk, securityOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨hC, hZ⟩, hpin⟩, hβ⟩, hγ⟩, hp⟩ := h
+  exact ⟨hC, hZ, hpin, hβ, hγ, hp⟩
+
+/-- What the row-budget check says: every log trace height of every header is
+supported, and the two weighted sums of the trace heights are within the
+budgets. -/
+theorem rowBudgetOk_spec {sys : System F D} {B : BatchBounds} {pre : BatchPreamble F D}
+    (h : rowBudgetOk sys B pre = true) :
+    (∀ hdr ∈ pre.headers, ∀ k ∈ hdr.logDegrees, k ≤ sys.maxLogDegree) ∧
+      preambleRows (fun _ => 1) sys pre ≤ B.rows ∧
+      preambleRows (fun c => c.graph.lookups.size) sys pre ≤ B.lookupRows := by
+  simp only [rowBudgetOk, logDegreesOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨hlog, hr⟩, hl⟩ := h
+  refine ⟨fun hdr hh k hk => ?_, hr, hl⟩
+  exact of_decide_eq_true (Array.all_eq_true_iff_forall_mem.mp
+    (Array.all_eq_true_iff_forall_mem.mp hlog hdr hh) k hk)
 
 /-- What the main-width check says. -/
 theorem mainWidthOk_spec {sys : System F D} (h : mainWidthOk sys = true) :

@@ -193,6 +193,7 @@ import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned
 import CertiFriProofs.P3.GoldilocksExt3JohnsonStarkZk
 import CertiFriProofs.P3.GoldilocksExt3Ud160
 import CertiFriProofs.P3.VerifyBytesCovered
+import CertiFriProofs.P3.VerifyBytesPinnedCovered
 import CertiFriProofs.P3.WireRoundTrip
 import CertiFriProofs.Theory.Stark.BalanceWeight
 import CertiFriProofs.Theory.Stark.MultiplicityWeight

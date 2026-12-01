@@ -46,7 +46,9 @@ changed by multi-stark's own fixture generator: a fixed table proved at a
 height other than its own (`prep_first/logdeg_*`), a nonzero commit
 proof-of-work witness when no commit grinding is configured
 (`single_no_prep/nonzero_cpow`), and a valid proof for a key with parameters
-below the fixtures' (`single_no_prep/below_floor`).
+below the fixtures' (`single_no_prep/below_floor`). The pinned fixtures'
+bounds carry the exact row sums of their batches, and one row fewer in either
+row budget makes the pinned verifier reject.
 
 This is a test on a handful of proofs. Nothing is proved here.
 -/
@@ -89,31 +91,31 @@ def groupedPrep : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/grouped_prep/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/grouped_prep/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/grouped_prep/proof.bin"
-  bounds := ⟨1, 1, 0, 3⟩
+  bounds := ⟨1, 1, 0, 3, 0, 0⟩
 
 def singleNoPrep : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/single_no_prep/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/single_no_prep/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/single_no_prep/proof.bin"
-  bounds := ⟨1, 1, 0, 4⟩
+  bounds := ⟨1, 1, 0, 4, 0, 0⟩
 
 def prepFirst : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/prep_first/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/prep_first/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/prep_first/proof.bin"
-  bounds := ⟨1, 1, 0, 3⟩
+  bounds := ⟨1, 1, 0, 3, 0, 0⟩
 
 def twoShard : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/two_shard/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/two_shard/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/two_shard/proof.bin"
-  bounds := ⟨2, 1, 0, 3⟩
+  bounds := ⟨2, 1, 0, 3, 0, 0⟩
 
 def memsegTwoShard : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/memseg_two_shard/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/memseg_two_shard/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/memseg_two_shard/proof.bin"
-  bounds := ⟨2, 0, 2, 3⟩
+  bounds := ⟨2, 0, 2, 3, 0, 0⟩
 
 /-! ## The profile of the fixtures -/
 
@@ -268,7 +270,7 @@ def belowFloor : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/single_no_prep/below_floor/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/single_no_prep/below_floor/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/single_no_prep/below_floor/proof.bin"
-  bounds := ⟨1, 1, 0, 4⟩
+  bounds := ⟨1, 1, 0, 4, 0, 0⟩
 
 /-- The parameters of `belowFloor`. -/
 def belowFloorFri : FriParams :=
@@ -299,25 +301,25 @@ def pinnedThreeShard : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard/proof.bin"
-  bounds := ⟨3, 1, 0, 3⟩
+  bounds := ⟨3, 1, 0, 3, 16, 40⟩
 
 def pinnedThreeShard8ary : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard_8ary/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard_8ary/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/pinned_three_shard_8ary/proof.bin"
-  bounds := ⟨3, 1, 0, 3⟩
+  bounds := ⟨3, 1, 0, 3, 16, 40⟩
 
 def ep1Balanced : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/ep1_balanced/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/ep1_balanced/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/ep1_balanced/proof.bin"
-  bounds := ⟨1, 1, 0, 4⟩
+  bounds := ⟨1, 1, 0, 4, 0, 0⟩
 
 def ep1Compact : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/ep1_compact/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/ep1_compact/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/ep1_compact/proof.bin"
-  bounds := ⟨1, 1, 0, 4⟩
+  bounds := ⟨1, 1, 0, 4, 0, 0⟩
 
 /-- The multi-circuit profile's FRI parameters. -/
 def multiCircuitFri : FriParams :=
@@ -403,6 +405,10 @@ def pinnedChanges (fri : FriParams) (f : Fixture) : List (String × Bool) :=
      (profileOf fri f false).verifyBytesAny (withFlag f.system 0) f.claims f.proof),
    ("one shard fewer",
      acceptsAny { P with bounds := { f.bounds with shards := f.bounds.shards - 1 } } f),
+   ("row budget one fewer",
+     acceptsAny { P with bounds := { f.bounds with rows := f.bounds.rows - 1 } } f),
+   ("lookup row budget one fewer",
+     acceptsAny { P with bounds := { f.bounds with lookupRows := f.bounds.lookupRows - 1 } } f),
    ("one more query", acceptsAny { P with fri := { fri with numQueries := fri.numQueries + 1 } } f),
    ("hiding", acceptsAny { P with zk := true } f)]
 
@@ -443,6 +449,70 @@ def pinnedSystem? (f : Fixture) : Option (System Goldilocks Digest) :=
 #guard (pinnedSystem? pinnedThreeShard).isSome
 #guard (system? pinnedThreeShard).isNone
 #guard (pinnedSystem? groupedPrep).isNone
+
+/-! ### The row budgets
+
+The rows of a pinned batch, read off its headers (`Admissible.preambleRows`):
+the sum of the trace heights of the pairs (shard, active circuit), and the same
+sum with each height times the number of lookups of the circuit. Both keys
+have two circuits with `3` and `2` lookups, every trace has `4` rows, and the
+three shards activate both circuits, the first, and the second: `16` rows and
+`4 · (3 + 2) + 4 · 3 + 4 · 2 = 40` lookup rows. The fixtures' bounds are these
+sums exactly, so one row fewer in either budget rejects the batch (the
+changes `row budget one fewer` and `lookup row budget one fewer` above). -/
+
+/-- The two row sums of a pinned fixture's batch, and whether its bounds pass
+the numeric check of the pinned verifier at `L`. -/
+def pinnedRows (f : Fixture) (L : Nat) : Option (Nat × Nat × Bool) := do
+  let sys ← pinnedSystem? f
+  let pb ← decodeBatchPinned f.proof
+  pure (Admissible.preambleRows (fun _ => 1) sys pb.batch.preamble,
+    Admissible.preambleRows (fun c => c.graph.lookups.size) sys pb.batch.preamble,
+    Admissible.pinningOk Goldilocks.order 3 L f.bounds sys)
+
+#guard pinnedRows pinnedThreeShard 5 == some (16, 40, true)
+#guard pinnedRows pinnedThreeShard8ary 8 == some (16, 40, true)
+
+/-! ### The largest admissible row budgets of a key
+
+`Admissible.pinningOk` reads the row budgets in two inequalities over the
+integers, `4 · 2 ^ 128 · (L (L − 1) / 2 · rows) ≤ 3 p ^ 3` (the round of `z₀`)
+and `4 · 2 ^ 128 · (2 · (shards · claims + lookupRows + messages) · lenBound)
+≤ 3 p ^ 3` (the round of `γ`; that of `β` is the same without the factor
+`lenBound`). The largest budgets are therefore quotients: `rows` up to
+`⌊3 p ^ 3 / (4 · 2 ^ 128 · L (L − 1) / 2)⌋`, and `shards · claims +
+lookupRows + messages` up to `⌊3 p ^ 3 / (4 · 2 ^ 128 · 2 · lenBound)⌋`.
+
+For a key of `247` circuits with `3352` lookups whose longest lookup message
+has `163` field elements, at `L = 5`, with one claim per shard of at most `163`
+elements and no messages: a shard whose `247` circuits are all active at
+`2 ^ 23` rows has `3352 · 2 ^ 23` lookup rows and `247 · 2 ^ 23` rows, so the
+`γ` round admits `⌊⌊3 p ^ 3 / (2 ^ 131 · 163)⌋ / (1 + 3352 · 2 ^ 23)⌋` such
+shards, far below what the `z₀` round admits. -/
+
+/-- `⌊3 p ^ 3 / (4 · 2 ^ 128 · L (L − 1) / 2)⌋` at `L = 5`. -/
+def maxRowsL5 : Nat := 3 * Goldilocks.order ^ 3 / (4 * 2 ^ 128 * 10)
+
+/-- `⌊3 p ^ 3 / (4 · 2 ^ 128 · 2 · 163)⌋`: the largest
+`shards · claims + lookupRows + messages` at `lenBound = 163`. -/
+def maxItems163 : Nat := 3 * Goldilocks.order ^ 3 / (4 * 2 ^ 128 * 2 * 163)
+
+/-- The shards of `247` active circuits at `2 ^ 23` rows with `3352` lookups
+and one claim each that the `γ` round admits. -/
+def maxShards23 : Nat := maxItems163 / (1 + 3352 * 2 ^ 23)
+
+#guard maxRowsL5 = 1383505804561848730
+#guard Admissible.securityOk Goldilocks.order 3 (10 * maxRowsL5)
+#guard !Admissible.securityOk Goldilocks.order 3 (10 * (maxRowsL5 + 1))
+#guard maxItems163 = 42438828360792905
+#guard Admissible.securityOk Goldilocks.order 3 (2 * maxItems163 * 163)
+#guard !Admissible.securityOk Goldilocks.order 3 (2 * (maxItems163 + 1) * 163)
+#guard maxShards23 = 1509278
+#guard Admissible.securityOk Goldilocks.order 3
+  (2 * (maxShards23 * 1 + maxShards23 * (3352 * 2 ^ 23) + 0) * 163)
+#guard !Admissible.securityOk Goldilocks.order 3
+  (2 * ((maxShards23 + 1) * 1 + (maxShards23 + 1) * (3352 * 2 ^ 23) + 0) * 163)
+#guard maxShards23 * (247 * 2 ^ 23) ≤ maxRowsL5
 
 /-! ### The tensor batching under pinning
 
@@ -496,13 +566,13 @@ def pinnedOneShard : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard/proof.bin"
-  bounds := ⟨1, 1, 0, 3⟩
+  bounds := ⟨1, 1, 0, 3, 8, 20⟩
 
 def pinnedOneShard8ary : Fixture where
   system := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard_8ary/system.bin"
   claims := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard_8ary/claims.bin"
   proof := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard_8ary/proof.bin"
-  bounds := ⟨1, 1, 0, 3⟩
+  bounds := ⟨1, 1, 0, 3, 8, 20⟩
 
 #guard pinnedOneShard.system == pinnedThreeShard.system
 #guard pinnedOneShard8ary.system == pinnedThreeShard8ary.system

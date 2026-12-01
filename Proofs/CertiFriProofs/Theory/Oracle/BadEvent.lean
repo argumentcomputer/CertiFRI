@@ -80,6 +80,25 @@ theorem exists_mem_list {ι : Type*} {p : ι → β → Prop} (l : List ι)
       push_cast
       ring
 
+/-- A property that holds for one of the members `i` of a list, each with
+fraction at most `f i / card β`, has fraction at most the sum of the `f i`
+over the list, divided by `card β`. -/
+theorem exists_mem_list_nat {ι : Type*} {p : ι → β → Prop} (l : List ι) (f : ι → ℕ)
+    (h : ∀ i ∈ l, FractionLE (p i) ((f i : ℝ) / Fintype.card β)) :
+    FractionLE (fun b => ∃ i ∈ l, p i b) (((l.map f).sum : ℕ) / Fintype.card β) := by
+  induction l with
+  | nil =>
+    refine (FractionLE.false.mono_left fun b hb => ?_).mono_right (by simp)
+    simp at hb
+  | cons a l ih =>
+    have hor := (h a List.mem_cons_self).or (ih fun i hi => h i (List.mem_cons_of_mem a hi))
+    refine (hor.mono_left fun b hb => ?_).mono_right (le_of_eq ?_)
+    · obtain ⟨i, hi, hb⟩ := hb
+      rcases List.mem_cons.mp hi with rfl | hi
+      · exact .inl hb
+      · exact .inr ⟨i, hi, hb⟩
+    · rw [List.map_cons, List.sum_cons, Nat.cast_add, add_div]
+
 /-- An injective function takes a given value on at most one element. -/
 theorem of_injective {γ : Type*} {g : β → γ} (hg : Function.Injective g) (z : γ) :
     FractionLE (fun b => g b = z) (1 / Fintype.card β) := by

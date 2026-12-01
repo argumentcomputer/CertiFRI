@@ -33,8 +33,9 @@ the extension degree, the modulus tag and the digest of the circuits
 
 A profile with `stage1Pinning` is verified by `Profile.verifyBytesPinned`:
 the key must carry the pinning flag (`Key.toPinnedSystem`), the proof is
-decoded with its claimed values at `z₀` (`decodeBatchPinned`), and the STARK
-verifier is `Stark.verifyBatchTensorPinned` or
+decoded with its claimed values at `z₀` (`decodeBatchPinned`), its headers
+must be within the row budgets of the profile (`Admissible.rowBudgetOk`, in
+`Profile.pinnedPreambleChecks`), and the STARK verifier is `Stark.verifyBatchTensorPinned` or
 `Stark.verifyBatchTensorMultiArityPinned` (`CertiFri/Stark/Pinned.lean`).
 `Profile.verifyBytes` rejects every pinned profile (`Profile.preambleOk`) and
 every key with the flag (`Key.toSystem`); `Profile.verifyBytesAny` selects
@@ -263,6 +264,14 @@ def Profile.verifyBatchPinned (P : Profile) (init : ChallengerState)
   else
     verifyBatchTensorPinned v6InputMmcs v6FriMmcs challenger3V6Batch init sys pb
 
+/-- The profile's checks on the preamble of a batch under stage-1 pinning:
+`Profile.preambleChecks`, and the row budgets of the profile's bounds
+(`Admissible.rowBudgetOk`), which read the activation bitmaps and the log
+trace heights of the headers only. -/
+def Profile.pinnedPreambleChecks (P : Profile) (sys : System Goldilocks Digest) (b : Batch) :
+    Bool :=
+  P.preambleChecks sys b && Admissible.rowBudgetOk sys P.bounds b.preamble
+
 /-- **The byte-level verifier of a profile with stage-1 pinning.** Accept
 `proofBytes` as a batch proof under pinning of the claims `claimsBytes` for the
 key `vkBytes`. As `Profile.verifyBytes`, except:
@@ -270,6 +279,8 @@ key `vkBytes`. As `Profile.verifyBytes`, except:
 * the profile must ask for pinning (`stage1Pinning`), and the key must carry
   the pinning flag (`Key.toPinnedSystem`); the flag is in the challenger seed
   (`v6Seed`), so the transcript differs from that of a key without it;
+* the preamble must also be within the row budgets of the profile
+  (`Profile.pinnedPreambleChecks`);
 * the proof is decoded with its claimed values at `z₀` (`decodeBatchPinned`),
   and checked by `Profile.verifyBatchPinned`. -/
 def Profile.verifyBytesPinned (P : Profile) (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
@@ -285,7 +296,7 @@ def Profile.verifyBytesPinned (P : Profile) (vkBytes claimsBytes proofBytes : By
         else
           match decodeClaims claimsBytes, decodeBatchPinned proofBytes with
           | some expected, some pb =>
-            P.preambleChecks sys pb.batch
+            P.pinnedPreambleChecks sys pb.batch
               && P.verifyBatchPinned (v6BatchInit key) sys pb
               && decide (batchClaims pb.batch = expected)
           | _, _ => false
@@ -308,7 +319,7 @@ theorem Profile.verifyBytesPinned_eq_true {P : Profile} {vkBytes claimsBytes pro
       decodeKey vkBytes = some key ∧ key.params.stage1Pinning = true
         ∧ key.toPinnedSystem = some sys ∧ sys.fri = P.fri
         ∧ decodeClaims claimsBytes = some expected ∧ decodeBatchPinned proofBytes = some pb
-        ∧ P.preambleChecks sys pb.batch = true
+        ∧ P.pinnedPreambleChecks sys pb.batch = true
         ∧ P.verifyBatchPinned (v6BatchInit key) sys pb = true
         ∧ batchClaims pb.batch = expected := by
   unfold Profile.verifyBytesPinned at h
@@ -356,8 +367,8 @@ theorem Profile.verifyBytesPinned_oneShard {P : Profile}
       ∧ decodeClaims claimsBytes = some (batchClaims pb.batch) := by
   obtain ⟨-, -, key, sys, expected, pb, hk, -, hs, -, hc, hb, hpre, hv, hcl⟩ :=
     Profile.verifyBytesPinned_eq_true h
-  simp only [Profile.preambleChecks, Bool.and_eq_true] at hpre
-  obtain ⟨hshards, -, hmsgs, -⟩ := Admissible.batchCoveredOk_spec hpre.1
+  simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks, Bool.and_eq_true] at hpre
+  obtain ⟨hshards, -, hmsgs, -⟩ := Admissible.batchCoveredOk_spec hpre.1.1
   refine ⟨key, sys, pb, hk, hs, hb, hshards, Nat.le_zero.mp hmsgs, hv, ?_⟩
   rw [hc, hcl]
 

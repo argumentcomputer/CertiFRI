@@ -39,6 +39,18 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.length_shardPairs_le
 
+/-- info: 'CertiFri.Oracle.FractionLE.exists_mem_list_nat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.FractionLE.exists_mem_list_nat
+
+/-- info: 'CertiFri.Exec.Stark.sum_shardPairs_eq_preambleRows' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.sum_shardPairs_eq_preambleRows
+
+/-- info: 'CertiFri.Exec.Stark.sum_shardPairs_le_rows' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.sum_shardPairs_le_rows
+
 /-- info: 'CertiFri.Exec.Stark.fractionLE_pinFailBatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.fractionLE_pinFailBatch
@@ -46,6 +58,10 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.Exec.Stark.length_batchItemsJ_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.length_batchItemsJ_le
+
+/-- info: 'CertiFri.Exec.Stark.length_batchItemsJ_le_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.length_batchItemsJ_le_rows
 
 /-- info: 'CertiFri.Exec.Stark.length_args_batchItemsJ_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

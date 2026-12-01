@@ -11,10 +11,10 @@ Its soundness is the pinned batch headline at bounds of one shard: the corollari
 digest counterparts at `B.shards = 1`.
 
 At one shard the round errors do not grow with the number of circuits beyond what the checks
-state: the lookup rounds are those of unique decoding (`2 · itemBound`,
-`2 · itemBound · lenBound` points, which `Admissible.numericOk` bounds with the factor `L`), and
-the pinning round is `circuits · C(L, 2) · 2 ^ maxLogDegree` points
-(`Admissible.pinningOk_of_shards_eq_one`). Without pinning, the lookup rounds of a shard of
+state: the lookup rounds are those of unique decoding (`2 · rowItemBound`,
+`2 · rowItemBound · lenBound` points) and the pinning round is `C(L, 2) · rows` points, all
+through the row budgets, which for one shard bound the rows of its active circuits
+(`Admissible.pinningOk`). Without pinning, the lookup rounds of a shard of
 `circuits` circuits carry the factor `L ^ circuits` (`selLookupErrJ`,
 `Exec/Stark/JohnsonLookupsBatch.lean`).
 
@@ -47,7 +47,6 @@ theorem soundness_oneShardPinnedPrunedSpongeJ_v6_569_checked (s₀ : D)
     (sys : System Goldilocks D) (hB : B.shards = 1)
     (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
     (hqpow : sys.fri.queryPowBits = 20) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 5 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
@@ -59,14 +58,14 @@ theorem soundness_oneShardPinnedPrunedSpongeJ_v6_569_checked (s₀ : D)
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys false f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds false adv attempt) [] ≤
       (Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
         3 * ((Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
           (2 * Fintype.card D) := by
   have h := soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_checked B s₀ sys hbl hqn hqpow hadm
-    hnum hpinOk hmainOk hfslots hslots hcommit hquery hwidth hadv attempt
+    hpinOk hmainOk hfslots hslots hcommit hquery hwidth hadv attempt
   rwa [hB, one_mul] at h
 
 /-- `soundness_oneShardPinnedPrunedSpongeJ_v6_569_checked` with the 32-byte digest:
@@ -75,7 +74,6 @@ theorem soundness_oneShardPinnedPrunedSpongeJ_v6_569_digest32_checked (s₀ : Di
     (sys : System Goldilocks Digest) (hB : B.shards = 1)
     (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
     (hqpow : sys.fri.queryPowBits = 20) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 5 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
@@ -89,12 +87,12 @@ theorem soundness_oneShardPinnedPrunedSpongeJ_v6_569_digest32_checked (s₀ : Di
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys false f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds false adv attempt) [] ≤
       ((Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
   have h := soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked B s₀ sys hbl hqn
-    hqpow hadm hnum hpinOk hmainOk hfslots hslots hcommit hquery hwidth hadv
+    hqpow hadm hpinOk hmainOk hfslots hslots hcommit hquery hwidth hadv
     (by rwa [hB, one_mul]) attempt
   rwa [hB, one_mul] at h
 
@@ -104,7 +102,6 @@ theorem soundness_oneShardPinnedPrunedSpongeJ_v6_569_digest32_checked (s₀ : Di
 theorem soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_checked
     (s₀ : D) (sys : System Goldilocks D) (hB : B.shards = 1)
     (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -114,14 +111,14 @@ theorem soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanc
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       (Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
         3 * ((Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
           (2 * Fintype.card D) := by
   have h := soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_checked
-    B s₀ sys hfri hadm hnum hpinOk hmainOk hfslots hslots hwidth hadv attempt
+    B s₀ sys hfri hadm hpinOk hmainOk hfslots hslots hwidth hadv attempt
   rwa [hB, one_mul] at h
 
 /-- **Pinned proofs of one shard folding by up to eight, `FriParams.ultraCompact400KBZk`
@@ -131,7 +128,6 @@ theorem soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanc
 theorem soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_checked
     (s₀ : D) (sys : System Goldilocks D) (hB : B.shards = 1)
     (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -141,14 +137,14 @@ theorem soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZ
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       (Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
         3 * ((Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
           (2 * Fintype.card D) := by
   have h := soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_checked
-    B s₀ sys hfri hadm hnum hpinOk hmainOk hfslots hslots hwidth hadv attempt
+    B s₀ sys hfri hadm hpinOk hmainOk hfslots hslots hwidth hadv attempt
   rwa [hB, one_mul] at h
 
 /-- `soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_checked` with the
@@ -157,7 +153,6 @@ theorem
     soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_digest32_checked
     (s₀ : Digest) (sys : System Goldilocks Digest) (hB : B.shards = 1)
     (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -169,13 +164,13 @@ theorem
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       ((Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
   have h :=
     soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_digest32_checked
-      B s₀ sys hfri hadm hnum hpinOk hmainOk hfslots hslots hwidth hadv (by rwa [hB, one_mul])
+      B s₀ sys hfri hadm hpinOk hmainOk hfslots hslots hwidth hadv (by rwa [hB, one_mul])
       attempt
   rwa [hB, one_mul] at h
 
@@ -185,7 +180,6 @@ theorem
     soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32_checked
     (s₀ : Digest) (sys : System Goldilocks Digest) (hB : B.shards = 1)
     (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -197,13 +191,13 @@ theorem
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       ((Q + shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
   have h :=
     soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32_checked
-      B s₀ sys hfri hadm hnum hpinOk hmainOk hfslots hslots hwidth hadv (by rwa [hB, one_mul])
+      B s₀ sys hfri hadm hpinOk hmainOk hfslots hslots hwidth hadv (by rwa [hB, one_mul])
       attempt
   rwa [hB, one_mul] at h
 

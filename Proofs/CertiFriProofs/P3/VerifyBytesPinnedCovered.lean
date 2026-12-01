@@ -1,0 +1,41 @@
+import CertiFriP3.VerifyBytes
+import CertiFriProofs.Exec.Stark.AdmissibleSound
+import CertiFriProofs.Exec.Stark.SoundnessPinnedBatch
+
+/-!
+# Acceptance by the pinned byte-level verifier implies coverage
+
+The soundness theorems of the pinned batch verifier bound the probability of an event of the
+form `accepts ∧ BatchCoveredPinned sys B a ∧ bad`. The pinned byte-level verifier of a profile
+(`Profile.verifyBytesPinned`) checks the size bounds and the row budgets on the decoded headers
+before it runs the STARK verifier (`Profile.pinnedPreambleChecks`), so the coverage conjunct holds
+for every batch it accepts: `Profile.verifyBytesPinned_covered`.
+-/
+
+namespace CertiFri.Stark
+
+open CertiFri.Exec.Stark CertiFri.P3 CertiFri.P3.Wire
+
+/-- **Acceptance by the pinned byte-level verifier.** If `P.verifyBytesPinned` accepts, the
+profile is not hiding and asks for pinning, the key, the expected claims and the batch decode,
+the key carries the pinning flag and describes a system with the profile's FRI parameters, the
+batch is within the profile's size bounds and row budgets (`BatchCoveredPinned`), the profile's
+pinned STARK verifier accepts it from the key's initial challenger state, and it carries exactly
+the expected claims. -/
+theorem Profile.verifyBytesPinned_covered {P : Profile}
+    {vkBytes claimsBytes proofBytes : ByteArray}
+    (h : P.verifyBytesPinned vkBytes claimsBytes proofBytes = true) :
+    P.zk = false ∧ P.stage1Pinning = true ∧ ∃ key sys expected pb,
+      decodeKey vkBytes = some key ∧ key.params.stage1Pinning = true
+        ∧ key.toPinnedSystem = some sys ∧ sys.fri = P.fri
+        ∧ decodeClaims claimsBytes = some expected ∧ decodeBatchPinned proofBytes = some pb
+        ∧ BatchCoveredPinned sys P.bounds.toBounds pb
+        ∧ P.verifyBatchPinned (v6BatchInit key) sys pb = true
+        ∧ batchClaims pb.batch = expected := by
+  obtain ⟨hzk, hpin, key, sys, expected, pb, hk, hflag, hs, hf, hc, hb, hpre, hv, hcl⟩ :=
+    Profile.verifyBytesPinned_eq_true h
+  simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks, Bool.and_eq_true] at hpre
+  exact ⟨hzk, hpin, key, sys, expected, pb, hk, hflag, hs, hf, hc, hb,
+    ⟨Admissible.batchCoveredOk_sound hpre.1.1, Admissible.rowBudgetOk_sound hpre.2⟩, hv, hcl⟩
+
+end CertiFri.Stark

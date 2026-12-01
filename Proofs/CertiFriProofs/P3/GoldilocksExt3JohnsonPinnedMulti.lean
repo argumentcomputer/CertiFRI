@@ -29,8 +29,8 @@ There is no variable-arity instance at the `v6` parameters (`logBlowup = 2`, `12
   `_ultraCompact400KBZk`: the probability bound `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 |D|)`.
 * `_digest32`: with the 32-byte digest, the literal `N / 2 ^ 128` for `6 N ≤ 2 ^ 128`.
 * `_checked`, `_digest32_checked`: the same with the `Bool` checks of
-  `CertiFri/Stark/Admissible.lean` (`System.admissible`, `Admissible.numericOk`,
-  `Admissible.pinningOk`, `Admissible.mainWidthOk`) at `L = 8` or `L = 10` in place of the
+  `CertiFri/Stark/Admissible.lean` (`System.admissible`, `Admissible.pinningOk`,
+  `Admissible.mainWidthOk`) at `L = 8` or `L = 10` in place of the
   hypotheses on the system and the bounds.
 -/
 
@@ -157,10 +157,9 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBal
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
     (hZ : 4 * 2 ^ 128 * (8 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
-    (hβ : 4 * 2 ^ 128 * (2 * itemBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hγ : 4 * 2 ^ 128 * (2 * itemBound sys B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hpin : 4 * 2 ^ 128 * (B.shards * sys.circuits.size * (28 * 2 ^ sys.maxLogDegree)) ≤
-      3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 128 * (28 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
     (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
     {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → PAttemptPruned Goldilocks GoldilocksExt3 D) :
@@ -168,7 +167,7 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBal
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B (attempt out.1) ∧
+            BatchCoveredPinned sys B (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B true adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -198,10 +197,9 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (10 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
     (hZ : 4 * 2 ^ 128 * (10 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
-    (hβ : 4 * 2 ^ 128 * (2 * itemBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hγ : 4 * 2 ^ 128 * (2 * itemBound sys B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hpin : 4 * 2 ^ 128 * (B.shards * sys.circuits.size * (45 * 2 ^ sys.maxLogDegree)) ≤
-      3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 128 * (45 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
     (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
     {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → PAttemptPruned Goldilocks GoldilocksExt3 D) :
@@ -209,7 +207,7 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B (attempt out.1) ∧
+            BatchCoveredPinned sys B (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B true adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -239,10 +237,9 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBal
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
     (hZ : 4 * 2 ^ 128 * (8 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
-    (hβ : 4 * 2 ^ 128 * (2 * itemBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hγ : 4 * 2 ^ 128 * (2 * itemBound sys B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hpin : 4 * 2 ^ 128 * (B.shards * sys.circuits.size * (28 * 2 ^ sys.maxLogDegree)) ≤
-      3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 128 * (28 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
     (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
     {Q : ℕ} (hadv : adv.QueryBound Q)
@@ -252,7 +249,7 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBal
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B (attempt out.1) ∧
+            BatchCoveredPinned sys B (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B true adv attempt) [] ≤
       ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) / 2 ^ 128 := by
@@ -274,10 +271,9 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (10 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
     (hZ : 4 * 2 ^ 128 * (10 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
-    (hβ : 4 * 2 ^ 128 * (2 * itemBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hγ : 4 * 2 ^ 128 * (2 * itemBound sys B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
-    (hpin : 4 * 2 ^ 128 * (B.shards * sys.circuits.size * (45 * 2 ^ sys.maxLogDegree)) ≤
-      3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 128 * (45 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
     (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
     {Q : ℕ} (hadv : adv.QueryBound Q)
@@ -287,7 +283,7 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B (attempt out.1) ∧
+            BatchCoveredPinned sys B (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B true adv attempt) [] ≤
       ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) / 2 ^ 128 := by
@@ -305,13 +301,12 @@ variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
   {fslots slots width : ℕ} (B : BatchBounds)
 
 /-- `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced` with the
-checks of an admissible key, the numeric check at `L = 8` (whose lookup rounds carry the factor
-`L`, so they imply the unique-decoding ones), the pinning check at `L = 8` and the main-width check
-in place of its hypotheses on the system and the bounds. -/
+checks of an admissible key, the numeric check of the pinned verifier at `L = 8`
+(`Admissible.pinningOk`) and the main-width check in place of its hypotheses on the system and
+the bounds. -/
 theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_checked
     (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
     (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -321,29 +316,27 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBal
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
         3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
           (2 * Fintype.card D) := by
-  obtain ⟨hC, hZ, h0, h1, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
   obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
-  have hpin := Admissible.pinningOk_sound hpinOk
   exact soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced B.toBounds s₀
     sys hfri (fun c hc => hplain c (Array.mem_toList_iff.mp hc))
     (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN hNp hC hZ
-    (le_trans (by omega) h0) (le_trans (by omega) h1)
+    hβ hγ
     (by rw [show Nat.choose 8 2 = 28 by decide] at hpin; exact hpin) hfslots hslots hwidth hadv
     attempt
 
 /-- `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk` with the
-checks of an admissible key, the numeric check at `L = 10`, the pinning check at `L = 10` and the
+checks of an admissible key, the numeric check of the pinned verifier at `L = 10` and the
 main-width check in place of its hypotheses on the system and the bounds. -/
 theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_checked
     (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
     (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -353,30 +346,29 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
         3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
           (2 * Fintype.card D) := by
-  obtain ⟨hC, hZ, h0, h1, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
   obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
-  have hpin := Admissible.pinningOk_sound hpinOk
   exact soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk B.toBounds s₀
     sys hfri (fun c hc => hplain c (Array.mem_toList_iff.mp hc))
     (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN hNp hC hZ
-    (le_trans (by omega) h0) (le_trans (by omega) h1)
+    hβ hγ
     (by rw [show Nat.choose 10 2 = 45 by decide] at hpin; exact hpin) hfslots hslots hwidth hadv
     attempt
 
 /-- `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_digest32` with
-the checks of an admissible key, the numeric check, the pinning check and the main-width check in
-place of its hypotheses on the system and the bounds: `≤ N / 2 ^ 128` for `6 N ≤ 2 ^ 128`. -/
+the checks of an admissible key, the numeric check of the pinned verifier and the main-width
+check in place of its hypotheses on the system and the bounds: `≤ N / 2 ^ 128` for
+`6 N ≤ 2 ^ 128`. -/
 theorem
     soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_digest32_checked
     (s₀ : Digest) (sys : System Goldilocks Digest)
     (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -388,28 +380,27 @@ theorem
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (77 / 256) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
-  obtain ⟨hC, hZ, h0, h1, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
   obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
-  have hpin := Admissible.pinningOk_sound hpinOk
   exact soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_digest32
     B.toBounds s₀ sys hfri (fun c hc => hplain c (Array.mem_toList_iff.mp hc))
     (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN hNp hC hZ
-    (le_trans (by omega) h0) (le_trans (by omega) h1)
+    hβ hγ
     (by rw [show Nat.choose 8 2 = 28 by decide] at hpin; exact hpin) hfslots hslots hwidth hadv hQ
     attempt
 
 /-- `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32` with
-the checks of an admissible key, the numeric check, the pinning check and the main-width check in
-place of its hypotheses on the system and the bounds: `≤ N / 2 ^ 128` for `6 N ≤ 2 ^ 128`. -/
+the checks of an admissible key, the numeric check of the pinned verifier and the main-width
+check in place of its hypotheses on the system and the bounds: `≤ N / 2 ^ 128` for
+`6 N ≤ 2 ^ 128`. -/
 theorem
     soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32_checked
     (s₀ : Digest) (sys : System Goldilocks Digest)
     (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
-    (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
     (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width) {A : Type}
@@ -421,17 +412,16 @@ theorem
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchPinnedPrunedSpongeAccepts s₀ starkModel sys true f (attempt out.1) = true ∧
-            BatchCoveredPinned B.toBounds (attempt out.1) ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (37 / 128) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds true adv attempt) [] ≤
       ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
-  obtain ⟨hC, hZ, h0, h1, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
   obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
-  have hpin := Admissible.pinningOk_sound hpinOk
   exact soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32
     B.toBounds s₀ sys hfri (fun c hc => hplain c (Array.mem_toList_iff.mp hc))
     (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN hNp hC hZ
-    (le_trans (by omega) h0) (le_trans (by omega) h1)
+    hβ hγ
     (by rw [show Nat.choose 10 2 = 45 by decide] at hpin; exact hpin) hfslots hslots hwidth hadv hQ
     attempt
 

@@ -21,6 +21,13 @@ restores the pruned Merkle paths of its opening proof and runs the compiled veri
 opening protocol of the pinned shape (`shardCompPinnedSponge`). Its queries are counted in
 `shardQueriesPinnedSponge`, for either arity.
 
+## Coverage
+
+`BatchCoveredPinned`: the batch is within the size bounds (`BatchCoveredPruned`) and its headers
+within the row budgets (`RowBudgetOk`): the trace heights of the pairs (shard, active circuit)
+sum to at most `B.rows`, and times the number of lookups of the circuit to at most
+`B.lookupRows`.
+
 ## The event
 
 `BatchViolatesPinnedJ`: no choice of one tuple per pair (shard, active circuit), each in its
@@ -35,7 +42,10 @@ lookup messages over the whole batch (`batchItemsJ`).
 * `soundness_verifyBatchPinnedPrunedSpongeJ`: **the probability bound**
   `N' * εmax + 3 * N' ^ 2 / (2 * |D|)`, `N' = Q + B.shards * shardQueriesPinnedSponge`, for
   `εmax` above every round error `roundErrP`, under the PCS hypothesis `PinnedPcsRbr` of the
-  arity.
+  arity, for batches within the size bounds and the row budgets (`BatchCoveredPinned`). The
+  rounds `z₀`, `β`, `γ` cost `C(L, 2) * rows / |K|`, `2 * rowItemBound / |K|` and
+  `2 * rowItemBound * lenBound / |K|`: constants of the bounds, so that `εmax` is uniform,
+  although the trace heights they bound are the adversary's, fixed in the headers before `z₀`.
 * `soundness_verifyBatchTensorPinnedPrunedSpongeJ`,
   `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ`: the same for each arity, with the
   PCS hypothesis spelled out.
@@ -102,8 +112,14 @@ noncomputable def pinnedChalsOf (f : ∀ x, STAnsSponge F EF D K fslots slots wi
       (pinnedMessage a.pinned))
   (z.1, lc.1, lc.2.1)
 
-/-- The coverage bounds of a pinned batch: those of its batch proof. -/
-def BatchCoveredPinned (a : PAttemptPruned F EF D) : Prop := BatchCoveredPruned B a.batch
+/-- **The coverage bounds of a pinned batch**: those of its batch proof, and the row budgets of
+its preamble, which the pinned byte-level verifier checks on the headers before verifying the
+batch (`Admissible.rowBudgetOk`). -/
+structure BatchCoveredPinned (a : PAttemptPruned F EF D) : Prop where
+  /-- The size bounds. -/
+  covered : BatchCoveredPruned B a.batch
+  /-- The row budgets. -/
+  rows : RowBudgetOk sys B a.batch.preamble
 
 /-- **The joint violation event of the pinned batch verifier.** No choice of one tuple per pair
 (shard, active circuit), each in its Johnson ball under the committed rows of the log and
@@ -379,7 +395,7 @@ theorem verifyBatchPinnedPrunedSpongeJ_good (multiArity : Bool)
     (hout : Outcome (shardsCompPinnedSponge s₀ M sys B multiArity
       (batchFirstMessage sys a.batch.preamble) (pinnedMessage a.pinned) a.pinned (a.batch.proofs.toList.take B.shards) 0) l₀ b l)
     (hacc : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f a = true)
-    (hcov : BatchCoveredPinned B a) :
+    (hcov : BatchCoveredPinned sys B a) :
     ¬ BatchViolatesPinnedJ s₀ M sys θ l f a := by
   set fFS := spongeToFS s₀ f
   set chal := uChallengerTensor fFS M.toFieldModel
@@ -420,15 +436,15 @@ theorem verifyBatchPinnedPrunedSpongeJ_good (multiArity : Bool)
     simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
     exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
   have hpre : PreOk sys B pre := by
-    refine ⟨hcov.shards, fun h hh => ?_, hcov.messages, hcov.message_len⟩
+    refine ⟨hcov.covered.shards, fun h hh => ?_, hcov.covered.messages, hcov.covered.message_len⟩
     obtain ⟨k, hk⟩ := Array.mem_iff_getElem?.mp hh
     obtain ⟨proof, hproof⟩ := hproofOf k h hk
     obtain ⟨hshape', hactive', -, hlogs'⟩ := hparts k h proof hk hproof
-    exact headerOk_of_shardOkS sys B hshape' hactive' hlogs' (hcov.claims h hh).1
-      (hcov.claims h hh).2
+    exact headerOk_of_shardOkS sys B hshape' hactive' hlogs' (hcov.covered.claims h hh).1
+      (hcov.covered.claims h hh).2
   have hdec := batchVariant_dec0 (EF := EF) M.base hN hcast hpre
   have hdigs := digestsIn_batchFirstMessageS (EF := EF) sys pre
-  have hm0 := digestsIn_batchFirstMessage_le (EF := EF) sys B hcov.shards
+  have hm0 := digestsIn_batchFirstMessage_le (EF := EF) sys B hcov.covered.shards
   -- The claimed values.
   have hpinsAll : pinsOk sys pre a.pinned = true := hpinsOk
   have h0 : 0 < pre.headers.size := Nat.pos_of_ne_zero hne
@@ -481,7 +497,8 @@ theorem verifyBatchPinnedPrunedSpongeJ_good (multiArity : Bool)
           (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.1)
           (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.2) := by
     intro i hdr proof hh hp
-    have hi : i < B.shards := lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp hh).1 hcov.shards
+    have hi : i < B.shards :=
+      lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp hh).1 hcov.covered.shards
     have hk : (a.batch.proofs.toList.take B.shards)[i]? = some proof := by
       rw [List.getElem?_take_of_lt hi, Array.getElem?_toList]; exact hp
     obtain ⟨l₀', b', l₁, hcomp, hl₁⟩ :=
@@ -534,7 +551,7 @@ theorem verifyBatchPinnedPrunedSpongeJ_good (multiArity : Bool)
     rw [hactive] at hp
     rw [hlogs]
     exact (height_le_logMaxHeight_of_mem (d := M.extData.d) hp).trans htwo
-  have hpd := hPm.1 pre (by rw [hraw0]; exact hdec) hpre htwoPairs
+  have hpd := hPm.1 pre (by rw [hraw0]; exact hdec) hpre hcov.rows htwoPairs
   rw [hraw1, pinsOf_pinnedMessage hpinsAll] at hpd
   have htake : (chals.take 3).map (·.field) =
       [tFieldAt chals 0, tFieldAt chals 1, tFieldAt chals 2] := by
@@ -602,7 +619,7 @@ theorem soundness_verifyBatchPinnedPrunedSpongeJ [Fintype K] [Fintype D] [Nonemp
     prob (fun out l => ∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f (attempt out.1) = true ∧
-          BatchCoveredPinned B (attempt out.1) ∧
+          BatchCoveredPinned sys B (attempt out.1) ∧
           BatchViolatesPinnedJ s₀ M sys θ l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ M sys B multiArity adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
@@ -652,7 +669,7 @@ theorem soundness_verifyBatchTensorPinnedPrunedSpongeJ [Fintype K] [Fintype D] [
     prob (fun out l => ∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchPinnedPrunedSpongeAccepts s₀ M sys false f (attempt out.1) = true ∧
-          BatchCoveredPinned B (attempt out.1) ∧
+          BatchCoveredPinned sys B (attempt out.1) ∧
           BatchViolatesPinnedJ s₀ M sys θ l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ M sys B false adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
@@ -691,7 +708,7 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ [Fintype K] [Fi
     prob (fun out l => ∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchPinnedPrunedSpongeAccepts s₀ M sys true f (attempt out.1) = true ∧
-          BatchCoveredPinned B (attempt out.1) ∧
+          BatchCoveredPinned sys B (attempt out.1) ∧
           BatchViolatesPinnedJ s₀ M sys θ l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ M sys B true adv attempt) [] ≤
       (Q + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *

@@ -1,6 +1,7 @@
 import CertiFriProofs.Exec.Stark.Link
 import CertiFriProofs.Exec.Stark.Free
 import CertiFriProofs.Theory.Oracle.MerkleCommitted
+import CertiFri.Stark.Admissible
 
 /-!
 # The messages of the STARK, as the security proof reads them
@@ -11,7 +12,8 @@ and the theorems about it.
 ## Contents
 
 * `Bounds`: bounds on the sizes of what a prover sends. `HeaderOk`, `PreOk`: a
-  header and a preamble within the bounds.
+  header and a preamble within the bounds. `RowBudgetOk`: a preamble within
+  the row budgets.
 * `IMsg`, `digestsOf`, `readMsg`: a message is what the verifier absorbed
   together with the rows its commitments open to.
 * `Variant`: how an entry point of the verifier lays out its transcript.
@@ -21,7 +23,8 @@ and the theorems about it.
 * `headerItems`, `allItems`: the lookup messages of a shard and of a preamble,
   read off the polynomials the committed columns decode to. `itemBound`,
   `lenBound`, `length_allItems_le`, `length_args_allItems_le`: their number and
-  their lengths, for a preamble within the bounds.
+  their lengths, for a preamble within the bounds. `rowItemBound`: their
+  number under the row budget.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -34,8 +37,9 @@ variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionO
 /-! ## Messages -/
 
 /-- Bounds on the sizes of what a prover sends: the number of shards, the
-number of public claims of a shard, the number of messages of a batch, and the
-length of a claim or of a message. -/
+number of public claims of a shard, the number of messages of a batch, the
+length of a claim or of a message, and the two row budgets of a batch
+(`RowBudgetOk`), which only the theorems about the pinned verifier read. -/
 structure Bounds where
   /-- The number of shards. -/
   shards : ℕ
@@ -45,6 +49,11 @@ structure Bounds where
   messages : ℕ
   /-- The length of a claim or of a message. -/
   len : ℕ
+  /-- The sum of the trace heights of the pairs (shard, active circuit). -/
+  rows : ℕ
+  /-- The sum of the trace heights of the pairs (shard, active circuit), each
+  times the number of lookups of the circuit. -/
+  lookupRows : ℕ
 
 /-- A message, as the state function reads it: what the verifier absorbed, and
 the rows its commitments open to. -/
@@ -80,6 +89,16 @@ structure HeaderOk (sys : System F D) (B : Bounds) (h : ShardHeader F D) : Prop 
   claims : h.claims.size ≤ B.claims
   /-- The length of a public claim. -/
   claim_len : ∀ c ∈ h.claims, c.size ≤ B.len
+
+/-- **A preamble within the row budgets**, read off its headers
+(`Admissible.preambleRows`): the trace heights of the pairs (shard, active
+circuit) sum to at most `B.rows`, and the trace heights times the number of
+lookups of the circuit to at most `B.lookupRows`. -/
+structure RowBudgetOk (sys : System F D) (B : Bounds) (pre : BatchPreamble F D) : Prop where
+  /-- The rows. -/
+  rows : Admissible.preambleRows (fun _ => 1) sys pre ≤ B.rows
+  /-- The lookup rows. -/
+  lookupRows : Admissible.preambleRows (fun c => c.graph.lookups.size) sys pre ≤ B.lookupRows
 
 /-- A preamble within the size bounds, for a system. -/
 structure PreOk (sys : System F D) (B : Bounds) (pre : BatchPreamble F D) : Prop where
@@ -300,6 +319,12 @@ def itemBound (sys : System F D) (B : Bounds) : ℕ :=
   B.shards * (B.claims +
     (sys.circuits.toList.map fun c => 2 ^ sys.maxLogDegree * c.graph.lookups.size).sum)
     + B.messages
+
+/-- A bound on the number of lookup messages of a preamble within the size
+bounds and the row budget `lookupRows` (`RowBudgetOk`): the claims of every
+shard, the messages the traces send, and the messages of the batch. -/
+def rowItemBound (B : Bounds) : ℕ :=
+  B.shards * B.claims + B.lookupRows + B.messages
 
 /-- A bound on the length of a lookup message. -/
 def lenBound (sys : System F D) (B : Bounds) : ℕ :=

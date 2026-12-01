@@ -32,8 +32,9 @@ The second message determines the claimed values: two arrays of the layout fixed
 * `pinsOf_pinnedMessage`: the claimed values a message decodes to.
 * `claimPoints_openingClaimsPinned`: the opening points of the pinned claims.
 * `fractionLE_sdoomedPinnedL`: one round of the state function, with the errors `roundErrP`:
-  `z₀`: `B.shards * circuits * C(L, 2) * 2 ^ maxLogDegree / |K|`; `β`, `γ`: `2 * itemBound / |K|`
-  and `2 * itemBound * lenBound / |K|`; `α`: `L * (constraintBound - 1) / |K|`;
+  `z₀`: `C(L, 2) * rows / |K|`; `β`, `γ`: `2 * rowItemBound / |K|` and
+  `2 * rowItemBound * lenBound / |K|`, through the row budgets of the bounds, which hold for the
+  preamble of every transcript the state is about; `α`: `L * (constraintBound - 1) / |K|`;
   `ζ`: `L * zetaBound / |K| + cosetBound / |K|`; the rounds of the opening protocol: `εpcs`,
   for any state `Pd` whose rounds have error `εpcs` (`PinPcsStep`).
 * `pinPcsStep_bin`: the rounds of the binary opening protocol have error `εpcs`, from the tensor
@@ -1055,12 +1056,16 @@ theorem tFieldAt_drop_one (chals : List (UTensorAns K fslots slots width)) (j : 
 variable (M : StarkModel F EF K) (sys : System F D) (V : Variant F EF D) (θ : ℝ) (B : Bounds)
 
 /-- **The pinned lookup rounds**, read off a chain of the pinned verifier: for the preamble its
-first message decodes to, within the bounds, whose pairs have cosets in the field, the pinned
-lookup state survived the first three challenges `z₀`, `β`, `γ`, with the claimed values its
-second message encodes and the committed rows of its first message. -/
+first message decodes to, within the bounds and the row budgets, whose pairs have cosets in the
+field, the pinned lookup state survived the first three challenges `z₀`, `β`, `γ`, with the
+claimed values its second message encodes and the committed rows of its first message.
+
+The preamble, and with it the trace heights the row budgets bound, is fixed by the first message,
+before `z₀`. A preamble outside the bounds or the row budgets leaves the state vacuously true, so
+the round errors (`pinPrefixErr`) are those of the budgets, the same for every transcript. -/
 def PinPrefixDoomed (msgs : List (IMsg F EF D K))
     (chals : List (UTensorAns K fslots slots width)) : Prop :=
-  ∀ pre, V.dec0 (rawAt msgs 0) = some pre → PreOk sys B pre →
+  ∀ pre, V.dec0 (rawAt msgs 0) = some pre → PreOk sys B pre → RowBudgetOk sys B pre →
     (∀ q ∈ shardPairs pre,
       q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F)) →
       PinnedDoomed M sys (M.baseRows (comAt msgs 0)) θ pre
@@ -1076,13 +1081,12 @@ def sdoomedPinnedL (Pd : PinPcsState M sys fslots slots width) (msgs : List (IMs
     sdoomedPinShardL M sys Pd V θ B (rep M (tFieldAt chals 0)) (rawAt msgs 1) (shiftP msgs)
       (chals.drop 1)
 
-/-- The errors of the pinned lookup rounds: `z₀`, `β`, `γ`. -/
+/-- The errors of the pinned lookup rounds: `z₀`, `β`, `γ`, through the row budgets of the
+bounds. -/
 noncomputable def pinPrefixErr [Fintype K] (L i : ℕ) : ℝ :=
-  if i = 0 then
-    (B.shards * sys.circuits.size : ℕ) * (L.choose 2 * (((2 ^ sys.maxLogDegree : ℕ) : ℝ) /
-      Fintype.card K))
-  else if i = 1 then (2 * itemBound sys B : ℕ) / Fintype.card K
-  else if i = 2 then (2 * itemBound sys B * lenBound sys B : ℕ) / Fintype.card K
+  if i = 0 then (L.choose 2 * B.rows : ℕ) / Fintype.card K
+  else if i = 1 then (2 * rowItemBound B : ℕ) / Fintype.card K
+  else if i = 2 then (2 * rowItemBound B * lenBound sys B : ℕ) / Fintype.card K
   else 0
 
 /-- **The round errors of the pinned state function**: the pinned lookup rounds, then the
@@ -1094,7 +1098,7 @@ variable {M sys V θ B}
 
 theorem sdoomedPinnedL_nil {Pd : PinPcsState M sys fslots slots width} :
     sdoomedPinnedL M sys V θ B Pd [] [] :=
-  ⟨fun _ _ _ _ => trivial, fun _ _ _ h => absurd h (by simp [shiftP])⟩
+  ⟨fun _ _ _ _ _ => trivial, fun _ _ _ h => absurd h (by simp [shiftP])⟩
 
 omit [Inhabited D] [DecidableEq D] in
 private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L : ℕ}
@@ -1113,8 +1117,7 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
   · obtain rfl : msgs = [] := List.eq_nil_of_length_eq_zero h0
     obtain rfl : chals = [] := List.eq_nil_of_length_eq_zero (hlen.trans h0)
     have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
-        ((B.shards * sys.circuits.size : ℕ) * (L.choose 2 * (((2 ^ sys.maxLogDegree : ℕ) : ℝ) /
-          Fintype.card K))) :=
+        ((L.choose 2 * B.rows : ℕ) / Fintype.card K) :=
       FractionLE.false.mono_right (by positivity)
     have hraw : rawAt ([] ++ [m]) 0 = m.1 := rfl
     rcases hdec : V.dec0 m.1 with _ | pre
@@ -1125,17 +1128,22 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
     · refine hnone.mono_left fun c hc => hc fun pre' hdec' hpre' => ?_
       rw [hraw, hdec] at hdec'; cases hdec'
       exact absurd hpre' hpre
+    by_cases hrows : RowBudgetOk sys B pre
+    swap
+    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ hrows' => ?_
+      rw [hraw, hdec] at hdec'; cases hdec'
+      exact absurd hrows' hrows
     by_cases htwo : ∀ q ∈ shardPairs pre,
         q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F)
     swap
-    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ htwo' => ?_
+    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ _ htwo' => ?_
       rw [hraw, hdec] at hdec'; cases hdec'
       exact absurd htwo' htwo
     refine (fractionLE_tensorField hfpos (fractionLE_pinnedDoomed_zero (M := M)
-      (M.baseRows m.2) hpre hθ0 hθ1 hgap hL htwo
+      (M.baseRows m.2) hrows hθ0 hθ1 hgap hL htwo
       (batchPinVals M (pinsOf sys pre (rawAt [m] 1))))).mono_left fun c hc => ?_
     by_contra hno
-    refine hc fun pre' hdec' _ _ => ?_
+    refine hc fun pre' hdec' _ _ _ => ?_
     rw [hraw, hdec] at hdec'; cases hdec'
     exact hno
   · have hraw : rawAt (msgs ++ [m]) 0 = rawAt msgs 0 := rawAt_append_of_ltT m (by omega)
@@ -1144,7 +1152,7 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
       match chals, hlen.trans h1 with
       | [c0], _ => exact ⟨c0, rfl⟩
     have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
-        ((2 * itemBound sys B : ℕ) / Fintype.card K) :=
+        ((2 * rowItemBound B : ℕ) / Fintype.card K) :=
       FractionLE.false.mono_right (by positivity)
     rcases hdec : V.dec0 (rawAt msgs 0) with _ | pre
     · refine hnone.mono_left fun c hc => hc fun pre' hdec' => ?_
@@ -1154,19 +1162,24 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
     · refine hnone.mono_left fun c hc => hc fun pre' hdec' hpre' => ?_
       rw [hraw, hdec] at hdec'; cases hdec'
       exact absurd hpre' hpre
+    by_cases hrows : RowBudgetOk sys B pre
+    swap
+    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ hrows' => ?_
+      rw [hraw, hdec] at hdec'; cases hdec'
+      exact absurd hrows' hrows
     by_cases htwo : ∀ q ∈ shardPairs pre,
         q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F)
     swap
-    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ htwo' => ?_
+    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ _ htwo' => ?_
       rw [hraw, hdec] at hdec'; cases hdec'
       exact absurd htwo' htwo
     have hz : PinnedDoomed M sys (M.baseRows (comAt msgs 0)) θ pre
         (batchPinVals M (pinsOf sys pre (rawAt (msgs ++ [m]) 1))) [c0.field] :=
-      hd pre hdec hpre htwo
-    refine (fractionLE_tensorField hfpos (fractionLE_pinnedDoomed_one_bounds hpre hz)).mono_left
-      fun c hc => ?_
+      hd pre hdec hpre hrows htwo
+    refine (fractionLE_tensorField hfpos
+      (fractionLE_pinnedDoomed_one_bounds hpre hrows hz)).mono_left fun c hc => ?_
     by_contra hno
-    refine hc fun pre' hdec' _ _ => ?_
+    refine hc fun pre' hdec' _ _ _ => ?_
     rw [hraw, hdec] at hdec'; cases hdec'
     rw [hcom]
     exact hno
@@ -1177,7 +1190,7 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
       match chals, hlen.trans h2 with
       | [c0, c1], _ => exact ⟨c0, c1, rfl⟩
     have hnone : FractionLE (fun _ : UTensorAns K fslots slots width => False)
-        ((2 * itemBound sys B * lenBound sys B : ℕ) / Fintype.card K) :=
+        ((2 * rowItemBound B * lenBound sys B : ℕ) / Fintype.card K) :=
       FractionLE.false.mono_right (by positivity)
     rcases hdec : V.dec0 (rawAt msgs 0) with _ | pre
     · refine hnone.mono_left fun c hc => hc fun pre' hdec' => ?_
@@ -1187,28 +1200,34 @@ private theorem fractionLE_pinPrefixDoomed [Fintype K] (hfpos : 0 < fslots) {L :
     · refine hnone.mono_left fun c hc => hc fun pre' hdec' hpre' => ?_
       rw [hraw, hdec] at hdec'; cases hdec'
       exact absurd hpre' hpre
+    by_cases hrows : RowBudgetOk sys B pre
+    swap
+    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ hrows' => ?_
+      rw [hraw, hdec] at hdec'; cases hdec'
+      exact absurd hrows' hrows
     by_cases htwo : ∀ q ∈ shardPairs pre,
         q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F)
     swap
-    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ htwo' => ?_
+    · refine hnone.mono_left fun c hc => hc fun pre' hdec' _ _ htwo' => ?_
       rw [hraw, hdec] at hdec'; cases hdec'
       exact absurd htwo' htwo
     have hzb : PinnedDoomed M sys (M.baseRows (comAt msgs 0)) θ pre
         (batchPinVals M (pinsOf sys pre (rawAt msgs 1))) [c0.field, c1.field] :=
-      hd pre hdec hpre htwo
-    refine (fractionLE_tensorField hfpos (fractionLE_pinnedDoomed_two_bounds hpre hzb)).mono_left
-      fun c hc => ?_
+      hd pre hdec hpre hrows htwo
+    refine (fractionLE_tensorField hfpos
+      (fractionLE_pinnedDoomed_two_bounds hpre hrows hzb)).mono_left fun c hc => ?_
     by_contra hno
-    refine hc fun pre' hdec' _ _ => ?_
+    refine hc fun pre' hdec' _ _ _ => ?_
     rw [hraw, hdec] at hdec'; cases hdec'
     rw [hcom, hraw1]
     exact hno
-  · refine (FractionLE.false.mono_right le_rfl).mono_left fun c hc => hc fun pre hdec hpre htwo => ?_
+  · refine (FractionLE.false.mono_right le_rfl).mono_left fun c hc =>
+      hc fun pre hdec hpre hrows htwo => ?_
     have h3 : 3 ≤ msgs.length := by omega
     rw [rawAt_append_of_ltT m (by omega)] at hdec
     rw [comAt_append_of_ltT m (by omega), rawAt_append_of_ltT m (by omega),
       List.take_append_of_le_length (by omega)]
-    exact hd pre hdec hpre htwo
+    exact hd pre hdec hpre hrows htwo
 
 /-- **One round of the state function of the pinned batch verifier**, for a state `Pd` of the
 opening protocol whose rounds have error `εpcs` (`PinPcsStep`). The error is `roundErrP`. -/

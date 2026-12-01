@@ -1010,6 +1010,7 @@ where
                 quotient_degree,
                 log_blowup,
                 ext_degree,
+                input.circuit.lookup_group_size,
             );
             let current_staging = staging_bytes(input);
             let constant_bytes = quotient_degree.saturating_mul(size_of::<Val>());

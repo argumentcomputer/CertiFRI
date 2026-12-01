@@ -1,11 +1,14 @@
 use super::*;
+use crate::config::ProofConfig;
 use crate::expr::{CircuitSpec, Expr, ExtExpr};
 use crate::graph::compile;
 use crate::lookup::{Lookup, logup_constraint_count, stage2_width};
 use crate::system::Circuit;
-use crate::types::{ExtVal, GoldilocksBlake3Config};
-use p3_field::BasedVectorSpace;
+use crate::types::{
+    ExtVal, ExtVal2, ExtVal3, GoldilocksBlake3Config, GoldilocksBlake3V6Config,
+};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
+use p3_field::{BasedVectorSpace, ExtensionField};
 
 #[test]
 #[ignore = "requires a CUDA GPU; compares resident and spilled quotient LDEs with the CPU evaluator"]
@@ -359,6 +362,938 @@ fn check_quotient(
                     ),
                 );
             }
+        }
+    }
+}
+
+fn base_to_ext<EF: BasedVectorSpace<Goldilocks>>(x: Goldilocks, ext_degree: usize) -> EF {
+    let coords = [x, Goldilocks::ZERO, Goldilocks::ZERO];
+    EF::from_basis_coefficients_slice(&coords[..ext_degree]).unwrap()
+}
+
+fn load_ext<EF: BasedVectorSpace<Goldilocks>>(slice: &[Goldilocks], ext_degree: usize) -> EF {
+    EF::from_basis_coefficients_slice(&slice[..ext_degree]).unwrap()
+}
+
+fn accumulate_base_root_ref(
+    acc: &mut [Goldilocks],
+    c: Goldilocks,
+    alpha: &[Goldilocks],
+    total_constraints: usize,
+    ci: usize,
+    ext_degree: usize,
+) {
+    for (d, slot) in acc.iter_mut().enumerate().take(ext_degree) {
+        *slot += c * alpha[d * total_constraints + ci];
+    }
+}
+
+fn accumulate_ext_constraint_ref<EF: BasedVectorSpace<Goldilocks>>(
+    acc: &mut [Goldilocks],
+    c: EF,
+    alpha: &[Goldilocks],
+    total_constraints: usize,
+    ci: usize,
+    ext_degree: usize,
+) {
+    let coords = c.as_basis_coefficients_slice();
+    for (d, slot) in acc.iter_mut().enumerate().take(ext_degree) {
+        let mut sum = Goldilocks::ZERO;
+        for (k, &coord) in coords.iter().enumerate().take(ext_degree) {
+            sum += coord * alpha[d * total_constraints + ci + k];
+        }
+        *slot += sum;
+    }
+}
+
+/// Exact single-row Rust mirror of `evaluate_quotient_t<Ext>` over an
+/// [`EncodedQuotientPlan`], asserting every slot read/write is in-bounds and
+/// initialized (no uninitialized read or slot-lifetime overlap).
+#[allow(clippy::too_many_arguments)]
+fn simulate_quotient_plan_row<EF>(
+    plan: &EncodedQuotientPlan,
+    group_size: usize,
+    ext_degree: usize,
+    prep_cur: &[Goldilocks],
+    prep_next: &[Goldilocks],
+    main_cur: &[Goldilocks],
+    main_next: &[Goldilocks],
+    stage2_cur: &[Goldilocks],
+    stage2_next: &[Goldilocks],
+    publics: &[Goldilocks],
+    selectors: [Goldilocks; 4],
+    alpha: &[Goldilocks],
+    delta: &[Goldilocks],
+) -> EF
+where
+    EF: ExtensionField<Goldilocks>,
+{
+    let mut values: Vec<Option<Goldilocks>> = vec![None; plan.slot_count];
+    let groups = if plan.lookups.is_empty() {
+        1
+    } else {
+        plan.lookups.len().div_ceil(group_size)
+    };
+    let total_constraints = plan.roots.len() + groups * ext_degree;
+    let mut acc = vec![Goldilocks::ZERO; ext_degree];
+    let mut next_root = 0usize;
+    let mut next_lookup = 0usize;
+    let mut groups_seen = vec![false; groups];
+
+    for (i, n) in plan.nodes.iter().enumerate() {
+        let a = if n.op >= 6 {
+            values[n.a as usize].expect("uninitialized slot read for node.a")
+        } else {
+            Goldilocks::ZERO
+        };
+        let b = if n.op >= 6 && n.op != 9 {
+            values[n.b as usize].expect("uninitialized slot read for node.b")
+        } else {
+            Goldilocks::ZERO
+        };
+        let v = match n.op {
+            0 => Goldilocks::from_u64(n.value),
+            1 => {
+                let row = match n.aux {
+                    0 => prep_cur,
+                    1 => prep_next,
+                    2 => main_cur,
+                    3 => main_next,
+                    4 => stage2_cur,
+                    5 => stage2_next,
+                    other => panic!("unexpected Var aux {other}"),
+                };
+                row[n.a as usize]
+            }
+            2 => publics[n.a as usize],
+            3 => selectors[0],
+            4 => selectors[1],
+            5 => selectors[2],
+            6 => a + b,
+            7 => a - b,
+            8 => a * b,
+            9 => -a,
+            other => panic!("unexpected node op {other}"),
+        };
+        if n.out != QUOTIENT_NO_SLOT {
+            values[n.out as usize] = Some(v);
+        }
+        while next_root < plan.roots.len() && plan.roots[next_root].node as usize == i {
+            accumulate_base_root_ref(
+                &mut acc,
+                v,
+                alpha,
+                total_constraints,
+                plan.roots[next_root].constraint as usize,
+                ext_degree,
+            );
+            next_root += 1;
+        }
+        if next_lookup < plan.lookups.len() && plan.lookups[next_lookup].emit_after as usize == i {
+            let beta: EF = load_ext(publics, ext_degree);
+            let gamma: EF = load_ext(&publics[ext_degree..], ext_degree);
+            let mut reg_p = EF::ZERO;
+            let mut reg_r = EF::ZERO;
+            while next_lookup < plan.lookups.len()
+                && plan.lookups[next_lookup].emit_after as usize == i
+            {
+                let l = plan.lookups[next_lookup];
+                next_lookup += 1;
+                let mut f = EF::ZERO;
+                for k in (0..l.arg_count as usize).rev() {
+                    let slot = plan.args[l.arg_start as usize + k] as usize;
+                    let arg = values[slot].expect("uninitialized lookup arg slot");
+                    f = f * gamma + base_to_ext::<EF>(arg, ext_degree);
+                }
+                let msg = f + beta;
+                let mult = values[l.multiplicity as usize].expect("uninitialized lookup mult slot");
+                let (p, r) = if l.flags & QUOTIENT_LOOKUP_FIRST != 0 {
+                    (msg, base_to_ext::<EF>(mult, ext_degree))
+                } else {
+                    let (prev_p, prev_r) = if l.state_slot == QUOTIENT_NO_SLOT {
+                        (reg_p, reg_r)
+                    } else {
+                        let base = l.state_slot as usize;
+                        let p_coords: Vec<Goldilocks> = (0..ext_degree)
+                            .map(|d| values[base + d].expect("uninitialized state P slot"))
+                            .collect();
+                        let r_coords: Vec<Goldilocks> = (0..ext_degree)
+                            .map(|d| {
+                                values[base + ext_degree + d].expect("uninitialized state R slot")
+                            })
+                            .collect();
+                        (
+                            load_ext::<EF>(&p_coords, ext_degree),
+                            load_ext::<EF>(&r_coords, ext_degree),
+                        )
+                    };
+                    (
+                        prev_p * msg,
+                        prev_r * msg + prev_p * base_to_ext::<EF>(mult, ext_degree),
+                    )
+                };
+                if l.flags & QUOTIENT_LOOKUP_LAST != 0 {
+                    let g = l.group as usize;
+                    assert!(!groups_seen[g], "lookup group {g} emitted twice");
+                    groups_seen[g] = true;
+                    let source: EF = load_ext(&stage2_cur[ext_degree * g..], ext_degree);
+                    let target: EF = if g + 1 < groups {
+                        load_ext(&stage2_cur[ext_degree * (g + 1)..], ext_degree)
+                    } else {
+                        let injection = load_ext::<EF>(delta, ext_degree)
+                            * base_to_ext::<EF>(selectors[1], ext_degree);
+                        load_ext::<EF>(stage2_next, ext_degree) + injection
+                    };
+                    let c = p * (target - source) - r;
+                    accumulate_ext_constraint_ref(
+                        &mut acc,
+                        c,
+                        alpha,
+                        total_constraints,
+                        plan.roots.len() + g * ext_degree,
+                        ext_degree,
+                    );
+                } else if l.state_slot == QUOTIENT_NO_SLOT {
+                    reg_p = p;
+                    reg_r = r;
+                } else {
+                    let base = l.state_slot as usize;
+                    for (d, &coord) in p.as_basis_coefficients_slice().iter().enumerate() {
+                        values[base + d] = Some(coord);
+                    }
+                    for (d, &coord) in r.as_basis_coefficients_slice().iter().enumerate() {
+                        values[base + ext_degree + d] = Some(coord);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(next_root, plan.roots.len(), "all zero roots must emit");
+    assert_eq!(next_lookup, plan.lookups.len(), "all lookups must emit");
+    if plan.lookups.is_empty() {
+        let injection =
+            load_ext::<EF>(delta, ext_degree) * base_to_ext::<EF>(selectors[1], ext_degree);
+        let c = load_ext::<EF>(stage2_next, ext_degree) - load_ext::<EF>(stage2_cur, ext_degree)
+            + injection;
+        accumulate_ext_constraint_ref(
+            &mut acc,
+            c,
+            alpha,
+            total_constraints,
+            plan.roots.len(),
+            ext_degree,
+        );
+    } else {
+        assert!(groups_seen.into_iter().all(|seen| seen));
+    }
+    load_ext::<EF>(&acc, ext_degree) * base_to_ext::<EF>(selectors[3], ext_degree)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_graph_direct_row<EF>(
+    graph: &ConstraintGraph<Goldilocks>,
+    group_size: usize,
+    ext_degree: usize,
+    prep_cur: &[Goldilocks],
+    prep_next: &[Goldilocks],
+    main_cur: &[Goldilocks],
+    main_next: &[Goldilocks],
+    stage2_cur: &[Goldilocks],
+    stage2_next: &[Goldilocks],
+    publics: &[Goldilocks],
+    selectors: [Goldilocks; 4],
+    alpha: &[Goldilocks],
+    delta: &[Goldilocks],
+) -> EF
+where
+    EF: ExtensionField<Goldilocks>,
+{
+    let mut vals = Vec::with_capacity(graph.nodes.len());
+    for node in &graph.nodes {
+        let v = match *node {
+            Node::Const(c) => c,
+            Node::Var(col) => match (col.source, col.offset) {
+                (Source::Preprocessed, RowOffset::Current) => prep_cur[col.index as usize],
+                (Source::Preprocessed, RowOffset::Next) => prep_next[col.index as usize],
+                (Source::Main, RowOffset::Current) => main_cur[col.index as usize],
+                (Source::Main, RowOffset::Next) => main_next[col.index as usize],
+                (Source::Stage2, RowOffset::Current) => stage2_cur[col.index as usize],
+                (Source::Stage2, RowOffset::Next) => stage2_next[col.index as usize],
+            },
+            Node::Public(i) => publics[i as usize],
+            Node::IsFirstRow => selectors[0],
+            Node::IsLastRow => selectors[1],
+            Node::IsTransition => selectors[2],
+            Node::Add(a, b) => vals[a.index()] + vals[b.index()],
+            Node::Sub(a, b) => vals[a.index()] - vals[b.index()],
+            Node::Mul(a, b) => vals[a.index()] * vals[b.index()],
+            Node::Neg(a) => -vals[a.index()],
+        };
+        vals.push(v);
+    }
+    let groups = if graph.lookups.is_empty() {
+        1
+    } else {
+        graph.lookups.len().div_ceil(group_size)
+    };
+    let total_constraints = graph.zeros.len() + groups * ext_degree;
+    let mut acc = vec![Goldilocks::ZERO; ext_degree];
+    for (ci, root) in graph.zeros.iter().enumerate() {
+        accumulate_base_root_ref(
+            &mut acc,
+            vals[root.index()],
+            alpha,
+            total_constraints,
+            ci,
+            ext_degree,
+        );
+    }
+    let beta: EF = load_ext(publics, ext_degree);
+    let gamma: EF = load_ext(&publics[ext_degree..], ext_degree);
+    let injection = load_ext::<EF>(delta, ext_degree) * base_to_ext::<EF>(selectors[1], ext_degree);
+    for g in 0..groups {
+        let c = if graph.lookups.is_empty() {
+            load_ext::<EF>(stage2_next, ext_degree) - load_ext::<EF>(stage2_cur, ext_degree)
+                + injection
+        } else {
+            let begin = g * group_size;
+            let end = (begin + group_size).min(graph.lookups.len());
+            let mut messages = Vec::with_capacity(end - begin);
+            let mut product = EF::ONE;
+            for lookup in &graph.lookups[begin..end] {
+                let mut f = EF::ZERO;
+                for arg in lookup.args.iter().rev() {
+                    f = f * gamma + base_to_ext::<EF>(vals[arg.index()], ext_degree);
+                }
+                let msg = f + beta;
+                product *= msg;
+                messages.push(msg);
+            }
+            let source: EF = load_ext(&stage2_cur[ext_degree * g..], ext_degree);
+            let target: EF = if g + 1 < groups {
+                load_ext(&stage2_cur[ext_degree * (g + 1)..], ext_degree)
+            } else {
+                load_ext::<EF>(stage2_next, ext_degree) + injection
+            };
+            let mut rhs = EF::ZERO;
+            for (idx, lookup) in graph.lookups[begin..end].iter().enumerate() {
+                let mut others = EF::ONE;
+                for (k, &msg) in messages.iter().enumerate() {
+                    if k != idx {
+                        others *= msg;
+                    }
+                }
+                rhs += others * base_to_ext::<EF>(vals[lookup.multiplicity.index()], ext_degree);
+            }
+            product * (target - source) - rhs
+        };
+        accumulate_ext_constraint_ref(
+            &mut acc,
+            c,
+            alpha,
+            total_constraints,
+            graph.zeros.len() + g * ext_degree,
+            ext_degree,
+        );
+    }
+    load_ext::<EF>(&acc, ext_degree) * base_to_ext::<EF>(selectors[3], ext_degree)
+}
+
+#[test]
+fn streaming_quotient_plan_reduces_slots_for_zeros_and_lookups() {
+    let ext = crate::system::extension_params::<GoldilocksBlake3V6Config>();
+
+    // Empty graph is accepted without panicking (used by memory upper bound).
+    let empty = compile(
+        &CircuitSpec {
+            main_width: 1,
+            preprocessed_width: 0,
+            stage2_width: stage2_width(0, 1, 3),
+            num_publics: 12,
+            constraints: vec![],
+            ext_constraints: vec![],
+            lookups: vec![],
+        },
+        &ext,
+    )
+    .unwrap();
+    assert_eq!(encode_quotient_plan(&empty, 1, 3).slot_count, 0);
+
+    // Single-node zero root needs no write to `values[]` yet reserves >= 1 slot.
+    let single = compile(
+        &CircuitSpec {
+            main_width: 1,
+            preprocessed_width: 0,
+            stage2_width: stage2_width(0, 1, 3),
+            num_publics: 12,
+            constraints: vec![Expr::main(0)],
+            ext_constraints: vec![],
+            lookups: vec![],
+        },
+        &ext,
+    )
+    .unwrap();
+    let single_plan = encode_quotient_plan(&single, 1, 3);
+    assert_eq!(single_plan.nodes.len(), 1);
+    assert_eq!(single_plan.nodes[0].out, QUOTIENT_NO_SLOT);
+    assert_eq!(single_plan.slot_count, 1);
+
+    // 80 independent zero constraints + 32 distinct multi-arg lookups.
+    // Without streaming, all 80 zero roots and >100 lookup values were pinned
+    // until node `n`, requiring >180 slots; streaming keeps live slots tiny.
+    let lookup_count = 32usize;
+    let group_size = 8usize;
+    let spec = CircuitSpec {
+        main_width: 6,
+        preprocessed_width: 2,
+        stage2_width: stage2_width(lookup_count, group_size, 3),
+        num_publics: 12,
+        constraints: (0u32..80)
+            .map(|i| {
+                let c0 = i % 6;
+                let c1 = (i + 1) % 6;
+                let c2 = (i + 2) % 6;
+                let iu = i as usize;
+                (Expr::main(c0) + Expr::constant(Goldilocks::from_usize(iu + 3)))
+                    * (Expr::main(c1) - Expr::constant(Goldilocks::from_usize(iu * 7 + 5)))
+                    + Expr::main(c2) * Expr::constant(Goldilocks::from_usize(iu * 11 + 1))
+            })
+            .collect(),
+        ext_constraints: vec![],
+        lookups: (0u32..32)
+            .map(|i| {
+                let c0 = i % 6;
+                let c1 = (i + 3) % 6;
+                let iu = i as usize;
+                Lookup::push(
+                    Expr::main(c0) + Expr::constant(Goldilocks::from_usize(100 + iu)),
+                    vec![
+                        Expr::main(c0) * Expr::main(c1)
+                            + Expr::constant(Goldilocks::from_usize(200 + iu)),
+                        Expr::main(c1) - Expr::constant(Goldilocks::from_usize(300 + iu)),
+                        Expr::preprocessed(0)
+                            * (Expr::main(c0) + Expr::constant(Goldilocks::from_usize(400 + iu))),
+                    ],
+                )
+            })
+            .collect(),
+    };
+    let graph = compile(&spec, &ext).unwrap();
+    for ext_degree in [2, 3] {
+        for gs in [1, 2, 4, 8] {
+            let plan = encode_quotient_plan(&graph, gs, ext_degree);
+            assert!(
+                plan.slot_count <= 24,
+                "expected streaming slot_count <= 24 for ext{ext_degree} group_size={gs}, got {}",
+                plan.slot_count
+            );
+        }
+    }
+    // Verify wide multi-arg lookups with group_size = 8 actually use open-group
+    // state slots (`state_slot != QUOTIENT_NO_SLOT`) when streaming beats atomic.
+    let wide_spec = CircuitSpec {
+        main_width: 4,
+        preprocessed_width: 0,
+        stage2_width: stage2_width(8, 8, 3),
+        num_publics: 12,
+        constraints: vec![],
+        ext_constraints: vec![],
+        lookups: (0u32..8)
+            .map(|i| {
+                let iu = i as usize;
+                Lookup::push(
+                    Expr::main(0) + Expr::constant(Goldilocks::from_usize(iu + 1)),
+                    (0u32..6)
+                        .map(|k| {
+                            let ku = k as usize;
+                            (Expr::main(k % 4)
+                                + Expr::constant(Goldilocks::from_usize(iu * 10 + ku + 1)))
+                                * (Expr::main((k + 1) % 4)
+                                    + Expr::constant(Goldilocks::from_usize(iu * 10 + ku + 50)))
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    };
+    let wide_graph = compile(&wide_spec, &ext).unwrap();
+    let wide_plan = encode_quotient_plan(&wide_graph, 8, 3);
+    assert!(
+        wide_plan
+            .lookups
+            .iter()
+            .any(|l| l.state_slot != QUOTIENT_NO_SLOT),
+        "expected wide 8-lookup group to stream incrementally with an open-group state slot"
+    );
+    assert!(
+        wide_plan.slot_count <= 24,
+        "expected wide 8-lookup group slot_count <= 24, got {}",
+        wide_plan.slot_count
+    );
+}
+
+#[test]
+fn streaming_quotient_plan_matches_reference_evaluator() {
+    fn check_for_ext<SC, EF>(ext_degree: usize)
+    where
+        SC: ProofConfig<Challenge = EF>,
+        SC::Pcs: crate::traits::Pcs<F = Goldilocks, Challenge = EF>,
+        EF: ExtensionField<Goldilocks>,
+    {
+        let ext = crate::system::extension_params::<SC>();
+        let mut rng = SmallRng::seed_from_u64(0x517cc1b727220a95 ^ ext_degree as u64);
+        for (lookup_count, group_size) in [
+            (0, 1),
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (5, 3),
+            (8, 4),
+            (9, 8),
+            (16, 8),
+            (17, 5),
+        ] {
+            let s2_width = stage2_width(lookup_count, group_size, ext_degree);
+            let n_publics = 4 * ext_degree;
+            let shared_expr = Expr::main(0) * Expr::main(1) + Expr::preprocessed(0);
+            let ext_degree_u32 = u32::try_from(ext_degree).unwrap();
+            let spec = CircuitSpec {
+                main_width: 5,
+                preprocessed_width: 2,
+                stage2_width: s2_width,
+                num_publics: n_publics,
+                constraints: vec![
+                    shared_expr.clone(),
+                    shared_expr.clone() * Expr::main_next(2) - Expr::IsFirstRow * Expr::main(3),
+                    Expr::IsLastRow * Expr::main_next(4) + Expr::IsTransition * Expr::main(1),
+                    Expr::public(2 * ext_degree_u32) - Expr::main(0),
+                ],
+                ext_constraints: vec![
+                    ExtExpr::stage2(0, ext_degree_u32, RowOffset::Next)
+                        - ExtExpr::stage2(0, ext_degree_u32, RowOffset::Current),
+                ],
+                lookups: (0..u32::try_from(lookup_count).unwrap())
+                    .map(|i| {
+                        let iu = i as usize;
+                        // Mix early-reused expressions, empty args, and wide fresh expressions
+                        // inside the same groups to exercise out-of-order emit_after and
+                        // open-group state slots.
+                        if i % 4 == 0 {
+                            Lookup::push(shared_expr.clone(), vec![])
+                        } else if i % 4 == 1 {
+                            Lookup::push(Expr::main(0), vec![Expr::preprocessed(0), Expr::main(1)])
+                        } else {
+                            Lookup::push(
+                                Expr::main(i % 5)
+                                    + Expr::constant(Goldilocks::from_usize(10 + iu)),
+                                (0u32..5)
+                                    .map(|k| {
+                                        let ku = k as usize;
+                                        (Expr::main((i + k) % 5)
+                                            + Expr::constant(Goldilocks::from_usize(
+                                                iu * 13 + ku + 1,
+                                            )))
+                                            * (Expr::preprocessed(k % 2)
+                                                - Expr::constant(Goldilocks::from_usize(
+                                                    iu * 17 + ku + 3,
+                                                )))
+                                    })
+                                    .collect(),
+                            )
+                        }
+                    })
+                    .collect(),
+            };
+            let mut graph = compile(&spec, &ext).unwrap();
+            // Also verify unsorted and duplicate zero roots on the `lookup_count == 5` case.
+            if lookup_count == 5 && graph.zeros.len() >= 2 {
+                let dup = graph.zeros[0];
+                graph.zeros.reverse();
+                graph.zeros.push(dup);
+            }
+            let plan = encode_quotient_plan(&graph, group_size, ext_degree);
+            let groups = if lookup_count == 0 {
+                1
+            } else {
+                lookup_count.div_ceil(group_size)
+            };
+            let total_constraints = graph.zeros.len() + groups * ext_degree;
+            let mut sample = |len: usize| -> Vec<Goldilocks> {
+                (0..len).map(|_| rng.random::<Goldilocks>()).collect()
+            };
+            let prep_cur = sample(2);
+            let prep_next = sample(2);
+            let main_cur = sample(5);
+            let main_next = sample(5);
+            let stage2_cur = sample(s2_width);
+            let stage2_next = sample(s2_width);
+            let publics = sample(n_publics);
+            let selectors = [
+                rng.random::<Goldilocks>(),
+                rng.random::<Goldilocks>(),
+                rng.random::<Goldilocks>(),
+                rng.random::<Goldilocks>(),
+            ];
+            let alpha = sample(ext_degree * total_constraints);
+            let delta = sample(ext_degree);
+
+            let got = simulate_quotient_plan_row::<EF>(
+                &plan,
+                group_size,
+                ext_degree,
+                &prep_cur,
+                &prep_next,
+                &main_cur,
+                &main_next,
+                &stage2_cur,
+                &stage2_next,
+                &publics,
+                selectors,
+                &alpha,
+                &delta,
+            );
+            let expected = eval_graph_direct_row::<EF>(
+                &graph,
+                group_size,
+                ext_degree,
+                &prep_cur,
+                &prep_next,
+                &main_cur,
+                &main_next,
+                &stage2_cur,
+                &stage2_next,
+                &publics,
+                selectors,
+                &alpha,
+                &delta,
+            );
+            assert_eq!(
+                got, expected,
+                "streaming plan mismatch for ext{ext_degree} lookups={lookup_count} group={group_size}"
+            );
+        }
+    }
+
+    check_for_ext::<GoldilocksBlake3Config, ExtVal2>(2);
+    check_for_ext::<GoldilocksBlake3V6Config, ExtVal3>(3);
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; compares Ext3 streaming/global quotient values and LDEs with CPU"]
+fn mixed_quotient_ext3_matches_cpu() {
+    let device = configured_device();
+    let gpu = CudaDft::without_auxiliary_devices(device);
+    let cpu = Radix2DitParallel::<Goldilocks>::default();
+    let ext = crate::system::extension_params::<GoldilocksBlake3V6Config>();
+    let n = 64usize;
+    let log_blowup = 2usize;
+
+    // 1. Streaming shared-memory circuits across group sizes, empty args, shared early args,
+    //    and open-group state slots (`state_slot != QUOTIENT_NO_SLOT`).
+    for (lookup_count, group_size) in [(0, 1), (1, 1), (3, 2), (5, 5), (9, 8), (17, 8)] {
+        let s2_width = stage2_width(lookup_count, group_size, 3);
+        let shared = Expr::main(0) * Expr::main(1) + Expr::preprocessed(0);
+        let spec = CircuitSpec {
+            main_width: 4,
+            preprocessed_width: 2,
+            stage2_width: s2_width,
+            num_publics: 12,
+            constraints: (0u32..24)
+                .map(|i| {
+                    let iu = i as usize;
+                    (Expr::main(i % 4) + Expr::constant(Goldilocks::from_usize(iu + 7)))
+                        * (Expr::main_next((i + 1) % 4) - Expr::preprocessed(i % 2))
+                        + Expr::IsFirstRow * shared.clone()
+                        + Expr::IsLastRow * Expr::main_next(2)
+                        + Expr::IsTransition * Expr::public(6)
+                })
+                .collect(),
+            ext_constraints: vec![
+                ExtExpr::stage2(0, 3, RowOffset::Next) - ExtExpr::stage2(0, 3, RowOffset::Current),
+            ],
+            lookups: (0..u32::try_from(lookup_count).unwrap())
+                .map(|i| {
+                    let iu = i as usize;
+                    if i % 4 == 0 {
+                        Lookup::push(shared.clone(), vec![])
+                    } else {
+                        Lookup::push(
+                            Expr::preprocessed(0) - Expr::constant(Goldilocks::from_usize(iu + 1)),
+                            (0u32..5)
+                                .map(|k| {
+                                    let ku = k as usize;
+                                    (Expr::main((i + k) % 4)
+                                        + Expr::constant(Goldilocks::from_usize(iu * 11 + ku + 1)))
+                                        * (Expr::main_next((i + k + 1) % 4)
+                                            + Expr::preprocessed_next(k % 2))
+                                })
+                                .collect(),
+                        )
+                    }
+                })
+                .collect(),
+        };
+        let graph = compile(&spec, &ext).unwrap();
+        let constraint_count =
+            graph.zeros.len() + logup_constraint_count(lookup_count, group_size, 3);
+        let circuit = Circuit {
+            graph,
+            main_width: 4,
+            preprocessed: None,
+            preprocessed_width: 2,
+            preprocessed_height: n,
+            num_lookups: lookup_count,
+            stage_2_width: s2_width,
+            num_publics: 12,
+            lookup_group_size: group_size,
+            constraint_count,
+            max_constraint_degree: 5,
+        };
+        check_quotient_ext3(&gpu, &cpu, &circuit, n, log_blowup, &[1, 4]);
+    }
+
+    // 2. High-slot circuit (>450 live slots) exercising the global-memory scratch path.
+    let wide_cols_u32 = 460u32;
+    let wide_cols = wide_cols_u32 as usize;
+    let s2_width = stage2_width(2, 2, 3);
+    let mut terms: Vec<Expr<Goldilocks>> = (0..wide_cols_u32)
+        .map(|c| Expr::main(c) * Expr::main((c + 1) % wide_cols_u32))
+        .collect();
+    while terms.len() > 1 {
+        let mut next = Vec::with_capacity(terms.len().div_ceil(2));
+        let mut iter = terms.into_iter();
+        while let Some(a) = iter.next() {
+            next.push(match iter.next() {
+                Some(b) => a + b,
+                None => a,
+            });
+        }
+        terms = next;
+    }
+    let sum_expr = terms.pop().unwrap();
+    let global_spec = CircuitSpec {
+        main_width: wide_cols,
+        preprocessed_width: 0,
+        stage2_width: s2_width,
+        num_publics: 12,
+        constraints: (0..wide_cols_u32)
+            .map(|c| {
+                Expr::main(c) * Expr::main((c + 13) % wide_cols_u32)
+                    - Expr::main((c + 29) % wide_cols_u32)
+            })
+            .chain(core::iter::once(sum_expr))
+            .collect(),
+        ext_constraints: vec![],
+        lookups: vec![
+            Lookup::push(Expr::main(0), vec![Expr::main(1), Expr::main(2)]),
+            Lookup::push(
+                Expr::main(wide_cols_u32 - 1),
+                vec![Expr::main(3), Expr::main(4)],
+            ),
+        ],
+    };
+    let global_graph = compile(&global_spec, &ext).unwrap();
+    let global_plan = encode_quotient_plan(&global_graph, 2, 3);
+    assert!(
+        global_plan.slot_count >= wide_cols,
+        "expected >= {wide_cols} live slots to exercise global scratch, got {}",
+        global_plan.slot_count
+    );
+    let global_constraints =
+        global_graph.zeros.len() + logup_constraint_count(2, 2, 3);
+    let global_circuit = Circuit {
+        graph: global_graph,
+        main_width: wide_cols,
+        preprocessed: None,
+        preprocessed_width: 0,
+        preprocessed_height: n,
+        num_lookups: 2,
+        stage_2_width: s2_width,
+        num_publics: 12,
+        lookup_group_size: 2,
+        constraint_count: global_constraints,
+        max_constraint_degree: 3,
+    };
+    check_quotient_ext3(&gpu, &cpu, &global_circuit, n, log_blowup, &[2]);
+}
+
+fn check_quotient_ext3(
+    gpu: &CudaDft,
+    cpu: &Radix2DitParallel<Goldilocks>,
+    circuit: &Circuit<Goldilocks>,
+    n: usize,
+    log_blowup: usize,
+    quotient_degrees: &[usize],
+) {
+    let device = gpu.device_id;
+    let trace = TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
+    let lookup_count = circuit.num_lookups;
+    let group_size = circuit.lookup_group_size;
+    let constraint_count = circuit.constraint_count();
+    let matrices: Vec<_> = [
+        circuit.preprocessed_width.max(1),
+        circuit.main_width.max(1),
+        circuit.stage_2_width,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(source, width)| {
+        let trace = RowMajorMatrix::new(
+            (0..n)
+                .flat_map(|row| {
+                    (0..width).map(move |column| {
+                        Goldilocks::from_usize(
+                            (row * row + row * 19 + column * 29 + source * 43 + 13) % 1009,
+                        )
+                    })
+                })
+                .collect(),
+            width,
+        );
+        cpu.coset_lde_batch(trace, log_blowup, Goldilocks::GENERATOR)
+            .bit_reverse_rows()
+            .to_row_major_matrix()
+    })
+    .collect();
+    let resident: Vec<_> = matrices
+        .iter()
+        .map(|matrix| CudaLde::from_row_major_matrix(device, matrix))
+        .collect();
+    let mut rng = SmallRng::seed_from_u64(0x6578743371756f74);
+    let publics: [Goldilocks; 12] = core::array::from_fn(|_| rng.random::<Goldilocks>());
+    let alpha = ExtVal3::from_basis_coefficients_slice(&[
+        rng.random::<Goldilocks>(),
+        rng.random::<Goldilocks>(),
+        rng.random::<Goldilocks>(),
+    ])
+    .unwrap();
+    let powers: Vec<_> = alpha.powers().take(constraint_count).collect();
+    let alpha_flat: Vec<_> = (0..3)
+        .flat_map(|coordinate| {
+            powers
+                .iter()
+                .rev()
+                .map(move |power| power.as_basis_coefficients_slice()[coordinate])
+        })
+        .collect();
+    let normalization = (Goldilocks::from_usize(n) * trace.subgroup_generator()).inverse();
+    let delta = [
+        (publics[9] - publics[6]) * normalization,
+        (publics[10] - publics[7]) * normalization,
+        (publics[11] - publics[8]) * normalization,
+    ];
+    for &quotient_degree in quotient_degrees {
+        let quotient_size = n * quotient_degree;
+        let quotient = TwoAdicMultiplicativeCoset::new(
+            Goldilocks::GENERATOR,
+            quotient_size.ilog2() as usize,
+        )
+        .unwrap();
+        let selectors = CudaCosetSelectors {
+            coset_shift: quotient.shift(),
+            coset_generator: quotient.subgroup_generator(),
+            trace_last: trace.subgroup_generator().inverse(),
+            vanishing_start: quotient.shift().exp_u64(n as u64),
+            vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
+        };
+        let evaluations = |index: usize| {
+            matrices[index]
+                .split_rows(quotient_size)
+                .0
+                .as_cow()
+                .bit_reverse_rows()
+        };
+        let expected_values = crate::prover::quotient_values::<GoldilocksBlake3V6Config>(
+            circuit,
+            &publics,
+            trace,
+            quotient,
+            &(circuit.preprocessed_width != 0).then(|| evaluations(0)),
+            &evaluations(1),
+            &evaluations(2),
+            None,
+            alpha,
+            constraint_count,
+        );
+        let expected_values = RowMajorMatrix::new(
+            expected_values
+                .iter()
+                .flat_map(|value| value.as_basis_coefficients_slice().iter().copied())
+                .collect(),
+            3,
+        );
+        let actual_values = quotient_values_resident(
+            &circuit.graph,
+            (circuit.preprocessed_width != 0).then_some(&resident[0]),
+            &resident[1],
+            &resident[2],
+            &publics,
+            selectors,
+            &alpha_flat,
+            &delta,
+            Goldilocks::ZERO,
+            3,
+            quotient_size,
+            quotient_degree,
+            group_size,
+        );
+        assert_matrix_eq(
+            &actual_values,
+            &expected_values,
+            &format!(
+                "ext3 quotient values: lookups={lookup_count}, group={group_size}, degree={quotient_degree}"
+            ),
+        );
+        let coefficients = cpu.coset_idft_batch(expected_values, quotient.shift());
+        let width = 3 * quotient_degree;
+        let mut sliced =
+            RowMajorMatrix::new(Goldilocks::zero_vec((n << log_blowup) * width), width);
+        for row in 0..n {
+            for chunk in 0..quotient_degree {
+                for coordinate in 0..3 {
+                    sliced.values[row * width + 3 * chunk + coordinate] =
+                        coefficients.values[(chunk * n + row) * 3 + coordinate];
+                }
+            }
+        }
+        let expected = cpu
+            .coset_dft_batch(sliced, Goldilocks::GENERATOR)
+            .bit_reverse_rows()
+            .to_row_major_matrix();
+        for host_mask in [0usize, 1, 2, 4, 7] {
+            let source = |index| {
+                if host_mask & (1 << index) == 0 {
+                    mmcs::CudaMatrixSource::Resident(&resident[index])
+                } else {
+                    mmcs::CudaMatrixSource::Host(&matrices[index])
+                }
+            };
+            let actual = quotient_lde_mixed(
+                gpu,
+                &circuit.graph,
+                (circuit.preprocessed_width != 0).then(|| source(0)),
+                source(1),
+                source(2),
+                &publics,
+                selectors,
+                &alpha_flat,
+                &delta,
+                Goldilocks::ZERO,
+                3,
+                quotient_size,
+                quotient_degree,
+                group_size,
+                quotient_degree,
+                log_blowup,
+            )
+            .to_row_major_matrix();
+            assert_matrix_eq(
+                &actual,
+                &expected,
+                &format!(
+                    "ext3 quotient LDE: lookups={lookup_count}, group={group_size}, degree={quotient_degree}, host_mask={host_mask}"
+                ),
+            );
         }
     }
 }

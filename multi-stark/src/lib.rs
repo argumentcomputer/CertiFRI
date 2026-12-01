@@ -1,4 +1,5 @@
 pub mod batch;
+pub mod blake3_air;
 pub mod config;
 #[cfg(feature = "cuda")]
 pub mod cuda;

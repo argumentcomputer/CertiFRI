@@ -1969,9 +1969,19 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
                 })
                 .collect();
 
-            let eval_view = |mat: &RowMajorMatrix<Goldilocks>| {
-                mat.split_rows(quotient_size).0.as_cow().bit_reverse_rows()
-            };
+            let prep_eval = prep_mat
+                .as_ref()
+                .map(|m| m.split_rows(quotient_size).0.as_cow().bit_reverse_rows());
+            let main_eval = main_mat
+                .split_rows(quotient_size)
+                .0
+                .as_cow()
+                .bit_reverse_rows();
+            let s2_eval = s2_mat
+                .split_rows(quotient_size)
+                .0
+                .as_cow()
+                .bit_reverse_rows();
             let (alpha_flat, expected_mat) = if ext_degree == 2 {
                 let alpha = ExtVal2::from_basis_coefficients_slice(&alpha_coords).unwrap();
                 let powers: Vec<_> = alpha.powers().take(constraint_count).collect();
@@ -1988,9 +1998,9 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
                     &publics,
                     trace,
                     quotient,
-                    &prep_mat.as_ref().map(eval_view),
-                    &eval_view(&main_mat),
-                    &eval_view(&s2_mat),
+                    &prep_eval,
+                    &main_eval,
+                    &s2_eval,
                     None,
                     alpha,
                     constraint_count,
@@ -2019,9 +2029,9 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
                     &publics,
                     CosetDomain::new(trace),
                     CosetDomain::new(quotient),
-                    &prep_mat.as_ref().map(eval_view),
-                    &eval_view(&main_mat),
-                    &eval_view(&s2_mat),
+                    &prep_eval,
+                    &main_eval,
+                    &s2_eval,
                     None,
                     alpha,
                     constraint_count,

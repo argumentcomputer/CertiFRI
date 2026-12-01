@@ -29,22 +29,28 @@ __device__ __forceinline__ uint64_t goldilocks_sub(uint64_t left, uint64_t right
 }
 
 __device__ __forceinline__ uint64_t goldilocks_mul(uint64_t left, uint64_t right) {
-    left = canonicalize(left);
-    right = canonicalize(right);
-
+    // Exact for all u64 inputs (including lazy non-canonical representatives)
+    // and returns a canonical representative < GOLDILOCKS_P:
+    //   left * right = (hi_hi * 2^32 + hi_lo) * 2^64 + low
+    //                == low - hi_hi + hi_lo * EPS (mod P)
+    // since 2^64 == EPS and 2^96 == -1 (mod P).
+    // If low < hi_hi: (2^64 + low - hi_hi) - EPS = P + low - hi_hi in [P - EPS, P - 1].
+    // reduced_high = hi_lo * EPS <= EPS^2 = 2^64 - 2*2^32 + 1 = P - 2^32.
+    // Hence reduced_low + reduced_high <= 2*2^64 - 2*2^32; on 64-bit wrap,
+    // sum <= 2^64 - 2*2^32 so sum + EPS <= P - 2 < P without a second wrap.
     const uint64_t low = left * right;
     const uint64_t high = __umul64hi(left, right);
-
-    // Reduce low + high * 2^64 using 2^64 = 2^32 - 1 (mod p).
     const uint64_t high_high = high >> 32;
-    const uint64_t high_low = high & GOLDILOCKS_EPSILON;
     uint64_t reduced_low = low - high_high;
     if (low < high_high) {
-        // The wrapped subtraction added 2^64; replace that with +p.
         reduced_low -= GOLDILOCKS_EPSILON;
     }
-    const uint64_t reduced_high = high_low * GOLDILOCKS_EPSILON;
-    return goldilocks_add(reduced_low, reduced_high);
+    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
+    const uint64_t sum = reduced_low + reduced_high;
+    if (sum < reduced_low) {
+        return sum + GOLDILOCKS_EPSILON;
+    }
+    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
 }
 
 __device__ __forceinline__ uint64_t goldilocks_pow(uint64_t base, uint64_t exponent) {
@@ -72,12 +78,11 @@ __device__ __forceinline__ uint64_t canonical_add(uint64_t a,uint64_t b){
 __device__ __forceinline__ uint64_t canonical_sub(uint64_t a,uint64_t b){
     return a>=b?a-b:GOLDILOCKS_P-(b-a);
 }
+__device__ __forceinline__ uint64_t canonical_neg(uint64_t a){
+    return a==0?0:GOLDILOCKS_P-a;
+}
 __device__ __forceinline__ uint64_t canonical_mul(uint64_t a,uint64_t b){
-    const uint64_t low=a*b,high=__umul64hi(a,b),high_high=high>>32;
-    uint64_t reduced_low=low-high_high;
-    if(low<high_high)reduced_low-=GOLDILOCKS_EPSILON;
-    const uint64_t reduced_high=(high&GOLDILOCKS_EPSILON)*GOLDILOCKS_EPSILON;
-    return canonical_add(canonicalize(reduced_low),canonicalize(reduced_high));
+    return goldilocks_mul(a,b);
 }
 
 } // namespace multi_stark_cuda

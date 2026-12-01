@@ -2836,6 +2836,196 @@ pub(crate) fn quotient_eval_mixed(
     )
 }
 
+#[repr(C)]
+struct CudaQuotientEvalBatchItem {
+    nodes: *const c_void,
+    node_count: usize,
+    slot_count: usize,
+    roots: *const c_void,
+    root_count: usize,
+    lookups: *const c_void,
+    lookup_count: usize,
+    lookup_args: *const u32,
+    lookup_arg_count: usize,
+    group_size: usize,
+    preprocessed_handle: *const c_void,
+    main_handle: *const c_void,
+    stage2_handle: *const c_void,
+    publics: *const u64,
+    public_count: usize,
+    alpha: *const u64,
+    constraint_count: usize,
+    delta: *const u64,
+    quotient_degree: usize,
+}
+
+/// Borrowed inputs for one all-resident circuit in [`quotient_eval_batch_resident`].
+pub(crate) struct CudaQuotientEvalItem<'a> {
+    pub(crate) graph: &'a ConstraintGraph<Goldilocks>,
+    pub(crate) preprocessed: Option<&'a CudaLde>,
+    pub(crate) main: &'a CudaLde,
+    pub(crate) stage2: &'a CudaLde,
+    pub(crate) publics: &'a [Goldilocks],
+    pub(crate) alpha: &'a [Goldilocks],
+    pub(crate) delta: &'a [Goldilocks],
+    pub(crate) group_size: usize,
+    pub(crate) quotient_degree: usize,
+}
+
+/// Phase A (batched) of deferred quotient LDE: evaluates all GPU-resident
+/// circuits sharing `(quotient_size, next_step, selectors)` in one H2D
+/// metadata upload, one coset selector generation, and one stream sync.
+/// Requires `log_blowup >= 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_batch_resident(
+    dft: &CudaDft,
+    items: &[CudaQuotientEvalItem<'_>],
+    selectors: CudaCosetSelectors,
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    log_blowup: usize,
+) -> Vec<CudaLde> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(quotient_size.is_power_of_two());
+    assert!(next_step.is_power_of_two());
+    assert!(next_step <= quotient_size);
+    assert!(
+        log_blowup >= 1,
+        "deferred batched quotient eval requires log_blowup >= 1"
+    );
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval_batch",
+        device = dft.device_id,
+        count = items.len(),
+        quotient_size,
+        next_step,
+        added_bits = log_blowup
+    )
+    .entered();
+    let mut plans = Vec::with_capacity(items.len());
+    let mut lde_heights = Vec::with_capacity(items.len());
+    for item in items {
+        assert!(
+            quotient_graph_supported(item.graph),
+            "the CUDA quotient evaluator needs a constraint graph with at least one node"
+        );
+        assert!((1..=8).contains(&item.group_size));
+        assert!(item.publics.len() >= 2 * ext_degree);
+        assert_eq!(item.delta.len(), ext_degree);
+        assert!(item.quotient_degree.is_power_of_two());
+        assert_eq!(quotient_size % item.quotient_degree, 0);
+        assert_eq!(
+            item.main.device_id, dft.device_id,
+            "quotient batch main device mismatch"
+        );
+        assert_eq!(
+            item.stage2.device_id, dft.device_id,
+            "quotient batch stage2 device mismatch"
+        );
+        if let Some(prep) = item.preprocessed {
+            assert_eq!(
+                prep.device_id, dft.device_id,
+                "quotient batch preprocessed device mismatch"
+            );
+        }
+        let plan = encode_quotient_plan(item.graph, item.group_size, ext_degree);
+        let expected_constraints = plan.roots.len()
+            + if plan.lookups.is_empty() {
+                ext_degree
+            } else {
+                ext_degree * plan.lookups.len().div_ceil(item.group_size)
+            };
+        assert_eq!(item.alpha.len(), ext_degree * expected_constraints);
+        let trace_height = quotient_size / item.quotient_degree;
+        lde_heights.push(trace_height << log_blowup);
+        plans.push(plan);
+    }
+    let ffi_items: Vec<CudaQuotientEvalBatchItem> = items
+        .iter()
+        .zip(&plans)
+        .map(|(item, plan)| CudaQuotientEvalBatchItem {
+            nodes: plan.nodes.as_ptr().cast(),
+            node_count: plan.nodes.len(),
+            slot_count: plan.slot_count,
+            roots: plan.roots.as_ptr().cast(),
+            root_count: plan.roots.len(),
+            lookups: plan.lookups.as_ptr().cast(),
+            lookup_count: plan.lookups.len(),
+            lookup_args: plan.args.as_ptr(),
+            lookup_arg_count: plan.args.len(),
+            group_size: item.group_size,
+            preprocessed_handle: item
+                .preprocessed
+                .map_or(core::ptr::null(), CudaLde::raw_handle),
+            main_handle: item.main.raw_handle(),
+            stage2_handle: item.stage2.raw_handle(),
+            publics: item.publics.as_ptr().cast(),
+            public_count: item.publics.len(),
+            alpha: item.alpha.as_ptr().cast(),
+            constraint_count: item.alpha.len() / ext_degree,
+            delta: item.delta.as_ptr().cast(),
+            quotient_degree: item.quotient_degree,
+        })
+        .collect();
+    let mut handles = vec![core::ptr::null_mut(); items.len()];
+    // SAFETY: `plans`, `items`, `ffi_items`, and `handles` remain live across
+    // the synchronous FFI call; every handle references an active resident LDE
+    // on `dft.device_id`.
+    let status = match ext_degree {
+        2 => unsafe {
+            multi_stark_cuda_quotient_eval_batch_ext2(
+                dft.device_id,
+                handles.as_mut_ptr(),
+                ffi_items.as_ptr(),
+                ffi_items.len(),
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
+                raw_u64(ext_w),
+                quotient_size,
+                next_step,
+                log_blowup,
+            )
+        },
+        3 => unsafe {
+            multi_stark_cuda_quotient_eval_batch_ext3(
+                dft.device_id,
+                handles.as_mut_ptr(),
+                ffi_items.as_ptr(),
+                ffi_items.len(),
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
+                quotient_size,
+                next_step,
+                log_blowup,
+            )
+        },
+        _ => unreachable!(),
+    };
+    check_cuda(status, "batched CUDA quotient eval");
+    handles
+        .into_iter()
+        .zip(items)
+        .zip(lde_heights)
+        .map(|((handle, item), height)| CudaLde {
+            device_id: dft.device_id,
+            handle: NonNull::new(handle).expect("CUDA returned a null batched quotient LDE"),
+            height,
+            width: ext_degree * item.quotient_degree,
+        })
+        .collect()
+}
+
 /// Phase B2 of deferred batched quotient LDE: gathers shifted quotient slices
 /// from `values + ext_degree * quotient_size` into `values[0..trace_height*width)`
 /// and zero-pads the tail for all handles in one GPU batch.
@@ -7550,6 +7740,35 @@ unsafe extern "C" {
         quotient_plan: *const RawPlan,
         lde_plan: *const RawPlan,
         slice_weights: *const u64,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_batch_ext2(
+        device_id: i32,
+        output_handles: *mut *mut c_void,
+        items: *const CudaQuotientEvalBatchItem,
+        count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        ext_w: u64,
+        quotient_size: usize,
+        next_step: usize,
+        log_blowup: usize,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_batch_ext3(
+        device_id: i32,
+        output_handles: *mut *mut c_void,
+        items: *const CudaQuotientEvalBatchItem,
+        count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        quotient_size: usize,
+        next_step: usize,
+        log_blowup: usize,
     ) -> i32;
     fn multi_stark_cuda_fri_workspace_create_ext3(
         device_id: i32,

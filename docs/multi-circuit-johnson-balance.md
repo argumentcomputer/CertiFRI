@@ -33,8 +33,8 @@ for at most 26 circuits in one shard at `L = 5` (20 at `L = 8`, 18 at
 `L = 10`) even with a single lookup message, and for about 8 to 18 at
 realistic sizes (§9). Proofs of one shard of a multi-circuit system are
 therefore made as pinned batches of one shard, whose bound does not grow with
-the number of circuits beyond `circuits · C(L,2) · 2^maxLogDegree` points in
-the `z₀` round (§9).
+the number of circuits beyond `C(L,2) · rows` points in the `z₀` round, `rows`
+the row budget the verifier enforces on the shard headers (§7, §9).
 
 Design C (an out-of-domain sample `z₀` after the stage-1 commitments, with the
 stage-1 matrices opened at `z₀` before `β`) removes the exponential factor:
@@ -225,17 +225,21 @@ The pinning lemma.
 * `fractionLE_pinFail1`: the same for the stage-1 ball of one active circuit
   (`InBall1`), at `d = 2^k`.
 * `fractionLE_pinFailBatch`: the union over every (shard, circuit) pair of a
-  preamble within the bounds, additive:
-  `B.shards · circuits · C(L,2) · 2^maxLogDegree / |K|`.
+  preamble within the row budget `rows` (`RowBudgetOk`), additive, each pair
+  of trace height `2^k` contributing `C(L,2) · 2^k / |K|`:
+  `C(L,2) · rows / |K|`, where the trace heights of the pairs sum to at most
+  `rows` (`sum_shardPairs_eq_preambleRows`).
 
 The rounds of the variant (state function `PinnedDoomed`, challenges `z₀`,
 `β`, `γ`; claimed values `y` sent after `z₀`):
 
 * `fractionLE_pinnedDoomed_zero`: round `z₀`, the error above.
-* `fractionLE_pinnedDoomed_one{,_bounds}`: round `β`, `2 · itemBound / |K|`,
-  for every `y`.
+* `fractionLE_pinnedDoomed_one{,_bounds}`: round `β`, `2 · rowItemBound / |K|`,
+  for every `y`, with `rowItemBound = shards · claims + lookupRows + messages`
+  the number of lookup messages of a batch within the row budget
+  `lookupRows` (`length_batchItemsJ_le_rows`).
 * `fractionLE_pinnedDoomed_two{,_bounds}`: round `γ`,
-  `2 · itemBound · lenBound / |K|`.
+  `2 · rowItemBound · lenBound / |K|`.
 * `balanced_of_pinned_johnson`: if each pair's tuple lies in its Johnson ball,
   satisfies every constraint, and its stage-1 projection matches the claimed
   values at `z₀`, the pinned state survived the three rounds and the
@@ -257,9 +261,9 @@ constraint-satisfying and balanced over the whole batch, by
 the one-circuit, one-shard theorem of design B; it is a 128-bit statement only
 for a handful of pairs (one shard with a few circuits).
 
-With the shipped numbers (`L = 5`, `2^k ≤ 2^32`, `P ≤ 2^24` pairs), the `z₀`
-round costs `2^24 · 10 · 2^32 / 2^192 ≈ 2^-132.7`, and `β, γ` cost the
-unique-decoding errors.
+With `L = 5` and a row budget `rows ≤ 2^56` (for example `2^24` pairs of
+height `2^32`), the `z₀` round costs `10 · 2^56 / 2^192 ≈ 2^-132.7`, and `β, γ`
+cost the unique-decoding errors.
 
 ### The link to the executable verifier
 
@@ -370,15 +374,31 @@ multi-arity layer without pinning differs from the binary one
   `Pd = pinPcsMulti` (`SupportedP.paramsMulti`, the schedule `scheduleOfShape`
   of the pinned shape, `pcsTPM`, `doomedTensorMulti`).
 * `roundErrP`, `fractionLE_sdoomedPinnedL`, `prob_not_goodLogPinnedSponge_le`:
-  round errors `z₀`: `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`
-  (`z₀` off the cosets is the verifier's own check); `β`: `2 · itemBound/|K|`;
-  `γ`: `2 · itemBound · lenBound/|K|`; `α`: `L · (constraintBound − 1)/|K|`;
+  round errors `z₀`: `C(L,2) · rows/|K|` (`z₀` off the cosets is the verifier's
+  own check); `β`: `2 · rowItemBound/|K|`; `γ`: `2 · rowItemBound · lenBound/|K|`;
+  `α`: `L · (constraintBound − 1)/|K|`;
   `ζ`: `L · zetaBound/|K| + cosetBound/|K|`; the opening rounds: `εpcs`, for
   any `Pd` with `PinPcsStep Pd εpcs`. `pinPcsStep_bin`, `pinPcsStep_multi`,
   `pinPcsStep`: `PinPcsStep` from an `RbrSound` hypothesis at the pinned shape
   (`PinnedPcsRbr multiArity`: binary, or `0 < maxLogArity` and the multi-arity
   bound with the schedule of the pinned shape). Bad-log bound
   `N · εmax + 3N²/(2|D|)`.
+* The row budgets and the uniform round error. The trace heights `2^k` of the
+  pairs are the adversary's: it writes them into the shard headers, which the
+  first message absorbs before `z₀`. The state function's lookup part
+  (`PinPrefixDoomed`) is a statement about every preamble that is within the
+  size bounds (`PreOk`) **and the row budgets** (`RowBudgetOk`): the trace
+  heights of the pairs sum to at most `B.rows`, and times the number of
+  lookups of the circuit to at most `B.lookupRows`. For any other preamble the
+  state holds vacuously, so the error of each of the rounds `z₀`, `β`, `γ` is
+  the one of the budgets, `C(L,2) · rows/|K|`, `2 · rowItemBound/|K|`,
+  `2 · rowItemBound · lenBound/|K|`, for every transcript: a constant of the
+  bounds, as the uniform `εmax` of the sponge bad-log bound needs. The
+  conclusion is about accepted batches within the budgets
+  (`BatchCoveredPinned`), and the pinned byte-level verifier checks the budgets
+  on the decoded headers before verifying anything
+  (`Profile.pinnedPreambleChecks`, `Admissible.rowBudgetOk`;
+  `Profile.verifyBytesPinned_covered`).
 * `shard_goodPinned_of_doomedL`, `unprune_checkPinned`,
   `shard_goodPinnedBinSponge` (binary), `shard_goodPinnedMulti_of_doomedL`,
   `unprune_checkPinnedMulti`, `shard_goodPinnedMultiSponge` (variable arity),
@@ -405,17 +425,20 @@ multi-arity layer without pinning differs from the binary one
 * **`soundness_verifyBatchPinnedPrunedSpongeJ_v6_569`** (binary) over `GoldilocksExt3`
   at `logBlowup = 2`, `128 ≤ numQueries`, `queryPowBits = 20`,
   `θ = 569/1024`, `L = 5`, per-query error `(3/4)/2^128`, under `hC`, `hZ`,
-  `hβ : 4·2^128·(2·itemBound) ≤ 3p³`, `hγ : 4·2^128·(2·itemBound·lenBound) ≤ 3p³`
-  and `hpin : 4·2^128·(B.shards·circuits·10·2^maxLogDegree) ≤ 3p³`. The PCS
+  `hβ : 4·2^128·(2·rowItemBound) ≤ 3p³`,
+  `hγ : 4·2^128·(2·rowItemBound·lenBound) ≤ 3p³` and
+  `hpin : 4·2^128·(10·rows) ≤ 3p³`. The PCS
   hypothesis is discharged by `rbrSound_pcsTensor_johnson_v6_569_1024_full` at
   `starkShapePinned` (`rbrSound_pcsTensorP_v6_569`): the pinned verifier
   checks `tensorCapOk` on the pinned claims, which `SupportedP` carries.
   `_digest32`: `≤ N'/2^128` for `6N' ≤ 2^128` with the 32-byte digest.
   `_checked`, `_digest32_checked`: the hypotheses on the system and the bounds
-  replaced by `System.admissible`, `Admissible.numericOk` at `L = 5` (its
-  lookup rounds carry the factor `L`, so they imply `hβ`, `hγ`),
-  `Admissible.pinningOk` and `Admissible.mainWidthOk`
+  replaced by `System.admissible`, `Admissible.pinningOk` at `L = 5` (the
+  numeric check of the pinned verifier: `hC`, `hZ`, `hpin`, `hβ`, `hγ` and
+  the bound below `p`) and `Admissible.mainWidthOk`
   (`CertiFri/Stark/Admissible.lean`, soundness in `AdmissibleSound.lean`).
+  `Admissible.numericOk`, whose lookup rounds carry the factor `L` and the
+  worst-case `itemBound`, is the check of the verifier without pinning only.
 * **`soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced`**
   and **`_ultraCompact400KBZk`** (variable arity, folding by up to `8`) over
   `GoldilocksExt3`, with `sys.fri = FriParams.compact400KBBalanced`
@@ -423,13 +446,13 @@ multi-arity layer without pinning differs from the binary one
   or `FriParams.ultraCompact400KBZk` (`logBlowup = 4`, `55` queries,
   `queryPowBits = 30`, `θ = 37/128`, `L = 10`), per-query error `(3/4)/2^128`,
   under `hC`, `hZ` at `L`, the unique-decoding `hβ`, `hγ` and
-  `hpin : 4·2^128·(B.shards·circuits·C(L,2)·2^maxLogDegree) ≤ 3p³`
+  `hpin : 4·2^128·(C(L,2)·rows) ≤ 3p³`
   (`C(8,2) = 28`, `C(10,2) = 45`). The PCS hypothesis is discharged by
   `rbrSound_pcsTensorMulti_{compact400KBBalanced,ultraCompact400KBZk}_full`
   (every valid schedule, every shape within the tensor cap) at the pinned shape
   (`rbrSound_pcsTensorPMulti_compact400KBBalanced`, `_ultraCompact400KBZk`).
-  Each with `_digest32`, `_checked` (`numericOk`, `pinningOk` at `L = 8` or
-  `10`) and `_digest32_checked`. The zero-knowledge profile's FRI parameters
+  Each with `_digest32`, `_checked` (`pinningOk` at `L = 8` or `10`) and
+  `_digest32_checked`. The zero-knowledge profile's FRI parameters
   are applied to the ordinary (non-hiding) proof shape; the hiding shape is
   not covered.
 * No variable-arity instance at the `v6` parameters (`logBlowup = 2`, `128`
@@ -450,7 +473,10 @@ model that case, and every circuit of a real system has main columns.
   `rbrSound_pcsTensorMulti_johnson`); none exists, pinned or not.
 * **The byte-level link** from `Profile.verifyBytesPinned` to
   `verifyBatchTensorPinned` and `verifyBatchTensorMultiArityPinned` (decoding,
-  the key's pinning flag and the seed).
+  the key's pinning flag and the seed). The coverage conjunct alone is proved:
+  `Profile.verifyBytesPinned_covered` (`P3/VerifyBytesPinnedCovered.lean`)
+  gives `BatchCoveredPinned`, size bounds and row budgets, for every batch the
+  pinned byte-level verifier accepts.
 * **Integer balance** from field balance (`balanced_int_of_balanced`) needs the
   weight bound on the messages, as for the verifier without pinning.
 * **The hiding proof shape** is not covered, as for the verifier without
@@ -460,9 +486,54 @@ model that case, and every circuit of a real system has main columns.
   domain. Pinned proofs of one shard do not need it (§9).
 
 With `L = 5` (`C(5,2) = 10`) and `|K| = p³`, `hpin` holds when
-`B.shards · circuits · 2^maxLogDegree ≤ 0.075 · p³ / 2^128 ≈ 2^60.2`; with
-`L = 8` (`C(8,2) = 28`) when it is at most `≈ 2^58.8`, with `L = 10`
-(`C(10,2) = 45`) when it is at most `≈ 2^58.1`.
+`rows ≤ 0.075 · p³ / 2^128 ≈ 2^60.26`; with `L = 8` (`C(8,2) = 28`) when it is
+at most `≈ 2^58.8`, with `L = 10` (`C(10,2) = 45`) when it is at most
+`≈ 2^58.1`. The `γ` round binds the lookups: `hγ` holds when
+`rowItemBound · lenBound ≤ 3p³ / 2^131 ≈ 2^62.585`.
+
+### The admissible row budgets of a key
+
+`Admissible.pinningOk p d L B sys` is a conjunction of integer inequalities,
+which a downstream verifier (in Rust, or in a circuit) can mirror exactly. With
+`T = 4 · 2^128` and `P = 3 · p^d` (`p = 2^64 − 2^32 + 1`, `d = 3`):
+
+    T · (L · (constraintBound − 1))            ≤ P
+    T · (L · zetaBound + cosetBound)            ≤ P
+    T · (L(L−1)/2 · rows)                       ≤ P      -- z₀
+    T · (2 · (S·C + lookupRows + M))            ≤ P      -- β
+    T · (2 · (S·C + lookupRows + M) · lenBound)  ≤ P      -- γ
+    boundsMax < p
+
+with `S`, `C`, `M` the bounds on shards, claims per shard and messages,
+`lenBound = max(len, longest lookup message of a circuit)`, and
+`L(L−1)/2` computed with integer division. The budgets enter only the `z₀`,
+`β`, `γ` lines, so the largest admissible ones are quotients:
+
+    rows       ≤ ⌊P / (T · L(L−1)/2)⌋
+    lookupRows ≤ ⌊P / (T · 2 · max(1, lenBound))⌋ − S·C − M
+
+The verifier then rejects a batch unless, over its headers (each log height
+first checked `≤ maxLogDegree`),
+
+    Σ_shards Σ_{active c} 2^{logDegree}                ≤ rows
+    Σ_shards Σ_{active c} 2^{logDegree} · lookups(c)   ≤ lookupRows
+
+(`Admissible.rowBudgetOk`. Lean computes the sums exactly; a mirror in
+fixed-width integers must saturate or reject on overflow, which the
+per-term bound `2^maxLogDegree · lookups(c)` makes easy to rule out with
+128-bit accumulators.)
+
+For a key of `247` circuits with `3352` lookups whose longest lookup message
+has `163` field elements, at `L = 5`, `C = 1`, `M = 0`, `len ≤ 163`:
+`⌊P / (T · 2 · 163)⌋ = 42438828360792905`, so `S · (1 + lookup rows per
+shard) ≤ 42438828360792905`. A shard of all `247` circuits at `2^23` rows has
+`3352 · 2^23 = 28118614016` lookup rows, so the `γ` round admits
+`⌊42438828360792905 / 28118614017⌋ = 1509278` such shards per batch
+(`rows`: `1509278 · 247 · 2^23 ≈ 2^51.5`, far below
+`⌊P / (T · 10)⌋ = 1383505804561848730 ≈ 2^60.26`). The bound that charges every
+pair at `2^maxLogDegree = 2^30` and multiplies the lookup rounds by `L`
+(`Admissible.numericOk`) admits `2358` shards. These numbers are checked in
+`CertiFriTest/Stark/V6Bytes.lean`.
 
 ## 8. Design C: the executable protocol
 
@@ -710,29 +781,29 @@ format and its theorems apply as they are.
 
 The round errors of a pinned proof of one shard, against `2^63.585` points:
 
-* `z₀`: `circuits · C(L,2) · 2^k` points (`Admissible.pinningOk` at one shard,
-  `Admissible.pinningOk_of_shards_eq_one`): `circuits · 2^k ≤ 2^60.263` at
-  `L = 5`, `2^58.778` at `L = 8`, `2^58.093` at `L = 10`. The key format allows
-  at most `65535 < 2^16` circuits, so with `k ≤ 32` (as `Admissible.openingOk`
-  requires) `circuits · 2^k < 2^48`: the check holds for every such key.
-* `β`, `γ`: `2 · itemBound` and `2 · itemBound · lenBound` points, with no
-  factor `L`; `Admissible.numericOk` bounds them multiplied by `L`
-  (`itemBound · lenBound ≤ 2^60.263`, `2^59.585`, `2^59.263`), which the
-  theorems need only without the factor (`≤ 2^62.585`).
+* `z₀`: `C(L,2) · rows` points (`Admissible.pinningOk`), `rows` the row
+  budget, which for one shard bounds the sum of the trace heights of its active
+  circuits: `rows ≤ 2^60.263` at `L = 5`, `2^58.778` at `L = 8`, `2^58.093` at
+  `L = 10`. The key format allows at most `65535 < 2^16` circuits, so with
+  `k ≤ 32` (as `Admissible.openingOk` requires) a shard has fewer than `2^48`
+  rows: a budget covering every shard of every such key passes the check.
+* `β`, `γ`: `2 · rowItemBound` and `2 · rowItemBound · lenBound` points, with
+  no factor `L` (`rowItemBound · lenBound ≤ 2^62.585`).
 * `α`, `ζ`, the opening rounds: as without pinning.
 
-A batch of several shards pays `B.shards` times the `z₀` round:
-`B.shards · circuits · 2^k ≤ 2^60.263` at `L = 5`.
+A batch of several shards pays for the rows of all its shards, as its headers
+state them, not for `B.shards` shards at the largest height (§7, "The
+admissible row budgets of a key").
 
 ### Who runs the checks
 
-`Admissible.pinningOk` is exactly the hypothesis `hpin` of the pinned
-theorems; with `numericOk`, `mainWidthOk` and `System.admissible` it is a
-check on a key and a profile (the bounds `B`, including the largest number of
-shards the verifier admits), not on a proof. Neither `Profile.verifyBytesPinned`
-nor multi-stark runs it. Whoever accepts a key for a profile must run these
-checks once, with the profile's bounds, before relying on the theorems; the
-byte-level verifier then enforces the bounds on each proof
-(`Admissible.batchCoveredOk`). For a profile of one shard the pinning check
-holds for every key with `maxLogDegree ≤ 32` (above); for batches it bounds
-`B.shards · circuits · 2^maxLogDegree`.
+`Admissible.pinningOk` is exactly the numeric hypotheses `hC`, `hZ`, `hpin`,
+`hβ`, `hγ` and `BoundsLE` of the pinned theorems; with `mainWidthOk` and
+`System.admissible` it is a check on a key and a profile (the bounds `B`,
+including the largest number of shards and the row budgets the verifier
+admits), not on a proof. Neither `Profile.verifyBytesPinned` nor multi-stark
+runs it. Whoever accepts a key for a profile must run these checks once, with
+the profile's bounds, before relying on the theorems; the byte-level verifier
+then enforces the bounds and the row budgets on the headers of each proof
+(`Admissible.batchCoveredOk`, `Admissible.rowBudgetOk`;
+`Profile.verifyBytesPinned_covered`).

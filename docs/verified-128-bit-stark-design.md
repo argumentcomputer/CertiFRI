@@ -235,7 +235,9 @@ What is proved (`Exec/Stark/JohnsonPinning.lean`, pins in
 - The pinning lemma `fractionLE_pinFails` (`C(L,2) · d / |K|` for a set of at
   most `L` tuples of degree at most `d`), its stage-1 ball form
   `fractionLE_pinFail1`, and the additive union over all pairs of a batch
-  `fractionLE_pinFailBatch` (`B.shards · circuits · C(L,2) · 2^maxLogDegree / |K|`).
+  `fractionLE_pinFailBatch` (`C(L,2) · rows / |K|`, `rows` the row budget: the
+  trace heights `2^k` of the pairs (shard, active circuit), read off the
+  headers, sum to at most `rows`, `RowBudgetOk`).
 - The three rounds of the variant as a state function, `PinnedDoomed`, with
   errors as above for `z₀` and the unique-decoding lookup errors for `β` and
   `γ` (`fractionLE_pinnedDoomed_{zero,one,two}`, `_bounds`), for every choice
@@ -281,12 +283,15 @@ proof with the arity as a parameter (`Exec/Stark/StatePinned.lean`,
   `verifyBatchPinned multiArity` (`verifyBatchTensorPinned`, binary;
   `verifyBatchTensorMultiArityPinned`, variable arity) with pruned paths over
   the incremental sponge, any number of circuits and shards, the probability
-  of acceptance within the bounds while no choice of one Johnson-ball tuple per
+  of acceptance within the bounds and the row budgets (`BatchCoveredPinned`,
+  which the pinned byte-level verifier checks on the decoded headers:
+  `Profile.verifyBytesPinned_covered`) while no choice of one Johnson-ball tuple per
   pair, satisfying every constraint and taking at `z₀` the values the verifier
   absorbed, has balanced messages over the whole batch is at most
   `N'·εmax + 3N'²/(2|D|)`, for `εmax` above the round errors `roundErrP`
-  (`z₀`: `B.shards · circuits · C(L,2) · 2^maxLogDegree/|K|`; `β`, `γ`: the
-  unique-decoding lookup errors; `α`, `ζ`: as in the Johnson theorem; opening
+  (`z₀`: `C(L,2) · rows/|K|`; `β`, `γ`: the unique-decoding lookup errors
+  `2 · rowItemBound/|K|`, `2 · rowItemBound · lenBound/|K|`, with
+  `rowItemBound = shards · claims + lookupRows + messages`; `α`, `ζ`: as in the Johnson theorem; opening
   rounds: an `RbrSound` bound at `starkShapePinned`, binary, or multi-arity
   with the schedule `scheduleOfShape` of the pinned shape and
   `0 < maxLogArity`: `PinnedPcsRbr multiArity`). Per arity:
@@ -295,11 +300,11 @@ proof with the arity as a parameter (`Exec/Stark/StatePinned.lean`,
 - `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569` (binary) over
   `GoldilocksExt3` (`logBlowup = 2`, `128 ≤ numQueries`, `queryPowBits = 20`,
   `θ = 569/1024`, `L = 5`), per-query error `(3/4)/2^128`, under `hC`, `hZ`,
-  the unique-decoding `hβ`, `hγ` and the pinning bound
-  `4·2^128·(B.shards·circuits·10·2^maxLogDegree) ≤ 3p³`; its 32-byte-digest
-  form `_digest32` (`≤ N'/2^128` for `6N' ≤ 2^128`) and the `Bool`-check
-  forms `_checked`, `_digest32_checked` (`System.admissible`,
-  `Admissible.numericOk`, `Admissible.pinningOk`, `Admissible.mainWidthOk`).
+  the unique-decoding `hβ`, `hγ` under the row budget `lookupRows` and the
+  pinning bound `4·2^128·(10·rows) ≤ 3p³`; its 32-byte-digest form
+  `_digest32` (`≤ N'/2^128` for `6N' ≤ 2^128`) and the `Bool`-check forms
+  `_checked`, `_digest32_checked` (`System.admissible`, `Admissible.pinningOk`,
+  `Admissible.mainWidthOk`).
 - `soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced`
   (`θ = 77/256`, `L = 8`, pinning bound with `C(8,2) = 28`) and
   `_ultraCompact400KBZk` (`θ = 37/128`, `L = 10`, `C(10,2) = 45`), variable
@@ -311,7 +316,7 @@ proof with the arity as a parameter (`Exec/Stark/StatePinned.lean`,
 
 Not proved: a variable-arity pinned instance at the `v6` parameters (no
 multi-arity Johnson PCS bound exists at `logBlowup = 2`, `θ = 569/1024`); the
-byte-level link from `Profile.verifyBytesPinned`; integer balance (weight
+byte-level link from `Profile.verifyBytesPinned` beyond coverage; integer balance (weight
 bound, as without pinning); the hiding proof shape. For
 the unchanged protocol `Exec/Stark/JohnsonPinning.lean` proves the `L ^ P` union bound over
 selections (`fractionLE_selBetaFail`, `fractionLE_selGammaFail`,
@@ -340,6 +345,20 @@ claims, messages, lengths) and a query budget `N` with `BoundsLE sys B N`.
 The lookup rounds' errors are `2 · itemBound sys B / |K|` and
 `2 · itemBound sys B · lenBound sys B / |K|`, so `B` enters the error
 directly. A check on the key alone cannot discharge these.
+
+`itemBound` charges every shard every circuit at the largest supported height
+`2^maxLogDegree`. The pinned verifier instead reads two row budgets of the
+bounds, `rows` and `lookupRows`, and rejects a batch whose headers exceed them
+(`Admissible.rowBudgetOk`: the sum over shards and active circuits of
+`2^logDegree`, and of `2^logDegree · lookups(circuit)`). Its rounds cost
+`C(L,2) · rows / |K|` (`z₀`), `2 · rowItemBound / |K|` and
+`2 · rowItemBound · lenBound / |K|` (`β`, `γ`), with
+`rowItemBound = shards · claims + lookupRows + messages`: constants of the
+profile, as the uniform round error of the sponge bound needs, since the
+state function is vacuous for preambles outside the budgets. The integer
+inequalities a key must satisfy, and the largest budgets they admit, are in
+`docs/multi-circuit-johnson-balance.md` §7 ("The admissible row budgets of a
+key"); `Admissible.pinningOk` is the check.
 
 Design: pin `B` per profile and check everything numeric in one function.
 
@@ -380,6 +399,14 @@ rather than silently uncovered.
 
 Downstream has runtime limits on batch rows and lookups already; `P.bounds`
 must be chosen at or above them so honest proofs still pass.
+
+Under stage-1 pinning the bounded event is
+`accepts ∧ BatchCoveredPinned sys B a ∧ bad`: coverage also includes the row
+budgets of the headers (`RowBudgetOk`), and the pinned profile verifier checks
+both before running the pinned verifier (`Profile.pinnedPreambleChecks`:
+`batchCoveredOk` and `Admissible.rowBudgetOk`; `Profile.verifyBytesPinned_covered`).
+The row budgets `P.bounds.rows` and `P.bounds.lookupRows` play the role of the
+runtime limits on batch rows and lookups above.
 
 ## G4: side conditions and integer balance
 

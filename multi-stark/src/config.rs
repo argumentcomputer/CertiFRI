@@ -6,6 +6,24 @@ use crate::traits::{ExtensionOf, Field, Pcs, Transcript};
 /// The base (trace) field of a configuration's PCS.
 pub type Val<SC> = <<SC as ProofConfig>::Pcs as Pcs>::F;
 
+/// Row budgets of a batch under stage-1 pinning
+/// ([`ProofConfig::batch_row_budget`]), sums over the pairs (shard, active
+/// circuit) of the batch preamble's headers.
+///
+/// The soundness bound of the pinned batch verifier charges the round of the
+/// pinning point `z₀` for the trace heights of the pairs, and the lookup
+/// rounds for the lookup messages the traces send. A verifier that rejects
+/// batches above these budgets can take the budgets, not the largest
+/// supported trace height times the number of shards and circuits, as the
+/// sizes those rounds are bounded by (CertiFRI's `Admissible.rowBudgetOk`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchRowBudget {
+    /// Bound on `Σ 2^log_degree` over the pairs.
+    pub rows: u128,
+    /// Bound on `Σ 2^log_degree · num_lookups(circuit)` over the pairs.
+    pub lookup_rows: u128,
+}
+
 /// The evaluation domain type of a configuration's PCS.
 pub type Domain<SC> = <<SC as ProofConfig>::Pcs as Pcs>::Domain;
 
@@ -219,6 +237,14 @@ pub trait ProofConfig {
     /// setting never verifies under the other. Single proofs are unaffected.
     fn stage_1_pinning(&self) -> bool {
         false
+    }
+
+    /// Row budgets the batch verifier enforces on the preamble's headers under
+    /// stage-1 pinning, before any challenge is drawn. `None` admits every
+    /// batch. A verifier-side limit only: the prover, the transcript and the
+    /// proof bytes do not depend on it.
+    fn batch_row_budget(&self) -> Option<BatchRowBudget> {
+        None
     }
 
     /// Largest log2 domain for computing the unsliced quotient.

@@ -5,7 +5,7 @@
 //! [`crate::prover`] and [`crate::verifier`]; this module only provides a
 //! concrete, batteries-included instantiation.
 
-use crate::config::{ProofConfig, ProtocolVersion, TranscriptMode};
+use crate::config::{BatchRowBudget, ProofConfig, ProtocolVersion, TranscriptMode};
 use p3_blake3::Blake3;
 use p3_challenger::{
     CanFinalizeDigest, CanObserve, CanSample, CanSampleBits, CanSampleUniformBits, FieldChallenger,
@@ -2862,6 +2862,7 @@ where
     fri_parameters: FriParameters,
     fri_batching: FriBatching,
     stage_1_pinning: bool,
+    batch_row_budget: Option<BatchRowBudget>,
 }
 
 /// The `v6` challenger seed: the tag `multi-stark/v6`, then as little-endian
@@ -3026,6 +3027,7 @@ where
             fri_parameters,
             fri_batching,
             stage_1_pinning: false,
+            batch_row_budget: None,
         }
     }
 
@@ -3040,6 +3042,14 @@ where
             self.fri_batching,
             enabled,
         );
+        self
+    }
+
+    /// Sets the row budgets the batch verifier enforces under stage-1 pinning
+    /// ([`ProofConfig::batch_row_budget`]); `None` admits every batch. The
+    /// challenger seed, the prover and the proof bytes do not depend on it.
+    pub fn with_batch_row_budget(mut self, budget: Option<BatchRowBudget>) -> Self {
+        self.batch_row_budget = budget;
         self
     }
 
@@ -3074,7 +3084,8 @@ where
             fri_batching,
             device,
         )
-        .with_stage_1_pinning(self.stage_1_pinning);
+        .with_stage_1_pinning(self.stage_1_pinning)
+        .with_batch_row_budget(self.batch_row_budget);
         match spill {
             Some(dir) => cfg.with_disk_spill(dir),
             None => cfg.without_disk_spill(),
@@ -3121,6 +3132,10 @@ where
 
     fn stage_1_pinning(&self) -> bool {
         self.stage_1_pinning
+    }
+
+    fn batch_row_budget(&self) -> Option<BatchRowBudget> {
+        self.batch_row_budget
     }
 
     fn initialise_challenger(&self) -> Self::Challenger {

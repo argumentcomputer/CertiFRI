@@ -86,7 +86,15 @@
 //! supplied again, which the opening checks against the commitment it
 //! evaluates at `z₀` ([`System::batch_pins`], [`ProveError`]).
 //!
+//! Under pinning the verifier optionally rejects a batch whose headers exceed
+//! a row budget ([`ProofConfig::batch_row_budget`]): the sum over shards and
+//! active circuits of `2^log_degree`, and of `2^log_degree · num_lookups`.
+//! The `z₀` round of the soundness bound grows with the first sum and the
+//! lookup rounds with the second, so a budget bounds them by what the headers
+//! state instead of by the largest supported trace height.
+//!
 //! [`ProofConfig::stage_1_pinning`]: crate::config::ProofConfig::stage_1_pinning
+//! [`ProofConfig::batch_row_budget`]: crate::config::ProofConfig::batch_row_budget
 //!
 //! # What is and is not checked here
 //!
@@ -771,6 +779,36 @@ impl<SC: StarkGenericConfig> System<SC> {
                 shard = idx,
                 max_log_lde_height,
                 "batch preamble header stage-1 commitment cap root count mismatch"
+            );
+        }
+        if self.config.stage_1_pinning()
+            && let Some(budget) = self.config.batch_row_budget()
+        {
+            // Every log degree is at most `max_log_degree` (< usize::BITS) by
+            // the checks above; the sums saturate instead of wrapping.
+            let mut rows: u128 = 0;
+            let mut lookup_rows: u128 = 0;
+            for header in &preamble.headers {
+                let active = header
+                    .active
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ci, &is_active)| is_active.then_some(ci));
+                for (ci, &log_degree) in active.zip(&header.log_degrees) {
+                    let height = 1u128 << log_degree;
+                    let lookups = self.circuits[ci].num_lookups as u128;
+                    rows = rows.saturating_add(height);
+                    lookup_rows = lookup_rows.saturating_add(height.saturating_mul(lookups));
+                }
+            }
+            ensure!(
+                rows <= budget.rows && lookup_rows <= budget.lookup_rows,
+                VerificationError::BatchShapeMismatch;
+                rows,
+                lookup_rows,
+                rows_budget = budget.rows,
+                lookup_rows_budget = budget.lookup_rows,
+                "batch preamble exceeds the row budget"
             );
         }
         Ok(())
@@ -2167,6 +2205,47 @@ mod tests {
                 regenerated.to_bytes().unwrap(),
                 retained.to_bytes().unwrap()
             );
+        }
+
+        #[test]
+        fn row_budget_bounds_the_headers() {
+            use crate::config::BatchRowBudget;
+            let (mut system, batch) = batch();
+            let mut rows = 0u128;
+            let mut lookup_rows = 0u128;
+            for header in &batch.preamble.headers {
+                let active = header
+                    .active
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ci, &is_active)| is_active.then_some(ci));
+                for (ci, &log_degree) in active.zip(&header.log_degrees) {
+                    rows += 1u128 << log_degree;
+                    lookup_rows += (1u128 << log_degree) * system.circuits[ci].num_lookups as u128;
+                }
+            }
+            assert!(rows > 0 && lookup_rows > 0);
+            let exact = BatchRowBudget { rows, lookup_rows };
+            system.config = system.config.with_batch_row_budget(Some(exact));
+            system.verify_batch(&batch).unwrap();
+            for budget in [
+                BatchRowBudget {
+                    rows: rows - 1,
+                    ..exact
+                },
+                BatchRowBudget {
+                    lookup_rows: lookup_rows - 1,
+                    ..exact
+                },
+            ] {
+                system.config = system.config.with_batch_row_budget(Some(budget));
+                assert!(matches!(
+                    system.verify_batch(&batch),
+                    Err(VerificationError::BatchShapeMismatch)
+                ));
+            }
+            system.config = system.config.with_batch_row_budget(None);
+            system.verify_batch(&batch).unwrap();
         }
 
         #[test]

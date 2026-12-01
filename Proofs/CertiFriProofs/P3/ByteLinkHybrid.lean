@@ -37,9 +37,20 @@ query placed on a digest before that digest was an answer). Each fresh answer is
 probability at most `2 · |l| / 2 ^ 256`, so a computation with at most `n` queries leaves a bad
 log with probability at most `n (n - 1) / 2 ^ 256` (`prob_transcriptBad_le`).
 
-`spongeNextCollision`: two sponge entries of a field-level log with distinct queries and the same
-next state. A computation with at most `n` field-level queries leaves one with probability at most
-`n (n - 1) / 2 ^ 257` (`prob_spongeNextCollision_le`).
+`SpongeBad s₀ l`, the bad event of a field-level log: two entries with distinct queries introduce
+the same digest (the next state of a sponge entry, the answer of a Merkle entry), or an entry
+introduces the initial sponge state `s₀`. A computation with at most `n` field-level queries
+leaves a bad log with probability at most `n (n + 1) / (2 · |D|)` (`prob_spongeBad_le`).
+
+## The links
+
+`TranscriptSimulation` and `TranscriptSimulationMultiArity` say that a transcript simulator exists
+for the binary and the multi-arity byte-level verifier of batches, against the ideal verifier,
+with `IdealBad = SpongeBad s₀`. They give `ByteLinkObligation` and
+`ByteLinkObligationMultiArity` with `Q' = hybridQueries c N` (`c · (Q + N)`) and
+`ε = hybridLoss c N` (`(Q + N)(Q + N - 1) / 2 ^ 256 + M (M + 1) / 2 ^ 257`, `M = c · (Q + N)`),
+`N = byteBatchQueries q S` (`byteLinkObligation_of_simulation`,
+`byteLinkObligationMultiArity_of_simulation`).
 
 ## The bound
 
@@ -132,28 +143,34 @@ theorem prob_transcriptBad_le {α : Type} {c : OracleComp ByteAns α} {n : ℕ}
     (fun l x _ => fractionLE_transcriptBadEntry l x) hc).trans (le_of_eq ?_)
   exact sum_range_two_mul n
 
-/-! ## Collisions of sponge states -/
+/-! ## The bad event of a field-level log -/
 
 section Sponge
 
 variable {Msg : Type} {Chal : ℕ → Type} {T D : Type}
 
-/-- The next sponge state of a sponge entry; nothing for a Merkle entry. -/
-def spongeNextObs : (x : SpongeQuery Msg D (HashQuery T D)) → SpongeMerkleAnswer Msg Chal T D x →
-    Option D
+/-- The digest an entry of the log of a sponge oracle introduces: the next state of a sponge
+entry, the answer of a Merkle entry. -/
+def spongeDigestObs : (x : SpongeQuery Msg D (HashQuery T D)) →
+    SpongeMerkleAnswer Msg Chal T D x → Option D
   | .chal _ _ _, y => some y.1
-  | .other _, _ => none
+  | .other _, y => some y
 
-/-- **A collision of sponge states**: two sponge entries with distinct queries and the same next
-state. -/
-def spongeNextCollision (l : Log (SpongeMerkleAnswer Msg Chal T D)) : Prop :=
-  LogCollision spongeNextObs l
+/-- A fresh answer `y` to `x` is bad with respect to the log `l`: its digest is that of an entry
+of `l` with another query, or the initial sponge state `s₀`. -/
+def SpongeBadEntry (s₀ : D) (l : Log (SpongeMerkleAnswer Msg Chal T D))
+    (x : SpongeQuery Msg D (HashQuery T D)) (y : SpongeMerkleAnswer Msg Chal T D x) : Prop :=
+  HitsDigest spongeDigestObs l x y ∨ spongeDigestObs x y = some s₀
 
-variable [Fintype D] [Nonempty D] [∀ i, Fintype (Chal i)] [∀ i, Nonempty (Chal i)]
+/-- **The bad event of a field-level log**: two entries with distinct queries introduce the same
+digest, or an entry introduces the initial sponge state `s₀`. -/
+def SpongeBad (s₀ : D) (l : Log (SpongeMerkleAnswer Msg Chal T D)) : Prop :=
+  HasBad (SpongeBadEntry s₀) l
 
-omit [∀ i, Nonempty (Chal i)] in
-theorem fractionLE_spongeNextObs (x : SpongeQuery Msg D (HashQuery T D)) (z : D) :
-    FractionLE (fun y : SpongeMerkleAnswer Msg Chal T D x => spongeNextObs x y = some z)
+variable [Fintype D] [Nonempty D] [∀ i, Fintype (Chal i)]
+
+theorem fractionLE_spongeDigestObs (x : SpongeQuery Msg D (HashQuery T D)) (z : D) :
+    FractionLE (fun y : SpongeMerkleAnswer Msg Chal T D x => spongeDigestObs x y = some z)
       (1 / Fintype.card D) := by
   classical
   cases x with
@@ -169,17 +186,36 @@ theorem fractionLE_spongeNextObs (x : SpongeQuery Msg D (HashQuery T D)) (z : D)
     have hD : (Fintype.card D : ℝ) ≠ 0 := Nat.cast_ne_zero.mpr Fintype.card_ne_zero
     rw [← mul_assoc, one_div_mul_cancel hD, one_mul]
   | other q =>
-    exact (FractionLE.false.mono_left fun y hy => by simp [spongeNextObs] at hy).mono_right
-      (by positivity)
+    change FractionLE (fun y : D => some y = some z) (1 / Fintype.card D)
+    exact (FractionLE.eq z).mono_left fun y h => Option.some.inj h
 
-variable [DecidableEq Msg] [DecidableEq D] [DecidableEq T]
+theorem fractionLE_spongeBadEntry (s₀ : D) (l : Log (SpongeMerkleAnswer Msg Chal T D))
+    (x : SpongeQuery Msg D (HashQuery T D)) :
+    FractionLE (SpongeBadEntry s₀ l x) (1 / Fintype.card D * ((l.length : ℝ) + 1)) := by
+  have h₁ := fractionLE_hitsDigest (obs := spongeDigestObs) (κ := 1 / Fintype.card D)
+    (by positivity) (fun x z => fractionLE_spongeDigestObs x z) l x
+  exact (h₁.or (fractionLE_spongeDigestObs x s₀)).mono_right (le_of_eq (by ring))
 
-/-- **Collisions of sponge states.** A computation with at most `n` queries to a sponge oracle
-leaves a collision of sponge states with probability at most `n (n - 1) / (2 · |D|)`. -/
-theorem prob_spongeNextCollision_le {α : Type} {c : OracleComp (SpongeMerkleAnswer Msg Chal T D) α}
-    {n : ℕ} (hc : c.QueryBound n) :
-    prob (fun _ l => spongeNextCollision l) c [] ≤ 1 / Fintype.card D * n * (n - 1) / 2 :=
-  prob_logCollision_le (obs := spongeNextObs) (by positivity) fractionLE_spongeNextObs hc
+private theorem sum_range_succ_mul (κ : ℝ) (n : ℕ) :
+    ∑ i ∈ Finset.range n, κ * ((i : ℝ) + 1) = κ * n * (n + 1) / 2 := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [Finset.sum_range_succ, ih]
+    push_cast
+    ring
+
+variable [DecidableEq Msg] [DecidableEq D] [DecidableEq T] [∀ i, Nonempty (Chal i)]
+
+/-- **The field-level log is bad with probability at most `n (n + 1) / (2 · |D|)`** after a
+computation with at most `n` queries to a sponge oracle. -/
+theorem prob_spongeBad_le (s₀ : D) {α : Type}
+    {c : OracleComp (SpongeMerkleAnswer Msg Chal T D) α} {n : ℕ} (hc : c.QueryBound n) :
+    prob (fun _ l => SpongeBad s₀ l) c [] ≤ 1 / Fintype.card D * n * (n + 1) / 2 := by
+  refine (prob_hasBad_le (ε := fun i => 1 / Fintype.card D * ((i : ℝ) + 1))
+    (fun i => by positivity) (fun l x _ => fractionLE_spongeBadEntry s₀ l x) hc).trans
+    (le_of_eq ?_)
+  exact sum_range_succ_mul _ n
 
 end Sponge
 
@@ -298,5 +334,118 @@ theorem prob_byteExperiment_le_of_simulator (S : TranscriptSimulator Y' V accept
     · exact hE (l.toFun keyedDigest) _ (hV _ fun x y hxy => Log.toFun_of_dlookup _ hxy) hEa
 
 end Simulator
+
+/-! ## The links from transcript simulators -/
+
+section Links
+
+open CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark ByteQueries GoldilocksExt3
+
+theorem outcome_bind_pure_fst {X : Type} {Y : X → Type} [DecidableEq X] {A B : Type}
+    {c : OracleComp Y B} {a : A} {l l'' : Log Y} {out : A × B}
+    (h : Outcome (c.bind fun b => .pure (a, b)) l out l'') : out.1 = a := by
+  obtain ⟨b, l₁, -, h₂⟩ := outcome_bind.mp h
+  rw [(outcome_pure.mp h₂).1]
+
+/-- The field-level queries of the simulated adversary: `c` per query of the byte-level
+experiment, which makes at most `Q + N`. -/
+def hybridQueries (c N Q : ℕ) : ℕ :=
+  c * (Q + N)
+
+/-- The loss of the transcript hybrid with 32-byte digests: a bad byte-level log, at most
+`(Q + N)(Q + N - 1) / 2 ^ 256`, and a bad field-level log after the
+`M = hybridQueries c N Q` field-level queries, at most `M (M + 1) / 2 ^ 257`. -/
+noncomputable def hybridLoss (c N Q : ℕ) : ℝ :=
+  ((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) / 2 ^ 256 +
+    1 / 2 ^ 256 * (hybridQueries c N Q : ℝ) * ((hybridQueries c N Q : ℝ) + 1) / 2
+
+theorem hybridLoss_nonneg (c N Q : ℕ) : 0 ≤ hybridLoss c N Q := by
+  unfold hybridLoss
+  have h₁ : ∀ n : ℕ, 0 ≤ (n : ℝ) * ((n : ℝ) - 1) := fun n => by
+    rcases n with _ | n
+    · simp
+    · push_cast
+      nlinarith
+  exact add_nonneg (div_nonneg (h₁ _) (by positivity)) (by positivity)
+
+variable {fslots slots width : ℕ}
+
+/-- The field-level oracle over `GoldilocksExt3` with 32-byte digests. -/
+abbrev IdealAns (fslots slots width : ℕ) :=
+  STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width
+
+theorem prob_spongeBad_le_digest32 (s₀ : Digest) {β : Type}
+    (comp : OracleComp (IdealAns fslots slots width) β) (n : ℕ) (hc : comp.QueryBound n) :
+    prob (fun _ l => SpongeBad s₀ l) comp [] ≤ 1 / 2 ^ 256 * (n : ℝ) * (n + 1) / 2 := by
+  have h := prob_spongeBad_le s₀ hc
+  rwa [card_digest, Nat.cast_pow, Nat.cast_ofNat] at h
+
+/-- The transcript hybrid at 32-byte digests, with the loss `hybridLoss`. -/
+theorem prob_byteExperiment_le_hybridLoss {Att : Type} {s₀ : Digest}
+    {V : (DomainSep.KeyedInput → Digest) → Att → Bool}
+    {accepts : (∀ x, IdealAns fslots slots width x) → Att → Bool} {c : ℕ}
+    (S : TranscriptSimulator (IdealAns fslots slots width) V accepts (SpongeBad s₀) c)
+    {verifyM : Att → OracleComp ByteAns Bool} {N : ℕ} (hv : ComputesByteVerifier V N verifyM)
+    {A : Type} (adv : OracleComp ByteAns A) {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → Att) (E E' : Att → Prop) (hE : ∀ G a, V G a = true → E a → E' a)
+    (cont : A → OracleComp (IdealAns fslots slots width) (A × Bool))
+    (hcont : ∀ a l out l'', Outcome (cont a) l out l'' → out.1 = a) :
+    prob (fun out _ => out.2 = true ∧ E (attempt out.1)) (byteExperiment verifyM adv attempt) [] ≤
+      prob (fun out l => (∃ f : ∀ x, IdealAns fslots slots width x,
+            (∀ x y, l.dlookup x = some y → f x = y) ∧ accepts f (attempt out.1) = true) ∧
+            E' (attempt out.1))
+          ((S.adversary verifyM adv attempt).bind cont) [] + hybridLoss c N Q :=
+  prob_byteExperiment_le_of_simulator S (δ := fun n => 1 / 2 ^ 256 * (n : ℝ) * (n + 1) / 2)
+    (fun comp n hc => prob_spongeBad_le_digest32 s₀ comp n hc) hv adv hadv attempt E E' hE
+    cont hcont
+
+variable (sep : DomainSep) (init : ChallengerState) (s₀ : Digest) (sys : System Goldilocks Digest)
+  (B : Bounds) (fslots slots width : ℕ) (c : ℕ)
+
+/-- **The transcript simulator of the binary byte-level verifier**: a `TranscriptSimulator` for
+`verifyBatchBoundedOf` and `batchTensorPrunedSpongeAccepts`, with at most `c` field-level
+queries per byte-level query. -/
+def TranscriptSimulation : Prop :=
+  Nonempty (TranscriptSimulator (IdealAns fslots slots width)
+    (fun G a => verifyBatchBoundedOf B.shards sep G init sys a)
+    (fun f a => batchTensorPrunedSpongeAccepts s₀ starkModel sys f a) (SpongeBad s₀) c)
+
+/-- **The transcript simulator of the multi-arity byte-level verifier.** -/
+def TranscriptSimulationMultiArity : Prop :=
+  Nonempty (TranscriptSimulator (IdealAns fslots slots width)
+    (fun G a => verifyBatchMultiArityBoundedOf B.shards sep G init sys a)
+    (fun f a => batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a)
+    (SpongeBad s₀) c)
+
+variable {sep init s₀ sys B fslots slots width c}
+
+/-- **`ByteLinkObligation` from a transcript simulator**, with
+`Q' = hybridQueries c N` and `ε = hybridLoss c N` for `N = byteBatchQueries q S`. -/
+theorem byteLinkObligation_of_simulation
+    (h : TranscriptSimulation sep init s₀ sys B fslots slots width c) :
+    ByteLinkObligation sep init s₀ sys B fslots slots width
+      (hybridQueries c (byteBatchQueries sys.fri.numQueries B.shards))
+      (hybridLoss c (byteBatchQueries sys.fri.numQueries B.shards)) := by
+  obtain ⟨S⟩ := h
+  obtain ⟨verifyM, hv⟩ := exists_computesVerifyBatchBounded B.shards sep init sys
+  refine ⟨verifyM, hv, fun A adv Q hadv attempt E =>
+    ⟨S.adversary verifyM adv attempt, S.queryBound_adversary hv.queryBound hadv attempt, ?_⟩⟩
+  exact prob_byteExperiment_le_hybridLoss S hv adv hadv attempt E E (fun _ _ _ h => h) _
+    fun _ _ _ _ h => outcome_bind_pure_fst h
+
+/-- **`ByteLinkObligationMultiArity` from a transcript simulator.** -/
+theorem byteLinkObligationMultiArity_of_simulation (hcap : 0 < sys.fri.maxLogArity)
+    (h : TranscriptSimulationMultiArity sep init s₀ sys B fslots slots width c) :
+    ByteLinkObligationMultiArity sep init s₀ sys hcap B fslots slots width
+      (hybridQueries c (byteBatchQueries sys.fri.numQueries B.shards))
+      (hybridLoss c (byteBatchQueries sys.fri.numQueries B.shards)) := by
+  obtain ⟨S⟩ := h
+  obtain ⟨verifyM, hv⟩ := exists_computesVerifyBatchMultiArityBounded B.shards sep init sys
+  refine ⟨verifyM, hv, fun A adv Q hadv attempt E =>
+    ⟨S.adversary verifyM adv attempt, S.queryBound_adversary hv.queryBound hadv attempt, ?_⟩⟩
+  exact prob_byteExperiment_le_hybridLoss S hv adv hadv attempt E E (fun _ _ _ h => h) _
+    fun _ _ _ _ h => outcome_bind_pure_fst h
+
+end Links
 
 end CertiFri.P3.ByteLinkHybrid

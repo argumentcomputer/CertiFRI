@@ -208,4 +208,12 @@ import CertiFriProofs.Audit128.ByteLinkPinned
 import CertiFriProofs.Audit128.ByteLinkHybrid
 import CertiFriProofs.Theory.Oracle.Relabel
 import CertiFriProofs.Theory.Oracle.Simulate
+import CertiFriProofs.Theory.Oracle.Split
+import CertiFriProofs.P3.IdealCoords
+import CertiFriProofs.P3.DigestWords
+import CertiFriProofs.P3.TranscriptSim
+import CertiFriProofs.P3.SimMerkle
+import CertiFriProofs.P3.ChainCoupling
+import CertiFriProofs.P3.PinnedSim
+import CertiFriProofs.Audit128.TranscriptSim
 import CertiFriProofs.Audit128.FlatHasher

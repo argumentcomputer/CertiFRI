@@ -319,14 +319,23 @@ impl<SC: ProofConfig> System<SC> {
 
     /// Builds the system from per-circuit inputs.
     ///
+    /// When the `MULTI_STARK_PREPROC_CACHE_DIR` environment variable is set to
+    /// a non-empty directory path and `SC` is a supported Goldilocks
+    /// configuration, compiled circuits and preprocessed commitments are loaded
+    /// from or persisted to that cache automatically.
+    ///
     /// # Panics
     /// Panics if a circuit fails to compile, or if its constraint degree
     /// exceeds what the PCS can serve (`max_quotient_degree`).
     pub fn new(
         config: SC,
         inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
-    ) -> (Self, ProverKey<SC>) {
-        Self::new_inner(config, inputs, true)
+    ) -> (Self, ProverKey<SC>)
+    where
+        SC: 'static,
+        PcsData<SC>: 'static,
+    {
+        Self::new_with_optional_env_cache(config, inputs, true)
     }
 
     /// Commit preprocessing without retaining its evaluation matrices in the
@@ -338,11 +347,40 @@ impl<SC: ProofConfig> System<SC> {
     /// lazy lookup evaluation ([`SystemWitness::from_stage_1_lazy`],
     /// [`crate::witness::PreparedWitness::from_stage_1_lazy`],
     /// [`Self::prove_stage_1_streaming`]) and `prove_committed`.
+    ///
+    /// When the `MULTI_STARK_PREPROC_CACHE_DIR` environment variable is set to
+    /// a non-empty directory path and `SC` is a supported Goldilocks
+    /// configuration, compiled circuits and preprocessed commitments are loaded
+    /// from or persisted to that cache automatically.
     pub fn new_without_preprocessed(
         config: SC,
         inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
-    ) -> (Self, ProverKey<SC>) {
-        Self::new_inner(config, inputs, false)
+    ) -> (Self, ProverKey<SC>)
+    where
+        SC: 'static,
+        PcsData<SC>: 'static,
+    {
+        Self::new_with_optional_env_cache(config, inputs, false)
+    }
+
+    fn new_with_optional_env_cache(
+        config: SC,
+        inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
+        retain_preprocessed: bool,
+    ) -> (Self, ProverKey<SC>)
+    where
+        SC: 'static,
+        PcsData<SC>: 'static,
+    {
+        if let Some(cache) = crate::cache::ProverKeyCache::from_env() {
+            match crate::cache::try_build_any_config(&cache, config, inputs, retain_preprocessed) {
+                Ok(pair) => return pair,
+                Err((config, inputs)) => {
+                    return Self::new_inner(config, inputs, retain_preprocessed);
+                }
+            }
+        }
+        Self::new_inner(config, inputs, retain_preprocessed)
     }
 
     fn new_inner(
@@ -350,107 +388,25 @@ impl<SC: ProofConfig> System<SC> {
         inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
         retain_preprocessed: bool,
     ) -> (Self, ProverKey<SC>) {
+        let (is_zk, max_quotient_degree, min_zk_height) = validate_config_for_setup(&config);
         let pcs = config.pcs();
-        let is_zk = config.is_zk();
-        if is_zk {
-            assert!(
-                config.zk_randomizer_width() >= crate::p3_adapter::zk::ZK_RANDOMIZER_WIDTH,
-                "v6-zk requires randomizer width W_R >= {} (got {})",
-                crate::p3_adapter::zk::ZK_RANDOMIZER_WIDTH,
-                config.zk_randomizer_width()
-            );
-            assert!(
-                config.log_blowup() >= 1,
-                "v6-zk requires log_blowup >= 1 (got {})",
-                config.log_blowup()
-            );
-        }
-        let min_zk_height = if is_zk {
-            1usize << config.min_log_degree()
-        } else {
-            0
-        };
-        let max_quotient_degree = config.max_quotient_degree();
         let params = extension_params::<SC>();
-        let d = params.degree;
 
         let mut circuits = vec![];
         let mut preprocessed_indices = vec![];
         let mut next_preprocessed_index = 0usize;
 
         let mut prep_iter = inputs.into_iter().enumerate().filter_map(|(i, input)| {
-            let input = input.into();
-            let num_lookups = input.lookups.len();
-            let group_size = input.lookup_group_size.max(1);
-            assert!(
-                group_size <= crate::lookup::MAX_LOOKUP_GROUP,
-                "circuit {i}: lookup_group_size {group_size} exceeds MAX_LOOKUP_GROUP",
-            );
-            let preprocessed_width = input.preprocessed.as_ref().map_or(0, |m| m.width());
-            let preprocessed_height = input.preprocessed.as_ref().map_or(0, |m| m.height());
-            let s2_width = stage2_width(num_lookups, group_size, d);
-            let n_publics = num_publics(d);
-
-            // The logUp constraints are NOT compiled into the graph: the
-            // prover and verifier evaluate them directly (see
-            // `lookup::logup_constraint_values`), folded after the user
-            // roots in the canonical protocol order. The graph carries only
-            // the user constraints and the lookup-expression prefix.
-            let spec = CircuitSpec {
-                main_width: input.main_width,
-                preprocessed_width,
-                stage2_width: s2_width,
-                num_publics: n_publics,
-                constraints: input.constraints,
-                ext_constraints: input.ext_constraints,
-                lookups: input.lookups,
-            };
-            let graph = compile(&spec, &params)
-                .unwrap_or_else(|e| panic!("circuit {i}: constraint compilation failed: {e:?}"));
-
-            let constraint_count =
-                graph.zeros.len() + logup_constraint_count(num_lookups, group_size, d);
-            let max_constraint_degree = (graph
-                .max_constraint_degree
-                .max(logup_max_degree(&graph, group_size)))
-                as usize;
-            let mut circuit = Circuit {
-                graph,
-                main_width: input.main_width,
-                preprocessed: input.preprocessed,
-                preprocessed_width,
-                preprocessed_height,
-                num_lookups,
-                stage_2_width: s2_width,
-                num_publics: n_publics,
-                lookup_group_size: group_size,
-                constraint_count,
-                max_constraint_degree,
-            };
-            // The prover obtains trace evaluations on the quotient domain
-            // from the PCS, which can only serve domains up to
-            // `max_quotient_degree` times the committed trace domain (the
-            // blowup factor for FRI). Beyond that, proving would silently
-            // produce invalid proofs, so reject the circuit upfront.
-            let required_quotient_degree = circuit.quotient_degree_for(is_zk);
-            assert!(
-                required_quotient_degree <= max_quotient_degree,
-                "circuit {i}: constraint degree {} needs quotient degree {}, but the PCS only \
-                 supports {}; increase log_blowup or lower the constraint degree",
-                circuit.max_constraint_degree(),
-                required_quotient_degree,
+            let (mut circuit, preprocessed) = compile_circuit_input(
+                i,
+                input.into(),
+                &params,
+                is_zk,
                 max_quotient_degree,
+                min_zk_height,
             );
-            if is_zk && circuit.preprocessed_height > 0 {
-                assert!(
-                    circuit.preprocessed_height >= min_zk_height,
-                    "circuit {i}: preprocessed trace height {} is below v6-zk minimum height {}",
-                    circuit.preprocessed_height,
-                    min_zk_height,
-                );
-            }
 
-            let item = if let Some(preprocessed) = circuit.preprocessed.take() {
+            let item = if let Some(preprocessed) = preprocessed {
                 preprocessed_indices.push(Some(next_preprocessed_index));
                 next_preprocessed_index += 1;
                 let domain = pcs.natural_domain_for_degree(preprocessed.height());
@@ -476,12 +432,61 @@ impl<SC: ProofConfig> System<SC> {
         // Ensure all inputs are drained even if a custom backend stopped early.
         for _ in prep_iter {}
 
-        let vk_domain = match config.protocol_version() {
-            ProtocolVersion::V6Zk => Blake3Domain::ZkVerifyingKey,
-            ProtocolVersion::V5 | ProtocolVersion::V6 => Blake3Domain::VerifyingKey,
+        let vk_digest = compute_vk_digest_with_domain::<Val<SC>, SC::Challenge>(
+            &circuits,
+            vk_domain_for(config.protocol_version()),
+        );
+        let system = Self {
+            config,
+            circuits,
+            preprocessed_commit,
+            preprocessed_indices,
+            vk_digest,
         };
-        let vk_digest =
-            compute_vk_digest_with_domain::<Val<SC>, SC::Challenge>(&circuits, vk_domain);
+        (system, ProverKey { preprocessed_data })
+    }
+
+    pub(crate) fn finish_compiled(
+        config: SC,
+        mut circuits: Vec<Circuit<Val<SC>>>,
+        preprocessed_mats: Vec<Option<RowMajorMatrix<Val<SC>>>>,
+        retain_preprocessed: bool,
+    ) -> (Self, ProverKey<SC>) {
+        let pcs = config.pcs();
+        let mut preprocessed_indices = Vec::with_capacity(circuits.len());
+        let mut next_preprocessed_index = 0usize;
+
+        let mut prep_iter = circuits
+            .iter_mut()
+            .zip(preprocessed_mats)
+            .filter_map(|(circuit, preprocessed)| {
+                if let Some(preprocessed) = preprocessed {
+                    preprocessed_indices.push(Some(next_preprocessed_index));
+                    next_preprocessed_index += 1;
+                    let domain = pcs.natural_domain_for_degree(preprocessed.height());
+                    let retain_1x =
+                        !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
+                    if retain_preprocessed {
+                        circuit.preprocessed = Some(preprocessed.clone());
+                    }
+                    Some((domain, preprocessed, retain_1x))
+                } else {
+                    preprocessed_indices.push(None);
+                    None
+                }
+            });
+
+        let (preprocessed_commit, preprocessed_data) =
+            match config.commit_preprocessed(&mut prep_iter) {
+                Some((commit, data)) => (Some(commit), Some(data)),
+                None => (None, None),
+            };
+        for _ in prep_iter {}
+
+        let vk_digest = compute_vk_digest_with_domain::<Val<SC>, SC::Challenge>(
+            &circuits,
+            vk_domain_for(config.protocol_version()),
+        );
         let system = Self {
             config,
             circuits,
@@ -528,6 +533,141 @@ impl<SC: ProofConfig> System<SC> {
             observe(circuit.lookup_group_size);
         }
     }
+}
+
+impl<SC: crate::cache::CacheableProofConfig> System<SC> {
+    /// Builds the system from per-circuit inputs using an explicit on-disk
+    /// [`crate::cache::ProverKeyCache`] rooted at `cache_dir`, retaining
+    /// preprocessed evaluation matrices on the returned [`System`].
+    pub fn new_cached(
+        cache_dir: impl AsRef<std::path::Path>,
+        config: SC,
+        inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
+    ) -> (Self, ProverKey<SC>) {
+        crate::cache::ProverKeyCache::new(cache_dir.as_ref()).new_system(config, inputs)
+    }
+
+    /// Builds the system without retaining preprocessed evaluation matrices on
+    /// [`System`], loading or persisting the compiled circuits, preprocessed
+    /// commitment, Merkle digest layers, and LDE artifacts in `cache_dir`.
+    pub fn new_without_preprocessed_cached(
+        cache_dir: impl AsRef<std::path::Path>,
+        config: SC,
+        inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
+    ) -> (Self, ProverKey<SC>) {
+        crate::cache::ProverKeyCache::new(cache_dir.as_ref())
+            .new_system_without_preprocessed(config, inputs)
+    }
+}
+
+pub(crate) const fn vk_domain_for(version: ProtocolVersion) -> Blake3Domain {
+    match version {
+        ProtocolVersion::V6Zk => Blake3Domain::ZkVerifyingKey,
+        ProtocolVersion::V5 | ProtocolVersion::V6 => Blake3Domain::VerifyingKey,
+    }
+}
+
+pub(crate) fn validate_config_for_setup<SC: ProofConfig>(config: &SC) -> (bool, usize, usize) {
+    let is_zk = config.is_zk();
+    if is_zk {
+        assert!(
+            config.zk_randomizer_width() >= crate::p3_adapter::zk::ZK_RANDOMIZER_WIDTH,
+            "v6-zk requires randomizer width W_R >= {} (got {})",
+            crate::p3_adapter::zk::ZK_RANDOMIZER_WIDTH,
+            config.zk_randomizer_width()
+        );
+        assert!(
+            config.log_blowup() >= 1,
+            "v6-zk requires log_blowup >= 1 (got {})",
+            config.log_blowup()
+        );
+    }
+    let min_zk_height = if is_zk {
+        1usize << config.min_log_degree()
+    } else {
+        0
+    };
+    let max_quotient_degree = config.max_quotient_degree();
+    (is_zk, max_quotient_degree, min_zk_height)
+}
+
+pub(crate) fn compile_circuit_input<F: Field>(
+    i: usize,
+    input: CircuitInputs<F>,
+    params: &ExtensionParams<F>,
+    is_zk: bool,
+    max_quotient_degree: usize,
+    min_zk_height: usize,
+) -> (Circuit<F>, Option<RowMajorMatrix<F>>) {
+    let d = params.degree;
+    let num_lookups = input.lookups.len();
+    let group_size = input.lookup_group_size.max(1);
+    assert!(
+        group_size <= crate::lookup::MAX_LOOKUP_GROUP,
+        "circuit {i}: lookup_group_size {group_size} exceeds MAX_LOOKUP_GROUP",
+    );
+    let preprocessed_width = input.preprocessed.as_ref().map_or(0, |m| m.width());
+    let preprocessed_height = input.preprocessed.as_ref().map_or(0, |m| m.height());
+    let s2_width = stage2_width(num_lookups, group_size, d);
+    let n_publics = num_publics(d);
+
+    // The logUp constraints are NOT compiled into the graph: the
+    // prover and verifier evaluate them directly (see
+    // `lookup::logup_constraint_values`), folded after the user
+    // roots in the canonical protocol order. The graph carries only
+    // the user constraints and the lookup-expression prefix.
+    let spec = CircuitSpec {
+        main_width: input.main_width,
+        preprocessed_width,
+        stage2_width: s2_width,
+        num_publics: n_publics,
+        constraints: input.constraints,
+        ext_constraints: input.ext_constraints,
+        lookups: input.lookups,
+    };
+    let graph = compile(&spec, params)
+        .unwrap_or_else(|e| panic!("circuit {i}: constraint compilation failed: {e:?}"));
+
+    let constraint_count = graph.zeros.len() + logup_constraint_count(num_lookups, group_size, d);
+    let max_constraint_degree = (graph
+        .max_constraint_degree
+        .max(logup_max_degree(&graph, group_size))) as usize;
+    let circuit = Circuit {
+        graph,
+        main_width: input.main_width,
+        preprocessed: None,
+        preprocessed_width,
+        preprocessed_height,
+        num_lookups,
+        stage_2_width: s2_width,
+        num_publics: n_publics,
+        lookup_group_size: group_size,
+        constraint_count,
+        max_constraint_degree,
+    };
+    // The prover obtains trace evaluations on the quotient domain
+    // from the PCS, which can only serve domains up to
+    // `max_quotient_degree` times the committed trace domain (the
+    // blowup factor for FRI). Beyond that, proving would silently
+    // produce invalid proofs, so reject the circuit upfront.
+    let required_quotient_degree = circuit.quotient_degree_for(is_zk);
+    assert!(
+        required_quotient_degree <= max_quotient_degree,
+        "circuit {i}: constraint degree {} needs quotient degree {}, but the PCS only \
+         supports {}; increase log_blowup or lower the constraint degree",
+        circuit.max_constraint_degree(),
+        required_quotient_degree,
+        max_quotient_degree,
+    );
+    if is_zk && circuit.preprocessed_height > 0 {
+        assert!(
+            circuit.preprocessed_height >= min_zk_height,
+            "circuit {i}: preprocessed trace height {} is below v6-zk minimum height {}",
+            circuit.preprocessed_height,
+            min_zk_height,
+        );
+    }
+    (circuit, input.preprocessed)
 }
 
 /// Computes the canonical protocol-`v6` verifying-key / constraint-graph digest

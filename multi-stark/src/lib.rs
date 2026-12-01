@@ -1,4 +1,5 @@
 pub mod batch;
+pub mod cache;
 pub mod config;
 #[cfg(feature = "cuda")]
 pub mod cuda;

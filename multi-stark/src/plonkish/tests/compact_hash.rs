@@ -325,7 +325,7 @@ fn blake3_air_all_block_and_tree_boundaries_match_native_and_sharded() {
     }
     let circuit = b.finish();
     assert!(circuit.is_blake3_air());
-    let layout = circuit.multi_stark_layout().unwrap();
+    let layout = circuit.multi_stark_layout_with_max_height(1 << 16).unwrap();
     assert_eq!(circuit.stats().hash_calls, 13);
     assert_eq!(layout.custom_traces.len(), crate::blake3_air::NUM_CIRCUITS);
 

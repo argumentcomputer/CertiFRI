@@ -1,6 +1,7 @@
 import CertiFriProofs.P3.ByteLinkSoundness
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned
 import CertiFriProofs.P3.VerifyBytesPinnedCovered
+import CertiFriProofs.P3.ByteLinkHybrid
 
 /-!
 # The pinned byte-level verifier against a byte-level oracle
@@ -306,5 +307,100 @@ theorem verifyBytesPinned_soundness_v6_569 {P : Profile} {vkBytes : ByteArray} {
     refine (prob_mono (fun out l hE => ?_) _ _).trans hideal
     obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
     exact ⟨f, hfl, hma ▸ hacc, hcov, hbad l f⟩
+
+/-! ## The link from a transcript simulator -/
+
+open ByteLinkHybrid
+
+/-- **The query count of the pinned byte-level check**: a computation of
+`Profile.pinnedBatchCheckOf` with at most `N` queries against every oracle. -/
+def PinnedQueryCount (P : Profile) (key : Key) (sys : System Goldilocks Digest) (N : ℕ) : Prop :=
+  ∃ verifyM : PinnedBatch → OracleComp ByteAns Bool,
+    ComputesByteVerifier (fun G pb => P.pinnedBatchCheckOf key sys G pb) N verifyM
+
+/-- **The transcript simulator of the pinned byte-level check**: a `TranscriptSimulator`
+(`P3/ByteLinkHybrid.lean`) for `Profile.pinnedBatchCheckOf` and the ideal pinned verifier
+`batchPinnedPrunedSpongeAccepts`, with the field-level bad event `SpongeBad s₀` and at most `c`
+field-level queries per byte-level query. -/
+def PinnedTranscriptSimulation (P : Profile) (key : Key) (sys : System Goldilocks Digest)
+    (s₀ : Digest) (fslots slots width c : ℕ) : Prop :=
+  Nonempty (TranscriptSimulator (IdealAns fslots slots width)
+    (fun G pb => P.pinnedBatchCheckOf key sys G pb)
+    (fun f pb => batchPinnedPrunedSpongeAccepts s₀ starkModel sys P.multiArity f pb)
+    (SpongeBad s₀) c)
+
+/-- Acceptance by the pinned byte-level check gives the coverage bounds. -/
+theorem batchCoveredPinned_of_pinnedBatchCheckOf {P : Profile} {key : Key}
+    {sys : System Goldilocks Digest} {G : DomainSep.KeyedInput → Digest} {pb : PinnedBatch}
+    (h : P.pinnedBatchCheckOf key sys G pb = true) : BatchCoveredPinned sys P.bounds.toBounds pb := by
+  simp only [Profile.pinnedBatchCheckOf, Profile.pinnedPreambleChecks, Profile.preambleChecks,
+    Bool.and_eq_true] at h
+  exact ⟨Admissible.batchCoveredOk_sound h.1.1.1, Admissible.rowBudgetOk_sound h.1.2⟩
+
+/-- **`ByteLinkObligationPinned` from a query count and a transcript simulator**, with
+`Q' Q = c · (Q + N)` (`hybridQueries c N`) and
+`ε Q = (Q + N)(Q + N - 1) / 2 ^ 256 + M (M + 1) / 2 ^ 257`, `M = c · (Q + N)`
+(`hybridLoss c N`). -/
+theorem byteLinkObligationPinned_of_simulation {P : Profile} {key : Key}
+    {sys : System Goldilocks Digest} {s₀ : Digest} {fslots slots width N c : ℕ} {θ : ℝ}
+    (hN : PinnedQueryCount P key sys N)
+    (hS : PinnedTranscriptSimulation P key sys s₀ fslots slots width c) :
+    ByteLinkObligationPinned P key sys s₀ fslots slots width N (hybridQueries c N)
+      (hybridLoss c N) θ := by
+  obtain ⟨verifyM, hv⟩ := hN
+  obtain ⟨S⟩ := hS
+  refine ⟨verifyM, hv, fun A adv Q hadv attempt =>
+    ⟨S.adversary verifyM adv attempt, S.queryBound_adversary hv.queryBound hadv attempt, ?_⟩⟩
+  exact prob_byteExperiment_le_hybridLoss S hv adv hadv attempt _
+    (fun a => BatchCoveredPinned sys P.bounds.toBounds a ∧ ∀ l f,
+      BatchViolatesPinnedJ s₀ starkModel sys θ l f a)
+    (fun _ _ hacc hbad => ⟨batchCoveredPinned_of_pinnedBatchCheckOf hacc, hbad⟩) _
+    fun _ _ _ _ h => outcome_bind_pure_fst h
+
+/-- **Random-oracle soundness of `Profile.verifyBytesPinned` for binary profiles at
+`(logBlowup 2, ≥ 128 queries, query proof of work 20)`, from a query count and a transcript
+simulator.**
+
+`verifyBytesPinned_soundness_v6_569` with the link `ByteLinkObligationPinned` replaced by the two
+statements it is proved from (`byteLinkObligationPinned_of_simulation`): a computation of the
+pinned byte-level check with at most `N` queries (`PinnedQueryCount`), and a transcript simulator
+with at most `c` field-level queries per byte-level query (`PinnedTranscriptSimulation`). The
+byte-level experiment accepts a bad attempt with probability at most
+`(c · (Q + N) + S_max · shardQueriesPinnedSponge) / 2 ^ 128 + (Q + N)(Q + N - 1) / 2 ^ 256
++ M (M + 1) / 2 ^ 257`, `M = c · (Q + N)`. -/
+theorem verifyBytesPinned_soundness_v6_569_of_simulation {P : Profile} {vkBytes : ByteArray}
+    {key : Key} {sys : System Goldilocks Digest} (hk : decodeKey vkBytes = some key)
+    (hs : key.toPinnedSystem = some sys) (hma : P.multiArity = false)
+    (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries) (hqpow : P.fri.queryPowBits = 20)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    {s₀ : Digest} {fslots slots width N c : ℕ}
+    (hfslots : 32 ≤ fslots) (hslots : P.fri.numQueries + 1 ≤ slots)
+    (hcommit : P.fri.commitPowBits ≤ width) (hquery : P.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    (hN : PinnedQueryCount P key sys N)
+    (hsim : PinnedTranscriptSimulation P key sys s₀ fslots slots width c) :
+    ∃ verifyM, ComputesByteVerifier (fun G pb => P.pinnedBatchCheckOf key sys G pb) N verifyM ∧
+      ∀ (A : Type) (adv : OracleComp ByteAns A) (Q : ℕ), adv.QueryBound Q →
+        6 * (c * (Q + N) + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32) ≤
+          2 ^ 128 →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesPinnedOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
+              ∀ (l' : Log (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots
+                  width))
+                (f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots
+                  width x),
+                BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l' f
+                  (pinnedBatchOf (output out.1).2))
+            (byteExperiment verifyM adv fun a => pinnedBatchOf (output a).2) [] ≤
+            ((c * (Q + N) + P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32 :
+              ℕ) : ℝ) / 2 ^ 128 +
+              (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2) :=
+  verifyBytesPinned_soundness_v6_569 hk hs hma hbl hqn hqpow hadm hpinOk hmainOk hfslots hslots
+    hcommit hquery hwidth (hybridLoss_nonneg c N) (byteLinkObligationPinned_of_simulation hN hsim)
 
 end CertiFri.P3.ByteLinkPinned

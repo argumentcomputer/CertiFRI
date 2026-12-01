@@ -127,7 +127,8 @@ pub(crate) mod tests {
 
     pub(crate) fn byte_system<SC>(config: SC) -> (System<SC>, ProverKey<SC>)
     where
-        SC: crate::config::ProofConfig<Pcs: crate::traits::Pcs<F = Val>>,
+        SC: crate::config::ProofConfig<Pcs: crate::traits::Pcs<F = Val>> + 'static,
+        crate::config::PcsData<SC>: 'static,
     {
         let byte_table = LookupAir::new(U32CS::ByteTable, U32CS::ByteTable.lookups());
         // Exercise circuit-local logUp grouping end to end: 13 degree-1

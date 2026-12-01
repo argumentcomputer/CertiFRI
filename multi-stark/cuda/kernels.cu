@@ -1072,6 +1072,28 @@ struct ExtOps<Ext2> {
             canonical_add(canonical_mul(c.c0, __ldg(alpha + o1)),
                           canonical_mul(c.c1, __ldg(alpha + o1 + 1))));
     }
+    struct Acc160Type {
+        Acc160 c0;
+        Acc160 c1;
+    };
+    __device__ __forceinline__ static Acc160Type acc160_zero() {
+        return {{0, 0, 0}, {0, 0, 0}};
+    }
+    __device__ __forceinline__ static void acc160_madd_base_aos(
+        Acc160Type& acc, uint64_t c, const uint64_t* __restrict__ ra) {
+        acc160_madd(acc.c0, c, __ldg(ra));
+        acc160_madd(acc.c1, c, __ldg(ra + 1));
+    }
+    __device__ __forceinline__ static void acc160_madd_ext_aos(
+        Acc160Type& acc, Ext2 c, const uint64_t* __restrict__ la) {
+        acc160_madd(acc.c0, c.c0, __ldg(la));
+        acc160_madd(acc.c0, c.c1, __ldg(la + 1));
+        acc160_madd(acc.c1, c.c0, __ldg(la + 2));
+        acc160_madd(acc.c1, c.c1, __ldg(la + 3));
+    }
+    __device__ __forceinline__ static Ext2 acc160_reduce_ext(Acc160Type acc) {
+        return {acc160_reduce(acc.c0), acc160_reduce(acc.c1)};
+    }
 };
 
 template <>
@@ -1229,6 +1251,35 @@ struct ExtOps<Ext3> {
             canonical_add(canonical_add(canonical_mul(c.c0, __ldg(alpha + o2)),
                                         canonical_mul(c.c1, __ldg(alpha + o2 + 1))),
                           canonical_mul(c.c2, __ldg(alpha + o2 + 2))));
+    }
+    struct Acc160Type {
+        Acc160 c0;
+        Acc160 c1;
+        Acc160 c2;
+    };
+    __device__ __forceinline__ static Acc160Type acc160_zero() {
+        return {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    }
+    __device__ __forceinline__ static void acc160_madd_base_aos(
+        Acc160Type& acc, uint64_t c, const uint64_t* __restrict__ ra) {
+        acc160_madd(acc.c0, c, __ldg(ra));
+        acc160_madd(acc.c1, c, __ldg(ra + 1));
+        acc160_madd(acc.c2, c, __ldg(ra + 2));
+    }
+    __device__ __forceinline__ static void acc160_madd_ext_aos(
+        Acc160Type& acc, Ext3 c, const uint64_t* __restrict__ la) {
+        acc160_madd(acc.c0, c.c0, __ldg(la));
+        acc160_madd(acc.c0, c.c1, __ldg(la + 1));
+        acc160_madd(acc.c0, c.c2, __ldg(la + 2));
+        acc160_madd(acc.c1, c.c0, __ldg(la + 3));
+        acc160_madd(acc.c1, c.c1, __ldg(la + 4));
+        acc160_madd(acc.c1, c.c2, __ldg(la + 5));
+        acc160_madd(acc.c2, c.c0, __ldg(la + 6));
+        acc160_madd(acc.c2, c.c1, __ldg(la + 7));
+        acc160_madd(acc.c2, c.c2, __ldg(la + 8));
+    }
+    __device__ __forceinline__ static Ext3 acc160_reduce_ext(Acc160Type acc) {
+        return {acc160_reduce(acc.c0), acc160_reduce(acc.c1), acc160_reduce(acc.c2)};
     }
 };
 
@@ -1820,13 +1871,24 @@ cudaError_t batch_inverse_norms(uint64_t* output,const uint64_t* input,size_t co
     cudaFree(inverses);cudaFree(products);return status;
 }
 
+__device__ __forceinline__ size_t reverse_low_bits(size_t value,
+                                                   unsigned int bits) {
+    return bits == 0
+               ? 0
+               : static_cast<size_t>(
+                     __brevll(static_cast<unsigned long long>(value)) >>
+                     (64U - bits));
+}
+
 __global__ void initialize_coset_selector_denominators(
     uint64_t* denominators, size_t quotient_size, size_t next_step,
     uint64_t coset_shift, uint64_t coset_generator, uint64_t trace_last,
-    uint64_t vanishing_start, uint64_t vanishing_step) {
+    uint64_t vanishing_start, uint64_t vanishing_step, bool bit_reversed) {
     constexpr size_t ROWS_PER_WORKER = 16;
     const size_t worker_count =
         (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
+    const unsigned int log_size =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
     for (size_t worker = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          worker < worker_count;
          worker += static_cast<size_t>(gridDim.x) * blockDim.x) {
@@ -1842,12 +1904,14 @@ __global__ void initialize_coset_selector_denominators(
         for (size_t row = first_row; row < last_row; ++row) {
             const uint64_t vanishing = goldilocks_sub(
                 goldilocks_mul(vanishing_start, vanishing_power), 1);
-            denominators[row] = goldilocks_sub(x, 1);
-            denominators[quotient_size + row] =
+            const size_t dst =
+                bit_reversed ? reverse_low_bits(row, log_size) : row;
+            denominators[dst] = goldilocks_sub(x, 1);
+            denominators[quotient_size + dst] =
                 goldilocks_sub(x, trace_last);
-            denominators[2 * quotient_size + row] =
+            denominators[2 * quotient_size + dst] =
                 goldilocks_sub(x, trace_last);
-            denominators[3 * quotient_size + row] = vanishing;
+            denominators[3 * quotient_size + dst] = vanishing;
             x = goldilocks_mul(x, coset_generator);
             vanishing_power = goldilocks_mul(vanishing_power, vanishing_step);
         }
@@ -1869,13 +1933,14 @@ __global__ void finish_coset_selectors(
 cudaError_t generate_coset_selectors(
     uint64_t* selectors, size_t quotient_size, size_t next_step,
     uint64_t coset_shift, uint64_t coset_generator,
-    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step) {
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    bool bit_reversed = false) {
     constexpr size_t ROWS_PER_WORKER = 16;
     const size_t worker_count =
         (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
     initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
         selectors, quotient_size, next_step, coset_shift, coset_generator,
-        trace_last, vanishing_start, vanishing_step);
+        trace_last, vanishing_start, vanishing_step, bit_reversed);
     cudaError_t status = cudaGetLastError();
     if (status == cudaSuccess) {
         status = batch_inverse_norms(selectors, selectors, 2 * quotient_size);
@@ -2000,12 +2065,6 @@ cudaError_t exclusive_scan_mul(uint64_t* output,const uint64_t* input,size_t cou
     if(status==cudaSuccess&&blocks>1){mul_scan_block_offsets<<<static_cast<unsigned int>(blocks),THREADS>>>(output,offsets,count);status=cudaGetLastError();}cudaFree(offsets);cudaFree(sums);return status;
 }
 
-__device__ __forceinline__ size_t reverse_low_bits(size_t value,
-                                                   unsigned int bits) {
-    return static_cast<size_t>(__brevll(static_cast<unsigned long long>(value)) >>
-                               (64U - bits));
-}
-
 __global__ void evaluate_constraint_graph(
     uint64_t* output, const ConstraintNode* nodes, size_t node_count,
     const uint32_t* roots, size_t root_count, const ResidentLde* preprocessed,
@@ -2081,6 +2140,7 @@ struct QuotientPackTask {
 };
 
 static inline size_t reverse_low_bits_host(size_t value, unsigned int bits) {
+    if (bits == 0) return 0;
     uint64_t x=static_cast<uint64_t>(value);
     x=((x>>1)&0x5555555555555555ULL)|((x&0x5555555555555555ULL)<<1);
     x=((x>>2)&0x3333333333333333ULL)|((x&0x3333333333333333ULL)<<2);
@@ -2114,20 +2174,34 @@ static void* pack_quotient_rows(void* opaque) {
 constexpr uint64_t PACKED_OP_MASK    = 0x0fULL;
 constexpr uint64_t PACKED_AUX_SHIFT  = 4;
 constexpr uint64_t PACKED_AUX_MASK   = 0x07ULL;
-constexpr uint64_t PACKED_A_PREV     = 1ULL << 7;
-constexpr uint64_t PACKED_B_PREV     = 1ULL << 8;
+constexpr uint64_t PACKED_A_PREV1    = 1ULL << 7;
+constexpr uint64_t PACKED_B_PREV1    = 1ULL << 8;
 constexpr uint64_t PACKED_HAS_OUT    = 1ULL << 9;
 constexpr uint64_t PACKED_HAS_ROOT   = 1ULL << 10;
 constexpr uint64_t PACKED_HAS_LOOKUP = 1ULL << 11;
+constexpr uint64_t PACKED_A_PREV2    = 1ULL << 12;
+constexpr uint64_t PACKED_B_PREV2    = 1ULL << 13;
+constexpr uint64_t PACKED_B_CONST    = 1ULL << 14;
+constexpr uint64_t PACKED_A_CONST    = 1ULL << 15;
 constexpr uint64_t PACKED_A_SHIFT    = 16;
 constexpr uint64_t PACKED_B_SHIFT    = 32;
 constexpr uint64_t PACKED_OUT_SHIFT  = 48;
+constexpr size_t   PACKED_REG_SLOTS  = 8;
 
 struct PackedQuotientProgram {
     bool packed = false;
     uint64_t* packed_nodes = nullptr;
+    size_t packed_node_count = 0;
     uint64_t* const_pool = nullptr;
     size_t const_count = 0;
+    uint64_t* root_alpha = nullptr;
+    size_t unique_root_count = 0;
+    uint64_t* lookup_alpha = nullptr;
+    size_t lookup_alpha_count = 0;
+    QuotientLookup* packed_lookups = nullptr;
+    size_t packed_lookup_count = 0;
+    uint32_t* packed_lookup_args = nullptr;
+    size_t packed_lookup_arg_count = 0;
     size_t effective_slot_count = 0;
 
     PackedQuotientProgram() = default;
@@ -2135,17 +2209,36 @@ struct PackedQuotientProgram {
     PackedQuotientProgram& operator=(const PackedQuotientProgram&) = delete;
     PackedQuotientProgram(PackedQuotientProgram&& other) noexcept
         : packed(other.packed), packed_nodes(other.packed_nodes),
+          packed_node_count(other.packed_node_count),
           const_pool(other.const_pool), const_count(other.const_count),
+          root_alpha(other.root_alpha), unique_root_count(other.unique_root_count),
+          lookup_alpha(other.lookup_alpha), lookup_alpha_count(other.lookup_alpha_count),
+          packed_lookups(other.packed_lookups), packed_lookup_count(other.packed_lookup_count),
+          packed_lookup_args(other.packed_lookup_args),
+          packed_lookup_arg_count(other.packed_lookup_arg_count),
           effective_slot_count(other.effective_slot_count) {
         other.packed = false;
         other.packed_nodes = nullptr;
+        other.packed_node_count = 0;
         other.const_pool = nullptr;
         other.const_count = 0;
+        other.root_alpha = nullptr;
+        other.unique_root_count = 0;
+        other.lookup_alpha = nullptr;
+        other.lookup_alpha_count = 0;
+        other.packed_lookups = nullptr;
+        other.packed_lookup_count = 0;
+        other.packed_lookup_args = nullptr;
+        other.packed_lookup_arg_count = 0;
         other.effective_slot_count = 0;
     }
     ~PackedQuotientProgram() {
         delete[] packed_nodes;
         delete[] const_pool;
+        delete[] root_alpha;
+        delete[] lookup_alpha;
+        delete[] packed_lookups;
+        delete[] packed_lookup_args;
     }
 };
 
@@ -2153,25 +2246,87 @@ inline uint64_t canonicalize_host(uint64_t value) {
     return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
 }
 
+inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
+    const uint64_t gap = GOLDILOCKS_P - b;
+    return a >= gap ? a - gap : a + b;
+}
+
+inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
+    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
+}
+
+inline uint64_t goldilocks_neg_host(uint64_t a) {
+    return a == 0 ? 0 : GOLDILOCKS_P - a;
+}
+
+inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
+    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
+    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0;
+    const uint64_t p01 = a0 * b1;
+    const uint64_t p10 = a1 * b0;
+    const uint64_t p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
+    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    const uint64_t high_high = high >> 32;
+    uint64_t reduced_low = low - high_high;
+    if (low < high_high) {
+        reduced_low -= GOLDILOCKS_EPSILON;
+    }
+    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
+    const uint64_t sum = reduced_low + reduced_high;
+    if (sum < reduced_low) {
+        return sum + GOLDILOCKS_EPSILON;
+    }
+    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
+}
+
+struct PackedIrNode {
+    uint8_t op;
+    uint8_t aux;
+    uint8_t flags;
+    uint8_t const_mask; // bit 0: a is const_id, bit 1: b is const_id
+    uint32_t a;
+    uint32_t b;
+    uint32_t out;
+};
+
 template <size_t D>
 void pack_quotient_nodes(
     const ConstraintNode* nodes, size_t node_count, size_t slot_count,
     const QuotientRoot* roots, size_t root_count,
     const QuotientLookup* lookups, size_t lookup_count,
     const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, const uint64_t* alpha, size_t constraint_count,
     PackedQuotientProgram* out) {
     out->packed = false;
     out->effective_slot_count = slot_count;
-    if (node_count == 0 || slot_count == 0 || slot_count >= 0xffffU) {
+    if (node_count == 0 || slot_count == 0 || slot_count >= 0xffffU ||
+        group_size == 0 || alpha == nullptr) {
+        return;
+    }
+    const size_t groups =
+        lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+    if (groups > (SIZE_MAX - root_count) / D) {
+        return;
+    }
+    const size_t total_constraints = root_count + groups * D;
+    // Keep total constraints well below 2^32 so 160-bit Acc160 carry never wraps.
+    if (constraint_count != total_constraints ||
+        total_constraints >= (size_t(1) << 31)) {
         return;
     }
     for (size_t r = 0; r < root_count; ++r) {
-        if (roots[r].node >= node_count || (r > 0 && roots[r].node < roots[r - 1].node)) {
+        if (roots[r].node >= node_count ||
+            roots[r].constraint >= total_constraints ||
+            (r > 0 && roots[r].node < roots[r - 1].node)) {
             return;
         }
     }
     for (size_t l = 0; l < lookup_count; ++l) {
         if (lookups[l].emit_after >= node_count ||
+            lookups[l].group >= groups ||
             (l > 0 && lookups[l].emit_after < lookups[l - 1].emit_after) ||
             lookups[l].multiplicity >= slot_count ||
             lookups[l].arg_start > lookup_arg_count ||
@@ -2179,7 +2334,8 @@ void pack_quotient_nodes(
             return;
         }
         if (lookups[l].state_slot != QUOTIENT_NO_SLOT &&
-            (lookups[l].state_slot > slot_count || 2 * D > slot_count - lookups[l].state_slot)) {
+            (lookups[l].state_slot > slot_count ||
+             2 * D > slot_count - lookups[l].state_slot)) {
             return;
         }
         for (size_t k = 0; k < lookups[l].arg_count; ++k) {
@@ -2193,180 +2349,700 @@ void pack_quotient_nodes(
     while (ht_cap < node_count * 2 && ht_cap < (size_t(1) << 18)) {
         ht_cap <<= 1;
     }
+    constexpr uint16_t NO_CONST = 0xffffU;
+
     uint64_t* ht_key = new (std::nothrow) uint64_t[ht_cap];
     uint16_t* ht_val = new (std::nothrow) uint16_t[ht_cap];
     uint64_t* pool = new (std::nothrow) uint64_t[node_count];
-    uint16_t* const_idx = new (std::nothrow) uint16_t[node_count];
-    uint8_t* flags = new (std::nothrow) uint8_t[node_count]();
+    uint16_t* slot_const = new (std::nothrow) uint16_t[slot_count];
+    uint8_t* node_flags = new (std::nothrow) uint8_t[node_count]();
+    PackedIrNode* ir = new (std::nothrow) PackedIrNode[node_count];
     bool* live = new (std::nothrow) bool[slot_count]();
-    uint64_t* packed = new (std::nothrow) uint64_t[node_count];
-    if (!ht_key || !ht_val || !pool || !const_idx || !flags || !live || !packed) {
-        delete[] ht_key; delete[] ht_val; delete[] pool; delete[] const_idx;
-        delete[] flags; delete[] live; delete[] packed;
+    bool* keep = new (std::nothrow) bool[node_count]();
+    uint32_t* old_to_new = new (std::nothrow) uint32_t[node_count];
+    PackedIrNode* comp = nullptr;
+    uint32_t* lk_start = nullptr;
+    uint32_t* lk_len = nullptr;
+    uint64_t* packed = nullptr;
+    uint64_t* root_alpha = nullptr;
+    uint64_t* lookup_alpha = nullptr;
+    QuotientLookup* packed_lookups = nullptr;
+    uint32_t* packed_lookup_args = nullptr;
+    uint32_t* slot_freq = nullptr;
+    bool* state_base = nullptr;
+    bool* is_state_slot = nullptr;
+    uint16_t* new_slot = nullptr;
+    uint32_t* order = nullptr;
+
+    auto cleanup_temps = [&]() {
+        delete[] ht_key;
+        delete[] ht_val;
+        delete[] slot_const;
+        delete[] node_flags;
+        delete[] ir;
+        delete[] live;
+        delete[] keep;
+        delete[] old_to_new;
+        delete[] comp;
+        delete[] lk_start;
+        delete[] lk_len;
+        delete[] slot_freq;
+        delete[] state_base;
+        delete[] is_state_slot;
+        delete[] new_slot;
+        delete[] order;
+    };
+    auto cleanup_all = [&]() {
+        cleanup_temps();
+        delete[] pool;
+        delete[] packed;
+        delete[] root_alpha;
+        delete[] lookup_alpha;
+        delete[] packed_lookups;
+        delete[] packed_lookup_args;
+    };
+
+    if (!ht_key || !ht_val || !pool || !slot_const || !node_flags ||
+        !ir || !live || !keep || !old_to_new) {
+        cleanup_all();
         return;
     }
     std::memset(ht_val, 0xff, ht_cap * sizeof(uint16_t));
+    std::memset(slot_const, 0xff, slot_count * sizeof(uint16_t));
+
+    for (size_t r = 0; r < root_count; ++r) {
+        node_flags[roots[r].node] |= 1U;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        node_flags[lookups[l].emit_after] |= 2U;
+    }
+
     size_t const_count = 0;
-    bool ok = true;
     const size_t ht_mask = ht_cap - 1;
+    auto intern_const = [&](uint64_t c, uint16_t* out_id) -> bool {
+        size_t pos = static_cast<size_t>((c ^ (c >> 32)) * 0x9e3779b97f4a7c15ULL) & ht_mask;
+        for (size_t probe = 0; probe < ht_cap; ++probe) {
+            const uint16_t cur = ht_val[pos];
+            if (cur == NO_CONST) {
+                if (const_count >= NO_CONST || const_count >= node_count) {
+                    return false;
+                }
+                const uint16_t id = static_cast<uint16_t>(const_count);
+                ht_key[pos] = c;
+                ht_val[pos] = id;
+                pool[const_count++] = c;
+                *out_id = id;
+                return true;
+            }
+            if (ht_key[pos] == c) {
+                *out_id = cur;
+                return true;
+            }
+            pos = (pos + 1) & ht_mask;
+        }
+        return false;
+    };
+
+    // Pass 1: Forward constant propagation & host constant folding.
+    bool ok = true;
+    size_t l_fwd = 0;
     for (size_t i = 0; i < node_count; ++i) {
         const ConstraintNode& n = nodes[i];
         if (n.op > 9 || (n.out != QUOTIENT_NO_SLOT && n.out >= slot_count)) {
             ok = false;
             break;
         }
+        PackedIrNode& dst = ir[i];
+        dst.op = static_cast<uint8_t>(n.op);
+        dst.aux = static_cast<uint8_t>(n.aux);
+        dst.flags = node_flags[i];
+        dst.const_mask = 0;
+        dst.a = n.a;
+        dst.b = n.b;
+        dst.out = n.out;
+
         if (n.op == 0) {
-            const uint64_t c = canonicalize_host(n.value);
-            size_t pos = static_cast<size_t>((c ^ (c >> 32)) * 0x9e3779b97f4a7c15ULL) & ht_mask;
-            uint16_t found = 0xffffU;
-            for (size_t probe = 0; probe < ht_cap; ++probe) {
-                const uint16_t cur = ht_val[pos];
-                if (cur == 0xffffU) {
-                    if (const_count >= 0xffffU) {
-                        ok = false;
-                        break;
-                    }
-                    found = static_cast<uint16_t>(const_count);
-                    ht_key[pos] = c;
-                    ht_val[pos] = found;
-                    pool[const_count++] = c;
-                    break;
-                }
-                if (ht_key[pos] == c) {
-                    found = cur;
-                    break;
-                }
-                pos = (pos + 1) & ht_mask;
-            }
-            if (!ok || found == 0xffffU) {
+            uint16_t cid = NO_CONST;
+            if (!intern_const(canonicalize_host(n.value), &cid)) {
                 ok = false;
                 break;
             }
-            const_idx[i] = found;
+            dst.a = cid;
+            dst.b = 0;
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = cid;
+            }
         } else if (n.op == 1) {
             if (n.aux > 5 || n.a >= 0xffffU) {
                 ok = false;
                 break;
+            }
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = NO_CONST;
             }
         } else if (n.op == 2) {
             if (n.a >= 0xffffU) {
                 ok = false;
                 break;
             }
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = NO_CONST;
+            }
         } else if (n.op >= 6) {
             if (n.a >= slot_count || (n.op != 9 && n.b >= slot_count)) {
                 ok = false;
                 break;
             }
+            const uint16_t ca = slot_const[n.a];
+            const uint16_t cb = (n.op != 9) ? slot_const[n.b] : NO_CONST;
+            const bool a_is_c = (ca != NO_CONST);
+            const bool b_is_c = (n.op != 9) && (cb != NO_CONST);
+            if ((n.op == 9 && a_is_c) || (n.op != 9 && a_is_c && b_is_c)) {
+                uint64_t folded = 0;
+                if (n.op == 9) {
+                    folded = goldilocks_neg_host(pool[ca]);
+                } else if (n.op == 6) {
+                    folded = goldilocks_add_host(pool[ca], pool[cb]);
+                } else if (n.op == 7) {
+                    folded = goldilocks_sub_host(pool[ca], pool[cb]);
+                } else {
+                    folded = goldilocks_mul_host(pool[ca], pool[cb]);
+                }
+                uint16_t cid = NO_CONST;
+                if (!intern_const(folded, &cid)) {
+                    ok = false;
+                    break;
+                }
+                dst.op = 0;
+                dst.aux = 0;
+                dst.const_mask = 0;
+                dst.a = cid;
+                dst.b = 0;
+                if (n.out != QUOTIENT_NO_SLOT) {
+                    slot_const[n.out] = cid;
+                }
+            } else {
+                if (a_is_c) {
+                    dst.const_mask |= 1U;
+                    dst.a = ca;
+                }
+                if (b_is_c) {
+                    dst.const_mask |= 2U;
+                    dst.b = cb;
+                }
+                if (n.op == 9) {
+                    dst.b = 0;
+                }
+                if (n.out != QUOTIENT_NO_SLOT) {
+                    slot_const[n.out] = NO_CONST;
+                }
+            }
+        } else {
+            // Selectors (op 3..5)
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = NO_CONST;
+            }
+        }
+
+        // Lookups emitting after node i may overwrite state_slot..state_slot+2*D-1.
+        while (l_fwd < lookup_count && lookups[l_fwd].emit_after == i) {
+            const QuotientLookup& lk = lookups[l_fwd++];
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                for (size_t k = 0; k < 2 * D; ++k) {
+                    slot_const[lk.state_slot + k] = NO_CONST;
+                }
+            }
         }
     }
-    delete[] ht_key;
-    delete[] ht_val;
     if (!ok) {
-        delete[] pool; delete[] const_idx; delete[] flags; delete[] live; delete[] packed;
+        cleanup_all();
         return;
     }
 
-    for (size_t r = 0; r < root_count; ++r) {
-        flags[roots[r].node] |= 1U;
-    }
-    for (size_t l = 0; l < lookup_count; ++l) {
-        flags[lookups[l].emit_after] |= 2U;
-    }
-
-    size_t max_used_slot = 0;
-    for (size_t l = 0; l < lookup_count; ++l) {
-        if (lookups[l].state_slot != QUOTIENT_NO_SLOT) {
-            const size_t hi = static_cast<size_t>(lookups[l].state_slot) + 2 * D - 1;
-            if (hi > max_used_slot) max_used_slot = hi;
-        }
-    }
-
+    // Pass 2: Backward dead-Const elision & node compaction.
     size_t l_idx = lookup_count;
+    size_t comp_count = 0;
     for (size_t ii = node_count; ii > 0; --ii) {
         const size_t i = ii - 1;
         while (l_idx > 0 && lookups[l_idx - 1].emit_after >= i) {
-            const QuotientLookup& l = lookups[--l_idx];
-            live[l.multiplicity] = true;
-            if (l.multiplicity > max_used_slot) max_used_slot = l.multiplicity;
-            for (size_t k = 0; k < l.arg_count; ++k) {
-                const uint32_t s = lookup_args[l.arg_start + k];
-                live[s] = true;
-                if (s > max_used_slot) max_used_slot = s;
+            const QuotientLookup& lk = lookups[--l_idx];
+            live[lk.multiplicity] = true;
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                live[lookup_args[lk.arg_start + k]] = true;
             }
         }
-        const ConstraintNode& n = nodes[i];
+        const PackedIrNode& cur = ir[i];
         bool need_store = false;
-        if (n.out != QUOTIENT_NO_SLOT) {
-            need_store = live[n.out];
-            live[n.out] = false;
-            if (need_store && n.out > max_used_slot) {
-                max_used_slot = n.out;
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            need_store = live[cur.out];
+            live[cur.out] = false;
+        }
+        const bool keep_node = (cur.op != 0) || need_store || (cur.flags != 0);
+        keep[i] = keep_node;
+        if (keep_node) {
+            ++comp_count;
+            if (cur.op >= 6) {
+                if ((cur.const_mask & 1U) == 0) {
+                    live[cur.a] = true;
+                }
+                if (cur.op != 9 && (cur.const_mask & 2U) == 0) {
+                    live[cur.b] = true;
+                }
             }
         }
-        bool a_prev = false;
-        bool b_prev = false;
-        const uint32_t prev_out = (i > 0) ? nodes[i - 1].out : QUOTIENT_NO_SLOT;
-        if (n.op >= 6) {
-            if (prev_out != QUOTIENT_NO_SLOT && n.a == prev_out) {
-                a_prev = true;
-            } else {
-                live[n.a] = true;
-                if (n.a > max_used_slot) max_used_slot = n.a;
+    }
+    if (comp_count == 0) {
+        cleanup_all();
+        return;
+    }
+
+    comp = new (std::nothrow) PackedIrNode[comp_count];
+    lk_start = new (std::nothrow) uint32_t[comp_count]();
+    lk_len = new (std::nothrow) uint32_t[comp_count]();
+    packed = new (std::nothrow) uint64_t[comp_count];
+    slot_freq = new (std::nothrow) uint32_t[slot_count]();
+    state_base = new (std::nothrow) bool[slot_count]();
+    is_state_slot = new (std::nothrow) bool[slot_count]();
+    new_slot = new (std::nothrow) uint16_t[slot_count];
+    order = new (std::nothrow) uint32_t[slot_count];
+    const size_t lookup_alpha_count = groups * D * D;
+    lookup_alpha = new (std::nothrow) uint64_t[lookup_alpha_count];
+    if (lookup_count > 0) {
+        packed_lookups = new (std::nothrow) QuotientLookup[lookup_count];
+    }
+    if (lookup_arg_count > 0) {
+        packed_lookup_args = new (std::nothrow) uint32_t[lookup_arg_count];
+    }
+    if (!comp || !lk_start || !lk_len || !packed || !slot_freq ||
+        !state_base || !is_state_slot || !new_slot || !order ||
+        !lookup_alpha || (lookup_count > 0 && !packed_lookups) ||
+        (lookup_arg_count > 0 && !packed_lookup_args)) {
+        cleanup_all();
+        return;
+    }
+
+    size_t unique_root_count = 0;
+    size_t ci_write = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        if (keep[i]) {
+            old_to_new[i] = static_cast<uint32_t>(ci_write);
+            comp[ci_write] = ir[i];
+            if (ir[i].flags & 1U) {
+                ++unique_root_count;
+            }
+            ++ci_write;
+        } else {
+            old_to_new[i] = QUOTIENT_NO_SLOT;
+        }
+    }
+
+    // Build pre-merged AoS root_alpha[unique_root_count * D].
+    if (unique_root_count > 0) {
+        root_alpha = new (std::nothrow) uint64_t[unique_root_count * D];
+        if (!root_alpha) {
+            cleanup_all();
+            return;
+        }
+        size_t u_idx = 0;
+        for (size_t r = 0; r < root_count; ) {
+            const uint32_t node = roots[r].node;
+            size_t r_end = r + 1;
+            while (r_end < root_count && roots[r_end].node == node) {
+                ++r_end;
+            }
+            if (u_idx >= unique_root_count) {
+                cleanup_all();
+                return;
+            }
+            for (size_t d = 0; d < D; ++d) {
+                uint64_t sum = 0;
+                for (size_t k = r; k < r_end; ++k) {
+                    sum = goldilocks_add_host(
+                        sum, canonicalize_host(alpha[d * total_constraints + roots[k].constraint]));
+                }
+                root_alpha[u_idx * D + d] = sum;
+            }
+            ++u_idx;
+            r = r_end;
+        }
+        if (u_idx != unique_root_count) {
+            cleanup_all();
+            return;
+        }
+    }
+
+    // Build AoS lookup_alpha[groups * D * D] for LogUp group constraints.
+    for (size_t g = 0; g < groups; ++g) {
+        const size_t base_ci = root_count + g * D;
+        for (size_t d = 0; d < D; ++d) {
+            for (size_t j = 0; j < D; ++j) {
+                lookup_alpha[(g * D + d) * D + j] =
+                    canonicalize_host(alpha[d * total_constraints + base_ci + j]);
             }
         }
-        if (n.op >= 6 && n.op != 9) {
-            if (prev_out != QUOTIENT_NO_SLOT && n.b == prev_out) {
-                b_prev = true;
-            } else {
-                live[n.b] = true;
-                if (n.b > max_used_slot) max_used_slot = n.b;
+    }
+
+    // Remap lookups[].emit_after to compacted node indices and index per node.
+    for (size_t l = 0; l < lookup_count; ++l) {
+        packed_lookups[l] = lookups[l];
+        const uint32_t mapped = old_to_new[lookups[l].emit_after];
+        if (mapped == QUOTIENT_NO_SLOT) {
+            cleanup_all();
+            return;
+        }
+        packed_lookups[l].emit_after = mapped;
+        if (lk_len[mapped] == 0) {
+            lk_start[mapped] = static_cast<uint32_t>(l);
+        }
+        ++lk_len[mapped];
+    }
+    if (lookup_arg_count > 0) {
+        std::memcpy(packed_lookup_args, lookup_args, lookup_arg_count * sizeof(uint32_t));
+    }
+
+    // Pass 3: Backward prev1/prev2 forwarding + final liveness + slot frequencies.
+    std::memset(live, 0, slot_count * sizeof(bool));
+    auto clobbered_by_lookup = [&](size_t idx, uint32_t s) -> bool {
+        const uint32_t beg = lk_start[idx];
+        const uint32_t end = beg + lk_len[idx];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = packed_lookups[l];
+            if (!(lk.flags & QUOTIENT_LOOKUP_LAST) &&
+                lk.state_slot != QUOTIENT_NO_SLOT &&
+                s >= lk.state_slot && s < lk.state_slot + 2 * D) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (size_t ii = comp_count; ii > 0; --ii) {
+        const size_t ci = ii - 1;
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = packed_lookups[l];
+            live[lk.multiplicity] = true;
+            ++slot_freq[lk.multiplicity];
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const uint32_t s = packed_lookup_args[lk.arg_start + k];
+                live[s] = true;
+                ++slot_freq[s];
             }
         }
 
-        uint64_t w = static_cast<uint64_t>(n.op & 0x0fU);
-        if (n.op == 1) {
-            w |= static_cast<uint64_t>(n.aux & 0x07U) << PACKED_AUX_SHIFT;
+        const PackedIrNode& cur = comp[ci];
+        bool need_store = false;
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            need_store = live[cur.out];
+            live[cur.out] = false;
+            if (need_store) {
+                ++slot_freq[cur.out];
+            }
         }
-        if (a_prev) w |= PACKED_A_PREV;
-        if (b_prev) w |= PACKED_B_PREV;
+
+        const uint32_t prev1_out = (ci >= 1) ? comp[ci - 1].out : QUOTIENT_NO_SLOT;
+        const uint32_t prev2_out = (ci >= 2) ? comp[ci - 2].out : QUOTIENT_NO_SLOT;
+        bool a_prev1 = false, a_prev2 = false;
+        bool b_prev1 = false, b_prev2 = false;
+        const bool a_const = (cur.op >= 6) && ((cur.const_mask & 1U) != 0);
+        const bool b_const = (cur.op >= 6 && cur.op != 9) && ((cur.const_mask & 2U) != 0);
+
+        if (cur.op >= 6 && !a_const) {
+            if (prev1_out != QUOTIENT_NO_SLOT && cur.a == prev1_out &&
+                !clobbered_by_lookup(ci - 1, cur.a)) {
+                a_prev1 = true;
+            } else if (prev2_out != QUOTIENT_NO_SLOT && cur.a == prev2_out &&
+                       prev1_out != cur.a &&
+                       !clobbered_by_lookup(ci - 1, cur.a) &&
+                       !clobbered_by_lookup(ci - 2, cur.a)) {
+                a_prev2 = true;
+            } else {
+                live[cur.a] = true;
+                ++slot_freq[cur.a];
+            }
+        }
+        if (cur.op >= 6 && cur.op != 9 && !b_const) {
+            if (prev1_out != QUOTIENT_NO_SLOT && cur.b == prev1_out &&
+                !clobbered_by_lookup(ci - 1, cur.b)) {
+                b_prev1 = true;
+            } else if (prev2_out != QUOTIENT_NO_SLOT && cur.b == prev2_out &&
+                       prev1_out != cur.b &&
+                       !clobbered_by_lookup(ci - 1, cur.b) &&
+                       !clobbered_by_lookup(ci - 2, cur.b)) {
+                b_prev2 = true;
+            } else {
+                live[cur.b] = true;
+                ++slot_freq[cur.b];
+            }
+        }
+
+        uint64_t w = static_cast<uint64_t>(cur.op & 0x0fU);
+        if (cur.op == 1) {
+            w |= static_cast<uint64_t>(cur.aux & 0x07U) << PACKED_AUX_SHIFT;
+        }
+        if (a_prev1) w |= PACKED_A_PREV1;
+        if (b_prev1) w |= PACKED_B_PREV1;
+        if (a_prev2) w |= PACKED_A_PREV2;
+        if (b_prev2) w |= PACKED_B_PREV2;
+        if (a_const) w |= PACKED_A_CONST;
+        if (b_const) w |= PACKED_B_CONST;
         if (need_store) w |= PACKED_HAS_OUT;
-        if (flags[i] & 1U) w |= PACKED_HAS_ROOT;
-        if (flags[i] & 2U) w |= PACKED_HAS_LOOKUP;
+        if (cur.flags & 1U) w |= PACKED_HAS_ROOT;
+        if (cur.flags & 2U) w |= PACKED_HAS_LOOKUP;
+
         const uint32_t a_val =
-            (n.op == 0) ? static_cast<uint32_t>(const_idx[i])
-            : ((n.op == 1 || n.op == 2 || n.op >= 6) ? n.a : 0U);
-        const uint32_t b_val = (n.op >= 6 && n.op != 9) ? n.b : 0U;
-        const uint32_t out_val = need_store ? n.out : 0U;
+            (cur.op == 0 || cur.op == 1 || cur.op == 2 ||
+             (cur.op >= 6 && !a_prev1 && !a_prev2))
+                ? cur.a : 0U;
+        const uint32_t b_val =
+            (cur.op >= 6 && cur.op != 9 && !b_prev1 && !b_prev2)
+                ? cur.b : 0U;
+        const uint32_t out_val = need_store ? cur.out : 0U;
         w |= static_cast<uint64_t>(a_val & 0xffffU) << PACKED_A_SHIFT;
         w |= static_cast<uint64_t>(b_val & 0xffffU) << PACKED_B_SHIFT;
         w |= static_cast<uint64_t>(out_val & 0xffffU) << PACKED_OUT_SHIFT;
-        packed[i] = w;
+        packed[ci] = w;
     }
 
-    delete[] const_idx;
-    delete[] flags;
-    delete[] live;
+    // Pass 4: Frequency-sorted live-slot compaction (pinning top PACKED_REG_SLOTS
+    // hottest scalar slots to 0..PACKED_REG_SLOTS-1 while preserving contiguous
+    // 2*D blocks for lookup state_slot).
+    for (size_t l = 0; l < lookup_count; ++l) {
+        const uint32_t s = packed_lookups[l].state_slot;
+        if (s != QUOTIENT_NO_SLOT) {
+            state_base[s] = true;
+            for (size_t k = 0; k < 2 * D; ++k) {
+                is_state_slot[s + k] = true;
+            }
+        }
+    }
+    bool state_overlap = false;
+    for (size_t s = 0; s < slot_count && !state_overlap; ++s) {
+        if (state_base[s]) {
+            for (size_t k = 1; k < 2 * D && s + k < slot_count; ++k) {
+                if (state_base[s + k]) {
+                    state_overlap = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    std::memset(new_slot, 0xff, slot_count * sizeof(uint16_t));
+    size_t next_slot = 0;
+    if (!state_overlap) {
+        size_t non_state_count = 0;
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (!is_state_slot[s] && slot_freq[s] > 0) {
+                order[non_state_count++] = static_cast<uint32_t>(s);
+            }
+        }
+        std::sort(order, order + non_state_count, [&](uint32_t lhs, uint32_t rhs) {
+            if (slot_freq[lhs] != slot_freq[rhs]) {
+                return slot_freq[lhs] > slot_freq[rhs];
+            }
+            return lhs < rhs;
+        });
+        for (size_t k = 0; k < non_state_count; ++k) {
+            new_slot[order[k]] = static_cast<uint16_t>(next_slot++);
+        }
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (state_base[s]) {
+                for (size_t k = 0; k < 2 * D; ++k) {
+                    new_slot[s + k] = static_cast<uint16_t>(next_slot + k);
+                }
+                next_slot += 2 * D;
+            }
+        }
+    } else {
+        size_t max_used = 0;
+        bool any_used = false;
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (slot_freq[s] > 0 || is_state_slot[s]) {
+                new_slot[s] = static_cast<uint16_t>(s);
+                max_used = s;
+                any_used = true;
+            }
+        }
+        next_slot = any_used ? max_used + 1 : 0;
+    }
+
+    // Remap all slot operands in packed_nodes, packed_lookups, packed_lookup_args.
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        uint64_t w = packed[ci];
+        const uint32_t op = static_cast<uint32_t>(w & PACKED_OP_MASK);
+        if (op >= 6 && (w & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) == 0) {
+            const uint32_t old_a = static_cast<uint32_t>((w >> PACKED_A_SHIFT) & 0xffffU);
+            const uint16_t mapped = new_slot[old_a];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            w = (w & ~(0xffffULL << PACKED_A_SHIFT)) |
+                (static_cast<uint64_t>(mapped) << PACKED_A_SHIFT);
+        }
+        if (op >= 6 && op != 9 &&
+            (w & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) == 0) {
+            const uint32_t old_b = static_cast<uint32_t>((w >> PACKED_B_SHIFT) & 0xffffU);
+            const uint16_t mapped = new_slot[old_b];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            w = (w & ~(0xffffULL << PACKED_B_SHIFT)) |
+                (static_cast<uint64_t>(mapped) << PACKED_B_SHIFT);
+        }
+        if (w & PACKED_HAS_OUT) {
+            const uint32_t old_out = static_cast<uint32_t>((w >> PACKED_OUT_SHIFT) & 0xffffU);
+            const uint16_t mapped = new_slot[old_out];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            w = (w & ~(0xffffULL << PACKED_OUT_SHIFT)) |
+                (static_cast<uint64_t>(mapped) << PACKED_OUT_SHIFT);
+        }
+        packed[ci] = w;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        const uint16_t mapped_mult = new_slot[packed_lookups[l].multiplicity];
+        if (mapped_mult == 0xffffU) {
+            cleanup_all();
+            return;
+        }
+        packed_lookups[l].multiplicity = mapped_mult;
+        if (packed_lookups[l].state_slot != QUOTIENT_NO_SLOT) {
+            const uint16_t mapped_state = new_slot[packed_lookups[l].state_slot];
+            if (mapped_state == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            packed_lookups[l].state_slot = mapped_state;
+        }
+        for (size_t k = 0; k < packed_lookups[l].arg_count; ++k) {
+            const size_t idx = static_cast<size_t>(packed_lookups[l].arg_start) + k;
+            const uint16_t mapped = new_slot[lookup_args[idx]];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            packed_lookup_args[idx] = mapped;
+        }
+    }
+
+    cleanup_temps();
 
     out->packed = true;
     out->packed_nodes = packed;
+    out->packed_node_count = comp_count;
     out->const_pool = pool;
     out->const_count = const_count;
-    out->effective_slot_count = max_used_slot + 1;
+    out->root_alpha = root_alpha;
+    out->unique_root_count = unique_root_count;
+    out->lookup_alpha = lookup_alpha;
+    out->lookup_alpha_count = lookup_alpha_count;
+    out->packed_lookups = packed_lookups;
+    out->packed_lookup_count = lookup_count;
+    out->packed_lookup_args = packed_lookup_args;
+    out->packed_lookup_arg_count = lookup_arg_count;
+    out->effective_slot_count = next_slot;
 }
 
-template <typename Ext, bool UseGlobal>
+template <bool HasMem>
+__device__ __forceinline__ uint64_t load_packed_slot(
+    uint32_t slot,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    const uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    if constexpr (HasMem) {
+        if (slot >= PACKED_REG_SLOTS) {
+            return values[static_cast<size_t>(slot - PACKED_REG_SLOTS) * tile + lane];
+        }
+    }
+    switch (slot) {
+        case 0: return r0;
+        case 1: return r1;
+        case 2: return r2;
+        case 3: return r3;
+        case 4: return r4;
+        case 5: return r5;
+        case 6: return r6;
+        default: return r7;
+    }
+}
+
+template <bool HasMem>
+__device__ __forceinline__ void store_packed_slot(
+    uint32_t slot, uint64_t v,
+    uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
+    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
+    uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    if constexpr (HasMem) {
+        if (slot >= PACKED_REG_SLOTS) {
+            values[static_cast<size_t>(slot - PACKED_REG_SLOTS) * tile + lane] = v;
+            return;
+        }
+    }
+    switch (slot) {
+        case 0: r0 = v; break;
+        case 1: r1 = v; break;
+        case 2: r2 = v; break;
+        case 3: r3 = v; break;
+        case 4: r4 = v; break;
+        case 5: r5 = v; break;
+        case 6: r6 = v; break;
+        default: r7 = v; break;
+    }
+}
+
+template <typename Ext, bool HasMem>
+__device__ __forceinline__ Ext load_packed_ext_slot(
+    uint32_t base_slot,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    const uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    const uint64_t c0 = load_packed_slot<HasMem>(
+        base_slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    const uint64_t c1 = load_packed_slot<HasMem>(
+        base_slot + 1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    if constexpr (ExtOps<Ext>::D == 2) {
+        return {c0, c1};
+    } else {
+        const uint64_t c2 = load_packed_slot<HasMem>(
+            base_slot + 2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        return {c0, c1, c2};
+    }
+}
+
+template <typename Ext, bool HasMem>
+__device__ __forceinline__ void store_packed_ext_slot(
+    uint32_t base_slot, Ext v,
+    uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
+    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
+    uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    store_packed_slot<HasMem>(
+        base_slot, v.c0, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    store_packed_slot<HasMem>(
+        base_slot + 1, v.c1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    if constexpr (ExtOps<Ext>::D == 3) {
+        store_packed_slot<HasMem>(
+            base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    }
+}
+
+template <typename Ext, bool UseGlobal, bool HasMem>
 __global__ void evaluate_quotient_packed_t(
     uint64_t* __restrict__ output,
     const uint64_t* __restrict__ packed_nodes, size_t node_count,
-    const uint64_t* __restrict__ const_pool, size_t slot_count,
-    const QuotientRoot* __restrict__ roots, size_t root_count,
+    const uint64_t* __restrict__ const_pool, size_t mem_slots,
+    const uint64_t* __restrict__ root_alpha,
+    const uint64_t* __restrict__ lookup_alpha,
     const QuotientLookup* __restrict__ lookups, size_t lookup_count,
     const uint32_t* __restrict__ lookup_args, size_t group_size,
     QuotientMatrix preprocessed, QuotientMatrix main, QuotientMatrix stage2,
     const uint64_t* __restrict__ publics,
     const uint64_t* __restrict__ selectors,
-    const uint64_t* __restrict__ alpha,
     const uint64_t* __restrict__ delta,
     uint64_t ext_w, size_t quotient_size, size_t next_step,
     uint64_t* __restrict__ global_scratch, size_t work_start, size_t work_count,
@@ -2375,17 +3051,15 @@ __global__ void evaluate_quotient_packed_t(
     extern __shared__ uint64_t shared_values[];
     const size_t lane = threadIdx.x, tile = blockDim.x;
     uint64_t* __restrict__ values;
-    if constexpr (UseGlobal) {
-        values = global_scratch + static_cast<size_t>(blockIdx.x) * slot_count * tile;
+    if constexpr (!HasMem) {
+        values = nullptr;
+    } else if constexpr (UseGlobal) {
+        values = global_scratch + static_cast<size_t>(blockIdx.x) * mem_slots * tile;
     } else {
         values = shared_values;
     }
     const unsigned int log_size = static_cast<unsigned int>(__ffsll(quotient_size) - 1);
     const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
-    const size_t total_constraints = root_count + groups * Ops::D;
-    const Ext beta = lookup_count > 0 ? Ops::canonical_load(publics) : Ops::zero();
-    const Ext gamma = lookup_count > 0 ? Ops::canonical_load(publics + Ops::D) : Ops::zero();
-    const Ext delta_val = Ops::canonical_load(delta);
 
     for (size_t work_row = static_cast<size_t>(blockIdx.x) * tile + lane;
          work_row < work_count; work_row += static_cast<size_t>(gridDim.x) * tile) {
@@ -2413,10 +3087,20 @@ __global__ void evaluate_quotient_packed_t(
         const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
         const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
 
-        Ext acc = Ops::zero();
+        // When storage_order is true, selectors are stored bit-reversed so
+        // selectors[k * quotient_size + work_index] is coalesced across the warp.
+        const size_t sel_idx = storage_order ? sr : row;
+        const uint64_t sel_first = __ldg(selectors + sel_idx);
+        const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
+        const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
+
+        typename Ops::Acc160Type acc = Ops::acc160_zero();
         size_t next_root = 0;
         size_t next_lookup = 0;
-        uint64_t prev_v = 0;
+        uint64_t prev1 = 0;
+        uint64_t prev2 = 0;
+        uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        uint64_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;
 
         for (size_t i = 0; i < node_count; ++i) {
             const uint64_t word = __ldg(packed_nodes + i);
@@ -2424,14 +3108,36 @@ __global__ void evaluate_quotient_packed_t(
             const uint32_t arg_a = static_cast<uint32_t>((word >> PACKED_A_SHIFT) & 0xffffU);
             uint64_t v = 0;
             if (op >= 6) {
-                const uint64_t a = (word & PACKED_A_PREV)
-                    ? prev_v : values[static_cast<size_t>(arg_a) * tile + lane];
+                uint64_t a;
+                if (word & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) {
+                    if (word & PACKED_A_PREV1) {
+                        a = prev1;
+                    } else if (word & PACKED_A_PREV2) {
+                        a = prev2;
+                    } else {
+                        a = __ldg(const_pool + arg_a);
+                    }
+                } else {
+                    a = load_packed_slot<HasMem>(
+                        arg_a, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+                }
                 if (op == 9) {
                     v = canonical_neg(a);
                 } else {
                     const uint32_t arg_b = static_cast<uint32_t>((word >> PACKED_B_SHIFT) & 0xffffU);
-                    const uint64_t b = (word & PACKED_B_PREV)
-                        ? prev_v : values[static_cast<size_t>(arg_b) * tile + lane];
+                    uint64_t b;
+                    if (word & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) {
+                        if (word & PACKED_B_PREV1) {
+                            b = prev1;
+                        } else if (word & PACKED_B_PREV2) {
+                            b = prev2;
+                        } else {
+                            b = __ldg(const_pool + arg_b);
+                        }
+                    } else {
+                        b = load_packed_slot<HasMem>(
+                            arg_b, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+                    }
                     if (op == 8) {
                         v = canonical_mul(a, b);
                     } else if (op == 6) {
@@ -2458,25 +3164,26 @@ __global__ void evaluate_quotient_packed_t(
                         break;
                     }
                     case 2: v = canonicalize(__ldg(publics + arg_a)); break;
-                    case 3: v = __ldg(selectors + row); break;
-                    case 4: v = __ldg(selectors + quotient_size + row); break;
-                    case 5: v = __ldg(selectors + 2 * quotient_size + row); break;
+                    case 3: v = sel_first; break;
+                    case 4: v = sel_last; break;
+                    case 5: v = sel_trans; break;
                 }
             }
-            prev_v = v;
+            prev2 = prev1;
+            prev1 = v;
             if (word & PACKED_HAS_OUT) {
                 const uint32_t out_slot = static_cast<uint32_t>(word >> PACKED_OUT_SHIFT);
-                values[static_cast<size_t>(out_slot) * tile + lane] = v;
+                store_packed_slot<HasMem>(
+                    out_slot, v, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
             }
             if (word & (PACKED_HAS_ROOT | PACKED_HAS_LOOKUP)) {
                 if (word & PACKED_HAS_ROOT) {
-                    do {
-                        Ops::canonical_accumulate_base_root(
-                            acc, v, alpha, total_constraints, __ldg(&roots[next_root].constraint));
-                        ++next_root;
-                    } while (next_root < root_count && __ldg(&roots[next_root].node) == i);
+                    Ops::acc160_madd_base_aos(acc, v, root_alpha + next_root * Ops::D);
+                    ++next_root;
                 }
                 if (word & PACKED_HAS_LOOKUP) {
+                    const Ext beta = Ops::canonical_load(publics);
+                    const Ext gamma = Ops::canonical_load(publics + Ops::D);
                     Ext reg_p = Ops::zero();
                     Ext reg_r = Ops::zero();
                     do {
@@ -2484,12 +3191,14 @@ __global__ void evaluate_quotient_packed_t(
                         Ext f = Ops::zero();
                         for (size_t k = l.arg_count; k > 0; --k) {
                             const uint32_t slot = __ldg(lookup_args + l.arg_start + k - 1);
+                            const uint64_t arg_v = load_packed_slot<HasMem>(
+                                slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
                             f = Ops::canonical_add_base(
-                                Ops::canonical_mul_ext(f, gamma, ext_w),
-                                values[static_cast<size_t>(slot) * tile + lane]);
+                                Ops::canonical_mul_ext(f, gamma, ext_w), arg_v);
                         }
                         const Ext msg = Ops::canonical_add_ext(f, beta);
-                        const uint64_t mult = values[static_cast<size_t>(l.multiplicity) * tile + lane];
+                        const uint64_t mult = load_packed_slot<HasMem>(
+                            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
                         Ext p;
                         Ext r;
                         if (l.flags & QUOTIENT_LOOKUP_FIRST) {
@@ -2500,8 +3209,12 @@ __global__ void evaluate_quotient_packed_t(
                                 p = reg_p;
                                 r = reg_r;
                             } else {
-                                p = Ops::load_slot(values, l.state_slot, tile, lane);
-                                r = Ops::load_slot(values, l.state_slot + Ops::D, tile, lane);
+                                p = load_packed_ext_slot<Ext, HasMem>(
+                                    l.state_slot, r0, r1, r2, r3, r4, r5, r6, r7,
+                                    values, tile, lane);
+                                r = load_packed_ext_slot<Ext, HasMem>(
+                                    l.state_slot + Ops::D, r0, r1, r2, r3, r4, r5, r6, r7,
+                                    values, tile, lane);
                             }
                             r = Ops::canonical_fmadd_base(
                                 Ops::canonical_mul_ext(r, msg, ext_w), p, mult);
@@ -2515,7 +3228,7 @@ __global__ void evaluate_quotient_packed_t(
                                 target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
                             } else {
                                 const Ext injection = Ops::canonical_scale(
-                                    delta_val, __ldg(selectors + quotient_size + row));
+                                    Ops::canonical_load(delta), sel_last);
                                 target = Ops::canonical_add_ext(
                                     Ops::canonical_load(s2_next_ptr), injection);
                             }
@@ -2523,14 +3236,17 @@ __global__ void evaluate_quotient_packed_t(
                                 Ops::canonical_mul_ext(
                                     p, Ops::canonical_sub_ext(target, source), ext_w),
                                 r);
-                            Ops::canonical_accumulate_ext_constraint(
-                                acc, c, alpha, total_constraints, root_count + g * Ops::D);
+                            Ops::acc160_madd_ext_aos(acc, c, lookup_alpha + g * Ops::D * Ops::D);
                         } else if (l.state_slot == QUOTIENT_NO_SLOT) {
                             reg_p = p;
                             reg_r = r;
                         } else {
-                            Ops::store_slot(values, l.state_slot, tile, lane, p);
-                            Ops::store_slot(values, l.state_slot + Ops::D, tile, lane, r);
+                            store_packed_ext_slot<Ext, HasMem>(
+                                l.state_slot, p, r0, r1, r2, r3, r4, r5, r6, r7,
+                                values, tile, lane);
+                            store_packed_ext_slot<Ext, HasMem>(
+                                l.state_slot + Ops::D, r, r0, r1, r2, r3, r4, r5, r6, r7,
+                                values, tile, lane);
                         }
                     } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
                 }
@@ -2538,17 +3254,16 @@ __global__ void evaluate_quotient_packed_t(
         }
         if (lookup_count == 0) {
             const Ext injection = Ops::canonical_scale(
-                delta_val, __ldg(selectors + quotient_size + row));
+                Ops::canonical_load(delta), sel_last);
             const Ext c = Ops::canonical_add_ext(
                 Ops::canonical_sub_ext(
                     Ops::canonical_load(s2_next_ptr),
                     Ops::canonical_load(s2_cur_ptr)),
                 injection);
-            Ops::canonical_accumulate_ext_constraint(
-                acc, c, alpha, total_constraints, root_count);
+            Ops::acc160_madd_ext_aos(acc, c, lookup_alpha);
         }
-        const uint64_t inv = __ldg(selectors + 3 * quotient_size + row);
-        Ops::store(output + Ops::D * row, Ops::canonical_scale(acc, inv));
+        const uint64_t inv = __ldg(selectors + 3 * quotient_size + sel_idx);
+        Ops::store(output + Ops::D * row, Ops::canonical_scale(Ops::acc160_reduce_ext(acc), inv));
     }
 }
 
@@ -2607,6 +3322,11 @@ __global__ void evaluate_quotient_t(
         const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
         const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
 
+        const size_t sel_idx = storage_order ? sr : row;
+        const uint64_t sel_first = __ldg(selectors + sel_idx);
+        const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
+        const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
+
         Ext acc = Ops::zero();
         size_t next_root = 0;
         size_t next_lookup = 0;
@@ -2642,9 +3362,9 @@ __global__ void evaluate_quotient_t(
                         break;
                     }
                     case 2: v = canonicalize(__ldg(publics + n.a)); break;
-                    case 3: v = __ldg(selectors + row); break;
-                    case 4: v = __ldg(selectors + quotient_size + row); break;
-                    case 5: v = __ldg(selectors + 2 * quotient_size + row); break;
+                    case 3: v = sel_first; break;
+                    case 4: v = sel_last; break;
+                    case 5: v = sel_trans; break;
                 }
             }
             if (n.out != QUOTIENT_NO_SLOT) {
@@ -2697,7 +3417,7 @@ __global__ void evaluate_quotient_t(
                             target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
                         } else {
                             const Ext injection = Ops::canonical_scale(
-                                delta_val, __ldg(selectors + quotient_size + row));
+                                delta_val, sel_last);
                             target = Ops::canonical_add_ext(
                                 Ops::canonical_load(s2_next_ptr), injection);
                         }
@@ -2720,8 +3440,7 @@ __global__ void evaluate_quotient_t(
             }
         }
         if (lookup_count == 0) {
-            const Ext injection = Ops::canonical_scale(
-                delta_val, __ldg(selectors + quotient_size + row));
+            const Ext injection = Ops::canonical_scale(delta_val, sel_last);
             const Ext c = Ops::canonical_add_ext(
                 Ops::canonical_sub_ext(
                     Ops::canonical_load(s2_next_ptr),
@@ -2730,7 +3449,7 @@ __global__ void evaluate_quotient_t(
             Ops::canonical_accumulate_ext_constraint(
                 acc, c, alpha, total_constraints, root_count);
         }
-        const uint64_t inv = __ldg(selectors + 3 * quotient_size + row);
+        const uint64_t inv = __ldg(selectors + 3 * quotient_size + sel_idx);
         Ops::store(output + Ops::D * row, Ops::canonical_scale(acc, inv));
     }
 }
@@ -2739,6 +3458,7 @@ struct QuotientLaunchConfig {
     size_t tile = 32;
     size_t block_cap = 1024;
     size_t dynamic_shared = 0;
+    size_t mem_slots = 0;
     bool global = false;
 };
 
@@ -2763,7 +3483,8 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
         cudaFuncAttributes attr{};
         if (status == cudaSuccess) {
             if constexpr (Packed) {
-                status = cudaFuncGetAttributes(&attr, evaluate_quotient_packed_t<Ext, false>);
+                status = cudaFuncGetAttributes(
+                    &attr, evaluate_quotient_packed_t<Ext, false, true>);
             } else {
                 status = cudaFuncGetAttributes(&attr, evaluate_quotient_t<Ext, false>);
             }
@@ -2774,7 +3495,7 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
             auto set_max_dyn = [&](size_t b) -> cudaError_t {
                 if constexpr (Packed) {
                     return cudaFuncSetAttribute(
-                        evaluate_quotient_packed_t<Ext, false>,
+                        evaluate_quotient_packed_t<Ext, false, true>,
                         cudaFuncAttributeMaxDynamicSharedMemorySize,
                         static_cast<int>(b));
                 } else {
@@ -2799,7 +3520,7 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
             cudaError_t carve_status;
             if constexpr (Packed) {
                 carve_status = cudaFuncSetAttribute(
-                    evaluate_quotient_packed_t<Ext, false>,
+                    evaluate_quotient_packed_t<Ext, false, true>,
                     cudaFuncAttributePreferredSharedMemoryCarveout,
                     static_cast<int>(cudaSharedmemCarveoutMaxShared));
             } else {
@@ -2825,12 +3546,48 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
 template <typename Ext, bool Packed>
 cudaError_t choose_quotient_launch_impl(
     int device_id, size_t slot_count, QuotientLaunchConfig* out) {
-    if (out == nullptr || slot_count == 0) return cudaErrorInvalidValue;
+    if (out == nullptr || (!Packed && slot_count == 0)) return cudaErrorInvalidValue;
+
+    constexpr size_t CANDIDATES[] = {32, 64, 96, 128, 160, 192, 224, 256};
+
+    // Packed circuits whose compacted live slots fit entirely in PACKED_REG_SLOTS
+    // run register-only with zero dynamic shared memory.
+    if constexpr (Packed) {
+        if (slot_count <= PACKED_REG_SLOTS) {
+            size_t best_tile = 128;
+            size_t best_threads_per_sm = 0;
+            for (size_t tile : CANDIDATES) {
+                int active_blocks = 0;
+                cudaError_t status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                    &active_blocks, evaluate_quotient_packed_t<Ext, false, false>,
+                    static_cast<int>(tile), 0);
+                if (status != cudaSuccess) return status;
+                if (active_blocks <= 0) continue;
+                const size_t threads_per_sm = static_cast<size_t>(active_blocks) * tile;
+                const bool better_tie =
+                    (threads_per_sm == best_threads_per_sm) &&
+                    ((best_tile < 128 && tile <= 128 && tile > best_tile) ||
+                     (best_tile > 128 && tile <= 128));
+                if (threads_per_sm > best_threads_per_sm || better_tie) {
+                    best_threads_per_sm = threads_per_sm;
+                    best_tile = tile;
+                }
+            }
+            out->tile = best_tile;
+            out->block_cap = SHARED_QUOTIENT_MAX_BLOCKS;
+            out->dynamic_shared = 0;
+            out->mem_slots = 0;
+            out->global = false;
+            return cudaSuccess;
+        }
+    }
+
+    const size_t mem_slots = Packed ? (slot_count - PACKED_REG_SLOTS) : slot_count;
     size_t budget = 0;
     cudaError_t status = prepare_quotient_shared_memory_t<Ext, Packed>(device_id, &budget);
     if (status != cudaSuccess) return status;
 
-    const size_t bytes_per_thread = slot_count * sizeof(uint64_t);
+    const size_t bytes_per_thread = mem_slots * sizeof(uint64_t);
     const size_t max_tile = budget / bytes_per_thread;
     if (max_tile < 28) {
         const size_t per_block = GLOBAL_QUOTIENT_TILE * bytes_per_thread;
@@ -2840,11 +3597,11 @@ cudaError_t choose_quotient_launch_impl(
         out->tile = GLOBAL_QUOTIENT_TILE;
         out->block_cap = global_cap;
         out->dynamic_shared = 0;
+        out->mem_slots = mem_slots;
         out->global = true;
         return cudaSuccess;
     }
 
-    constexpr size_t CANDIDATES[] = {32, 64, 96, 128, 160, 192, 224, 256};
     size_t best_tile = 0;
     size_t best_threads_per_sm = 0;
     for (size_t tile : CANDIDATES) {
@@ -2853,7 +3610,7 @@ cudaError_t choose_quotient_launch_impl(
         int active_blocks = 0;
         if constexpr (Packed) {
             status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-                &active_blocks, evaluate_quotient_packed_t<Ext, false>,
+                &active_blocks, evaluate_quotient_packed_t<Ext, false, true>,
                 static_cast<int>(tile), dyn_smem);
         } else {
             status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
@@ -2879,6 +3636,7 @@ cudaError_t choose_quotient_launch_impl(
     out->tile = best_tile;
     out->block_cap = SHARED_QUOTIENT_MAX_BLOCKS;
     out->dynamic_shared = best_tile * bytes_per_thread;
+    out->mem_slots = mem_slots;
     out->global = false;
     return cudaSuccess;
 }
@@ -2896,7 +3654,8 @@ cudaError_t launch_quotient_eval(
     const QuotientLaunchConfig& launch, size_t blocks, cudaStream_t stream,
     bool packed, uint64_t* output,
     const uint64_t* packed_nodes, const uint64_t* const_pool,
-    const ConstraintNode* raw_nodes, size_t node_count, size_t slot_count,
+    const uint64_t* root_alpha, const uint64_t* lookup_alpha,
+    const ConstraintNode* raw_nodes, size_t node_count, size_t raw_slot_count,
     const QuotientRoot* roots, size_t root_count,
     const QuotientLookup* lookups, size_t lookup_count,
     const uint32_t* lookup_args, size_t group_size,
@@ -2909,31 +3668,38 @@ cudaError_t launch_quotient_eval(
     const unsigned int grid_x = static_cast<unsigned int>(blocks);
     const unsigned int block_x = static_cast<unsigned int>(launch.tile);
     if (packed) {
-        if (launch.global) {
-            evaluate_quotient_packed_t<Ext, true><<<grid_x, block_x, 0, stream>>>(
-                output, packed_nodes, node_count, const_pool, slot_count,
-                roots, root_count, lookups, lookup_count, lookup_args, group_size,
-                prep, main, stage2, publics, selectors, alpha, delta,
+        if (launch.mem_slots == 0) {
+            evaluate_quotient_packed_t<Ext, false, false><<<grid_x, block_x, 0, stream>>>(
+                output, packed_nodes, node_count, const_pool, 0,
+                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                prep, main, stage2, publics, selectors, delta,
+                ext_w, quotient_size, next_step, nullptr, work_start,
+                work_count, storage_order);
+        } else if (launch.global) {
+            evaluate_quotient_packed_t<Ext, true, true><<<grid_x, block_x, 0, stream>>>(
+                output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                prep, main, stage2, publics, selectors, delta,
                 ext_w, quotient_size, next_step, global_scratch, work_start,
                 work_count, storage_order);
         } else {
-            evaluate_quotient_packed_t<Ext, false><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
-                output, packed_nodes, node_count, const_pool, slot_count,
-                roots, root_count, lookups, lookup_count, lookup_args, group_size,
-                prep, main, stage2, publics, selectors, alpha, delta,
+            evaluate_quotient_packed_t<Ext, false, true><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
+                output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                prep, main, stage2, publics, selectors, delta,
                 ext_w, quotient_size, next_step, nullptr, work_start,
                 work_count, storage_order);
         }
     } else if (launch.global) {
         evaluate_quotient_t<Ext, true><<<grid_x, block_x, 0, stream>>>(
-            output, raw_nodes, node_count, slot_count,
+            output, raw_nodes, node_count, raw_slot_count,
             roots, root_count, lookups, lookup_count, lookup_args, group_size,
             prep, main, stage2, publics, selectors, alpha, delta,
             ext_w, quotient_size, next_step, global_scratch, work_start,
             work_count, storage_order);
     } else {
         evaluate_quotient_t<Ext, false><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
-            output, raw_nodes, node_count, slot_count,
+            output, raw_nodes, node_count, raw_slot_count,
             roots, root_count, lookups, lookup_count, lookup_args, group_size,
             prep, main, stage2, publics, selectors, alpha, delta,
             ext_w, quotient_size, next_step, nullptr, work_start,
@@ -4885,61 +5651,75 @@ int quotient_values_impl(
         static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
         static_cast<const QuotientRoot*>(roots), root_count,
         static_cast<const QuotientLookup*>(lookups), lookup_count,
-        lookup_args, lookup_arg_count, &prog);
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
     const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8=[](size_t n){return (n+7)&~size_t(7);}; size_t bytes=0;
     auto reserve=[&](size_t n){size_t at=bytes;bytes+=align8(n);return at;};
     const size_t on = prog.packed
-        ? reserve(node_count * sizeof(uint64_t))
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
         : reserve(node_count * sizeof(ConstraintNode));
     const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
-    const size_t oroot=reserve(root_count*sizeof(QuotientRoot));
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
     const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
-    const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t od=reserve(D*sizeof(uint64_t));
     const size_t oo=reserve(D*quotient_size*sizeof(uint64_t)); uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
     auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     if (prog.packed) {
-        cp(on, prog.packed_nodes, node_count * sizeof(uint64_t));
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
         cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
     } else {
         cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
     }
-    cp(oroot,roots,root_count*sizeof(QuotientRoot));
-    cp(ol,lookups,lookup_count*sizeof(QuotientLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     cp(op,publics,public_count*sizeof(uint64_t));
-    cp(oalpha,alpha,D*constraint_count*sizeof(uint64_t));cp(od,delta,D*sizeof(uint64_t));
+    cp(od,delta,D*sizeof(uint64_t));
     auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
     auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
     auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
-    auto* dr=reinterpret_cast<QuotientRoot*>(allocation+oroot);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
     auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
-    auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
+    auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
     auto* dout=reinterpret_cast<uint64_t*>(allocation+oo);
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
-        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
+        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
     QuotientLaunchConfig launch{};
     if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
     size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
     if(blocks>launch.block_cap)blocks=launch.block_cap;
     uint64_t* scratch=nullptr;
     if(status==cudaSuccess&&launch.global)
-        status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*eff_slots*launch.tile*sizeof(uint64_t));
+        status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*launch.mem_slots*launch.tile*sizeof(uint64_t));
     if(status==cudaSuccess) {
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
         status = launch_quotient_eval<Ext>(
             launch, blocks, cudaStreamPerThread, prog.packed, dout,
-            dn_packed, dc_pool, dn_raw, node_count, eff_slots,
+            dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+            dn_raw, eff_nodes, eff_slots,
             dr, root_count, dl, lookup_count, da, group_size,
             {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
             {main->values, main->width, false, false},
             {stage2->values, stage2->width, false, false},
             dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
-            quotient_size, false);
+            quotient_size, true);
     }
     if(status==cudaSuccess) status=cudaMemcpy(output,dout,D*quotient_size*sizeof(uint64_t),cudaMemcpyDeviceToHost);
     else (void)cudaStreamSynchronize(cudaStreamPerThread);
@@ -4999,39 +5779,52 @@ int quotient_lde_impl(
         static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
         static_cast<const QuotientRoot*>(roots), root_count,
         static_cast<const QuotientLookup*>(lookups), lookup_count,
-        lookup_args, lookup_arg_count, &prog);
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
     const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8=[](size_t n){return (n+7)&~size_t(7);}; size_t bytes=0;
     auto reserve=[&](size_t n){size_t at=bytes;bytes+=align8(n);return at;};
     const size_t on = prog.packed
-        ? reserve(node_count * sizeof(uint64_t))
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
         : reserve(node_count * sizeof(ConstraintNode));
     const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
-    const size_t oroot=reserve(root_count*sizeof(QuotientRoot));
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
     const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
-    const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t od=reserve(D*sizeof(uint64_t));
     const size_t oo=deferred_ntt ? 0 : reserve(D*quotient_size*sizeof(uint64_t));
     uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
     auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     if (prog.packed) {
-        cp(on, prog.packed_nodes, node_count * sizeof(uint64_t));
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
         cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
     } else {
         cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
     }
-    cp(oroot,roots,root_count*sizeof(QuotientRoot));
-    cp(ol,lookups,lookup_count*sizeof(QuotientLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     cp(op,publics,public_count*sizeof(uint64_t));
-    cp(oalpha,alpha,D*constraint_count*sizeof(uint64_t));cp(od,delta,D*sizeof(uint64_t));
+    cp(od,delta,D*sizeof(uint64_t));
     auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
     auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
     auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
-    auto* dr=reinterpret_cast<QuotientRoot*>(allocation+oroot);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
     auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
-    auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
+    auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
 
     ResidentLde* lde = nullptr;
     uint64_t* quotient = nullptr;
@@ -5051,7 +5844,7 @@ int quotient_lde_impl(
     }
 
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
-        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
+        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
 
     const uint64_t* device_weights=nullptr;
     if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
@@ -5062,20 +5855,21 @@ int quotient_lde_impl(
     if(blocks>launch.block_cap)blocks=launch.block_cap;
     uint64_t* scratch=nullptr;
     if(status==cudaSuccess&&launch.global)
-        status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*eff_slots*launch.tile*sizeof(uint64_t));
+        status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*launch.mem_slots*launch.tile*sizeof(uint64_t));
     if(status==cudaSuccess) {
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
         status = launch_quotient_eval<Ext>(
             launch, blocks, cudaStreamPerThread, prog.packed, quotient,
-            dn_packed, dc_pool, dn_raw, node_count, eff_slots,
+            dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+            dn_raw, eff_nodes, eff_slots,
             dr, root_count, dl, lookup_count, da, group_size,
             {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
             {main->values, main->width, false, false},
             {stage2->values, stage2->width, false, false},
             dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
-            quotient_size, false);
+            quotient_size, true);
     }
     if (!deferred_ntt) {
         if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
@@ -5174,39 +5968,52 @@ int quotient_lde_mixed_impl(
         static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
         static_cast<const QuotientRoot*>(roots), root_count,
         static_cast<const QuotientLookup*>(lookups), lookup_count,
-        lookup_args, lookup_arg_count, &prog);
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
     const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8=[](size_t n){return (n+7)&~size_t(7);}; size_t bytes=0;
     auto reserve=[&](size_t n){size_t at=bytes;bytes+=align8(n);return at;};
     const size_t on = prog.packed
-        ? reserve(node_count * sizeof(uint64_t))
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
         : reserve(node_count * sizeof(ConstraintNode));
     const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
-    const size_t oroot=reserve(root_count*sizeof(QuotientRoot));
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
     const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
-    const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t od=reserve(D*sizeof(uint64_t));
     const size_t oo=deferred_ntt ? 0 : reserve(D*quotient_size*sizeof(uint64_t));
     uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
     auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     if (prog.packed) {
-        cp(on, prog.packed_nodes, node_count * sizeof(uint64_t));
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
         cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
     } else {
         cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
     }
-    cp(oroot,roots,root_count*sizeof(QuotientRoot));
-    cp(ol,lookups,lookup_count*sizeof(QuotientLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     cp(op,publics,public_count*sizeof(uint64_t));
-    cp(oalpha,alpha,D*constraint_count*sizeof(uint64_t));cp(od,delta,D*sizeof(uint64_t));
+    cp(od,delta,D*sizeof(uint64_t));
     auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
     auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
     auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
-    auto* dr=reinterpret_cast<QuotientRoot*>(allocation+oroot);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
     auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
-    auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
+    auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
 
     ResidentLde* lde=nullptr;
     uint64_t* quotient=nullptr;
@@ -5225,7 +6032,7 @@ int quotient_lde_mixed_impl(
         quotient = reinterpret_cast<uint64_t*>(allocation + oo);
     }
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
-        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
+        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
 
     const uint64_t* device_weights=nullptr;
     if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
@@ -5285,7 +6092,7 @@ int quotient_lde_mixed_impl(
     if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
     uint64_t* scratch[2]={nullptr,nullptr};
     if(status==cudaSuccess&&launch.global){
-        const size_t scratch_bytes=launch.block_cap*eff_slots*launch.tile*sizeof(uint64_t);
+        const size_t scratch_bytes=launch.block_cap*launch.mem_slots*launch.tile*sizeof(uint64_t);
         status=persistent_malloc(reinterpret_cast<void**>(&scratch[0]),scratch_bytes);
         if(status==cudaSuccess)status=persistent_malloc(reinterpret_cast<void**>(&scratch[1]),scratch_bytes);
     }
@@ -5344,7 +6151,8 @@ int quotient_lde_mixed_impl(
         size_t blocks=(count+launch.tile-1)/launch.tile;if(blocks>launch.block_cap)blocks=launch.block_cap;
         status = launch_quotient_eval<Ext>(
             launch, blocks, streams[buffer], prog.packed, quotient,
-            dn_packed, dc_pool, dn_raw, node_count, eff_slots,
+            dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+            dn_raw, eff_nodes, eff_slots,
             dr, root_count, dl, lookup_count, da, group_size,
             prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
             scratch[buffer], storage_start, count, true);
@@ -5727,7 +6535,7 @@ int quotient_eval_batch_impl(
     }
 
     struct ItemOffsets {
-        size_t on, oc, oroot, ol, oa, op, oalpha, od;
+        size_t on, oc, ora, ola, oroot, ol, oa, op, oalpha, od;
     };
     auto* progs = new (std::nothrow) PackedQuotientProgram[count];
     auto* offsets = new (std::nothrow) ItemOffsets[count];
@@ -5749,17 +6557,20 @@ int quotient_eval_batch_impl(
             static_cast<const ConstraintNode*>(it.nodes), it.node_count, it.slot_count,
             static_cast<const QuotientRoot*>(it.roots), it.root_count,
             static_cast<const QuotientLookup*>(it.lookups), it.lookup_count,
-            it.lookup_args, it.lookup_arg_count, &progs[idx]);
+            it.lookup_args, it.lookup_arg_count, it.group_size,
+            it.alpha, it.constraint_count, &progs[idx]);
         auto& off = offsets[idx];
         off.on = progs[idx].packed
-            ? reserve(it.node_count * sizeof(uint64_t))
+            ? reserve(progs[idx].packed_node_count * sizeof(uint64_t))
             : reserve(it.node_count * sizeof(ConstraintNode));
         off.oc = progs[idx].packed ? reserve(progs[idx].const_count * sizeof(uint64_t)) : 0;
-        off.oroot = reserve(it.root_count * sizeof(QuotientRoot));
+        off.ora = progs[idx].packed ? reserve(progs[idx].unique_root_count * D * sizeof(uint64_t)) : 0;
+        off.ola = progs[idx].packed ? reserve(progs[idx].lookup_alpha_count * sizeof(uint64_t)) : 0;
+        off.oroot = progs[idx].packed ? 0 : reserve(it.root_count * sizeof(QuotientRoot));
         off.ol = reserve(it.lookup_count * sizeof(QuotientLookup));
         off.oa = reserve(it.lookup_arg_count * sizeof(uint32_t));
         off.op = reserve(it.public_count * sizeof(uint64_t));
-        off.oalpha = reserve(D * it.constraint_count * sizeof(uint64_t));
+        off.oalpha = progs[idx].packed ? 0 : reserve(D * it.constraint_count * sizeof(uint64_t));
         off.od = reserve(D * sizeof(uint64_t));
     }
     const size_t os = meta_bytes;
@@ -5778,16 +6589,20 @@ int quotient_eval_batch_impl(
         const auto& it = items[idx];
         const auto& off = offsets[idx];
         if (progs[idx].packed) {
-            cp_host(off.on, progs[idx].packed_nodes, it.node_count * sizeof(uint64_t));
+            cp_host(off.on, progs[idx].packed_nodes, progs[idx].packed_node_count * sizeof(uint64_t));
             cp_host(off.oc, progs[idx].const_pool, progs[idx].const_count * sizeof(uint64_t));
+            cp_host(off.ora, progs[idx].root_alpha, progs[idx].unique_root_count * D * sizeof(uint64_t));
+            cp_host(off.ola, progs[idx].lookup_alpha, progs[idx].lookup_alpha_count * sizeof(uint64_t));
+            cp_host(off.ol, progs[idx].packed_lookups, progs[idx].packed_lookup_count * sizeof(QuotientLookup));
+            cp_host(off.oa, progs[idx].packed_lookup_args, progs[idx].packed_lookup_arg_count * sizeof(uint32_t));
         } else {
             cp_host(off.on, it.nodes, it.node_count * sizeof(ConstraintNode));
+            cp_host(off.oroot, it.roots, it.root_count * sizeof(QuotientRoot));
+            cp_host(off.ol, it.lookups, it.lookup_count * sizeof(QuotientLookup));
+            cp_host(off.oa, it.lookup_args, it.lookup_arg_count * sizeof(uint32_t));
+            cp_host(off.oalpha, it.alpha, D * it.constraint_count * sizeof(uint64_t));
         }
-        cp_host(off.oroot, it.roots, it.root_count * sizeof(QuotientRoot));
-        cp_host(off.ol, it.lookups, it.lookup_count * sizeof(QuotientLookup));
-        cp_host(off.oa, it.lookup_args, it.lookup_arg_count * sizeof(uint32_t));
         cp_host(off.op, it.publics, it.public_count * sizeof(uint64_t));
-        cp_host(off.oalpha, it.alpha, D * it.constraint_count * sizeof(uint64_t));
         cp_host(off.od, it.delta, D * sizeof(uint64_t));
     }
 
@@ -5802,7 +6617,7 @@ int quotient_eval_batch_impl(
     uint64_t* ds = reinterpret_cast<uint64_t*>(allocation + os);
     if (status == cudaSuccess) {
         status = generate_coset_selectors(ds, quotient_size, next_step,
-            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step);
+            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step, true);
     }
 
     size_t max_scratch_bytes = 0;
@@ -5814,7 +6629,7 @@ int quotient_eval_batch_impl(
             if (blocks > launches[idx].block_cap) blocks = launches[idx].block_cap;
             blocks_arr[idx] = blocks;
             if (launches[idx].global) {
-                const size_t sb = blocks * eff_slots * launches[idx].tile * sizeof(uint64_t);
+                const size_t sb = blocks * launches[idx].mem_slots * launches[idx].tile * sizeof(uint64_t);
                 if (sb > max_scratch_bytes) max_scratch_bytes = sb;
             }
         }
@@ -5828,6 +6643,7 @@ int quotient_eval_batch_impl(
         const auto& it = items[idx];
         const auto& off = offsets[idx];
         const size_t eff_slots = progs[idx].effective_slot_count;
+        const size_t eff_nodes = progs[idx].packed ? progs[idx].packed_node_count : it.node_count;
         const size_t trace_height = quotient_size / it.quotient_degree;
         const size_t lde_height = trace_height << log_blowup;
         const size_t width = D * it.quotient_degree;
@@ -5847,23 +6663,31 @@ int quotient_eval_batch_impl(
                 ? reinterpret_cast<const uint64_t*>(allocation + off.on) : nullptr;
             const uint64_t* dc_pool = (progs[idx].packed && progs[idx].const_count != 0)
                 ? reinterpret_cast<const uint64_t*>(allocation + off.oc) : nullptr;
+            const uint64_t* d_root_alpha = (progs[idx].packed && progs[idx].unique_root_count != 0)
+                ? reinterpret_cast<const uint64_t*>(allocation + off.ora) : nullptr;
+            const uint64_t* d_lookup_alpha = progs[idx].packed
+                ? reinterpret_cast<const uint64_t*>(allocation + off.ola) : nullptr;
             const ConstraintNode* dn_raw = progs[idx].packed
                 ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + off.on);
+            const QuotientRoot* dr = progs[idx].packed
+                ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + off.oroot);
+            const uint64_t* dal = progs[idx].packed
+                ? nullptr : reinterpret_cast<const uint64_t*>(allocation + off.oalpha);
             status = launch_quotient_eval<Ext>(
                 launches[idx], blocks_arr[idx], cudaStreamPerThread, progs[idx].packed,
-                quotient, dn_packed, dc_pool, dn_raw, it.node_count, eff_slots,
-                reinterpret_cast<const QuotientRoot*>(allocation + off.oroot), it.root_count,
+                quotient, dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
+                dr, it.root_count,
                 reinterpret_cast<const QuotientLookup*>(allocation + off.ol), it.lookup_count,
                 reinterpret_cast<const uint32_t*>(allocation + off.oa), it.group_size,
                 {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
                 {main->values, main->width, false, false},
                 {stage2->values, stage2->width, false, false},
                 reinterpret_cast<const uint64_t*>(allocation + off.op),
-                ds,
-                reinterpret_cast<const uint64_t*>(allocation + off.oalpha),
+                ds, dal,
                 reinterpret_cast<const uint64_t*>(allocation + off.od),
                 ext_w, quotient_size, next_step,
-                launches[idx].global ? scratch : nullptr, 0, quotient_size, false);
+                launches[idx].global ? scratch : nullptr, 0, quotient_size, true);
         }
     }
 
@@ -5973,21 +6797,24 @@ int quotient_eval_blocks_impl(
         static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
         static_cast<const QuotientRoot*>(roots), root_count,
         static_cast<const QuotientLookup*>(lookups), lookup_count,
-        lookup_args, lookup_arg_count, &prog);
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
     const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8 = [](size_t n) { return (n + 7) & ~size_t(7); };
     size_t bytes = 0;
     auto reserve = [&](size_t n) { size_t at = bytes; bytes += align8(n); return at; };
     const size_t on = prog.packed
-        ? reserve(node_count * sizeof(uint64_t))
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
         : reserve(node_count * sizeof(ConstraintNode));
     const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
-    const size_t oroot = reserve(root_count * sizeof(QuotientRoot));
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
     const size_t ol = reserve(lookup_count * sizeof(QuotientLookup));
     const size_t oa = reserve(lookup_arg_count * sizeof(uint32_t));
     const size_t op = reserve(public_count * sizeof(uint64_t));
     const size_t os = reserve(4 * quotient_size * sizeof(uint64_t));
-    const size_t oalpha = reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
     const size_t od = reserve(D * sizeof(uint64_t));
     uint8_t* allocation = nullptr;
     uint64_t* quotient = nullptr;
@@ -5998,30 +6825,36 @@ int quotient_eval_blocks_impl(
             status = cudaMemcpyAsync(allocation + at, src, n, cudaMemcpyHostToDevice, cudaStreamPerThread);
     };
     if (prog.packed) {
-        cp(on, prog.packed_nodes, node_count * sizeof(uint64_t));
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
         cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
     } else {
         cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
     }
-    cp(oroot, roots, root_count * sizeof(QuotientRoot));
-    cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
-    cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
     cp(op, publics, public_count * sizeof(uint64_t));
-    cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
     cp(od, delta, D * sizeof(uint64_t));
     auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
     auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
     auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
-    auto* dr = reinterpret_cast<QuotientRoot*>(allocation + oroot);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
     auto* dl = reinterpret_cast<QuotientLookup*>(allocation + ol);
     auto* da = reinterpret_cast<uint32_t*>(allocation + oa);
     auto* dp = reinterpret_cast<uint64_t*>(allocation + op);
     auto* ds = reinterpret_cast<uint64_t*>(allocation + os);
-    auto* dal = reinterpret_cast<uint64_t*>(allocation + oalpha);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
     auto* dd = reinterpret_cast<uint64_t*>(allocation + od);
     if (status == cudaSuccess) {
         status = generate_coset_selectors(ds, quotient_size, next_step,
-            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step);
+            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step, true);
     }
 
     QuotientLaunchConfig launch{};
@@ -6033,17 +6866,18 @@ int quotient_eval_blocks_impl(
         size_t blocks = (quotient_size + launch.tile - 1) / launch.tile;
         if (blocks > launch.block_cap) blocks = launch.block_cap;
         if (status == cudaSuccess && launch.global)
-            status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * eff_slots * launch.tile * sizeof(uint64_t));
+            status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * launch.mem_slots * launch.tile * sizeof(uint64_t));
         if (status == cudaSuccess) {
             status = launch_quotient_eval<Ext>(
                 launch, blocks, cudaStreamPerThread, prog.packed, quotient,
-                dn_packed, dc_pool, dn_raw, node_count, eff_slots,
+                dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
                 dr, root_count, dl, lookup_count, da, group_size,
                 {prep_resident ? prep_resident->values : nullptr, prep_resident ? prep_resident->width : 0, false, false},
                 {main_resident->values, main_resident->width, false, false},
                 {stage2_resident->values, stage2_resident->width, false, false},
                 dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
-                quotient_size, false);
+                quotient_size, true);
         }
         if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
         if (scratch) cudaFree(scratch);
@@ -6102,7 +6936,7 @@ int quotient_eval_blocks_impl(
         }
         uint64_t* scratch[2] = {nullptr, nullptr};
         if (status == cudaSuccess && launch.global) {
-            const size_t scratch_bytes = launch.block_cap * eff_slots * launch.tile * sizeof(uint64_t);
+            const size_t scratch_bytes = launch.block_cap * launch.mem_slots * launch.tile * sizeof(uint64_t);
             status = persistent_malloc(reinterpret_cast<void**>(&scratch[0]), scratch_bytes);
             if (status == cudaSuccess)
                 status = persistent_malloc(reinterpret_cast<void**>(&scratch[1]), scratch_bytes);
@@ -6192,7 +7026,8 @@ int quotient_eval_blocks_impl(
                 if (blocks > launch.block_cap) blocks = launch.block_cap;
                 status = launch_quotient_eval<Ext>(
                     launch, blocks, streams[buffer], prog.packed, quotient,
-                    dn_packed, dc_pool, dn_raw, node_count, eff_slots,
+                    dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                    dn_raw, eff_nodes, eff_slots,
                     dr, root_count, dl, lookup_count, da, group_size,
                     prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
                     scratch[buffer], storage_start, count, true);

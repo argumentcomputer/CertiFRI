@@ -1250,7 +1250,6 @@ fn hash_domain_tag(hasher: &mut blake3::Hasher, domain: Blake3Domain) {
         Blake3Domain::ZkTranscriptSingle => 8,
         Blake3Domain::ZkTranscriptBatch => 9,
         Blake3Domain::ZkVerifyingKey => 10,
-        Blake3Domain::ZkLeafSalt => 11,
     };
     hasher.update(&[tag]);
 }

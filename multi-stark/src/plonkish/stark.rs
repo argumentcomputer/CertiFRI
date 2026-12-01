@@ -909,12 +909,12 @@ impl<F: Field> MultiStarkCircuit<F> {
                             }
                         }
                     } else {
-                        for j in 0..stride {
+                        for (j, wire) in wires.iter_mut().take(stride).enumerate() {
                             let offset = base_offset + j;
                             if offset < call.input.len() {
-                                wires[j] = call.input[offset];
+                                *wire = call.input[offset];
                             } else if offset < total {
-                                wires[j] = call.output[offset - call.input.len()];
+                                *wire = call.output[offset - call.input.len()];
                             }
                         }
                     }

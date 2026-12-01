@@ -582,7 +582,6 @@ impl Blake3AirProgram {
             let a_w = s_word::<F>(k);
             let b_w = s_word::<F>(4 + k);
             let c_w = s_word::<F>(8 + k);
-            let d_w = s_word::<F>(12 + k);
             let mx = m::<F>(COL_M + 2 * k);
             let my = m::<F>(COL_M + 2 * k + 1);
 
@@ -684,10 +683,10 @@ impl Blake3AirProgram {
         }
 
         // 3. Message schedule transitions across rows `0..15`.
-        for i in 0..16 {
+        for (i, &perm_i) in PERM.iter().enumerate() {
             constraints.push(
                 p_m_swap.clone() * (mn(COL_M + i) - m(COL_M + (i + 8) % 16))
-                    + p_diag.clone() * (mn(COL_M + i) - m(COL_M + (PERM[i] + 8) % 16)),
+                    + p_diag.clone() * (mn(COL_M + i) - m(COL_M + (perm_i + 8) % 16)),
             );
         }
 

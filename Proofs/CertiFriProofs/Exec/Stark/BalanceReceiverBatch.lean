@@ -31,8 +31,9 @@ classified as table receivers, with multiplicities the prover chooses.
 * `checkedRecv cw isOne w`: the classification of `lookupRecv`
   (`Theory/Stark/LookupRoles.lean`) with the boolean columns that the zeros of
   each circuit force (`boolZeroCols`, `Theory/Stark/Booleanity.lean`).
-  `unitWeight`, `constLift_unitWeight`: the constants `0`, `1` and `-1`, with
-  their weights, for any refinement.
+  `constLift_unitWeight`: the weights of the constants `0`, `1` and `-1`
+  (`unitWeight`, `CertiFri/Stark/Statement.lean`) are sound for any
+  refinement.
 * `tableBalance_allItems_of_checks`: table balance by message for the checked
   classification, the arity checks of `Theory/Stark/ChannelArity.lean`, and
   booleanity on the rows. `boolCols_headerRows_of_not_constraintFail`: the
@@ -76,10 +77,6 @@ variable {F EF D K : Type}
 section Unit
 
 variable [FieldOps F]
-
-/-- The weights of the constants `0`, `1` and `-1`: `0`, `1` and `1`. -/
-def unitWeight (c : F) : Option ℕ :=
-  if c == 0 then some 0 else if c == 1 then some 1 else if c == -1 then some 1 else none
 
 /-- The weights of `unitWeight` are sound for any refinement. -/
 theorem constLift_unitWeight [Field K] (r : Refines F K) : ConstLift r.toModel unitWeight := by

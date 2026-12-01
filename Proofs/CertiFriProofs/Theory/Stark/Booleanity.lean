@@ -12,6 +12,8 @@ proves that they give booleanity on every row on which the zeros vanish.
 
 ## Contents
 
+The shapes and the check are defined in `CertiFri/Stark/Statement.lean`.
+
 * `varColAt`, `oneAt`, `minusOneCol`, `squareCol`: the shapes of the nodes of
   such a constraint: a column of the main or fixed trace, the constant one,
   `c - 1`, `c * c`.
@@ -41,70 +43,6 @@ namespace CertiFri.Stark.Model
 open CertiFri.Stark
 
 variable {F K : Type}
-
-/-! ## The shapes -/
-
-section Shapes
-
-/-- The column of the node `i` when it is a column of the main or fixed
-trace. -/
-def varColAt (nodes : Array (Node F)) (i : ℕ) : Option ColRef :=
-  match nodes[i]? with
-  | some (.var col) => if col.source = .stage2 then none else some col
-  | _ => none
-
-/-- The node `j` is a constant that `isOne` recognises. -/
-def oneAt (isOne : F → Bool) (nodes : Array (Node F)) (j : ℕ) : Bool :=
-  match nodes[j]? with
-  | some (.const c) => isOne c
-  | _ => false
-
-/-- The column `c` when the node `y` is `c - 1`, over nodes before it. -/
-def minusOneCol (isOne : F → Bool) (nodes : Array (Node F)) (y : ℕ) : Option ColRef :=
-  match nodes[y]? with
-  | some (.sub i j) => if i < y ∧ j < y ∧ oneAt isOne nodes j = true then varColAt nodes i else none
-  | _ => none
-
-/-- The column `c` when the node `x` is `c` and the node `y` is `c - 1`. -/
-def pairCol (isOne : F → Bool) (nodes : Array (Node F)) (x y : ℕ) : Option ColRef :=
-  match varColAt nodes x, minusOneCol isOne nodes y with
-  | some c, some c' => if c = c' then some c else none
-  | _, _ => none
-
-/-- The column `c` when the node `m` is `c * c`, over nodes before it. -/
-def squareCol (nodes : Array (Node F)) (m : ℕ) : Option ColRef :=
-  match nodes[m]? with
-  | some (.mul a b) =>
-    if a < m ∧ b < m then
-      match varColAt nodes a, varColAt nodes b with
-      | some c, some c' => if c = c' then some c else none
-      | _, _ => none
-    else none
-  | _ => none
-
-/-- The column the node `z` forces to be boolean when it vanishes: `c` when the
-node is `c * (c - 1)`, `(c - 1) * c` or `c * c - c`, over nodes before it. -/
-def boolColOf (isOne : F → Bool) (nodes : Array (Node F)) (z : ℕ) : Option ColRef :=
-  match nodes[z]? with
-  | some (.mul a b) =>
-    if a < z ∧ b < z then
-      match pairCol isOne nodes a b with
-      | some c => some c
-      | none => pairCol isOne nodes b a
-    else none
-  | some (.sub m k) =>
-    if m < z ∧ k < z then
-      match squareCol nodes m, varColAt nodes k with
-      | some c, some c' => if c = c' then some c else none
-      | _, _ => none
-    else none
-  | _ => none
-
-/-- The columns some zero of the graph forces to be boolean. -/
-def boolZeroCols (isOne : F → Bool) (g : Graph F) (col : ColRef) : Bool :=
-  g.zeros.any fun z => decide (boolColOf isOne g.nodes z = some col)
-
-end Shapes
 
 /-! ## Values -/
 

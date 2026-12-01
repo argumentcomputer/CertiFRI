@@ -1,6 +1,7 @@
 import Mathlib
 import CertiFri.Stark.System
 import CertiFri.Stark.Verifier
+import CertiFri.Stark.Statement
 import CertiFriProofs.Theory.Stark.Graph
 import CertiFriProofs.Theory.Stark.BalanceWeight
 
@@ -23,11 +24,11 @@ property and gives a syntactic sufficient condition for it.
   `circuitItems`, `Air.lean`). `intLift_circuitMsgs`: on `n` rows on which the
   multiplicities are bounded by `w`, they have an integer lift within
   `n * (lookups * w)`.
-* `sweepWeight`: an analysis of the graph that bounds the absolute value of a
-  node as an integer, for nodes built from constants with known integer
-  values, boolean columns, sums, differences, products and negations.
-  `getD_sweep_lift`: the bound is sound on a row on which the boolean columns
-  are `0` or `1`.
+* `sweepWeight` (`CertiFri/Stark/Statement.lean`): an analysis of the graph
+  that bounds the absolute value of a node as an integer, for nodes built from
+  constants with known integer values, boolean columns, sums, differences,
+  products and negations. `getD_sweep_lift`: the bound is sound on a row on
+  which the boolean columns are `0` or `1`.
 * `multWeightOk`: a check that the analysis bounds every multiplicity by `w`.
   `Circuit.multBoundedAt_of_multWeightOk` and
   `Circuit.multiplicityBounded_of_multWeightOk`: what it gives, on a row whose
@@ -130,11 +131,6 @@ end Bounded
 
 section Analysis
 
-/-- Two optional bounds combined by `f`, when both are known. -/
-def bound₂ (f : ℕ → ℕ → ℕ) : Option ℕ → Option ℕ → Option ℕ
-  | some x, some y => some (f x y)
-  | _, _ => none
-
 /-- A combined bound is known only when both bounds are. -/
 theorem bound₂_eq_some {f : ℕ → ℕ → ℕ} {a b : Option ℕ} {x : ℕ} (h : bound₂ f a b = some x) :
     ∃ xa xb, a = some xa ∧ b = some xb ∧ x = f xa xb := by
@@ -144,29 +140,6 @@ theorem bound₂_eq_some {f : ℕ → ℕ → ℕ} {a b : Option ℕ} {x : ℕ} 
     cases b with
     | none => cases h
     | some xb => exact ⟨xa, xb, rfl, rfl, (Option.some.inj h).symm⟩
-
-/-- A bound on the absolute value of a node as an integer, given bounds `buf`
-for the nodes before it: `cw c` for a constant `c`, `1` for a column of
-`boolCol`, the sum of the bounds for a sum or a difference, their product for
-a product, the bound of the operand for a negation. Nothing is known about
-the other nodes, or about a reference to a node with no known bound. -/
-def nodeWeight (cw : F → Option ℕ) (boolCol : ColRef → Bool) (buf : Array (Option ℕ)) :
-    Node F → Option ℕ
-  | .const c => cw c
-  | .var col => if boolCol col then some 1 else none
-  | .add a b => bound₂ (· + ·) (buf.getD a none) (buf.getD b none)
-  | .sub a b => bound₂ (· + ·) (buf.getD a none) (buf.getD b none)
-  | .mul a b => bound₂ (· * ·) (buf.getD a none) (buf.getD b none)
-  | .neg a => buf.getD a none
-  | .pub _ => none
-  | .isFirstRow => none
-  | .isLastRow => none
-  | .isTransition => none
-
-/-- The bounds of all nodes, first to last, as `sweep` computes their values. -/
-def sweepWeight (cw : F → Option ℕ) (boolCol : ColRef → Bool) (nodes : Array (Node F)) :
-    Array (Option ℕ) :=
-  nodes.foldl (fun buf node => buf.push (nodeWeight cw boolCol buf node)) #[]
 
 /-- The bounds for the constants are sound: a constant with a bound `x` is,
 in the model, the image of an integer of absolute value at most `x`. -/

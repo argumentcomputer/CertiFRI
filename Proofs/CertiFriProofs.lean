@@ -156,6 +156,7 @@ import CertiFriProofs.Exec.Stark.AdmissibleNum
 import CertiFriProofs.Exec.Stark.AdmissibleSound
 import CertiFriProofs.Exec.Stark.BalanceIntBatch
 import CertiFriProofs.Exec.Stark.BalanceReceiverBatch
+import CertiFriProofs.Exec.Stark.BalancePinnedBatch
 import CertiFriProofs.Theory.Stark.BalanceReceiver
 import CertiFriProofs.Theory.Stark.Booleanity
 import CertiFriProofs.Theory.Stark.ChannelArity

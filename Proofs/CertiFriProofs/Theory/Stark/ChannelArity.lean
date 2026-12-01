@@ -1,3 +1,4 @@
+import CertiFri.Stark.Statement
 import CertiFriProofs.Theory.Stark.LookupRoles
 
 /-!
@@ -11,6 +12,9 @@ channel tag, a constant, and every message of a channel has the number of
 arguments the channel declares.
 
 ## Contents
+
+The checks are defined in `CertiFri/Stark/Statement.lean`, where the
+verifier runs them.
 
 * `chans : List (F × ℕ)`: the channels, each a tag and an arity.
   `chansOk chans`: the tags are pairwise distinct. `tagArityOk chans t n`:
@@ -38,55 +42,6 @@ namespace CertiFri.Stark.Model
 open CertiFri.Stark
 
 variable {F K D : Type}
-
-/-! ## The checks -/
-
-section Checks
-
-variable [BEq F]
-
-/-- The tag `t` is declared with arity `n`. -/
-def tagArityOk (chans : List (F × ℕ)) (t : F) (n : ℕ) : Bool :=
-  chans.any fun c => (c.1 == t) && (c.2 == n)
-
-/-- The tags of the channels are pairwise distinct. -/
-def chansOk : List (F × ℕ) → Bool
-  | [] => true
-  | c :: cs => cs.all (fun c' => !(c.1 == c'.1)) && chansOk cs
-
-/-- The first argument of the lookup is a constant node that is a declared
-tag, with the arity of the lookup. -/
-def lookupArityOk (chans : List (F × ℕ)) (nodes : Array (Node F)) (l : Lookup) : Bool :=
-  match l.args[0]? with
-  | some a =>
-    match nodes[a]? with
-    | some (Node.const t) => tagArityOk chans t l.args.size
-    | _ => false
-  | none => false
-
-/-- Every lookup of the circuit passes `lookupArityOk`. -/
-def circuitArityOk (chans : List (F × ℕ)) (c : Circuit F) : Bool :=
-  c.graph.lookups.all (lookupArityOk chans c.graph.nodes)
-
-/-- The tags are distinct and every lookup of every circuit passes
-`lookupArityOk`. -/
-def systemArityOk (chans : List (F × ℕ)) (sys : System F D) : Bool :=
-  chansOk chans && sys.circuits.all (circuitArityOk chans)
-
-/-- The first argument of a claim or a message is a declared tag, with its
-arity. -/
-def argsArityOk (chans : List (F × ℕ)) (args : Array F) : Bool :=
-  match args[0]? with
-  | some t => tagArityOk chans t args.size
-  | none => false
-
-/-- Every public claim and every message of the preamble passes
-`argsArityOk`. -/
-def preambleArityOk (chans : List (F × ℕ)) (pre : BatchPreamble F D) : Bool :=
-  pre.headers.all (fun h => h.claims.all (argsArityOk chans)) &&
-    pre.messages.all fun m => argsArityOk chans m.args
-
-end Checks
 
 /-! ## The arity in the model -/
 

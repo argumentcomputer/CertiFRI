@@ -65,8 +65,6 @@ use crate::cuda::mmcs::{
     CudaCommitMmcs, CudaMatrixSource, CudaMmcsData, HybridMerkleTree, MAX_DEVICE_LEAF_ROW_BYTES,
 };
 #[cfg(feature = "cuda")]
-use crate::cuda::pcs::CudaPcsDft as _;
-#[cfg(feature = "cuda")]
 use crate::cuda::{
     CudaDft, CudaLde, CudaMixedMerkleTree, PendingResidentLdeBatch, device_memory_info,
     host_spill_headroom, minimum_free_bytes, resident_keep_budget,

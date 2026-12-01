@@ -1495,6 +1495,7 @@ fn write_cuda_lde(
     })
 }
 
+#[allow(clippy::type_complexity)]
 fn write_merkle_digests(
     path: &Path,
     digests: &MerkleDigests,
@@ -2028,6 +2029,7 @@ fn write_orig_from_spilled(
 }
 
 #[cfg(not(feature = "cuda"))]
+#[allow(clippy::boxed_local)]
 fn load_cpu_spillable(
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<crate::p3_adapter::spill::SpillableMmcsData<RowMajorMatrix<Val>>> {
@@ -2072,6 +2074,7 @@ fn load_cpu_spillable(
 }
 
 #[cfg(not(feature = "cuda"))]
+#[allow(clippy::boxed_local)]
 fn load_cpu_hiding(
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<crate::p3_adapter::spill_zk::HidingSpillableMmcsData<RowMajorMatrix<Val>>> {
@@ -2308,6 +2311,7 @@ where
 }
 
 #[cfg(feature = "cuda")]
+#[allow(clippy::boxed_local)]
 fn load_cuda_mmcs(
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<CudaMmcsData<RowMajorMatrix<Val>>> {
@@ -2482,6 +2486,7 @@ where
 }
 
 #[cfg(feature = "cuda")]
+#[allow(clippy::boxed_local)]
 fn load_cuda_hiding(
     mmcs: &crate::cuda::hiding_mmcs::HidingCudaMmcs,
     loaded: Box<LoadedPreprocessedArtifacts>,
@@ -2915,6 +2920,7 @@ mod tests {
     /// 1. Preprocessed constant table used only in polynomial constraints
     ///    (`retain_1x == false`).
     /// 2. Pure main-trace circuit with no preprocessed trace (`None` slot).
+    #[allow(clippy::type_complexity)]
     fn fixture_circuits_and_traces(
         n: usize,
         offset: usize,

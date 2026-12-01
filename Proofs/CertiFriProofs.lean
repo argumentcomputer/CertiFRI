@@ -205,4 +205,5 @@ import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedOneShard
 import CertiFriProofs.P3.ByteLinkPinned
 import CertiFriProofs.Audit128.ByteLinkPinned
 import CertiFriProofs.Theory.Oracle.Relabel
+import CertiFriProofs.Theory.Oracle.Simulate
 import CertiFriProofs.Audit128.FlatHasher

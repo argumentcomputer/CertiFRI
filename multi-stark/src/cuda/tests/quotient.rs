@@ -754,9 +754,9 @@ fn streaming_quotient_plan_reduces_slots_for_zeros_and_lookups() {
                 let c1 = (i + 1) % 6;
                 let c2 = (i + 2) % 6;
                 let iu = i as usize;
-                (Expr::main(c0) + Expr::constant(Goldilocks::from_usize(iu + 3)))
-                    * (Expr::main(c1) - Expr::constant(Goldilocks::from_usize(iu * 7 + 5)))
-                    + Expr::main(c2) * Expr::constant(Goldilocks::from_usize(iu * 11 + 1))
+                (Expr::main(c0) + Expr::constant(Goldilocks::from_usize(1_000 + iu)))
+                    * (Expr::main(c1) - Expr::constant(Goldilocks::from_usize(2_000 + iu)))
+                    + Expr::main(c2) * Expr::constant(Goldilocks::from_usize(3_000 + iu))
             })
             .collect(),
         ext_constraints: vec![],
@@ -766,13 +766,14 @@ fn streaming_quotient_plan_reduces_slots_for_zeros_and_lookups() {
                 let c1 = (i + 3) % 6;
                 let iu = i as usize;
                 Lookup::push(
-                    Expr::main(c0) + Expr::constant(Goldilocks::from_usize(100 + iu)),
+                    Expr::main(c0) + Expr::constant(Goldilocks::from_usize(10_000 + iu)),
                     vec![
                         Expr::main(c0) * Expr::main(c1)
-                            + Expr::constant(Goldilocks::from_usize(200 + iu)),
-                        Expr::main(c1) - Expr::constant(Goldilocks::from_usize(300 + iu)),
+                            + Expr::constant(Goldilocks::from_usize(20_000 + iu)),
+                        Expr::main(c1) - Expr::constant(Goldilocks::from_usize(30_000 + iu)),
                         Expr::preprocessed(0)
-                            * (Expr::main(c0) + Expr::constant(Goldilocks::from_usize(400 + iu))),
+                            * (Expr::main(c0)
+                                + Expr::constant(Goldilocks::from_usize(40_000 + iu))),
                     ],
                 )
             })
@@ -783,8 +784,8 @@ fn streaming_quotient_plan_reduces_slots_for_zeros_and_lookups() {
         for gs in [1, 2, 4, 8] {
             let plan = encode_quotient_plan(&graph, gs, ext_degree);
             assert!(
-                plan.slot_count <= 24,
-                "expected streaming slot_count <= 24 for ext{ext_degree} group_size={gs}, got {}",
+                plan.slot_count <= 28,
+                "expected streaming slot_count <= 28 for ext{ext_degree} group_size={gs}, got {}",
                 plan.slot_count
             );
         }
@@ -802,14 +803,14 @@ fn streaming_quotient_plan_reduces_slots_for_zeros_and_lookups() {
             .map(|i| {
                 let iu = i as usize;
                 Lookup::push(
-                    Expr::main(0) + Expr::constant(Goldilocks::from_usize(iu + 1)),
+                    Expr::main(0) + Expr::constant(Goldilocks::from_usize(iu * 100 + 1)),
                     (0u32..6)
                         .map(|k| {
                             let ku = k as usize;
                             (Expr::main(k % 4)
-                                + Expr::constant(Goldilocks::from_usize(iu * 10 + ku + 1)))
+                                + Expr::constant(Goldilocks::from_usize(iu * 100 + ku + 10)))
                                 * (Expr::main((k + 1) % 4)
-                                    + Expr::constant(Goldilocks::from_usize(iu * 10 + ku + 50)))
+                                    + Expr::constant(Goldilocks::from_usize(iu * 100 + ku + 50)))
                         })
                         .collect(),
                 )

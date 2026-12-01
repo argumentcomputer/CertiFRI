@@ -3225,12 +3225,8 @@ static int coset_lde_create(
 
     if (status == cudaSuccess) {
         if (writer) {
-            constexpr size_t TILE_ROWS = size_t(1) << 16;
-            for (size_t first = 0; status == cudaSuccess && first < height; first += TILE_ROWS) {
-                const size_t rows = height - first < TILE_ROWS ? height - first : TILE_ROWS;
-                status = static_cast<cudaError_t>(writer(context, device_id,
-                    lde->trace_values + first * width, first, rows));
-            }
+            status = static_cast<cudaError_t>(
+                writer(context, device_id, lde->trace_values, 0, height));
         } else if (input_bytes >= (size_t(8) << 20)) {
             status = staged_upload(lde->trace_values, input, input_bytes);
         } else {
@@ -3474,6 +3470,247 @@ extern "C" int multi_stark_cuda_coset_lde_generate(
         plan, context, writer);
     if (status == 0) static_cast<ResidentLde*>(*handle)->trace_destroy = destroy;
     return status;
+}
+
+// Batched generated-trace LDE construction for `count` same-height sources.
+// Each source writes its full 1x trace in one call, then one batched sppark
+// coset-LDE transforms all matrices together. Context ownership transfers
+// atomically only when the entire batch succeeds.
+extern "C" int multi_stark_cuda_coset_lde_generate_batch(
+    int device_id, void** handles, void* const* contexts, const size_t* widths,
+    size_t count, size_t height, size_t added_bits,
+    const MultiStarkNttPlan* plan, TraceWriter writer, TraceDestroy destroy) {
+    if (handles == nullptr || contexts == nullptr || widths == nullptr ||
+        count == 0 || plan == nullptr || plan->shift_powers == nullptr ||
+        writer == nullptr || destroy == nullptr || !is_power_of_two(height) ||
+        added_bits >= sizeof(size_t) * 8 || height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        handles[i] = nullptr;
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (contexts[i] == nullptr || widths[i] == 0 || widths[i] > UINT32_MAX ||
+            widths[i] > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += widths[i];
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    ResidentLde* inline_ldes[STACK_BATCH];
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    ResidentLde** heap_ldes = nullptr;
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    ResidentLde** ldes = inline_ldes;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_ldes = new (std::nothrow) ResidentLde*[count]();
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_ldes == nullptr || heap_items == nullptr) {
+            delete[] heap_ldes;
+            delete[] heap_items;
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        ldes = heap_ldes;
+        items = heap_items;
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i] = nullptr;
+        }
+    }
+
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const size_t width = widths[i];
+        status = create_resident_lde(&ldes[i]);
+        if (status != cudaSuccess) {
+            break;
+        }
+        ldes[i]->trace_context = contexts[i];
+        ldes[i]->trace_writer = writer;
+        ldes[i]->height = extended_height;
+        ldes[i]->width = width;
+        const size_t input_elements = height * width;
+        const size_t output_elements = extended_height * width;
+        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
+                            output_elements * sizeof(uint64_t));
+        if (status == cudaSuccess) {
+            status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->trace_values),
+                                input_elements * sizeof(uint64_t));
+        }
+        if (status == cudaSuccess) {
+            ldes[i]->trace_height = height;
+            status = static_cast<cudaError_t>(
+                writer(contexts[i], device_id, ldes[i]->trace_values, 0, height));
+        }
+        if (status == cudaSuccess) {
+            items[i] = {ldes[i]->trace_values, ldes[i]->values,
+                        static_cast<uint32_t>(width), col_prefix};
+            col_prefix += static_cast<uint32_t>(width);
+        }
+    }
+
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+            device_id, items, count, plan, powers));
+    }
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+
+    if (status != cudaSuccess) {
+        for (size_t i = 0; i < count; ++i) {
+            if (ldes[i] != nullptr) {
+                destroy_resident_lde(ldes[i]);
+            }
+            handles[i] = nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i]->trace_destroy = destroy;
+            handles[i] = ldes[i];
+        }
+    }
+    delete[] heap_ldes;
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
+// Applies an in-place batched coset LDE across `count` existing ResidentLde
+// handles sharing `(height, added_bits, plan)`. Each handle must have
+// `height == (height << added_bits)` with 1x evaluations in `[0, height * width)`.
+extern "C" int multi_stark_cuda_coset_lde_in_place_batch(
+    int device_id, void* const* handles, size_t count, size_t height,
+    size_t added_bits, const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers == nullptr || !is_power_of_two(height) ||
+        added_bits >= sizeof(size_t) * 8 || height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr ||
+            lde->height != extended_height || lde->width == 0 ||
+            lde->width > UINT32_MAX || lde->width > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += lde->width;
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        items[i] = {lde->values, lde->values, static_cast<uint32_t>(lde->width),
+                    col_prefix};
+        col_prefix += static_cast<uint32_t>(lde->width);
+    }
+    status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+        device_id, items, count, plan, powers));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
+// Applies an in-place batched forward NTT across `count` existing ResidentLde
+// handles sharing `(height, plan)`.
+extern "C" int multi_stark_cuda_forward_in_place_batch(
+    int device_id, void* const* handles, size_t count, size_t height,
+    const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers != nullptr || !is_power_of_two(height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr || lde->height != height ||
+            lde->width == 0 || lde->width > UINT32_MAX ||
+            lde->width > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += lde->width;
+    }
+    if (!product_fits(height, total_width) ||
+        !plan_matches(plan, height, total_width, height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        items[i] = {lde->values, lde->values, static_cast<uint32_t>(lde->width),
+                    col_prefix};
+        col_prefix += static_cast<uint32_t>(lde->width);
+    }
+    status = static_cast<cudaError_t>(
+        multi_stark_sppark_forward_group(device_id, items, count, plan));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
 }
 
 extern "C" bool multi_stark_cuda_lde_has_device_trace(const void* handle) {
@@ -3889,11 +4126,16 @@ int quotient_lde_impl(
     size_t log_blowup, const MultiStarkNttPlan* quotient_plan,
     const MultiStarkNttPlan* lde_plan, const uint64_t* slice_weights) {
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool deferred_ntt =
+        (quotient_plan == nullptr && lde_plan == nullptr && slice_weights == nullptr);
+    const bool immediate_ntt =
+        (quotient_plan != nullptr && lde_plan != nullptr && slice_weights != nullptr);
     if (output_handle == nullptr || nodes == nullptr ||
         (root_count != 0 && roots == nullptr) ||
         main_handle == nullptr || stage2_handle == nullptr || publics == nullptr ||
         alpha == nullptr || delta == nullptr ||
-        slice_weights == nullptr || node_count == 0 || slot_count == 0 ||
+        (!deferred_ntt && !immediate_ntt) || (deferred_ntt && log_blowup == 0) ||
+        node_count == 0 || slot_count == 0 ||
         group_size == 0 || !is_power_of_two(quotient_size) ||
         !is_power_of_two(quotient_degree) || quotient_degree > quotient_size ||
         quotient_size % quotient_degree != 0 || !is_power_of_two(next_step) ||
@@ -3921,9 +4163,10 @@ int quotient_lde_impl(
     const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
     const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
-    const size_t oo=reserve(D*quotient_size*sizeof(uint64_t)); uint8_t* allocation=nullptr;
+    const size_t oo=deferred_ntt ? 0 : reserve(D*quotient_size*sizeof(uint64_t));
+    uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(allocation+at,src,n,cudaMemcpyHostToDevice);};
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     cp(on,nodes,node_count*sizeof(ConstraintNode));cp(oroot,roots,root_count*sizeof(QuotientRoot));
     cp(ol,lookups,lookup_count*sizeof(QuotientLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     cp(op,publics,public_count*sizeof(uint64_t));
@@ -3932,13 +4175,29 @@ int quotient_lde_impl(
     auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
     auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
-    auto* quotient=reinterpret_cast<uint64_t*>(allocation+oo);
+
+    ResidentLde* lde = nullptr;
+    uint64_t* quotient = nullptr;
+    if (deferred_ntt) {
+        if (status == cudaSuccess) status = create_resident_lde(&lde);
+        if (status == cudaSuccess) {
+            lde->height = lde_height;
+            lde->width = width;
+            status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
+                                lde_height * width * sizeof(uint64_t));
+        }
+        if (status == cudaSuccess) {
+            quotient = lde->values + D * quotient_size;
+        }
+    } else {
+        quotient = reinterpret_cast<uint64_t*>(allocation + oo);
+    }
 
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
         coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
 
     const uint64_t* device_weights=nullptr;
-    if(status==cudaSuccess)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
+    if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
 
     QuotientLaunchConfig launch{};
     if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,slot_count,&launch);
@@ -3951,7 +4210,7 @@ int quotient_lde_impl(
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
-        evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks),static_cast<unsigned int>(launch.tile),launch.dynamic_shared>>>(
+        evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks),static_cast<unsigned int>(launch.tile),launch.dynamic_shared,cudaStreamPerThread>>>(
             quotient,dn,node_count,slot_count,dr,root_count,dl,lookup_count,da,group_size,
             {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
             {main->values, main->width, false, false},
@@ -3959,25 +4218,30 @@ int quotient_lde_impl(
             dp,ds,dal,dd,ext_w,quotient_size,next_step,scratch,0,quotient_size,false);
         status=cudaGetLastError();
     }
-    if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
-
-    ResidentLde* lde = nullptr;
-    if(status==cudaSuccess) {
-        status=create_resident_lde(&lde);
+    if (!deferred_ntt) {
+        if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
+        if(status==cudaSuccess) {
+            status=create_resident_lde(&lde);
+        }
+        if(status==cudaSuccess) {
+            lde->height=lde_height;lde->width=width;
+            status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));
+        }
+        const size_t tail_elements = (lde_height - trace_height) * width;
+        if(status==cudaSuccess && tail_elements!=0) {
+            status=cudaMemsetAsync(lde->values+trace_height*width,0,
+                                   tail_elements*sizeof(uint64_t),cudaStreamPerThread);
+        }
+        if(status==cudaSuccess) {
+            gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS,0,cudaStreamPerThread>>>(
+                lde->values,quotient,device_weights,quotient_size,trace_height,
+                quotient_degree,D);
+            status=cudaGetLastError();
+        }
+        if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
     }
-    if(status==cudaSuccess) {
-        lde->height=lde_height;lde->width=width;
-        status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));
-    }
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,lde_height*width*sizeof(uint64_t));
-    if(status==cudaSuccess) {
-        gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS>>>(
-            lde->values,quotient,device_weights,quotient_size,trace_height,
-            quotient_degree,D);
-        status=cudaGetLastError();
-    }
-    if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess) {
         *output_handle=lde;
     } else if(lde) {
@@ -4007,6 +4271,10 @@ int quotient_lde_mixed_impl(
     size_t log_blowup, const MultiStarkNttPlan* quotient_plan,
     const MultiStarkNttPlan* lde_plan, const uint64_t* slice_weights) {
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool deferred_ntt =
+        (quotient_plan == nullptr && lde_plan == nullptr && slice_weights == nullptr);
+    const bool immediate_ntt =
+        (quotient_plan != nullptr && lde_plan != nullptr && slice_weights != nullptr);
     const auto one_source = [](const void* handle, const uint64_t* host) {
         return (handle != nullptr) != (host != nullptr);
     };
@@ -4014,7 +4282,9 @@ int quotient_lde_mixed_impl(
         (root_count != 0 && roots == nullptr) ||
         !one_source(main_handle, main_host) ||
         !one_source(stage2_handle, stage2_host) || publics == nullptr ||
-        alpha == nullptr || delta == nullptr || slice_weights == nullptr || node_count == 0 ||
+        alpha == nullptr || delta == nullptr ||
+        (!deferred_ntt && !immediate_ntt) || (deferred_ntt && log_blowup == 0) ||
+        node_count == 0 ||
         slot_count == 0 || group_size == 0 || !is_power_of_two(quotient_size) ||
         !is_power_of_two(quotient_degree) || quotient_degree > quotient_size ||
         quotient_size % quotient_degree != 0 || !is_power_of_two(next_step) ||
@@ -4046,9 +4316,10 @@ int quotient_lde_mixed_impl(
     const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
     const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
-    const size_t oo=reserve(D*quotient_size*sizeof(uint64_t)); uint8_t* allocation=nullptr;
+    const size_t oo=deferred_ntt ? 0 : reserve(D*quotient_size*sizeof(uint64_t));
+    uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(allocation+at,src,n,cudaMemcpyHostToDevice);};
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     cp(on,nodes,node_count*sizeof(ConstraintNode));cp(oroot,roots,root_count*sizeof(QuotientRoot));
     cp(ol,lookups,lookup_count*sizeof(QuotientLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     cp(op,publics,public_count*sizeof(uint64_t));
@@ -4057,12 +4328,28 @@ int quotient_lde_mixed_impl(
     auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
     auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
-    auto* quotient=reinterpret_cast<uint64_t*>(allocation+oo);
+
+    ResidentLde* lde=nullptr;
+    uint64_t* quotient=nullptr;
+    if (deferred_ntt) {
+        if (status == cudaSuccess) status = create_resident_lde(&lde);
+        if (status == cudaSuccess) {
+            lde->height = lde_height;
+            lde->width = width;
+            status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
+                                lde_height * width * sizeof(uint64_t));
+        }
+        if (status == cudaSuccess) {
+            quotient = lde->values + D * quotient_size;
+        }
+    } else {
+        quotient = reinterpret_cast<uint64_t*>(allocation + oo);
+    }
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
         coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
 
     const uint64_t* device_weights=nullptr;
-    if(status==cudaSuccess)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
+    if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
 
     const auto* prep_resident=static_cast<const ResidentLde*>(preprocessed_handle);
     const auto* main_resident=static_cast<const ResidentLde*>(main_handle);
@@ -4187,18 +4474,21 @@ int quotient_lde_mixed_impl(
         if(status==cudaSuccess)status=synced;
     }
 
-    if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
-    ResidentLde* lde=nullptr;
-    if(status==cudaSuccess)status=create_resident_lde(&lde);
-    if(status==cudaSuccess){lde->height=lde_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));}
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,lde_height*width*sizeof(uint64_t));
-    if(status==cudaSuccess){
-        gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS>>>(
-            lde->values,quotient,device_weights,quotient_size,trace_height,quotient_degree,D);
-        status=cudaGetLastError();
+    if (!deferred_ntt) {
+        if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
+        if(status==cudaSuccess)status=create_resident_lde(&lde);
+        if(status==cudaSuccess){lde->height=lde_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));}
+        const size_t tail_elements = (lde_height - trace_height) * width;
+        if(status==cudaSuccess && tail_elements!=0)status=cudaMemsetAsync(lde->values+trace_height*width,0,tail_elements*sizeof(uint64_t),cudaStreamPerThread);
+        if(status==cudaSuccess){
+            gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS,0,cudaStreamPerThread>>>(
+                lde->values,quotient,device_weights,quotient_size,trace_height,quotient_degree,D);
+            status=cudaGetLastError();
+        }
+        if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
     }
-    if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess)*output_handle=lde;else if(lde)destroy_resident_lde(lde);
     for(size_t i=0;i<2;++i){
         if(streams[i])cudaStreamDestroy(streams[i]);
@@ -4356,6 +4646,135 @@ extern "C" int multi_stark_cuda_quotient_lde_mixed_ext3(
         vanishing_step, alpha, constraint_count, delta, 0, quotient_size,
         next_step, quotient_degree, log_blowup, quotient_plan, lde_plan,
         slice_weights);
+}
+
+// Phase B1 of deferred quotient LDE: transforms the staged quotient values at
+// `lde->values + ext_degree * quotient_size` (height `quotient_size`, width
+// `ext_degree`) in-place across `count` same-size circuits in one batched NTT.
+extern "C" int multi_stark_cuda_quotient_forward_batch(
+    int device_id, void* const* handles, size_t count, size_t quotient_size,
+    size_t ext_degree, const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers != nullptr || !is_power_of_two(quotient_size) ||
+        (ext_degree != 2 && ext_degree != 3)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (count > UINT32_MAX / ext_degree) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t total_width = count * ext_degree;
+    const size_t staged_elements = ext_degree * quotient_size;
+    if (!product_fits(quotient_size, total_width) ||
+        staged_elements > SIZE_MAX / 2 ||
+        !plan_matches(plan, quotient_size, total_width, quotient_size)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr ||
+            !product_fits(lde->height, lde->width) ||
+            lde->height * lde->width < 2 * staged_elements) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        uint64_t* staged = lde->values + staged_elements;
+        items[i] = {staged, staged, static_cast<uint32_t>(ext_degree), col_prefix};
+        col_prefix += static_cast<uint32_t>(ext_degree);
+    }
+    status = static_cast<cudaError_t>(
+        multi_stark_sppark_forward_group(device_id, items, count, plan));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
+// Phase B2 of deferred quotient LDE: scatters transformed quotient coefficients
+// from `lde->values + ext_degree * quotient_size` into `lde->values[0..trace_height*width)`
+// and zero-pads the tail `[trace_height*width, lde_height*width)` for `count`
+// circuits asynchronously on `cudaStreamPerThread` with one final sync.
+extern "C" int multi_stark_cuda_quotient_gather_slices_batch(
+    int device_id, void* const* handles, const size_t* quotient_sizes,
+    const size_t* quotient_degrees, const uint64_t* const* slice_weights,
+    size_t count, size_t ext_degree, size_t log_blowup) {
+    if (handles == nullptr || quotient_sizes == nullptr ||
+        quotient_degrees == nullptr || slice_weights == nullptr || count == 0 ||
+        (ext_degree != 2 && ext_degree != 3) || log_blowup == 0 ||
+        log_blowup >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        const size_t qsize = quotient_sizes[i];
+        const size_t qdeg = quotient_degrees[i];
+        if (lde == nullptr || lde->values == nullptr ||
+            slice_weights[i] == nullptr || !is_power_of_two(qsize) ||
+            !is_power_of_two(qdeg) || qdeg > qsize || qsize % qdeg != 0) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t trace_height = qsize / qdeg;
+        if (trace_height > (SIZE_MAX >> log_blowup)) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t lde_height = trace_height << log_blowup;
+        const size_t width = ext_degree * qdeg;
+        if (!product_fits(lde_height, width) || lde->height != lde_height ||
+            lde->width != width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        const size_t qsize = quotient_sizes[i];
+        const size_t qdeg = quotient_degrees[i];
+        const size_t trace_height = qsize / qdeg;
+        const size_t lde_height = trace_height << log_blowup;
+        const size_t width = ext_degree * qdeg;
+        const uint64_t* device_weights = nullptr;
+        status = cached_device_constants(
+            device_id, slice_weights[i], qdeg, 4, slice_weights[i][0],
+            qdeg > 1 ? slice_weights[i][1] : 0, &device_weights);
+        if (status == cudaSuccess) {
+            gather_shifted_quotient_slices<<<blocks_for(trace_height * width),
+                                             THREADS, 0, cudaStreamPerThread>>>(
+                lde->values, lde->values + ext_degree * qsize, device_weights,
+                qsize, trace_height, qdeg, ext_degree);
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            const size_t tail_elements = (lde_height - trace_height) * width;
+            status = cudaMemsetAsync(lde->values + trace_height * width, 0,
+                                     tail_elements * sizeof(uint64_t),
+                                     cudaStreamPerThread);
+        }
+    }
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    return static_cast<int>(status);
 }
 
 typedef int (*QuotientBlockLoader)(
@@ -5430,12 +5849,13 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const uint64_t* preprocessed_host,const void* main_handle,size_t group_size,const uint64_t* beta,const uint64_t* gamma,
     uint64_t ext_w,size_t added_bits,const MultiStarkNttPlan* plan){
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool run_lde = (plan != nullptr);
     auto* main=const_cast<ResidentLde*>(static_cast<const ResidentLde*>(main_handle));
     auto* prep=static_cast<const ResidentLde*>(preprocessed_handle);
     if(!output_handle||!total||!nodes||!node_count||!slot_count||!lookups||!lookup_count||
        (lookup_arg_count&&!lookup_args)||!main||
        (!main->trace_values&&!main->host_trace_values&&!main->trace_writer)||!main->trace_height||
-       !group_size||!beta||!gamma||(!plan || !plan->shift_powers)||
+       !group_size||!beta||!gamma||(run_lde && !plan->shift_powers)||
        !is_power_of_two(main->trace_height)||added_bits>=sizeof(size_t)*8||
        main->trace_height>(SIZE_MAX>>added_bits)||
        (prep&&!prep->trace_values&&!preprocessed_host)) {
@@ -5455,7 +5875,7 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const size_t ol=reserve(lookup_count*sizeof(ConstraintLookup));
     const size_t oa=reserve(lookup_arg_count*sizeof(uint32_t));
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&metadata),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(metadata+at,src,n,cudaMemcpyHostToDevice);};
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(metadata+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     cp(on,nodes,node_count*sizeof(ConstraintNode));cp(ol,lookups,lookup_count*sizeof(ConstraintLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     auto* dn=reinterpret_cast<ConstraintNode*>(metadata+on);auto* dl=reinterpret_cast<ConstraintLookup*>(metadata+ol);auto* da=reinterpret_cast<uint32_t*>(metadata+oa);
     Ext *conjugates=nullptr,*deltas=nullptr;uint64_t *norms=nullptr,*norm_inverses=nullptr,*multiplicities=nullptr,*scratch=nullptr,*trace_chunk=nullptr,*prep_chunk=nullptr;ResidentLde* lde=nullptr;
@@ -5466,7 +5886,6 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&deltas),count*sizeof(Ext));
     if(status==cudaSuccess)status=create_resident_lde(&lde);
     if(status==cudaSuccess){lde->height=extended_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),extended_height*width*sizeof(uint64_t));}
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,extended_height*width*sizeof(uint64_t));
     const size_t budget=48*1024;size_t tile=budget/(slot_count*sizeof(uint64_t));const bool global=tile<32;
     if(global)tile=128;else if(tile>32)tile=32;size_t blocks=(chunk_rows+tile-1)/tile;const size_t cap=global?256:1024;if(blocks>cap)blocks=cap;
     if(status==cudaSuccess&&global)status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*slot_count*tile*sizeof(uint64_t));
@@ -5480,9 +5899,9 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const bool prep_tiled=prep&&!prep->trace_values;
     if(status==cudaSuccess&&prep_tiled)status=cudaMalloc(reinterpret_cast<void**>(&prep_chunk),(chunk_rows+1)*prep->width*sizeof(uint64_t));
     auto upload_rows=[&](uint64_t* chunk,const uint64_t* host,size_t width,size_t row_start,size_t rows){
-        cudaError_t result=cudaMemcpy(chunk,host+row_start*width,rows*width*sizeof(uint64_t),cudaMemcpyHostToDevice);
+        cudaError_t result=cudaMemcpyAsync(chunk,host+row_start*width,rows*width*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
         const size_t next_row=(row_start+rows)&(height-1);
-        if(result==cudaSuccess)result=cudaMemcpy(chunk+rows*width,host+next_row*width,width*sizeof(uint64_t),cudaMemcpyHostToDevice);
+        if(result==cudaSuccess)result=cudaMemcpyAsync(chunk+rows*width,host+next_row*width,width*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
         return result;};
     for(size_t row_start=0;status==cudaSuccess&&row_start<height;row_start+=LOOKUP_ROWS_PER_CHUNK){
         const size_t rows=height-row_start<LOOKUP_ROWS_PER_CHUNK?height-row_start:LOOKUP_ROWS_PER_CHUNK;
@@ -5498,19 +5917,20 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
             active_trace=trace_chunk;
         }
         if(status==cudaSuccess&&prep_tiled)status=upload_rows(prep_chunk,preprocessed_host,prep->width,row_start,rows);
-        if(status==cudaSuccess){lookup_messages_graph_t<Ext><<<static_cast<unsigned int>(chunk_blocks),static_cast<unsigned int>(tile),global?0:slot_count*tile*sizeof(uint64_t)>>>(
+        if(status==cudaSuccess){lookup_messages_graph_t<Ext><<<static_cast<unsigned int>(chunk_blocks),static_cast<unsigned int>(tile),global?0:slot_count*tile*sizeof(uint64_t),cudaStreamPerThread>>>(
             conjugates,norms,multiplicities,dn,node_count,slot_count,dl,lookup_count,da,
             prep_tiled?prep_chunk:(prep?prep->trace_values:nullptr),prep?prep->width:0,prep_tiled,
             active_trace,main->width,tiled,beta_ext,gamma_ext,ext_w,height,row_start,rows,scratch);status=cudaGetLastError();}
         if(status==cudaSuccess)status=batch_inverse_norms(norm_inverses,norms,messages);
-        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*groups),THREADS>>>(
+        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*groups),THREADS,0,cudaStreamPerThread>>>(
             deltas+row_start*groups,multiplicities,conjugates,norm_inverses,rows,lookup_count,group_size);status=cudaGetLastError();}
     }
     if(status==cudaSuccess)status=exclusive_scan_ext_t<Ext>(reinterpret_cast<Ext*>(lde->values),deltas,count);
-    if(status==cudaSuccess)status=cudaMemcpy(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost);
-    if(status==cudaSuccess)status=cudaMemcpy(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost);
-    if(status==cudaSuccess)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
+    if(status==cudaSuccess && run_lde)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess)*output_handle=lde;else destroy_resident_lde(lde);
     cudaFree(prep_chunk);cudaFree(trace_chunk);cudaFree(scratch);cudaFree(deltas);cudaFree(multiplicities);cudaFree(norm_inverses);cudaFree(norms);cudaFree(conjugates);cudaFree(metadata);
     return static_cast<int>(status);
@@ -5523,8 +5943,9 @@ int lookup_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const uint64_t* beta,const uint64_t* gamma,uint64_t ext_w,size_t added_bits,
     const MultiStarkNttPlan* plan){
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool run_lde = (plan != nullptr);
     if(!output_handle||!total||!multiplicities||!arg_offsets||!height||!num_lookups||
-       !group_size||!beta||!gamma||(!plan || !plan->shift_powers)||
+       !group_size||!beta||!gamma||(run_lde && !plan->shift_powers)||
        (args_width&&!args)||!is_power_of_two(height)||
        added_bits>=sizeof(size_t)*8||height>(SIZE_MAX>>added_bits))
         return static_cast<int>(cudaErrorInvalidValue);
@@ -5551,28 +5972,28 @@ int lookup_lde_impl(int device_id,void** output_handle,uint64_t* total,
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norm_inverses),message_count*sizeof(uint64_t));
     if(status==cudaSuccess)status=create_resident_lde(&lde);
     if(status==cudaSuccess){lde->height=extended_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),extended_height*width*sizeof(uint64_t));}
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,extended_height*width*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMemcpy(offsets,arg_offsets,(num_lookups+1)*sizeof(size_t),cudaMemcpyHostToDevice);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(offsets,arg_offsets,(num_lookups+1)*sizeof(size_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
     allocated=now();
     const Ext beta_ext = ExtOps<Ext>::load(beta);
     const Ext gamma_ext = ExtOps<Ext>::load(gamma);
     for(size_t row_start=0;status==cudaSuccess&&row_start<height;row_start+=LOOKUP_ROWS_PER_CHUNK){
         const size_t rows=height-row_start<LOOKUP_ROWS_PER_CHUNK?height-row_start:LOOKUP_ROWS_PER_CHUNK;
         const size_t messages=rows*num_lookups;
-        status=cudaMemcpy(dm,multiplicities+row_start*num_lookups,messages*sizeof(uint64_t),cudaMemcpyHostToDevice);
-        if(status==cudaSuccess&&args_width)status=cudaMemcpy(da,args+row_start*args_width,rows*args_width*sizeof(uint64_t),cudaMemcpyHostToDevice);
-        if(status==cudaSuccess){lookup_messages_t<Ext><<<blocks_for(messages),THREADS>>>(conjugates,norms,dm,da,offsets,rows,num_lookups,args_width,beta_ext,gamma_ext,ext_w);status=cudaGetLastError();}
+        status=cudaMemcpyAsync(dm,multiplicities+row_start*num_lookups,messages*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
+        if(status==cudaSuccess&&args_width)status=cudaMemcpyAsync(da,args+row_start*args_width,rows*args_width*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
+        if(status==cudaSuccess){lookup_messages_t<Ext><<<blocks_for(messages),THREADS,0,cudaStreamPerThread>>>(conjugates,norms,dm,da,offsets,rows,num_lookups,args_width,beta_ext,gamma_ext,ext_w);status=cudaGetLastError();}
         if(status==cudaSuccess)status=batch_inverse_norms(norm_inverses,norms,messages);
-        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*slots),THREADS>>>(deltas+row_start*slots,dm,conjugates,norm_inverses,rows,num_lookups,group_size);status=cudaGetLastError();}
+        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*slots),THREADS,0,cudaStreamPerThread>>>(deltas+row_start*slots,dm,conjugates,norm_inverses,rows,num_lookups,group_size);status=cudaGetLastError();}
     }
     if(profile&&status==cudaSuccess)status=cudaStreamSynchronize(cudaStreamPerThread);
     rows_done=now();
     if(status==cudaSuccess)status=exclusive_scan_ext_t<Ext>(reinterpret_cast<Ext*>(lde->values),deltas,count);
-    if(status==cudaSuccess)status=cudaMemcpy(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost);
-    if(status==cudaSuccess)status=cudaMemcpy(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
     scan_done=now();
-    if(status==cudaSuccess)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    if(status==cudaSuccess && run_lde)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(profile){const double finished=now();fprintf(stderr,
         "[multi-stark/cuda] lookup phases: height=%zu lookups=%zu slots=%zu args_width=%zu allocate=%.3fs rows=%.3fs scan=%.3fs dft=%.3fs\n",
         height,num_lookups,slots,args_width,allocated-started,rows_done-allocated,

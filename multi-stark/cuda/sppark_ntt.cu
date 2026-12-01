@@ -500,6 +500,34 @@ int run_coset_lde_group(int device, GroupSource source, const MultiStarkNttPlan*
     return result;
 }
 
+template <typename GroupSource>
+int run_forward_group(int device, GroupSource source, const MultiStarkNttPlan* plan) {
+    const size_t height = plan->height, width = plan->width, columns = plan->columns;
+    const unsigned log_height = log2_exact(height);
+    uint64_t* panel = nullptr;
+    cudaError_t status =
+        cudaMallocAsync(reinterpret_cast<void**>(&panel), plan->scratch_bytes, cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    int result = 0;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
+        gather_group_tiles<<<tile_grid(height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+            source, height, first, count, height, panel);
+        result = static_cast<int>(cudaGetLastError());
+        if (result == 0) {
+            result = transform_columns(device, panel, log_height, 1, 0, count, height, plan->forward_group);
+        }
+        if (result == 0) {
+            scatter_group_tiles<<<tile_grid(height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+                panel, height, height, source, first, count);
+            result = static_cast<int>(cudaGetLastError());
+        }
+    }
+    const cudaError_t freed = cudaFreeAsync(panel, cudaStreamPerThread);
+    if (result == 0) result = static_cast<int>(freed);
+    return result;
+}
+
 }  // namespace
 
 extern "C" int multi_stark_sppark_l2_bytes(int device, size_t* bytes) noexcept try {
@@ -610,6 +638,49 @@ extern "C" int multi_stark_sppark_forward(int device, uint64_t* values, const Mu
             result = static_cast<int>(scatter_panel(panel, height, height, width, first, count, values));
     }
     const cudaError_t freed = cudaFreeAsync(panel, cudaStreamPerThread);
+    if (result == 0) result = static_cast<int>(freed);
+    return result;
+} catch (...) {
+    return caught_cuda_status(device);
+}
+
+extern "C" int multi_stark_sppark_forward_group(int device,
+                                                const MultiStarkLdeGroupItem* host_items,
+                                                size_t item_count,
+                                                const MultiStarkNttPlan* plan) noexcept try {
+    if (!host_items || item_count == 0 || !plan || plan->height != plan->extended_height ||
+        plan->shift_powers != nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (item_count == 1) {
+        return multi_stark_sppark_forward(device, host_items[0].values, plan);
+    }
+    if (plan->width > std::numeric_limits<uint32_t>::max() ||
+        item_count > std::numeric_limits<uint32_t>::max()) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    if (item_count <= INLINE_LDE_GROUP_ITEMS) {
+        InlineLdeGroupSource source{};
+        source.count = static_cast<uint32_t>(item_count);
+        for (size_t i = 0; i < item_count; ++i) {
+            source.items[i] = host_items[i];
+        }
+        return run_forward_group(device, source, plan);
+    }
+    MultiStarkLdeGroupItem* d_items = nullptr;
+    const size_t bytes = item_count * sizeof(MultiStarkLdeGroupItem);
+    status = cudaMallocAsync(reinterpret_cast<void**>(&d_items), bytes, cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    status = cudaMemcpyAsync(d_items, host_items, bytes, cudaMemcpyHostToDevice,
+                             cudaStreamPerThread);
+    int result = static_cast<int>(status);
+    if (result == 0) {
+        PtrLdeGroupSource source{d_items, static_cast<uint32_t>(item_count)};
+        result = run_forward_group(device, source, plan);
+    }
+    const cudaError_t freed = cudaFreeAsync(d_items, cudaStreamPerThread);
     if (result == 0) result = static_cast<int>(freed);
     return result;
 } catch (...) {

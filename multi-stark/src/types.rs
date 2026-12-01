@@ -1068,6 +1068,7 @@ where
         );
     }
 
+    let defer_ntts = log_blowup >= 1;
     let mut ldes = (0..inputs.len()).map(|_| None).collect::<Vec<_>>();
     for (index, output_bytes, kernel_workspace, constant_bytes, _, lde_height) in quotient_jobs {
         let job_started = std::time::Instant::now();
@@ -1138,24 +1139,45 @@ where
                 |main: crate::cuda::mmcs::CudaMatrixSource<'_>,
                  stage2: crate::cuda::mmcs::CudaMatrixSource<'_>,
                  preprocessed: Option<crate::cuda::mmcs::CudaMatrixSource<'_>>| {
-                    crate::cuda::quotient_lde_mixed(
-                        dft,
-                        &input.circuit.graph,
-                        preprocessed,
-                        main,
-                        stage2,
-                        input.lookup_publics,
-                        selectors,
-                        &alpha_flat,
-                        &delta,
-                        ext_w,
-                        ext_degree,
-                        quotient_size,
-                        next_step,
-                        input.circuit.lookup_group_size,
-                        quotient_degree,
-                        log_blowup,
-                    )
+                    if defer_ntts {
+                        crate::cuda::quotient_eval_mixed(
+                            dft,
+                            &input.circuit.graph,
+                            preprocessed,
+                            main,
+                            stage2,
+                            input.lookup_publics,
+                            selectors,
+                            &alpha_flat,
+                            &delta,
+                            ext_w,
+                            ext_degree,
+                            quotient_size,
+                            next_step,
+                            input.circuit.lookup_group_size,
+                            quotient_degree,
+                            log_blowup,
+                        )
+                    } else {
+                        crate::cuda::quotient_lde_mixed(
+                            dft,
+                            &input.circuit.graph,
+                            preprocessed,
+                            main,
+                            stage2,
+                            input.lookup_publics,
+                            selectors,
+                            &alpha_flat,
+                            &delta,
+                            ext_w,
+                            ext_degree,
+                            quotient_size,
+                            next_step,
+                            input.circuit.lookup_group_size,
+                            quotient_degree,
+                            log_blowup,
+                        )
+                    }
                 };
             mmcs.with_matrix_source(input.stage_1.0, input.stage_1.1, |main| {
                 mmcs.with_matrix_source(input.stage_2.0, input.stage_2.1, |stage2| {
@@ -1178,17 +1200,102 @@ where
             );
         }
     }
+    let ensure_quotient_headroom = |needed: usize, reason: &'static str| -> usize {
+        if let Some(input) = inputs.first() {
+            mmcs.ensure_device_headroom(input.stage_1.0, needed, None, reason);
+            mmcs.ensure_device_headroom(input.stage_2.0, needed, None, reason);
+        }
+        if let Some((data, _)) = inputs.iter().find_map(|input| input.preprocessed) {
+            mmcs.ensure_device_headroom(data, needed, None, reason);
+        }
+        crate::cuda::device_memory_info(mmcs.cuda_device_id()).0
+    };
+    if defer_ntts && !inputs.is_empty() {
+        let mut by_quotient_size: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (index, input) in inputs.iter().enumerate() {
+            by_quotient_size
+                .entry(input.quotient_domain.size())
+                .or_default()
+                .push(index);
+        }
+        for (quotient_size, indices) in by_quotient_size.into_iter().rev() {
+            let min_plan = dft.forward_plan(quotient_size, ext_degree);
+            let min_needed = min_plan
+                .scratch_bytes()
+                .saturating_add(total_device_bytes / 64);
+            let free_bytes = ensure_quotient_headroom(min_needed, "quotient_ntt");
+            if free_bytes < min_needed {
+                if mmcs.spill_dir().is_some() {
+                    drop(ldes);
+                    return cuda_spilled_quotient_commit(dft, mmcs, log_blowup, inputs, alpha);
+                }
+                return None;
+            }
+            let batch_temp_cap = free_bytes
+                .saturating_sub(total_device_bytes / 64)
+                .min(512usize << 20);
+            let group_ldes: Vec<&crate::cuda::CudaLde> = indices
+                .iter()
+                .map(|&idx| ldes[idx].as_ref().expect("quotient job did not run"))
+                .collect();
+            dft.quotient_forward_batch(&group_ldes, quotient_size, ext_degree, batch_temp_cap);
+        }
+        {
+            let all_ldes: Vec<&crate::cuda::CudaLde> = ldes
+                .iter()
+                .map(|lde| lde.as_ref().expect("quotient job did not run"))
+                .collect();
+            let q_sizes: Vec<usize> = inputs
+                .iter()
+                .map(|input| input.quotient_domain.size())
+                .collect();
+            let q_degrees: Vec<usize> = inputs
+                .iter()
+                .map(|input| input.circuit.quotient_degree())
+                .collect();
+            crate::cuda::quotient_gather_slices_batch(
+                dft, &all_ldes, &q_sizes, &q_degrees, ext_degree, log_blowup,
+            );
+        }
+        let mut by_lde_height: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (index, lde) in ldes.iter().enumerate() {
+            let lde_height = lde.as_ref().expect("quotient job did not run").height();
+            by_lde_height.entry(lde_height).or_default().push(index);
+        }
+        for (lde_height, indices) in by_lde_height.into_iter().rev() {
+            let max_single_width = indices
+                .iter()
+                .map(|&idx| ldes[idx].as_ref().expect("quotient job did not run").width())
+                .max()
+                .unwrap_or(1);
+            let min_plan = dft.forward_plan(lde_height, max_single_width);
+            let min_needed = min_plan
+                .scratch_bytes()
+                .saturating_add(total_device_bytes / 64);
+            let free_bytes = ensure_quotient_headroom(min_needed, "quotient_lde_ntt");
+            if free_bytes < min_needed {
+                if mmcs.spill_dir().is_some() {
+                    drop(ldes);
+                    return cuda_spilled_quotient_commit(dft, mmcs, log_blowup, inputs, alpha);
+                }
+                return None;
+            }
+            let batch_temp_cap = free_bytes
+                .saturating_sub(total_device_bytes / 64)
+                .min(512usize << 20);
+            let group_ldes: Vec<&crate::cuda::CudaLde> = indices
+                .iter()
+                .map(|&idx| ldes[idx].as_ref().expect("quotient job did not run"))
+                .collect();
+            dft.forward_in_place_batch(&group_ldes, lde_height, batch_temp_cap);
+        }
+    }
     let tree_headroom = max_lde_height
         .saturating_mul(96)
         .saturating_add(total_device_bytes / 64);
-    if let Some(input) = inputs.first() {
-        mmcs.ensure_device_headroom(input.stage_1.0, tree_headroom, None, "quotient_tree");
-        mmcs.ensure_device_headroom(input.stage_2.0, tree_headroom, None, "quotient_tree");
-    }
-    if let Some((data, _)) = inputs.iter().find_map(|input| input.preprocessed) {
-        mmcs.ensure_device_headroom(data, tree_headroom, None, "quotient_tree");
-    }
-    if crate::cuda::device_memory_info(mmcs.cuda_device_id()).0 < tree_headroom {
+    if ensure_quotient_headroom(tree_headroom, "quotient_tree") < tree_headroom {
         if mmcs.spill_dir().is_some() {
             drop(ldes);
             return cuda_spilled_quotient_commit(dft, mmcs, log_blowup, inputs, alpha);
@@ -1674,7 +1781,7 @@ where
                     "lookup graph admission requires a trace-backed resident preprocessed LDE",
                 )
             });
-            crate::cuda::lookup_graph_lde_resident(
+            crate::cuda::lookup_graph_scan_resident(
                 dft,
                 &input.circuit.graph,
                 preprocessed,
@@ -1687,9 +1794,10 @@ where
                 ext_degree,
                 log_blowup,
             )
+            .map(|(lde, total)| (lde, total, true))
         } else if cooperative {
             let pool = std::sync::Arc::clone(&lookup_pool);
-            Some(crate::cuda::lookup_lde_resident_partitioned(
+            let (lde, total) = crate::cuda::lookup_lde_resident_partitioned(
                 dft,
                 multiplicities,
                 args,
@@ -1712,9 +1820,10 @@ where
                         )
                     })
                 },
-            ))
+            );
+            Some((lde, total, false))
         } else {
-            Some(crate::cuda::lookup_lde_resident(
+            let (lde, total) = crate::cuda::lookup_scan_resident(
                 dft,
                 multiplicities,
                 args,
@@ -1727,7 +1836,8 @@ where
                 ext_w,
                 ext_degree,
                 log_blowup,
-            ))
+            );
+            Some((lde, total, num_lookups != 0))
         };
         // SAFETY: evaluation is synchronous and complete, while the retained
         // matrix remains owned by the prover data. A generator's device cache
@@ -1855,6 +1965,63 @@ where
             );
         }
     }
+    // Phase B: batch in-place coset LDEs across all scanned lookup traces
+    // sharing the same 1× height.
+    let mut pending_ldes: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (index, result) in results.iter().enumerate() {
+        if result.as_ref().expect("lookup job did not run").2 {
+            let (height, _, _, _, _) = inputs[index].lookup_values.cuda_parts();
+            pending_ldes.entry(height).or_default().push(index);
+        }
+    }
+    for (height, indices) in pending_ldes.into_iter().rev() {
+        let max_single_width = indices
+            .iter()
+            .map(|&idx| results[idx].as_ref().expect("lookup job did not run").0.width())
+            .max()
+            .unwrap_or(1);
+        let min_plan = dft.lde_plan(height, max_single_width, log_blowup, Val::GENERATOR);
+        let min_needed = min_plan
+            .scratch_bytes()
+            .saturating_add(min_plan.constant_bytes())
+            .saturating_add(total_device_bytes / 64);
+        let free_bytes = if let Some(input) = inputs.first() {
+            mmcs.ensure_device_headroom(input.stage_1.0, min_needed, None, "lookup_lde")
+        } else {
+            crate::cuda::device_memory_info(mmcs.cuda_device_id()).0
+        };
+        if free_bytes < min_needed {
+            if mmcs.spill_dir().is_some() {
+                drop(results);
+                return cuda_spilled_lookup_commit(
+                    dft,
+                    mmcs,
+                    log_blowup,
+                    inputs,
+                    lookup_challenge,
+                    fingerprint_challenge,
+                    accumulator,
+                );
+            }
+            return None;
+        }
+        let batch_temp_cap = free_bytes
+            .saturating_sub(min_plan.constant_bytes())
+            .saturating_sub(total_device_bytes / 64)
+            .min(512usize << 20);
+        let group_ldes: Vec<&crate::cuda::CudaLde> = indices
+            .iter()
+            .map(|&idx| &results[idx].as_ref().expect("lookup job did not run").0)
+            .collect();
+        dft.coset_lde_in_place_batch(
+            &group_ldes,
+            height,
+            log_blowup,
+            Val::GENERATOR,
+            batch_temp_cap,
+        );
+    }
     let tree_headroom = max_lde_height
         .saturating_mul(96)
         .saturating_add(total_device_bytes / 64);
@@ -1883,7 +2050,7 @@ where
     let mut ldes = Vec::with_capacity(results.len());
     let mut intermediates = Vec::with_capacity(inputs.len());
     for result in results {
-        let (lde, total) = result.expect("lookup job did not run");
+        let (lde, total, _) = result.expect("lookup job did not run");
         accumulator += EF::from_basis_coefficients_slice(&total)?;
         intermediates.push(accumulator);
         ldes.push(lde);

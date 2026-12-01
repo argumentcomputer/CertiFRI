@@ -257,9 +257,9 @@ struct CudaFriRound {
     arity: usize,
 }
 
-pub(super) fn batch_resident_ldes_by_shape<Val, Dft>(
+fn batch_resident_ldes_by_shape_refs<Val, Dft>(
     dft: &Dft,
-    evaluations: &[(TwoAdicMultiplicativeCoset<Val>, RowMajorMatrix<Val>)],
+    evaluations: &[(TwoAdicMultiplicativeCoset<Val>, &RowMajorMatrix<Val>)],
     log_blowup: usize,
     release_traces: bool,
     max_batch_temp_bytes: usize,
@@ -280,12 +280,15 @@ where
             .push(index);
     }
     let groups: Vec<(Val, Vec<usize>)> = grouped.into_values().collect();
-    let wave_size = parallel_waves.filter(|&w| w > 1 && groups.len() > 1);
-    let per_group_cap = wave_size.map_or(max_batch_temp_bytes, |w| {
-        (max_batch_temp_bytes / w).max(1)
-    });
+    let wave_size = parallel_waves
+        .map(|w| w.min(4).min(groups.len()))
+        .filter(|&w| w > 1);
+    let per_group_cap = wave_size.map_or(
+        max_batch_temp_bytes.min(512usize << 20),
+        |w| (max_batch_temp_bytes / w).min(512usize << 20),
+    );
     let run_group = |(shift, indices): &(Val, Vec<usize>)| {
-        let mats: Vec<&RowMajorMatrix<Val>> = indices.iter().map(|&idx| &evaluations[idx].1).collect();
+        let mats: Vec<&RowMajorMatrix<Val>> = indices.iter().map(|&idx| evaluations[idx].1).collect();
         let ldes = dft.coset_lde_batch_resident_many(
             &mats,
             log_blowup,
@@ -310,6 +313,32 @@ where
         .into_iter()
         .map(|slot| slot.expect("every matrix produced an LDE"))
         .collect()
+}
+
+pub(super) fn batch_resident_ldes_by_shape<Val, Dft>(
+    dft: &Dft,
+    evaluations: &[(TwoAdicMultiplicativeCoset<Val>, RowMajorMatrix<Val>)],
+    log_blowup: usize,
+    release_traces: bool,
+    max_batch_temp_bytes: usize,
+    parallel_waves: Option<usize>,
+) -> Vec<CudaLde>
+where
+    Val: TwoAdicField + PrimeField64,
+    Dft: CudaPcsDft<Val>,
+{
+    let refs: Vec<(TwoAdicMultiplicativeCoset<Val>, &RowMajorMatrix<Val>)> = evaluations
+        .iter()
+        .map(|(domain, evals)| (*domain, evals))
+        .collect();
+    batch_resident_ldes_by_shape_refs(
+        dft,
+        &refs,
+        log_blowup,
+        release_traces,
+        max_batch_temp_bytes,
+        parallel_waves,
+    )
 }
 
 fn select_gpu_items(
@@ -1080,7 +1109,7 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
                 .saturating_sub(lde_bytes)
                 .saturating_sub(max_lde_height.saturating_mul(96))
                 .saturating_sub(min_free)
-                .min(64usize << 20);
+                .min(512usize << 20);
             let ldes = batch_resident_ldes_by_shape(
                 &self.dft,
                 &evaluations,
@@ -1493,14 +1522,41 @@ where
                             .install(|| host_coset_lde_jobs(dft, transient_aux_jobs, log_blowup))
                     });
                     let transient_started = std::time::Instant::now();
-                    let transient_results = transient_jobs
-                        .into_iter()
-                        .map(|(index, (domain, evals))| {
-                            let shift = Val::GENERATOR / domain.shift();
-                            let lde = dft.coset_lde_batch_resident(&evals, log_blowup, shift);
-                            (index, lde, (domain, evals))
-                        })
-                        .collect_vec();
+                    let transient_results = if transient_jobs.is_empty() {
+                        Vec::new()
+                    } else {
+                        let transient_output_bytes: usize = transient_jobs
+                            .iter()
+                            .map(|(_, (_, evals))| {
+                                (evals.height() << log_blowup)
+                                    .saturating_mul(evals.width())
+                                    .saturating_mul(size_of::<Val>())
+                            })
+                            .sum();
+                        let (free_now, _) =
+                            crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                        let transient_temp_cap = free_now
+                            .saturating_sub(transient_output_bytes)
+                            .saturating_sub(minimum_free)
+                            .min(512usize << 20);
+                        let refs: Vec<_> = transient_jobs
+                            .iter()
+                            .map(|(_, (domain, evals))| (*domain, evals))
+                            .collect();
+                        let ldes = batch_resident_ldes_by_shape_refs(
+                            dft,
+                            &refs,
+                            log_blowup,
+                            true,
+                            transient_temp_cap,
+                            None,
+                        );
+                        transient_jobs
+                            .into_iter()
+                            .zip(ldes)
+                            .map(|((index, (domain, evals)), lde)| (index, lde, (domain, evals)))
+                            .collect_vec()
+                    };
                     if crate::cuda::memory_diagnostics_enabled() && !transient_results.is_empty() {
                         eprintln!(
                             "[multi-stark/cuda] stage1 transient GPU LDE: {:.3}s",
@@ -1588,14 +1644,40 @@ where
                     // Drop them before admitting the durable resident set.
                     drop(transient_ldes);
                     let durable_started = std::time::Instant::now();
-                    let durable_results = durable_jobs
-                        .into_iter()
-                        .map(|(index, (domain, evals))| {
-                            let shift = Val::GENERATOR / domain.shift();
-                            let lde = dft.coset_lde_batch_resident(&evals, log_blowup, shift);
-                            (index, lde, evals)
-                        })
-                        .collect_vec();
+                    let durable_results = {
+                        let durable_total_bytes: usize = durable_jobs
+                            .iter()
+                            .map(|(_, (_, evals))| {
+                                (evals.height() << log_blowup)
+                                    .saturating_add(evals.height())
+                                    .saturating_mul(evals.width())
+                                    .saturating_mul(size_of::<Val>())
+                            })
+                            .sum();
+                        let (free_now, _) =
+                            crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                        let durable_temp_cap = free_now
+                            .saturating_sub(durable_total_bytes)
+                            .saturating_sub(minimum_free)
+                            .min(512usize << 20);
+                        let refs: Vec<_> = durable_jobs
+                            .iter()
+                            .map(|(_, (domain, evals))| (*domain, evals))
+                            .collect();
+                        let ldes = batch_resident_ldes_by_shape_refs(
+                            dft,
+                            &refs,
+                            log_blowup,
+                            false,
+                            durable_temp_cap,
+                            None,
+                        );
+                        durable_jobs
+                            .into_iter()
+                            .zip(ldes)
+                            .map(|((index, (_, evals)), lde)| (index, lde, evals))
+                            .collect_vec()
+                    };
                     if crate::cuda::memory_diagnostics_enabled() {
                         eprintln!(
                             "[multi-stark/cuda] stage1 durable GPU LDE: {:.3}s",
@@ -1702,7 +1784,7 @@ where
             &evaluations,
             log_blowup,
             release_traces_during_construction,
-            workspace_budget.min(64usize << 20),
+            workspace_budget,
             parallel_waves,
         );
         // Preserve enough device headroom for lookup, quotient, and FRI

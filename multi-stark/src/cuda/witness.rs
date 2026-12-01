@@ -340,13 +340,9 @@ fn construct_resident<EF: ExtensionField<Val>>(
                 TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
             })
             .collect();
-        let ldes = pcs.dft.coset_lde_batch_resident_many(
-            &mats,
-            blowup,
-            *shift,
-            false,
-            per_group_cap,
-        );
+        let ldes =
+            pcs.dft
+                .coset_lde_batch_resident_many(&mats, blowup, *shift, false, per_group_cap);
         indices.iter().copied().zip(ldes).collect::<Vec<_>>()
     };
     let host_placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = host_waves {

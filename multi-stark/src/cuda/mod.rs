@@ -1809,12 +1809,7 @@ fn encode_quotient_plan(
         .collect();
     let mut best_emit = emit_atomic;
     let mut best = allocate_quotient_schedule(
-        graph,
-        &dag_used,
-        &dag_last,
-        &best_emit,
-        group_size,
-        ext_degree,
+        graph, &dag_used, &dag_last, &best_emit, group_size, ext_degree,
     );
 
     let has_split_group = group_size > 1
@@ -1831,7 +1826,8 @@ fn encode_quotient_plan(
         for &g in &group_order {
             let begin = g * group_size;
             let end = (begin + group_size).min(lookup_count);
-            let open = prev_last.map_or(0, |prev| prev.saturating_add(1).min(group_last_earliest[g]));
+            let open =
+                prev_last.map_or(0, |prev| prev.saturating_add(1).min(group_last_earliest[g]));
             for (slot, &e) in emit_seq[begin..end].iter_mut().zip(&earliest[begin..end]) {
                 *slot = e.max(open);
             }
@@ -1839,12 +1835,7 @@ fn encode_quotient_plan(
         }
         if emit_seq != best_emit {
             let trial = allocate_quotient_schedule(
-                graph,
-                &dag_used,
-                &dag_last,
-                &emit_seq,
-                group_size,
-                ext_degree,
+                graph, &dag_used, &dag_last, &emit_seq, group_size, ext_degree,
             );
             if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
                 best = trial;
@@ -1855,12 +1846,7 @@ fn encode_quotient_plan(
         // Candidate C: immediate per-lookup streaming at `earliest[j]`.
         if earliest != best_emit && earliest != emit_seq {
             let trial = allocate_quotient_schedule(
-                graph,
-                &dag_used,
-                &dag_last,
-                &earliest,
-                group_size,
-                ext_degree,
+                graph, &dag_used, &dag_last, &earliest, group_size, ext_degree,
             );
             if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
                 best = trial;
@@ -1988,8 +1974,12 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     let slot_count = plan.slot_count;
     let align8 = |bytes: usize| bytes.saturating_add(7) & !7;
     let allocation_bytes = [
-        plan.nodes.len().saturating_mul(size_of::<CudaConstraintNode>()),
-        plan.roots.len().saturating_mul(size_of::<CudaQuotientRoot>()),
+        plan.nodes
+            .len()
+            .saturating_mul(size_of::<CudaConstraintNode>()),
+        plan.roots
+            .len()
+            .saturating_mul(size_of::<CudaQuotientRoot>()),
         plan.lookups
             .len()
             .saturating_mul(size_of::<CudaQuotientLookup>()),
@@ -5844,14 +5834,78 @@ fn blake3_compress_host(
         counter_lo, counter_hi, block_len, flags,
     ];
     for schedule in BLAKE3_HOST_MSG_SCHEDULE {
-        blake3_g_host(&mut state, 0, 4, 8, 12, block[schedule[0]], block[schedule[1]]);
-        blake3_g_host(&mut state, 1, 5, 9, 13, block[schedule[2]], block[schedule[3]]);
-        blake3_g_host(&mut state, 2, 6, 10, 14, block[schedule[4]], block[schedule[5]]);
-        blake3_g_host(&mut state, 3, 7, 11, 15, block[schedule[6]], block[schedule[7]]);
-        blake3_g_host(&mut state, 0, 5, 10, 15, block[schedule[8]], block[schedule[9]]);
-        blake3_g_host(&mut state, 1, 6, 11, 12, block[schedule[10]], block[schedule[11]]);
-        blake3_g_host(&mut state, 2, 7, 8, 13, block[schedule[12]], block[schedule[13]]);
-        blake3_g_host(&mut state, 3, 4, 9, 14, block[schedule[14]], block[schedule[15]]);
+        blake3_g_host(
+            &mut state,
+            0,
+            4,
+            8,
+            12,
+            block[schedule[0]],
+            block[schedule[1]],
+        );
+        blake3_g_host(
+            &mut state,
+            1,
+            5,
+            9,
+            13,
+            block[schedule[2]],
+            block[schedule[3]],
+        );
+        blake3_g_host(
+            &mut state,
+            2,
+            6,
+            10,
+            14,
+            block[schedule[4]],
+            block[schedule[5]],
+        );
+        blake3_g_host(
+            &mut state,
+            3,
+            7,
+            11,
+            15,
+            block[schedule[6]],
+            block[schedule[7]],
+        );
+        blake3_g_host(
+            &mut state,
+            0,
+            5,
+            10,
+            15,
+            block[schedule[8]],
+            block[schedule[9]],
+        );
+        blake3_g_host(
+            &mut state,
+            1,
+            6,
+            11,
+            12,
+            block[schedule[10]],
+            block[schedule[11]],
+        );
+        blake3_g_host(
+            &mut state,
+            2,
+            7,
+            8,
+            13,
+            block[schedule[12]],
+            block[schedule[13]],
+        );
+        blake3_g_host(
+            &mut state,
+            3,
+            4,
+            9,
+            14,
+            block[schedule[14]],
+            block[schedule[15]],
+        );
     }
     [
         state[0] ^ state[8],
@@ -5926,7 +5980,12 @@ fn build_blake3_grind_params(domain: Blake3Domain, input: &[u8]) -> Blake3GrindP
     let partial_chunk = &input[full_chunks * 1024..];
     for block_idx in 0..full_blocks {
         let block = load_block_words_host(&partial_chunk[block_idx * 64..(block_idx + 1) * 64]);
-        let flags = domain_flags | if block_idx == 0 { BLAKE3_HOST_CHUNK_START } else { 0 };
+        let flags = domain_flags
+            | if block_idx == 0 {
+                BLAKE3_HOST_CHUNK_START
+            } else {
+                0
+            };
         mid_cv = blake3_compress_host(mid_cv, block, chunk_counter, 64, flags);
     }
     let tail_words = load_block_words_host(&partial_chunk[full_blocks * 64..]);
@@ -7389,8 +7448,7 @@ mod tests {
         let mut rng = SmallRng::seed_from_u64(0xb1a3e3);
         for message_bytes in [
             1usize, 3, 4, 7, 8, 16, 31, 32, 63, 64, 65, 127, 128, 129, 511, 512, 513, 1023, 1024,
-            1025, 2048, 3072, 4264, 7400, 16384, 16385, 32768, 32769, 40008, 65536, 98304,
-            131072,
+            1025, 2048, 3072, 4264, 7400, 16384, 16385, 32768, 32769, 40008, 65536, 98304, 131072,
         ] {
             let counts: &[usize] = if message_bytes > 32 * 1024 {
                 &[1, 7, 33]
@@ -7530,9 +7588,8 @@ mod tests {
             let zk_domain = Blake3Domain::ZkMerkleLeaf;
             for (row, got) in actual_zk.iter().enumerate() {
                 let salt = derive_leaf_salt(&salt_seed, *height, row);
-                let mut bytes = Vec::with_capacity(
-                    widths.iter().sum::<usize>() * size_of::<Goldilocks>() + 16,
-                );
+                let mut bytes =
+                    Vec::with_capacity(widths.iter().sum::<usize>() * size_of::<Goldilocks>() + 16);
                 for mat in &matrices {
                     for val in mat.row(row).unwrap() {
                         bytes.extend_from_slice(&val.as_canonical_u64().to_le_bytes());
@@ -8221,9 +8278,8 @@ mod tests {
                 let mut h = prefix.clone();
                 h.update(&i.to_le_bytes());
                 let d: [u8; 32] = h.finalize().into();
-                let word = u64::from_be_bytes([
-                    d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31],
-                ]);
+                let word =
+                    u64::from_be_bytes([d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31]]);
                 if (word & mask) == 0 {
                     return i;
                 }
@@ -8248,14 +8304,9 @@ mod tests {
                 let buf: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
                 for bits in [1usize, 8, 13] {
                     let expected = cpu_grind(domain, &buf, bits);
-                    let got = blake3_grind_on_device(
-                        device,
-                        domain,
-                        &buf,
-                        bits,
-                        Goldilocks::ORDER_U64,
-                    )
-                    .expect("CUDA grind returned None");
+                    let got =
+                        blake3_grind_on_device(device, domain, &buf, bits, Goldilocks::ORDER_U64)
+                            .expect("CUDA grind returned None");
                     assert_eq!(got, expected, "domain={domain:?} len={len} bits={bits}");
                 }
             }
@@ -8276,7 +8327,10 @@ mod tests {
             }
             let got = challenger.grind(18);
             let expected = Goldilocks::from_u64(cpu_grind(domain, &raw, 18));
-            assert_eq!(got, expected, "challenger.grind(18) mismatch for {domain:?}");
+            assert_eq!(
+                got, expected,
+                "challenger.grind(18) mismatch for {domain:?}"
+            );
         }
     }
 

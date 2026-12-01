@@ -72,8 +72,8 @@ use crate::p3_adapter::spill_zk::build_salted_merkle_digests_from_spilled;
 #[cfg(feature = "cuda")]
 use crate::p3_adapter::zk::preprocessed_salt_seed;
 use crate::system::{
-    Circuit, CircuitInputs, ProverKey, System, compile_circuit_input, compute_vk_digest_with_domain,
-    extension_params, validate_config_for_setup, vk_domain_for,
+    Circuit, CircuitInputs, ProverKey, System, compile_circuit_input,
+    compute_vk_digest_with_domain, extension_params, validate_config_for_setup, vk_domain_for,
 };
 use crate::traits::{ExtensionModulus, ExtensionOf, Pcs};
 use crate::types::{
@@ -687,13 +687,17 @@ impl ProverKeyCache {
         };
         for (circuit, &slot) in payload.circuits.iter().zip(&payload.preprocessed_indices) {
             if circuit.preprocessed.is_some() {
-                return Err(invalid_data("cache metadata unexpectedly carried raw matrix"));
+                return Err(invalid_data(
+                    "cache metadata unexpectedly carried raw matrix",
+                ));
             }
             circuit
                 .check_well_formed(d)
                 .map_err(|msg| invalid_data(format!("cached circuit malformed: {msg}")))?;
             if circuit.quotient_degree_for(is_zk) > max_quotient_degree {
-                return Err(invalid_data("cached circuit exceeds PCS max_quotient_degree"));
+                return Err(invalid_data(
+                    "cached circuit exceeds PCS max_quotient_degree",
+                ));
             }
             match slot {
                 Some(idx)
@@ -721,7 +725,9 @@ impl ProverKeyCache {
             vk_domain_for(config.protocol_version()),
         );
         if recomputed_vk != payload.vk_digest {
-            return Err(invalid_data("cached circuits vk_digest verification failed"));
+            return Err(invalid_data(
+                "cached circuits vk_digest verification failed",
+            ));
         }
 
         let Some(prep_meta) = payload.preprocessed else {
@@ -741,7 +747,9 @@ impl ProverKeyCache {
             return Err(invalid_data("cache has unexpected preprocessed artifacts"));
         }
         if prep_meta.salt_seed.is_some() != is_zk {
-            return Err(invalid_data("cache salt_seed presence disagrees with config"));
+            return Err(invalid_data(
+                "cache salt_seed presence disagrees with config",
+            ));
         }
         if prep_meta.lde_matrices.len() != expected_prep_dims.len()
             || prep_meta.orig_matrices.len() != expected_prep_dims.len()
@@ -770,11 +778,7 @@ impl ProverKeyCache {
             max_lde_height = max_lde_height.max(entry_h);
 
             let orig_needed = materialize_orig_matrices
-                || required_orig_heights
-                    .get(slot)
-                    .copied()
-                    .flatten()
-                    .is_some()
+                || required_orig_heights.get(slot).copied().flatten().is_some()
                 || (!materialize_orig_matrices
                     && required_orig_heights.is_empty()
                     && uses_prep_lookup);
@@ -840,12 +844,8 @@ impl ProverKeyCache {
             if actual_orig_len != prep_meta.orig_file_len {
                 return Err(invalid_data("cached .orig file length mismatch"));
             }
-            let present_origs: Vec<CachedMatrixEntry> = prep_meta
-                .orig_matrices
-                .iter()
-                .flatten()
-                .cloned()
-                .collect();
+            let present_origs: Vec<CachedMatrixEntry> =
+                prep_meta.orig_matrices.iter().flatten().cloned().collect();
             let orig_sample = compute_sample_blake3(
                 &orig_file_raw,
                 prep_meta.orig_file_len,
@@ -1160,10 +1160,7 @@ struct StreamingHashWriter {
 
 impl StreamingHashWriter {
     fn create(path: &Path, domain: &str) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path)?;
+        let file = OpenOptions::new().create_new(true).write(true).open(path)?;
         Ok(Self {
             writer: BufWriter::with_capacity(4 << 20, file),
             hasher: blake3::Hasher::new_derive_key(domain),
@@ -1815,8 +1812,13 @@ where
             let f = File::open(&paths.lde)?;
             compute_sample_blake3(&f, lde_file_len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
         };
-        let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
-            write_merkle_digests(&paths.merkle, digests)?;
+        let (
+            merkle_file_len,
+            merkle_file_blake3,
+            merkle_num_layers,
+            merkle_arity_schedule,
+            merkle_layer_lens,
+        ) = write_merkle_digests(&paths.merkle, digests)?;
 
         Ok(SavedPreprocessedArtifacts {
             lde_matrices,
@@ -1936,8 +1938,13 @@ where
             let f = File::open(&paths.lde)?;
             compute_sample_blake3(&f, lde_file_len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
         };
-        let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
-            write_merkle_digests(&paths.merkle, digests)?;
+        let (
+            merkle_file_len,
+            merkle_file_blake3,
+            merkle_num_layers,
+            merkle_arity_schedule,
+            merkle_layer_lens,
+        ) = write_merkle_digests(&paths.merkle, digests)?;
 
         Ok(SavedPreprocessedArtifacts {
             lde_matrices,
@@ -1967,8 +1974,8 @@ fn write_orig_from_host(
     orig_path: &Path,
     scratch: &mut Vec<u8>,
 ) -> io::Result<(Vec<Option<CachedMatrixEntry>>, u64, [u8; 32], [u8; 32])> {
-    let any_needed = retained_traces.iter().any(Option::is_some)
-        || fallback_origs.iter().any(Option::is_some);
+    let any_needed =
+        retained_traces.iter().any(Option::is_some) || fallback_origs.iter().any(Option::is_some);
     if !any_needed {
         return Ok((vec![None; count], 0, [0u8; 32], [0u8; 32]));
     }
@@ -2003,8 +2010,8 @@ fn write_orig_from_spilled(
     orig_path: &Path,
     scratch: &mut Vec<u8>,
 ) -> io::Result<(Vec<Option<CachedMatrixEntry>>, u64, [u8; 32], [u8; 32])> {
-    let any_needed = original_traces.iter().any(Option::is_some)
-        || fallback_origs.iter().any(Option::is_some);
+    let any_needed =
+        original_traces.iter().any(Option::is_some) || fallback_origs.iter().any(Option::is_some);
     if !any_needed {
         return Ok((vec![None; count], 0, [0u8; 32], [0u8; 32]));
     }
@@ -2198,8 +2205,14 @@ where
     };
 
     let count = lde_matrices.len();
-    let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) =
-        persist_cuda_origs(config, data, count, expected_orig_heights, &paths.orig, &mut scratch)?;
+    let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) = persist_cuda_origs(
+        config,
+        data,
+        count,
+        expected_orig_heights,
+        &paths.orig,
+        &mut scratch,
+    )?;
 
     let owned_digests;
     let digests_ref = if let Some(digests) = borrowed_digests {
@@ -2226,8 +2239,13 @@ where
         &owned_digests
     };
 
-    let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
-        write_merkle_digests(&paths.merkle, digests_ref)?;
+    let (
+        merkle_file_len,
+        merkle_file_blake3,
+        merkle_num_layers,
+        merkle_arity_schedule,
+        merkle_layer_lens,
+    ) = write_merkle_digests(&paths.merkle, digests_ref)?;
 
     Ok(SavedPreprocessedArtifacts {
         lde_matrices,
@@ -2390,7 +2408,9 @@ where
     let mut lde_matrices = Vec::with_capacity(count);
     for idx in 0..count {
         let entry = mmcs.with_matrix_source(data, idx, |source| match source {
-            CudaMatrixSource::Spilled(sp) => write_spilled_matrix(&mut lde_writer, sp, &mut scratch),
+            CudaMatrixSource::Spilled(sp) => {
+                write_spilled_matrix(&mut lde_writer, sp, &mut scratch)
+            }
             CudaMatrixSource::Host(mat) => write_host_matrix(&mut lde_writer, mat, &mut scratch),
             CudaMatrixSource::Resident(lde) => write_cuda_lde(&mut lde_writer, lde, &mut scratch),
         })?;
@@ -2464,8 +2484,13 @@ where
             "rebuilt v6-zk Merkle digests did not match CUDA commitment",
         ));
     }
-    let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
-        write_merkle_digests(&paths.merkle, &digests)?;
+    let (
+        merkle_file_len,
+        merkle_file_blake3,
+        merkle_num_layers,
+        merkle_arity_schedule,
+        merkle_layer_lens,
+    ) = write_merkle_digests(&paths.merkle, &digests)?;
 
     Ok(SavedPreprocessedArtifacts {
         lde_matrices,
@@ -3024,8 +3049,7 @@ mod tests {
         let claims: Vec<&[Val]> = claims_owned.iter().map(Vec::as_slice).collect();
 
         // Uncached reference.
-        let (ref_sys, ref_key) =
-            System::new_without_preprocessed(v6_config(2, 24), inputs.clone());
+        let (ref_sys, ref_key) = System::new_without_preprocessed(v6_config(2, 24), inputs.clone());
         let ref_witness = SystemWitness::from_stage_1_lazy(traces.clone(), &ref_sys);
         let ref_proof = ref_sys.prove_multiple_claims(&ref_key, &claims, ref_witness);
         ref_sys.verify_multiple_claims(&claims, &ref_proof).unwrap();
@@ -3204,7 +3228,11 @@ mod tests {
             // Subsequent load must hit cleanly after repair.
             let (_warm_sys, _warm_key, warm_out) =
                 cache.new_system_with_outcome(v6_config(2, 20), inputs.clone(), false);
-            assert_eq!(warm_out, CacheOutcome::Hit, "{label}: expected hit after repair");
+            assert_eq!(
+                warm_out,
+                CacheOutcome::Hit,
+                "{label}: expected hit after repair"
+            );
         };
 
         // 1. Corrupt `.meta` payload byte.
@@ -3315,25 +3343,19 @@ mod tests {
 
         // Without retaining preprocessed matrices.
         let mut build_calls = 0usize;
-        let (sys1, key1, out1) = cache.get_or_build_without_preprocessed(
-            v6_config(2, 20),
-            b"fixture-lazy-v1",
-            || {
+        let (sys1, key1, out1) =
+            cache.get_or_build_without_preprocessed(v6_config(2, 20), b"fixture-lazy-v1", || {
                 build_calls += 1;
                 inputs.clone()
-            },
-        );
+            });
         assert_eq!(out1, CacheOutcome::Miss);
         assert_eq!(build_calls, 1);
 
-        let (sys2, key2, out2) = cache.get_or_build_without_preprocessed(
-            v6_config(2, 20),
-            b"fixture-lazy-v1",
-            || {
+        let (sys2, key2, out2) =
+            cache.get_or_build_without_preprocessed(v6_config(2, 20), b"fixture-lazy-v1", || {
                 build_calls += 1;
                 inputs.clone()
-            },
-        );
+            });
         assert_eq!(out2, CacheOutcome::Hit);
         assert_eq!(build_calls, 1, "warm hit must not invoke build_inputs");
         assert_eq!(sys1.vk_digest, sys2.vk_digest);
@@ -3385,6 +3407,44 @@ mod tests {
             SystemWitness::from_stage_1(traces, &ret2),
         );
         ret2.verify_multiple_claims(&claims, &p_ret).unwrap();
+    }
+
+    /// Stage-1 pinning changes the challenger seed, hence the configuration
+    /// fingerprint, so a pinned and an unpinned configuration never share a
+    /// cache entry. The row budget is a check of the verifier only and leaves
+    /// the fingerprint unchanged; a loaded `System` always carries the
+    /// caller's configuration.
+    #[test]
+    fn pinning_is_part_of_the_config_fingerprint() {
+        let plain = v6_config(2, 20);
+        let pinned = v6_config(2, 20).with_stage_1_pinning(true);
+        assert_ne!(
+            plain.cache_config_fingerprint(),
+            pinned.cache_config_fingerprint()
+        );
+        let budgeted = v6_config(2, 20)
+            .with_stage_1_pinning(true)
+            .with_batch_row_budget(Some(crate::config::BatchRowBudget {
+                rows: 1 << 20,
+                lookup_rows: 1 << 24,
+            }));
+        assert_eq!(
+            pinned.cache_config_fingerprint(),
+            budgeted.cache_config_fingerprint()
+        );
+
+        let cache_dir = TempDir::new("pinning-identity");
+        let cache = ProverKeyCache::new(cache_dir.path());
+        let (inputs, _, _) = fixture_circuits_and_traces(16, 9);
+        let (plain_sys, _) = cache.new_system(v6_config(2, 20), inputs.clone());
+        assert!(!plain_sys.config.stage_1_pinning());
+        let (pinned_sys, _, outcome) = cache.new_system_with_outcome(
+            v6_config(2, 20).with_stage_1_pinning(true),
+            inputs,
+            true,
+        );
+        assert!(pinned_sys.config.stage_1_pinning());
+        assert!(matches!(outcome, CacheOutcome::Miss));
     }
 
     #[test]

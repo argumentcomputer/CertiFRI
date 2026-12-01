@@ -456,25 +456,26 @@ impl<SC: ProofConfig> System<SC> {
         let mut preprocessed_indices = Vec::with_capacity(circuits.len());
         let mut next_preprocessed_index = 0usize;
 
-        let mut prep_iter = circuits
-            .iter_mut()
-            .zip(preprocessed_mats)
-            .filter_map(|(circuit, preprocessed)| {
-                if let Some(preprocessed) = preprocessed {
-                    preprocessed_indices.push(Some(next_preprocessed_index));
-                    next_preprocessed_index += 1;
-                    let domain = pcs.natural_domain_for_degree(preprocessed.height());
-                    let retain_1x =
-                        !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
-                    if retain_preprocessed {
-                        circuit.preprocessed = Some(preprocessed.clone());
+        let mut prep_iter =
+            circuits
+                .iter_mut()
+                .zip(preprocessed_mats)
+                .filter_map(|(circuit, preprocessed)| {
+                    if let Some(preprocessed) = preprocessed {
+                        preprocessed_indices.push(Some(next_preprocessed_index));
+                        next_preprocessed_index += 1;
+                        let domain = pcs.natural_domain_for_degree(preprocessed.height());
+                        let retain_1x =
+                            !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
+                        if retain_preprocessed {
+                            circuit.preprocessed = Some(preprocessed.clone());
+                        }
+                        Some((domain, preprocessed, retain_1x))
+                    } else {
+                        preprocessed_indices.push(None);
+                        None
                     }
-                    Some((domain, preprocessed, retain_1x))
-                } else {
-                    preprocessed_indices.push(None);
-                    None
-                }
-            });
+                });
 
         let (preprocessed_commit, preprocessed_data) =
             match config.commit_preprocessed(&mut prep_iter) {

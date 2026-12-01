@@ -885,8 +885,7 @@ fn streaming_quotient_plan_matches_reference_evaluator() {
                             Lookup::push(Expr::main(0), vec![Expr::preprocessed(0), Expr::main(1)])
                         } else {
                             Lookup::push(
-                                Expr::main(i % 5)
-                                    + Expr::constant(Goldilocks::from_usize(10 + iu)),
+                                Expr::main(i % 5) + Expr::constant(Goldilocks::from_usize(10 + iu)),
                                 (0u32..5)
                                     .map(|k| {
                                         let ku = k as usize;
@@ -1101,8 +1100,7 @@ fn mixed_quotient_ext3_matches_cpu() {
         "expected >= {wide_cols} live slots to exercise global scratch, got {}",
         global_plan.slot_count
     );
-    let global_constraints =
-        global_graph.zeros.len() + logup_constraint_count(2, 2, 3);
+    let global_constraints = global_graph.zeros.len() + logup_constraint_count(2, 2, 3);
     let global_circuit = Circuit {
         graph: global_graph,
         main_width: wide_cols,
@@ -1186,11 +1184,9 @@ fn check_quotient_ext3(
     ];
     for &quotient_degree in quotient_degrees {
         let quotient_size = n * quotient_degree;
-        let quotient = TwoAdicMultiplicativeCoset::new(
-            Goldilocks::GENERATOR,
-            quotient_size.ilog2() as usize,
-        )
-        .unwrap();
+        let quotient =
+            TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, quotient_size.ilog2() as usize)
+                .unwrap();
         let selectors = CudaCosetSelectors {
             coset_shift: quotient.shift(),
             coset_generator: quotient.subgroup_generator(),

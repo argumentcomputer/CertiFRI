@@ -281,11 +281,11 @@ where
     }
     let groups: Vec<(Val, Vec<usize>)> = grouped.into_values().collect();
     let wave_size = parallel_waves.filter(|&w| w > 1 && groups.len() > 1);
-    let per_group_cap = wave_size.map_or(max_batch_temp_bytes, |w| {
-        (max_batch_temp_bytes / w).max(1)
-    });
+    let per_group_cap =
+        wave_size.map_or(max_batch_temp_bytes, |w| (max_batch_temp_bytes / w).max(1));
     let run_group = |(shift, indices): &(Val, Vec<usize>)| {
-        let mats: Vec<&RowMajorMatrix<Val>> = indices.iter().map(|&idx| &evaluations[idx].1).collect();
+        let mats: Vec<&RowMajorMatrix<Val>> =
+            indices.iter().map(|&idx| &evaluations[idx].1).collect();
         let ldes = dft.coset_lde_batch_resident_many(
             &mats,
             log_blowup,

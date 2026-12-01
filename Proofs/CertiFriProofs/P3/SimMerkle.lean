@@ -296,4 +296,65 @@ theorem Reach.merkle {l : Log ByteAns} {st : St fslots slots} {l' : CLog fslots 
           · subst hyx; exact absurd h0 (by rw [dlookup_append_single _ hx]; simp)
           · rwa [dlookup_append_single_ne _ hyx] at h0)⟩
 
+/-! ## The byte-level oracle of the log and of the field-level oracle -/
+
+variable {sep G s₀}
+
+/-- The byte-level oracle that answers as the log `l`, and every other Merkle hash as the
+field-level oracle `f` answers its Merkle query. -/
+noncomputable def mergedOracle (l : Log ByteAns) (f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x)
+    (x : DomainSep.KeyedInput) : Digest :=
+  match l.dlookup x with
+  | some d => d
+  | none =>
+    match merkleQ sep x with
+    | some q => f (.other q)
+    | none => default
+
+omit [NeZero fslots] [NeZero slots] in
+theorem mergedOracle_agrees (l : Log ByteAns) (f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x) :
+    ∀ x y, l.dlookup x = some y → mergedOracle (sep := sep) l f x = y := fun x y h => by
+  simp only [mergedOracle, h]
+
+/-- **Merkle hashes of the merged oracle are the field-level answers.** -/
+theorem mergedOracle_merkle {l : Log ByteAns} {st : St fslots slots} {l' : CLog fslots slots}
+    {L : Log (ByteLinkHybrid.IdealAns fslots slots 64)}
+    {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x} (hr : Reach W sep G s₀ l st l')
+    (hco : CoordsOf (idealCoords fslots slots 64) L l')
+    (hf : ∀ x y, L.dlookup x = some y → f x = y) {x : DomainSep.KeyedInput}
+    {q : HashQuery Fp3Model Digest} (hq : merkleQ sep x = some q) :
+    mergedOracle (sep := sep) l f x = f (.other q) := by
+  unfold mergedOracle
+  cases hx : l.dlookup x with
+  | some d =>
+    have h₁ := (hr.merkle).1 x q d hq hx
+    obtain ⟨y, hy, hyd⟩ := hco (.other q) ⟨0, Nat.one_pos⟩ d h₁
+    rw [hf _ _ hy]
+    exact hyd.symm
+  | none =>
+    simp only [hq]
+    rfl
+
+/-- **The merged oracle has the hashers of the ideal model.** -/
+theorem hashers_mergedOracle {l : Log ByteAns} {st : St fslots slots} {l' : CLog fslots slots}
+    {L : Log (ByteLinkHybrid.IdealAns fslots slots 64)}
+    {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x} (hr : Reach W sep G s₀ l st l')
+    (hco : CoordsOf (idealCoords fslots slots 64) L l')
+    (hf : ∀ x y, L.dlookup x = some y → f x = y) :
+    baseHasherOf sep (mergedOracle (sep := sep) l f) =
+        inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f)) ∧
+      ext3HasherOf sep (mergedOracle (sep := sep) l f) =
+        friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f)) := by
+  constructor
+  · refine merkleHasher_ext ?_ ?_
+    · funext row
+      exact mergedOracle_merkle W hr hco hf (merkleQ_leaf sep row)
+    · funext a b
+      exact mergedOracle_merkle W hr hco hf (merkleQ_node sep a b)
+  · refine merkleHasher_ext ?_ ?_
+    · funext row
+      exact mergedOracle_merkle W hr hco hf (merkleQ_leaf sep (flatten3 row))
+    · funext a b
+      exact mergedOracle_merkle W hr hco hf (merkleQ_node sep a b)
+
 end CertiFri.P3.TranscriptSim

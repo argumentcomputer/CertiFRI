@@ -1068,9 +1068,195 @@ where
         );
     }
 
+    let build_alpha_delta = |input: &CudaQuotientJob<'_>| -> (Vec<Val>, Vec<Val>) {
+        let mut powers = Vec::with_capacity(input.constraint_count);
+        let mut power = <EF as PrimeCharacteristicRing>::ONE;
+        for _ in 0..input.constraint_count {
+            powers.push(power);
+            power *= alpha;
+        }
+        powers.reverse();
+        let mut alpha_flat = Vec::with_capacity(ext_degree * input.constraint_count);
+        for coordinate in 0..ext_degree {
+            alpha_flat.extend(powers.iter().map(|value| {
+                <EF as BasedVectorSpace<Val>>::as_basis_coefficients_slice(value)[coordinate]
+            }));
+        }
+        let trace_size = input.trace_domain.size();
+        let n = Val::from_usize(trace_size);
+        let generator = Val::two_adic_generator(trace_size.ilog2() as usize);
+        let normalization = (n * generator).inverse();
+        let delta: Vec<Val> = (0..ext_degree)
+            .map(|c| {
+                (input.lookup_publics[3 * ext_degree + c]
+                    - input.lookup_publics[2 * ext_degree + c])
+                    * normalization
+            })
+            .collect();
+        (alpha_flat, delta)
+    };
+
     let defer_ntts = log_blowup >= 1;
     let mut ldes = (0..inputs.len()).map(|_| None).collect::<Vec<_>>();
-    for (index, output_bytes, kernel_workspace, constant_bytes, _, lde_height) in quotient_jobs {
+    let mut remaining_jobs = Vec::with_capacity(quotient_jobs.len());
+    if defer_ntts {
+        type BatchKey = (usize, usize, u64, u64, u64, u64, u64);
+        type JobTuple = (usize, usize, usize, usize, usize, usize);
+        let mut resident_groups: std::collections::BTreeMap<
+            BatchKey,
+            (crate::cuda::CudaCosetSelectors, Vec<JobTuple>),
+        > = std::collections::BTreeMap::new();
+        for job in quotient_jobs {
+            let input = &inputs[job.0];
+            let all_resident = mmcs
+                .resident_matrix(input.stage_1.0, input.stage_1.1)
+                .is_some()
+                && mmcs
+                    .resident_matrix(input.stage_2.0, input.stage_2.1)
+                    .is_some()
+                && input
+                    .preprocessed
+                    .is_none_or(|(data, idx)| mmcs.resident_matrix(data, idx).is_some());
+            if all_resident {
+                let quotient_size = input.quotient_domain.size();
+                let next_step = quotient_size / input.trace_domain.size();
+                let selectors = cuda_coset_selectors(input.trace_domain, input.quotient_domain);
+                let key = (
+                    quotient_size,
+                    next_step,
+                    selectors.coset_shift.as_canonical_u64(),
+                    selectors.coset_generator.as_canonical_u64(),
+                    selectors.trace_last.as_canonical_u64(),
+                    selectors.vanishing_start.as_canonical_u64(),
+                    selectors.vanishing_step.as_canonical_u64(),
+                );
+                resident_groups
+                    .entry(key)
+                    .or_insert_with(|| (selectors, Vec::new()))
+                    .1
+                    .push(job);
+            } else {
+                remaining_jobs.push(job);
+            }
+        }
+        for ((quotient_size, next_step, ..), (selectors, group_jobs)) in
+            resident_groups.into_iter().rev()
+        {
+            if group_jobs.len() < 2 {
+                remaining_jobs.extend(group_jobs);
+                continue;
+            }
+            let mut cursor = 0usize;
+            while cursor < group_jobs.len() {
+                let free_bytes = crate::cuda::device_memory_info(mmcs.cuda_device_id()).0;
+                let mut end = cursor;
+                let mut batch_output = 0usize;
+                let mut batch_max_workspace = 0usize;
+                let mut batch_meta = 0usize;
+                while end < group_jobs.len() {
+                    let (index, output_bytes, kernel_workspace, constant_bytes, _, _) =
+                        group_jobs[end];
+                    let input = &inputs[index];
+                    let item_meta = input
+                        .circuit
+                        .graph
+                        .nodes
+                        .len()
+                        .saturating_mul(64)
+                        .saturating_add(
+                            input
+                                .constraint_count
+                                .saturating_mul(ext_degree)
+                                .saturating_mul(size_of::<Val>()),
+                        )
+                        .saturating_add(
+                            input
+                                .lookup_publics
+                                .len()
+                                .saturating_mul(size_of::<Val>()),
+                        )
+                        .saturating_add(constant_bytes);
+                    let next_output = batch_output.saturating_add(output_bytes);
+                    let next_workspace = batch_max_workspace.max(kernel_workspace);
+                    let next_meta = batch_meta.saturating_add(item_meta);
+                    let target = next_output
+                        .saturating_add(next_workspace)
+                        .saturating_add(next_meta)
+                        .saturating_add(total_device_bytes / 64);
+                    if target > free_bytes {
+                        break;
+                    }
+                    batch_output = next_output;
+                    batch_max_workspace = next_workspace;
+                    batch_meta = next_meta;
+                    end += 1;
+                }
+                if end - cursor < 2 {
+                    remaining_jobs.push(group_jobs[cursor]);
+                    cursor += 1;
+                    continue;
+                }
+                let batch_started = std::time::Instant::now();
+                let slice = &group_jobs[cursor..end];
+                let alpha_deltas: Vec<(Vec<Val>, Vec<Val>)> = slice
+                    .iter()
+                    .map(|&(index, ..)| build_alpha_delta(&inputs[index]))
+                    .collect();
+                let batch_items: Vec<crate::cuda::CudaQuotientEvalItem<'_>> = slice
+                    .iter()
+                    .zip(&alpha_deltas)
+                    .map(|(&(index, ..), (alpha_flat, delta))| {
+                        let input = &inputs[index];
+                        crate::cuda::CudaQuotientEvalItem {
+                            graph: &input.circuit.graph,
+                            preprocessed: input.preprocessed.map(|(data, idx)| {
+                                mmcs.resident_matrix(data, idx)
+                                    .expect("resident preprocessed matrix missing")
+                            }),
+                            main: mmcs
+                                .resident_matrix(input.stage_1.0, input.stage_1.1)
+                                .expect("resident stage1 matrix missing"),
+                            stage2: mmcs
+                                .resident_matrix(input.stage_2.0, input.stage_2.1)
+                                .expect("resident stage2 matrix missing"),
+                            publics: input.lookup_publics,
+                            alpha: alpha_flat,
+                            delta,
+                            group_size: input.circuit.lookup_group_size,
+                            quotient_degree: input.circuit.quotient_degree(),
+                        }
+                    })
+                    .collect();
+                let batch_ldes = crate::cuda::quotient_eval_batch_resident(
+                    dft,
+                    &batch_items,
+                    selectors,
+                    ext_w,
+                    ext_degree,
+                    quotient_size,
+                    next_step,
+                    log_blowup,
+                );
+                for (&(index, ..), lde) in slice.iter().zip(batch_ldes) {
+                    ldes[index] = Some(lde);
+                }
+                if crate::cuda::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] quotient batch count={} quotient_size={} next_step={}: {:.3}s",
+                        slice.len(),
+                        quotient_size,
+                        next_step,
+                        batch_started.elapsed().as_secs_f64()
+                    );
+                }
+                cursor = end;
+            }
+        }
+    } else {
+        remaining_jobs = quotient_jobs;
+    }
+
+    for (index, output_bytes, kernel_workspace, constant_bytes, _, lde_height) in remaining_jobs {
         let job_started = std::time::Instant::now();
         let input = &inputs[index];
         let current_staging = || staging_bytes(input);
@@ -1109,32 +1295,8 @@ where
             let quotient_size = input.quotient_domain.size();
             let quotient_degree = input.circuit.quotient_degree();
             let selectors = cuda_coset_selectors(input.trace_domain, input.quotient_domain);
-
-            let mut powers = Vec::with_capacity(input.constraint_count);
-            let mut power = <EF as PrimeCharacteristicRing>::ONE;
-            for _ in 0..input.constraint_count {
-                powers.push(power);
-                power *= alpha;
-            }
-            powers.reverse();
-            let mut alpha_flat = Vec::with_capacity(ext_degree * input.constraint_count);
-            for coordinate in 0..ext_degree {
-                alpha_flat.extend(powers.iter().map(|value| {
-                    <EF as BasedVectorSpace<Val>>::as_basis_coefficients_slice(value)[coordinate]
-                }));
-            }
-            let trace_size = input.trace_domain.size();
-            let n = Val::from_usize(trace_size);
-            let generator = Val::two_adic_generator(trace_size.ilog2() as usize);
-            let normalization = (n * generator).inverse();
-            let delta: Vec<Val> = (0..ext_degree)
-                .map(|c| {
-                    (input.lookup_publics[3 * ext_degree + c]
-                        - input.lookup_publics[2 * ext_degree + c])
-                        * normalization
-                })
-                .collect();
-            let next_step = quotient_size / trace_size;
+            let (alpha_flat, delta) = build_alpha_delta(input);
+            let next_step = quotient_size / input.trace_domain.size();
             let evaluate =
                 |main: crate::cuda::mmcs::CudaMatrixSource<'_>,
                  stage2: crate::cuda::mmcs::CudaMatrixSource<'_>,
@@ -1234,7 +1396,7 @@ where
             }
             let batch_temp_cap = free_bytes
                 .saturating_sub(total_device_bytes / 64)
-                .min(512usize << 20);
+                .min(1usize << 30);
             let group_ldes: Vec<&crate::cuda::CudaLde> = indices
                 .iter()
                 .map(|&idx| ldes[idx].as_ref().expect("quotient job did not run"))
@@ -1284,7 +1446,7 @@ where
             }
             let batch_temp_cap = free_bytes
                 .saturating_sub(total_device_bytes / 64)
-                .min(512usize << 20);
+                .min(1usize << 30);
             let group_ldes: Vec<&crate::cuda::CudaLde> = indices
                 .iter()
                 .map(|&idx| ldes[idx].as_ref().expect("quotient job did not run"))
@@ -2009,7 +2171,7 @@ where
         let batch_temp_cap = free_bytes
             .saturating_sub(min_plan.constant_bytes())
             .saturating_sub(total_device_bytes / 64)
-            .min(512usize << 20);
+            .min(1usize << 30);
         let group_ldes: Vec<&crate::cuda::CudaLde> = indices
             .iter()
             .map(|&idx| &results[idx].as_ref().expect("lookup job did not run").0)

@@ -284,8 +284,8 @@ where
         .map(|w| w.min(4).min(groups.len()))
         .filter(|&w| w > 1);
     let per_group_cap = wave_size.map_or(
-        max_batch_temp_bytes.min(512usize << 20),
-        |w| (max_batch_temp_bytes / w).min(512usize << 20),
+        max_batch_temp_bytes.min(1usize << 30),
+        |w| (max_batch_temp_bytes / w).min(1usize << 30),
     );
     let run_group = |(shift, indices): &(Val, Vec<usize>)| {
         let mats: Vec<&RowMajorMatrix<Val>> = indices.iter().map(|&idx| evaluations[idx].1).collect();
@@ -1109,7 +1109,7 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
                 .saturating_sub(lde_bytes)
                 .saturating_sub(max_lde_height.saturating_mul(96))
                 .saturating_sub(min_free)
-                .min(512usize << 20);
+                .min(1usize << 30);
             let ldes = batch_resident_ldes_by_shape(
                 &self.dft,
                 &evaluations,
@@ -1538,7 +1538,7 @@ where
                         let transient_temp_cap = free_now
                             .saturating_sub(transient_output_bytes)
                             .saturating_sub(minimum_free)
-                            .min(512usize << 20);
+                            .min(1usize << 30);
                         let refs: Vec<_> = transient_jobs
                             .iter()
                             .map(|(_, (domain, evals))| (*domain, evals))
@@ -1659,7 +1659,7 @@ where
                         let durable_temp_cap = free_now
                             .saturating_sub(durable_total_bytes)
                             .saturating_sub(minimum_free)
-                            .min(512usize << 20);
+                            .min(1usize << 30);
                         let refs: Vec<_> = durable_jobs
                             .iter()
                             .map(|(_, (domain, evals))| (*domain, evals))

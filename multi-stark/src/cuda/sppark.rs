@@ -163,7 +163,17 @@ impl Planner {
             )
         });
         let columns = (self.panel_bytes / column_bytes).min(width).min(65535);
-        let group = |rows: usize| (self.batch_bytes / (rows * 8)).max(1).min(columns);
+        // Keep launch groups sized to the full L2 cache so a group's columns
+        // stay resident across NTT stages; when a single column already exceeds
+        // L2, launch the whole panel at once to avoid per-column fragmentation.
+        let group = |rows: usize| {
+            let row_bytes = rows * 8;
+            if self.batch_bytes == 0 || row_bytes > self.batch_bytes {
+                columns
+            } else {
+                (self.batch_bytes / row_bytes).max(1).min(columns)
+            }
+        };
         let raw = RawPlan {
             height,
             width,
@@ -538,6 +548,33 @@ mod tests {
             assert!(plan.raw.columns < matrix.width());
             resident_matches_cpu(&dft, &matrix, 2, Goldilocks::GENERATOR);
         }
+    }
+
+    #[test]
+    fn tall_panel_and_full_l2_group_match_cpu() {
+        let mut rng = SmallRng::seed_from_u64(0x12_57e9);
+        let height = 1usize << 10;
+        let added_bits = 2usize;
+        let ext_height = height << added_bits;
+        let m1 = RowMajorMatrix::new((0..height * 29).map(|_| rng.random()).collect(), 29);
+
+        // batch_bytes = 128 KiB -> forward_group = 4 for 2^12 (32 KiB/col).
+        let mut dft = super::super::CudaDft::new(0);
+        dft.planner = Planner::with_budgets(4 << 20, 128 << 10);
+        let lde_plan = dft.lde_plan(height, m1.width(), added_bits, Goldilocks::GENERATOR);
+        assert_eq!(lde_plan.raw.columns, 29);
+        assert_eq!(lde_plan.raw.forward_group, 4);
+        assert_eq!(lde_plan.scratch_bytes(), 29 * (height + ext_height) * 8);
+        resident_matches_cpu(&dft, &m1, added_bits, Goldilocks::GENERATOR);
+
+        // Tall column exceeding batch_bytes (32 KiB > 16 KiB) launches the full panel at once.
+        let mut tall_dft = super::super::CudaDft::new(0);
+        tall_dft.planner = Planner::with_budgets(4 << 20, 16 << 10);
+        let tall = RowMajorMatrix::new((0..height * 13).map(|_| rng.random()).collect(), 13);
+        let tall_plan = tall_dft.lde_plan(height, tall.width(), added_bits, Goldilocks::GENERATOR);
+        assert_eq!(tall_plan.raw.columns, 13);
+        assert_eq!(tall_plan.raw.forward_group, 13);
+        resident_matches_cpu(&tall_dft, &tall, added_bits, Goldilocks::GENERATOR);
     }
 
     /// The fork's batched launch sequence transforms every vector of a

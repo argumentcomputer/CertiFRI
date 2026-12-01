@@ -903,6 +903,13 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         f: impl FnOnce(CudaMatrixSource<'_>) -> R,
     ) -> R;
 
+    /// Returns the active GPU-resident LDE handle for `index`, if resident.
+    fn resident_matrix<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+    ) -> Option<&'a CudaLde>;
+
     fn resident_or_upload<M: Matrix<T>>(
         &self,
         data: &Self::ProverData<M>,
@@ -1379,6 +1386,36 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                     matrices.get(index).expect("CPU matrix index out of bounds"),
                 ))
             }
+        }
+    }
+
+    fn resident_matrix<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+    ) -> Option<&'a CudaLde> {
+        match data {
+            CudaMmcsData::Cuda { resident, .. } => Some(
+                resident
+                    .get(index)
+                    .expect("CUDA matrix index out of bounds"),
+            ),
+            CudaMmcsData::Hybrid {
+                resident,
+                resident_active,
+                ..
+            } => {
+                let active = resident_active
+                    .get(index)
+                    .expect("hybrid matrix index out of bounds")
+                    .load(std::sync::atomic::Ordering::Acquire);
+                active.then(|| {
+                    resident[index]
+                        .as_ref()
+                        .expect("active hybrid matrix has no LDE")
+                })
+            }
+            CudaMmcsData::Cpu(_) => None,
         }
     }
 

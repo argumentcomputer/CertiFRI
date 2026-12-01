@@ -63,19 +63,17 @@ The security theorems are about the verifier run with ideal primitives. The
 hash function being a random oracle is a standard assumption and stays one.
 The rest of this section can be proved.
 
-- [ ] **The hashers.** The model hashes a row as the oracle's answer to the row
-  of its values in the field (`inputHasher`, `friHasher`). The code hashes
-  bytes (`CertiFriP3/Hashers.lean`). Proved: the byte encodings of rows, pairs
-  of digests and transcripts are injective and domain-separated
-  (`P3/EncodingInjective.lean`). Not induced: with `friHasher` hashing an
-  extension row as one row of `K`, no field-level oracle reproduces both byte
-  hashers (`no_induced_hashers`), and a row-kind tag does not help, since the
-  byte hasher merges a base row of length `3k` with an extension row of
-  length `k`. Proved: with the folding-round hasher hashing base coordinates
-  (`friHasherFlat`), one field-level oracle reproduces both
-  (`induced_hashers_flat`). Missing: switching the ideal model to
-  `friHasherFlat` (compiled model, PCS round-by-round analysis and the `Exec`
-  refinements). No hasher format change is needed.
+- [x] **The hashers.** The model hashes a row of base elements as the
+  oracle's answer to the row of its values in the field (`inputHasher`) and a
+  row of extension elements as the answer to the row of the values of the base
+  coordinates of its entries (`friHasher`); the code hashes the bytes of the
+  same base elements (`CertiFriP3/Hashers.lean`). Proved: the byte encodings
+  of rows, pairs of digests and transcripts are injective and domain-separated
+  (`P3/EncodingInjective.lean`), and one field-level oracle reproduces both
+  byte hashers (`induced_hashers`, `P3/ByteLink.lean`). The compiled model
+  hashes a folding row as the coordinates of its values and reads it back
+  (`Compiled.Params.encRow`, `entryDec`); every ideal-model theorem is about
+  this model.
 - [ ] **The challenger.** The model's challenger (`uChallenger`) returns
   independent uniform challenges, proof-of-work bits and query indices as one
   answer of the oracle to everything absorbed so far. The code
@@ -90,9 +88,11 @@ The rest of this section can be proved.
   unique without a digest collision, collisions have probability at most
   `N(N-1)/2^257`, and the kinds of every message are fixed by the key and the
   sizes of the proof (`P3/ByteTranscript.lean`); the byte verifiers make at
-  most `byteBatchQueries` hashes (`P3/ByteQueries.lean`). Missing: the hybrid
-  reduction itself, stated as `ByteLinkObligation` and
-  `ByteLinkObligationMultiArity` (`P3/ByteLink.lean`); the byte-level
+  most `byteBatchQueries` hashes (`P3/ByteQueries.lean`); relabelling queries
+  injectively preserves probabilities (`Theory/Oracle/Relabel.lean`).
+  Missing: the hybrid reduction itself, stated as `ByteLinkObligation`,
+  `ByteLinkObligationMultiArity` (`P3/ByteLink.lean`) and
+  `ByteLinkObligationPinned` (`P3/ByteLinkPinned.lean`); the byte-level
   soundness theorems and the random-oracle statement for
   `Profile.verifyBytes` follow from it (`P3/ByteLinkSoundness.lean`).
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference

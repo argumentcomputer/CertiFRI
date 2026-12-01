@@ -645,7 +645,8 @@ theorem restorePaths_flatMap {T U D : Type} {w : ℕ} (g : T → Array U) (H : M
       hasHeight := fun h => by
         rw [Array.toList_map]; exact Exec.Checks.hasHeight_scaleWidth dims.toList h
       compress := rfl }
-    (by unfold Array.isEmpty; rw [Array.size_map]) (by rw [Array.toList_map]; exact Exec.Checks.maxLogHeight_scaleWidth dims.toList)
+    (by unfold Array.isEmpty; rw [Array.size_map])
+    (by rw [Array.toList_map]; exact Exec.Checks.maxLogHeight_scaleWidth dims.toList)
     indices openedRows proof
 
 end RestoreMap

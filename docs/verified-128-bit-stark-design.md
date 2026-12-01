@@ -560,10 +560,11 @@ What is proved toward the obligation, and what proving the rest needs:
   4. *Losses.* A transcript query whose previous digest is answered only later
      (the simulator cannot place it): at most `Q_T² / 2^256`; a digest
      collision in the byte log: `(Q + N)(Q + N - 1) / 2^257`; sampling: none.
-  5. *Probability.* An oracle-computation lemma: relabelling queries
-     injectively with bijective answers preserves `prob`, and a stateful
-     simulation whose answers are an exact image of fresh uniform answers
-     preserves it too. Neither is in `Theory/Oracle` yet.
+  5. *Probability.* Relabelling queries injectively with bijective answers
+     preserves `prob` (`OracleComp.prob_mapQueries`,
+     `Theory/Oracle/Relabel.lean`, proved). Not proved: the same for a
+     stateful simulation whose answers are an exact image of fresh uniform
+     answers and spare queries, which hop 3 needs.
 * The obligation is stated for the bad event of the theorem only. With the
   flat ideal model the Merkle queries coincide and an attempt-preserving
   reduction is expected for every event; the statement is kept as narrow as
@@ -599,10 +600,11 @@ Hops and the lemma that bounds each:
    keep their statements and describe the flat model; `induced_hashers`: for
    every byte oracle `G` one field-level oracle reproduces both byte-level
    hashers of the model.
-2. **Merkle relabelling (`E_mix = E_flat`, exact).** Not formalized. A leaf input
-   `leaf r` maps to `.rows (r.map base)` and a node input to `.node`; this is
-   injective with answer type `Digest` on both sides, so relabelling the
-   queries of a computation preserves every probability. No loss, `Q' = Q`.
+2. **Merkle relabelling (`E_mix = E_flat`, exact).** The experiments are not
+   defined. A leaf input `leaf r` maps to `.rows (r.map base)` and a node
+   input to `.node`; this is injective with answer type `Digest` on both
+   sides, so relabelling the queries of a computation preserves every
+   probability (`OracleComp.prob_mapQueries`, proved). No loss, `Q' = Q`.
 3. **Transcript hybrid (`E_byte ≤ E_mix + ε`).** Not formalized. A simulator answers the
    transcript queries of the byte adversary from the ideal sponge: it parses
    `d ++ bytes m` along the chain it has answered (the kinds of every message
@@ -808,7 +810,7 @@ in the style of `Audit128.lean`, to be folded into it on merge.
 | `johnson-lookups` | M3, M4 | `Exec/Stark/LookupsGeneral.lean`; `Exec/Stark/JohnsonLookups.lean`; `P3/GoldilocksExt3JohnsonLookups.lean` |
 | `int-balance` | M5 | `Theory/Stark/BalanceWeight.lean`; `Exec/Stark/BalanceIntBatch.lean`; `Theory/Stark/{BalanceReceiver,LookupRoles,Booleanity,ChannelArity,FixedTable,SweepNodes}.lean`; `Exec/Stark/BalanceReceiverBatch.lean` |
 | `hiding-shape` | M6 | `CertiFri/Stark/VerifierZk.lean` (executable); `Exec/Stark/ShapeZk.lean` |
-| `byte-link` | M7 | `P3/EncodingInjective.lean`; `P3/ChallengerUniform.lean`; `P3/ByteOracle.lean`; `P3/ByteQueries.lean`; `P3/ByteFailClosed.lean`; `P3/ByteTranscript.lean`; `P3/ByteLink.lean`; `P3/ByteLinkSoundness.lean` |
+| `byte-link` | M7 | `P3/EncodingInjective.lean`; `P3/ChallengerUniform.lean`; `P3/ByteOracle.lean`; `P3/ByteQueries.lean`; `P3/ByteFailClosed.lean`; `P3/ByteTranscript.lean`; `P3/ByteLink.lean`; `P3/ByteLinkSoundness.lean`; `P3/ByteLinkPinned.lean`; `Theory/Oracle/Relabel.lean` |
 | `verify-bytes` | M8 | `CertiFriP3/Wire.lean`, `CertiFriP3/VerifyBytes.lean` (executable); `P3/WireRoundTrip.lean` |
 
 M9's `Profile.soundness` and M10 wait for these to land and build.

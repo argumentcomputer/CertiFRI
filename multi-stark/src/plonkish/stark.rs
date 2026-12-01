@@ -57,7 +57,7 @@ impl std::error::Error for LoweringError {}
 fn computation_relations<F: Field>(
     namespace: F,
     width: usize,
-    has_custom_traces: bool,
+    hash_bridge_stride: usize,
 ) -> (Expr<F>, Vec<Lookup<Expr<F>>>) {
     let main = |i| Expr::main(u32::try_from(i).expect("checked column"));
     let prep = |i| Expr::preprocessed(u32::try_from(i).expect("checked column"));
@@ -105,7 +105,7 @@ fn computation_relations<F: Field>(
     ];
     table_args.extend((0..width).map(main));
     lookups.push(Lookup::pull(prep(public_enable + 2), table_args));
-    if has_custom_traces {
+    if hash_bridge_stride == 1 {
         lookups.push(Lookup::push(
             prep(public_enable + 4),
             vec![
@@ -117,6 +117,25 @@ fn computation_relations<F: Field>(
                 main(0),
             ],
         ));
+    } else if hash_bridge_stride > 1 {
+        for j in 0..hash_bridge_stride {
+            let offset_expr = if j == 0 {
+                prep(public_enable + 1)
+            } else {
+                prep(public_enable + 1) + constant(F::from_usize(j))
+            };
+            lookups.push(Lookup::push(
+                prep(public_enable + 4 + j),
+                vec![
+                    constant(namespace),
+                    constant(F::from_u8(4)),
+                    constant(F::from_u8(4)),
+                    prep(public_enable + 3),
+                    offset_expr,
+                    main(j),
+                ],
+            ));
+        }
     }
     (relation, lookups)
 }
@@ -265,15 +284,25 @@ impl<F: Field> Circuit<F> {
     }
 
     fn layout(&self, max_height: Option<usize>) -> Result<MultiStarkLayout, LoweringError> {
-        let hash_rows = self
+        let bridge_stride = self
             .hashes
             .as_ref()
-            .map_or(Some(0usize), |h| {
-                h.calls.iter().try_fold(0usize, |sum, call| {
-                    sum.checked_add(call.input.len())?.checked_add(32)
+            .filter(|h| !h.calls().is_empty())
+            .map_or(0, super::hash::HashStore::bridge_stride);
+        let hash_rows = if bridge_stride == 0 {
+            0usize
+        } else {
+            self.hashes
+                .as_ref()
+                .unwrap()
+                .calls()
+                .iter()
+                .try_fold(0usize, |sum, call| {
+                    let total = call.input.len().checked_add(32)?;
+                    sum.checked_add(total.div_ceil(bridge_stride))
                 })
-            })
-            .ok_or(LoweringError::SizeOverflow)?;
+                .ok_or(LoweringError::SizeOverflow)?
+        };
         let width = self
             .tables
             .iter()
@@ -300,7 +329,7 @@ impl<F: Field> Circuit<F> {
         let fixed_width = width
             .checked_mul(2)
             .and_then(|n| n.checked_add(9))
-            .and_then(|n| n.checked_add(usize::from(hash_rows > 0)))
+            .and_then(|n| n.checked_add(bridge_stride))
             .and_then(|n| n.checked_add(usize::from(main_heights.len() > 1)))
             .ok_or(LoweringError::SizeOverflow)?;
         let fixed_len = height
@@ -312,7 +341,12 @@ impl<F: Field> Circuit<F> {
         let largest_count = cells
             .max(self.tables.len())
             .max(self.publics.len() + 1)
-            .max(4);
+            .max(4)
+            .max(
+                self.hashes
+                    .as_ref()
+                    .map_or(0, super::hash::HashStore::max_field_bound),
+            );
         if !F::prime_order_exceeds(largest_count) {
             return Err(LoweringError::FieldTooSmall);
         }
@@ -417,14 +451,15 @@ impl<F: Field> Circuit<F> {
         let hash_definitions = self
             .hashes
             .as_ref()
-            .filter(|h| !h.calls.is_empty())
+            .filter(|h| !h.calls().is_empty())
             .map_or_else(Vec::new, |h| h.definitions(namespace));
         let mut end = 0;
         let hash_row_ends = self.hashes.as_ref().map_or_else(Vec::new, |h| {
-            h.calls
+            let stride = h.bridge_stride();
+            h.calls()
                 .iter()
                 .map(|call| {
-                    end += call.input.len() + call.output.len();
+                    end += (call.input.len() + call.output.len()).div_ceil(stride);
                     end
                 })
                 .collect()
@@ -507,17 +542,23 @@ impl<F: Field> Circuit<F> {
             fixed[row * fixed_width + table_index] = F::from_usize(lookup.table.index);
         }
         if let Some(hashes) = &self.hashes {
+            let stride = hashes.bridge_stride();
             let mut row = self.gates.len() + self.publics.len() + 1 + self.lookups.len();
-            for (call_index, call) in hashes.calls.iter().enumerate() {
-                for (offset, &value) in call.input.iter().chain(&call.output).enumerate() {
-                    wires[row * width] = value;
+            for (call_index, call) in hashes.calls().iter().enumerate() {
+                let total = call.input.len() + call.output.len();
+                for base_offset in (0..total).step_by(stride) {
                     fixed[row * fixed_width + table_index] = F::from_usize(call_index);
-                    fixed[row * fixed_width + public_index] = F::from_usize(offset);
-                    fixed[row * fixed_width + table_index + 1] = if offset < call.input.len() {
-                        F::ONE
-                    } else {
-                        F::NEG_ONE
-                    };
+                    fixed[row * fixed_width + public_index] = F::from_usize(base_offset);
+                    for j in 0..stride {
+                        let offset = base_offset + j;
+                        if offset < call.input.len() {
+                            wires[row * width + j] = call.input[offset];
+                            fixed[row * fixed_width + table_index + 1 + j] = F::ONE;
+                        } else if offset < total {
+                            wires[row * width + j] = call.output[offset - call.input.len()];
+                            fixed[row * fixed_width + table_index + 1 + j] = F::NEG_ONE;
+                        }
+                    }
                     row += 1;
                 }
             }
@@ -548,7 +589,7 @@ impl<F: Field> Circuit<F> {
         let hash_definitions = self
             .hashes
             .as_ref()
-            .filter(|h| !h.calls.is_empty())
+            .filter(|h| !h.calls().is_empty())
             .map_or_else(Vec::new, |h| h.definitions(namespace));
         MultiStarkCircuit {
             circuit: self,
@@ -596,6 +637,21 @@ impl<F: Field> MultiStarkCircuit<F> {
 
     pub fn circuit(&self) -> &Circuit<F> {
         &self.circuit
+    }
+
+    pub fn is_blake3_air(&self) -> bool {
+        self.circuit.is_blake3_air()
+    }
+
+    pub fn hash_bridge_stride(&self) -> usize {
+        if self.hash_definitions.is_empty() {
+            0
+        } else {
+            self.circuit
+                .hashes
+                .as_ref()
+                .map_or(0, super::hash::HashStore::bridge_stride)
+        }
     }
 
     pub fn main_width(&self) -> usize {
@@ -662,7 +718,7 @@ impl<F: Field> MultiStarkCircuit<F> {
         let (relation, lookups) = computation_relations(
             self.namespace,
             self.width,
-            !self.hash_definitions.is_empty(),
+            self.hash_bridge_stride(),
         );
         let mut inputs = Vec::new();
         for index in 0..self.main_heights.len() {
@@ -831,25 +887,36 @@ impl<F: Field> MultiStarkCircuit<F> {
             } else {
                 let index = index - c.lookups.len();
                 let call_index = self.hash_row_ends.partition_point(|&end| end <= index);
-                if let Some(call) = c.hashes.as_ref().and_then(|h| h.calls.get(call_index)) {
-                    let offset = index
+                if let Some(hashes) = &c.hashes
+                    && let Some(call) = hashes.calls().get(call_index)
+                {
+                    let stride = hashes.bridge_stride();
+                    let row_in_call = index
                         - call_index
                             .checked_sub(1)
                             .map_or(0, |i| self.hash_row_ends[i]);
+                    let base_offset = row_in_call * stride;
+                    let total = call.input.len() + call.output.len();
                     if FIXED {
                         fixed[table_index] = F::from_usize(call_index);
-                        fixed[public_index] = F::from_usize(offset);
-                        fixed[table_index + 1] = if offset < call.input.len() {
-                            F::ONE
-                        } else {
-                            F::NEG_ONE
-                        };
+                        fixed[public_index] = F::from_usize(base_offset);
+                        for j in 0..stride {
+                            let offset = base_offset + j;
+                            if offset < call.input.len() {
+                                fixed[table_index + 1 + j] = F::ONE;
+                            } else if offset < total {
+                                fixed[table_index + 1 + j] = F::NEG_ONE;
+                            }
+                        }
                     } else {
-                        wires[0] = if offset < call.input.len() {
-                            call.input[offset]
-                        } else {
-                            call.output[offset - call.input.len()]
-                        };
+                        for j in 0..stride {
+                            let offset = base_offset + j;
+                            if offset < call.input.len() {
+                                wires[j] = call.input[offset];
+                            } else if offset < total {
+                                wires[j] = call.output[offset - call.input.len()];
+                            }
+                        }
                     }
                 }
             }

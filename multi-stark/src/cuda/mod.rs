@@ -1408,6 +1408,49 @@ struct CudaConstraintLookup {
     output: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CudaQuotientRoot {
+    node: u32,
+    constraint: u32,
+}
+
+const QUOTIENT_LOOKUP_FIRST: u32 = 1 << 0;
+const QUOTIENT_LOOKUP_LAST: u32 = 1 << 1;
+const QUOTIENT_NO_SLOT: u32 = u32::MAX;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CudaQuotientLookup {
+    multiplicity: u32,
+    arg_start: u32,
+    arg_count: u32,
+    emit_after: u32,
+    group: u32,
+    state_slot: u32,
+    flags: u32,
+}
+
+const GLOBAL_QUOTIENT_TILE: usize = 128;
+const GLOBAL_QUOTIENT_MIN_BLOCKS: usize = 256;
+const GLOBAL_QUOTIENT_MAX_BLOCKS: usize = 512;
+const GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES: usize = 256usize << 20;
+
+struct EncodedQuotientPlan {
+    nodes: Vec<CudaConstraintNode>,
+    slot_count: usize,
+    roots: Vec<CudaQuotientRoot>,
+    lookups: Vec<CudaQuotientLookup>,
+    args: Vec<u32>,
+}
+
+struct ScheduledQuotientSlots {
+    node_slots: Vec<u32>,
+    group_state_slots: Vec<u32>,
+    slot_count: usize,
+    open_groups: usize,
+}
+
 type EncodedLookupGraph = (
     Vec<CudaConstraintNode>,
     usize,
@@ -1476,58 +1519,327 @@ fn encode_constraint_nodes(graph: &ConstraintGraph<Goldilocks>) -> Vec<CudaConst
         .collect()
 }
 
-fn encode_quotient_nodes(
+fn find_contiguous_free(in_use: &mut Vec<bool>, width: usize) -> usize {
+    let mut run = 0usize;
+    for (idx, &occupied) in in_use.iter().enumerate() {
+        if !occupied {
+            run += 1;
+            if run == width {
+                return idx + 1 - width;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    let start = in_use.len() - run;
+    in_use.resize(start + width, false);
+    start
+}
+
+fn allocate_quotient_schedule(
     graph: &ConstraintGraph<Goldilocks>,
-) -> (Vec<CudaConstraintNode>, Vec<u32>, usize) {
+    dag_used: &[bool],
+    dag_last: &[usize],
+    emit_after: &[usize],
+    group_size: usize,
+    ext_degree: usize,
+) -> ScheduledQuotientSlots {
     let n = graph.nodes.len();
-    let mut last: Vec<_> = (0..n).collect();
+    let mut used = dag_used.to_vec();
+    let mut last = dag_last.to_vec();
+    for (lookup, &emit) in graph.lookups.iter().zip(emit_after) {
+        for id in core::iter::once(lookup.multiplicity).chain(lookup.args.iter().copied()) {
+            let idx = id.index();
+            used[idx] = true;
+            if emit > last[idx] {
+                last[idx] = emit;
+            }
+        }
+    }
+
+    let lookup_count = graph.lookups.len();
+    let groups = lookup_count.div_ceil(group_size);
+    let mut group_first = vec![usize::MAX; groups];
+    let mut group_last = vec![0usize; groups];
+    for (j, &emit) in emit_after.iter().enumerate() {
+        let g = j / group_size;
+        group_first[g] = group_first[g].min(emit);
+        group_last[g] = group_last[g].max(emit);
+    }
+    let mut opens_at = vec![Vec::new(); n];
+    let mut open_groups = 0usize;
+    for g in 0..groups {
+        if group_first[g] < group_last[g] {
+            opens_at[group_first[g]].push(g);
+            open_groups += 1;
+        }
+    }
+
+    let state_width = 2 * ext_degree;
+    let mut node_slots = vec![QUOTIENT_NO_SLOT; n];
+    let mut group_state_slots = vec![QUOTIENT_NO_SLOT; groups];
+    let mut in_use: Vec<bool> = Vec::new();
+    let mut free_single: Vec<u32> = Vec::new();
+    let mut retire: Vec<Vec<u32>> = vec![Vec::new(); n + 1];
+
+    for i in 0..n {
+        for slot in retire[i].drain(..) {
+            debug_assert!(in_use[slot as usize]);
+            in_use[slot as usize] = false;
+            free_single.push(slot);
+        }
+
+        if used[i] {
+            let slot = loop {
+                let Some(s) = free_single.pop() else {
+                    let s = checked_u32(in_use.len(), "quotient scratch slot");
+                    in_use.push(true);
+                    break s;
+                };
+                if !in_use[s as usize] {
+                    in_use[s as usize] = true;
+                    break s;
+                }
+            };
+            node_slots[i] = slot;
+            debug_assert!(last[i] >= i && last[i] < n);
+            retire[last[i] + 1].push(slot);
+        }
+
+        for &g in &opens_at[i] {
+            let base = find_contiguous_free(&mut in_use, state_width);
+            for offset in 0..state_width {
+                in_use[base + offset] = true;
+                retire[group_last[g] + 1]
+                    .push(checked_u32(base + offset, "quotient lookup state slot"));
+            }
+            group_state_slots[g] = checked_u32(base, "quotient lookup state slot");
+        }
+    }
+
+    ScheduledQuotientSlots {
+        node_slots,
+        group_state_slots,
+        slot_count: in_use.len().max(1),
+        open_groups,
+    }
+}
+
+fn encode_quotient_plan(
+    graph: &ConstraintGraph<Goldilocks>,
+    group_size: usize,
+    ext_degree: usize,
+) -> EncodedQuotientPlan {
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(group_size >= 1);
+    let n = graph.nodes.len();
+    if n == 0 {
+        return EncodedQuotientPlan {
+            nodes: Vec::new(),
+            slot_count: 0,
+            roots: Vec::new(),
+            lookups: Vec::new(),
+            args: Vec::new(),
+        };
+    }
+
+    let mut roots: Vec<CudaQuotientRoot> = graph
+        .zeros
+        .iter()
+        .enumerate()
+        .map(|(constraint, root)| CudaQuotientRoot {
+            node: checked_u32(root.index(), "quotient root node"),
+            constraint: checked_u32(constraint, "quotient root constraint"),
+        })
+        .collect();
+    roots.sort_unstable_by_key(|root| (root.node, root.constraint));
+
+    let mut dag_used = vec![false; n];
+    let mut dag_last = vec![0usize; n];
     for (i, node) in graph.nodes.iter().enumerate() {
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                last[a.index()] = i;
-                last[b.index()] = i
+                dag_used[a.index()] = true;
+                dag_used[b.index()] = true;
+                dag_last[a.index()] = i;
+                dag_last[b.index()] = i;
             }
-            Node::Neg(a) => last[a.index()] = i,
+            Node::Neg(a) => {
+                dag_used[a.index()] = true;
+                dag_last[a.index()] = i;
+            }
             _ => {}
         }
     }
-    for id in graph.zeros.iter().chain(
-        graph
-            .lookups
-            .iter()
-            .flat_map(|lookup| core::iter::once(&lookup.multiplicity).chain(lookup.args.iter())),
-    ) {
-        last[id.index()] = n;
+
+    let lookup_count = graph.lookups.len();
+    let earliest: Vec<usize> = graph
+        .lookups
+        .iter()
+        .map(|lookup| {
+            core::iter::once(lookup.multiplicity.index())
+                .chain(lookup.args.iter().map(|id| id.index()))
+                .max()
+                .expect("lookup has a multiplicity")
+        })
+        .collect();
+    let groups = lookup_count.div_ceil(group_size);
+    let mut group_first_earliest = vec![usize::MAX; groups];
+    let mut group_last_earliest = vec![0usize; groups];
+    for (j, &e) in earliest.iter().enumerate() {
+        let g = j / group_size;
+        group_first_earliest[g] = group_first_earliest[g].min(e);
+        group_last_earliest[g] = group_last_earliest[g].max(e);
     }
-    let mut slots = vec![0u32; n];
-    let mut free = Vec::new();
-    let mut retire = vec![Vec::new(); n + 1];
-    let mut count = 0u32;
-    for i in 0..n {
-        free.append(&mut retire[i]);
-        let slot = free.pop().unwrap_or_else(|| {
-            let s = count;
-            count += 1;
-            s
-        });
-        slots[i] = slot;
-        if last[i] < n {
-            retire[last[i] + 1].push(slot);
+
+    // Candidate A: group-atomic emission (0 group-state slots).
+    let emit_atomic: Vec<usize> = (0..lookup_count)
+        .map(|j| group_last_earliest[j / group_size])
+        .collect();
+    let mut best_emit = emit_atomic;
+    let mut best = allocate_quotient_schedule(
+        graph,
+        &dag_used,
+        &dag_last,
+        &best_emit,
+        group_size,
+        ext_degree,
+    );
+
+    let has_split_group = group_size > 1
+        && group_first_earliest
+            .iter()
+            .zip(&group_last_earliest)
+            .any(|(&first, &last)| first < last);
+    if has_split_group {
+        // Candidate B: sequential-group delayed-open streaming (at most 1 group open at a time).
+        let mut group_order: Vec<usize> = (0..groups).collect();
+        group_order.sort_unstable_by_key(|&g| (group_last_earliest[g], g));
+        let mut emit_seq = vec![0usize; lookup_count];
+        let mut prev_last: Option<usize> = None;
+        for &g in &group_order {
+            let begin = g * group_size;
+            let end = (begin + group_size).min(lookup_count);
+            let open = prev_last.map_or(0, |prev| prev.saturating_add(1).min(group_last_earliest[g]));
+            for (slot, &e) in emit_seq[begin..end].iter_mut().zip(&earliest[begin..end]) {
+                *slot = e.max(open);
+            }
+            prev_last = Some(group_last_earliest[g]);
+        }
+        if emit_seq != best_emit {
+            let trial = allocate_quotient_schedule(
+                graph,
+                &dag_used,
+                &dag_last,
+                &emit_seq,
+                group_size,
+                ext_degree,
+            );
+            if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
+                best = trial;
+                best_emit = emit_seq.clone();
+            }
+        }
+
+        // Candidate C: immediate per-lookup streaming at `earliest[j]`.
+        if earliest != best_emit && earliest != emit_seq {
+            let trial = allocate_quotient_schedule(
+                graph,
+                &dag_used,
+                &dag_last,
+                &earliest,
+                group_size,
+                ext_degree,
+            );
+            if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
+                best = trial;
+                best_emit = earliest;
+            }
         }
     }
+
     let mut nodes = encode_constraint_nodes(graph);
     for (i, (encoded, node)) in nodes.iter_mut().zip(&graph.nodes).enumerate() {
-        encoded.out = slots[i];
+        encoded.out = best.node_slots[i];
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                encoded.a = slots[a.index()];
-                encoded.b = slots[b.index()]
+                encoded.a = best.node_slots[a.index()];
+                encoded.b = best.node_slots[b.index()];
+                debug_assert_ne!(encoded.a, QUOTIENT_NO_SLOT);
+                debug_assert_ne!(encoded.b, QUOTIENT_NO_SLOT);
             }
-            Node::Neg(a) => encoded.a = slots[a.index()],
+            Node::Neg(a) => {
+                encoded.a = best.node_slots[a.index()];
+                debug_assert_ne!(encoded.a, QUOTIENT_NO_SLOT);
+            }
             _ => {}
         }
     }
-    (nodes, slots, count as usize)
+
+    let mut lookup_order: Vec<usize> = (0..lookup_count).collect();
+    lookup_order.sort_unstable_by_key(|&j| (best_emit[j], j / group_size, j));
+    let mut group_first_pos = vec![usize::MAX; groups];
+    let mut group_last_pos = vec![0usize; groups];
+    for (pos, &j) in lookup_order.iter().enumerate() {
+        let g = j / group_size;
+        if group_first_pos[g] == usize::MAX {
+            group_first_pos[g] = pos;
+        }
+        group_last_pos[g] = pos;
+    }
+
+    let mut args = Vec::new();
+    let lookups: Vec<CudaQuotientLookup> = lookup_order
+        .iter()
+        .enumerate()
+        .map(|(pos, &j)| {
+            let lookup = &graph.lookups[j];
+            let g = j / group_size;
+            let arg_start = checked_u32(args.len(), "lookup argument offset");
+            for arg in &lookup.args {
+                let slot = best.node_slots[arg.index()];
+                debug_assert_ne!(slot, QUOTIENT_NO_SLOT);
+                args.push(slot);
+            }
+            let multiplicity = best.node_slots[lookup.multiplicity.index()];
+            debug_assert_ne!(multiplicity, QUOTIENT_NO_SLOT);
+            let mut flags = 0u32;
+            if pos == group_first_pos[g] {
+                flags |= QUOTIENT_LOOKUP_FIRST;
+            }
+            if pos == group_last_pos[g] {
+                flags |= QUOTIENT_LOOKUP_LAST;
+            }
+            CudaQuotientLookup {
+                multiplicity,
+                arg_start,
+                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
+                emit_after: checked_u32(best_emit[j], "quotient lookup emission index"),
+                group: checked_u32(g, "quotient lookup group"),
+                state_slot: best.group_state_slots[g],
+                flags,
+            }
+        })
+        .collect();
+
+    EncodedQuotientPlan {
+        nodes,
+        slot_count: best.slot_count,
+        roots,
+        lookups,
+        args,
+    }
+}
+
+fn quotient_global_block_cap(slot_count: usize) -> usize {
+    if slot_count == 0 {
+        return GLOBAL_QUOTIENT_MIN_BLOCKS;
+    }
+    let per_block = slot_count
+        .saturating_mul(GLOBAL_QUOTIENT_TILE)
+        .saturating_mul(size_of::<Goldilocks>());
+    (GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES / per_block.max(1))
+        .clamp(GLOBAL_QUOTIENT_MIN_BLOCKS, GLOBAL_QUOTIENT_MAX_BLOCKS)
 }
 
 /// Whether the device quotient evaluators accept `graph`.
@@ -1543,12 +1855,13 @@ pub(crate) fn quotient_graph_supported(graph: &ConstraintGraph<Goldilocks>) -> b
 
 /// Conservative device-memory requirement for one fused quotient job.
 ///
-/// The graph evaluator reuses slots as soon as their final consumer has run,
-/// so `graph.nodes.len()` can be orders of magnitude larger than the live
-/// device scratch. Keep this estimate beside the encoder so admission and the
-/// kernel use the same liveness calculation. The scratch term assumes the
-/// global-memory path; devices able to fit the slots in shared memory need
-/// less than this bound.
+/// The graph evaluator streams zero roots and lookup groups on the fly and
+/// reuses slots as soon as their final consumer has run, so `graph.nodes.len()`
+/// can be orders of magnitude larger than the live device scratch. Keep this
+/// estimate beside the encoder so admission and the kernel use the same
+/// liveness calculation. The scratch term assumes the global-memory path;
+/// devices able to fit the slots in shared memory need less than this bound.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn quotient_lde_memory_upper_bound(
     graph: &ConstraintGraph<Goldilocks>,
     public_count: usize,
@@ -1557,23 +1870,19 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     quotient_degree: usize,
     log_blowup: usize,
     ext_degree: usize,
+    group_size: usize,
 ) -> (usize, usize) {
     assert!(ext_degree == 2 || ext_degree == 3);
-    let (nodes, _, slot_count) = encode_quotient_nodes(graph);
-    let lookup_arg_count = graph
-        .lookups
-        .iter()
-        .map(|lookup| lookup.args.len())
-        .sum::<usize>();
+    let plan = encode_quotient_plan(graph, group_size.max(1), ext_degree);
+    let slot_count = plan.slot_count;
     let align8 = |bytes: usize| bytes.saturating_add(7) & !7;
     let allocation_bytes = [
-        nodes.len().saturating_mul(size_of::<CudaConstraintNode>()),
-        graph.zeros.len().saturating_mul(size_of::<u32>()),
-        graph
-            .lookups
+        plan.nodes.len().saturating_mul(size_of::<CudaConstraintNode>()),
+        plan.roots.len().saturating_mul(size_of::<CudaQuotientRoot>()),
+        plan.lookups
             .len()
-            .saturating_mul(size_of::<CudaConstraintLookup>()),
-        lookup_arg_count.saturating_mul(size_of::<u32>()),
+            .saturating_mul(size_of::<CudaQuotientLookup>()),
+        plan.args.len().saturating_mul(size_of::<u32>()),
         public_count.saturating_mul(size_of::<Goldilocks>()),
         4usize
             .saturating_mul(quotient_size)
@@ -1589,10 +1898,21 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     .into_iter()
     .map(align8)
     .sum::<usize>();
-    let global_blocks = quotient_size.div_ceil(128).min(256);
+    let global_block_cap = if slot_count
+        .saturating_mul(28)
+        .saturating_mul(size_of::<Goldilocks>())
+        <= 48 * 1024
+    {
+        GLOBAL_QUOTIENT_MIN_BLOCKS
+    } else {
+        quotient_global_block_cap(slot_count)
+    };
+    let global_blocks = quotient_size
+        .div_ceil(GLOBAL_QUOTIENT_TILE)
+        .min(global_block_cap);
     let scratch_bytes = global_blocks
         .saturating_mul(slot_count)
-        .saturating_mul(128)
+        .saturating_mul(GLOBAL_QUOTIENT_TILE)
         .saturating_mul(size_of::<Goldilocks>());
     let trace_height = quotient_size / quotient_degree;
     let lde_height = trace_height
@@ -1885,30 +2205,13 @@ pub(crate) fn quotient_values_resident(
     assert_eq!(delta.len(), ext_degree);
     assert!(next_step.is_power_of_two());
     assert!(next_step <= quotient_size);
-    let (nodes, slots, slot_count) = encode_quotient_nodes(graph);
-    let roots: Vec<_> = graph.zeros.iter().map(|root| slots[root.index()]).collect();
-    let mut args = Vec::new();
-    let lookups: Vec<_> = graph
-        .lookups
-        .iter()
-        .map(|lookup| {
-            let arg_start = checked_u32(args.len(), "lookup argument offset");
-            args.extend(lookup.args.iter().map(|arg| slots[arg.index()]));
-            CudaConstraintLookup {
-                multiplicity: slots[lookup.multiplicity.index()],
-                arg_start,
-                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
-                emit_after: 0,
-                output: 0,
-            }
-        })
-        .collect();
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
-    let expected_constraints = roots.len()
-        + if lookups.is_empty() {
+    let expected_constraints = plan.roots.len()
+        + if plan.lookups.is_empty() {
             ext_degree
         } else {
-            ext_degree * lookups.len().div_ceil(group_size)
+            ext_degree * plan.lookups.len().div_ceil(group_size)
         };
     assert_eq!(alpha.len(), ext_degree * expected_constraints);
     let mut output = Goldilocks::zero_vec(ext_degree * quotient_size);
@@ -1918,15 +2221,15 @@ pub(crate) fn quotient_values_resident(
             multi_stark_cuda_quotient_values(
                 main.device_id,
                 output.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_ptr,
                 main.raw_handle(),
@@ -1950,15 +2253,15 @@ pub(crate) fn quotient_values_resident(
             multi_stark_cuda_quotient_values_ext3(
                 main.device_id,
                 output.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_ptr,
                 main.raw_handle(),
@@ -2065,30 +2368,13 @@ fn quotient_lde_sources(
     assert!(next_step <= quotient_size);
     assert!(quotient_degree.is_power_of_two());
     assert_eq!(quotient_size % quotient_degree, 0);
-    let (nodes, slots, slot_count) = encode_quotient_nodes(graph);
-    let roots: Vec<_> = graph.zeros.iter().map(|root| slots[root.index()]).collect();
-    let mut args = Vec::new();
-    let lookups: Vec<_> = graph
-        .lookups
-        .iter()
-        .map(|lookup| {
-            let arg_start = checked_u32(args.len(), "lookup argument offset");
-            args.extend(lookup.args.iter().map(|arg| slots[arg.index()]));
-            CudaConstraintLookup {
-                multiplicity: slots[lookup.multiplicity.index()],
-                arg_start,
-                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
-                emit_after: 0,
-                output: 0,
-            }
-        })
-        .collect();
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
-    let expected_constraints = roots.len()
-        + if lookups.is_empty() {
+    let expected_constraints = plan.roots.len()
+        + if plan.lookups.is_empty() {
             ext_degree
         } else {
-            ext_degree * lookups.len().div_ceil(group_size)
+            ext_degree * plan.lookups.len().div_ceil(group_size)
         };
     assert_eq!(alpha.len(), ext_degree * expected_constraints);
     let trace_height = quotient_size / quotient_degree;
@@ -2134,15 +2420,15 @@ fn quotient_lde_sources(
             multi_stark_cuda_quotient_lde_mixed(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 preprocessed_host,
@@ -2180,15 +2466,15 @@ fn quotient_lde_sources(
             multi_stark_cuda_quotient_lde_mixed_ext3(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 preprocessed_host,
@@ -2225,15 +2511,15 @@ fn quotient_lde_sources(
             multi_stark_cuda_quotient_lde(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 main_handle,
@@ -2262,15 +2548,15 @@ fn quotient_lde_sources(
             multi_stark_cuda_quotient_lde_ext3(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 main_handle,
@@ -2391,24 +2677,7 @@ pub(crate) fn quotient_eval_blocks(
     assert!(publics.len() >= 2 * ext_degree);
     assert_eq!(delta.len(), ext_degree);
     assert!(next_step.is_power_of_two() && next_step <= quotient_size);
-    let (nodes, slots, slot_count) = encode_quotient_nodes(graph);
-    let roots: Vec<_> = graph.zeros.iter().map(|root| slots[root.index()]).collect();
-    let mut args = Vec::new();
-    let lookups: Vec<_> = graph
-        .lookups
-        .iter()
-        .map(|lookup| {
-            let arg_start = checked_u32(args.len(), "lookup argument offset");
-            args.extend(lookup.args.iter().map(|arg| slots[arg.index()]));
-            CudaConstraintLookup {
-                multiplicity: slots[lookup.multiplicity.index()],
-                arg_start,
-                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
-                emit_after: 0,
-                output: 0,
-            }
-        })
-        .collect();
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
     let source_meta = |src: Option<mmcs::CudaMatrixSource<'_>>| -> (*const c_void, usize, bool) {
         match src {
@@ -2451,15 +2720,15 @@ pub(crate) fn quotient_eval_blocks(
                 dft.device_id,
                 &mut transformed_handle,
                 host_ptr,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 prep_handle,
                 prep_width,
@@ -2494,15 +2763,15 @@ pub(crate) fn quotient_eval_blocks(
                 dft.device_id,
                 &mut transformed_handle,
                 host_ptr,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 prep_handle,
                 prep_width,
@@ -5443,7 +5712,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5473,7 +5742,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5508,7 +5777,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5910,7 +6179,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5957,7 +6226,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6098,7 +6367,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6127,7 +6396,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6161,7 +6430,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,

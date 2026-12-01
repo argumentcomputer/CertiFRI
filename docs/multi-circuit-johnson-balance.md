@@ -28,7 +28,13 @@ one set of FRI query positions, so the attacker's freedom is bounded by the
 Johnson list of the shard taken jointly (at most `L = 5`), not `L^circuits`.
 The present proofs work per circuit and therefore pay `L^circuits`; removing
 that factor needs a joint (cross-circuit, cross-height) ball from the PCS
-layer, which is not proved.
+layer, which is not proved. Without pinning, the proved bound reaches 128 bits
+for at most 26 circuits in one shard at `L = 5` (20 at `L = 8`, 18 at
+`L = 10`) even with a single lookup message, and for about 8 to 18 at
+realistic sizes (§9). Proofs of one shard of a multi-circuit system are
+therefore made as pinned batches of one shard, whose bound does not grow with
+the number of circuits beyond `circuits · C(L,2) · 2^maxLogDegree` points in
+the `z₀` round (§9).
 
 Design C (an out-of-domain sample `z₀` after the stage-1 commitments, with the
 stage-1 matrices opened at `z₀` before `β`) removes the exponential factor:
@@ -190,7 +196,7 @@ subset-sum of §4. Nothing else in the protocol constrains the selection.
 | Johnson constraint soundness, `θ^128 / 2^20` | −128.5 |
 | Unique-decoding query error, `(5/8)^128 / 2^20` | −106.8 |
 | Attack on cross-shard balance, 256 shards | about −114.8 (heuristic) |
-| Union bound over selections, `γ` round `L^P · 2 · itemBound · lenBound / |K|` (proved) | below −128.4 only for `P ≤ 8` pairs, with `itemBound · lenBound ≈ 2^45` |
+| Union bound over selections, `γ` round `L^P · 2 · itemBound · lenBound / |K|` (proved) | below −128.4 only for `P ≤ 7` pairs, with `itemBound · lenBound ≈ 2^45` (§9) |
 
 * Cross-shard balance at the 128-bit level is not achievable with this
   protocol and these parameters once the verifier admits more than about 64
@@ -449,8 +455,9 @@ model that case, and every circuit of a real system has main columns.
   weight bound on the messages, as for the verifier without pinning.
 * **The hiding proof shape** is not covered, as for the verifier without
   pinning.
-* **A per-shard factor `L` instead of `L^circuits`** needs a joint ball across
-  the circuits of a shard, from a PCS statement on the lifted domain.
+* **A per-shard factor `L` instead of `L^circuits`** without pinning needs a
+  joint ball across the circuits of a shard, from a PCS statement on the lifted
+  domain. Pinned proofs of one shard do not need it (§9).
 
 With `L = 5` (`C(5,2) = 10`) and `|K| = p³`, `hpin` holds when
 `B.shards · circuits · 2^maxLogDegree ≤ 0.075 · p³ / 2^128 ≈ 2^60.2`; with
@@ -465,14 +472,16 @@ Rust: `multi-stark/src/batch.rs` ("Stage-1 pinning"), `src/pinning.rs`,
 `verifyBatchTensorMultiArityPinned`), `CertiFriP3/Wire.lean`
 (`decodeBatchPinned`, the key's flag), `CertiFriP3/VerifyBytes.lean`
 (`Profile.verifyBytesPinned`, `Profile.verifyBytesAny`). The verifiers without
-pinning (`verifyBatchTensor` and the rest) are unchanged; the single-proof
-protocol is not pinned.
+pinning (`verifyBatchTensor` and the rest) are unchanged. The single-proof
+protocol is not pinned; under pinning a proof of one shard is a pinned batch of
+one shard and no messages (§9), and the single-proof protocol is refused.
 
 ### The flag and its domain separation
 
 Pinning is a per-system option: `ProofConfig::stage_1_pinning`, set with
-`GoldilocksV6Config::with_stage_1_pinning`, meant for multi-circuit,
-multi-shard systems and left off for one circuit in one shard. It is carried
+`GoldilocksV6Config::with_stage_1_pinning`, meant for multi-circuit systems,
+proved in one shard or several, and left off for one circuit in one shard. It
+is carried
 
 * in the key, as an eighth `u16` parameter after `query_proof_of_work_bits`
   (`0` or `1`, anything else rejected; `KeyParams.stage1Pinning`);
@@ -562,12 +571,168 @@ active circuits; `n_c` trace rows, `N_c = 2^logBlowup · n_c` committed rows;
   most `32` steps each.
 * **Prover**: before `β`, the values at `z₀` by barycentric evaluation: per
   active circuit one batch inversion of `n_c` elements and `n_c · m_c`
-  extension-by-base products (the fixed columns once per circuit per batch);
-  the PCS evaluates the same columns again at `z₀` when it opens (another
-  `n_c · w_c`). In the batched-opening quotient, the matrix is compressed once
-  (`rowwise_packed_dot_product`, `O(N_c · w_c)`, shared by all its points), so
-  `z₀` costs one more inverse-denominator table of `N` elements per committed
-  height and, per pinned matrix, one more pass of three extension
-  multiplications per committed row (`O(N_c)`, independent of the width). With
-  `Retention::Regenerate` the witness of each shard is built once more, to
-  evaluate the main columns at `z₀` from the raw traces without recommitting.
+  extension-by-base products (the fixed columns once per circuit per batch).
+  A shard whose stage 1 was retained is evaluated from its commitment, and its
+  opening proof takes those values as its values at `z₀`
+  (`ProofConfig::open_with_known`, implemented by the CPU `v6` PCS) instead of
+  evaluating the columns again. In the batched-opening quotient, the matrix is
+  compressed once (`rowwise_packed_dot_product`, `O(N_c · w_c)`, shared by all
+  its points), so `z₀` costs one more inverse-denominator table of `N`
+  elements per committed height and, per pinned matrix, one more pass of three
+  extension multiplications per committed row (`O(N_c)`, independent of the
+  width).
+* **Prover transcript**: the shared prefix (seed, preamble, `z₀`, every
+  claimed value, `β`, `γ`) is computed once per batch (`BatchTranscript`,
+  `PinningTranscript::absorb`) and each shard continues from a copy of the
+  challenger: `O(preamble + Σ_shards S)` per batch, not per shard.
+* **Streamed proving** (`Retention::Regenerate`): the witness of each shard is
+  supplied once more between the rounds, to evaluate its main columns at `z₀`
+  from the raw traces without recommitting, and again in round two, where it
+  is recommitted and compared with its header. That shard's opening then
+  evaluates its committed columns at `z₀` and compares them with the claimed
+  values: the comparison is what ties the witness supplied for the pinning
+  round to the commitment, and it costs the evaluation the opening of an
+  unpinned prover would not do, `n_c · w_c` per pinned matrix. A supplier that
+  returns another witness in either round makes the prover return an error
+  (`ProveError::HeaderMismatch`, `ProveError::PinnedValuesMismatch`).
+
+## 9. One shard, many circuits
+
+Single (non-batch) proofs of one shard of a multi-circuit system are made in
+the Johnson regime at `(logBlowup 2, 128 queries, pow 20)`, `θ = 569/1024`,
+`L = 5`, and at the two Endpoint 1 parameter sets folding by eight,
+`(logBlowup 4, 58 queries, pow 28)`, `L = 8`, and `(logBlowup 4, 55 queries,
+pow 30)`, `L = 10`. This section asks whether the unpinned protocol is
+128-bit there, and for how many circuits.
+
+### What limits the unpinned bound
+
+There is no Johnson-regime theorem for the single-proof verifier
+(`verifyTensor`, its own transcript): every Johnson theorem is about a batch
+verifier. A proof of one shard is covered by the batch theorems at
+`B.shards = 1`. Without pinning that is
+`soundness_verifyBatchTensor{,MultiArity}PrunedSpongeJBS`, whose round errors
+are `roundErrJBS = selLookupErrJ + roundErrJ`:
+
+* the constraint (`α`) and out-of-domain (`ζ`) rounds carry the factor `L`,
+  one ball per circuit, independently of the number of circuits;
+* the opening rounds carry no factor;
+* the two lookup rounds carry `L^P`, `P = B.shards · circuits` pairs
+  (`selLookupErrJ`, from the union bound over selections of
+  `fractionLE_selBetaFail`, `fractionLE_selGammaFail`):
+  `β`: `L^P · 2 · itemBound / |K|`, `γ`: `L^P · 2 · itemBound · lenBound / |K|`.
+
+The `γ` round binds (`lenBound ≥ 1`). A round of `x` points out of `p³` is
+within the per-query budget when `4 · 2^128 · x ≤ 3p³`, that is
+`x ≤ 3p³ / 2^130 = 2^63.585` (`log₂ p = 64 − 3.4·10⁻¹⁰`). For one shard with
+`C` circuits, each with at least one lookup, `itemBound ≥ C · 2^k` with
+`k = maxLogDegree`, and the condition is
+
+    C · log₂ L + 1 + log₂(itemBound · lenBound) ≤ 63.585.
+
+The largest admissible `C`, with `itemBound · lenBound = C · 2^k · s` (`s`: the
+lookups per circuit times the message length):
+
+| | `L = 5` | `L = 8` | `L = 10` |
+|---|---|---|---|
+| `itemBound · lenBound = 1` (no bound is weaker) | 26 | 20 | 18 |
+| `k = 16`, `s = 1` | 18 | 14 | 12 |
+| `k = 16`, `s = 2^6` | 15 | 12 | 11 |
+| `k = 20`, `s = 1` | 16 | 12 | 11 |
+| `k = 20`, `s = 2^6` | 14 | 11 | 10 |
+| `k = 24`, `s = 1` | 14 | 11 | 10 |
+| `k = 24`, `s = 2^6` | 12 | 9 | 8 |
+
+For example `L = 5`, `k = 20`, `s = 2^6`, `C = 14`: `14 · 2.322 + 1 + 3.81 + 20
++ 6 = 63.31 ≤ 63.585`; `C = 15` gives `65.73`. (The row of §6 at
+`itemBound · lenBound ≈ 2^45`: `5^7 · 2^46 = 2^62.25` fits, `5^8 · 2^46 =
+2^64.58` does not, so `P ≤ 7`.) Systems of a few dozen circuits are beyond
+every row: the existing theorems do not give 128 bits for them at any of the
+three profiles, and never beyond 26, 20 and 18 circuits.
+
+### Attack, or a limit of the proof?
+
+The attack of §4 needs freedom that multiplies across forks: each shard passes
+its own query phase with its own choice, after `β, γ`. One shard has one
+opening proof and one set of query positions for all its matrices (§1, §3).
+Lift every stage-1 column of every circuit to the largest committed coset: a
+column of a circuit of height `2^{k_c}` becomes a polynomial in `x^{2^{j_c}}`
+of degree below `ρ · n`, so the columns of all circuits, stacked, form a word
+of an interleaved code each of whose coordinates is a subcode of the
+Reed–Solomon code of rate `ρ` on the lifted coset. The interleaved code has
+relative distance `1 − ρ`, and the Johnson bound of §2 applies to it
+unchanged: at most `L` codewords, that is at most `L` selections of one tuple
+per circuit, agree with the committed word on a fraction `θ` of the lifted
+coset. Selections that differ in one circuit are different codewords of the
+interleaved code. A query passes for the selection the prover follows only on
+that selection's joint agreement set, so a selection outside the list passes
+the query phase with probability below `θ^128`, which with the proof of work
+is the Johnson query error `2^-128.5` the constraint rounds already pay. After
+`β, γ` the prover therefore chooses among at most `L` selections, and the `γ`
+event costs `L · 2 · itemBound · lenBound / |K|`, as for one circuit
+(Design B).
+
+So no attack is known for one shard, and the argument above says that none
+does better than the factor `L`: the limit is the proof technique. The proved
+PCS statement (`ClaimsFail`) gives one agreement set per height level, and the
+constraint and lookup events are stated circuit by circuit, so the proofs take
+one ball per circuit and pay `L^circuits`. Removing it needs a joint ball
+across circuits and heights from the PCS layer on the lifted domain, which is
+not proved, and which the argument above only sketches.
+
+### What is done: pinned proofs of one shard
+
+A proof of one shard of a system with stage-1 pinning is a pinned batch of one
+shard and no messages. Nothing new is verified: the batch verifier, its wire
+format and its theorems apply as they are.
+
+* Rust: `System::prove_one_shard(key, claims, stage_1)` returns the
+  `BatchProof` of one shard (`Result<_, ProveError>`), byte for byte the one
+  `prove_batch` makes for that shard without messages; `System::verify_one_shard
+  (claims, batch)` requires one header, one proof, no messages and exactly
+  `claims` in the header, then runs `verify_batch`. Under
+  `stage_1_pinning` the single-proof protocol is refused: `prove_committed`
+  (hence `prove`, `prove_multiple_claims` and the streaming forms) panics, and
+  `verify_multiple_claims` (hence `verify`) returns `InvalidSystem`.
+* Lean: `Profile.oneShard` (bounds of one shard and no messages);
+  `Profile.verifyBytesPinned` of that profile is the byte-level verifier of a
+  pinned proof of one shard, and `Profile.verifyBytesPinned_oneShard` states
+  that it accepts only such batches. Fixtures `pinned_one_shard`,
+  `pinned_one_shard_8ary` (two circuits, one shard) in
+  `CertiFriTest/vectors/stark/v6-bytes`, checked in `CertiFriTest/Stark/V6Bytes.lean`.
+* Proofs (`P3/GoldilocksExt3JohnsonPinnedOneShard.lean`, axioms pinned in
+  `Audit128/JohnsonPinnedBatch.lean`): the pinned batch headlines at
+  `B.shards = 1`, `soundness_oneShardPinnedPrunedSpongeJ_v6_569_checked`,
+  `soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_compact400KBBalanced_checked`,
+  `_ultraCompact400KBZk_checked`, and their `_digest32_checked` forms:
+  `≤ N · (3/4)/2^128 + 3N²/(2|D|)`, `N = Q + shardQueriesPinnedSponge`, for any
+  number of circuits within the checks.
+
+The round errors of a pinned proof of one shard, against `2^63.585` points:
+
+* `z₀`: `circuits · C(L,2) · 2^k` points (`Admissible.pinningOk` at one shard,
+  `Admissible.pinningOk_of_shards_eq_one`): `circuits · 2^k ≤ 2^60.263` at
+  `L = 5`, `2^58.778` at `L = 8`, `2^58.093` at `L = 10`. The key format allows
+  at most `65535 < 2^16` circuits, so with `k ≤ 32` (as `Admissible.openingOk`
+  requires) `circuits · 2^k < 2^48`: the check holds for every such key.
+* `β`, `γ`: `2 · itemBound` and `2 · itemBound · lenBound` points, with no
+  factor `L`; `Admissible.numericOk` bounds them multiplied by `L`
+  (`itemBound · lenBound ≤ 2^60.263`, `2^59.585`, `2^59.263`), which the
+  theorems need only without the factor (`≤ 2^62.585`).
+* `α`, `ζ`, the opening rounds: as without pinning.
+
+A batch of several shards pays `B.shards` times the `z₀` round:
+`B.shards · circuits · 2^k ≤ 2^60.263` at `L = 5`.
+
+### Who runs the checks
+
+`Admissible.pinningOk` is exactly the hypothesis `hpin` of the pinned
+theorems; with `numericOk`, `mainWidthOk` and `System.admissible` it is a
+check on a key and a profile (the bounds `B`, including the largest number of
+shards the verifier admits), not on a proof. Neither `Profile.verifyBytesPinned`
+nor multi-stark runs it. Whoever accepts a key for a profile must run these
+checks once, with the profile's bounds, before relying on the theorems; the
+byte-level verifier then enforces the bounds on each proof
+(`Admissible.batchCoveredOk`). For a profile of one shard the pinning check
+holds for every key with `maxLogDegree ≤ 32` (above); for batches it bounds
+`B.shards · circuits · 2^maxLogDegree`.

@@ -45,7 +45,13 @@ circuits and shards: the first with the binary pinned verifier at `L = 5`,
 the two Endpoint 1 profiles with the variable-arity pinned verifier at
 `L = 8` and `L = 10` (non-hiding shape), each under its size hypotheses (G2,
 including the pinning bound). The byte-level link from the pinned
-wire format is not proved.
+wire format is not proved. A proof of one shard of a multi-circuit system is a
+pinned batch of one shard (multi-stark's `prove_one_shard`,
+`Profile.oneShard`), covered by the same theorems at `B.shards = 1`
+(`soundness_oneShard*`, `P3/GoldilocksExt3JohnsonPinnedOneShard.lean`);
+without pinning the proved bound covers at most 26, 20 and 18 circuits in one
+shard at `L = 5`, `8`, `10`, fewer at realistic sizes
+(`docs/multi-circuit-johnson-balance.md` §9).
 
 Lookup balance matters most where the Johnson regime is most needed: IxVM's
 memory and cross-circuit calls are LogUp messages, so constraint satisfaction

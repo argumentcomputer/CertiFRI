@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.ByteTranscript
 import CertiFriProofs.Theory.Oracle.Simulate
+import CertiFriProofs.P3.IdealCoords
 
 /-!
 # The transcript hybrid: a byte-level experiment bounded by a field-level one
@@ -8,49 +9,53 @@ The links `ByteLinkObligation`, `ByteLinkObligationMultiArity` (`P3/ByteLink.lea
 `ByteLinkObligationPinned` (`P3/ByteLinkPinned.lean`) all bound an event of the byte-level
 experiment (a byte-level adversary, then a byte-level verifier against the same oracle) by an
 event of a field-level experiment (a field-level adversary, then the ideal verifier). This file
-proves that bound once, for every byte-level verifier `V` and field-level verifier `accepts`,
-from a *transcript simulator* (`TranscriptSimulator`): a stateful simulation of the byte-level
-oracle by the field-level one.
+proves that bound once, for every byte-level verifier and field-level verifier `accepts`, from a
+*transcript simulator* (`TranscriptSimulator`): a stateful simulation of the byte-level oracle
+by the coordinate oracle of the field-level one.
+
+## The coordinate oracle
+
+A field-level answer is a family of independent coordinates (`e : Y' x ≃ ∀ i, B x i`; for the
+field-level oracle of the model, the next sponge state, each base coordinate of each field
+challenge and each number, `P3/IdealCoords.lean`). The simulator queries coordinates one at a
+time (`SplitAns B`); the simulated adversary runs on the field-level oracle by `merge`, which
+asks the whole answer of a query for the first of its coordinates and loses nothing
+(`prob_merge`, `Theory/Oracle/Split.lean`). Coordinates are what makes an exact simulation
+possible: a byte-level digest can then be built from coordinates of a field-level answer that no
+earlier byte-level answer depends on, even when the answer itself was asked for earlier.
 
 ## The simulator
 
 A transcript simulator answers each fresh byte-level query with a computation against the
-field-level oracle (Merkle queries by their relabelling, transcript queries by sponge steps and
-spare queries) that keeps an invariant `Inv` between the byte-level log, its state and the
-field-level log. It must
+coordinate oracle that keeps an invariant `Inv` between the byte-level log, its state and the
+coordinate log. It must
 
-* cost at most `c` field-level queries per byte-level query (`queryBound`);
+* cost at most `c` coordinate queries per byte-level query (`queryBound`);
 * answer every fresh query with a uniform digest, whatever its state (`uniform`), and extend the
   invariant (`fresh`);
-* be *sound* (`sound`): when the byte-level log has no bad entry (`TranscriptBad`), the
-  field-level log has no bad entry (`IdealBad`), and the byte-level verifier accepts an attempt
-  against every oracle that agrees with the byte-level log, the field-level verifier accepts it
-  against every oracle that agrees with the field-level log.
+* be *sound* (`sound`): when the byte-level log has no bad entry (`ByteBad`), a field-level log
+  `L` from which the coordinate log is read off has no bad entry (`IdealBad`), and the byte-level
+  check accepts an attempt on the byte-level log (`Accepts`), the field-level verifier accepts
+  it against every oracle that agrees with `L`.
 
-Repeated queries are answered from the byte-level log the simulation keeps (`OracleComp.memo`).
+`Accepts` is a property of the final byte-level log that the accepting runs of the verifier
+computation have when rerun from that log (`hfaith`); `VerifierAccepts V` (acceptance against
+every oracle agreeing with the log) is always one. Repeated queries are answered from the
+byte-level log the simulation keeps (`OracleComp.memo`).
 
-## The bad event of the byte-level log
+## The bad events
 
 `TranscriptBad l`: some answer of `l` is the digest of an earlier entry with another query (a
 collision of digests), or is the 32-byte prefix of the payload of an earlier query (a transcript
 query placed on a digest before that digest was an answer). Each fresh answer is bad with
 probability at most `2 · |l| / 2 ^ 256`, so a computation with at most `n` queries leaves a bad
-log with probability at most `n (n - 1) / 2 ^ 256` (`prob_transcriptBad_le`).
+log with probability at most `n (n - 1) / 2 ^ 256` (`prob_transcriptBad_le`). `HybridBad z₀`
+adds that some answer is the fixed digest `z₀` (at most `n / 2 ^ 256`, `prob_answerIs_le`).
 
 `SpongeBad s₀ l`, the bad event of a field-level log: two entries with distinct queries introduce
 the same digest (the next state of a sponge entry, the answer of a Merkle entry), or an entry
 introduces the initial sponge state `s₀`. A computation with at most `n` field-level queries
 leaves a bad log with probability at most `n (n + 1) / (2 · |D|)` (`prob_spongeBad_le`).
-
-## The links
-
-`TranscriptSimulation` and `TranscriptSimulationMultiArity` say that a transcript simulator exists
-for the binary and the multi-arity byte-level verifier of batches, against the ideal verifier,
-with `IdealBad = SpongeBad s₀`. They give `ByteLinkObligation` and
-`ByteLinkObligationMultiArity` with `Q' = hybridQueries c N` (`c · (Q + N)`) and
-`ε = hybridLoss c N` (`(Q + N)(Q + N - 1) / 2 ^ 256 + M (M + 1) / 2 ^ 257`, `M = c · (Q + N)`),
-`N = byteBatchQueries q S` (`byteLinkObligation_of_simulation`,
-`byteLinkObligationMultiArity_of_simulation`).
 
 ## The bound
 
@@ -60,13 +65,21 @@ most `c · (Q + N)` field-level queries, and
 
 ```
 P[byte-level verifier accepts ∧ E (attempt)]
-  ≤ P[field-level verifier accepts ∧ E' (attempt)] + (Q + N)(Q + N - 1) / 2 ^ 256 + δ (c · (Q + N))
+  ≤ P[field-level verifier accepts ∧ E' (attempt)] + β (Q + N) + δ (c · (Q + N))
 ```
 
-for every continuation that keeps the adversary's output, every `E'` implied by `E` and
-acceptance by `V`, and `δ` a bound on `IdealBad`. The simulation is exact
-(`OracleComp.prob_le_of_simulation`): the two additive terms are the bad events of the two logs,
-and nothing is lost to sampling.
+for `β`, `δ` bounds on `ByteBad` and `IdealBad`. The simulation is exact
+(`OracleComp.prob_simulate`, `prob_merge`): the two additive terms are the bad events of the two
+logs, and nothing is lost to sampling. At 32-byte digests with `HybridBad z₀` and `SpongeBad s₀`
+the loss is `hybridLoss c N Q = ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + M (M + 1) / 2 ^ 257`,
+`M = c · (Q + N)`.
+
+## The links
+
+`TranscriptSimulation`, `TranscriptSimulationMultiArity` (and `PinnedTranscriptSimulation`,
+`P3/ByteLinkPinned.lean`) say that a computation of the byte-level verifier with the proved
+query count, a property `Accepts` of its accepting runs, and an `IdealSimulator` for them exist.
+They give the links with `Q' = hybridQueries c N` and `ε = hybridLoss c N`.
 -/
 
 namespace CertiFri.P3.ByteLinkHybrid
@@ -219,28 +232,112 @@ theorem prob_spongeBad_le (s₀ : D) {α : Type}
 
 end Sponge
 
+
+/-! ## A fixed answer -/
+
+/-- Some answer of the log is the digest `z`. -/
+def AnswerIs (z : Digest) (l : Log ByteAns) : Prop :=
+  ∃ e ∈ l, e.2 = z
+
+/-- **Some answer is a fixed digest with probability at most `n / 2 ^ 256`** after a computation
+with at most `n` queries. -/
+theorem prob_answerIs_le (z : Digest) {α : Type} {c : OracleComp ByteAns α} {n : ℕ}
+    (hc : c.QueryBound n) : prob (fun _ l => AnswerIs z l) c [] ≤ (n : ℝ) / 2 ^ 256 := by
+  have hfr : FractionLE (fun y : Digest => y = z) (1 / 2 ^ 256) := by
+    have := FractionLE.eq (β := Digest) z
+    rwa [card_digest, Nat.cast_pow, Nat.cast_ofNat] at this
+  have h := prob_hasBad_le (bad := fun _ (_ : DomainSep.KeyedInput) (y : Digest) => y = z)
+    (ε := fun _ => 1 / 2 ^ 256) (fun _ => by positivity) (fun _ _ _ => hfr) hc
+  refine (prob_mono (fun _ l hl => hasBad_const_iff.mpr hl) _ _).trans (h.trans (le_of_eq ?_))
+  simp only [Finset.sum_const, Finset.card_range, nsmul_eq_mul]
+  ring
+
+/-- **The bad event of the byte-level log of the hybrid**: `TranscriptBad`, or some answer is the
+digest `z₀`. -/
+def HybridBad (z₀ : Digest) (l : Log ByteAns) : Prop :=
+  TranscriptBad l ∨ AnswerIs z₀ l
+
+theorem prob_hybridBad_le (z₀ : Digest) {α : Type} {c : OracleComp ByteAns α} {n : ℕ}
+    (hc : c.QueryBound n) :
+    prob (fun _ l => HybridBad z₀ l) c [] ≤ ((n : ℝ) * (n - 1) + n) / 2 ^ 256 := by
+  refine (prob_or_le _ _ c []).trans ?_
+  rw [add_div]
+  exact add_le_add (prob_transcriptBad_le hc) (prob_answerIs_le z₀ hc)
+
 /-! ## Transcript simulators -/
+
+/-- A computation started from a log only extends it: rerun from its final log, it makes no
+query and gives the same result. -/
+theorem outcome_of_final {X : Type} {Y : X → Type} [DecidableEq X] {α : Type} :
+    ∀ (c : OracleComp Y α) {l₁ l : Log Y} {a : α}, Outcome c l₁ a l → Outcome c l a l
+  | .pure _, _, _, _, h => by
+    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h
+    exact ⟨rfl, rfl⟩
+  | .queryBind x k, l₁, l, a, h => by
+    cases hx : l₁.dlookup x with
+    | some y =>
+      rw [outcome_queryBind_of_lookup hx] at h
+      rw [outcome_queryBind_of_lookup (dlookup_of_prefix hx h.prefix)]
+      exact outcome_of_final (k y) h
+    | none =>
+      obtain ⟨y, hy⟩ := (outcome_queryBind_of_fresh hx k a l).mp h
+      have hy' : (l₁ ++ [(⟨x, y⟩ : Sigma Y)]).dlookup x = some y := by
+        rw [List.dlookup_append, hx, Option.none_or, List.dlookup_cons_eq]
+      rw [outcome_queryBind_of_lookup (dlookup_of_prefix hy' hy.prefix)]
+      exact outcome_of_final (k y) hy
+
+/-- In the byte-level experiment, the verifier computation rerun from the final log makes no
+query and gives the verdict of the experiment. -/
+theorem byteExperiment_verify_outcome {A Att : Type} {verifyM : Att → OracleComp ByteAns Bool}
+    {adv : OracleComp ByteAns A} {attempt : A → Att} {l : Log ByteAns} {out : A × Bool}
+    (h : Outcome (byteExperiment verifyM adv attempt) [] out l) :
+    Outcome (verifyM (attempt out.1)) l out.2 l := by
+  unfold byteExperiment at h
+  obtain ⟨a, l₁, _, h₂⟩ := outcome_bind.mp h
+  obtain ⟨b, l₂, h₃, h₄⟩ := outcome_bind.mp h₂
+  obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₄
+  exact outcome_of_final _ h₃
+
+/-- Acceptance by the byte-level verifier `V` against every oracle that agrees with the log. -/
+def VerifierAccepts {Att : Type} (V : (DomainSep.KeyedInput → Digest) → Att → Bool)
+    (l : Log ByteAns) (a : Att) : Prop :=
+  ∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) → V G a = true
+
+theorem verifierAccepts_of_outcome {Att : Type} {V : (DomainSep.KeyedInput → Digest) → Att → Bool}
+    {N : ℕ} {verifyM : Att → OracleComp ByteAns Bool} (hv : ComputesByteVerifier V N verifyM)
+    (a : Att) (l : Log ByteAns) (h : Outcome (verifyM a) l true l) : VerifierAccepts V l a :=
+  fun G hG => by rw [← hv.run_eq]; exact h.run_eq hG
 
 section Simulator
 
-variable {X' : Type} (Y' : X' → Type) [DecidableEq X'] [∀ x', Fintype (Y' x')]
-  [∀ x', Nonempty (Y' x')]
+variable {X' : Type} [DecidableEq X'] {Y' : X' → Type} [∀ x, Fintype (Y' x)]
+  [∀ x, Nonempty (Y' x)] {n : X' → ℕ} {B : (x : X') → Fin (n x) → Type}
+  [∀ x i, Fintype (B x i)] [∀ x i, Nonempty (B x i)]
 
-/-- **A transcript simulator** for the byte-level verifier `V` and the field-level verifier
-`accepts`, with field-level bad event `IdealBad` and at most `c` field-level queries per fresh
-byte-level query. See the module documentation. -/
-structure TranscriptSimulator {Att : Type} (V : (DomainSep.KeyedInput → Digest) → Att → Bool)
-    (accepts : (∀ x', Y' x') → Att → Bool) (IdealBad : Log Y' → Prop) (c : ℕ) : Type 1 where
+/-- **A transcript simulator** for the field-level verifier `accepts` with oracle `Y'`, whose
+answers are the families of their coordinates under `e`. It answers each fresh byte-level query
+with at most `c` queries of the coordinate oracle `SplitAns B`, keeping an invariant `Inv`
+between the byte-level log, its state and the coordinate log, and it must
+
+* answer every fresh query with a uniform digest, whatever its state (`uniform`), and extend
+  the invariant (`fresh`);
+* be *sound* (`sound`): when the byte-level log has no `ByteBad` entry, a log `L` of the
+  field-level oracle from which every coordinate answer of the coordinate log is read off has no
+  `IdealBad` entry, and the byte-level check accepts an attempt on the byte-level log
+  (`Accepts`), the field-level verifier accepts it against every oracle that agrees with `L`. -/
+structure TranscriptSimulator (e : ∀ x, Y' x ≃ ∀ i, B x i) {Att : Type}
+    (accepts : (∀ x, Y' x) → Att → Bool) (Accepts : Log ByteAns → Att → Prop)
+    (ByteBad : Log ByteAns → Prop) (IdealBad : Log Y' → Prop) (c : ℕ) : Type 1 where
   /-- The state of the simulator. -/
   σ : Type
   /-- The initial state. -/
   init : σ
   /-- The answer to a fresh byte-level query `x`, from the state and the byte-level log. -/
-  step : σ → Log ByteAns → (x : DomainSep.KeyedInput) → OracleComp Y' (Digest × σ)
-  /-- The invariant between the byte-level log, the state and the field-level log. -/
-  Inv : Log ByteAns → σ → Log Y' → Prop
+  step : σ → Log ByteAns → (x : DomainSep.KeyedInput) → OracleComp (SplitAns B) (Digest × σ)
+  /-- The invariant between the byte-level log, the state and the coordinate log. -/
+  Inv : Log ByteAns → σ → Log (SplitAns B) → Prop
   inv_init : Inv [] init []
-  /-- A fresh query costs at most `c` field-level queries. -/
+  /-- A fresh query costs at most `c` coordinate queries. -/
   queryBound : ∀ s l x, (step s l x).QueryBound c
   /-- A fresh query extends the invariant by its answer. -/
   fresh : ∀ l s l' x, Inv l s l' → l.dlookup x = none →
@@ -248,90 +345,127 @@ structure TranscriptSimulator {Att : Type} (V : (DomainSep.KeyedInput → Digest
   /-- A fresh query gets a uniform digest. -/
   uniform : ∀ l s l' x, Inv l s l' → l.dlookup x = none → ∀ h : Digest → ℝ,
     expect (fun q _ => h q.1) (step s l x) l' = (∑ y, h y) / Fintype.card Digest
-  /-- Acceptance by the byte-level verifier on a good byte-level log is acceptance by the
-  field-level verifier on a good related field-level log. -/
-  sound : ∀ l s l' a, Inv l s l' → ¬ TranscriptBad l → ¬ IdealBad l' →
-    (∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
-      V G a = true) →
-    ∀ f : ∀ x', Y' x', (∀ x y, l'.dlookup x = some y → f x = y) → accepts f a = true
+  /-- Acceptance on a good byte-level log is acceptance by the field-level verifier against
+  every oracle that agrees with a good field-level log carrying the coordinate log. -/
+  sound : ∀ l s l' L a, Inv l s l' → CoordsOf e L l' → ¬ ByteBad l → ¬ IdealBad L →
+    Accepts l a → ∀ f : ∀ x, Y' x, (∀ x y, L.dlookup x = some y → f x = y) → accepts f a = true
 
-variable {Y'} {Att : Type} {V : (DomainSep.KeyedInput → Digest) → Att → Bool}
-  {accepts : (∀ x', Y' x') → Att → Bool} {IdealBad : Log Y' → Prop} {c : ℕ}
+variable {e : ∀ x, Y' x ≃ ∀ i, B x i} {Att : Type} {accepts : (∀ x, Y' x) → Att → Bool}
+  {Accepts : Log ByteAns → Att → Prop} {ByteBad : Log ByteAns → Prop} {IdealBad : Log Y' → Prop}
+  {c : ℕ}
 
-/-- The field-level adversary of a transcript simulator: the byte-level experiment, simulated,
-returning the byte-level adversary's output. -/
-def TranscriptSimulator.adversary (S : TranscriptSimulator Y' V accepts IdealBad c) {A : Type}
-    (verifyM : Att → OracleComp ByteAns Bool) (adv : OracleComp ByteAns A) (attempt : A → Att) :
-    OracleComp Y' A :=
-  (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, [])).bind
+/-- The field-level adversary of a transcript simulator: the byte-level experiment, simulated on
+the coordinate oracle and run on the field-level oracle (`merge`), returning the byte-level
+adversary's output. -/
+def TranscriptSimulator.adversary (S : TranscriptSimulator e accepts Accepts ByteBad IdealBad c)
+    {A : Type} (verifyM : Att → OracleComp ByteAns Bool) (adv : OracleComp ByteAns A)
+    (attempt : A → Att) : OracleComp Y' A :=
+  (merge e (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, []))).bind
     fun p => .pure p.1.1
 
-omit [∀ x', Nonempty (Y' x')] in
-theorem TranscriptSimulator.simInv (S : TranscriptSimulator Y' V accepts IdealBad c) :
+omit [∀ x, Nonempty (Y' x)] [∀ x, Fintype (Y' x)] [∀ x i, Nonempty (B x i)] in
+theorem TranscriptSimulator.simInv (S : TranscriptSimulator e accepts Accepts ByteBad IdealBad c) :
     SimInv (memo S.step) fun l p l' => p.2 = l ∧ S.Inv l p.1 l' :=
   simInv_memo S.fresh S.uniform
 
-omit [∀ x', Nonempty (Y' x')] in
-theorem TranscriptSimulator.queryBound_adversary (S : TranscriptSimulator Y' V accepts IdealBad c)
+omit [∀ x, Nonempty (Y' x)] [∀ x, Fintype (Y' x)] [∀ x i, Nonempty (B x i)] in
+theorem TranscriptSimulator.queryBound_adversary
+    (S : TranscriptSimulator e accepts Accepts ByteBad IdealBad c)
     {A : Type} {verifyM : Att → OracleComp ByteAns Bool} {N : ℕ}
     (hv : ∀ a, (verifyM a).QueryBound N) {adv : OracleComp ByteAns A} {Q : ℕ}
     (hadv : adv.QueryBound Q) (attempt : A → Att) :
     (S.adversary verifyM adv attempt).QueryBound (c * (Q + N)) := by
   have h := queryBound_simulate (queryBound_memo S.queryBound) _ _ (S.init, [])
     (queryBound_byteExperiment hv hadv attempt)
-  exact (h.bind fun _ => queryBound_pure _ 0).mono (by rw [Nat.add_zero, Nat.mul_comm])
+  rw [Nat.mul_comm] at h
+  exact ((queryBound_merge e _ _ h).bind fun _ => queryBound_pure _ 0).mono (by rw [Nat.add_zero])
 
 /-- **The transcript hybrid.** For a byte-level adversary with at most `Q` queries and a
-computation of the byte-level verifier with at most `N`, the event that the byte-level verifier
+computation `verifyM` of the byte-level verifier `V` with at most `N`, whose accepting runs from
+a log without new queries satisfy `Accepts` (`hfaith`), the event that the byte-level verifier
 accepts an attempt with property `E` has at most the probability that, after the simulated
 adversary, a continuation `cont` that keeps the adversary's output ends with a log that some
 oracle agreeing with it makes the field-level verifier accept the attempt, with property `E'`;
-plus `(Q + N)(Q + N - 1) / 2 ^ 256` and `δ (c · (Q + N))`. `E'` must follow from `E` and
-acceptance by `V`, and `δ` bounds `IdealBad` for computations of a given number of queries. -/
-theorem prob_byteExperiment_le_of_simulator (S : TranscriptSimulator Y' V accepts IdealBad c)
-    {δ : ℕ → ℝ}
-    (hIdeal : ∀ {β : Type} (comp : OracleComp Y' β) (n : ℕ), comp.QueryBound n →
-      prob (fun _ l => IdealBad l) comp [] ≤ δ n)
-    {verifyM : Att → OracleComp ByteAns Bool} {N : ℕ} (hv : ComputesByteVerifier V N verifyM)
+plus `β (Q + N)` and `δ (c · (Q + N))`, bounds on `ByteBad` and `IdealBad`. `E'` must follow
+from `E` and acceptance by `V`. -/
+theorem prob_byteExperiment_le_of_simulator
+    (S : TranscriptSimulator e accepts Accepts ByteBad IdealBad c) {δ β : ℕ → ℝ}
+    (hIdeal : ∀ {γ : Type} (comp : OracleComp Y' γ) (m : ℕ), comp.QueryBound m →
+      prob (fun _ l => IdealBad l) comp [] ≤ δ m)
+    (hByte : ∀ {γ : Type} (comp : OracleComp ByteAns γ) (m : ℕ), comp.QueryBound m →
+      prob (fun _ l => ByteBad l) comp [] ≤ β m)
+    {V : (DomainSep.KeyedInput → Digest) → Att → Bool} {verifyM : Att → OracleComp ByteAns Bool}
+    {N : ℕ} (hv : ComputesByteVerifier V N verifyM)
+    (hfaith : ∀ a l, Outcome (verifyM a) l true l → Accepts l a)
     {A : Type} (adv : OracleComp ByteAns A) {Q : ℕ} (hadv : adv.QueryBound Q)
     (attempt : A → Att) (E E' : Att → Prop) (hE : ∀ G a, V G a = true → E a → E' a)
     (cont : A → OracleComp Y' (A × Bool))
     (hcont : ∀ a l out l'', Outcome (cont a) l out l'' → out.1 = a) :
     prob (fun out _ => out.2 = true ∧ E (attempt out.1)) (byteExperiment verifyM adv attempt) [] ≤
-      prob (fun out l => (∃ f : ∀ x', Y' x', (∀ x y, l.dlookup x = some y → f x = y) ∧
+      prob (fun out L => (∃ f : ∀ x, Y' x, (∀ x y, L.dlookup x = some y → f x = y) ∧
             accepts f (attempt out.1) = true) ∧ E' (attempt out.1))
           ((S.adversary verifyM adv attempt).bind cont) [] +
-        (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) / 2 ^ 256 + δ (c * (Q + N))) := by
+        (β (Q + N) + δ (c * (Q + N))) := by
   classical
-  have hsim := prob_le_of_simulation S.simInv (S.init, []) ⟨rfl, S.inv_init⟩
-    (byteExperiment verifyM adv attempt) (fun out => cont out.1)
-    (fun out => out.2 = true ∧ E (attempt out.1))
-    (fun out l => (∃ f : ∀ x', Y' x', (∀ x y, l.dlookup x = some y → f x = y) ∧
-      accepts f (attempt out.1) = true) ∧ E' (attempt out.1))
-    TranscriptBad IdealBad (fun p => p.2) (fun l p l' h => h.1) ?_
-  · have hexp : (S.adversary verifyM adv attempt).bind cont =
-        (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, [])).bind
-          fun p => cont p.1.1 := by
-      rw [TranscriptSimulator.adversary, bind_assoc]
+  have hexpQ := queryBound_byteExperiment hv.queryBound hadv attempt
+  have hS := S.simInv
+  have hsimQ : (simulate (memo S.step) (byteExperiment verifyM adv attempt)
+      (S.init, [])).QueryBound (c * (Q + N)) := by
+    have := queryBound_simulate (queryBound_memo S.queryBound) _ _ (S.init, []) hexpQ
+    rwa [Nat.mul_comm] at this
+  have hMQ := queryBound_merge e _ _ hsimQ
+  have h1 := prob_le_prob_and_not_add (fun out (_ : Log ByteAns) => out.2 = true ∧
+    E (attempt out.1)) (fun _ l => ByteBad l) (byteExperiment verifyM adv attempt) []
+  have h2 : prob (fun out l => (out.2 = true ∧ E (attempt out.1)) ∧ ¬ ByteBad l)
+      (byteExperiment verifyM adv attempt) [] =
+      prob (fun p _ => (p.1.2 = true ∧ E (attempt p.1.1)) ∧ ¬ ByteBad p.2.2)
+        (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, [])) [] :=
+    (prob_simulate hS _ _ (fun a l s l' h => by rw [h.1]) _ [] (S.init, []) []
+      ⟨rfl, S.inv_init⟩).symm
+  have h3 := prob_merge e (fun p => (p.1.2 = true ∧ E (attempt p.1.1)) ∧ ¬ ByteBad p.2.2)
+    (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, []))
+  have h4 := prob_le_prob_and_not_add
+    (fun p (_ : Log Y') => (p.1.2 = true ∧ E (attempt p.1.1)) ∧ ¬ ByteBad p.2.2)
+    (fun _ L => IdealBad L)
+    (merge e (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, []))) []
+  have h5 : prob (fun p L => ((p.1.2 = true ∧ E (attempt p.1.1)) ∧ ¬ ByteBad p.2.2) ∧
+        ¬ IdealBad L)
+      (merge e (simulate (memo S.step) (byteExperiment verifyM adv attempt) (S.init, []))) [] ≤
+      prob (fun out L => (∃ f : ∀ x, Y' x, (∀ x y, L.dlookup x = some y → f x = y) ∧
+            accepts f (attempt out.1) = true) ∧ E' (attempt out.1))
+          ((S.adversary verifyM adv attempt).bind cont) [] := by
+    have hexp : (S.adversary verifyM adv attempt).bind cont =
+        (merge e (simulate (memo S.step) (byteExperiment verifyM adv attempt)
+          (S.init, []))).bind fun p => cont p.1.1 := by
+      unfold TranscriptSimulator.adversary
+      rw [bind_assoc]
       rfl
-    rw [hexp]
-    refine hsim.trans (add_le_add le_rfl (add_le_add ?_ ?_))
-    · exact prob_transcriptBad_le (queryBound_byteExperiment hv.queryBound hadv attempt)
-    · have hq := queryBound_simulate (queryBound_memo S.queryBound) _ _ (S.init, [])
-        (queryBound_byteExperiment hv.queryBound hadv attempt)
-      rw [Nat.mul_comm] at hq
-      exact hIdeal _ _ hq
-  · rintro out l ⟨s, r⟩ l' hout ⟨-, hinv⟩ ⟨hacc, hEa⟩ hbad hbad' b l'' hb
-    have hb1 := hcont _ _ _ _ hb
-    rw [hb1]
-    have hV : ∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
-        V G (attempt out.1) = true := fun G hG => by
-      rw [← byteExperiment_accepts hv adv attempt hout G hG]
-      exact hacc
-    refine ⟨⟨l''.toFun fun _ => Classical.ofNonempty, fun x y hxy => Log.toFun_of_dlookup _ hxy,
-      S.sound l s l' (attempt out.1) hinv hbad hbad' hV _ fun x y hxy => ?_⟩, ?_⟩
-    · exact Log.toFun_of_dlookup _ (dlookup_of_prefix hxy hb.prefix)
-    · exact hE (l.toFun keyedDigest) _ (hV _ fun x y hxy => Log.toFun_of_dlookup _ hxy) hEa
+    rw [hexp, prob_bind]
+    refine expect_mono_of_outcome fun p L hp => ?_
+    split_ifs with hG
+    · obtain ⟨⟨hEv, hbB⟩, hbI⟩ := hG
+      obtain ⟨l2, hl2, hco⟩ := Outcome.of_merge e _ [] [] p L (coordsOf_nil e) hp
+      obtain ⟨l, hl, hl', hinv⟩ := Outcome.of_simulate hS _ [] (S.init, []) [] p.1 p.2 l2
+        ⟨rfl, S.inv_init⟩ hl2
+      rw [hl'] at hbB
+      have hver := byteExperiment_verify_outcome hl
+      rw [hEv.1] at hver
+      have hacc := hfaith _ _ hver
+      have hV : V (l.toFun keyedDigest) (attempt p.1.1) = true := by
+        rw [← byteExperiment_accepts hv adv attempt hl _ fun x y hxy =>
+          Log.toFun_of_dlookup _ hxy]
+        exact hEv.1
+      refine (prob_eq_one_of_outcome fun b L'' hb => ?_).ge
+      rw [hcont _ _ _ _ hb]
+      refine ⟨⟨L''.toFun fun _ => Classical.ofNonempty, fun x y hxy => Log.toFun_of_dlookup _ hxy,
+        S.sound l p.2.1 l2 L (attempt p.1.1) hinv hco hbB hbI hacc _ fun x y hxy => ?_⟩,
+        hE _ _ hV hEv.2⟩
+      exact Log.toFun_of_dlookup _ (dlookup_of_prefix hxy hb.prefix)
+    · exact prob_nonneg _ _ _
+  have h6 := hIdeal _ _ hMQ
+  have h7 := hByte _ _ hexpQ
+  rw [h2, ← h3] at h1
+  linarith
 
 end Simulator
 
@@ -339,7 +473,7 @@ end Simulator
 
 section Links
 
-open CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark ByteQueries GoldilocksExt3
+open CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark ByteQueries GoldilocksExt3 IdealCoords
 
 theorem outcome_bind_pure_fst {X : Type} {Y : X → Type} [DecidableEq X] {A B : Type}
     {c : OracleComp Y B} {a : A} {l l'' : Log Y} {out : A × B}
@@ -352,16 +486,16 @@ experiment, which makes at most `Q + N`. -/
 def hybridQueries (c N Q : ℕ) : ℕ :=
   c * (Q + N)
 
-/-- The loss of the transcript hybrid with 32-byte digests: a bad byte-level log, at most
-`(Q + N)(Q + N - 1) / 2 ^ 256`, and a bad field-level log after the
-`M = hybridQueries c N Q` field-level queries, at most `M (M + 1) / 2 ^ 257`. -/
+/-- The loss of the transcript hybrid with 32-byte digests: a bad byte-level log
+(`HybridBad`), at most `((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256`, and a bad field-level log
+after the `M = hybridQueries c N Q` field-level queries, at most `M (M + 1) / 2 ^ 257`. -/
 noncomputable def hybridLoss (c N Q : ℕ) : ℝ :=
-  ((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) / 2 ^ 256 +
+  (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
     1 / 2 ^ 256 * (hybridQueries c N Q : ℝ) * ((hybridQueries c N Q : ℝ) + 1) / 2
 
 theorem hybridLoss_nonneg (c N Q : ℕ) : 0 ≤ hybridLoss c N Q := by
   unfold hybridLoss
-  have h₁ : ∀ n : ℕ, 0 ≤ (n : ℝ) * ((n : ℝ) - 1) := fun n => by
+  have h₁ : ∀ n : ℕ, 0 ≤ (n : ℝ) * ((n : ℝ) - 1) + n := fun n => by
     rcases n with _ | n
     · simp
     · push_cast
@@ -372,7 +506,7 @@ variable {fslots slots width : ℕ}
 
 /-- The field-level oracle over `GoldilocksExt3` with 32-byte digests. -/
 abbrev IdealAns (fslots slots width : ℕ) :=
-  STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width
+  IdealCoords.IdealAns fslots slots width
 
 theorem prob_spongeBad_le_digest32 (s₀ : Digest) {β : Type}
     (comp : OracleComp (IdealAns fslots slots width) β) (n : ℕ) (hc : comp.QueryBound n) :
@@ -380,12 +514,22 @@ theorem prob_spongeBad_le_digest32 (s₀ : Digest) {β : Type}
   have h := prob_spongeBad_le s₀ hc
   rwa [card_digest, Nat.cast_pow, Nat.cast_ofNat] at h
 
+/-- A transcript simulator for the field-level oracle over `GoldilocksExt3`: coordinates by
+`idealCoords`, byte-level bad event `HybridBad z₀`, field-level bad event `SpongeBad s₀`. -/
+abbrev IdealSimulator (fslots slots width : ℕ) (s₀ z₀ : Digest) {Att : Type}
+    (accepts : (∀ x, IdealAns fslots slots width x) → Att → Bool)
+    (Accepts : Log ByteAns → Att → Prop) (c : ℕ) : Type 1 :=
+  TranscriptSimulator (idealCoords fslots slots width) accepts Accepts (HybridBad z₀)
+    (SpongeBad s₀) c
+
 /-- The transcript hybrid at 32-byte digests, with the loss `hybridLoss`. -/
-theorem prob_byteExperiment_le_hybridLoss {Att : Type} {s₀ : Digest}
+theorem prob_byteExperiment_le_hybridLoss {Att : Type} {s₀ z₀ : Digest}
+    {accepts : (∀ x, IdealAns fslots slots width x) → Att → Bool}
+    {Accepts : Log ByteAns → Att → Prop} {c : ℕ}
+    (S : IdealSimulator fslots slots width s₀ z₀ accepts Accepts c)
     {V : (DomainSep.KeyedInput → Digest) → Att → Bool}
-    {accepts : (∀ x, IdealAns fslots slots width x) → Att → Bool} {c : ℕ}
-    (S : TranscriptSimulator (IdealAns fslots slots width) V accepts (SpongeBad s₀) c)
     {verifyM : Att → OracleComp ByteAns Bool} {N : ℕ} (hv : ComputesByteVerifier V N verifyM)
+    (hfaith : ∀ a l, Outcome (verifyM a) l true l → Accepts l a)
     {A : Type} (adv : OracleComp ByteAns A) {Q : ℕ} (hadv : adv.QueryBound Q)
     (attempt : A → Att) (E E' : Att → Prop) (hE : ∀ G a, V G a = true → E a → E' a)
     (cont : A → OracleComp (IdealAns fslots slots width) (A × Bool))
@@ -394,28 +538,43 @@ theorem prob_byteExperiment_le_hybridLoss {Att : Type} {s₀ : Digest}
       prob (fun out l => (∃ f : ∀ x, IdealAns fslots slots width x,
             (∀ x y, l.dlookup x = some y → f x = y) ∧ accepts f (attempt out.1) = true) ∧
             E' (attempt out.1))
-          ((S.adversary verifyM adv attempt).bind cont) [] + hybridLoss c N Q :=
-  prob_byteExperiment_le_of_simulator S (δ := fun n => 1 / 2 ^ 256 * (n : ℝ) * (n + 1) / 2)
-    (fun comp n hc => prob_spongeBad_le_digest32 s₀ comp n hc) hv adv hadv attempt E E' hE
-    cont hcont
+          ((S.adversary verifyM adv attempt).bind cont) [] + hybridLoss c N Q := by
+  have h := prob_byteExperiment_le_of_simulator S
+    (δ := fun n => 1 / 2 ^ 256 * (n : ℝ) * (n + 1) / 2)
+    (β := fun n => ((n : ℝ) * (n - 1) + n) / 2 ^ 256)
+    (fun comp n hc => prob_spongeBad_le_digest32 s₀ comp n hc)
+    (fun comp n hc => prob_hybridBad_le z₀ hc) hv hfaith adv hadv attempt E E' hE cont hcont
+  exact h
 
 variable (sep : DomainSep) (init : ChallengerState) (s₀ : Digest) (sys : System Goldilocks Digest)
   (B : Bounds) (fslots slots width : ℕ) (c : ℕ)
 
-/-- **The transcript simulator of the binary byte-level verifier**: a `TranscriptSimulator` for
-`verifyBatchBoundedOf` and `batchTensorPrunedSpongeAccepts`, with at most `c` field-level
-queries per byte-level query. -/
+/-- **The transcript simulator of the binary byte-level verifier**: a computation of
+`verifyBatchBoundedOf` with the proved query count, a predicate on logs that its accepting runs
+from a log without new queries satisfy, and an `IdealSimulator` for that predicate and
+`batchTensorPrunedSpongeAccepts`, with at most `c` coordinate queries per byte-level query. -/
 def TranscriptSimulation : Prop :=
-  Nonempty (TranscriptSimulator (IdealAns fslots slots width)
-    (fun G a => verifyBatchBoundedOf B.shards sep G init sys a)
-    (fun f a => batchTensorPrunedSpongeAccepts s₀ starkModel sys f a) (SpongeBad s₀) c)
+  ∃ (verifyM : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest) → OracleComp ByteAns Bool)
+    (Accepts : Log ByteAns → Stark.BatchProof Goldilocks GoldilocksExt3 Digest
+      (PrunedPaths Digest) (PrunedPaths Digest) → Prop) (z₀ : Digest),
+    ComputesByteVerifier (fun G a => verifyBatchBoundedOf B.shards sep G init sys a)
+      (byteBatchQueries sys.fri.numQueries B.shards) verifyM ∧
+    (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+    Nonempty (IdealSimulator fslots slots width s₀ z₀
+      (fun f a => batchTensorPrunedSpongeAccepts s₀ starkModel sys f a) Accepts c)
 
 /-- **The transcript simulator of the multi-arity byte-level verifier.** -/
 def TranscriptSimulationMultiArity : Prop :=
-  Nonempty (TranscriptSimulator (IdealAns fslots slots width)
-    (fun G a => verifyBatchMultiArityBoundedOf B.shards sep G init sys a)
-    (fun f a => batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a)
-    (SpongeBad s₀) c)
+  ∃ (verifyM : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest) → OracleComp ByteAns Bool)
+    (Accepts : Log ByteAns → Stark.BatchProof Goldilocks GoldilocksExt3 Digest
+      (PrunedPaths Digest) (PrunedPaths Digest) → Prop) (z₀ : Digest),
+    ComputesByteVerifier (fun G a => verifyBatchMultiArityBoundedOf B.shards sep G init sys a)
+      (byteBatchQueries sys.fri.numQueries B.shards) verifyM ∧
+    (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+    Nonempty (IdealSimulator fslots slots width s₀ z₀
+      (fun f a => batchTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a) Accepts c)
 
 variable {sep init s₀ sys B fslots slots width c}
 
@@ -426,12 +585,11 @@ theorem byteLinkObligation_of_simulation
     ByteLinkObligation sep init s₀ sys B fslots slots width
       (hybridQueries c (byteBatchQueries sys.fri.numQueries B.shards))
       (hybridLoss c (byteBatchQueries sys.fri.numQueries B.shards)) := by
-  obtain ⟨S⟩ := h
-  obtain ⟨verifyM, hv⟩ := exists_computesVerifyBatchBounded B.shards sep init sys
+  obtain ⟨verifyM, _, _, hv, hfaith, ⟨S⟩⟩ := h
   refine ⟨verifyM, hv, fun A adv Q hadv attempt E =>
     ⟨S.adversary verifyM adv attempt, S.queryBound_adversary hv.queryBound hadv attempt, ?_⟩⟩
-  exact prob_byteExperiment_le_hybridLoss S hv adv hadv attempt E E (fun _ _ _ h => h) _
-    fun _ _ _ _ h => outcome_bind_pure_fst h
+  exact prob_byteExperiment_le_hybridLoss S hv hfaith adv hadv attempt E E
+    (fun _ _ _ h => h) _ fun _ _ _ _ h => outcome_bind_pure_fst h
 
 /-- **`ByteLinkObligationMultiArity` from a transcript simulator.** -/
 theorem byteLinkObligationMultiArity_of_simulation (hcap : 0 < sys.fri.maxLogArity)
@@ -439,12 +597,11 @@ theorem byteLinkObligationMultiArity_of_simulation (hcap : 0 < sys.fri.maxLogAri
     ByteLinkObligationMultiArity sep init s₀ sys hcap B fslots slots width
       (hybridQueries c (byteBatchQueries sys.fri.numQueries B.shards))
       (hybridLoss c (byteBatchQueries sys.fri.numQueries B.shards)) := by
-  obtain ⟨S⟩ := h
-  obtain ⟨verifyM, hv⟩ := exists_computesVerifyBatchMultiArityBounded B.shards sep init sys
+  obtain ⟨verifyM, _, _, hv, hfaith, ⟨S⟩⟩ := h
   refine ⟨verifyM, hv, fun A adv Q hadv attempt E =>
     ⟨S.adversary verifyM adv attempt, S.queryBound_adversary hv.queryBound hadv attempt, ?_⟩⟩
-  exact prob_byteExperiment_le_hybridLoss S hv adv hadv attempt E E (fun _ _ _ h => h) _
-    fun _ _ _ _ h => outcome_bind_pure_fst h
+  exact prob_byteExperiment_le_hybridLoss S hv hfaith adv hadv attempt E E
+    (fun _ _ _ h => h) _ fun _ _ _ _ h => outcome_bind_pure_fst h
 
 end Links
 

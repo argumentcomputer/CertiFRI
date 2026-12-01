@@ -266,8 +266,8 @@ impl CudaDft {
         let extended_height = height
             .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
             .expect("LDE height overflows usize");
-        let column_temp_bytes = extended_height
-            .saturating_add(height)
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
             .saturating_add(if release_traces { height } else { 0 })
             .saturating_mul(size_of::<Goldilocks>());
 
@@ -372,8 +372,8 @@ impl CudaDft {
         let extended_height = height
             .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
             .expect("LDE height overflows usize");
-        let column_temp_bytes = extended_height
-            .saturating_add(height)
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
             .saturating_mul(size_of::<Goldilocks>());
         let mut start = 0usize;
         while start < ldes.len() {
@@ -446,7 +446,8 @@ impl CudaDft {
             return;
         }
         Self::validate_dimensions(height, 1);
-        let column_temp_bytes = height.saturating_mul(size_of::<Goldilocks>());
+        let column_temp_bytes =
+            sppark::padded_column_stride(height).saturating_mul(size_of::<Goldilocks>());
         let mut start = 0usize;
         while start < ldes.len() {
             let mut end = start + 1;
@@ -518,7 +519,8 @@ impl CudaDft {
         }
         assert!(ext_degree == 2 || ext_degree == 3);
         Self::validate_dimensions(quotient_size, ext_degree);
-        let column_temp_bytes = quotient_size.saturating_mul(size_of::<Goldilocks>());
+        let column_temp_bytes =
+            sppark::padded_column_stride(quotient_size).saturating_mul(size_of::<Goldilocks>());
         let mut start = 0usize;
         while start < ldes.len() {
             let mut end = start + 1;
@@ -1324,8 +1326,8 @@ impl CudaDft {
         let extended_height = height
             .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
             .expect("LDE height overflows usize");
-        let column_temp_bytes = extended_height
-            .saturating_add(height)
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
             .saturating_mul(size_of::<Goldilocks>());
 
         let mut out = Vec::with_capacity(generators.len());

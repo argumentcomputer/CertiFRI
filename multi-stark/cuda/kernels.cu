@@ -686,8 +686,16 @@ cudaError_t staged_transfer(void* destination, const void* source, size_t bytes,
             }
         }
         // The slot is handed to the next caller on release.
-        const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
-        if (status == cudaSuccess) status = synced;
+        // On a clean download every queued D2H chunk was already awaited via
+        // its ring event before copying to the caller's host buffer; on a clean
+        // upload waiting on the last ring event drains every in-flight H2D
+        // chunk in FIFO stream order. On error, drain the stream before
+        // releasing the staging buffer to another caller.
+        if (status != cudaSuccess) {
+            (void)cudaStreamSynchronize(cudaStreamPerThread);
+        } else if (upload && index > 0) {
+            status = cudaEventSynchronize(events[(index - 1) % UPLOAD_STAGING_RING]);
+        }
     }
     pthread_mutex_lock(&upload_staging_mutex);
     in_use[slot] = false;
@@ -6879,7 +6887,8 @@ int quotient_eval_blocks_impl(
                 dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
                 quotient_size, true);
         }
-        if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
+        // `scratch` uses stream-ordered `cudaFreeAsync` (`cudaFree` macro) and
+        // `cudaStreamPerThread` is drained unconditionally right below.
         if (scratch) cudaFree(scratch);
     } else {
         bool needs_next[3] = {false, false, true};
@@ -7710,7 +7719,6 @@ extern "C" int multi_stark_cuda_fri_chunk_interp_begin(
         status = cudaMemsetAsync(w->output, 0, output_count * elem_bytes,
                                  cudaStreamPerThread);
     }
-    if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
     return static_cast<int>(status);
 }
 

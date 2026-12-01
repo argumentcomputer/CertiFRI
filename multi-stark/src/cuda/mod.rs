@@ -243,6 +243,117 @@ impl CudaDft {
         }
     }
 
+    /// Computes resident bit-reversed coset LDEs for a batch of same-height
+    /// host matrices sharing `(added_bits, shift)` in minimal GPU batches.
+    ///
+    /// When `release_traces` is true, returned [`CudaLde`] handles hold no
+    /// retained 1× device trace allocation. `max_batch_temp_bytes` bounds
+    /// multi-matrix sub-batch temporary workspace + upload buffers; any single
+    /// matrix that exceeds the cap runs individually.
+    #[must_use]
+    pub(crate) fn coset_lde_batch_resident_many(
+        &self,
+        matrices: &[&RowMajorMatrix<Goldilocks>],
+        added_bits: usize,
+        shift: Goldilocks,
+        release_traces: bool,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        if matrices.is_empty() {
+            return Vec::new();
+        }
+        let height = matrices[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = extended_height
+            .saturating_add(height)
+            .saturating_add(if release_traces { height } else { 0 })
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(matrices.len());
+        let mut start = 0usize;
+        while start < matrices.len() {
+            let mut end = start + 1;
+            let mut total_width = matrices[start].width();
+            while end < matrices.len() {
+                let next_width = total_width.saturating_add(matrices[end].width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &matrices[start..end];
+            if slice.len() == 1 {
+                let lde = self.coset_lde_batch_resident(slice[0], added_bits, shift);
+                if release_traces {
+                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    unsafe { lde.release_trace() };
+                }
+                out.push(lde);
+            } else {
+                let _span = tracing::info_span!(
+                    "cuda/lde_batch",
+                    device = self.device_id,
+                    count = slice.len(),
+                    height,
+                    total_width,
+                    added_bits,
+                    release_traces
+                )
+                .entered();
+                for matrix in slice {
+                    assert_eq!(
+                        matrix.height(),
+                        height,
+                        "batched resident CUDA LDE requires uniform height"
+                    );
+                    assert!(
+                        matrix.width() > 0,
+                        "batched resident CUDA LDE requires positive width"
+                    );
+                    Self::validate_dimensions(height, matrix.width());
+                    Self::validate_dimensions(extended_height, matrix.width());
+                }
+                Self::validate_dimensions(extended_height, total_width);
+                let plan = self.lde_plan(height, total_width, added_bits, shift);
+                let inputs: Vec<*const u64> =
+                    slice.iter().map(|m| m.values.as_ptr().cast()).collect();
+                let widths: Vec<usize> = slice.iter().map(|m| m.width()).collect();
+                let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
+                // SAFETY: every host matrix has validated dimensions and stays
+                // live across the synchronous batch call.
+                let status = unsafe {
+                    multi_stark_cuda_coset_lde_create_batch(
+                        self.device_id,
+                        handles.as_mut_ptr(),
+                        inputs.as_ptr(),
+                        widths.as_ptr(),
+                        slice.len(),
+                        height,
+                        added_bits,
+                        plan.raw(),
+                        release_traces,
+                    )
+                };
+                check_cuda(status, "batched resident coset LDE");
+                for (handle, matrix) in handles.into_iter().zip(slice.iter()) {
+                    out.push(CudaLde {
+                        device_id: self.device_id,
+                        handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+                        height: extended_height,
+                        width: matrix.width(),
+                    });
+                }
+            }
+            start = end;
+        }
+        out
+    }
+
     /// Uploads the coset powers before taking a device-memory snapshot.
     pub(crate) fn prepare_coset_lde_constants(
         &self,
@@ -5583,7 +5694,310 @@ impl Drop for CudaMixedMerkleTree {
     }
 }
 
+/// Bounded-memory queue that batches small Tier-1 resident matrices by
+/// `(height, shift)` with `release_traces = true`.
+pub(crate) struct PendingResidentLdeBatch {
+    items: Vec<(usize, Goldilocks, RowMajorMatrix<Goldilocks>)>,
+    pending_trace_bytes: usize,
+    pending_lde_bytes: usize,
+}
+
+impl PendingResidentLdeBatch {
+    const MAX_ITEM_TRACE_BYTES: usize = 4usize << 20;
+    const MAX_TOTAL_TRACE_BYTES: usize = 16usize << 20;
+    const MAX_BATCH_TEMP_BYTES: usize = 32usize << 20;
+
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            pending_trace_bytes: 0,
+            pending_lde_bytes: 0,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[must_use]
+    pub(crate) fn can_defer(
+        &self,
+        trace_bytes: usize,
+        lde_bytes: usize,
+        free_bytes: usize,
+        reserve: usize,
+    ) -> bool {
+        trace_bytes <= Self::MAX_ITEM_TRACE_BYTES
+            && self.pending_trace_bytes.saturating_add(trace_bytes) <= Self::MAX_TOTAL_TRACE_BYTES
+            && self
+                .pending_lde_bytes
+                .saturating_add(lde_bytes)
+                .saturating_add(Self::MAX_BATCH_TEMP_BYTES)
+                .saturating_add(reserve)
+                <= free_bytes
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        index: usize,
+        shift: Goldilocks,
+        matrix: RowMajorMatrix<Goldilocks>,
+        trace_bytes: usize,
+        lde_bytes: usize,
+    ) {
+        self.pending_trace_bytes = self.pending_trace_bytes.saturating_add(trace_bytes);
+        self.pending_lde_bytes = self.pending_lde_bytes.saturating_add(lde_bytes);
+        self.items.push((index, shift, matrix));
+    }
+
+    pub(crate) fn flush_into(
+        &mut self,
+        dft: &CudaDft,
+        added_bits: usize,
+        resident: &mut [Option<CudaLde>],
+    ) {
+        if self.items.is_empty() {
+            return;
+        }
+        let items = core::mem::take(&mut self.items);
+        self.pending_trace_bytes = 0;
+        self.pending_lde_bytes = 0;
+        let mut groups: std::collections::BTreeMap<(usize, u64), (Goldilocks, Vec<usize>)> =
+            std::collections::BTreeMap::new();
+        for (pos, (_, shift, mat)) in items.iter().enumerate() {
+            groups
+                .entry((mat.height(), shift.as_canonical_u64()))
+                .or_insert_with(|| (*shift, Vec::new()))
+                .1
+                .push(pos);
+        }
+        for (shift, positions) in groups.into_values() {
+            let mats: Vec<&RowMajorMatrix<Goldilocks>> =
+                positions.iter().map(|&pos| &items[pos].2).collect();
+            let ldes = dft.coset_lde_batch_resident_many(
+                &mats,
+                added_bits,
+                shift,
+                true,
+                Self::MAX_BATCH_TEMP_BYTES,
+            );
+            for (pos, lde) in positions.into_iter().zip(ldes) {
+                resident[items[pos].0] = Some(lde);
+            }
+        }
+    }
+}
+
+const BLAKE3_GRIND_MAX_STACK: usize = 54;
+const BLAKE3_HOST_CHUNK_START: u32 = 1 << 0;
+const BLAKE3_HOST_CHUNK_END: u32 = 1 << 1;
+const BLAKE3_HOST_PARENT: u32 = 1 << 2;
+const BLAKE3_HOST_MSG_SCHEDULE: [[usize; 16]; 7] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+    [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+    [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+    [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+    [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+    [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+];
+
+#[repr(C)]
+struct Blake3GrindParams {
+    chunk_counter: u64,
+    key_words: [u32; 8],
+    mid_cv: [u32; 8],
+    tail_words: [u32; 16],
+    domain_flags: u32,
+    tail_len: u32,
+    full_blocks: u32,
+    stack_len: u32,
+    stack_cvs: [[u32; 8]; BLAKE3_GRIND_MAX_STACK],
+}
+
+#[inline]
+fn blake3_g_host(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {
+    state[a] = state[a].wrapping_add(state[b]).wrapping_add(x);
+    state[d] = (state[d] ^ state[a]).rotate_right(16);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_right(12);
+    state[a] = state[a].wrapping_add(state[b]).wrapping_add(y);
+    state[d] = (state[d] ^ state[a]).rotate_right(8);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_right(7);
+}
+
+fn blake3_compress_host(
+    cv: [u32; 8],
+    block: [u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+) -> [u32; 8] {
+    let iv = crate::p3_adapter::domain_blake3::BLAKE3_IV;
+    let counter_lo = u32::try_from(counter & 0xFFFF_FFFF).expect("low 32 bits fit u32");
+    let counter_hi = u32::try_from(counter >> 32).expect("high 32 bits fit u32");
+    let mut state = [
+        cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7], iv[0], iv[1], iv[2], iv[3],
+        counter_lo, counter_hi, block_len, flags,
+    ];
+    for schedule in BLAKE3_HOST_MSG_SCHEDULE {
+        blake3_g_host(&mut state, 0, 4, 8, 12, block[schedule[0]], block[schedule[1]]);
+        blake3_g_host(&mut state, 1, 5, 9, 13, block[schedule[2]], block[schedule[3]]);
+        blake3_g_host(&mut state, 2, 6, 10, 14, block[schedule[4]], block[schedule[5]]);
+        blake3_g_host(&mut state, 3, 7, 11, 15, block[schedule[6]], block[schedule[7]]);
+        blake3_g_host(&mut state, 0, 5, 10, 15, block[schedule[8]], block[schedule[9]]);
+        blake3_g_host(&mut state, 1, 6, 11, 12, block[schedule[10]], block[schedule[11]]);
+        blake3_g_host(&mut state, 2, 7, 8, 13, block[schedule[12]], block[schedule[13]]);
+        blake3_g_host(&mut state, 3, 4, 9, 14, block[schedule[14]], block[schedule[15]]);
+    }
+    [
+        state[0] ^ state[8],
+        state[1] ^ state[9],
+        state[2] ^ state[10],
+        state[3] ^ state[11],
+        state[4] ^ state[12],
+        state[5] ^ state[13],
+        state[6] ^ state[14],
+        state[7] ^ state[15],
+    ]
+}
+
+fn load_block_words_host(bytes: &[u8]) -> [u32; 16] {
+    let mut padded = [0u8; 64];
+    padded[..bytes.len()].copy_from_slice(bytes);
+    let mut words = [0u32; 16];
+    for (w, chunk) in words.iter_mut().zip(padded.chunks_exact(4)) {
+        *w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    words
+}
+
+fn build_blake3_grind_params(domain: Blake3Domain, input: &[u8]) -> Blake3GrindParams {
+    let key_words = domain.key_words();
+    let domain_flags = domain.domain_flags();
+    let full_chunks = input.len() / 1024;
+    let rem = input.len() % 1024;
+    let full_blocks = rem / 64;
+    let tail_len = rem % 64;
+
+    let mut stack_cvs = [[0u32; 8]; BLAKE3_GRIND_MAX_STACK];
+    let mut stack_len = 0usize;
+    for chunk_idx in 0..full_chunks {
+        let chunk = &input[chunk_idx * 1024..(chunk_idx + 1) * 1024];
+        let counter = u64::try_from(chunk_idx).expect("chunk index fits u64");
+        let mut cv = key_words;
+        for block_idx in 0..16usize {
+            let block = load_block_words_host(&chunk[block_idx * 64..(block_idx + 1) * 64]);
+            let mut flags = domain_flags;
+            if block_idx == 0 {
+                flags |= BLAKE3_HOST_CHUNK_START;
+            }
+            if block_idx == 15 {
+                flags |= BLAKE3_HOST_CHUNK_END;
+            }
+            cv = blake3_compress_host(cv, block, counter, 64, flags);
+        }
+        let mut total_chunks = counter + 1;
+        while (total_chunks & 1) == 0 {
+            stack_len -= 1;
+            let left = stack_cvs[stack_len];
+            let mut parent_block = [0u32; 16];
+            parent_block[..8].copy_from_slice(&left);
+            parent_block[8..].copy_from_slice(&cv);
+            cv = blake3_compress_host(
+                key_words,
+                parent_block,
+                0,
+                64,
+                domain_flags | BLAKE3_HOST_PARENT,
+            );
+            total_chunks >>= 1;
+        }
+        stack_cvs[stack_len] = cv;
+        stack_len += 1;
+    }
+
+    let chunk_counter = u64::try_from(full_chunks).expect("chunk count fits u64");
+    let mut mid_cv = key_words;
+    let partial_chunk = &input[full_chunks * 1024..];
+    for block_idx in 0..full_blocks {
+        let block = load_block_words_host(&partial_chunk[block_idx * 64..(block_idx + 1) * 64]);
+        let flags = domain_flags | if block_idx == 0 { BLAKE3_HOST_CHUNK_START } else { 0 };
+        mid_cv = blake3_compress_host(mid_cv, block, chunk_counter, 64, flags);
+    }
+    let tail_words = load_block_words_host(&partial_chunk[full_blocks * 64..]);
+
+    Blake3GrindParams {
+        chunk_counter,
+        key_words,
+        mid_cv,
+        tail_words,
+        domain_flags,
+        tail_len: u32::try_from(tail_len).expect("tail_len < 64"),
+        full_blocks: u32::try_from(full_blocks).expect("full_blocks < 16"),
+        stack_len: u32::try_from(stack_len).expect("stack_len <= 54"),
+        stack_cvs,
+    }
+}
+
+pub(crate) fn blake3_grind_on_device(
+    device_id: i32,
+    domain: Blake3Domain,
+    input_buffer: &[u8],
+    bits: usize,
+    order: u64,
+) -> Option<u64> {
+    if unsafe { multi_stark_cuda_has_device(device_id) } == 0 {
+        return None;
+    }
+    let params = build_blake3_grind_params(domain, input_buffer);
+    let mask = (1u64 << bits) - 1;
+    let window_shift = bits.saturating_add(2).clamp(22, 27);
+    let window = 1u64 << window_shift;
+    let mut base = 0u64;
+    while base < order {
+        let count = order.saturating_sub(base).min(window);
+        let mut found = u64::MAX;
+        // SAFETY: `params` and `found` are live for the synchronous FFI call.
+        let status = unsafe {
+            multi_stark_cuda_blake3_grind(device_id, &params, base, count, mask, &mut found)
+        };
+        if status != 0 {
+            return None;
+        }
+        if found != u64::MAX {
+            return Some(found);
+        }
+        base = base.saturating_add(count);
+    }
+    None
+}
+
+/// Searches `[0, order)` on the configured CUDA device for the smallest
+/// BLAKE3 proof-of-work witness matching `bits` trailing zero bits in the
+/// final 8 digest bytes, returning `None` if no CUDA device is available.
+pub(crate) fn try_blake3_grind(
+    domain: Blake3Domain,
+    input_buffer: &[u8],
+    bits: usize,
+    order: u64,
+) -> Option<u64> {
+    blake3_grind_on_device(configured_device(), domain, input_buffer, bits, order)
+}
+
 unsafe extern "C" {
+    fn multi_stark_cuda_has_device(device_id: i32) -> i32;
+    fn multi_stark_cuda_blake3_grind(
+        device_id: i32,
+        params: *const Blake3GrindParams,
+        base: u64,
+        count: u64,
+        mask: u64,
+        found_witness: *mut u64,
+    ) -> i32;
     fn multi_stark_cuda_release_memory() -> i32;
     fn multi_stark_cuda_memory_info(
         device_id: i32,
@@ -5617,6 +6031,18 @@ unsafe extern "C" {
         width: usize,
         added_bits: usize,
         plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_coset_lde_create_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        inputs: *const *const u64,
+        widths: *const usize,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+        release_traces: bool,
     ) -> i32;
 
     fn multi_stark_cuda_shifted_coeffs_to_lde(
@@ -7551,6 +7977,304 @@ mod tests {
             assert_eq!(p, left[i] * right[i], "product {i}");
             let expected_inv = left[i].try_inverse().unwrap_or(Ext3::ZERO);
             assert_eq!(inv, expected_inv, "inverse {i}");
+        }
+    }
+
+    #[test]
+    fn blake3_grind_params_reconstruct_exact_digest() {
+        const ROOT: u32 = 1 << 3;
+        let domains = [
+            Blake3Domain::Plain,
+            Blake3Domain::TranscriptSingle,
+            Blake3Domain::TranscriptBatch,
+            Blake3Domain::ZkTranscriptSingle,
+            Blake3Domain::ZkTranscriptBatch,
+        ];
+        let lengths = [
+            0usize, 1, 7, 8, 32, 55, 56, 57, 63, 64, 128, 960, 1016, 1017, 1020, 1023, 1024, 1025,
+            2040, 2041, 2047, 2048, 3072, 4089, 4095, 4096,
+        ];
+        let mut rng = SmallRng::seed_from_u64(0x9E37_79B9_7F4A_7C15);
+        for domain in domains {
+            for len in lengths {
+                let buf: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+                let witness: u64 = rng.random();
+                let params = build_blake3_grind_params(domain, &buf);
+                let tail_len = params.tail_len as usize;
+                let mut block0 = params.tail_words;
+                let mut block1 = [0u32; 16];
+                for b in 0..8usize {
+                    let byte_val =
+                        u32::try_from((witness >> (8 * b)) & 0xFF).expect("byte fits u32");
+                    let pos = tail_len + b;
+                    let shift = u32::try_from((pos & 3) * 8).expect("bit shift < 32");
+                    if pos < 64 {
+                        block0[pos >> 2] |= byte_val << shift;
+                    } else {
+                        let p1 = pos - 64;
+                        block1[p1 >> 2] |= byte_val << shift;
+                    }
+                }
+                let cv = if params.full_blocks == 15 && params.tail_len > 56 {
+                    let mut cv0 = blake3_compress_host(
+                        params.mid_cv,
+                        block0,
+                        params.chunk_counter,
+                        64,
+                        params.domain_flags | BLAKE3_HOST_CHUNK_END,
+                    );
+                    let mut stack = params.stack_cvs[..params.stack_len as usize].to_vec();
+                    let mut tc = params.chunk_counter + 1;
+                    while (tc & 1) == 0 {
+                        let left = stack.pop().expect("non-empty BLAKE3 stack");
+                        let mut pblock = [0u32; 16];
+                        pblock[..8].copy_from_slice(&left);
+                        pblock[8..].copy_from_slice(&cv0);
+                        cv0 = blake3_compress_host(
+                            params.key_words,
+                            pblock,
+                            0,
+                            64,
+                            params.domain_flags | BLAKE3_HOST_PARENT,
+                        );
+                        tc >>= 1;
+                    }
+                    stack.push(cv0);
+                    let mut cv1 = blake3_compress_host(
+                        params.key_words,
+                        block1,
+                        params.chunk_counter + 1,
+                        params.tail_len - 56,
+                        params.domain_flags | BLAKE3_HOST_CHUNK_START | BLAKE3_HOST_CHUNK_END,
+                    );
+                    while let Some(left) = stack.pop() {
+                        let mut pblock = [0u32; 16];
+                        pblock[..8].copy_from_slice(&left);
+                        pblock[8..].copy_from_slice(&cv1);
+                        let flags = params.domain_flags
+                            | BLAKE3_HOST_PARENT
+                            | if stack.is_empty() { ROOT } else { 0 };
+                        cv1 = blake3_compress_host(params.key_words, pblock, 0, 64, flags);
+                    }
+                    cv1
+                } else {
+                    let start_flag = if params.full_blocks == 0 {
+                        BLAKE3_HOST_CHUNK_START
+                    } else {
+                        0
+                    };
+                    let root_flag = if params.stack_len == 0 { ROOT } else { 0 };
+                    let mut cv = if params.tail_len <= 56 {
+                        blake3_compress_host(
+                            params.mid_cv,
+                            block0,
+                            params.chunk_counter,
+                            params.tail_len + 8,
+                            params.domain_flags | start_flag | BLAKE3_HOST_CHUNK_END | root_flag,
+                        )
+                    } else {
+                        let c0 = blake3_compress_host(
+                            params.mid_cv,
+                            block0,
+                            params.chunk_counter,
+                            64,
+                            params.domain_flags | start_flag,
+                        );
+                        blake3_compress_host(
+                            c0,
+                            block1,
+                            params.chunk_counter,
+                            params.tail_len - 56,
+                            params.domain_flags | BLAKE3_HOST_CHUNK_END | root_flag,
+                        )
+                    };
+                    for s in (1..=params.stack_len as usize).rev() {
+                        let mut pblock = [0u32; 16];
+                        pblock[..8].copy_from_slice(&params.stack_cvs[s - 1]);
+                        pblock[8..].copy_from_slice(&cv);
+                        let flags = params.domain_flags
+                            | BLAKE3_HOST_PARENT
+                            | if s == 1 { ROOT } else { 0 };
+                        cv = blake3_compress_host(params.key_words, pblock, 0, 64, flags);
+                    }
+                    cv
+                };
+                let mut got = [0u8; 32];
+                for (w, out) in cv.iter().zip(got.chunks_exact_mut(4)) {
+                    out.copy_from_slice(&w.to_le_bytes());
+                }
+                let mut full = buf.clone();
+                full.extend_from_slice(&witness.to_le_bytes());
+                let expected = domain.hash_bytes(&full);
+                assert_eq!(got, expected, "domain={domain:?} len={len}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA GPU"]
+    fn batched_resident_coset_lde_matches_single_and_cpu() {
+        let gpu = CudaDft::without_auxiliary_devices(configured_device());
+        let mut rng = SmallRng::seed_from_u64(0xB47C_4ED1_0DE0_0001);
+        let shifts = [
+            Goldilocks::ONE,
+            Goldilocks::GENERATOR,
+            Goldilocks::from_u64(42),
+        ];
+
+        for (height, added_bits) in [(1usize, 1usize), (2, 1), (16, 0), (64, 2), (256, 2)] {
+            for shift in shifts {
+                let widths = [1usize, 3, 7, 8, 13, 33, 64];
+                let mats: Vec<RowMajorMatrix<Goldilocks>> = widths
+                    .iter()
+                    .map(|&w| {
+                        let vals: Vec<Goldilocks> = (0..height * w)
+                            .map(|_| Goldilocks::from_u64(rng.random()))
+                            .collect();
+                        RowMajorMatrix::new(vals, w)
+                    })
+                    .collect();
+                let refs: Vec<&RowMajorMatrix<Goldilocks>> = mats.iter().collect();
+                let expected: Vec<RowMajorMatrix<Goldilocks>> = refs
+                    .iter()
+                    .map(|m| {
+                        gpu.coset_lde_batch_resident(m, added_bits, shift)
+                            .to_row_major_matrix()
+                    })
+                    .collect();
+
+                for release_traces in [false, true] {
+                    let batched = gpu.coset_lde_batch_resident_many(
+                        &refs,
+                        added_bits,
+                        shift,
+                        release_traces,
+                        64 << 20,
+                    );
+                    assert_eq!(batched.len(), mats.len());
+                    for (idx, (got_lde, exp)) in batched.iter().zip(expected.iter()).enumerate() {
+                        assert_eq!(
+                            got_lde.has_device_trace(),
+                            !release_traces,
+                            "trace residency mismatch height={height} added_bits={added_bits} idx={idx}"
+                        );
+                        assert_eq!(
+                            got_lde.to_row_major_matrix().values,
+                            exp.values,
+                            "batched LDE mismatch height={height} added_bits={added_bits} shift={shift:?} release={release_traces} idx={idx}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Exercise >64 matrices (`PtrLdeGroupSource` device descriptor upload path)
+        // and tight chunking cap.
+        let height = 32usize;
+        let added_bits = 2usize;
+        let shift = Goldilocks::GENERATOR;
+        let many: Vec<RowMajorMatrix<Goldilocks>> = (0..80usize)
+            .map(|i| {
+                let w = (i % 9) + 1;
+                let vals: Vec<Goldilocks> = (0..height * w)
+                    .map(|_| Goldilocks::from_u64(rng.random()))
+                    .collect();
+                RowMajorMatrix::new(vals, w)
+            })
+            .collect();
+        let many_refs: Vec<&RowMajorMatrix<Goldilocks>> = many.iter().collect();
+        let batched_80 =
+            gpu.coset_lde_batch_resident_many(&many_refs, added_bits, shift, true, 64 << 20);
+        let chunked_80 =
+            gpu.coset_lde_batch_resident_many(&many_refs, added_bits, shift, false, 16 << 10);
+        for (idx, mat) in many_refs.iter().enumerate() {
+            let expected = gpu
+                .coset_lde_batch_resident(mat, added_bits, shift)
+                .to_row_major_matrix();
+            assert!(!batched_80[idx].has_device_trace());
+            assert!(chunked_80[idx].has_device_trace());
+            assert_eq!(
+                batched_80[idx].to_row_major_matrix().values,
+                expected.values,
+                "80-matrix batched LDE mismatch idx={idx}"
+            );
+            assert_eq!(
+                chunked_80[idx].to_row_major_matrix().values,
+                expected.values,
+                "80-matrix chunked LDE mismatch idx={idx}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA GPU"]
+    fn cuda_blake3_grind_matches_cpu_across_domains_and_lengths() {
+        use p3_challenger::{CanObserve, GrindingChallenger};
+        let device = configured_device();
+        let cpu_grind = |domain: Blake3Domain, buf: &[u8], bits: usize| -> u64 {
+            let mask = (1u64 << bits) - 1;
+            let mut prefix = domain.hasher();
+            prefix.update(buf);
+            for i in 0..Goldilocks::ORDER_U64 {
+                let mut h = prefix.clone();
+                h.update(&i.to_le_bytes());
+                let d: [u8; 32] = h.finalize().into();
+                let word = u64::from_be_bytes([
+                    d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31],
+                ]);
+                if (word & mask) == 0 {
+                    return i;
+                }
+            }
+            panic!("no witness found");
+        };
+
+        let domains = [
+            Blake3Domain::Plain,
+            Blake3Domain::TranscriptSingle,
+            Blake3Domain::TranscriptBatch,
+            Blake3Domain::ZkTranscriptSingle,
+            Blake3Domain::ZkTranscriptBatch,
+        ];
+        let lengths = [
+            0usize, 1, 7, 8, 32, 55, 56, 57, 63, 64, 1016, 1017, 1020, 1023, 1024, 2041, 2047,
+            2048, 4089, 4095, 4096,
+        ];
+        let mut rng = SmallRng::seed_from_u64(0xB1A3_E300_681D_0001);
+        for domain in domains {
+            for len in lengths {
+                let buf: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+                for bits in [1usize, 8, 13] {
+                    let expected = cpu_grind(domain, &buf, bits);
+                    let got = blake3_grind_on_device(
+                        device,
+                        domain,
+                        &buf,
+                        bits,
+                        Goldilocks::ORDER_U64,
+                    )
+                    .expect("CUDA grind returned None");
+                    assert_eq!(got, expected, "domain={domain:?} len={len} bits={bits}");
+                }
+            }
+        }
+
+        // End-to-end Blake3Challenger::grind(18) parity across transcript domains.
+        for domain in [
+            Blake3Domain::Plain,
+            Blake3Domain::TranscriptBatch,
+            Blake3Domain::ZkTranscriptBatch,
+        ] {
+            let mut challenger = crate::types::Blake3Challenger::new(Vec::new(), domain);
+            let mut raw = Vec::new();
+            for k in 0..17u64 {
+                let v = Goldilocks::from_u64(k.wrapping_mul(0x9E37_79B9) + 1);
+                challenger.observe(v);
+                raw.extend_from_slice(&v.to_unique_u64().to_le_bytes());
+            }
+            let got = challenger.grind(18);
+            let expected = Goldilocks::from_u64(cpu_grind(domain, &raw, 18));
+            assert_eq!(got, expected, "challenger.grind(18) mismatch for {domain:?}");
         }
     }
 

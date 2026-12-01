@@ -3258,6 +3258,149 @@ extern "C" int multi_stark_cuda_coset_lde_create(
         plan, nullptr, nullptr);
 }
 
+extern "C" int multi_stark_cuda_coset_lde_create_batch(
+    int device_id, void** handles, const uint64_t* const* inputs,
+    const size_t* widths, size_t count, size_t height, size_t added_bits,
+    const MultiStarkNttPlan* plan, bool release_traces) {
+    if (handles == nullptr || inputs == nullptr || widths == nullptr ||
+        count == 0 || plan == nullptr || plan->shift_powers == nullptr ||
+        !is_power_of_two(height) || added_bits >= sizeof(size_t) * 8 ||
+        height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        handles[i] = nullptr;
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (inputs[i] == nullptr || widths[i] == 0 || widths[i] > UINT32_MAX ||
+            widths[i] > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += widths[i];
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    ResidentLde* inline_ldes[STACK_BATCH];
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    ResidentLde** heap_ldes = nullptr;
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    ResidentLde** ldes = inline_ldes;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_ldes = new (std::nothrow) ResidentLde*[count]();
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_ldes == nullptr || heap_items == nullptr) {
+            delete[] heap_ldes;
+            delete[] heap_items;
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        ldes = heap_ldes;
+        items = heap_items;
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i] = nullptr;
+        }
+    }
+
+    uint64_t* temp_traces = nullptr;
+    if (release_traces) {
+        status = cudaMalloc(reinterpret_cast<void**>(&temp_traces),
+                            height * total_width * sizeof(uint64_t));
+    }
+
+    size_t trace_offset = 0;
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const size_t width = widths[i];
+        status = create_resident_lde(&ldes[i]);
+        if (status != cudaSuccess) {
+            break;
+        }
+        ldes[i]->height = extended_height;
+        ldes[i]->width = width;
+        const size_t input_elements = height * width;
+        const size_t output_elements = extended_height * width;
+        const size_t input_bytes = input_elements * sizeof(uint64_t);
+        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
+                            output_elements * sizeof(uint64_t));
+        uint64_t* dst_trace = nullptr;
+        if (status == cudaSuccess) {
+            if (release_traces) {
+                dst_trace = temp_traces + trace_offset;
+                trace_offset += input_elements;
+            } else {
+                status = cudaMalloc(
+                    reinterpret_cast<void**>(&ldes[i]->trace_values),
+                    input_bytes);
+                if (status == cudaSuccess) {
+                    ldes[i]->trace_height = height;
+                    dst_trace = ldes[i]->trace_values;
+                }
+            }
+        }
+        if (status == cudaSuccess) {
+            if (input_bytes >= (size_t(8) << 20)) {
+                status = staged_upload(dst_trace, inputs[i], input_bytes);
+            } else {
+                status = cudaMemcpyAsync(dst_trace, inputs[i], input_bytes,
+                                         cudaMemcpyHostToDevice,
+                                         cudaStreamPerThread);
+            }
+        }
+        if (status == cudaSuccess) {
+            items[i] = {dst_trace, ldes[i]->values, static_cast<uint32_t>(width),
+                        col_prefix};
+            col_prefix += static_cast<uint32_t>(width);
+        }
+    }
+
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+            device_id, items, count, plan, powers));
+    }
+    if (temp_traces != nullptr) {
+        const cudaError_t freed = cudaFree(temp_traces);
+        if (status == cudaSuccess) {
+            status = freed;
+        }
+    }
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+
+    if (status != cudaSuccess) {
+        for (size_t i = 0; i < count; ++i) {
+            if (ldes[i] != nullptr) {
+                destroy_resident_lde(ldes[i]);
+            }
+            handles[i] = nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            handles[i] = ldes[i];
+        }
+    }
+    delete[] heap_ldes;
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
 extern "C" int multi_stark_cuda_shifted_coeffs_to_lde(
     int device_id, void** handle, const uint64_t* shifted_coeffs,
     size_t coeff_height, size_t width, size_t log_blowup,
@@ -6831,6 +6974,285 @@ extern "C" int multi_stark_cuda_memory_info(int device_id, size_t* free_bytes,
                               ? SIZE_MAX
                               : *free_bytes + static_cast<size_t>(reusable);
         }
+    }
+    return static_cast<int>(status);
+}
+
+constexpr uint32_t BLAKE3_GRIND_MAX_STACK = 54U;
+
+struct Blake3GrindParams {
+    uint64_t chunk_counter;
+    uint32_t key_words[8];
+    uint32_t mid_cv[8];
+    uint32_t tail_words[16];
+    uint32_t domain_flags;
+    uint32_t tail_len;
+    uint32_t full_blocks;
+    uint32_t stack_len;
+    uint32_t stack_cvs[BLAKE3_GRIND_MAX_STACK][8];
+};
+
+namespace {
+
+__device__ __forceinline__ void blake3_parent_custom(
+    const uint32_t key_words[8], uint32_t domain_flags,
+    const uint32_t left[8], const uint32_t right[8], bool root,
+    uint32_t output[8]) {
+    uint32_t block[16];
+#pragma unroll
+    for (unsigned int i = 0; i < 8; ++i) {
+        block[i] = left[i];
+        block[i + 8] = right[i];
+    }
+    uint32_t compressed[16];
+    const uint32_t flags =
+        BLAKE3_PARENT | (root ? BLAKE3_ROOT : 0U) | domain_flags;
+    blake3_compress(key_words, block, 0ULL, 64U, flags, compressed);
+#pragma unroll
+    for (unsigned int i = 0; i < 8; ++i) {
+        output[i] = compressed[i];
+    }
+}
+
+__device__ __forceinline__ void blake3_grind_assemble_blocks(
+    const uint32_t tail_words[16], uint32_t tail_len, uint64_t idx,
+    bool fast_aligned, uint32_t block0[16], uint32_t block1[16]) {
+#pragma unroll
+    for (unsigned int i = 0; i < 16; ++i) {
+        block0[i] = tail_words[i];
+    }
+    if (fast_aligned) {
+        const uint32_t w = tail_len >> 2;
+        block0[w] = static_cast<uint32_t>(idx);
+        block0[w + 1U] = static_cast<uint32_t>(idx >> 32);
+        return;
+    }
+#pragma unroll
+    for (unsigned int i = 0; i < 16; ++i) {
+        block1[i] = 0U;
+    }
+#pragma unroll
+    for (unsigned int b = 0; b < 8; ++b) {
+        const uint32_t byte_val =
+            static_cast<uint32_t>((idx >> (8U * b)) & 0xFFULL);
+        const uint32_t pos = tail_len + b;
+        if (pos < 64U) {
+            block0[pos >> 2] |= byte_val << ((pos & 3U) * 8U);
+        } else {
+            const uint32_t p1 = pos - 64U;
+            block1[p1 >> 2] |= byte_val << ((p1 & 3U) * 8U);
+        }
+    }
+}
+
+__device__ __forceinline__ bool blake3_grind_matches(const uint32_t cv[8],
+                                                     uint64_t mask) {
+    const uint64_t word =
+        (static_cast<uint64_t>(__byte_perm(cv[6], 0U, 0x0123U)) << 32) |
+        static_cast<uint64_t>(__byte_perm(cv[7], 0U, 0x0123U));
+    return (word & mask) == 0ULL;
+}
+
+// Fast path: `(input_len % 1024) + 8 <= 1024` (100% of 8-byte-aligned
+// transcripts). Zero per-thread local stack memory for full SM occupancy.
+__global__ void blake3_grind_fast_kernel(
+    Blake3GrindParams params, uint64_t base, uint64_t count, uint64_t mask,
+    unsigned long long* __restrict__ d_min_witness) {
+    const uint64_t tid =
+        static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t stride =
+        static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+    const bool one_block = params.tail_len <= 56U;
+    const bool fast_aligned = one_block && ((params.tail_len & 3U) == 0U);
+    const uint32_t start_flag =
+        params.full_blocks == 0U ? BLAKE3_CHUNK_START : 0U;
+    const uint32_t root_flag = params.stack_len == 0U ? BLAKE3_ROOT : 0U;
+
+    for (uint64_t offset = tid; offset < count; offset += stride) {
+        const uint64_t idx = base + offset;
+        if (idx >=
+            *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
+            break;
+        }
+        uint32_t block0[16];
+        uint32_t block1[16];
+        blake3_grind_assemble_blocks(params.tail_words, params.tail_len, idx,
+                                     fast_aligned, block0, block1);
+        uint32_t cv[8];
+        if (one_block) {
+            uint32_t comp[16];
+            const uint32_t flags =
+                params.domain_flags | start_flag | BLAKE3_CHUNK_END | root_flag;
+            blake3_compress(params.mid_cv, block0, params.chunk_counter,
+                            params.tail_len + 8U, flags, comp);
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                cv[i] = comp[i];
+            }
+        } else {
+            uint32_t comp0[16];
+            uint32_t comp1[16];
+            const uint32_t flags0 = params.domain_flags | start_flag;
+            blake3_compress(params.mid_cv, block0, params.chunk_counter, 64U,
+                            flags0, comp0);
+            const uint32_t flags1 =
+                params.domain_flags | BLAKE3_CHUNK_END | root_flag;
+            blake3_compress(comp0, block1, params.chunk_counter,
+                            params.tail_len - 56U, flags1, comp1);
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                cv[i] = comp1[i];
+            }
+        }
+        if (params.stack_len > 0U) {
+            for (uint32_t s = params.stack_len; s > 0U; --s) {
+                blake3_parent_custom(params.key_words, params.domain_flags,
+                                     params.stack_cvs[s - 1U], cv, s == 1U, cv);
+            }
+        }
+        if (blake3_grind_matches(cv, mask)) {
+            atomicMin(d_min_witness, static_cast<unsigned long long>(idx));
+            break;
+        }
+    }
+}
+
+// General path for unaligned transcripts where `(input_len % 1024) in 1017..1023`
+// and the 8-byte witness straddles a 1024-byte BLAKE3 chunk boundary.
+__global__ void blake3_grind_straddle_kernel(
+    Blake3GrindParams params, uint64_t base, uint64_t count, uint64_t mask,
+    unsigned long long* __restrict__ d_min_witness) {
+    const uint64_t tid =
+        static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t stride =
+        static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+
+    for (uint64_t offset = tid; offset < count; offset += stride) {
+        const uint64_t idx = base + offset;
+        if (idx >=
+            *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
+            break;
+        }
+        uint32_t block0[16];
+        uint32_t block1[16];
+        blake3_grind_assemble_blocks(params.tail_words, params.tail_len, idx,
+                                     false, block0, block1);
+        uint32_t comp0[16];
+        blake3_compress(params.mid_cv, block0, params.chunk_counter, 64U,
+                        params.domain_flags | BLAKE3_CHUNK_END, comp0);
+        uint32_t cv0[8];
+#pragma unroll
+        for (unsigned int i = 0; i < 8; ++i) {
+            cv0[i] = comp0[i];
+        }
+
+        uint32_t local_stack[BLAKE3_GRIND_MAX_STACK + 1U][8];
+        uint32_t sp = params.stack_len;
+        for (uint32_t s = 0; s < sp; ++s) {
+#pragma unroll
+            for (unsigned int k = 0; k < 8; ++k) {
+                local_stack[s][k] = params.stack_cvs[s][k];
+            }
+        }
+        uint64_t tc = params.chunk_counter + 1ULL;
+        while ((tc & 1ULL) == 0ULL) {
+            --sp;
+            blake3_parent_custom(params.key_words, params.domain_flags,
+                                 local_stack[sp], cv0, false, cv0);
+            tc >>= 1;
+        }
+#pragma unroll
+        for (unsigned int k = 0; k < 8; ++k) {
+            local_stack[sp][k] = cv0[k];
+        }
+        ++sp;
+
+        uint32_t comp1[16];
+        blake3_compress(
+            params.key_words, block1, params.chunk_counter + 1ULL,
+            params.tail_len - 56U,
+            params.domain_flags | BLAKE3_CHUNK_START | BLAKE3_CHUNK_END, comp1);
+        uint32_t cv[8];
+#pragma unroll
+        for (unsigned int i = 0; i < 8; ++i) {
+            cv[i] = comp1[i];
+        }
+        for (uint32_t s = sp; s > 0U; --s) {
+            blake3_parent_custom(params.key_words, params.domain_flags,
+                                 local_stack[s - 1U], cv, s == 1U, cv);
+        }
+        if (blake3_grind_matches(cv, mask)) {
+            atomicMin(d_min_witness, static_cast<unsigned long long>(idx));
+            break;
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" int multi_stark_cuda_has_device(int device_id) {
+    if (device_id < 0) return 0;
+    int count = 0;
+    const cudaError_t status = cudaGetDeviceCount(&count);
+    if (status != cudaSuccess) {
+        (void)cudaGetLastError();
+        return 0;
+    }
+    return device_id < count ? 1 : 0;
+}
+
+extern "C" int multi_stark_cuda_blake3_grind(
+    int device_id, const Blake3GrindParams* params, uint64_t base,
+    uint64_t count, uint64_t mask, uint64_t* found_witness) {
+    static_assert(sizeof(unsigned long long) == sizeof(uint64_t),
+                  "BLAKE3 grind requires 64-bit unsigned long long");
+    if (params == nullptr || found_witness == nullptr ||
+        params->tail_len >= 64U || params->full_blocks >= 16U ||
+        params->stack_len > BLAKE3_GRIND_MAX_STACK) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *found_witness = UINT64_MAX;
+    if (count == 0ULL) {
+        return static_cast<int>(cudaSuccess);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    unsigned long long* d_min = nullptr;
+    status = cudaMalloc(reinterpret_cast<void**>(&d_min),
+                        sizeof(unsigned long long));
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const unsigned long long init_min = UINT64_MAX;
+    status = cudaMemcpyAsync(d_min, &init_min, sizeof(unsigned long long),
+                             cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        const uint64_t blocks_needed = (count + THREADS - 1ULL) / THREADS;
+        const unsigned int grid = static_cast<unsigned int>(
+            blocks_needed > 65536ULL ? 65536ULL : blocks_needed);
+        if (params->full_blocks == 15U && params->tail_len > 56U) {
+            blake3_grind_straddle_kernel<<<grid, THREADS, 0,
+                                           cudaStreamPerThread>>>(
+                *params, base, count, mask, d_min);
+        } else {
+            blake3_grind_fast_kernel<<<grid, THREADS, 0, cudaStreamPerThread>>>(
+                *params, base, count, mask, d_min);
+        }
+        status = cudaGetLastError();
+    }
+    unsigned long long host_min = UINT64_MAX;
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(&host_min, d_min, sizeof(unsigned long long),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    const cudaError_t freed = cudaFree(d_min);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = freed;
+    if (status == cudaSuccess) status = synced;
+    if (status == cudaSuccess) {
+        *found_witness = static_cast<uint64_t>(host_min);
     }
     return static_cast<int>(status);
 }

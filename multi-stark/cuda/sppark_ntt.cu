@@ -342,6 +342,105 @@ cudaError_t scatter_panel(const uint64_t* panel, size_t rows, size_t column_stri
     return cudaGetLastError();
 }
 
+constexpr size_t INLINE_LDE_GROUP_ITEMS = 64;
+
+__device__ __forceinline__ const MultiStarkLdeGroupItem& find_lde_group_item(
+    const MultiStarkLdeGroupItem* items, uint32_t count, uint32_t global_col) {
+    uint32_t lo = 0;
+    uint32_t hi = count;
+    while (lo + 1 < hi) {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        if (items[mid].col_prefix <= global_col) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return items[lo];
+}
+
+struct InlineLdeGroupSource {
+    MultiStarkLdeGroupItem items[INLINE_LDE_GROUP_ITEMS];
+    uint32_t count;
+
+    __device__ __forceinline__ const MultiStarkLdeGroupItem& find(uint32_t global_col) const {
+        return find_lde_group_item(items, count, global_col);
+    }
+};
+
+struct PtrLdeGroupSource {
+    const MultiStarkLdeGroupItem* items;
+    uint32_t count;
+
+    __device__ __forceinline__ const MultiStarkLdeGroupItem& find(uint32_t global_col) const {
+        return find_lde_group_item(items, count, global_col);
+    }
+};
+
+// Gather a panel of columns spanning multiple same-height row-major matrices
+// into a contiguous column-major panel through a shared-memory transpose tile.
+// Each thread resolves its matrix descriptor once and reuses it across the tile.
+template <typename GroupSource>
+__global__ void gather_group_tiles(GroupSource source, size_t height, size_t first, size_t count,
+                                   size_t column_stride, uint64_t* __restrict__ panel) {
+    __shared__ uint64_t tile[TILE][TILE + 1];
+    const size_t row0 = static_cast<size_t>(blockIdx.x) * TILE;
+    const size_t col0 = static_cast<size_t>(blockIdx.y) * TILE;
+    const size_t col_in_panel = col0 + threadIdx.x;
+    const uint64_t* m_trace = nullptr;
+    size_t m_width = 0;
+    size_t local_col = 0;
+    if (col_in_panel < count) {
+        const uint32_t global_col = static_cast<uint32_t>(first + col_in_panel);
+        const MultiStarkLdeGroupItem& item = source.find(global_col);
+        m_trace = item.trace;
+        m_width = item.width;
+        local_col = global_col - item.col_prefix;
+    }
+    for (unsigned r = threadIdx.y; r < TILE; r += TILE_ROWS) {
+        const size_t row = row0 + r;
+        if (row < height && col_in_panel < count) {
+            tile[r][threadIdx.x] = multi_stark_cuda::canonicalize(m_trace[row * m_width + local_col]);
+        }
+    }
+    __syncthreads();
+    for (unsigned c = threadIdx.y; c < TILE; c += TILE_ROWS) {
+        const size_t col = col0 + c, row = row0 + threadIdx.x;
+        if (row < height && col < count) panel[col * column_stride + row] = tile[threadIdx.x][c];
+    }
+}
+
+// Scatter a column-major LDE panel back into each matrix's row-major storage.
+template <typename GroupSource>
+__global__ void scatter_group_tiles(const uint64_t* __restrict__ panel, size_t rows, size_t column_stride,
+                                    GroupSource source, size_t first, size_t count) {
+    __shared__ uint64_t tile[TILE][TILE + 1];
+    const size_t row0 = static_cast<size_t>(blockIdx.x) * TILE;
+    const size_t col0 = static_cast<size_t>(blockIdx.y) * TILE;
+    for (unsigned c = threadIdx.y; c < TILE; c += TILE_ROWS) {
+        const size_t col = col0 + c, row = row0 + threadIdx.x;
+        if (row < rows && col < count) tile[c][threadIdx.x] = panel[col * column_stride + row];
+    }
+    __syncthreads();
+    const size_t col_in_panel = col0 + threadIdx.x;
+    uint64_t* m_values = nullptr;
+    size_t m_width = 0;
+    size_t local_col = 0;
+    if (col_in_panel < count) {
+        const uint32_t global_col = static_cast<uint32_t>(first + col_in_panel);
+        const MultiStarkLdeGroupItem& item = source.find(global_col);
+        m_values = item.values;
+        m_width = item.width;
+        local_col = global_col - item.col_prefix;
+    }
+    for (unsigned r = threadIdx.y; r < TILE; r += TILE_ROWS) {
+        const size_t row = row0 + r;
+        if (row < rows && col_in_panel < count) {
+            m_values[row * m_width + local_col] = tile[threadIdx.x][r];
+        }
+    }
+}
+
 unsigned log2_exact(size_t value) {
     unsigned log = 0;
     while ((size_t(1) << log) < value) ++log;
@@ -359,6 +458,45 @@ int transform_columns(int device, uint64_t* panel, uint32_t lg, int order, int d
         result = ntt_batch_device(device, panel + first * stride, lg, order, direction, 0,
                                   static_cast<uint32_t>(batch), stride);
     }
+    return result;
+}
+
+template <typename GroupSource>
+int run_coset_lde_group(int device, GroupSource source, const MultiStarkNttPlan* plan,
+                        const uint64_t* shift_powers) {
+    const size_t height = plan->height, width = plan->width;
+    const size_t extended_height = plan->extended_height, columns = plan->columns;
+    const unsigned log_height = log2_exact(height), log_extended = log2_exact(extended_height);
+    uint64_t* scratch = nullptr;
+    cudaError_t status = cudaMallocAsync(reinterpret_cast<void**>(&scratch), plan->scratch_bytes,
+                                         cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    uint64_t* a = scratch;
+    uint64_t* b = scratch + columns * height;
+    int result = 0;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
+        gather_group_tiles<<<tile_grid(height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+            source, height, first, count, height, a);
+        result = static_cast<int>(cudaGetLastError());
+        if (result == 0) result = transform_columns(device, a, log_height, 1, 1, count, height, plan->inverse_group);
+        if (result == 0) {
+            const dim3 column_grid(blocks_for_total(extended_height), static_cast<unsigned>(count));
+            shift_columns<<<column_grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
+                a, shift_powers, height, log_height, extended_height, b);
+            result = static_cast<int>(cudaGetLastError());
+        }
+        if (result == 0) {
+            result = transform_columns(device, b, log_extended, 1, 0, count, extended_height, plan->forward_group);
+        }
+        if (result == 0) {
+            scatter_group_tiles<<<tile_grid(extended_height, count), dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+                b, extended_height, extended_height, source, first, count);
+            result = static_cast<int>(cudaGetLastError());
+        }
+    }
+    const cudaError_t freed = cudaFreeAsync(scratch, cudaStreamPerThread);
+    if (result == 0) result = static_cast<int>(freed);
     return result;
 }
 
@@ -405,6 +543,50 @@ extern "C" int multi_stark_sppark_coset_lde(int device, const uint64_t* trace, u
             result = static_cast<int>(scatter_panel(b, extended_height, extended_height, width, first, count, values));
     }
     const cudaError_t freed = cudaFreeAsync(scratch, cudaStreamPerThread);
+    if (result == 0) result = static_cast<int>(freed);
+    return result;
+} catch (...) {
+    return caught_cuda_status(device);
+}
+
+extern "C" int multi_stark_sppark_coset_lde_group(int device,
+                                                  const MultiStarkLdeGroupItem* host_items,
+                                                  size_t item_count,
+                                                  const MultiStarkNttPlan* plan,
+                                                  const uint64_t* shift_powers) noexcept try {
+    if (!host_items || item_count == 0 || !plan || !shift_powers) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (item_count == 1) {
+        return multi_stark_sppark_coset_lde(device, host_items[0].trace, host_items[0].values,
+                                            plan, shift_powers);
+    }
+    if (plan->width > std::numeric_limits<uint32_t>::max() ||
+        item_count > std::numeric_limits<uint32_t>::max()) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    if (item_count <= INLINE_LDE_GROUP_ITEMS) {
+        InlineLdeGroupSource source{};
+        source.count = static_cast<uint32_t>(item_count);
+        for (size_t i = 0; i < item_count; ++i) {
+            source.items[i] = host_items[i];
+        }
+        return run_coset_lde_group(device, source, plan, shift_powers);
+    }
+    MultiStarkLdeGroupItem* d_items = nullptr;
+    const size_t bytes = item_count * sizeof(MultiStarkLdeGroupItem);
+    status = cudaMallocAsync(reinterpret_cast<void**>(&d_items), bytes, cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    status = cudaMemcpyAsync(d_items, host_items, bytes, cudaMemcpyHostToDevice,
+                             cudaStreamPerThread);
+    int result = static_cast<int>(status);
+    if (result == 0) {
+        PtrLdeGroupSource source{d_items, static_cast<uint32_t>(item_count)};
+        result = run_coset_lde_group(device, source, plan, shift_powers);
+    }
+    const cudaError_t freed = cudaFreeAsync(d_items, cudaStreamPerThread);
     if (result == 0) result = static_cast<int>(freed);
     return result;
 } catch (...) {

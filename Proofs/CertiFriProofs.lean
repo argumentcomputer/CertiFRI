@@ -215,5 +215,6 @@ import CertiFriProofs.P3.TranscriptSim
 import CertiFriProofs.P3.SimMerkle
 import CertiFriProofs.P3.ChainCoupling
 import CertiFriProofs.P3.PinnedSim
+import CertiFriProofs.P3.SimCoupling
 import CertiFriProofs.Audit128.TranscriptSim
 import CertiFriProofs.Audit128.FlatHasher

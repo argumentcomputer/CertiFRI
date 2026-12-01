@@ -1,4 +1,4 @@
-import CertiFriProofs.P3.ChainCoupling
+import CertiFriProofs.P3.SimCoupling
 
 /-!
 # The transcript simulator of the pinned byte-level check
@@ -70,5 +70,15 @@ theorem pinnedTranscriptSimulation_of {P : Profile} {key : Key} {sys : System Go
   unfold batchPinnedPrunedSpongeAccepts
   rw [hma]
   exact hwalk l f (hcoup l st l' L f hr hco hb hb' hf) pb hs.1 _ _ hs.2
+
+/-- **The coupling statement holds** for every grammar whose initial bytes hold a digest, that
+reads each message from one byte string only, and that reads no round after the first from no
+bytes. -/
+theorem coupling_of {G : Grammar} {s₀ : Digest} (hinit : 32 ≤ G.initBytes.size)
+    (hinj : ∀ hist b b' m, G.parse hist b = some m → G.parse hist b' = some m → b = b')
+    (hne : ∀ hist, hist ≠ [] → G.parse hist ByteArray.empty = none) :
+    Coupling G s₀ fslots slots :=
+  fun _ _ _ _ _ hr hco hb hb' hf =>
+    SimCoupling.couplingFacts_of_reach .v6Batch G s₀ hinit hinj hne hr hco hb hb' hf
 
 end CertiFri.P3.PinnedSim

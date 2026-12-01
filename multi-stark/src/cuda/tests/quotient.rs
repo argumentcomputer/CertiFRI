@@ -1568,7 +1568,7 @@ fn quotient_eval_batch_resident_matches_direct_for_ext2_and_ext3() {
                 vec![
                     deep_chain,
                     Expr::IsFirstRow * Expr::main(0) + Expr::IsLastRow * Expr::main_next(2),
-                    Expr::constant(Goldilocks::from_u64(p - 7)),
+                    Expr::main(2) - Expr::constant(Goldilocks::from_u64(p - 7)),
                 ]
             } else {
                 let mut cs = vec![

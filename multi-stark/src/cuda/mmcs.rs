@@ -435,12 +435,13 @@ pub(crate) fn hash_cpu_height_groups<F: p3_field::Field>(
         .collect()
 }
 
-/// The CUDA BLAKE3 leaf kernel hashes one message of at most 32 KiB per
-/// row, and a mixed tree's leaf row at a height is every matrix of that
-/// height side by side. A height group whose rows are wider than that is
-/// hashed on the host and enters the tree as a digest group; the device
-/// still builds the rest of the tree.
-pub(crate) const MAX_DEVICE_LEAF_ROW_BYTES: usize = 32 * 1024;
+/// The CUDA BLAKE3 leaf kernel streams multi-chunk rows through a bounded CV
+/// stack up to 1 MiB (`131_072` Goldilocks columns) per row, and a mixed
+/// tree's leaf row at a height is every matrix of that height side by side.
+/// A height group whose rows are wider than that is hashed on the host and
+/// enters the tree as a digest group; the device still builds the rest of the
+/// tree.
+pub(crate) const MAX_DEVICE_LEAF_ROW_BYTES: usize = 1024 * 1024;
 
 /// The heights whose concatenated leaf row exceeds
 /// [`MAX_DEVICE_LEAF_ROW_BYTES`], and so must be hashed on the host.
@@ -2236,10 +2237,10 @@ mod tests {
     #[test]
     fn wide_height_groups_are_hashed_on_the_host() {
         let d = |width, height| Dimensions { width, height };
-        // 4096 columns of 8 bytes is exactly the 32 KiB the leaf kernel takes.
-        assert!(host_hashed_heights([d(4096, 8)]).is_empty());
+        // 131_072 columns of 8 bytes is exactly the 1 MiB the leaf kernel takes.
+        assert!(host_hashed_heights([d(131_072, 8)]).is_empty());
         assert_eq!(
-            host_hashed_heights([d(4097, 8)])
+            host_hashed_heights([d(131_073, 8)])
                 .into_iter()
                 .collect::<Vec<_>>(),
             vec![8]
@@ -2247,9 +2248,15 @@ mod tests {
         // Matrices at one height share a leaf row, so their widths add up;
         // other heights are judged on their own.
         assert_eq!(
-            host_hashed_heights([d(3000, 16), d(1500, 16), d(9282, 4), d(10, 4), d(14, 4096)])
-                .into_iter()
-                .collect::<Vec<_>>(),
+            host_hashed_heights([
+                d(80_000, 16),
+                d(51_073, 16),
+                d(131_070, 4),
+                d(10, 4),
+                d(14, 4096),
+            ])
+            .into_iter()
+            .collect::<Vec<_>>(),
             vec![4, 16]
         );
     }

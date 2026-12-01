@@ -100,14 +100,14 @@ The rest of this section can be proved.
   pinned byte-level check makes at most `2304 + S · (50721 + 6985 q)` hashes
   (`P3/ByteQueriesPinned.lean`). The pinned byte-level statement from a
   simulator alone is `verifyBytesPinned_soundness_v6_569_of_simulation`.
-  Missing: the transcript simulators `TranscriptSimulation`,
-  `TranscriptSimulationMultiArity` and `PinnedTranscriptSimulation`: a
-  stateful simulator of keyed BLAKE3 by the ideal oracle that answers fresh
-  queries with uniform digests at most `c` ideal queries each (the coupling of
-  the ideal challenge to the byte digests through rejection sampling, the
-  rehash chain and spare queries; the Merkle relabelling), and that is sound
-  on logs without the bad events (a canonical parser along the chain for
-  every round of the transcript, and the chunking into sponge steps).
+  The pinned simulator is proved (`P3/TranscriptSim.lean`,
+  `P3/SimCoupling.lean`, `P3/PinnedWalk*.lean`), and the pinned byte-level
+  statement has no unproved hypothesis:
+  `verifyBytesPinned_soundness_v6_569_final`, loss
+  `((Q + N)(Q + N - 1) + (Q + N)) / 2^256 + M (M + 1) / 2^257`,
+  `M = (S + 11)(Q + N)`. Missing: `TranscriptSimulation` and
+  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
+  walks; the simulator, coupling and faithful computation are generic.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's

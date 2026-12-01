@@ -678,6 +678,59 @@ under `6 · (M + S · shardQueriesPinnedSponge) ≤ 2^128`, for binary profiles 
 `(logBlowup 2, ≥ 128 queries, query proof of work 20)` and keys passing the
 admissibility checks, from `PinnedTranscriptSimulation`.
 
+### G6: the transcript simulator
+
+Proved for the pinned binary verifier. The final statement is
+`VerifyBytesPinnedSound.verifyBytesPinned_soundness_v6_569_final`: for a key
+decoding to `sys` with the three key checks, a binary profile at
+`(logBlowup 2, ≥ 128 queries, query proof of work 20)` with commit proof of
+work at most 64 bits, `N = 2304 + S · (50721 + 6985 q)`, `M = (S + 11)(Q + N)`,
+
+    Pr[byte-level acceptance of a batch bad for every ideal log and oracle]
+      ≤ (M + S · shardQueriesPinnedSponge) / 2^128
+        + ((Q + N)(Q + N - 1) + (Q + N)) / 2^256 + M (M + 1) / 2^257
+
+whenever `6 · (M + S · shardQueriesPinnedSponge) ≤ 2^128`.
+
+The simulator interface (`ByteLinkHybrid.TranscriptSimulator`) is:
+
+1. *On coordinates* (`Theory/Oracle/Split.lean`, `P3/IdealCoords.lean`). A
+   fresh byte query must be answered uniformly given the field log. With the
+   field oracle's whole answers this is unsatisfiable: a round that samples
+   more than four words reads several digests (the rehash chain), and the
+   later digests must carry coordinates of the round's ideal answer, which the
+   field log holds once the round's query is asked. The simulator therefore
+   queries the *coordinates* of field answers one at a time (next state, each
+   base coordinate of each field challenge, each number), and the simulated
+   adversary runs on the field oracle by `merge`, which asks the whole answer
+   for the first coordinate; `prob_merge` (lazy sampling of a product) shows
+   this loses nothing.
+2. *With faithful acceptance* (`P3/ByteFaithful.lean`). `sound` receives a
+   property `Accepts` of the final byte log that the accepting runs of the
+   chosen verifier computation have. For the pinned check it is acceptance
+   with the *log-strict* challenger (every transcript hash read from the log,
+   failing closed otherwise; `exists_faithful`, same query bound `N`).
+   Acceptance against every oracle agreeing with the log would not suffice:
+   the verifier's hashes need not be in the log.
+3. *With the bad event `HybridBad z₀`*: `TranscriptBad`, or some answer equals
+   `z₀`, the first 32 bytes of the initial input buffer (else the
+   init-prefixed and a digest-prefixed reading of one query can disagree).
+   Loss `(Q + N) / 2^256`, in the second term above.
+
+The simulator (`P3/TranscriptSim.lean`) is generic in a grammar: a parser of a
+round's bytes given the earlier rounds, and the schedule of its samples. Words
+are coupled exactly: a base word is a fresh 64-bit spare `u` when `u ≥ p`, else
+the field coordinate; a bits word is the 64-bit number. `uniform` and the query
+bound `maxDigests + 10` are proved for every grammar; Merkle hashes are
+relabelled (`P3/SimMerkle.lean`). Soundness is the *coupling*
+(`P3/SimCoupling.lean`: in good reachable states the rounds of the byte log,
+read by the log-strict challenger, carry the ideal challenges; for grammars
+that parse each message from one byte string only and have no empty round
+after the first) and the *walk* (`P3/PinnedWalk*.lean`: the pinned grammar,
+and acceptance by the log-strict pinned verifier gives acceptance by the ideal
+one). `TranscriptSimulation` and `TranscriptSimulationMultiArity` (unpinned
+verifiers) are not proved: their grammars and walks are not written.
+
 ## G7: one Lean verifier
 
 Ix's entry point is
@@ -798,7 +851,8 @@ Hypotheses, classified:
 | `z₀` off the trace domains and the committed cosets of the shard | enforced on every proof (`pinningPointOk`, inside the pinned verifier) |
 | `6 · N' ≤ 2^128` | model assumption: query bound of the adversary |
 | `32 ≤ fslots`, `numQueries + 1 ≤ slots`, `commitPowBits, queryPowBits ≤ width`, `32 ≤ width` | parameters of the ideal oracle's answer types only; always satisfiable |
-| `PinnedTranscriptSimulation P key sys s₀ fslots slots width c` | **unproved**: a transcript simulator for the pinned byte-level check, at most `c` field queries per byte query: uniform answers on fresh queries, and soundness on logs with no `TranscriptBad` / `SpongeBad s₀` entry (G6 architecture). The probability, the losses and the query count `N` are proved; the simulator (parsing, chunking, challenge coupling, and the Merkle relabelling inside it) is not. The ideal model hashes folding rows as base coordinates (hop 1, proved) |
+| `P.fri.commitPowBits ≤ 64` | choice of profile (the shipped profiles have 0); the ideal answers carry 64-bit numbers |
+| `PinnedTranscriptSimulation` | **proved** (`VerifyBytesPinnedSound.pinnedTranscriptSimulation`, `c = S + 11`, `fslots = 32`, `slots = q + 1`, `width = 64`); the final statement `verifyBytesPinned_soundness_v6_569_final` has no hypothesis outside this table (see "G6: the transcript simulator") |
 
 The ideal-model theorem behind it is
 `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked`.
@@ -1039,9 +1093,9 @@ transcript simulator is not (item 7).
    `byteLinkObligationMultiArity_of_simulation`,
    `byteLinkObligationPinned_of_simulation`, with `Q' Q = M = c · (Q + N)`.
    The pinned query count is proved (`pinnedQueryCount`,
-   `N = 2304 + S · (50721 + 6985 q)`). Not proved: the simulators
-   `TranscriptSimulation`, `TranscriptSimulationMultiArity` and
-   `PinnedTranscriptSimulation` ("G6 architecture" says what they need).
+   `N = 2304 + S · (50721 + 6985 q)`). `PinnedTranscriptSimulation` is
+   proved ("G6: the transcript simulator"); `TranscriptSimulation` and
+   `TranscriptSimulationMultiArity` are not.
 
 Sampling is exact, as claimed.
 

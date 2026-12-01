@@ -254,6 +254,18 @@ impl GrindingChallenger for Blake3Challenger {
             return Val::ZERO;
         }
         let order = Val::ORDER_U64;
+        #[cfg(feature = "cuda")]
+        if bits >= 16
+            && let Some(i) =
+                crate::cuda::try_blake3_grind(self.domain, &self.input_buffer, bits, order)
+        {
+            let witness = Val::from_u64(i);
+            assert!(
+                self.check_witness(bits, witness),
+                "CUDA grind witness fails its own check"
+            );
+            return witness;
+        }
         let mask = (1u64 << bits) - 1;
         // Hash the buffered transcript prefix once; every candidate witness
         // only clones this incremental BLAKE3 state and appends its 8 bytes.
@@ -1276,6 +1288,7 @@ where
     let mut tier2_count = 0usize;
     let mut tier3_count = 0usize;
     let mut trace_build_s = 0.0f64;
+    let mut pending_resident = crate::cuda::PendingResidentLdeBatch::new();
 
     for input in inputs.iter() {
         let trace_started = std::time::Instant::now();
@@ -1353,7 +1366,18 @@ where
         let projected_resident = resident_bytes.saturating_add(lde_bytes);
 
         let mut keep_resident = can_use_cuda && projected_resident <= keep_budget;
+        let mut free_bytes = 0usize;
         if keep_resident {
+            if !pending_resident.is_empty()
+                && !pending_resident.can_defer(
+                    trace_bytes,
+                    lde_bytes,
+                    crate::cuda::device_memory_info(device_id).0,
+                    reserve,
+                )
+            {
+                pending_resident.flush_into(dft, log_blowup, &mut resident);
+            }
             let plan = dft.lde_plan(stage_2_base.height(), width, log_blowup, Val::GENERATOR);
             let needed = lde_bytes
                 .saturating_add(trace_bytes)
@@ -1362,50 +1386,70 @@ where
                 .saturating_add(lde_height.saturating_mul(96))
                 .saturating_add(reserve);
             mmcs.ensure_device_headroom(input.stage_1.0, needed, None, "lookup");
-            if needed > crate::cuda::device_memory_info(device_id).0 {
+            free_bytes = crate::cuda::device_memory_info(device_id).0;
+            if needed > free_bytes {
                 keep_resident = false;
             }
         }
 
         if keep_resident {
-            let lde = dft.coset_lde_batch_resident(&stage_2_base, log_blowup, Val::GENERATOR);
-            // SAFETY: `coset_lde_batch_resident` completed synchronously.
-            unsafe { lde.release_trace() };
-            resident_bytes = projected_resident;
-            resident.push(Some(lde));
+            if pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve) {
+                let slot = resident.len();
+                pending_resident.push(slot, Val::GENERATOR, stage_2_base, trace_bytes, lde_bytes);
+                resident_bytes = projected_resident;
+                resident.push(None);
+            } else {
+                let lde = dft.coset_lde_batch_resident(&stage_2_base, log_blowup, Val::GENERATOR);
+                // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                unsafe { lde.release_trace() };
+                resident_bytes = projected_resident;
+                resident.push(Some(lde));
+            }
             host_matrices.push(None);
             spilled.push(None);
             prehashed.push(None);
             tier1_count += 1;
-        } else if crate::cuda::host_spill_headroom(device_id, lde_bytes) {
-            let plan_hint = lde_bytes
-                .min(total_device_bytes / 2)
-                .saturating_add(reserve);
-            mmcs.ensure_device_headroom(input.stage_1.0, plan_hint, None, "lookup");
-            let leaf_spec = is_unique.then_some((leaf_domain, None));
-            let (host_mat, digests) =
-                dft.coset_lde_to_host(&stage_2_base, log_blowup, Val::GENERATOR, leaf_spec);
-            resident.push(None);
-            host_matrices.push(Some(host_mat));
-            spilled.push(None);
-            prehashed.push(digests);
-            tier2_count += 1;
         } else {
-            let plan_hint = lde_bytes
-                .min(total_device_bytes / 2)
-                .saturating_add(reserve);
-            mmcs.ensure_device_headroom(input.stage_1.0, plan_hint, None, "lookup");
-            let writer = pack.get_or_insert_with(|| SpillPackWriter::create(spill_dir));
-            let leaf_spec = is_unique.then_some((leaf_domain, None));
-            let (sp, digests) =
-                dft.coset_lde_spilled(&stage_2_base, log_blowup, Val::GENERATOR, writer, leaf_spec);
-            resident.push(None);
-            host_matrices.push(None);
-            spilled.push(Some(sp));
-            prehashed.push(digests);
-            tier3_count += 1;
+            if !pending_resident.is_empty() {
+                pending_resident.flush_into(dft, log_blowup, &mut resident);
+            }
+            if crate::cuda::host_spill_headroom(device_id, lde_bytes) {
+                let plan_hint = lde_bytes
+                    .min(total_device_bytes / 2)
+                    .saturating_add(reserve);
+                mmcs.ensure_device_headroom(input.stage_1.0, plan_hint, None, "lookup");
+                let leaf_spec = is_unique.then_some((leaf_domain, None));
+                let (host_mat, digests) =
+                    dft.coset_lde_to_host(&stage_2_base, log_blowup, Val::GENERATOR, leaf_spec);
+                resident.push(None);
+                host_matrices.push(Some(host_mat));
+                spilled.push(None);
+                prehashed.push(digests);
+                tier2_count += 1;
+            } else {
+                let plan_hint = lde_bytes
+                    .min(total_device_bytes / 2)
+                    .saturating_add(reserve);
+                mmcs.ensure_device_headroom(input.stage_1.0, plan_hint, None, "lookup");
+                let writer = pack.get_or_insert_with(|| SpillPackWriter::create(spill_dir));
+                let leaf_spec = is_unique.then_some((leaf_domain, None));
+                let (sp, digests) = dft.coset_lde_spilled(
+                    &stage_2_base,
+                    log_blowup,
+                    Val::GENERATOR,
+                    writer,
+                    leaf_spec,
+                );
+                resident.push(None);
+                host_matrices.push(None);
+                spilled.push(Some(sp));
+                prehashed.push(digests);
+                tier3_count += 1;
+            }
         }
     }
+
+    pending_resident.flush_into(dft, log_blowup, &mut resident);
 
     if let Some(first) = inputs.first() {
         first.stage_1.0.release_original_traces();
@@ -2615,6 +2659,23 @@ impl CudaPcsDft<Val> for CudaDft {
         shift: Val,
     ) -> crate::cuda::CudaLde {
         self.coset_lde_batch_resident(matrix, added_bits, shift)
+    }
+
+    fn coset_lde_batch_resident_many(
+        &self,
+        matrices: &[&RowMajorMatrix<Val>],
+        added_bits: usize,
+        shift: Val,
+        release_traces: bool,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<crate::cuda::CudaLde> {
+        self.coset_lde_batch_resident_many(
+            matrices,
+            added_bits,
+            shift,
+            release_traces,
+            max_batch_temp_bytes,
+        )
     }
 
     fn try_coset_lde_batch_host(
@@ -4603,6 +4664,7 @@ where
         let mut resident_bytes = 0usize;
         let log_blowup = self.log_blowup;
         let stage_1_ref = inputs.first().map(|i| i.stage_1.0);
+        let mut pending_resident = crate::cuda::PendingResidentLdeBatch::new();
 
         let mut push_blinded_mat = |mat: &RowMajorMatrix<Val>| {
             let blinded = interleave_random_rows(mat);
@@ -4620,7 +4682,18 @@ where
             let projected_resident = resident_bytes.saturating_add(lde_bytes);
 
             let mut keep_resident = can_use_cuda && projected_resident <= keep_budget;
+            let mut free_bytes = 0usize;
             if keep_resident {
+                if !pending_resident.is_empty()
+                    && !pending_resident.can_defer(
+                        trace_bytes,
+                        lde_bytes,
+                        crate::cuda::device_memory_info(device_id).0,
+                        reserve,
+                    )
+                {
+                    pending_resident.flush_into(cuda_dft, log_blowup, &mut resident);
+                }
                 let plan = cuda_dft.lde_plan(h, w, log_blowup, Val::GENERATOR);
                 let needed = lde_bytes
                     .saturating_add(trace_bytes)
@@ -4631,69 +4704,83 @@ where
                 if let Some(s1) = stage_1_ref {
                     mmcs.ensure_device_headroom_batch(&[s1], needed, "lookup");
                 }
-                if needed > crate::cuda::device_memory_info(device_id).0 {
+                free_bytes = crate::cuda::device_memory_info(device_id).0;
+                if needed > free_bytes {
                     keep_resident = false;
                 }
             }
 
             if keep_resident {
-                let lde = cuda_dft.coset_lde_batch_resident(&blinded, log_blowup, Val::GENERATOR);
-                // SAFETY: `coset_lde_batch_resident` completed synchronously.
-                unsafe { lde.release_trace() };
-                resident_bytes = projected_resident;
-                resident.push(Some(lde));
+                if pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve) {
+                    let slot = resident.len();
+                    pending_resident.push(slot, Val::GENERATOR, blinded, trace_bytes, lde_bytes);
+                    resident_bytes = projected_resident;
+                    resident.push(None);
+                } else {
+                    let lde =
+                        cuda_dft.coset_lde_batch_resident(&blinded, log_blowup, Val::GENERATOR);
+                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    unsafe { lde.release_trace() };
+                    resident_bytes = projected_resident;
+                    resident.push(Some(lde));
+                }
                 host_matrices.push(None);
                 spilled.push(None);
                 prehashed.push(None);
-            } else if crate::cuda::host_spill_headroom(device_id, lde_bytes) {
-                if let Some(s1) = stage_1_ref {
-                    let hint = lde_bytes
-                        .min(total_device_bytes / 2)
-                        .saturating_add(reserve);
-                    mmcs.ensure_device_headroom_batch(&[s1], hint, "lookup");
-                }
-                let leaf_spec = is_unique.then_some((leaf_domain, Some(&salt_seed)));
-                let (host_mat, digests) =
-                    cuda_dft.coset_lde_to_host(&blinded, log_blowup, Val::GENERATOR, leaf_spec);
-                resident.push(None);
-                host_matrices.push(Some(host_mat));
-                spilled.push(None);
-                prehashed.push(digests);
-            } else if let Some(dir) = spill_dir {
-                if let Some(s1) = stage_1_ref {
-                    let hint = lde_bytes
-                        .min(total_device_bytes / 2)
-                        .saturating_add(reserve);
-                    mmcs.ensure_device_headroom_batch(&[s1], hint, "lookup");
-                }
-                let writer = pack.get_or_insert_with(|| SpillPackWriter::create(dir));
-                let leaf_spec = is_unique.then_some((leaf_domain, Some(&salt_seed)));
-                let (sp, digests) = cuda_dft.coset_lde_spilled(
-                    &blinded,
-                    log_blowup,
-                    Val::GENERATOR,
-                    writer,
-                    leaf_spec,
-                );
-                resident.push(None);
-                host_matrices.push(None);
-                spilled.push(Some(sp));
-                prehashed.push(digests);
             } else {
-                use p3_dft::TwoAdicSubgroupDft as _;
-                use p3_matrix::bitrev::BitReversibleMatrix as _;
-                let cpu = Dft::default();
-                let mut lde = cpu
-                    .coset_lde_batch(blinded, log_blowup, Val::GENERATOR)
-                    .bit_reverse_rows()
-                    .to_row_major_matrix();
-                lde.values.par_iter_mut().for_each(|v| {
-                    *v = Val::from_u64(v.as_canonical_u64());
-                });
-                resident.push(None);
-                host_matrices.push(Some(lde));
-                spilled.push(None);
-                prehashed.push(None);
+                if !pending_resident.is_empty() {
+                    pending_resident.flush_into(cuda_dft, log_blowup, &mut resident);
+                }
+                if crate::cuda::host_spill_headroom(device_id, lde_bytes) {
+                    if let Some(s1) = stage_1_ref {
+                        let hint = lde_bytes
+                            .min(total_device_bytes / 2)
+                            .saturating_add(reserve);
+                        mmcs.ensure_device_headroom_batch(&[s1], hint, "lookup");
+                    }
+                    let leaf_spec = is_unique.then_some((leaf_domain, Some(&salt_seed)));
+                    let (host_mat, digests) =
+                        cuda_dft.coset_lde_to_host(&blinded, log_blowup, Val::GENERATOR, leaf_spec);
+                    resident.push(None);
+                    host_matrices.push(Some(host_mat));
+                    spilled.push(None);
+                    prehashed.push(digests);
+                } else if let Some(dir) = spill_dir {
+                    if let Some(s1) = stage_1_ref {
+                        let hint = lde_bytes
+                            .min(total_device_bytes / 2)
+                            .saturating_add(reserve);
+                        mmcs.ensure_device_headroom_batch(&[s1], hint, "lookup");
+                    }
+                    let writer = pack.get_or_insert_with(|| SpillPackWriter::create(dir));
+                    let leaf_spec = is_unique.then_some((leaf_domain, Some(&salt_seed)));
+                    let (sp, digests) = cuda_dft.coset_lde_spilled(
+                        &blinded,
+                        log_blowup,
+                        Val::GENERATOR,
+                        writer,
+                        leaf_spec,
+                    );
+                    resident.push(None);
+                    host_matrices.push(None);
+                    spilled.push(Some(sp));
+                    prehashed.push(digests);
+                } else {
+                    use p3_dft::TwoAdicSubgroupDft as _;
+                    use p3_matrix::bitrev::BitReversibleMatrix as _;
+                    let cpu = Dft::default();
+                    let mut lde = cpu
+                        .coset_lde_batch(blinded, log_blowup, Val::GENERATOR)
+                        .bit_reverse_rows()
+                        .to_row_major_matrix();
+                    lde.values.par_iter_mut().for_each(|v| {
+                        *v = Val::from_u64(v.as_canonical_u64());
+                    });
+                    resident.push(None);
+                    host_matrices.push(Some(lde));
+                    spilled.push(None);
+                    prehashed.push(None);
+                }
             }
         };
 
@@ -4790,6 +4877,7 @@ where
             let mask_mat = RowMajorMatrix::new(mask_values, mask_cols);
             push_blinded_mat(&mask_mat);
         }
+        pending_resident.flush_into(cuda_dft, log_blowup, &mut resident);
 
         if let Some(first) = inputs.first() {
             first.stage_1.0.release_original_traces();

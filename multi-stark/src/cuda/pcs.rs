@@ -190,6 +190,29 @@ pub trait CudaPcsDft<T: TwoAdicField>: TwoAdicSubgroupDft<T> + Send + Sync + 'st
         shift: T,
     ) -> CudaLde;
 
+    /// Computes resident bit-reversed coset LDEs for a same-height batch of
+    /// host matrices sharing `(added_bits, shift)`.
+    fn coset_lde_batch_resident_many(
+        &self,
+        matrices: &[&RowMajorMatrix<T>],
+        added_bits: usize,
+        shift: T,
+        release_traces: bool,
+        _max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        matrices
+            .iter()
+            .map(|matrix| {
+                let lde = self.coset_lde_batch_resident(matrix, added_bits, shift);
+                if release_traces {
+                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    unsafe { lde.release_trace() };
+                }
+                lde
+            })
+            .collect()
+    }
+
     /// Computes canonical, bit-reversed host storage on an auxiliary device.
     /// Returns `None` when no reserved device admits the complete transform;
     /// failures after device admission propagate instead of retrying on CPU.
@@ -232,6 +255,61 @@ struct CudaFriRound {
     codeword: CudaLde,
     tree: CudaMixedMerkleTree,
     arity: usize,
+}
+
+pub(super) fn batch_resident_ldes_by_shape<Val, Dft>(
+    dft: &Dft,
+    evaluations: &[(TwoAdicMultiplicativeCoset<Val>, RowMajorMatrix<Val>)],
+    log_blowup: usize,
+    release_traces: bool,
+    max_batch_temp_bytes: usize,
+    parallel_waves: Option<usize>,
+) -> Vec<CudaLde>
+where
+    Val: TwoAdicField + PrimeField64,
+    Dft: CudaPcsDft<Val>,
+{
+    let mut grouped: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    for (index, (domain, evals)) in evaluations.iter().enumerate() {
+        let shift = Val::GENERATOR / domain.shift();
+        grouped
+            .entry((evals.height(), shift.as_canonical_u64()))
+            .or_insert_with(|| (shift, Vec::new()))
+            .1
+            .push(index);
+    }
+    let groups: Vec<(Val, Vec<usize>)> = grouped.into_values().collect();
+    let wave_size = parallel_waves.filter(|&w| w > 1 && groups.len() > 1);
+    let per_group_cap = wave_size.map_or(max_batch_temp_bytes, |w| {
+        (max_batch_temp_bytes / w).max(1)
+    });
+    let run_group = |(shift, indices): &(Val, Vec<usize>)| {
+        let mats: Vec<&RowMajorMatrix<Val>> = indices.iter().map(|&idx| &evaluations[idx].1).collect();
+        let ldes = dft.coset_lde_batch_resident_many(
+            &mats,
+            log_blowup,
+            *shift,
+            release_traces,
+            per_group_cap,
+        );
+        indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+    };
+    let placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = wave_size {
+        super::bounded_parallel_map(&groups, w, run_group)
+    } else {
+        groups.iter().map(run_group).collect()
+    };
+    let mut slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
+    for group in placed {
+        for (index, lde) in group {
+            slots[index] = Some(lde);
+        }
+    }
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every matrix produced an LDE"))
+        .collect()
 }
 
 fn select_gpu_items(
@@ -786,6 +864,7 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
         let mut tier1_count = 0usize;
         let mut tier2_count = 0usize;
         let mut tier3_count = 0usize;
+        let mut pending_resident = super::PendingResidentLdeBatch::new();
 
         for (domain, evals, retain_1x) in evaluations {
             assert_eq!(domain.size(), evals.height());
@@ -836,7 +915,15 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             let projected_resident = resident_bytes.saturating_add(lde_bytes);
 
             let mut keep_resident = can_use_cuda && projected_resident <= keep_budget;
+            let mut free_bytes = 0usize;
             if keep_resident {
+                free_bytes = super::device_memory_info(device_id).0;
+                if !pending_resident.is_empty()
+                    && !pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve)
+                {
+                    pending_resident.flush_into(&self.dft, log_blowup, &mut resident);
+                    free_bytes = super::device_memory_info(device_id).0;
+                }
                 let plan = self.dft.lde_plan(height, width, log_blowup, shift);
                 let needed = lde_bytes
                     .saturating_add(trace_bytes)
@@ -844,44 +931,57 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
                     .saturating_add(plan.constant_bytes())
                     .saturating_add(lde_height.saturating_mul(96))
                     .saturating_add(reserve);
-                if needed > super::device_memory_info(device_id).0 {
+                if needed > free_bytes {
                     keep_resident = false;
                 }
             }
 
             if keep_resident {
-                let lde = self.dft.coset_lde_batch_resident(&evals, log_blowup, shift);
-                // SAFETY: `coset_lde_batch_resident` completed synchronously.
-                unsafe { lde.release_trace() };
-                resident_bytes = projected_resident;
-                resident.push(Some(lde));
+                if pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve) {
+                    pending_resident.push(idx, shift, evals, trace_bytes, lde_bytes);
+                    resident_bytes = projected_resident;
+                    resident.push(None);
+                } else {
+                    let lde = self.dft.coset_lde_batch_resident(&evals, log_blowup, shift);
+                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    unsafe { lde.release_trace() };
+                    resident_bytes = projected_resident;
+                    resident.push(Some(lde));
+                }
                 host_matrices.push(None);
                 spilled.push(None);
                 prehashed.push(None);
                 tier1_count += 1;
-            } else if super::host_spill_headroom(device_id, lde_bytes) {
-                let leaf_spec = is_unique_so_far.then_some((leaf_domain, None));
-                let (host_mat, digests) = self
-                    .dft
-                    .coset_lde_to_host(&evals, log_blowup, shift, leaf_spec);
-                resident.push(None);
-                host_matrices.push(Some(host_mat));
-                spilled.push(None);
-                prehashed.push(digests);
-                tier2_count += 1;
             } else {
-                let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(dir));
-                let leaf_spec = is_unique_so_far.then_some((leaf_domain, None));
-                let (sp, digests) = self
-                    .dft
-                    .coset_lde_spilled(&evals, log_blowup, shift, writer, leaf_spec);
-                resident.push(None);
-                host_matrices.push(None);
-                spilled.push(Some(sp));
-                prehashed.push(digests);
-                tier3_count += 1;
+                if !pending_resident.is_empty() {
+                    pending_resident.flush_into(&self.dft, log_blowup, &mut resident);
+                }
+                if super::host_spill_headroom(device_id, lde_bytes) {
+                    let leaf_spec = is_unique_so_far.then_some((leaf_domain, None));
+                    let (host_mat, digests) = self
+                        .dft
+                        .coset_lde_to_host(&evals, log_blowup, shift, leaf_spec);
+                    resident.push(None);
+                    host_matrices.push(Some(host_mat));
+                    spilled.push(None);
+                    prehashed.push(digests);
+                    tier2_count += 1;
+                } else {
+                    let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(dir));
+                    let leaf_spec = is_unique_so_far.then_some((leaf_domain, None));
+                    let (sp, digests) = self
+                        .dft
+                        .coset_lde_spilled(&evals, log_blowup, shift, writer, leaf_spec);
+                    resident.push(None);
+                    host_matrices.push(None);
+                    spilled.push(Some(sp));
+                    prehashed.push(digests);
+                    tier3_count += 1;
+                }
             }
         }
+
+        pending_resident.flush_into(&self.dft, log_blowup, &mut resident);
 
         if resident.is_empty() {
             return None;
@@ -976,16 +1076,19 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             .saturating_add(min_free)
             <= initial_free
         {
-            let ldes: Vec<CudaLde> = evaluations
-                .iter()
-                .map(|(domain, evals)| {
-                    let shift = Goldilocks::GENERATOR / domain.shift();
-                    let lde = self.dft.coset_lde_batch_resident(evals, log_blowup, shift);
-                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
-                    unsafe { lde.release_trace() };
-                    lde
-                })
-                .collect();
+            let batch_temp_cap = initial_free
+                .saturating_sub(lde_bytes)
+                .saturating_sub(max_lde_height.saturating_mul(96))
+                .saturating_sub(min_free)
+                .min(64usize << 20);
+            let ldes = batch_resident_ldes_by_shape(
+                &self.dft,
+                &evaluations,
+                log_blowup,
+                true,
+                batch_temp_cap,
+                None,
+            );
             return self.mmcs.commit_cuda_spillable(ldes);
         }
         let ldes: Vec<RowMajorMatrix<Goldilocks>> = host_coset_lde_jobs(
@@ -1573,39 +1676,35 @@ where
                 );
             }
         }
-        // Each Rayon worker uses its own per-thread CUDA stream. A bounded
-        // admission window keeps pageable upload staging within the driver's
-        // reliable concurrency range while retaining substantial overlap.
+        let workspace_budget = if release_traces_during_construction {
+            initial_free
+                .saturating_sub(lde_bytes)
+                .saturating_sub(minimum_free)
+        } else {
+            initial_free
+                .saturating_sub(source_bytes)
+                .saturating_sub(lde_bytes)
+                .saturating_sub(minimum_free)
+        };
         let wave_size = if release_traces_during_construction {
             1
         } else {
-            let workspace_budget = initial_free
-                .saturating_sub(source_bytes)
-                .saturating_sub(lde_bytes)
-                .saturating_sub(minimum_free);
             (workspace_budget / max_transform_workspace.max(1)).clamp(1, super::MAX_CONCURRENT_LDES)
         };
-        let transform =
-            |(domain, evals): &(TwoAdicMultiplicativeCoset<Val>, RowMajorMatrix<Val>)| {
-                assert_eq!(domain.size(), evals.height());
-                let shift = Val::GENERATOR / domain.shift();
-                let lde = dft.coset_lde_batch_resident(evals, log_blowup, shift);
-                if release_traces_during_construction {
-                    // SAFETY: the LDE has completed synchronously. The host
-                    // matrix remains owned below and is retained for every
-                    // later consumer of the original trace.
-                    unsafe { lde.release_trace() };
-                }
-                lde
-            };
-        // Ix's inner proof contains hundreds of tiny matrices. Entering
-        // CUDA concurrently for that low-volume batch costs more than it
-        // saves and can exhaust driver-side pageable-copy workers.
-        let ldes: Vec<_> = if source_cells < 10_000_000 {
-            evaluations.iter().map(transform).collect()
-        } else {
-            super::bounded_parallel_map(&evaluations, wave_size, transform)
-        };
+        for (domain, evals) in &evaluations {
+            assert_eq!(domain.size(), evals.height());
+        }
+        // Group same-(height, shift) matrices into batched GPU NTT/LDE calls,
+        // avoiding hundreds of serial per-matrix launches and sync barriers.
+        let parallel_waves = (source_cells >= 10_000_000).then_some(wave_size);
+        let ldes = batch_resident_ldes_by_shape(
+            dft,
+            &evaluations,
+            log_blowup,
+            release_traces_during_construction,
+            workspace_budget.min(64usize << 20),
+            parallel_waves,
+        );
         // Preserve enough device headroom for lookup, quotient, and FRI
         // allocations. Spill the largest retained traces first, deriving the
         // policy from this device rather than a 96-GiB development machine.

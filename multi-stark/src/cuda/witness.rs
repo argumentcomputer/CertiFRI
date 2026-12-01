@@ -4,8 +4,8 @@ use std::sync::{OnceLock, atomic::AtomicBool};
 
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
-use p3_field::{ExtensionField, Field, coset::TwoAdicMultiplicativeCoset};
-use p3_matrix::{Dimensions, dense::RowMajorMatrix};
+use p3_field::{ExtensionField, Field, PrimeField64, coset::TwoAdicMultiplicativeCoset};
+use p3_matrix::{Dimensions, Matrix, dense::RowMajorMatrix};
 use p3_symmetric::MerkleCap;
 
 use super::mmcs::{CudaMmcs, CudaMmcsData};
@@ -299,17 +299,85 @@ fn construct_resident<EF: ExtensionField<Val>>(
             Val::GENERATOR / domain.shift(),
         );
     }
-    // Small batches of many tiny matrices lose more to concurrent CUDA entry
-    // than they gain from overlap.
     let parallel = source_bytes >= 10_000_000 * size_of::<Val>();
-    let transform = |(domain, source): &(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)| {
-        lde_of(pcs, domain, source)
+    let (pre_free, _) = device_memory_info(device);
+    let pre_min_free = super::minimum_free_bytes();
+    let lde_bytes_total = source_bytes
+        .checked_shl(u32::try_from(blowup).expect("LDE blowup exceeds u32"))
+        .unwrap_or(usize::MAX);
+    let batch_temp_cap = pre_free
+        .saturating_sub(source_bytes)
+        .saturating_sub(lde_bytes_total)
+        .saturating_sub(pre_min_free)
+        .min(64usize << 20);
+
+    let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    let mut generated_indices = Vec::new();
+    for (index, (domain, source)) in evaluations.iter().enumerate() {
+        match source {
+            TraceSource::Host(matrix) => {
+                let shift = Val::GENERATOR / domain.shift();
+                host_groups
+                    .entry((matrix.height(), shift.as_canonical_u64()))
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
+            }
+            TraceSource::Generated(_) => generated_indices.push(index),
+        }
+    }
+
+    let mut lde_slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
+    let host_group_list: Vec<(Val, Vec<usize>)> = host_groups.into_values().collect();
+    let host_waves = (parallel && wave_size > 1 && host_group_list.len() > 1).then_some(wave_size);
+    let per_group_cap = host_waves.map_or(batch_temp_cap, |w| (batch_temp_cap / w).max(1));
+    let run_host_group = |(shift, indices): &(Val, Vec<usize>)| {
+        let mats: Vec<&RowMajorMatrix<Val>> = indices
+            .iter()
+            .map(|&idx| match &evaluations[idx].1 {
+                TraceSource::Host(m) => m,
+                TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
+            })
+            .collect();
+        let ldes = pcs.dft.coset_lde_batch_resident_many(
+            &mats,
+            blowup,
+            *shift,
+            false,
+            per_group_cap,
+        );
+        indices.iter().copied().zip(ldes).collect::<Vec<_>>()
     };
-    let ldes = if parallel {
-        super::bounded_parallel_map(&evaluations, wave_size, transform)
+    let host_placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = host_waves {
+        super::bounded_parallel_map(&host_group_list, w, run_host_group)
     } else {
-        evaluations.iter().map(transform).collect()
+        host_group_list.iter().map(run_host_group).collect()
     };
+    for group in host_placed {
+        for (index, lde) in group {
+            lde_slots[index] = Some(lde);
+        }
+    }
+
+    if !generated_indices.is_empty() {
+        let run_gen = |&index: &usize| {
+            let (domain, source) = &evaluations[index];
+            (index, lde_of(pcs, domain, source))
+        };
+        let gen_placed: Vec<(usize, CudaLde)> = if parallel && wave_size > 1 {
+            super::bounded_parallel_map(&generated_indices, wave_size, run_gen)
+        } else {
+            generated_indices.iter().map(run_gen).collect()
+        };
+        for (index, lde) in gen_placed {
+            lde_slots[index] = Some(lde);
+        }
+    }
+    let ldes: Vec<CudaLde> = lde_slots
+        .into_iter()
+        .map(|slot| slot.expect("every witness evaluation produced an LDE"))
+        .collect();
     let (free_bytes, _) = device_memory_info(device);
     let minimum_free = super::minimum_free_bytes();
     let proactive_spill = source_bytes >= total_bytes / 12;

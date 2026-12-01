@@ -1262,8 +1262,8 @@ fn check_quotient_ext3(
             .bit_reverse_rows()
             .to_row_major_matrix();
         for host_mask in [0usize, 1, 2, 4, 7] {
-            let source = |index| {
-                if host_mask & (1 << index) == 0 {
+            let source = |index: usize| {
+                if host_mask & (1usize << index) == 0 {
                     mmcs::CudaMatrixSource::Resident(&resident[index])
                 } else {
                     mmcs::CudaMatrixSource::Host(&matrices[index])

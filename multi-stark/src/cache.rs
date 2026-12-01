@@ -1687,6 +1687,40 @@ fn entry_to_spilled_matrix(
 }
 
 #[cfg(not(feature = "cuda"))]
+fn collect_missing_orig_heights<T>(
+    retained: &[Option<T>],
+    count: usize,
+    expected_orig_heights: &[Option<usize>],
+) -> Vec<(usize, usize)> {
+    let mut missing = Vec::new();
+    for idx in 0..count {
+        if retained.get(idx).and_then(Option::as_ref).is_none()
+            && let Some(Some(height)) = expected_orig_heights.get(idx)
+        {
+            missing.push((idx, *height));
+        }
+    }
+    missing
+}
+
+#[cfg(not(feature = "cuda"))]
+fn materialize_fallback_origs<SC: CacheableProofConfig>(
+    config: &SC,
+    data: &PcsData<SC>,
+    count: usize,
+    missing: &[(usize, usize)],
+) -> io::Result<Vec<Option<RowMajorMatrix<Val>>>> {
+    let mut fallbacks = vec![None; count];
+    for &(idx, height) in missing {
+        let mat = config
+            .committed_trace(data, idx, height)
+            .ok_or_else(|| invalid_data("backend could not materialize 1x trace"))?;
+        fallbacks[idx] = Some(mat);
+    }
+    Ok(fallbacks)
+}
+
+#[cfg(not(feature = "cuda"))]
 fn persist_cpu_spillable<SC: CacheableProofConfig>(
     config: &SC,
     data: &crate::p3_adapter::spill::SpillableMmcsData<RowMajorMatrix<Val>>,
@@ -1696,6 +1730,28 @@ fn persist_cpu_spillable<SC: CacheableProofConfig>(
 where
     SC::Pcs: Pcs<ProverData = crate::p3_adapter::spill::SpillableMmcsData<RowMajorMatrix<Val>>>,
 {
+    let (count, missing_origs) = data.with_cache_snapshot(|snapshot| match snapshot {
+        SpillableCacheSnapshot::InMemory {
+            leaves,
+            retained_traces,
+            ..
+        } => (
+            leaves.len(),
+            collect_missing_orig_heights(retained_traces, leaves.len(), expected_orig_heights),
+        ),
+        SpillableCacheSnapshot::Spilled {
+            matrices,
+            original_traces,
+            ..
+        } => (
+            matrices.len(),
+            collect_missing_orig_heights(original_traces, matrices.len(), expected_orig_heights),
+        ),
+    });
+    // Materialize any missing 1x traces outside `with_cache_snapshot` so
+    // `committed_trace` never re-locks `SpillableMmcsData` on the same thread.
+    let fallback_origs = materialize_fallback_origs(config, data, count, &missing_origs)?;
+
     data.with_cache_snapshot(|snapshot| {
         let mut scratch = Vec::new();
         let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
@@ -1710,12 +1766,10 @@ where
                 for mat in leaves {
                     lde_entries.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
                 }
-                let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_host_or_cfg(
-                    config,
-                    data,
+                let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_host(
                     leaves.len(),
                     retained_traces,
-                    expected_orig_heights,
+                    &fallback_origs,
                     &paths.orig,
                     &mut scratch,
                 )?;
@@ -1737,16 +1791,13 @@ where
                 for sp in matrices {
                     lde_entries.push(write_spilled_matrix(&mut lde_writer, sp, &mut scratch)?);
                 }
-                let (orig_entries, orig_len, orig_hash, orig_sample) =
-                    write_orig_from_spilled_or_cfg(
-                        config,
-                        data,
-                        matrices.len(),
-                        original_traces,
-                        expected_orig_heights,
-                        &paths.orig,
-                        &mut scratch,
-                    )?;
+                let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_spilled(
+                    matrices.len(),
+                    original_traces,
+                    &fallback_origs,
+                    &paths.orig,
+                    &mut scratch,
+                )?;
                 (
                     lde_entries,
                     digests,
@@ -1796,6 +1847,28 @@ where
     SC::Pcs:
         Pcs<ProverData = crate::p3_adapter::spill_zk::HidingSpillableMmcsData<RowMajorMatrix<Val>>>,
 {
+    let (count, missing_origs) = data.with_cache_snapshot(|snapshot| match snapshot {
+        HidingSpillableCacheSnapshot::InMemory {
+            leaves,
+            retained_traces,
+            ..
+        } => (
+            leaves.len(),
+            collect_missing_orig_heights(retained_traces, leaves.len(), expected_orig_heights),
+        ),
+        HidingSpillableCacheSnapshot::Spilled {
+            matrices,
+            original_traces,
+            ..
+        } => (
+            matrices.len(),
+            collect_missing_orig_heights(original_traces, matrices.len(), expected_orig_heights),
+        ),
+    });
+    // Materialize any missing 1x traces outside `with_cache_snapshot` so
+    // `committed_trace` never re-locks `HidingSpillableMmcsData` on the same thread.
+    let fallback_origs = materialize_fallback_origs(config, data, count, &missing_origs)?;
+
     data.with_cache_snapshot(|snapshot| {
         let mut scratch = Vec::new();
         let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
@@ -1811,16 +1884,13 @@ where
                     for mat in leaves {
                         lde_entries.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
                     }
-                    let (orig_entries, orig_len, orig_hash, orig_sample) =
-                        write_orig_from_host_or_cfg(
-                            config,
-                            data,
-                            leaves.len(),
-                            retained_traces,
-                            expected_orig_heights,
-                            &paths.orig,
-                            &mut scratch,
-                        )?;
+                    let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_host(
+                        leaves.len(),
+                        retained_traces,
+                        &fallback_origs,
+                        &paths.orig,
+                        &mut scratch,
+                    )?;
                     (
                         lde_entries,
                         digests,
@@ -1841,16 +1911,13 @@ where
                     for sp in matrices {
                         lde_entries.push(write_spilled_matrix(&mut lde_writer, sp, &mut scratch)?);
                     }
-                    let (orig_entries, orig_len, orig_hash, orig_sample) =
-                        write_orig_from_spilled_or_cfg(
-                            config,
-                            data,
-                            matrices.len(),
-                            original_traces,
-                            expected_orig_heights,
-                            &paths.orig,
-                            &mut scratch,
-                        )?;
+                    let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_spilled(
+                        matrices.len(),
+                        original_traces,
+                        &fallback_origs,
+                        &paths.orig,
+                        &mut scratch,
+                    )?;
                     (
                         lde_entries,
                         digests,
@@ -1892,30 +1959,27 @@ where
 
 #[cfg(not(feature = "cuda"))]
 #[allow(clippy::type_complexity)]
-fn write_orig_from_host_or_cfg<SC: CacheableProofConfig>(
-    config: &SC,
-    data: &PcsData<SC>,
+fn write_orig_from_host(
     count: usize,
     retained_traces: &[Option<RowMajorMatrix<Val>>],
-    expected_orig_heights: &[Option<usize>],
+    fallback_origs: &[Option<RowMajorMatrix<Val>>],
     orig_path: &Path,
     scratch: &mut Vec<u8>,
 ) -> io::Result<(Vec<Option<CachedMatrixEntry>>, u64, [u8; 32], [u8; 32])> {
-    let any_needed = expected_orig_heights.iter().any(Option::is_some)
-        || retained_traces.iter().any(Option::is_some);
+    let any_needed = retained_traces.iter().any(Option::is_some)
+        || fallback_origs.iter().any(Option::is_some);
     if !any_needed {
         return Ok((vec![None; count], 0, [0u8; 32], [0u8; 32]));
     }
     let mut writer = StreamingHashWriter::create(orig_path, ORIG_HASH_DOMAIN)?;
     let mut entries = Vec::with_capacity(count);
     for idx in 0..count {
-        if let Some(Some(mat)) = retained_traces.get(idx) {
+        if let Some(mat) = retained_traces
+            .get(idx)
+            .and_then(Option::as_ref)
+            .or_else(|| fallback_origs.get(idx).and_then(Option::as_ref))
+        {
             entries.push(Some(write_host_matrix(&mut writer, mat, scratch)?));
-        } else if let Some(Some(height)) = expected_orig_heights.get(idx) {
-            let mat = config
-                .committed_trace(data, idx, *height)
-                .ok_or_else(|| invalid_data("backend could not materialize 1x trace"))?;
-            entries.push(Some(write_host_matrix(&mut writer, &mat, scratch)?));
         } else {
             entries.push(None);
         }
@@ -1931,17 +1995,15 @@ fn write_orig_from_host_or_cfg<SC: CacheableProofConfig>(
 
 #[cfg(not(feature = "cuda"))]
 #[allow(clippy::type_complexity)]
-fn write_orig_from_spilled_or_cfg<SC: CacheableProofConfig>(
-    config: &SC,
-    data: &PcsData<SC>,
+fn write_orig_from_spilled(
     count: usize,
     original_traces: &[Option<SpilledMatrix>],
-    expected_orig_heights: &[Option<usize>],
+    fallback_origs: &[Option<RowMajorMatrix<Val>>],
     orig_path: &Path,
     scratch: &mut Vec<u8>,
 ) -> io::Result<(Vec<Option<CachedMatrixEntry>>, u64, [u8; 32], [u8; 32])> {
-    let any_needed = expected_orig_heights.iter().any(Option::is_some)
-        || original_traces.iter().any(Option::is_some);
+    let any_needed = original_traces.iter().any(Option::is_some)
+        || fallback_origs.iter().any(Option::is_some);
     if !any_needed {
         return Ok((vec![None; count], 0, [0u8; 32], [0u8; 32]));
     }
@@ -1950,11 +2012,8 @@ fn write_orig_from_spilled_or_cfg<SC: CacheableProofConfig>(
     for idx in 0..count {
         if let Some(Some(sp)) = original_traces.get(idx) {
             entries.push(Some(write_spilled_matrix(&mut writer, sp, scratch)?));
-        } else if let Some(Some(height)) = expected_orig_heights.get(idx) {
-            let mat = config
-                .committed_trace(data, idx, *height)
-                .ok_or_else(|| invalid_data("backend could not materialize 1x trace"))?;
-            entries.push(Some(write_host_matrix(&mut writer, &mat, scratch)?));
+        } else if let Some(Some(mat)) = fallback_origs.get(idx) {
+            entries.push(Some(write_host_matrix(&mut writer, mat, scratch)?));
         } else {
             entries.push(None);
         }

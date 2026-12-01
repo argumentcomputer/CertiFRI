@@ -45,7 +45,11 @@ use bincode::config::{Configuration, Fixint, LittleEndian, standard};
 use bincode::serde::{decode_from_slice, encode_to_vec};
 #[cfg(feature = "cuda")]
 use p3_commit::Mmcs as _;
-use p3_field::{ExtensionField, PrimeField64, TwoAdicField};
+#[cfg(not(feature = "cuda"))]
+use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
+use p3_field::{ExtensionField, Field, PrimeField64, TwoAdicField};
+#[cfg(not(feature = "cuda"))]
+use p3_matrix::bitrev::BitReversibleMatrix;
 #[cfg(feature = "cuda")]
 use p3_matrix::Dimensions;
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
@@ -55,20 +59,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{PcsData, ProofConfig, ProtocolVersion, Val as ConfigVal};
 #[cfg(feature = "cuda")]
-use crate::cuda::CudaLde;
+use crate::cuda::hiding_mmcs::MAX_DEVICE_LEAF_ROW_BYTES_ZK;
 #[cfg(feature = "cuda")]
-use crate::cuda::mmcs::{CudaMatrixSource, CudaMmcsData, HybridMerkleTree};
+use crate::cuda::mmcs::{
+    CudaCommitMmcs, CudaMatrixSource, CudaMmcsData, HybridMerkleTree, MAX_DEVICE_LEAF_ROW_BYTES,
+};
+#[cfg(feature = "cuda")]
+use crate::cuda::pcs::CudaPcsDft as _;
+#[cfg(feature = "cuda")]
+use crate::cuda::{
+    CudaDft, CudaLde, CudaMixedMerkleTree, PendingResidentLdeBatch, device_memory_info,
+    host_spill_headroom, minimum_free_bytes, resident_keep_budget,
+};
+#[cfg(feature = "cuda")]
+use crate::p3_adapter::blake3_simd;
 use crate::p3_adapter::domain_blake3::Blake3Domain;
 use crate::p3_adapter::fri_batching::FriBatching;
 #[cfg(not(feature = "cuda"))]
 use crate::p3_adapter::spill::SpillableCacheSnapshot;
 #[cfg(feature = "cuda")]
-use crate::p3_adapter::spill::SpilledMerkleTree;
-use crate::p3_adapter::spill::{MerkleDigests, STREAM_BLOCK_BYTES, SpillFile, SpilledMatrix};
+use crate::p3_adapter::spill::build_merkle_digests_from_height_hashes;
+use crate::p3_adapter::spill::{
+    MerkleDigests, STREAM_BLOCK_BYTES, SpillFile, SpillPackWriter, SpilledMatrix,
+};
 #[cfg(not(feature = "cuda"))]
 use crate::p3_adapter::spill_zk::HidingSpillableCacheSnapshot;
-#[cfg(feature = "cuda")]
-use crate::p3_adapter::spill_zk::build_salted_merkle_digests_from_spilled;
 #[cfg(feature = "cuda")]
 use crate::p3_adapter::zk::preprocessed_salt_seed;
 use crate::system::{
@@ -87,9 +102,14 @@ use crate::types::{
 /// to a non-empty directory path.
 pub const PREPROC_CACHE_DIR_ENV: &str = "MULTI_STARK_PREPROC_CACHE_DIR";
 
+/// Optional environment variable configuring [`CacheMode`] for
+/// [`ProverKeyCache::from_env`] (`"full"` or `"compact"` / `"no-lde"` /
+/// `"compact-no-lde"`). Defaults to [`CacheMode::Full`].
+pub const PREPROC_CACHE_MODE_ENV: &str = "MULTI_STARK_PREPROC_CACHE_MODE";
+
 /// Current on-disk cache format version. Any incompatible change to the cache
 /// manifest or artifact encoding must increment this version.
-pub const CACHE_FORMAT_VERSION: u32 = 1;
+pub const CACHE_FORMAT_VERSION: u32 = 2;
 
 const CACHE_MAGIC: [u8; 8] = *b"MSTKPKC\0";
 const META_HEADER_LEN: usize = 8 + 4 + 32;
@@ -152,11 +172,52 @@ pub enum CacheOutcome {
     RebuiltAfterCorruption,
 }
 
+/// Persistence policy for preprocessed LDE matrices in [`ProverKeyCache`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum CacheMode {
+    /// Persist full bit-reversed LDE matrices (`.lde`), `1×` original traces
+    /// (`.orig`), Merkle digest trees (`.merkle`), and metadata (`.meta`).
+    /// Warm loads perform zero NTTs and zero Merkle hashing.
+    #[default]
+    Full,
+    /// Skip persisting the expanded `.lde` file (4×–32× larger than `.orig`)
+    /// and persist only `1×` original traces (`.orig`), Merkle digest trees
+    /// (`.merkle`), and metadata (`.meta`).
+    ///
+    /// On warm loads, LDEs are recomputed on the fly from the cached `1×`
+    /// `.orig` traces while skipping circuit compilation, preprocessed witness
+    /// generation, and the entire Merkle commit tree.
+    CompactNoLde,
+}
+
+impl CacheMode {
+    /// Parses a mode string (`"full"`, `"compact"`, `"no-lde"`,
+    /// `"compact-no-lde"`, case-insensitive).
+    pub fn from_env_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "full" => Some(Self::Full),
+            "compact" | "no-lde" | "no_lde" | "compact-no-lde" | "compact_no_lde" => {
+                Some(Self::CompactNoLde)
+            }
+            _ => None,
+        }
+    }
+
+    /// Reads [`PREPROC_CACHE_MODE_ENV`], defaulting to [`Self::Full`].
+    pub fn from_env() -> Self {
+        std::env::var(PREPROC_CACHE_MODE_ENV)
+            .ok()
+            .and_then(|v| Self::from_env_str(&v))
+            .unwrap_or_default()
+    }
+}
+
 /// Content-addressed disk cache for compiled [`System`]s and preprocessed
 /// [`ProverKey`]s.
 #[derive(Clone, Debug)]
 pub struct ProverKeyCache {
     cache_dir: PathBuf,
+    mode: CacheMode,
     verify_mode: CacheVerifyMode,
     full_verify_threshold_bytes: u64,
     in_memory_load_threshold_bytes: u64,
@@ -168,6 +229,7 @@ impl ProverKeyCache {
     pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
         Self {
             cache_dir: cache_dir.into(),
+            mode: CacheMode::Full,
             verify_mode: CacheVerifyMode::Auto,
             full_verify_threshold_bytes: DEFAULT_FULL_VERIFY_THRESHOLD_BYTES,
             in_memory_load_threshold_bytes: DEFAULT_IN_MEMORY_LOAD_THRESHOLD_BYTES,
@@ -175,14 +237,27 @@ impl ProverKeyCache {
     }
 
     /// Creates a cache from [`PREPROC_CACHE_DIR_ENV`] if the environment
-    /// variable is set to a non-empty path.
+    /// variable is set to a non-empty path, honoring [`PREPROC_CACHE_MODE_ENV`].
     pub fn from_env() -> Option<Self> {
         let val = std::env::var_os(PREPROC_CACHE_DIR_ENV);
-        Self::from_env_value(val.as_deref())
+        Self::from_env_value(val.as_deref()).map(|c| c.with_mode(CacheMode::from_env()))
     }
 
     fn from_env_value(val: Option<&OsStr>) -> Option<Self> {
         val.filter(|v| !v.is_empty()).map(Self::new)
+    }
+
+    /// Configures whether `.lde` matrices are persisted ([`CacheMode::Full`])
+    /// or recomputed on load from persisted `1×` `.orig` traces
+    /// ([`CacheMode::CompactNoLde`]).
+    pub const fn with_mode(mut self, mode: CacheMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Returns the configured [`CacheMode`].
+    pub const fn mode(&self) -> CacheMode {
+        self.mode
     }
 
     /// Configures how `.lde` and `.orig` files are integrity-checked on load.
@@ -373,6 +448,23 @@ impl ProverKeyCache {
             }
         }
 
+        let prewritten_orig = if self.mode == CacheMode::CompactNoLde {
+            match self.write_prewritten_orig(&cache_key, &preprocessed_mats) {
+                Ok(pre) => pre,
+                Err(err) => {
+                    tracing::warn!(
+                        cache_dir = %self.cache_dir.display(),
+                        key = %hex_encode(&cache_key),
+                        error = %err,
+                        "failed to pre-write 1x preprocessed traces for compact cache"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let (system, key) =
             System::finish_compiled(config, circuits, preprocessed_mats, retain_preprocessed);
         let expected_orig_heights: Vec<Option<usize>> = system
@@ -381,8 +473,9 @@ impl ProverKeyCache {
             .zip(&system.preprocessed_indices)
             .filter_map(|(c, idx)| {
                 idx.map(|_| {
-                    (!retain_preprocessed && c.graph.lookup_prefix_uses_preprocessed())
-                        .then_some(c.preprocessed_height)
+                    (self.mode == CacheMode::CompactNoLde
+                        || (!retain_preprocessed && c.graph.lookup_prefix_uses_preprocessed()))
+                    .then_some(c.preprocessed_height)
                 })
             })
             .collect();
@@ -393,6 +486,7 @@ impl ProverKeyCache {
             &cache_key,
             &config_fp,
             &expected_orig_heights,
+            prewritten_orig,
         ) {
             tracing::warn!(
                 cache_dir = %self.cache_dir.display(),
@@ -557,6 +651,23 @@ impl ProverKeyCache {
             preprocessed_mats.push(preprocessed);
         }
 
+        let prewritten_orig = if self.mode == CacheMode::CompactNoLde {
+            match self.write_prewritten_orig(&cache_key, &preprocessed_mats) {
+                Ok(pre) => pre,
+                Err(err) => {
+                    tracing::warn!(
+                        cache_dir = %self.cache_dir.display(),
+                        key = %hex_encode(&cache_key),
+                        error = %err,
+                        "failed to pre-write 1x preprocessed traces for compact cache"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let (system, key) =
             System::finish_compiled(config, circuits, preprocessed_mats, retain_preprocessed);
         let expected_orig_heights: Vec<Option<usize>> = system
@@ -565,8 +676,10 @@ impl ProverKeyCache {
             .zip(&system.preprocessed_indices)
             .filter_map(|(c, idx)| {
                 idx.map(|_| {
-                    (retain_preprocessed || c.graph.lookup_prefix_uses_preprocessed())
-                        .then_some(c.preprocessed_height)
+                    (self.mode == CacheMode::CompactNoLde
+                        || retain_preprocessed
+                        || c.graph.lookup_prefix_uses_preprocessed())
+                    .then_some(c.preprocessed_height)
                 })
             })
             .collect();
@@ -577,6 +690,7 @@ impl ProverKeyCache {
             &cache_key,
             &config_fp,
             &expected_orig_heights,
+            prewritten_orig,
         ) {
             tracing::warn!(
                 cache_dir = %self.cache_dir.display(),
@@ -751,6 +865,12 @@ impl ProverKeyCache {
 
         let lde_shift = config.log_blowup() + usize::from(is_zk);
         let mut max_lde_height = 0usize;
+        let mut total_lde_bytes = 0u64;
+        if !prep_meta.has_lde && prep_meta.lde_file_len != 0 {
+            return Err(invalid_data(
+                "compact cache metadata declared nonzero .lde file length",
+            ));
+        }
         for (slot, (&(orig_h, orig_w, uses_prep_lookup), lde_entry)) in expected_prep_dims
             .iter()
             .zip(&prep_meta.lde_matrices)
@@ -766,10 +886,21 @@ impl ProverKeyCache {
             if entry_h != expected_lde_h || entry_w != orig_w {
                 return Err(invalid_data("cached LDE matrix dimensions mismatch"));
             }
-            validate_matrix_bounds(lde_entry, prep_meta.lde_file_len)?;
+            if prep_meta.has_lde {
+                validate_matrix_bounds(lde_entry, prep_meta.lde_file_len)?;
+            }
+            let mat_bytes = lde_entry
+                .height
+                .checked_mul(lde_entry.width)
+                .and_then(|elems| elems.checked_mul(8))
+                .ok_or_else(|| invalid_data("LDE byte size overflow"))?;
+            total_lde_bytes = total_lde_bytes
+                .checked_add(mat_bytes)
+                .ok_or_else(|| invalid_data("total LDE byte size overflow"))?;
             max_lde_height = max_lde_height.max(entry_h);
 
-            let orig_needed = materialize_orig_matrices
+            let orig_needed = !prep_meta.has_lde
+                || materialize_orig_matrices
                 || required_orig_heights
                     .get(slot)
                     .copied()
@@ -806,33 +937,40 @@ impl ProverKeyCache {
             return Err(invalid_data("cached commitment cap invalid for config"));
         }
 
-        // Open and verify `.lde` (same File handle wrapped into SpillFile to
-        // eliminate TOCTOU races).
-        let lde_path = self.entry_lde_path(expected_key);
-        let lde_file_raw = File::open(&lde_path)?;
-        let actual_lde_len = lde_file_raw.metadata()?.len();
-        if actual_lde_len != prep_meta.lde_file_len {
-            return Err(invalid_data("cached .lde file length mismatch"));
-        }
-        let lde_sample = compute_sample_blake3(
-            &lde_file_raw,
-            prep_meta.lde_file_len,
-            &prep_meta.lde_matrices,
-            LDE_SAMPLE_DOMAIN,
-        )?;
-        if lde_sample != prep_meta.lde_sample_blake3 {
-            return Err(invalid_data("cached .lde sample BLAKE3 mismatch"));
-        }
-        if self.should_verify_full(prep_meta.lde_file_len) {
-            let full_hash = compute_file_full_blake3(&lde_file_raw, LDE_HASH_DOMAIN)?;
-            if full_hash != prep_meta.lde_file_blake3 {
-                return Err(invalid_data("cached .lde full BLAKE3 mismatch"));
+        // Open and verify `.lde` when present (Full mode); CompactNoLde entries
+        // omit `.lde` on disk and recompute LDEs from verified 1× `.orig`.
+        let lde_file = if prep_meta.has_lde {
+            let lde_path = self.entry_lde_path(expected_key);
+            let lde_file_raw = File::open(&lde_path)?;
+            let actual_lde_len = lde_file_raw.metadata()?.len();
+            if actual_lde_len != prep_meta.lde_file_len {
+                return Err(invalid_data("cached .lde file length mismatch"));
             }
-        }
-        let lde_file = SpillFile::from_readonly_file(lde_file_raw);
+            let lde_sample = compute_sample_blake3(
+                &lde_file_raw,
+                prep_meta.lde_file_len,
+                &prep_meta.lde_matrices,
+                LDE_SAMPLE_DOMAIN,
+            )?;
+            if lde_sample != prep_meta.lde_sample_blake3 {
+                return Err(invalid_data("cached .lde sample BLAKE3 mismatch"));
+            }
+            if self.should_verify_full(prep_meta.lde_file_len) {
+                let full_hash = compute_file_full_blake3(&lde_file_raw, LDE_HASH_DOMAIN)?;
+                if full_hash != prep_meta.lde_file_blake3 {
+                    return Err(invalid_data("cached .lde full BLAKE3 mismatch"));
+                }
+            }
+            Some(SpillFile::from_readonly_file(lde_file_raw))
+        } else {
+            None
+        };
 
-        // Open and verify `.orig` if present.
+        // Open and verify `.orig` if present (mandatory for CompactNoLde).
         let any_orig = prep_meta.orig_matrices.iter().any(Option::is_some);
+        if !prep_meta.has_lde && !any_orig {
+            return Err(invalid_data("compact cache entry missing .orig artifacts"));
+        }
         let orig_file = if any_orig {
             let orig_path = self.entry_orig_path(expected_key);
             let orig_file_raw = File::open(&orig_path)?;
@@ -882,11 +1020,9 @@ impl ProverKeyCache {
         };
 
         let load_in_memory = config.cache_spill_dir().is_none()
-            && prep_meta.lde_file_len <= self.in_memory_load_threshold_bytes;
+            && total_lde_bytes <= self.in_memory_load_threshold_bytes;
 
         let loaded = Box::new(LoadedPreprocessedArtifacts {
-            #[cfg(feature = "cuda")]
-            commit: commit.clone(),
             digests,
             salt_seed: prep_meta.salt_seed,
             lde_file,
@@ -894,6 +1030,7 @@ impl ProverKeyCache {
             orig_file,
             orig_matrices: prep_meta.orig_matrices,
             load_in_memory,
+            spill_fallback_dir: self.cache_dir.clone(),
         });
         let pcs_data = config.load_preprocessed_data(loaded)?;
 
@@ -906,6 +1043,43 @@ impl ProverKeyCache {
         )))
     }
 
+    fn write_prewritten_orig(
+        &self,
+        cache_key: &[u8; 32],
+        preprocessed_mats: &[Option<RowMajorMatrix<Val>>],
+    ) -> io::Result<Option<PrewrittenOrig>> {
+        if !preprocessed_mats.iter().any(Option::is_some) {
+            return Ok(None);
+        }
+        fs::create_dir_all(&self.cache_dir)?;
+        let pid = std::process::id();
+        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let hex = hex_encode(cache_key);
+        let temp_path = self.cache_dir.join(format!("{hex}.orig.tmp.{pid}.{seq}"));
+        let guard = TempFileGuard::new(vec![temp_path.clone()]);
+
+        let mut writer = StreamingHashWriter::create(&temp_path, ORIG_HASH_DOMAIN)?;
+        let mut scratch = Vec::new();
+        let mut entries = Vec::new();
+        for mat in preprocessed_mats.iter().flatten() {
+            entries.push(Some(write_host_matrix(&mut writer, mat, &mut scratch)?));
+        }
+        let (file_len, file_blake3) = writer.finish()?;
+        let present: Vec<CachedMatrixEntry> = entries.iter().flatten().cloned().collect();
+        let sample_blake3 = {
+            let f = File::open(&temp_path)?;
+            compute_sample_blake3(&f, file_len, &present, ORIG_SAMPLE_DOMAIN)?
+        };
+        Ok(Some(PrewrittenOrig {
+            temp_path,
+            entries,
+            file_len,
+            file_blake3,
+            sample_blake3,
+            guard,
+        }))
+    }
+
     fn save_entry<SC: CacheableProofConfig>(
         &self,
         system: &System<SC>,
@@ -913,17 +1087,24 @@ impl ProverKeyCache {
         cache_key: &[u8; 32],
         config_fp: &[u8; 32],
         expected_orig_heights: &[Option<usize>],
+        mut prewritten_orig: Option<PrewrittenOrig>,
     ) -> io::Result<()> {
         fs::create_dir_all(&self.cache_dir)?;
 
         let pid = std::process::id();
         let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
         let hex = hex_encode(cache_key);
+        let orig_temp_path = prewritten_orig
+            .as_ref()
+            .map_or_else(
+                || self.cache_dir.join(format!("{hex}.orig.tmp.{pid}.{seq}")),
+                |pre| pre.temp_path.clone(),
+            );
         let temp_paths = TempEntryPaths {
             meta: self.cache_dir.join(format!("{hex}.meta.tmp.{pid}.{seq}")),
             merkle: self.cache_dir.join(format!("{hex}.merkle.tmp.{pid}.{seq}")),
             lde: self.cache_dir.join(format!("{hex}.lde.tmp.{pid}.{seq}")),
-            orig: self.cache_dir.join(format!("{hex}.orig.tmp.{pid}.{seq}")),
+            orig: orig_temp_path,
         };
         let mut guard = TempFileGuard::new(vec![
             temp_paths.meta.clone(),
@@ -931,6 +1112,13 @@ impl ProverKeyCache {
             temp_paths.lde.clone(),
             temp_paths.orig.clone(),
         ]);
+        if let Some(pre) = &mut prewritten_orig {
+            // Cleanup of `pre.temp_path` is now owned by `guard`.
+            pre.guard.disarm();
+        }
+
+        let save_lde = self.mode == CacheMode::Full;
+        let save_orig = prewritten_orig.is_none();
 
         let preprocessed_meta = match (&system.preprocessed_commit, &key.preprocessed_data) {
             (Some(commit), Some(data)) => {
@@ -939,26 +1127,45 @@ impl ProverKeyCache {
                     commit,
                     expected_orig_heights,
                     &temp_paths,
+                    save_lde,
+                    save_orig,
                 )?;
+                let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) =
+                    if let Some(pre) = prewritten_orig {
+                        (
+                            pre.entries,
+                            pre.file_len,
+                            pre.file_blake3,
+                            pre.sample_blake3,
+                        )
+                    } else {
+                        (
+                            saved.orig_matrices,
+                            saved.orig_file_len,
+                            saved.orig_file_blake3,
+                            saved.orig_sample_blake3,
+                        )
+                    };
                 Some((
                     CachedPreprocessedMeta {
+                        has_lde: save_lde,
                         commit_roots: commit.roots().to_vec(),
                         salt_seed: saved.salt_seed,
                         lde_matrices: saved.lde_matrices,
-                        orig_matrices: saved.orig_matrices,
+                        orig_matrices,
                         lde_file_len: saved.lde_file_len,
                         lde_file_blake3: saved.lde_file_blake3,
                         lde_sample_blake3: saved.lde_sample_blake3,
-                        orig_file_len: saved.orig_file_len,
-                        orig_file_blake3: saved.orig_file_blake3,
-                        orig_sample_blake3: saved.orig_sample_blake3,
+                        orig_file_len,
+                        orig_file_blake3,
+                        orig_sample_blake3,
                         merkle_file_len: saved.merkle_file_len,
                         merkle_file_blake3: saved.merkle_file_blake3,
                         merkle_num_layers: saved.merkle_num_layers,
                         merkle_arity_schedule: saved.merkle_arity_schedule,
                         merkle_layer_lens: saved.merkle_layer_lens,
                     },
-                    saved.orig_file_len > 0,
+                    orig_file_len > 0,
                 ))
             }
             (None, None) => None,
@@ -1004,16 +1211,30 @@ impl ProverKeyCache {
 
         // Atomic publish order: data artifacts first, `.meta` commit point LAST.
         if has_prep {
-            fs::rename(&temp_paths.lde, self.entry_lde_path(cache_key))?;
+            if save_lde {
+                fs::rename(&temp_paths.lde, self.entry_lde_path(cache_key))?;
+            }
             if has_orig {
                 fs::rename(&temp_paths.orig, self.entry_orig_path(cache_key))?;
             }
             fs::rename(&temp_paths.merkle, self.entry_merkle_path(cache_key))?;
         }
         fs::rename(&temp_paths.meta, self.entry_meta_path(cache_key))?;
+        if has_prep && !save_lde {
+            let _ = fs::remove_file(self.entry_lde_path(cache_key));
+        }
         guard.disarm();
         Ok(())
     }
+}
+
+struct PrewrittenOrig {
+    temp_path: PathBuf,
+    entries: Vec<Option<CachedMatrixEntry>>,
+    file_len: u64,
+    file_blake3: [u8; 32],
+    sample_blake3: [u8; 32],
+    guard: TempFileGuard,
 }
 
 /// Internal temp-file paths allocated for an atomic cache write.
@@ -1048,15 +1269,14 @@ pub struct SavedPreprocessedArtifacts {
 /// reconstruction.
 #[doc(hidden)]
 pub struct LoadedPreprocessedArtifacts {
-    #[cfg(feature = "cuda")]
-    commit: MerkleCap<Val, [u8; 32]>,
     digests: MerkleDigests,
     salt_seed: Option<[u8; 32]>,
-    lde_file: Arc<SpillFile>,
+    lde_file: Option<Arc<SpillFile>>,
     lde_matrices: Vec<CachedMatrixEntry>,
     orig_file: Option<Arc<SpillFile>>,
     orig_matrices: Vec<Option<CachedMatrixEntry>>,
     load_in_memory: bool,
+    spill_fallback_dir: PathBuf,
 }
 
 /// Trait implemented by Goldilocks [`ProofConfig`] types supported by
@@ -1081,6 +1301,8 @@ pub trait CacheableProofConfig:
         commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts>;
 
     #[doc(hidden)]
@@ -1099,6 +1321,7 @@ struct CachedMatrixEntry {
 
 #[derive(Serialize, Deserialize)]
 struct CachedPreprocessedMeta {
+    has_lde: bool,
     commit_roots: Vec<[u8; 32]>,
     salt_seed: Option<[u8; 32]>,
     lde_matrices: Vec<CachedMatrixEntry>,
@@ -1727,35 +1950,49 @@ fn persist_cpu_spillable<SC: CacheableProofConfig>(
     data: &crate::p3_adapter::spill::SpillableMmcsData<RowMajorMatrix<Val>>,
     expected_orig_heights: &[Option<usize>],
     paths: &TempEntryPaths,
+    save_lde: bool,
+    save_orig: bool,
 ) -> io::Result<SavedPreprocessedArtifacts>
 where
     SC::Pcs: Pcs<ProverData = crate::p3_adapter::spill::SpillableMmcsData<RowMajorMatrix<Val>>>,
 {
-    let (count, missing_origs) = data.with_cache_snapshot(|snapshot| match snapshot {
-        SpillableCacheSnapshot::InMemory {
-            leaves,
-            retained_traces,
-            ..
-        } => (
-            leaves.len(),
-            collect_missing_orig_heights(retained_traces, leaves.len(), expected_orig_heights),
-        ),
-        SpillableCacheSnapshot::Spilled {
-            matrices,
-            original_traces,
-            ..
-        } => (
-            matrices.len(),
-            collect_missing_orig_heights(original_traces, matrices.len(), expected_orig_heights),
-        ),
-    });
-    // Materialize any missing 1x traces outside `with_cache_snapshot` so
-    // `committed_trace` never re-locks `SpillableMmcsData` on the same thread.
-    let fallback_origs = materialize_fallback_origs(config, data, count, &missing_origs)?;
+    let fallback_origs = if save_orig {
+        let (count, missing_origs) = data.with_cache_snapshot(|snapshot| match snapshot {
+            SpillableCacheSnapshot::InMemory {
+                leaves,
+                retained_traces,
+                ..
+            } => (
+                leaves.len(),
+                collect_missing_orig_heights(retained_traces, leaves.len(), expected_orig_heights),
+            ),
+            SpillableCacheSnapshot::Spilled {
+                matrices,
+                original_traces,
+                ..
+            } => (
+                matrices.len(),
+                collect_missing_orig_heights(
+                    original_traces,
+                    matrices.len(),
+                    expected_orig_heights,
+                ),
+            ),
+        });
+        // Materialize any missing 1x traces outside `with_cache_snapshot` so
+        // `committed_trace` never re-locks `SpillableMmcsData` on the same thread.
+        materialize_fallback_origs(config, data, count, &missing_origs)?
+    } else {
+        Vec::new()
+    };
 
     data.with_cache_snapshot(|snapshot| {
         let mut scratch = Vec::new();
-        let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
+        let mut lde_writer = if save_lde {
+            Some(StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?)
+        } else {
+            None
+        };
         let (lde_matrices, digests, orig_entries, orig_len, orig_hash, orig_sample) = match snapshot
         {
             SpillableCacheSnapshot::InMemory {
@@ -1765,15 +2002,27 @@ where
             } => {
                 let mut lde_entries = Vec::with_capacity(leaves.len());
                 for mat in leaves {
-                    lde_entries.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
+                    if let Some(writer) = &mut lde_writer {
+                        lde_entries.push(write_host_matrix(writer, mat, &mut scratch)?);
+                    } else {
+                        lde_entries.push(CachedMatrixEntry {
+                            offset: 0,
+                            height: usize_to_u64(mat.height(), "height")?,
+                            width: usize_to_u64(mat.width(), "width")?,
+                        });
+                    }
                 }
-                let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_host(
-                    leaves.len(),
-                    retained_traces,
-                    &fallback_origs,
-                    &paths.orig,
-                    &mut scratch,
-                )?;
+                let (orig_entries, orig_len, orig_hash, orig_sample) = if save_orig {
+                    write_orig_from_host(
+                        leaves.len(),
+                        retained_traces,
+                        &fallback_origs,
+                        &paths.orig,
+                        &mut scratch,
+                    )?
+                } else {
+                    (vec![None; leaves.len()], 0, [0u8; 32], [0u8; 32])
+                };
                 (
                     lde_entries,
                     digests,
@@ -1790,15 +2039,27 @@ where
             } => {
                 let mut lde_entries = Vec::with_capacity(matrices.len());
                 for sp in matrices {
-                    lde_entries.push(write_spilled_matrix(&mut lde_writer, sp, &mut scratch)?);
+                    if let Some(writer) = &mut lde_writer {
+                        lde_entries.push(write_spilled_matrix(writer, sp, &mut scratch)?);
+                    } else {
+                        lde_entries.push(CachedMatrixEntry {
+                            offset: 0,
+                            height: usize_to_u64(sp.height(), "height")?,
+                            width: usize_to_u64(sp.width(), "width")?,
+                        });
+                    }
                 }
-                let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_spilled(
-                    matrices.len(),
-                    original_traces,
-                    &fallback_origs,
-                    &paths.orig,
-                    &mut scratch,
-                )?;
+                let (orig_entries, orig_len, orig_hash, orig_sample) = if save_orig {
+                    write_orig_from_spilled(
+                        matrices.len(),
+                        original_traces,
+                        &fallback_origs,
+                        &paths.orig,
+                        &mut scratch,
+                    )?
+                } else {
+                    (vec![None; matrices.len()], 0, [0u8; 32], [0u8; 32])
+                };
                 (
                     lde_entries,
                     digests,
@@ -1810,10 +2071,13 @@ where
             }
         };
 
-        let (lde_file_len, lde_file_blake3) = lde_writer.finish()?;
-        let lde_sample_blake3 = {
+        let (lde_file_len, lde_file_blake3, lde_sample_blake3) = if let Some(writer) = lde_writer {
+            let (len, hash) = writer.finish()?;
             let f = File::open(&paths.lde)?;
-            compute_sample_blake3(&f, lde_file_len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
+            let sample = compute_sample_blake3(&f, len, &lde_matrices, LDE_SAMPLE_DOMAIN)?;
+            (len, hash, sample)
+        } else {
+            (0, [0u8; 32], [0u8; 32])
         };
         let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
             write_merkle_digests(&paths.merkle, digests)?;
@@ -1843,36 +2107,50 @@ fn persist_cpu_hiding<SC: CacheableProofConfig>(
     data: &crate::p3_adapter::spill_zk::HidingSpillableMmcsData<RowMajorMatrix<Val>>,
     expected_orig_heights: &[Option<usize>],
     paths: &TempEntryPaths,
+    save_lde: bool,
+    save_orig: bool,
 ) -> io::Result<SavedPreprocessedArtifacts>
 where
     SC::Pcs:
         Pcs<ProverData = crate::p3_adapter::spill_zk::HidingSpillableMmcsData<RowMajorMatrix<Val>>>,
 {
-    let (count, missing_origs) = data.with_cache_snapshot(|snapshot| match snapshot {
-        HidingSpillableCacheSnapshot::InMemory {
-            leaves,
-            retained_traces,
-            ..
-        } => (
-            leaves.len(),
-            collect_missing_orig_heights(retained_traces, leaves.len(), expected_orig_heights),
-        ),
-        HidingSpillableCacheSnapshot::Spilled {
-            matrices,
-            original_traces,
-            ..
-        } => (
-            matrices.len(),
-            collect_missing_orig_heights(original_traces, matrices.len(), expected_orig_heights),
-        ),
-    });
-    // Materialize any missing 1x traces outside `with_cache_snapshot` so
-    // `committed_trace` never re-locks `HidingSpillableMmcsData` on the same thread.
-    let fallback_origs = materialize_fallback_origs(config, data, count, &missing_origs)?;
+    let fallback_origs = if save_orig {
+        let (count, missing_origs) = data.with_cache_snapshot(|snapshot| match snapshot {
+            HidingSpillableCacheSnapshot::InMemory {
+                leaves,
+                retained_traces,
+                ..
+            } => (
+                leaves.len(),
+                collect_missing_orig_heights(retained_traces, leaves.len(), expected_orig_heights),
+            ),
+            HidingSpillableCacheSnapshot::Spilled {
+                matrices,
+                original_traces,
+                ..
+            } => (
+                matrices.len(),
+                collect_missing_orig_heights(
+                    original_traces,
+                    matrices.len(),
+                    expected_orig_heights,
+                ),
+            ),
+        });
+        // Materialize any missing 1x traces outside `with_cache_snapshot` so
+        // `committed_trace` never re-locks `HidingSpillableMmcsData` on the same thread.
+        materialize_fallback_origs(config, data, count, &missing_origs)?
+    } else {
+        Vec::new()
+    };
 
     data.with_cache_snapshot(|snapshot| {
         let mut scratch = Vec::new();
-        let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
+        let mut lde_writer = if save_lde {
+            Some(StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?)
+        } else {
+            None
+        };
         let (lde_matrices, digests, salt_seed, orig_entries, orig_len, orig_hash, orig_sample) =
             match snapshot {
                 HidingSpillableCacheSnapshot::InMemory {
@@ -1883,15 +2161,27 @@ where
                 } => {
                     let mut lde_entries = Vec::with_capacity(leaves.len());
                     for mat in leaves {
-                        lde_entries.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
+                        if let Some(writer) = &mut lde_writer {
+                            lde_entries.push(write_host_matrix(writer, mat, &mut scratch)?);
+                        } else {
+                            lde_entries.push(CachedMatrixEntry {
+                                offset: 0,
+                                height: usize_to_u64(mat.height(), "height")?,
+                                width: usize_to_u64(mat.width(), "width")?,
+                            });
+                        }
                     }
-                    let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_host(
-                        leaves.len(),
-                        retained_traces,
-                        &fallback_origs,
-                        &paths.orig,
-                        &mut scratch,
-                    )?;
+                    let (orig_entries, orig_len, orig_hash, orig_sample) = if save_orig {
+                        write_orig_from_host(
+                            leaves.len(),
+                            retained_traces,
+                            &fallback_origs,
+                            &paths.orig,
+                            &mut scratch,
+                        )?
+                    } else {
+                        (vec![None; leaves.len()], 0, [0u8; 32], [0u8; 32])
+                    };
                     (
                         lde_entries,
                         digests,
@@ -1910,15 +2200,27 @@ where
                 } => {
                     let mut lde_entries = Vec::with_capacity(matrices.len());
                     for sp in matrices {
-                        lde_entries.push(write_spilled_matrix(&mut lde_writer, sp, &mut scratch)?);
+                        if let Some(writer) = &mut lde_writer {
+                            lde_entries.push(write_spilled_matrix(writer, sp, &mut scratch)?);
+                        } else {
+                            lde_entries.push(CachedMatrixEntry {
+                                offset: 0,
+                                height: usize_to_u64(sp.height(), "height")?,
+                                width: usize_to_u64(sp.width(), "width")?,
+                            });
+                        }
                     }
-                    let (orig_entries, orig_len, orig_hash, orig_sample) = write_orig_from_spilled(
-                        matrices.len(),
-                        original_traces,
-                        &fallback_origs,
-                        &paths.orig,
-                        &mut scratch,
-                    )?;
+                    let (orig_entries, orig_len, orig_hash, orig_sample) = if save_orig {
+                        write_orig_from_spilled(
+                            matrices.len(),
+                            original_traces,
+                            &fallback_origs,
+                            &paths.orig,
+                            &mut scratch,
+                        )?
+                    } else {
+                        (vec![None; matrices.len()], 0, [0u8; 32], [0u8; 32])
+                    };
                     (
                         lde_entries,
                         digests,
@@ -1931,10 +2233,13 @@ where
                 }
             };
 
-        let (lde_file_len, lde_file_blake3) = lde_writer.finish()?;
-        let lde_sample_blake3 = {
+        let (lde_file_len, lde_file_blake3, lde_sample_blake3) = if let Some(writer) = lde_writer {
+            let (len, hash) = writer.finish()?;
             let f = File::open(&paths.lde)?;
-            compute_sample_blake3(&f, lde_file_len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
+            let sample = compute_sample_blake3(&f, len, &lde_matrices, LDE_SAMPLE_DOMAIN)?;
+            (len, hash, sample)
+        } else {
+            (0, [0u8; 32], [0u8; 32])
         };
         let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
             write_merkle_digests(&paths.merkle, digests)?;
@@ -2029,18 +2334,21 @@ fn write_orig_from_spilled(
 }
 
 #[cfg(not(feature = "cuda"))]
+fn compute_cpu_bitrev_lde(evals: RowMajorMatrix<Val>, added_bits: usize) -> RowMajorMatrix<Val> {
+    Radix2DitParallel::<Val>::default()
+        .coset_lde_batch(evals, added_bits, Val::GENERATOR)
+        .bit_reverse_rows()
+        .to_row_major_matrix()
+}
+
+#[cfg(not(feature = "cuda"))]
 #[allow(clippy::boxed_local)]
 fn load_cpu_spillable(
+    log_blowup: usize,
+    spill_dir: Option<&Path>,
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<crate::p3_adapter::spill::SpillableMmcsData<RowMajorMatrix<Val>>> {
     let loaded = *loaded;
-    let mut spilled_ldes = Vec::with_capacity(loaded.lde_matrices.len());
-    for entry in &loaded.lde_matrices {
-        spilled_ldes.push(entry_to_spilled_matrix(
-            Arc::clone(&loaded.lde_file),
-            entry,
-        )?);
-    }
     let mut spilled_origs = Vec::with_capacity(loaded.orig_matrices.len());
     for entry in &loaded.orig_matrices {
         if let (Some(entry), Some(file)) = (entry, &loaded.orig_file) {
@@ -2049,12 +2357,45 @@ fn load_cpu_spillable(
             spilled_origs.push(None);
         }
     }
-    if loaded.load_in_memory {
-        let leaves = spilled_ldes.iter().map(SpilledMatrix::read_all).collect();
-        let retained = spilled_origs
-            .iter()
-            .map(|opt| opt.as_ref().map(SpilledMatrix::read_all))
-            .collect();
+
+    if let Some(lde_file) = loaded.lde_file {
+        let mut spilled_ldes = Vec::with_capacity(loaded.lde_matrices.len());
+        for entry in &loaded.lde_matrices {
+            spilled_ldes.push(entry_to_spilled_matrix(Arc::clone(&lde_file), entry)?);
+        }
+        if loaded.load_in_memory {
+            let leaves = spilled_ldes.iter().map(SpilledMatrix::read_all).collect();
+            let retained = spilled_origs
+                .iter()
+                .map(|opt| opt.as_ref().map(SpilledMatrix::read_all))
+                .collect();
+            Ok(
+                crate::p3_adapter::spill::SpillableMmcsData::from_cached_in_memory(
+                    leaves,
+                    loaded.digests,
+                    retained,
+                ),
+            )
+        } else {
+            Ok(
+                crate::p3_adapter::spill::SpillableMmcsData::from_cached_spilled(
+                    spilled_ldes,
+                    loaded.digests,
+                    spilled_origs,
+                ),
+            )
+        }
+    } else if loaded.load_in_memory {
+        let mut leaves = Vec::with_capacity(spilled_origs.len());
+        let mut retained = Vec::with_capacity(spilled_origs.len());
+        for opt in &spilled_origs {
+            let sp = opt.as_ref().ok_or_else(|| {
+                invalid_data("compact cache missing 1x original trace for CPU LDE recomputation")
+            })?;
+            let orig = sp.read_all();
+            leaves.push(compute_cpu_bitrev_lde(orig.clone(), log_blowup));
+            retained.push(Some(orig));
+        }
         Ok(
             crate::p3_adapter::spill::SpillableMmcsData::from_cached_in_memory(
                 leaves,
@@ -2063,6 +2404,17 @@ fn load_cpu_spillable(
             ),
         )
     } else {
+        let dir = spill_dir.unwrap_or(&loaded.spill_fallback_dir);
+        let mut writer = SpillPackWriter::create(dir);
+        let mut spilled_ldes = Vec::with_capacity(spilled_origs.len());
+        for opt in &spilled_origs {
+            let sp = opt.as_ref().ok_or_else(|| {
+                invalid_data("compact cache missing 1x original trace for CPU LDE recomputation")
+            })?;
+            let lde = compute_cpu_bitrev_lde(sp.read_all(), log_blowup);
+            spilled_ldes.push(writer.append_matrix(&lde));
+        }
+        writer.flush();
         Ok(
             crate::p3_adapter::spill::SpillableMmcsData::from_cached_spilled(
                 spilled_ldes,
@@ -2076,19 +2428,14 @@ fn load_cpu_spillable(
 #[cfg(not(feature = "cuda"))]
 #[allow(clippy::boxed_local)]
 fn load_cpu_hiding(
+    log_blowup: usize,
+    spill_dir: Option<&Path>,
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<crate::p3_adapter::spill_zk::HidingSpillableMmcsData<RowMajorMatrix<Val>>> {
     let loaded = *loaded;
     let salt_seed = loaded
         .salt_seed
         .ok_or_else(|| invalid_data("missing salt_seed for v6-zk cache entry"))?;
-    let mut spilled_ldes = Vec::with_capacity(loaded.lde_matrices.len());
-    for entry in &loaded.lde_matrices {
-        spilled_ldes.push(entry_to_spilled_matrix(
-            Arc::clone(&loaded.lde_file),
-            entry,
-        )?);
-    }
     let mut spilled_origs = Vec::with_capacity(loaded.orig_matrices.len());
     for entry in &loaded.orig_matrices {
         if let (Some(entry), Some(file)) = (entry, &loaded.orig_file) {
@@ -2097,12 +2444,48 @@ fn load_cpu_hiding(
             spilled_origs.push(None);
         }
     }
-    if loaded.load_in_memory {
-        let leaves = spilled_ldes.iter().map(SpilledMatrix::read_all).collect();
-        let retained = spilled_origs
-            .iter()
-            .map(|opt| opt.as_ref().map(SpilledMatrix::read_all))
-            .collect();
+
+    if let Some(lde_file) = loaded.lde_file {
+        let mut spilled_ldes = Vec::with_capacity(loaded.lde_matrices.len());
+        for entry in &loaded.lde_matrices {
+            spilled_ldes.push(entry_to_spilled_matrix(Arc::clone(&lde_file), entry)?);
+        }
+        if loaded.load_in_memory {
+            let leaves = spilled_ldes.iter().map(SpilledMatrix::read_all).collect();
+            let retained = spilled_origs
+                .iter()
+                .map(|opt| opt.as_ref().map(SpilledMatrix::read_all))
+                .collect();
+            Ok(
+                crate::p3_adapter::spill_zk::HidingSpillableMmcsData::from_cached_in_memory(
+                    leaves,
+                    loaded.digests,
+                    salt_seed,
+                    retained,
+                ),
+            )
+        } else {
+            Ok(
+                crate::p3_adapter::spill_zk::HidingSpillableMmcsData::from_cached_spilled(
+                    spilled_ldes,
+                    loaded.digests,
+                    salt_seed,
+                    spilled_origs,
+                ),
+            )
+        }
+    } else if loaded.load_in_memory {
+        let added_bits = log_blowup + 1;
+        let mut leaves = Vec::with_capacity(spilled_origs.len());
+        let mut retained = Vec::with_capacity(spilled_origs.len());
+        for opt in &spilled_origs {
+            let sp = opt.as_ref().ok_or_else(|| {
+                invalid_data("compact cache missing 1x original trace for v6-zk LDE recomputation")
+            })?;
+            let orig = sp.read_all();
+            leaves.push(compute_cpu_bitrev_lde(orig.clone(), added_bits));
+            retained.push(Some(orig));
+        }
         Ok(
             crate::p3_adapter::spill_zk::HidingSpillableMmcsData::from_cached_in_memory(
                 leaves,
@@ -2112,6 +2495,18 @@ fn load_cpu_hiding(
             ),
         )
     } else {
+        let added_bits = log_blowup + 1;
+        let dir = spill_dir.unwrap_or(&loaded.spill_fallback_dir);
+        let mut writer = SpillPackWriter::create(dir);
+        let mut spilled_ldes = Vec::with_capacity(spilled_origs.len());
+        for opt in &spilled_origs {
+            let sp = opt.as_ref().ok_or_else(|| {
+                invalid_data("compact cache missing 1x original trace for v6-zk LDE recomputation")
+            })?;
+            let lde = compute_cpu_bitrev_lde(sp.read_all(), added_bits);
+            spilled_ldes.push(writer.append_matrix(&lde));
+        }
+        writer.flush();
         Ok(
             crate::p3_adapter::spill_zk::HidingSpillableMmcsData::from_cached_spilled(
                 spilled_ldes,
@@ -2124,6 +2519,356 @@ fn load_cpu_hiding(
 }
 
 #[cfg(feature = "cuda")]
+fn pack_host_rows_le(mat: &RowMajorMatrix<Val>, start: usize, n_rows: usize) -> Vec<u8> {
+    let width = mat.width();
+    let slice = &mat.values[start * width..(start + n_rows) * width];
+    let mut raw = vec![0u8; slice.len() * size_of::<u64>()];
+    let (chunks, _) = raw.as_chunks_mut::<8>();
+    for (dst, elem) in chunks.iter_mut().zip(slice) {
+        *dst = elem.as_canonical_u64().to_le_bytes();
+    }
+    raw
+}
+
+#[cfg(feature = "cuda")]
+fn pack_cuda_lde_rows_le(lde: &CudaLde, start: usize, n_rows: usize) -> Vec<u8> {
+    let elems = n_rows * lde.width();
+    let mut words = vec![0u64; elems];
+    lde.copy_rows_to_host(start, n_rows, &mut words);
+    let mut raw = vec![0u8; elems * size_of::<u64>()];
+    let (chunks, _) = raw.as_chunks_mut::<8>();
+    for (dst, &w) in chunks.iter_mut().zip(&words) {
+        *dst = Val::new(w).as_canonical_u64().to_le_bytes();
+    }
+    raw
+}
+
+#[cfg(feature = "cuda")]
+fn build_cuda_digests_without_lde(
+    mmcs: &crate::cuda::mmcs::CudaMmcs,
+    data: &CudaMmcsData<RowMajorMatrix<Val>>,
+    lde_matrices: &[CachedMatrixEntry],
+) -> io::Result<MerkleDigests> {
+    let mut heights = Vec::with_capacity(lde_matrices.len());
+    let mut widths = Vec::with_capacity(lde_matrices.len());
+    for entry in lde_matrices {
+        heights.push(u64_to_usize(entry.height, "LDE height")?);
+        widths.push(u64_to_usize(entry.width, "LDE width")?);
+    }
+    let device_id = CudaCommitMmcs::cuda_device_id(mmcs);
+    let leaf_domain = mmcs.leaf_domain();
+    let compress_domain = mmcs.compress_domain();
+    let domain_v6 = mmcs.is_domain_v6();
+
+    let digests = build_merkle_digests_from_height_hashes(
+        &heights,
+        |h, group| {
+            let total_row_bytes: usize = group
+                .iter()
+                .map(|&idx| widths[idx] * size_of::<Val>())
+                .sum();
+            let can_gpu_hash = total_row_bytes <= MAX_DEVICE_LEAF_ROW_BYTES
+                && h.saturating_mul(32)
+                    .saturating_add(minimum_free_bytes())
+                    <= device_memory_info(device_id).0;
+            if can_gpu_hash {
+                match data {
+                    CudaMmcsData::Cuda { resident, .. } => {
+                        let res_refs: Vec<Option<&CudaLde>> =
+                            group.iter().map(|&idx| Some(&resident[idx])).collect();
+                        let host_refs: Vec<Option<&RowMajorMatrix<Val>>> = vec![None; group.len()];
+                        return CudaMixedMerkleTree::hash_hybrid_height_group_with_domain(
+                            device_id, &res_refs, &host_refs, domain_v6,
+                        );
+                    }
+                    CudaMmcsData::Hybrid {
+                        resident,
+                        resident_active,
+                        ..
+                    } => {
+                        let all_resident = group.iter().all(|&idx| {
+                            resident_active[idx].load(Ordering::Acquire) && resident[idx].is_some()
+                        });
+                        if all_resident {
+                            let res_refs: Vec<Option<&CudaLde>> =
+                                group.iter().map(|&idx| resident[idx].as_ref()).collect();
+                            let host_refs: Vec<Option<&RowMajorMatrix<Val>>> =
+                                vec![None; group.len()];
+                            return CudaMixedMerkleTree::hash_hybrid_height_group_with_domain(
+                                device_id, &res_refs, &host_refs, domain_v6,
+                            );
+                        }
+                    }
+                    CudaMmcsData::Cpu(_) => {}
+                }
+            }
+
+            let block_rows = (STREAM_BLOCK_BYTES / total_row_bytes.max(size_of::<u64>()))
+                .clamp(1, 1 << 14)
+                .min(h.max(1));
+            // SAFETY: `hash_raw_multi_rows_uninit` initializes every element of `dst`.
+            unsafe {
+                blake3_simd::alloc_and_fill_digests(h, h, |dst| {
+                    for start in (0..h).step_by(block_rows) {
+                        let n_rows = (h - start).min(block_rows);
+                        let blocks: Vec<(Vec<u8>, usize)> = group
+                            .iter()
+                            .map(|&idx| {
+                                let row_bytes = widths[idx] * size_of::<Val>();
+                                let raw = match data {
+                                    CudaMmcsData::Hybrid {
+                                        resident,
+                                        resident_active,
+                                        committed_matrices,
+                                        spilled_matrices,
+                                        ..
+                                    } => {
+                                        if let Some(sp) = spilled_matrices[idx].get() {
+                                            sp.read_raw_rows(start, n_rows)
+                                        } else if resident_active[idx].load(Ordering::Acquire)
+                                            && let Some(lde) = resident[idx].as_ref()
+                                        {
+                                            pack_cuda_lde_rows_le(lde, start, n_rows)
+                                        } else if let Some(mat) = committed_matrices[idx].get() {
+                                            pack_host_rows_le(mat, start, n_rows)
+                                        } else {
+                                            let mats = mmcs.get_matrices(data);
+                                            pack_host_rows_le(mats[idx], start, n_rows)
+                                        }
+                                    }
+                                    CudaMmcsData::Cuda {
+                                        resident,
+                                        committed_matrices,
+                                        ..
+                                    } => {
+                                        if let Some(mats) = committed_matrices.get() {
+                                            pack_host_rows_le(&mats[idx], start, n_rows)
+                                        } else {
+                                            pack_cuda_lde_rows_le(&resident[idx], start, n_rows)
+                                        }
+                                    }
+                                    CudaMmcsData::Cpu(_) => {
+                                        let mats = mmcs.get_matrices(data);
+                                        pack_host_rows_le(mats[idx], start, n_rows)
+                                    }
+                                };
+                                (raw, row_bytes)
+                            })
+                            .collect();
+                        blake3_simd::hash_raw_multi_rows_uninit(
+                            &blocks,
+                            &mut dst[start..start + n_rows],
+                            leaf_domain,
+                        );
+                    }
+                })
+            }
+        },
+        compress_domain,
+    );
+    Ok(digests)
+}
+
+#[cfg(feature = "cuda")]
+fn build_cuda_hiding_digests_without_lde(
+    mmcs: &crate::cuda::hiding_mmcs::HidingCudaMmcs,
+    data: &crate::cuda::hiding_mmcs::HidingCudaMmcsData<RowMajorMatrix<Val>>,
+    dims: &[Dimensions],
+    salt_seed: [u8; 32],
+) -> MerkleDigests {
+    let heights: Vec<usize> = dims.iter().map(|d| d.height).collect();
+    let device_id = mmcs.device_id();
+    let min_free = minimum_free_bytes();
+    let resident_arc = mmcs.resident_arc(data);
+
+    build_merkle_digests_from_height_hashes(
+        &heights,
+        |h, group| {
+            let total_row_bytes: usize = group
+                .iter()
+                .map(|&idx| dims[idx].width * size_of::<Val>())
+                .sum();
+            if let Some(ref arc) = resident_arc
+                && total_row_bytes <= MAX_DEVICE_LEAF_ROW_BYTES_ZK
+                && h.saturating_mul(32)
+                    .saturating_add(64 << 20)
+                    .saturating_add(min_free)
+                    <= device_memory_info(device_id).0
+            {
+                let res_refs: Vec<Option<&CudaLde>> =
+                    group.iter().map(|&idx| Some(&arc[idx])).collect();
+                let host_refs: Vec<Option<&RowMajorMatrix<Val>>> = vec![None; group.len()];
+                return CudaMixedMerkleTree::hash_hybrid_height_group_v6zk(
+                    device_id, &res_refs, &host_refs, &salt_seed,
+                );
+            }
+
+            let block_rows = (STREAM_BLOCK_BYTES / total_row_bytes.max(size_of::<u64>()))
+                .clamp(1, h.max(1));
+            // SAFETY: every row `0..h` is initialized by `hash_raw_multi_rows_salted_uninit`.
+            unsafe {
+                blake3_simd::alloc_and_fill_digests(h, h, |dst| {
+                    for start in (0..h).step_by(block_rows) {
+                        let n_rows = (h - start).min(block_rows);
+                        let blocks: Vec<(Vec<u8>, usize)> = group
+                            .iter()
+                            .map(|&idx| {
+                                let row_bytes = dims[idx].width * size_of::<Val>();
+                                let raw = mmcs.with_matrix_source(data, idx, |source| match source {
+                                    CudaMatrixSource::Spilled(sp) => sp.read_raw_rows(start, n_rows),
+                                    CudaMatrixSource::Host(mat) => {
+                                        pack_host_rows_le(mat, start, n_rows)
+                                    }
+                                    CudaMatrixSource::Resident(lde) => {
+                                        pack_cuda_lde_rows_le(lde, start, n_rows)
+                                    }
+                                });
+                                (raw, row_bytes)
+                            })
+                            .collect();
+                        blake3_simd::hash_raw_multi_rows_salted_uninit(
+                            &blocks,
+                            h,
+                            start,
+                            &salt_seed,
+                            &mut dst[start..start + n_rows],
+                            Blake3Domain::ZkMerkleLeaf,
+                        );
+                    }
+                })
+            }
+        },
+        Blake3Domain::ZkMerkleCompress,
+    )
+}
+
+#[cfg(feature = "cuda")]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn recompute_cuda_ldes_from_orig(
+    dft: &CudaDft,
+    device_id: i32,
+    added_bits: usize,
+    config_spill_dir: Option<&Path>,
+    fallback_spill_dir: &Path,
+    orig_file: &Arc<SpillFile>,
+    orig_matrices: &[Option<CachedMatrixEntry>],
+    lde_matrices: &[CachedMatrixEntry],
+) -> io::Result<(
+    Vec<Option<CudaLde>>,
+    Vec<OnceLock<RowMajorMatrix<Val>>>,
+    Vec<OnceLock<SpilledMatrix>>,
+    Vec<Dimensions>,
+)> {
+    let count = lde_matrices.len();
+    let (keep_budget, reserve) = resident_keep_budget(device_id);
+    let spill_dir = config_spill_dir.unwrap_or(fallback_spill_dir);
+    let shift = Val::GENERATOR;
+    let added_bits_u32 = u32::try_from(added_bits)
+        .map_err(|err| invalid_data(format!("blowup shift overflow: {err}")))?;
+
+    let mut lde_pack: Option<SpillPackWriter> = None;
+    let mut resident: Vec<Option<CudaLde>> = Vec::with_capacity(count);
+    let mut committed_matrices: Vec<OnceLock<RowMajorMatrix<Val>>> = Vec::with_capacity(count);
+    let mut spilled_matrices: Vec<OnceLock<SpilledMatrix>> = Vec::with_capacity(count);
+    let mut dimensions: Vec<Dimensions> = Vec::with_capacity(count);
+    let mut resident_bytes = 0usize;
+    let mut pending_resident = PendingResidentLdeBatch::new();
+
+    for (idx, (orig_entry_opt, lde_entry)) in orig_matrices.iter().zip(lde_matrices).enumerate() {
+        let orig_entry = orig_entry_opt.as_ref().ok_or_else(|| {
+            invalid_data("compact cache missing 1x original trace for CUDA LDE recomputation")
+        })?;
+        let sp_orig = entry_to_spilled_matrix(Arc::clone(orig_file), orig_entry)?;
+        let evals = sp_orig.read_all();
+        let height = evals.height();
+        let width = evals.width();
+        let lde_height = u64_to_usize(lde_entry.height, "LDE height")?;
+        let lde_width = u64_to_usize(lde_entry.width, "LDE width")?;
+        let expected_h = height
+            .checked_shl(added_bits_u32)
+            .ok_or_else(|| invalid_data("LDE height overflow"))?;
+        if lde_width != width || lde_height != expected_h {
+            return Err(invalid_data(
+                "compact cache LDE dimensions disagree with 1x original trace",
+            ));
+        }
+        dimensions.push(Dimensions {
+            width: lde_width,
+            height: lde_height,
+        });
+
+        let lde_bytes = lde_height
+            .saturating_mul(width)
+            .saturating_mul(size_of::<Val>());
+        let trace_bytes = height
+            .saturating_mul(width)
+            .saturating_mul(size_of::<Val>());
+        let can_use_cuda = CudaDft::supports_cuda_coset_lde(height, width, added_bits);
+        let projected_resident = resident_bytes.saturating_add(lde_bytes);
+
+        let mut keep_resident = can_use_cuda && projected_resident <= keep_budget;
+        let mut free_bytes = 0usize;
+        if keep_resident {
+            free_bytes = device_memory_info(device_id).0;
+            if !pending_resident.is_empty()
+                && !pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve)
+            {
+                pending_resident.flush_into(dft, added_bits, &mut resident);
+                free_bytes = device_memory_info(device_id).0;
+            }
+            let plan = dft.lde_plan(height, width, added_bits, shift);
+            let needed = lde_bytes
+                .saturating_add(trace_bytes)
+                .saturating_add(plan.scratch_bytes())
+                .saturating_add(plan.constant_bytes())
+                .saturating_add(reserve);
+            if needed > free_bytes {
+                keep_resident = false;
+            }
+        }
+
+        let host_cell = OnceLock::new();
+        let spilled_cell = OnceLock::new();
+        if keep_resident {
+            if pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve) {
+                pending_resident.push(idx, shift, evals, trace_bytes, lde_bytes);
+                resident_bytes = projected_resident;
+                resident.push(None);
+            } else {
+                let lde = dft.coset_lde_batch_resident(&evals, added_bits, shift);
+                // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                unsafe { lde.release_trace() };
+                resident_bytes = projected_resident;
+                resident.push(Some(lde));
+            }
+        } else {
+            if !pending_resident.is_empty() {
+                pending_resident.flush_into(dft, added_bits, &mut resident);
+            }
+            if config_spill_dir.is_none() && host_spill_headroom(device_id, lde_bytes) {
+                let (host_mat, _) = dft.coset_lde_to_host(&evals, added_bits, shift, None);
+                let _ = host_cell.set(host_mat);
+                resident.push(None);
+            } else {
+                let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(spill_dir));
+                let (sp, _) = dft.coset_lde_spilled(&evals, added_bits, shift, writer, None);
+                let _ = spilled_cell.set(sp);
+                resident.push(None);
+            }
+        }
+        committed_matrices.push(host_cell);
+        spilled_matrices.push(spilled_cell);
+    }
+
+    pending_resident.flush_into(dft, added_bits, &mut resident);
+    if let Some(writer) = &mut lde_pack {
+        writer.flush();
+    }
+    Ok((resident, committed_matrices, spilled_matrices, dimensions))
+}
+
+#[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
 fn persist_cuda_mmcs<SC: CacheableProofConfig>(
     config: &SC,
     mmcs: &crate::cuda::mmcs::CudaMmcs,
@@ -2131,12 +2876,18 @@ fn persist_cuda_mmcs<SC: CacheableProofConfig>(
     commit: &MerkleCap<Val, [u8; 32]>,
     expected_orig_heights: &[Option<usize>],
     paths: &TempEntryPaths,
+    save_lde: bool,
+    save_orig: bool,
 ) -> io::Result<SavedPreprocessedArtifacts>
 where
     SC::Pcs: Pcs<ProverData = CudaMmcsData<RowMajorMatrix<Val>>>,
 {
     let mut scratch = Vec::new();
-    let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
+    let mut lde_writer = if save_lde {
+        Some(StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?)
+    } else {
+        None
+    };
     let mut lde_matrices = Vec::new();
     let mut borrowed_digests: Option<&MerkleDigests> = None;
 
@@ -2146,23 +2897,32 @@ where
             resident_active,
             committed_matrices,
             spilled_matrices,
+            dimensions,
             tree,
             ..
         } => {
             let count = resident.len();
             lde_matrices.reserve(count);
             for i in 0..count {
-                if let Some(sp) = spilled_matrices[i].get() {
-                    lde_matrices.push(write_spilled_matrix(&mut lde_writer, sp, &mut scratch)?);
-                } else if resident_active[i].load(Ordering::Acquire)
-                    && let Some(lde) = resident[i].as_ref()
-                {
-                    lde_matrices.push(write_cuda_lde(&mut lde_writer, lde, &mut scratch)?);
-                } else if let Some(mat) = committed_matrices[i].get() {
-                    lde_matrices.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
+                if let Some(writer) = &mut lde_writer {
+                    if let Some(sp) = spilled_matrices[i].get() {
+                        lde_matrices.push(write_spilled_matrix(writer, sp, &mut scratch)?);
+                    } else if resident_active[i].load(Ordering::Acquire)
+                        && let Some(lde) = resident[i].as_ref()
+                    {
+                        lde_matrices.push(write_cuda_lde(writer, lde, &mut scratch)?);
+                    } else if let Some(mat) = committed_matrices[i].get() {
+                        lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
+                    } else {
+                        let mats = mmcs.get_matrices(data);
+                        lde_matrices.push(write_host_matrix(writer, mats[i], &mut scratch)?);
+                    }
                 } else {
-                    let mats = mmcs.get_matrices(data);
-                    lde_matrices.push(write_host_matrix(&mut lde_writer, mats[i], &mut scratch)?);
+                    lde_matrices.push(CachedMatrixEntry {
+                        offset: 0,
+                        height: usize_to_u64(dimensions[i].height, "height")?,
+                        width: usize_to_u64(dimensions[i].width, "width")?,
+                    });
                 }
             }
             if let HybridMerkleTree::Host(digests) = tree {
@@ -2174,50 +2934,69 @@ where
             committed_matrices,
             ..
         } => {
-            if let Some(host_mats) = committed_matrices.get() {
-                for mat in host_mats {
-                    lde_matrices.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
+            if let Some(writer) = &mut lde_writer {
+                if let Some(host_mats) = committed_matrices.get() {
+                    for mat in host_mats {
+                        lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
+                    }
+                } else {
+                    for lde in resident.iter() {
+                        lde_matrices.push(write_cuda_lde(writer, lde, &mut scratch)?);
+                    }
                 }
             } else {
                 for lde in resident.iter() {
-                    lde_matrices.push(write_cuda_lde(&mut lde_writer, lde, &mut scratch)?);
+                    lde_matrices.push(CachedMatrixEntry {
+                        offset: 0,
+                        height: usize_to_u64(lde.height(), "height")?,
+                        width: usize_to_u64(lde.width(), "width")?,
+                    });
                 }
             }
         }
         CudaMmcsData::Cpu(_) => {
             for mat in mmcs.get_matrices(data) {
-                lde_matrices.push(write_host_matrix(&mut lde_writer, mat, &mut scratch)?);
+                if let Some(writer) = &mut lde_writer {
+                    lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
+                } else {
+                    lde_matrices.push(CachedMatrixEntry {
+                        offset: 0,
+                        height: usize_to_u64(mat.height(), "height")?,
+                        width: usize_to_u64(mat.width(), "width")?,
+                    });
+                }
             }
         }
     }
 
-    let (lde_file_len, lde_file_blake3) = lde_writer.finish()?;
-    let lde_sample_blake3 = {
+    let (lde_file_len, lde_file_blake3, lde_sample_blake3) = if let Some(writer) = lde_writer {
+        let (len, hash) = writer.finish()?;
         let f = File::open(&paths.lde)?;
-        compute_sample_blake3(&f, lde_file_len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
+        let sample = compute_sample_blake3(&f, len, &lde_matrices, LDE_SAMPLE_DOMAIN)?;
+        (len, hash, sample)
+    } else {
+        (0, [0u8; 32], [0u8; 32])
     };
 
     let count = lde_matrices.len();
-    let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) =
-        persist_cuda_origs(config, data, count, expected_orig_heights, &paths.orig, &mut scratch)?;
+    let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) = if save_orig {
+        persist_cuda_origs(
+            config,
+            data,
+            count,
+            expected_orig_heights,
+            &paths.orig,
+            &mut scratch,
+        )?
+    } else {
+        (vec![None; count], 0, [0u8; 32], [0u8; 32])
+    };
 
     let owned_digests;
     let digests_ref = if let Some(digests) = borrowed_digests {
         digests
     } else {
-        let lde_file = SpillFile::from_readonly_file(File::open(&paths.lde)?);
-        let spilled: Vec<SpilledMatrix> = lde_matrices
-            .iter()
-            .map(|e| entry_to_spilled_matrix(Arc::clone(&lde_file), e))
-            .collect::<io::Result<_>>()?;
-        owned_digests = SpilledMerkleTree::build_with_prehashed(
-            spilled,
-            Vec::new(),
-            Vec::new(),
-            mmcs.leaf_domain(),
-            mmcs.compress_domain(),
-        )
-        .into_digests();
+        owned_digests = build_cuda_digests_without_lde(mmcs, data, &lde_matrices)?;
         if owned_digests.cap(mmcs.cap_height()).roots() != commit.roots() {
             return Err(invalid_data(
                 "rebuilt host Merkle digests did not match CUDA commitment",
@@ -2313,30 +3092,14 @@ where
 #[cfg(feature = "cuda")]
 #[allow(clippy::boxed_local)]
 fn load_cuda_mmcs(
+    dft: &CudaDft,
+    mmcs: &crate::cuda::mmcs::CudaMmcs,
+    log_blowup: usize,
+    spill_dir: Option<&Path>,
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<CudaMmcsData<RowMajorMatrix<Val>>> {
     let loaded = *loaded;
     let count = loaded.lde_matrices.len();
-    let mut dimensions = Vec::with_capacity(count);
-    let mut committed_matrices = Vec::with_capacity(count);
-    let mut spilled_matrices = Vec::with_capacity(count);
-
-    for entry in &loaded.lde_matrices {
-        let sp = entry_to_spilled_matrix(Arc::clone(&loaded.lde_file), entry)?;
-        dimensions.push(Dimensions {
-            width: sp.width(),
-            height: sp.height(),
-        });
-        let host_cell = OnceLock::new();
-        let spilled_cell = OnceLock::new();
-        if loaded.load_in_memory {
-            let _ = host_cell.set(sp.read_all());
-        } else {
-            let _ = spilled_cell.set(sp);
-        }
-        committed_matrices.push(host_cell);
-        spilled_matrices.push(spilled_cell);
-    }
 
     let mut retained_traces = Vec::with_capacity(count);
     let mut spilled_traces = Vec::with_capacity(count);
@@ -2356,9 +3119,59 @@ fn load_cuda_mmcs(
         }
     }
 
+    let (resident, committed_matrices, spilled_matrices, dimensions) =
+        if let Some(lde_file) = loaded.lde_file {
+            let mut dimensions = Vec::with_capacity(count);
+            let mut committed_matrices = Vec::with_capacity(count);
+            let mut spilled_matrices = Vec::with_capacity(count);
+            for entry in &loaded.lde_matrices {
+                let sp = entry_to_spilled_matrix(Arc::clone(&lde_file), entry)?;
+                dimensions.push(Dimensions {
+                    width: sp.width(),
+                    height: sp.height(),
+                });
+                let host_cell = OnceLock::new();
+                let spilled_cell = OnceLock::new();
+                if loaded.load_in_memory {
+                    let _ = host_cell.set(sp.read_all());
+                } else {
+                    let _ = spilled_cell.set(sp);
+                }
+                committed_matrices.push(host_cell);
+                spilled_matrices.push(spilled_cell);
+            }
+            (
+                (0..count).map(|_| None).collect(),
+                committed_matrices,
+                spilled_matrices,
+                dimensions,
+            )
+        } else {
+            let orig_file = loaded
+                .orig_file
+                .as_ref()
+                .ok_or_else(|| invalid_data("compact cache missing .orig file"))?;
+            let device_id = CudaCommitMmcs::cuda_device_id(mmcs);
+            recompute_cuda_ldes_from_orig(
+                dft,
+                device_id,
+                log_blowup,
+                spill_dir,
+                &loaded.spill_fallback_dir,
+                orig_file,
+                &loaded.orig_matrices,
+                &loaded.lde_matrices,
+            )?
+        };
+
+    let resident_active: Vec<AtomicBool> = resident
+        .iter()
+        .map(|opt| AtomicBool::new(opt.is_some()))
+        .collect();
+
     Ok(CudaMmcsData::Hybrid {
-        resident: (0..count).map(|_| None).collect(),
-        resident_active: (0..count).map(|_| AtomicBool::new(false)).collect(),
+        resident,
+        resident_active,
         materialize: Box::new(CudaLde::to_row_major_matrix),
         materialize_spilled: Box::new(SpilledMatrix::read_all),
         committed_matrices,
@@ -2372,6 +3185,7 @@ fn load_cuda_mmcs(
 }
 
 #[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
 fn persist_cuda_hiding<SC: CacheableProofConfig>(
     config: &SC,
     mmcs: &crate::cuda::hiding_mmcs::HidingCudaMmcs,
@@ -2379,6 +3193,8 @@ fn persist_cuda_hiding<SC: CacheableProofConfig>(
     commit: &MerkleCap<Val, [u8; 32]>,
     expected_orig_heights: &[Option<usize>],
     paths: &TempEntryPaths,
+    save_lde: bool,
+    save_orig: bool,
 ) -> io::Result<SavedPreprocessedArtifacts>
 where
     SC::Pcs: Pcs<ProverData = crate::cuda::hiding_mmcs::HidingCudaMmcsData<RowMajorMatrix<Val>>>,
@@ -2386,86 +3202,105 @@ where
     let dims = mmcs.matrix_dimensions(data);
     let count = dims.len();
     let mut scratch = Vec::new();
-    let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
-    let mut lde_matrices = Vec::with_capacity(count);
-    for idx in 0..count {
-        let entry = mmcs.with_matrix_source(data, idx, |source| match source {
-            CudaMatrixSource::Spilled(sp) => write_spilled_matrix(&mut lde_writer, sp, &mut scratch),
-            CudaMatrixSource::Host(mat) => write_host_matrix(&mut lde_writer, mat, &mut scratch),
-            CudaMatrixSource::Resident(lde) => write_cuda_lde(&mut lde_writer, lde, &mut scratch),
-        })?;
-        lde_matrices.push(entry);
-    }
-    let (lde_file_len, lde_file_blake3) = lde_writer.finish()?;
-    let lde_sample_blake3 = {
-        let f = File::open(&paths.lde)?;
-        compute_sample_blake3(&f, lde_file_len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
+    let (lde_matrices, lde_file_len, lde_file_blake3, lde_sample_blake3) = if save_lde {
+        let mut lde_writer = StreamingHashWriter::create(&paths.lde, LDE_HASH_DOMAIN)?;
+        let mut lde_matrices = Vec::with_capacity(count);
+        for idx in 0..count {
+            let entry = mmcs.with_matrix_source(data, idx, |source| match source {
+                CudaMatrixSource::Spilled(sp) => {
+                    write_spilled_matrix(&mut lde_writer, sp, &mut scratch)
+                }
+                CudaMatrixSource::Host(mat) => {
+                    write_host_matrix(&mut lde_writer, mat, &mut scratch)
+                }
+                CudaMatrixSource::Resident(lde) => {
+                    write_cuda_lde(&mut lde_writer, lde, &mut scratch)
+                }
+            })?;
+            lde_matrices.push(entry);
+        }
+        let (len, hash) = lde_writer.finish()?;
+        let sample = {
+            let f = File::open(&paths.lde)?;
+            compute_sample_blake3(&f, len, &lde_matrices, LDE_SAMPLE_DOMAIN)?
+        };
+        (lde_matrices, len, hash, sample)
+    } else {
+        let mut lde_matrices = Vec::with_capacity(count);
+        for d in &dims {
+            lde_matrices.push(CachedMatrixEntry {
+                offset: 0,
+                height: usize_to_u64(d.height, "height")?,
+                width: usize_to_u64(d.width, "width")?,
+            });
+        }
+        (lde_matrices, 0, [0u8; 32], [0u8; 32])
     };
 
-    let any_orig = expected_orig_heights.iter().any(Option::is_some)
-        || (0..count).any(|i| {
-            data.spilled_original_trace(i).is_some()
-                || data.clone_in_memory_original_trace(i).is_some()
-        });
-    let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) = if any_orig {
-        let mut orig_writer = StreamingHashWriter::create(&paths.orig, ORIG_HASH_DOMAIN)?;
-        let mut entries = Vec::with_capacity(count);
-        for idx in 0..count {
-            if let Some(sp) = data.spilled_original_trace(idx) {
-                entries.push(Some(write_spilled_matrix(
-                    &mut orig_writer,
-                    &sp,
-                    &mut scratch,
-                )?));
-            } else if let Some(mat) = data.clone_in_memory_original_trace(idx) {
-                entries.push(Some(write_host_matrix(
-                    &mut orig_writer,
-                    &mat,
-                    &mut scratch,
-                )?));
-            } else if let Some(Some(height)) = expected_orig_heights.get(idx) {
-                let mat = config
-                    .committed_trace(data, idx, *height)
-                    .ok_or_else(|| invalid_data("backend could not materialize 1x trace"))?;
-                entries.push(Some(write_host_matrix(
-                    &mut orig_writer,
-                    &mat,
-                    &mut scratch,
-                )?));
-            } else {
-                entries.push(None);
+    let (orig_matrices, orig_file_len, orig_file_blake3, orig_sample_blake3) = if save_orig {
+        let any_orig = expected_orig_heights.iter().any(Option::is_some)
+            || (0..count).any(|i| {
+                data.spilled_original_trace(i).is_some()
+                    || data.clone_in_memory_original_trace(i).is_some()
+            });
+        if any_orig {
+            let mut orig_writer = StreamingHashWriter::create(&paths.orig, ORIG_HASH_DOMAIN)?;
+            let mut entries = Vec::with_capacity(count);
+            for idx in 0..count {
+                if let Some(sp) = data.spilled_original_trace(idx) {
+                    entries.push(Some(write_spilled_matrix(
+                        &mut orig_writer,
+                        &sp,
+                        &mut scratch,
+                    )?));
+                } else if let Some(mat) = data.clone_in_memory_original_trace(idx) {
+                    entries.push(Some(write_host_matrix(
+                        &mut orig_writer,
+                        &mat,
+                        &mut scratch,
+                    )?));
+                } else if let Some(Some(height)) = expected_orig_heights.get(idx) {
+                    let mat = config
+                        .committed_trace(data, idx, *height)
+                        .ok_or_else(|| invalid_data("backend could not materialize 1x trace"))?;
+                    entries.push(Some(write_host_matrix(
+                        &mut orig_writer,
+                        &mat,
+                        &mut scratch,
+                    )?));
+                } else {
+                    entries.push(None);
+                }
             }
+            let (file_len, file_hash) = orig_writer.finish()?;
+            let present: Vec<CachedMatrixEntry> = entries.iter().flatten().cloned().collect();
+            let sample = {
+                let f = File::open(&paths.orig)?;
+                compute_sample_blake3(&f, file_len, &present, ORIG_SAMPLE_DOMAIN)?
+            };
+            (entries, file_len, file_hash, sample)
+        } else {
+            (vec![None; count], 0, [0u8; 32], [0u8; 32])
         }
-        let (file_len, file_hash) = orig_writer.finish()?;
-        let present: Vec<CachedMatrixEntry> = entries.iter().flatten().cloned().collect();
-        let sample = {
-            let f = File::open(&paths.orig)?;
-            compute_sample_blake3(&f, file_len, &present, ORIG_SAMPLE_DOMAIN)?
-        };
-        (entries, file_len, file_hash, sample)
     } else {
         (vec![None; count], 0, [0u8; 32], [0u8; 32])
     };
 
     let salt_seed = preprocessed_salt_seed();
-    let lde_file = SpillFile::from_readonly_file(File::open(&paths.lde)?);
-    let spilled_ldes: Vec<SpilledMatrix> = lde_matrices
-        .iter()
-        .map(|e| entry_to_spilled_matrix(Arc::clone(&lde_file), e))
-        .collect::<io::Result<_>>()?;
-    let digests = build_salted_merkle_digests_from_spilled(
-        spilled_ldes,
-        Blake3Domain::ZkMerkleLeaf,
-        Blake3Domain::ZkMerkleCompress,
-        salt_seed,
-    );
-    if digests.cap(mmcs.cap_height()).roots() != commit.roots() {
-        return Err(invalid_data(
-            "rebuilt v6-zk Merkle digests did not match CUDA commitment",
-        ));
-    }
+    let owned_digests;
+    let digests_ref = if let Some(digests) = data.host_digests() {
+        digests
+    } else {
+        owned_digests = build_cuda_hiding_digests_without_lde(mmcs, data, &dims, salt_seed);
+        if owned_digests.cap(mmcs.cap_height()).roots() != commit.roots() {
+            return Err(invalid_data(
+                "rebuilt v6-zk Merkle digests did not match CUDA commitment",
+            ));
+        }
+        &owned_digests
+    };
     let (merkle_file_len, merkle_file_blake3, merkle_num_layers, merkle_arity_schedule, merkle_layer_lens) =
-        write_merkle_digests(&paths.merkle, &digests)?;
+        write_merkle_digests(&paths.merkle, digests_ref)?;
 
     Ok(SavedPreprocessedArtifacts {
         lde_matrices,
@@ -2488,7 +3323,10 @@ where
 #[cfg(feature = "cuda")]
 #[allow(clippy::boxed_local)]
 fn load_cuda_hiding(
+    dft: &CudaDft,
     mmcs: &crate::cuda::hiding_mmcs::HidingCudaMmcs,
+    log_blowup: usize,
+    spill_dir: Option<&Path>,
     loaded: Box<LoadedPreprocessedArtifacts>,
 ) -> io::Result<crate::cuda::hiding_mmcs::HidingCudaMmcsData<RowMajorMatrix<Val>>> {
     let loaded = *loaded;
@@ -2496,21 +3334,6 @@ fn load_cuda_hiding(
         .salt_seed
         .ok_or_else(|| invalid_data("missing salt_seed for v6-zk cache entry"))?;
     let count = loaded.lde_matrices.len();
-    let mut host_matrices = Vec::with_capacity(count);
-    let mut spilled = Vec::with_capacity(count);
-    let mut heights = Vec::with_capacity(count);
-
-    for entry in &loaded.lde_matrices {
-        let sp = entry_to_spilled_matrix(Arc::clone(&loaded.lde_file), entry)?;
-        heights.push(sp.height());
-        if loaded.load_in_memory {
-            host_matrices.push(Some(sp.read_all()));
-            spilled.push(None);
-        } else {
-            host_matrices.push(None);
-            spilled.push(Some(sp));
-        }
-    }
 
     let mut retained_traces = Vec::with_capacity(count);
     let mut spilled_traces = Vec::with_capacity(count);
@@ -2530,40 +3353,62 @@ fn load_cuda_hiding(
         }
     }
 
-    // Reuse cached leaf digests for a unique tallest matrix so `commit_cuda_mixed_spilled_with_seed`
-    // skips leaf BLAKE3 hashing on the dominant height group as well as all LDE NTTs.
-    let mut prehashed: Vec<Option<Vec<[u8; 32]>>> = vec![None; count];
-    if let Some(&max_h) = heights.iter().max() {
-        let tallest: Vec<usize> = heights
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &h)| (h == max_h).then_some(i))
-            .collect();
-        if let &[single_idx] = tallest.as_slice()
-            && let Some(mut first_layer) = loaded.digests.digest_layers.into_iter().next()
-            && first_layer.len() >= max_h
-        {
-            first_layer.truncate(max_h);
-            prehashed[single_idx] = Some(first_layer);
-        }
-    }
+    let (resident, committed_matrices, spilled_matrices, dimensions) =
+        if let Some(lde_file) = loaded.lde_file {
+            let mut dimensions = Vec::with_capacity(count);
+            let mut committed_matrices = Vec::with_capacity(count);
+            let mut spilled_matrices = Vec::with_capacity(count);
+            for entry in &loaded.lde_matrices {
+                let sp = entry_to_spilled_matrix(Arc::clone(&lde_file), entry)?;
+                dimensions.push(Dimensions {
+                    width: sp.width(),
+                    height: sp.height(),
+                });
+                let host_cell = OnceLock::new();
+                let spilled_cell = OnceLock::new();
+                if loaded.load_in_memory {
+                    let _ = host_cell.set(sp.read_all());
+                } else {
+                    let _ = spilled_cell.set(sp);
+                }
+                committed_matrices.push(host_cell);
+                spilled_matrices.push(spilled_cell);
+            }
+            (
+                (0..count).map(|_| None).collect(),
+                committed_matrices,
+                spilled_matrices,
+                dimensions,
+            )
+        } else {
+            let orig_file = loaded
+                .orig_file
+                .as_ref()
+                .ok_or_else(|| invalid_data("compact cache missing .orig file"))?;
+            recompute_cuda_ldes_from_orig(
+                dft,
+                mmcs.device_id(),
+                log_blowup + 1,
+                spill_dir,
+                &loaded.spill_fallback_dir,
+                orig_file,
+                &loaded.orig_matrices,
+                &loaded.lde_matrices,
+            )?
+        };
 
-    let resident: Vec<Option<CudaLde>> = (0..count).map(|_| None).collect();
-    let (rebuilt_commit, pcs_data) = mmcs.commit_cuda_mixed_spilled_with_seed(
-        resident,
-        host_matrices,
-        spilled,
-        prehashed,
-        retained_traces,
-        spilled_traces,
-        salt_seed,
-    );
-    if rebuilt_commit.roots() != loaded.commit.roots() {
-        return Err(invalid_data(
-            "reconstructed CUDA v6-zk commitment did not match cached commitment",
-        ));
-    }
-    Ok(pcs_data)
+    Ok(
+        crate::cuda::hiding_mmcs::HidingCudaMmcsData::from_cached_hybrid(
+            resident,
+            committed_matrices,
+            spilled_matrices,
+            dimensions,
+            retained_traces,
+            spilled_traces,
+            loaded.digests,
+            salt_seed,
+        ),
+    )
 }
 
 impl CacheableProofConfig for GoldilocksBlake3Config {
@@ -2594,8 +3439,17 @@ impl CacheableProofConfig for GoldilocksBlake3Config {
         _commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts> {
-        persist_cpu_spillable(self, data, expected_orig_heights, paths)
+        persist_cpu_spillable(
+            self,
+            data,
+            expected_orig_heights,
+            paths,
+            save_lde,
+            save_orig,
+        )
     }
 
     #[cfg(not(feature = "cuda"))]
@@ -2603,7 +3457,7 @@ impl CacheableProofConfig for GoldilocksBlake3Config {
         &self,
         loaded: Box<LoadedPreprocessedArtifacts>,
     ) -> io::Result<PcsData<Self>> {
-        load_cpu_spillable(loaded)
+        load_cpu_spillable(self.log_blowup(), self.cache_spill_dir(), loaded)
     }
 
     #[cfg(feature = "cuda")]
@@ -2613,6 +3467,8 @@ impl CacheableProofConfig for GoldilocksBlake3Config {
         commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts> {
         persist_cuda_mmcs(
             self,
@@ -2621,6 +3477,8 @@ impl CacheableProofConfig for GoldilocksBlake3Config {
             commit,
             expected_orig_heights,
             paths,
+            save_lde,
+            save_orig,
         )
     }
 
@@ -2629,7 +3487,13 @@ impl CacheableProofConfig for GoldilocksBlake3Config {
         &self,
         loaded: Box<LoadedPreprocessedArtifacts>,
     ) -> io::Result<PcsData<Self>> {
-        load_cuda_mmcs(loaded)
+        load_cuda_mmcs(
+            &self.pcs().dft,
+            &self.pcs().mmcs,
+            self.log_blowup(),
+            self.cache_spill_dir(),
+            loaded,
+        )
     }
 }
 
@@ -2664,8 +3528,17 @@ where
         _commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts> {
-        persist_cpu_spillable(self, data, expected_orig_heights, paths)
+        persist_cpu_spillable(
+            self,
+            data,
+            expected_orig_heights,
+            paths,
+            save_lde,
+            save_orig,
+        )
     }
 
     #[cfg(not(feature = "cuda"))]
@@ -2673,7 +3546,7 @@ where
         &self,
         loaded: Box<LoadedPreprocessedArtifacts>,
     ) -> io::Result<PcsData<Self>> {
-        load_cpu_spillable(loaded)
+        load_cpu_spillable(self.log_blowup(), self.cache_spill_dir(), loaded)
     }
 
     #[cfg(feature = "cuda")]
@@ -2683,6 +3556,8 @@ where
         commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts> {
         persist_cuda_mmcs(
             self,
@@ -2691,6 +3566,8 @@ where
             commit,
             expected_orig_heights,
             paths,
+            save_lde,
+            save_orig,
         )
     }
 
@@ -2699,7 +3576,13 @@ where
         &self,
         loaded: Box<LoadedPreprocessedArtifacts>,
     ) -> io::Result<PcsData<Self>> {
-        load_cuda_mmcs(loaded)
+        load_cuda_mmcs(
+            &self.pcs().inner().dft,
+            &self.pcs().inner().mmcs,
+            self.log_blowup(),
+            self.cache_spill_dir(),
+            loaded,
+        )
     }
 }
 
@@ -2734,8 +3617,17 @@ where
         _commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts> {
-        persist_cpu_hiding(self, data, expected_orig_heights, paths)
+        persist_cpu_hiding(
+            self,
+            data,
+            expected_orig_heights,
+            paths,
+            save_lde,
+            save_orig,
+        )
     }
 
     #[cfg(not(feature = "cuda"))]
@@ -2743,7 +3635,7 @@ where
         &self,
         loaded: Box<LoadedPreprocessedArtifacts>,
     ) -> io::Result<PcsData<Self>> {
-        load_cpu_hiding(loaded)
+        load_cpu_hiding(self.log_blowup(), self.cache_spill_dir(), loaded)
     }
 
     #[cfg(feature = "cuda")]
@@ -2753,6 +3645,8 @@ where
         commit: &MerkleCap<Val, [u8; 32]>,
         expected_orig_heights: &[Option<usize>],
         paths: &TempEntryPaths,
+        save_lde: bool,
+        save_orig: bool,
     ) -> io::Result<SavedPreprocessedArtifacts> {
         persist_cuda_hiding(
             self,
@@ -2761,6 +3655,8 @@ where
             commit,
             expected_orig_heights,
             paths,
+            save_lde,
+            save_orig,
         )
     }
 
@@ -2769,7 +3665,13 @@ where
         &self,
         loaded: Box<LoadedPreprocessedArtifacts>,
     ) -> io::Result<PcsData<Self>> {
-        load_cuda_hiding(&self.pcs().inner().mmcs, loaded)
+        load_cuda_hiding(
+            &self.pcs().inner().dft,
+            &self.pcs().inner().mmcs,
+            self.log_blowup(),
+            self.cache_spill_dir(),
+            loaded,
+        )
     }
 }
 
@@ -3465,5 +4367,163 @@ mod tests {
             SystemWitness::from_stage_1(vec![trace], &s2),
         );
         s2.verify_multiple_claims(no_claims, &proof).unwrap();
+    }
+
+    #[test]
+    fn compact_no_lde_mode_env_parsing_and_all_configs_roundtrip() {
+        assert_eq!(CacheMode::from_env_str("full"), Some(CacheMode::Full));
+        assert_eq!(CacheMode::from_env_str("FULL"), Some(CacheMode::Full));
+        assert_eq!(
+            CacheMode::from_env_str("compact"),
+            Some(CacheMode::CompactNoLde)
+        );
+        assert_eq!(
+            CacheMode::from_env_str("compact-no-lde"),
+            Some(CacheMode::CompactNoLde)
+        );
+        assert_eq!(
+            CacheMode::from_env_str("no_lde"),
+            Some(CacheMode::CompactNoLde)
+        );
+        assert_eq!(CacheMode::from_env_str("unknown"), None);
+
+        // 1. v5, v6, and v6-zk content-addressed CompactNoLde roundtrip (both
+        //    in-memory load threshold and forced spilled LDE recomputation).
+        let (inputs, traces, claims_owned) = fixture_circuits_and_traces(32, 7);
+        let claims: Vec<&[Val]> = claims_owned.iter().map(Vec::as_slice).collect();
+
+        // v5
+        {
+            let cache_dir = TempDir::new("compact-v5");
+            let cache = ProverKeyCache::new(cache_dir.path()).with_mode(CacheMode::CompactNoLde);
+            assert_eq!(cache.mode(), CacheMode::CompactNoLde);
+
+            let (s1, k1, o1) =
+                cache.new_system_with_outcome(v5_config(2, 20), inputs.clone(), false);
+            assert_eq!(o1, CacheOutcome::Miss);
+            let key = find_single_meta_key(cache_dir.path());
+            assert!(cache.entry_meta_path(&key).exists());
+            assert!(cache.entry_merkle_path(&key).exists());
+            assert!(cache.entry_orig_path(&key).exists());
+            assert!(
+                !cache.entry_lde_path(&key).exists(),
+                "CompactNoLde must not persist a .lde file"
+            );
+
+            let (s2, k2, o2) =
+                cache.new_system_with_outcome(v5_config(2, 20), inputs.clone(), false);
+            assert_eq!(o2, CacheOutcome::Hit);
+            assert_eq!(s1.vk_digest, s2.vk_digest);
+            assert_eq!(
+                s1.preprocessed_commit.as_ref().unwrap().roots(),
+                s2.preprocessed_commit.as_ref().unwrap().roots()
+            );
+            let p1 = s1
+                .prove_multiple_claims(
+                    &k1,
+                    &claims,
+                    SystemWitness::from_stage_1_lazy(traces.clone(), &s1),
+                )
+                .to_bytes()
+                .unwrap();
+            let p2 = s2.prove_multiple_claims(
+                &k2,
+                &claims,
+                SystemWitness::from_stage_1_lazy(traces.clone(), &s2),
+            );
+            s2.verify_multiple_claims(&claims, &p2).unwrap();
+            assert_eq!(p1, p2.to_bytes().unwrap());
+        }
+
+        // v6 (caller-keyed + forced spilled recomputation threshold = 0)
+        {
+            let cache_dir = TempDir::new("compact-v6");
+            let cache = ProverKeyCache::new(cache_dir.path())
+                .with_mode(CacheMode::CompactNoLde)
+                .with_in_memory_load_threshold_bytes(0);
+            let mut calls = 0usize;
+            let (s1, k1, o1) =
+                cache.get_or_build_without_preprocessed(v6_config(2, 20), b"compact-v6-k1", || {
+                    calls += 1;
+                    inputs.clone()
+                });
+            assert_eq!(o1, CacheOutcome::Miss);
+            assert_eq!(calls, 1);
+            let key = find_single_meta_key(cache_dir.path());
+            assert!(!cache.entry_lde_path(&key).exists());
+            assert!(cache.entry_orig_path(&key).exists());
+
+            let (s2, k2, o2) =
+                cache.get_or_build_without_preprocessed(v6_config(2, 20), b"compact-v6-k1", || {
+                    calls += 1;
+                    inputs.clone()
+                });
+            assert_eq!(o2, CacheOutcome::Hit);
+            assert_eq!(calls, 1, "CompactNoLde warm hit must skip build_inputs");
+            assert_eq!(s1.vk_digest, s2.vk_digest);
+            let p1 = s1
+                .prove_multiple_claims(
+                    &k1,
+                    &claims,
+                    SystemWitness::from_stage_1_lazy(traces.clone(), &s1),
+                )
+                .to_bytes()
+                .unwrap();
+            let p2 = s2.prove_multiple_claims(
+                &k2,
+                &claims,
+                SystemWitness::from_stage_1_lazy(traces.clone(), &s2),
+            );
+            s2.verify_multiple_claims(&claims, &p2).unwrap();
+            assert_eq!(p1, p2.to_bytes().unwrap());
+
+            // A default Full-mode reader can also warm-load a CompactNoLde entry.
+            let full_reader = ProverKeyCache::new(cache_dir.path());
+            let (s3, k3, o3) = full_reader.get_or_build_without_preprocessed(
+                v6_config(2, 20),
+                b"compact-v6-k1",
+                || {
+                    calls += 1;
+                    inputs.clone()
+                },
+            );
+            assert_eq!(o3, CacheOutcome::Hit);
+            assert_eq!(calls, 1);
+            let p3 = s3.prove_multiple_claims(
+                &k3,
+                &claims,
+                SystemWitness::from_stage_1_lazy(traces.clone(), &s3),
+            );
+            s3.verify_multiple_claims(&claims, &p3).unwrap();
+            assert_eq!(p1, p3.to_bytes().unwrap());
+        }
+
+        // v6-zk (hiding PCS, 2x public preprocessed LDE recomputation)
+        {
+            let cache_dir = TempDir::new("compact-v6zk");
+            let cache = ProverKeyCache::new(cache_dir.path()).with_mode(CacheMode::CompactNoLde);
+            let (zk_inputs, zk_traces, zk_claims_owned) = fixture_circuits_and_traces(128, 11);
+            let zk_claims: Vec<&[Val]> = zk_claims_owned.iter().map(Vec::as_slice).collect();
+            let (s1, _k1, o1) =
+                cache.new_system_with_outcome(v6_zk_config(3, 8), zk_inputs.clone(), false);
+            assert_eq!(o1, CacheOutcome::Miss);
+            let key = find_single_meta_key(cache_dir.path());
+            assert!(!cache.entry_lde_path(&key).exists());
+            assert!(cache.entry_orig_path(&key).exists());
+
+            let (s2, k2, o2) = cache.new_system_with_outcome(v6_zk_config(3, 8), zk_inputs, false);
+            assert_eq!(o2, CacheOutcome::Hit);
+            assert_eq!(s1.vk_digest, s2.vk_digest);
+            assert_eq!(
+                s1.preprocessed_commit.as_ref().unwrap().roots(),
+                s2.preprocessed_commit.as_ref().unwrap().roots()
+            );
+            let p2 = s2.prove_multiple_claims(
+                &k2,
+                &zk_claims,
+                SystemWitness::from_stage_1_lazy(zk_traces, &s2),
+            );
+            s2.verify_multiple_claims(&zk_claims, &p2).unwrap();
+        }
     }
 }

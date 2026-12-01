@@ -5869,8 +5869,9 @@ fn load_block_words_host(bytes: &[u8]) -> [u32; 16] {
     let mut padded = [0u8; 64];
     padded[..bytes.len()].copy_from_slice(bytes);
     let mut words = [0u32; 16];
-    for (w, chunk) in words.iter_mut().zip(padded.chunks_exact(4)) {
-        *w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    let (chunks, _) = padded.as_chunks::<4>();
+    for (w, &chunk) in words.iter_mut().zip(chunks) {
+        *w = u32::from_le_bytes(chunk);
     }
     words
 }
@@ -8100,8 +8101,9 @@ mod tests {
                     cv
                 };
                 let mut got = [0u8; 32];
-                for (w, out) in cv.iter().zip(got.chunks_exact_mut(4)) {
-                    out.copy_from_slice(&w.to_le_bytes());
+                let (out_chunks, _) = got.as_chunks_mut::<4>();
+                for (w, out) in cv.iter().zip(out_chunks) {
+                    *out = w.to_le_bytes();
                 }
                 let mut full = buf.clone();
                 full.extend_from_slice(&witness.to_le_bytes());

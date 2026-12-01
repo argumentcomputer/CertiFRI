@@ -390,7 +390,7 @@ fn accumulate_base_root_ref(
 
 fn accumulate_ext_constraint_ref<EF: BasedVectorSpace<Goldilocks>>(
     acc: &mut [Goldilocks],
-    c: EF,
+    c: &EF,
     alpha: &[Goldilocks],
     total_constraints: usize,
     ci: usize,
@@ -547,7 +547,7 @@ where
                     let c = p * (target - source) - r;
                     accumulate_ext_constraint_ref(
                         &mut acc,
-                        c,
+                        &c,
                         alpha,
                         total_constraints,
                         plan.roots.len() + g * ext_degree,
@@ -577,7 +577,7 @@ where
             + injection;
         accumulate_ext_constraint_ref(
             &mut acc,
-            c,
+            &c,
             alpha,
             total_constraints,
             plan.roots.len(),
@@ -689,7 +689,7 @@ where
         };
         accumulate_ext_constraint_ref(
             &mut acc,
-            c,
+            &c,
             alpha,
             total_constraints,
             graph.zeros.len() + g * ext_degree,

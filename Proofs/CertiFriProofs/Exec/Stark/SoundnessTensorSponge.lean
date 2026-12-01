@@ -1516,7 +1516,7 @@ noncomputable def restoreShardPathsHashM
     let dims := P.commitDims i
     let indices := Array.ofFn fun k : Fin P.queries => idx k >>> (i + 1)
     let rows := Array.ofFn fun k : Fin P.queries =>
-      #[#[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).1,
+      #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).1,
           (P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).2]]
     let ppr : PrunedPaths D :=
       match pproof.openingProof.commitPhaseOpenings[i]? with
@@ -2615,8 +2615,8 @@ noncomputable def restoreShardPathsMultiHashM
           (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
-                pf0 msg0 rT βM (idxM k) k i])
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+                pf0 msg0 rT βM (idxM k) k i)])
           pruned)
       (List.range P.rounds)).bind fun comOpts =>
       match inOpts.mapM id, comOpts.mapM id with

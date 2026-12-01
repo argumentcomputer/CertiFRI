@@ -129,6 +129,18 @@ noncomputable def starkModel (T : TwoAdicRep R) (hp : 2 < p) (E : BinomialRep F 
     rw [E.toModel_eq, ← hc, Binomial.ofCoords_eq_iff]
     intro i hi
     rw [hx i hi, hc' i]
+  leafWidth := d
+  leafEnc := Exec.Stark.ExtDataLeaf.leafEnc Binomial.extData
+  leafDec := Exec.Stark.ExtDataLeaf.leafDec Binomial.extData
+  leafEnc_size := Exec.Stark.ExtDataLeaf.leafEnc_size Binomial.extData
+  leafDec_enc := Exec.Stark.ExtDataLeaf.leafDec_enc Binomial.extData
+  leafDec_empty := Exec.Stark.ExtDataLeaf.leafDec_empty Binomial.extData
+  leafEnc_ext := fun x => Exec.Stark.ExtDataLeaf.leafEnc_eq Binomial.extData (E.toBasis_size x)
+    (d₀ := 0) fun k hk => by
+      change Binomial.of (R.toZMod ((ExtensionOps.toBasis x).getD k 0)) = _
+      rw [E.toBasis x k hk, E.toModel_eq]
+      exact congrArg Binomial.of
+        (Binomial.coords_ofCoords (d := d) (fun i => R.toZMod (E.coord x i)) k hk).symm
   extData := Binomial.extData
   degree_eq := E.degree_eq.symm
   toBasis_size := E.toBasis_size

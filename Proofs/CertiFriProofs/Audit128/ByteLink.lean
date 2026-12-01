@@ -15,7 +15,7 @@ import CertiFriProofs.P3.ByteTranscript
   `1 / p` per base coordinate.
 * Link: the `v6` verifiers (binary and multi-arity) against a byte-level
   oracle, their equality with the executable verifiers at keyed BLAKE3, the
-  field-level hasher obstruction, and the ideal model that removes it.
+  field-level oracle that reproduces both byte-level hashers.
 * Query count: the byte-level verifiers of batches of at most `S` shards are
   computed with at most `byteBatchQueries numQueries S` oracle queries.
 * Fail-closed: a failed rejection sample makes the whole verifier reject.
@@ -191,14 +191,6 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs in
 #print axioms CertiFri.P3.ByteOracle.leafInput_ne_flatten3_embed
 
-/-- info: 'CertiFri.P3.ByteLink.induced_hashers_collide' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.P3.ByteLink.induced_hashers_collide
-
-/-- info: 'CertiFri.P3.ByteLink.no_induced_hashers' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.P3.ByteLink.no_induced_hashers
-
 /-- info: 'CertiFri.P3.ByteLink.byteExperiment_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ByteLink.byteExperiment_accepts
@@ -275,9 +267,9 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.FailClosed.verifyBatchTensorMultiArity_strict_lookup_none
 
-/-- info: 'CertiFri.P3.ByteLink.induced_hashers_flat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteLink.induced_hashers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
-#print axioms CertiFri.P3.ByteLink.induced_hashers_flat
+#print axioms CertiFri.P3.ByteLink.induced_hashers
 
 /-- info: 'CertiFri.P3.ByteLink.exists_computesVerifyBatchBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

@@ -505,37 +505,127 @@ entry under "Corrections" lists what remains. For the pinned verifier the
 same composition is `P3/ByteLinkPinned.lean`, with the obligation
 `ByteLinkObligationPinned` (next section).
 
-Why the obligation is not proved, and what proving it needs:
+What is proved toward the obligation, and what proving the rest needs:
 
-* **The ideal model hashes folding rows differently.** The ideal verifier
-  hashes an extension row `e` as the field-level row `ext.toModel e` and a
-  base row `r` as `base.toModel r`, so `r` and its embedding are one query
-  (`induced_hashers_collide`); the byte verifier hashes `e` as the base row
-  `flatten3 e`, so `e` and `flatten3 e` are one query. No field-level oracle
-  reproduces both byte hashers (`no_induced_hashers`), so a reduction that
-  keeps the attempt and simulates `G` by the ideal oracle cannot make the
-  ideal verifier recompute the byte verifier's leaf digests. With the
-  folding-round hasher of the ideal model replaced by `friHasherFlat`
-  (`induced_hashers_flat`) the simulation is exact for the Merkle hashes. That
-  replacement reaches every soundness proof that extracts folding-round rows
-  from the log (`friHasher` is used in about twenty proof files, down to the
-  FRI round-by-round state functions), so the soundness theorems must be
-  re-proved for the flat model, with extraction reading an extension row back
-  from a base-coordinate row of three times the width.
-* **The transcript.** The byte challenger chains keyed BLAKE3 over byte
-  encodings and samples by rejection; the ideal challenger is a sponge with
-  uniform challenges. A hybrid argument must program the ideal sponge from the
-  byte chain: injectivity of the encodings and the uniqueness of collision-free
-  chains (`P3/ByteTranscript.lean`), the exact distribution of rejection
-  sampling (`P3/ChallengerUniform.lean`) and fail-closed sampling
-  (`P3/ByteFailClosed.lean`) are proved; the probabilistic hybrid over an
-  oracle computation is not. Its loss is a collision term of order
-  `(Q + N)^2 / 2^256`.
-* The obligation is stated for the bad event of the theorem only, not for
-  every property of attempts: with the current ideal model an attempt-preserving
-  reduction is not expected to hold for arbitrary events (an event can ask for
-  an extension leaf that shares its digest with a base leaf, which the byte
-  model gives for free and the ideal model only with a collision).
+* **Merkle hashing: proved to agree.** The ideal model hashes a row of base
+  elements as its values in `K` (`inputHasher`) and a row of extension
+  elements as the values in `K` of the base coordinates of its entries
+  (`friHasher`, through `ExtensionOps.toBasis`), which is what
+  `ext3HasherSep` does with bytes. The compiled protocol hashes a
+  folding-round row as the coordinates of its two (or `2 ^ a`) values
+  (`Compiled.Params.encRow`, dimensions of width `2 · leafWidth`) and reads a
+  committed folding row back value by value (`Params.entryDec`,
+  `entryDec_encRow_getD`); the coordinates come from the field model
+  (`FieldModel.leafEnc`, `leafDec`, `leafDec_enc`, `leafEnc_ext`). Every
+  ideal-model theorem, down to the round-by-round state functions, the PCS
+  `RbrSound` bounds and the Johnson instances, is about this model; the PCS
+  and Johnson statements are on oracle-model words and did not change. One
+  field-level oracle reproduces both byte hashers (`induced_hashers`), so the
+  Merkle queries of the byte verifier are the Merkle queries of the ideal
+  verifier under the injective relabelling `leaf r ↦ .rows (r.map base)`,
+  `node a b ↦ .node a b`.
+* **The transcript: not proved.** The byte challenger chains keyed BLAKE3
+  over byte encodings and samples by rejection; the ideal challenger is a
+  sponge with uniform challenges. Proved cores: injectivity of the encodings
+  and uniqueness of collision-free chains (`P3/ByteTranscript.lean`), the
+  exact distribution of rejection sampling (`P3/ChallengerUniform.lean`),
+  fail-closed sampling (`P3/ByteFailClosed.lean`) and the digest-collision
+  bound `(Q + N)(Q + N - 1) / 2^257`. The reduction needs a stateful simulator
+  that answers the byte adversary's transcript queries from the ideal oracle,
+  and an invariant between the two logs carried through `prob`:
+  1. *Parsing.* The simulator must parse `d ++ bytes` into observations of
+     the kinds the verifier will use, before the proof exists. The kinds are
+     functions of the key and of earlier messages for every accepted proof
+     (`batchFirstMessage_kinds`, `secondMessage_kinds`, `finalMessage_kinds`;
+     the activation bitmaps have the length the shape check enforces), so a
+     canonical parser along the simulator's chain exists; it has to be written
+     for every round of the pinned transcript (preamble, `z₀`, the claimed
+     values, `β`, `γ`, the second message, `ζ`, the opening values, the tensor
+     batching, the folding rounds with their proof of work, the final
+     polynomial and the query proof of work) and shown to agree with the
+     verifier on accepted proofs.
+  2. *Chunking.* One byte hash absorbs a whole round; the ideal sponge absorbs
+     one digest per step (`splitToSponge`). The simulator issues the sponge
+     steps of the chunks in order.
+  3. *Challenges spanning several hashes.* A round with `k` sampled words
+     reads `⌈8k/32⌉` digests, the later ones rehashes of the previous digest
+     alone, and a rejected word shifts every later word. The simulator takes
+     the round's ideal answer at the squeeze and produces the byte digests from
+     it: a word is the ideal coordinate with probability `p / 2^64`, and
+     otherwise a uniform word in `[p, 2^64)`, the choice and the filler bytes
+     drawn from spare oracle queries, so the byte digests are exactly uniform
+     and their rejection-sampled values are the ideal challenge. The chain
+     continues from the last digest of the round, whose position depends on
+     the rejections, which the simulator knows.
+  4. *Losses.* A transcript query whose previous digest is answered only later
+     (the simulator cannot place it): at most `Q_T² / 2^256`; a digest
+     collision in the byte log: `(Q + N)(Q + N - 1) / 2^257`; sampling: none.
+  5. *Probability.* An oracle-computation lemma: relabelling queries
+     injectively with bijective answers preserves `prob`, and a stateful
+     simulation whose answers are an exact image of fresh uniform answers
+     preserves it too. Neither is in `Theory/Oracle` yet.
+* The obligation is stated for the bad event of the theorem only. With the
+  flat ideal model the Merkle queries coincide and an attempt-preserving
+  reduction is expected for every event; the statement is kept as narrow as
+  the composition needs.
+
+### G6 architecture: the experiment sequence
+
+The byte-level statement is reached through three experiments over two
+oracles. `G : KeyedInput → Digest` is the byte-level oracle (keyed BLAKE3);
+`f` is the field-level oracle `STAnsSponge` (Merkle `rows`/`node` queries over
+`K`, and sponge queries answered with a digest and a tensor challenge).
+
+| Experiment | Oracle | Merkle hashing | Transcript |
+|---|---|---|---|
+| `E_byte = byteExperiment verifyM adv attempt` | `G` | `G (leaf bytes)`, `G (node)` | byte chain `G (d ++ bytes m)`, rejection sampling |
+| `E_mix` | `G` on leaf/node inputs, `f` on sponge queries | as `E_byte` | ideal sponge `spongeToFS s₀ f` |
+| `E_flat = batchExperimentPinnedSponge` | `f` | `f (.rows (coords row))`, `f (.node)` | ideal sponge |
+
+Hops and the lemma that bounds each:
+
+1. **Ideal model with flat folding rows (`E_flat` is sound).** Proved. The
+   folding-round hasher of the ideal model hashes an extension row as the row
+   of the base coordinates of its entries (`friHasher`, which is what
+   `ext3HasherSep` does with bytes). The compiled protocol hashes a
+   folding-round row as the concatenation of the coordinates of its values
+   (`Compiled.Params.encRow`, dimensions of width `2 · d`, or `2 ^ a · d` for
+   arity `2 ^ a`, `d = leafWidth`) and reads a committed folding row back by
+   recombining the coordinates (`Params.entryDec`, `entryDec_encRow_getD`);
+   the input batches are unchanged. A collision-free log binds a root to one
+   coordinate row, hence to one row of values, and the round-by-round state
+   functions, the PCS `RbrSound` bounds and the Johnson instances, which are
+   stated on the oracle-model words, are unchanged. The ideal-model theorems
+   keep their statements and describe the flat model; `induced_hashers`: for
+   every byte oracle `G` one field-level oracle reproduces both byte-level
+   hashers of the model.
+2. **Merkle relabelling (`E_mix = E_flat`, exact).** Not formalized. A leaf input
+   `leaf r` maps to `.rows (r.map base)` and a node input to `.node`; this is
+   injective with answer type `Digest` on both sides, so relabelling the
+   queries of a computation preserves every probability. No loss, `Q' = Q`.
+3. **Transcript hybrid (`E_byte ≤ E_mix + ε`).** Not formalized. A simulator answers the
+   transcript queries of the byte adversary from the ideal sponge: it parses
+   `d ++ bytes m` along the chain it has answered (the kinds of every message
+   are functions of the key and of earlier messages, `batchFirstMessage_kinds`,
+   ...), issues the sponge steps of the chunks of `m` (one digest per step),
+   and answers with a digest whose rejection-sampled words are the ideal
+   challenge, filling rejected words and unused bytes from spare queries.
+   Losses: a transcript query whose previous digest is answered later
+   (`Q_T² / 2^256`), a digest collision in the byte log
+   (`(Q + N)(Q + N - 1) / 2^257`, `prob_byteExperiment_digestCollision_le`),
+   and none for sampling (`ChallengerUniform`: rejection sampling is exact
+   conditional on success; exhaustion rejects, `FailClosed`).
+   Expected shape: `Q' Q = c_sim · Q` for the number `c_sim` of sponge steps
+   and spare queries the simulator spends per byte query (a constant of the
+   pinned transcript), and `ε Q` of order `(Q + N) ^ 2 / 2 ^ 256`.
+
+The final bound is `(Q' Q + S · shardQueriesPinnedSponge) / 2^128 + ε Q` under
+`6 · (Q' Q + S · shardQueriesPinnedSponge) ≤ 2^128`.
+
+Status: hop 1 is proved (the flat model is the model of every ideal-model
+theorem). Hops 2 and 3 together are the named obligation
+`ByteLinkObligationPinned`, which refers to the flat model; the list above
+("What is proved toward the obligation") says what hop 3 needs.
 
 ## G7: one Lean verifier
 
@@ -650,7 +740,7 @@ Hypotheses, classified:
 | `6 · N' ≤ 2^128` | model assumption: query bound of the adversary |
 | `32 ≤ fslots`, `numQueries + 1 ≤ slots`, `commitPowBits, queryPowBits ≤ width`, `32 ≤ width` | parameters of the ideal oracle's answer types only; always satisfiable |
 | `0 ≤ ε Q` | property of the obligation's loss |
-| `ByteLinkObligationPinned P key sys s₀ fslots slots width N Q' ε (569/1024)` | **unproved obligation** (G6 above) |
+| `ByteLinkObligationPinned P key sys s₀ fslots slots width N Q' ε (569/1024)` | **unproved obligation**: the transcript hybrid (G6, hop 3) and the Merkle relabelling (hop 2), against the ideal model with folding rows hashed as base coordinates (hop 1, proved) |
 
 The ideal-model theorem behind it is
 `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked`.
@@ -835,23 +925,19 @@ are also open, so `verifyBytes` still rejects zero-knowledge profiles.
 **G6, byte link.** The link is stated for both verifiers and its
 deterministic parts are proved; the reduction itself is not.
 
-1. **Leaf queries.** The ideal hasher takes model-field rows with no
-   row-kind tag. A base row and its embedding in the extension are one ideal
-   query and two byte inputs (`induced_hashers_collide`,
-   `no_induced_hashers`); a base row of length `3k` and an extension row of
-   length `k` are one byte input. A row-kind tag on the ideal query removes
-   the first mismatch and creates the second, so it is not the fix. Nor is a
-   role argument: which matrices share a height, and so the widths of the
-   input-tree leaves, depend on the prover's `active` and `logDegrees`, and
-   nothing keeps them away from `2^a` and `3·2^a`. The fix is the ideal model
-   the code implements: the folding-round hasher hashes the base coordinates
-   of a row (`friHasherFlat`). With it one field-level oracle reproduces both
-   byte hashers for every byte oracle (`induced_hashers_flat`). Changing
-   `friHasher` touches the compiled model's reading of the folding-round rows
-   (`Theory/Compiled/*`, `Theory/MultiArity/CompiledTensor.lean`,
-   `Theory/PcsRbr*`) and every `Exec` file that uses `friHasher`; it is not
-   done. No change to the hasher format is needed: `flatten3` is injective,
-   so Merkle binding to base-coordinate rows is binding to extension rows.
+1. **Leaf queries.** Done. The ideal hasher of the folding rounds hashes the
+   base coordinates of a row (`friHasher`), as the code does; the compiled
+   model hashes a folding row as the coordinates of its values and reads it
+   back by recombining them (`Compiled.Params.encRow`, `entryDec`), and the
+   field model carries the coordinates (`FieldModel.leafEnc`, `leafDec`,
+   `leafEnc_ext`). One field-level oracle reproduces both byte hashers for
+   every byte oracle (`induced_hashers`). A row-kind tag on the ideal query
+   would not have done it (a base row of length `3k` and an extension row of
+   length `k` with the same coordinates are one byte input), nor a role
+   argument (which matrices share a height depends on the prover's `active`
+   and `logDegrees`). No change to the hasher format was needed:
+   coordinates are injective, so Merkle binding to coordinate rows is binding
+   to rows of values.
 2. **Transcript.** Proved (`P3/ByteTranscript.lean`): the encoding of
    observations is prefix-free for fixed kinds, a hash input
    `d ++ bytes(m)` determines `d` and `m`, chains of transcript hashes of

@@ -33,14 +33,13 @@ proved, and names what is not.
 `ByteLinkObligationPinned` is the one statement not proved: a reduction from the byte-level
 experiment (the adversary against a byte-level oracle, then the pinned byte-level verifier) to
 the ideal pinned experiment `batchExperimentPinnedSponge`, for the bad event of the theorem,
-with query bound `Q' Q` for the reduced adversary and additive loss `ε Q`. Why it is believed
-and what proving it needs is in `docs/verified-128-bit-stark-design.md` (G6): the ideal model's
-folding-round hasher must read an extension row as its base coordinates (`friHasherFlat`,
-`P3/ByteLink.lean`), because the byte-level verifier hashes it that way
-(`induced_hashers_flat`) and the current ideal model does not (`no_induced_hashers`), and the
-byte transcript chain and its rejection sampling (`P3/ByteTranscript.lean`,
-`P3/ChallengerUniform.lean`) must be related to the ideal sponge by a hybrid argument with a
-collision term of order `(Q + N) ^ 2 / 2 ^ 256`.
+with query bound `Q' Q` for the reduced adversary and additive loss `ε Q`. The Merkle hashing of
+the two verifiers agrees: the ideal model hashes an extension row as the base coordinates of its
+entries, as the bytes do, and one field-level oracle reproduces both byte-level hashers
+(`induced_hashers`, `P3/ByteLink.lean`). What is left is the transcript: the byte hash chain
+and its rejection sampling (`P3/ByteTranscript.lean`, `P3/ChallengerUniform.lean`) must be
+related to the ideal sponge by a simulation with a collision term of order
+`(Q + N) ^ 2 / 2 ^ 256`; `docs/verified-128-bit-stark-design.md` (G6) says what it needs.
 -/
 
 namespace CertiFri.P3.ByteOracle

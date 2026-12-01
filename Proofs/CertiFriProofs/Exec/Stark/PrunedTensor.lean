@@ -14,8 +14,9 @@ a single flat deduplicated list of sibling digests per multi-opening):
      equals `CertiFri.P3.restorePaths (hasherOf f) ...`.
    * `queryBound_restorePathsM`: makes at most `indices.size * (3 * maxLogHeight dims + 1)`
      hash queries (identical bound to unpruned `verifyOpeningsM`).
-   * `restorePaths_map`: commutes `restorePaths` with entry maps (`m.base.toModel` and
-     `m.ext.toModel`), unifying `inputHasher` and `friHasher` with `hasherOf f`.
+   * `restorePaths_map`, `restorePaths_friHasher`: commute `restorePaths` with entry maps
+     (`m.base.toModel`) and with the coordinates of the folding rows, unifying `inputHasher`
+     and `friHasher` with `hasherOf f`.
 
 2. **Pruned tensor shard verification (`shardCompTensorPruned`, `shard_goodTensorPruned`):**
    * After deriving the Fiat–Shamir chain (`deriveA`), runs `restoreShardPathsM` to
@@ -442,8 +443,19 @@ end RestoreM
 
 section RestoreMap
 
-private def mapNode {T U D : Type} (g : T → U) (n : Pruned.Node T D) : Pruned.Node U D :=
-  { n with rows := n.rows.map (·.map g) }
+/-- The hasher `H₁` on rows under the dimensions `dims₁` is the hasher `H₂` on the
+rows transformed by `φ` under `dims₂`: same group digests, same heights, same
+compression. -/
+structure RowTransport {T U D : Type} (φ : Array T → Array U) (H₁ : MerkleHasher T D)
+    (H₂ : MerkleHasher U D) (dims₁ dims₂ : List Dimensions) : Prop where
+  groupDigest : ∀ rows h, Merkle.groupDigest H₁ dims₁ rows h =
+    Merkle.groupDigest H₂ dims₂ (rows.map φ) h
+  hasHeight : ∀ h, Merkle.hasHeight dims₂ h = Merkle.hasHeight dims₁ h
+  compress : H₂.compress = H₁.compress
+
+private def mapNode {T U D : Type} (φ : Array T → Array U) (n : Pruned.Node T D) :
+    Pruned.Node U D :=
+  { n with rows := n.rows.map φ }
 
 private lemma eraseRepsBy_map {α β : Type*} (f : α → β) (r : α → α → Bool) (s : β → β → Bool)
     (h : ∀ a b, s (f a) (f b) = r a b) :
@@ -469,36 +481,37 @@ private lemma eraseRepsBy_map {α β : Type*} (f : α → β) (r : α → α →
     simp only [List.map_cons, List.eraseRepsBy]
     simpa only [List.map_nil] using hloop a as []
 
-private lemma leaves_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
-    (dims : List Dimensions) (top : ℕ) (queries : List (ℕ × List (Array T))) :
-    Pruned.leaves H dims top (queries.map fun p => (p.1, p.2.map (·.map g))) =
-      (Pruned.leaves ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims top queries).map
-        (mapNode g) := by
+variable {T U D : Type} {φ : Array T → Array U} {H₁ : MerkleHasher T D} {H₂ : MerkleHasher U D}
+  {dims₁ dims₂ : List Dimensions}
+
+private lemma leaves_transport (ht : RowTransport φ H₁ H₂ dims₁ dims₂) (top : ℕ)
+    (queries : List (ℕ × List (Array T))) :
+    Pruned.leaves H₂ dims₂ top (queries.map fun p => (p.1, p.2.map φ)) =
+      (Pruned.leaves H₁ dims₁ top queries).map (mapNode φ) := by
   unfold Pruned.leaves; dsimp only
   have hsort := (List.map_mergeSort
-    (f := fun p : ℕ × List (Array T) => (p.1, p.2.map (·.map g)))
+    (f := fun p : ℕ × List (Array T) => (p.1, p.2.map φ))
     (r := fun a b => decide (a.1 ≤ b.1)) (s := fun a b => decide (a.1 ≤ b.1))
     (l := queries) (fun _ _ _ _ => rfl)).symm
-  rw [hsort, eraseRepsBy_map (f := fun p : ℕ × List (Array T) => (p.1, p.2.map (·.map g)))
+  rw [hsort, eraseRepsBy_map (f := fun p : ℕ × List (Array T) => (p.1, p.2.map φ))
     (r := fun a b => a.1 == b.1) (s := fun a b => a.1 == b.1) (fun _ _ => rfl),
     List.map_map, List.map_map]
   apply List.map_congr_left
   intro p _
-  simp only [Function.comp_def, mapNode, Exec.Checks.groupDigest_map]
+  simp only [Function.comp_def, mapNode, ht.groupDigest]
 
-private lemma nodeParent_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
-    (dims : List Dimensions) (h : ℕ) (node : Pruned.Node T D)
-    (sibling : D) (belowSibling : List (ℕ × List D)) :
-    (mapNode g node).parent H dims h sibling belowSibling =
-      mapNode g (node.parent ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims h sibling belowSibling) := by
-  simp only [Pruned.Node.parent, mapNode, Exec.Checks.parent_map, Exec.Checks.inject_map]
+private lemma nodeParent_transport (ht : RowTransport φ H₁ H₂ dims₁ dims₂) (h : ℕ)
+    (node : Pruned.Node T D) (sibling : D) (belowSibling : List (ℕ × List D)) :
+    (mapNode φ node).parent H₂ dims₂ h sibling belowSibling =
+      mapNode φ (node.parent H₁ dims₁ h sibling belowSibling) := by
+  simp only [Pruned.Node.parent, mapNode, Merkle.inject, Merkle.parent, ht.hasHeight,
+    ht.groupDigest, ht.compress]
 
-private lemma ascend_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
-    (dims : List Dimensions) (h : ℕ) :
+private lemma ascend_transport (ht : RowTransport φ H₁ H₂ dims₁ dims₂) (h : ℕ) :
     ∀ (nodes : List (Pruned.Node T D)) (supplied : List D),
-      Pruned.ascend H dims h (nodes.map (mapNode g)) supplied =
-        (Pruned.ascend ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims h nodes supplied).map
-          (fun ps => (ps.1.map (mapNode g), ps.2)) := by
+      Pruned.ascend H₂ dims₂ h (nodes.map (mapNode φ)) supplied =
+        (Pruned.ascend H₁ dims₁ h nodes supplied).map
+          (fun ps => (ps.1.map (mapNode φ), ps.2)) := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
   | h n ih =>
@@ -512,7 +525,7 @@ private lemma ascend_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
         | nil => simp [Pruned.ascend]
         | cons s ss =>
           simp only [List.map_cons, List.map_nil, Pruned.ascend, Pure.pure,
-            Option.map_some, nodeParent_map]
+            Option.map_some, nodeParent_transport ht]
       | cons next tail =>
         simp only [List.map_cons]
         unfold Pruned.ascend
@@ -521,12 +534,13 @@ private lemma ascend_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
         · simp only [heq, ↓reduceIte]
           have hrec := ih tail.length (by simp only [List.length_cons] at hn; omega) tail rfl supplied
           rw [hrec]
-          cases Pruned.ascend ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims h tail supplied with
+          cases Pruned.ascend H₁ dims₁ h tail supplied with
           | none => rfl
           | some ps =>
             simp only [Option.map_some, Bind.bind, Option.bind_some, Pure.pure, List.map_cons]
             exact congrArg some (congrArg (·, ps.2) (congrArg (· :: _)
-              (nodeParent_map g H dims h node next.digest (Pruned.addSibling node.digest next.below))))
+              (nodeParent_transport ht h node next.digest
+                (Pruned.addSibling node.digest next.below))))
         · simp only [heq, ↓reduceIte]
           cases supplied with
           | nil => rfl
@@ -536,46 +550,44 @@ private lemma ascend_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
               (by simp only [List.length_cons] at hn ⊢; omega) (next :: tail) rfl ss
             simp only [List.map_cons] at hrec
             change (do
-                let __x ← Pruned.ascend H dims h (mapNode g next :: tail.map (mapNode g)) ss
-                Pure.pure (Pruned.Node.parent H dims h (mapNode g node) s [] :: __x.1, __x.2)) = _
+                let __x ← Pruned.ascend H₂ dims₂ h (mapNode φ next :: tail.map (mapNode φ)) ss
+                Pure.pure (Pruned.Node.parent H₂ dims₂ h (mapNode φ node) s [] :: __x.1, __x.2)) = _
             rw [hrec]
-            cases Pruned.ascend ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims h (next :: tail) ss with
+            cases Pruned.ascend H₁ dims₁ h (next :: tail) ss with
             | none => rfl
             | some ps =>
               simp only [Option.map_some, Bind.bind, Option.bind_some, Pure.pure, List.map_cons,
-                nodeParent_map]
+                nodeParent_transport ht]
 
-private lemma walk_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
-    (dims : List Dimensions) :
+private lemma walk_transport (ht : RowTransport φ H₁ H₂ dims₁ dims₂) :
     ∀ (h : ℕ) (nodes : List (Pruned.Node T D)) (supplied : List D),
-      Pruned.walk H dims h (nodes.map (mapNode g)) supplied =
-        (Pruned.walk ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims h nodes supplied).map
-          (fun ps => (ps.1.map (mapNode g), ps.2))
+      Pruned.walk H₂ dims₂ h (nodes.map (mapNode φ)) supplied =
+        (Pruned.walk H₁ dims₁ h nodes supplied).map
+          (fun ps => (ps.1.map (mapNode φ), ps.2))
   | 0, _, _ => rfl
   | h + 1, nodes, supplied => by
     unfold Pruned.walk
-    rw [ascend_map]
-    cases Pruned.ascend ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims h nodes supplied with
+    rw [ascend_transport ht]
+    cases Pruned.ascend H₁ dims₁ h nodes supplied with
     | none => rfl
     | some ps =>
       simp only [Option.map_some]
-      exact walk_map g H dims h ps.1 ps.2
+      exact walk_transport ht h ps.1 ps.2
 
-/-- **`restorePaths` commutes with entry maps.** -/
-theorem restorePaths_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
-    (dims : Array Dimensions) (indices : Array ℕ)
-    (openedRows : Array (Array (Array T))) (proof : PrunedPaths D) :
-    CertiFri.P3.restorePaths ⟨fun xs => H.hashRows (xs.map g), H.compress⟩
-        dims indices openedRows proof =
-      CertiFri.P3.restorePaths H dims indices
-        (openedRows.map fun r => r.map fun row => row.map g) proof := by
+/-- **`restorePaths` under a transport of the rows.** -/
+theorem restorePaths_transport {dims₁ dims₂ : Array Dimensions}
+    (ht : RowTransport φ H₁ H₂ dims₁.toList dims₂.toList) (hempty : dims₂.isEmpty = dims₁.isEmpty)
+    (hmax : Merkle.maxLogHeight dims₂.toList = Merkle.maxLogHeight dims₁.toList)
+    (indices : Array ℕ) (openedRows : Array (Array (Array T))) (proof : PrunedPaths D) :
+    CertiFri.P3.restorePaths H₁ dims₁ indices openedRows proof =
+      CertiFri.P3.restorePaths H₂ dims₂ indices (openedRows.map fun r => r.map φ) proof := by
   unfold CertiFri.P3.restorePaths
-  simp only [Array.size_map]
+  simp only [Array.size_map, hempty, hmax]
   split_ifs with h
   · rfl
-  · have hzip : indices.toList.zip ((openedRows.map fun r => r.map fun row => row.map g).toList.map (·.toList)) =
+  · have hzip : indices.toList.zip ((openedRows.map fun r => r.map φ).toList.map (·.toList)) =
         (indices.toList.zip (openedRows.toList.map (·.toList))).map
-          (fun p => (p.1, p.2.map (·.map g))) := by
+          (fun p => (p.1, p.2.map φ)) := by
       rw [Array.toList_map, List.map_map]
       clear h
       generalize openedRows.toList = rs
@@ -589,11 +601,10 @@ theorem restorePaths_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
           simp only [List.map_cons, List.zip_cons_cons]
           rw [ih]
           simp only [Function.comp_def, Array.toList_map]
-    rw [hzip, leaves_map, walk_map]
-    cases Pruned.walk ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims.toList
-        (Merkle.maxLogHeight dims.toList)
-        (Pruned.leaves ⟨fun xs => H.hashRows (xs.map g), H.compress⟩ dims.toList
-          (Merkle.maxLogHeight dims.toList) (indices.toList.zip (openedRows.toList.map (·.toList))))
+    rw [hzip, leaves_transport ht, walk_transport ht]
+    cases Pruned.walk H₁ dims₁.toList (Merkle.maxLogHeight dims₁.toList)
+        (Pruned.leaves H₁ dims₁.toList (Merkle.maxLogHeight dims₁.toList)
+          (indices.toList.zip (openedRows.toList.map (·.toList))))
         proof.siblingHashes.toList with
     | none => rfl
     | some ps =>
@@ -602,11 +613,64 @@ theorem restorePaths_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
       | cons _ _ => rfl
       | nil =>
         simp only [Option.map_some]
-        have hflat : (nodes.map (mapNode g)).flatMap (·.below) = nodes.flatMap (·.below) := by
+        have hflat : (nodes.map (mapNode φ)).flatMap (·.below) = nodes.flatMap (·.below) := by
           rw [List.flatMap_map]; rfl
         rw [hflat]
 
+/-- **`restorePaths` commutes with entry maps.** -/
+theorem restorePaths_map {T U D : Type} (g : T → U) (H : MerkleHasher U D)
+    (dims : Array Dimensions) (indices : Array ℕ)
+    (openedRows : Array (Array (Array T))) (proof : PrunedPaths D) :
+    CertiFri.P3.restorePaths ⟨fun xs => H.hashRows (xs.map g), H.compress⟩
+        dims indices openedRows proof =
+      CertiFri.P3.restorePaths H dims indices
+        (openedRows.map fun r => r.map fun row => row.map g) proof :=
+  restorePaths_transport ⟨fun rows h => Exec.Checks.groupDigest_map g H dims.toList rows h,
+    fun _ => rfl, rfl⟩ rfl rfl indices openedRows proof
+
+/-- **`restorePaths` when every entry is hashed as `w > 0` entries**: the restoration for
+the expanded rows against the dimensions with widths multiplied by `w`. -/
+theorem restorePaths_flatMap {T U D : Type} {w : ℕ} (g : T → Array U) (H : MerkleHasher U D)
+    (dims : Array Dimensions) (indices : Array ℕ)
+    (openedRows : Array (Array (Array T))) (proof : PrunedPaths D) :
+    CertiFri.P3.restorePaths ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩
+        dims indices openedRows proof =
+      CertiFri.P3.restorePaths H (dims.map (Exec.scaleWidth w)) indices
+        (openedRows.map fun r => r.map fun row => row.flatMap g) proof :=
+  restorePaths_transport (φ := fun row => row.flatMap g)
+    (H₁ := ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩) (H₂ := H)
+    (dims₂ := dims.map (Exec.scaleWidth w))
+    { groupDigest := fun rows h => by
+        rw [Array.toList_map]; exact Exec.Checks.groupDigest_flatMap (w := w) H dims.toList rows h
+      hasHeight := fun h => by
+        rw [Array.toList_map]; exact Exec.Checks.hasHeight_scaleWidth dims.toList h
+      compress := rfl }
+    (by unfold Array.isEmpty; rw [Array.size_map]) (by rw [Array.toList_map]; exact Exec.Checks.maxLogHeight_scaleWidth dims.toList)
+    indices openedRows proof
+
 end RestoreMap
+
+section RestoreFri
+
+variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [ExtensionOps F EF] [Field K]
+
+/-- **`restorePaths` for the hasher of the folding rounds** is the restoration for the
+hasher of the model on the coordinates of the values of the rows, against the
+dimensions with widths multiplied by the number of coordinates. -/
+theorem restorePaths_friHasher (m : FieldModel F EF K) (H : MerkleHasher K D)
+    (dims : Array Dimensions) (indices : Array ℕ) (openedRows : Array (Array (Array EF)))
+    (proof : PrunedPaths D) :
+    CertiFri.P3.restorePaths (friHasher m H) dims indices openedRows proof =
+      CertiFri.P3.restorePaths H (dims.map (scaleWidth m.leafWidth)) indices
+        (openedRows.map fun r => r.map fun row => Compiled.encRow m.leafEnc (row.map m.ext.toModel))
+        proof := by
+  rw [friHasher_eq]
+  refine (restorePaths_map m.ext.toModel ⟨fun ys => H.hashRows (ys.flatMap m.leafEnc), H.compress⟩
+    dims indices openedRows proof).trans ?_
+  rw [restorePaths_flatMap (w := m.leafWidth) m.leafEnc H]
+  simp only [Array.map_map, Function.comp_def, Compiled.encRow]
+
+end RestoreFri
 
 /-! ## 3. Pruned Tensor STARK Attempts, Unpruning & Soundness -/
 
@@ -715,7 +779,7 @@ noncomputable def restoreShardPathsM (pproof : Proof F EF D (PrunedPaths D) (Pru
     let dims := P.commitDims i
     let indices := Array.ofFn fun k : Fin P.queries => idx k >>> (i + 1)
     let rows := Array.ofFn fun k : Fin P.queries =>
-      #[#[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).1,
+      #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).1,
           (P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).2]]
     let ppr : PrunedPaths D :=
       match pproof.openingProof.commitPhaseOpenings[i]? with
@@ -1019,7 +1083,7 @@ theorem unprune_verifyWithTensor_pruned
         restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[#[(P.commitRowTensor W Mopen (tensorCoord params shape)
+            #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord params shape)
                   (modelProof M.toFieldModel params shape p0.openingProof) (msgM 0) rT βM
                   (idxM k) k i).1,
                 (P.commitRowTensor W Mopen (tensorCoord params shape)
@@ -1116,7 +1180,7 @@ theorem unprune_verifyWithTensor_pruned
         pproof.openingProof.commitPhaseOpenings[i]? = some o ∧
         restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> (i + 1))
-          (Array.ofFn fun k : Fin P.queries => #[#[(comRow i k).1, (comRow i k).2]])
+          (Array.ofFn fun k : Fin P.queries => #[P.encRow #[(comRow i k).1, (comRow i k).2]])
           o.openingProof = some paths ∧
         Merkle.verifyOpenings (friHasher M.toFieldModel (hasherOf f)) root #[⟨2, P.n - i - 1⟩]
           (Array.ofFn (n := params.numQueries) fun k => ch.indices.getD k.val 0 >>> (i + 1))
@@ -1138,24 +1202,24 @@ theorem unprune_verifyWithTensor_pruned
                   (0, 0)).1,
                 ((queryResultTensor (F := F) params shape pts vals pproof.openingProof ch k.val).rows.getD i
                   (0, 0)).2]]).map
-            (fun r => r.map fun row => row.map M.ext.toModel) =
-          Array.ofFn fun k : Fin P.queries => #[#[(comRow i k).1, (comRow i k).2]] := by
-        rw [Exec.Checks.map_ofFn_pair]
+            (fun r => r.map fun row => Compiled.encRow M.leafEnc (row.map M.ext.toModel)) =
+          Array.ofFn fun k : Fin P.queries => #[P.encRow #[(comRow i k).1, (comRow i k).2]] := by
+        rw [Exec.Checks.map_ofFn_pair_enc]
         congr 1; funext k
         have hqr := rows_queryResultTensor M.toFieldModel params shape (M.wellFormed params shape htwo)
           hfs0 hag0 k (hok_all k) hi
         rw [withPaths_queryResultTensor] at hqr
-        exact congrArg (fun p : K × K => #[#[p.1, p.2]]) hqr
+        exact congrArg (fun p : K × K => #[Compiled.encRow M.leafEnc #[p.1, p.2]]) hqr
       have hidx_eq : (Array.ofFn fun k : Fin P.queries => idxM k >>> (i + 1)) =
           (Array.ofFn (n := params.numQueries) fun k => ch.indices.getD k.val 0 >>> (i + 1)) := by
         congr 1; funext k; rw [hag0.index k]
       have hrestM : restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> (i + 1))
-          (Array.ofFn fun k : Fin P.queries => #[#[(comRow i k).1, (comRow i k).2]])
+          (Array.ofFn fun k : Fin P.queries => #[P.encRow #[(comRow i k).1, (comRow i k).2]])
           o.openingProof = some paths := by
-        rw [← hrowsEq, hidx_eq]
+        rw [← hrowsEq, hidx_eq, Exec.Checks.commitDims_modelParams]
         simp only [Exec.Checks.getD_map_ofFn] at hrest
-        exact (restorePaths_map M.ext.toModel (hasherOf f) (P.commitDims i) _ _
+        exact (restorePaths_friHasher M.toFieldModel (hasherOf f) _ _ _
           o.openingProof).symm.trans hrest
       simp only [Exec.Checks.getD_map_ofFn] at hver
       exact ⟨root, o, paths, hroot, ho, hrestM, hver⟩
@@ -1171,7 +1235,7 @@ theorem unprune_verifyWithTensor_pruned
   let comOpt (i : ℕ) : Option (Array (List D)) :=
     restorePaths (hasherOf f) (P.commitDims i)
       (Array.ofFn fun k : Fin P.queries => idxM k >>> (i + 1))
-      (Array.ofFn fun k : Fin P.queries => #[#[(comRow i k).1, (comRow i k).2]])
+      (Array.ofFn fun k : Fin P.queries => #[P.encRow #[(comRow i k).1, (comRow i k).2]])
       (match pproof.openingProof.commitPhaseOpenings[i]? with
         | some o => o.openingProof | none => ⟨#[]⟩)
   let inPaths : Array (Array (List D)) := Array.ofFn fun b : Fin P.batches => (inOpt b).getD #[]

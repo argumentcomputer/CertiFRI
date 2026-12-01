@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.ByteOracle
+import CertiFriProofs.Theory.Oracle.Relabel
 import CertiFriProofs.Exec.Stark.PrunedTensor
 
 /-!
@@ -125,25 +126,6 @@ end QC
 section MapQueries
 
 variable {X X' : Type} {Y : X → Type} {Y' : X' → Type} {α : Type}
-
-/-- Answer each query `x` of `c` by the query `φ x` of another oracle, reading
-the answer back with `ψ x`. -/
-def mapQueries (φ : X → X') (ψ : ∀ x, Y' (φ x) → Y x) : OracleComp Y α → OracleComp Y' α
-  | .pure a => .pure a
-  | .queryBind x k => .queryBind (φ x) fun y => mapQueries φ ψ (k (ψ x y))
-
-theorem run_mapQueries (φ : X → X') (ψ : ∀ x, Y' (φ x) → Y x) (G : ∀ x', Y' x') :
-    ∀ c : OracleComp Y α, (mapQueries φ ψ c).run G = c.run fun x => ψ x (G (φ x))
-  | .pure _ => rfl
-  | .queryBind x k => by
-    simp only [mapQueries, run_queryBind]
-    exact run_mapQueries φ ψ G _
-
-theorem queryBound_mapQueries (φ : X → X') (ψ : ∀ x, Y' (φ x) → Y x) :
-    ∀ (c : OracleComp Y α) (n : ℕ), c.QueryBound n → (mapQueries φ ψ c).QueryBound n
-  | .pure _, _, _ => trivial
-  | .queryBind _ _, 0, h => h.elim
-  | .queryBind x _, n + 1, h => fun y => queryBound_mapQueries φ ψ _ n (h (ψ x y))
 
 /-- A computation against a field-level oracle whose queries are all
 translated into byte-level ones gives a byte-level `QueryComputable` bound. -/

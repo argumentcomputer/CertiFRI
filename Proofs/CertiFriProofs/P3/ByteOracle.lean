@@ -30,9 +30,9 @@ oracle, and modelling keyed BLAKE3 as a random oracle on keyed inputs is
 modelling `G` as uniformly random.
 
 `leafInput_ne_flatten3_embed`: a nonempty row of base elements and the same
-row embedded in the extension are hashed at distinct keyed inputs. A
-field-level model that reads both rows as one row of the field `K` therefore
-asks one query where the byte-level verifier asks two (`P3/ByteLink.lean`).
+row embedded in the extension are hashed at distinct keyed inputs, as they are
+in the ideal model, which hashes an extension row as the base coordinates of its
+entries (`P3/ByteLink.lean`, `induced_hashers`).
 -/
 
 namespace CertiFri.P3.ByteOracle

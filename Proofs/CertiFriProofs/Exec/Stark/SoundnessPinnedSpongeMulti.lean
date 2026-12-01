@@ -94,8 +94,8 @@ noncomputable def restorePinnedPathsMultiHashM
           (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
-                pf0 msg0 rT βM (idxM k) k i])
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+                pf0 msg0 rT βM (idxM k) k i)])
           pruned)
       (List.range P.rounds)).bind fun comOpts =>
       match inOpts.mapM id, comOpts.mapM id with

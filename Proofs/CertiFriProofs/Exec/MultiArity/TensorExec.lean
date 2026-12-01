@@ -81,6 +81,12 @@ def modelParamsMulti (m : FieldModel F EF K) (params : FriParams) (shape : Claim
         List.getElem?_toArray, List.getElem?_map, hms, Option.map_some]
     · simp only; omega
     · simp only; omega
+  leafWidth := m.leafWidth
+  leafEnc := m.leafEnc
+  leafDec := m.leafDec
+  leafEnc_size := m.leafEnc_size
+  leafDec_enc := m.leafDec_enc
+  leafDec_empty := m.leafDec_empty
 
 /-- 2D tensor coordinate map at round-level `j` (corresponding to cumulative
 folded bits `cumLogArity arities j`). -/
@@ -835,7 +841,7 @@ def modelChecksTensorMulti [DecidableEq K] [DecidableEq D] (P : Compiled.MultiPa
     (List.range P.rounds).all fun i =>
       Merkle.verifyOpenings H (msg (i + 1)).commitRoot (P.commitDims i)
         (Array.ofFn fun t => index t >>> P.cum (i + 1))
-        (Array.ofFn fun t => #[P.commitRowTensor W M coord pf (msg 0) r β (index t) t i])
+        (Array.ofFn fun t => #[P.encRow (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i)])
         (Array.ofFn (pf.commitPaths i))
 
 /-- **Executable `verifyWithTensorMulti` refines to `modelChecksTensorMulti`.** -/
@@ -964,9 +970,9 @@ theorem modelChecksTensorMulti_of_verifyWithTensorMulti [DecidableEq K] [Decidab
   have hcm : ((List.range P.rounds).all fun i =>
       Merkle.verifyOpenings H (msg (i + 1)).commitRoot (P.commitDims i)
         (Array.ofFn fun t => index t >>> P.cum (i + 1))
-        (Array.ofFn fun t => #[P.commitRowTensor (maxWidth shape)
+        (Array.ofFn fun t => #[P.encRow (P.commitRowTensor (maxWidth shape)
           (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
-          (modelProofMulti m params shape proof) (msg 0) r β (index t) t i])
+          (modelProofMulti m params shape proof) (msg 0) r β (index t) t i)])
         (Array.ofFn ((modelProofMulti m params shape proof).commitPaths i))) = true := by
     have hcommit_round : ∀ (h : MerkleHasher EF D) {numQueries n : ℕ} {arities : List ℕ}
         {commits : Array D} {openings : Array (CommitPhaseStep EF (Array (List D)))}
@@ -1001,8 +1007,11 @@ theorem modelChecksTensorMulti_of_verifyWithTensorMulti [DecidableEq K] [Decidab
       simp only [P, modelParamsMulti, Compiled.MultiParams.logArity,
         List.getD_eq_getElem _ _ hi_lt]
     have hdims_eq : #[Dimensions.mk (2 ^ arities.getD i 1)
-        (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))] = P.commitDims i := by
-      rw [ha_eq]; rfl
+        (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))].map
+          (scaleWidth m.leafWidth) = P.commitDims i := by
+      rw [ha_eq]
+      simp only [List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+      rfl
     have hpaths_eq : opening.openingProof =
         Array.ofFn ((modelProofMulti m params shape proof).commitPaths i) := by
       refine Array.ext (by simp [hpaths_sz]) fun t h1 h2 => ?_
@@ -1013,11 +1022,11 @@ theorem modelChecksTensorMulti_of_verifyWithTensorMulti [DecidableEq K] [Decidab
           #[(((Array.ofFn fun t : Fin params.numQueries =>
               queryResultTensorMulti (F := F) params shape arities points values proof ch t.val).map
                 (·.rows)).getD t.val []).getD i #[]]).map
-          (fun r => r.map (fun row => row.map m.ext.toModel)) =
+          (fun r => r.map (fun row => Compiled.encRow m.leafEnc (row.map m.ext.toModel))) =
         Array.ofFn fun t : Fin params.numQueries =>
-          #[P.commitRowTensor (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
+          #[P.encRow (P.commitRowTensor (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
             (tensorCoordMulti params shape arities) (modelProofMulti m params shape proof)
-            (msg 0) r β (index t) t i] := by
+            (msg 0) r β (index t) t i)] := by
       refine Array.ext (by simp) fun t h1 h2 => ?_
       have ht_lt : t < params.numQueries := by simpa using h1
       simp only [Array.getElem_map, Array.getElem_ofFn, Array.getD_eq_getD_getElem?,
@@ -1026,10 +1035,11 @@ theorem modelChecksTensorMulti_of_verifyWithTensorMulti [DecidableEq K] [Decidab
       have hrow := (toModel_foldChainMulti m params shape arities wf hpos hsum hshape hag
         ⟨t, ht_lt⟩ (index ⟨t, ht_lt⟩) (hwidths_all ⟨t, ht_lt⟩) arities.length le_rfl).2.2 i hi_lt
       rw [hag.index ⟨t, ht_lt⟩] at hrow
-      have hmap1 : ∀ (x : Array EF), Array.map (fun row => Array.map m.ext.toModel row) #[x] =
-          #[Array.map m.ext.toModel x] := fun x => by simp
+      have hmap1 : ∀ (x : Array EF),
+          Array.map (fun row => Compiled.encRow m.leafEnc (Array.map m.ext.toModel row)) #[x] =
+            #[Compiled.encRow m.leafEnc (Array.map m.ext.toModel x)] := fun x => by simp
       rw [hmap1, hag.index ⟨t, ht_lt⟩]
-      exact congrArg (fun x => #[x]) hrow
+      exact congrArg (fun x => #[Compiled.encRow m.leafEnc x]) hrow
     rw [hroot_eq, ← hdims_eq, ← hpaths_eq, ← hrows_eq]
     simpa only [P, modelParamsMulti, hag.index] using hci
   simp only [modelChecksTensorMulti, Bool.and_eq_true, decide_eq_true_eq]

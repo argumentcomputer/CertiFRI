@@ -484,8 +484,13 @@ model that case, and every circuit of a real system has main columns.
   gives `BatchCoveredPinned` (`Profile.verifyBytesPinnedOf_accepts`); and the
   byte-level statement `verifyBytesPinned_soundness_v6_569` from one named
   obligation, `ByteLinkObligationPinned` (a reduction from the byte-level
-  experiment to `batchExperimentPinnedSponge` for the bad event). The
-  obligation is not proved; see the design document, G6.
+  experiment to `batchExperimentPinnedSponge` for the bad event). The ideal
+  model it reduces to hashes folding rows as the base coordinates of their
+  entries, as the bytes do, so one field-level oracle reproduces both byte
+  hashers (`induced_hashers`); every ideal-model theorem, this one included,
+  is about that model. The obligation itself, the hybrid between the byte
+  transcript chain and the ideal sponge, is not proved; see the design
+  document, G6.
 * **Integer balance** from field balance (`balanced_int_of_balanced`) needs the
   weight bound on the messages, as for the verifier without pinning.
 * **The hiding proof shape** is not covered, as for the verifier without

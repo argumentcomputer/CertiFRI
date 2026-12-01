@@ -31,10 +31,10 @@ folds; a matrix whose columns are claimed at level `j` has log-height `n - j`.
 * Round `0` reads `inputRoots`, `points` and `values`: one Merkle root per
   input batch, and for every claim its opening point and its claimed value.
 * Round `1 + i`, for `i < rounds`, reads `commitRoot`: the root of the
-  codeword of level `i`, committed as a matrix of width two and log-height
-  `n - i - 1` whose row `p` holds the values at the points of the indices
-  `2 * p` and `2 * p + 1` of log-height `n - i`. These two points are
-  negations of each other.
+  codeword of level `i`, committed as a matrix of log-height `n - i - 1` whose
+  row `p` holds the values at the points of the indices `2 * p` and `2 * p + 1`
+  of log-height `n - i`, each hashed as its `leafWidth` coordinates
+  (`leafEnc`; `encRow`). These two points are negations of each other.
 * Round `rounds + 1` reads `finalCoeffs`: the coefficients of the final
   polynomial.
 
@@ -55,7 +55,8 @@ row `i` of matrix `m` that `root` commits to (`Oracle.committedRow` of a log).
   column in row `i` of the claimed matrix. The function is zero where no row
   is committed, where the row is too short, and off the coset.
 * The word of a folding round (`P.commitWord`): its value at
-  `pointOfIndex ω n (n - i) idx` is entry `idx % 2` of row `idx / 2`.
+  `pointOfIndex ω n (n - i) idx` is value `idx % 2` of row `idx / 2`, read from
+  its coordinates (`entryDec`).
 * The final word (`P.finalWord`): the evaluation of the polynomial with the
   first `finalDegree` coefficients of the message. It is a codeword of the last
   level by construction (`isCodeword_finalWord`).
@@ -141,8 +142,91 @@ structure Params (F : Type) [Field F] where
   slot_dims : ∀ j ≤ rounds, ∀ k : Fin (numClaims j), ∃ d : Dimensions,
     (dims (slot j k).batch)[(slot j k).matrix]? = some d ∧ d.logHeight = n - j ∧
       (slot j k).col < d.width
+  /-- The number of entries a value of a folding-round row is hashed as. -/
+  leafWidth : ℕ
+  /-- The entries a value of a folding-round row is hashed as: its coordinates. -/
+  leafEnc : F → Array F
+  /-- The value with the given coordinates. -/
+  leafDec : Array F → F
+  /-- Every value has `leafWidth` coordinates. -/
+  leafEnc_size : ∀ x, (leafEnc x).size = leafWidth
+  /-- A value is recovered from its coordinates. -/
+  leafDec_enc : ∀ x, leafDec (leafEnc x) = x
+  /-- No coordinates read as zero. -/
+  leafDec_empty : leafDec #[] = 0
 
 variable {F D : Type}
+
+/-! ## Rows hashed as coordinates -/
+
+section Leaf
+
+variable {w : ℕ} {enc : F → Array F} {dec : Array F → F}
+
+/-- A row as it is hashed when each value is hashed as the entries `enc x`: the
+entries of its values, in order. -/
+def encRow (enc : F → Array F) (r : Array F) : Array F :=
+  r.flatMap enc
+
+/-- Value `k` of a row hashed with `w` entries per value: `dec` of the entries at
+positions `w * k` to `w * k + w - 1`. A missing row reads as the empty row. -/
+def entryDec (w : ℕ) (dec : Array F → F) (row : Option (Array F)) (k : ℕ) : F :=
+  dec ((row.getD #[]).extract (w * k) (w * k + w))
+
+theorem length_flatMap_const {α β : Type} {g : α → List β} (hg : ∀ x, (g x).length = w) :
+    ∀ l : List α, (l.flatMap g).length = w * l.length
+  | [] => by simp
+  | x :: l => by
+    rw [List.flatMap_cons, List.length_append, hg, length_flatMap_const hg l, List.length_cons]
+    ring
+
+theorem take_drop_flatMap_const {α β : Type} {g : α → List β} (hg : ∀ x, (g x).length = w) :
+    ∀ (l : List α) (k : ℕ) (hk : k < l.length), ((l.flatMap g).drop (w * k)).take w = g l[k]
+  | [], _, hk => absurd hk (Nat.not_lt_zero _)
+  | x :: l, 0, _ => by
+    rw [List.flatMap_cons, Nat.mul_zero, List.drop_zero, List.take_append_of_le_length
+      (hg x).ge, List.take_of_length_le (hg x).le, List.getElem_cons_zero]
+  | x :: l, k + 1, hk => by
+    rw [List.flatMap_cons, show w * (k + 1) = (g x).length + w * k by rw [hg]; ring,
+      List.drop_length_add_append, List.getElem_cons_succ]
+    exact take_drop_flatMap_const hg l k (by simpa using hk)
+
+theorem size_encRow (hsize : ∀ x, (enc x).size = w) (r : Array F) :
+    (encRow enc r).size = w * r.size := by
+  rw [encRow, ← Array.length_toList, Array.toList_flatMap,
+    length_flatMap_const (w := w) (g := fun x => (enc x).toList) (fun x => by simp [hsize]),
+    Array.length_toList]
+
+/-- **The values of a row are read back from the row as it is hashed.** -/
+theorem entryDec_encRow (hsize : ∀ x, (enc x).size = w) (hdec : ∀ x, dec (enc x) = x)
+    (r : Array F) {k : ℕ} (hk : k < r.size) : entryDec w dec (some (encRow enc r)) k = r[k] := by
+  rw [entryDec, Option.getD_some]
+  have he : (encRow enc r).extract (w * k) (w * k + w) = enc r[k] := by
+    apply Array.toList_inj.mp
+    rw [Array.toList_extract, List.extract_eq_take_drop, show w * k + w - w * k = w by omega,
+      encRow, Array.toList_flatMap,
+      take_drop_flatMap_const (w := w) (g := fun x => (enc x).toList) (fun x => by simp [hsize])
+        r.toList k (by simpa using hk)]
+    simp
+  rw [he, hdec]
+
+/-- Value `k` of a hashed row is entry `k` of the row, and zero past its end. -/
+theorem entryDec_encRow_getD [Zero F] (hsize : ∀ x, (enc x).size = w)
+    (hdec : ∀ x, dec (enc x) = x) (h0 : dec #[] = 0) (r : Array F) (k : ℕ) :
+    entryDec w dec (some (encRow enc r)) k = r.getD k 0 := by
+  by_cases hk : k < r.size
+  · rw [entryDec_encRow hsize hdec r hk, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hk,
+      Option.getD_some]
+  · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega), Option.getD_none,
+      entryDec, Option.getD_some]
+    have he : (encRow enc r).extract (w * k) (w * k + w) = #[] := by
+      apply Array.eq_empty_of_size_eq_zero
+      rw [Array.size_extract, size_encRow hsize]
+      have : w * r.size ≤ w * k := Nat.mul_le_mul_left w (by omega)
+      omega
+    rw [he, h0]
+
+end Leaf
 
 namespace Params
 
@@ -169,10 +253,35 @@ theorem domain_zero_nonempty [DecidableEq F] (P : Params F) : (P.ldt.domain 0).N
   ⟨_, pointOfIndex_mem_twoAdicDomain' P.prim (Nat.zero_le _) 0⟩
 
 /-- The dimensions under which the codeword of level `i` is committed: one
-matrix of width two and log-height `n - i - 1`. In `verify_fri` this is
-`Dimensions { width: arity, height: 1 << log_folded_height }`. -/
+matrix of log-height `n - i - 1` whose rows hold the coordinates of two values.
+In `verify_fri` this is `Dimensions { width: arity, height: 1 << log_folded_height }`
+over extension elements, each hashed as its `leafWidth` coordinates. -/
 def commitDims (P : Params F) (i : ℕ) : Array Dimensions :=
-  #[⟨2, P.n - i - 1⟩]
+  #[⟨2 * P.leafWidth, P.n - i - 1⟩]
+
+/-- A folding-round row as it is hashed: the coordinates of its values, in order. -/
+def encRow (P : Params F) (r : Array F) : Array F :=
+  Compiled.encRow P.leafEnc r
+
+/-- Value `k` of a committed folding-round row, read from its coordinates. -/
+def entryDec (P : Params F) (row : Option (Array F)) (k : ℕ) : F :=
+  Compiled.entryDec P.leafWidth P.leafDec row k
+
+/-- The values of a folding-round row are read back from the row as it is hashed. -/
+theorem entryDec_encRow (P : Params F) (r : Array F) {k : ℕ} (hk : k < r.size) :
+    P.entryDec (some (P.encRow r)) k = r[k] :=
+  Compiled.entryDec_encRow P.leafEnc_size P.leafDec_enc r hk
+
+/-- Value `k` of a hashed folding-round row is entry `k` of the row, and zero past its end. -/
+theorem entryDec_encRow_getD (P : Params F) (r : Array F) (k : ℕ) :
+    P.entryDec (some (P.encRow r)) k = r.getD k 0 :=
+  Compiled.entryDec_encRow_getD P.leafEnc_size P.leafDec_enc P.leafDec_empty r k
+
+/-- A hashed row of two values has `2 * leafWidth` entries. -/
+theorem size_encRow_pair (P : Params F) (a b : F) :
+    (P.encRow #[a, b]).size = 2 * P.leafWidth := by
+  rw [encRow, Compiled.size_encRow P.leafEnc_size, Nat.mul_comm]
+  rfl
 
 end Params
 
@@ -333,13 +442,14 @@ def claims (msg : Msg F D P.batches) (committed : Committed F D) (j : ℕ)
   y := msg.value j k
 
 /-- The codeword of level `i`, read from the rows of its commitment: the value
-at `pointOfIndex ω n (n - i) idx` is entry `idx % 2` of row `idx / 2`.
+at `pointOfIndex ω n (n - i) idx` is value `idx % 2` of row `idx / 2`, read from its
+coordinates.
 
 In `fold_query` the row of a query at round `i` holds the values of this
 function at the query point of level `i` and at its negation. -/
 def commitWord (i : ℕ) (rows : ℕ → Option (Array F)) : F → F :=
   ofIndexed (2 ^ (P.n - i)) (pointOfIndex P.ω P.n (P.n - i)) fun idx =>
-    entry (rows (idx / 2)) (idx % 2)
+    P.entryDec (rows (idx / 2)) (idx % 2)
 
 /-- The final word: the evaluation of the polynomial with the first
 `finalDegree` coefficients of the list. -/
@@ -412,7 +522,8 @@ theorem claims_f_apply (msg : Msg F D P.batches) (committed : Committed F D) {j 
 of row `idx / 2`. -/
 theorem commitWord_apply (i : ℕ) (rows : ℕ → Option (Array F)) {idx : ℕ}
     (hidx : idx < 2 ^ (P.n - i)) :
-    P.commitWord i rows (pointOfIndex P.ω P.n (P.n - i) idx) = entry (rows (idx / 2)) (idx % 2) :=
+    P.commitWord i rows (pointOfIndex P.ω P.n (P.n - i) idx) =
+      P.entryDec (rows (idx / 2)) (idx % 2) :=
   ofIndexed_apply
     (fun _ ha _ hb hab => (pointOfIndex_inj P.prim (Nat.sub_le _ _) ha hb).mp hab) _ hidx
 

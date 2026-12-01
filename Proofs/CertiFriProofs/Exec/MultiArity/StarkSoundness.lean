@@ -2694,8 +2694,8 @@ noncomputable def restoreShardPathsMultiM
           (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
-                pf0 msg0 rT βM (idxM k) k i])
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+                pf0 msg0 rT βM (idxM k) k i)])
           pruned)
       (List.range P.rounds)).bind fun comOpts =>
       match inOpts.mapM id, comOpts.mapM id with
@@ -2977,9 +2977,9 @@ theorem unprune_verifyWithTensorMulti_pruned
         restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti params shape arities)
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti params shape arities)
                 (modelProofMulti M.toFieldModel params shape p0.openingProof) (msgM 0) rT βM
-                (idxM k) k i])
+                (idxM k) k i)])
           (match pproof.openingProof.commitPhaseOpenings[i]? with
             | some o => o.openingProof | none => ⟨#[]⟩)).mapM id = some comPaths.toList ∧
       verifyWithTensorMulti (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
@@ -3073,7 +3073,7 @@ theorem unprune_verifyWithTensorMulti_pruned
         pproof.openingProof.commitPhaseOpenings[i]? = some o ∧
         restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
-          (Array.ofFn fun k : Fin P.queries => #[comRow i k])
+          (Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)])
           o.openingProof = some paths ∧
         Merkle.verifyOpenings (friHasher M.toFieldModel (hasherOf f)) root
           #[⟨2 ^ arities.getD i 1, P.n - cumLogArity arities (i + 1)⟩]
@@ -3094,35 +3094,40 @@ theorem unprune_verifyWithTensorMulti_pruned
         simp only [P, modelParamsMulti, Compiled.MultiParams.logArity,
           List.getD_eq_getElem _ _ hi_ar]
       have hdims_eq : #[Dimensions.mk (2 ^ arities.getD i 1)
-          (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))] = P.commitDims i := by
-        rw [ha_eq]; rfl
+          (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))].map
+            (scaleWidth M.leafWidth) = P.commitDims i := by
+        rw [ha_eq]
+        simp only [List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+        rfl
       have hrowsEq :
           (Array.ofFn (n := P.queries) fun k =>
             #[(queryResultTensorMulti (F := F) params shape arities pts vals pproof.openingProof
                 ch k.val).rows.getD i #[]]).map
-            (fun r => r.map fun row => row.map M.ext.toModel) =
-          Array.ofFn fun k : Fin P.queries => #[comRow i k] := by
+            (fun r => r.map fun row => Compiled.encRow M.leafEnc (row.map M.ext.toModel)) =
+          Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)] := by
         refine Array.ext (by simp) fun k h1 h2 => ?_
         have hk : k < P.queries := by simpa using h1
         simp only [Array.getElem_map, Array.getElem_ofFn]
         have hqr := rows_queryResultTensorMulti M.toFieldModel params shape arities
           (M.wellFormed params shape htwo) hpos hsum hfs0 hag0 ⟨k, hk⟩ (hok_all ⟨k, hk⟩) hi_ar
         rw [withPaths_queryResultTensorMulti] at hqr
-        have hmap1 : ∀ (x : Array EF), Array.map (fun row => Array.map M.ext.toModel row) #[x] =
-            #[Array.map M.ext.toModel x] := fun x => by simp
+        have hmap1 : ∀ (x : Array EF),
+            Array.map (fun row => Compiled.encRow M.leafEnc (Array.map M.ext.toModel row)) #[x] =
+              #[Compiled.encRow M.leafEnc (Array.map M.ext.toModel x)] := fun x => by simp
         rw [hmap1]
-        exact congrArg (fun x => #[x]) hqr
+        exact congrArg (fun x => #[Compiled.encRow M.leafEnc x]) hqr
       have hidx_eq : (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1)) =
           (Array.ofFn (n := params.numQueries) fun k =>
             ch.indices.getD k.val 0 >>> cumLogArity arities (i + 1)) := by
         congr 1; funext k; rw [hag0.index k]; rfl
       have hrestM : restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
-          (Array.ofFn fun k : Fin P.queries => #[comRow i k])
+          (Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)])
           o.openingProof = some paths := by
         rw [← hrowsEq, hidx_eq, ← hdims_eq]
         simp only [Exec.Checks.getD_map_ofFn] at hrest
-        exact (restorePaths_map M.ext.toModel (hasherOf f) _ _ _ o.openingProof).symm.trans hrest
+        exact (restorePaths_friHasher M.toFieldModel (hasherOf f) _ _ _ o.openingProof).symm.trans
+          hrest
       simp only [Exec.Checks.getD_map_ofFn] at hver
       exact ⟨root, o, paths, hroot, ho, hrestM, hver⟩
     · exact absurd hci (by simp)
@@ -3136,7 +3141,7 @@ theorem unprune_verifyWithTensorMulti_pruned
   let comOpt (i : ℕ) : Option (Array (List D)) :=
     restorePaths (hasherOf f) (P.commitDims i)
       (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
-      (Array.ofFn fun k : Fin P.queries => #[comRow i k])
+      (Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)])
       (match pproof.openingProof.commitPhaseOpenings[i]? with
         | some o => o.openingProof | none => ⟨#[]⟩)
   let inPaths : Array (Array (List D)) := Array.ofFn fun b : Fin P.batches => (inOpt b).getD #[]

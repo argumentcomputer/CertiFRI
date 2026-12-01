@@ -46,23 +46,13 @@ they are the executable verifiers. Here:
 
 ## The leaf queries
 
-* `induced_hashers_collide`, `no_induced_hashers`: the ideal verifier hashes
-  base rows and extension rows with one hasher on rows of the model field
-  (`inputHasher m H`, `friHasher m H`), so a row of base elements and the same
-  row embedded in the extension are one field-level query. The byte-level
-  verifier hashes them at two distinct keyed inputs
-  (`ByteOracle.leafInput_ne_flatten3_embed`). For an injective `G` no
-  field-level oracle reproduces both byte-level hashers.
-* Conversely the byte-level leaf of a cubic-extension row is the leaf of its
-  base coordinates (`Encoding.baseHasherSep_flatten3`), and a base row of
-  length `3 k` and an extension row of length `k` with the same coordinates
-  are one byte-level query, which a field-level model with a row-kind tag
-  keeps apart. So a tag on the field-level leaf query does not remove the
-  mismatch either.
-* `induced_hashers_flat`: if the field-level hasher of the folding rounds
-  hashed the base coordinates of a row (`friHasherFlat`), as the code does,
-  then for every byte-level oracle `G` one field-level oracle reproduces both
-  byte-level hashers. This is the form of the ideal model the link needs.
+The ideal model hashes a row of base elements as its values in `K`
+(`inputHasher`) and a row of extension elements as the values in `K` of the
+base coordinates of its entries (`friHasher`), which is what the byte-level
+hashers do with bytes (`Encoding.baseHasherSep_flatten3`). So for every
+byte-level oracle `G` one field-level oracle reproduces both byte-level hashers
+(`induced_hashers`): the Merkle queries of the byte-level verifier are, up to an
+injective relabelling, the Merkle queries of the ideal verifier.
 
 ## The remaining obligation
 
@@ -72,9 +62,9 @@ bound, and for every byte-level adversary with at most `Q` queries and every
 property `E` of attempts, a field-level adversary with at most `Q' Q` queries
 whose ideal experiment accepts an attempt with property `E` at least as often,
 up to an additive `ε Q`. They are definitions, not theorems: the reduction
-needs the ideal model of `induced_hashers_flat` and a hybrid over the hash
-chain of the transcript (`P3/ByteTranscript.lean`). The byte-level soundness
-statements that follow from them are in `P3/ByteLinkSoundness.lean`.
+needs a hybrid over the hash chain of the transcript (`P3/ByteTranscript.lean`).
+The byte-level soundness statements that follow from them are in
+`P3/ByteLinkSoundness.lean`.
 -/
 
 namespace CertiFri.P3.ByteLink
@@ -82,67 +72,21 @@ namespace CertiFri.P3.ByteLink
 open CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark
 open Encoding ByteOracle ByteQueries
 
-/-! ## The field-level hashers are not induced by a byte-level oracle -/
+/-! ## The field-level hashers are induced by a byte-level oracle -/
 
-/-- If one field-level oracle `f` reproduces both byte-level hashers, then `G`
-gives the same digest to a row of base elements and to the same row embedded
-in the extension. -/
-theorem induced_hashers_collide {K : Type} [Field K] {Msg : Type} {Chal : ℕ → Type}
-    (m : FieldModel Goldilocks GoldilocksExt3 K)
-    (f : ∀ x : FSQuery Msg Chal (HashQuery K Digest), MerkleAnswer Msg Chal K Digest x)
-    (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
-    (h₁ : inputHasher m (hasherOf f) = baseHasherOf sep G)
-    (h₂ : friHasher m (hasherOf f) = ext3HasherOf sep G) (row : Array Goldilocks) :
-    G ((HashCall.leaf row).input sep) =
-      G ((HashCall.leaf
-        (flatten3 (row.map (ExtensionOps.embed (EF := GoldilocksExt3))))).input sep) := by
-  have e₁ := congrArg (fun H => MerkleHasher.hashRows H row) h₁
-  have e₂ := congrArg (fun H => MerkleHasher.hashRows H
-    (row.map (ExtensionOps.embed (EF := GoldilocksExt3)))) h₂
-  simp only [inputHasher, friHasher, hasherOf, baseHasherOf, ext3HasherOf] at e₁ e₂
-  have hmap : (row.map (ExtensionOps.embed (EF := GoldilocksExt3))).map m.ext.toModel =
-      row.map m.base.toModel := by
-    rw [Array.map_map]
-    congr 1
-    funext a
-    exact m.embed a
-  rw [hmap] at e₂
-  rw [← e₁, ← e₂]
-
-/-- For an injective byte-level oracle, no field-level oracle reproduces both
-byte-level hashers. -/
-theorem no_induced_hashers {K : Type} [Field K] {Msg : Type} {Chal : ℕ → Type}
-    (m : FieldModel Goldilocks GoldilocksExt3 K)
-    (f : ∀ x : FSQuery Msg Chal (HashQuery K Digest), MerkleAnswer Msg Chal K Digest x)
-    (sep : DomainSep) {G : DomainSep.KeyedInput → Digest} (hG : Function.Injective G) :
-    ¬ (inputHasher m (hasherOf f) = baseHasherOf sep G ∧
-        friHasher m (hasherOf f) = ext3HasherOf sep G) := by
-  rintro ⟨h₁, h₂⟩
-  have hrow : (#[Goldilocks.zero] : Array Goldilocks).size ≠ 0 := by decide
-  exact leafInput_ne_flatten3_embed sep _ hrow
-    (hG (induced_hashers_collide m f sep G h₁ h₂ #[Goldilocks.zero]))
-
-/-! ## The ideal model the link needs -/
-
-/-- The hasher of the folding rounds when the hash functions are `H` and a row
-of extension elements is hashed as the row of its base coordinates, read in
-`K`: what `ext3HasherSep` does with bytes. -/
-def friHasherFlat {K : Type} [Field K] (m : FieldModel Goldilocks GoldilocksExt3 K)
-    {D : Type} (H : MerkleHasher K D) : MerkleHasher GoldilocksExt3 D where
-  hashRows xs := H.hashRows ((flatten3 xs).map m.base.toModel)
-  compress := H.compress
-
-/-- **With the folding-round leaves hashed as base coordinates, the hashers are
-induced.** For every byte-level oracle `G` there is one field-level oracle whose
-input hasher and flattened folding-round hasher are the two byte-level
-hashers. The base field must be read injectively in `K`. -/
-theorem induced_hashers_flat {K : Type} [Field K] {Msg : Type} {Chal : ℕ → Type}
+/-- **The byte-level hashers are the hashers of the ideal model.** For every
+byte-level oracle `G` there is one field-level oracle whose input hasher and
+folding-round hasher are the two byte-level hashers: the ideal model hashes a
+row of extension elements as the row of the base coordinates of its entries
+(`friHasher`), as `ext3HasherSep` does with bytes. The base field must be read
+injectively in `K`. -/
+theorem induced_hashers {K : Type} [Field K] {Msg : Type} {Chal : ℕ → Type}
     [∀ i, Inhabited (Chal i)] (m : FieldModel Goldilocks GoldilocksExt3 K)
     (hinj : Function.Injective m.base.toModel) (sep : DomainSep)
     (G : DomainSep.KeyedInput → Digest) :
     ∃ f : ∀ x : FSQuery Msg Chal (HashQuery K Digest), MerkleAnswer Msg Chal K Digest x,
       inputHasher m (hasherOf f) = baseHasherOf sep G ∧
-        friHasherFlat m (hasherOf f) = ext3HasherOf sep G := by
+        friHasher m (hasherOf f) = ext3HasherOf sep G := by
   classical
   have hmap : Function.Injective fun r : Array Goldilocks => r.map m.base.toModel := by
     intro r₁ r₂ h
@@ -248,9 +192,8 @@ queries such that the byte-level experiment accepts an attempt with property
 
 Expected shape of the parameters: `Q'` linear in `Q`, and `ε` a collision term
 of the order of `(Q + N) ^ 2 / 2 ^ 256` for the byte inputs of the transcript
-hash chain. As the ideal model is stated, the leaf queries it merges and the
-byte-level verifier keeps apart (`induced_hashers_collide`) are a further
-obstacle; with the ideal model of `induced_hashers_flat` they are not. -/
+hash chain. The Merkle queries of the two verifiers agree up to a relabelling
+(`induced_hashers`). -/
 def ByteLinkObligation (sep : DomainSep) (init : ChallengerState) (s₀ : Digest)
     (sys : System Goldilocks Digest) (B : Bounds) (fslots slots width : ℕ) (Q' : ℕ → ℕ)
     (ε : ℕ → ℝ) : Prop :=

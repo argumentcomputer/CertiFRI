@@ -1109,7 +1109,7 @@ def modelChecksTensor [DecidableEq K] [DecidableEq D] (P : Compiled.Params K) (W
     (List.range P.rounds).all fun i =>
       Merkle.verifyOpenings H (msg (i + 1)).commitRoot (P.commitDims i)
         (Array.ofFn fun t => index t >>> (i + 1))
-        (Array.ofFn fun t => #[#[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
+        (Array.ofFn fun t => #[P.encRow #[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
           (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).2]])
         (Array.ofFn (pf.commitPaths i))
 
@@ -1158,7 +1158,8 @@ theorem modelChecksTensor_of_verifyWithTensor [DecidableEq K] [DecidableEq D] (H
         ((modelParams m params shape wf).commitDims i)
         (Array.ofFn fun t => index t >>> (i + 1))
         (Array.ofFn fun t =>
-          #[#[((modelParams m params shape wf).commitRowTensor (maxWidth shape)
+          #[(modelParams m params shape wf).encRow
+            #[((modelParams m params shape wf).commitRowTensor (maxWidth shape)
               (maxOpeningsPerHeight params.logBlowup shape) (tensorCoord params shape)
               (modelProof m params shape proof) (msg 0) r β (index t) t i).1,
             ((modelParams m params shape wf).commitRowTensor (maxWidth shape)
@@ -1171,8 +1172,9 @@ theorem modelChecksTensor_of_verifyWithTensor [DecidableEq K] [DecidableEq D] (H
     obtain ⟨root, opening, hroot, ho, hv⟩ := Checks.commitChecks_merkle _ hcommit hi
     obtain ⟨-, hpaths⟩ := Checks.size_of_verifyOpenings hv
     rw [Array.size_ofFn] at hpaths
-    rw [Checks.verifyOpenings_friHasher, Checks.map_ofFn_pair] at hv
-    simp only [Checks.getD_map_ofFn] at hv
+    rw [Checks.verifyOpenings_friHasher, Checks.map_ofFn_pair_enc] at hv
+    simp only [Checks.getD_map_ofFn, List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+      at hv
     rw [Checks.commitRoot_eq m params shape hdum hi hroot,
       Checks.ofFn_commitPaths m params shape i ho hpaths]
     have hrows_eq : ∀ t : Fin params.numQueries,

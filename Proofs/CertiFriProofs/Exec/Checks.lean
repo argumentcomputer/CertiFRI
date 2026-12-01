@@ -85,6 +85,15 @@ theorem map_ofFn_pair {α β : Type} (g : α → β) {q : ℕ} (a b : Fin q → 
       Array.ofFn fun t => #[#[g (a t), g (b t)]] := by
   simp [Function.comp_def]
 
+/-- The image of an array of single rows of two entries, each row expanded by `enc`
+after the map. -/
+theorem map_ofFn_pair_enc {α β : Type} (g : α → β) (enc : β → Array β) {q : ℕ}
+    (a b : Fin q → α) :
+    ((Array.ofFn fun t => #[#[a t, b t]]).map fun r =>
+        r.map fun row => Compiled.encRow enc (row.map g)) =
+      Array.ofFn fun t => #[Compiled.encRow enc #[g (a t), g (b t)]] := by
+  simp [Function.comp_def]
+
 /-! ## The executable checks for a Merkle scheme -/
 
 section Merkle
@@ -235,12 +244,18 @@ theorem verifyOpenings_inputHasher (rows : Array (Array (Array F))) :
   verifyOpenings_map m.base.toModel H root dims indices rows paths
 
 /-- The Merkle check of the scheme of the folding rounds is the Merkle check of
-the model on the opened rows as elements of the model field. -/
+the model on the coordinates in `K` of the values of the opened rows, against
+the dimensions with widths multiplied by the number of coordinates. -/
 theorem verifyOpenings_friHasher (rows : Array (Array (Array EF))) :
     Merkle.verifyOpenings (friHasher m H) root dims indices rows paths =
-      Merkle.verifyOpenings H root dims indices
-        (rows.map fun r => r.map fun row => row.map m.ext.toModel) paths :=
-  verifyOpenings_map m.ext.toModel H root dims indices rows paths
+      Merkle.verifyOpenings H root (dims.map (scaleWidth m.leafWidth)) indices
+        (rows.map fun r => r.map fun row => Compiled.encRow m.leafEnc (row.map m.ext.toModel))
+        paths := by
+  rw [friHasher_eq]
+  refine (verifyOpenings_map m.ext.toModel
+    ⟨fun ys => H.hashRows (ys.flatMap m.leafEnc), H.compress⟩ root dims indices rows paths).trans ?_
+  rw [verifyOpenings_flatMap m.leafEnc_size m.leafWidth_pos]
+  simp only [Array.map_map, Function.comp_def, Compiled.encRow]
 
 end Hashers
 
@@ -286,6 +301,15 @@ theorem inputChecks_model (H : MerkleHasher K D)
 
 /-! ## The folding rounds -/
 
+omit [DecidableEq K] [DecidableEq D] [Inhabited D] in
+/-- The dimensions of the folding round `i` of the model are the executable ones, a
+matrix of width two, with each value hashed as its coordinates. -/
+theorem Checks.commitDims_modelParams (i : ℕ) :
+    (modelParams m params shape wf).commitDims i =
+      (#[⟨2, logMaxHeight params.logBlowup shape - i - 1⟩] : Array Dimensions).map
+        (scaleWidth m.leafWidth) := by
+  simp [Compiled.Params.commitDims, modelParams, scaleWidth]
+
 omit [DecidableEq K] in
 /-- **The commitment checks of the folding rounds.** If the executable checks
 of the folding rounds pass for the Merkle scheme over the hash functions of the
@@ -313,7 +337,8 @@ theorem commitChecks_model (H : MerkleHasher K D)
         ((modelParams m params shape wf).commitDims i)
         (Array.ofFn fun t => index t >>> (i + 1))
         (Array.ofFn fun t =>
-          #[#[((modelParams m params shape wf).commitRow (modelProof m params shape proof)
+          #[(modelParams m params shape wf).encRow
+            #[((modelParams m params shape wf).commitRow (modelProof m params shape proof)
               (msg 0) α β (index t) t i).1,
             ((modelParams m params shape wf).commitRow (modelProof m params shape proof)
               (msg 0) α β (index t) t i).2]])
@@ -324,8 +349,9 @@ theorem commitChecks_model (H : MerkleHasher K D)
   obtain ⟨root, opening, hroot, ho, hv⟩ := Checks.commitChecks_merkle _ hcommit hi
   obtain ⟨-, hpaths⟩ := Checks.size_of_verifyOpenings hv
   rw [Array.size_ofFn] at hpaths
-  rw [Checks.verifyOpenings_friHasher, Checks.map_ofFn_pair] at hv
-  simp only [Checks.getD_map_ofFn] at hv
+  rw [Checks.verifyOpenings_friHasher, Checks.map_ofFn_pair_enc] at hv
+  simp only [Checks.getD_map_ofFn, List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+    at hv
   rw [Checks.commitRoot_eq m params shape hag hi hroot,
     Checks.ofFn_commitPaths m params shape i ho hpaths]
   simp only [← hrows _ i hi]

@@ -131,7 +131,7 @@ theorem outcome_verifyWith (h : Outcome (P.verifyWith pf msg α β index) l true
       P.FinalCheck pf msg α β index ∧
       ∀ i < P.rounds, ∀ t, Opens l' (msg (i + 1)).commitRoot (P.commitDims i)
         (index t >>> (i + 1))
-        #[#[(P.commitRow pf (msg 0) α β (index t) t i).1,
+        #[P.encRow #[(P.commitRow pf (msg 0) α β (index t) t i).1,
           (P.commitRow pf (msg 0) α β (index t) t i).2]] := by
   obtain ⟨ok, l₁, hin, hrest⟩ := outcome_bind.mp h
   split at hrest
@@ -181,12 +181,12 @@ omit [DecidableEq D] in
 codeword at the points of the two children of the row index. -/
 theorem commitWord_row (hl : ¬ LogCollision hashObs l') {i : ℕ} (hi : i < P.n) {p : ℕ}
     (hp : p < 2 ^ (P.n - (i + 1))) {root : D} {a b : F}
-    (hopen : Opens l' root (P.commitDims i) p #[#[a, b]]) :
+    (hopen : Opens l' root (P.commitDims i) p #[P.encRow #[a, b]]) :
     P.commitWord i (committedRow l' root (P.commitDims i) 0)
         (pointOfIndex P.ω P.n (P.n - i) (2 * p)) = a ∧
       P.commitWord i (committedRow l' root (P.commitDims i) 0)
         (pointOfIndex P.ω P.n (P.n - i) (2 * p + 1)) = b := by
-  have hrow : committedRow l' root (P.commitDims i) 0 p = some #[a, b] :=
+  have hrow : committedRow l' root (P.commitDims i) 0 p = some (P.encRow #[a, b]) :=
     committedRow_of_opens_single hl hopen
   have hpow : 2 ^ (P.n - i) = 2 * 2 ^ (P.n - (i + 1)) := by
     rw [← pow_succ', show P.n - (i + 1) + 1 = P.n - i by omega]
@@ -195,7 +195,7 @@ theorem commitWord_row (hl : ¬ LogCollision hashObs l') {i : ℕ} (hi : i < P.n
   rw [P.commitWord_apply i _ h0, P.commitWord_apply i _ h1,
     show 2 * p / 2 = p by omega, show 2 * p % 2 = 0 by omega,
     show (2 * p + 1) / 2 = p by omega, show (2 * p + 1) % 2 = 1 by omega, hrow]
-  exact entry_pair a b
+  exact ⟨P.entryDec_encRow_getD #[a, b] 0, P.entryDec_encRow_getD #[a, b] 1⟩
 
 omit [DecidableEq D] in
 /-- **One folding round.** Let the log hold an opening of the row `[a, b]` of
@@ -205,7 +205,7 @@ entry of the row that the low bit of the index selects, and its fold is
 `foldRow` of the row at the point of the first entry. -/
 theorem round_of_opens (hl : ¬ LogCollision hashObs l') {i : ℕ} (hi : i < P.n) {idx : ℕ}
     (hidx : idx < 2 ^ P.n) {root : D} {a b : F}
-    (hopen : Opens l' root (P.commitDims i) (idx >>> (i + 1)) #[#[a, b]]) (β : F) :
+    (hopen : Opens l' root (P.commitDims i) (idx >>> (i + 1)) #[P.encRow #[a, b]]) (β : F) :
     P.commitWord i (committedRow l' root (P.commitDims i) 0)
         (pointOfIndex P.ω P.n (P.n - i) (idx >>> i)) = (if idx >>> i % 2 = 0 then a else b) ∧
       foldAt (P.commitWord i (committedRow l' root (P.commitDims i) 0)) β

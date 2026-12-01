@@ -369,8 +369,8 @@ fn construct_resident<EF: ExtensionField<Val>>(
     let effective_waves = (parallel && wave_size > 1 && groups.len() > 1)
         .then(|| wave_size.min(4).min(groups.len()));
     let per_group_cap = effective_waves.map_or(
-        batch_temp_budget.min(512usize << 20),
-        |w| (batch_temp_budget / w).min(512usize << 20),
+        batch_temp_budget.min(1usize << 30),
+        |w| (batch_temp_budget / w).min(1usize << 30),
     );
     let run_group = |group: &ShapeGroup| match group {
         ShapeGroup::Host { shift, indices } => {

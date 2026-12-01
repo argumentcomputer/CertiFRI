@@ -163,15 +163,52 @@ impl Planner {
             )
         });
         let columns = (self.panel_bytes / column_bytes).min(width).min(65535);
-        let group = |rows: usize| (self.batch_bytes / (rows * 8)).max(1).min(columns);
+        // Size each NTT launch strip to half of L2 so the strip, twiddle tables,
+        // and shift/transpose traffic stay L2-resident across NTT stages. When a
+        // single column already exceeds that budget, L2 reuse across stages is
+        // impossible, so launch the whole panel at once to avoid per-column launch
+        // fragmentation.
+        let l2_budget = self.batch_bytes / 2;
+        let group = |rows: usize| {
+            let row_bytes = rows * 8;
+            if l2_budget == 0 || row_bytes > l2_budget {
+                columns
+            } else {
+                let fit = (l2_budget / row_bytes).max(1);
+                let aligned = if fit >= 4 { fit & !3 } else { fit };
+                aligned.min(columns)
+            }
+        };
+        let inverse_group = group(height);
+        let forward_group = group(extended_height);
+        // When `forward_group >= 4 && forward_group < columns`, sppark_ntt.cu
+        // fuses shift/gather -> forward NTT -> scatter per `forward_group`-column
+        // strip so the extended/forward panel stays L2-resident and never allocates
+        // full-panel scratch.
+        let fused_forward_strips = forward_group >= 4 && forward_group < columns;
+        let scratch_bytes = if shift.is_some() {
+            let b_cols = if fused_forward_strips {
+                forward_group
+            } else {
+                columns
+            };
+            (columns * height + b_cols * extended_height) * 8
+        } else {
+            let panel_cols = if fused_forward_strips {
+                forward_group
+            } else {
+                columns
+            };
+            panel_cols * height * 8
+        };
         let raw = RawPlan {
             height,
             width,
             extended_height,
             columns,
-            inverse_group: group(height),
-            forward_group: group(extended_height),
-            scratch_bytes: columns * column_bytes,
+            inverse_group,
+            forward_group,
+            scratch_bytes,
             shift_powers: powers
                 .as_ref()
                 .map_or(core::ptr::null(), |p| p.as_ptr().cast()),
@@ -538,6 +575,79 @@ mod tests {
             assert!(plan.raw.columns < matrix.width());
             resident_matches_cpu(&dft, &matrix, 2, Goldilocks::GENERATOR);
         }
+    }
+
+    #[test]
+    fn fused_l2_strips_and_tall_panel_match_cpu() {
+        let mut rng = SmallRng::seed_from_u64(0x12_57e9);
+        let height = 1usize << 10;
+        let added_bits = 2usize;
+        let ext_height = height << added_bits;
+        let m1 = RowMajorMatrix::new((0..height * 29).map(|_| rng.random()).collect(), 29);
+        let m2 = RowMajorMatrix::new((0..height * 19).map(|_| rng.random()).collect(), 19);
+
+        // batch_bytes = 256 KiB -> l2_budget = 128 KiB -> forward_group = 4 for 2^12 (32 KiB/col).
+        let mut dft = super::super::CudaDft::new(0);
+        dft.planner = Planner::with_budgets(4 << 20, 256 << 10);
+        let lde_plan = dft.lde_plan(height, m1.width(), added_bits, Goldilocks::GENERATOR);
+        assert_eq!(lde_plan.raw.columns, 29);
+        assert_eq!(lde_plan.raw.forward_group, 4);
+        assert_eq!(
+            lde_plan.scratch_bytes(),
+            (29 * height + 4 * ext_height) * 8,
+            "fused L2 strips shrink extended scratch to forward_group columns"
+        );
+        // Single-matrix fused strip coset LDE.
+        resident_matches_cpu(&dft, &m1, added_bits, Goldilocks::GENERATOR);
+        // Grouped fused strip coset LDE.
+        let grouped = dft.coset_lde_batch_resident_many(
+            &[&m1, &m2],
+            added_bits,
+            Goldilocks::GENERATOR,
+            false,
+            64 << 20,
+        );
+        for (src, lde) in [(&m1, &grouped[0]), (&m2, &grouped[1])] {
+            let expected = Radix2DitParallel::<Goldilocks>::default()
+                .coset_lde_batch(src.clone(), added_bits, Goldilocks::GENERATOR)
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            let actual = lde.to_row_major_matrix();
+            assert_eq!(actual, expected);
+            assert_canonical(&actual.values, "grouped fused strip LDE");
+        }
+        // Single and grouped fused strip in-place forward NTT.
+        let fwd_plan = dft.forward_plan(ext_height, 29);
+        assert_eq!(fwd_plan.raw.forward_group, 4);
+        assert_eq!(fwd_plan.scratch_bytes(), 4 * ext_height * 8);
+        let f1 = RowMajorMatrix::new((0..ext_height * 29).map(|_| rng.random()).collect(), 29);
+        let f2 = RowMajorMatrix::new((0..ext_height * 17).map(|_| rng.random()).collect(), 17);
+        let single_lde = super::super::CudaLde::from_row_major_matrix(0, &f1);
+        dft.forward_in_place_batch(&[&single_lde], ext_height, 64 << 20);
+        let expected_f1 = Radix2DitParallel::<Goldilocks>::default()
+            .dft_batch(f1.clone())
+            .bit_reverse_rows()
+            .to_row_major_matrix();
+        assert_eq!(single_lde.to_row_major_matrix(), expected_f1);
+
+        let group_f1 = super::super::CudaLde::from_row_major_matrix(0, &f1);
+        let group_f2 = super::super::CudaLde::from_row_major_matrix(0, &f2);
+        dft.forward_in_place_batch(&[&group_f1, &group_f2], ext_height, 64 << 20);
+        let expected_f2 = Radix2DitParallel::<Goldilocks>::default()
+            .dft_batch(f2)
+            .bit_reverse_rows()
+            .to_row_major_matrix();
+        assert_eq!(group_f1.to_row_major_matrix(), expected_f1);
+        assert_eq!(group_f2.to_row_major_matrix(), expected_f2);
+
+        // Tall column exceeding l2_budget (32 KiB > 16 KiB) launches the full panel at once.
+        let mut tall_dft = super::super::CudaDft::new(0);
+        tall_dft.planner = Planner::with_budgets(4 << 20, 32 << 10);
+        let tall = RowMajorMatrix::new((0..height * 13).map(|_| rng.random()).collect(), 13);
+        let tall_plan = tall_dft.lde_plan(height, tall.width(), added_bits, Goldilocks::GENERATOR);
+        assert_eq!(tall_plan.raw.columns, 13);
+        assert_eq!(tall_plan.raw.forward_group, 13);
+        resident_matches_cpu(&tall_dft, &tall, added_bits, Goldilocks::GENERATOR);
     }
 
     /// The fork's batched launch sequence transforms every vector of a

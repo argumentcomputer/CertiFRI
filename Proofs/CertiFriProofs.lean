@@ -203,6 +203,7 @@ import CertiFriProofs.Exec.Stark.SoundnessPinnedBatch
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedOneShard
 import CertiFriProofs.P3.ByteLinkPinned
+import CertiFriProofs.P3.ByteFaithful
 import CertiFriProofs.Audit128.ByteLinkPinned
 import CertiFriProofs.Audit128.ByteLinkHybrid
 import CertiFriProofs.Theory.Oracle.Relabel

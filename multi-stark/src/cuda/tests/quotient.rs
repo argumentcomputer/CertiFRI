@@ -5,7 +5,7 @@ use crate::graph::compile;
 use crate::lookup::{Lookup, logup_constraint_count, stage2_width};
 use crate::system::Circuit;
 use crate::types::{
-    ExtVal, ExtVal2, ExtVal3, GoldilocksBlake3Config, GoldilocksBlake3V6Config,
+    CosetDomain, ExtVal, ExtVal2, ExtVal3, GoldilocksBlake3Config, GoldilocksBlake3V6Config,
 };
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{BasedVectorSpace, ExtensionField};
@@ -608,7 +608,7 @@ fn eval_graph_direct_row<EF>(
 where
     EF: ExtensionField<Goldilocks>,
 {
-    let mut vals = Vec::with_capacity(graph.nodes.len());
+    let mut vals: Vec<Goldilocks> = Vec::with_capacity(graph.nodes.len());
     for node in &graph.nodes {
         let v = match *node {
             Node::Const(c) => c,
@@ -928,11 +928,12 @@ fn streaming_quotient_plan_matches_reference_evaluator() {
             let stage2_cur = sample(s2_width);
             let stage2_next = sample(s2_width);
             let publics = sample(n_publics);
+            let selectors_vec = sample(4);
             let selectors = [
-                rng.random::<Goldilocks>(),
-                rng.random::<Goldilocks>(),
-                rng.random::<Goldilocks>(),
-                rng.random::<Goldilocks>(),
+                selectors_vec[0],
+                selectors_vec[1],
+                selectors_vec[2],
+                selectors_vec[3],
             ];
             let alpha = sample(ext_degree * total_constraints);
             let delta = sample(ext_degree);
@@ -1206,8 +1207,8 @@ fn check_quotient_ext3(
         let expected_values = crate::prover::quotient_values::<GoldilocksBlake3V6Config>(
             circuit,
             &publics,
-            trace,
-            quotient,
+            CosetDomain::new(trace),
+            CosetDomain::new(quotient),
             &(circuit.preprocessed_width != 0).then(|| evaluations(0)),
             &evaluations(1),
             &evaluations(2),

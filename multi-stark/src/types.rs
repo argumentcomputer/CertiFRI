@@ -3641,6 +3641,19 @@ where
         )
     }
 
+    #[cfg(not(feature = "cuda"))]
+    fn open_with_known(
+        &self,
+        rounds: crate::traits::OpeningRounds<'_, crate::config::PcsData<Self>, EF>,
+        known: &crate::traits::KnownOpenings<EF>,
+        challenger: &mut Self::Challenger,
+    ) -> (
+        crate::traits::OpenedValues<EF>,
+        crate::config::PcsProof<Self>,
+    ) {
+        self.pcs.inner().open_with_known(&rounds, known, challenger)
+    }
+
     fn canonicalize_proof(proof: &mut crate::prover::Proof<Self>) {
         canonicalize_goldilocks_fri_proof::<Self, EF, Mmcs, V6ExtMmcs<EF>>(proof);
     }

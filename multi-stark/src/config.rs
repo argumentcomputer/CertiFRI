@@ -421,6 +421,25 @@ pub trait ProofConfig {
         None
     }
 
+    /// The opening of [`Pcs::open`], when the caller already holds some of
+    /// the opened values (`known`, see [`crate::traits::KnownOpenings`]).
+    /// The opened values and the proof are those of [`Pcs::open`] provided
+    /// every known row is the evaluation it stands for; a backend may use
+    /// the known rows instead of evaluating them. The default evaluates
+    /// everything.
+    fn open_with_known(
+        &self,
+        rounds: crate::traits::OpeningRounds<'_, PcsData<Self>, Self::Challenge>,
+        known: &crate::traits::KnownOpenings<Self::Challenge>,
+        challenger: &mut Self::Challenger,
+    ) -> (crate::traits::OpenedValues<Self::Challenge>, PcsProof<Self>)
+    where
+        Self: Sized,
+    {
+        let _ = known;
+        self.pcs().open(rounds, challenger)
+    }
+
     /// Optional fused lookup construction, LDE and commitment. This avoids
     /// forcing accelerator-native trace storage through host matrices merely
     /// to satisfy the portable `Pcs::commit` interface.

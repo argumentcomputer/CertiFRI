@@ -536,20 +536,22 @@ fn fp3_v6_batch_proof_retain_regenerate_and_messages() {
                 .collect(),
             batch_messages.clone(),
         );
-        let regenerated_batch = system.prove_batch_with(
-            &key,
-            &shard_claims,
-            batch_messages,
-            Retention::Regenerate,
-            |s| {
-                let sources = shard_traces[s]
-                    .iter()
-                    .cloned()
-                    .map(TraceSource::Host)
-                    .collect();
-                PreparedWitness::from_stage_1_lazy(sources, &system)
-            },
-        );
+        let regenerated_batch = system
+            .prove_batch_with(
+                &key,
+                &shard_claims,
+                batch_messages,
+                Retention::Regenerate,
+                |s| {
+                    let sources = shard_traces[s]
+                        .iter()
+                        .cloned()
+                        .map(TraceSource::Host)
+                        .collect();
+                    PreparedWitness::from_stage_1_lazy(sources, &system)
+                },
+            )
+            .unwrap();
 
         // Retain and Regenerate must produce byte-identical batch proofs.
         let batch_bytes = retained_batch.to_bytes().unwrap();
@@ -655,20 +657,22 @@ fn fp3_v6_streaming_and_disk_spill_byte_identical() {
     );
     let shard_traces = [traces, traces2];
     let shard_claims = [claims, claims2];
-    let spill_batch = noprep_sys.prove_batch_with(
-        &noprep_key,
-        &shard_claims,
-        vec![],
-        Retention::Regenerate,
-        |s| {
-            let sources = shard_traces[s]
-                .iter()
-                .cloned()
-                .map(TraceSource::Host)
-                .collect();
-            PreparedWitness::from_stage_1_lazy(sources, &noprep_sys)
-        },
-    );
+    let spill_batch = noprep_sys
+        .prove_batch_with(
+            &noprep_key,
+            &shard_claims,
+            vec![],
+            Retention::Regenerate,
+            |s| {
+                let sources = shard_traces[s]
+                    .iter()
+                    .cloned()
+                    .map(TraceSource::Host)
+                    .collect();
+                PreparedWitness::from_stage_1_lazy(sources, &noprep_sys)
+            },
+        )
+        .unwrap();
     assert_eq!(
         spill_batch.to_bytes().unwrap(),
         mem_batch.to_bytes().unwrap(),

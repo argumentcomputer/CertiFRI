@@ -286,6 +286,13 @@ pub(crate) struct AfterChallenges<EF> {
     pub(crate) acc: EF,
 }
 
+/// The canonical index of a circuit whose committed stage-1 columns, opened
+/// at the pinning point, disagree with the values claimed there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PinMismatch {
+    pub(crate) circuit: usize,
+}
+
 /// Observes length-prefixed claims: the claim count, then each claim's
 /// length and elements, so distinct claim structures (e.g. `[[a, b]]` vs
 /// `[[a], [b]]`) yield distinct transcripts.
@@ -525,13 +532,20 @@ where
     /// Continue an ordinary proof from independently prepared stage-one data.
     ///
     /// # Panics
-    /// Panics if the sampled lookup challenge makes a public claim denominator zero.
+    /// Panics if the sampled lookup challenge makes a public claim denominator
+    /// zero, or under stage-1 pinning ([`ProofConfig::stage_1_pinning`]),
+    /// where a proof of one shard is a batch of one shard
+    /// ([`Self::prove_one_shard`]).
     pub fn prove_committed(
         &self,
         key: &ProverKey<SC>,
         claims: &[&[Val<SC>]],
         stage_1: Stage1<SC>,
     ) -> Proof<SC> {
+        assert!(
+            !self.config.stage_1_pinning(),
+            "a system with stage-1 pinning is proved in batches: use prove_one_shard"
+        );
         let mut challenger = self
             .config
             .initialise_challenger_for_mode(crate::config::TranscriptMode::Single);
@@ -791,6 +805,7 @@ where
             },
             None,
         )
+        .expect("nothing is claimed at z0 without pinning")
     }
 
     /// [`Self::prove_after_challenges`], with the stage-1 columns also opened
@@ -802,7 +817,10 @@ where
     /// `ζ`, `ζ·g` and then `z₀`, in that order; the other matrices are opened
     /// as without pinning. The values at `z₀` are those of `pin`, which the
     /// verifier holds already, so they are left out of the proof's opened
-    /// values.
+    /// values. When `pin.from_commitment`, the opening takes them as its
+    /// values at `z₀` instead of evaluating the columns again; otherwise it
+    /// evaluates the committed columns, and a circuit whose values disagree
+    /// with `pin` is returned as the error.
     pub(crate) fn prove_after_challenges_pinned(
         &self,
         key: &ProverKey<SC>,
@@ -810,7 +828,7 @@ where
         mut challenger: SC::Challenger,
         start: AfterChallenges<SC::Challenge>,
         pin: Option<crate::pinning::StagePin<'_, SC::Challenge>>,
-    ) -> Proof<SC> {
+    ) -> Result<Proof<SC>, PinMismatch> {
         let AfterChallenges {
             lookup_argument_challenge,
             fingerprint_challenge,
@@ -1176,6 +1194,32 @@ where
                 }
             }
         }
+        // Values at `z₀` evaluated from this committed stage 1 and from the
+        // key are handed to the opening instead of being evaluated again;
+        // `z₀` is the last point of each of these matrices.
+        let mut known: crate::traits::KnownOpenings<SC::Challenge> = Vec::new();
+        if let Some(pin) = pin.filter(|pin| pin.from_commitment) {
+            let last = |points: &[SC::Challenge], values: Vec<SC::Challenge>| {
+                let mut row = vec![None; points.len()];
+                *row.last_mut().expect("z0 is an opening point") = Some(values);
+                row
+            };
+            let mut main_known = Vec::with_capacity(num_active);
+            let mut fixed_known = vec![Vec::new(); round0_openings.len()];
+            for (pos, &ci) in active_indices.iter().enumerate() {
+                let claimed = &pin.values[pos];
+                let fixed_width = match self.preprocessed_indices[ci] {
+                    Some(slot) => {
+                        let width = self.circuits[ci].preprocessed_width;
+                        fixed_known[slot] = last(&round0_openings[slot], claimed[..width].to_vec());
+                        width
+                    }
+                    None => 0,
+                };
+                main_known.push(last(&round1_openings[pos], claimed[fixed_width..].to_vec()));
+            }
+            known = vec![main_known, Vec::new(), Vec::new(), fixed_known];
+        }
         let mut rounds = vec![
             (&stage_1_trace_data, round1_openings),
             (&stage_2_trace_data, round2_openings),
@@ -1184,7 +1228,8 @@ where
         if self.preprocessed_commit.is_some() {
             rounds.push((key.preprocessed_data.as_ref().unwrap(), round0_openings));
         }
-        let (opened_values, opening_proof) = pcs.open(rounds, &mut challenger);
+        let (opened_values, opening_proof) =
+            self.config.open_with_known(rounds, &known, &mut challenger);
         drop(_g);
         let mut opened_values_iter = opened_values.into_iter();
         let mut stage_1_opened_values = opened_values_iter.next().unwrap();
@@ -1208,20 +1253,20 @@ where
                 });
                 let claimed = &pin.values[pos];
                 let fixed_width = fixed_at_pin.as_ref().map_or(0, Vec::len);
-                assert!(
-                    fixed_at_pin
-                        .as_deref()
-                        .is_none_or(|fixed| fixed == &claimed[..fixed_width])
-                        && main_at_pin == claimed[fixed_width..],
-                    "circuit {ci}: claimed stage-1 values at z0 disagree with the opening"
-                );
+                if !(fixed_at_pin
+                    .as_deref()
+                    .is_none_or(|fixed| fixed == &claimed[..fixed_width])
+                    && main_at_pin == claimed[fixed_width..])
+                {
+                    return Err(PinMismatch { circuit: ci });
+                }
             }
         }
         let log_degrees = log_degrees
             .into_iter()
             .map(|n| n.try_into().unwrap())
             .collect();
-        Proof {
+        Ok(Proof {
             active,
             commitments,
             intermediate_accumulators,
@@ -1231,7 +1276,7 @@ where
             preprocessed_opened_values,
             stage_1_opened_values,
             stage_2_opened_values,
-        }
+        })
     }
 }
 

@@ -2253,6 +2253,79 @@ where
         >,
         challenger: &mut Challenger,
     ) -> (OpenedValues<EF>, Self::Proof) {
+        self.open_with_known(
+            &commitment_data_with_opening_points,
+            &Vec::new(),
+            challenger,
+        )
+    }
+
+    fn verify(
+        &self,
+        commitments_with_opening_points: Vec<
+            CommitmentWithOpeningPoints<EF, Self::Commitment, Self::Domain>,
+        >,
+        proof: &Self::Proof,
+        challenger: &mut Challenger,
+    ) -> Result<(), Self::Error> {
+        validate_fri_commitment_caps(
+            &self.fri,
+            proof,
+            &commitments_with_opening_points,
+            &self.mmcs,
+        )?;
+        for (_, round) in &commitments_with_opening_points {
+            for (_, mat) in round {
+                for (_, point) in mat {
+                    challenger.observe_algebra_slice(point);
+                }
+            }
+        }
+        let folding: TwoAdicFriFoldingForMmcs<Val, SpillableMmcs> = TwoAdicFriFolding(PhantomData);
+        verify_fri_with_batching(
+            &folding,
+            &self.fri,
+            proof,
+            challenger,
+            &commitments_with_opening_points,
+            &self.mmcs,
+            self.batching,
+        )?;
+        Ok(())
+    }
+
+    fn build_periodic_lde_table(
+        &self,
+        periodic_cols: &[Vec<Val>],
+        trace_domain: Self::Domain,
+        quotient_domain: Self::Domain,
+    ) -> PeriodicLdeTable<Val> {
+        build_periodic_lde_table_two_adic(&self.dft, periodic_cols, &trace_domain, &quotient_domain)
+    }
+}
+
+impl<Dft, FriMmcs> SpillableTwoAdicFriPcs<Dft, FriMmcs> {
+    /// [`Pcs::open`], with the rows of `known` taken as the opened values
+    /// at their points instead of being evaluated. The proof is that of
+    /// [`Pcs::open`] when every known row is the evaluation it stands for.
+    pub(crate) fn open_with_known<EF, Challenger>(
+        &self,
+        commitment_data_with_opening_points: &[ProverDataWithOpeningPoints<
+            '_,
+            EF,
+            <Self as Pcs<EF, Challenger>>::ProverData,
+        >],
+        known: &crate::traits::KnownOpenings<EF>,
+        challenger: &mut Challenger,
+    ) -> (OpenedValues<EF>, <Self as Pcs<EF, Challenger>>::Proof)
+    where
+        EF: ExtensionField<Val> + ExtensionOf<Val>,
+        Dft: TwoAdicSubgroupDft<Val>,
+        FriMmcs: CapValidatingMmcs<EF>,
+        Challenger: FieldChallenger<Val>
+            + CanObserve<FriMmcs::Commitment>
+            + GrindingChallenger<Witness = Val>,
+    {
         let dims_and_points: Vec<(Vec<Dimensions>, &Vec<Vec<EF>>)> =
             commitment_data_with_opening_points
                 .iter()
@@ -2291,19 +2364,36 @@ where
         let inv_denoms = compute_inverse_denominators_from_dims(&dims_and_points, &coset);
         drop(coset);
 
+        // Points evaluated somewhere: a point whose every opening is known
+        // needs no barycentric weights.
+        let mut evaluated_points: Vec<EF> = Vec::new();
+        for (round, (_, points)) in commitment_data_with_opening_points.iter().enumerate() {
+            for (mat_idx, points_for_mat) in points.iter().enumerate() {
+                for (point_idx, point) in points_for_mat.iter().enumerate() {
+                    if crate::traits::known_opening(known, round, mat_idx, point_idx).is_none()
+                        && !evaluated_points.contains(point)
+                    {
+                        evaluated_points.push(*point);
+                    }
+                }
+            }
+        }
         let adjusted_weights: LinearMap<EF, Vec<EF>> = inv_denoms
             .iter()
+            .filter(|(point, _)| evaluated_points.contains(point))
             .map(|(point, denoms)| (*point, compute_adjusted_weights(*point, denoms)))
             .collect();
 
-        // Pass 1: Barycentric interpolation at each opening point, streaming
-        // only the first `h = height >> log_blowup` rows of spilled matrices in
-        // bounded chunks (and reading each matrix once across all its opening
-        // points).
+        // Pass 1: Barycentric interpolation at each opening point whose
+        // values are not known, streaming only the first
+        // `h = height >> log_blowup` rows of spilled matrices in bounded
+        // chunks (and reading each matrix once across all its opening
+        // points). Known values are observed in their place.
         let all_opened_values: OpenedValues<EF> = commitment_data_with_opening_points
             .iter()
             .zip(&dims_and_points)
-            .map(|((data, points), (dims, _))| {
+            .enumerate()
+            .map(|(round, ((data, points), (dims, _)))| {
                 points
                     .iter()
                     .enumerate()
@@ -2313,12 +2403,22 @@ where
                         if points_for_mat.is_empty() {
                             return Vec::new();
                         }
-                        match &data.0 {
+                        let known_rows: Vec<Option<&[EF]>> = (0..points_for_mat.len())
+                            .map(|point_idx| {
+                                crate::traits::known_opening(known, round, mat_idx, point_idx)
+                            })
+                            .collect();
+                        let unknown_points: Vec<EF> = points_for_mat
+                            .iter()
+                            .zip(&known_rows)
+                            .filter_map(|(&point, row)| row.is_none().then_some(point))
+                            .collect();
+                        let mut evaluated = match &data.0 {
                             SpillableMmcsDataInner::InMemory { tree, .. } => {
                                 let mat = &tree.leaves[mat_idx];
                                 let mat_view = mat.as_view();
                                 let (low_coset, _) = mat_view.split_rows(h);
-                                points_for_mat
+                                unknown_points
                                     .iter()
                                     .map(|&point| {
                                         let _guard = debug_span!(
@@ -2327,35 +2427,45 @@ where
                                         )
                                         .entered();
                                         let adj = &adjusted_weights.get(&point).unwrap()[..h];
-                                        let ys = low_coset.interpolate_coset_with_precomputation(
+                                        low_coset.interpolate_coset_with_precomputation(
                                             Val::GENERATOR,
                                             point,
                                             adj,
-                                        );
-                                        challenger.observe_algebra_slice(&ys);
-                                        ys
+                                        )
                                     })
-                                    .collect()
+                                    .collect::<Vec<_>>()
                             }
                             SpillableMmcsDataInner::Spilled { tree, .. } => {
-                                let spilled = &tree.matrices[mat_idx];
-                                let _guard = debug_span!(
-                                    "evaluate spilled matrix",
-                                    dims = %dim
-                                )
-                                .entered();
-                                let evals_per_point = interpolate_spilled_coset(
-                                    spilled,
-                                    h,
-                                    points_for_mat,
-                                    &adjusted_weights,
-                                );
-                                for ys in &evals_per_point {
-                                    challenger.observe_algebra_slice(ys);
+                                if unknown_points.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    let spilled = &tree.matrices[mat_idx];
+                                    let _guard = debug_span!(
+                                        "evaluate spilled matrix",
+                                        dims = %dim
+                                    )
+                                    .entered();
+                                    interpolate_spilled_coset(
+                                        spilled,
+                                        h,
+                                        &unknown_points,
+                                        &adjusted_weights,
+                                    )
                                 }
-                                evals_per_point
                             }
                         }
+                        .into_iter();
+                        known_rows
+                            .into_iter()
+                            .map(|row| {
+                                let ys = row.map_or_else(
+                                    || evaluated.next().expect("one evaluation per unknown point"),
+                                    <[EF]>::to_vec,
+                                );
+                                challenger.observe_algebra_slice(&ys);
+                                ys
+                            })
+                            .collect()
                     })
                     .collect()
             })
@@ -2497,54 +2607,11 @@ where
             fri_input,
             challenger,
             log_global_max_height,
-            &commitment_data_with_opening_points,
+            commitment_data_with_opening_points,
             &self.mmcs,
         );
 
         (all_opened_values, fri_proof)
-    }
-
-    fn verify(
-        &self,
-        commitments_with_opening_points: Vec<
-            CommitmentWithOpeningPoints<EF, Self::Commitment, Self::Domain>,
-        >,
-        proof: &Self::Proof,
-        challenger: &mut Challenger,
-    ) -> Result<(), Self::Error> {
-        validate_fri_commitment_caps(
-            &self.fri,
-            proof,
-            &commitments_with_opening_points,
-            &self.mmcs,
-        )?;
-        for (_, round) in &commitments_with_opening_points {
-            for (_, mat) in round {
-                for (_, point) in mat {
-                    challenger.observe_algebra_slice(point);
-                }
-            }
-        }
-        let folding: TwoAdicFriFoldingForMmcs<Val, SpillableMmcs> = TwoAdicFriFolding(PhantomData);
-        verify_fri_with_batching(
-            &folding,
-            &self.fri,
-            proof,
-            challenger,
-            &commitments_with_opening_points,
-            &self.mmcs,
-            self.batching,
-        )?;
-        Ok(())
-    }
-
-    fn build_periodic_lde_table(
-        &self,
-        periodic_cols: &[Vec<Val>],
-        trace_domain: Self::Domain,
-        quotient_domain: Self::Domain,
-    ) -> PeriodicLdeTable<Val> {
-        build_periodic_lde_table_two_adic(&self.dft, periodic_cols, &trace_domain, &quotient_domain)
     }
 }
 

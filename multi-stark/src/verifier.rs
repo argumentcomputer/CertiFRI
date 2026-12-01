@@ -178,10 +178,8 @@ use p3_util::log2_strict_usize;
 /// Errors that can occur during proof verification.
 #[derive(Debug)]
 pub enum VerificationError<PcsErr> {
-    /// A provided claim is invalid.
-    ///
-    /// Note: this variant is not currently returned by any verification path.
-    /// It is reserved for future claim validation checks.
+    /// The claims a one-shard batch carries are not the expected claims
+    /// ([`System::verify_one_shard`]).
     InvalidClaim,
     /// A transcript challenge makes an evaluation or lookup denominator invalid.
     InvalidChallenge,
@@ -218,6 +216,11 @@ impl<SC: ProofConfig> System<SC> {
     }
 
     /// Verifies a STARK proof against multiple claims.
+    ///
+    /// A system with stage-1 pinning ([`ProofConfig::stage_1_pinning`])
+    /// accepts no proof of this protocol: its proofs of one shard are
+    /// batches of one shard ([`Self::verify_one_shard`]), which pin the
+    /// stage-1 columns before the lookup challenges.
     pub fn verify_multiple_claims(
         &self,
         claims: &[&[Val<SC>]],
@@ -226,6 +229,11 @@ impl<SC: ProofConfig> System<SC> {
     where
         Val<SC>: TwoAdicField,
     {
+        crate::ensure!(
+            !self.config.stage_1_pinning(),
+            VerificationError::InvalidSystem;
+            "a system with stage-1 pinning is proved in batches"
+        );
         // first, verify the proof shape (also validates the activation bitmap)
         let quotient_degrees = self.verify_shape(proof)?;
 
@@ -363,7 +371,7 @@ impl<SC: ProofConfig> System<SC> {
                 "claimed stage-1 values at z0 do not match the active circuits"
             );
             crate::ensure!(
-                self.pinning_point_ok(pin.point, &proof.log_degrees),
+                self.pinning_point_ok(pin.point, proof.log_degrees.iter().map(|&d| usize::from(d))),
                 VerificationError::InvalidChallenge;
                 "z0 lies on a trace domain or a committed coset"
             );

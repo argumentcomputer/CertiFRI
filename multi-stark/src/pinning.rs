@@ -30,6 +30,73 @@ pub struct StagePin<'a, EF> {
     pub point: EF,
     /// The shard's claimed values at `point` ([`ShardPins`]).
     pub values: &'a [Vec<EF>],
+    /// Whether `values` were evaluated from the committed stage 1 the shard
+    /// is proved from and from the prover key. The opening proof then takes
+    /// them as its values at `z₀`; otherwise it evaluates the committed
+    /// columns at `z₀` and checks that they agree.
+    pub from_commitment: bool,
+}
+
+/// The claimed values at `z₀` of every shard of a batch, as a prover holds
+/// them: one [`ShardPins`] per shard, in shard order, each marked with
+/// whether it was evaluated from the shard's retained, committed stage 1
+/// ([`crate::system::System::batch_pins`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchPins<EF> {
+    values: Vec<ShardPins<EF>>,
+    from_commitment: Vec<bool>,
+}
+
+impl<EF> Default for BatchPins<EF> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            from_commitment: Vec::new(),
+        }
+    }
+}
+
+impl<EF> BatchPins<EF> {
+    /// Claimed values obtained some other way than from the committed stage
+    /// 1 of each shard: every shard's opening proof evaluates its committed
+    /// columns at `z₀` again and checks them against `values`.
+    pub fn new(values: Vec<ShardPins<EF>>) -> Self {
+        let from_commitment = vec![false; values.len()];
+        Self {
+            values,
+            from_commitment,
+        }
+    }
+
+    /// Claimed values of which those of shard `k` were evaluated from the
+    /// committed stage 1 shard `k` is proved from, and from the prover key,
+    /// exactly when `from_commitment[k]`.
+    pub(crate) fn with_provenance(values: Vec<ShardPins<EF>>, from_commitment: Vec<bool>) -> Self {
+        debug_assert_eq!(values.len(), from_commitment.len());
+        Self {
+            values,
+            from_commitment,
+        }
+    }
+
+    /// The claimed values, one [`ShardPins`] per shard.
+    pub fn values(&self) -> &[ShardPins<EF>] {
+        &self.values
+    }
+
+    /// The claimed values, one [`ShardPins`] per shard, as a batch proof
+    /// carries them ([`crate::batch::BatchProof::pinned`]).
+    pub fn into_values(self) -> Vec<ShardPins<EF>> {
+        self.values
+    }
+
+    /// Shard `shard`'s values, with whether they come from its commitment.
+    pub(crate) fn shard(&self, shard: usize) -> Option<(&[Vec<EF>], bool)> {
+        Some((
+            self.values.get(shard)?.as_slice(),
+            self.from_commitment[shard],
+        ))
+    }
 }
 
 /// The values at `z` of the columns of `evals`, the evaluations of
@@ -129,7 +196,11 @@ where
     /// not zero, and for every height it is outside the trace domain and
     /// outside the coset the PCS commits the trace's columns on (the trace
     /// domain's disjoint coset of the blown-up size).
-    pub(crate) fn pinning_point_ok(&self, point: SC::Challenge, log_degrees: &[u8]) -> bool {
+    pub(crate) fn pinning_point_ok(
+        &self,
+        point: SC::Challenge,
+        log_degrees: impl IntoIterator<Item = usize>,
+    ) -> bool {
         let pcs = self.config.pcs();
         let log_blowup = self.config.log_blowup();
         let one = <SC::Challenge as Algebra<SC::Challenge>>::ONE;
@@ -138,8 +209,7 @@ where
                 != one
         };
         !point.is_zero()
-            && log_degrees.iter().all(|&log_degree| {
-                let log_degree = usize::from(log_degree);
+            && log_degrees.into_iter().all(|log_degree| {
                 let trace_domain = pcs.natural_domain_for_degree(1 << log_degree);
                 let lde_log = log_degree + log_blowup;
                 off(trace_domain, log_degree)

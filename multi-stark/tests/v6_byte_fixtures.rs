@@ -570,6 +570,45 @@ fn pinned_fixtures() {
     });
 }
 
+/// Proofs of one shard under stage-1 pinning ([`System::prove_one_shard`]): the
+/// two-circuit system with both circuits active, at the multi-circuit
+/// profile's parameters and folding by eight.
+fn one_shard_fixtures() {
+    for (dir, description, p) in [
+        (
+            "pinned_one_shard",
+            "2 circuits (fixed table, grouped lookups), 1 shard, stage-1 pinning, \
+             multi-circuit profile",
+            MULTI_CIRCUIT,
+        ),
+        (
+            "pinned_one_shard_8ary",
+            "2 circuits (fixed table, grouped lookups), 1 shard, stage-1 pinning, \
+             folding by eight",
+            params(4, 3, 58, 8),
+        ),
+    ] {
+        let (system, key) = two_circuits(config(p, true), false);
+        let claims = vec![vec![v(1), v(1), v(1)]];
+        let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+        let stage_1 = system.prove_stage_1(SystemWitness::from_stage_1(
+            vec![trace_a(), trace_b()],
+            &system,
+        ));
+        let batch = system.prove_one_shard(&key, &claim_refs, stage_1).unwrap();
+        system.verify_one_shard(&claim_refs, &batch).unwrap();
+        dump(&Made {
+            dir,
+            description,
+            system: &system,
+            cp: p.0,
+            fp: p.1,
+            batch: &batch,
+            claims: &claims,
+        });
+    }
+}
+
 fn endpoint_1_fixtures() {
     for (dir, description, p) in [
         (
@@ -791,6 +830,7 @@ fn original_fixtures() {
 fn v6_byte_fixtures() {
     original_fixtures();
     pinned_fixtures();
+    one_shard_fixtures();
     endpoint_1_fixtures();
 }
 
@@ -829,4 +869,26 @@ fn pinned_batch_requires_the_z0_openings() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn one_shard_proofs_are_one_shard_batches() {
+    let quick = params(2, 1, 16, 0);
+    let (system, key) = two_circuits(config(quick, true), false);
+    let claims = [vec![v(1), v(1), v(1)]];
+    let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+    let witness = || SystemWitness::from_stage_1(vec![trace_a(), trace_b()], &system);
+    let one = system
+        .prove_one_shard(&key, &claim_refs, system.prove_stage_1(witness()))
+        .unwrap();
+    system.verify_one_shard(&claim_refs, &one).unwrap();
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.to_vec(),
+            witness: witness(),
+        }],
+        vec![],
+    );
+    assert_eq!(one.to_bytes().unwrap(), batch.to_bytes().unwrap());
 }

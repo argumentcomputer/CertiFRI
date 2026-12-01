@@ -504,9 +504,11 @@ fn v6_zk_multi_circuit_roundtrip_and_batch_and_spill() {
             .expect("deserialized v6-zk batch proof must verify");
         // Ensure `Retention::Retain` path works via `prove_batch_with` too.
         let (t_a, c_a) = build_multi_circuit_zk_witness(work_rows, aux_rows, sq_rows, false, 1);
-        let batch2 = system.prove_batch_with(&key, &[c_a], vec![], Retention::Retain, |_| {
-            SystemWitness::from_stage_1(t_a.clone(), &system)
-        });
+        let batch2 = system
+            .prove_batch_with(&key, &[c_a], vec![], Retention::Retain, |_| {
+                SystemWitness::from_stage_1(t_a.clone(), &system)
+            })
+            .unwrap();
         system.verify_batch(&batch2).unwrap();
     }
 }

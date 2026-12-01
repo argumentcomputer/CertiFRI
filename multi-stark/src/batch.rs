@@ -48,24 +48,29 @@
 //! A batch with one shard and no messages proves what a single proof of the
 //! same witness proves, but under a different transcript; the two are
 //! deliberately distinct protocols, and neither verifier accepts the other's
-//! proofs.
+//! proofs. Under stage-1 pinning the single-proof protocol is not used: a
+//! proof of one shard is a batch of one shard without messages
+//! ([`System::prove_one_shard`], [`System::verify_one_shard`]).
 //!
 //! # Stage-1 pinning
 //!
 //! Beyond the unique-decoding radius a committed stage-1 matrix may be close
 //! to several codewords. The shards' transcripts fork after β, γ, so without
 //! more the prover may pick, shard by shard and after seeing β, γ, which
-//! codeword each shard follows, and so tune the residual sum. A system whose
+//! codeword each shard follows, and so tune the residual sum. Within one
+//! shard the choice is joint over its circuits, but the soundness bound
+//! proved without pinning pays one Johnson list per circuit. A system whose
 //! configuration enables [`ProofConfig::stage_1_pinning`] (meant for systems
-//! proved in batches of several circuits or shards; the flag is bound into
-//! the challenger seed) fixes the codewords before β, γ:
+//! of several circuits, proved in one shard or several; the flag is bound
+//! into the challenger seed) fixes the codewords before β, γ:
 //!
 //! 1. The preamble is absorbed as above.
-//! 2. One out-of-domain point `z₀` is drawn ([`System::pinning_point`]).
+//! 2. One out-of-domain point `z₀` is drawn ([`System::pinning_transcript`]).
 //! 3. For every shard in order, for every active circuit in active order,
 //!    the claimed values at `z₀` of its fixed columns (if it has a fixed
 //!    trace) and then of its main columns are absorbed, each as an
-//!    extension element ([`ShardPins`], [`BatchProof::pinned`]).
+//!    extension element ([`ShardPins`], [`BatchProof::pinned`],
+//!    [`PinningTranscript::absorb`]).
 //! 4. β and γ are drawn, and every shard continues as above.
 //! 5. Every shard's opening proof also opens, at `z₀`, the main matrix of
 //!    each active circuit and the fixed matrix of each active circuit that
@@ -73,6 +78,13 @@
 //!    those matrices are `ζ`, `ζ·g`, `z₀` in that order. The values at `z₀`
 //!    are not repeated in the shard proofs. The verifier rejects `z₀ = 0`
 //!    and a `z₀` on a trace domain or a committed coset of the shard.
+//!
+//! Steps 1 to 4 are the same for every shard: prover and verifier compute
+//! them once per batch ([`BatchTranscript`]) and fork a copy per shard. A
+//! prover evaluates each shard's columns at `z₀` once, before β: from the
+//! retained commitment, which the opening then reuses, or from a witness
+//! supplied again, which the opening checks against the commitment it
+//! evaluates at `z₀` ([`System::batch_pins`], [`ProveError`]).
 //!
 //! [`ProofConfig::stage_1_pinning`]: crate::config::ProofConfig::stage_1_pinning
 //!
@@ -89,7 +101,7 @@
 
 use crate::config::{Com, PcsError, StarkGenericConfig, Val};
 use crate::lookup::{try_claims_accumulator, try_messages_accumulator};
-use crate::pinning::{ShardPins, StagePin};
+use crate::pinning::{BatchPins, ShardPins, StagePin};
 use crate::prover::{AfterChallenges, Proof, Stage1, observe_claims, sample_lookup_challenges};
 use crate::system::{ProverKey, System, SystemWitness};
 use crate::verifier::VerificationError;
@@ -318,20 +330,20 @@ impl<SC: StarkGenericConfig> Stage1<SC> {
     }
 }
 
-/// The shared part of a batch's transcript, from which every shard forks:
+/// The shared prefix of a batch's transcript, from which every shard forks:
 /// the challenger after the lookup challenges, the challenges, and under
-/// stage-1 pinning `z₀` with the claimed values of every shard.
-struct SharedTranscript<'a, SC: StarkGenericConfig> {
+/// stage-1 pinning the pinning point `z₀`. It is computed once per batch
+/// ([`System::batch_transcript`], [`PinningTranscript::absorb`],
+/// [`System::verify_batch_transcript`]); every shard continues from a copy
+/// of its challenger.
+pub struct BatchTranscript<SC: StarkGenericConfig> {
     challenger: SC::Challenger,
     lookup_argument_challenge: SC::Challenge,
     fingerprint_challenge: SC::Challenge,
-    /// `z₀`, under stage-1 pinning.
     pin_point: Option<SC::Challenge>,
-    /// The claimed values at `z₀` of every shard; empty without pinning.
-    pinned: &'a [ShardPins<SC::Challenge>],
 }
 
-impl<SC: StarkGenericConfig> Clone for SharedTranscript<'_, SC>
+impl<SC: StarkGenericConfig> Clone for BatchTranscript<SC>
 where
     SC::Challenger: Clone,
 {
@@ -341,30 +353,149 @@ where
             lookup_argument_challenge: self.lookup_argument_challenge,
             fingerprint_challenge: self.fingerprint_challenge,
             pin_point: self.pin_point,
-            pinned: self.pinned,
         }
     }
 }
+
+impl<SC: StarkGenericConfig> BatchTranscript<SC> {
+    /// The challenger after the lookup challenges.
+    pub fn challenger(&self) -> &SC::Challenger {
+        &self.challenger
+    }
+
+    /// The lookup argument challenge β.
+    pub fn lookup_argument_challenge(&self) -> SC::Challenge {
+        self.lookup_argument_challenge
+    }
+
+    /// The fingerprint challenge γ.
+    pub fn fingerprint_challenge(&self) -> SC::Challenge {
+        self.fingerprint_challenge
+    }
+
+    /// The pinning point `z₀`, under stage-1 pinning.
+    pub fn pin_point(&self) -> Option<SC::Challenge> {
+        self.pin_point
+    }
+
+    /// The transcript of shard `shard`: the shared one, then the shard's
+    /// position.
+    pub fn shard_challenger(&self, shard: usize) -> SC::Challenger
+    where
+        SC::Challenger: Clone,
+    {
+        let mut challenger = self.challenger.clone();
+        challenger.observe_field(Val::<SC>::from_usize(shard));
+        challenger
+    }
+}
+
+/// The batch transcript under stage-1 pinning right after the pinning point
+/// `z₀` is drawn ([`System::pinning_transcript`]): what a prover needs to
+/// evaluate the claimed values, and to absorb them once they are known.
+pub struct PinningTranscript<SC: StarkGenericConfig> {
+    challenger: SC::Challenger,
+    point: SC::Challenge,
+}
+
+impl<SC: StarkGenericConfig> PinningTranscript<SC> {
+    /// The pinning point `z₀`.
+    pub fn point(&self) -> SC::Challenge {
+        self.point
+    }
+
+    /// Absorbs every claimed value at `z₀`, as an extension element, in the
+    /// order of `pinned` (shard, active circuit, and within a circuit its
+    /// fixed columns then its main columns; no lengths), then draws β and
+    /// γ.
+    pub fn absorb(self, pinned: &[ShardPins<SC::Challenge>]) -> BatchTranscript<SC> {
+        let Self {
+            mut challenger,
+            point,
+        } = self;
+        for value in pinned.iter().flatten().flatten() {
+            challenger.observe_challenge(*value);
+        }
+        let (lookup_argument_challenge, fingerprint_challenge) =
+            sample_lookup_challenges::<SC>(&mut challenger);
+        BatchTranscript {
+            challenger,
+            lookup_argument_challenge,
+            fingerprint_challenge,
+            pin_point: Some(point),
+        }
+    }
+}
+
+/// Why a batch prover stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProveError {
+    /// The stage 1 of shard `shard`, rebuilt in round two from its witness,
+    /// is not the one its round-one header describes.
+    HeaderMismatch { shard: usize },
+    /// The claimed values at `z₀` of circuit `circuit` in shard `shard` are
+    /// not the values of its committed stage-1 columns (and fixed columns)
+    /// at `z₀`: the witness they were evaluated from is not the committed
+    /// one.
+    PinnedValuesMismatch { shard: usize, circuit: usize },
+    /// The claimed values at `z₀` of shard `shard` are missing or do not
+    /// have the layout of [`ShardPins`] for its activation bitmap, or values
+    /// are given without stage-1 pinning.
+    PinnedValuesShape { shard: usize },
+    /// `z₀` is zero or lies on a trace domain or a committed coset of shard
+    /// `shard`.
+    PinningPointOnDomain { shard: usize },
+    /// The lookup challenges make the denominator of a claim of shard
+    /// `shard` zero.
+    InvalidChallenge { shard: usize },
+}
+
+impl core::fmt::Display for ProveError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::HeaderMismatch { shard } => {
+                write!(f, "shard {shard} did not reproduce its round-one header")
+            }
+            Self::PinnedValuesMismatch { shard, circuit } => write!(
+                f,
+                "shard {shard}, circuit {circuit}: claimed stage-1 values at z0 disagree with \
+                 the committed columns"
+            ),
+            Self::PinnedValuesShape { shard } => {
+                write!(
+                    f,
+                    "shard {shard}: claimed values at z0 have the wrong layout"
+                )
+            }
+            Self::PinningPointOnDomain { shard } => {
+                write!(f, "z0 lies on a domain of shard {shard}")
+            }
+            Self::InvalidChallenge { shard } => write!(
+                f,
+                "shard {shard}: a lookup challenge makes a claim denominator zero"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProveError {}
 
 fn claim_slices<SC: StarkGenericConfig>(claims: &[Vec<Val<SC>>]) -> Vec<&[Val<SC>]> {
     claims.iter().map(Vec::as_slice).collect()
 }
 
 impl<SC: StarkGenericConfig> System<SC> {
-    /// The batch transcript up to and including the lookup challenges: the
-    /// parameter-seeded challenger observes the system shape, the
-    /// preprocessed commitment, every header in order (activation bitmap,
-    /// stage-1 commitment, heights, length-prefixed claims), the messages,
-    /// and then samples β and γ. Every shard's transcript forks from the
-    /// returned state.
+    /// The batch transcript up to and including the lookup challenges,
+    /// without stage-1 pinning: the parameter-seeded challenger observes the
+    /// system shape, the preprocessed commitment, every header in order
+    /// (activation bitmap, stage-1 commitment, heights, length-prefixed
+    /// claims), the messages, and then samples β and γ. Every shard's
+    /// transcript forks from it.
     ///
     /// # Panics
     /// Panics under stage-1 pinning, whose lookup challenges also depend on
-    /// the claimed values at `z₀` ([`Self::pinned_batch_challenger`]).
-    pub fn batch_challenger(
-        &self,
-        preamble: &BatchPreamble<SC>,
-    ) -> (SC::Challenger, SC::Challenge, SC::Challenge) {
+    /// the claimed values at `z₀` ([`Self::pinning_transcript`]).
+    pub fn batch_transcript(&self, preamble: &BatchPreamble<SC>) -> BatchTranscript<SC> {
         assert!(
             !self.config.stage_1_pinning(),
             "a pinned batch transcript needs the claimed values at z0"
@@ -372,40 +503,62 @@ impl<SC: StarkGenericConfig> System<SC> {
         let mut challenger = self.preamble_challenger(preamble);
         let (lookup_argument_challenge, fingerprint_challenge) =
             sample_lookup_challenges::<SC>(&mut challenger);
-        (challenger, lookup_argument_challenge, fingerprint_challenge)
+        BatchTranscript {
+            challenger,
+            lookup_argument_challenge,
+            fingerprint_challenge,
+            pin_point: None,
+        }
     }
 
-    /// The pinning point `z₀` of a batch under stage-1 pinning: drawn from
-    /// the batch transcript right after the preamble, with nothing absorbed
-    /// back. Returns the transcript after the draw.
-    pub fn pinning_point(&self, preamble: &BatchPreamble<SC>) -> (SC::Challenger, SC::Challenge) {
+    /// The batch transcript under stage-1 pinning up to the pinning point
+    /// `z₀`, drawn right after the preamble with nothing absorbed back.
+    /// [`PinningTranscript::absorb`] continues it with the claimed values.
+    pub fn pinning_transcript(&self, preamble: &BatchPreamble<SC>) -> PinningTranscript<SC> {
         let mut challenger = self.preamble_challenger(preamble);
         let point: SC::Challenge = challenger.sample_challenge();
-        (challenger, point)
+        PinningTranscript { challenger, point }
+    }
+
+    /// [`Self::batch_transcript`], as the challenger, β and γ.
+    ///
+    /// # Panics
+    /// Panics under stage-1 pinning ([`Self::pinned_batch_challenger`]).
+    pub fn batch_challenger(
+        &self,
+        preamble: &BatchPreamble<SC>,
+    ) -> (SC::Challenger, SC::Challenge, SC::Challenge) {
+        let transcript = self.batch_transcript(preamble);
+        (
+            transcript.challenger,
+            transcript.lookup_argument_challenge,
+            transcript.fingerprint_challenge,
+        )
+    }
+
+    /// [`Self::pinning_transcript`], as the challenger and `z₀`.
+    pub fn pinning_point(&self, preamble: &BatchPreamble<SC>) -> (SC::Challenger, SC::Challenge) {
+        let transcript = self.pinning_transcript(preamble);
+        (transcript.challenger, transcript.point)
     }
 
     /// The batch transcript under stage-1 pinning, up to and including the
-    /// lookup challenges: the preamble as in [`Self::batch_challenger`], then
-    /// `z₀` ([`Self::pinning_point`]), then every claimed value at `z₀`, as an
-    /// extension element, in the order of `pins` (shard, active circuit, and
-    /// within a circuit its fixed columns then its main columns; no lengths),
-    /// then `β` and `γ`. Returns the transcript, `z₀`, `β` and `γ`.
+    /// lookup challenges: [`Self::pinning_transcript`], then
+    /// [`PinningTranscript::absorb`] of `pins`. Returns the transcript, `z₀`,
+    /// `β` and `γ`.
     pub fn pinned_batch_challenger(
         &self,
         preamble: &BatchPreamble<SC>,
         pins: &[ShardPins<SC::Challenge>],
     ) -> (SC::Challenger, SC::Challenge, SC::Challenge, SC::Challenge) {
-        let (mut challenger, point) = self.pinning_point(preamble);
-        for value in pins.iter().flatten().flatten() {
-            challenger.observe_challenge(*value);
-        }
-        let (lookup_argument_challenge, fingerprint_challenge) =
-            sample_lookup_challenges::<SC>(&mut challenger);
+        let pinning = self.pinning_transcript(preamble);
+        let point = pinning.point;
+        let transcript = pinning.absorb(pins);
         (
-            challenger,
+            transcript.challenger,
             point,
-            lookup_argument_challenge,
-            fingerprint_challenge,
+            transcript.lookup_argument_challenge,
+            transcript.fingerprint_challenge,
         )
     }
 
@@ -626,7 +779,10 @@ impl<SC: StarkGenericConfig> System<SC> {
     /// Verifies shard `shard` of a batch and returns its residual (final
     /// accumulator). The shard's header must describe `proof` exactly.
     /// `pinned` is the batch's [`BatchProof::pinned`]: one entry per header
-    /// under stage-1 pinning, empty otherwise.
+    /// under stage-1 pinning, empty otherwise. To verify several shards of
+    /// one batch, compute the shared transcript once
+    /// ([`Self::verify_batch_transcript`]) and use
+    /// [`Self::verify_batch_shard_from`].
     pub fn verify_batch_shard(
         &self,
         preamble: &BatchPreamble<SC>,
@@ -638,37 +794,30 @@ impl<SC: StarkGenericConfig> System<SC> {
         Val<SC>: TwoAdicField + Ord,
         Com<SC>: PartialEq,
     {
-        self.verify_preamble_headers(preamble)?;
-        let transcript = self.verify_pins_and_challenge(preamble, pinned)?;
-        self.verify_batch_shard_from(preamble, shard, proof, transcript)
+        let transcript = self.verify_batch_transcript(preamble, pinned)?;
+        self.verify_shard_with(preamble, pinned, shard, proof, transcript)
     }
 
-    /// The shared part of a batch's transcript, after checking that the
-    /// claimed values at `z₀` are present exactly under stage-1 pinning and
-    /// have the layout of [`ShardPins`] for every header.
-    fn verify_pins_and_challenge<'a>(
+    /// The shared transcript of a batch, as the verifier derives it, after
+    /// checking the preamble against the system ([`Self::verify_batch`]) and
+    /// that the claimed values at `z₀` are present exactly under stage-1
+    /// pinning and have the layout of [`ShardPins`] for every header.
+    pub fn verify_batch_transcript(
         &self,
         preamble: &BatchPreamble<SC>,
-        pinned: &'a [ShardPins<SC::Challenge>],
-    ) -> Result<SharedTranscript<'a, SC>, VerificationError<PcsError<SC>>>
+        pinned: &[ShardPins<SC::Challenge>],
+    ) -> Result<BatchTranscript<SC>, VerificationError<PcsError<SC>>>
     where
-        Val<SC>: TwoAdicField,
+        Val<SC>: TwoAdicField + Ord,
     {
+        self.verify_preamble_headers(preamble)?;
         if !self.config.stage_1_pinning() {
             ensure!(
                 pinned.is_empty(),
                 VerificationError::InvalidProofShape;
                 "claimed values at z0 in a batch without stage-1 pinning"
             );
-            let (challenger, lookup_argument_challenge, fingerprint_challenge) =
-                self.batch_challenger(preamble);
-            return Ok(SharedTranscript {
-                challenger,
-                lookup_argument_challenge,
-                fingerprint_challenge,
-                pin_point: None,
-                pinned,
-            });
+            return Ok(self.batch_transcript(preamble));
         }
         ensure!(
             pinned.len() == preamble.headers.len()
@@ -680,23 +829,35 @@ impl<SC: StarkGenericConfig> System<SC> {
             VerificationError::InvalidProofShape;
             "claimed values at z0 do not match the headers"
         );
-        let (challenger, point, lookup_argument_challenge, fingerprint_challenge) =
-            self.pinned_batch_challenger(preamble, pinned);
-        Ok(SharedTranscript {
-            challenger,
-            lookup_argument_challenge,
-            fingerprint_challenge,
-            pin_point: Some(point),
-            pinned,
-        })
+        Ok(self.pinning_transcript(preamble).absorb(pinned))
     }
 
-    fn verify_batch_shard_from(
+    /// Verifies shard `shard` of a batch from the batch's shared transcript
+    /// ([`Self::verify_batch_transcript`] of the same `preamble` and
+    /// `pinned`) and returns its residual, as [`Self::verify_batch_shard`].
+    pub fn verify_batch_shard_from(
         &self,
         preamble: &BatchPreamble<SC>,
+        pinned: &[ShardPins<SC::Challenge>],
+        transcript: &BatchTranscript<SC>,
         shard: usize,
         proof: &Proof<SC>,
-        transcript: SharedTranscript<'_, SC>,
+    ) -> Result<SC::Challenge, VerificationError<PcsError<SC>>>
+    where
+        Val<SC>: TwoAdicField + Ord,
+        Com<SC>: PartialEq,
+        SC::Challenger: Clone,
+    {
+        self.verify_shard_with(preamble, pinned, shard, proof, transcript.clone())
+    }
+
+    fn verify_shard_with(
+        &self,
+        preamble: &BatchPreamble<SC>,
+        pinned: &[ShardPins<SC::Challenge>],
+        shard: usize,
+        proof: &Proof<SC>,
+        transcript: BatchTranscript<SC>,
     ) -> Result<SC::Challenge, VerificationError<PcsError<SC>>>
     where
         Val<SC>: TwoAdicField + Ord,
@@ -717,13 +878,22 @@ impl<SC: StarkGenericConfig> System<SC> {
             shard,
             "batch header does not match shard proof"
         );
-        let SharedTranscript {
+        let BatchTranscript {
             mut challenger,
             lookup_argument_challenge,
             fingerprint_challenge,
             pin_point,
-            pinned,
         } = transcript;
+        let pin = match pin_point {
+            Some(point) => Some(StagePin {
+                point,
+                values: pinned
+                    .get(shard)
+                    .ok_or(VerificationError::InvalidProofShape)?,
+                from_commitment: false,
+            }),
+            None => None,
+        };
         challenger.observe_field(Val::<SC>::from_usize(shard));
         let acc = try_claims_accumulator(
             lookup_argument_challenge,
@@ -740,10 +910,7 @@ impl<SC: StarkGenericConfig> System<SC> {
                 fingerprint_challenge,
                 acc,
             },
-            pin_point.map(|point| StagePin {
-                point,
-                values: &pinned[shard],
-            }),
+            pin,
         )?;
         proof
             .intermediate_accumulators
@@ -780,8 +947,7 @@ impl<SC: StarkGenericConfig> System<SC> {
             proof_count = proofs.len(),
             "invalid batch header/proof counts"
         );
-        self.verify_preamble_headers(preamble)?;
-        let transcript = self.verify_pins_and_challenge(preamble, pinned)?;
+        let transcript = self.verify_batch_transcript(preamble, pinned)?;
         let mut total = try_messages_accumulator(
             transcript.lookup_argument_challenge,
             &transcript.fingerprint_challenge,
@@ -792,7 +958,7 @@ impl<SC: StarkGenericConfig> System<SC> {
         )
         .ok_or(VerificationError::InvalidChallenge)?;
         for (shard, proof) in proofs.iter().enumerate() {
-            total += self.verify_batch_shard_from(preamble, shard, proof, transcript.clone())?;
+            total += self.verify_batch_shard_from(preamble, pinned, &transcript, shard, proof)?;
         }
         ensure_eq!(
             total,
@@ -801,6 +967,41 @@ impl<SC: StarkGenericConfig> System<SC> {
         );
         Ok(())
     }
+
+    /// Verifies a proof of one shard ([`Self::prove_one_shard`]): a batch of
+    /// exactly one shard and no messages, whose header carries exactly
+    /// `claims`, accepted by [`Self::verify_batch`]. Under stage-1 pinning
+    /// this is the verifier of a single proof.
+    pub fn verify_one_shard(
+        &self,
+        claims: &[&[Val<SC>]],
+        batch: &BatchProof<SC>,
+    ) -> Result<(), VerificationError<PcsError<SC>>>
+    where
+        Val<SC>: TwoAdicField + Ord,
+        Com<SC>: PartialEq,
+        SC::Challenger: Clone,
+    {
+        let preamble = &batch.preamble;
+        ensure!(
+            preamble.headers.len() == 1 && batch.proofs.len() == 1 && preamble.messages.is_empty(),
+            VerificationError::BatchShapeMismatch;
+            header_count = preamble.headers.len(),
+            message_count = preamble.messages.len(),
+            "a proof of one shard is a batch of one shard without messages"
+        );
+        let carried = &preamble.headers[0].claims;
+        ensure!(
+            carried.len() == claims.len()
+                && carried
+                    .iter()
+                    .zip(claims)
+                    .all(|(carried, &claim)| carried.as_slice() == claim),
+            VerificationError::InvalidClaim;
+            "the shard carries other claims than the expected ones"
+        );
+        self.verify_batch(batch)
+    }
 }
 
 impl<SC> System<SC>
@@ -808,91 +1009,131 @@ where
     SC: StarkGenericConfig,
     Val<SC>: TwoAdicField + Ord,
 {
-    /// Round two for one shard: forks the batch transcript at the shard
-    /// index and proves from the committed stage 1. `claims` must be the
-    /// claims recorded in the shard's header. `pinned` is empty without
-    /// stage-1 pinning, and otherwise the claimed values at `z₀` of every
-    /// shard ([`Self::batch_pins`]).
+    /// Round two for one shard: forks the batch's shared transcript
+    /// (computed once per batch: [`Self::batch_transcript`] or
+    /// [`PinningTranscript::absorb`]) at the shard index and proves from the
+    /// committed stage 1. `claims` must be the claims recorded in the shard's
+    /// header. `pins` is empty without stage-1 pinning, and otherwise holds
+    /// the claimed values at `z₀` of every shard, the ones the transcript
+    /// absorbed; when shard `shard`'s values were evaluated from its
+    /// retained stage 1 ([`Self::batch_pins`]), `stage_1` must be that stage
+    /// 1.
     ///
-    /// # Panics
-    /// Panics if the shared lookup challenge makes a public claim denominator
-    /// zero, or under pinning if `z₀` lies on a domain of the shard.
+    /// Under pinning, the opening proof takes values evaluated from the
+    /// shard's committed stage 1 as its values at `z₀`. Values obtained some
+    /// other way (a witness supplied again, or [`BatchPins::new`]) are
+    /// checked against the committed columns, at the cost of evaluating
+    /// them at `z₀` in the opening.
     #[tracing::instrument(level = "info", skip_all, name = "stark/prove_batch_shard")]
     pub fn prove_batch_shard(
         &self,
         key: &ProverKey<SC>,
         stage_1: Stage1<SC>,
         claims: &[&[Val<SC>]],
-        preamble: &BatchPreamble<SC>,
-        pinned: &[ShardPins<SC::Challenge>],
+        transcript: &BatchTranscript<SC>,
+        pins: &BatchPins<SC::Challenge>,
         shard: usize,
-    ) -> Proof<SC> {
-        let (mut challenger, lookup_argument_challenge, fingerprint_challenge, pin) =
-            if self.config.stage_1_pinning() {
-                let (challenger, point, beta, gamma) =
-                    self.pinned_batch_challenger(preamble, pinned);
-                let log_degrees = &preamble.headers[shard].log_degrees;
-                assert!(
-                    self.pinning_point_ok(point, log_degrees),
-                    "z0 lies on a domain of shard {shard}"
-                );
-                let pin = StagePin {
+    ) -> Result<Proof<SC>, ProveError>
+    where
+        SC::Challenger: Clone,
+    {
+        let pin = match transcript.pin_point {
+            Some(point) => {
+                let (values, from_commitment) = pins
+                    .shard(shard)
+                    .filter(|(values, _)| self.shard_pins_shape_ok(&stage_1.active, values))
+                    .ok_or(ProveError::PinnedValuesShape { shard })?;
+                if !self.pinning_point_ok(point, stage_1.log_degrees.iter().copied()) {
+                    return Err(ProveError::PinningPointOnDomain { shard });
+                }
+                Some(StagePin {
                     point,
-                    values: &pinned[shard],
-                };
-                (challenger, beta, gamma, Some(pin))
-            } else {
-                assert!(pinned.is_empty(), "claimed values at z0 without pinning");
-                let (challenger, beta, gamma) = self.batch_challenger(preamble);
-                (challenger, beta, gamma, None)
-            };
-        challenger.observe_field(Val::<SC>::from_usize(shard));
-        let acc = try_claims_accumulator(lookup_argument_challenge, &fingerprint_challenge, claims)
-            .expect("lookup challenge makes a claim denominator zero");
+                    values,
+                    from_commitment,
+                })
+            }
+            None if pins.values().is_empty() => None,
+            None => return Err(ProveError::PinnedValuesShape { shard }),
+        };
+        let acc = try_claims_accumulator(
+            transcript.lookup_argument_challenge,
+            &transcript.fingerprint_challenge,
+            claims,
+        )
+        .ok_or(ProveError::InvalidChallenge { shard })?;
         self.prove_after_challenges_pinned(
             key,
             stage_1,
-            challenger,
+            transcript.shard_challenger(shard),
             AfterChallenges {
-                lookup_argument_challenge,
-                fingerprint_challenge,
+                lookup_argument_challenge: transcript.lookup_argument_challenge,
+                fingerprint_challenge: transcript.fingerprint_challenge,
                 acc,
             },
             pin,
         )
+        .map_err(|mismatch| ProveError::PinnedValuesMismatch {
+            shard,
+            circuit: mismatch.circuit,
+        })
     }
 
-    /// The claimed values at `z₀` of every shard of a batch under stage-1
-    /// pinning, between round one and round two: `z₀` is drawn from the
-    /// preamble ([`Self::pinning_point`]); a shard whose stage 1 was retained
-    /// is evaluated from its commitment, any other from `witness(shard)`.
-    /// The fixed columns are evaluated once per circuit and shared.
-    fn batch_pins<W, T>(
+    /// The claimed values at `z₀ = point` of every shard of a batch under
+    /// stage-1 pinning, between round one and round two: a shard whose stage
+    /// 1 was retained is evaluated from its commitment, any other from the
+    /// witness `witness(shard)` supplies; the fixed columns are evaluated
+    /// once per circuit from the key and shared. Values evaluated from a
+    /// commitment are marked so ([`BatchPins`]): the shard's opening proof
+    /// then reuses them, while the others are checked against the stage 1
+    /// the shard is proved from.
+    pub fn batch_pins<W, T, E>(
         &self,
         key: &ProverKey<SC>,
         preamble: &BatchPreamble<SC>,
+        point: SC::Challenge,
         retained: &[Option<Stage1<SC>>],
-        witness: &mut W,
-    ) -> Vec<ShardPins<SC::Challenge>>
+        mut witness: W,
+    ) -> Result<BatchPins<SC::Challenge>, E>
     where
-        W: FnMut(usize) -> T,
+        W: FnMut(usize) -> Result<T, E>,
         T: Into<crate::witness::PreparedWitness<Val<SC>>>,
     {
         let _g = tracing::info_span!("stark/batch_pins").entered();
-        let (_, point) = self.pinning_point(preamble);
         let fixed = self.fixed_values_for(
             key,
             preamble.headers.iter().map(|h| h.active.as_slice()),
             point,
         );
-        retained
-            .iter()
-            .enumerate()
-            .map(|(shard, stage_1)| match stage_1 {
+        let mut values = Vec::with_capacity(retained.len());
+        for (shard, stage_1) in retained.iter().enumerate() {
+            values.push(match stage_1 {
                 Some(stage_1) => self.stage_1_pins(stage_1, &fixed, point),
-                None => self.witness_pins(witness(shard).into(), &fixed, point),
-            })
-            .collect()
+                None => self.witness_pins(witness(shard)?.into(), &fixed, point),
+            });
+        }
+        let from_commitment = retained.iter().map(Option::is_some).collect();
+        Ok(BatchPins::with_provenance(values, from_commitment))
+    }
+
+    /// The shared transcript of a batch on the prover's side, and under
+    /// stage-1 pinning the claimed values it absorbed ([`Self::batch_pins`]).
+    fn prover_transcript<W, T, E>(
+        &self,
+        key: &ProverKey<SC>,
+        preamble: &BatchPreamble<SC>,
+        retained: &[Option<Stage1<SC>>],
+        witness: W,
+    ) -> Result<(BatchTranscript<SC>, BatchPins<SC::Challenge>), E>
+    where
+        W: FnMut(usize) -> Result<T, E>,
+        T: Into<crate::witness::PreparedWitness<Val<SC>>>,
+    {
+        if !self.config.stage_1_pinning() {
+            return Ok((self.batch_transcript(preamble), BatchPins::default()));
+        }
+        let pinning = self.pinning_transcript(preamble);
+        let pins = self.batch_pins(key, preamble, pinning.point(), retained, witness)?;
+        Ok((pinning.absorb(pins.values()), pins))
     }
 
     /// Proves a batch in one process from shards built on demand: shard `k`
@@ -901,13 +1142,15 @@ where
     /// what `retention` says between the two. Distributed provers run the
     /// same three steps with the preamble exchanged between them.
     ///
-    /// Under [`Retention::Regenerate`], `witness` is called twice per shard
-    /// and must return the same witness both times: the shard's stage-1
-    /// commitment is what the batch challenges were derived from.
+    /// Under [`Retention::Regenerate`], `witness` is called again for every
+    /// shard in round two, and under stage-1 pinning once more in between,
+    /// and must return the same witness every time: the shard's stage-1
+    /// commitment is what the batch challenges were derived from. A witness
+    /// that differs is reported as [`ProveError::HeaderMismatch`] or
+    /// [`ProveError::PinnedValuesMismatch`].
     ///
     /// # Panics
-    /// Panics if `claims` is empty, if any shard's traces are all empty, or
-    /// if a regenerated shard does not reproduce its round-one header.
+    /// Panics if `claims` is empty or if any shard's traces are all empty.
     pub fn prove_batch_with<W, T>(
         &self,
         key: &ProverKey<SC>,
@@ -915,7 +1158,7 @@ where
         messages: Vec<BatchMessage<SC>>,
         retention: Retention,
         mut witness: W,
-    ) -> BatchProof<SC>
+    ) -> Result<BatchProof<SC>, ProveError>
     where
         Com<SC>: PartialEq,
         W: FnMut(usize) -> T,
@@ -927,6 +1170,8 @@ where
         Stage1<SC>: Send,
         Com<SC>: Send,
         Proof<SC>: Send,
+        SC::Challenger: Clone + Sync,
+        SC::Challenge: Sync,
     {
         assert!(!claims.is_empty(), "cannot prove an empty batch");
         let round_one = claims
@@ -963,7 +1208,7 @@ where
             headers: Vec::new(),
             retained: Vec::new(),
         };
-        consume_ahead(round_one.into_iter(), |shard, (claims, witness)| {
+        let Ok(()) = consume_ahead(round_one.into_iter(), |shard, (claims, witness)| {
             let _g = tracing::info_span!("stark/batch_round_1", shard).entered();
             let stage_1 = self.prove_stage_1(witness);
             barrier
@@ -974,18 +1219,22 @@ where
                 Retention::Regenerate => None,
             });
             barrier.claims.push(claims);
+            Ok::<(), core::convert::Infallible>(())
         });
         barrier
     }
 
     /// Round two: the preamble from the barrier's headers and `messages`,
-    /// then every shard's proof, rebuilding shard `k`'s stage one from
-    /// `witness(k)` where round one retained none; a rebuilt shard must
-    /// reproduce its round-one header.
+    /// the shared transcript (under stage-1 pinning with the claimed values
+    /// at `z₀` of every shard, the shards round one did not retain evaluated
+    /// from `witness(k)`), then every shard's proof, rebuilding shard `k`'s
+    /// stage one from `witness(k)` where round one retained none. A rebuilt
+    /// shard that does not reproduce its round-one header, or whose
+    /// committed columns disagree with its claimed values at `z₀`, stops the
+    /// batch with an error.
     ///
     /// # Panics
-    /// Panics if the barrier holds no shard or a regenerated shard does
-    /// not reproduce its round-one header.
+    /// Panics if the barrier holds no shard.
     ///
     /// Shards are proven on a separate thread while `witness(k + 1)` runs
     /// on the calling thread for every shard round one did not retain; at
@@ -997,7 +1246,7 @@ where
         barrier: BatchBarrier<SC>,
         messages: Vec<BatchMessage<SC>>,
         mut witness: W,
-    ) -> BatchProof<SC>
+    ) -> Result<BatchProof<SC>, ProveError>
     where
         Com<SC>: PartialEq,
         W: FnMut(usize) -> T,
@@ -1009,6 +1258,8 @@ where
         Stage1<SC>: Send,
         Com<SC>: Send,
         Proof<SC>: Send,
+        SC::Challenger: Clone + Sync,
+        SC::Challenge: Sync,
     {
         let BatchBarrier {
             claims,
@@ -1017,11 +1268,9 @@ where
         } = barrier;
         assert!(!claims.is_empty(), "cannot prove an empty batch");
         let preamble = BatchPreamble { headers, messages };
-        let pinned = if self.config.stage_1_pinning() {
-            self.batch_pins(key, &preamble, &retained, &mut witness)
-        } else {
-            Vec::new()
-        };
+        let Ok((transcript, pins)) = self.prover_transcript(key, &preamble, &retained, |shard| {
+            Ok::<_, core::convert::Infallible>(witness(shard))
+        });
         let mut proofs = Vec::with_capacity(claims.len());
         let rebuilt: Vec<bool> = retained.iter().map(Option::is_none).collect();
         let mut retained = retained.into_iter();
@@ -1034,28 +1283,37 @@ where
                 (None, Some(stage_1)) => stage_1,
                 (Some(witness), None) => {
                     let stage_1 = self.prove_stage_1(witness);
-                    assert!(
-                        stage_1.header(&claims) == preamble.headers[shard],
-                        "shard {shard} did not reproduce its round-one header"
-                    );
+                    if !header_matches(&preamble, shard, &stage_1.header(&claims)) {
+                        return Err(ProveError::HeaderMismatch { shard });
+                    }
                     stage_1
                 }
                 _ => unreachable!("a shard is either retained or rebuilt"),
             };
-            proofs.push(self.prove_batch_shard(key, stage_1, &claims, &preamble, &pinned, shard));
-        });
-        BatchProof {
+            proofs.push(self.prove_batch_shard(
+                key,
+                stage_1,
+                &claims,
+                &transcript,
+                &pins,
+                shard,
+            )?);
+            Ok(())
+        })?;
+        Ok(BatchProof {
             preamble,
             proofs,
-            pinned,
-        }
+            pinned: pins.into_values(),
+        })
     }
 
     /// Proves a batch from shards built up front, retaining every shard's
     /// stage 1 across the barrier ([`Retention::Retain`]).
     ///
     /// # Panics
-    /// Panics if `shards` is empty or any shard's traces are all empty.
+    /// Panics if `shards` is empty or any shard's traces are all empty, or
+    /// with negligible probability if a challenge makes a claim denominator
+    /// zero or `z₀` falls on a domain of a shard.
     pub fn prove_batch(
         &self,
         key: &ProverKey<SC>,
@@ -1071,6 +1329,8 @@ where
         Stage1<SC>: Send,
         Com<SC>: Send,
         Proof<SC>: Send,
+        SC::Challenger: Clone + Sync,
+        SC::Challenge: Sync,
     {
         let (claims, mut witnesses): (Vec<_>, Vec<_>) = shards
             .into_iter()
@@ -1079,19 +1339,81 @@ where
         self.prove_batch_with(key, &claims, messages, Retention::Retain, |shard| {
             witnesses[shard].take().expect("each shard is built once")
         })
+        .unwrap_or_else(|e| panic!("{e}"))
     }
+
+    /// A proof of one shard of the system from its committed stage 1: a
+    /// batch of one shard and no messages whose header carries `claims`
+    /// ([`Self::verify_one_shard`]). Under stage-1 pinning this is how a
+    /// single proof is made: it pins the stage-1 columns of every active
+    /// circuit at `z₀` before the lookup challenges, which the single-proof
+    /// protocol ([`Self::prove_committed`]) does not.
+    pub fn prove_one_shard(
+        &self,
+        key: &ProverKey<SC>,
+        claims: &[&[Val<SC>]],
+        stage_1: Stage1<SC>,
+    ) -> Result<BatchProof<SC>, ProveError>
+    where
+        SC::Challenger: Clone,
+    {
+        let claims: Vec<Vec<Val<SC>>> = claims.iter().map(|claim| claim.to_vec()).collect();
+        let preamble = BatchPreamble {
+            headers: vec![stage_1.header(&claim_slices::<SC>(&claims))],
+            messages: Vec::new(),
+        };
+        let retained = [Some(stage_1)];
+        let Ok((transcript, pins)) = self.prover_transcript(
+            key,
+            &preamble,
+            &retained,
+            |_| -> Result<crate::witness::PreparedWitness<Val<SC>>, core::convert::Infallible> {
+                unreachable!("the shard is retained")
+            },
+        );
+        let [Some(stage_1)] = retained else {
+            unreachable!("the shard is retained")
+        };
+        let proof = self.prove_batch_shard(
+            key,
+            stage_1,
+            &claim_slices::<SC>(&claims),
+            &transcript,
+            &pins,
+            0,
+        )?;
+        Ok(BatchProof {
+            preamble,
+            proofs: vec![proof],
+            pinned: pins.into_values(),
+        })
+    }
+}
+
+/// Whether `header` is the header of shard `shard` of `preamble`.
+fn header_matches<SC: StarkGenericConfig>(
+    preamble: &BatchPreamble<SC>,
+    shard: usize,
+    header: &ShardHeader<SC>,
+) -> bool
+where
+    Com<SC>: PartialEq,
+{
+    preamble.headers.get(shard) == Some(header)
 }
 
 /// Calls `consume(i, item)` for each item of `items` in order, on a
 /// separate thread, while `items` yields the next item on the calling
 /// thread; a rendezvous channel keeps at most one item ahead of the
 /// consumer. The consumer enters the caller's current tracing span, so its
-/// spans nest where a sequential loop's would.
-fn consume_ahead<T, I, F>(items: I, mut consume: F)
+/// spans nest where a sequential loop's would. The first error `consume`
+/// returns stops the stream and is returned.
+fn consume_ahead<T, I, F, E>(items: I, mut consume: F) -> Result<(), E>
 where
     T: Send,
     I: Iterator<Item = T>,
-    F: FnMut(usize, T) + Send,
+    F: FnMut(usize, T) -> Result<(), E> + Send,
+    E: Send,
 {
     let span = tracing::Span::current();
     std::thread::scope(|scope| {
@@ -1099,8 +1421,9 @@ where
         let consumer = scope.spawn(move || {
             let _g = span.entered();
             for (i, item) in receiver.into_iter().enumerate() {
-                consume(i, item);
+                consume(i, item)?;
             }
+            Ok(())
         });
         for item in items {
             if sender.send(item).is_err() {
@@ -1108,10 +1431,10 @@ where
             }
         }
         drop(sender);
-        if let Err(payload) = consumer.join() {
-            std::panic::resume_unwind(payload);
-        }
-    });
+        consumer
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    })
 }
 
 #[cfg(test)]
@@ -1214,11 +1537,12 @@ mod tests {
         let retained = system.prove_batch(&key, two_shards(&system), vec![]);
         let claims: Vec<_> = two_shards(&system).into_iter().map(|s| s.claims).collect();
         let mut builds = 0;
-        let regenerated =
-            system.prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
+        let regenerated = system
+            .prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
                 builds += 1;
                 two_shards(&system).swap_remove(shard).witness
-            });
+            })
+            .unwrap();
         assert_eq!(builds, 4, "each shard is built once per round");
         assert_eq!(
             regenerated.to_bytes().unwrap(),
@@ -1244,7 +1568,9 @@ mod tests {
             }
         };
         for retention in [Retention::Retain, Retention::Regenerate] {
-            let actual = system.prove_batch_with(&key, &claims, vec![], retention, shape);
+            let actual = system
+                .prove_batch_with(&key, &claims, vec![], retention, shape)
+                .unwrap();
             assert_eq!(actual.to_bytes().unwrap(), expected.to_bytes().unwrap());
         }
     }
@@ -1260,6 +1586,7 @@ mod tests {
                 .prove_batch_with(&key, &claims, vec![], retention, |shard| {
                     two_shards(&system).swap_remove(shard).witness
                 })
+                .unwrap()
                 .to_bytes()
                 .unwrap()
         };
@@ -1271,21 +1598,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "did not reproduce its round-one header")]
     fn regenerated_shard_must_match_its_header() {
         let (system, key) = byte_system(config());
         let claims: Vec<_> = two_shards(&system).into_iter().map(|s| s.claims).collect();
         let mut round = [0usize; 2];
-        system.prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
-            round[shard] += 1;
-            // Shard 1 comes back with different rows in round two.
-            let source = if shard == 1 && round[shard] == 2 {
-                0
-            } else {
-                shard
-            };
-            two_shards(&system).swap_remove(source).witness
-        });
+        let result =
+            system.prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
+                round[shard] += 1;
+                // Shard 1 comes back with different rows in round two.
+                let source = if shard == 1 && round[shard] == 2 {
+                    0
+                } else {
+                    shard
+                };
+                two_shards(&system).swap_remove(source).witness
+            });
+        assert_eq!(result.err(), Some(ProveError::HeaderMismatch { shard: 1 }));
     }
 
     #[test]
@@ -1825,11 +2153,12 @@ mod tests {
             let retained = system.prove_batch(&key, shards(&system), vec![]);
             let claims: Vec<_> = shards(&system).into_iter().map(|s| s.claims).collect();
             let mut builds = 0;
-            let regenerated =
-                system.prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
+            let regenerated = system
+                .prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
                     builds += 1;
                     shards(&system).swap_remove(shard).witness
-                });
+                })
+                .unwrap();
             assert_eq!(
                 builds, 6,
                 "each shard is built in rounds one, pinning and two"
@@ -1933,6 +2262,246 @@ mod tests {
             let mut trailing = bytes;
             trailing.push(0);
             assert!(BatchProof::<V6>::from_bytes(&trailing).is_err());
+        }
+
+        #[test]
+        fn a_pinning_round_witness_that_differs_is_an_error() {
+            let (system, key) = byte_system(v6(true));
+            let claims: Vec<_> = shards(&system).into_iter().map(|s| s.claims).collect();
+            let mut round = [0usize; 2];
+            let result =
+                system.prove_batch_with(&key, &claims, vec![], Retention::Regenerate, |shard| {
+                    round[shard] += 1;
+                    if shard == 1 && round[shard] == 2 {
+                        // The pinning round of shard 1 sees other rows of
+                        // the same shape.
+                        let add = &calls().witness(&system).traces[1];
+                        SystemWitness::from_stage_1(
+                            vec![RowMajorMatrix::new(vec![], 1), rows(add, 0..2)],
+                            &system,
+                        )
+                    } else {
+                        shards(&system).swap_remove(shard).witness
+                    }
+                });
+            assert_eq!(
+                result.err(),
+                Some(ProveError::PinnedValuesMismatch {
+                    shard: 1,
+                    circuit: 1
+                })
+            );
+        }
+
+        #[test]
+        fn shared_transcript_verifies_each_shard() {
+            let (system, batch) = batch();
+            let transcript = system
+                .verify_batch_transcript(&batch.preamble, &batch.pinned)
+                .unwrap();
+            for (shard, proof) in batch.proofs.iter().enumerate() {
+                assert_eq!(
+                    system
+                        .verify_batch_shard_from(
+                            &batch.preamble,
+                            &batch.pinned,
+                            &transcript,
+                            shard,
+                            proof
+                        )
+                        .unwrap(),
+                    system
+                        .verify_batch_shard(&batch.preamble, &batch.pinned, shard, proof)
+                        .unwrap()
+                );
+            }
+        }
+
+        #[test]
+        fn externally_assembled_pins_prove_the_same_batch() {
+            // A distributed prover: the shared transcript built from the
+            // preamble and pins evaluated outside `batch_pins`, which every
+            // shard's opening checks against its commitment.
+            let (system, key) = byte_system(v6(true));
+            let expected = system.prove_batch(&key, shards(&system), vec![]);
+            let inputs = shards(&system);
+            let claims: Vec<Vec<Vec<Val>>> = inputs.iter().map(|s| s.claims.clone()).collect();
+            let stages: Vec<Stage1<V6>> = inputs
+                .into_iter()
+                .map(|s| system.prove_stage_1(s.witness))
+                .collect();
+            let preamble = BatchPreamble {
+                headers: stages
+                    .iter()
+                    .zip(&claims)
+                    .map(|(stage, claims)| stage.header(&claim_slices::<V6>(claims)))
+                    .collect(),
+                messages: vec![],
+            };
+            let pinning = system.pinning_transcript(&preamble);
+            let point = pinning.point();
+            let fixed = system.fixed_values_for(
+                &key,
+                preamble.headers.iter().map(|h| h.active.as_slice()),
+                point,
+            );
+            let pins = BatchPins::new(
+                stages
+                    .iter()
+                    .map(|stage| system.stage_1_pins(stage, &fixed, point))
+                    .collect(),
+            );
+            let transcript = pinning.absorb(pins.values());
+            let proofs = stages
+                .into_iter()
+                .enumerate()
+                .map(|(shard, stage)| {
+                    system
+                        .prove_batch_shard(
+                            &key,
+                            stage,
+                            &claim_slices::<V6>(&claims[shard]),
+                            &transcript,
+                            &pins,
+                            shard,
+                        )
+                        .unwrap()
+                })
+                .collect();
+            let batch = BatchProof {
+                preamble,
+                proofs,
+                pinned: pins.into_values(),
+            };
+            assert_eq!(batch.to_bytes().unwrap(), expected.to_bytes().unwrap());
+        }
+
+        fn one_shard_input(system: &System<V6>) -> (Vec<Vec<Val>>, SystemWitness<Val>) {
+            (claims(), calls().witness(system))
+        }
+
+        #[test]
+        fn one_shard_proofs_are_pinned_batches() {
+            let (system, key) = byte_system(v6(true));
+            let (claims, witness) = one_shard_input(&system);
+            let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+            let stage_1 = system.prove_stage_1(witness);
+            let proof = system.prove_one_shard(&key, &claim_refs, stage_1).unwrap();
+            assert_eq!(proof.proofs.len(), 1);
+            assert_eq!(proof.pinned.len(), 1);
+            system.verify_one_shard(&claim_refs, &proof).unwrap();
+            let decoded = BatchProof::<V6>::from_bytes(&proof.to_bytes().unwrap()).unwrap();
+            system.verify_one_shard(&claim_refs, &decoded).unwrap();
+
+            // The same bytes as a batch of that one shard.
+            let (claims_b, witness_b) = one_shard_input(&system);
+            let batch = system.prove_batch(
+                &key,
+                vec![ShardInput {
+                    claims: claims_b,
+                    witness: witness_b,
+                }],
+                vec![],
+            );
+            assert_eq!(batch.to_bytes().unwrap(), proof.to_bytes().unwrap());
+
+            assert!(matches!(
+                system.verify_one_shard(&claim_refs[..3], &proof),
+                Err(VerificationError::InvalidClaim)
+            ));
+            let mut with_message = proof.clone();
+            with_message
+                .preamble
+                .messages
+                .push(BatchMessage::push(vec![Val::ONE]));
+            assert!(matches!(
+                system.verify_one_shard(&claim_refs, &with_message),
+                Err(VerificationError::BatchShapeMismatch)
+            ));
+            let two = system.prove_batch(&key, shards(&system), vec![]);
+            assert!(matches!(
+                system.verify_one_shard(&claim_refs, &two),
+                Err(VerificationError::BatchShapeMismatch)
+            ));
+            // The unpinned single-proof protocol is rejected under pinning.
+            assert!(matches!(
+                system.verify_multiple_claims(&claim_refs, &proof.proofs[0]),
+                Err(VerificationError::InvalidSystem)
+            ));
+        }
+
+        #[test]
+        #[should_panic(expected = "proved in batches")]
+        fn single_proofs_are_refused_under_pinning() {
+            let (system, key) = byte_system(v6(true));
+            let (claims, witness) = one_shard_input(&system);
+            let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+            system.prove_multiple_claims(&key, &claim_refs, witness);
+        }
+
+        #[test]
+        fn values_from_the_commitment_are_not_evaluated_again() {
+            // Values marked as evaluated from the commitment are what the
+            // opening uses at `z₀`: altered ones yield a proof that the
+            // verifier rejects, while unmarked ones are checked.
+            let (system, key) = byte_system(v6(true));
+            let (claims, witness) = one_shard_input(&system);
+            let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+            let honest = system
+                .prove_one_shard(&key, &claim_refs, system.prove_stage_1(witness))
+                .unwrap();
+            let mut altered = honest.pinned.clone();
+            altered[0][1][0] += <ExtVal as p3_field::PrimeCharacteristicRing>::ONE;
+            let transcript = system.pinning_transcript(&honest.preamble).absorb(&altered);
+            let prove = |pins: &BatchPins<ExtVal>| {
+                let (_, witness) = one_shard_input(&system);
+                system.prove_batch_shard(
+                    &key,
+                    system.prove_stage_1(witness),
+                    &claim_refs,
+                    &transcript,
+                    pins,
+                    0,
+                )
+            };
+            let trusted = BatchPins::with_provenance(altered.clone(), vec![true]);
+            let proof = prove(&trusted).unwrap();
+            let forged = BatchProof {
+                preamble: honest.preamble.clone(),
+                proofs: vec![proof],
+                pinned: altered.clone(),
+            };
+            assert!(system.verify_batch(&forged).is_err());
+            assert_eq!(
+                prove(&BatchPins::new(altered)).err(),
+                Some(ProveError::PinnedValuesMismatch {
+                    shard: 0,
+                    circuit: 1
+                })
+            );
+        }
+
+        #[test]
+        fn spilled_pinned_batches_match_in_memory_ones() {
+            let dir = std::env::temp_dir().join(format!(
+                "multi-stark-pinned-spill-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (system, key) = byte_system(v6(true));
+            let expected = system.prove_batch(&key, shards(&system), vec![]);
+            let (spilled, spilled_key) = byte_system(v6(true).with_disk_spill(&dir));
+            let claims: Vec<_> = shards(&spilled).into_iter().map(|s| s.claims).collect();
+            for retention in [Retention::Retain, Retention::Regenerate] {
+                let batch = spilled
+                    .prove_batch_with(&spilled_key, &claims, vec![], retention, |shard| {
+                        shards(&spilled).swap_remove(shard).witness
+                    })
+                    .unwrap();
+                assert_eq!(batch.to_bytes().unwrap(), expected.to_bytes().unwrap());
+            }
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 }

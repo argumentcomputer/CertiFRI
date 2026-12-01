@@ -1,4 +1,4 @@
-import CertiFriProofs.P3.PinnedSim
+import CertiFriProofs.P3.VerifyBytesPinnedSound
 
 /-!
 # Axiom pins for the transcript simulator (`Theory/Oracle/Split.lean`, `P3/TranscriptSim.lean`,
@@ -48,5 +48,28 @@ namespace CertiFri.Audit128.TranscriptSim
 #guard_msgs in
 #print axioms CertiFri.P3.PinnedSim.pinnedTranscriptSimulation_of
 
+/-- info: 'CertiFri.P3.SimCoupling.couplingFacts_of_reach' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.SimCoupling.couplingFacts_of_reach
+
+/-- info: 'CertiFri.P3.PinnedWalk.pinned_walk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.PinnedWalk.pinned_walk
+
+/-- info: 'CertiFri.P3.PinnedWalk.pinnedGrammar_props' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.PinnedWalk.pinnedGrammar_props
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedSound.pinnedTranscriptSimulation' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedSound.pinnedTranscriptSimulation
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedSound.verifyBytesPinned_soundness_v6_569_final' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedSound.verifyBytesPinned_soundness_v6_569_final
 
 end CertiFri.Audit128.TranscriptSim

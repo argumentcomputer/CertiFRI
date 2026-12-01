@@ -28,7 +28,9 @@ propositions the theorems use in `Proofs/CertiFriProofs/Exec/Stark/AdmissibleSou
 * `BatchBounds`: the size bounds of a batch. `Profile`: the parameters of the
   opening proof, the size bounds, the Johnson list size `L`, whether proofs
   are hiding, and whether inactive fixed traces are rejected. The byte-level
-  verifier of a profile is `Profile.verifyBytes` (`CertiFriP3/VerifyBytes.lean`).
+  verifier of a profile is `Profile.verifyBytes` (`CertiFriP3/VerifyBytes.lean`),
+  or `Profile.verifyBytesPinned` under stage-1 pinning. `Profile.oneShard`: the
+  profile of proofs of one shard.
 * `Admissible.constraintBound`, `zetaBound`, `cosetBound`, `itemBound`,
   `lenBound`, `maxWidthBound`, `maxOpeningsBound`: the degree and size bounds
   the round errors of the STARK are made of. They are equal by definition to
@@ -39,8 +41,11 @@ propositions the theorems use in `Proofs/CertiFriProofs/Exec/Stark/AdmissibleSou
 * `Admissible.openingOk`: the widths, the number of opening points and the
   trace heights are within the tensor batching of the opening proof
   (`2 ^ 32` each), as the unique-decoding opening bound needs.
+* `Admissible.pinningOk`, `Admissible.mainWidthOk`: the round of the pinning
+  point is within `(3 / 4) / 2 ^ 128`, and every circuit has a main column, as
+  the soundness theorems of the pinned verifier need.
 * `Admissible.singleOk`: one circuit and bounds of one shard, as the
-  Johnson-regime lookup-balance theorems need.
+  Johnson-regime lookup-balance theorems without pinning need.
 * `Admissible.batchCoveredOk`: a batch is within the size bounds.
 * `Admissible.fixedActiveOk`: every shard of a batch activates every circuit
   with a fixed trace.
@@ -98,6 +103,15 @@ structure Profile where
   /-- Whether batches pin their stage-1 columns before the lookup challenges. -/
   stage1Pinning : Bool := false
   deriving Repr, DecidableEq, Inhabited
+
+/-- **The profile of proofs of one shard** under `P`: batches of at most one
+shard and no messages, otherwise as `P`. Under stage-1 pinning a single proof
+is a pinned batch of one shard (multi-stark's `prove_one_shard`), checked by
+`Profile.verifyBytesPinned` of this profile; its pinning check
+(`Admissible.pinningOk`) then bounds `circuits · C(L, 2) · 2 ^ maxLogDegree`
+alone. -/
+def Profile.oneShard (P : Profile) : Profile :=
+  { P with bounds := { P.bounds with shards := 1, messages := 0 } }
 
 namespace Admissible
 
@@ -234,9 +248,20 @@ def openingOk (d : Nat) (sys : System F D) : Bool :=
 `p ^ d` elements and Johnson balls of at most `L` tuples: the round of the
 pinning point `z₀` of the pinned batch verifier, at most
 `shards · circuits · (L (L − 1) / 2) · 2 ^ maxLogDegree` points, is within
-`(3 / 4) / 2 ^ 128`. -/
+`(3 / 4) / 2 ^ 128`. It is the hypothesis `hpin` of the pinned soundness
+theorems. The byte-level verifier does not run it: it is a check on a key and
+a profile, which whoever accepts the key for the profile must run, once per
+key, before relying on those theorems (as for `numericOk`, `mainWidthOk` and
+`System.admissible`). -/
 def pinningOk (p d L : Nat) (B : BatchBounds) (sys : System F D) : Bool :=
   securityOk p d (B.shards * sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree))
+
+/-- With bounds of one shard, the pinning check is about the circuits alone. -/
+theorem pinningOk_of_shards_eq_one {p d L : Nat} {B : BatchBounds} {sys : System F D}
+    (h : B.shards = 1) :
+    pinningOk p d L B sys =
+      securityOk p d (sys.circuits.size * (L * (L - 1) / 2 * 2 ^ sys.maxLogDegree)) := by
+  simp [pinningOk, h]
 
 /-- Every circuit of the system has a main column, so that a shard of the pinned
 verifier always has a value claimed at `z₀`. -/

@@ -22,6 +22,8 @@ tests (`Tests/Fixtures/MultiStark`):
   `grouped_prep` in three shards with stage-1 pinning
   (`CertiFri/Stark/Pinned.lean`), at the multi-circuit profile's parameters
   and folding by eight;
+* `pinned_one_shard`, `pinned_one_shard_8ary`: the same keys proved in one
+  shard (`prove_one_shard`), verified under `Profile.oneShard`;
 * `ep1_balanced`, `ep1_compact`: the circuit of `single_no_prep` at the two
   Endpoint 1 parameter sets.
 
@@ -399,7 +401,8 @@ def pinnedChanges (fri : FriParams) (f : Fixture) : List (String × Bool) :=
    ("pinned profile, verifyBytes", P.verifyBytes f.system f.claims f.proof),
    ("unpinned profile, unpinned key",
      (profileOf fri f false).verifyBytesAny (withFlag f.system 0) f.claims f.proof),
-   ("one shard fewer", acceptsAny { P with bounds := { f.bounds with shards := 2 } } f),
+   ("one shard fewer",
+     acceptsAny { P with bounds := { f.bounds with shards := f.bounds.shards - 1 } } f),
    ("one more query", acceptsAny { P with fri := { fri with numQueries := fri.numQueries + 1 } } f),
    ("hiding", acceptsAny { P with zk := true } f)]
 
@@ -481,6 +484,48 @@ def plainShapes (f : Fixture) : List (Nat × Nat × Nat × Nat) :=
 #guard pinnedShapes pinnedThreeShard == [(6, 15, 4, 7), (6, 7, 4, 6), (6, 9, 4, 7)]
 #guard plainShapes pinnedThreeShard == [(6, 12, 4, 7), (6, 6, 4, 6), (6, 7, 4, 6)]
 #guard pinnedShapes pinnedThreeShard8ary == [(6, 15, 6, 7), (6, 7, 6, 6), (6, 9, 6, 7)]
+
+/-! ## Proofs of one shard under stage-1 pinning
+
+`pinned_one_shard` and `pinned_one_shard_8ary` are the keys of
+`pinned_three_shard` and `pinned_three_shard_8ary` proved in one shard with
+both circuits active by multi-stark's `prove_one_shard`: a pinned batch of one
+shard and no messages, verified under `Profile.oneShard`. -/
+
+def pinnedOneShard : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard/proof.bin"
+  bounds := ⟨1, 1, 0, 3⟩
+
+def pinnedOneShard8ary : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard_8ary/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard_8ary/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/pinned_one_shard_8ary/proof.bin"
+  bounds := ⟨1, 1, 0, 3⟩
+
+#guard pinnedOneShard.system == pinnedThreeShard.system
+#guard pinnedOneShard8ary.system == pinnedThreeShard8ary.system
+#guard acceptsAny (profileOf multiCircuitFri pinnedOneShard true).oneShard pinnedOneShard
+#guard acceptsAny (profileOf eightAryFri pinnedOneShard8ary true).oneShard pinnedOneShard8ary
+#guard acceptedPinnedChanges multiCircuitFri pinnedOneShard == []
+#guard acceptedPinnedChanges eightAryFri pinnedOneShard8ary == []
+#guard (decodeBatchPinned pinnedOneShard.proof).map (fun pb =>
+  (pb.batch.preamble.headers.size, pb.batch.preamble.messages.size, pb.pinned.size)) ==
+  some (1, 0, 1)
+
+-- The profile of one shard rejects a batch of three shards; the batch profile
+-- accepts the proof of one shard.
+#guard !acceptsAny (profileOf multiCircuitFri pinnedThreeShard true).oneShard pinnedThreeShard
+#guard acceptsAny (profileOf multiCircuitFri pinnedThreeShard true) pinnedOneShard
+
+-- At one shard the pinning check is about the circuits alone, at `L = 5`, `8`
+-- and `10`.
+#guard (pinnedSystem? pinnedOneShard).map (fun sys =>
+  [5, 8, 10].map fun L =>
+    Admissible.pinningOk Goldilocks.order 3 L
+      (profileOf multiCircuitFri pinnedOneShard true).oneShard.bounds sys) ==
+  some [true, true, true]
 
 /-! ## Endpoint 1 parameters, without pinning -/
 

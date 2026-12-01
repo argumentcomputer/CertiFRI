@@ -342,4 +342,23 @@ theorem Profile.verifyBytesPinned_eq_true {P : Profile} {vkBytes claimsBytes pro
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true
 
+/-- **Acceptance of a proof of one shard.** Under `P.oneShard` the pinned
+byte-level verifier accepts only a batch of at most one shard and no messages,
+which the pinned STARK verifier accepts and which carries the expected claims:
+a single proof under stage-1 pinning is a pinned batch of one shard. -/
+theorem Profile.verifyBytesPinned_oneShard {P : Profile}
+    {vkBytes claimsBytes proofBytes : ByteArray}
+    (h : P.oneShard.verifyBytesPinned vkBytes claimsBytes proofBytes = true) :
+    ∃ key sys pb, decodeKey vkBytes = some key ∧ key.toPinnedSystem = some sys
+      ∧ decodeBatchPinned proofBytes = some pb
+      ∧ pb.batch.preamble.headers.size ≤ 1 ∧ pb.batch.preamble.messages.size = 0
+      ∧ P.oneShard.verifyBatchPinned (v6BatchInit key) sys pb = true
+      ∧ decodeClaims claimsBytes = some (batchClaims pb.batch) := by
+  obtain ⟨-, -, key, sys, expected, pb, hk, -, hs, -, hc, hb, hpre, hv, hcl⟩ :=
+    Profile.verifyBytesPinned_eq_true h
+  simp only [Profile.preambleChecks, Bool.and_eq_true] at hpre
+  obtain ⟨hshards, -, hmsgs, -⟩ := Admissible.batchCoveredOk_spec hpre.1
+  refine ⟨key, sys, pb, hk, hs, hb, hshards, Nat.le_zero.mp hmsgs, hv, ?_⟩
+  rw [hc, hcl]
+
 end CertiFri.Stark

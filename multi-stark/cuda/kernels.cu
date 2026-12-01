@@ -1099,6 +1099,10 @@ struct ExtOps<Ext2> {
         acc160_madd(acc.c1, c.c0, __ldg(la + 2));
         acc160_madd(acc.c1, c.c1, __ldg(la + 3));
     }
+    __device__ __forceinline__ static void acc160_add_ext(Acc160Type& acc, Ext2 v) {
+        acc160_add_u64(acc.c0, v.c0);
+        acc160_add_u64(acc.c1, v.c1);
+    }
     __device__ __forceinline__ static Ext2 acc160_reduce_ext(Acc160Type acc) {
         return {acc160_reduce(acc.c0), acc160_reduce(acc.c1)};
     }
@@ -1285,6 +1289,11 @@ struct ExtOps<Ext3> {
         acc160_madd(acc.c2, c.c0, __ldg(la + 6));
         acc160_madd(acc.c2, c.c1, __ldg(la + 7));
         acc160_madd(acc.c2, c.c2, __ldg(la + 8));
+    }
+    __device__ __forceinline__ static void acc160_add_ext(Acc160Type& acc, Ext3 v) {
+        acc160_add_u64(acc.c0, v.c0);
+        acc160_add_u64(acc.c1, v.c1);
+        acc160_add_u64(acc.c2, v.c2);
     }
     __device__ __forceinline__ static Ext3 acc160_reduce_ext(Acc160Type acc) {
         return {acc160_reduce(acc.c0), acc160_reduce(acc.c1), acc160_reduce(acc.c2)};
@@ -1879,6 +1888,59 @@ cudaError_t batch_inverse_norms(uint64_t* output,const uint64_t* input,size_t co
     cudaFree(inverses);cudaFree(products);return status;
 }
 
+inline uint64_t canonicalize_host(uint64_t value) {
+    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
+}
+
+inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
+    const uint64_t gap = GOLDILOCKS_P - b;
+    return a >= gap ? a - gap : a + b;
+}
+
+inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
+    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
+}
+
+inline uint64_t goldilocks_neg_host(uint64_t a) {
+    return a == 0 ? 0 : GOLDILOCKS_P - a;
+}
+
+inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
+    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
+    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0;
+    const uint64_t p01 = a0 * b1;
+    const uint64_t p10 = a1 * b0;
+    const uint64_t p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
+    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    const uint64_t high_high = high >> 32;
+    uint64_t reduced_low = low - high_high;
+    if (low < high_high) {
+        reduced_low -= GOLDILOCKS_EPSILON;
+    }
+    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
+    const uint64_t sum = reduced_low + reduced_high;
+    if (sum < reduced_low) {
+        return sum + GOLDILOCKS_EPSILON;
+    }
+    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
+}
+
+inline uint64_t goldilocks_pow_host(uint64_t base, uint64_t exponent) {
+    uint64_t result = 1;
+    base = canonicalize_host(base);
+    while (exponent != 0) {
+        if (exponent & 1ULL) {
+            result = goldilocks_mul_host(result, base);
+        }
+        base = goldilocks_mul_host(base, base);
+        exponent >>= 1;
+    }
+    return result;
+}
+
 __device__ __forceinline__ size_t reverse_low_bits(size_t value,
                                                    unsigned int bits) {
     return bits == 0
@@ -1886,6 +1948,58 @@ __device__ __forceinline__ size_t reverse_low_bits(size_t value,
                : static_cast<size_t>(
                      __brevll(static_cast<unsigned long long>(value)) >>
                      (64U - bits));
+}
+
+// Coalesced bit-reversed selector initialization for quotient_size >= 32:
+// each warp writes 32 consecutive storage indices `sr = warp_base + lane`.
+// Splitting `sr = (hi << 5) | lane` gives
+//   row = rev(sr) = (rev5(lane) << (log_size - 5)) | rev(hi),
+// so lane 0 computes `x_base = coset_shift * g^rev(hi)` once per warp,
+// broadcasts via __shfl_sync, and each lane scales by precomputed
+// `lane_pow[lane] = g^(rev5(lane) * (quotient_size >> 5))`.
+__global__ void initialize_coset_selector_denominators_bitrev(
+    uint64_t* __restrict__ denominators, size_t quotient_size, size_t next_step,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t bitrev_step,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step) {
+    __shared__ uint64_t lane_pow[32];
+    if (threadIdx.x < 32) {
+        const unsigned int r5 = __brev(threadIdx.x) >> 27;
+        lane_pow[threadIdx.x] = goldilocks_pow(bitrev_step, r5);
+    }
+    __syncthreads();
+
+    const unsigned int log_size =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const unsigned int hi_bits = log_size - 5U;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int r5 = __brev(lane) >> 27;
+    const uint64_t lp = lane_pow[lane];
+    const size_t first_warp_base =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) & ~size_t(31);
+    const size_t warp_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) & ~size_t(31);
+    for (size_t warp_base = first_warp_base; warp_base < quotient_size;
+         warp_base += warp_stride) {
+        const size_t base_row = reverse_low_bits(warp_base >> 5, hi_bits);
+        unsigned long long x_base_ull = 0;
+        if (lane == 0) {
+            x_base_ull = static_cast<unsigned long long>(
+                goldilocks_mul(coset_shift, goldilocks_pow(coset_generator, base_row)));
+        }
+        const uint64_t x_base = static_cast<uint64_t>(
+            __shfl_sync(0xffffffffU, x_base_ull, 0));
+        const uint64_t x = goldilocks_mul(x_base, lp);
+        const size_t row = (static_cast<size_t>(r5) << hi_bits) | base_row;
+        const uint64_t vanishing_power =
+            goldilocks_pow(vanishing_step, row & (next_step - 1));
+        const uint64_t vanishing =
+            goldilocks_sub(goldilocks_mul(vanishing_start, vanishing_power), 1);
+        const size_t sr = warp_base + lane;
+        denominators[sr] = goldilocks_sub(x, 1);
+        denominators[quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[2 * quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[3 * quotient_size + sr] = vanishing;
+    }
 }
 
 __global__ void initialize_coset_selector_denominators(
@@ -1943,12 +2057,20 @@ cudaError_t generate_coset_selectors(
     uint64_t coset_shift, uint64_t coset_generator,
     uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
     bool bit_reversed = false) {
-    constexpr size_t ROWS_PER_WORKER = 16;
-    const size_t worker_count =
-        (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
-    initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
-        selectors, quotient_size, next_step, coset_shift, coset_generator,
-        trace_last, vanishing_start, vanishing_step, bit_reversed);
+    if (bit_reversed && quotient_size >= 32) {
+        const uint64_t bitrev_step =
+            goldilocks_pow_host(coset_generator, quotient_size >> 5);
+        initialize_coset_selector_denominators_bitrev<<<blocks_for(quotient_size), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            bitrev_step, trace_last, vanishing_start, vanishing_step);
+    } else {
+        constexpr size_t ROWS_PER_WORKER = 16;
+        const size_t worker_count =
+            (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
+        initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            trace_last, vanishing_start, vanishing_step, bit_reversed);
+    }
     cudaError_t status = cudaGetLastError();
     if (status == cudaSuccess) {
         status = batch_inverse_norms(selectors, selectors, 2 * quotient_size);
@@ -2250,46 +2372,6 @@ struct PackedQuotientProgram {
     }
 };
 
-inline uint64_t canonicalize_host(uint64_t value) {
-    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
-}
-
-inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
-    const uint64_t gap = GOLDILOCKS_P - b;
-    return a >= gap ? a - gap : a + b;
-}
-
-inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
-    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
-}
-
-inline uint64_t goldilocks_neg_host(uint64_t a) {
-    return a == 0 ? 0 : GOLDILOCKS_P - a;
-}
-
-inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
-    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
-    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
-    const uint64_t p00 = a0 * b0;
-    const uint64_t p01 = a0 * b1;
-    const uint64_t p10 = a1 * b0;
-    const uint64_t p11 = a1 * b1;
-    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
-    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
-    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-    const uint64_t high_high = high >> 32;
-    uint64_t reduced_low = low - high_high;
-    if (low < high_high) {
-        reduced_low -= GOLDILOCKS_EPSILON;
-    }
-    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
-    const uint64_t sum = reduced_low + reduced_high;
-    if (sum < reduced_low) {
-        return sum + GOLDILOCKS_EPSILON;
-    }
-    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
-}
-
 struct PackedIrNode {
     uint8_t op;
     uint8_t aux;
@@ -2299,6 +2381,290 @@ struct PackedIrNode {
     uint32_t b;
     uint32_t out;
 };
+
+// True SSA linear-scan live-interval re-allocator over the compacted packed
+// node stream (after constant folding, dead-Const elision, and prev1/prev2
+// forwarding). Every scalar `PACKED_HAS_OUT` write opens a fresh live interval
+// `[def_ci, last_use_ci]`, and every open lookup group `g` holds a contiguous
+// `2 * D`-slot interval `[group_first_ci[g], group_last_ci[g]]`. Intervals
+// retire at `last_ci + 1`, so no live values or lookup state slots ever alias.
+// Returns true and remaps `packed`, `packed_lookups`, `packed_lookup_args` in
+// place iff allocation fits cleanly within `slot_count`; returns false without
+// mutating inputs so the caller falls back to frequency-sorted compaction.
+template <size_t D>
+bool reallocate_packed_slots_ssa(
+    uint64_t* packed, size_t comp_count,
+    QuotientLookup* packed_lookups, size_t lookup_count,
+    const uint32_t* orig_lookup_args, uint32_t* packed_lookup_args,
+    size_t lookup_arg_count,
+    const uint32_t* lk_start, const uint32_t* lk_len,
+    size_t slot_count, size_t groups,
+    size_t* out_slot_count) {
+    constexpr uint32_t NO_VAL = 0xffffffffU;
+    uint32_t* cur_val = new (std::nothrow) uint32_t[slot_count];
+    uint32_t* val_last_ci = new (std::nothrow) uint32_t[comp_count];
+    uint32_t* node_out_val = new (std::nothrow) uint32_t[comp_count];
+    uint32_t* node_a_val = new (std::nothrow) uint32_t[comp_count];
+    uint32_t* node_b_val = new (std::nothrow) uint32_t[comp_count];
+    uint32_t* lk_mult_val = lookup_count > 0 ? new (std::nothrow) uint32_t[lookup_count] : nullptr;
+    uint32_t* lk_arg_val = lookup_arg_count > 0 ? new (std::nothrow) uint32_t[lookup_arg_count] : nullptr;
+    bool* group_has_state = new (std::nothrow) bool[groups]();
+    uint32_t* group_first_ci = new (std::nothrow) uint32_t[groups]();
+    uint32_t* group_last_ci = new (std::nothrow) uint32_t[groups]();
+    uint32_t* group_old_state = new (std::nothrow) uint32_t[groups]();
+    uint16_t* val_phys = nullptr;
+    uint32_t* val_retire_next = nullptr;
+    uint32_t* retire_head = nullptr;
+    uint16_t* group_phys = nullptr;
+    uint32_t* group_open_head = nullptr;
+    uint32_t* group_open_next = nullptr;
+    uint32_t* group_retire_head = nullptr;
+    uint32_t* group_retire_next = nullptr;
+    bool* in_use = nullptr;
+
+    auto cleanup = [&]() {
+        delete[] cur_val;
+        delete[] val_last_ci;
+        delete[] node_out_val;
+        delete[] node_a_val;
+        delete[] node_b_val;
+        delete[] lk_mult_val;
+        delete[] lk_arg_val;
+        delete[] group_has_state;
+        delete[] group_first_ci;
+        delete[] group_last_ci;
+        delete[] group_old_state;
+        delete[] val_phys;
+        delete[] val_retire_next;
+        delete[] retire_head;
+        delete[] group_phys;
+        delete[] group_open_head;
+        delete[] group_open_next;
+        delete[] group_retire_head;
+        delete[] group_retire_next;
+        delete[] in_use;
+    };
+
+    if (!cur_val || !val_last_ci || !node_out_val || !node_a_val || !node_b_val ||
+        (lookup_count > 0 && !lk_mult_val) ||
+        (lookup_arg_count > 0 && !lk_arg_val) ||
+        !group_has_state || !group_first_ci || !group_last_ci || !group_old_state) {
+        cleanup();
+        return false;
+    }
+
+    std::memset(cur_val, 0xff, slot_count * sizeof(uint32_t));
+    std::memset(node_out_val, 0xff, comp_count * sizeof(uint32_t));
+    std::memset(node_a_val, 0xff, comp_count * sizeof(uint32_t));
+    std::memset(node_b_val, 0xff, comp_count * sizeof(uint32_t));
+    if (lookup_arg_count > 0) {
+        std::memset(lk_arg_val, 0xff, lookup_arg_count * sizeof(uint32_t));
+    }
+
+    uint32_t val_count = 0;
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        const uint64_t w = packed[ci];
+        const uint32_t op = static_cast<uint32_t>(w & PACKED_OP_MASK);
+        if (op >= 6 && (w & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) == 0) {
+            const uint32_t old_a = static_cast<uint32_t>((w >> PACKED_A_SHIFT) & 0xffffU);
+            const uint32_t v = cur_val[old_a];
+            if (v == NO_VAL) {
+                cleanup();
+                return false;
+            }
+            node_a_val[ci] = v;
+            val_last_ci[v] = static_cast<uint32_t>(ci);
+        }
+        if (op >= 6 && op != 9 &&
+            (w & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) == 0) {
+            const uint32_t old_b = static_cast<uint32_t>((w >> PACKED_B_SHIFT) & 0xffffU);
+            const uint32_t v = cur_val[old_b];
+            if (v == NO_VAL) {
+                cleanup();
+                return false;
+            }
+            node_b_val[ci] = v;
+            val_last_ci[v] = static_cast<uint32_t>(ci);
+        }
+        if (w & PACKED_HAS_OUT) {
+            const uint32_t old_out = static_cast<uint32_t>((w >> PACKED_OUT_SHIFT) & 0xffffU);
+            const uint32_t v = val_count++;
+            val_last_ci[v] = static_cast<uint32_t>(ci);
+            node_out_val[ci] = v;
+            cur_val[old_out] = v;
+        }
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = packed_lookups[l];
+            const uint32_t vm = cur_val[lk.multiplicity];
+            if (vm == NO_VAL) {
+                cleanup();
+                return false;
+            }
+            lk_mult_val[l] = vm;
+            val_last_ci[vm] = static_cast<uint32_t>(ci);
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const size_t idx = static_cast<size_t>(lk.arg_start) + k;
+                const uint32_t va = cur_val[orig_lookup_args[idx]];
+                if (va == NO_VAL || (lk_arg_val[idx] != NO_VAL && lk_arg_val[idx] != va)) {
+                    cleanup();
+                    return false;
+                }
+                lk_arg_val[idx] = va;
+                val_last_ci[va] = static_cast<uint32_t>(ci);
+            }
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                const uint32_t g = lk.group;
+                if (lk.flags & QUOTIENT_LOOKUP_FIRST) {
+                    if (group_has_state[g]) {
+                        cleanup();
+                        return false;
+                    }
+                    group_has_state[g] = true;
+                    group_first_ci[g] = static_cast<uint32_t>(ci);
+                    group_last_ci[g] = static_cast<uint32_t>(ci);
+                    group_old_state[g] = lk.state_slot;
+                } else {
+                    if (!group_has_state[g] || group_old_state[g] != lk.state_slot) {
+                        cleanup();
+                        return false;
+                    }
+                    group_last_ci[g] = static_cast<uint32_t>(ci);
+                }
+                if (!(lk.flags & QUOTIENT_LOOKUP_LAST)) {
+                    for (size_t k = 0; k < 2 * D; ++k) {
+                        cur_val[lk.state_slot + k] = NO_VAL;
+                    }
+                }
+            }
+        }
+    }
+
+    val_phys = val_count > 0 ? new (std::nothrow) uint16_t[val_count] : nullptr;
+    val_retire_next = val_count > 0 ? new (std::nothrow) uint32_t[val_count] : nullptr;
+    retire_head = new (std::nothrow) uint32_t[comp_count + 1];
+    group_phys = new (std::nothrow) uint16_t[groups]();
+    group_open_head = new (std::nothrow) uint32_t[comp_count];
+    group_open_next = new (std::nothrow) uint32_t[groups];
+    group_retire_head = new (std::nothrow) uint32_t[comp_count + 1];
+    group_retire_next = new (std::nothrow) uint32_t[groups];
+    in_use = new (std::nothrow) bool[slot_count]();
+    if ((val_count > 0 && (!val_phys || !val_retire_next)) ||
+        !retire_head || !group_phys || !group_open_head || !group_open_next ||
+        !group_retire_head || !group_retire_next || !in_use) {
+        cleanup();
+        return false;
+    }
+
+    std::memset(retire_head, 0xff, (comp_count + 1) * sizeof(uint32_t));
+    std::memset(group_open_head, 0xff, comp_count * sizeof(uint32_t));
+    std::memset(group_retire_head, 0xff, (comp_count + 1) * sizeof(uint32_t));
+    for (size_t g = 0; g < groups; ++g) {
+        if (group_has_state[g]) {
+            const uint32_t fc = group_first_ci[g];
+            group_open_next[g] = group_open_head[fc];
+            group_open_head[fc] = static_cast<uint32_t>(g);
+        }
+    }
+
+    size_t peak_slots = 0;
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        for (uint32_t v = retire_head[ci]; v != NO_VAL; v = val_retire_next[v]) {
+            in_use[val_phys[v]] = false;
+        }
+        for (uint32_t g = group_retire_head[ci]; g != NO_VAL; g = group_retire_next[g]) {
+            for (size_t k = 0; k < 2 * D; ++k) {
+                in_use[static_cast<size_t>(group_phys[g]) + k] = false;
+            }
+        }
+        const uint32_t v = node_out_val[ci];
+        if (v != NO_VAL) {
+            size_t found = slot_count;
+            for (size_t s = 0; s < slot_count; ++s) {
+                if (!in_use[s]) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found >= slot_count || found >= 0xffffU) {
+                cleanup();
+                return false;
+            }
+            in_use[found] = true;
+            val_phys[v] = static_cast<uint16_t>(found);
+            if (found + 1 > peak_slots) {
+                peak_slots = found + 1;
+            }
+            const size_t ret = static_cast<size_t>(val_last_ci[v]) + 1;
+            val_retire_next[v] = retire_head[ret];
+            retire_head[ret] = v;
+        }
+        for (uint32_t g = group_open_head[ci]; g != NO_VAL; g = group_open_next[g]) {
+            size_t found = slot_count;
+            if (2 * D <= slot_count) {
+                size_t run = 0;
+                for (size_t s = 0; s < slot_count; ++s) {
+                    if (!in_use[s]) {
+                        ++run;
+                        if (run == 2 * D) {
+                            found = s + 1 - 2 * D;
+                            break;
+                        }
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+            if (found >= slot_count || found + 2 * D > slot_count || found + 2 * D >= 0xffffU) {
+                cleanup();
+                return false;
+            }
+            for (size_t k = 0; k < 2 * D; ++k) {
+                in_use[found + k] = true;
+            }
+            group_phys[g] = static_cast<uint16_t>(found);
+            if (found + 2 * D > peak_slots) {
+                peak_slots = found + 2 * D;
+            }
+            const size_t ret = static_cast<size_t>(group_last_ci[g]) + 1;
+            group_retire_next[g] = group_retire_head[ret];
+            group_retire_head[ret] = g;
+        }
+    }
+
+    // Commit remapped physical slots into packed_nodes, packed_lookups, packed_lookup_args.
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        uint64_t w = packed[ci];
+        if (node_a_val[ci] != NO_VAL) {
+            w = (w & ~(0xffffULL << PACKED_A_SHIFT)) |
+                (static_cast<uint64_t>(val_phys[node_a_val[ci]]) << PACKED_A_SHIFT);
+        }
+        if (node_b_val[ci] != NO_VAL) {
+            w = (w & ~(0xffffULL << PACKED_B_SHIFT)) |
+                (static_cast<uint64_t>(val_phys[node_b_val[ci]]) << PACKED_B_SHIFT);
+        }
+        if (node_out_val[ci] != NO_VAL) {
+            w = (w & ~(0xffffULL << PACKED_OUT_SHIFT)) |
+                (static_cast<uint64_t>(val_phys[node_out_val[ci]]) << PACKED_OUT_SHIFT);
+        }
+        packed[ci] = w;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        packed_lookups[l].multiplicity = val_phys[lk_mult_val[l]];
+        if (packed_lookups[l].state_slot != QUOTIENT_NO_SLOT) {
+            packed_lookups[l].state_slot = group_phys[packed_lookups[l].group];
+        }
+        for (size_t k = 0; k < packed_lookups[l].arg_count; ++k) {
+            const size_t idx = static_cast<size_t>(packed_lookups[l].arg_start) + k;
+            packed_lookup_args[idx] = val_phys[lk_arg_val[idx]];
+        }
+    }
+
+    *out_slot_count = peak_slots;
+    cleanup();
+    return true;
+}
 
 template <size_t D>
 void pack_quotient_nodes(
@@ -2813,129 +3179,136 @@ void pack_quotient_nodes(
         packed[ci] = w;
     }
 
-    // Pass 4: Frequency-sorted live-slot compaction (pinning top PACKED_REG_SLOTS
-    // hottest scalar slots to 0..PACKED_REG_SLOTS-1 while preserving contiguous
-    // 2*D blocks for lookup state_slot).
-    for (size_t l = 0; l < lookup_count; ++l) {
-        const uint32_t s = packed_lookups[l].state_slot;
-        if (s != QUOTIENT_NO_SLOT) {
-            state_base[s] = true;
-            for (size_t k = 0; k < 2 * D; ++k) {
-                is_state_slot[s + k] = true;
-            }
-        }
-    }
-    bool state_overlap = false;
-    for (size_t s = 0; s < slot_count && !state_overlap; ++s) {
-        if (state_base[s]) {
-            for (size_t k = 1; k < 2 * D && s + k < slot_count; ++k) {
-                if (state_base[s + k]) {
-                    state_overlap = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    std::memset(new_slot, 0xff, slot_count * sizeof(uint16_t));
+    // Pass 4: Try true SSA linear-scan live-interval re-allocation first (cuts
+    // peak live slots significantly after inline-Const and prev1/prev2 elision);
+    // fall back to frequency-sorted live-slot compaction if any synthetic input
+    // aliases lookup state slots with scalar operands.
     size_t next_slot = 0;
-    if (!state_overlap) {
-        size_t non_state_count = 0;
-        for (size_t s = 0; s < slot_count; ++s) {
-            if (!is_state_slot[s] && slot_freq[s] > 0) {
-                order[non_state_count++] = static_cast<uint32_t>(s);
-            }
-        }
-        std::sort(order, order + non_state_count, [&](uint32_t lhs, uint32_t rhs) {
-            if (slot_freq[lhs] != slot_freq[rhs]) {
-                return slot_freq[lhs] > slot_freq[rhs];
-            }
-            return lhs < rhs;
-        });
-        for (size_t k = 0; k < non_state_count; ++k) {
-            new_slot[order[k]] = static_cast<uint16_t>(next_slot++);
-        }
-        for (size_t s = 0; s < slot_count; ++s) {
-            if (state_base[s]) {
+    if (!reallocate_packed_slots_ssa<D>(
+            packed, comp_count, packed_lookups, lookup_count,
+            lookup_args, packed_lookup_args, lookup_arg_count,
+            lk_start, lk_len, slot_count, groups, &next_slot)) {
+        for (size_t l = 0; l < lookup_count; ++l) {
+            const uint32_t s = packed_lookups[l].state_slot;
+            if (s != QUOTIENT_NO_SLOT) {
+                state_base[s] = true;
                 for (size_t k = 0; k < 2 * D; ++k) {
-                    new_slot[s + k] = static_cast<uint16_t>(next_slot + k);
+                    is_state_slot[s + k] = true;
                 }
-                next_slot += 2 * D;
             }
         }
-    } else {
-        size_t max_used = 0;
-        bool any_used = false;
-        for (size_t s = 0; s < slot_count; ++s) {
-            if (slot_freq[s] > 0 || is_state_slot[s]) {
-                new_slot[s] = static_cast<uint16_t>(s);
-                max_used = s;
-                any_used = true;
+        bool state_overlap = false;
+        for (size_t s = 0; s < slot_count && !state_overlap; ++s) {
+            if (state_base[s]) {
+                for (size_t k = 1; k < 2 * D && s + k < slot_count; ++k) {
+                    if (state_base[s + k]) {
+                        state_overlap = true;
+                        break;
+                    }
+                }
             }
         }
-        next_slot = any_used ? max_used + 1 : 0;
-    }
 
-    // Remap all slot operands in packed_nodes, packed_lookups, packed_lookup_args.
-    for (size_t ci = 0; ci < comp_count; ++ci) {
-        uint64_t w = packed[ci];
-        const uint32_t op = static_cast<uint32_t>(w & PACKED_OP_MASK);
-        if (op >= 6 && (w & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) == 0) {
-            const uint32_t old_a = static_cast<uint32_t>((w >> PACKED_A_SHIFT) & 0xffffU);
-            const uint16_t mapped = new_slot[old_a];
-            if (mapped == 0xffffU) {
+        std::memset(new_slot, 0xff, slot_count * sizeof(uint16_t));
+        next_slot = 0;
+        if (!state_overlap) {
+            size_t non_state_count = 0;
+            for (size_t s = 0; s < slot_count; ++s) {
+                if (!is_state_slot[s] && slot_freq[s] > 0) {
+                    order[non_state_count++] = static_cast<uint32_t>(s);
+                }
+            }
+            std::sort(order, order + non_state_count, [&](uint32_t lhs, uint32_t rhs) {
+                if (slot_freq[lhs] != slot_freq[rhs]) {
+                    return slot_freq[lhs] > slot_freq[rhs];
+                }
+                return lhs < rhs;
+            });
+            for (size_t k = 0; k < non_state_count; ++k) {
+                new_slot[order[k]] = static_cast<uint16_t>(next_slot++);
+            }
+            for (size_t s = 0; s < slot_count; ++s) {
+                if (state_base[s]) {
+                    for (size_t k = 0; k < 2 * D; ++k) {
+                        new_slot[s + k] = static_cast<uint16_t>(next_slot + k);
+                    }
+                    next_slot += 2 * D;
+                }
+            }
+        } else {
+            size_t max_used = 0;
+            bool any_used = false;
+            for (size_t s = 0; s < slot_count; ++s) {
+                if (slot_freq[s] > 0 || is_state_slot[s]) {
+                    new_slot[s] = static_cast<uint16_t>(s);
+                    max_used = s;
+                    any_used = true;
+                }
+            }
+            next_slot = any_used ? max_used + 1 : 0;
+        }
+
+        // Remap all slot operands in packed_nodes, packed_lookups, packed_lookup_args.
+        for (size_t ci = 0; ci < comp_count; ++ci) {
+            uint64_t w = packed[ci];
+            const uint32_t op = static_cast<uint32_t>(w & PACKED_OP_MASK);
+            if (op >= 6 && (w & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) == 0) {
+                const uint32_t old_a = static_cast<uint32_t>((w >> PACKED_A_SHIFT) & 0xffffU);
+                const uint16_t mapped = new_slot[old_a];
+                if (mapped == 0xffffU) {
+                    cleanup_all();
+                    return;
+                }
+                w = (w & ~(0xffffULL << PACKED_A_SHIFT)) |
+                    (static_cast<uint64_t>(mapped) << PACKED_A_SHIFT);
+            }
+            if (op >= 6 && op != 9 &&
+                (w & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) == 0) {
+                const uint32_t old_b = static_cast<uint32_t>((w >> PACKED_B_SHIFT) & 0xffffU);
+                const uint16_t mapped = new_slot[old_b];
+                if (mapped == 0xffffU) {
+                    cleanup_all();
+                    return;
+                }
+                w = (w & ~(0xffffULL << PACKED_B_SHIFT)) |
+                    (static_cast<uint64_t>(mapped) << PACKED_B_SHIFT);
+            }
+            if (w & PACKED_HAS_OUT) {
+                const uint32_t old_out = static_cast<uint32_t>((w >> PACKED_OUT_SHIFT) & 0xffffU);
+                const uint16_t mapped = new_slot[old_out];
+                if (mapped == 0xffffU) {
+                    cleanup_all();
+                    return;
+                }
+                w = (w & ~(0xffffULL << PACKED_OUT_SHIFT)) |
+                    (static_cast<uint64_t>(mapped) << PACKED_OUT_SHIFT);
+            }
+            packed[ci] = w;
+        }
+        for (size_t l = 0; l < lookup_count; ++l) {
+            const uint16_t mapped_mult = new_slot[packed_lookups[l].multiplicity];
+            if (mapped_mult == 0xffffU) {
                 cleanup_all();
                 return;
             }
-            w = (w & ~(0xffffULL << PACKED_A_SHIFT)) |
-                (static_cast<uint64_t>(mapped) << PACKED_A_SHIFT);
-        }
-        if (op >= 6 && op != 9 &&
-            (w & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) == 0) {
-            const uint32_t old_b = static_cast<uint32_t>((w >> PACKED_B_SHIFT) & 0xffffU);
-            const uint16_t mapped = new_slot[old_b];
-            if (mapped == 0xffffU) {
-                cleanup_all();
-                return;
+            packed_lookups[l].multiplicity = mapped_mult;
+            if (packed_lookups[l].state_slot != QUOTIENT_NO_SLOT) {
+                const uint16_t mapped_state = new_slot[packed_lookups[l].state_slot];
+                if (mapped_state == 0xffffU) {
+                    cleanup_all();
+                    return;
+                }
+                packed_lookups[l].state_slot = mapped_state;
             }
-            w = (w & ~(0xffffULL << PACKED_B_SHIFT)) |
-                (static_cast<uint64_t>(mapped) << PACKED_B_SHIFT);
-        }
-        if (w & PACKED_HAS_OUT) {
-            const uint32_t old_out = static_cast<uint32_t>((w >> PACKED_OUT_SHIFT) & 0xffffU);
-            const uint16_t mapped = new_slot[old_out];
-            if (mapped == 0xffffU) {
-                cleanup_all();
-                return;
+            for (size_t k = 0; k < packed_lookups[l].arg_count; ++k) {
+                const size_t idx = static_cast<size_t>(packed_lookups[l].arg_start) + k;
+                const uint16_t mapped = new_slot[lookup_args[idx]];
+                if (mapped == 0xffffU) {
+                    cleanup_all();
+                    return;
+                }
+                packed_lookup_args[idx] = mapped;
             }
-            w = (w & ~(0xffffULL << PACKED_OUT_SHIFT)) |
-                (static_cast<uint64_t>(mapped) << PACKED_OUT_SHIFT);
-        }
-        packed[ci] = w;
-    }
-    for (size_t l = 0; l < lookup_count; ++l) {
-        const uint16_t mapped_mult = new_slot[packed_lookups[l].multiplicity];
-        if (mapped_mult == 0xffffU) {
-            cleanup_all();
-            return;
-        }
-        packed_lookups[l].multiplicity = mapped_mult;
-        if (packed_lookups[l].state_slot != QUOTIENT_NO_SLOT) {
-            const uint16_t mapped_state = new_slot[packed_lookups[l].state_slot];
-            if (mapped_state == 0xffffU) {
-                cleanup_all();
-                return;
-            }
-            packed_lookups[l].state_slot = mapped_state;
-        }
-        for (size_t k = 0; k < packed_lookups[l].arg_count; ++k) {
-            const size_t idx = static_cast<size_t>(packed_lookups[l].arg_start) + k;
-            const uint16_t mapped = new_slot[lookup_args[idx]];
-            if (mapped == 0xffffU) {
-                cleanup_all();
-                return;
-            }
-            packed_lookup_args[idx] = mapped;
         }
     }
 
@@ -2957,17 +3330,10 @@ void pack_quotient_nodes(
     out->effective_slot_count = next_slot;
 }
 
-template <bool HasMem>
-__device__ __forceinline__ uint64_t load_packed_slot(
+__device__ __forceinline__ uint64_t load_reg_slot(
     uint32_t slot,
     uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
-    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
-    const uint64_t* __restrict__ values, size_t tile, size_t lane) {
-    if constexpr (HasMem) {
-        if (slot >= PACKED_REG_SLOTS) {
-            return values[static_cast<size_t>(slot - PACKED_REG_SLOTS) * tile + lane];
-        }
-    }
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7) {
     switch (slot) {
         case 0: return r0;
         case 1: return r1;
@@ -2980,18 +3346,10 @@ __device__ __forceinline__ uint64_t load_packed_slot(
     }
 }
 
-template <bool HasMem>
-__device__ __forceinline__ void store_packed_slot(
+__device__ __forceinline__ void store_reg_slot(
     uint32_t slot, uint64_t v,
     uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
-    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
-    uint64_t* __restrict__ values, size_t tile, size_t lane) {
-    if constexpr (HasMem) {
-        if (slot >= PACKED_REG_SLOTS) {
-            values[static_cast<size_t>(slot - PACKED_REG_SLOTS) * tile + lane] = v;
-            return;
-        }
-    }
+    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7) {
     switch (slot) {
         case 0: r0 = v; break;
         case 1: r1 = v; break;
@@ -3004,43 +3362,127 @@ __device__ __forceinline__ void store_packed_slot(
     }
 }
 
-template <typename Ext, bool HasMem>
-__device__ __forceinline__ Ext load_packed_ext_slot(
+template <typename Ext>
+__device__ __forceinline__ Ext load_reg_ext_slot(
     uint32_t base_slot,
     uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
-    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
-    const uint64_t* __restrict__ values, size_t tile, size_t lane) {
-    const uint64_t c0 = load_packed_slot<HasMem>(
-        base_slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
-    const uint64_t c1 = load_packed_slot<HasMem>(
-        base_slot + 1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7) {
+    const uint64_t c0 = load_reg_slot(base_slot, r0, r1, r2, r3, r4, r5, r6, r7);
+    const uint64_t c1 = load_reg_slot(base_slot + 1, r0, r1, r2, r3, r4, r5, r6, r7);
     if constexpr (ExtOps<Ext>::D == 2) {
         return {c0, c1};
     } else {
-        const uint64_t c2 = load_packed_slot<HasMem>(
-            base_slot + 2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        const uint64_t c2 = load_reg_slot(base_slot + 2, r0, r1, r2, r3, r4, r5, r6, r7);
         return {c0, c1, c2};
     }
 }
 
-template <typename Ext, bool HasMem>
-__device__ __forceinline__ void store_packed_ext_slot(
+template <typename Ext>
+__device__ __forceinline__ void store_reg_ext_slot(
     uint32_t base_slot, Ext v,
     uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
-    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
-    uint64_t* __restrict__ values, size_t tile, size_t lane) {
-    store_packed_slot<HasMem>(
-        base_slot, v.c0, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
-    store_packed_slot<HasMem>(
-        base_slot + 1, v.c1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7) {
+    store_reg_slot(base_slot, v.c0, r0, r1, r2, r3, r4, r5, r6, r7);
+    store_reg_slot(base_slot + 1, v.c1, r0, r1, r2, r3, r4, r5, r6, r7);
     if constexpr (ExtOps<Ext>::D == 3) {
-        store_packed_slot<HasMem>(
-            base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        store_reg_slot(base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7);
     }
 }
 
-template <typename Ext, bool UseGlobal, bool HasMem>
-__global__ void evaluate_quotient_packed_t(
+template <typename Ext>
+struct LookupEmitResult {
+    Ext sum;
+    size_t next_lookup;
+};
+
+// Outlined LogUp emission helper for HasMem == true: keeps heavy Ext2/Ext3
+// cubic-extension temporaries out of the hot base-field Val loop's live
+// register set, and returns {sum, next_lookup} by value so the caller's `acc`
+// and `next_lookup` never have their addresses taken into local memory.
+template <typename Ext>
+__device__ __noinline__ LookupEmitResult<Ext> eval_packed_lookups_mem_t(
+    size_t next_lookup, size_t i,
+    const QuotientLookup* __restrict__ lookups, size_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, size_t groups,
+    const uint64_t* __restrict__ lookup_alpha,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ delta,
+    const uint64_t* __restrict__ selectors,
+    size_t quotient_size, size_t sel_idx,
+    const uint64_t* __restrict__ s2_cur_ptr,
+    const uint64_t* __restrict__ s2_next_ptr,
+    uint64_t ext_w,
+    uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    using Ops = ExtOps<Ext>;
+    const Ext beta = Ops::canonical_load(publics);
+    const Ext gamma = Ops::canonical_load(publics + Ops::D);
+    Ext reg_p = Ops::zero();
+    Ext reg_r = Ops::zero();
+    typename Ops::Acc160Type local_acc = Ops::acc160_zero();
+    bool any_last = false;
+    do {
+        const QuotientLookup l = lookups[next_lookup++];
+        Ext f = Ops::zero();
+        for (size_t k = l.arg_count; k > 0; --k) {
+            const uint32_t slot = __ldg(lookup_args + l.arg_start + k - 1);
+            const uint64_t arg_v = values[static_cast<size_t>(slot) * tile + lane];
+            f = Ops::canonical_add_base(Ops::canonical_mul_ext(f, gamma, ext_w), arg_v);
+        }
+        const Ext msg = Ops::canonical_add_ext(f, beta);
+        const uint64_t mult = values[static_cast<size_t>(l.multiplicity) * tile + lane];
+        Ext p;
+        Ext r;
+        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+            p = msg;
+            r = Ops::from_base(mult);
+        } else {
+            if (l.state_slot == QUOTIENT_NO_SLOT) {
+                p = reg_p;
+                r = reg_r;
+            } else {
+                p = Ops::load_slot(values, l.state_slot, tile, lane);
+                r = Ops::load_slot(values, l.state_slot + Ops::D, tile, lane);
+            }
+            r = Ops::canonical_fmadd_base(Ops::canonical_mul_ext(r, msg, ext_w), p, mult);
+            p = Ops::canonical_mul_ext(p, msg, ext_w);
+        }
+        if (l.flags & QUOTIENT_LOOKUP_LAST) {
+            const size_t g = l.group;
+            const Ext source = Ops::canonical_load(s2_cur_ptr + Ops::D * g);
+            Ext target;
+            if (g + 1 < groups) {
+                target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
+            } else {
+                const uint64_t sel_last = __ldg(selectors + quotient_size + sel_idx);
+                const Ext injection = Ops::canonical_scale(Ops::canonical_load(delta), sel_last);
+                target = Ops::canonical_add_ext(Ops::canonical_load(s2_next_ptr), injection);
+            }
+            const Ext c = Ops::canonical_sub_ext(
+                Ops::canonical_mul_ext(p, Ops::canonical_sub_ext(target, source), ext_w), r);
+            Ops::acc160_madd_ext_aos(local_acc, c, lookup_alpha + g * Ops::D * Ops::D);
+            any_last = true;
+        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+            reg_p = p;
+            reg_r = r;
+        } else {
+            Ops::store_slot(values, l.state_slot, tile, lane, p);
+            Ops::store_slot(values, l.state_slot + Ops::D, tile, lane, r);
+        }
+    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+    return {any_last ? Ops::acc160_reduce_ext(local_acc) : Ops::zero(), next_lookup};
+}
+
+template <bool HasMem, bool HasLookups>
+struct PackedQuotientBounds {
+    static constexpr int MAX_THREADS = HasLookups ? 128 : 256;
+    static constexpr int MIN_BLOCKS = HasLookups ? 5 : (HasMem ? 4 : 3);
+};
+
+template <typename Ext, bool UseGlobal, bool HasMem, bool HasLookups>
+__global__ __launch_bounds__(
+    PackedQuotientBounds<HasMem, HasLookups>::MAX_THREADS,
+    PackedQuotientBounds<HasMem, HasLookups>::MIN_BLOCKS)
+void evaluate_quotient_packed_t(
     uint64_t* __restrict__ output,
     const uint64_t* __restrict__ packed_nodes, size_t node_count,
     const uint64_t* __restrict__ const_pool, size_t mem_slots,
@@ -3067,7 +3509,7 @@ __global__ void evaluate_quotient_packed_t(
         values = shared_values;
     }
     const unsigned int log_size = static_cast<unsigned int>(__ffsll(quotient_size) - 1);
-    const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+    const size_t groups = HasLookups ? (lookup_count + group_size - 1) / group_size : 1;
 
     for (size_t work_row = static_cast<size_t>(blockIdx.x) * tile + lane;
          work_row < work_count; work_row += static_cast<size_t>(gridDim.x) * tile) {
@@ -3076,39 +3518,26 @@ __global__ void evaluate_quotient_packed_t(
         const size_t sr = storage_order ? work_index : reverse_low_bits(row, log_size);
         const size_t nr = reverse_low_bits((row + next_step) & (quotient_size - 1), log_size);
 
-        const size_t prep_cur_r = preprocessed.staged
-            ? work_row * (preprocessed.staged_next ? 2 : 1) : sr;
-        const size_t prep_next_r = preprocessed.staged ? prep_cur_r + 1 : nr;
         const size_t main_cur_r = main.staged
             ? work_row * (main.staged_next ? 2 : 1) : sr;
         const size_t main_next_r = main.staged ? main_cur_r + 1 : nr;
-        const size_t s2_cur_r = stage2.staged
-            ? work_row * (stage2.staged_next ? 2 : 1) : sr;
-        const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
-
-        const uint64_t* const prep_cur_ptr =
-            preprocessed.values ? preprocessed.values + prep_cur_r * preprocessed.width : nullptr;
-        const uint64_t* const prep_next_ptr =
-            preprocessed.values ? preprocessed.values + prep_next_r * preprocessed.width : nullptr;
         const uint64_t* const main_cur_ptr = main.values + main_cur_r * main.width;
         const uint64_t* const main_next_ptr = main.values + main_next_r * main.width;
-        const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
-        const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
 
         // When storage_order is true, selectors are stored bit-reversed so
         // selectors[k * quotient_size + work_index] is coalesced across the warp.
         const size_t sel_idx = storage_order ? sr : row;
-        const uint64_t sel_first = __ldg(selectors + sel_idx);
-        const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
-        const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
 
         typename Ops::Acc160Type acc = Ops::acc160_zero();
         size_t next_root = 0;
-        size_t next_lookup = 0;
+        [[maybe_unused]] size_t next_lookup = 0;
         uint64_t prev1 = 0;
         uint64_t prev2 = 0;
-        uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
-        uint64_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;
+        // Register bank only materialized for HasMem == false (slot_count <= 8);
+        // HasMem == true accesses `values[slot * tile + lane]` directly with
+        // zero register bank and zero 8-way switch overhead.
+        [[maybe_unused]] uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        [[maybe_unused]] uint64_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;
 
         for (size_t i = 0; i < node_count; ++i) {
             const uint64_t word = __ldg(packed_nodes + i);
@@ -3125,9 +3554,10 @@ __global__ void evaluate_quotient_packed_t(
                     } else {
                         a = __ldg(const_pool + arg_a);
                     }
+                } else if constexpr (HasMem) {
+                    a = values[static_cast<size_t>(arg_a) * tile + lane];
                 } else {
-                    a = load_packed_slot<HasMem>(
-                        arg_a, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+                    a = load_reg_slot(arg_a, r0, r1, r2, r3, r4, r5, r6, r7);
                 }
                 if (op == 9) {
                     v = canonical_neg(a);
@@ -3142,9 +3572,10 @@ __global__ void evaluate_quotient_packed_t(
                         } else {
                             b = __ldg(const_pool + arg_b);
                         }
+                    } else if constexpr (HasMem) {
+                        b = values[static_cast<size_t>(arg_b) * tile + lane];
                     } else {
-                        b = load_packed_slot<HasMem>(
-                            arg_b, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+                        b = load_reg_slot(arg_b, r0, r1, r2, r3, r4, r5, r6, r7);
                     }
                     if (op == 8) {
                         v = canonical_mul(a, b);
@@ -3159,108 +3590,147 @@ __global__ void evaluate_quotient_packed_t(
                     case 0: v = __ldg(const_pool + arg_a); break;
                     case 1: {
                         const uint32_t aux = static_cast<uint32_t>((word >> PACKED_AUX_SHIFT) & PACKED_AUX_MASK);
-                        const uint64_t* ptr = nullptr;
-                        switch (aux) {
-                            case 0: ptr = prep_cur_ptr; break;
-                            case 1: ptr = prep_next_ptr; break;
-                            case 2: ptr = main_cur_ptr; break;
-                            case 3: ptr = main_next_ptr; break;
-                            case 4: ptr = s2_cur_ptr; break;
-                            default: ptr = s2_next_ptr; break;
+                        const uint64_t* ptr;
+                        if (aux == 2) {
+                            ptr = main_cur_ptr;
+                        } else if (aux == 3) {
+                            ptr = main_next_ptr;
+                        } else if (aux < 2) {
+                            const size_t r = preprocessed.staged
+                                ? work_row * (preprocessed.staged_next ? 2 : 1) + (aux & 1U)
+                                : ((aux & 1U) ? nr : sr);
+                            ptr = preprocessed.values + r * preprocessed.width;
+                        } else {
+                            const size_t r = stage2.staged
+                                ? work_row * (stage2.staged_next ? 2 : 1) + (aux & 1U)
+                                : ((aux & 1U) ? nr : sr);
+                            ptr = stage2.values + r * stage2.width;
                         }
                         v = canonicalize(__ldg(ptr + arg_a));
                         break;
                     }
                     case 2: v = canonicalize(__ldg(publics + arg_a)); break;
-                    case 3: v = sel_first; break;
-                    case 4: v = sel_last; break;
-                    case 5: v = sel_trans; break;
+                    default: {
+                        // Selectors: op == 3 (first), 4 (last), 5 (transition).
+                        v = __ldg(selectors + static_cast<size_t>(op - 3U) * quotient_size + sel_idx);
+                        break;
+                    }
                 }
             }
             prev2 = prev1;
             prev1 = v;
             if (word & PACKED_HAS_OUT) {
                 const uint32_t out_slot = static_cast<uint32_t>(word >> PACKED_OUT_SHIFT);
-                store_packed_slot<HasMem>(
-                    out_slot, v, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+                if constexpr (HasMem) {
+                    values[static_cast<size_t>(out_slot) * tile + lane] = v;
+                } else {
+                    store_reg_slot(out_slot, v, r0, r1, r2, r3, r4, r5, r6, r7);
+                }
             }
-            if (word & (PACKED_HAS_ROOT | PACKED_HAS_LOOKUP)) {
+            if constexpr (HasLookups) {
+                if (word & (PACKED_HAS_ROOT | PACKED_HAS_LOOKUP)) {
+                    if (word & PACKED_HAS_ROOT) {
+                        Ops::acc160_madd_base_aos(acc, v, root_alpha + next_root * Ops::D);
+                        ++next_root;
+                    }
+                    if (word & PACKED_HAS_LOOKUP) {
+                        const size_t s2_cur_r = stage2.staged
+                            ? work_row * (stage2.staged_next ? 2 : 1) : sr;
+                        const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
+                        const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
+                        const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
+                        if constexpr (HasMem) {
+                            const LookupEmitResult<Ext> res = eval_packed_lookups_mem_t<Ext>(
+                                next_lookup, i, lookups, lookup_count, lookup_args, groups,
+                                lookup_alpha, publics, delta, selectors, quotient_size, sel_idx,
+                                s2_cur_ptr, s2_next_ptr, ext_w, values, tile, lane);
+                            next_lookup = res.next_lookup;
+                            Ops::acc160_add_ext(acc, res.sum);
+                        } else {
+                            const Ext beta = Ops::canonical_load(publics);
+                            const Ext gamma = Ops::canonical_load(publics + Ops::D);
+                            Ext reg_p = Ops::zero();
+                            Ext reg_r = Ops::zero();
+                            do {
+                                const QuotientLookup l = lookups[next_lookup++];
+                                Ext f = Ops::zero();
+                                for (size_t k = l.arg_count; k > 0; --k) {
+                                    const uint32_t slot = __ldg(lookup_args + l.arg_start + k - 1);
+                                    const uint64_t arg_v = load_reg_slot(
+                                        slot, r0, r1, r2, r3, r4, r5, r6, r7);
+                                    f = Ops::canonical_add_base(
+                                        Ops::canonical_mul_ext(f, gamma, ext_w), arg_v);
+                                }
+                                const Ext msg = Ops::canonical_add_ext(f, beta);
+                                const uint64_t mult = load_reg_slot(
+                                    l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7);
+                                Ext p;
+                                Ext r;
+                                if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+                                    p = msg;
+                                    r = Ops::from_base(mult);
+                                } else {
+                                    if (l.state_slot == QUOTIENT_NO_SLOT) {
+                                        p = reg_p;
+                                        r = reg_r;
+                                    } else {
+                                        p = load_reg_ext_slot<Ext>(
+                                            l.state_slot, r0, r1, r2, r3, r4, r5, r6, r7);
+                                        r = load_reg_ext_slot<Ext>(
+                                            l.state_slot + Ops::D, r0, r1, r2, r3, r4, r5, r6, r7);
+                                    }
+                                    r = Ops::canonical_fmadd_base(
+                                        Ops::canonical_mul_ext(r, msg, ext_w), p, mult);
+                                    p = Ops::canonical_mul_ext(p, msg, ext_w);
+                                }
+                                if (l.flags & QUOTIENT_LOOKUP_LAST) {
+                                    const size_t g = l.group;
+                                    const Ext source = Ops::canonical_load(s2_cur_ptr + Ops::D * g);
+                                    Ext target;
+                                    if (g + 1 < groups) {
+                                        target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
+                                    } else {
+                                        const uint64_t sel_last =
+                                            __ldg(selectors + quotient_size + sel_idx);
+                                        const Ext injection = Ops::canonical_scale(
+                                            Ops::canonical_load(delta), sel_last);
+                                        target = Ops::canonical_add_ext(
+                                            Ops::canonical_load(s2_next_ptr), injection);
+                                    }
+                                    const Ext c = Ops::canonical_sub_ext(
+                                        Ops::canonical_mul_ext(
+                                            p, Ops::canonical_sub_ext(target, source), ext_w),
+                                        r);
+                                    Ops::acc160_madd_ext_aos(
+                                        acc, c, lookup_alpha + g * Ops::D * Ops::D);
+                                } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+                                    reg_p = p;
+                                    reg_r = r;
+                                } else {
+                                    store_reg_ext_slot<Ext>(
+                                        l.state_slot, p, r0, r1, r2, r3, r4, r5, r6, r7);
+                                    store_reg_ext_slot<Ext>(
+                                        l.state_slot + Ops::D, r, r0, r1, r2, r3, r4, r5, r6, r7);
+                                }
+                            } while (next_lookup < lookup_count &&
+                                     __ldg(&lookups[next_lookup].emit_after) == i);
+                        }
+                    }
+                }
+            } else {
                 if (word & PACKED_HAS_ROOT) {
                     Ops::acc160_madd_base_aos(acc, v, root_alpha + next_root * Ops::D);
                     ++next_root;
                 }
-                if (word & PACKED_HAS_LOOKUP) {
-                    const Ext beta = Ops::canonical_load(publics);
-                    const Ext gamma = Ops::canonical_load(publics + Ops::D);
-                    Ext reg_p = Ops::zero();
-                    Ext reg_r = Ops::zero();
-                    do {
-                        const QuotientLookup l = lookups[next_lookup++];
-                        Ext f = Ops::zero();
-                        for (size_t k = l.arg_count; k > 0; --k) {
-                            const uint32_t slot = __ldg(lookup_args + l.arg_start + k - 1);
-                            const uint64_t arg_v = load_packed_slot<HasMem>(
-                                slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
-                            f = Ops::canonical_add_base(
-                                Ops::canonical_mul_ext(f, gamma, ext_w), arg_v);
-                        }
-                        const Ext msg = Ops::canonical_add_ext(f, beta);
-                        const uint64_t mult = load_packed_slot<HasMem>(
-                            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
-                        Ext p;
-                        Ext r;
-                        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
-                            p = msg;
-                            r = Ops::from_base(mult);
-                        } else {
-                            if (l.state_slot == QUOTIENT_NO_SLOT) {
-                                p = reg_p;
-                                r = reg_r;
-                            } else {
-                                p = load_packed_ext_slot<Ext, HasMem>(
-                                    l.state_slot, r0, r1, r2, r3, r4, r5, r6, r7,
-                                    values, tile, lane);
-                                r = load_packed_ext_slot<Ext, HasMem>(
-                                    l.state_slot + Ops::D, r0, r1, r2, r3, r4, r5, r6, r7,
-                                    values, tile, lane);
-                            }
-                            r = Ops::canonical_fmadd_base(
-                                Ops::canonical_mul_ext(r, msg, ext_w), p, mult);
-                            p = Ops::canonical_mul_ext(p, msg, ext_w);
-                        }
-                        if (l.flags & QUOTIENT_LOOKUP_LAST) {
-                            const size_t g = l.group;
-                            const Ext source = Ops::canonical_load(s2_cur_ptr + Ops::D * g);
-                            Ext target;
-                            if (g + 1 < groups) {
-                                target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
-                            } else {
-                                const Ext injection = Ops::canonical_scale(
-                                    Ops::canonical_load(delta), sel_last);
-                                target = Ops::canonical_add_ext(
-                                    Ops::canonical_load(s2_next_ptr), injection);
-                            }
-                            const Ext c = Ops::canonical_sub_ext(
-                                Ops::canonical_mul_ext(
-                                    p, Ops::canonical_sub_ext(target, source), ext_w),
-                                r);
-                            Ops::acc160_madd_ext_aos(acc, c, lookup_alpha + g * Ops::D * Ops::D);
-                        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
-                            reg_p = p;
-                            reg_r = r;
-                        } else {
-                            store_packed_ext_slot<Ext, HasMem>(
-                                l.state_slot, p, r0, r1, r2, r3, r4, r5, r6, r7,
-                                values, tile, lane);
-                            store_packed_ext_slot<Ext, HasMem>(
-                                l.state_slot + Ops::D, r, r0, r1, r2, r3, r4, r5, r6, r7,
-                                values, tile, lane);
-                        }
-                    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
-                }
             }
         }
-        if (lookup_count == 0) {
+        if constexpr (!HasLookups) {
+            const size_t s2_cur_r = stage2.staged
+                ? work_row * (stage2.staged_next ? 2 : 1) : sr;
+            const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
+            const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
+            const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
+            const uint64_t sel_last = __ldg(selectors + quotient_size + sel_idx);
             const Ext injection = Ops::canonical_scale(
                 Ops::canonical_load(delta), sel_last);
             const Ext c = Ops::canonical_add_ext(
@@ -3476,7 +3946,7 @@ constexpr size_t GLOBAL_QUOTIENT_MAX_BLOCKS = 512;
 constexpr size_t GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES = size_t(256) << 20;
 constexpr size_t SHARED_QUOTIENT_MAX_BLOCKS = 16384;
 
-template <typename Ext, bool Packed>
+template <typename Ext, bool Packed, bool HasLookups>
 cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) {
     static volatile int lock = 0;
     static size_t configured_budget[64] = {};
@@ -3492,7 +3962,7 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
         if (status == cudaSuccess) {
             if constexpr (Packed) {
                 status = cudaFuncGetAttributes(
-                    &attr, evaluate_quotient_packed_t<Ext, false, true>);
+                    &attr, evaluate_quotient_packed_t<Ext, false, true, HasLookups>);
             } else {
                 status = cudaFuncGetAttributes(&attr, evaluate_quotient_t<Ext, false>);
             }
@@ -3503,7 +3973,7 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
             auto set_max_dyn = [&](size_t b) -> cudaError_t {
                 if constexpr (Packed) {
                     return cudaFuncSetAttribute(
-                        evaluate_quotient_packed_t<Ext, false, true>,
+                        evaluate_quotient_packed_t<Ext, false, true, HasLookups>,
                         cudaFuncAttributeMaxDynamicSharedMemorySize,
                         static_cast<int>(b));
                 } else {
@@ -3528,7 +3998,7 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
             cudaError_t carve_status;
             if constexpr (Packed) {
                 carve_status = cudaFuncSetAttribute(
-                    evaluate_quotient_packed_t<Ext, false, true>,
+                    evaluate_quotient_packed_t<Ext, false, true, HasLookups>,
                     cudaFuncAttributePreferredSharedMemoryCarveout,
                     static_cast<int>(cudaSharedmemCarveoutMaxShared));
             } else {
@@ -3551,23 +4021,26 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
     return status;
 }
 
-template <typename Ext, bool Packed>
+template <typename Ext, bool Packed, bool HasLookups>
 cudaError_t choose_quotient_launch_impl(
     int device_id, size_t slot_count, QuotientLaunchConfig* out) {
     if (out == nullptr || (!Packed && slot_count == 0)) return cudaErrorInvalidValue;
 
     constexpr size_t CANDIDATES[] = {32, 64, 96, 128, 160, 192, 224, 256};
+    constexpr size_t MAX_TILE_BOUND =
+        (Packed && HasLookups) ? 128 : 256;
 
-    // Packed circuits whose compacted live slots fit entirely in PACKED_REG_SLOTS
-    // run register-only with zero dynamic shared memory.
+    // Packed circuits whose live slots fit entirely in PACKED_REG_SLOTS run
+    // register-only with zero dynamic shared memory.
     if constexpr (Packed) {
         if (slot_count <= PACKED_REG_SLOTS) {
             size_t best_tile = 128;
             size_t best_threads_per_sm = 0;
             for (size_t tile : CANDIDATES) {
+                if (tile > MAX_TILE_BOUND) break;
                 int active_blocks = 0;
                 cudaError_t status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-                    &active_blocks, evaluate_quotient_packed_t<Ext, false, false>,
+                    &active_blocks, evaluate_quotient_packed_t<Ext, false, false, HasLookups>,
                     static_cast<int>(tile), 0);
                 if (status != cudaSuccess) return status;
                 if (active_blocks <= 0) continue;
@@ -3590,9 +4063,12 @@ cudaError_t choose_quotient_launch_impl(
         }
     }
 
-    const size_t mem_slots = Packed ? (slot_count - PACKED_REG_SLOTS) : slot_count;
+    // HasMem == true accesses all `slot_count` slots directly in SMEM/global
+    // without a register bank or 8-way switch.
+    const size_t mem_slots = slot_count;
     size_t budget = 0;
-    cudaError_t status = prepare_quotient_shared_memory_t<Ext, Packed>(device_id, &budget);
+    cudaError_t status =
+        prepare_quotient_shared_memory_t<Ext, Packed, HasLookups>(device_id, &budget);
     if (status != cudaSuccess) return status;
 
     const size_t bytes_per_thread = mem_slots * sizeof(uint64_t);
@@ -3613,12 +4089,12 @@ cudaError_t choose_quotient_launch_impl(
     size_t best_tile = 0;
     size_t best_threads_per_sm = 0;
     for (size_t tile : CANDIDATES) {
-        if (tile > max_tile) break;
+        if (tile > max_tile || tile > MAX_TILE_BOUND) break;
         const size_t dyn_smem = tile * bytes_per_thread;
         int active_blocks = 0;
         if constexpr (Packed) {
             status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-                &active_blocks, evaluate_quotient_packed_t<Ext, false, true>,
+                &active_blocks, evaluate_quotient_packed_t<Ext, false, true, HasLookups>,
                 static_cast<int>(tile), dyn_smem);
         } else {
             status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
@@ -3651,10 +4127,14 @@ cudaError_t choose_quotient_launch_impl(
 
 template <typename Ext>
 cudaError_t choose_quotient_launch(
-    int device_id, size_t slot_count, bool packed, QuotientLaunchConfig* out) {
-    return packed
-        ? choose_quotient_launch_impl<Ext, true>(device_id, slot_count, out)
-        : choose_quotient_launch_impl<Ext, false>(device_id, slot_count, out);
+    int device_id, size_t slot_count, bool packed, bool has_lookups,
+    QuotientLaunchConfig* out) {
+    if (!packed) {
+        return choose_quotient_launch_impl<Ext, false, false>(device_id, slot_count, out);
+    }
+    return has_lookups
+        ? choose_quotient_launch_impl<Ext, true, true>(device_id, slot_count, out)
+        : choose_quotient_launch_impl<Ext, true, false>(device_id, slot_count, out);
 }
 
 template <typename Ext>
@@ -3676,27 +4156,52 @@ cudaError_t launch_quotient_eval(
     const unsigned int grid_x = static_cast<unsigned int>(blocks);
     const unsigned int block_x = static_cast<unsigned int>(launch.tile);
     if (packed) {
-        if (launch.mem_slots == 0) {
-            evaluate_quotient_packed_t<Ext, false, false><<<grid_x, block_x, 0, stream>>>(
-                output, packed_nodes, node_count, const_pool, 0,
-                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
-                prep, main, stage2, publics, selectors, delta,
-                ext_w, quotient_size, next_step, nullptr, work_start,
-                work_count, storage_order);
-        } else if (launch.global) {
-            evaluate_quotient_packed_t<Ext, true, true><<<grid_x, block_x, 0, stream>>>(
-                output, packed_nodes, node_count, const_pool, launch.mem_slots,
-                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
-                prep, main, stage2, publics, selectors, delta,
-                ext_w, quotient_size, next_step, global_scratch, work_start,
-                work_count, storage_order);
+        if (lookup_count > 0) {
+            if (launch.mem_slots == 0) {
+                evaluate_quotient_packed_t<Ext, false, false, true><<<grid_x, block_x, 0, stream>>>(
+                    output, packed_nodes, node_count, const_pool, 0,
+                    root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                    prep, main, stage2, publics, selectors, delta,
+                    ext_w, quotient_size, next_step, nullptr, work_start,
+                    work_count, storage_order);
+            } else if (launch.global) {
+                evaluate_quotient_packed_t<Ext, true, true, true><<<grid_x, block_x, 0, stream>>>(
+                    output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                    root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                    prep, main, stage2, publics, selectors, delta,
+                    ext_w, quotient_size, next_step, global_scratch, work_start,
+                    work_count, storage_order);
+            } else {
+                evaluate_quotient_packed_t<Ext, false, true, true><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
+                    output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                    root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                    prep, main, stage2, publics, selectors, delta,
+                    ext_w, quotient_size, next_step, nullptr, work_start,
+                    work_count, storage_order);
+            }
         } else {
-            evaluate_quotient_packed_t<Ext, false, true><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
-                output, packed_nodes, node_count, const_pool, launch.mem_slots,
-                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
-                prep, main, stage2, publics, selectors, delta,
-                ext_w, quotient_size, next_step, nullptr, work_start,
-                work_count, storage_order);
+            if (launch.mem_slots == 0) {
+                evaluate_quotient_packed_t<Ext, false, false, false><<<grid_x, block_x, 0, stream>>>(
+                    output, packed_nodes, node_count, const_pool, 0,
+                    root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                    prep, main, stage2, publics, selectors, delta,
+                    ext_w, quotient_size, next_step, nullptr, work_start,
+                    work_count, storage_order);
+            } else if (launch.global) {
+                evaluate_quotient_packed_t<Ext, true, true, false><<<grid_x, block_x, 0, stream>>>(
+                    output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                    root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                    prep, main, stage2, publics, selectors, delta,
+                    ext_w, quotient_size, next_step, global_scratch, work_start,
+                    work_count, storage_order);
+            } else {
+                evaluate_quotient_packed_t<Ext, false, true, false><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
+                    output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                    root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                    prep, main, stage2, publics, selectors, delta,
+                    ext_w, quotient_size, next_step, nullptr, work_start,
+                    work_count, storage_order);
+            }
         }
     } else if (launch.global) {
         evaluate_quotient_t<Ext, true><<<grid_x, block_x, 0, stream>>>(
@@ -5708,7 +6213,7 @@ int quotient_values_impl(
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
         coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
     QuotientLaunchConfig launch{};
-    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
+    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,lookup_count>0,&launch);
     size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
     if(blocks>launch.block_cap)blocks=launch.block_cap;
     uint64_t* scratch=nullptr;
@@ -5858,7 +6363,7 @@ int quotient_lde_impl(
     if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
 
     QuotientLaunchConfig launch{};
-    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
+    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,lookup_count>0,&launch);
     size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
     if(blocks>launch.block_cap)blocks=launch.block_cap;
     uint64_t* scratch=nullptr;
@@ -6097,7 +6602,7 @@ int quotient_lde_mixed_impl(
     }
 
     QuotientLaunchConfig launch{};
-    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
+    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,lookup_count>0,&launch);
     uint64_t* scratch[2]={nullptr,nullptr};
     if(status==cudaSuccess&&launch.global){
         const size_t scratch_bytes=launch.block_cap*launch.mem_slots*launch.tile*sizeof(uint64_t);
@@ -6631,7 +7136,7 @@ int quotient_eval_batch_impl(
     size_t max_scratch_bytes = 0;
     for (size_t idx = 0; status == cudaSuccess && idx < count; ++idx) {
         const size_t eff_slots = progs[idx].effective_slot_count;
-        status = choose_quotient_launch<Ext>(device_id, eff_slots, progs[idx].packed, &launches[idx]);
+        status = choose_quotient_launch<Ext>(device_id, eff_slots, progs[idx].packed, items[idx].lookup_count > 0, &launches[idx]);
         if (status == cudaSuccess) {
             size_t blocks = (quotient_size + launches[idx].tile - 1) / launches[idx].tile;
             if (blocks > launches[idx].block_cap) blocks = launches[idx].block_cap;
@@ -6866,7 +7371,7 @@ int quotient_eval_blocks_impl(
     }
 
     QuotientLaunchConfig launch{};
-    if (status == cudaSuccess) status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+    if (status == cudaSuccess) status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, lookup_count > 0, &launch);
 
     const bool any_callback = preprocessed_callback || main_callback || stage2_callback;
     if (!any_callback) {

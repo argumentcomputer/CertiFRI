@@ -1742,25 +1742,12 @@ fn quotient_eval_batch_resident_matches_direct_for_ext2_and_ext3() {
 }
 
 #[test]
-#[ignore = "requires a CUDA GPU; verifies register-only, inline-const, prev2, duplicate-root, and Acc160 carry parity against CPU"]
+#[ignore = "requires a CUDA GPU; verifies register-only, inline-const, prev2, SSA slot re-alloc, HasLookups specialization, coalesced bit-rev selectors, duplicate-root, and Acc160 carry parity against CPU"]
 fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
     let device = configured_device();
     let cpu = Radix2DitParallel::<Goldilocks>::default();
-    let n = 64usize;
     let log_blowup = 2usize;
     let quotient_degree = 2usize;
-    let quotient_size = n * quotient_degree;
-    let trace = TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
-    let quotient =
-        TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, quotient_size.ilog2() as usize)
-            .unwrap();
-    let selectors = CudaCosetSelectors {
-        coset_shift: quotient.shift(),
-        coset_generator: quotient.subgroup_generator(),
-        trace_last: trace.subgroup_generator().inverse(),
-        vanishing_start: quotient.shift().exp_u64(n as u64),
-        vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
-    };
     let p = Goldilocks::ORDER_U64;
     let extreme_words = [
         0u64,
@@ -1774,7 +1761,26 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
         0x7fff_ffff_0000_0001u64,
     ];
 
-    for ext_degree in [2usize, 3] {
+    // Cover both quotient_size = 16 (< 32 fallback) and quotient_size = 128
+    // (>= 32 coalesced bit-reversed selector initialization).
+    for n in [8usize, 64] {
+        let quotient_size = n * quotient_degree;
+        let trace =
+            TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
+        let quotient = TwoAdicMultiplicativeCoset::new(
+            Goldilocks::GENERATOR,
+            quotient_size.ilog2() as usize,
+        )
+        .unwrap();
+        let selectors = CudaCosetSelectors {
+            coset_shift: quotient.shift(),
+            coset_generator: quotient.subgroup_generator(),
+            trace_last: trace.subgroup_generator().inverse(),
+            vanishing_start: quotient.shift().exp_u64(n as u64),
+            vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
+        };
+
+        for ext_degree in [2usize, 3] {
         let ext = if ext_degree == 2 {
             crate::system::extension_params::<GoldilocksBlake3Config>()
         } else {
@@ -1876,10 +1882,37 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
                 .collect(),
         };
 
-        let cases: [(&str, CircuitSpec<Goldilocks>, usize, bool, bool); 3] = [
+        // Case 3: wide zero-lookup circuit (`HasMem=true, HasLookups=false`)
+        // with deep live-interval reuse exercising Pass 4 SSA slot re-allocation.
+        let mut no_lk_terms = Vec::with_capacity(20);
+        for k in 0u32..20 {
+            no_lk_terms.push(
+                (Expr::main(k % 12) + Expr::constant(Goldilocks::from_u32(k + 5)))
+                    * (Expr::main_next((k * 3 + 1) % 12) - Expr::preprocessed(k % 2)),
+            );
+        }
+        let mut no_lk_constraints = Vec::with_capacity(48);
+        for i in 0..48usize {
+            let a = no_lk_terms[i % 20].clone();
+            let b = no_lk_terms[(i + 7) % 20].clone();
+            let c = no_lk_terms[(i + 13) % 20].clone();
+            no_lk_constraints.push(a * b + c);
+        }
+        let no_lk_spec = CircuitSpec {
+            main_width: 12,
+            preprocessed_width: 2,
+            stage2_width: stage2_width(0, 1, ext_degree),
+            num_publics: 4 * ext_degree,
+            constraints: no_lk_constraints,
+            ext_constraints: vec![],
+            lookups: vec![],
+        };
+
+        let cases: [(&str, CircuitSpec<Goldilocks>, usize, bool, bool); 4] = [
             ("reg_only_const_fold_prev2", reg_only_spec, 1, false, false),
             ("duplicate_roots_merged_alpha", dup_spec, 2, true, false),
             ("acc160_carry_and_smem_slots", wide_spec, wide_group, false, true),
+            ("wide_no_lookups_ssa_smem", no_lk_spec, 1, false, false),
         ];
 
         for (case_idx, (label, spec, group_size, force_dup_zero, use_extremes)) in
@@ -2064,8 +2097,11 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
             assert_matrix_eq(
                 &actual_mat,
                 &expected_mat,
-                &format!("packed v2 quotient mismatch case={label} ext_degree={ext_degree}"),
+                &format!(
+                    "packed v2 quotient mismatch n={n} case={label} ext_degree={ext_degree}"
+                ),
             );
         }
+    }
     }
 }

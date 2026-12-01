@@ -109,6 +109,14 @@ __device__ __forceinline__ void acc160_madd(Acc160& acc, uint64_t a, uint64_t b)
         : "l"(p_lo), "l"(p_hi));
 }
 
+__device__ __forceinline__ void acc160_add_u64(Acc160& acc, uint64_t v) {
+    asm("add.cc.u64  %0, %0, %3;\n\t"
+        "addc.cc.u64 %1, %1, 0;\n\t"
+        "addc.u32    %2, %2, 0;"
+        : "+l"(acc.lo), "+l"(acc.hi), "+r"(acc.carry)
+        : "l"(v));
+}
+
 __device__ __forceinline__ uint64_t acc160_reduce(Acc160 acc) {
     // 2^128 = 2^32 * 2^96 == -2^32 (mod P), and for all u32 carry:
     //   (uint64_t(carry) << 32) <= 2^64 - 2^32 = P - 1 < P.

@@ -5,7 +5,7 @@ use std::sync::{OnceLock, atomic::AtomicBool};
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
 use p3_field::{ExtensionField, Field, PrimeField64, coset::TwoAdicMultiplicativeCoset};
-use p3_matrix::{Dimensions, Matrix, dense::RowMajorMatrix};
+use p3_matrix::{Dimensions, dense::RowMajorMatrix};
 use p3_symmetric::MerkleCap;
 
 use super::mmcs::{CudaMmcs, CudaMmcsData};

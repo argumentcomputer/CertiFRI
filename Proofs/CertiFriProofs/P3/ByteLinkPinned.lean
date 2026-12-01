@@ -27,21 +27,31 @@ proved, and names what is not.
   gives `BatchCoveredPinned` (size bounds and row budgets) and acceptance by the byte-level
   pinned STARK verifier after the profile's preamble checks.
 * `verifyBytesPinned_soundness_v6_569`: the byte-level statement for binary profiles at
-  `(logBlowup 2, ≥ 128 queries, query proof of work 20)`, from the obligation below and the
+  `(logBlowup 2, ≥ 128 queries, query proof of work 20)`, from the link below and the
   checked ideal-model theorem `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked`.
+* `pinnedQueryCount`: the pinned byte-level check is computed with at most
+  `pinnedBatchQueries q S = 2304 + S · (50721 + 6985 q)` queries (`P3/ByteQueriesPinned.lean`).
+* `byteLinkObligationPinned_of_simulation`: the link from that query count and a transcript
+  simulator, with `Q' Q = c · (Q + N)` and
+  `ε Q = (Q + N)(Q + N - 1) / 2 ^ 256 + M (M + 1) / 2 ^ 257`, `M = c · (Q + N)`, by the
+  transcript hybrid (`P3/ByteLinkHybrid.lean`).
+* `verifyBytesPinned_soundness_v6_569_of_simulation`: the byte-level statement from a
+  transcript simulator alone.
 
-## The obligation
+## The link and what remains
 
-`ByteLinkObligationPinned` is the one statement not proved: a reduction from the byte-level
-experiment (the adversary against a byte-level oracle, then the pinned byte-level verifier) to
-the ideal pinned experiment `batchExperimentPinnedSponge`, for the bad event of the theorem,
-with query bound `Q' Q` for the reduced adversary and additive loss `ε Q`. The Merkle hashing of
-the two verifiers agrees: the ideal model hashes an extension row as the base coordinates of its
-entries, as the bytes do, and one field-level oracle reproduces both byte-level hashers
-(`induced_hashers`, `P3/ByteLink.lean`). What is left is the transcript: the byte hash chain
-and its rejection sampling (`P3/ByteTranscript.lean`, `P3/ChallengerUniform.lean`) must be
-related to the ideal sponge by a simulation with a collision term of order
-`(Q + N) ^ 2 / 2 ^ 256`; `docs/verified-128-bit-stark-design.md` (G6) says what it needs.
+`ByteLinkObligationPinned` is a reduction from the byte-level experiment (the adversary against a
+byte-level oracle, then the pinned byte-level verifier) to the ideal pinned experiment
+`batchExperimentPinnedSponge`, for the bad event of the theorem, with query bound `Q' Q` for the
+reduced adversary and additive loss `ε Q`. It is proved from `PinnedTranscriptSimulation`, which
+is not proved: a stateful simulator of the byte-level oracle by the field-level one that answers
+every fresh query with a uniform digest at most `c` field-level queries each, and is sound on
+good logs (acceptance by the byte-level check against every oracle agreeing with the byte-level
+log gives acceptance by the ideal pinned verifier against every oracle agreeing with the
+field-level log). The probability, the loss accounting and the query count are proved; the
+simulator itself (the parser along the chain, the chunking into sponge steps, the coupling of the
+ideal challenge to the byte digests through rejection sampling) is what
+`docs/verified-128-bit-stark-design.md` (G6) describes.
 -/
 
 namespace CertiFri.P3.ByteOracle

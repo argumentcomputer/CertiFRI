@@ -55,7 +55,8 @@ circuits (`batchFirstMessage_kinds`).
 `obs3ListBytes_base_ext_eq_digest` (`P3/EncodingInjective.lean`) shows that the
 kinds cannot be dropped. Together with `ByteChain.unique` and the collision
 bound this is the deterministic core of the hybrid the link
-(`ByteLinkObligation`) needs; the reduction itself is not proved.
+(`ByteLinkObligation`) needs; the hybrid is proved from a transcript simulator
+(`P3/ByteLinkHybrid.lean`), which is not.
 -/
 
 namespace CertiFri.P3.ByteTranscript

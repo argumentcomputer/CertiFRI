@@ -502,8 +502,10 @@ collision bound (`P3/ByteTranscript.lean`). The theorem itself is stated as
 `ByteLinkObligation` (binary) and `ByteLinkObligationMultiArity`, and the
 byte-level statements follow from it (`P3/ByteLinkSoundness.lean`). The G6
 entry under "Corrections" lists what remains. For the pinned verifier the
-same composition is `P3/ByteLinkPinned.lean`, with the obligation
-`ByteLinkObligationPinned` (next section).
+same composition is `P3/ByteLinkPinned.lean`, with the link
+`ByteLinkObligationPinned` (next section). All three links are proved from a
+transcript simulator (`P3/ByteLinkHybrid.lean`), which is the one piece not
+proved.
 
 What is proved toward the obligation, and what proving the rest needs:
 
@@ -524,15 +526,18 @@ What is proved toward the obligation, and what proving the rest needs:
   Merkle queries of the byte verifier are the Merkle queries of the ideal
   verifier under the injective relabelling `leaf r ↦ .rows (r.map base)`,
   `node a b ↦ .node a b`.
-* **The transcript: not proved.** The byte challenger chains keyed BLAKE3
-  over byte encodings and samples by rejection; the ideal challenger is a
-  sponge with uniform challenges. Proved cores: injectivity of the encodings
-  and uniqueness of collision-free chains (`P3/ByteTranscript.lean`), the
-  exact distribution of rejection sampling (`P3/ChallengerUniform.lean`),
-  fail-closed sampling (`P3/ByteFailClosed.lean`) and the digest-collision
-  bound `(Q + N)(Q + N - 1) / 2^257`. The reduction needs a stateful simulator
-  that answers the byte adversary's transcript queries from the ideal oracle,
-  and an invariant between the two logs carried through `prob`:
+* **The transcript: proved from a simulator, which is not constructed.** The
+  byte challenger chains keyed BLAKE3 over byte encodings and samples by
+  rejection; the ideal challenger is a sponge with uniform challenges. Proved
+  cores: injectivity of the encodings and uniqueness of collision-free chains
+  (`P3/ByteTranscript.lean`), the exact distribution of rejection sampling
+  (`P3/ChallengerUniform.lean`), fail-closed sampling
+  (`P3/ByteFailClosed.lean`) and the digest-collision bound
+  `(Q + N)(Q + N - 1) / 2^257`. The reduction needs a stateful simulator that
+  answers the byte adversary's transcript queries from the ideal oracle, and
+  an invariant between the two logs carried through `prob`. Items 4 and 5 are
+  proved; items 1 to 3 are the content of the unproved
+  `PinnedTranscriptSimulation` (see "G6 architecture"):
   1. *Parsing.* The simulator must parse `d ++ bytes` into observations of
      the kinds the verifier will use, before the proof exists. The kinds are
      functions of the key and of earlier messages for every accepted proof
@@ -557,14 +562,22 @@ What is proved toward the obligation, and what proving the rest needs:
      and their rejection-sampled values are the ideal challenge. The chain
      continues from the last digest of the round, whose position depends on
      the rejections, which the simulator knows.
-  4. *Losses.* A transcript query whose previous digest is answered only later
-     (the simulator cannot place it): at most `Q_T² / 2^256`; a digest
-     collision in the byte log: `(Q + N)(Q + N - 1) / 2^257`; sampling: none.
-  5. *Probability.* Relabelling queries injectively with bijective answers
-     preserves `prob` (`OracleComp.prob_mapQueries`,
-     `Theory/Oracle/Relabel.lean`, proved). Not proved: the same for a
-     stateful simulation whose answers are an exact image of fresh uniform
-     answers and spare queries, which hop 3 needs.
+  4. *Losses.* Proved (`P3/ByteLinkHybrid.lean`). The byte log is bad
+     (`TranscriptBad`) when an answer collides with the digest of an earlier
+     entry or is the 32-byte prefix of the payload of an earlier query (a
+     transcript query placed on a digest before that digest was an answer):
+     probability at most `(Q + N)(Q + N - 1) / 2^256`
+     (`prob_transcriptBad_le`). The field log is bad (`SpongeBad s₀`) when two
+     entries introduce the same digest or one introduces `s₀`: at most
+     `M (M + 1) / 2^257` for `M` field queries (`prob_spongeBad_le`).
+     Sampling: none.
+  5. *Probability.* Proved (`Theory/Oracle/Simulate.lean`). A stateful
+     simulation (`OracleComp.simulate`) whose simulator returns logged
+     answers for logged queries and uniform answers for fresh ones, under an
+     invariant between the two logs and its state (`SimInv`), preserves
+     `prob` exactly (`prob_simulate`); memoisation reduces this to the fresh
+     queries (`simInv_memo`); `prob_le_of_simulation` bounds an event of a
+     simulated experiment by an event after it plus the two bad events.
 * The obligation is stated for the bad event of the theorem only. With the
   flat ideal model the Merkle queries coincide and an attempt-preserving
   reduction is expected for every event; the statement is kept as narrow as
@@ -605,7 +618,8 @@ Hops and the lemma that bounds each:
    input to `.node`; this is injective with answer type `Digest` on both
    sides, so relabelling the queries of a computation preserves every
    probability (`OracleComp.prob_mapQueries`, proved). No loss, `Q' = Q`.
-3. **Transcript hybrid (`E_byte ≤ E_mix + ε`).** Not formalized. A simulator answers the
+3. **Transcript hybrid (`E_byte ≤ E_mix + ε`).** Proved from a transcript
+   simulator; the simulator is not constructed (below). A simulator answers the
    transcript queries of the byte adversary from the ideal sponge: it parses
    `d ++ bytes m` along the chain it has answered (the kinds of every message
    are functions of the key and of earlier messages, `batchFirstMessage_kinds`,
@@ -625,9 +639,44 @@ The final bound is `(Q' Q + S · shardQueriesPinnedSponge) / 2^128 + ε Q` under
 `6 · (Q' Q + S · shardQueriesPinnedSponge) ≤ 2^128`.
 
 Status: hop 1 is proved (the flat model is the model of every ideal-model
-theorem). Hops 2 and 3 together are the named obligation
-`ByteLinkObligationPinned`, which refers to the flat model; the list above
-("What is proved toward the obligation") says what hop 3 needs.
+theorem). Hops 2 and 3 together are the link `ByteLinkObligationPinned`,
+which refers to the flat model. It is proved
+(`byteLinkObligationPinned_of_simulation`, `P3/ByteLinkPinned.lean`) from two
+statements:
+
+* `pinnedQueryCount`, proved: the pinned byte-level check is computed with at
+  most `N = pinnedBatchQueries q S = 2304 + S · (50721 + 6985 q)` queries
+  (`P3/ByteQueriesPinned.lean`).
+* `PinnedTranscriptSimulation P key sys s₀ fslots slots width c`, not proved:
+  a `TranscriptSimulator` (`P3/ByteLinkHybrid.lean`) for the pinned byte-level
+  check and `batchPinnedPrunedSpongeAccepts`. It has a state, a step that
+  answers a fresh byte query by at most `c` field queries, and an invariant
+  between the byte log, the state and the field log, such that
+  1. *(uniform, fresh)* from every state satisfying the invariant, the step
+     answers a fresh byte query with a uniform digest and extends the
+     invariant by its answer;
+  2. *(sound)* for logs related by the invariant, with no `TranscriptBad`
+     entry in the byte log and no `SpongeBad s₀` entry in the field log, if
+     the byte-level check accepts an attempt against every oracle agreeing
+     with the byte log, the ideal pinned verifier accepts it against every
+     oracle agreeing with the field log.
+
+  Item 1 is the coupling of the ideal challenge to uniform byte digests
+  (rejection sampling, rehash chain, spare queries) and the relabelling of
+  Merkle queries; item 2 is the canonical parser along the chain and the
+  chunking into sponge steps, a deterministic statement about logs. The
+  probability, the loss accounting and the query count are proved, by one
+  generic theorem (`prob_byteExperiment_le_of_simulator`) that also gives
+  `ByteLinkObligation` and `ByteLinkObligationMultiArity` from the analogous
+  `TranscriptSimulation` and `TranscriptSimulationMultiArity`.
+
+The final statement is `verifyBytesPinned_soundness_v6_569_of_simulation`:
+with `M = c · (Q + N)`, the byte-level experiment accepts a bad attempt with
+probability at most
+`(M + S · shardQueriesPinnedSponge) / 2^128 + (Q + N)(Q + N - 1) / 2^256 + M (M + 1) / 2^257`
+under `6 · (M + S · shardQueriesPinnedSponge) ≤ 2^128`, for binary profiles at
+`(logBlowup 2, ≥ 128 queries, query proof of work 20)` and keys passing the
+admissibility checks, from `PinnedTranscriptSimulation`.
 
 ## G7: one Lean verifier
 
@@ -703,18 +752,26 @@ under design A and a member of the Johnson ball under design B.
 
 ## The pinned byte-level statement
 
-`CertiFri.P3.ByteLinkPinned.verifyBytesPinned_soundness_v6_569`
+`CertiFri.P3.ByteLinkPinned.verifyBytesPinned_soundness_v6_569_of_simulation`
 (`Proofs/CertiFriProofs/P3/ByteLinkPinned.lean`), the multi-shard headline as
 far as it is proved. For a key `vkBytes` that decodes (`decodeKey`) to `key`
 with pinned system `sys` (`key.toPinnedSystem`) and a profile `P`, under the
-hypotheses below: there is a computation `verifyM` of the byte-level check, and
-for every byte-level adversary with at most `Q` queries with
-`6 · N' ≤ 2^128` and every output map to (claims, proof) bytes,
+hypotheses below: there is a computation `verifyM` of the byte-level check with
+at most `N = pinnedBatchQueries q S_max = 2304 + S_max · (50721 + 6985 q)`
+queries (`q = sys.fri.numQueries`), and for every byte-level adversary with at
+most `Q` queries with `6 · N' ≤ 2^128` and every output map to (claims, proof)
+bytes,
 
     Pr[ ∃ G agreeing with the final log, P.verifyBytesPinnedOf G vk claims proof
         ∧ ∀ ideal log l and oracle f,
             BatchViolatesPinnedJ s₀ starkModel sys (569/1024) l f (decoded batch) ]
-      ≤ N' / 2^128 + ε Q,      N' = Q' Q + S_max · shardQueriesPinnedSponge.
+      ≤ N' / 2^128 + (Q + N)(Q + N - 1) / 2^256 + M (M + 1) / 2^257,
+    M = c · (Q + N),   N' = M + S_max · shardQueriesPinnedSponge.
+
+`verifyBytesPinned_soundness_v6_569` is the same statement from the link
+`ByteLinkObligationPinned` with any `Q'` and `ε`; the version above is it with
+the link proved from `pinnedQueryCount` and `PinnedTranscriptSimulation`
+(`byteLinkObligationPinned_of_simulation`).
 
 `P.verifyBytesPinnedOf keyedDigest = P.verifyBytesPinned`
 (`Profile.verifyBytesPinnedOf_keyedDigest`): the executable verifier is the one
@@ -741,8 +798,7 @@ Hypotheses, classified:
 | `z₀` off the trace domains and the committed cosets of the shard | enforced on every proof (`pinningPointOk`, inside the pinned verifier) |
 | `6 · N' ≤ 2^128` | model assumption: query bound of the adversary |
 | `32 ≤ fslots`, `numQueries + 1 ≤ slots`, `commitPowBits, queryPowBits ≤ width`, `32 ≤ width` | parameters of the ideal oracle's answer types only; always satisfiable |
-| `0 ≤ ε Q` | property of the obligation's loss |
-| `ByteLinkObligationPinned P key sys s₀ fslots slots width N Q' ε (569/1024)` | **unproved obligation**: the transcript hybrid (G6, hop 3) and the Merkle relabelling (hop 2), against the ideal model with folding rows hashed as base coordinates (hop 1, proved) |
+| `PinnedTranscriptSimulation P key sys s₀ fslots slots width c` | **unproved**: a transcript simulator for the pinned byte-level check, at most `c` field queries per byte query: uniform answers on fresh queries, and soundness on logs with no `TranscriptBad` / `SpongeBad s₀` entry (G6 architecture). The probability, the losses and the query count `N` are proved; the simulator (parsing, chunking, challenge coupling, and the Merkle relabelling inside it) is not. The ideal model hashes folding rows as base coordinates (hop 1, proved) |
 
 The ideal-model theorem behind it is
 `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked`.
@@ -924,8 +980,9 @@ Merkle model of the opening protocol, and hiding counterparts of the
 deterministic shard lemmas. Lookup balance and more than one active circuit
 are also open, so `verifyBytes` still rejects zero-knowledge profiles.
 
-**G6, byte link.** The link is stated for both verifiers and its
-deterministic parts are proved; the reduction itself is not.
+**G6, byte link.** The link is stated for both verifiers. Its
+deterministic parts, the probability and the loss accounting are proved; the
+transcript simulator is not (item 7).
 
 1. **Leaf queries.** Done. The ideal hasher of the folding rounds hashes the
    base coordinates of a row (`friHasher`), as the code does; the compiled
@@ -949,7 +1006,7 @@ deterministic parts are proved; the reduction itself is not.
    `N(N-1)/2^257`. The kinds of the STARK and FRI messages are functions of
    the key and of sizes in the proof (`batchFirstMessage_kinds`, ...); the
    batch preamble is self-delimiting except for the activation bitmaps. Not
-   proved: the hybrid that turns these into the reduction.
+   proved: the transcript simulator these feed (item 7).
 3. **Query count.** Proved (`P3/ByteQueries.lean`): the byte verifiers of
    batches of at most `S` shards, binary and multi-arity, are computed with
    at most `byteBatchQueries q S = 2·768 + S·(50721 + 6985 q)` queries,
@@ -973,6 +1030,18 @@ deterministic parts are proved; the reduction itself is not.
    `verifyBytes` with the byte verifier at keyed BLAKE3, and
    `verifyBytes_soundness_of_link` is the random-oracle statement for it;
    nothing is proved about BLAKE3.
+7. **Hybrid.** Proved from a transcript simulator (`P3/ByteLinkHybrid.lean`):
+   stateful simulation with exact distribution
+   (`Theory/Oracle/Simulate.lean`), the byte-log bad event `TranscriptBad` at
+   `(Q + N)(Q + N - 1) / 2^256`, the field-log bad event `SpongeBad s₀` at
+   `M (M + 1) / 2^257`, and the three links
+   `byteLinkObligation_of_simulation`,
+   `byteLinkObligationMultiArity_of_simulation`,
+   `byteLinkObligationPinned_of_simulation`, with `Q' Q = M = c · (Q + N)`.
+   The pinned query count is proved (`pinnedQueryCount`,
+   `N = 2304 + S · (50721 + 6985 q)`). Not proved: the simulators
+   `TranscriptSimulation`, `TranscriptSimulationMultiArity` and
+   `PinnedTranscriptSimulation` ("G6 architecture" says what they need).
 
 Sampling is exact, as claimed.
 

@@ -61,8 +61,10 @@ reduction: a computation of the byte-level verifier with the proved query
 bound, and for every byte-level adversary with at most `Q` queries and every
 property `E` of attempts, a field-level adversary with at most `Q' Q` queries
 whose ideal experiment accepts an attempt with property `E` at least as often,
-up to an additive `ε Q`. They are definitions, not theorems: the reduction
-needs a hybrid over the hash chain of the transcript (`P3/ByteTranscript.lean`).
+up to an additive `ε Q`. They are definitions, not theorems. The hybrid over the
+hash chain of the transcript is proved from a transcript simulator
+(`P3/ByteLinkHybrid.lean`, `byteLinkObligation_of_simulation`,
+`byteLinkObligationMultiArity_of_simulation`); the simulator is not.
 The byte-level soundness statements that follow from them are in
 `P3/ByteLinkSoundness.lean`.
 -/

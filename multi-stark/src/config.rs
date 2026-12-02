@@ -52,11 +52,18 @@ pub type AcceleratedLookupCommitment<SC> =
 /// One streaming stage-1 trace evaluation item: `(domain, trace_source, retain_1x_for_lookups)`.
 pub type MainTraceEvaluation<SC> = (Domain<SC>, crate::witness::TraceSource<Val<SC>>, bool);
 
+/// Result of attempting to commit stage-1 traces while reusing a retained
+/// Merkle tree: either the commitment and prover data, or the untouched
+/// evaluations returned for fallback commitment.
+pub type MainCommitResult<SC> = Result<(Com<SC>, PcsData<SC>), Vec<MainTraceEvaluation<SC>>>;
+
 /// Opaque backend-owned compact representation of a shard's stage-1 Merkle
 /// tree (e.g. truncated upper layers in host RAM) retained across a batch
 /// barrier under [`crate::batch::Retention::Regenerate`] so round two can
 /// rebuild stage-1 LDEs without re-hashing the Merkle tree.
-pub struct RetainedStage1Tree(Box<dyn core::any::Any + Send>);
+pub struct RetainedStage1Tree(
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))] Box<dyn core::any::Any + Send>,
+);
 
 impl RetainedStage1Tree {
     #[cfg(feature = "cuda")]
@@ -426,7 +433,7 @@ pub trait ProofConfig {
         &self,
         evaluations: Vec<MainTraceEvaluation<Self>>,
         _retained_tree: RetainedStage1Tree,
-    ) -> Result<(Com<Self>, PcsData<Self>), Vec<MainTraceEvaluation<Self>>>
+    ) -> MainCommitResult<Self>
     where
         Self: Sized,
     {

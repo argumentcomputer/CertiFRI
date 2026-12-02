@@ -2659,10 +2659,7 @@ impl ProofConfig for GoldilocksBlake3Config {
         &self,
         evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
         retained_tree: crate::config::RetainedStage1Tree,
-    ) -> Result<
-        (crate::config::Com<Self>, crate::config::PcsData<Self>),
-        Vec<crate::config::MainTraceEvaluation<Self>>,
-    > {
+    ) -> crate::config::MainCommitResult<Self> {
         if self.spill_dir().is_some() {
             return Err(evaluations);
         }
@@ -4066,10 +4063,7 @@ where
         &self,
         evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
         retained_tree: crate::config::RetainedStage1Tree,
-    ) -> Result<
-        (crate::config::Com<Self>, crate::config::PcsData<Self>),
-        Vec<crate::config::MainTraceEvaluation<Self>>,
-    > {
+    ) -> crate::config::MainCommitResult<Self> {
         if self.spill_dir().is_some() {
             return Err(evaluations);
         }

@@ -206,7 +206,12 @@ third extension point `z₀`, raising the column count to `3d + |xs ∪ g·xs| �
 The files below were written while builds were paused and have not been
 compiled (commits marked "Not yet compiled").
 
-1. **Circuits of different heights** (every Aiur zero-knowledge proof commits
+1. **Circuits of different heights** (`Exec/Zk/HidingHvzkHeights.lean`,
+   `hiding_hvzk_heights`, built: n circuits on several trace heights with the
+   mask on its own height, each circuit blinded and opened at its own height and
+   query points, FRI view an arbitrary function of the top polynomial and the
+   roll-in polynomials, under the roll-in simulation property `RollSim`, being
+   discharged in `Theory/Zk/MultiRollIn.lean`) (every Aiur zero-knowledge proof commits
    circuits of several heights, `ZkBackend::prove`). `Theory/Zk/FoldLift.lean`
    models multi-arity folding (`foldPoly`, `foldIter`) with a roll-in
    (`rollLayer`, `rollInView`: the queried values of every layer and the final

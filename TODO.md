@@ -331,8 +331,7 @@ The rest of this section can be proved.
 - [x] **Proof-of-work as a search** (`P3/PowSearch.lean`, unbuilt): `grindList`
   returns a passing witness whenever a candidate passes; against the oracle no
   candidate among `W` fresh distinct queries passes with probability at most
-  `(1 - 2^-b)^W`. Remaining: thread `grindList` into the honest prover in place of
-  the `grind` argument.
+  `(1 - 2^-b)^W`. Threaded into the honest run in `P3/CompleteEndPow.lean`.
 - [ ] **Upstream report to Plonky3**: `degree_multiple` gives `IsTransition`
   degree zero and `get_max_constraint_degree_extension` sizes the quotient from
   it; a constraint `IsTransition² · x · y` has no accepted honest proof. Text
@@ -344,20 +343,21 @@ The rest of this section can be proved.
   `ChallengesGood` (pinned and unpinned); at most `6144 (3 + 2S)` queries;
   transcript collisions bounded by `Σ_{i<Q} (i+1)/2^256` (`badQFraction`);
   `verifyBytesPinned_complete_prob`, `verifyBytes_complete_prob`.
-- [ ] **The ideal bound of the honest run** (`HonestRunIdealBound`): without a
-  transcript collision, the run returns `false` with probability at most the
-  ideal fraction plus `3 (3 + 2S) · rejectProb 256`. Needs the readers' uniform
-  bound (`ExecFreshBound` for `sampleExt3C`: a fresh hash gives four uniform
-  words, `DigestWords.digestWords`), freshness kept along a run
-  (`ExecKeepsFresh`) and across the forked shard states (distinct positions,
-  `observeNat_shard_injective` under `bw.shards.size ≤ Goldilocks.order`), and a
-  union bound over the `3 + 2S` samples.
-- [ ] **Proof-of-work search in the final theorem**: the completeness theorems
-  take `hgrind : ∀ s bits, checkWitness s bits (grind s bits)`, which no search
-  meets at every state. Replacing it by `grindList` needs the opening proof's
-  completeness (`Exec/HonestTensor.lean`, `Exec/Stark/PcsHonest.lean`) to assume
-  the check only at the states where the honest prover grinds, and those grinds
-  written into `honestRunC`, with `prob_searchM_false_le` for each.
+- [x] **The ideal bound of the honest run** (`HonestRunIdealBound`): without a
+  transcript collision, the run returns `false` with probability at most
+  `idealPinned` / `idealUnpinned` (`honestRunC_ideal`, `honestRunUC_ideal`,
+  `P3/HonestRunIdeal.lean`).
+- [x] **Proof-of-work search in the final theorem**: the honest run searches
+  `candsOf W` with `grindList` (`P3/CompleteEndPow.lean`, cost `powCost`), and
+  the final theorems `verifyBytesPinned_complete_final`,
+  `verifyBytes_complete_final` (`P3/CompleteFinal.lean`) have no hypothesis on
+  the honest bytes or the search: every hypothesis is the decoded key, a
+  runnable check, `ZerosHold`/`Balanced`, the key's commitment to `T`, or
+  `1 ≤ W ≤ p`. Profile instances in `P3/CompleteFinalProfiles.lean` (binary
+  pinned `v6`, `EP1` balanced and ultra-compact one shard) and
+  `P3/CompleteFinalFast.lean`; checks guarded on fixtures in
+  `Audit128/CompleteFinalFixtures.lean`; table in the design note, "The final
+  theorems".
 
 ## 5. Fields
 

@@ -1388,6 +1388,71 @@ stay equal to `Key.check`. For decoded keys completeness no longer needs the
 check as a hypothesis (`verifyBytesPinnedOf_complete_checked`,
 `P3/KeyQuotientFits.lean`).
 
+### The final theorems
+
+`verifyBytesPinned_complete_final` and `verifyBytes_complete_final`
+(`Proofs/CertiFriProofs/P3/CompleteFinal.lean`) are the end-to-end statements
+with the proof of work searched for and every hypothesis runnable or
+definitional. The honest prover searches the candidates `0, 1, …, W − 1`
+(`candsOf W`, `PowSearch.grindList`, default `0`). For every Merkle oracle `GM`
+under which the key commits to the fixed traces, the honest run
+`c = honestRunPowC sys T key bw P (candsOf W) GM` (`honestRunPowUC` without
+pinning) over the transcript oracle makes at most
+`runQueries S + powQueries sys bw W P.multiArity` queries, and
+
+    prob (fun b _ => b = false) c [] ≤ ε
+    ∀ GT, c.run GT = true →
+      P.verifyBytesPinnedOf (mix GM GT) vkBytes (encodeClaims (witnessClaims bw))
+        (encodeMessages bw.messages) (encodeBatchPinned (honestBytesBatch … grind)) = true
+
+with `ε = idealPinned sys T bw + powCost sys bw W P.multiArity +
+collisionBound (runQueries S + powQueries sys bw W P.multiArity)`. Without
+pinning it is `P.verifyBytesOf … (encodeBatch (honestBytesBatchU …))` with
+`ε = idealUnpinned + powCostU + collisionBound (runQueries S + powQueriesU)`.
+`powCost` sums `friCost W` over the shards: `3 · rejectProb 256` per extension
+sample of the opening prover, and `powFail W b = (1 − 2^−b)^W` per search at
+difficulty `b ≠ 0`.
+
+At the production profiles (`P3/CompleteFinalProfiles.lean`, `P3/CompleteFinalFast.lean`),
+the profile's constants are evaluated and, with no commit proof of work, the
+cost of the searches is the query search's:
+
+| Theorem | Profile | ε |
+|---|---|---|
+| `verifyBytesPinned_complete_final_v6` | `v6PinnedProfile B r`: `FriParams.v6Binary` `(lb 2, 128 q, commit pow 0, pow 20)`, binary, pinned | `idealPinned + Σ_h (friSamples_h · 3 rejE + powFail W 20) + collisionBound (runQueries S + powQueries)` |
+| `verifyBytes_complete_final_ep1Balanced` | `ep1BalancedProfile B r`: `oneShard`, `compact400KBBalanced`, 8-ary | `idealUnpinned + (friSamples_0 · 3 rejE + powFail W 28) + collisionBound (runQueries 1 + powQueriesU)` |
+| `verifyBytes_complete_final_ep1UltraZk` | `ep1UltraZkProfile B r`: `oneShard`, `ultraCompact400KBZk`, 8-ary, non-hiding | same with `powFail W 30` |
+| `verifyBytes_complete_final_ep1Fast` | `ep1FastProfile B r`: `oneShard`, `compact400KBFast`, 8-ary | same with `powFail W 24` |
+
+The one-shard theorems also conclude `bw.shards.size = 1`; all four have the
+statement checks on (`statementOk` is the hypothesis on the statement).
+
+**Every hypothesis.** "Guarded" means `#guard`ed with the theorem's own
+definition in `Proofs/CertiFriProofs/Audit128/CompleteFinalFixtures.lean` on
+the fixtures `pinned_three_shard` (binary pinned), `ep1_ultra_one_shard`
+(`ultraCompact400KBZk`) and `ep1_balanced` (one circuit, one shard). The
+witness checks are evaluated on a witness with the shape (activation bitmaps,
+log heights, claims, messages) of the fixture's proof, which is all they read.
+
+| Hypothesis | Status |
+|---|---|
+| `decodeKey vkBytes = some key`, `key.toPinnedSystem / toSystem = some sys` | verifier-enforced (the verifier's own first steps) |
+| `decide (sys.fri = P.fri)` | runnable; guarded on all three (fails on `ep1_balanced`, whose key has `logFinalPolyLen 0`, not `compact400KBBalanced`'s `8`; no fixture is at `compact400KBBalanced` or `compact400KBFast`) |
+| `P.zk = false`, `P.stage1Pinning`, `P.multiArity` | `rfl` at the production profiles; guarded |
+| `Admissible.fixedOk`, `rankOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` | runnable key checks; guarded on all three |
+| `maxLogDegree ≤ twoAdicity`, `quotientFitsOk` per active circuit | discharged from the decoded key (`Key.check`) |
+| `fixedTraceOk sys T` | runnable; guarded on all three |
+| `bw.shards.size != 0`, `allShardsOk`, `allPcsShapeOk(U)`, `shardCountOk`, `messagesWireOkB` | runnable witness checks; guarded |
+| `witnessPinnedPreambleChecks` / `witnessPreambleChecks` | runnable (the profile's preamble checks on the witness); guarded |
+| `statementAdmitted` / `statementOk` on `witnessClaims bw`, `bw.messages` | runnable; guarded |
+| `honestWireOk sys bw`, `claimsWireOkB (witnessClaims bw)` | runnable; guarded |
+| `ZerosHold` on every shard, `Balanced (honestBatchItems …)` | the definition of a satisfying witness |
+| `sys.preprocessedCommit` is the Merkle root of `fixedMatsF T` under `GM` | key generation (keygen-enforced) |
+| `1 ≤ W ≤ p` | parameter of the prover's search; `1 ≤ W` makes the search return `0` at difficulty zero (`grindList_zero`), as the canonical witnesses require |
+
+Axioms: `Audit128/CompleteFinal.lean` pins `[propext, Classical.choice,
+Quot.sound]` for each theorem above.
+
 ### Upstream report: the transition selector's degree
 
 For filing with Plonky3 (and multi-stark).

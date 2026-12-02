@@ -1115,6 +1115,13 @@ queries, bound `(Qs + shardQ) · εmax + 3 (Q + shardQ + fixedRootQueries)² /
   statement `OneShardStatementHolds` (`statementWitness_of_fieldWitness`), so
   the soundness event of `soundness_tensorFixed_sq` is contained in the
   knowledge event.
+* Field statement of one shard (`OneShardStatementHoldsField`, no key
+  check, the form that applies to real keys whose channel check fails):
+  `knowledge_tensorFixed_fieldWitness_unique_sq`,
+  `knowledge_tensorFixedMulti_fieldWitness_unique_sq`
+  (`Exec/Stark/ExtractOneShardField.lean`) and the instances
+  `knowledge_tensorFixedField_v6_569_unique_sq`,
+  `knowledge_tensorFixedMultiField_{compact400KBBalanced,ultraCompact400KBZk}_unique_sq`.
 * Variable arity: `knowledge_tensorFixedMulti_*`
   (`Exec/Stark/ExtractOneShardMulti.lean`).
 * Instances over `GoldilocksExt3`: `knowledge_tensorFixed_v6_569_*`

@@ -537,6 +537,53 @@ def encKey (k : Key) : List UInt8 :=
     ++ encU16 k.circuits.size ++ encMany encKeyCircuit k.circuits
     ++ encKeyCommit k.preprocessedCommit ++ encMany encPrepIndex k.preprocessedIndices
 
+/-! ### Wire widths
+
+Whether a key fits the wire format, field by field: every value fits the width the encoder
+writes it in, so that the decoder reads the encoding back. -/
+
+/-- Operands and columns of a node fit a `u16`, a public value index a byte. -/
+def nodeWireOk : Node Goldilocks → Bool
+  | .var c => decide (c.index < 65536)
+  | .pub i => decide (i < 256)
+  | .add a b | .sub a b | .mul a b => decide (a < 65536) && decide (b < 65536)
+  | .neg a => decide (a < 65536)
+  | .const _ | .isFirstRow | .isLastRow | .isTransition => true
+
+/-- The node ids of a lookup and its argument count fit a `u16`. -/
+def lookupWireOk (l : Lookup) : Bool :=
+  decide (l.multiplicity < 65536) && decide (l.args.size < 65536) && l.args.all (· < 65536)
+
+/-- Every field of a circuit record fits its width, and so do the nodes, the roots, the lookups
+and their counts. -/
+def KeyCircuit.wireOk (c : KeyCircuit) : Bool :=
+  decide (c.mainWidth < 65536) && decide (c.preprocessedWidth < 65536)
+    && decide (c.preprocessedHeight < 4294967296) && decide (c.maxConstraintDegree < 65536)
+    && decide (c.lookupGroupSize < 256) && decide (c.lookupPrefixLen < 65536)
+    && decide (c.graph.nodes.size < 65536) && c.graph.nodes.all nodeWireOk
+    && decide (c.graph.zeros.size < 65536) && c.graph.zeros.all (· < 65536)
+    && decide (c.graph.lookups.size < 65536) && c.graph.lookups.all lookupWireOk
+
+/-- The numeric parameters of a key fit a `u16` each. -/
+def KeyParams.wireOk (p : KeyParams) : Bool :=
+  decide (p.logBlowup < 65536) && decide (p.capHeight < 65536)
+    && decide (p.logFinalPolyLen < 65536) && decide (p.maxLogArity < 65536)
+    && decide (p.numQueries < 65536) && decide (p.commitPowBits < 65536)
+    && decide (p.queryPowBits < 65536)
+
+/-- A key fits the wire format: the parameters, the circuit count and every circuit record fit
+their widths, the commitment has fewer than `2 ^ 16` roots, there is one preprocessed index per
+circuit, and no index is the sentinel `0xFFFF`. -/
+def Key.wireOk (k : Key) : Bool :=
+  k.params.wireOk && decide (k.circuits.size < 65536) && k.circuits.all KeyCircuit.wireOk
+    && (match k.preprocessedCommit with
+        | none => true
+        | some cap => decide (cap.size < 65536))
+    && decide (k.preprocessedIndices.size = k.circuits.size)
+    && k.preprocessedIndices.all fun
+        | none => true
+        | some i => decide (i < 65535)
+
 /-! ### The checks of a key -/
 
 /-- The largest lookup group size (`MAX_LOOKUP_GROUP`). -/

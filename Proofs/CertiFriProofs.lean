@@ -234,3 +234,5 @@ import CertiFriProofs.P3.GoldilocksExt3PinnedFixed
 import CertiFriProofs.P3.PinnedWalkFamily
 import CertiFriProofs.P3.ByteLinkPinnedFixed
 import CertiFriProofs.P3.VerifyBytesPinnedKeyed
+import CertiFriProofs.P3.VerifyBytesPinnedKeyedChecked
+import CertiFriProofs.Audit128.StatementBound

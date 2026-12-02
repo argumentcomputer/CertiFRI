@@ -411,4 +411,37 @@ theorem decodeKey_encodeKey (k : Key) (hw : k.WireOk) (hc : k.check = true) :
     decodeKey (encodeKey k) = some k := by
   simp only [decodeKey, encodeKey, run_mk (key_inverts k hw []), hc, ↓reduceIte]
 
+/-! ## The executable check of the wire widths -/
+
+theorem nodeWireOk_spec {n : Node Goldilocks} (h : nodeWireOk n = true) : NodeWireOk n := by
+  cases n <;> simp_all [nodeWireOk, NodeWireOk]
+
+theorem lookupWireOk_spec {l : Lookup} (h : lookupWireOk l = true) : LookupWireOk l := by
+  simp only [lookupWireOk, Bool.and_eq_true, decide_eq_true_eq,
+    Array.all_eq_true_iff_forall_mem, and_assoc] at h
+  exact h
+
+theorem KeyCircuit.wireOk_spec {c : KeyCircuit} (h : c.wireOk = true) : c.WireOk := by
+  simp only [KeyCircuit.wireOk, Bool.and_eq_true, decide_eq_true_eq,
+    Array.all_eq_true_iff_forall_mem, and_assoc] at h
+  obtain ⟨h₁, h₂, h₃, h₄, h₅, h₆, h₇, h₈, h₉, h₁₀, h₁₁, h₁₂⟩ := h
+  exact ⟨h₁, h₂, h₃, h₄, h₅, h₆, h₇, fun n hn => nodeWireOk_spec (h₈ n hn), h₉, h₁₀, h₁₁,
+    fun l hl => lookupWireOk_spec (h₁₂ l hl)⟩
+
+theorem KeyParams.wireOk_spec {p : KeyParams} (h : p.wireOk = true) : p.WireOk := by
+  simp only [KeyParams.wireOk, Bool.and_eq_true, decide_eq_true_eq, and_assoc] at h
+  obtain ⟨h₁, h₂, h₃, h₄, h₅, h₆, h₇⟩ := h
+  exact ⟨h₁, h₂, h₃, h₄, h₅, h₆, h₇⟩
+
+/-- **The executable check of the wire widths implies `Key.WireOk`.** -/
+theorem Key.wireOk_spec {k : Key} (h : k.wireOk = true) : k.WireOk := by
+  simp only [Key.wireOk, Bool.and_eq_true, decide_eq_true_eq,
+    Array.all_eq_true_iff_forall_mem, and_assoc] at h
+  obtain ⟨hp, hs, hc, hcap, hn, hi⟩ := h
+  refine ⟨KeyParams.wireOk_spec hp, hs, fun c hc' => KeyCircuit.wireOk_spec (hc c hc'), ?_, hn,
+    fun i hmem => by simpa using hi _ hmem⟩
+  intro cap hcap'
+  rw [hcap'] at hcap
+  simpa using hcap
+
 end CertiFri.P3.Wire

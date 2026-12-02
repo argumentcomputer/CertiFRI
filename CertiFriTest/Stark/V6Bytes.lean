@@ -442,6 +442,10 @@ def acceptedPinnedChanges (fri : FriParams) (f : Fixture) : List String :=
 #guard acceptedPinnedChanges multiCircuitFri pinnedThreeShard == []
 #guard acceptedPinnedChanges eightAryFri pinnedThreeShard8ary == []
 
+-- The decoded keys fit the wire format.
+#guard (decodeKey groupedPrep.system).map Key.wireOk == some true
+#guard (decodeKey pinnedThreeShard.system).map Key.wireOk == some true
+
 -- The shard proofs must open the stage-1 columns at `z₀`.
 #guard !acceptsAny (profileOf multiCircuitFri pinnedThreeShard true)
   { pinnedThreeShard with proof := noZ0Opening }

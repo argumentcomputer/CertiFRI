@@ -231,3 +231,6 @@ import CertiFriProofs.P3.ByteLinkPinnedSq
 import CertiFriProofs.P3.VerifyBytesPinnedSoundSq
 import CertiFriProofs.Exec.Stark.SoundnessPinnedFixed
 import CertiFriProofs.P3.GoldilocksExt3PinnedFixed
+import CertiFriProofs.P3.PinnedWalkFamily
+import CertiFriProofs.P3.ByteLinkPinnedFixed
+import CertiFriProofs.P3.VerifyBytesPinnedKeyed

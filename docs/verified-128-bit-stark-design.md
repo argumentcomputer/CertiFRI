@@ -1032,6 +1032,17 @@ downstream systems (IxVM, 247 circuits; the recursive verifier, 67; aggregation,
 with the quotient-fit check included.
 
 
+**Without pinning, and with variable-arity folding.** The same statement holds
+for the unpinned batch verifier (`verifyBatchTensor`,
+`verifyBatchTensorMultiArity`) and `Profile.verifyBytes`
+(`verifyBytesOf_complete`, `verifyBytes_complete`, `verifyBytesOf_complete_except`
+in `P3/VerifyBytesComplete.lean`; `verifyBytesOf_complete_checked` for decoded
+keys), with ζ the only point and no `z₀` term in the bound. Both byte-level
+theorems cover profiles that fold with variable arity, e.g. the Endpoint-1
+parameters `compact400KBBalanced` (`verifyBytesOf_complete_compact400KBBalanced`,
+`verifyBytesPinnedOf_complete_compact400KBBalanced`). A hiding profile is
+rejected by both verifiers, so it has no completeness theorem.
+
 **Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
 challenge tuple of the honest run is bad with probability at most the bound.
 The ideal-challenge bound is proved; the transfer needs the honest prover as an

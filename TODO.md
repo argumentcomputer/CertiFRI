@@ -244,6 +244,8 @@ The rest of this section can be proved.
   and whose messages balance; failure events are a vanishing lookup denominator
   and bad `z₀`/`ζ` points (`Exec/Stark/CompletenessProb.lean`, density bound over
   ideal challenges). See the design note, section "Completeness".
+- [x] **Completeness of the unpinned verifier** (`P3/VerifyBytesComplete.lean`) and of
+  variable-arity profiles (Endpoint 1, `compact400KBBalanced`).
 - [x] **Completeness of the opening proof** for tensor batching, binary and
   variable-arity folding (`Exec/HonestTensor.lean`) and Plonky3's pruned Merkle
   proofs (`P3/PrunedComplete.lean`), conditional on the proof-of-work search

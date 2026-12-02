@@ -1021,6 +1021,115 @@ classified by the runnable `CertiFri/Stark/LookupChannels.lean`
   height. Nothing compares the count with a table multiplicity: a table proves
   "this tuple is in the table", not how often it is used.
 
+### Lookup balance for every key: the field statements
+
+The integer theorems above need `balanceKeyOk` (every lookup on a constant tag,
+one arity per tag) and `statementOk`. Evaluated on the keys of the downstream
+zkVM (Aiur: the 247-circuit IxVM key, the recursive verifier key, the
+aggregation key) `admissible`, `pinningOk`, `mainWidthOk`, `wireOk` and the
+weight bound hold, but `balanceKeyOk` fails: the call tag `1` is used at 20–30
+arities and the memory tag `2` at 12–20, and 415–1638 lookups of grouped
+circuits have a first argument that is a column expression
+(`Σ selector_i · tag_i`). The integer theorems apply to none of them.
+
+**Field statements.** `BatchStatementHoldsField` and
+`BatchStatementHoldsFieldPlain` (`Exec/Stark/StatementField.lean`) keep every
+conjunct of `BatchStatementHolds` / `BatchStatementHoldsPlain` except the
+integer one, and state balance as the verifier proves it: the lookup messages
+of the stage-1 projections of the witness, with the claims of every shard and
+the messages of the batch, are `Balanced` in the field (one balance across all
+shards, by fingerprint polynomial). The witness also carries the sender bound:
+if the batch messages have multiplicity `±1`, the bounded lookups, claims and
+messages have an integer lift within `balanceWeight B sys`. The byte-level
+theorems `verifyBytesPinned_soundness_v6_569_keyed{,_checked,_plain}_field`
+(`P3/VerifyBytesPinnedKeyedField.lean`) and
+`verifyBytesPinned_soundness_v6_569_noFixed{,_plain}_field`
+(`P3/VerifyBytesPinnedNoFixedField.lean`) have the hypotheses of the integer
+theorems without `balanceKeyOk` and without `P.statementChecks`, the same
+bounds, and these conclusions. `BatchStatementHoldsField.toInt` derives
+`BatchStatementHolds` from the field statement under the two checks, so the
+field theorems are at least as strong wherever both apply.
+
+**Counting for a consumer with count bounds.** `FieldWitness.tableBalanceFp`:
+with the weight check `balanceKeyOk' p B sys`
+(`shards · claims + lookupRows · keyWeight + messages < p`,
+`CertiFri/Stark/BalanceField.lean`; it holds on the three real keys, with the
+row budgets of `KeyChecks`) and `messagesUnitOk` of the batch messages, for
+every fingerprint polynomial the integer net count of the senders cancels
+against the field sum of the multiplicities of the table receivers with that
+fingerprint, and every fingerprint sent with a nonzero net count is received
+(`TableBalanceBy hornerPoly`). A fingerprint polynomial `Σ m_i X^i` identifies
+a message up to trailing zeros: `hornerPoly m = hornerPoly m'` iff
+`trimZeros m = trimZeros m'` (`Exec/Stark/TrailingZeros.lean`).
+`FieldWitness.intBalancedTrim` restates it as integer balance of the trimmed
+messages: table balance by `trimZeros`, and integers for the receivers with
+which the multisets of trimmed messages sent and received are equal.
+
+**Trailing zeros are used by the real keys.** In a grouped circuit a lookup
+`(Σ s_i·t_i, Σ s_i·f_i, Σ s_i·a_{i,1}, …)` of arity `n` (up to 163), with one
+selector `s_i` on, sends the message of branch `i` followed by zeros: the
+message of a function of arity `n_i < n` padded to `n`. The callee receives it
+at arity `n_i`. Sender and receiver match only up to trailing zeros. Examples
+from the verifier key (circuit/lookup, `scripts/KeyBalanceChecks.lean`):
+`C2/L1`, arity 163, selector `m246`, branch `(2, 10, …)` with at most 13
+nonzero arguments, against the memory lookups `(2, 10, …)` of arity 13 (`C0/L48`);
+`C2/L1` branch `(1, 45, …)` against the call `(1, 45, …)` of arity 37
+(`C0/L27`). The analysis finds 160 such (circuit, prefix, padded arity, short
+arity) combinations in the verifier key, 282 in the aggregation key and 1237
+in the IxVM key. Integer balance of exact messages is therefore false for
+honest proofs of these keys; integer balance up to trailing zeros is what holds
+and what is proved.
+
+**Channels by constant prefix.** Among the lookups whose first two arguments
+are constants, the prefix `(tag, index)` fixes the arity on all three keys
+(`prefixChansOk 2`, `CertiFri/Stark/PrefixChannels.lean`; 99, 108 and 304
+prefix channels); no two such lookups with the same prefix have different
+arities, so there is no trailing-zero pair between constant-prefix lookups.
+On such a channel of arity `n`, a message of length `n` is its trimmed form
+padded with zeros (`trimZeros_append_replicate`,
+`eq_of_trimZeros_eq_of_length_eq`, `Exec/Stark/PrefixChannels.lean`): the
+trimmed count is the count of the messages of the channel, with the padded
+messages of the grouped lookups counted on the channel they trim to. The
+grouped lookups are dynamic (no constant prefix) and get the trimmed
+conclusion only. Exact-length balance is certified per lookup by
+`statementExactOk`/`exactLookupOk` (`CertiFri/Stark/StatementExact.lean`): a
+lookup is exact when its signature (the constants among its arguments, and its
+arity) is separated from every signature of another arity, by a differing
+constant or a nonzero constant past the shorter arity; it generalises
+`systemArityOk`. On the three real keys no lookup is exact: every
+constant-prefix signature meets a dynamic signature of another arity with no
+separating constant (verifier key: `C0/L0`, `(1, 0, …)` of arity 18, against
+an arity-3 lookup with no constant argument), which is the padding above. On
+multi-stark's test keys it is strictly more general than `balanceKeyOk`:
+`mixed_memory` fails `balanceKeyOk` (tags at several arities) and passes
+`exactKeyOk` (all 53 lookups exact); `grouped` fails both, with 9 of its 19
+lookups exact; `pinned_three_shard` passes both.
+`FieldWitness.tableBalanceExact` (exact table balance by message from
+`statementExactOk`, `balanceKeyOk'` and `messagesUnitOk`) and
+`FieldWitness.exactLookup` (per exact lookup) are in
+`Exec/Stark/StatementFieldExact.lean`.
+
+Evaluation (`scripts/KeyBalanceChecks.lean`, bounds `2^16` shards, `2^17`
+messages, row budgets from a `3 p^3 / 2^130` round budget):
+
+| Key | circuits / lookups | admissible, pinningOk, mainWidthOk, wireOk | `balanceKeyOk` (`systemArityOk`, `chansOk`) | `balanceKeyOk'` (`keyWeight`) | `prefixChansOk 1` / `2` (dynamic) | `exactKeyOk` (exact lookups) | padding matches |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| verifier (`c71394`) | 67 / 1238 | all true | false (false, false) | true (15) | false / true (415) | false (0) | 160 |
+| aggregation (`bfb46e`) | 74 / 1353 | all true | false (false, false) | true (42) | false / true (548) | false (0) | 282 |
+| IxVM (`6cf1a6`) | 247 / 3642 | all true | false (false, false) | true (18) | false / true (1638) | false (0) | 1237 |
+| `pinned_three_shard` | 4 / 17 | all true | true | true (1) | true / true (0) | true (17) | 0 |
+| `grouped` | 3 / 19 | all true | false | true (3) | false / true (3) | false (9) | 2 |
+| `mixed_memory` | 5 / 53 | all true | false | true (1) | false / true (0) | true (53) | 0 |
+
+| Theorem | Keys | Conclusion on lookups |
+| --- | --- | --- |
+| `…_keyed_checked`, `…_noFixed` (and `_plain`) | `balanceKeyOk`, with `statementChecks`; fixture only, no real Aiur key | integer multiset balance of exact messages; per channel `(tag, arity)`: exact counts on sender-only channels, membership on table channels (`LookupMeaning`) |
+| `…_keyed_checked_field`, `…_noFixed_field` (and `_plain_field`) | every admissible key (no channel check) | `Balanced` in the field over the extracted witness, claims and messages included, plus the sender bound |
+| + `FieldWitness.tableBalanceFp` | `balanceKeyOk'` and `messagesUnitOk`: all three real keys | per fingerprint polynomial: integer sender count = − field sum of receiver multiplicities; nonzero counts are received |
+| + `FieldWitness.intBalancedTrim` | same | integer multiset balance of messages up to trailing zeros (`trimZeros`) |
+| + `trimZeros_injOn_length`, `prefixChansOk 2` | same; `prefixChansOk 2` holds on all three | on a prefix channel `(tag, index)` of arity `n`: messages of length `n` counted exactly; padded messages of dynamic lookups count on the channel they trim to |
+| + `statementExactOk`, `FieldWitness.tableBalanceExact` / `exactLookup` | keys and statements passing it (`pinned_three_shard`, `mixed_memory`; no lookup of the real keys) | exact-message table balance (`TableBalanceBy id`), per exact lookup or for the whole batch |
+
 ### The key generator
 
 The theorem's key commitment is `Merkle.root (baseHasherOf .v6Batch G)

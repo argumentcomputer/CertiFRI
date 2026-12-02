@@ -1,6 +1,7 @@
 import CertiFriTest.Stark.StatementHypotheses
 import CertiFri.Stark.BalanceField
 import CertiFri.Stark.PrefixChannels
+import CertiFri.Stark.StatementExact
 
 /-!
 # The hypotheses of the field-balance soundness theorems on a real batch
@@ -73,6 +74,14 @@ def countHypotheses : List (String × Bool) :=
 #guard Model.prefixChansOk 1 sys
 #guard (Model.prefixChans 1 sys).length == (Model.keyChans sys).length
 #guard Model.dynamicLookups 1 sys == 0
+
+-- The exact-signature checks: every lookup, claim and message of the fixture is separated from
+-- the signatures of other arities, so `FieldWitness.tableBalanceExact` gives exact table balance.
+#guard Model.exactKeyOk sys
+#guard Model.statementExactOk sys claims messages
+-- A message of the same tag and another arity, ending in a zero, is not separated from the key.
+#guard !Model.statementExactOk sys claims
+  (messages.push { multiplicity := g 1, args := Array.push (claims.getD 0 #[]) (g 0) : BatchMessage Goldilocks })
 
 #eval hypotheses ++ countHypotheses
 

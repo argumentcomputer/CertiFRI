@@ -182,6 +182,22 @@ The rest of this section can be proved.
   pulled on channels with no table receiver (`senderOnlyChan`, runnable,
   `CertiFri/Stark/LookupChannels.lean`), and only membership in the rows of the
   tables on the others (design document, "Reading the keyed statement").
+- [x] **Balance for keys that fail the channel check.** Real Aiur keys fail
+  `balanceKeyOk` (one tag at many arities; grouped circuits select the tag by
+  columns). `verifyBytesPinned_soundness_v6_569_{keyed,keyed_checked,keyed_plain,noFixed,noFixed_plain}_field`
+  conclude field balance of the extracted witness with no channel hypothesis;
+  with `balanceKeyOk'` (weight only, holds on the real keys) and
+  `messagesUnitOk`, `FieldWitness.tableBalanceFp` / `intBalancedTrim` give
+  integer balance per fingerprint polynomial, i.e. of messages up to trailing
+  zeros. Table in the design document ("Lookup balance for every key").
+- [ ] **Trailing-zero identification is used by the real keys.** Grouped
+  circuits pad short calls with zeros to the group arity, and the callee
+  receives the short message: exact-length balance is false for honest proofs.
+  Anyone who needs exact messages must rule out, at the circuit level, two
+  semantically different messages on one prefix that differ by trailing zeros
+  (e.g. by the prefix channel's arity, `prefixChansOk 2`, which holds, and the
+  padded branches being the channel message followed by zeros). The selector
+  analysis in `scripts/KeyBalanceChecks.lean` is heuristic, not a proof.
 - [x] **User constraints that read the lookup trace or public values.** The
   keyed statement's constraint conjunct is existential in the lookup
   challenges, so such a zero is not enforced. For keys passing the runnable

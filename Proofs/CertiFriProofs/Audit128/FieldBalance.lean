@@ -2,6 +2,7 @@ import CertiFriProofs.Exec.Stark.StatementFieldTrim
 import CertiFriProofs.Exec.Stark.PrefixChannels
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedField
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField
+import CertiFriProofs.Exec.Stark.StatementFieldExact
 
 /-!
 # Axiom pins for the field-balance theorems
@@ -16,10 +17,13 @@ lookup balance in the field, with no channel check on the key or the statement:
 2. the statements and their relations (`Exec/Stark/StatementField.lean`): the plain statement,
    the integer statement under the channel checks (`toInt`), counting by fingerprint polynomial;
 3. messages up to trailing zeros (`Exec/Stark/TrailingZeros.lean`,
-   `Exec/Stark/StatementFieldTrim.lean`, `Exec/Stark/PrefixChannels.lean`).
+   `Exec/Stark/StatementFieldTrim.lean`, `Exec/Stark/PrefixChannels.lean`);
+4. exact messages for separated signatures (`Exec/Stark/BalanceExact.lean`,
+   `Exec/Stark/StatementFieldExact.lean`).
 
 Every pinned theorem depends on at most `propext`, `Classical.choice` and `Quot.sound`. The
-statements are pinned below by `example`s that restate the hypotheses the theorems need.
+hypotheses of the byte-level theorems and of the counting corollaries are evaluated on the
+`pinned_three_shard` fixture in `CertiFriTest/Stark/FieldBalanceHypotheses.lean`.
 -/
 
 namespace CertiFri.Audit128
@@ -180,5 +184,53 @@ info: 'CertiFri.Stark.Model.eq_of_trimZeros_eq_of_length_eq' depends on axioms: 
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Model.eq_of_trimZeros_eq_of_length_eq
 
+
+/--
+info: 'CertiFri.Stark.Model.eq_of_sigSep' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Stark.Model.eq_of_sigSep
+
+/--
+info: 'CertiFri.Stark.Model.exact_of_tableBalanceFp' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Stark.Model.exact_of_tableBalanceFp
+
+/--
+info: 'CertiFri.Stark.Model.tableBalanceBy_id_of_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Stark.Model.tableBalanceBy_id_of_exact
+
+/--
+info: 'CertiFri.Exec.Stark.matchesSig_batchItemsJT' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.matchesSig_batchItemsJT
+
+/--
+info: 'CertiFri.Exec.Stark.tableBalanceBy_id_batchItemsJT' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.tableBalanceBy_id_batchItemsJT
+
+/--
+info: 'CertiFri.Exec.Stark.exact_lookup_of_tableBalanceFp' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.exact_lookup_of_tableBalanceFp
+
+/--
+info: 'CertiFri.Exec.Stark.FieldWitness.tableBalanceExact' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.FieldWitness.tableBalanceExact
+
+/--
+info: 'CertiFri.Exec.Stark.FieldWitness.exactLookup' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.FieldWitness.exactLookup
 
 end CertiFri.Audit128

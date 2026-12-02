@@ -96,8 +96,8 @@ theorem verifyBytesZk_soundness_v6zk {P : Profile} {vkBytes : ByteArray} {key : 
       have hslots : 56 ≤ sys.fri.numQueries + 1 := by rw [hfri]; decide
       have hI := soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_closed
         P.bounds.toBounds s₀ sys hfri key.hidingParams saltEmbed hfixed hheightOk htwo
-        (UnpinnedWalk.boundsLE_boundsMax sys P.bounds) hNp hC hZ le_rfl hslots le_rfl hcap hadv
-        attempt
+        (UnpinnedWalk.boundsLE_boundsMax sys P.bounds) hNp hC hZ le_rfl hslots (by norm_num) hcap
+        hadv attempt
       rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
         show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hI
       exact hI)
@@ -150,7 +150,7 @@ theorem verifyBytesZk_soundness_v6zk_oneShard {P : Profile} {vkBytes : ByteArray
       have hI := soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed
         P.bounds.toBounds s₀ sys hfri key.hidingParams saltEmbed hplain hfixed hheightOk htwo
         hshards1 (UnpinnedWalk.boundsLE_boundsMax sys P.bounds) hNp hB hG hC hZ le_rfl hslots
-        le_rfl hadv attempt
+        (by norm_num) hadv attempt
       rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
         show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hI
       exact hI)

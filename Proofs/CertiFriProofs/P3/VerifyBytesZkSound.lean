@@ -64,6 +64,22 @@ theorem verifyBatchTensorMultiArityZk_congr {σ : Type} (hp : HidingParams)
   subst hI hF
   rw [eq_of_heq hb]
 
+/-- The hiding batch verifier with the byte-level salted schemes of an oracle `G` is the verifier
+with any salted pruned schemes equal to them, on every decoded hiding batch. -/
+theorem verifyBatchTensorMultiArityZk_zkMmcsOf {σ : Type} (hp : HidingParams)
+    {G : DomainSep.KeyedInput → Digest}
+    {H₁ : MerkleHasher (Goldilocks ⊕ DomainSep.Salt16) Digest}
+    {H₂ : MerkleHasher (GoldilocksExt3 ⊕ DomainSep.Salt16) Digest}
+    (e₁ : zkInputMmcsOf .v6ZkBatch G = hidingMmcs (prunedMmcs H₁))
+    (e₂ : zkFriMmcsOf .v6ZkBatch G = hidingMmcs (prunedMmcs H₂))
+    (C : Challenger σ Goldilocks GoldilocksExt3 Digest) (init : σ)
+    (sys : System Goldilocks Digest) (b : ZkBatch) :
+    verifyBatchTensorMultiArityZk hp (zkInputMmcsOf .v6ZkBatch G) (zkFriMmcsOf .v6ZkBatch G) C
+        init sys b =
+      verifyBatchTensorMultiArityZk hp (hidingMmcs (prunedMmcs H₁)) (hidingMmcs (prunedMmcs H₂))
+        C init sys b :=
+  verifyBatchTensorMultiArityZk_congr hp e₁ e₂ C init sys b b HEq.rfl
+
 /-! ## The transcript simulator -/
 
 /-- **The transcript simulator of the hiding batch check, with a count of squeeze queries.** -/
@@ -95,22 +111,58 @@ theorem batchTranscriptSimulationZk {P : Profile} {key : ZkKey} {sys : System Go
       (prefixDigest (zkGrammar P key sys).initBytes) _ _ ?_,
     fun s _ x => queryBoundOn_simStepZ DigestWords.digestWords .v6ZkBatch _ s₀ s x⟩
   intro l st l' L b hr hco hb hb' hacc f hf
-  have hc := couplingFacts_of_reachZ .v6ZkBatch (zkGrammar P key sys) s₀ h₁ h₂ h₃ hr hco hb hb' hf
-  have hs := hacc (mergedOracleZ .v6ZkBatch l f) (mergedOracleZ_agrees l f)
-  rw [Bool.and_eq_true] at hs
-  have hcov : Admissible.batchCoveredOk P.bounds b = true := by
-    have := hs.1
-    unfold Profile.preambleChecksZk at this
-    exact (Bool.and_eq_true_iff.mp this).1
-  have hw := zk_walk (P := P) (key := key) hNp hfslots hslots s₀ hc
-    (zkInputMmcsOf .v6ZkBatch (mergedOracleZ .v6ZkBatch l f))
-    (zkFriMmcsOf .v6ZkBatch (mergedOracleZ .v6ZkBatch l f)) b hcov hs.2
-  have e₁ := zkInputMmcsOf_mergedOracleZ DigestWords.digestWords hr hco hf s₀
-  have e₂ := zkFriMmcsOf_mergedOracleZ DigestWords.digestWords hr hco hf s₀
-  have h2 := verifyBatchTensorMultiArityZk_congr key.hidingParams e₁ e₂
-    (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
-    UStateTensor.init sys b b HEq.rfl
-  exact h2.symm.trans hw
+  have hc : CouplingFacts .v6ZkBatch l (zkGrammar P key sys) s₀ f :=
+    couplingFacts_of_reachZ .v6ZkBatch (zkGrammar P key sys) s₀ h₁ h₂ h₃ hr hco hb hb' hf
+  have e₁ : zkInputMmcsOf .v6ZkBatch (mergedOracleZ .v6ZkBatch l f) =
+      hidingMmcs (prunedMmcs (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))) :=
+    zkInputMmcsOf_mergedOracleZ DigestWords.digestWords hr hco hf s₀
+  have e₂ : zkFriMmcsOf .v6ZkBatch (mergedOracleZ .v6ZkBatch l f) =
+      hidingMmcs (prunedMmcs (friHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))) :=
+    zkFriMmcsOf_mergedOracleZ DigestWords.digestWords hr hco hf s₀
+  have hs : (P.preambleChecksZk sys b &&
+      verifyBatchTensorMultiArityZk key.hidingParams
+        (zkInputMmcsOf .v6ZkBatch (mergedOracleZ .v6ZkBatch l f))
+        (zkFriMmcsOf .v6ZkBatch (mergedOracleZ .v6ZkBatch l f)) (strictLog .v6ZkBatch l)
+        (some (v6ZkBatchInit key)) sys b) = true :=
+    hacc (mergedOracleZ .v6ZkBatch l f) (mergedOracleZ_agrees l f)
+  generalize mergedOracleZ .v6ZkBatch l f = G at e₁ e₂ hs
+  have hs' : P.preambleChecksZk sys b = true ∧
+      verifyBatchTensorMultiArityZk key.hidingParams (zkInputMmcsOf .v6ZkBatch G)
+        (zkFriMmcsOf .v6ZkBatch G) (strictLog .v6ZkBatch l) (some (v6ZkBatchInit key)) sys b =
+        true :=
+    Bool.and_eq_true_iff.mp hs
+  have hpre : (Admissible.batchCoveredOk P.bounds b &&
+      (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)) = true :=
+    hs'.1
+  have hcov : Admissible.batchCoveredOk P.bounds b = true := (Bool.and_eq_true_iff.mp hpre).1
+  have hstrict : verifyBatchTensorMultiArityZk key.hidingParams
+      (hidingMmcs (prunedMmcs (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))))
+      (hidingMmcs (prunedMmcs (friHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))))
+      (strictLog .v6ZkBatch l) (some (v6ZkBatchInit key)) sys b = true :=
+    Eq.trans (verifyBatchTensorMultiArityZk_zkMmcsOf key.hidingParams e₁ e₂
+      (strictLog .v6ZkBatch l) (some (v6ZkBatchInit key)) sys b).symm hs'.2
+  have hw : verifyBatchTensorMultiArityZk key.hidingParams
+      (hidingMmcs (prunedMmcs (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))))
+      (hidingMmcs (prunedMmcs (friHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))))
+      (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
+      UStateTensor.init sys b = true :=
+    zk_walk (P := P) (key := key) (sys := sys) (fslots := fslots) (slots := slots) (l := l)
+      (f := f) hNp hfslots hslots s₀ hc
+      (hidingMmcs (prunedMmcs (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))))
+      (hidingMmcs (prunedMmcs (friHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+        (hasherOf (spongeToFS s₀ f)))))
+      b hcov hstrict
+  show batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys key.hidingParams saltEmbed f
+    b = true
+  unfold batchTensorMultiArityPrunedSpongeAcceptsZk batchTensorMultiArityPrunedAcceptsZk
+  exact hw
 
 /-! ## The byte-level experiment -/
 

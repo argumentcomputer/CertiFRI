@@ -115,6 +115,7 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
   and the headline statement generates the key from its fixed trace inside the
   experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
+  "The keyed pinned statement"). The verifier without stage-1 pinning
   "The keyed pinned statement"). The same statement holds for the pinned
   verifier with variable-arity folding at the two `EP1` presets
   (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
@@ -129,6 +130,20 @@ The rest of this section can be proved.
   (`VerifyBytesUnpinnedKeyed.verifyBytes_oneShard_soundness_v6_569_keyed`);
   design document, "The unpinned byte-level statements". The simulator is
   `BatchTranscriptSimulation`, for the batch check with its size bounds;
+  `TranscriptSimulation` as stated (`verifyBatchBoundedOf`, no size bounds)
+  is not proved: without bounds on lengths the first message is not
+  determined by its bytes. Missing: the multi-arity verifier (a `FriTail` for
+  variable-arity folding and its walk; the grammar, the family grammar and
+  the faithful computation `fqc_verifyBatchTensorMultiArity` are in place).
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. Missing: `TranscriptSimulation` and
+  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
+  walks; the simulator, coupling and faithful computation are generic.
   `TranscriptSimulation` and `TranscriptSimulationMultiArity` as stated
   (`verifyBatchBoundedOf`, no size bounds) are not proved: without bounds on
   lengths the first message is not determined by its bytes. Without stage-1
@@ -274,11 +289,23 @@ The rest of this section can be proved.
   `P3/VerifyBytesPinnedExtractMultiField.lean`, binary
   `P3/VerifyBytesPinnedExtractBinField.lean`; keys without fixed traces:
   `P3/VerifyBytesPinnedExtractNoFixed.lean`), but it is still a choice
+  `docs/verified-128-bit-stark-design.md`), and likewise for the unpinned
+  one-shard verifier, binary and variable arity, selecting the member of the
+  shard ball that opens to the proof at the out-of-domain point
+  (`Exec/Stark/ExtractOneShard.lean`, `Exec/Stark/ExtractOneShardMulti.lean`,
+  "The unpinned one-shard verifier"). Multi-shard unpinned batches have no
+  extractor (no cross-shard lookup balance to extract). Both are still a choice
   function: list decoding, the committed rows and the challenges are
   classical choices. Missing: a Guruswami–Sudan list decoder in the model,
   committed words reconstructed from the Merkle entries of the log, the
   challenges by replaying the verifier against the log, and the proof that
   this algorithm returns the defined family.
+- [ ] **Unpinned one-shard extraction: unbuilt pieces.** Written during the
+  build pause and not yet compiled: the variable-arity byte-level knowledge
+  theorems (`P3/VerifyBytesUnpinnedExtractMulti.lean`), the plain form
+  (`Exec/Stark/ExtractOneShardPlain.lean`), the base-field tables
+  (`Exec/Stark/ExtractOneShardBase.lean`, needs `verified128/auditbase`
+  merged) and their axiom pins (`Audit128/ExtractOneShard128.lean`).
 
 ## 4. Completeness
 

@@ -355,7 +355,8 @@ section Main
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F) (θ : ℝ)
 
 /-- **The stage-1 tuple of the extraction is determined by the log and the openings**: the point
-`ζ` is read off the log, the selected tuple of shard `0` opens to the values of the proof at
+`ζ` is read off the log, the selected tuple of shard `0` is a member of the shard ball
+under the committed rows of the log and opens to the values of the proof at
 `ζ`, and its `pre` and `main` coordinates are the only member of the stage-1 ball of the shard,
 under the committed rows of the log, with their values at `ζ`. -/
 def ExtractedStageOneUnique (l : Log (STAnsSponge F EF D K fslots slots width))
@@ -363,6 +364,9 @@ def ExtractedStageOneUnique (l : Log (STAnsSponge F EF D K fslots slots width))
   ∃ (ζ : EF) (hdr : ShardHeader F D) (proof : Proof F EF D (PrunedPaths D) (PrunedPaths D)),
     extractZetaOneShard s₀ M sys T l a = some ζ ∧ a.2.preamble.headers[0]? = some hdr ∧
     a.2.proofs[0]? = some proof ∧
+    InShardBall M (sys.withFixedCommit a.1) (M.baseRows (spongeCommittedRow l)) hdr.active
+      hdr.logDegrees hdr.stage1Commit proof.stage2Commit proof.quotientCommit θ
+      (fun c => w12 c + qwOf M c) (extractOneShardTuple s₀ M sys T θ l a hdr proof) ∧
     OpensTo M (sys.withFixedCommit a.1) hdr.active hdr.logDegrees proof ζ
       (extractOneShardTuple s₀ M sys T θ l a hdr proof) ∧
     ∀ U : ShardTuple (sys.withFixedCommit a.1) hdr.active w01 K,
@@ -501,7 +505,7 @@ theorem knowledge_tensorFixed_field_unique_sq [Fintype K] [Fintype D] [Nonempty 
     (inShardBall01_congr rfl (fun _ _ => rfl)).mp
       (inShardBall_projShardLE (W₁ := w01) (W₂ := w12) (fun c => by unfold w01 w12; omega)
         (inShardBall_projShardLE (fun c => Nat.le_add_right (w12 c) (qwOf M c)) hWball))
-  refine hnot ⟨?_, ζ, hdr, proof, hz, hh, hp, hWopen,
+  refine hnot ⟨?_, ζ, hdr, proof, hz, hh, hp, hWball, hWopen,
     fun U hU hev => hsep U _ hU hU0 hev⟩
   rw [hext]
   refine oneShardFieldWitness_of_tuple (sys := sys') hhdr1 (fun i j => hWball.1 i _)

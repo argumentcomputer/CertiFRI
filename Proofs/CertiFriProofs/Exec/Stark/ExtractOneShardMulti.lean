@@ -229,6 +229,9 @@ def ExtractedStageOneUniqueMulti (l : Log (STAnsSponge F EF D K fslots slots wid
   ∃ (ζ : EF) (hdr : ShardHeader F D) (proof : Proof F EF D (PrunedPaths D) (PrunedPaths D)),
     extractZetaOneShardMulti s₀ M sys T l a = some ζ ∧ a.2.preamble.headers[0]? = some hdr ∧
     a.2.proofs[0]? = some proof ∧
+    InShardBall M (sys.withFixedCommit a.1) (M.baseRows (spongeCommittedRow l)) hdr.active
+      hdr.logDegrees hdr.stage1Commit proof.stage2Commit proof.quotientCommit θ
+      (fun c => w12 c + qwOf M c) (extractOneShardTupleMulti s₀ M sys T θ l a hdr proof) ∧
     OpensTo M (sys.withFixedCommit a.1) hdr.active hdr.logDegrees proof ζ
       (extractOneShardTupleMulti s₀ M sys T θ l a hdr proof) ∧
     ∀ U : ShardTuple (sys.withFixedCommit a.1) hdr.active w01 K,
@@ -370,7 +373,7 @@ theorem knowledge_tensorFixedMulti_field_unique_sq [Fintype K] [Fintype D] [None
     (inShardBall01_congr rfl (fun _ _ => rfl)).mp
       (inShardBall_projShardLE (W₁ := w01) (W₂ := w12) (fun c => by unfold w01 w12; omega)
         (inShardBall_projShardLE (fun c => Nat.le_add_right (w12 c) (qwOf M c)) hWball))
-  refine hnot ⟨?_, ζ, hdr, proof, hz, hh, hp, hWopen,
+  refine hnot ⟨?_, ζ, hdr, proof, hz, hh, hp, hWball, hWopen,
     fun U hU hev => hsep U _ hU hU0 hev⟩
   rw [hext]
   refine oneShardFieldWitness_of_tuple (sys := sys') hhdr1 (fun i j => hWball.1 i _)

@@ -943,6 +943,69 @@ negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
 
 Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
 
+## Completeness
+
+The converse of the keyed pinned statement: every honest proof of a true
+statement is accepted, except on explicit failure events. The prover is a
+mathematical (noncomputable) function; no prover program is certified.
+
+**The theorem.** `verifyBytesPinnedOf_complete`
+(`Proofs/CertiFriProofs/P3/VerifyBytesPinnedComplete.lean`): for an oracle `G`
+answering keyed BLAKE3, `Profile.verifyBytesPinnedOf G` accepts
+`encodeBatchPinned (honestBytesBatch …)` with the encoded claims of its shards
+and the encoded messages of the batch. `verifyBytesPinned_complete` is the
+same for the executable verifier (`G = keyedDigest`).
+`verifyBytesPinnedOf_complete_except` packages it as: (1) acceptance whenever
+the challenge tuple of the honest run is good (`ChallengesGood`), and (2) the
+bad tuples are a fraction at most
+`(pointBadCount lb ks₀ + |items| + Σ_h pointBadCount lb ks_h) / p³` of all
+tuples (`fractionLE_not_challengesGood`), with
+`pointBadCount lb ks = 1 + Σ_{k ∈ ks} (2^k + 2·2^(k+lb))`.
+
+**Hypotheses, by kind.**
+
+| Kind | Hypothesis | Runnable |
+|---|---|---|
+| key | decodes, pinned, profile's FRI parameters; fixed commitment is the root of `fixedMatsF T` under `G` | decoder / equality |
+| key | `rankOk`, `fixedTraceOk`, `maxLogDegree ≤ twoAdicity` | yes |
+| key | `FixedOk`, `LookupsPlain ∧ ZerosPlain`, `stage2Width = lookupGroups · 3` | Prop (as in soundness) |
+| witness | `shardWitnessOk`, `pcsShapeOk`, `quotientFitsOk` per active circuit | yes |
+| witness | `ZerosHold` (zeros vanish on every row), `Balanced (honestBatchItems …)` | Prop |
+| bytes | `pinnedPreambleChecks`, `statementAdmitted`, `PinnedBatch.wireOk`, claims/messages wire bounds | yes |
+| failure events | `BatchDenominatorsOk` at `β, γ`; `ShardPointsGood` at `z₀, ζ_h` | probability bounded |
+| proof of work | the search `grind` returns a passing witness in every state | labelled assumption |
+
+**How it brackets soundness.** `BatchStatementHolds` (soundness) asks for one
+polynomial tuple per (shard, active circuit) with the fixed interpolants of `T`,
+satisfying every constraint on every row at some `β, γ` and accumulators, with
+messages balanced over the integers. Completeness assumes: main traces whose
+zeros vanish on every row (`ZerosHold`, on the interpolants), fixed columns from
+`T`, and the messages balanced in the field by fingerprint (`Balanced`), which
+integer balance implies. Differences: the lookup trace is not part of the
+witness (the prover builds it for the challenges of the run); balance is in the
+field, so a table's free multiplicities need only cancel in the field; the
+selectors are the verifier's polynomials evaluated on the domain (first row `n`,
+last row `n·g`, transition `g^r − g⁻¹`), in both directions.
+
+**Finding: an admissible key with no accepted honest proofs.** The key's
+recorded degree (`recomputeDegrees?`, as in multi-stark) gives the transition
+selector degree zero, but it is the polynomial `X − g⁻¹`. A zero
+`isTransition · isTransition · x · y` with `maxConstraintDegree = 2` passes
+`Key.check`, has `quotientDegree = 1`, and is satisfied by `x = [1,0,…]`,
+`y = [0,1,0,…]`; its constraint polynomial has degree `2n`, so the quotient has
+degree `n` and no single chunk of degree `< n` satisfies the check at `ζ`
+except for at most `2n` values of `ζ`. `Circuit.quotientFitsOk` (runnable)
+counts the transition selector as degree one; it holds for zeros with at most
+one transition factor and for lookups, which the key's compiler contexts keep
+free of selectors. The check is a hypothesis of completeness for this reason
+(two `decide` examples in `Theory/Stark/QuotientHonest.lean`).
+
+**Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
+challenge tuple of the honest run is bad with probability at most the bound.
+The ideal-challenge bound is proved; the transfer needs the honest prover as an
+oracle computation (its Merkle roots fix the transcript points), freshness of
+each transcript query, and the challenger's rejection sampling.
+
 ## Milestones
 
 | # | Deliverable | Depends on | Acceptance |

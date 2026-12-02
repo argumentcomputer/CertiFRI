@@ -194,15 +194,28 @@ The rest of this section can be proved.
 
 ## 4. Completeness
 
-- [ ] **Completeness of the STARK verifier is not proved.** That honest proofs
-  are accepted is tested on proofs made by multi-stark. A theorem needs a
-  model of the honest prover (traces, their low-degree extensions, the lookup
-  traces, the quotient, the openings), as `Exec.completeness` has for the
-  opening proof. This is the theorem that would have caught the selector
-  values in lookups (section 6): an honest proof that the verifier rejects.
-- [ ] **Completeness of the opening proof** assumes that the search for a
-  proof-of-work witness succeeded, and is stated for one Merkle path per
-  query, not for pruned proofs.
+- [x] **Completeness of the pinned STARK verifier, to the byte level.**
+  `verifyBytesPinnedOf_complete` and `verifyBytesPinned_complete`
+  (`P3/VerifyBytesPinnedComplete.lean`): the encoded proof of the honest prover
+  (`Exec/Stark/HonestProver.lean`, a mathematical function) is accepted, for a
+  key generated from fixed traces and a witness whose zeros hold on every row
+  and whose messages balance; failure events are a vanishing lookup denominator
+  and bad `z₀`/`ζ` points (`Exec/Stark/CompletenessProb.lean`, density bound over
+  ideal challenges). See the design note, section "Completeness".
+- [x] **Completeness of the opening proof** for tensor batching, binary and
+  variable-arity folding (`Exec/HonestTensor.lean`) and Plonky3's pruned Merkle
+  proofs (`P3/PrunedComplete.lean`), conditional on the proof-of-work search
+  succeeding (or no proof of work).
+- [ ] **Keys whose quotient does not fit.** A zero with two transition-selector
+  factors and `maxConstraintDegree = 2` passes `Key.check` but its honest proofs
+  are rejected: the key's degree counts the transition selector as zero.
+  Completeness assumes `Circuit.quotientFitsOk`; the key decoder (and
+  multi-stark's `recompute_degrees`) could count it as one.
+- [ ] **The random-oracle transfer of the failure probability**
+  (`HonestChallengesUniform`): the honest prover as an oracle computation, the
+  freshness of its transcript queries, and rejection sampling.
+- [ ] **Proof-of-work search success** is assumed (`hgrind`); its probability
+  (expected `2^bits` attempts) is not stated over the oracle.
 
 ## 5. Fields
 

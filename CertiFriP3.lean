@@ -11,6 +11,8 @@ import CertiFriP3.Bn254
 import CertiFriP3.VerifyBytes
 import CertiFriP3.Wire
 import CertiFriP3.Compact
+import CertiFriP3.WireZk
+import CertiFriP3.VerifyBytesZk
 import CertiFriP3.FixedKeygen
 
 /-!
@@ -35,3 +37,6 @@ accepted only through the certified Merkle check. The laws of the fields are
 proved in the proofs package, under `Proofs/CertiFriProofs/P3/`; nothing is
 proved about BLAKE3, the hashers or the challenger.
 -/
+import CertiFriP3.WireZkSingle
+import CertiFriP3.VerifyBytesZkSingle
+import CertiFriP3.KeygenZk

@@ -3729,6 +3729,23 @@ pub type V6ZkPcs<EF> = crate::p3_adapter::pcs::FriPcs<
     V6ZkInnerPcs<EF>,
 >;
 
+/// The largest log height of the first evaluation domain of a `v6-zk` proof:
+/// `2^31`, one below the two-adicity of Goldilocks. The soundness theorems of
+/// the hiding verifier (CertiFRI, `ZkKey.toSystem`) bound the opening error
+/// through the Johnson list size, which grows with the evaluation domain; at
+/// the ultra-compact `EP1` parameters that bound reaches 128 bits only for
+/// domains of at most `2^31` points.
+pub const V6_ZK_MAX_LOG_LDE_HEIGHT: usize = 31;
+
+/// The largest log trace height of a `v6-zk` configuration. A hiding trace of
+/// `2^k` rows is committed as columns of degree below `2^(k + 1)` on a domain
+/// of `2^(k + 1 + log_blowup)` points, so the cap is
+/// [`V6_ZK_MAX_LOG_LDE_HEIGHT`] `- 1 - log_blowup`; `None` when `log_blowup`
+/// leaves no room.
+pub const fn v6_zk_max_log_degree(log_blowup: usize) -> Option<usize> {
+    V6_ZK_MAX_LOG_LDE_HEIGHT.checked_sub(1 + log_blowup)
+}
+
 /// Protocol `v6-zk` zero-knowledge Goldilocks/BLAKE3 configuration over the
 /// degree-3 cubic trinomial extension $\mathbb{F}_{p^3} = \mathbb{F}_p[X]/(X^3 - X - 1)$
 /// (128-bit statistical/ROM post-quantum transparent ZK, `W_R = 4` base
@@ -3871,8 +3888,7 @@ where
             EF::D,
             fri_parameters.max_log_arity,
         );
-        let max_log_degree = Val::TWO_ADICITY
-            .checked_sub(1 + commitment_parameters.log_blowup)
+        let max_log_degree = v6_zk_max_log_degree(commitment_parameters.log_blowup)
             .expect("log_blowup exceeds field two-adicity");
         assert!(
             min_log_degree <= max_log_degree,

@@ -254,6 +254,11 @@ The rest of this section can be proved.
   `System::new` now require `Graph.quotientFits` / `quotient_fits`.
 - [ ] **Ix `stark-key`** must add the same check to its decoder to stay equal
   to `Key.check`.
+  The exact change is in the design note, "Downstream: the `stark-key` decoder".
+- [ ] **Upstream report to Plonky3**: `degree_multiple` gives `IsTransition`
+  degree zero and `get_max_constraint_degree_extension` sizes the quotient from
+  it; a constraint `IsTransition² · x · y` has no accepted honest proof. Text
+  ready in the design note, "Upstream report: the transition selector's degree".
 - [ ] **The random-oracle transfer of the failure probability**
   (`HonestChallengesUniform`): the honest prover as an oracle computation, the
   freshness of its transcript queries, and rejection sampling.

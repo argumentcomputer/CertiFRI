@@ -1019,6 +1019,92 @@ stay equal to `Key.check`. For decoded keys completeness no longer needs the
 check as a hypothesis (`verifyBytesPinnedOf_complete_checked`,
 `P3/KeyQuotientFits.lean`).
 
+### Upstream report: the transition selector's degree
+
+For filing with Plonky3 (and multi-stark).
+
+**Where.** Plonky3 at `3152b14a89067c83775a8076cc262ffc48a1fd7c`:
+
+* `air/src/symbolic/expression.rs`, `impl SymLeaf for BaseLeaf<F>`,
+  `fn degree_multiple`: `Self::IsTransition | Self::Constant(_) => 0`. The same
+  impl's `fn poly_degree` gives `Self::IsTransition => 1`, with the comment
+  "the transition selector only needs to vanish on the last row and so is
+  linear".
+* `air/src/symbolic/builder.rs`, `fn get_max_constraint_degree_extension`: when
+  `layout.num_periodic_columns == 0` it returns the largest `degree_multiple`
+  and skips `poly_degree`, with the comment "the linear transition selector
+  never changes the constraint degree, and every other leaf scales with
+  `trace_len - 1`". `uni-stark/src/symbolic.rs`,
+  `get_log_num_quotient_chunks` / `get_log_quotient_degree_extension`, then
+  size the quotient as `log2_ceil(max(D, 2) - 1)` chunks of the trace height.
+
+The comment is false for a constraint with more than one transition factor: on
+a trace of `n` rows such a constraint with degree multiple `D` and `t`
+transition factors has degree `D (n - 1) + t`, and the quotient by `X^n - 1`
+fits in `max(D, 2) - 1` chunks only if `t < D` (or there is slack in the power
+of two). multi-stark copies the rule (`src/graph.rs`, `Interner::degree_of`:
+`Node::IsTransition => 0`), and so does Ix's key decoder (`stark-key`,
+`recompute_degrees`).
+
+**Minimal counterexample.** One circuit, two main columns `x`, `y`, no lookups,
+the single constraint `IsTransition · IsTransition · x · y`. Its degree
+multiple is `2`, so it gets one quotient chunk; its polynomial degree is `2n`,
+so its quotient has degree `n`. The trace `x = [1, 0, 0, …]`,
+`y = [0, 1, 0, …]` satisfies it on every row (`x · y = 0`).
+
+**Observed.** multi-stark (this repository's `multi-stark`, the test
+`transition_squared_is_rejected_or_proves` in `src/system.rs`, run before the
+fix): `System::new` accepts the circuit, `prove_multiple_claims` produces a
+proof, and `verify_multiple_claims` rejects it at height 4. The check at the
+out-of-domain point can pass for at most `2n` values of `ζ`, so every honest
+proof of this true statement is rejected except with negligible probability.
+Soundness is not affected: the verifier only rejects more.
+
+**Fix.** Count the transition selector as degree one when sizing the quotient,
+or check, as this repository now does, that every constraint's polynomial
+degree (columns and the first-row and last-row selectors `n - 1`, the
+transition selector `1`) is below `(quotient_degree + 1) · n` for every
+supported `n` (`ConstraintGraph::quotient_fits` in multi-stark,
+`Graph.quotientFits` in `Key.check`). For Plonky3 the smallest change is to
+drop the shortcut in `get_max_constraint_degree_extension` and use
+`poly_degree` with `trace_len` the smallest supported trace height, or to
+count `IsTransition` as degree one in `degree_multiple`; the latter can raise
+the number of quotient chunks of existing AIRs.
+
+### Downstream: the `stark-key` decoder
+
+Ix's `stark-key` (`crates/stark-key/src/lib.rs`) must run the same check so that
+its decoder accepts exactly the keys `Key.check` accepts. With a multi-stark
+that has `ConstraintGraph::quotient_fits` and `graph::MAX_TRACE_LOG`, in
+`fn decode_circuit`, after the line that builds
+`let graph = ConstraintGraph { … };` and before `Ok(Circuit { … })`:
+
+```rust
+  // The quotient fits in its chunks on every trace height: the recorded degree
+  // counts the transition selector as zero, but on the trace domain it is
+  // `X − g⁻¹`, of degree one (`Graph.quotientFits` of CertiFRI's `Key.check`).
+  let quotient_degree = (max_constraint_degree.max(2) - 1).next_power_of_two();
+  if let Err(k) = graph.quotient_fits(
+    quotient_degree,
+    lookup_group_size,
+    multi_stark::graph::MAX_TRACE_LOG,
+  ) {
+    return Err(format!(
+      "a constraint does not fit in {quotient_degree} quotient chunks on a trace of 2^{k} rows"
+    ));
+  }
+```
+
+`quotient_fits` computes, for `k = 0, …, 32` and `n = 2^k`, a degree bound per
+node (constants and public values `0`, columns and the first-row and last-row
+selectors `n − 1`, the transition selector `1`, sums the larger operand,
+products the sum of the operands) and requires every zero below
+`(quotient_degree + 1)·n`, and for every lookup group of `max(group_size, 1)`
+lookups, with `m_j` the largest bound of the arguments of lookup `j` and `s`
+their sum, `s + n − 1` and every `mult_j + s − m_j` below the same bound. It
+reads no key bytes beyond those already decoded, and no current key changes:
+the IxVM, recursive-verifier and aggregation keys pass it.
+
 **Soundness is unaffected.** The soundness bounds take the degree of the
 polynomial the out-of-domain check is about from `zetaDegree`
 (`CertiFri/Stark/Admissible.lean`), which uses the true node degrees

@@ -730,25 +730,6 @@ impl HidingSpillableMmcsData<RowMajorMatrix<Val>> {
     }
 }
 
-/// Builds salted binary BLAKE3 [`MerkleDigests`] from spilled LDE matrices.
-#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
-pub(crate) fn build_salted_merkle_digests_from_spilled(
-    matrices: Vec<SpilledMatrix>,
-    leaf_domain: Blake3Domain,
-    compress_domain: Blake3Domain,
-    salt_seed: [u8; 32],
-) -> MerkleDigests {
-    SpilledHidingMerkleTree::build_with_prehashed(
-        matrices,
-        Vec::new(),
-        Vec::new(),
-        leaf_domain,
-        compress_domain,
-        salt_seed,
-    )
-    .digests
-}
-
 /// CPU hiding MMCS for Protocol `v6-zk` using domain-separated BLAKE3
 /// (`ZkMerkleLeaf`, `ZkMerkleCompress`) and zero-storage on-the-fly BLAKE3-CTR
 /// 128-bit leaf salts.

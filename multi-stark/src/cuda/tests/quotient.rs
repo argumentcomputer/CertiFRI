@@ -980,6 +980,237 @@ fn streaming_quotient_plan_matches_reference_evaluator() {
 }
 
 #[test]
+fn rematerialized_blake3_scale_quotient_plan_matches_reference() {
+    let ext = crate::system::extension_params::<GoldilocksBlake3V6Config>();
+    let wide_cols_u32 = 2_400u32;
+    let wide_cols = wide_cols_u32 as usize;
+    let lookup_count = 931usize;
+    let group_size = 4usize;
+
+    // Synthetic Blake3::compress-scale circuit: 2,400 main columns and 931
+    // lookups interned first, followed by hundreds of algebraic constraints
+    // referencing those same early main columns across the entire graph.
+    let lookups: Vec<Lookup<Expr<Goldilocks>>> = (0..lookup_count)
+        .map(|j| {
+            let ju = u32::try_from(j).unwrap();
+            let c0 = (ju * 5) % wide_cols_u32;
+            let c1 = (ju * 5 + 1) % wide_cols_u32;
+            let c2 = (ju * 5 + 2) % wide_cols_u32;
+            let c3 = (ju * 5 + 3) % wide_cols_u32;
+            if j % 37 == 0 {
+                // Mixed group with a non-leaf expression (tree_size > 1) and leaf args.
+                Lookup::push(
+                    Expr::main(c0),
+                    vec![
+                        Expr::main(c1) * Expr::main(c2)
+                            + Expr::constant(Goldilocks::from_usize(j + 11)),
+                        Expr::main(c3),
+                    ],
+                )
+            } else if j % 53 == 0 {
+                // Empty-argument lookup.
+                Lookup::push(Expr::main(c0), vec![])
+            } else {
+                // Pure-leaf byte-style lookup (tag + 3 columns).
+                Lookup::push(
+                    Expr::constant(Goldilocks::ONE),
+                    vec![
+                        Expr::constant(Goldilocks::from_usize(j % 7)),
+                        Expr::main(c0),
+                        Expr::main(c1),
+                        Expr::main(c2),
+                    ],
+                )
+            }
+        })
+        .collect();
+    let constraints: Vec<Expr<Goldilocks>> = (0..600u32)
+        .map(|i| {
+            let a = (i * 4) % wide_cols_u32;
+            let b = (i * 4 + 1) % wide_cols_u32;
+            let c = (i * 4 + 2) % wide_cols_u32;
+            let d = (i * 4 + 3) % wide_cols_u32;
+            if i % 60 == 0 {
+                // Pure-leaf zero root to test leaf-root emission.
+                Expr::main(a)
+            } else {
+                (Expr::main(a) + Expr::main(b) * Expr::constant(Goldilocks::from_u64(256)))
+                    - (Expr::main(c) + Expr::main(d) * Expr::constant(Goldilocks::from_u64(65536)))
+            }
+        })
+        .collect();
+
+    let s2_width3 = stage2_width(lookup_count, group_size, 3);
+    let mut graph = compile(
+        &CircuitSpec {
+            main_width: wide_cols,
+            preprocessed_width: 2,
+            stage2_width: s2_width3,
+            num_publics: 12,
+            constraints,
+            ext_constraints: vec![],
+            lookups,
+        },
+        &ext,
+    )
+    .unwrap();
+    // Inject a duplicate root to cover multi-root accumulation under remat.
+    if let Some(&first_root) = graph.zeros.first() {
+        graph.zeros.push(first_root);
+    }
+
+    let baseline = encode_quotient_plan_with_target(&graph, group_size, 3, None);
+    assert!(
+        baseline.slot_count > 1_000,
+        "expected unrematerialized Blake3-scale circuit to exceed 1,000 slots, got {}",
+        baseline.slot_count
+    );
+
+    let remat = encode_quotient_plan_with_target(
+        &graph,
+        group_size,
+        3,
+        Some(DEFAULT_QUOTIENT_REMAT_TARGET),
+    );
+    assert!(
+        remat.slot_count <= DEFAULT_QUOTIENT_REMAT_TARGET,
+        "expected rematerialized Blake3-scale circuit to fit in <= {DEFAULT_QUOTIENT_REMAT_TARGET} slots, got {}",
+        remat.slot_count
+    );
+    let cached = encode_quotient_plan_with_target(
+        &graph,
+        group_size,
+        3,
+        Some(DEFAULT_QUOTIENT_REMAT_TARGET),
+    );
+    assert!(
+        Arc::ptr_eq(&remat, &cached),
+        "expected identical graph+params to hit the quotient plan cache"
+    );
+
+    let mut rng = SmallRng::seed_from_u64(0x9e37_79b9_7f4a_7c15);
+    let mut sample =
+        |len: usize| -> Vec<Goldilocks> { (0..len).map(|_| rng.random::<Goldilocks>()).collect() };
+    let prep_cur = sample(2);
+    let prep_next = sample(2);
+    let main_cur = sample(wide_cols);
+    let main_next = sample(wide_cols);
+    let stage2_cur = sample(s2_width3);
+    let stage2_next = sample(s2_width3);
+    let publics = sample(12);
+    let sel = sample(4);
+    let selectors = [sel[0], sel[1], sel[2], sel[3]];
+    let groups = lookup_count.div_ceil(group_size);
+    let total_constraints = graph.zeros.len() + groups * 3;
+    let alpha = sample(3 * total_constraints);
+    let delta = sample(3);
+
+    let expected = eval_graph_direct_row::<ExtVal3>(
+        &graph,
+        group_size,
+        3,
+        &prep_cur,
+        &prep_next,
+        &main_cur,
+        &main_next,
+        &stage2_cur,
+        &stage2_next,
+        &publics,
+        selectors,
+        &alpha,
+        &delta,
+    );
+    for target in [
+        None,
+        Some(DEFAULT_QUOTIENT_REMAT_TARGET),
+        Some(64),
+        Some(16),
+    ] {
+        let plan = encode_quotient_plan_with_target(&graph, group_size, 3, target);
+        let got = simulate_quotient_plan_row::<ExtVal3>(
+            &plan,
+            group_size,
+            3,
+            &prep_cur,
+            &prep_next,
+            &main_cur,
+            &main_next,
+            &stage2_cur,
+            &stage2_next,
+            &publics,
+            selectors,
+            &alpha,
+            &delta,
+        );
+        assert_eq!(
+            got, expected,
+            "rematerialized quotient plan mismatch for target={target:?}"
+        );
+    }
+
+    // Verify lookup graph rematerialization and exact row-evaluation equivalence.
+    let baseline_lookup = encode_lookup_nodes_with_target(&graph, None).unwrap();
+    let remat_lookup =
+        encode_lookup_nodes_with_target(&graph, Some(DEFAULT_QUOTIENT_REMAT_TARGET)).unwrap();
+    assert!(
+        remat_lookup.slot_count <= DEFAULT_QUOTIENT_REMAT_TARGET,
+        "expected rematerialized lookup plan <= {DEFAULT_QUOTIENT_REMAT_TARGET} slots, got {}",
+        remat_lookup.slot_count
+    );
+    assert!(
+        remat_lookup.slot_count <= baseline_lookup.slot_count,
+        "rematerialized lookup slots {} should not exceed baseline {}",
+        remat_lookup.slot_count,
+        baseline_lookup.slot_count
+    );
+
+    let eval_lookup_plan = |encoded: &EncodedLookupGraph| -> Vec<(Goldilocks, Vec<Goldilocks>)> {
+        let mut values: Vec<Option<Goldilocks>> = vec![None; encoded.slot_count];
+        let mut out: Vec<Option<(Goldilocks, Vec<Goldilocks>)>> = vec![None; lookup_count];
+        let mut next_lookup = 0usize;
+        for (i, n) in encoded.nodes.iter().enumerate() {
+            let v = match n.op {
+                0 => Goldilocks::from_u64(n.value),
+                1 => match n.aux {
+                    0 => prep_cur[n.a as usize],
+                    1 => prep_next[n.a as usize],
+                    2 => main_cur[n.a as usize],
+                    3 => main_next[n.a as usize],
+                    other => panic!("unexpected lookup Var aux {other}"),
+                },
+                6 => values[n.a as usize].unwrap() + values[n.b as usize].unwrap(),
+                7 => values[n.a as usize].unwrap() - values[n.b as usize].unwrap(),
+                8 => values[n.a as usize].unwrap() * values[n.b as usize].unwrap(),
+                9 => -values[n.a as usize].unwrap(),
+                other => panic!("unexpected lookup op {other}"),
+            };
+            values[n.out as usize] = Some(v);
+            while next_lookup < encoded.lookups.len()
+                && encoded.lookups[next_lookup].emit_after as usize == i
+            {
+                let l = encoded.lookups[next_lookup];
+                next_lookup += 1;
+                let mult = values[l.multiplicity as usize].unwrap();
+                let start = l.arg_start as usize;
+                let end = start + l.arg_count as usize;
+                let args = encoded.args[start..end]
+                    .iter()
+                    .map(|&slot| values[slot as usize].unwrap())
+                    .collect();
+                out[l.output as usize] = Some((mult, args));
+            }
+        }
+        assert_eq!(next_lookup, encoded.lookups.len());
+        out.into_iter().map(Option::unwrap).collect()
+    };
+    assert_eq!(
+        eval_lookup_plan(&remat_lookup),
+        eval_lookup_plan(&baseline_lookup),
+        "rematerialized lookup evaluation must match baseline bit-for-bit"
+    );
+}
+
+#[test]
 #[ignore = "requires a CUDA GPU; compares Ext3 streaming/global quotient values and LDEs with CPU"]
 fn mixed_quotient_ext3_matches_cpu() {
     let device = configured_device();
@@ -1053,7 +1284,7 @@ fn mixed_quotient_ext3_matches_cpu() {
         check_quotient_ext3(&gpu, &cpu, &circuit, n, log_blowup, &[1, 4]);
     }
 
-    // 2. High-slot circuit (>450 live slots) exercising the global-memory scratch path.
+    // 2. Wide-column circuit (>450 baseline live Var slots) rematerialized into shared memory.
     let wide_cols_u32 = 460u32;
     let wide_cols = wide_cols_u32 as usize;
     let s2_width = stage2_width(2, 2, 3);
@@ -1094,11 +1325,17 @@ fn mixed_quotient_ext3_matches_cpu() {
         ],
     };
     let global_graph = compile(&global_spec, &ext).unwrap();
-    let global_plan = encode_quotient_plan(&global_graph, 2, 3);
+    let baseline_wide_plan = encode_quotient_plan_with_target(&global_graph, 2, 3, None);
     assert!(
-        global_plan.slot_count >= wide_cols,
-        "expected >= {wide_cols} live slots to exercise global scratch, got {}",
-        global_plan.slot_count
+        baseline_wide_plan.slot_count >= wide_cols,
+        "expected >= {wide_cols} baseline live slots before rematerialization, got {}",
+        baseline_wide_plan.slot_count
+    );
+    let remat_wide_plan = encode_quotient_plan(&global_graph, 2, 3);
+    assert!(
+        remat_wide_plan.slot_count <= DEFAULT_QUOTIENT_REMAT_TARGET,
+        "expected rematerialization to drop wide-column circuit below {DEFAULT_QUOTIENT_REMAT_TARGET} slots, got {}",
+        remat_wide_plan.slot_count
     );
     let global_constraints = global_graph.zeros.len() + logup_constraint_count(2, 2, 3);
     let global_circuit = Circuit {
@@ -1115,6 +1352,73 @@ fn mixed_quotient_ext3_matches_cpu() {
         max_constraint_degree: 3,
     };
     check_quotient_ext3(&gpu, &cpu, &global_circuit, n, log_blowup, &[2]);
+
+    // 3. Genuine >450 live non-rematerializable arithmetic temporaries exercising
+    //    the global-memory scratch path even with rematerialization enabled.
+    let deep_count = 460usize;
+    let deep_terms: Vec<Expr<Goldilocks>> = (0..deep_count)
+        .map(|k| {
+            let x = Expr::main(u32::try_from(k % 4).unwrap());
+            let a = x.clone() + Expr::constant(Goldilocks::from_usize(1_000 + k));
+            let b = x.clone() + Expr::constant(Goldilocks::from_usize(2_000 + k));
+            let c = x.clone() + Expr::constant(Goldilocks::from_usize(3_000 + k));
+            let d = x + Expr::constant(Goldilocks::from_usize(4_000 + k));
+            // Tree size = 15 (> max remat tree size 7), degree = 2.
+            (a * b) + (c * d)
+        })
+        .collect();
+    let mut sum_tree = deep_terms.clone();
+    while sum_tree.len() > 1 {
+        let mut next = Vec::with_capacity(sum_tree.len().div_ceil(2));
+        let mut iter = sum_tree.into_iter();
+        while let Some(a) = iter.next() {
+            next.push(match iter.next() {
+                Some(b) => a + b,
+                None => a,
+            });
+        }
+        sum_tree = next;
+    }
+    let deep_sum = sum_tree.pop().unwrap();
+    let mut deep_constraints = Vec::with_capacity(deep_count + 1);
+    deep_constraints.push(deep_sum);
+    for (k, term) in deep_terms.into_iter().enumerate() {
+        deep_constraints.push(term + Expr::main(u32::try_from((k + 1) % 4).unwrap()));
+    }
+    let non_leaf_global_spec = CircuitSpec {
+        main_width: 4,
+        preprocessed_width: 0,
+        stage2_width: s2_width,
+        num_publics: 12,
+        constraints: deep_constraints,
+        ext_constraints: vec![],
+        lookups: vec![
+            Lookup::push(Expr::main(0), vec![Expr::main(1)]),
+            Lookup::push(Expr::main(2), vec![Expr::main(3)]),
+        ],
+    };
+    let non_leaf_global_graph = compile(&non_leaf_global_spec, &ext).unwrap();
+    let non_leaf_plan = encode_quotient_plan(&non_leaf_global_graph, 2, 3);
+    assert!(
+        non_leaf_plan.slot_count >= deep_count,
+        "expected >= {deep_count} live non-remat slots to exercise global scratch, got {}",
+        non_leaf_plan.slot_count
+    );
+    let non_leaf_constraints = non_leaf_global_graph.zeros.len() + logup_constraint_count(2, 2, 3);
+    let non_leaf_circuit = Circuit {
+        graph: non_leaf_global_graph,
+        main_width: 4,
+        preprocessed: None,
+        preprocessed_width: 0,
+        preprocessed_height: n,
+        num_lookups: 2,
+        stage_2_width: s2_width,
+        num_publics: 12,
+        lookup_group_size: 2,
+        constraint_count: non_leaf_constraints,
+        max_constraint_degree: 3,
+    };
+    check_quotient_ext3(&gpu, &cpu, &non_leaf_circuit, n, log_blowup, &[2]);
 }
 
 fn check_quotient_ext3(
@@ -1292,6 +1596,782 @@ fn check_quotient_ext3(
                     "ext3 quotient LDE: lookups={lookup_count}, group={group_size}, degree={quotient_degree}, host_mask={host_mask}"
                 ),
             );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; compares deferred batched quotient NTT pipeline against direct quotient_lde_mixed"]
+fn deferred_batched_quotient_matches_direct_for_ext2_and_ext3() {
+    let device = configured_device();
+    let gpu = CudaDft::without_auxiliary_devices(device);
+    let cpu = Radix2DitParallel::<Goldilocks>::default();
+    let n = 1usize << 8;
+    let log_blowup = 2usize;
+    let quotient_degree = 2usize;
+    let quotient_size = n * quotient_degree;
+    let lde_height = n << log_blowup;
+    let trace = TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
+    let quotient =
+        TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, quotient_size.ilog2() as usize)
+            .unwrap();
+    let selectors = CudaCosetSelectors {
+        coset_shift: quotient.shift(),
+        coset_generator: quotient.subgroup_generator(),
+        trace_last: trace.subgroup_generator().inverse(),
+        vanishing_start: quotient.shift().exp_u64(n as u64),
+        vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
+    };
+
+    for ext_degree in [2usize, 3] {
+        let ext = if ext_degree == 2 {
+            crate::system::extension_params::<GoldilocksBlake3Config>()
+        } else {
+            crate::system::extension_params::<GoldilocksBlake3V6Config>()
+        };
+        let ext_w = match ext.modulus {
+            crate::traits::ExtensionModulus::Binomial { w } => w,
+            _ => Goldilocks::ZERO,
+        };
+        let specs = [(0usize, 1usize, 0usize), (3, 2, 0), (5, 2, 5), (7, 4, 2)];
+        let mut expected_mats = Vec::with_capacity(specs.len());
+        let mut deferred_ldes = Vec::with_capacity(specs.len());
+        let mut rng = SmallRng::seed_from_u64(0x62617463685f7100 ^ ext_degree as u64);
+
+        for (item_idx, &(lookup_count, group_size, host_mask)) in specs.iter().enumerate() {
+            let ext_degree_u32 = u32::try_from(ext_degree).unwrap();
+            let s2_width = stage2_width(lookup_count, group_size, ext_degree);
+            let spec = CircuitSpec {
+                main_width: 3,
+                preprocessed_width: 2,
+                stage2_width: s2_width,
+                num_publics: 4 * ext_degree,
+                constraints: vec![
+                    Expr::IsFirstRow * Expr::main(0) + Expr::IsLastRow * Expr::main_next(1),
+                    Expr::IsTransition * (Expr::preprocessed_next(0) - Expr::main_next(0)),
+                    -(Expr::main(0) * Expr::main(1))
+                        + Expr::public(2 * ext_degree_u32)
+                        + Expr::constant(Goldilocks::from_usize(17 + item_idx)),
+                ],
+                ext_constraints: vec![
+                    ExtExpr::stage2(0, ext_degree_u32, RowOffset::Next)
+                        - ExtExpr::stage2(0, ext_degree_u32, RowOffset::Current),
+                ],
+                lookups: (0..lookup_count)
+                    .map(|idx| {
+                        Lookup::push(
+                            Expr::preprocessed(0) - Expr::constant(Goldilocks::from_usize(idx)),
+                            vec![Expr::main(0), Expr::main_next(1), Expr::preprocessed(1)],
+                        )
+                    })
+                    .collect(),
+            };
+            let graph = compile(&spec, &ext).unwrap();
+            let constraint_count =
+                graph.zeros.len() + logup_constraint_count(lookup_count, group_size, ext_degree);
+            let matrices: Vec<_> = [2usize, 3, s2_width]
+                .into_iter()
+                .enumerate()
+                .map(|(src, width)| {
+                    let mat = RowMajorMatrix::new(
+                        (0..n)
+                            .flat_map(|row| {
+                                (0..width).map(move |col| {
+                                    Goldilocks::from_usize(
+                                        (row * 17 + col * 31 + src * 47 + item_idx * 11 + 5) % 1009,
+                                    )
+                                })
+                            })
+                            .collect(),
+                        width,
+                    );
+                    cpu.coset_lde_batch(mat, log_blowup, Goldilocks::GENERATOR)
+                        .bit_reverse_rows()
+                        .to_row_major_matrix()
+                })
+                .collect();
+            let resident: Vec<_> = matrices
+                .iter()
+                .map(|m| CudaLde::from_row_major_matrix(device, m))
+                .collect();
+            let publics: Vec<Goldilocks> = (0..4 * ext_degree)
+                .map(|_| rng.random::<Goldilocks>())
+                .collect();
+            let alpha_flat: Vec<Goldilocks> = (0..ext_degree * constraint_count)
+                .map(|_| rng.random::<Goldilocks>())
+                .collect();
+            let normalization = (Goldilocks::from_usize(n) * trace.subgroup_generator()).inverse();
+            let delta: Vec<Goldilocks> = (0..ext_degree)
+                .map(|c| {
+                    (publics[3 * ext_degree + c] - publics[2 * ext_degree + c]) * normalization
+                })
+                .collect();
+            let source = |idx: usize| {
+                if host_mask & (1usize << idx) == 0 {
+                    mmcs::CudaMatrixSource::Resident(&resident[idx])
+                } else {
+                    mmcs::CudaMatrixSource::Host(&matrices[idx])
+                }
+            };
+            let direct = quotient_lde_mixed(
+                &gpu,
+                &graph,
+                Some(source(0)),
+                source(1),
+                source(2),
+                &publics,
+                selectors,
+                &alpha_flat,
+                &delta,
+                ext_w,
+                ext_degree,
+                quotient_size,
+                quotient_degree,
+                group_size,
+                quotient_degree,
+                log_blowup,
+            )
+            .to_row_major_matrix();
+            expected_mats.push(direct);
+
+            let eval_only = quotient_eval_mixed(
+                &gpu,
+                &graph,
+                Some(source(0)),
+                source(1),
+                source(2),
+                &publics,
+                selectors,
+                &alpha_flat,
+                &delta,
+                ext_w,
+                ext_degree,
+                quotient_size,
+                quotient_degree,
+                group_size,
+                quotient_degree,
+                log_blowup,
+            );
+            deferred_ldes.push(eval_only);
+        }
+
+        let lde_refs: Vec<&CudaLde> = deferred_ldes.iter().collect();
+        let q_sizes = vec![quotient_size; specs.len()];
+        let q_degrees = vec![quotient_degree; specs.len()];
+        gpu.quotient_forward_batch(&lde_refs, quotient_size, ext_degree, 512usize << 20);
+        quotient_gather_slices_batch(
+            &gpu, &lde_refs, &q_sizes, &q_degrees, ext_degree, log_blowup,
+        );
+        // Exercise multi-sub-batch forward NTT as well as single batch by capping
+        // temp bytes at 10 columns worth of scratch.
+        gpu.forward_in_place_batch(&lde_refs, lde_height, lde_height * 8 * 10);
+
+        for (idx, (actual, expected)) in deferred_ldes.iter().zip(&expected_mats).enumerate() {
+            assert_matrix_eq(
+                &actual.to_row_major_matrix(),
+                expected,
+                &format!("deferred batched quotient mismatch idx={idx} ext_degree={ext_degree}"),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; compares batched resident quotient eval (packed nodes + shared selectors) against direct quotient_lde_mixed"]
+fn quotient_eval_batch_resident_matches_direct_for_ext2_and_ext3() {
+    let device = configured_device();
+    let gpu = CudaDft::without_auxiliary_devices(device);
+    let cpu = Radix2DitParallel::<Goldilocks>::default();
+    let n = 1usize << 8;
+    let log_blowup = 2usize;
+    let quotient_degree = 2usize;
+    let quotient_size = n * quotient_degree;
+    let lde_height = n << log_blowup;
+    let trace = TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
+    let quotient =
+        TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, quotient_size.ilog2() as usize)
+            .unwrap();
+    let selectors = CudaCosetSelectors {
+        coset_shift: quotient.shift(),
+        coset_generator: quotient.subgroup_generator(),
+        trace_last: trace.subgroup_generator().inverse(),
+        vanishing_start: quotient.shift().exp_u64(n as u64),
+        vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
+    };
+    let p = Goldilocks::ORDER_U64;
+    let extreme_words = [
+        0u64,
+        1,
+        p - 1,
+        p - 7,
+        (1u64 << 32) - 1,
+        1u64 << 32,
+        p - (1u64 << 32),
+        0x7fff_ffff_0000_0001u64,
+    ];
+
+    for ext_degree in [2usize, 3] {
+        let ext = if ext_degree == 2 {
+            crate::system::extension_params::<GoldilocksBlake3Config>()
+        } else {
+            crate::system::extension_params::<GoldilocksBlake3V6Config>()
+        };
+        let ext_w = match ext.modulus {
+            crate::traits::ExtensionModulus::Binomial { w } => w,
+            _ => Goldilocks::ZERO,
+        };
+        let ext_degree_u32 = u32::try_from(ext_degree).unwrap();
+        let mut rng = SmallRng::seed_from_u64(0x715f_ba7c_0000_0000 ^ ext_degree as u64);
+
+        // 5 circuits exercising: (0) no prep & no lookups, (1) grouped lookups + prep,
+        // (2) deep prev_v arithmetic chain + repeated constants + extreme Goldilocks values,
+        // (3) 7 lookups group 4 + ext constraints, (4) lookup-only zero-root circuit.
+        let specs = [
+            (0usize, 1usize, false, false),
+            (3, 2, true, false),
+            (5, 2, true, true),
+            (7, 4, true, false),
+            (2, 2, true, false),
+        ];
+
+        struct PreparedItem {
+            graph: ConstraintGraph<Goldilocks>,
+            prep: Option<CudaLde>,
+            main: CudaLde,
+            stage2: CudaLde,
+            publics: Vec<Goldilocks>,
+            alpha_flat: Vec<Goldilocks>,
+            delta: Vec<Goldilocks>,
+            group_size: usize,
+            expected: RowMajorMatrix<Goldilocks>,
+        }
+
+        let mut prepared = Vec::with_capacity(specs.len());
+        for (item_idx, &(lookup_count, group_size, has_prep, use_extremes)) in
+            specs.iter().enumerate()
+        {
+            let s2_width = stage2_width(lookup_count, group_size, ext_degree);
+            let prep_width = if has_prep { 2 } else { 0 };
+            let c17 = Expr::constant(Goldilocks::from_u64(17));
+            let c99 = Expr::constant(Goldilocks::from_u64(p - 1));
+            let deep_chain = (((Expr::main(0) + c17.clone()) * (Expr::main(1) - c99.clone())
+                + Expr::main(2) * c17.clone())
+                - c99)
+                * (Expr::main_next(0) + Expr::main_next(1) + c17);
+            let constraints = if item_idx == 4 {
+                Vec::new()
+            } else if item_idx == 2 {
+                vec![
+                    deep_chain,
+                    Expr::IsFirstRow * Expr::main(0) + Expr::IsLastRow * Expr::main_next(2),
+                    Expr::main(2) - Expr::constant(Goldilocks::from_u64(p - 7)),
+                ]
+            } else {
+                let mut cs = vec![
+                    Expr::IsFirstRow * Expr::main(0) + Expr::IsLastRow * Expr::main_next(1),
+                    -(Expr::main(0) * Expr::main(1))
+                        + Expr::public(2 * ext_degree_u32)
+                        + Expr::constant(Goldilocks::from_usize(17 + item_idx)),
+                ];
+                if has_prep {
+                    cs.push(Expr::IsTransition * (Expr::preprocessed_next(0) - Expr::main_next(0)));
+                }
+                cs
+            };
+            let ext_constraints = if item_idx == 4 {
+                Vec::new()
+            } else {
+                vec![
+                    ExtExpr::stage2(0, ext_degree_u32, RowOffset::Next)
+                        - ExtExpr::stage2(0, ext_degree_u32, RowOffset::Current),
+                ]
+            };
+            let lookups = (0..lookup_count)
+                .map(|idx| {
+                    let mult = if has_prep {
+                        Expr::preprocessed(0) - Expr::constant(Goldilocks::from_usize(idx))
+                    } else {
+                        Expr::main(0) - Expr::constant(Goldilocks::from_usize(idx))
+                    };
+                    let third = if has_prep {
+                        Expr::preprocessed(1)
+                    } else {
+                        Expr::main(2)
+                    };
+                    Lookup::push(mult, vec![Expr::main(0), Expr::main_next(1), third])
+                })
+                .collect();
+            let spec = CircuitSpec {
+                main_width: 3,
+                preprocessed_width: prep_width,
+                stage2_width: s2_width,
+                num_publics: 4 * ext_degree,
+                constraints,
+                ext_constraints,
+                lookups,
+            };
+            let graph = compile(&spec, &ext).unwrap();
+            let constraint_count =
+                graph.zeros.len() + logup_constraint_count(lookup_count, group_size, ext_degree);
+            let make_lde = |src: usize, width: usize| {
+                let mat = RowMajorMatrix::new(
+                    (0..n)
+                        .flat_map(|row| {
+                            (0..width).map(move |col| {
+                                if use_extremes {
+                                    Goldilocks::from_u64(
+                                        extreme_words
+                                            [(row * 7 + col * 3 + src * 5) % extreme_words.len()],
+                                    )
+                                } else {
+                                    Goldilocks::from_usize(
+                                        (row * 17 + col * 31 + src * 47 + item_idx * 11 + 5) % 1009,
+                                    )
+                                }
+                            })
+                        })
+                        .collect(),
+                    width,
+                );
+                let lde_mat = cpu
+                    .coset_lde_batch(mat, log_blowup, Goldilocks::GENERATOR)
+                    .bit_reverse_rows()
+                    .to_row_major_matrix();
+                CudaLde::from_row_major_matrix(device, &lde_mat)
+            };
+            let prep = has_prep.then(|| make_lde(0, prep_width));
+            let main = make_lde(1, 3);
+            let stage2 = make_lde(2, s2_width);
+            let publics: Vec<Goldilocks> = (0..4 * ext_degree)
+                .map(|_| rng.random::<Goldilocks>())
+                .collect();
+            let alpha_flat: Vec<Goldilocks> = (0..ext_degree * constraint_count)
+                .map(|_| rng.random::<Goldilocks>())
+                .collect();
+            let normalization = (Goldilocks::from_usize(n) * trace.subgroup_generator()).inverse();
+            let delta: Vec<Goldilocks> = (0..ext_degree)
+                .map(|c| {
+                    (publics[3 * ext_degree + c] - publics[2 * ext_degree + c]) * normalization
+                })
+                .collect();
+            let expected = quotient_lde_mixed(
+                &gpu,
+                &graph,
+                prep.as_ref().map(mmcs::CudaMatrixSource::Resident),
+                mmcs::CudaMatrixSource::Resident(&main),
+                mmcs::CudaMatrixSource::Resident(&stage2),
+                &publics,
+                selectors,
+                &alpha_flat,
+                &delta,
+                ext_w,
+                ext_degree,
+                quotient_size,
+                quotient_degree,
+                group_size,
+                quotient_degree,
+                log_blowup,
+            )
+            .to_row_major_matrix();
+            prepared.push(PreparedItem {
+                graph,
+                prep,
+                main,
+                stage2,
+                publics,
+                alpha_flat,
+                delta,
+                group_size,
+                expected,
+            });
+        }
+
+        let batch_items: Vec<CudaQuotientEvalItem<'_>> = prepared
+            .iter()
+            .map(|item| CudaQuotientEvalItem {
+                graph: &item.graph,
+                preprocessed: item.prep.as_ref(),
+                main: &item.main,
+                stage2: &item.stage2,
+                publics: &item.publics,
+                alpha: &item.alpha_flat,
+                delta: &item.delta,
+                group_size: item.group_size,
+                quotient_degree,
+            })
+            .collect();
+        let batched_ldes = quotient_eval_batch_resident(
+            &gpu,
+            &batch_items,
+            selectors,
+            ext_w,
+            ext_degree,
+            quotient_size,
+            quotient_degree,
+            log_blowup,
+        );
+        let lde_refs: Vec<&CudaLde> = batched_ldes.iter().collect();
+        let q_sizes = vec![quotient_size; prepared.len()];
+        let q_degrees = vec![quotient_degree; prepared.len()];
+        gpu.quotient_forward_batch(&lde_refs, quotient_size, ext_degree, 1usize << 30);
+        quotient_gather_slices_batch(
+            &gpu, &lde_refs, &q_sizes, &q_degrees, ext_degree, log_blowup,
+        );
+        gpu.forward_in_place_batch(&lde_refs, lde_height, 1usize << 30);
+
+        for (idx, (actual, item)) in batched_ldes.iter().zip(&prepared).enumerate() {
+            assert_matrix_eq(
+                &actual.to_row_major_matrix(),
+                &item.expected,
+                &format!(
+                    "batched resident quotient eval mismatch idx={idx} ext_degree={ext_degree}"
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; verifies register-only, inline-const, prev2, coalesced bit-rev selectors, duplicate-root, and Acc160 carry parity against CPU"]
+fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
+    let device = configured_device();
+    let cpu = Radix2DitParallel::<Goldilocks>::default();
+    let log_blowup = 2usize;
+    let quotient_degree = 2usize;
+    let p = Goldilocks::ORDER_U64;
+    let extreme_words = [
+        0u64,
+        1,
+        p - 1,
+        p - 2,
+        p - 7,
+        (1u64 << 32) - 1,
+        1u64 << 32,
+        p - (1u64 << 32),
+        0x7fff_ffff_0000_0001u64,
+    ];
+
+    // Cover both quotient_size = 16 (< 32 fallback) and quotient_size = 128
+    // (>= 32 coalesced bit-reversed selector initialization).
+    for n in [8usize, 64] {
+        let quotient_size = n * quotient_degree;
+        let trace = TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
+        let quotient =
+            TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, quotient_size.ilog2() as usize)
+                .unwrap();
+        let selectors = CudaCosetSelectors {
+            coset_shift: quotient.shift(),
+            coset_generator: quotient.subgroup_generator(),
+            trace_last: trace.subgroup_generator().inverse(),
+            vanishing_start: quotient.shift().exp_u64(n as u64),
+            vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
+        };
+
+        for ext_degree in [2usize, 3] {
+            let ext = if ext_degree == 2 {
+                crate::system::extension_params::<GoldilocksBlake3Config>()
+            } else {
+                crate::system::extension_params::<GoldilocksBlake3V6Config>()
+            };
+            let ext_w = match ext.modulus {
+                crate::traits::ExtensionModulus::Binomial { w } => w,
+                _ => Goldilocks::ZERO,
+            };
+            let ext_degree_u32 = u32::try_from(ext_degree).unwrap();
+
+            // Case 0: small register-only (HasMem=false) circuit with heavy inline Const
+            // folding (Add/Sub/Mul/Neg + Const-Const fold) and prev1/prev2 trees.
+            let c1 = Expr::constant(Goldilocks::from_u64(p - 1));
+            let c2 = Expr::constant(Goldilocks::from_u64(0x1234_5678_9abc_def0));
+            let c3 = Expr::constant(Goldilocks::from_u64(42));
+            let reg_only_spec = CircuitSpec {
+                main_width: 3,
+                preprocessed_width: 0,
+                stage2_width: stage2_width(0, 1, ext_degree),
+                num_publics: 4 * ext_degree,
+                constraints: vec![
+                    (Expr::main(0) + c1.clone()) * (c2.clone() - Expr::main(1)),
+                    (Expr::main(0) - Expr::main(1)) * (Expr::main(2) + Expr::main_next(0)),
+                    -(Expr::main(2) * c3.clone()) + (c1.clone() + c2) * Expr::main_next(1),
+                    Expr::IsFirstRow * (Expr::main(0) - c3)
+                        + Expr::IsLastRow * (Expr::main_next(2) + c1)
+                        + Expr::IsTransition * (Expr::main_next(0) - Expr::main(1)),
+                ],
+                ext_constraints: vec![],
+                lookups: vec![],
+            };
+
+            // Case 1: duplicate root nodes (tests host root_alpha merging) + grouped lookups.
+            let dup_a = Expr::main(0) * Expr::main(1) - Expr::constant(Goldilocks::from_u64(19));
+            let dup_b = Expr::IsTransition * (Expr::main_next(0) - Expr::preprocessed(0));
+            let dup_s2_width = stage2_width(3, 2, ext_degree);
+            let dup_spec = CircuitSpec {
+                main_width: 3,
+                preprocessed_width: 2,
+                stage2_width: dup_s2_width,
+                num_publics: 4 * ext_degree,
+                constraints: vec![dup_a.clone(), dup_b.clone(), dup_a.clone(), dup_b, dup_a],
+                ext_constraints: vec![
+                    ExtExpr::stage2(0, ext_degree_u32, RowOffset::Next)
+                        - ExtExpr::stage2(0, ext_degree_u32, RowOffset::Current),
+                ],
+                lookups: (0u32..3)
+                    .map(|i| {
+                        Lookup::push(
+                            Expr::preprocessed(i % 2) + Expr::constant(Goldilocks::from_u32(i + 3)),
+                            vec![Expr::main(0), Expr::main_next(1), Expr::main(2)],
+                        )
+                    })
+                    .collect(),
+            };
+
+            // Case 2: 160-bit Acc160 multi-carry stress + mixed reg/SMEM (slot_count > 16)
+            // + multi-group lookups with state slots + extreme Goldilocks witness values.
+            let wide_width = 12usize;
+            let wide_lookups = 7usize;
+            let wide_group = 3usize;
+            let wide_s2_width = stage2_width(wide_lookups, wide_group, ext_degree);
+            let mut wide_terms = Vec::with_capacity(24);
+            for k in 0u32..24 {
+                let a = Expr::main(k % 12);
+                let b = Expr::main_next((k * 5 + 3) % 12);
+                let ck = Expr::constant(Goldilocks::from_u64(
+                    extreme_words[(k as usize) % extreme_words.len()],
+                ));
+                wide_terms.push((a + ck.clone()) * (b - ck));
+            }
+            let mut wide_constraints = Vec::with_capacity(160);
+            for i in 0..160usize {
+                let t0 = wide_terms[i % wide_terms.len()].clone();
+                let t1 = wide_terms[(i * 7 + 5) % wide_terms.len()].clone();
+                let ci = Expr::constant(Goldilocks::from_u64(p - 1 - (i as u64 % 17)));
+                wide_constraints.push(t0 * ci + t1);
+            }
+            let wide_spec = CircuitSpec {
+                main_width: wide_width,
+                preprocessed_width: 2,
+                stage2_width: wide_s2_width,
+                num_publics: 4 * ext_degree,
+                constraints: wide_constraints,
+                ext_constraints: vec![],
+                lookups: (0u32..u32::try_from(wide_lookups).unwrap())
+                    .map(|i| {
+                        let iu = i as usize;
+                        Lookup::push(
+                            wide_terms[iu % wide_terms.len()].clone(),
+                            vec![
+                                wide_terms[(iu + 1) % wide_terms.len()].clone(),
+                                wide_terms[(iu + 7) % wide_terms.len()].clone(),
+                                Expr::preprocessed(i % 2),
+                            ],
+                        )
+                    })
+                    .collect(),
+            };
+
+            let cases: [(&str, CircuitSpec<Goldilocks>, usize, bool, bool); 3] = [
+                ("reg_only_const_fold_prev2", reg_only_spec, 1, false, false),
+                ("duplicate_roots_merged_alpha", dup_spec, 2, true, false),
+                (
+                    "acc160_carry_and_smem_slots",
+                    wide_spec,
+                    wide_group,
+                    false,
+                    true,
+                ),
+            ];
+
+            for (case_idx, (label, spec, group_size, force_dup_zero, use_extremes)) in
+                cases.into_iter().enumerate()
+            {
+                let mut graph = compile(&spec, &ext).unwrap();
+                if force_dup_zero && graph.zeros.len() >= 2 {
+                    let z0 = graph.zeros[0];
+                    let z1 = graph.zeros[1];
+                    graph.zeros.push(z0);
+                    graph.zeros.push(z1);
+                    graph.zeros.push(z0);
+                }
+                let lookup_count = spec.lookups.len();
+                let constraint_count = graph.zeros.len()
+                    + logup_constraint_count(lookup_count, group_size, ext_degree);
+                let circuit = Circuit {
+                    graph,
+                    main_width: spec.main_width,
+                    preprocessed: None,
+                    preprocessed_width: spec.preprocessed_width,
+                    preprocessed_height: n,
+                    num_lookups: lookup_count,
+                    stage_2_width: spec.stage2_width,
+                    num_publics: spec.num_publics,
+                    lookup_group_size: group_size,
+                    constraint_count,
+                    max_constraint_degree: 5,
+                };
+
+                let make_lde_mat = |src: usize, width: usize| {
+                    let mat = RowMajorMatrix::new(
+                        (0..n)
+                            .flat_map(|row| {
+                                (0..width).map(move |col| {
+                                    if use_extremes {
+                                        Goldilocks::from_u64(
+                                            extreme_words[(row * 11
+                                                + col * 7
+                                                + src * 5
+                                                + case_idx)
+                                                % extreme_words.len()],
+                                        )
+                                    } else {
+                                        Goldilocks::from_usize(
+                                            (row * 19 + col * 29 + src * 43 + case_idx * 13 + 7)
+                                                % 1009,
+                                        )
+                                    }
+                                })
+                            })
+                            .collect(),
+                        width,
+                    );
+                    cpu.coset_lde_batch(mat, log_blowup, Goldilocks::GENERATOR)
+                        .bit_reverse_rows()
+                        .to_row_major_matrix()
+                };
+                let prep_mat = (spec.preprocessed_width != 0)
+                    .then(|| make_lde_mat(0, spec.preprocessed_width));
+                let main_mat = make_lde_mat(1, spec.main_width);
+                let s2_mat = make_lde_mat(2, spec.stage2_width);
+
+                let prep_dev = prep_mat
+                    .as_ref()
+                    .map(|m| CudaLde::from_row_major_matrix(device, m));
+                let main_dev = CudaLde::from_row_major_matrix(device, &main_mat);
+                let s2_dev = CudaLde::from_row_major_matrix(device, &s2_mat);
+
+                let mut rng = SmallRng::seed_from_u64(
+                    0x6f75_7434_0000_0000 ^ ((ext_degree as u64) << 8) ^ case_idx as u64,
+                );
+                let publics: Vec<Goldilocks> = (0..spec.num_publics)
+                    .map(|_| rng.random::<Goldilocks>())
+                    .collect();
+                let alpha_coords: Vec<Goldilocks> = if use_extremes {
+                    // Near-P alpha forces maximal 128-bit products and frequent Acc160 carries.
+                    (0..ext_degree)
+                        .map(|c| Goldilocks::from_u64(p - 1 - c as u64))
+                        .collect()
+                } else {
+                    (0..ext_degree)
+                        .map(|_| rng.random::<Goldilocks>())
+                        .collect()
+                };
+                let normalization =
+                    (Goldilocks::from_usize(n) * trace.subgroup_generator()).inverse();
+                let delta: Vec<Goldilocks> = (0..ext_degree)
+                    .map(|c| {
+                        (publics[3 * ext_degree + c] - publics[2 * ext_degree + c]) * normalization
+                    })
+                    .collect();
+
+                let prep_eval = prep_mat
+                    .as_ref()
+                    .map(|m| m.split_rows(quotient_size).0.as_cow().bit_reverse_rows());
+                let main_eval = main_mat
+                    .split_rows(quotient_size)
+                    .0
+                    .as_cow()
+                    .bit_reverse_rows();
+                let s2_eval = s2_mat
+                    .split_rows(quotient_size)
+                    .0
+                    .as_cow()
+                    .bit_reverse_rows();
+                let (alpha_flat, expected_mat) = if ext_degree == 2 {
+                    let alpha = ExtVal2::from_basis_coefficients_slice(&alpha_coords).unwrap();
+                    let powers: Vec<_> = alpha.powers().take(constraint_count).collect();
+                    let flat: Vec<Goldilocks> = (0..2)
+                        .flat_map(|coord| {
+                            powers
+                                .iter()
+                                .rev()
+                                .map(move |power| power.as_basis_coefficients_slice()[coord])
+                        })
+                        .collect();
+                    let expected = crate::prover::quotient_values::<GoldilocksBlake3Config>(
+                        &circuit,
+                        &publics,
+                        trace,
+                        quotient,
+                        &prep_eval,
+                        &main_eval,
+                        &s2_eval,
+                        None,
+                        alpha,
+                        constraint_count,
+                    );
+                    let mat = RowMajorMatrix::new(
+                        expected
+                            .iter()
+                            .flat_map(|v| v.as_basis_coefficients_slice().iter().copied())
+                            .collect(),
+                        2,
+                    );
+                    (flat, mat)
+                } else {
+                    let alpha = ExtVal3::from_basis_coefficients_slice(&alpha_coords).unwrap();
+                    let powers: Vec<_> = alpha.powers().take(constraint_count).collect();
+                    let flat: Vec<Goldilocks> = (0..3)
+                        .flat_map(|coord| {
+                            powers
+                                .iter()
+                                .rev()
+                                .map(move |power| power.as_basis_coefficients_slice()[coord])
+                        })
+                        .collect();
+                    let expected = crate::prover::quotient_values::<GoldilocksBlake3V6Config>(
+                        &circuit,
+                        &publics,
+                        CosetDomain::new(trace),
+                        CosetDomain::new(quotient),
+                        &prep_eval,
+                        &main_eval,
+                        &s2_eval,
+                        None,
+                        alpha,
+                        constraint_count,
+                    );
+                    let mat = RowMajorMatrix::new(
+                        expected
+                            .iter()
+                            .flat_map(|v| v.as_basis_coefficients_slice().iter().copied())
+                            .collect(),
+                        3,
+                    );
+                    (flat, mat)
+                };
+
+                let actual_mat = quotient_values_resident(
+                    &circuit.graph,
+                    prep_dev.as_ref(),
+                    &main_dev,
+                    &s2_dev,
+                    &publics,
+                    selectors,
+                    &alpha_flat,
+                    &delta,
+                    ext_w,
+                    ext_degree,
+                    quotient_size,
+                    quotient_degree,
+                    group_size,
+                );
+                assert_matrix_eq(
+                    &actual_mat,
+                    &expected_mat,
+                    &format!(
+                        "packed v2 quotient mismatch n={n} case={label} ext_degree={ext_degree}"
+                    ),
+                );
+            }
         }
     }
 }

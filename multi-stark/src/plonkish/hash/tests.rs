@@ -221,7 +221,10 @@ fn copy_and_trace_construction_preserve_fresh_proof_bytes() {
         builder.expose_public(byte.value());
     }
     let circuit = builder.finish();
-    let reference_fixed = occurrence_fixed::<Val>(circuit.hashes.as_ref().unwrap());
+    let HashStore::Compact(compact) = circuit.hashes.as_ref().unwrap() else {
+        panic!("expected compact BLAKE3 store");
+    };
+    let reference_fixed = occurrence_fixed::<Val>(compact);
     let compiled = circuit.lower_to_multi_stark(Val::from_u8(131)).unwrap();
     let mut witness = compiled.witness();
     for (i, byte) in input.into_iter().enumerate() {
@@ -237,10 +240,18 @@ fn copy_and_trace_construction_preserve_fresh_proof_bytes() {
     let mut reference_definitions = actual_definitions.clone();
     let hash_start = compiled.num_circuits() - 9;
     let mut reference_traces = traces[..hash_start].to_vec();
+    let HashStore::Compact(compiled_compact) = compiled.circuit().hashes.as_ref().unwrap() else {
+        panic!("expected compact BLAKE3 store");
+    };
+    let PreparedHash::Compact(compiled_prepared) =
+        assignment.prepared_hash(compiled.circuit()).unwrap()
+    else {
+        panic!("expected compact prepared hash");
+    };
     reference_traces.extend((0..9).map(|index| {
         serial_trace(
-            compiled.circuit().hashes.as_ref().unwrap(),
-            assignment.prepared_hash(compiled.circuit()).unwrap(),
+            compiled_compact,
+            compiled_prepared,
             &actual_definitions[hash_start..],
             index,
         )

@@ -45,11 +45,14 @@ fn relations_hold<F: crate::traits::Field>(
             return false;
         }
         for row in 0..trace.height() {
+            let next = (row + 1) % trace.height();
             let main = trace.row_slice(row).unwrap();
+            let main_next = trace.row_slice(next).unwrap();
             let fixed = prep.row_slice(row).unwrap();
+            let fixed_next = prep.row_slice(next).unwrap();
             let view = VarValues {
-                main: [&main, &main],
-                preprocessed: [&fixed, &fixed],
+                main: [&main, &main_next],
+                preprocessed: [&fixed, &fixed_next],
                 stage2: [&[], &[]],
                 publics: &[],
                 is_first_row: F::from_bool(row == 0),

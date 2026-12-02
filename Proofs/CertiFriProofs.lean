@@ -298,4 +298,8 @@ import CertiFriProofs.P3.VerifyBytesZkSingleSound
 import CertiFriProofs.Exec.Stark.VerifierZkBin
 import CertiFriProofs.Exec.Stark.SoundnessBatchZkBin
 import CertiFriProofs.P3.GoldilocksExt3JohnsonZkBinClosed
+import CertiFriProofs.Exec.Stark.FixedKeyZk
+import CertiFriProofs.Exec.Stark.FixedFamilyZk
+import CertiFriProofs.P3.GoldilocksExt3FixedZk
+import CertiFriProofs.P3.VerifyBytesZkKeyed
 import CertiFriProofs.Audit128.HidingBytes

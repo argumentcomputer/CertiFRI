@@ -31,8 +31,11 @@ The bound is that of `verifyBytesPinned_soundness_v6_569_keyed`, with `N_T = fix
 + c M₀ (c M₀ + 1) / 2 ^ 257`.
 
 The key is generated inside the experiment from the fixed traces `T` (`keyedAdversary`): the
-theorem applies to an imported key `k` when `k = keyWith k₀ (fixedRoot sys T)`
-(`Audit128/KeyCondition.lean`).
+theorem applies to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`,
+which a consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`, `keyedExperiment_root_eq_fixedRoot`;
+`verifyBytesPinned_soundness_v6_569_imported_plain_base` in
+`P3/VerifyBytesPinnedBaseImported.lean` states the whole chain from the key bytes).
 
 ## Main results
 

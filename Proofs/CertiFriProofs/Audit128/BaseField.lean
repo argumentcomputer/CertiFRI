@@ -1,0 +1,182 @@
+import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
+import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
+
+/-!
+# Axiom pins for the base-field theorems
+
+Pins (via `#guard_msgs` on `#print axioms`) the axioms of the theorems whose statements have
+base-field traces:
+
+1. the Johnson ball around a base-valued word, and the trace heights of an accepted batch
+   (`Exec/Stark/BaseField.lean`);
+2. the statements with base-field tuples and tables and their relations
+   (`Exec/Stark/BaseFieldStatement.lean`);
+3. the soundness theorems for them: the field-level theorem
+   (`Exec/Stark/SoundnessPinnedFixedBase.lean`), its Goldilocks instance
+   (`P3/GoldilocksExt3PinnedFixedBase.lean`), the byte-level theorems for generated keys
+   (`P3/VerifyBytesPinnedBaseKeyed.lean`) and for keys without fixed traces
+   (`P3/VerifyBytesPinnedBaseNoFixed.lean`), and the theorem for an imported key
+   (`P3/VerifyBytesPinnedBaseImported.lean`).
+
+Every pinned theorem depends on at most `propext`, `Classical.choice` and `Quot.sound`.
+-/
+
+namespace CertiFri.Audit128
+
+/--
+info: 'CertiFri.Exec.Stark.coeff_mem_subfield_of_eval_mem' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.coeff_mem_subfield_of_eval_mem
+
+/--
+info: 'CertiFri.Exec.Stark.circWord_baseRows_mem' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.circWord_baseRows_mem
+
+/--
+info: 'CertiFri.Exec.Stark.coeff_mem_base_of_agree' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.coeff_mem_base_of_agree
+
+/--
+info: 'CertiFri.Exec.Stark.inBall_coeff_mem_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.inBall_coeff_mem_base
+
+/--
+info: 'CertiFri.Exec.Stark.twoAdic_of_verifyBatchPinned' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.twoAdic_of_verifyBatchPinned
+
+/--
+info: 'CertiFri.Exec.Stark.exists_stageOneTables' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.exists_stageOneTables
+
+/--
+info: 'CertiFri.Exec.Stark.FieldWitness.toIntWitness' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.FieldWitness.toIntWitness
+
+/--
+info: 'CertiFri.Exec.Stark.BatchStatementHoldsFieldBase.toInt' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.BatchStatementHoldsFieldBase.toInt
+
+/--
+info: 'CertiFri.Exec.Stark.IntWitness.plain' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.IntWitness.plain
+
+/--
+info: 'CertiFri.Exec.Stark.BatchStatementHoldsBase.plainBase' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.BatchStatementHoldsBase.plainBase
+
+/--
+info: 'CertiFri.Exec.Stark.BatchStatementHoldsFieldBase.plainBase' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.BatchStatementHoldsFieldBase.plainBase
+
+/--
+info: 'CertiFri.Exec.Stark.soundness_pinnedFixedFieldBase_sq' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.soundness_pinnedFixedFieldBase_sq
+
+/--
+info: 'CertiFri.P3.GoldilocksExt3.soundness_pinnedFixedFieldBase_v6_569_checked_sq' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_pinnedFixedFieldBase_v6_569_checked_sq
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.twoAdic_of_verifyBytesPinnedOf' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.twoAdic_of_verifyBytesPinnedOf
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_field_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_checked_field_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_checked_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_plain_field_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_plain_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_checked_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_checked_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_plain_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_plain_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.batchStatementHoldsFieldBase_of_not_violates' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.batchStatementHoldsFieldBase_of_not_violates
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_field_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base
+
+end CertiFri.Audit128

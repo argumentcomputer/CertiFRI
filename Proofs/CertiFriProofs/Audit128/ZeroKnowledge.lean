@@ -5,6 +5,9 @@ import CertiFriProofs.Exec.Zk.HidingHvzkHeightsFri
 import CertiFriProofs.Exec.Zk.HonestIff
 import CertiFriProofs.Theory.Oracle.SaltedHiding
 import CertiFriProofs.P3.ByteZk
+import CertiFriProofs.P3.ByteZkSingle
+import CertiFriProofs.P3.DecodeZk
+import CertiFriProofs.Exec.Zk.HidingHeightsAveraged
 import CertiFriProofs.Theory.Oracle.Program
 import CertiFriProofs.Theory.Oracle.FiatShamirZk
 
@@ -134,5 +137,47 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.Oracle.saltedTreeFreshness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Oracle.saltedTreeFreshness
+
+
+/-- info: 'CertiFri.P3.hinj_of_not_mem_range' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.hinj_of_not_mem_range
+
+/-- info: 'CertiFri.P3.hdisj_of_not_mem_range' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.hdisj_of_not_mem_range
+
+/-- info: 'CertiFri.Zk.HidingHeights.hiding_hvzk_heights_fri_avg_fp3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingHeights.hiding_hvzk_heights_fri_avg_fp3
+
+/-- info: 'CertiFri.P3.DecodeZk.avg_algBad_betaBad_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.DecodeZk.avg_algBad_betaBad_le
+
+/-- info: 'CertiFri.P3.DecodeZk.hGood_of_not_bad' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.DecodeZk.hGood_of_not_bad
+
+/-- info: 'CertiFri.P3.DecodeZk.toModel_reducedOpeningsTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.DecodeZk.toModel_reducedOpeningsTensor
+
+/-- info: 'CertiFri.Oracle.abs_expect_sub_avg_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.abs_expect_sub_avg_stream
+
+/-- info: 'CertiFri.Oracle.abs_expect_agree_sub_le_prob' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.abs_expect_agree_sub_le_prob
+
+/-- info: 'CertiFri.Oracle.expect_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.expect_perm
+
+
+/-- info: 'CertiFri.P3.ByteZk.byteLevelZkSingle_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.byteLevelZkSingle_of
 
 end CertiFri.Audit128

@@ -359,6 +359,8 @@ import CertiFriProofs.Exec.Stark.OneShardFieldMulti
 import CertiFriProofs.P3.GoldilocksExt3OneShardFieldMulti
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes
+import CertiFriProofs.Audit128.Signatures
+import CertiFriProofs.Audit128.KeyChecks
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
 import CertiFriProofs.P3.PinnedWalkMultiChals
 import CertiFriProofs.P3.CommitOutputsMulti

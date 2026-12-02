@@ -1,6 +1,10 @@
 import CertiFriProofs.Exec.Zk.HidingHvzkGoldilocks
 import CertiFriProofs.Exec.Zk.HidingHvzkMulti
 import CertiFriProofs.Exec.Zk.HidingNizk
+import CertiFriProofs.Exec.Zk.HidingHvzkHeightsFri
+import CertiFriProofs.Exec.Zk.HonestIff
+import CertiFriProofs.Theory.Oracle.SaltedHiding
+import CertiFriProofs.P3.ByteZk
 import CertiFriProofs.Theory.Oracle.Program
 import CertiFriProofs.Theory.Oracle.FiatShamirZk
 
@@ -87,5 +91,43 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.Zk.Hiding.hiding_nizk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.Hiding.hiding_nizk
+
+
+/-- info: 'CertiFri.Zk.HidingHeights.hiding_hvzk_heights' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingHeights.hiding_hvzk_heights
+
+/-- info: 'CertiFri.Zk.HidingHeights.hiding_hvzk_heights_fri' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingHeights.hiding_hvzk_heights_fri
+
+/-- info: 'CertiFri.Zk.multiRoll_simulation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.multiRoll_simulation
+
+/-- info: 'CertiFri.Zk.multiRoll_rollSim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.multiRoll_rollSim
+
+/-- info: 'CertiFri.Zk.Hiding.dvd_numPoly_cols_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.Hiding.dvd_numPoly_cols_iff
+
+/-- info: 'CertiFri.Oracle.hvzkRom_of_saltedLeaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.hvzkRom_of_saltedLeaves
+
+/-- info: 'CertiFri.Oracle.powSimulation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.powSimulation
+
+/-- info: 'CertiFri.Oracle.saltedTreeFreshness_of_nodeHit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.saltedTreeFreshness_of_nodeHit
+
+
+/-- info: 'CertiFri.P3.ByteZk.nizk_progSim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.nizk_progSim
 
 end CertiFri.Audit128

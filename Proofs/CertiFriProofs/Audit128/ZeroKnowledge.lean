@@ -1,0 +1,81 @@
+import CertiFriProofs.Exec.Zk.HidingHvzkGoldilocks
+import CertiFriProofs.Theory.Oracle.Program
+import CertiFriProofs.Theory.Oracle.FiatShamirZk
+
+/-!
+# Axiom audit of zero knowledge of the hiding STARK
+
+Pins (via `#guard_msgs` on `#print axioms`) the axioms of the base-field blinding lemmas
+(`Theory/Zk/BaseFieldEval.lean`), the randomizer resampling (`Theory/Zk/RandomizerMask.lean`),
+the telescoping slice blinding (`Theory/Zk/SliceBlinding.lean`), the residue lemmas
+(`Theory/Zk/DeepResidue.lean`, `Theory/Zk/QuotientValues.lean`), honest-verifier zero knowledge
+of one hiding circuit (`Exec/Zk/HidingHvzk.lean`) and its Goldilocks instance
+(`Exec/Zk/HidingHvzkGoldilocks.lean`), the bad-`ζ` probability over `Fp3Model`
+(`P3/GoldilocksExt3Zk.lean`), and the random-oracle programming and Fiat–Shamir zero-knowledge
+reductions (`Theory/Oracle/Program.lean`, `Theory/Oracle/FiatShamirZk.lean`): the standard
+axioms only.
+-/
+
+namespace CertiFri.Audit128
+
+/-- info: 'CertiFri.Zk.evalLin_surjective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.evalLin_surjective
+
+/-- info: 'CertiFri.Zk.blind_eval_zeta_succ_uniform' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.blind_eval_zeta_succ_uniform
+
+/-- info: 'CertiFri.Zk.aeval_mul_minpoly_ne_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.aeval_mul_minpoly_ne_zero
+
+/-- info: 'CertiFri.Zk.randomizer_mask_simulation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.randomizer_mask_simulation
+
+/-- info: 'CertiFri.Zk.baseSlice_tail_uniform_pi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.baseSlice_tail_uniform_pi
+
+/-- info: 'CertiFri.Zk.maskQuot_dvd_deepBatch_sub' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.maskQuot_dvd_deepBatch_sub
+
+/-- info: 'CertiFri.Zk.aeval_coordPoly_quot_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.aeval_coordPoly_quot_eq
+
+/-- info: 'CertiFri.Zk.eval_coordPoly_quot' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.eval_coordPoly_quot
+
+/-- info: 'CertiFri.Zk.Hiding.hiding_hvzk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.Hiding.hiding_hvzk
+
+/-- info: 'CertiFri.Zk.Hiding.hiding_hvzk_comp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.Hiding.hiding_hvzk_comp
+
+/-- info: 'CertiFri.Zk.Hiding.hiding_hvzk_goldilocks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.Hiding.hiding_hvzk_goldilocks
+
+/-- info: 'CertiFri.P3.fp3_baseField_prob_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.fp3_baseField_prob_eq
+
+/-- info: 'CertiFri.Oracle.Program.nizk_of_hvzkRom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.Program.nizk_of_hvzkRom
+
+/-- info: 'CertiFri.Oracle.Program.hvzkRom_of_hidden' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.Program.hvzkRom_of_hidden
+
+/-- info: 'CertiFri.Oracle.nizk_fiatShamir' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.nizk_fiatShamir
+
+end CertiFri.Audit128

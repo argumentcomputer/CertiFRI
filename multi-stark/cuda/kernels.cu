@@ -1879,6 +1879,59 @@ cudaError_t batch_inverse_norms(uint64_t* output,const uint64_t* input,size_t co
     cudaFree(inverses);cudaFree(products);return status;
 }
 
+inline uint64_t canonicalize_host(uint64_t value) {
+    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
+}
+
+inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
+    const uint64_t gap = GOLDILOCKS_P - b;
+    return a >= gap ? a - gap : a + b;
+}
+
+inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
+    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
+}
+
+inline uint64_t goldilocks_neg_host(uint64_t a) {
+    return a == 0 ? 0 : GOLDILOCKS_P - a;
+}
+
+inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
+    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
+    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0;
+    const uint64_t p01 = a0 * b1;
+    const uint64_t p10 = a1 * b0;
+    const uint64_t p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
+    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    const uint64_t high_high = high >> 32;
+    uint64_t reduced_low = low - high_high;
+    if (low < high_high) {
+        reduced_low -= GOLDILOCKS_EPSILON;
+    }
+    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
+    const uint64_t sum = reduced_low + reduced_high;
+    if (sum < reduced_low) {
+        return sum + GOLDILOCKS_EPSILON;
+    }
+    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
+}
+
+inline uint64_t goldilocks_pow_host(uint64_t base, uint64_t exponent) {
+    uint64_t result = 1;
+    base = canonicalize_host(base);
+    while (exponent != 0) {
+        if (exponent & 1ULL) {
+            result = goldilocks_mul_host(result, base);
+        }
+        base = goldilocks_mul_host(base, base);
+        exponent >>= 1;
+    }
+    return result;
+}
+
 __device__ __forceinline__ size_t reverse_low_bits(size_t value,
                                                    unsigned int bits) {
     return bits == 0
@@ -1886,6 +1939,58 @@ __device__ __forceinline__ size_t reverse_low_bits(size_t value,
                : static_cast<size_t>(
                      __brevll(static_cast<unsigned long long>(value)) >>
                      (64U - bits));
+}
+
+// Coalesced bit-reversed selector initialization for quotient_size >= 32:
+// each warp writes 32 consecutive storage indices `sr = warp_base + lane`.
+// Splitting `sr = (hi << 5) | lane` gives
+//   row = rev(sr) = (rev5(lane) << (log_size - 5)) | rev(hi),
+// so lane 0 computes `x_base = coset_shift * g^rev(hi)` once per warp,
+// broadcasts via __shfl_sync, and each lane scales by precomputed
+// `lane_pow[lane] = g^(rev5(lane) * (quotient_size >> 5))`.
+__global__ void initialize_coset_selector_denominators_bitrev(
+    uint64_t* __restrict__ denominators, size_t quotient_size, size_t next_step,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t bitrev_step,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step) {
+    __shared__ uint64_t lane_pow[32];
+    if (threadIdx.x < 32) {
+        const unsigned int r5 = __brev(threadIdx.x) >> 27;
+        lane_pow[threadIdx.x] = goldilocks_pow(bitrev_step, r5);
+    }
+    __syncthreads();
+
+    const unsigned int log_size =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const unsigned int hi_bits = log_size - 5U;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int r5 = __brev(lane) >> 27;
+    const uint64_t lp = lane_pow[lane];
+    const size_t first_warp_base =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) & ~size_t(31);
+    const size_t warp_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) & ~size_t(31);
+    for (size_t warp_base = first_warp_base; warp_base < quotient_size;
+         warp_base += warp_stride) {
+        const size_t base_row = reverse_low_bits(warp_base >> 5, hi_bits);
+        unsigned long long x_base_ull = 0;
+        if (lane == 0) {
+            x_base_ull = static_cast<unsigned long long>(
+                goldilocks_mul(coset_shift, goldilocks_pow(coset_generator, base_row)));
+        }
+        const uint64_t x_base = static_cast<uint64_t>(
+            __shfl_sync(0xffffffffU, x_base_ull, 0));
+        const uint64_t x = goldilocks_mul(x_base, lp);
+        const size_t row = (static_cast<size_t>(r5) << hi_bits) | base_row;
+        const uint64_t vanishing_power =
+            goldilocks_pow(vanishing_step, row & (next_step - 1));
+        const uint64_t vanishing =
+            goldilocks_sub(goldilocks_mul(vanishing_start, vanishing_power), 1);
+        const size_t sr = warp_base + lane;
+        denominators[sr] = goldilocks_sub(x, 1);
+        denominators[quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[2 * quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[3 * quotient_size + sr] = vanishing;
+    }
 }
 
 __global__ void initialize_coset_selector_denominators(
@@ -1943,12 +2048,20 @@ cudaError_t generate_coset_selectors(
     uint64_t coset_shift, uint64_t coset_generator,
     uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
     bool bit_reversed = false) {
-    constexpr size_t ROWS_PER_WORKER = 16;
-    const size_t worker_count =
-        (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
-    initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
-        selectors, quotient_size, next_step, coset_shift, coset_generator,
-        trace_last, vanishing_start, vanishing_step, bit_reversed);
+    if (bit_reversed && quotient_size >= 32) {
+        const uint64_t bitrev_step =
+            goldilocks_pow_host(coset_generator, quotient_size >> 5);
+        initialize_coset_selector_denominators_bitrev<<<blocks_for(quotient_size), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            bitrev_step, trace_last, vanishing_start, vanishing_step);
+    } else {
+        constexpr size_t ROWS_PER_WORKER = 16;
+        const size_t worker_count =
+            (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
+        initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            trace_last, vanishing_start, vanishing_step, bit_reversed);
+    }
     cudaError_t status = cudaGetLastError();
     if (status == cudaSuccess) {
         status = batch_inverse_norms(selectors, selectors, 2 * quotient_size);
@@ -2249,46 +2362,6 @@ struct PackedQuotientProgram {
         delete[] packed_lookup_args;
     }
 };
-
-inline uint64_t canonicalize_host(uint64_t value) {
-    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
-}
-
-inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
-    const uint64_t gap = GOLDILOCKS_P - b;
-    return a >= gap ? a - gap : a + b;
-}
-
-inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
-    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
-}
-
-inline uint64_t goldilocks_neg_host(uint64_t a) {
-    return a == 0 ? 0 : GOLDILOCKS_P - a;
-}
-
-inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
-    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
-    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
-    const uint64_t p00 = a0 * b0;
-    const uint64_t p01 = a0 * b1;
-    const uint64_t p10 = a1 * b0;
-    const uint64_t p11 = a1 * b1;
-    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
-    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
-    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-    const uint64_t high_high = high >> 32;
-    uint64_t reduced_low = low - high_high;
-    if (low < high_high) {
-        reduced_low -= GOLDILOCKS_EPSILON;
-    }
-    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
-    const uint64_t sum = reduced_low + reduced_high;
-    if (sum < reduced_low) {
-        return sum + GOLDILOCKS_EPSILON;
-    }
-    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
-}
 
 struct PackedIrNode {
     uint8_t op;

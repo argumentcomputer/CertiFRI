@@ -28,6 +28,8 @@ import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.UnpinnedOneShardExtractHypotheses
 import CertiFriTest.Stark.ZkHypotheses
 import CertiFriTest.Stark.ConstraintsPlain
+import CertiFriTest.Stark.PinnedPresetHypotheses
+import CertiFriTest.Stark.OneShardPresetHypotheses
 import CertiFriTest.Stark.Compact
 import CertiFriTest.Stark.CompactZk
 

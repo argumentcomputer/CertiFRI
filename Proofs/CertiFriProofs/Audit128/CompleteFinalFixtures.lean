@@ -1,5 +1,7 @@
 import CertiFriProofs.P3.CompleteFinalProfiles
 import CertiFriTest.Stark.UnpinnedOneShardHypotheses
+import CertiFriTest.Stark.OneShardPresetHypotheses
+import CertiFriProofs.P3.CompleteFinalFast
 
 /-!
 # The runnable hypotheses of the final completeness theorems on real fixtures
@@ -165,5 +167,57 @@ def balChecks : List (String × Bool) :=
 #guard balChecks.map (·.2) == [false] ++ List.replicate (balChecks.length - 1) true
 
 #eval balChecks
+
+/-! ## `unpinned_one_shard_balanced` and `unpinned_one_shard_fast` at the exact presets
+
+The two-circuit system with the fixed table `(i, i ^ 2)`, `i = 1, …, 512`, one shard, a claim and
+two batch messages, at exactly `FriParams.compact400KBBalanced` and `FriParams.compact400KBFast`
+(`OneShardPresetHypotheses.lean`): the key checks of `verifyBytes_complete_final_ep1Balanced` and
+`verifyBytes_complete_final_ep1Fast`, `decide (sys.fri = P.fri)` included, on the key and its fixed
+traces, and the witness checks on the witness of the fixture's proof. -/
+
+open CertiFriTest.Stark.PinnedPresetHypotheses CertiFriTest.Stark.OneShardPresetHypotheses
+
+/-- The checks of the one-shard completeness theorems on a key at the FRI parameters `fri`, its
+fixed traces `T`, a profile and the witness with the shape of the fixture's proof. -/
+def presetChecks (f : CertiFriTest.Stark.V6Bytes.Fixture) (fri : FriParams)
+    (T : FixedTrace Goldilocks) (P : Profile) : List (String × Bool) :=
+  let sys := ((decodeKey f.system).bind Key.toSystem).getD noSys
+  let bw := witnessOf (((decodeBatch f.proof).map (·.preamble)).getD ⟨#[], #[]⟩)
+  keyChecks sys fri T ++ witnessChecks P sys bw ++
+    [ ("allPcsShapeOkU sys bw", allPcsShapeOkU sys bw),
+      ("witnessPreambleChecks P sys bw", witnessPreambleChecks P sys bw),
+      ("P.zk = false", P.zk == false),
+      ("P.stage1Pinning = false", P.stage1Pinning == false),
+      ("P.multiArity = true", P.multiArity) ]
+
+def balancedPresetChecks : List (String × Bool) :=
+  presetChecks unpinnedOneShardBalanced FriParams.compact400KBBalanced (tableN 512)
+    (ep1BalancedProfile unpinnedOneShardBalanced.bounds false)
+
+def fastPresetChecks : List (String × Bool) :=
+  presetChecks unpinnedOneShardFast FriParams.compact400KBFast (tableN 512)
+    (ep1FastProfile unpinnedOneShardFast.bounds false)
+
+#eval balancedPresetChecks
+#eval fastPresetChecks
+
+/-- The witness of the fixture's proof without its batch messages. -/
+def withoutMessages (f : CertiFriTest.Stark.V6Bytes.Fixture) : BatchWitness Goldilocks :=
+  { witnessOf (((decodeBatch f.proof).map (·.preamble)).getD ⟨#[], #[]⟩) with messages := #[] }
+
+-- Every key and witness check holds at both presets, `decide (sys.fri = P.fri)` included, except
+-- the profile's preamble checks: the one-shard profile of the completeness theorems
+-- (`Profile.oneShard`) bounds the batch messages by `0`, and these batches carry two.
+#guard namesWith false balancedPresetChecks == ["witnessPreambleChecks P sys bw"]
+#guard namesWith false fastPresetChecks == ["witnessPreambleChecks P sys bw"]
+#guard (ep1BalancedProfile unpinnedOneShardBalanced.bounds false).bounds.messages == 0
+-- Without the messages the preamble checks hold.
+#guard witnessPreambleChecks (ep1BalancedProfile unpinnedOneShardBalanced.bounds false)
+  (((decodeKey unpinnedOneShardBalanced.system).bind Key.toSystem).getD noSys)
+  (withoutMessages unpinnedOneShardBalanced)
+#guard witnessPreambleChecks (ep1FastProfile unpinnedOneShardFast.bounds false)
+  (((decodeKey unpinnedOneShardFast.system).bind Key.toSystem).getD noSys)
+  (withoutMessages unpinnedOneShardFast)
 
 end CertiFri.Audit128.CompleteFinalFixtures

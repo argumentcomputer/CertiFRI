@@ -20,6 +20,7 @@ namespace CertiFriTest.Stark.FieldBalanceHypotheses
 
 open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
 open CertiFriTest.Stark.V6Bytes CertiFriTest.Stark.StatementHypotheses
+open CertiFri.Stark.KeyChecks (keyWith fixedTraceOk)
 
 /-- The profile of the field-balance theorems: that of the fixture, statement checks off. -/
 def profileField : Profile := profileOf multiCircuitFri pinnedThreeShard true
@@ -31,7 +32,7 @@ def hypotheses : List (String × Bool) :=
     ("(keyWith k₀ default).check", (keyWith k₀ default).check),
     ("(keyWith k₀ default).toPinnedSystem = some sys",
       ((keyWith k₀ default).toPinnedSystem).isSome),
-    ("fixedTraceOk sys T", fixedTraceOkExec sys T),
+    ("fixedTraceOk sys T", fixedTraceOk sys T),
     ("sys.admissible", sys.admissible),
     ("Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys",
       Admissible.pinningOk Goldilocks.order 3 5 profileField.bounds sys),

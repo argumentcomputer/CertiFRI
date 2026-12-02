@@ -251,7 +251,6 @@ import CertiFriProofs.Audit128.StatementBound
 import CertiFriProofs.Exec.HonestMmcs
 import CertiFriProofs.Exec.HonestTensor
 import CertiFriProofs.P3.PrunedComplete
-import CertiFriProofs.P3.WireRoundTripBatch
 import CertiFriProofs.Theory.Stark.QuotientHonest
 import CertiFriProofs.Theory.Stark.LogupHonest
 import CertiFriProofs.Theory.Stark.CompletenessEvents
@@ -522,6 +521,8 @@ import CertiFriProofs.Exec.Stark.OneShardFieldMulti
 import CertiFriProofs.P3.GoldilocksExt3OneShardFieldMulti
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes
+import CertiFriProofs.Audit128.Signatures
+import CertiFriProofs.Audit128.KeyChecks
 import CertiFriProofs.P3.CompactOracle
 import CertiFriProofs.P3.BatchRoundTrip
 import CertiFriProofs.P3.VerifyCompactBytes
@@ -538,6 +539,7 @@ import CertiFriProofs.P3.VerifyBytesCompactSingleTight
 import CertiFriProofs.P3.VerifyBytesCompactSingleBase
 import CertiFriProofs.P3.CompactZkTransfer
 import CertiFriProofs.P3.VerifyCompactZkBytes
+import CertiFriProofs.P3.VerifyCompactZkBytesImported
 import CertiFriProofs.Audit128.CompactCodec
 import CertiFriProofs.Audit128.CompactCodecSignatures
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
@@ -552,3 +554,5 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtractBinField
 import CertiFriProofs.Exec.Stark.ExtractPinnedNoFixed
 import CertiFriProofs.P3.VerifyBytesPinnedExtractNoFixed
 import CertiFriProofs.Audit128.ExtractKeys128
+import CertiFriProofs.P3.SetupKeyed
+import CertiFriProofs.P3.SetupKeyedExtract

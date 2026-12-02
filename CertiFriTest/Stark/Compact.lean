@@ -33,6 +33,7 @@ namespace CertiFriTest.Stark.Compact
 open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
 open CertiFriTest.Stark.V6Bytes CertiFriTest.Stark.StatementHypotheses
 open CertiFriTest.Stark.UnpinnedOneShardHypotheses
+open CertiFri.Stark.KeyChecks (keyWith fixedTraceOk oneShardBounds)
 
 /-- A compact fixture: key, claims, the compact single proof and the compact one-shard proof. -/
 structure CompactFixture where
@@ -231,7 +232,7 @@ def keyedHypotheses (fri : FriParams) (L : Nat) (f : CompactFixture) : List (Str
   let d := FixedKeygen.fixedRoot sys fixedT
   [ ("k₀.wireOk", k₀.wireOk), ("(keyWith k₀ default).check", (keyWith k₀ default).check),
     ("(keyWith k₀ default).toSystem = some sys", ((keyWith k₀ default).toSystem).isSome),
-    ("fixedTraceOk sys T", fixedTraceOkExec sys fixedT),
+    ("fixedTraceOk sys T", fixedTraceOk sys fixedT),
     ("the key is keyWith k₀ (fixedRoot sys T)",
       (encodeKey (keyWith k₀ d)).data == f.system.data),
     ("P.bounds.shards = 1", P.bounds.shards == 1), ("P.fri = preset", P.fri == fri),
@@ -239,7 +240,7 @@ def keyedHypotheses (fri : FriParams) (L : Nat) (f : CompactFixture) : List (Str
     ("Admissible.numericOk Goldilocks.order 3 L P.bounds sys",
       Admissible.numericOk Goldilocks.order 3 L P.bounds sys),
     ("oneShardBalanceKeyOk Goldilocks.order P.bounds sys",
-      oneShardBalanceKeyOkExec P.bounds sys),
+      Model.balanceKeyOk Goldilocks.order (oneShardBounds sys P.bounds) sys),
     ("P.statementChecks", P.statementChecks),
     ("Admissible.constraintsPlainOk sys", Admissible.constraintsPlainOk sys),
     ("sys.maxLogDegree = 27", sys.maxLogDegree == 27) ]

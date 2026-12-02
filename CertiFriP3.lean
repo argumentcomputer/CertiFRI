@@ -13,8 +13,10 @@ import CertiFriP3.Wire
 import CertiFriP3.Compact
 import CertiFriP3.CompactZk
 import CertiFriP3.WireZk
+import CertiFriP3.WireBatch
 import CertiFriP3.VerifyBytesZk
 import CertiFriP3.FixedKeygen
+import CertiFriP3.KeyChecks
 import CertiFriP3.WireZkSingle
 import CertiFriP3.VerifyBytesZkSingle
 import CertiFriP3.KeygenZk

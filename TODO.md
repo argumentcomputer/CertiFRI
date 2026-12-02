@@ -206,17 +206,6 @@ The rest of this section can be proved.
   committed words reconstructed from the Merkle entries of the log, the
   challenges by replaying the verifier against the log, and the proof that
   this algorithm returns the defined family.
-- [ ] **Byte-level extraction.** `verifyBytesPinned_knowledge_v6_569_keyed_checked`
-  (`P3/VerifyBytesPinnedExtract.lean`) assumes `ByteExtractTransfer`, the
-  transcript hybrid for an event that reads the log. Missing: (1) the
-  challenges `z₀`, `β`, `γ` of the log-strict byte challenger equal those of
-  the field-level oracle in every reached simulator state without bad entries
-  (proved inside `PinnedWalk.pinned_walk`, not stated); (2) the committed
-  rows of the byte-level Merkle entries (`merkleLogOf`) equal those of the
-  final field-level log under the roots of an accepted proof
-  (`SimMerkle.Reach.merkle` gives the entries, the field-level verification
-  after the simulated adversary must open no new row); (3) a hybrid whose
-  field-level adversary also returns the byte-level log.
 
 ## 4. Completeness
 

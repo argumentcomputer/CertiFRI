@@ -1,6 +1,6 @@
 import CertiFriProofs.Exec.Stark.ExtractPinned
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtract
-import CertiFriProofs.P3.VerifyBytesPinnedExtract
+import CertiFriProofs.P3.VerifyBytesPinnedExtractKeyed
 
 /-!
 # Axiom pins for straight-line extraction of the pinned verifier with a generated key
@@ -16,8 +16,18 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtract
   (`stageOneUnique_of_pinnedCand`), the selection (`pinnedSelect_spec`).
 * The extractor reads the log only through its committed rows and the oracles that agree with it
   (`extractPinnedFixed_congr`); a witness gives the statement (`batchStatementHolds_iff`).
-* Byte-level knowledge soundness under the named residual `ByteExtractTransfer`
-  (`verifyBytesPinned_knowledge_v6_569_keyed_checked`).
+* Every candidate family is a witness in a good log (`knowledge_pinnedFixed_all_sq`,
+  `knowledge_pinnedFixed_v6_569_all_sq`).
+* The pieces of the byte-level lift: the transcript hybrid for events that read the byte-level log
+  (`prob_byteExperiment_le_of_simulator_log`, `prob_byteExperiment_le_hybridLoss_log`,
+  `Outcome.of_merge_keys`), the equality of the challenges (`pinned_walk_chals`,
+  `byteChals_eq_pinnedChalsOf`), the commitments of an accepted batch are hash outputs
+  (`commitOutputs_of_verifyBatchPinned`), the committed rows of the two logs
+  (`spongeCommittedRow_merkleLogOf`, `spongeCommittedRow_append_of_present`), the deterministic
+  core (`extractedValidBytes_of_goodValid`).
+* Byte-level knowledge soundness at the bound of `verifyBytesPinned_soundness_v6_569_keyed_checked`
+  (`verifyBytesPinned_knowledge_v6_569_keyed_checked`, and with the stage-1 tuples determined by
+  the byte-level log, `verifyBytesPinned_knowledge_v6_569_keyed_checked_unique`).
 -/
 
 namespace CertiFri.Audit128.Extract128
@@ -79,5 +89,67 @@ namespace CertiFri.Audit128.Extract128
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesPinnedExtract.not_statementWitness_of_not_batchStatementHolds
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedExtract.verifyBytesPinned_knowledge_v6_569_keyed_checked_unique' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtract.verifyBytesPinned_knowledge_v6_569_keyed_checked_unique
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedExtract.extractedValidBytes_of_goodValid' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtract.extractedValidBytes_of_goodValid
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_pinnedFixed_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.knowledge_pinnedFixed_all_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_pinnedFixed_v6_569_all_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_pinnedFixed_v6_569_all_sq
+
+/-- info: 'CertiFri.P3.ByteLinkHybrid.prob_byteExperiment_le_of_simulator_log' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteLinkHybrid.prob_byteExperiment_le_of_simulator_log
+
+/-- info: 'CertiFri.P3.ByteLinkHybrid.prob_byteExperiment_le_hybridLoss_log' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteLinkHybrid.prob_byteExperiment_le_hybridLoss_log
+
+/-- info: 'CertiFri.P3.PinnedWalkChals.byteChals_eq_pinnedChalsOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.PinnedWalkChals.byteChals_eq_pinnedChalsOf
+
+/-- info: 'CertiFri.P3.PinnedWalkChals.pinned_walk_chals' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.PinnedWalkChals.pinned_walk_chals
+
+/-- info: 'CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchPinned' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchPinned
+
+/-- info: 'CertiFri.P3.ExtractWords.spongeCommittedRow_merkleLogOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ExtractWords.spongeCommittedRow_merkleLogOf
+
+/-- info: 'CertiFri.P3.ExtractWords.spongeCommittedRow_append_of_present' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ExtractWords.spongeCommittedRow_append_of_present
+
+/-- info: 'CertiFri.Oracle.OracleComp.Outcome.of_merge_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.OracleComp.Outcome.of_merge_keys
 
 end CertiFri.Audit128.Extract128

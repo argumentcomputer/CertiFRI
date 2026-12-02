@@ -344,6 +344,42 @@ final theorem are then checked on the hiding fixtures of
   salted matrices (`run_mmcsCommit`), with its exact query count, labelled
   stream log and freshness bound (one salt hit and one compression hit per
   injected level), giving `hvzkRom_mmcs` / `hvzkRom_hidingMmcs`.
+- **The honest single prover.** `Exec/Zk/HidingProver*.lean`: an oracle-level
+  prover `hidingSingleProofO` / `hidingSingleProve` (output `encodeZkSingle`)
+  that commits every height group with the salted mixed-height MMCS, derives the
+  challenges with the single-proof challenger, folds with the shipped schedule,
+  grinds and opens; run lemmas against a fixed oracle; acceptance by the single
+  verifier (`hidingSingleComplete_of`) from named obligations
+  (`StarkChecksHonest`, `FriQueriesHonest`, `PrunedComplete`).
+- **The whole-proof theorem.** `Exec/Zk/WholeProofZk.lean`:
+  `nizk_hidingSingle` (via `hvzkRom_hidingSingle` and `nizk_of_hvzkRom`)
+  bounds the distinguishing advantage between the honest bytes
+  `encodeZkSingle p` and the bytes of `wholeProofSim`, which sees only the key,
+  the claims and a programmable oracle. The simulator runs the honest code on a
+  public dummy under the programmed answer stream to read the challenges, lays
+  out the simulated algebraic view (`assemble` on a uniform core) with dummy rows
+  at the unopened positions and fresh salts, and reruns the honest code on that
+  layout with the same answers. The loss is
+  `fsLoss + badLoss + 2·Q₁·unpredLoss`; at the hiding presets
+  (`ultraCompact400KBZk`, `compact400KBBalanced`, `compact400KBFast`) and query
+  budgets `Q₁, Q₂ ≤ 2⁶⁴` it is below `2⁻²⁴` (`nizk_hidingSingle_preset`). The
+  dominant terms come from the 16-byte salts: hidden leaves against later
+  queries, `2·Q₂·U/2¹²⁸`, and salted keys against earlier queries; the
+  algebraic term is about `2⁻¹²⁶`. The decidable hypotheses (opening count,
+  heights, `W_R ≥ 4`, query counts, query budgets) hold on the
+  `ultra_compact_400kb_zk` single fixture (`CertiFriTest/Stark/V6ZkWholeProofZk.lean`).
+  The theorem is conditional on named Props: the hybrid step
+  `SaltedFsComposition` (stream freshness, equal challenges from equal
+  answers, hidden unopened leaves, the algebraic gap at the run's record), the
+  challenge law `StreamAlgLaw` (word-level law of one draw proved in
+  `P3/ByteZkBad.lean`), `AlgRealizesRun`, `LayOpens`, `SameDims` for the
+  concrete maps, and prover/simulator unpredictability.
+- **A modelling finding.** The ideal byte model of `P3/ByteZk*.lean` sends the
+  whole view as the last message, while the real transcript interleaves it with
+  the challenges (accumulators before `α`, opened values before the schedule,
+  final polynomial before the query indices). It is therefore not one side of a
+  hybrid with the real prover; the whole-proof theorem works with the real
+  transcript directly.
 - **Open for the byte level:** that the byte challenger's output has the law of
   the uniform sample up to chain collisions and rejection failures
   (`ShippedBadBound` parts (1)–(2)); the remaining byte obligations

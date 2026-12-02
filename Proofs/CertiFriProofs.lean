@@ -223,3 +223,8 @@ import CertiFriProofs.P3.SimCoupling
 import CertiFriProofs.P3.VerifyBytesPinnedSound
 import CertiFriProofs.Audit128.TranscriptSim
 import CertiFriProofs.Audit128.FlatHasher
+import CertiFriProofs.Theory.Oracle.QueryCount
+import CertiFriProofs.Exec.Stark.SoundnessPinnedSq
+import CertiFriProofs.P3.TranscriptSimSq
+import CertiFriProofs.P3.ByteLinkPinnedSq
+import CertiFriProofs.P3.VerifyBytesPinnedSoundSq

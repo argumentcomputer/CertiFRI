@@ -1076,8 +1076,8 @@ nonzero arguments, against the memory lookups `(2, 10, …)` of arity 13 (`C0/L4
 `C2/L1` branch `(1, 45, …)` against the call `(1, 45, …)` of arity 37
 (`C0/L27`). The analysis finds 160 such (circuit, prefix, padded arity, short
 arity) combinations in the verifier key, 282 in the aggregation key and 1237
-in the IxVM key. Integer balance of exact messages is therefore false for
-honest proofs of these keys; integer balance up to trailing zeros is what holds
+in the IxVM key. Integer balance of exact messages therefore fails for
+honest proofs that exercise such a branch; integer balance up to trailing zeros is what holds
 and what is proved.
 
 **Channels by constant prefix.** Among the lookups whose first two arguments

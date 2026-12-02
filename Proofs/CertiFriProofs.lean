@@ -166,6 +166,7 @@ import CertiFriProofs.Theory.Zk.FoldLift
 import CertiFriProofs.P3.ByteZk
 import CertiFriProofs.P3.ByteZkSingle
 import CertiFriProofs.P3.DecodeZk
+import CertiFriProofs.P3.ByteZkObligations
 import CertiFriProofs.Exec.Zk.HidingHvzkHeights
 import CertiFriProofs.Theory.Zk.MultiRollIn
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsFri

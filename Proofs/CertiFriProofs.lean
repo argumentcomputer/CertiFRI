@@ -282,6 +282,8 @@ import CertiFriProofs.Exec.Stark.ExtractOneShard
 import CertiFriProofs.Exec.Stark.ExtractOneShardMulti
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShard
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardMulti
+import CertiFriProofs.Exec.Stark.ExtractOneShardField
+import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardField
 import CertiFriProofs.Audit128.ExtractOneShard128
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.StatementField

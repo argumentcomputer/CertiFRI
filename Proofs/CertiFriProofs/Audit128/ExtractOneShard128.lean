@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShard
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardMulti
+import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardField
 
 /-!
 # Axiom pins for straight-line extraction of the one-shard verifier with a generated key
@@ -20,6 +21,9 @@ import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardMulti
   (`knowledge_tensorFixedMulti_field_unique_sq`, `knowledge_tensorFixedMulti_unique_sq`,
   `knowledge_tensorFixedMulti_sq`); the instances over the cubic extension of Goldilocks at `v6`
   and at the two `EP1` presets.
+* The same for the field statement of one shard (`OneShardStatementHoldsField`), without key
+  checks (`knowledge_tensorFixed_fieldWitness_unique_sq`,
+  `knowledge_tensorFixedMulti_fieldWitness_unique_sq` and their instances).
 -/
 
 namespace CertiFri.Audit128.ExtractOneShard128
@@ -127,5 +131,35 @@ namespace CertiFri.Audit128.ExtractOneShard128
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_checked_unique_sq
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_fieldWitness_unique_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_fieldWitness_unique_sq
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldWitness_unique_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldWitness_unique_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedField_v6_569_unique_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedField_v6_569_unique_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_compact400KBBalanced_unique_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_compact400KBBalanced_unique_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_ultraCompact400KBZk_unique_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_ultraCompact400KBZk_unique_sq
 
 end CertiFri.Audit128.ExtractOneShard128

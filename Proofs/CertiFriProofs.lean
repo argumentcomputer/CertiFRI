@@ -241,4 +241,6 @@ import CertiFriProofs.Exec.Stark.LookupMeaning
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixed
 import CertiFriProofs.P3.FixedKeygenEq
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
+import CertiFriProofs.P3.PinnedKeyCoverage
 import CertiFriProofs.Audit128.StatementReview

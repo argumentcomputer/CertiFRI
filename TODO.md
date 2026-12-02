@@ -201,7 +201,8 @@ The rest of this section can be proved.
   entry; a fast LDE with a proof is not done.
 - [x] **Keys without fixed traces.** Covered by
   `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
-  keyed theorem at the empty fixed traces.
+  keyed theorem at the empty fixed traces (and `_noFixed_plain`); every pinned
+  key is covered by one of the two (`Key.pinned_cases`).
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

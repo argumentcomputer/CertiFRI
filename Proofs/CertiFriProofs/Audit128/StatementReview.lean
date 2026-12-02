@@ -3,6 +3,8 @@ import CertiFriProofs.Exec.Stark.LookupMeaning
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixed
 import CertiFriProofs.P3.FixedKeygenEq
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
+import CertiFriProofs.P3.PinnedKeyCoverage
 
 /-!
 # Axiom pins for the restated keyed pinned statement
@@ -20,7 +22,10 @@ import CertiFriProofs.P3.FixedKeygenEq
   oracle and for keyed BLAKE3 (`fixedRootWith_eq`, `fixedRoot_eq`, `run_keygenRoot`,
   `keyedExperiment_root_eq_fixedRoot`).
 * The pinned byte-level soundness for keys without fixed traces, with the statement of the keyed
-  theorem at the empty fixed traces (`verifyBytesPinned_soundness_v6_569_noFixed`).
+  theorem at the empty fixed traces (`verifyBytesPinned_soundness_v6_569_noFixed`), and with the
+  plain statement (`verifyBytesPinned_soundness_v6_569_noFixed_plain`).
+* Every key that passes the key checks and describes a pinned system either has no fixed trace or
+  is the key generated with its own commitment root (`Key.pinned_cases`).
 -/
 
 namespace CertiFri.Audit128.StatementReview
@@ -72,5 +77,15 @@ namespace CertiFri.Audit128.StatementReview
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain
+
+/-- info: 'CertiFri.P3.PinnedKeyCoverage.Key.pinned_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.PinnedKeyCoverage.Key.pinned_cases
 
 end CertiFri.Audit128.StatementReview

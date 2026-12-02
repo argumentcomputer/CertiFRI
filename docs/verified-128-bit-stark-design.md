@@ -968,8 +968,11 @@ vanish for *some* such values, which enforces nothing.
 runnable key check: every zero of every circuit lies in the longest prefix of
 nodes that read neither the lookup trace nor a public value. For such keys
 `BatchStatementHoldsPlain` (`Exec/Stark/StatementPlain.lean`) states, with one
-tuple of fixed and main columns per (shard, active circuit) (fixed columns
-the interpolants of `T`): every zero of the graph evaluates to zero on every row
+tuple of fixed and main columns per (shard, active circuit), whose fixed columns
+are the interpolants of `T` and take on row `r` of the pair's trace domain the
+value of row `r` of `T` (`fixedVal`; the trace height of the pair is that of its
+fixed trace, from the verifier's shape check, `heights_of_verifyBytesPinnedOf`):
+every zero of the graph evaluates to zero on every row
 `r < 2^k` of the trace domain, reading the fixed and main columns at the row
 and the next row (cyclically, `r + 1 mod 2^k`) and Plonky3's selectors
 (unnormalised: `isFirstRow = n` on row 0, `isLastRow = g·n` on the last row,
@@ -1051,7 +1054,18 @@ a circuit with a fixed trace. Keys without fixed traces are covered by
 a fixed key, no key generation, the conclusion `BatchStatementHolds` of the
 keyed theorem at the empty fixed traces `emptyTrace sys`, and the keyed bound at
 `N_T = 0`. For such keys the fixed-key shape is not vacuous: nothing is
-committed, so no digest has to be opened by an oracle answer.
+committed, so no digest has to be opened by an oracle answer. With
+`constraintsPlainOk`, `verifyBytesPinned_soundness_v6_569_noFixed_plain`
+(`P3/VerifyBytesPinnedNoFixedPlain.lean`) concludes `BatchStatementHoldsPlain`
+at the empty fixed traces.
+
+The two theorems cover every pinned key: `Key.pinned_cases`
+(`P3/PinnedKeyCoverage.lean`, through a specification of the `trailerOk` loop)
+proves that a key `k` with `k.check` and `k.toPinnedSystem = some sys` either
+has no preprocessed index (the no-fixed theorems apply) or carries one root `d`
+with `keyWith k d = k`, `(keyWith k default).check` and
+`(keyWith k d').toPinnedSystem = some (sys.withFixedCommit d')` for every `d'`
+(the keyed theorems apply with `k₀ := k`).
 
 `CertiFriTest/Stark/StatementHypotheses.lean` evaluates every hypothesis of the
 final theorems on `pinned_three_shard` with `statementChecks` on and the

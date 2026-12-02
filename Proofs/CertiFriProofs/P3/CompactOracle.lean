@@ -132,7 +132,7 @@ theorem Profile.verifyCompactBytesOf_eq_true {P : Profile} {G : DomainSep.KeyedI
   · rcases hb : compactToBatchBytes key claimsBytes compactBytes with _ | bb
     · simp only [hk, hb] at h; exact absurd h Bool.false_ne_true
     · simp only [hk, hb] at h
-      exact ⟨key, bb, by first | rfl | exact hk, by first | rfl | exact hb, h⟩
+      exact ⟨key, bb, rfl, hb, h⟩
 
 /-! ## The single-proof verifier against an oracle -/
 
@@ -227,7 +227,7 @@ theorem Profile.verifyCompactSingleBytesOf_eq_true {P : Profile}
         · rcases hd : decodeCompactV6 key.compactShape compactBytes with _ | p
           · simp only [hc, hd] at h; exact absurd h Bool.false_ne_true
           · simp only [hc, hd, Bool.and_eq_true] at h
-            exact ⟨key, sys, claims, p, by simp [hk], by simp [hs], hf, by simp [hc], by simp [hd],
+            exact ⟨key, sys, claims, p, rfl, hs, hf, rfl, hd,
               h.1, h.2⟩
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true

@@ -234,12 +234,9 @@ theorem verifyCompactSingleBytes_noFixed_field_of_ideal {P : Profile} {k : Key}
   · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l _ hE => ?_).trans ?_
     · obtain ⟨⟨G, -, hacc⟩, -⟩ := hE
       exact hf (verifyCompactSingleBytesOf_singleCheck hdec hks hacc).1
-    · rw [prob_false]
-      have h₀ := hybridLoss_nonneg 12 N₁ Q
-      unfold hybridLoss hybridQueries at h₀
-      have h₁ : (0 : ℝ) ≤ ((5 * (Q + N₁) + SQ₁ : ℕ) : ℝ) / 2 ^ 128 +
-          3 * ((12 * (Q + N₁) + SQ₁ : ℕ) : ℝ) ^ 2 / 2 ^ 257 := by positivity
-      linarith
+    · rw [prob_false, add_assoc]
+      exact add_nonneg (add_nonneg (by positivity) (by positivity))
+        (hybridLoss_nonneg 12 N₁ Q)
   let E : SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop := fun a =>
     ¬ OneShardStatementHoldsField starkModel sys (emptyTrace sys) P.bounds a.preamble
   have hmain := prob_byteExperimentSingle_le (hf ▸ hcapP) hv hfaith S hsq E

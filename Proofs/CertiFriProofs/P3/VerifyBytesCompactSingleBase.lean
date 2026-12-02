@@ -572,12 +572,9 @@ theorem verifyCompactSingleBytes_keyed_good_of_ideal {P : Profile} {k₀ : Key}
   swap
   · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l hout hE =>
       hf (hred out l hout hE).1).trans ?_
-    rw [prob_false]
-    have h₀ := hybridLoss_nonneg 12 (NT + N₁) (NT + Q)
-    unfold hybridLoss hybridQueries at h₀
-    have h₁ : (0 : ℝ) ≤ ((5 * ((NT + Q) + (NT + N₁)) + SQ₁ : ℕ) : ℝ) / 2 ^ 128 +
-        3 * ((12 * ((NT + Q) + (NT + N₁)) + SQ₁ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 := by positivity
-    linarith
+    rw [prob_false, add_assoc]
+    exact add_nonneg (add_nonneg (by positivity) (by positivity))
+      (hybridLoss_nonneg 12 (NT + N₁) (NT + Q))
   let cont : Digest × A → OracleComp (ByteLinkHybrid.IdealAns (max 32 (fslotsBound sys 3))
       (sys.fri.numQueries + 1) 64) ((Digest × A) × Bool) := fun a =>
     experimentTensorMultiFixedSingle s₀ starkModel sys T (hf ▸ hcapP) P.bounds.toBounds (.pure a)
@@ -681,12 +678,9 @@ theorem verifyCompactSingleBytes_noFixed_good_of_ideal {P : Profile} {k : Key}
   · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l _ hE => ?_).trans ?_
     · obtain ⟨⟨G, -, hacc⟩, -⟩ := hE
       exact hf (verifyCompactSingleBytesOf_singleCheck hdec hks hacc).1
-    · rw [prob_false]
-      have h₀ := hybridLoss_nonneg 12 N₁ Q
-      unfold hybridLoss hybridQueries at h₀
-      have h₁ : (0 : ℝ) ≤ ((5 * (Q + N₁) + SQ₁ : ℕ) : ℝ) / 2 ^ 128 +
-          3 * ((12 * (Q + N₁) + SQ₁ : ℕ) : ℝ) ^ 2 / 2 ^ 257 := by positivity
-      linarith
+    · rw [prob_false, add_assoc]
+      exact add_nonneg (add_nonneg (by positivity) (by positivity))
+        (hybridLoss_nonneg 12 N₁ Q)
   let E : SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop := fun a => ¬ Good a.preamble
   have hmain := prob_byteExperimentSingle_le (hf ▸ hcapP) hv hfaith S hsq E
     (fun Q Qs => (Qs + SQ₁ : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +

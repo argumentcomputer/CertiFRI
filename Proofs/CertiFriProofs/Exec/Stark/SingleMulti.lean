@@ -344,7 +344,7 @@ section Witness
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (hcap : 0 < sys.fri.maxLogArity)
   (θ : ℝ) (B : Bounds)
 
-omit [DecidableEq F] [DecidableEq EF] in
+omit [DecidableEq F] [DecidableEq EF] [DecidableEq K] in
 /-- **The preamble of an accepted single proof is within the bounds**: its one header passes the
 header check, by the shape check of the verifier, when one shard is allowed. -/
 theorem preOk_of_verifyTensorMultiArityPrunedSpongeAccepts

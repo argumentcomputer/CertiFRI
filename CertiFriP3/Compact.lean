@@ -1,4 +1,5 @@
 import CertiFriP3.VerifyBytes
+import CertiFriP3.WireZk
 
 /-!
 # The compact proof format of Ix's outer proofs, and its two byte-level verifiers
@@ -315,58 +316,11 @@ def encodeCompactV6 (p : ShardProof) : ByteArray :=
 /-! ## The bincode encoding of a batch
 
 The encoder of the batch format `decodeBatch` reads (`CertiFriP3/Wire.lean`), so that a decoded
-compact proof can be checked by the byte-level batch verifier. -/
-
-/-- A `bool`. -/
-def encBool (b : Bool) : List UInt8 := encU8 (if b then 1 else 0)
-
-/-- A cap of one root. -/
-def encCap1 (d : Digest) : List UInt8 := encU64 1 ++ encDigest d
-
-/-- A pruned Merkle multi-proof. -/
-def encPrunedPaths (p : PrunedPaths Digest) : List UInt8 := encVec encDigest p.siblingHashes
-
-/-- The openings of one input commitment. -/
-def encBatchOpening (o : BatchOpening Goldilocks (PrunedPaths Digest)) : List UInt8 :=
-  encVec (encVec (encVec encFelt)) o.openedValues ++ encPrunedPaths o.openingProof
-
-/-- The openings of one folding round. -/
-def encCommitPhaseStep (s : CommitPhaseStep GoldilocksExt3 (PrunedPaths Digest)) : List UInt8 :=
-  encU8 s.logArity ++ encVec (encVec encExt3) s.siblingValues ++ encPrunedPaths s.openingProof
-
-/-- An opening proof. -/
-def encFriProof
-    (f : FriProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest) (PrunedPaths Digest)) :
-    List UInt8 :=
-  encVec encCap1 f.commitPhaseCommits ++ encVec encFelt f.commitPowWitnesses
-    ++ encVec encBatchOpening f.inputOpenings ++ encVec encCommitPhaseStep f.commitPhaseOpenings
-    ++ encVec encExt3 f.finalPoly ++ encFelt f.queryPowWitness
-
-/-- One round of opened values. -/
-def encOpenedRound (r : Array (Array (Array GoldilocksExt3))) : List UInt8 :=
-  encVec (encVec (encVec encExt3)) r
-
-/-- The fixed-trace round: absent (`None`) when it has no matrices. -/
-def encPreprocessedRound (r : Array (Array (Array GoldilocksExt3))) : List UInt8 :=
-  if r.size = 0 then encU8 0 else encU8 1 ++ encOpenedRound r
-
-/-- One shard proof. -/
-def encShardProof (p : ShardProof) : List UInt8 :=
-  encVec encBool p.active ++ encCap1 p.stage1Commit ++ encCap1 p.stage2Commit
-    ++ encCap1 p.quotientCommit ++ encVec encExt3 p.intermediateAccumulators
-    ++ encVec encU8 p.logDegrees ++ encFriProof p.openingProof ++ encOpenedRound p.quotientOpened
-    ++ encPreprocessedRound p.preprocessedOpened ++ encOpenedRound p.stage1Opened
-    ++ encOpenedRound p.stage2Opened
-
-/-- One shard header. -/
-def encShardHeader (h : ShardHeader Goldilocks Digest) : List UInt8 :=
-  encVec encBool h.active ++ encCap1 h.stage1Commit ++ encVec encU8 h.logDegrees
-    ++ encVec (encVec encFelt) h.claims
+compact proof can be checked by the byte-level batch verifier: the generic batch encoder of
+`CertiFriP3/WireZk.lean` at the transparent Merkle multi-proofs. -/
 
 /-- A batch proof. -/
-def encBatch (b : Batch) : List UInt8 :=
-  encVec encShardHeader b.preamble.headers ++ encMessages b.preamble.messages
-    ++ encVec encShardProof b.proofs
+def encBatch (b : Batch) : List UInt8 := encBatchWith encPrunedPaths b
 
 /-- Encode a batch proof. -/
 def encodeBatch (b : Batch) : ByteArray := ⟨(encBatch b).toArray⟩
@@ -378,9 +332,10 @@ def lenOk (n : Nat) : Bool := decide (n < 18446744073709551616)
 def roundWireOk (r : Array (Array (Array GoldilocksExt3))) : Bool :=
   lenOk r.size && r.all fun m => lenOk m.size && m.all fun row => lenOk row.size
 
-/-- A shard proof fits the batch format: every length fits a `u64`, every height and log-arity a
-byte. -/
-def shardProofWireOk (p : ShardProof) : Bool :=
+/-- A shard proof fits the batch format, its Merkle multi-proofs passing `ok`: every length fits
+a `u64`, every height and log-arity a byte. -/
+def shardProofWireOkWith {P : Type} (ok : P → Bool)
+    (p : Proof Goldilocks GoldilocksExt3 Digest P P) : Bool :=
   let f := p.openingProof
   lenOk p.active.size && lenOk p.intermediateAccumulators.size && lenOk p.logDegrees.size
     && p.logDegrees.all (· < 256)
@@ -388,14 +343,18 @@ def shardProofWireOk (p : ShardProof) : Bool :=
     && lenOk f.inputOpenings.size
     && f.inputOpenings.all (fun o => lenOk o.openedValues.size
       && o.openedValues.all (fun q => lenOk q.size && q.all fun row => lenOk row.size)
-      && lenOk o.openingProof.siblingHashes.size)
+      && ok o.openingProof)
     && lenOk f.commitPhaseOpenings.size
     && f.commitPhaseOpenings.all (fun s => decide (s.logArity < 256)
       && lenOk s.siblingValues.size && s.siblingValues.all (fun v => lenOk v.size)
-      && lenOk s.openingProof.siblingHashes.size)
+      && ok s.openingProof)
     && lenOk f.finalPoly.size
     && roundWireOk p.quotientOpened && roundWireOk p.preprocessedOpened
     && roundWireOk p.stage1Opened && roundWireOk p.stage2Opened
+
+/-- A transparent shard proof fits the batch format. -/
+def shardProofWireOk (p : ShardProof) : Bool :=
+  shardProofWireOkWith (fun pp : PrunedPaths Digest => lenOk pp.siblingHashes.size) p
 
 /-- A batch fits the batch format. -/
 def batchWireOk (b : Batch) : Bool :=

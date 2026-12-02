@@ -23,11 +23,16 @@ the item matters.
   check, in production; the trusted base is then the Lean compiler and
   runtime. Short of that, compare the two verifiers on many more proofs,
   including malformed ones. That is evidence, not a proof.
-- [ ] **ix's `validate_preamble` is not modelled.** The theorems say that the
-  lookup messages of a batch are balanced. What the claims and messages mean,
-  and which ones ix admits, is decided by `validate_preamble`, which is not
-  part of multi-stark. To close: port it, and state what an accepted batch
-  says about ix's messages.
+- [ ] **ix's `validate_preamble` is not modelled.** The batch messages are
+  part of the public statement: the byte-level verifiers take them as an
+  input (`messagesBytes`, a bincode `Vec<BatchMessage>`) and reject a proof
+  that carries other messages (`carriesStatement`; Rust
+  `System::verify_batch_statement`), and the soundness theorems state balance
+  against exactly those messages. Which messages ix admits is decided by
+  `validate_preamble`, which the caller runs on the messages before passing
+  them in (they can be read from the proof with
+  `Wire.pinnedBatchMessagesOf`). To close: port it, and state what an
+  accepted batch says about ix's memory boundaries.
 - [ ] **The port is a restriction of multi-stark** (`CertiFri/Stark/Verifier.lean`,
   "Differences from multi-stark"): the two `omit_*` options are off, the
   opening proof folds by two only, and the theorems are stated for one Merkle
@@ -105,7 +110,12 @@ The rest of this section can be proved.
   statement has no unproved hypothesis:
   `verifyBytesPinned_soundness_v6_569_final`, loss
   `((Q + N)(Q + N - 1) + (Q + N)) / 2^256 + M (M + 1) / 2^257`,
-  `M = (S + 11)(Q + N)`. Missing: `TranscriptSimulation` and
+  `M = (S + 11)(Q + N)`. The round error is charged to squeeze queries only,
+  at most 5 per byte-level query (`P3/TranscriptSimSq.lean`,
+  `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
+  and the headline statement generates the key from its fixed trace inside the
+  experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
+  "The keyed pinned statement"). Missing: `TranscriptSimulation` and
   `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
   walks; the simulator, coupling and faithful computation are generic.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
@@ -152,23 +162,21 @@ The rest of this section can be proved.
   absorbs the sizes of the circuits, not their constraint graphs. For a
   verifying key fixed in advance this is the right statement; an adversary
   that chooses the system after seeing the oracle is not covered.
-- [ ] **Balance is in the field.** The theorems give balance of the lookup
-  messages with multiplicities in the field, up to trailing zeros. Balance
-  over the integers follows when the multiplicities are integers whose
-  absolute values add up to less than the characteristic
-  (`Theory/Stark/BalanceInt.lean`). For systems with table receivers, whose
-  multiplicity is a free column, field balance gives table balance
-  (`Theory/Stark/BalanceReceiver.lean`): every message the senders use with a
-  nonzero net count is a table message, and the receivers of a message take
-  minus that count in sum; with distinct table messages, integer balance and
-  equal multisets of messages sent and received. The batch corollaries
-  (`Exec/Stark/BalanceReceiverBatch.lean`) come with checks for the sender
-  classification, booleanity from `c * (c - 1)` zeros, channel arity, and
-  distinct entries of a fixed table. Missing: `itemWeightBound < p` for a
-  real system; that the decoded fixed columns are the key's fixed trace;
-  distinctness of the receivers across the batch (a table active in two
-  shards repeats its entries); and any check that a main-trace table has
-  distinct entries.
+- [x] **Balance is in the field.** For the pinned batch verifier this is
+  closed (`Exec/Stark/BalancePinnedBatch.lean`): with the key check
+  `balanceKeyOk p B sys` (every lookup on a channel of the key with its arity,
+  and `shards · claims + lookupRows · keyWeight + messages < p`) and the
+  statement check `statementOk` (claims and messages on the key's channels,
+  messages of multiplicity `±1`, verifier-enforced under
+  `Profile.statementChecks`), field balance of a witness gives integer
+  multiset balance (`intBalanced_batchItemsJ_of_checks`): the senders have
+  their unique small integer lifts, every receiver message gets an integer
+  count congruent to the sum of its receivers' multiplicities, and the
+  multisets of messages sent and received are equal; the channel arity makes
+  the Horner fingerprint injective (no trailing-zero ambiguity). What is not
+  determined, and cannot be: the integer multiplicity of an individual table
+  row that occurs more than once (only the sum over its occurrences is fixed).
+  The unpinned verifiers still conclude field balance only.
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

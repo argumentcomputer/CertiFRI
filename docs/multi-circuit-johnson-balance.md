@@ -476,23 +476,19 @@ model that case, and every circuit of a real system has main columns.
   `Hmax = Kmax = 32`; the `α` condition with about `0.27` bits to spare), so
   such an instance should be a short corollary if it is ever needed. It is not
   stated.
-* **The byte-level link**, partly. Proved (`P3/ByteLinkPinned.lean`):
-  the pinned verifier against a byte-level oracle `G`
-  (`verifyBatchPinnedOf`) and `Profile.verifyBytesPinnedOf`, equal to the
-  executable verifiers at keyed BLAKE3; acceptance decodes the key, claims and
-  batch, fixes the key's pinned system with the profile's FRI parameters and
-  gives `BatchCoveredPinned` (`Profile.verifyBytesPinnedOf_accepts`); and the
-  byte-level statement `verifyBytesPinned_soundness_v6_569` from one named
-  obligation, `ByteLinkObligationPinned` (a reduction from the byte-level
-  experiment to `batchExperimentPinnedSponge` for the bad event). The ideal
-  model it reduces to hashes folding rows as the base coordinates of their
-  entries, as the bytes do, so one field-level oracle reproduces both byte
-  hashers (`induced_hashers`); every ideal-model theorem, this one included,
-  is about that model. The obligation itself, the hybrid between the byte
-  transcript chain and the ideal sponge, is not proved; see the design
-  document, G6.
-* **Integer balance** from field balance (`balanced_int_of_balanced`) needs the
-  weight bound on the messages, as for the verifier without pinning.
+* **The byte-level link** is proved, and the byte-level statement is now
+  `verifyBytesPinned_soundness_v6_569_keyed` (`P3/VerifyBytesPinnedKeyed.lean`;
+  design document, "The keyed pinned statement"): the key is generated in the
+  experiment from its fixed trace `T`, the witness's fixed columns are the
+  interpolants of `T` in every shard, the batch messages are an input of the
+  verifier, lookups balance over the integers message by message, and the
+  leading term is `5 (Q + 2 N_T + N) / 2^128`, independent of the number of
+  shards (the round error is charged to squeeze queries only).
+* **Integer balance** is proved for the pinned batch
+  (`intBalanced_batchItemsJ_of_checks`, `Exec/Stark/BalancePinnedBatch.lean`)
+  under the key check `balanceKeyOk` and the statement check `statementOk`;
+  the multiplicity of an individual table row that occurs more than once is
+  not determined (only the sum over its occurrences is).
 * **The hiding proof shape** is not covered, as for the verifier without
   pinning.
 * **A per-shard factor `L` instead of `L^circuits` without pinning** is

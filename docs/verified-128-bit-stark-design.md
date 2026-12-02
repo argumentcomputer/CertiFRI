@@ -1,6 +1,7 @@
 # Design: a formally verified 128-bit statement for the shipped STARKs
 
-Status: proposal, revised after review, 2026-11-30.
+Status: proposal, revised after review, 2026-11-30; the pinned statement is
+proved in the form of "The keyed pinned statement" below (2026-12-01).
 Baseline: `remediation/t4-certifri` at `4f563b7` (PR #8). Theorem and file
 names are from that commit.
 
@@ -859,6 +860,88 @@ The ideal-model theorem behind it is
 Downstream's multi-shard batches run exactly the covered parameters
 (`(2, 128, 0, 20)`, binary folding, `log_final_poly_len = 0`, `cap_height = 0`,
 tensor batching, non-hiding).
+
+## The keyed pinned statement
+
+`CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed`
+(`Proofs/CertiFriProofs/P3/VerifyBytesPinnedKeyed.lean`; with every hypothesis a
+`Bool` check: `verifyBytesPinned_soundness_v6_569_keyed_checked`) supersedes
+the statement above. It differs in four ways.
+
+1. **The key is generated in the experiment from its fixed trace `T`.** In the
+   random-oracle model a key digest fixed in advance is the answer of no query
+   except with probability `≤ Q / 2^256`, so a statement for a fixed key says
+   nothing about the fixed columns of a real key. The experiment hashes the
+   low-degree extension of `T` (`fixedMatsF`, `fixedTraceOk`) into a Merkle
+   root `d` with the oracle (`keygenRoot`, `merkleRootComp`), hands the key
+   bytes `encodeKey (keyWith k₀ d)` to the adversary, and verifies against that
+   key. The system `sys.withFixedCommit d` therefore depends on the oracle; one
+   bad-log bound covers every `d` because the pinned state functions of these
+   systems are keyed by the digest the first message absorbs
+   (`Exec/Stark/FixedFamily.lean`), and one transcript simulator covers every
+   `d` (the family grammar, `P3/PinnedWalkFamily.lean`). With the tree of `T`
+   in a collision-free log, every Johnson-ball tuple has as fixed columns the
+   interpolants of `T` (`inBall_fixed_eq_fixedInterp`, `Exec/Stark/FixedKey.lean`).
+2. **The batch messages are part of the statement.** `Profile.verifyBytesPinned`
+   takes `messagesBytes` and rejects a proof that carries other messages
+   (`carriesStatement`); the conclusion is balance against exactly the caller's
+   claims and messages.
+3. **Balance is over the integers, message by message**
+   (`Exec/Stark/BalancePinnedBatch.lean`), under `balanceKeyOk` and the
+   verifier-enforced `statementOk` (`Profile.statementChecks`).
+4. **The round error is charged to squeeze queries only.** Absorb steps of the
+   sponge never change the state function, so the `S + 11` field-level queries
+   a byte-level query may cost are charged at most `5` times
+   (`P3/TranscriptSimSq.lean`); `S` is left in the collision terms only.
+
+The event is: some oracle agreeing with the final log makes
+`P.verifyBytesPinnedOf` accept the generated key, the claims, the messages and
+the proof, while `¬ BatchStatementHolds starkModel sys T P.bounds pre`
+(`Exec/Stark/SoundnessPinnedFixed.lean`) for the decoded preamble `pre`, whose
+claims and messages are the caller's. `BatchStatementHolds` says: there is one
+tuple of polynomials per (shard, active circuit) of degree at most the trace
+height, whose fixed columns are the interpolants of `T`, on which every
+constraint value of the circuit vanishes on every row (at some lookup
+challenges and accumulators), and whose lookup messages, with the claims of
+the headers and the batch messages, have integer multiplicities (the senders'
+unique lifts of weight at most `balanceWeight`, the receivers' counts per
+message congruent to their field sums) with equal multisets of messages sent
+and received.
+
+The bound, with `N = pinnedBatchQueries q S`, `N_T = fixedRootQueries`,
+`SQ = S · shardQueriesPinnedSponge`, `c = S + 11`, `M₀ = Q + 2 N_T + N`:
+
+    5 · M₀ / 2^128 + SQ / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + (c M₀)(c M₀ + 1) / 2^257.
+
+No condition on `Q` is needed. The `N_T` queries are counted twice (key
+generation, and the recomputation of the root by the verifier computation of
+the hybrid); both are constants of the key.
+
+Hypotheses: `k₀.wireOk`, `(keyWith k₀ default).check`,
+`(keyWith k₀ default).toPinnedSystem = some sys` (runnable key checks on the
+template, the same for every root); `fixedTraceOk sys T`; `System.admissible`,
+`Admissible.pinningOk Goldilocks.order 3 5 P.bounds`, `Admissible.mainWidthOk`,
+`balanceKeyOk Goldilocks.order P.bounds` (key/profile checks);
+`P.statementChecks`, `P.multiArity = false`, `logBlowup = 2`, `128 ≤ numQueries`,
+`queryPowBits = 20`, `commitPowBits ≤ 64` (profile); `∀ vk, (adv vk).QueryBound Q`
+(the model's query bound). Size bounds, row budgets, FRI parameters, shapes and
+the statement checks are enforced by the verifier.
+
+### Security level
+
+Bits `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` (for `S = 2^16`,
+`N ≈ 2^35.9`) and the collision terms (`≤ 2^-63` at `Q = 2^80`, `S = 2^16`)
+negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
+`verifyBytesPinned_soundness_v6_569_final`.
+
+| `S` (shard bound) | `Q = 2^60` before | `Q = 2^60` now | `Q = 2^80` before | `Q = 2^80` now |
+|---|---|---|---|---|
+| `1` | 64.4 | 65.7 | 44.4 | 45.7 |
+| `2^10` | 58.0 | 65.7 | 38.0 | 45.7 |
+| `2^16` | 52.0 | 65.7 | 32.0 | 45.7 |
+
+Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
 
 ## Milestones
 

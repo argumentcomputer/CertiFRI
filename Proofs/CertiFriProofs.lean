@@ -159,6 +159,7 @@ import CertiFriProofs.Exec.Zk.HidingHvzkGoldilocks
 import CertiFriProofs.Exec.Zk.HidingHvzkMulti
 import CertiFriProofs.Exec.Zk.HidingNizk
 import CertiFriProofs.Exec.Zk.HonestIff
+import CertiFriProofs.Theory.Oracle.SaltedHiding
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink

@@ -181,6 +181,7 @@ import CertiFriProofs.Exec.Zk.HidingProverMemo
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals
+import CertiFriProofs.Exec.Zk.WholeProofSweep
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink

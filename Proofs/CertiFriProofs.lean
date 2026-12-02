@@ -186,6 +186,7 @@ import CertiFriProofs.Exec.Zk.WholeProofFreshBound
 import CertiFriProofs.Exec.Zk.WholeProofFreshPhases
 import CertiFriProofs.Exec.Zk.WholeProofFreshStark
 import CertiFriProofs.Exec.Zk.WholeProofFreshTree
+import CertiFriProofs.Exec.Zk.WholeProofFreshTreeAvg
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals
@@ -194,6 +195,7 @@ import CertiFriProofs.Exec.Zk.WholeProofFloor
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsMask
 import CertiFriProofs.Exec.Zk.WholeProofMaskFloor
 import CertiFriProofs.Audit128.ZeroKnowledge
+import CertiFriProofs.Audit128.ZeroKnowledgeSignatures
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink
 import CertiFriProofs.Audit128.Checkers

@@ -25,6 +25,9 @@ fraction `unopened.length / card Salt` of the salt vectors put `x` among their k
   `εalg + Q2 * (L_u / card Salt + L_u / card Salt)`, `L_u = unopened.length`.
 * `powSearch`, `queryBound_powSearch`: the proof-of-work search (query `key n` for
   `n = 0, 1, …` until an answer passes `ok`, at most `N` tries).
+* `powSimulation`: from a log where its keys are fresh and distinct, the search has the
+  distribution of the search against answers sampled uniformly by a simulator
+  (`PowSimulation`). So the nonce and its log entries can be programmed by the simulator.
 
 ## Not proved here
 
@@ -34,8 +37,13 @@ fraction `unopened.length / card Salt` of the salt vectors put `x` among their k
   rows. It needs the fact that all queries of the commitment are fresh (a collision term) and the
   layout of the Merkle tree of `Theory/Oracle/MerkleVerify.lean` (mixed matrix heights,
   compression of inner nodes), which this file does not model.
-* `PowSimulation`: that the search, from a log where its keys are fresh and distinct, has the
-  distribution of the search against uniform answers sampled by a simulator. Stated as a `Prop`.
+* `SaltedTreeFreshness`: for the binary salted tree `commitTree` modelled here, the queries of
+  the commitment are all fresh except with probability
+  `2 ^ k * (Q + 2 ^ (k + 1)) / card Salt + 2 ^ (k + 1) * (Q + 2 ^ (k + 1)) / card D`. Stated as
+  a `Prop`. With it, the remaining step to `HonestSaltedDecomposition` is that on the fresh event
+  the final log is a permutation of the public part (root, inner nodes, opened leaves) followed
+  by the unopened leaves, and that expectations from logs without repeated keys are invariant
+  under permutation.
 -/
 
 namespace CertiFri.Oracle
@@ -234,7 +242,7 @@ def powIdx (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) (N : ℕ) (ds : �
     ℕ :=
   (List.ofFn fun n : Fin N => ok n (ds n)).findIdx id
 
-/-- **Simulation of the proof-of-work search** (stated, not proved here). From a log in which
+/-- **Simulation of the proof-of-work search** (proved in `powSimulation`). From a log in which
 the `N` keys of the search are fresh and distinct, the search has the distribution of the
 following: sample the answers `ds` uniformly, return the first passing index, and append the
 entries up to and including it. A simulator can therefore produce the search and its log
@@ -248,5 +256,169 @@ def PowSimulation (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) (N : ℕ) :
           (l ++ (powEntries key N ds).take (powIdx key ok N ds + 1)))
 
 end Pow
+
+/-! ## The proof-of-work search against fresh keys -/
+
+section PowProof
+
+variable {X : Type u} {Y : X → Type v} [DecidableEq X] [∀ x, Fintype (Y x)]
+  [∀ x, Nonempty (Y x)]
+
+omit [DecidableEq X] [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] in
+/-- A search from try `m + 1` is the search over the shifted keys, with the index shifted. -/
+theorem powSearch_succ (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) :
+    ∀ m N, powSearch key ok (m + 1) N =
+      (powSearch (fun n => key (n + 1)) (fun n => ok (n + 1)) m N).bind
+        fun o => .pure (o.map Nat.succ)
+  | _, 0 => rfl
+  | m, N + 1 => by
+    show OracleComp.queryBind (key (m + 1)) (fun y =>
+        if ok (m + 1) y then OracleComp.pure (some (m + 1))
+        else powSearch key ok (m + 1 + 1) N) =
+      OracleComp.queryBind (key (m + 1)) fun y =>
+        (if ok (m + 1) y then OracleComp.pure (some m)
+          else powSearch (fun n => key (n + 1)) (fun n => ok (n + 1)) (m + 1) N).bind
+          fun o => .pure (o.map Nat.succ)
+    congr 1
+    funext y
+    cases ok (m + 1) y
+    · exact powSearch_succ key ok (m + 1) N
+    · rfl
+
+omit [DecidableEq X] [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] in
+theorem powSearch_one (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) (N : ℕ) :
+    powSearch key ok 1 N =
+      (powSearch (fun n => key (n + 1)) (fun n => ok (n + 1)) 0 N).bind
+        fun o => .pure (o.map Nat.succ) :=
+  powSearch_succ key ok 0 N
+
+omit [DecidableEq X] [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] in
+theorem powIdx_cons (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) (N : ℕ) (y : Y (key 0))
+    (ds' : ∀ n : Fin N, Y (key (n + 1))) :
+    powIdx key ok (N + 1) (Fin.cons (α := fun n : Fin (N + 1) => Y (key n)) y ds') =
+      if ok 0 y then 0 else powIdx (fun n => key (n + 1)) (fun n => ok (n + 1)) N ds' + 1 := by
+  unfold powIdx
+  rw [List.ofFn_succ]
+  change (ok 0 y :: List.ofFn fun n : Fin N => ok (n + 1) (ds' n)).findIdx id = _
+  cases ok 0 y <;> simp [List.findIdx_cons]
+
+omit [DecidableEq X] [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] in
+theorem powEntries_cons (key : ℕ → X) (N : ℕ) (y : Y (key 0))
+    (ds' : ∀ n : Fin N, Y (key (n + 1))) :
+    powEntries key (N + 1) (Fin.cons (α := fun n : Fin (N + 1) => Y (key n)) y ds') =
+      ⟨key 0, y⟩ :: powEntries (fun n => key (n + 1)) N ds' := by
+  unfold powEntries
+  rw [List.ofFn_succ]
+  rfl
+
+/-- **The proof-of-work search is simulatable.** From a log in which its keys are fresh and
+distinct, the search has the distribution of the search against answers sampled uniformly by a
+simulator, with the entries up to the first passing try appended. -/
+theorem powSimulation (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) :
+    ∀ N, PowSimulation key ok N
+  | 0 => by
+    intro l _ _ f
+    show f none l = _
+    refine (avg_const (R := ∀ n : Fin 0, Y (key n)) (f none l)).symm.trans
+      (congrArg avg (funext fun ds => ?_))
+    simp [powIdx, powEntries]
+  | N + 1 => by
+    intro l hfresh hdist f
+    have h0 : l.dlookup (key 0) = none :=
+      List.dlookup_eq_none.mpr (hfresh 0 (Nat.succ_pos N))
+    have ih := powSimulation (fun n => key (n + 1)) (fun n => ok (n + 1)) N
+    have hpt : ∀ y : Y (key 0),
+        expect f (if ok 0 y then OracleComp.pure (some 0) else powSearch key ok (0 + 1) N)
+            (l ++ [⟨key 0, y⟩]) =
+          avg (fun ds' : ∀ n : Fin N, Y (key (n + 1)) =>
+            f (if powIdx key ok (N + 1) (Fin.cons (α := fun n : Fin (N + 1) => Y (key n)) y ds')
+                  < N + 1
+                then some (powIdx key ok (N + 1)
+                  (Fin.cons (α := fun n : Fin (N + 1) => Y (key n)) y ds'))
+                else none)
+              (l ++ (powEntries key (N + 1)
+                (Fin.cons (α := fun n : Fin (N + 1) => Y (key n)) y ds')).take
+                (powIdx key ok (N + 1)
+                  (Fin.cons (α := fun n : Fin (N + 1) => Y (key n)) y ds') + 1))) := by
+      intro y
+      have hfr : ∀ n < N, key (n + 1) ∉ (l ++ [(⟨key 0, y⟩ : Sigma Y)]).keys := by
+        intro n hn h
+        rw [List.keys_append, List.mem_append] at h
+        rcases h with h | h
+        · exact hfresh (n + 1) (by omega) h
+        · simp only [List.keys, List.map_cons, List.map_nil, List.mem_singleton] at h
+          exact absurd (hdist (n + 1) 0 (by omega) (by omega) h) (by omega)
+      have hdi : ∀ n m, n < N → m < N → key (n + 1) = key (m + 1) → n = m := by
+        intro n m hn hm h
+        have := hdist (n + 1) (m + 1) (by omega) (by omega) h
+        omega
+      simp only [powIdx_cons, powEntries_cons]
+      cases ok 0 y with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, zero_add, powSearch_one, expect_bind,
+          expect_pure]
+        refine (ih (l ++ [⟨key 0, y⟩]) hfr hdi _).trans (congrArg avg (funext fun ds' => ?_))
+        beta_reduce
+        congr 1
+        · split_ifs <;> first | rfl | omega
+        · simp [List.take_succ_cons]
+      | true =>
+        refine (avg_const (R := ∀ n : Fin N, Y (key (n + 1))) _).symm.trans
+          (congrArg avg (funext fun ds' => ?_))
+        simp
+    show expect f (OracleComp.queryBind (key 0) fun y =>
+      if ok 0 y then OracleComp.pure (some 0) else powSearch key ok (0 + 1) N) l = _
+    rw [expect_queryBind_of_fresh h0]
+    refine (congrArg avg (funext hpt)).trans ?_
+    rw [← avg_equiv (Fin.consEquiv fun n : Fin (N + 1) => Y (key n)), avg_prod]
+    rfl
+
+end PowProof
+
+
+/-! ## A salted Merkle tree (model and residual) -/
+
+section Tree
+
+variable {X : Type u} {D : Type v} {Row Salt : Type*}
+
+/-- The left half of `2 ^ (k + 1)` leaves. -/
+def leftHalf {β : Type*} {k : ℕ} (ls : Fin (2 ^ (k + 1)) → β) : Fin (2 ^ k) → β :=
+  fun i => ls ⟨i, lt_of_lt_of_le i.2 (Nat.pow_le_pow_right (by norm_num) (Nat.le_succ k))⟩
+
+/-- The right half of `2 ^ (k + 1)` leaves. -/
+def rightHalf {β : Type*} {k : ℕ} (ls : Fin (2 ^ (k + 1)) → β) : Fin (2 ^ k) → β :=
+  fun i => ls ⟨i + 2 ^ k, by have := i.2; rw [Nat.pow_succ]; omega⟩
+
+/-- The root of the salted binary Merkle tree of depth `k` over the leaves `ls` (a row and its
+salt), computed with the oracle: a leaf is the answer to `leafKey row salt`, an inner node the
+answer to `nodeKey left right`. All answers are digests in `D`. -/
+def commitTree (leafKey : Row → Salt → X) (nodeKey : D → D → X) :
+    (k : ℕ) → (Fin (2 ^ k) → Row × Salt) → OracleComp (fun _ : X => D) D
+  | 0, ls => OracleComp.query (leafKey (ls ⟨0, by positivity⟩).1 (ls ⟨0, by positivity⟩).2)
+  | k + 1, ls => (commitTree leafKey nodeKey k (leftHalf ls)).bind fun a =>
+      (commitTree leafKey nodeKey k (rightHalf ls)).bind fun b => OracleComp.query (nodeKey a b)
+
+/-- **Freshness of a salted Merkle commitment** (stated, not proved here). If leaf keys are
+injective in the salt and node keys injective, then from a log of at most `Q` entries the
+`2 ^ (k + 1) - 1` queries of the commitment are all fresh (equivalently, the log grows by
+exactly that many entries) except with probability at most
+`2 ^ k * (Q + 2 ^ (k + 1)) / card Salt + 2 ^ (k + 1) * (Q + 2 ^ (k + 1)) / card D`, averaged over
+the salts: a leaf query is not fresh only if its uniform salt makes its key one of the at most
+`Q + 2 ^ (k + 1)` keys present, a node query only if the uniform answer of its left child does.
+The proof needs a bad-event argument in which the bad set of a query depends on the log (the
+keys present), with the salts sampled outside the oracle. -/
+def SaltedTreeFreshness [DecidableEq X] [Fintype D] [Nonempty D] [Fintype Salt]
+    (leafKey : Row → Salt → X) (nodeKey : D → D → X) : Prop :=
+  (∀ r, Function.Injective (leafKey r)) →
+    (∀ a b a' b', nodeKey a b = nodeKey a' b' → a = a' ∧ b = b') →
+    ∀ (k Q : ℕ) (rows : Fin (2 ^ k) → Row) (l : Log (fun _ : X => D)), l.length ≤ Q →
+      avg (fun s : Fin (2 ^ k) → Salt =>
+        prob (fun _ l' => l'.length ≠ l.length + (2 ^ (k + 1) - 1))
+          (commitTree leafKey nodeKey k fun i => (rows i, s i)) l) ≤
+        (2 ^ k * (Q + 2 ^ (k + 1)) : ℝ) / Fintype.card Salt +
+          (2 ^ (k + 1) * (Q + 2 ^ (k + 1)) : ℝ) / Fintype.card D
+
+end Tree
 
 end CertiFri.Oracle

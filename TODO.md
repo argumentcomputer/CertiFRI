@@ -292,6 +292,12 @@ The rest of this section can be proved.
   committed words reconstructed from the Merkle entries of the log, the
   challenges by replaying the verifier against the log, and the proof that
   this algorithm returns the defined family.
+- [ ] **Unpinned one-shard extraction: unbuilt pieces.** Written during the
+  build pause and not yet compiled: the variable-arity byte-level knowledge
+  theorems (`P3/VerifyBytesUnpinnedExtractMulti.lean`), the plain form
+  (`Exec/Stark/ExtractOneShardPlain.lean`), the base-field tables
+  (`Exec/Stark/ExtractOneShardBase.lean`, needs `verified128/auditbase`
+  merged) and their axiom pins (`Audit128/ExtractOneShard128.lean`).
 
 ## 4. Completeness
 

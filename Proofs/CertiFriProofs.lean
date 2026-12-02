@@ -536,3 +536,5 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtractBinField
 import CertiFriProofs.Exec.Stark.ExtractPinnedNoFixed
 import CertiFriProofs.P3.VerifyBytesPinnedExtractNoFixed
 import CertiFriProofs.Audit128.ExtractKeys128
+import CertiFriProofs.P3.SetupKeyed
+import CertiFriProofs.P3.SetupKeyedExtract

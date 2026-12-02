@@ -35,6 +35,13 @@ Johnson ball has as fixed coordinates exactly the interpolants of `T`.
   tree of the fixed traces known and no collision in the log, every tuple of the Johnson ball of
   an active circuit with a fixed trace has the interpolants of its fixed trace as fixed
   coordinates, as soon as `1 < θ * 2 ^ lb`.
+* `HashIface`, `merkleRootComp`: the root of a tree computed by oracle queries, for any oracle
+  that answers the hash of a row and the compression of two digests. `outcome_merkleRootComp`:
+  afterwards the hasher of the log (`ifaceHasher`) evaluates the root to the computed digest, and
+  every node of the tree is a query of the log (`ifaceNode_known_of_root`).
+  `outcome_merkleRootComp_fun`: the root hashed with any total oracle that agrees with the log is
+  the computed digest. `spongeIface`, `outcome_spongeMerkleRoot`: for the field-level sponge
+  oracle the tree is then `TreeKnown`.
 
 ## Assumptions
 
@@ -624,5 +631,295 @@ theorem inBall_fixed_eq_fixedInterp {Msg : Type u} {Chal : ℕ → Type}
   · rw [← hagree x hx i, hword x (hBsub hx)]
 
 end Ball
+
+/-! ## Computing a root by oracle queries -/
+
+section RootComp
+
+open OracleComp
+
+variable {X : Type u} {Y : X → Type} {A D : Type}
+
+/-- **How a Merkle hasher is answered by an oracle**: the query that hashes a row and the one
+that compresses two digests, and how their answers read as digests. -/
+structure HashIface (X : Type u) (Y : X → Type) (A D : Type) where
+  /-- The query hashing the entries `xs`. -/
+  rowsQ : Array A → X
+  /-- The query compressing two digests. -/
+  nodeQ : D → D → X
+  /-- The digest an answer to `rowsQ xs` stands for. -/
+  ofRows : ∀ xs, Y (rowsQ xs) → D
+  /-- The digest an answer to `nodeQ a b` stands for. -/
+  ofNode : ∀ a b, Y (nodeQ a b) → D
+
+/-- Hash the entries `xs` by one query. -/
+def hashRowsComp (I : HashIface X Y A D) (xs : Array A) : OracleComp Y D :=
+  .queryBind (I.rowsQ xs) fun y => .pure (I.ofRows xs y)
+
+/-- Compress two digests by one query. -/
+def compressComp (I : HashIface X Y A D) (a b : D) : OracleComp Y D :=
+  .queryBind (I.nodeQ a b) fun y => .pure (I.ofNode a b y)
+
+/-- Node `j` of the layer with `2 ^ h` nodes, `dist` layers below the leaves, computed by oracle
+queries in the layout of `Tree.nodeFrom`: both children first, then their compression, then the
+injection of the rows of the matrices of log-height `h`, if any. -/
+def nodeFromComp (I : HashIface X Y A D) (ms : List (Merkle.Matrix A)) :
+    (dist h j : ℕ) → OracleComp Y D
+  | 0, h, j => hashRowsComp I (Tree.groupAt ms h j).toArray
+  | dist + 1, h, j =>
+    (nodeFromComp I ms dist (h + 1) (2 * j)).bind fun a =>
+      (nodeFromComp I ms dist (h + 1) (2 * j + 1)).bind fun b =>
+        (compressComp I a b).bind fun c =>
+          if ms.any fun M => M.logHeight = h then
+            (hashRowsComp I (Tree.groupAt ms h j).toArray).bind fun r => compressComp I c r
+          else .pure c
+
+/-- **The root of the tree over `ms`, computed by oracle queries.** -/
+def merkleRootComp (I : HashIface X Y A D) (ms : List (Merkle.Matrix A)) : OracleComp Y D :=
+  nodeFromComp I ms (maxLogHeight (dimsOf ms).toList) 0 0
+
+variable [DecidableEq X]
+
+/-- The hasher of a log `l` for the interface `I`: a hash is the digest of the answer the log
+holds, or a term (`Dig.leaf`, `Dig.pair`) when the log holds none. -/
+def ifaceHasher (I : HashIface X Y A D) (l : Log Y) : MerkleHasher A (Dig A D) where
+  hashRows xs := ((l.dlookup (I.rowsQ xs)).map (I.ofRows xs)).elim (.leaf xs) .known
+  compress a b :=
+    match a, b with
+    | .known a', .known b' =>
+      ((l.dlookup (I.nodeQ a' b')).map (I.ofNode a' b')).elim (.pair a b) .known
+    | _, _ => .pair a b
+
+/-- The hasher of a total oracle `f` for the interface `I`. -/
+def funHasher (I : HashIface X Y A D) (f : ∀ x, Y x) : MerkleHasher A D where
+  hashRows xs := I.ofRows xs (f (I.rowsQ xs))
+  compress a b := I.ofNode a b (f (I.nodeQ a b))
+
+theorem ifaceHasher_hashRows_known {I : HashIface X Y A D} {l : Log Y} {xs : Array A} {y : D} :
+    (ifaceHasher I l).hashRows xs = .known y ↔
+      ∃ z, l.dlookup (I.rowsQ xs) = some z ∧ I.ofRows xs z = y := by
+  simp only [ifaceHasher]
+  cases l.dlookup (I.rowsQ xs) <;> simp
+
+theorem ifaceHasher_compress_known {I : HashIface X Y A D} {l : Log Y} {a b : Dig A D} {y : D} :
+    (ifaceHasher I l).compress a b = .known y ↔
+      ∃ a' b', a = .known a' ∧ b = .known b' ∧
+        ∃ z, l.dlookup (I.nodeQ a' b') = some z ∧ I.ofNode a' b' z = y := by
+  cases a <;> cases b <;> try simp [ifaceHasher]
+  next a' b' => cases l.dlookup (I.nodeQ a' b') <;> simp
+
+private theorem ifaceHashRows_mono {I : HashIface X Y A D} {l l' : Log Y} (hl : l <+: l')
+    {xs : Array A} {y : D} (h : (ifaceHasher I l).hashRows xs = .known y) :
+    (ifaceHasher I l').hashRows xs = .known y := by
+  obtain ⟨z, hz, rfl⟩ := ifaceHasher_hashRows_known.mp h
+  exact ifaceHasher_hashRows_known.mpr ⟨z, dlookup_of_prefix hz hl, rfl⟩
+
+private theorem ifaceCompress_mono {I : HashIface X Y A D} {l l' : Log Y} (hl : l <+: l')
+    {a b a' b' : Dig A D} {y : D} (h : (ifaceHasher I l).compress a b = .known y)
+    (ha : ∀ z, a = .known z → a' = .known z) (hb : ∀ z, b = .known z → b' = .known z) :
+    (ifaceHasher I l').compress a' b' = .known y := by
+  obtain ⟨a₀, b₀, rfl, rfl, z, hz, rfl⟩ := ifaceHasher_compress_known.mp h
+  exact ifaceHasher_compress_known.mpr
+    ⟨a₀, b₀, ha a₀ rfl, hb b₀ rfl, z, dlookup_of_prefix hz hl, rfl⟩
+
+/-- A node known to a log stays known, with the same digest, to a longer log. -/
+theorem ifaceNodeFrom_mono {I : HashIface X Y A D} {l l' : Log Y} (hl : l <+: l')
+    (ms : List (Merkle.Matrix A)) :
+    ∀ dist h j y, Tree.nodeFrom (ifaceHasher I l) ms dist h j = .known y →
+      Tree.nodeFrom (ifaceHasher I l') ms dist h j = .known y
+  | 0, h, j, y, hy => by
+    rw [Tree.nodeFrom] at hy ⊢
+    exact ifaceHashRows_mono hl hy
+  | dist + 1, h, j, y, hy => by
+    rw [Tree.nodeFrom] at hy ⊢
+    have hc : ∀ z, (ifaceHasher I l).compress (Tree.nodeFrom (ifaceHasher I l) ms dist (h + 1)
+          (2 * j)) (Tree.nodeFrom (ifaceHasher I l) ms dist (h + 1) (2 * j + 1)) = .known z →
+        (ifaceHasher I l').compress (Tree.nodeFrom (ifaceHasher I l') ms dist (h + 1) (2 * j))
+          (Tree.nodeFrom (ifaceHasher I l') ms dist (h + 1) (2 * j + 1)) = .known z :=
+      fun z hz => ifaceCompress_mono hl hz (ifaceNodeFrom_mono hl ms dist (h + 1) (2 * j))
+        (ifaceNodeFrom_mono hl ms dist (h + 1) (2 * j + 1))
+    unfold Tree.injectAt at hy ⊢
+    split_ifs at hy ⊢
+    · exact ifaceCompress_mono hl hy hc fun z hz => ifaceHashRows_mono hl hz
+    · exact hc y hy
+
+/-- One query leaves its answer in the log. -/
+private theorem outcome_queryBind_pure {β : Type} {x : X} {g : Y x → β} {l l' : Log Y} {r : β}
+    (h : Outcome (.queryBind x fun y => .pure (g y)) l r l') :
+    ∃ y, l'.dlookup x = some y ∧ g y = r := by
+  obtain ⟨y, l₁, hq, hp⟩ := outcome_queryBind.mp h
+  obtain ⟨rfl, rfl⟩ := outcome_pure.mp hp
+  exact ⟨y, hq.dlookup_query, rfl⟩
+
+/-- **After the computation of a node, the log knows the node**: every query of the subtree is
+in the final log, and the hasher of the final log evaluates the node to the computed digest. -/
+theorem outcome_nodeFromComp (I : HashIface X Y A D) (ms : List (Merkle.Matrix A)) :
+    ∀ dist h j {l l' : Log Y} {r : D}, Outcome (nodeFromComp I ms dist h j) l r l' →
+      Tree.nodeFrom (ifaceHasher I l') ms dist h j = .known r
+  | 0, h, j, l, l', r, hout => by
+    rw [Tree.nodeFrom]
+    obtain ⟨y, hy, rfl⟩ := outcome_queryBind_pure hout
+    exact ifaceHasher_hashRows_known.mpr ⟨y, hy, rfl⟩
+  | dist + 1, h, j, l, l', r, hout => by
+    rw [nodeFromComp] at hout
+    obtain ⟨a, l₁, ha, hout⟩ := outcome_bind.mp hout
+    obtain ⟨b, l₂, hb, hout⟩ := outcome_bind.mp hout
+    obtain ⟨c, l₃, hc, hout⟩ := outcome_bind.mp hout
+    have hpre₃ : l₃ <+: l' := by
+      split_ifs at hout
+      · exact hout.prefix
+      · exact (outcome_pure.mp hout).2 ▸ List.prefix_refl _
+    have ha' := ifaceNodeFrom_mono (hb.prefix.trans (hc.prefix.trans hpre₃)) ms _ _ _ _
+      (outcome_nodeFromComp I ms dist (h + 1) (2 * j) ha)
+    have hb' := ifaceNodeFrom_mono (hc.prefix.trans hpre₃) ms _ _ _ _
+      (outcome_nodeFromComp I ms dist (h + 1) (2 * j + 1) hb)
+    obtain ⟨z, hz, rfl⟩ := outcome_queryBind_pure hc
+    have hcomp : (ifaceHasher I l').compress
+        (Tree.nodeFrom (ifaceHasher I l') ms dist (h + 1) (2 * j))
+        (Tree.nodeFrom (ifaceHasher I l') ms dist (h + 1) (2 * j + 1)) =
+          .known (I.ofNode a b z) := by
+      rw [ha', hb']
+      exact ifaceHasher_compress_known.mpr ⟨a, b, rfl, rfl, z, dlookup_of_prefix hz hpre₃, rfl⟩
+    rw [Tree.nodeFrom, Tree.injectAt]
+    split_ifs at hout ⊢
+    · obtain ⟨rr, l₄, hr, hout⟩ := outcome_bind.mp hout
+      obtain ⟨w, hw, rfl⟩ := outcome_queryBind_pure hr
+      obtain ⟨z', hz', rfl⟩ := outcome_queryBind_pure hout
+      rw [hcomp]
+      have hrows : (ifaceHasher I l').hashRows (Tree.groupAt ms h j).toArray =
+          .known (I.ofRows _ w) :=
+        ifaceHasher_hashRows_known.mpr ⟨w, dlookup_of_prefix hw hout.prefix, rfl⟩
+      rw [hrows]
+      exact ifaceHasher_compress_known.mpr ⟨_, _, rfl, rfl, z', hz', rfl⟩
+    · obtain ⟨rfl, rfl⟩ := outcome_pure.mp hout
+      exact hcomp
+
+/-- **After the computation of the root, the hasher of the log evaluates the root** to the
+computed digest. -/
+theorem outcome_merkleRootComp {I : HashIface X Y A D} {ms : List (Merkle.Matrix A)}
+    {l l' : Log Y} {r : D} (h : Outcome (merkleRootComp I ms) l r l') :
+    Merkle.root (ifaceHasher I l') ms = .known r :=
+  outcome_nodeFromComp I ms _ 0 0 h
+
+private theorem ifaceCompress_known_args {I : HashIface X Y A D} {l : Log Y} {a b : Dig A D}
+    {y : D} (h : (ifaceHasher I l).compress a b = .known y) :
+    (∃ a', a = .known a') ∧ ∃ b', b = .known b' := by
+  obtain ⟨a', b', rfl, rfl, -⟩ := ifaceHasher_compress_known.mp h
+  exact ⟨⟨a', rfl⟩, ⟨b', rfl⟩⟩
+
+/-- **Every node of a tree whose root the log knows is known to the log**: by
+`ifaceHasher_hashRows_known` and `ifaceHasher_compress_known`, each of its hashes is a query of the
+log whose answer is the digest of the node. -/
+theorem ifaceNode_known_of_root {I : HashIface X Y A D} {l : Log Y} {ms : List (Merkle.Matrix A)}
+    {r : D} (hr : Merkle.root (ifaceHasher I l) ms = .known r) :
+    ∀ h, h ≤ maxLogHeight (dimsOf ms).toList → ∀ j < 2 ^ h,
+      ∃ y, node (ifaceHasher I l) ms h j = .known y
+  | 0, _, j, hj => by
+    obtain rfl : j = 0 := by simpa using hj
+    exact ⟨r, hr⟩
+  | h + 1, hle, j, hj => by
+    obtain ⟨y, hy⟩ := ifaceNode_known_of_root hr h (Nat.le_of_succ_le hle) (j / 2)
+      (by rw [Nat.pow_succ] at hj; omega)
+    rw [node_of_lt _ (Nat.lt_of_succ_le hle)] at hy
+    have hz : ∃ z, (ifaceHasher I l).compress (node (ifaceHasher I l) ms (h + 1) (2 * (j / 2)))
+        (node (ifaceHasher I l) ms (h + 1) (2 * (j / 2) + 1)) = .known z := by
+      unfold Tree.injectAt at hy
+      split_ifs at hy
+      · exact (ifaceCompress_known_args hy).1
+      · exact ⟨y, hy⟩
+    obtain ⟨z, hz⟩ := hz
+    obtain ⟨⟨a, ha⟩, ⟨b, hb⟩⟩ := ifaceCompress_known_args hz
+    rcases Nat.even_or_odd j with ⟨r, hr⟩ | ⟨r, hr⟩
+    · exact ⟨a, by rw [← ha]; congr 1; omega⟩
+    · exact ⟨b, by rw [← hb]; congr 1; omega⟩
+
+/-- A node known to a log is, for every total oracle that agrees with the log, the node of the
+tree hashed with that oracle. -/
+theorem ifaceNodeFrom_fun {I : HashIface X Y A D} {l : Log Y} {f : ∀ x, Y x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y) (ms : List (Merkle.Matrix A)) :
+    ∀ dist h j y, Tree.nodeFrom (ifaceHasher I l) ms dist h j = .known y →
+      Tree.nodeFrom (funHasher I f) ms dist h j = y
+  | 0, h, j, y, hy => by
+    rw [Tree.nodeFrom] at hy ⊢
+    obtain ⟨z, hz, rfl⟩ := ifaceHasher_hashRows_known.mp hy
+    simp only [funHasher, hf _ _ hz]
+  | dist + 1, h, j, y, hy => by
+    rw [Tree.nodeFrom] at hy ⊢
+    have hc : ∀ z, (ifaceHasher I l).compress (Tree.nodeFrom (ifaceHasher I l) ms dist (h + 1)
+          (2 * j)) (Tree.nodeFrom (ifaceHasher I l) ms dist (h + 1) (2 * j + 1)) = .known z →
+        (funHasher I f).compress (Tree.nodeFrom (funHasher I f) ms dist (h + 1) (2 * j))
+          (Tree.nodeFrom (funHasher I f) ms dist (h + 1) (2 * j + 1)) = z := by
+      intro z hz
+      obtain ⟨a, b, ha, hb, w, hw, rfl⟩ := ifaceHasher_compress_known.mp hz
+      rw [ifaceNodeFrom_fun hf ms dist (h + 1) (2 * j) a ha,
+        ifaceNodeFrom_fun hf ms dist (h + 1) (2 * j + 1) b hb]
+      simp only [funHasher, hf _ _ hw]
+    unfold Tree.injectAt at hy ⊢
+    split_ifs at hy ⊢
+    · obtain ⟨a, b, ha, hb, w, hw, rfl⟩ := ifaceHasher_compress_known.mp hy
+      obtain ⟨z, hz, rfl⟩ := ifaceHasher_hashRows_known.mp hb
+      rw [hc a ha]
+      simp only [funHasher, hf _ _ hz, hf _ _ hw]
+    · exact hc y hy
+
+/-- **After the computation of the root, the root of the tree hashed with any total oracle that
+agrees with the log is the computed digest.** -/
+theorem outcome_merkleRootComp_fun {I : HashIface X Y A D} {ms : List (Merkle.Matrix A)}
+    {l l' : Log Y} {r : D} (h : Outcome (merkleRootComp I ms) l r l') {f : ∀ x, Y x}
+    (hf : ∀ x y, l'.dlookup x = some y → f x = y) :
+    Merkle.root (funHasher I f) ms = r :=
+  ifaceNodeFrom_fun hf ms _ 0 0 r (outcome_merkleRootComp h)
+
+end RootComp
+
+/-! ### The field-level sponge oracle -/
+
+section SpongeRoot
+
+open OracleComp
+
+variable {Msg : Type u} {Chal : ℕ → Type} {A D : Type}
+
+/-- The Merkle queries of the field-level sponge oracle: `.other (.rows xs)` and
+`.other (.node a b)`, answered by a digest. -/
+def spongeIface : HashIface (SpongeQuery Msg D (HashQuery A D)) (SpongeMerkleAnswer Msg Chal A D)
+    A D where
+  rowsQ xs := .other (.rows xs)
+  nodeQ a b := .other (.node a b)
+  ofRows _ y := y
+  ofNode _ _ y := y
+
+variable [DecidableEq (SpongeQuery Msg D (HashQuery A D))]
+
+/-- The hasher of a sponge log is the hasher of the log for the sponge interface. -/
+theorem spongeLogHasher_eq_ifaceHasher (l : Log (SpongeMerkleAnswer Msg Chal A D)) :
+    spongeLogHasher l = ifaceHasher spongeIface l := by
+  have h₁ : (spongeLogHasher l).hashRows = (ifaceHasher spongeIface l).hashRows := by
+    funext xs
+    simp only [spongeLogHasher, ifaceHasher, spongeHashLookup, spongeIface]
+    cases List.dlookup (SpongeQuery.other (HashQuery.rows xs)) l <;> rfl
+  have h₂ : (spongeLogHasher l).compress = (ifaceHasher spongeIface l).compress := by
+    funext a b
+    cases a <;> cases b
+    case known.known a' b' =>
+      simp only [spongeLogHasher, ifaceHasher, spongeHashLookup, spongeIface]
+      cases List.dlookup (SpongeQuery.other (HashQuery.node a' b')) l <;> rfl
+    all_goals rfl
+  calc spongeLogHasher l
+      = ⟨(spongeLogHasher l).hashRows, (spongeLogHasher l).compress⟩ := rfl
+    _ = ⟨(ifaceHasher spongeIface l).hashRows, (ifaceHasher spongeIface l).compress⟩ := by
+        rw [h₁, h₂]
+    _ = ifaceHasher spongeIface l := rfl
+
+/-- **After the sponge computation of the root, the tree is known to the log** with the computed
+root. -/
+theorem outcome_spongeMerkleRoot {ms : List (Merkle.Matrix A)}
+    {l l' : Log (SpongeMerkleAnswer Msg Chal A D)} {r : D}
+    (h : Outcome (merkleRootComp spongeIface ms) l r l') : TreeKnown l' r ms := by
+  unfold TreeKnown
+  rw [spongeLogHasher_eq_ifaceHasher]
+  exact outcome_merkleRootComp h
+
+end SpongeRoot
 
 end CertiFri.Exec.Stark

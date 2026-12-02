@@ -1,5 +1,5 @@
 import CertiFriP3.VerifyBytes
-import CertiFriP3.WireZk
+import CertiFriP3.WireBatch
 
 /-!
 # The compact proof format of Ix's outer proofs, and its two byte-level verifiers
@@ -313,57 +313,6 @@ def decodeCompactV6 (sh : CompactShape) (bytes : ByteArray) : Option ShardProof 
 def encodeCompactV6 (p : ShardProof) : ByteArray :=
   ⟨(encCompactProof encPrunedHashes encPrunedHashes p).toArray⟩
 
-/-! ## The bincode encoding of a batch
-
-The encoder of the batch format `decodeBatch` reads (`CertiFriP3/Wire.lean`), so that a decoded
-compact proof can be checked by the byte-level batch verifier: the generic batch encoder of
-`CertiFriP3/WireZk.lean` at the transparent Merkle multi-proofs. -/
-
-/-- A batch proof. -/
-def encBatch (b : Batch) : List UInt8 := encBatchWith encPrunedPaths b
-
-/-- Encode a batch proof. -/
-def encodeBatch (b : Batch) : ByteArray := ⟨(encBatch b).toArray⟩
-
-/-- Below `2 ^ 64`, the bound of a bincode length. -/
-def lenOk (n : Nat) : Bool := decide (n < 18446744073709551616)
-
-/-- Every length of a round of opened values fits a `u64`. -/
-def roundWireOk (r : Array (Array (Array GoldilocksExt3))) : Bool :=
-  lenOk r.size && r.all fun m => lenOk m.size && m.all fun row => lenOk row.size
-
-/-- A shard proof fits the batch format, its Merkle multi-proofs passing `ok`: every length fits
-a `u64`, every height and log-arity a byte. -/
-def shardProofWireOkWith {P : Type} (ok : P → Bool)
-    (p : Proof Goldilocks GoldilocksExt3 Digest P P) : Bool :=
-  let f := p.openingProof
-  lenOk p.active.size && lenOk p.intermediateAccumulators.size && lenOk p.logDegrees.size
-    && p.logDegrees.all (· < 256)
-    && lenOk f.commitPhaseCommits.size && lenOk f.commitPowWitnesses.size
-    && lenOk f.inputOpenings.size
-    && f.inputOpenings.all (fun o => lenOk o.openedValues.size
-      && o.openedValues.all (fun q => lenOk q.size && q.all fun row => lenOk row.size)
-      && ok o.openingProof)
-    && lenOk f.commitPhaseOpenings.size
-    && f.commitPhaseOpenings.all (fun s => decide (s.logArity < 256)
-      && lenOk s.siblingValues.size && s.siblingValues.all (fun v => lenOk v.size)
-      && ok s.openingProof)
-    && lenOk f.finalPoly.size
-    && roundWireOk p.quotientOpened && roundWireOk p.preprocessedOpened
-    && roundWireOk p.stage1Opened && roundWireOk p.stage2Opened
-
-/-- A transparent shard proof fits the batch format. -/
-def shardProofWireOk (p : ShardProof) : Bool :=
-  shardProofWireOkWith (fun pp : PrunedPaths Digest => lenOk pp.siblingHashes.size) p
-
-/-- A batch fits the batch format. -/
-def batchWireOk (b : Batch) : Bool :=
-  lenOk b.preamble.headers.size
-    && b.preamble.headers.all (fun h => lenOk h.active.size && lenOk h.logDegrees.size
-      && h.logDegrees.all (· < 256) && lenOk h.claims.size && h.claims.all fun c => lenOk c.size)
-    && lenOk b.preamble.messages.size && b.preamble.messages.all (fun m => lenOk m.args.size)
-    && lenOk b.proofs.size && b.proofs.all shardProofWireOk
-
 /-! ## A single proof as a batch of one shard -/
 
 /-- The batch of one shard that a single proof and its claims describe: one header (the proof's
@@ -377,7 +326,7 @@ def compactToBatchBytes (key : Key) (claimsBytes compactBytes : ByteArray) : Opt
   match decodeClaims claimsBytes, decodeCompactV6 key.compactShape compactBytes with
   | some claims, some p =>
     let b := oneShardBatch claims p
-    if batchWireOk b then some (encodeBatch b) else none
+    if b.wireOk then some (encodeBatch b) else none
   | _, _ => none
 
 /-- The batch of one shard that compact bytes and claims describe for the key `key`, or the
@@ -386,7 +335,7 @@ def compactBatchOf (key : Key) (claimsBytes compactBytes : ByteArray) : Batch :=
   match decodeClaims claimsBytes, decodeCompactV6 key.compactShape compactBytes with
   | some claims, some p =>
     let b := oneShardBatch claims p
-    if batchWireOk b then b else ⟨⟨#[], #[]⟩, #[]⟩
+    if b.wireOk then b else ⟨⟨#[], #[]⟩, #[]⟩
   | _, _ => ⟨⟨#[], #[]⟩, #[]⟩
 
 end CertiFri.P3.Wire

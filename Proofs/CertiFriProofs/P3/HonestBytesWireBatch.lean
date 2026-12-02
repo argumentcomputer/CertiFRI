@@ -103,7 +103,7 @@ theorem shardProofWireOk_shardSkeleton (hsys : SysWire sys)
     lt_of_le_of_lt (length_activeIndices_le _) hasz
   have hwid := hsys.widths
   simp only [circuitWireOk, Bool.and_eq_true, decide_eq_true_eq] at hwid
-  simp only [shardProofWireOk, shardSkeleton, Bool.and_eq_true]
+  simp only [shardProofWireOk, shardProofWireOkWith, shardSkeleton, Bool.and_eq_true]
   refine ⟨⟨⟨⟨⟨⟨⟨ha, ?_⟩, hl⟩, hop⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
   · refine vecOk_of ?_ fun _ _ => rfl
     simpa using hact

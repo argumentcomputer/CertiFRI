@@ -489,8 +489,8 @@ info: @P3.Wire.decodeCompactV6_canonical : ∀ {sh : P3.Wire.CompactShape} {byte
 #check @CertiFri.P3.Wire.decodeCompactV6_canonical
 
 /--
-info: P3.Wire.decodeBatch_encodeBatch : ∀ (b : P3.Wire.Batch),
-  P3.Wire.batchWireOk b = true → P3.Wire.decodeBatch (P3.Wire.encodeBatch b) = some b
+info: @P3.Wire.decodeBatch_encodeBatch : ∀ {b : P3.Wire.Batch},
+  b.wireOk = true → P3.Wire.decodeBatch (P3.Wire.encodeBatch b) = some b
 -/
 #guard_msgs in
 #check @CertiFri.P3.Wire.decodeBatch_encodeBatch

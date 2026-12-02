@@ -1364,7 +1364,7 @@ mathematical (noncomputable) function; no prover program is certified.
 
 Completeness here is a statement about the **Lean model of the honest prover**
 (`Exec/Stark/HonestProver.lean`, `HonestProverUnpinned.lean`,
-`Exec/Stark/PcsHonest.lean`, encoded by `P3/WireRoundTripBatch.lean`): the bytes
+`Exec/Stark/PcsHonest.lean`, encoded by `CertiFriP3/WireBatch.lean`, round trip in `P3/BatchRoundTrip.lean`): the bytes
 that model produces for a key and a satisfying witness are accepted by the Lean
 byte-level verifier (`Profile.verifyBytesPinnedOf`, `Profile.verifyBytesOf`). It
 is not a statement about multi-stark's Rust prover, which is not modelled.

@@ -75,7 +75,7 @@ def encodeCompactV6Zk (p : ZkShardProof) : ByteArray :=
 
 /-- A hiding multi-proof fits the bincode format: its lengths fit a `u64`. -/
 def hidingWireOk (h : HidingPaths) : Bool :=
-  lenOk h.salts.size && h.salts.all (fun g => lenOk g.size) && lenOk h.pruned.siblingHashes.size
+  vecOk (vecOk anyOk) h.salts && prunedPathsWireOk h.pruned
 
 /-- A hiding single proof fits the bincode format. -/
 def zkSingleWireOk (p : ZkShardProof) : Bool := shardProofWireOkWith hidingWireOk p

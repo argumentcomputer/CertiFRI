@@ -246,7 +246,6 @@ import CertiFriProofs.Audit128.StatementBound
 import CertiFriProofs.Exec.HonestMmcs
 import CertiFriProofs.Exec.HonestTensor
 import CertiFriProofs.P3.PrunedComplete
-import CertiFriProofs.P3.WireRoundTripBatch
 import CertiFriProofs.Theory.Stark.QuotientHonest
 import CertiFriProofs.Theory.Stark.LogupHonest
 import CertiFriProofs.Theory.Stark.CompletenessEvents

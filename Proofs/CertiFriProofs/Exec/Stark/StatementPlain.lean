@@ -170,13 +170,10 @@ def BatchStatementHoldsPlain (B : BatchBounds) (pre : BatchPreamble F D) : Prop 
     (∀ q ∈ shardPairs pre, (sys.preprocessedIndices.getD q.2.2.1 none).isSome →
       ∀ i : Fin (w1 (sys.circuits.getD q.2.2.1 default)),
         (i : ℕ) < (sys.circuits.getD q.2.2.1 default).preprocessedWidth →
-          w q.1 q.2.2 i = fixedInterp M T q.2.2.1 i) ∧
-    (∀ q ∈ shardPairs pre, (sys.preprocessedIndices.getD q.2.2.1 none).isSome →
-      ∀ r < 2 ^ q.2.1.logDegrees.getD q.2.2.2 0,
-        ∀ i : Fin (w1 (sys.circuits.getD q.2.2.1 default)),
-          (i : ℕ) < (sys.circuits.getD q.2.2.1 default).preprocessedWidth →
-            (w q.1 q.2.2 i).eval (M.gen (q.2.1.logDegrees.getD q.2.2.2 0) ^ r) =
-              fixedVal M T q.2.2.1 r i) ∧
+          w q.1 q.2.2 i = fixedInterp M T q.2.2.1 i ∧
+            ∀ r < 2 ^ q.2.1.logDegrees.getD q.2.2.2 0,
+              (w q.1 q.2.2 i).eval (M.gen (q.2.1.logDegrees.getD q.2.2.2 0) ^ r) =
+                fixedVal M T q.2.2.1 r i) ∧
     (∀ q ∈ shardPairs pre, ∀ r < 2 ^ q.2.1.logDegrees.getD q.2.2.2 0,
       ∀ z ∈ (sys.circuits.getD q.2.2.1 default).graph.zeros,
         (sweep M.base.toModel (sys.circuits.getD q.2.2.1 default).graph.nodes
@@ -220,7 +217,7 @@ theorem BatchStatementHolds.plain {B : BatchBounds} {pre : BatchPreamble F D}
     BatchStatementHoldsPlain M sys T B pre := by
   obtain ⟨w, hdeg, hfix, ⟨β, γ, acc0, accs, hfail⟩, hbal⟩ := h
   refine ⟨fun h p => projTuple1 _ (w h p), fun q hq i => hdeg q hq _,
-    fun q hq hs i hi => hfix q hq hs _ hi, fun q hq hs r hr i hi => ?_, ?_, hbal⟩
+    fun q hq hs i hi => ⟨hfix q hq hs _ hi, fun r hr => ?_⟩, ?_, hbal⟩
   · -- The trace height is the height of the fixed trace.
     obtain ⟨-, hph, htwo, hrows⟩ := fixedTraceOk_spec hT hs
     have hk : fixedLog T q.2.2.1 = q.2.1.logDegrees.getD q.2.2.2 0 := by

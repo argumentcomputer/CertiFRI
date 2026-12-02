@@ -28,3 +28,9 @@ name = "CertiFriTest"
 [[lean_exe]]
 name = "certifri-bench"
 root = "CertiFriTest.Bench"
+
+# Times the commitment to fixed traces (`FixedKeygen.fixedRoot`), as compiled
+# code, on synthetic traces. Not built by default.
+[[lean_exe]]
+name = "certifri-fixedkeygen-bench"
+root = "CertiFriTest.BenchFixedKeygen"

@@ -11,6 +11,7 @@ import CertiFriProofs.Theory.SoundnessCount
 import CertiFriProofs.Theory.Quotient
 import CertiFriProofs.Theory.Unconditional
 import CertiFriProofs.Theory.Pcs
+import CertiFriProofs.Theory.Ntt
 import CertiFriProofs.Theory.Oracle.Collision
 import CertiFriProofs.Theory.Oracle.FiatShamirInterp
 import CertiFriProofs.Theory.PcsRbr.Grinding
@@ -266,6 +267,7 @@ import CertiFriProofs.Exec.Stark.LookupMeaning
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedField
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixed
+import CertiFriProofs.P3.FixedKeygenFast
 import CertiFriProofs.P3.FixedKeygenEq
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField

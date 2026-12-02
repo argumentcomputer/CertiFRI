@@ -229,3 +229,5 @@ import CertiFriProofs.Exec.Stark.SoundnessPinnedSq
 import CertiFriProofs.P3.TranscriptSimSq
 import CertiFriProofs.P3.ByteLinkPinnedSq
 import CertiFriProofs.P3.VerifyBytesPinnedSoundSq
+import CertiFriProofs.Exec.Stark.SoundnessPinnedFixed
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixed

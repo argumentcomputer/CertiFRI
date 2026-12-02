@@ -1,9 +1,10 @@
 # Design: a formally verified 128-bit statement for the shipped STARKs
 
-Status: proposal, revised after review, 2026-11-30; the pinned statement is
-proved in the form of "The keyed pinned statement" below (2026-12-01).
-Baseline: `remediation/t4-certifri` at `4f563b7` (PR #8). Theorem and file
-names are from that commit.
+Status: implemented. The theorems this document names as proved are pinned (axioms) and
+locked (full statements) under `Proofs/CertiFriProofs/Audit128/`, which are authoritative
+where a name or statement here differs. The early sections record the design as proposed
+against `remediation/t4-certifri` at `4f563b7` (PR #8); where they describe a gap as open, a
+later section says whether and where it was closed.
 
 ## Problem
 
@@ -473,8 +474,11 @@ the bincode and compact formats, at `ultraCompact400KBZk`,
 `compact400KBBalanced` and `compact400KBFast` (one parameter `ZkPreset`,
 `P3/GoldilocksExt3ZkPreset.lean`); `docs/hiding-shape-soundness.md` lists
 which statement holds for which verifier and key. Multi-shard hiding batches
-have per-shard constraint satisfiability only. The zero-knowledge theorem is
-`goldilocksExt3_ultraCompact400KBZk_hvzk`.
+have per-shard constraint satisfiability only. `goldilocksExt3_ultraCompact400KBZk_hvzk` is
+honest-verifier zero knowledge of the algebraic model: the verifier's challenges are inputs of
+the simulator, and the prover is a model prover (`docs/hiding-shape-soundness.md` lists where it
+differs from multi-stark's). It is not zero knowledge of the Fiat-Shamir proofs the verifier
+accepts; no theorem of this branch states that.
 
 ## G6: from ideal primitives to the byte verifier
 
@@ -534,7 +538,8 @@ What is proved toward the obligation, and what proving the rest needs:
   Merkle queries of the byte verifier are the Merkle queries of the ideal
   verifier under the injective relabelling `leaf r ↦ .rows (r.map base)`,
   `node a b ↦ .node a b`.
-* **The transcript: proved from a simulator, which is not constructed.** The
+* **The transcript: proved from a simulator, constructed in "G6: the transcript
+  simulator".** The
   byte challenger chains keyed BLAKE3 over byte encodings and samples by
   rejection; the ideal challenger is a sponge with uniform challenges. Proved
   cores: injectivity of the encodings and uniqueness of collision-free chains
@@ -544,8 +549,9 @@ What is proved toward the obligation, and what proving the rest needs:
   `(Q + N)(Q + N - 1) / 2^257`. The reduction needs a stateful simulator that
   answers the byte adversary's transcript queries from the ideal oracle, and
   an invariant between the two logs carried through `prob`. Items 4 and 5 are
-  proved; items 1 to 3 are the content of the unproved
-  `PinnedTranscriptSimulation` (see "G6 architecture"):
+  proved; items 1 to 3 are the content of `PinnedTranscriptSimulation` (see "G6
+  architecture"), proved since: `VerifyBytesPinnedSound.pinnedTranscriptSimulation` and the
+  squeeze-charged `pinnedTranscriptSimulationSq` (`P3/VerifyBytesPinnedSoundSq.lean`):
   1. *Parsing.* The simulator must parse `d ++ bytes` into observations of
      the kinds the verifier will use, before the proof exists. The kinds are
      functions of the key and of earlier messages for every accepted proof
@@ -1423,7 +1429,10 @@ non-degenerate instance at `FriParams.v6Binary`: one pinned circuit with a fixed
 a main column `x = (7, 5)`, the zero `x − t_next` and a lookup of `x` into the table. It proves
 `ZerosHold` and `Balanced` and the key and witness checks, with the commitment hypothesis
 discharged for every Merkle oracle `GM` by generating the key under `GM`, and applies the final
-theorem to them (`CompleteWitness.complete`).
+theorem to them (`CompleteWitness.complete`). This shows that the hypotheses can hold together on a
+non-degenerate instance, not a useful success probability: the instance searches `W = 1`
+candidate for each proof-of-work witness at `queryPowBits = 20`, so its bound on the probability
+of failure is close to `1`; and its profile is `v6PinnedProfile`, not the profile Ix uses.
 
 ### What completeness is about
 
@@ -2564,6 +2573,31 @@ balance in the field, from the keyed `*_keyed_plain_field_base[_tight]` theorems
 the binary `_tight_checked`) and `keyChecksOneShardImported pre vkBytes T false true`
 (`verifyBytes_oneShard_soundness_imported_plain_field_base_checked`, all four presets). No
 imported form of the knowledge theorems exists.
+
+**The compact single-proof verifier.** `P3/VerifyBytesCompactSingleImportedField.lean` gives the
+same for `Profile.verifyCompactSingleBytes`:
+`verifyCompactSingleBytes_soundness_ep1{Balanced,UltraZk,Fast}_imported_plain_field_base[_tight]`,
+concluding `OneShardStatementHoldsFieldPlainBase` (Goldilocks tables, every zero on every row in
+`ZMod p`, the fixed columns equal to `T`, lookups balanced in the cubic extension) without
+`oneShardBalanceKeyOk` and the statement checks. `P3/KeyChecksCompactSingle.lean` restates them
+with `keyChecksOneShardImported pre vkBytes T false true` as the only hypothesis on the key, the
+fixed traces and the profile
+(`verifyCompactSingleBytes_soundness_ep1X_checked_plain_field_base[_tight]`), and gives the forms
+for keys without fixed traces under `decodeKey vkBytes = some k` and
+`keyChecksOneShardNoFixed pre k true`
+(`verifyCompactSingleBytes_soundness_ep1X_noFixed_checked_plain_field_base[_tight]`).
+`CertiFriTest/Stark/CompactChecked.lean` evaluates the checkers on the compact fixtures at the
+three presets, and `Audit128/CompactCheckedFixtures.lean` instantiates the checked theorems
+there. The checked theorems take no seed `s₀`: their statements do not mention it, and they
+instantiate the theorems they restate at `default`.
+
+**Canonical key decoders.** `P3/KeyCanonical.lean` and `P3/ZkKeyCanonical.lean` prove that the
+key decoders accept only canonical encodings: `decodeKey b = some k → encodeKey k = b`
+(`encodeKey_of_decodeKey`) and the same for `decodeZkKey` (`encodeZkKey_of_decodeZkKey`), so each
+is injective on the bytes it accepts (`decodeKey_injective`, `decodeZkKey_injective`). The compact
+verifiers read the key with the same decoders; their compact layout is derived from the decoded
+key. A key is therefore identified by its bytes: two different byte strings never pass as the
+same key.
 
 (all four presets). `Audit128/KeyChecks.lean` pins their axioms and locks their statements;
 `Audit128/Signatures.lean` locks (`#guard_msgs in #check @`) the full statement of the 112

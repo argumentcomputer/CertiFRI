@@ -35,7 +35,7 @@ the statement of `verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_
 them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Balanced_checked_plain_field_base {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported .balanced vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported .balanced vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -74,7 +74,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_checked_plain_field_base 
   obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksOneShardImported_spec hchk
   obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
   exact ⟨k, sys, hdec, hks, verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base
-    hdec hw hck hks hT hroot hs1 (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) s₀⟩
+    hdec hw hck hks hT hroot hs1 (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBBalanced` for key bytes without
 fixed traces passing the key checks**: if `vkBytes` decodes to `k` and
@@ -83,7 +83,7 @@ fixed traces passing the key checks**: if `vkBytes` decodes to `k` and
 `verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_plain_field_base` holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_checked_plain_field_base
     {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
-    (hchk : P.keyChecksOneShardNoFixed .balanced k true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardNoFixed .balanced k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
       P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
@@ -114,7 +114,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_checked_plain_fie
   have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   exact ⟨sys, hks, fun G c p => verifyCompactSingleBytesOf_congr_key (hdec.trans hdec'.symm) c p,
     verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_plain_field_base hw hck hks hnf hs1
-      (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) s₀⟩
+      (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBBalanced` for key bytes and fixed
 traces passing the key checks**: if `Profile.keyChecksOneShardImported .balanced vkBytes T false
@@ -123,7 +123,7 @@ the statement of `verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_
 holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Balanced_checked_plain_field_base_tight {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported .balanced vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported .balanced vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -158,7 +158,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_checked_plain_field_base_
   obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
   exact ⟨k, sys, hdec, hks,
     verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base_tight
-      hdec hw hck hks hT hroot hs1 (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) s₀⟩
+      hdec hw hck hks hT hroot hs1 (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBBalanced` for key bytes without
 fixed traces passing the key checks**: if `vkBytes` decodes to `k` and
@@ -167,7 +167,7 @@ fixed traces passing the key checks**: if `vkBytes` decodes to `k` and
 `verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_plain_field_base_tight` holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_checked_plain_field_base_tight
     {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
-    (hchk : P.keyChecksOneShardNoFixed .balanced k true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardNoFixed .balanced k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
       P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
@@ -195,7 +195,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_checked_plain_fie
   have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   exact ⟨sys, hks, fun G c p => verifyCompactSingleBytesOf_congr_key (hdec.trans hdec'.symm) c p,
     verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_plain_field_base_tight hw hck hks hnf hs1
-      (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) s₀⟩
+      (Preset.friOk_balanced hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.ultraCompact400KBZk` for key bytes and fixed
 traces passing the key checks**: if `Profile.keyChecksOneShardImported .ultraZk vkBytes T false
@@ -204,7 +204,7 @@ the statement of `verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_f
 them. -/
 theorem verifyCompactSingleBytes_soundness_ep1UltraZk_checked_plain_field_base {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported .ultraZk vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported .ultraZk vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -243,7 +243,7 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_checked_plain_field_base {
   obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksOneShardImported_spec hchk
   obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
   exact ⟨k, sys, hdec, hks, verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base
-    hdec hw hck hks hT hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) s₀⟩
+    hdec hw hck hks hT hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.ultraCompact400KBZk` for key bytes without
 fixed traces passing the key checks**: if `vkBytes` decodes to `k` and
@@ -252,7 +252,7 @@ without pinning, the verifier reads `vkBytes` as the bytes of `k`, and the state
 `verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_plain_field_base` holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_checked_plain_field_base
     {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
-    (hchk : P.keyChecksOneShardNoFixed .ultraZk k true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardNoFixed .ultraZk k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
       P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
@@ -283,7 +283,7 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_checked_plain_fiel
   have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   exact ⟨sys, hks, fun G c p => verifyCompactSingleBytesOf_congr_key (hdec.trans hdec'.symm) c p,
     verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_plain_field_base hw hck hks hnf hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) s₀⟩
+      (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.ultraCompact400KBZk` for key bytes and fixed
 traces passing the key checks**: if `Profile.keyChecksOneShardImported .ultraZk vkBytes T false
@@ -292,7 +292,7 @@ the statement of `verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_f
 holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1UltraZk_checked_plain_field_base_tight {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported .ultraZk vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported .ultraZk vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -327,7 +327,7 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_checked_plain_field_base_t
   obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
   exact ⟨k, sys, hdec, hks,
     verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_tight
-      hdec hw hck hks hT hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) s₀⟩
+      hdec hw hck hks hT hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.ultraCompact400KBZk` for key bytes without
 fixed traces passing the key checks**: if `vkBytes` decodes to `k` and
@@ -336,7 +336,7 @@ without pinning, the verifier reads `vkBytes` as the bytes of `k`, and the state
 `verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_plain_field_base_tight` holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_checked_plain_field_base_tight
     {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
-    (hchk : P.keyChecksOneShardNoFixed .ultraZk k true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardNoFixed .ultraZk k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
       P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
@@ -364,7 +364,7 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_checked_plain_fiel
   have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   exact ⟨sys, hks, fun G c p => verifyCompactSingleBytesOf_congr_key (hdec.trans hdec'.symm) c p,
     verifyCompactSingleBytes_soundness_ep1UltraZk_noFixed_plain_field_base_tight hw hck hks hnf hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) s₀⟩
+      (Preset.friOk_ultraZk hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBFast` for key bytes and fixed
 traces passing the key checks**: if `Profile.keyChecksOneShardImported .fast vkBytes T false true`
@@ -373,7 +373,7 @@ statement of `verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_ba
 them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Fast_checked_plain_field_base {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported .fast vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported .fast vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -412,7 +412,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_checked_plain_field_base {P :
   obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksOneShardImported_spec hchk
   obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
   exact ⟨k, sys, hdec, hks, verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base
-    hdec hw hck hks hT hroot hs1 (Preset.friOk_fast hfri) hadm hnum (hpl rfl) s₀⟩
+    hdec hw hck hks hT hroot hs1 (Preset.friOk_fast hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBFast` for key bytes without fixed
 traces passing the key checks**: if `vkBytes` decodes to `k` and `Profile.keyChecksOneShardNoFixed
@@ -421,7 +421,7 @@ traces passing the key checks**: if `vkBytes` decodes to `k` and `Profile.keyChe
 `verifyCompactSingleBytes_soundness_ep1Fast_noFixed_plain_field_base` holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Fast_noFixed_checked_plain_field_base
     {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
-    (hchk : P.keyChecksOneShardNoFixed .fast k true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardNoFixed .fast k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
       P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
@@ -452,7 +452,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_noFixed_checked_plain_field_b
   have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   exact ⟨sys, hks, fun G c p => verifyCompactSingleBytesOf_congr_key (hdec.trans hdec'.symm) c p,
     verifyCompactSingleBytes_soundness_ep1Fast_noFixed_plain_field_base hw hck hks hnf hs1
-      (Preset.friOk_fast hfri) hadm hnum (hpl rfl) s₀⟩
+      (Preset.friOk_fast hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBFast` for key bytes and fixed
 traces passing the key checks**: if `Profile.keyChecksOneShardImported .fast vkBytes T false true`
@@ -461,7 +461,7 @@ statement of `verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_ba
 them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Fast_checked_plain_field_base_tight {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported .fast vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported .fast vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -496,7 +496,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_checked_plain_field_base_tigh
   obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
   exact ⟨k, sys, hdec, hks,
     verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tight
-      hdec hw hck hks hT hroot hs1 (Preset.friOk_fast hfri) hadm hnum (hpl rfl) s₀⟩
+      hdec hw hck hks hT hroot hs1 (Preset.friOk_fast hfri) hadm hnum (hpl rfl) default⟩
 
 /-- **`Profile.verifyCompactSingleBytes` at `FriParams.compact400KBFast` for key bytes without fixed
 traces passing the key checks**: if `vkBytes` decodes to `k` and `Profile.keyChecksOneShardNoFixed
@@ -505,7 +505,7 @@ traces passing the key checks**: if `vkBytes` decodes to `k` and `Profile.keyChe
 `verifyCompactSingleBytes_soundness_ep1Fast_noFixed_plain_field_base_tight` holds of them. -/
 theorem verifyCompactSingleBytes_soundness_ep1Fast_noFixed_checked_plain_field_base_tight
     {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
-    (hchk : P.keyChecksOneShardNoFixed .fast k true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardNoFixed .fast k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
       P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
@@ -533,6 +533,6 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_noFixed_checked_plain_field_b
   have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   exact ⟨sys, hks, fun G c p => verifyCompactSingleBytesOf_congr_key (hdec.trans hdec'.symm) c p,
     verifyCompactSingleBytes_soundness_ep1Fast_noFixed_plain_field_base_tight hw hck hks hnf hs1
-      (Preset.friOk_fast hfri) hadm hnum (hpl rfl) s₀⟩
+      (Preset.friOk_fast hfri) hadm hnum (hpl rfl) default⟩
 
 end CertiFri.P3.KeyChecked

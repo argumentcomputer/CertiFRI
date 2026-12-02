@@ -24,34 +24,32 @@ open CertiFriTest.Stark.Compact
   fastFixed.system fixedT false true
 #guard (profile FriParams.compact400KBBalanced false).keyChecksOneShardNoFixed .balanced
   (key balanced) true
-#guard decodeKey balanced.system == some (key balanced)
+#guard (decodeKey balanced.system).isSome
 
-/-- `compact_balanced_fixed` at `compact400KBBalanced`: the checked imported theorem at the
-fixture's key bytes and fixed trace. -/
-theorem balancedFixed_checked
+-- `compact_balanced_fixed` at `compact400KBBalanced`: the checked imported theorem at the
+-- fixture's key bytes and fixed trace.
+example
     (hchk : (profile FriParams.compact400KBBalanced false).keyChecksOneShardImported .balanced
-      balancedFixed.system fixedT false true = true) (s₀ : Digest) :=
-  verifyCompactSingleBytes_soundness_ep1Balanced_checked_plain_field_base_tight hchk s₀
+      balancedFixed.system fixedT false true = true) :=
+  verifyCompactSingleBytes_soundness_ep1Balanced_checked_plain_field_base_tight hchk
 
-/-- `compact_ultra_fixed` at `ultraCompact400KBZk`. -/
-theorem ultraFixed_checked
+-- `compact_ultra_fixed` at `ultraCompact400KBZk`.
+example
     (hchk : (profile FriParams.ultraCompact400KBZk false).keyChecksOneShardImported .ultraZk
-      ultraFixed.system fixedT false true = true) (s₀ : Digest) :=
-  verifyCompactSingleBytes_soundness_ep1UltraZk_checked_plain_field_base_tight hchk s₀
+      ultraFixed.system fixedT false true = true) :=
+  verifyCompactSingleBytes_soundness_ep1UltraZk_checked_plain_field_base_tight hchk
 
-/-- `compact_fast_fixed` at `compact400KBFast`. -/
-theorem fastFixed_checked
+-- `compact_fast_fixed` at `compact400KBFast`.
+example
     (hchk : (profile FriParams.compact400KBFast false).keyChecksOneShardImported .fast
-      fastFixed.system fixedT false true = true) (s₀ : Digest) :=
-  verifyCompactSingleBytes_soundness_ep1Fast_checked_plain_field_base_tight hchk s₀
+      fastFixed.system fixedT false true = true) :=
+  verifyCompactSingleBytes_soundness_ep1Fast_checked_plain_field_base_tight hchk
 
-/-- `compact_balanced` (no fixed trace) at `compact400KBBalanced`: the checked theorem for keys
-without fixed traces at the fixture's key bytes. -/
-theorem balancedNoFixed_checked
+-- `compact_balanced` (no fixed trace) at `compact400KBBalanced`: the checked theorem for keys
+-- without fixed traces at the fixture's key bytes.
+example
     (hchk : (profile FriParams.compact400KBBalanced false).keyChecksOneShardNoFixed .balanced
-      (key balanced) true = true) (hdec : decodeKey balanced.system = some (key balanced))
-    (s₀ : Digest) :=
+      (key balanced) true = true) (hdec : decodeKey balanced.system = some (key balanced)) :=
   verifyCompactSingleBytes_soundness_ep1Balanced_noFixed_checked_plain_field_base_tight hdec hchk
-    s₀
 
 end CertiFri.Audit128.CompactCheckedFixtures

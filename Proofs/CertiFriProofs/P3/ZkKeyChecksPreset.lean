@@ -66,7 +66,7 @@ the preset `pre` as the only hypothesis on the key bytes, the fixed traces and t
 profile. -/
 theorem verifyBytesZkSingle_soundness_v6zk_imported_field_base_preset_sq_checked {P : Profile}
     (pre : HidingPreset) {vkBytes : ByteArray} {T : FixedTrace Goldilocks} {balance plain : Bool}
-    (hchk : P.zkKeyChecksSingleImported pre vkBytes T balance plain = true) (s₀ : Digest) :
+    (hchk : P.zkKeyChecksSingleImported pre vkBytes T balance plain = true) :
     ∃ (k : ZkKey) (sys : System Goldilocks Digest),
       decodeZkKey vkBytes = some k ∧ k.toSystem = some sys ∧
       ImportedKeyFactsZk k sys T ∧
@@ -95,14 +95,14 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_field_base_preset_sq_checked
   exact ⟨k, sys, H.hdec, H.hks,
     verifyBytesZkSingle_soundness_v6zk_imported_field_base_preset_sq H.hdec H.hw H.hrw H.hml H.hck H.hks
       H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H) (zk_hG H)
-      (zk_hC H) (zk_hZ H) s₀⟩
+      (zk_hC H) (zk_hZ H) default⟩
 
 /-- **Soundness of the hiding single-proof verifier for imported key bytes that pass the checker
 with `plain`, with every zero enforced on every row, base-field tables and balance in the
 field**: `verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq` under the checker. -/
 theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq_checked {P : Profile}
     (pre : HidingPreset) {vkBytes : ByteArray} {T : FixedTrace Goldilocks} {balance : Bool}
-    (hchk : P.zkKeyChecksSingleImported pre vkBytes T balance true = true) (s₀ : Digest) :
+    (hchk : P.zkKeyChecksSingleImported pre vkBytes T balance true = true) :
     ∃ (k : ZkKey) (sys : System Goldilocks Digest),
       decodeZkKey vkBytes = some k ∧ k.toSystem = some sys ∧
       ImportedKeyFactsZk k sys T ∧
@@ -132,7 +132,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq_c
   exact ⟨k, sys, H.hdec, H.hks,
     verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq H.hdec H.hw H.hrw H.hml H.hck
       H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H)
-      (zk_hG H) (zk_hC H) (zk_hZ H) (H.hplainC rfl) s₀⟩
+      (zk_hG H) (zk_hC H) (zk_hZ H) (H.hplainC rfl) default⟩
 
 /-- **Soundness of the hiding single-proof verifier for imported key bytes that pass the checker
 with `balance` and `plain`, with every zero enforced on every row, base-field tables and integer
@@ -140,7 +140,7 @@ lookup balance**: `verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_pr
 checker. -/
 theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_preset_sq_checked {P : Profile}
     (pre : HidingPreset) {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.zkKeyChecksSingleImported pre vkBytes T true true = true) (s₀ : Digest) :
+    (hchk : P.zkKeyChecksSingleImported pre vkBytes T true true = true) :
     ∃ (k : ZkKey) (sys : System Goldilocks Digest),
       decodeZkKey vkBytes = some k ∧ k.toSystem = some sys ∧
       ImportedKeyFactsZk k sys T ∧
@@ -170,7 +170,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_preset_sq_che
   exact ⟨k, sys, H.hdec, H.hks,
     verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_preset_sq H.hdec H.hw H.hrw H.hml H.hck
       H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H)
-      (zk_hG H) (zk_hC H) (zk_hZ H) (H.hkey rfl) (H.hstmt rfl) (H.hplainC rfl) s₀⟩
+      (zk_hG H) (zk_hC H) (zk_hZ H) (H.hkey rfl) (H.hstmt rfl) (H.hplainC rfl) default⟩
 
 
 end CertiFri.P3.ZkKeyChecksSound

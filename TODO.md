@@ -321,15 +321,55 @@ The rest of this section can be proved.
 
 ## 4. Completeness
 
-- [ ] **Completeness of the STARK verifier is not proved.** That honest proofs
-  are accepted is tested on proofs made by multi-stark. A theorem needs a
-  model of the honest prover (traces, their low-degree extensions, the lookup
-  traces, the quotient, the openings), as `Exec.completeness` has for the
-  opening proof. This is the theorem that would have caught the selector
-  values in lookups (section 6): an honest proof that the verifier rejects.
-- [ ] **Completeness of the opening proof** assumes that the search for a
-  proof-of-work witness succeeded, and is stated for one Merkle path per
-  query, not for pruned proofs.
+- [x] **Completeness of the pinned STARK verifier, to the byte level.**
+  `verifyBytesPinnedOf_complete` and `verifyBytesPinned_complete`
+  (`P3/VerifyBytesPinnedComplete.lean`): the encoded proof of the honest prover
+  (`Exec/Stark/HonestProver.lean`, a mathematical function) is accepted, for a
+  key generated from fixed traces and a witness whose zeros hold on every row
+  and whose messages balance; failure events are a vanishing lookup denominator
+  and bad `z₀`/`ζ` points (`Exec/Stark/CompletenessProb.lean`, density bound over
+  ideal challenges). See the design note, section "Completeness".
+- [x] **Completeness of the unpinned verifier** (`P3/VerifyBytesComplete.lean`) and of
+  variable-arity profiles (Endpoint 1, `compact400KBBalanced`).
+- [x] **Completeness of the opening proof** for tensor batching, binary and
+  variable-arity folding (`Exec/HonestTensor.lean`) and Plonky3's pruned Merkle
+  proofs (`P3/PrunedComplete.lean`), conditional on the proof-of-work search
+  succeeding (or no proof of work).
+- [x] **Keys whose quotient does not fit.** `Key.check` and multi-stark's
+  `System::new` now require `Graph.quotientFits` / `quotient_fits`.
+- [ ] **Ix `stark-key`** must add the same check to its decoder to stay equal
+  to `Key.check`.
+  The exact change is in the design note, "Downstream: the `stark-key` decoder".
+- [x] **Proof-of-work as a search** (`P3/PowSearch.lean`, unbuilt): `grindList`
+  returns a passing witness whenever a candidate passes; against the oracle no
+  candidate among `W` fresh distinct queries passes with probability at most
+  `(1 - 2^-b)^W`. Threaded into the honest run in `P3/CompleteEndPow.lean`.
+- [ ] **Upstream report to Plonky3**: `degree_multiple` gives `IsTransition`
+  degree zero and `get_max_constraint_degree_extension` sizes the quotient from
+  it; a constraint `IsTransition² · x · y` has no accepted honest proof. Text
+  ready in the design note, "Upstream report: the transition selector's degree".
+- [x] **The honest run over the oracle** (`P3/OracleSplit.lean`,
+  `P3/HonestRunC.lean`, `P3/HonestRunBound.lean`, unbuilt): the oracle splits into
+  its transcript and Merkle parts (`mix GM GT`); for every `GM` the challenge part
+  of the honest run is an oracle computation over `GT` that computes
+  `ChallengesGood` (pinned and unpinned); at most `6144 (3 + 2S)` queries;
+  transcript collisions bounded by `Σ_{i<Q} (i+1)/2^256` (`badQFraction`);
+  `verifyBytesPinned_complete_prob`, `verifyBytes_complete_prob`.
+- [x] **The ideal bound of the honest run** (`HonestRunIdealBound`): without a
+  transcript collision, the run returns `false` with probability at most
+  `idealPinned` / `idealUnpinned` (`honestRunC_ideal`, `honestRunUC_ideal`,
+  `P3/HonestRunIdeal.lean`).
+- [x] **Proof-of-work search in the final theorem**: the honest run searches
+  `candsOf W` with `grindList` (`P3/CompleteEndPow.lean`, cost `powCost`), and
+  the final theorems `verifyBytesPinned_complete_final`,
+  `verifyBytes_complete_final` (`P3/CompleteFinal.lean`) have no hypothesis on
+  the honest bytes or the search: every hypothesis is the decoded key, a
+  runnable check, `ZerosHold`/`Balanced`, the key's commitment to `T`, or
+  `1 ≤ W ≤ p`. Profile instances in `P3/CompleteFinalProfiles.lean` (binary
+  pinned `v6`, `EP1` balanced and ultra-compact one shard) and
+  `P3/CompleteFinalFast.lean`; checks guarded on fixtures in
+  `Audit128/CompleteFinalFixtures.lean`; table in the design note, "The final
+  theorems".
 
 ## 5. Fields
 

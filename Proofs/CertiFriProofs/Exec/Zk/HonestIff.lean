@@ -44,7 +44,7 @@ theorem numPoly_cols_sub_dvd (C : Circuit F K d) (t : Fin C.w → F[X])
   | inr i =>
     simp only [Sum.elim_inr]
     rw [← sub_comp, hdiff i, mul_comp, hZ]
-    have hcomp : ((X : K[X]) ^ C.N - 1).comp (C (algebraMap F K C.g) * X) =
+    have hcomp : ((X : K[X]) ^ C.N - 1).comp (Polynomial.C (algebraMap F K C.g) * X) =
         (X : K[X]) ^ C.N - 1 := by
       rw [sub_comp, X_pow_comp, one_comp, mul_pow, ← C_pow, ← map_pow, hg, map_one, C_1,
         one_mul]

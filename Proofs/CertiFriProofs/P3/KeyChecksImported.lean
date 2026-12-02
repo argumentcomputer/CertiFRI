@@ -33,7 +33,7 @@ key `k` with pinned system `sys`, and the statement of
 `verifyBytesPinned_soundness_ep1{Balanced,UltraZk}_imported_plain_field_base` holds of them. -/
 theorem verifyBytesPinned_soundness_imported_plain_field_base_checked {P : Profile}
     {pre : Preset} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksPinnedImported pre vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksPinnedImported pre vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toPinnedSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -75,13 +75,13 @@ theorem verifyBytesPinned_soundness_imported_plain_field_base_checked {P : Profi
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytesPinned_soundness_v6_569_imported_plain_field_base hdec hw hck hks hT hroot
-      hma hbl hqn hqpow hcpow hadm hpin hmain hplainC s₀
+      hma hbl hqn hqpow hcpow hadm hpin hmain hplainC default
   | balanced =>
     exact verifyBytesPinned_soundness_ep1Balanced_imported_plain_field_base hdec hw hck hks hT
-      hroot (Preset.friOk_balanced hfri) hadm hpin hmain hplainC s₀
+      hroot (Preset.friOk_balanced hfri) hadm hpin hmain hplainC default
   | ultraZk =>
     exact verifyBytesPinned_soundness_ep1UltraZk_imported_plain_field_base hdec hw hck hks hT
-      hroot (Preset.friOk_ultraZk hfri) hadm hpin hmain hplainC s₀
+      hroot (Preset.friOk_ultraZk hfri) hadm hpin hmain hplainC default
   | fast => exact absurd hpre (by decide)
 
 /-- **The tight form of `verifyBytesPinned_soundness_imported_plain_field_base_checked` at the
@@ -89,7 +89,7 @@ binary preset**: `verifyBytesPinned_soundness_v6_569_imported_plain_field_base_t
 `Profile.keyChecksPinnedImported .binary vkBytes T false true`. -/
 theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_checked
     {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksPinnedImported .binary vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksPinnedImported .binary vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toPinnedSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -122,7 +122,7 @@ theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_check
   obtain ⟨-, hfri, hadm, hpin, hmain, -, hpl⟩ := pinnedSysOk_spec hsys
   obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
   exact ⟨k, sys, hdec, hks, verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight
-    hdec hw hck hks hT hroot hma hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) s₀⟩
+    hdec hw hck hks hT hroot hma hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) default⟩
 
 /-- **One-shard soundness for imported key bytes with balance in the field, over the key
 checks.** If `Profile.keyChecksOneShardImported pre vkBytes T false true` returns `true`, the bytes
@@ -132,7 +132,7 @@ decode to a key `k` with system `sys` without pinning, and the statement of
 them. -/
 theorem verifyBytes_oneShard_soundness_imported_plain_field_base_checked {P : Profile}
     {pre : Preset} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShardImported pre vkBytes T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShardImported pre vkBytes T false true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -174,15 +174,15 @@ theorem verifyBytes_oneShard_soundness_imported_plain_field_base_checked {P : Pr
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytes_oneShard_soundness_v6_569_imported_plain_field_base hdec hw hck hks hT hroot
-      hs1 hma hbl hqn hqpow hcpow hadm hnum hplainC s₀
+      hs1 hma hbl hqn hqpow hcpow hadm hnum hplainC default
   | balanced =>
     exact verifyBytes_oneShard_soundness_ep1Balanced_imported_plain_field_base hdec hw hck hks hT
-      hroot hs1 (Preset.friOk_balanced hfri) hadm hnum hplainC s₀
+      hroot hs1 (Preset.friOk_balanced hfri) hadm hnum hplainC default
   | ultraZk =>
     exact verifyBytes_oneShard_soundness_ep1UltraZk_imported_plain_field_base hdec hw hck hks hT
-      hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum hplainC s₀
+      hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_imported_plain_field_base hdec hw hck hks hT
-      hroot hs1 (Preset.friOk_fast hfri) hadm hnum hplainC s₀
+      hroot hs1 (Preset.friOk_fast hfri) hadm hnum hplainC default
 
 end CertiFri.P3.KeyChecked

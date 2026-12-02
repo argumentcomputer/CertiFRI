@@ -40,8 +40,7 @@ describes a system `sys` without pinning and the statement of
 `verifyBytes_oneShard_soundness_v6_569_keyed` (at `pre = .binary`) or
 `verifyBytes_oneShard_soundness_ep1{Balanced,UltraZk,Fast}_keyed` holds of it. -/
 theorem verifyBytes_oneShard_soundness_keyed_checked {P : Profile} {pre : Preset} {k₀ : Key}
-    {T : FixedTrace Goldilocks} (hchk : P.keyChecksOneShard pre k₀ T true false = true)
-    (s₀ : Digest) :
+    {T : FixedTrace Goldilocks} (hchk : P.keyChecksOneShard pre k₀ T true false = true) :
     ∃ sys, (keyWith k₀ default).toSystem = some sys ∧
     (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -73,16 +72,16 @@ theorem verifyBytes_oneShard_soundness_keyed_checked {P : Profile} {pre : Preset
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytes_oneShard_soundness_v6_569_keyed hw hck hks hT hs1 hma hbl hqn hqpow hcpow
-      hadm hnum hkey hstmt s₀
+      hadm hnum hkey hstmt default
   | balanced =>
     exact verifyBytes_oneShard_soundness_ep1Balanced_keyed hw hck hks hT hs1
-      (Preset.friOk_balanced hfri) hadm hnum hkey hstmt s₀
+      (Preset.friOk_balanced hfri) hadm hnum hkey hstmt default
   | ultraZk =>
     exact verifyBytes_oneShard_soundness_ep1UltraZk_keyed hw hck hks hT hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum hkey hstmt s₀
+      (Preset.friOk_ultraZk hfri) hadm hnum hkey hstmt default
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_keyed hw hck hks hT hs1
-      (Preset.friOk_fast hfri) hadm hnum hkey hstmt s₀
+      (Preset.friOk_fast hfri) hadm hnum hkey hstmt default
 
 /-- **The plain statement with balance in the field for one shard and a key generated from fixed
 traces, over the key checks.** The statement of
@@ -90,7 +89,7 @@ traces, over the key checks.** The statement of
 `verifyBytes_oneShard_soundness_ep1{Balanced,UltraZk,Fast}_keyed_plain_field`. -/
 theorem verifyBytes_oneShard_soundness_keyed_plain_field_checked {P : Profile} {pre : Preset}
     {k₀ : Key} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShard pre k₀ T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShard pre k₀ T false true = true) :
     ∃ sys, (keyWith k₀ default).toSystem = some sys ∧
     (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -122,16 +121,16 @@ theorem verifyBytes_oneShard_soundness_keyed_plain_field_checked {P : Profile} {
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytes_oneShard_soundness_v6_569_keyed_plain_field hw hck hks hT hs1 hma hbl hqn
-      hqpow hcpow hadm hnum hplainC s₀
+      hqpow hcpow hadm hnum hplainC default
   | balanced =>
     exact verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field hw hck hks hT hs1
-      (Preset.friOk_balanced hfri) hadm hnum hplainC s₀
+      (Preset.friOk_balanced hfri) hadm hnum hplainC default
   | ultraZk =>
     exact verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field hw hck hks hT hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum hplainC s₀
+      (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field hw hck hks hT hs1
-      (Preset.friOk_fast hfri) hadm hnum hplainC s₀
+      (Preset.friOk_fast hfri) hadm hnum hplainC default
 
 /-- **Straight-line extraction of plain witnesses for one shard and a key generated from fixed
 traces, over the key checks.** The statement of
@@ -140,7 +139,7 @@ traces, over the key checks.** The statement of
 `pre.theta`. -/
 theorem verifyBytes_oneShard_knowledge_keyed_plain_field_checked {P : Profile} {pre : Preset}
     {k₀ : Key} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksOneShard pre k₀ T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksOneShard pre k₀ T false true = true) :
     ∃ sys, (keyWith k₀ default).toSystem = some sys ∧
     (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -172,22 +171,22 @@ theorem verifyBytes_oneShard_knowledge_keyed_plain_field_checked {P : Profile} {
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytes_oneShard_knowledge_v6_569_keyed_plain_field hw hck hks hT hs1 hma hbl hqn
-      hqpow hcpow hadm hnum hplainC s₀
+      hqpow hcpow hadm hnum hplainC default
   | balanced =>
     exact verifyBytes_oneShard_knowledge_ep1Balanced_keyed_plain_field hw hck hks hT hs1
-      (Preset.friOk_balanced hfri) hadm hnum hplainC s₀
+      (Preset.friOk_balanced hfri) hadm hnum hplainC default
   | ultraZk =>
     exact verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_plain_field hw hck hks hT hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum hplainC s₀
+      (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
   | fast =>
     exact verifyBytes_oneShard_knowledge_ep1Fast_keyed_plain_field hw hck hks hT hs1
-      (Preset.friOk_fast hfri) hadm hnum hplainC s₀
+      (Preset.friOk_fast hfri) hadm hnum hplainC default
 
 /-- **The plain statement with balance in the field for one shard and a key without fixed traces,
 over the key checks.** The statement of `verifyBytes_oneShard_soundness_v6_569_noFixed_plain_field`
 and `verifyBytes_oneShard_soundness_ep1{Balanced,UltraZk,Fast}_noFixed_plain_field`. -/
 theorem verifyBytes_oneShard_soundness_noFixed_plain_field_checked {P : Profile} {pre : Preset}
-    {k : Key} (hchk : P.keyChecksOneShardNoFixed pre k true = true) (s₀ : Digest) :
+    {k : Key} (hchk : P.keyChecksOneShardNoFixed pre k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -216,16 +215,16 @@ theorem verifyBytes_oneShard_soundness_noFixed_plain_field_checked {P : Profile}
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytes_oneShard_soundness_v6_569_noFixed_plain_field hw hck hks hnf hs1 hma hbl
-      hqn hqpow hcpow hadm hnum hplainC s₀
+      hqn hqpow hcpow hadm hnum hplainC default
   | balanced =>
     exact verifyBytes_oneShard_soundness_ep1Balanced_noFixed_plain_field hw hck hks hnf hs1
-      (Preset.friOk_balanced hfri) hadm hnum hplainC s₀
+      (Preset.friOk_balanced hfri) hadm hnum hplainC default
   | ultraZk =>
     exact verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_plain_field hw hck hks hnf hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum hplainC s₀
+      (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_noFixed_plain_field hw hck hks hnf hs1
-      (Preset.friOk_fast hfri) hadm hnum hplainC s₀
+      (Preset.friOk_fast hfri) hadm hnum hplainC default
 
 /-- **Straight-line extraction of plain witnesses for one shard and a key without fixed traces,
 over the key checks.** The statement of
@@ -233,7 +232,7 @@ over the key checks.** The statement of
 `verifyBytes_oneShard_knowledge_ep1{Balanced,UltraZk,Fast}_noFixed_plain_field`, at the agreement
 `pre.theta`. -/
 theorem verifyBytes_oneShard_knowledge_noFixed_plain_field_checked {P : Profile} {pre : Preset}
-    {k : Key} (hchk : P.keyChecksOneShardNoFixed pre k true = true) (s₀ : Digest) :
+    {k : Key} (hchk : P.keyChecksOneShardNoFixed pre k true = true) :
     ∃ sys, k.toSystem = some sys ∧
     (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -262,15 +261,15 @@ theorem verifyBytes_oneShard_knowledge_noFixed_plain_field_checked {P : Profile}
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytes_oneShard_knowledge_v6_569_noFixed_plain_field hw hck hks hnf hs1 hma hbl
-      hqn hqpow hcpow hadm hnum hplainC s₀
+      hqn hqpow hcpow hadm hnum hplainC default
   | balanced =>
     exact verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_plain_field hw hck hks hnf hs1
-      (Preset.friOk_balanced hfri) hadm hnum hplainC s₀
+      (Preset.friOk_balanced hfri) hadm hnum hplainC default
   | ultraZk =>
     exact verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_plain_field hw hck hks hnf hs1
-      (Preset.friOk_ultraZk hfri) hadm hnum hplainC s₀
+      (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
   | fast =>
     exact verifyBytes_oneShard_knowledge_ep1Fast_noFixed_plain_field hw hck hks hnf hs1
-      (Preset.friOk_fast hfri) hadm hnum hplainC s₀
+      (Preset.friOk_fast hfri) hadm hnum hplainC default
 
 end CertiFri.P3.KeyChecked

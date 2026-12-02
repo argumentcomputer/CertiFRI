@@ -10,13 +10,16 @@ in its v5 protocol (`CertiFri/Stark/`): see
 [The multi-stark verifier](#the-multi-stark-verifier). The protocol is not
 zero-knowledge.
 
-No theorem here covers the protocol ix ships, multi-stark v6. v6 batches the
-opening claims with tensor weights (`FriBatching::Tensor`, which ix's keys
-require), while `Fri.verify` and the port batch by powers of one challenge; its
-transcript also absorbs the extension degree, a modulus tag and the
-verifying-key digest, which the port's does not; and it works over the cubic
-extension of Goldilocks, while the STARK theorems are stated over the
-quadratic one. See [TODO.md](TODO.md), section 1.
+The protocol ix ships, multi-stark v6, batches the opening claims with tensor weights
+(`FriBatching::Tensor`), absorbs the extension degree, a modulus tag and the verifying-key digest
+into its transcript, and works over the cubic extension of Goldilocks. The theorems of the first
+sections below (`Fri.verify`, the v5 port) do not cover it: they batch by powers of one challenge
+and are stated over the quadratic extension. The v6 verifiers (`Profile.verifyBytes`,
+`Profile.verifyBytesPinned` and the compact verifiers of `CertiFriP3/`) and their byte-level
+soundness theorems over the cubic extension are in
+[Tensor-batched STARK soundness](#tensor-batched-stark-soundness-v6-ep1) and
+[docs/verified-128-bit-stark-design.md](docs/verified-128-bit-stark-design.md); their statements
+are locked under `Proofs/CertiFriProofs/Audit128/`.
 
 ## Status
 
@@ -238,8 +241,11 @@ evaluation of the final polynomial (`Proofs/CertiFriProofs/Poly.lean`).
 - An efficient extractor, binding for two openings of different shapes, and
   knowledge soundness or binding for columns on cosets too small for the
   margin above.
-- Zero knowledge. The protocol is not zero-knowledge, and multi-stark's
-  v6-zk mode is not modelled.
+- Zero knowledge of the proofs the verifiers accept. The v5 protocol is not
+  zero-knowledge. For multi-stark's v6-zk mode the hiding verifier is sound
+  (design document, G5), and `goldilocksExt3_ultraCompact400KBZk_hvzk` is
+  honest-verifier zero knowledge of an algebraic model with the challenges as
+  inputs; zero knowledge of the Fiat-Shamir proofs is not proved.
 - That the verifier accepts exactly what Plonky3's accepts. The tests compare
   the two on a few proofs.
 - The honest degree bound: an accepted claim is about a polynomial of degree at
@@ -460,10 +466,13 @@ locked by `#guard_msgs` in `Proofs/CertiFriProofs/Audit128.lean`.
   agree with the committed columns on a `θ`-fraction of the coset) that
   satisfies all of its constraints.
 
-  **No lookup-balance claim is made in the Johnson regime.** LogUp items range
-  over all circuits and shards, so a list-decoding union bound would cost
-  `L ^ (#circuits · S)`. Lookup balance is proved up to the unique-decoding
-  radius only.
+  **For this verifier no lookup-balance claim is made in the Johnson regime.** LogUp items
+  range over all circuits and shards, so a list-decoding union bound would cost
+  `L ^ (#circuits · S)`. The verifiers of the design document get lookup balance in the Johnson
+  regime another way: the pinned verifier (`Profile.verifyBytesPinned`) fixes the stage-1
+  columns at an out-of-domain point before the lookup challenges, which proves balance at
+  `L = 5`, `θ = 569 / 1024` (and at the 8-ary presets), and the unpinned verifier proves it for
+  one shard.
 
 ## The fields
 

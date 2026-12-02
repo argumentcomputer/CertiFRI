@@ -115,7 +115,13 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
   and the headline statement generates the key from its fixed trace inside the
   experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
-  "The keyed pinned statement"). Missing: `TranscriptSimulation` and
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. Missing: `TranscriptSimulation` and
   `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
   walks; the simulator, coupling and faithful computation are generic.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference

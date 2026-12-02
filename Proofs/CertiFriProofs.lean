@@ -302,4 +302,7 @@ import CertiFriProofs.Exec.Stark.FixedKeyZk
 import CertiFriProofs.Exec.Stark.FixedFamilyZk
 import CertiFriProofs.P3.GoldilocksExt3FixedZk
 import CertiFriProofs.P3.VerifyBytesZkKeyed
+import CertiFriProofs.Exec.Stark.SoundnessSingleZkSq
+import CertiFriProofs.P3.GoldilocksExt3ZkSingleSq
+import CertiFriProofs.P3.VerifyBytesZkSingleSq
 import CertiFriProofs.Audit128.HidingBytes

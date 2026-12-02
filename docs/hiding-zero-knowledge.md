@@ -302,6 +302,111 @@ which ties the model to the bytes the Rust prover writes; the hypotheses of the
 final theorem are then checked on the hiding fixtures of
 `CertiFriTest/Stark/V6ZkSingle.lean`.
 
+## The loss as a function of the queries, and the salt length
+
+`wholeZkLoss` (`Exec/Zk/WholeProofZk.lean`) for a distinguisher making `Q₁`
+oracle queries before it sees the proof and `Q₂` after is
+
+```
+ε(Q₁, Q₂) = 2·Q₁·(LS/2¹²⁸ + (NN + nT + 1)/2²⁵⁶)        unpredictability, both sides
+          + 2·(Q₂ + M)·U/2¹²⁸                           hidden unopened leaves
+          + LS·M/2¹²⁸ + (NN + nT)·M/2²⁵⁶                freshness of the honest run
+          + 3/p² + kOpen/p³ + 2/p³ + rejBad + nT²/2²⁵⁶   bad challenges
+```
+
+where `LS` is the number of salted hash inputs of the proof (one per leaf row
+and per injected shorter-height row, over every salted tree), `U ≤ LS` the
+unopened ones, `NN` the compressions, `nT` the transcript queries and
+`M = LS + NN + nT`. Collecting the terms linear in the queries:
+
+```
+ε(Q₁, Q₂) ≤ (Q₁ + Q₂) · 2·LS / 2¹²⁸  +  3·LS·M / 2¹²⁸  +  2⁻¹²⁶
+          = (Q₁ + Q₂) · 2^-λ  +  ε₀ ,   λ = 127 − log₂ LS
+```
+
+Per preset. The three hiding presets (`ultraCompact400KBZk`,
+`compact400KBBalanced`, `compact400KBFast`) all have `logBlowup = 4`, and the
+hiding system caps traces at `2^(32−2−4) = 2²⁶` rows, so the largest LDE has
+`2³⁰` rows at every preset; the query count does not enter the salt terms.
+
+- A mixed-height input tree of height `2³⁰` has fewer than `2³¹` salted inputs:
+  `2³⁰` leaves plus at most one injected input per node of each shorter height.
+- The three salted input trees (stage 1, stage 2, quotient) therefore have
+  `< 3·2³¹` salted inputs between them.
+- The FRI round trees add fewer than `2²⁷·8/7`: rows of `2³⁰/8` cosets, shrinking
+  by the arity each round.
+
+So at the maximum height `LS ≈ U ≈ 2^32.6`. That gives:
+
+- **per query:** `λ ≈ 94` bits, i.e. `2·LS/2¹²⁸ ≈ 2^-94.4`;
+- **query-free term:** `ε₀ ≈ 2^-60`, since `M ≈ 2·LS`.
+
+The preset theorem `nizk_hidingSingle_preset` assumes the coarser budgets
+`LS, U, NN ≤ 2³⁷`, which give `λ = 90`. At `Q₁, Q₂ ≤ 2⁶⁴` that is the stated
+`< 2⁻²⁴`. Both the per-query term and `ε₀` come from the 16-byte salts; the
+algebraic and challenge terms are near `2⁻¹²⁶`.
+
+With an `s`-byte salt, `λ ≈ 8s − 33.6` and `ε₀ ≈ 2^(67.8 − 8s)` at the maximum
+height:
+
+| salt bytes | λ per query | ε₀ | extra proof bytes per opened salted input |
+|---|---|---|---|
+| 16 (shipped) | 94 | 2⁻⁶⁰ | 0 |
+| 20 | 126 | 2⁻⁹² | 4 |
+| 21 | 134 | 2⁻¹⁰⁰ | 5 |
+| 24 | 158 | 2⁻¹²⁴ | 8 |
+| 25 | 166 | 2⁻¹³² | 9 |
+| 32 | 222 | 2⁻¹⁸⁸ | 16 |
+
+So 21 bytes is the shortest salt with at least 128 bits per query, and 25 bytes
+also brings `ε₀` below `2⁻¹²⁸`.
+
+What a longer salt costs:
+
+- A proof opens one salt per query, per height group of each input tree, and per
+  FRI round.
+- The extra bytes are `(s − 16)·Q·(Σ_trees g_t + R)`, where `Q` is the number of
+  queries, `g_t` the number of height groups of tree `t` and `R` the number of
+  FRI rounds.
+- Worked example: `ultraCompact400KBZk` (`Q = 55`) at the maximum height, with one
+  height group per input tree and six rounds (arity 8, from `2³⁰` down to `2¹²`).
+  That is 495 opened salts: `+2.0 KB` at 20 bytes, `+2.5 KB` at 21, `+4.0 KB` at
+  24, `+7.9 KB` at 32.
+- Each further height group adds `Q·(s − 16)` bytes.
+
+This would be a protocol change, in the Rust prover and `Wire.Salt`. It is not
+made here.
+
+## The named Props of the whole-proof theorem
+
+The headline `nizk_hidingSingle` takes the hypotheses below. The aim is a
+headline with none of them as hypotheses: each is a property of the honest
+prover model or of the simulator, to be proved. The only modelling assumption
+is the random oracle itself: the keyed byte hash is modelled as a random oracle.
+
+| Lean name | meaning | status | kind |
+|---|---|---|---|
+| `StreamAlgLaw` | the challenges read from the real honest run on uniform oracle answers are within `δ` of uniform `(ζ, r₀, r₁, opening challenges, β₀)` | in progress: one draw proved (`expect_rejectM_le`, `expect_ext3M_le`, `baseDrawClose`, `ext3DrawClose`); composition along the run open | prover model |
+| `AlgRealizesRun` | the opened values, accumulators, rows, siblings and final polynomial of the honest proof are a public function of `realView` at the run's challenges | open: needs `HidingAlg` computed from the trace | prover model |
+| `LayOpens` | the honest code run on the simulator's layout `lay c v` opens exactly the view `v` at challenges `c` | open: needs the concrete `lay` | simulator |
+| `SameDims` | the dummy, the honest and the laid-out algebraic parts commit matrices of equal dimensions | open: needs the concrete maps | prover model / simulator |
+| `WholeQueryBound` | the honest prover makes at most `N` oracle queries | in progress | prover model |
+| `RealFresh`, `DummyFresh` | every query of the real (dummy) programmed run is fresh, except with probability `ε` | in progress; reduced to lazily sampled freshness (`realFresh_of_lazy`, `dummyFresh_of_lazy`) | prover model |
+| `LayoutFresh` | the same for the run on the simulator's layout | open | simulator |
+| `FreshAgree` | fresh runs with equal dimensions consume the same answers at the same positions: equal challenges, equal bytes, logs equal outside the unopened leaves | open | prover model |
+| `HiddenUnhit` | a `Q₂`-query distinguisher hits an unopened leaf's key with probability `≤ ε` | in progress | prover model |
+| `ProverUnpredictable`, `SimUnpredictable` at `wholeProve`, `wholeProofSim` | a fixed query is one the prover (simulator) makes with probability `≤ δ` | open for the whole runs; proved for the ideal byte model (`unpredictable_heights`) | prover model / simulator |
+| `StarkChecksHonest` | the honest proof passes the shape, residual, accumulator, `ζ` and constraint checks | open | prover model (completeness) |
+| `FriQueriesHonest` | the honest proof passes the FRI query, PoW and commit checks | open | prover model (completeness) |
+| `PrunedComplete` | the pruned MMCS verifier accepts honest pruned openings | proved on `verified128/complete` (`prunedMmcs_verifyMultiBatch_tree`); to be imported | prover model (completeness) |
+| `ClaimsCommitmentsHonest` | the claim commitments are the salted roots of the committed batches | open (definitional for the prover's batches; a direct proof timed out) | prover model (completeness) |
+| `HidingAlg` from the trace | the algebraic engine of `hidingSingleProofO` computed from the trace polynomials and the prover's randomness | open (an input today) | prover model |
+
+The completeness rows (`StarkChecksHonest`, `FriQueriesHonest`,
+`PrunedComplete`, `ClaimsCommitmentsHonest`) are not hypotheses of the
+zero-knowledge theorem. They show that the prover model is the prover whose
+bytes the verifier accepts, which is what ties the theorem to the Rust prover.
+
 ## Progress towards the whole-proof theorem
 
 - **Single-proof bytes.** `P3/ByteZkSingle.lean`: the byte-level prover and

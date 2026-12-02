@@ -1443,10 +1443,16 @@ queries and `10` bits of query grinding, so they exercise the decoders and the
 binary-folding verifier, not the Endpoint 1 profiles (8-ary folding,
 `verifyBatchTensorMultiArity`) or any parameters with a 128-bit theorem.
 
-Two differences from Ix's verifier show up on the fixtures. A proof with a
-nonzero commit grinding witness at zero commit grinding bits is accepted: at
-zero bits the witness is not absorbed, as in Plonky3, and Ix additionally
-requires it to be zero. A batch with an inactive circuit that has a fixed
+The byte-level verifiers accept the canonical encodings multi-stark's
+verifier accepts and no others. A grinding witness at zero grinding bits is
+not absorbed, as in Plonky3, so the STARK verifier alone accepts any value of
+it; the byte-level verifiers require it to be zero
+(`Profile.powWitnessesCanonical`, in `Profile.preambleChecks`), as multi-stark
+(`pow_witnesses_admissible`) and Ix do. The fixed-trace openings of a key
+without fixed traces are absent; the decoder rejects a present but empty round
+(`Wire.preprocessedRound`), as multi-stark's verifier does. The fixtures under
+`noncanonical/` exercise both. One difference from Ix's verifier shows up on
+the fixtures. A batch with an inactive circuit that has a fixed
 trace (the second shard of `two_shard`) is accepted, as by the Rust verifier;
 Ix rejects it. A profile can ask for Ix's behaviour with
 `rejectInactivePreprocessed := true` (default `false`): `verifyBytes` then

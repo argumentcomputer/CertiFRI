@@ -9,11 +9,14 @@
 //! default because the fixtures at the Endpoint 1 parameters grind 28 and 30
 //! bits of proof of work.
 //!
-//! The key is the dense `v6` format of Ix's `stark-key` crate, as the Lean
-//! decoder (`CertiFriP3/Wire.lean`) reads it: `u16` header fields, the
-//! digest of the circuits, eight `u16` parameters (the seven commitment and
-//! FRI parameters, then the stage-1 pinning flag, `0` or `1`), the circuit
-//! records, and the preprocessed trailer.
+//! The key is the dense `v6` format of Ix's `stark-key` crate in layout
+//! version [`KEY_VERSION`], as the Lean decoder (`CertiFriP3/Wire.lean`)
+//! reads it: `u16` header fields (the layout version, the extension degree,
+//! the FRI batching), the digest of the circuits, eight `u16` parameters (the
+//! seven commitment and FRI parameters, then the stage-1 pinning flag, `0` or
+//! `1`), the circuit records, and the preprocessed trailer. Layout version
+//! `6` has seven parameters and no flag; `legacy_v6_keys/` holds keys in it,
+//! which the decoders must reject by their version.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -33,6 +36,42 @@ type Config = GoldilocksBlake3V6Config;
 /* ---------------------------------------------------------------------- */
 /* The key and the claims                                                 */
 /* ---------------------------------------------------------------------- */
+
+/// The layout version of the key: the header of layout `6` with the stage-1
+/// pinning flag as an eighth parameter. Neither the digest of the circuits
+/// nor the challenger seed depends on it.
+const KEY_VERSION: u16 = 7;
+
+/// Byte length of the header up to the circuit count: three `u16` fields,
+/// the 32-byte digest, eight `u16` parameters.
+const KEY_HEADER_LEN: usize = 3 * 2 + 32 + 8 * 2;
+
+/// The header checks of the key decoder (`CertiFriP3/Wire.lean`, `key`):
+/// the layout version, the extension degree, the FRI batching and the
+/// pinning flag. Returns the flag.
+fn key_header(bytes: &[u8]) -> Result<bool, String> {
+    let u16_at = |at: usize| -> Result<usize, String> {
+        bytes
+            .get(at..at + 2)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+            .ok_or_else(|| "truncated header".to_string())
+    };
+    let version = u16_at(0)?;
+    if version != usize::from(KEY_VERSION) {
+        return Err(format!("unsupported key layout version {version}"));
+    }
+    if u16_at(2)? != 3 || u16_at(4)? != 1 {
+        return Err("unsupported extension degree or FRI batching".to_string());
+    }
+    if bytes.len() < KEY_HEADER_LEN + 2 {
+        return Err("truncated header".to_string());
+    }
+    match u16_at(KEY_HEADER_LEN - 2)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        flag => Err(format!("bad stage-1 pinning flag {flag}")),
+    }
+}
 
 fn push_u16(buf: &mut Vec<u8>, v: usize) {
     buf.extend_from_slice(&u16::try_from(v).expect("fits a u16").to_le_bytes());
@@ -133,7 +172,7 @@ fn push_circuit(buf: &mut Vec<u8>, circuit: &Circuit<Val>) {
 /// The dense `v6` key of `system`.
 fn key_bytes(system: &System<Config>, cp: CommitmentParameters, fp: FriParameters) -> Vec<u8> {
     let mut buf = Vec::new();
-    for header in [6, 3, 1] {
+    for header in [usize::from(KEY_VERSION), 3, 1] {
         push_u16(&mut buf, header);
     }
     buf.extend_from_slice(&system.vk_digest);
@@ -841,12 +880,64 @@ fn pinned_flag_is_the_eighth_parameter() {
     let (pinned, _) = one_circuit(config(SMALL, true));
     let plain_bytes = key_bytes(&plain, cp, fp);
     let pinned_bytes = key_bytes(&pinned, cp, fp);
-    let flag = 6 + 32 + 7 * 2;
+    let flag = KEY_HEADER_LEN - 2;
     assert_eq!(&plain_bytes[flag..flag + 2], &[0, 0]);
     assert_eq!(&pinned_bytes[flag..flag + 2], &[1, 0]);
+    assert_eq!(key_header(&plain_bytes), Ok(false));
+    assert_eq!(key_header(&pinned_bytes), Ok(true));
     let mut expected = plain_bytes;
     expected[flag] = 1;
     assert_eq!(expected, pinned_bytes);
+}
+
+/// Every checked-in key is in the current layout, and the keys of layout `6`
+/// (seven parameters, no pinning flag) are rejected by their version, not
+/// read with their circuit count taken for the flag.
+#[test]
+fn key_layout_version_is_checked() {
+    let root = fixture_root();
+    let current = [
+        "ep1_balanced",
+        "ep1_compact",
+        "grouped_prep",
+        "memseg_two_shard",
+        "pinned_one_shard",
+        "pinned_one_shard_8ary",
+        "pinned_three_shard",
+        "pinned_three_shard_8ary",
+        "prep_first",
+        "single_no_prep",
+        "single_no_prep/below_floor",
+        "two_shard",
+    ];
+    for dir in current {
+        let bytes = std::fs::read(root.join(dir).join("system.bin")).unwrap();
+        assert!(key_header(&bytes).is_ok(), "{dir}: {:?}", key_header(&bytes));
+    }
+    for name in [
+        "grouped_prep",
+        "memseg_two_shard",
+        "prep_first",
+        "single_no_prep",
+        "two_shard",
+    ] {
+        let bytes = std::fs::read(root.join("legacy_v6_keys").join(format!("{name}.bin"))).unwrap();
+        assert_eq!(&bytes[..2], &[6, 0], "{name}");
+        let err = key_header(&bytes).expect_err(name);
+        assert!(err.contains("layout version"), "{name}: {err}");
+        // The same key relabelled with the current version is still not a
+        // key of the current layout: its circuit count lands on the flag.
+        let mut relabelled = bytes.clone();
+        relabelled[..2].copy_from_slice(&KEY_VERSION.to_le_bytes());
+        let current = std::fs::read(root.join(name).join("system.bin")).unwrap();
+        assert_ne!(relabelled, current, "{name}");
+        assert_eq!(&current[..KEY_HEADER_LEN - 2], &relabelled[..KEY_HEADER_LEN - 2]);
+        assert_eq!(
+            &current[KEY_HEADER_LEN..],
+            &relabelled[KEY_HEADER_LEN - 2..],
+            "{name}: the current layout is layout 6 with the flag inserted"
+        );
+    }
 }
 
 #[test]
@@ -891,4 +982,49 @@ fn one_shard_proofs_are_one_shard_batches() {
         vec![],
     );
     assert_eq!(one.to_bytes().unwrap(), batch.to_bytes().unwrap());
+}
+
+/// Encodings of a valid proof that the verifier must reject because they are
+/// not the canonical encoding of it: a nonzero grinding witness where no
+/// grinding is configured, and a present but empty round of fixed-trace
+/// openings for a key without fixed traces. The Lean verifier reads the same
+/// files (`noncanonical/`) and must reject the same ones.
+#[test]
+fn noncanonical_encodings_are_rejected() {
+    let no_grinding = params(4, 1, 77, 0);
+    let (cp, fp) = no_grinding;
+    let (system, key) = one_circuit(config(no_grinding, false));
+    let claims = one_circuit_claims();
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.clone(),
+            witness: SystemWitness::from_stage_1(vec![one_circuit_trace()], &system),
+        }],
+        vec![],
+    );
+    system.verify_batch(&batch).unwrap();
+    assert!(batch.proofs[0].preprocessed_opened_values.is_none());
+
+    let mut commit_pow = batch.clone();
+    commit_pow.proofs[0].opening_proof.commit_pow_witnesses[0] = Val::ONE;
+    let mut query_pow = batch.clone();
+    query_pow.proofs[0].opening_proof.query_pow_witness = Val::ONE;
+    let mut empty_prep = batch.clone();
+    empty_prep.proofs[0].preprocessed_opened_values = Some(vec![]);
+
+    let dir = fixture_root().join("noncanonical");
+    write_or_compare(&dir.join("system.bin"), &key_bytes(&system, cp, fp));
+    write_or_compare(&dir.join("claims.bin"), &claims_bytes(&claims));
+    write_or_compare(&dir.join("proof.bin"), &batch.to_bytes().unwrap());
+    for (name, mutant) in [
+        ("commit_pow.bin", &commit_pow),
+        ("query_pow.bin", &query_pow),
+        ("empty_prep.bin", &empty_prep),
+    ] {
+        let bytes = mutant.to_bytes().unwrap();
+        let decoded = BatchProof::<Config>::from_bytes(&bytes).unwrap();
+        assert!(system.verify_batch(&decoded).is_err(), "{name} verified");
+        write_or_compare(&dir.join(name), &bytes);
+    }
 }

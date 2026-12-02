@@ -1074,6 +1074,70 @@ fixture's claims and messages. All hold: `k₀.wireOk`, `(keyWith k₀ default).
 `pinningOk Goldilocks.order 3 5`, `mainWidthOk`, `balanceKeyOk`,
 `statementOk sys claims messages`, `constraintsPlainOk`, the profile conditions,
 the recomputed root equal to the key's, and acceptance by `verifyBytesPinned`.
+## The keyed pinned statement with variable arity (Endpoint 1)
+
+`CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
+and `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`
+(`Proofs/CertiFriProofs/P3/VerifyBytesPinnedMultiKeyed.lean`; axiom pins in
+`Audit128/Ep1Bytes.lean`) are the statement of "The keyed pinned statement" for the pinned
+verifier that folds with variable arity (`Stark.verifyBatchPinned true`, chosen by
+`Profile.verifyBatchPinned` when `P.multiArity`), at the two `EP1` presets:
+
+| Theorem | FRI parameters | `θ`, `L` |
+|---|---|---|
+| `_ep1Balanced_keyed_checked` | `FriParams.compact400KBBalanced`: `logBlowup 4`, `58` queries, query proof of work `28`, `maxLogArity 3`, `logFinalPolyLen 8`, commit proof of work `0` | `77/256`, `8` |
+| `_ep1UltraZk_keyed_checked` | `FriParams.ultraCompact400KBZk`: `logBlowup 4`, `55` queries, query proof of work `30`, `maxLogArity 3`, `logFinalPolyLen 8`, commit proof of work `0` | `37/128`, `10` |
+
+The experiment, the event and the bound are those of the binary statement, word for word: with
+`N = pinnedBatchQueries q S`, `N_T = fixedRootQueries`, `SQ = S · shardQueriesPinnedSponge`,
+`c = S + 11`, `M₀ = (N_T + Q) + (N_T + N)`,
+
+    (5 M₀ + SQ) / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + (c M₀)(c M₀ + 1) / 2^257.
+
+Hypotheses: `k₀.wireOk`, `(keyWith k₀ default).check`,
+`(keyWith k₀ default).toPinnedSystem = some sys`, `fixedTraceOk sys T`, `System.admissible`,
+`Admissible.pinningOk Goldilocks.order 3 L P.bounds` (`L = 8` or `10`), `Admissible.mainWidthOk`,
+`balanceKeyOk Goldilocks.order P.bounds` (runnable key and key/profile checks); `P.fri` equal to
+the preset and `P.statementChecks` (choice of profile); `∀ vk, (adv vk).QueryBound Q` (the model's
+query bound). The key's FRI parameters, sizes, shapes, row budgets, the statement checks and the
+pinning point are enforced by the verifier.
+
+**Hiding.** `Profile.verifyBytesPinned` rejects every profile with `P.zk = true`, so the hiding
+variant of the zero-knowledge profile is not reachable through the byte-level verifier; the
+`ultraCompact400KBZk` theorem covers its FRI parameters on the ordinary (non-hiding) proof shape,
+and for a hiding profile the event is empty.
+
+**Why the binary round model covers variable arity.** A folding round of arity `2^a` absorbs one
+commitment (and the commit witness when `commitPowBits ≠ 0`) and samples one folding challenge,
+as a binary round does; the arities enter the transcript only in the final message
+(`finalMessageMulti`: the `2^8` coefficients of the final polynomial as extension elements, then
+one base element per round), whose kinds are those of the binary final message with
+`R = (scheduleOfShape params shape).length` rounds. The query phase samples `numQueries` indices
+of `logMaxHeight` bits as before. The grammar `pinnedGrammarM` (`P3/PinnedWalkMultiGrammar.lean`)
+is therefore the binary grammar with `R` read from the canonical schedule of the opening shape,
+which the grammar knows from rounds `0` and `3`; it has the three properties the generic coupling
+reads (`pinnedGrammarM_props`). The walk (`P3/PinnedWalkMultiFri.lean`,
+`P3/PinnedWalkMulti.lean`, `P3/PinnedWalkMultiFamily.lean`) is the binary walk with
+`verifyClaimsFromTensorMultiArity_joint`; `ByteQueries.transcriptTailTensorMulti_eq` puts the
+variable-arity transcript in the form `tailAfterSchedule` that the binary folding-round lemma
+(`commitPhase_joint`) already handles for any `R`. The faithful computation, the query count and
+the simulator's query bounds were already generic in the arity.
+
+**Ideal model.** `soundness_pinnedFixed_compact400KBBalanced_checked_sq` and
+`soundness_pinnedFixed_ultraCompact400KBZk_checked_sq` (`P3/GoldilocksExt3PinnedFixedMulti.lean`)
+are `soundness_pinnedFixed_sq` with `multiArity = true` and the multi-arity Johnson PCS bounds
+`rbrSound_pcsTensorPMulti_*` for every member `sys.withFixedCommit d`, per-round error
+`(3/4)/2^128`.
+
+Security level (bits, `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` and the collision terms
+negligible, as for the binary statement): the leading term is `5 Q / 2^128` for both presets and
+every shard bound `S`.
+
+| Preset | `Q = 2^60` | `Q = 2^80` |
+|---|---|---|
+| `compact400KBBalanced` | 65.7 | 45.7 |
+| `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
 
 ## Milestones
 

@@ -244,3 +244,11 @@ import CertiFriProofs.P3.FixedKeygenEq
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
 import CertiFriProofs.P3.PinnedKeyCoverage
 import CertiFriProofs.Audit128.StatementReview
+import CertiFriProofs.P3.PinnedWalkMultiGrammar
+import CertiFriProofs.P3.PinnedWalkMultiFri
+import CertiFriProofs.P3.PinnedWalkMulti
+import CertiFriProofs.P3.PinnedWalkMultiFamily
+import CertiFriProofs.P3.ByteLinkPinnedFixedMulti
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixedMulti
+import CertiFriProofs.P3.VerifyBytesPinnedMultiKeyed
+import CertiFriProofs.Audit128.Ep1Bytes

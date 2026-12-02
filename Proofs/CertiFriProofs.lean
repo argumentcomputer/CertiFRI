@@ -290,6 +290,11 @@ import CertiFriProofs.P3.UnpinnedWalkChals
 import CertiFriProofs.P3.CommitOutputsUnpinned
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtract
 import CertiFriProofs.Exec.Stark.ExtractOneShardAllMulti
+import CertiFriProofs.Exec.Stark.ZetaOfBatchTensorMulti
+import CertiFriProofs.P3.CommitOutputsUnpinnedMulti
+import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardAllMulti
+import CertiFriProofs.P3.UnpinnedWalkChalsMulti
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractMulti
 import CertiFriProofs.Audit128.ExtractOneShard128
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.StatementField

@@ -998,6 +998,165 @@ with the query counts of the verifier and of key generation, at blowup 4,
           nodeFromQueries (n + 2), nodeFromQueries h = 2^(h+2) − 3)
     SQ  = S · shardQueriesPinnedSponge = S (S + 75 + 6984 q)      (twoAdicity 32)
     M₀  = Q + 2 N_T + N,   c = S + 11.
+## Straight-line extraction
+
+`BatchStatementHolds` says that *some* tuple family witnesses the statement.
+In the random-oracle model a witness always exists in a log with a collision,
+so a consumer whose top-level statement is "the prover hashed a collision, or
+the claim holds" needs a family that is a function of what the prover
+committed to. `Exec/Stark/ExtractPinned.lean` defines one and proves knowledge
+soundness at the soundness bound.
+
+**The extractor** `extractPinnedFixed s₀ M sys T θ multiArity l a` reads the
+final field-level log `l` of `batchExperimentPinnedFixed` (the adversary's
+queries, key generation and verification) and the attempt `a = (d, proof)`
+(the key's digest and the pinned batch proof, both read by the verifier). It
+does not rewind and reads no answer outside `l`:
+
+1. challenges `z₀`, `β`, `γ`: those of the run of the verifier against an
+   oracle that agrees with `l` and accepts `a` (`extractChalsFixed`);
+2. words: the committed rows of `l` under the key's commitment, the headers'
+   main-trace commitments and the proofs' lookup and quotient commitments;
+3. per pair (shard, active circuit), a member of the Johnson ball
+   (`≤ L` tuples) whose `pre ++ main` coordinates take the pinned values at
+   `z₀` and whose columns satisfy the circuit's constraints at `β`, `γ` and
+   the proof's accumulators (`pinnedSelect`). Both filters are checks against
+   public data.
+
+The pinned members of a stage-1 ball are unique outside `PinFailBatch`, which
+the bad event already contains; so the `pre` and `main` coordinates are
+determined by the log, and only the lookup accumulator columns are chosen
+among candidates. Every choice of one candidate per pair has balanced
+messages (`balanced_of_pinnedCand`), which is what makes a per-pair choice
+sound.
+
+**Theorems.** `knowledge_pinnedFixed_sq`: Pr[accept within the bounds with
+`statementOk` ∧ ¬ `StatementWitness` of the extracted family] ≤ the bound of
+`soundness_pinnedFixed_sq`. `knowledge_pinnedFixed_unique_sq` adds that the
+extracted stage-1 tuples are the only pinned members of their balls
+(`StageOneUnique`). Instances at `v6` over `GoldilocksExt3`:
+`knowledge_pinnedFixed_v6_569_sq`, `knowledge_pinnedFixed_v6_569_unique_sq`
+(`P3/GoldilocksExt3PinnedExtract.lean`), with the hypotheses of
+`soundness_pinnedFixed_v6_569_checked_sq` (all `Bool` key/profile checks, the
+fixed-trace shape check and the query bounds). `StatementWitness w` is the
+body of `BatchStatementHolds` for `w` (`batchStatementHolds_iff`), so the
+knowledge event contains the soundness event.
+
+**Byte level.** `P3/VerifyBytesPinnedExtract.lean` defines `extractBytes`,
+which reads the final byte-level log (its Merkle entries as field-level Merkle
+entries, `merkleLogOf`; `z₀`, `β`, `γ` from the log-strict challenger,
+`byteChals`, a function of the log and the proof computable from them), the
+digest of the generated key and the proof bytes.
+`verifyBytesPinned_knowledge_v6_569_keyed_checked`
+(`P3/VerifyBytesPinnedExtractKeyed.lean`): with exactly the hypotheses of
+`verifyBytesPinned_soundness_v6_569_keyed_checked`, Pr[`verifyBytesPinnedOf`
+accepts ∧ ¬ `StatementWitness` of `extractBytes`] is at most the bound of that
+theorem; `_unique` adds that the extracted stage-1 tuples are the only pinned
+members of their stage-1 balls under the byte-level log. The proof:
+
+1. a transcript hybrid whose field-level adversary also returns the byte-level
+   log, for events that read it (`prob_byteExperiment_le_hybridLoss_log`), in
+   reached simulator states with no bad entry in either log, with every query of
+   the field-level log having a coordinate in the coordinate log
+   (`Outcome.of_merge_keys`);
+2. the byte-level challenges are those of every field-level oracle that agrees
+   with the log (`byteChals_eq_pinnedChalsOf`, from the walk,
+   `pinned_walk_chals`);
+3. every commitment an accepted batch opens is a hash output
+   (`commitOutputs_of_verifyBatchPinned`); against the oracle that answers
+   everything outside the log with another digest, it is therefore the answer
+   of a byte-level Merkle entry, so a digest of the field-level log of the
+   simulated adversary; the committed rows of the byte-level Merkle entries are
+   those of that log (`spongeCommittedRow_merkleLogOf`), and, without a joint
+   hit in the final field-level log, those of the final log under these digests
+   (`spongeCommittedRow_append_of_present`);
+4. so the candidates of every pair agree on both sides, and every candidate
+   family is a witness when the final field-level log is `GoodValid`
+   (`knowledge_pinnedFixed_v6_569_all_sq`, at the soundness bound).
+
+**Not provided.** Efficiency: the extractor is a choice function (committed
+rows, challenges, ball members). An efficient extractor would replay the
+verifier against the log, rebuild the committed words from its Merkle entries,
+list-decode with a Guruswami–Sudan decoder and filter; neither the algorithm
+nor its agreement with the definition is proved. The quotient columns are not
+extracted (they are not part of the statement). The main trace is recovered as
+the values of the extracted `main` polynomials on the `2 ^ k` rows; there is no
+witness beyond the committed columns.
+
+### Variable arity (Endpoint 1)
+
+The same extractors, with `multiArity = true`, at the two `EP1` presets (`θ`,
+`L` as in the table of the next section), at the soundness bound and with the
+hypotheses of the corresponding soundness theorems:
+
+| Level | Theorems | File |
+|---|---|---|
+| field | `knowledge_pinnedFixed_{compact400KBBalanced,ultraCompact400KBZk}_{unique_sq,sq,all_sq}` | `P3/GoldilocksExt3PinnedExtractMulti.lean` |
+| byte | `verifyBytesPinned_knowledge_{ep1Balanced,ep1UltraZk}_keyed_checked{_unique,}` | `P3/VerifyBytesPinnedExtractMulti.lean` |
+
+The field-level theorems instantiate the generic ones (`ExtractPinned`,
+`ExtractPinnedAll` are generic in `multiArity`). The byte-level extractor is
+`extractBytes` unchanged: the challenges `byteChals` are read off the log by
+the log-strict challenger and do not depend on the arity. What is specific to
+variable arity:
+
+1. challenge agreement along the variable-arity walk
+   (`PinnedWalkMultiChals.pinned_walkM_chals`, `pinnedGrammarFamM_walk_chals`,
+   `byteChals_eq_pinnedChalsOfM`): rounds `0`–`2` are those of the binary
+   verifier, but the grammar must schedule the whole chain `shardChainM`;
+2. the variable-arity opening proof runs the same input checks, so every
+   commitment it opens is a hash output (`CommitOutputsMulti`,
+   `commitOutputs_of_verifyBatchPinned_any`, for either arity);
+3. the deterministic core is stated once for any grammar and either arity,
+   given challenge agreement (`extractedValidBytesM_of_goodValid_of_chals`);
+   the assembly is `verifyBytesPinnedMulti_knowledge_keyed_of_ideal`, from the
+   field-level `GoodValid` bound, with the simulator of `pinnedGrammarFamM`.
+
+`Profile.verifyBytesPinned` rejects hiding profiles (`P.zk = true`), so the
+`ultraCompact400KBZk` theorems are about the ordinary (non-hiding) proof shape
+with the FRI parameters of that preset; for a hiding profile the event is
+empty. Axiom pins: `Audit128/ExtractMulti128.lean`.
+
+**Balance in the field.** `balanceKeyOk` and `statementOk` fail on keys with
+one lookup tag at several arities. `Exec/Stark/ExtractPinnedField.lean`
+restates knowledge soundness with the witness predicate `FieldWitness` (lookup
+balance in the field, `Exec/Stark/StatementField.lean`) in place of
+`StatementWitness`, without either check and at the same bound:
+`knowledge_pinnedFixedField_{all_sq,unique_sq,sq}` (generic in the arity,
+`GoodValidField`, `ExtractedValidField`). The extractor is unchanged; every
+candidate family is a field witness because its lookup messages are balanced
+in the field (`balanced_of_pinnedCand`) and its senders have the integer lift
+of `senderBound_of_not_circCFail`. Instances at the `EP1` presets:
+`P3/GoldilocksExt3PinnedExtractMultiField.lean` (field level) and
+`P3/VerifyBytesPinnedExtractMultiField.lean`
+(`verifyBytesPinned_knowledgeField_{ep1Balanced,ep1UltraZk}_keyed_checked{_unique,}`,
+byte level, `ExtractedValidBytesField`).
+
+The binary pinned verifier at `v6` has the same field-balance forms, at the
+bound of `verifyBytesPinned_soundness_v6_569_keyed_checked_field`:
+`knowledge_pinnedFixedField_v6_569_{all_sq,unique_sq,sq}` and
+`verifyBytesPinned_knowledgeField_v6_569_keyed_checked{_unique,}`
+(`P3/VerifyBytesPinnedExtractBinField.lean`).
+
+**Keys without fixed traces.** By `PinnedKeyCoverage.Key.pinned_cases`, every
+pinned key either commits to fixed traces by one root (covered above) or has
+no preprocessed index. For the latter the key is a constant of the experiment
+and the extractor is `extractBytesKey k sys θ l proofBytes`: the byte-level
+log's committed rows and the challenges of the log-strict challenger from the
+key's initial state (`byteChalsKey`), then `pinnedSelect`.
+`Exec/Stark/ExtractPinnedNoFixed.lean` gives the field-level statement
+(`knowledge_pinnedFieldNF_all_sq`, `GoodValidFieldNF`, experiment
+`batchExperimentPinnedSponge`); `P3/VerifyBytesPinnedExtractNoFixed.lean` the
+byte-level theorems
+`verifyBytesPinned_knowledgeField_{v6_569,ep1Balanced,ep1UltraZk}_noFixed{_unique,,_plain}`,
+at the bound of `verifyBytesPinned_soundness_v6_569_noFixed_field` (and its
+variable-arity counterpart). The `_plain` forms, for keys passing
+`Admissible.constraintsPlainOk`, conclude `FieldWitnessPlain` of the stage-1
+projections of the extracted family (`FieldWitness.plain`): the extracted
+main traces satisfy every constraint of their circuit on every row. Axiom pins:
+`Audit128/ExtractKeys128.lean`.
+
+## The keyed pinned statement with variable arity (Endpoint 1)
 
 Worked rows at `q = 128`:
 
@@ -1128,6 +1287,264 @@ grammar.
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
 
+## Straight-line extraction
+
+`BatchStatementHolds` says that *some* tuple family witnesses the statement.
+In the random-oracle model a witness always exists in a log with a collision,
+so a consumer whose top-level statement is "the prover hashed a collision, or
+the claim holds" needs a family that is a function of what the prover
+committed to. `Exec/Stark/ExtractPinned.lean` defines one and proves knowledge
+soundness at the soundness bound.
+
+**The extractor** `extractPinnedFixed s₀ M sys T θ multiArity l a` reads the
+final field-level log `l` of `batchExperimentPinnedFixed` (the adversary's
+queries, key generation and verification) and the attempt `a = (d, proof)`
+(the key's digest and the pinned batch proof, both read by the verifier). It
+does not rewind and reads no answer outside `l`:
+
+1. challenges `z₀`, `β`, `γ`: those of the run of the verifier against an
+   oracle that agrees with `l` and accepts `a` (`extractChalsFixed`);
+2. words: the committed rows of `l` under the key's commitment, the headers'
+   main-trace commitments and the proofs' lookup and quotient commitments;
+3. per pair (shard, active circuit), a member of the Johnson ball
+   (`≤ L` tuples) whose `pre ++ main` coordinates take the pinned values at
+   `z₀` and whose columns satisfy the circuit's constraints at `β`, `γ` and
+   the proof's accumulators (`pinnedSelect`). Both filters are checks against
+   public data.
+
+The pinned members of a stage-1 ball are unique outside `PinFailBatch`, which
+the bad event already contains; so the `pre` and `main` coordinates are
+determined by the log, and only the lookup accumulator columns are chosen
+among candidates. Every choice of one candidate per pair has balanced
+messages (`balanced_of_pinnedCand`), which is what makes a per-pair choice
+sound.
+
+**Theorems.** `knowledge_pinnedFixed_sq`: Pr[accept within the bounds with
+`statementOk` ∧ ¬ `StatementWitness` of the extracted family] ≤ the bound of
+`soundness_pinnedFixed_sq`. `knowledge_pinnedFixed_unique_sq` adds that the
+extracted stage-1 tuples are the only pinned members of their balls
+(`StageOneUnique`). Instances at `v6` over `GoldilocksExt3`:
+`knowledge_pinnedFixed_v6_569_sq`, `knowledge_pinnedFixed_v6_569_unique_sq`
+(`P3/GoldilocksExt3PinnedExtract.lean`), with the hypotheses of
+`soundness_pinnedFixed_v6_569_checked_sq` (all `Bool` key/profile checks, the
+fixed-trace shape check and the query bounds). `StatementWitness w` is the
+body of `BatchStatementHolds` for `w` (`batchStatementHolds_iff`), so the
+knowledge event contains the soundness event.
+
+**Byte level.** `P3/VerifyBytesPinnedExtract.lean` defines `extractBytes`,
+which reads the final byte-level log (its Merkle entries as field-level Merkle
+entries, `merkleLogOf`; `z₀`, `β`, `γ` from the log-strict challenger,
+`byteChals`, a function of the log and the proof computable from them), the
+digest of the generated key and the proof bytes.
+`verifyBytesPinned_knowledge_v6_569_keyed_checked`
+(`P3/VerifyBytesPinnedExtractKeyed.lean`): with exactly the hypotheses of
+`verifyBytesPinned_soundness_v6_569_keyed_checked`, Pr[`verifyBytesPinnedOf`
+accepts ∧ ¬ `StatementWitness` of `extractBytes`] is at most the bound of that
+theorem; `_unique` adds that the extracted stage-1 tuples are the only pinned
+members of their stage-1 balls under the byte-level log. The proof:
+
+1. a transcript hybrid whose field-level adversary also returns the byte-level
+   log, for events that read it (`prob_byteExperiment_le_hybridLoss_log`), in
+   reached simulator states with no bad entry in either log, with every query of
+   the field-level log having a coordinate in the coordinate log
+   (`Outcome.of_merge_keys`);
+2. the byte-level challenges are those of every field-level oracle that agrees
+   with the log (`byteChals_eq_pinnedChalsOf`, from the walk,
+   `pinned_walk_chals`);
+3. every commitment an accepted batch opens is a hash output
+   (`commitOutputs_of_verifyBatchPinned`); against the oracle that answers
+   everything outside the log with another digest, it is therefore the answer
+   of a byte-level Merkle entry, so a digest of the field-level log of the
+   simulated adversary; the committed rows of the byte-level Merkle entries are
+   those of that log (`spongeCommittedRow_merkleLogOf`), and, without a joint
+   hit in the final field-level log, those of the final log under these digests
+   (`spongeCommittedRow_append_of_present`);
+4. so the candidates of every pair agree on both sides, and every candidate
+   family is a witness when the final field-level log is `GoodValid`
+   (`knowledge_pinnedFixed_v6_569_all_sq`, at the soundness bound).
+
+**Not provided.** Efficiency: the extractor is a choice function (committed
+rows, challenges, ball members). An efficient extractor would replay the
+verifier against the log, rebuild the committed words from its Merkle entries,
+list-decode with a Guruswami–Sudan decoder and filter; neither the algorithm
+nor its agreement with the definition is proved. The quotient columns are not
+extracted (they are not part of the statement). The main trace is recovered as
+the values of the extracted `main` polynomials on the `2 ^ k` rows; there is no
+witness beyond the committed columns.
+
+### The unpinned one-shard verifier
+
+Without stage-1 pinning there is no value at an early point that names one
+member of a stage-1 ball. The shard's commitments (fixed, main, lookup and
+quotient columns) are close, jointly on one dense set of the top domain, to a
+list of at most `L` tuples (`InShardBall`, the pullback ball of
+`Exec/Stark/JohnsonShardBall.lean`).
+
+**Selection rule.** The proof opens every committed column at the
+out-of-domain point `ζ` (and the fixed, main and lookup columns at the
+successor of `ζ` on the trace domain). These openings play the role of the
+pins: the extractor selects a member of the ball with quotients that takes the
+opened values (`OpensTo`, `openSelect`), and outputs its fixed, main and
+lookup coordinates. Why this is a witness, and why it is determined:
+
+1. *Existence.* If the joint opening claims of the opening protocol do not
+   fail, the decoded polynomials of the claims form one member of the ball,
+   and it takes the claimed values (`exists_opensTo_of_not_claimsFailJoint`,
+   split out of the proof of `claimsFailJoint_of_shardZFailJ`). The opening
+   protocol accepts, so in a good log its claims do not fail. The state
+   function `sdoomedTensorJ1L` of the soundness theorem charges the opening
+   protocol only when every member of the ball fails a constraint, so it says
+   nothing about the openings of a shard that has a valid member. The refined
+   state function `sdoomedTensorJ1O` (`Exec/Stark/OneShardOpenDefs.lean`)
+   keeps the opening protocol doomed unconditionally, at the same error per
+   round (`εpcs`).
+2. *Validity.* `sdoomedTensorJ1O` charges the constraint rounds member by
+   member: a member that fails a constraint has a non-zero `α`-folded
+   constraint, and then every member of the ball with quotients that extends
+   it fails the identity at `ζ`. The verifier checks the identity at `ζ` on
+   the opened values (`constraintsOk`), so a member that takes them satisfies
+   every constraint (`not_circZFail_of_opensTo`). The union over the at most
+   `L` members is the same factor `L` as in the universal form. Balance of
+   its lookup messages follows from the residual check as before.
+3. *Uniqueness.* Distinct members of the stage-1 ball (at most `L` tuples,
+   fixed by the first message, before `ζ`) differ at `ζ` except with
+   probability `L² · 2 ^ maxLogDegree / |K|` (`ZetaSeparates01`,
+   `fractionLE_zetaSeparates01`), charged to the `ζ` round (`roundErrJ1O`).
+   Outside it the stage-1 coordinates of the extraction are the only member
+   of the stage-1 ball with the opened values at `ζ`. At `v6` this adds at
+   most `2^-150` per round (`roundErrJ1O_le_128`: per-round error
+   `(3/4)/2^128 + 2^-150`); at the `EP1` presets likewise
+   (`roundErrJ1O_le_128_of`).
+
+**Review of the refined state function.** `sdoomedTensorJ1O` differs from
+`sdoomedTensorJ1L` in three places; each was checked against the message
+order of the transcript (message `0`: preamble and stage-1 commitments,
+challenge `β`; message `1`, challenge `γ`; message `2`: lookup commitment and
+accumulators, challenge `α`; message `3`: quotient commitment, challenge
+`ζ`; message `4`: opened values; then the opening protocol):
+
+1. *Per-member charging is the same union bound.* The universal-form proofs
+   (`fractionLE_shardAlphaFailJ`, `fractionLE_shardZetaFailJ`) already bound,
+   for each member of the `≤ L` finset of the ball, the fraction of challenges
+   bad for that member, and take the union. The refined rounds use the same
+   per-member bounds and the same union; only the conclusion changes from
+   "every member fails" to "each member that fails the previous round fails
+   this one". The `w12` ball read in the `α` round is fixed by messages `0`
+   and `2`, before `α`; the `w12 + qw` ball read in the `ζ` round is fixed by
+   messages `0`, `2` and `3`, before `ζ`. Errors per round: unchanged.
+2. *`ZetaSeparates01` is charged in the `ζ` round* (the step that appends
+   message `3` and samples `ζ`), on the stage-1 ball under the committed rows
+   of message `0` (stage-1 and fixed commitments only, `inShardBall01_congr`).
+   That ball is fixed before `ζ` is sampled, so the event "two distinct
+   members agree at the fresh `ζ`" is a union of at most `L²` root events of
+   nonzero polynomials of degree `≤ 2 ^ maxLogDegree`; the round error grows
+   by `L² · 2 ^ maxLogDegree / |K|` (`roundErrJ1O`), at most `2^-150` at the
+   shipped presets. The clause is kept, unchanged, in all later states (the
+   rows of message `0` do not change when messages are appended,
+   `comOf_appendT`).
+3. *The unconditional opening-protocol clause needs no new hypothesis.* The
+   hypothesis `hpcs` is the round-by-round soundness of the joint opening
+   protocol from its initial (trivially doomed) state, the same instance as
+   before (`rbrSound_pcsTensorJointJ_v6_569`, and the variable-arity ones);
+   only the premise under which the state function invokes it is dropped
+   (previously `ShardCFailJ ∧ Check`). Its round error `εpcs` is charged in the
+   same rounds. The clause still sits under `SupportedJ` of the shard view, as
+   before.
+
+A list-valued extractor is not needed: the stage-1 tuple is a function of the
+log and the proof's public openings, outside an event of the stated
+probability. The lookup (stage-2) coordinates are not unique in general (two
+members can share the stage-1 tuple), but every member that opens to the
+proof is a valid witness.
+
+**Extractor.** `extractOneShard s₀ M sys T θ l a`
+(`Exec/Stark/ExtractOneShard.lean`) reads the log `l` and the attempt
+`a = (d, batch)`: `ζ` of the run of the verifier against an oracle that
+agrees with `l` and accepts (`extractZetaOneShard`), the committed rows of
+`l` under the key's digest and the shard's commitments, and the selection
+above for shard `0`, laid out over the pairs of the preamble
+(`oneShardTuple`). It does not rewind and reads nothing outside the key, the
+proof and `l` (`extractOneShard_congr`).
+
+**Theorems** (field level, key generated from fixed traces, charging squeeze
+queries, bound `(Qs + shardQ) · εmax + 3 (Q + shardQ + fixedRootQueries)² /
+(2|D|)` with `εmax ≥ roundErrJ1O`):
+
+* `knowledge_tensorFixed_field_unique_sq`: no balance-key or statement check;
+  the extraction is a field witness (`OneShardFieldWitness`: degrees, fixed
+  columns equal to the interpolants of `T`, constraints, lookup balance in the
+  field) and its stage-1 tuple is unique (`ExtractedOneShardFieldValid`).
+* `knowledge_tensorFixed_unique_sq`, `knowledge_tensorFixed_sq`: with
+  `oneShardBalanceKeyOk` and `statementOk`, the extraction is a
+  `StatementWitness` for `oneShardBounds`, the body of the unpinned one-shard
+  statement `OneShardStatementHolds` (`statementWitness_of_fieldWitness`), so
+  the soundness event of `soundness_tensorFixed_sq` is contained in the
+  knowledge event.
+* Field statement of one shard (`OneShardStatementHoldsField`, no key
+  check, the form that applies to real keys whose channel check fails):
+  `knowledge_tensorFixed_fieldWitness_unique_sq`,
+  `knowledge_tensorFixedMulti_fieldWitness_unique_sq`
+  (`Exec/Stark/ExtractOneShardField.lean`) and the instances
+  `knowledge_tensorFixedField_v6_569_unique_sq`,
+  `knowledge_tensorFixedMultiField_{compact400KBBalanced,ultraCompact400KBZk}_unique_sq`.
+* Plain per-row form (`Exec/Stark/ExtractOneShardPlain.lean`): for keys whose
+  zeros are plain (`constraintsPlainOk`), the stage-1 projections of the
+  extraction satisfy `FieldWitnessPlain` (the body of
+  `OneShardStatementHoldsFieldPlain`): fixed columns equal the fixed traces
+  on every row, and every zero vanishes on every row of the extracted fixed
+  and main columns (`knowledge_tensorFixed{,Multi}_fieldPlain_unique_sq`).
+* Base field (`Exec/Stark/ExtractOneShardBase.lean`, against
+  `verified128/auditbase`): every member of the shard ball under base-field
+  rows has base-field coefficients (`inShardBall_coeff_mem_base`: the pullback
+  `a ↦ shift · a^(2^gap)` is at most `2^gap`-to-one, so a circuit of height
+  `2^k` keeps more than `2^k` base agreement points), so the extraction is
+  base-valued and its stage-1 projections are read off base-field tables on
+  which every zero vanishes (`knowledge_tensorFixed_fieldPlainBase_unique_sq`,
+  via `exists_stageOneTables`): an execution over Goldilocks.
+* Variable arity: `knowledge_tensorFixedMulti_*`
+  (`Exec/Stark/ExtractOneShardMulti.lean`).
+* Instances over `GoldilocksExt3`: `knowledge_tensorFixed_v6_569_*`
+  (`P3/GoldilocksExt3ExtractOneShard.lean`) and
+  `knowledge_tensorFixedMulti_{compact400KBBalanced,ultraCompact400KBZk}_*`
+  (`P3/GoldilocksExt3ExtractOneShardMulti.lean`), with the hypotheses of the
+  corresponding soundness instances (all `Bool` checks), the `_field_` forms
+  without `oneShardBalanceKeyOk`.
+
+**Byte level (binary).** `P3/VerifyBytesUnpinnedExtract.lean` defines
+`extractBytesU k₀ sys θ l d proofBytes`: the same selection under the
+committed rows of the Merkle entries of the final byte-level log
+(`merkleLogOf`), at the out-of-domain point the log-strict challenger samples
+(`byteZeta`, a function of the log and the proof). With the hypotheses of
+`verifyBytes_oneShard_soundness_v6_569_keyed_field` (no key check),
+`verifyBytes_oneShard_knowledge_v6_569_keyed_field` bounds Pr[`verifyBytesOf`
+accepts ∧ the extraction is not a `FieldWitness` of the decoded preamble at
+the bounds of one shard, or its stage-1 tuple is not the only member of the
+stage-1 ball under the byte-level log with its values at `byteZeta`] by the
+keyed soundness bound with per-round error `(3/4)/2^128 + 2^-150`;
+`verifyBytes_oneShard_knowledge_v6_569_keyed{,_unique}` are the integer
+forms. The proof follows the pinned lift: the log-carrying hybrid; the walk
+gives `byteZeta = zetaOfBatchTensor` (`byteZeta_eq_zetaOfBatchTensor`); the
+stage-1, stage-2, quotient and fixed commitments of an accepted batch are
+hash outputs (`commitOutputs_of_verifyBatchTensor`), so the committed rows of
+the two logs agree under them; and in a good field-level log every member of
+the ball that opens to the proof is a witness (`knowledge_tensorFixed_all_sq`,
+`GoodValidU`).
+
+**Byte level (variable arity).** `P3/VerifyBytesUnpinnedExtractMulti.lean`:
+`verifyBytes_oneShard_knowledge_{ep1Balanced,ep1UltraZk}_keyed_field` (no key
+check), `_keyed_unique`, `_keyed`, with the same extractor (`ζ`, the committed
+rows and the ball do not depend on the folding arity) and the hypotheses of
+`verifyBytes_oneShard_soundness_{ep1Balanced,ep1UltraZk}_keyed` (minus the key
+and statement checks for the field form); pieces: `byteZeta_eq_zetaOfBatchTensorMulti`,
+`commitOutputs_of_verifyBatchTensorMultiArity_of_getElem?`,
+`knowledge_tensorFixedMulti_{compact400KBBalanced,ultraCompact400KBZk}_all_sq`.
+
+**Not provided.** Efficiency, as for the pinned extractor. Multi-shard
+unpinned batches have no extractor: their soundness (`unpinned multi-shard
+Johnson soundness`) gives per-shard balls but no lookup balance across shards
+beyond unique decoding, so there is no statement with a cross-shard balanced
+witness to extract; and the joint-ball union over shards would cost `L ^ S`.
+
 ## The unpinned byte-level statements
 
 `Profile.verifyBytes` (no stage-1 pinning), binary profiles at
@@ -1249,6 +1666,70 @@ independent of `S`, for both statements.
 |---|---|---|
 | any `S`, constraints (`verifyBytes_soundness_v6_569_sq`) | 65.7 | 45.7 |
 | one shard, constraints + integer balance, generated key | 65.7 | 45.7 |
+## The keyed pinned statement with variable arity (Endpoint 1)
+
+`CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
+and `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`
+(`Proofs/CertiFriProofs/P3/VerifyBytesPinnedMultiKeyed.lean`; axiom pins in
+`Audit128/Ep1Bytes.lean`) are the statement of "The keyed pinned statement" for the pinned
+verifier that folds with variable arity (`Stark.verifyBatchPinned true`, chosen by
+`Profile.verifyBatchPinned` when `P.multiArity`), at the two `EP1` presets:
+
+| Theorem | FRI parameters | `θ`, `L` |
+|---|---|---|
+| `_ep1Balanced_keyed_checked` | `FriParams.compact400KBBalanced`: `logBlowup 4`, `58` queries, query proof of work `28`, `maxLogArity 3`, `logFinalPolyLen 8`, commit proof of work `0` | `77/256`, `8` |
+| `_ep1UltraZk_keyed_checked` | `FriParams.ultraCompact400KBZk`: `logBlowup 4`, `55` queries, query proof of work `30`, `maxLogArity 3`, `logFinalPolyLen 8`, commit proof of work `0` | `37/128`, `10` |
+
+The experiment, the event and the bound are those of the binary statement, word for word: with
+`N = pinnedBatchQueries q S`, `N_T = fixedRootQueries`, `SQ = S · shardQueriesPinnedSponge`,
+`c = S + 11`, `M₀ = (N_T + Q) + (N_T + N)`,
+
+    (5 M₀ + SQ) / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + (c M₀)(c M₀ + 1) / 2^257.
+
+Hypotheses: `k₀.wireOk`, `(keyWith k₀ default).check`,
+`(keyWith k₀ default).toPinnedSystem = some sys`, `fixedTraceOk sys T`, `System.admissible`,
+`Admissible.pinningOk Goldilocks.order 3 L P.bounds` (`L = 8` or `10`), `Admissible.mainWidthOk`,
+`balanceKeyOk Goldilocks.order P.bounds` (runnable key and key/profile checks); `P.fri` equal to
+the preset and `P.statementChecks` (choice of profile); `∀ vk, (adv vk).QueryBound Q` (the model's
+query bound). The key's FRI parameters, sizes, shapes, row budgets, the statement checks and the
+pinning point are enforced by the verifier.
+
+**Hiding.** `Profile.verifyBytesPinned` rejects every profile with `P.zk = true`, so the hiding
+variant of the zero-knowledge profile is not reachable through the byte-level verifier; the
+`ultraCompact400KBZk` theorem covers its FRI parameters on the ordinary (non-hiding) proof shape,
+and for a hiding profile the event is empty.
+
+**Why the binary round model covers variable arity.** A folding round of arity `2^a` absorbs one
+commitment (and the commit witness when `commitPowBits ≠ 0`) and samples one folding challenge,
+as a binary round does; the arities enter the transcript only in the final message
+(`finalMessageMulti`: the `2^8` coefficients of the final polynomial as extension elements, then
+one base element per round), whose kinds are those of the binary final message with
+`R = (scheduleOfShape params shape).length` rounds. The query phase samples `numQueries` indices
+of `logMaxHeight` bits as before. The grammar `pinnedGrammarM` (`P3/PinnedWalkMultiGrammar.lean`)
+is therefore the binary grammar with `R` read from the canonical schedule of the opening shape,
+which the grammar knows from rounds `0` and `3`; it has the three properties the generic coupling
+reads (`pinnedGrammarM_props`). The walk (`P3/PinnedWalkMultiFri.lean`,
+`P3/PinnedWalkMulti.lean`, `P3/PinnedWalkMultiFamily.lean`) is the binary walk with
+`verifyClaimsFromTensorMultiArity_joint`; `ByteQueries.transcriptTailTensorMulti_eq` puts the
+variable-arity transcript in the form `tailAfterSchedule` that the binary folding-round lemma
+(`commitPhase_joint`) already handles for any `R`. The faithful computation, the query count and
+the simulator's query bounds were already generic in the arity.
+
+**Ideal model.** `soundness_pinnedFixed_compact400KBBalanced_checked_sq` and
+`soundness_pinnedFixed_ultraCompact400KBZk_checked_sq` (`P3/GoldilocksExt3PinnedFixedMulti.lean`)
+are `soundness_pinnedFixed_sq` with `multiArity = true` and the multi-arity Johnson PCS bounds
+`rbrSound_pcsTensorPMulti_*` for every member `sys.withFixedCommit d`, per-round error
+`(3/4)/2^128`.
+
+Security level (bits, `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` and the collision terms
+negligible, as for the binary statement): the leading term is `5 Q / 2^128` for both presets and
+every shard bound `S`.
+
+| Preset | `Q = 2^60` | `Q = 2^80` |
+|---|---|---|
+| `compact400KBBalanced` | 65.7 | 45.7 |
+| `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
 
 ## Reading the keyed statement
 

@@ -371,8 +371,8 @@ def ShardCFailJZk (θ : ℝ) (com : Compiled.Committed K D) (active : Array Bool
     InShardBallZk M sys prm com active logDegrees stage1 stage2 quot θ w12 V →
     ∃ i : Fin (activeIndices active).length,
       CircCFail M sys.hidingView logDegrees β γ acc0 accs ((activeIndices active)[i], i.val)
-        (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default)
-          (qwOf M (sys.hidingView.circuits.getD (activeIndices active)[i] default)) (V i))
+        (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+          (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (V i))
 
 /-- **Shard-wide `α` failure of a hiding proof.** -/
 def ShardAFailJZk (θ : ℝ) (com : Compiled.Committed K D) (active : Array Bool)
@@ -382,8 +382,8 @@ def ShardAFailJZk (θ : ℝ) (com : Compiled.Committed K D) (active : Array Bool
     InShardBallZk M sys prm com active logDegrees stage1 stage2 quot θ w12 V →
     ∃ i : Fin (activeIndices active).length,
       CircAFail M sys.hidingView logDegrees β γ acc0 accs ((activeIndices active)[i], i.val)
-        (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default)
-          (qwOf M (sys.hidingView.circuits.getD (activeIndices active)[i] default)) (V i)) α
+        (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+          (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (V i)) α
 
 /-- **Shard-wide `ζ` failure of a hiding proof**, over tuples with the `2 q_zk` quotient chunks
 of each circuit. -/
@@ -395,8 +395,8 @@ def ShardZFailJZk (θ : ℝ) (com : Compiled.Committed K D) (active : Array Bool
         (fun c => w12 c + qwOf M c.hidingView) W →
     ∃ i : Fin (activeIndices active).length,
       CircZFail M sys.hidingView logDegrees β γ acc0 accs ((activeIndices active)[i], i.val)
-        (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default)
-          (qwOf M (sys.hidingView.circuits.getD (activeIndices active)[i] default)) (W i)) α ζ
+        (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+          (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (W i)) α ζ
 
 variable {M sys prm}
 
@@ -417,6 +417,152 @@ theorem shardAFailJZk_congr {θ : ℝ} {com com' : Compiled.Committed K D} {acti
     ShardAFailJZk M sys prm θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ↔
       ShardAFailJZk M sys prm θ com' active logDegrees stage1 stage2 quot' β γ acc0 accs α :=
   forall_congr' fun _ => imp_congr_left (inShardBallZk12_congr h1 h2 h3)
+
+/-- An entry of a list of numbers is at most their maximum. -/
+private theorem le_foldr_maxSZk {l : List ℕ} {a : ℕ} (h : a ∈ l) : a ≤ l.foldr max 0 := by
+  induction l with
+  | nil => cases h
+  | cons b l ih =>
+    rw [List.foldr_cons]
+    rcases List.mem_cons.mp h with rfl | h
+    · exact Nat.le_max_left _ _
+    · exact (ih h).trans (Nat.le_max_right _ _)
+
+/-- **The `α` round for the shard-wide hiding ball**: given `ShardCFailJZk`, at most a fraction
+`L · (constraintBound - 1) / |K|` of `α` leave some tuple of the ball with every folded
+constraint vanishing. -/
+theorem fractionLE_shardAlphaFailJZk [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K}
+    {accs : Array K} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (htwo : logMaxHeight sys.fri.logBlowup (hidingShape sys M.extData.d prm active logDegrees) ≤
+      TwoAdicOps.twoAdicity (F := F))
+    (hact : active.size ≤ sys.circuits.size)
+    (h : ShardCFailJZk M sys prm θ com active logDegrees stage1 stage2 quot β γ acc0 accs) :
+    FractionLE
+      (fun α : K =>
+        ¬ ShardAFailJZk M sys prm θ com active logDegrees stage1 stage2 quot β γ acc0 accs α)
+      (L * ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K)) := by
+  have hact' : active.size ≤ sys.hidingView.circuits.size := by
+    rw [size_circuits_hidingView]; exact hact
+  obtain ⟨S, hS, hmemS⟩ := exists_shardBallFinsetZk (M := M) (sys := sys) (prm := prm) com
+    active logDegrees stage1 stage2 quot w12 hθ0 hθ1 hgap hL htwo
+  have hone : ∀ V ∈ S, FractionLE (fun α : K =>
+      InShardBallZk M sys prm com active logDegrees stage1 stage2 quot θ w12 V ∧
+        ∀ i : Fin (activeIndices active).length,
+          ¬ CircAFail M sys.hidingView logDegrees β γ acc0 accs ((activeIndices active)[i], i.val)
+            (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+              (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (V i)) α)
+      ((constraintBound sys M.extData.d - 1 : ℕ) / Fintype.card K) := by
+    intro V _
+    by_cases hV : InShardBallZk M sys prm com active logDegrees stage1 stage2 quot θ w12 V
+    · obtain ⟨i, r, hr, idx, hne⟩ := h V hV
+      have hp : ((activeIndices active)[i], i.val) ∈ (activeIndices active).zipIdx :=
+        getElem_mem_zipIdx (activeIndices active) i
+      have hsize : (circRowVals M sys.hidingView logDegrees β γ acc0 accs
+          ((activeIndices active)[i], i.val)
+          (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+            (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (V i))
+          (M.gen (logDegrees.getD i.val 0) ^ r)).size ≤ constraintBound sys M.extData.d := by
+        rw [circRowVals, size_constraintVals, ← constraintBound_hidingView]
+        exact le_foldr_maxSZk (List.mem_map_of_mem
+          (f := fun c : Circuit F =>
+            c.graph.zeros.size + lookupGroups c.graph.lookups.size c.lookupGroupSize *
+              M.extData.d)
+          (getD_mem_circuitsJ hact' hp))
+      have hle : (((circRowVals M sys.hidingView logDegrees β γ acc0 accs
+          ((activeIndices active)[i], i.val)
+          (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+            (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (V i))
+          (M.gen (logDegrees.getD i.val 0) ^ r)).size - 1 : ℕ) : ℝ) / Fintype.card K ≤
+          ((constraintBound sys M.extData.d - 1 : ℕ) : ℝ) / Fintype.card K :=
+        div_le_div_of_nonneg_right (Nat.cast_le.mpr (Nat.sub_le_sub_right hsize 1))
+          (Nat.cast_nonneg _)
+      refine ((fractionLE_foldAlpha _ ⟨idx, hne⟩).mono_left fun α hα' => ?_).mono_right hle
+      by_contra hfold
+      exact hα'.2 i ⟨r, hr, hfold⟩
+    · exact (FractionLE.false.mono_right (by positivity)).mono_left fun α h => hV h.1
+  refine (fractionLE_exists_mem_finset (by positivity) hS hone).mono_left fun α hα => ?_
+  by_contra hno
+  refine hα fun V hV => ?_
+  by_contra hfail
+  push Not at hfail
+  exact hno ⟨V, hmemS V hV, hV, hfail⟩
+
+/-- **The `ζ` round for the shard-wide hiding ball**: given `ShardAFailJZk`, at most a fraction
+`L · zetaBoundZk / |K|` of `ζ` leave some tuple (with quotient chunks) of the ball passing the
+check at `ζ` for every active circuit. -/
+theorem fractionLE_shardZetaFailJZk [Fintype K] {θ : ℝ} {L : ℕ} {com : Compiled.Committed K D}
+    {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {β γ acc0 : K}
+    {accs : Array K} {α : K} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (htwo : logMaxHeight sys.fri.logBlowup (hidingShape sys M.extData.d prm active logDegrees) ≤
+      TwoAdicOps.twoAdicity (F := F))
+    (hact : active.size ≤ sys.circuits.size)
+    (hdeg : ∀ pos, logDegrees.getD pos 0 ≤ sys.maxLogDegree)
+    (h : ShardAFailJZk M sys prm θ com active logDegrees stage1 stage2 quot β γ acc0 accs α) :
+    FractionLE
+      (fun ζ : K =>
+        ¬ ShardZFailJZk M sys prm θ com active logDegrees stage1 stage2 quot β γ acc0 accs α ζ)
+      (L * (zetaBoundZk sys / Fintype.card K)) := by
+  have hact' : active.size ≤ sys.hidingView.circuits.size := by
+    rw [size_circuits_hidingView]; exact hact
+  have hW : ∀ c : Circuit F, w12 c ≤ w12 c + qwOf M c.hidingView := fun c => Nat.le_add_right _ _
+  obtain ⟨S, hS, hmemS⟩ := exists_shardBallFinsetZk (M := M) (sys := sys) (prm := prm) com
+    active logDegrees stage1 stage2 quot (fun c => w12 c + qwOf M c.hidingView) hθ0 hθ1 hgap hL
+    htwo
+  have hone : ∀ W ∈ S, FractionLE (fun ζ : K =>
+      InShardBallZk M sys prm com active logDegrees stage1 stage2 quot θ
+          (fun c => w12 c + qwOf M c.hidingView) W ∧
+        ∀ i : Fin (activeIndices active).length,
+          ¬ CircZFail M sys.hidingView logDegrees β γ acc0 accs ((activeIndices active)[i], i.val)
+            (colsOfTuple (sys.circuits.getD (activeIndices active)[i] default).hidingView
+              (qwOf M (sys.circuits.getD (activeIndices active)[i] default).hidingView) (W i)) α ζ)
+      (zetaBoundZk sys / Fintype.card K) := by
+    intro W _
+    by_cases hWb : InShardBallZk M sys prm com active logDegrees stage1 stage2 quot θ
+        (fun c => w12 c + qwOf M c.hidingView) W
+    · obtain ⟨i, hAi⟩ := h (projShardLE sys hW W) (inShardBallZk_projShardLE hW hWb)
+      set c' := (sys.circuits.getD (activeIndices active)[i] default).hidingView
+      set c := sys.hidingView.circuits.getD (activeIndices active)[i] default
+      set k := logDegrees.getD i.val 0
+      have hp : ((activeIndices active)[i], i.val) ∈ (activeIndices active).zipIdx :=
+        getElem_mem_zipIdx (activeIndices active) i
+      have hh : k + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F) :=
+        (height_le_logMaxHeight_of_memZk (prm := prm) (d := M.extData.d) hp).trans htwo
+      have hprim : IsPrimitiveRoot (M.gen k) (2 ^ k) := M.generator _ (by omega)
+      have hbound : (c.zetaDegree (2 ^ k) (2 ^ (k + 1)) : ℝ) / Fintype.card K ≤
+          zetaBoundZk sys / Fintype.card K := by
+        refine div_le_div_of_nonneg_right (Nat.cast_le.mpr ?_) (Nat.cast_nonneg _)
+        exact (le_foldr_maxSZk (List.mem_map_of_mem
+          (f := fun k => c.zetaDegree (2 ^ k) (2 ^ (k + 1)))
+          (List.mem_range.mpr (Nat.lt_succ_of_le (hdeg i.val))))).trans
+          (le_foldr_maxSZk (List.mem_map_of_mem
+            (f := fun c : Circuit F =>
+              ((List.range (sys.maxLogDegree + 1)).map fun k =>
+                c.zetaDegree (2 ^ k) (2 ^ (k + 1))).foldr max 0)
+            (getD_mem_circuitsJ hact' hp)))
+      obtain ⟨hpre, hmain, hs2⟩ := colsOfTuple_projTuple c' (qwOf M c') (W i)
+      obtain ⟨r, -, hne⟩ := (circAFail_congr hpre hmain hs2).mp hAi
+      refine ((fractionLE_zeta (n := 2 ^ k) M.base.toModel M.extData.basis M.extData.d
+        M.extData.table c (M.gen k) (degLE_colsOfTuple c' (qwOf M c') (hWb.1 i))
+        (shardPublics M β γ acc0 accs i.val)
+        (deltaScaled M.extData.d (2 ^ k) (M.gen k) (shardPublics M β γ acc0 accs i.val)) α
+        ⟨M.gen k ^ r, ?_, ?_⟩).mono_left fun ζ hζ' => ?_).mono_right hbound
+      · rw [← pow_mul, mul_comm, pow_mul, hprim.pow_eq_one, one_pow]
+      · rw [eval_compPoly]; exact hne
+      · by_contra hfail; exact hζ'.2 i hfail
+    · exact (FractionLE.false.mono_right (by positivity)).mono_left fun ζ h => hWb h.1
+  refine (fractionLE_exists_mem_finset (by positivity) hS hone).mono_left fun ζ hζ => ?_
+  by_contra hno
+  refine hζ fun W hW => ?_
+  by_contra hfail
+  push Not at hfail
+  exact hno ⟨W, hmemS W hW, hW, hfail⟩
 
 end ShardEventsZk
 

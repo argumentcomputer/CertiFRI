@@ -187,6 +187,7 @@ import CertiFriProofs.Exec.Zk.WholeProofFreshPhases
 import CertiFriProofs.Exec.Zk.WholeProofFreshStark
 import CertiFriProofs.Exec.Zk.WholeProofFreshTree
 import CertiFriProofs.Exec.Zk.WholeProofFreshTreeAvg
+import CertiFriProofs.Exec.Zk.WholeProofFreshStarkPhase
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

@@ -2053,6 +2053,87 @@ fixture's claims and messages. All hold: `k₀.wireOk`, `(keyWith k₀ default).
 `statementOk sys claims messages`, `constraintsPlainOk`, the profile conditions,
 the recomputed root equal to the key's, and acceptance by `verifyBytesPinned`.
 
+### The key checkers and the hypotheses at the exact presets
+
+The verifiers do not run the key and profile hypotheses of the theorems (`System.admissible`,
+`pinningOk`/`numericOk`, `mainWidthOk`, `balanceKeyOk`, `constraintsPlainOk`, `fixedTraceOk`,
+the root of the fixed traces, the wire checks, the profile equalities). `CertiFriP3/KeyChecks.lean`
+bundles them in one executable checker per family of theorems, in the main library:
+
+| Checker | Verifier | Key | Theorems |
+|---|---|---|---|
+| `Profile.keyChecksPinned P pre k₀ T balance plain` | `verifyBytesPinned` | template `k₀`, fixed traces `T` | keyed pinned soundness and knowledge |
+| `Profile.keyChecksPinnedImported P pre vkBytes T balance plain` | `verifyBytesPinned` | key bytes, root recomputed from `T` | imported pinned soundness |
+| `Profile.keyChecksPinnedNoFixed P pre k balance plain` | `verifyBytesPinned` | no fixed traces | pinned no-fixed soundness and knowledge |
+| `Profile.keyChecksOneShard P pre k₀ T balance plain` | `verifyBytes`, one shard | template `k₀`, fixed traces `T` | keyed one-shard soundness and knowledge |
+| `Profile.keyChecksOneShardNoFixed P pre k plain` | `verifyBytes`, one shard | no fixed traces | no-fixed one-shard soundness and knowledge |
+
+`pre : Preset` is `binary`, `balanced`, `ultraZk` or `fast`; the checker requires the profile's FRI
+parameters to be those of the preset (and, for the pinned checkers, a preset with pinned theorems:
+there is no pinned theorem at `compact400KBFast`) and uses its Johnson list bound (`5`, `8`, `10`,
+`8`). `balance` adds `balanceKeyOk` (one-shard: at `oneShardBounds`) and `P.statementChecks`;
+`plain` adds `constraintsPlainOk`. The checkers read the library's `KeyChecks.keyWith`,
+`KeyChecks.fixedTraceOk` and `KeyChecks.oneShardBounds`, which `P3/KeyChecks.lean` proves equal
+(`rfl`) to the definitions the theorems state, and proves for each checker that `true` gives every
+hypothesis of its family (`keyChecks*_spec`, `pinnedSysOk_spec`, `oneShardSysOk_spec`,
+`Preset.friOk_*`). `P3/KeyChecksPinned.lean` and `P3/KeyChecksOneShard.lean` restate the theorems
+with the checker as the only hypothesis besides the adversary's query bound; where the statement
+is the same at several presets (up to the extractor's agreement `Preset.theta`) one theorem covers
+them all: `verifyBytesPinned_soundness_keyed_checked`, `verifyBytesPinned_knowledge_keyed_unique_checked`,
+`verifyBytesPinned_knowledgeField_keyed_unique_checked`,
+`verifyBytesPinned_knowledgeField_noFixed_plain_checked` (binary, balanced, ultraZk);
+`verifyBytesPinned_soundness_v6_569_{keyed_plain_base,keyed_plain_field_base,imported_plain_base,noFixed_plain_base,noFixed_plain_field_base}_checked`
+(binary); `verifyBytes_oneShard_{soundness_keyed,soundness_keyed_plain_field,knowledge_keyed_plain_field,soundness_noFixed_plain_field,knowledge_noFixed_plain_field}_checked`
+(all four presets). `Audit128/KeyChecks.lean` pins their axioms and locks their statements;
+`Audit128/Signatures.lean` locks (`#guard_msgs in #check @`) the full statement of the 112
+byte-level soundness and knowledge theorems pinned in `Audit128/` and of `Key.pinned_cases` /
+`Key.unpinned_cases`.
+
+**Fixtures at the exact presets.** `multi-stark/tests/v6_byte_fixtures.rs` (`v6_hypothesis_fixtures`)
+makes, from the two-circuit system with a fixed table, batches with claims and two batch messages
+(a push and a pull that the batch needs to balance): `pinned_three_shard_messages` (binary, four
+rows), `pinned_three_shard_balanced` and `pinned_three_shard_ultra` (three shards, `512` rows,
+exactly `compact400KBBalanced` / `ultraCompact400KBZk`, final polynomial of `256` coefficients),
+`unpinned_one_shard_{balanced,fast,ultra_keyed}` (one shard, `512` rows).
+`CertiFriTest/Stark/PinnedPresetHypotheses.lean` and `OneShardPresetHypotheses.lean` evaluate
+every hypothesis of the keyed, plain, base, knowledge and imported theorems at each fixture's
+preset with bounds `⟨2^16, 64, 1024, 64, 2^36, 2^40⟩` (one shard: `shards = 1`) and the statement
+checks on, one by one and through the checkers, and check that the verifier accepts the batch and
+rejects changed proofs, claims, messages, keys and parameters. Every hypothesis holds on every
+fixture, including `pinningOk` at `L = 8` and `L = 10` and `statementOk` on the messages; no
+theorem's hypotheses are vacuous on these batches.
+
+**Real keys.** The checkers evaluated (scratch file, not part of the build) on the `v7` keys of
+three Ix programs, all pinned at the binary preset (`logBlowup 2`, `128` queries, query proof of
+work `20`), with the bounds above and the fixed tables Ix dumps for them (three tables, `256 × 12`,
+`65536 × 15`, `1024 × 3`):
+
+| Check | IxVM (`ixvm-6cf1a6`, 247 circuits) | verifier (`stark-export-c71394`, 67) | aggregation (`stark-export-bfb46e`, 74) |
+|---|---|---|---|
+| `decodeKey`, `k.wireOk`, `(keyWith k default).check`, `toPinnedSystem` | true | true | true |
+| `Preset.binary.friOk P` (`sys.fri = P.fri`) | true | true | true |
+| `sys.admissible` | true | true | true |
+| `pinningOk Goldilocks.order 3 5 P.bounds sys` | true | true | true |
+| `mainWidthOk` | true | true | true |
+| `constraintsPlainOk` | true | true | true |
+| `fixedTraceOk sys T` (dumped tables) | true | true | true |
+| root recomputed from `T` = key root; `keyWith k root = k` | true | true | true |
+| `balanceKeyOk` (`systemArityOk`) | **false** (false) | **false** (false) | **false** (false) |
+| `balanceKeyOk'` | true | true | true |
+| `keyChecksPinned .binary k T false true` (field, plain) | true | true | true |
+| `keyChecksPinnedImported .binary bytes T false true` | true | true | true |
+| `keyChecksPinned .binary k T true false` (integer balance) | false | false | false |
+| `keyChecksPinnedImported .binary bytes T true true` | false | false | false |
+
+The real keys pass every check of the field forms, including the recomputation of their root
+from the fixed tables, but fail `balanceKeyOk`: their lookups are not all on channels of fixed
+arity (`systemArityOk` is false). The integer-balance theorems therefore do not apply to them,
+and in particular neither does the only imported theorem
+(`verifyBytesPinned_soundness_v6_569_imported_plain_base`); the theorems that do are the keyed
+field forms (`verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_checked`,
+`verifyBytesPinned_knowledgeField_keyed_unique_checked`) for the key generated from the dumped
+tables. A field-balance form of the imported theorem would cover the key bytes directly.
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`

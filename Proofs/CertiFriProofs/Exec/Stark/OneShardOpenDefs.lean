@@ -184,7 +184,7 @@ stage-1 ball at `ζ` added in round `3`. -/
 noncomputable def roundErrJ1O [Fintype K] (M : StarkModel F EF K) (sys : System F D)
     (B : Bounds) (L : ℕ) (εpcs : ℝ) (i : ℕ) : ℝ :=
   roundErrJ1 M sys B L εpcs i +
-    if i = 3 then L * (L * ((2 ^ sys.maxLogDegree : ℕ) / Fintype.card K)) else 0
+    if i = 3 then L * (L * (((2 ^ sys.maxLogDegree : ℕ) : ℝ) / Fintype.card K)) else 0
 
 end State
 

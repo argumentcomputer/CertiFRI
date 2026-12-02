@@ -74,7 +74,9 @@ alone says nothing about a multi-circuit, multi-shard execution.
 
 - Quantum adversaries. All theorems stay classical.
 - Knowledge soundness with an efficient extractor.
-- Completeness of the STARK verifier.
+- Completeness of the compact codec and of the hiding verifiers (completeness
+  is proved for the non-hiding bincode verifiers only, see
+  [Completeness](#completeness)).
 - Refinement of the Rust `multi-stark` binary to the Lean verifier.
 
 ## G1: lookup balance beyond unique decoding
@@ -1354,11 +1356,69 @@ is set by the collision terms. `k` is lower for it because the target
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
 
+#### Base-field statements at the tight bound
+
+The base-field statements (`…_base`: tables over Goldilocks, see
+[Base-field traces](#base-field-traces)) and the tight bound compose in every
+family. A bound on `accept ∧ ¬Weak` does not bound `accept ∧ ¬Base`, because
+`Base` implies `Weak`; so the soundness forms run the tight hybrid with the
+ideal base-field theorem, through reductions that take the good event as a
+parameter (`verifyBytesPinnedMulti_keyed_of_ideal_stmt_tight`,
+`verifyBytesUnpinned_keyed_of_ideal_tight`,
+`verifyBytesUnpinnedMulti_keyed_good_of_ideal_tight`,
+`verifyBytesUnpinnedMulti_noFixed_fieldBase_of_ideal_tight`), and the other
+base forms follow from the field form. For keys without fixed traces the
+one-shard violation event already contains `accept ∧ ¬FieldBase`
+(`violates_of_not_oneShardStatementHoldsFieldBase`). The extractor forms, and
+the pinned variable-arity soundness forms without fixed traces, follow from the
+`_tight` knowledge theorems: acceptance and validity of the extracted family
+imply its base-field validity, so `accept ∧ ¬BaseValid` is contained in
+`accept ∧ ¬Valid`.
+
+Every `…_base_tight` theorem has the hypotheses and the event of its `…_base`
+theorem, the load hypothesis of the family, and the bound of the family's
+`_tight` theorems, so the bits are those of the table above:
+
+| family | files | bound | soundness `λ` / `k` | knowledge `λ` / `k` |
+|---|---|---|---|---|
+| pinned binary, keyed and imported | `P3/VerifyBytesPinnedKeyedTight.lean`, `P3/VerifyBytesPinnedExtractBaseTight.lean` | `tightBound S N_T N SQ Q W` | as pinned | as pinned |
+| pinned binary, no fixed traces | `P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedExtractNoFixedBaseTight.lean` | `tightBound S 0 N SQ Q W` | as pinned | as pinned |
+| pinned EP1 (Balanced, UltraZk), keyed and imported | `P3/VerifyBytesPinnedMultiBaseTight.lean`, `P3/VerifyBytesPinnedExtractMultiBaseTight.lean` | `tightBound S N_T N SQ Q W` | as pinned | as pinned |
+| pinned EP1, no fixed traces | `P3/VerifyBytesPinnedExtractNoFixedBaseTight.lean` | `tightBound S 0 N SQ Q W` | as pinned | as pinned |
+| unpinned one-shard, binary, keyed, no fixed traces and imported | `P3/VerifyBytesUnpinnedBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.1 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
+| unpinned one-shard, EP1 (Balanced, UltraZk, Fast) | `P3/VerifyBytesUnpinnedMultiBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | as above | 124.1 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
+| compact single proof, EP1 (Balanced, UltraZk, Fast), keyed, no fixed traces and imported | `P3/VerifyBytesCompactSingleBaseTight.lean` (load `transcriptLoad .v6Single 2`) | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.1 / 120.6 | — |
+| compact one-shard batch, EP1 (Balanced, UltraZk, Fast), keyed and no fixed traces | `P3/VerifyCompactBytesBaseTight.lean` | as unpinned one-shard | 124.1 / 120.6 | — |
+| imported keys, balance in the field: unpinned one-shard (binary and EP1), pinned EP1 (Balanced, UltraZk) | `P3/VerifyBytesImportedFieldBaseTight.lean` | as the keyed theorem of the family | as the family | — |
+
+"As pinned" is the row of the table above for the shard bound `S`: `λ = 124.1`
+and `k = 120.6` up to `S = 2^16`, `λ = 123.4` at `S = 2^24`. Every theorem is
+pinned and locked in `Audit128/BaseTight.lean`.
+
 ## Completeness
 
 The converse of the keyed pinned statement: every honest proof of a true
 statement is accepted, except on explicit failure events. The prover is a
 mathematical (noncomputable) function; no prover program is certified.
+
+**Scope.** The theorems cover the non-hiding verifiers on the bincode batch
+encoding only: `Profile.verifyBytesPinnedOf` and `Profile.verifyBytesOf` with
+`P.zk = false`, on `encodeBatchPinned` / `encodeBatch`. There is no completeness
+theorem yet for the compact codec (`verifyCompact*Bytes`) or for the hiding
+verifiers (`verifyBytesZk`, `verifyBytesZkSingle`); in particular
+`verifyBytes_complete_final_ep1UltraZk` is about the `ultraCompact400KBZk`
+parameters with a non-hiding profile. The honest prover is a noncomputable
+model (Lagrange interpolation of the traces, a replayed transcript); it is
+never run, and nothing proves that multi-stark's prover computes the same
+bytes.
+
+**A satisfying witness.** `Audit128/CompleteWitness.lean` (in the `CertiFriProofsFixtures`
+library) proves every hypothesis of `verifyBytesPinned_complete_final` at once for one
+non-degenerate instance at `FriParams.v6Binary`: one pinned circuit with a fixed table `(5, 7)`,
+a main column `x = (7, 5)`, the zero `x − t_next` and a lookup of `x` into the table. It proves
+`ZerosHold` and `Balanced` and the key and witness checks, with the commitment hypothesis
+discharged for every Merkle oracle `GM` by generating the key under `GM`, and applies the final
+theorem to them (`CompleteWitness.complete`).
 
 ### What completeness is about
 
@@ -1674,11 +1734,14 @@ parameters `compact400KBBalanced` (`verifyBytesOf_complete_compact400KBBalanced`
 `verifyBytesPinnedOf_complete_compact400KBBalanced`). A hiding profile is
 rejected by both verifiers, so it has no completeness theorem.
 
-**Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
-challenge tuple of the honest run is bad with probability at most the bound.
-The ideal-challenge bound is proved; the transfer needs the honest prover as an
-oracle computation (its Merkle roots fix the transcript points), freshness of
-each transcript query, and the challenger's rejection sampling.
+**From ideal challenges to the oracle.** `HonestChallengesUniform`: under the
+oracle `mix GM GT`, with the transcript oracle `GT` sampled lazily, the
+challenge tuple of the honest run is bad with probability at most the ideal
+bound plus `collisionBound (runQueries S)`. It is proved
+(`honestChallengesUniform_mix`, `honestChallengesUniformU_mix`,
+`P3/HonestRunBound.lean`) by running the honest prover as an oracle computation
+(its Merkle roots fix the transcript points), with each transcript query fresh
+up to a collision; the final theorems carry no ideal-challenge hypothesis.
 
 ## Straight-line extraction
 

@@ -1098,12 +1098,8 @@ fn rematerialized_blake3_scale_quotient_plan_matches_reference() {
     let stage2_cur = sample(s2_width3);
     let stage2_next = sample(s2_width3);
     let publics = sample(12);
-    let selectors = [
-        rng.random::<Goldilocks>(),
-        rng.random::<Goldilocks>(),
-        rng.random::<Goldilocks>(),
-        rng.random::<Goldilocks>(),
-    ];
+    let sel = sample(4);
+    let selectors = [sel[0], sel[1], sel[2], sel[3]];
     let groups = lookup_count.div_ceil(group_size);
     let total_constraints = graph.zeros.len() + groups * 3;
     let alpha = sample(3 * total_constraints);
@@ -1195,8 +1191,11 @@ fn rematerialized_blake3_scale_quotient_plan_matches_reference() {
                 let l = encoded.lookups[next_lookup];
                 next_lookup += 1;
                 let mult = values[l.multiplicity as usize].unwrap();
-                let args = (0..l.arg_count as usize)
-                    .map(|k| values[encoded.args[l.arg_start as usize + k] as usize].unwrap())
+                let start = l.arg_start as usize;
+                let end = start + l.arg_count as usize;
+                let args = encoded.args[start..end]
+                    .iter()
+                    .map(|&slot| values[slot as usize].unwrap())
                     .collect();
                 out[l.output as usize] = Some((mult, args));
             }

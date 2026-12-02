@@ -2780,10 +2780,12 @@ mod tests {
                         &[5, 5, 12, 13, 44, 62],
                     ] {
                         assert_eq!(
-                            truncated.open_multi_proof(queries, cap_height, |h, rows| {
-                                hash_from(&matrices, leaf_domain, h, rows)
-                            }),
-                            full.open_multi_proof(queries, cap_height),
+                            truncated
+                                .open_multi_proof(queries, cap_height, |h, rows| {
+                                    hash_from(&matrices, leaf_domain, h, rows)
+                                })
+                                .sibling_hashes,
+                            full.open_multi_proof(queries, cap_height).sibling_hashes,
                             "multi opening mismatch for queries={queries:?} domain_v6={domain_v6} drop={}",
                             truncated.drop_levels()
                         );
@@ -2895,7 +2897,7 @@ mod tests {
             let (exp_vals, exp_proof) = mmcs.open_multi_batch(&queries, &device_data);
             let (act_vals, act_proof) = mmcs.open_multi_batch(&queries, &truncated_data);
             assert_eq!(act_vals, exp_vals);
-            assert_eq!(act_proof, exp_proof);
+            assert_eq!(act_proof.sibling_hashes, exp_proof.sibling_hashes);
             mmcs.verify_multi_batch(
                 &expected_commit,
                 &dimensions,

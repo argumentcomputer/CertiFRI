@@ -35,7 +35,6 @@ use p3_matrix::dense::RowMajorMatrix;
 use p3_matrix::{Dimensions, Matrix};
 use p3_maybe_rayon::prelude::*;
 use p3_merkle_tree::PrunedMerklePaths;
-use p3_symmetric::MerkleCap;
 use p3_util::log2_strict_usize;
 
 const _: () = assert!(size_of::<Goldilocks>() == size_of::<u64>());
@@ -2006,6 +2005,8 @@ impl RematBuilder<'_> {
 /// constraint indices and `j / group_size` lookup groups are invariant) while
 /// eliminating dead nodes and breaking cross-graph live ranges of interned
 /// witness loads.
+type RematGraphParts = (Vec<Node<Goldilocks>>, Vec<NodeId>, Vec<Lookup<NodeId>>);
+
 fn rematerialize_graph(
     orig_nodes: &[Node<Goldilocks>],
     zeros: &[NodeId],
@@ -2013,7 +2014,7 @@ fn rematerialize_graph(
     group_size: usize,
     window: usize,
     max_tree_size: usize,
-) -> Option<(Vec<Node<Goldilocks>>, Vec<NodeId>, Vec<Lookup<NodeId>>)> {
+) -> Option<RematGraphParts> {
     let n = orig_nodes.len();
     if n == 0 || max_tree_size == 0 {
         return None;
@@ -2088,9 +2089,9 @@ fn rematerialize_graph(
 
     let mut early_lookups = Vec::new();
     let mut anchored_lookups: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for j in 0..lookup_count {
+    for (j, &anchor) in raw_anchor.iter().enumerate() {
         let g = j / gs;
-        if let Some(p) = raw_anchor[j] {
+        if let Some(p) = anchor {
             anchored_lookups[p].push(j);
         } else if let Some(gp) = group_max_anchor[g] {
             anchored_lookups[gp].push(j);
@@ -2349,10 +2350,6 @@ fn encode_constraint_node_slice(nodes: &[Node<Goldilocks>]) -> Vec<CudaConstrain
             out
         })
         .collect()
-}
-
-fn encode_constraint_nodes(graph: &ConstraintGraph<Goldilocks>) -> Vec<CudaConstraintNode> {
-    encode_constraint_node_slice(&graph.nodes)
 }
 
 fn find_contiguous_free(in_use: &mut Vec<bool>, width: usize) -> usize {
@@ -3158,7 +3155,7 @@ pub(crate) fn constraint_graph_roots(
 ) -> RowMajorMatrix<Goldilocks> {
     assert_eq!(selectors.len(), 3 * quotient_size);
     assert!(next_step <= quotient_size);
-    let nodes = encode_constraint_nodes(graph);
+    let nodes = encode_constraint_node_slice(&graph.nodes);
     let roots: Vec<u32> = graph.zeros.iter().map(|root| root.0).collect();
     let mut output = Goldilocks::zero_vec(quotient_size * roots.len());
     let status = unsafe {
@@ -7241,7 +7238,7 @@ impl TruncatedMerkleTree {
     }
 
     #[must_use]
-    pub(crate) fn cap(&self, cap_height: usize) -> MerkleCap<Goldilocks, [u8; 32]> {
+    pub(crate) fn cap(&self, cap_height: usize) -> p3_symmetric::MerkleCap<Goldilocks, [u8; 32]> {
         let levels = self.levels();
         let eff = cap_height.min(levels);
         let level = levels - eff;
@@ -7252,7 +7249,7 @@ impl TruncatedMerkleTree {
         );
         let start = self.upper_offset(level);
         let len = self.row_count >> level;
-        MerkleCap::new(self.upper_digests[start..start + len].to_vec())
+        p3_symmetric::MerkleCap::new(self.upper_digests[start..start + len].to_vec())
     }
 
     #[inline]
@@ -7298,8 +7295,10 @@ impl TruncatedMerkleTree {
                 .iter()
                 .map(|sub_levels| {
                     sub_levels[level - 1]
-                        .chunks_exact(2)
-                        .map(|pair| self.compress_pair(pair[0], pair[1]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&[left, right]| self.compress_pair(left, right))
                         .collect()
                 })
                 .collect();
@@ -7415,8 +7414,8 @@ impl TruncatedMerkleTree {
                 .expect("truncated Merkle subtree root mismatch during open_batch");
             let mask = (1usize << self.drop_levels) - 1;
             let local = index & mask;
-            for level in 0..self.drop_levels {
-                proof.push(rebuilt[0][level][(local >> level) ^ 1]);
+            for (level, layer) in rebuilt[0].iter().enumerate() {
+                proof.push(layer[(local >> level) ^ 1]);
             }
         }
         for level in self.drop_levels..proof_levels {
@@ -7486,7 +7485,9 @@ impl TruncatedMerkleTree {
                             let pos = subs
                                 .binary_search(&sub)
                                 .expect("sibling subtree must be rebuilt");
-                            rebuilt[pos][level][local]
+                            rebuilt[pos]
+                                .get(level)
+                                .expect("rebuilt subtree covers drop_levels")[local]
                         } else {
                             self.upper_digest(level, child)
                         };

@@ -115,9 +115,19 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
   and the headline statement generates the key from its fixed trace inside the
   experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
-  "The keyed pinned statement"). Missing: `TranscriptSimulation` and
-  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
-  walks; the simulator, coupling and faithful computation are generic.
+  "The keyed pinned statement"). The verifier without stage-1 pinning
+  (`Profile.verifyBytes`, binary) is done as well: constraint soundness for
+  any number of shards (`UnpinnedWalk.verifyBytes_soundness_v6_569_sq`) and,
+  for one shard with the key generated from its fixed trace, constraints and
+  integer lookup balance
+  (`VerifyBytesUnpinnedKeyed.verifyBytes_oneShard_soundness_v6_569_keyed`);
+  design document, "The unpinned byte-level statements". The simulator is
+  `BatchTranscriptSimulation`, for the batch check with its size bounds;
+  `TranscriptSimulation` as stated (`verifyBatchBoundedOf`, no size bounds)
+  is not proved: without bounds on lengths the first message is not
+  determined by its bytes. Missing: the multi-arity verifier (a `FriTail` for
+  variable-arity folding and its walk; the grammar, the family grammar and
+  the faithful computation `fqc_verifyBatchTensorMultiArity` are in place).
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's
@@ -176,7 +186,10 @@ The rest of this section can be proved.
   the Horner fingerprint injective (no trailing-zero ambiguity). What is not
   determined, and cannot be: the integer multiplicity of an individual table
   row that occurs more than once (only the sum over its occurrences is fixed).
-  The unpinned verifiers still conclude field balance only.
+  The unpinned verifier gives integer balance for one shard, with the key
+  check `oneShardBalanceKeyOk` (`balanceKeyOk` at the row budgets the key
+  bounds for one shard, `Exec/Stark/OneShardStatement.lean`); for more shards
+  it gives constraint soundness only.
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

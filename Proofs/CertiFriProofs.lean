@@ -236,3 +236,14 @@ import CertiFriProofs.P3.ByteLinkPinnedFixed
 import CertiFriProofs.P3.VerifyBytesPinnedKeyed
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedChecked
 import CertiFriProofs.Audit128.StatementBound
+import CertiFriProofs.P3.ByteFaithfulBatch
+import CertiFriProofs.P3.UnpinnedWalkGrammar
+import CertiFriProofs.P3.UnpinnedWalkChain
+import CertiFriProofs.P3.UnpinnedWalk
+import CertiFriProofs.P3.UnpinnedWalkFamily
+import CertiFriProofs.P3.VerifyBytesUnpinnedSound
+import CertiFriProofs.P3.ByteLinkUnpinnedFixed
+import CertiFriProofs.P3.VerifyBytesUnpinnedKeyed
+import CertiFriProofs.Exec.Stark.SoundnessTensorSq
+import CertiFriProofs.P3.GoldilocksExt3TensorSq
+import CertiFriProofs.Audit128.UnpinnedBytes

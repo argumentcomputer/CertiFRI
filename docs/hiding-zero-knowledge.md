@@ -77,12 +77,28 @@ transform satisfies `|realGame − simGame| ≤ εbad + 2 Q1 δ0`, with `εbad` 
 probability of a bad challenge vector and `δ0` the largest probability of a
 first message.
 
+## The bad challenges
+
+Over Goldilocks and its cubic extension, `Good` fails only if `ζ ∈ F`
+(`1/p²`; `ζ^N = 1` and `Den(ζ) = 0` imply it, since `Den = X^N − 1` splits
+over `F`) or the randomizer weights fail to span `K`: under tensor batching the
+weights are `w_open · (1, r₀, r₁, r₀ r₁)`, failing when `r₀ ∈ F` or `r₁ ∈ F` or
+`w_open = 0`, about `2/p² + k_open/p³`. The query conditions cost nothing:
+LDE points are `7 · ω^i`, never in a trace domain, and the theorem is stated for
+the distinct query points (the transcript with repeated queries is a function
+of it). Total `≈ 3/p² ≈ 2^−126.4`, just under a strict 128-bit target. Over the
+quadratic extension (`d = 2`, also allowed by `ShapeOk`) the first term is
+`1/p = 2^−64`.
+
 ## What is hidden, and from whom
 
 Hidden: the witness columns of the circuit (main trace and lookup columns)
 beyond what the public statement fixes. Public and not hidden: the circuit,
 fixed (preprocessed) columns, the claims and messages, which circuits are
-active and their heights. Against: any adversary, statistically, with a bound
+active and their heights, and everything the constraint data `Num` carries in
+the clear: in batch mode the published shard residual of the lookup argument
+(a sum of `mult / (β + fingerprint)` over the shard's messages) depends on the
+witness and is revealed. Against: any adversary, statistically, with a bound
 on its oracle queries (`Q1` before and `Q2` after it receives the proof).
 
 ## What remains

@@ -25,10 +25,17 @@ lookup columns), trace height `N`, `S` quotient slices (`S = 2 q_zk`), a constra
 
 The view (`View`) is: every column at `ζ`, `g ζ` and the query points `xs`; every blinded
 quotient slice coordinate at `ζ` and `xs`; every randomizer column at `ζ` and `xs`; and the
-batched FRI polynomial `top = ∑ (DEEP quotients of the columns and slices) + rDeep R`. Every
-FRI message (layer commitments, sibling values, final polynomial, query answers) is a
-deterministic function of `top` and the challenges, so the distribution of `View` determines
-that of the whole algebraic transcript (`hvzk_comp`).
+batched FRI polynomial `top = ∑ (DEEP quotients of the columns and slices) + rDeep R`. The
+FRI input of the prover is `top` plus the DEEP quotients of the public (preprocessed) columns,
+a public polynomial. Every FRI value the verifier reads (sibling values, final polynomial,
+query answers) is a deterministic function of that input and the challenges; the layer
+commitments and authentication paths depend in addition on fresh salts, independent of the
+witness. So the distribution of `View` determines that of the whole algebraic transcript
+(`hiding_hvzk_comp`). Columns opened at `ζ` only are covered by weights `wZg = 0` and by
+dropping their `g ζ` value (a function of the view). The circuit data `Num` may depend on the
+challenges drawn before `ζ` (lookup challenges, `α`) and on the published lookup sums; the
+theorem holds for every value of them, so it applies to each transcript prefix, and whatever
+`Num` makes public (e.g. a shard residual in batch mode) is not hidden.
 
 ## The simulator (`assemble`)
 
@@ -63,7 +70,8 @@ structure Circuit (F K : Type) [Field F] [Field K] [Algebra F K] (d : ℕ) where
   S : ℕ
   /-- Generator of the trace domain. -/
   g : F
-  /-- Denominator of the quotient (vanishing polynomial times selector denominators). -/
+  /-- Denominator of the quotient; in the Rust prover `X ^ N - 1`, the selectors being
+  polynomials in the coefficients of `Num`. -/
   Den : F[X]
   /-- The constraint numerator in the current and next values of the columns. -/
   Num : MvPolynomial (Fin w ⊕ Fin w) K[X]

@@ -16,8 +16,8 @@ The instance of `hiding_hvzk` for `F = GoldilocksField`, `K = Fp3Model` and the 
 * `hiding_hvzk_goldilocks`: honest-verifier zero knowledge for such a circuit, for every
   challenge with `ζ` outside the base field and off the trace domain, distinct query points off
   the trace domain and off the roots of `Den`, and randomizer weights spanning `Fp3Model`;
-  `Den(ζ) ≠ 0` follows from `Den` splitting over the base field (it is the vanishing
-  polynomial of the trace domain times linear selector denominators).
+  `Den(ζ) ≠ 0` follows from `Den` splitting over the base field (in the Rust prover `Den` is
+  `X ^ N - 1`, which splits since `N` divides `2 ^ 32`).
 * The challenge `ζ` lies in the base field with probability `1 / p²`
   (`fp3_baseField_prob_eq`, `P3/GoldilocksExt3Zk.lean`).
 -/

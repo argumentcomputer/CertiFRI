@@ -912,7 +912,11 @@ fn key_layout_version_is_checked() {
     ];
     for dir in current {
         let bytes = std::fs::read(root.join(dir).join("system.bin")).unwrap();
-        assert!(key_header(&bytes).is_ok(), "{dir}: {:?}", key_header(&bytes));
+        assert!(
+            key_header(&bytes).is_ok(),
+            "{dir}: {:?}",
+            key_header(&bytes)
+        );
     }
     for name in [
         "grouped_prep",
@@ -931,7 +935,10 @@ fn key_layout_version_is_checked() {
         relabelled[..2].copy_from_slice(&KEY_VERSION.to_le_bytes());
         let current = std::fs::read(root.join(name).join("system.bin")).unwrap();
         assert_ne!(relabelled, current, "{name}");
-        assert_eq!(&current[..KEY_HEADER_LEN - 2], &relabelled[..KEY_HEADER_LEN - 2]);
+        assert_eq!(
+            &current[..KEY_HEADER_LEN - 2],
+            &relabelled[..KEY_HEADER_LEN - 2]
+        );
         assert_eq!(
             &current[KEY_HEADER_LEN..],
             &relabelled[KEY_HEADER_LEN - 2..],

@@ -243,4 +243,14 @@ compiled (commits marked "Not yet compiled").
    distribution (with the oracle entries up to it) as the simulator's search
    on sampled answers that it programs. Nothing leaks: the search keys contain
    the transcript state, so a pre-query is covered by the first-message term.
-4. **Byte-level transcript**: in progress (`P3/ByteZk.lean`).
+4. **Byte-level transcript.** `P3/ByteZk.lean`: an oracle model of the byte
+   challenger (rehash chain, rejection sampling, proof-of-work search) with run
+   lemmas against a fixed oracle; the programming lemma for a lazily sampled
+   oracle (`expect_eq_avg_progRun`, `expect_eq_avg_decode`) and the resulting
+   NIZK reduction for a simulator that programs the digests it samples and
+   decodes them like the verifier (`nizk_progSim`); the byte-level statement
+   `ByteLevelZk` with loss `3/p² + k_open/p³ + n_base·rejectProb + n_T²/2^256
+   + 2 Q1 (n_T + 1)/2^256`, derived (`byteLevelZk_of`) from four named Props:
+   `HidingByteHvzkFromBad` (bookkeeping from `hiding_hvzk`), `ShippedBadBound`
+   (needs the shipped challenge decoding, not formalised), and
+   `HidingByteUnpredictable`; with ideal (digest-handle) commitments.

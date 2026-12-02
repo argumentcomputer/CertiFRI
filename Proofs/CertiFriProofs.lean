@@ -292,4 +292,7 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedMultiKeyed
 import CertiFriProofs.P3.UnpinnedMultiFast
 import CertiFriProofs.Exec.Stark.SoundnessTensorMultiSq
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiSound
+import CertiFriProofs.Exec.Stark.OneShardFieldMulti
+import CertiFriProofs.P3.GoldilocksExt3OneShardFieldMulti
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes

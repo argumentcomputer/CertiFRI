@@ -1431,6 +1431,30 @@ statement (`verifyBytes_oneShard_soundness_v6_569_keyed`) word for word: conclus
 | size bounds, shapes, statement checks, claims and messages | enforced by the verifier |
 | `∀ vk, (adv vk).QueryBound Q` | model assumption: query bound |
 
+**One shard, balance in the field: the forms that apply to real keys.** The channel check
+`oneShardBalanceKeyOk` fails on keys whose circuits are grouped, and `P.statementChecks` is a
+choice of profile; the following drop both, with the same bound
+(`P3/VerifyBytesUnpinnedMultiField.lean`), for `X ∈ {Balanced, UltraZk, Fast}`:
+
+| Theorem | Key | Conclusion | Extra hypothesis |
+|---|---|---|---|
+| `verifyBytes_oneShard_soundness_ep1X_keyed_field` | generated from `T` (`keyWith k₀ d`) | `OneShardStatementHoldsField` | — |
+| `verifyBytes_oneShard_soundness_ep1X_keyed_plain_field` | generated from `T` | `OneShardStatementHoldsFieldPlain` | `Admissible.constraintsPlainOk sys` |
+| `verifyBytes_oneShard_soundness_ep1X_noFixed_field` | no preprocessed index, given to the adversary | `OneShardStatementHoldsField` at `emptyTrace sys` | `sys.preprocessedIndices.all Option.isNone` |
+| `verifyBytes_oneShard_soundness_ep1X_noFixed_plain_field` | no preprocessed index | `OneShardStatementHoldsFieldPlain` at `emptyTrace sys` | both |
+
+Every key that passes `Key.check` and describes a system without pinning is of one of the two kinds
+(`VerifyBytesUnpinnedNoFixed.Key.unpinned_cases`). Integer balance by fingerprint polynomial or up
+to trailing zeros follows from the field statement under the weight check `oneShardBalanceKeyOk'`
+and unit messages (`OneShardStatementHoldsField.tableBalanceFp`, `.intBalancedTrim`). The ideal
+side is `soundness_tensorFixedMultiField_sq` and `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_sq`
+(`Exec/Stark/OneShardFieldMulti.lean`) and their preset instances
+(`P3/GoldilocksExt3OneShardFieldMulti.lean`). For a key without fixed traces `N_T = 0`. The
+hypotheses: the key checks (`wireOk`, `check`, `toSystem`), `fixedTraceOk sys T` (keyed),
+`sys.admissible`, `Admissible.numericOk Goldilocks.order 3 L P.bounds sys`, the height cap — all
+runnable `Bool` checks or decidable inequalities on the key; `P.bounds.shards = 1` and `P.fri`
+equal to the preset (choice of profile); the query bound of the model.
+
 **Any number of shards: constraints only.** `UnpinnedWalk.verifyBytes_soundness_ep1Balanced_sq`,
 `verifyBytes_soundness_ep1UltraZk_sq` (`P3/VerifyBytesUnpinnedMultiSound.lean`), key fixed in
 advance, the statement of `verifyBytes_soundness_v6_569_sq` at `θ = 77/256` (`37/128`) with the
@@ -1458,6 +1482,7 @@ Security level (bits, `−log₂` of the bound, `N`, `N_T`, `SQ ≪ Q`, collisio
 | one shard, keyed, `compact400KBBalanced` | 65.7 | 45.7 |
 | one shard, keyed, `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
 | one shard, keyed, `compact400KBFast` | 65.7 | 45.7 |
+| one shard, field forms (keyed, no fixed traces, plain), all three presets | 65.7 | 45.7 |
 | any `S`, constraints, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.7 | 45.7 |
 
 ## Milestones

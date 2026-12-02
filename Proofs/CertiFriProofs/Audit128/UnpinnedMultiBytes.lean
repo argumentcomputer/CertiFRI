@@ -1,13 +1,17 @@
 import CertiFriProofs.P3.UnpinnedMultiFast
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiSound
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 
 /-!
 # Axiom pins for the unpinned variable-arity (Endpoint 1) byte-level chain
 
-* One-shard soundness of `Profile.verifyBytes` for keys generated from fixed traces, variable
-  arity, at `compact400KBBalanced`, `ultraCompact400KBZk` (non-hiding) and `compact400KBFast`
-  (`P3/VerifyBytesUnpinnedMultiKeyed.lean`, `P3/UnpinnedMultiFast.lean`), with the ideal-model
-  theorems (`Exec/Stark/OneShardFixedMulti.lean`, `P3/GoldilocksExt3OneShardFixedMulti.lean`).
+* One-shard soundness of `Profile.verifyBytes`, variable arity, at `compact400KBBalanced`,
+  `ultraCompact400KBZk` (non-hiding) and `compact400KBFast`: for keys generated from fixed traces
+  with integer balance (`P3/VerifyBytesUnpinnedMultiKeyed.lean`, `P3/UnpinnedMultiFast.lean`), and
+  with balance in the field for generated keys and for keys without fixed traces
+  (`P3/VerifyBytesUnpinnedMultiField.lean`), with the ideal-model theorems
+  (`Exec/Stark/OneShardFixedMulti.lean`, `Exec/Stark/OneShardFieldMulti.lean`,
+  `P3/GoldilocksExt3OneShardFixedMulti.lean`, `P3/GoldilocksExt3OneShardFieldMulti.lean`).
 * Constraint soundness for any number of shards (`P3/VerifyBytesUnpinnedMultiSound.lean`,
   `Exec/Stark/SoundnessTensorMultiSq.lean`).
 * The grammar, walk and transcript simulators (`P3/UnpinnedWalkMulti.lean`,
@@ -121,5 +125,135 @@ namespace CertiFri.Audit128.UnpinnedMultiBytes
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_keyed_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_keyed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_noFixed_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_noFixed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_noFixed_plain_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_noFixed_plain_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_plain_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_plain_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_keyed_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_keyed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_noFixed_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_noFixed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_noFixed_plain_field' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Fast_noFixed_plain_field
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_tensorFixedMultiField_compact400KBBalanced_checked_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_tensorFixedMultiField_compact400KBBalanced_checked_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_tensorFixedMultiField_ultraCompact400KBZk_checked_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_tensorFixedMultiField_ultraCompact400KBZk_checked_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_tensorFixedMultiField_compact400KBFast_checked_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_tensorFixedMultiField_compact400KBFast_checked_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytesUnpinnedMulti_keyed_field_of_ideal' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytesUnpinnedMulti_keyed_field_of_ideal
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytesUnpinnedMulti_noFixed_field_of_ideal' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedMultiKeyed.verifyBytesUnpinnedMulti_noFixed_field_of_ideal
+
+/-- info: 'CertiFri.Exec.Stark.soundness_tensorFixedMultiField_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_tensorFixedMultiField_sq
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_sq
 
 end CertiFri.Audit128.UnpinnedMultiBytes

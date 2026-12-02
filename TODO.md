@@ -128,6 +128,15 @@ The rest of this section can be proved.
   determined by its bytes. Missing: the multi-arity verifier (a `FriTail` for
   variable-arity folding and its walk; the grammar, the family grammar and
   the faithful computation `fqc_verifyBatchTensorMultiArity` are in place).
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. Missing: `TranscriptSimulation` and
+  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
+  walks; the simulator, coupling and faithful computation are generic.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's

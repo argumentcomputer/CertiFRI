@@ -1028,6 +1028,40 @@ extracted (they are not part of the statement). The main trace is recovered as
 the values of the extracted `main` polynomials on the `2 ^ k` rows; there is no
 witness beyond the committed columns.
 
+### Variable arity (Endpoint 1)
+
+The same extractors, with `multiArity = true`, at the two `EP1` presets (`θ`,
+`L` as in the table of the next section), at the soundness bound and with the
+hypotheses of the corresponding soundness theorems:
+
+| Level | Theorems | File |
+|---|---|---|
+| field | `knowledge_pinnedFixed_{compact400KBBalanced,ultraCompact400KBZk}_{unique_sq,sq,all_sq}` | `P3/GoldilocksExt3PinnedExtractMulti.lean` |
+| byte | `verifyBytesPinned_knowledge_{ep1Balanced,ep1UltraZk}_keyed_checked{_unique,}` | `P3/VerifyBytesPinnedExtractMulti.lean` |
+
+The field-level theorems instantiate the generic ones (`ExtractPinned`,
+`ExtractPinnedAll` are generic in `multiArity`). The byte-level extractor is
+`extractBytes` unchanged: the challenges `byteChals` are read off the log by
+the log-strict challenger and do not depend on the arity. What is specific to
+variable arity:
+
+1. challenge agreement along the variable-arity walk
+   (`PinnedWalkMultiChals.pinned_walkM_chals`, `pinnedGrammarFamM_walk_chals`,
+   `byteChals_eq_pinnedChalsOfM`): rounds `0`–`2` are those of the binary
+   verifier, but the grammar must schedule the whole chain `shardChainM`;
+2. the variable-arity opening proof runs the same input checks, so every
+   commitment it opens is a hash output (`CommitOutputsMulti`,
+   `commitOutputs_of_verifyBatchPinned_any`, for either arity);
+3. the deterministic core is stated once for any grammar and either arity,
+   given challenge agreement (`extractedValidBytesM_of_goodValid_of_chals`);
+   the assembly is `verifyBytesPinnedMulti_knowledge_keyed_of_ideal`, from the
+   field-level `GoodValid` bound, with the simulator of `pinnedGrammarFamM`.
+
+`Profile.verifyBytesPinned` rejects hiding profiles (`P.zk = true`), so the
+`ultraCompact400KBZk` theorems are about the ordinary (non-hiding) proof shape
+with the FRI parameters of that preset; for a hiding profile the event is
+empty. Axiom pins: `Audit128/ExtractMulti128.lean`.
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`

@@ -200,7 +200,10 @@ The rest of this section can be proved.
   there is now a straight-line extractor with knowledge soundness at the
   soundness bound (`Exec/Stark/ExtractPinned.lean`,
   `P3/GoldilocksExt3PinnedExtract.lean`; see "Straight-line extraction" in
-  `docs/verified-128-bit-stark-design.md`), but it is still a choice
+  `docs/verified-128-bit-stark-design.md`), at the field and byte level, for
+  binary folding at `v6` and for variable arity at the two `EP1` presets
+  (`P3/GoldilocksExt3PinnedExtractMulti.lean`,
+  `P3/VerifyBytesPinnedExtractMulti.lean`), but it is still a choice
   function: list decoding, the committed rows and the challenges are
   classical choices. Missing: a Guruswami–Sudan list decoder in the model,
   committed words reconstructed from the Merkle entries of the log, the

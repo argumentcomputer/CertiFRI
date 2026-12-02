@@ -121,7 +121,8 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
   `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
   statement with variable arity"), non-hiding only: `verifyBytesPinned`
-  rejects hiding profiles. Missing: `TranscriptSimulation` and
+  rejects hiding profiles (the hiding verifier is `Profile.verifyBytesZk`,
+  below). Missing: `TranscriptSimulation` and
   `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
   walks; the simulator, coupling and faithful computation are generic.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
@@ -279,8 +280,23 @@ the generators of the two-adic subgroups are primitive roots.
   KZG, PLONK or Groth16 over BN254. None of those verifiers is modelled.
 - [ ] **The verifier written in Aiur** is a third copy of the multi-stark
   verifier. It is out of scope by decision.
-- **Zero knowledge** is out of scope by decision: the protocol is not
-  zero-knowledge. multi-stark's v6-zk mode is not modelled: no theorem here
-  states hiding, and the `…_v6Zk_soundness_…` theorems of
+- **Zero knowledge** (hiding) is not proved here; the soundness of the
+  v6-zk verifier is (entry above). Separately, the `…_v6Zk_soundness_…` theorems of
   `Exec/SoundnessZk.lean` are the soundness theorems of the unsalted,
   Horner-batched `Fri.verify`.
+- [ ] **Hiding (`v6-zk`) soundness** (`docs/hiding-shape-soundness.md`).
+  Proved in the ideal model for the hiding batch verifier with salted
+  commitments, any number of circuits and of active circuits per shard
+  (masked intermediate sums): constraints for any number of shards
+  (`soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed`), constraints
+  and lookup balance for one shard
+  (`soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed`), and their
+  `ultraCompact400KBZk` instances (`P3/GoldilocksExt3JohnsonZkClosed.lean`).
+  The executable byte verifier `Profile.verifyBytesZk` (`CertiFriP3/WireZk.lean`,
+  `CertiFriP3/VerifyBytesZk.lean`) accepts Rust hiding batch proofs
+  (`CertiFriTest/Stark/V6ZkBytes.lean`). The hiding system caps traces at
+  `2^(32 − 2 − lb)` rows, one bit below Rust (completeness only). Open:
+  single hiding proofs (`ZkTranscriptSingle`, what Ix ships); the binary
+  hiding chain; a hiding key format in Ix's `stark-key`; the byte-level
+  random-oracle theorems for `Profile.verifyBytesZk` (`P3/VerifyBytesZk*.lean`)
+  until built.

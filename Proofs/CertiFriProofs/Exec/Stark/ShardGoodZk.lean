@@ -15,8 +15,8 @@ matrices of a salted tree. The opening protocol is checked by the compiled verif
 commitments, `verifyWithTensorZk` (`Exec/Stark/HidingModel.lean`).
 
 The lemmas take what the hiding executable check computes against the oracle as hypotheses (the
-run facts of `RunFactsZk`: the tensor cap, `zetaOkZk`, `constraintsOkZk`, the proof-of-work bits
-and the model check of the opening protocol); the run lemma of the hiding verifier provides them.
+tensor cap, `zetaOkZk`, `constraintsOkZk`, the proof-of-work bits and the model check of the
+opening protocol, bundled as `RunFactsZk` in `Exec/Stark/SoundnessTensorSpongeZk.lean`).
 
 The goodness of the hiding state function is a plug point (`GoodOfDoomedZk`): any state function
 and shard failure event for which a doomed accepted full transcript has no failure. The instance
@@ -25,7 +25,6 @@ for systems with one circuit is `goodOfDoomedZk_sdoomedTensorMultiJLZk`
 
 ## Main definitions
 
-* `RunFactsZk`: what an accepted hiding check computes against an oracle.
 * `GoodOfDoomedZk`, `FailCongrZk`: the plug point.
 
 ## Main results
@@ -35,8 +34,6 @@ for systems with one circuit is `goodOfDoomedZk_sdoomedTensorMultiJLZk`
   proof-of-work checks and is accepted, read through `unsaltCom (committedRow l)`.
 * `shard_goodTensorMultiJ_of_doomedLZk`: **in a doomed accepted hiding shard there is no shard
   failure**, for any plug point.
-* `shard_goodTensorMultiJ_of_doomedLZk_one`: for a system with one circuit, every active circuit of
-  an accepted hiding shard has a tuple of its Johnson ball satisfying its constraints.
 -/
 
 namespace CertiFri.Exec.Stark

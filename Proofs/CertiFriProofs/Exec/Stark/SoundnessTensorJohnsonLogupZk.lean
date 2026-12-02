@@ -640,7 +640,7 @@ theorem JEventsZk.goodOn_maskedZk [Fintype K] (hfixed : sys.FixedOk) {θ : ℝ} 
     rw [hcom, claimPoints_openingClaimsZk prm sys proof hshape, ← M.degree_eq, hvals] at hcf
     exact key _ (by rw [heq]; exact hs.two) heq hcf
 
-omit [DecidableEq F] [DecidableEq EF] in
+omit [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- **The events of the hiding check are good on every header**, with the `ζ` bound
 `zetaBoundZkMasked`. -/
 theorem JEventsZk.goodOn_hidingZk [Fintype K] (hfixed : sys.FixedOk) {θ : ℝ} {L : ℕ}

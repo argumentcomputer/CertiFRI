@@ -14,6 +14,9 @@ constant pinned under `Audit128/` is locked.
 
 namespace CertiFri.Audit128
 
+set_option pp.deepTerms true
+set_option pp.maxSteps 10000000
+
 /--
 info: @Exec.Stark.exists_shardBallFinsetZk : ∀ {F EF D K : Type} [inst : FieldOps F] [inst_1 : FieldOps EF]
   [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
@@ -302,7 +305,21 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed : 
                                             {Q : ℕ},
                                             adv.QueryBound Q →
                                               ∀ (attempt : A → Exec.Stark.BAttemptPrunedZk F EF D S),
-                                                Oracle.OracleComp.prob (fun out l => ⋯)
+                                                Oracle.OracleComp.prob
+                                                    (fun out l =>
+                                                      ∃ f,
+                                                        (∀
+                                                            (x :
+                                                              Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                (Oracle.HashQuery K D))
+                                                            (y : Exec.Stark.STAnsSponge F EF D K fslots slots width x),
+                                                            List.dlookup x l = some y → f x = y) ∧
+                                                          Exec.Stark.batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys
+                                                                prm ι f (attempt out.1) =
+                                                              true ∧
+                                                            Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
+                                                              Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm
+                                                                θ l f (attempt out.1))
                                                     (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys
                                                       prm ι hcap B adv attempt)
                                                     [] ≤
@@ -354,10 +371,13 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed :
                                                 (hs : Exec.Stark.SupportedZk M sys prm v),
                                                 Oracle.RbrSound ((hs.paramsMulti hcap).rounds + 2)
                                                   (PcsRbr.grindDoomed
-                                                    (Exec.powBitsMulti sys.fri (Fri.scheduleOfShape sys.fri ⋯))
-                                                    (PcsRbr.doomedTensorMultiJoint ⋯.ldt ⋯.shift
+                                                    (Exec.powBitsMulti sys.fri
+                                                      (Fri.scheduleOfShape sys.fri
+                                                        (Exec.Stark.ShardView.shapeZk M sys prm v)))
+                                                    (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt
+                                                      (hs.paramsMulti hcap).shift
                                                       (Exec.Stark.starkTensorCoordMultiZk M sys prm hs hcap) θ
-                                                      ⋯.queries))
+                                                      (hs.paramsMulti hcap).queries))
                                                   fun x => εpcs) →
                                               (∀ (i : ℕ),
                                                   Exec.Stark.roundErrJ1Zk M sys B L (Exec.Stark.zetaBoundZkMasked sys)
@@ -368,7 +388,42 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed :
                                                     {adv :
                                                       Oracle.OracleComp
                                                         (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
-                                                    {Q : ℕ}, adv.QueryBound Q → ⋯
+                                                    {Q : ℕ},
+                                                    adv.QueryBound Q →
+                                                      ∀ (attempt : A → Exec.Stark.BAttemptPrunedZk F EF D S),
+                                                        Oracle.OracleComp.prob
+                                                            (fun out l =>
+                                                              ∃ f,
+                                                                (∀
+                                                                    (x :
+                                                                      Oracle.SpongeQuery
+                                                                        (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                        (Oracle.HashQuery K D))
+                                                                    (y :
+                                                                      Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                        x),
+                                                                    List.dlookup x l = some y → f x = y) ∧
+                                                                  Exec.Stark.batchTensorMultiArityPrunedSpongeAcceptsZk
+                                                                        s₀ M sys prm ι f (attempt out.1) =
+                                                                      true ∧
+                                                                    Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
+                                                                      Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
+                                                                        s₀ M sys prm θ l f (attempt out.1))
+                                                            (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
+                                                              M sys prm ι hcap B adv attempt)
+                                                            [] ≤
+                                                          ↑(Q +
+                                                                  B.shards *
+                                                                    Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                      (TwoAdicOps.twoAdicity F)) *
+                                                              εmax +
+                                                            3 *
+                                                                ↑(Q +
+                                                                      B.shards *
+                                                                        Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                          (TwoAdicOps.twoAdicity F)) ^
+                                                                  2 /
+                                                              (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed
@@ -1109,7 +1164,21 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed : ∀ {
                                             {Q : ℕ},
                                             adv.QueryBound Q →
                                               ∀ (attempt : A → Exec.Stark.SAttemptPrunedZk F EF D S),
-                                                Oracle.OracleComp.prob (fun out l => ⋯)
+                                                Oracle.OracleComp.prob
+                                                    (fun out l =>
+                                                      ∃ f,
+                                                        (∀
+                                                            (x :
+                                                              Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                (Oracle.HashQuery K D))
+                                                            (y : Exec.Stark.STAnsSponge F EF D K fslots slots width x),
+                                                            List.dlookup x l = some y → f x = y) ∧
+                                                          Exec.Stark.verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M
+                                                                sys prm ι f (attempt out.1) =
+                                                              true ∧
+                                                            Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
+                                                              Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ M sys
+                                                                prm θ l f (attempt out.1))
                                                     (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι
                                                       hcap B adv attempt)
                                                     [] ≤
@@ -1177,7 +1246,38 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed : ∀ 
                                                       (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
                                                   {Q : ℕ},
                                                   adv.QueryBound Q →
-                                                    ∀ (attempt : A → Exec.Stark.SAttemptPrunedZk F EF D S), ⋯
+                                                    ∀ (attempt : A → Exec.Stark.SAttemptPrunedZk F EF D S),
+                                                      Oracle.OracleComp.prob
+                                                          (fun out l =>
+                                                            ∃ f,
+                                                              (∀
+                                                                  (x :
+                                                                    Oracle.SpongeQuery
+                                                                      (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                      (Oracle.HashQuery K D))
+                                                                  (y :
+                                                                    Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                      x),
+                                                                  List.dlookup x l = some y → f x = y) ∧
+                                                                Exec.Stark.verifyTensorMultiArityPrunedSpongeAcceptsZk
+                                                                      s₀ M sys prm ι f (attempt out.1) =
+                                                                    true ∧
+                                                                  Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
+                                                                    Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
+                                                                      s₀ M sys prm θ l f (attempt out.1))
+                                                          (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M sys
+                                                            prm ι hcap B adv attempt)
+                                                          [] ≤
+                                                        ↑(Q +
+                                                                Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                  (TwoAdicOps.twoAdicity F)) *
+                                                            εmax +
+                                                          3 *
+                                                              ↑(Q +
+                                                                    Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                      (TwoAdicOps.twoAdicity F)) ^
+                                                                2 /
+                                                            (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed
@@ -1458,13 +1558,37 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJZkBin_closed : ∀ {F 
                                               {Q : ℕ},
                                               adv.QueryBound Q →
                                                 ∀ (attempt : A → Exec.Stark.BAttemptPrunedZk F EF D S),
-                                                  Oracle.OracleComp.prob ⋯ ⋯ [] ≤
+                                                  Oracle.OracleComp.prob
+                                                      (fun out l =>
+                                                        ∃ f,
+                                                          (∀
+                                                              (x :
+                                                                Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                  (Oracle.HashQuery K D))
+                                                              (y :
+                                                                Exec.Stark.STAnsSponge F EF D K fslots slots width x),
+                                                              List.dlookup x l = some y → f x = y) ∧
+                                                            Exec.Stark.batchTensorPrunedSpongeAcceptsZk s₀ M sys prm ι f
+                                                                  (attempt out.1) =
+                                                                true ∧
+                                                              Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
+                                                                Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ M sys
+                                                                  prm θ l f (attempt out.1))
+                                                      (Exec.Stark.batchExperimentTensorStarkPrunedSpongeZkBin s₀ M sys
+                                                        prm ι B hbin adv attempt)
+                                                      [] ≤
                                                     ↑(Q +
                                                             B.shards *
                                                               Exec.Stark.shardQueriesPrunedSponge sys B
                                                                 (TwoAdicOps.twoAdicity F)) *
                                                         εmax +
-                                                      ⋯
+                                                      3 *
+                                                          ↑(Q +
+                                                                B.shards *
+                                                                  Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                    (TwoAdicOps.twoAdicity F)) ^
+                                                            2 /
+                                                        (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJZkBin_closed
@@ -1500,9 +1624,15 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed : ∀ {F
                                             TwoAdicOps.twoAdicity F ≤ width →
                                               (∀ (v : Exec.Stark.ShardView F EF D K)
                                                   (hs : Exec.Stark.SupportedZk M sys prm v),
-                                                  Oracle.RbrSound (⋯.rounds + 2)
-                                                    (PcsRbr.grindDoomed (Exec.powBitsMulti sys.fri ⋯)
-                                                      (PcsRbr.doomedTensorMultiJoint ⋯ ⋯ ⋯ θ ⋯))
+                                                  Oracle.RbrSound ((hs.paramsMulti ⋯).rounds + 2)
+                                                    (PcsRbr.grindDoomed
+                                                      (Exec.powBitsMulti sys.fri
+                                                        (Fri.scheduleOfShape sys.fri
+                                                          (Exec.Stark.ShardView.shapeZk M sys prm v)))
+                                                      (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti ⋯).ldt
+                                                        (hs.paramsMulti ⋯).shift
+                                                        (Exec.Stark.starkTensorCoordMultiZk M sys prm hs ⋯) θ
+                                                        (hs.paramsMulti ⋯).queries))
                                                     fun x => εpcs) →
                                                 (∀ (i : ℕ),
                                                     Exec.Stark.roundErrJ1Zk M sys B L (Exec.Stark.zetaBoundZkMasked sys)
@@ -1513,7 +1643,42 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed : ∀ {F
                                                       {adv :
                                                         Oracle.OracleComp
                                                           (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
-                                                      {Q : ℕ}, ⋯
+                                                      {Q : ℕ},
+                                                      adv.QueryBound Q →
+                                                        ∀ (attempt : A → Exec.Stark.BAttemptPrunedZk F EF D S),
+                                                          Oracle.OracleComp.prob
+                                                              (fun out l =>
+                                                                ∃ f,
+                                                                  (∀
+                                                                      (x :
+                                                                        Oracle.SpongeQuery
+                                                                          (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                          (Oracle.HashQuery K D))
+                                                                      (y :
+                                                                        Exec.Stark.STAnsSponge F EF D K fslots slots
+                                                                          width x),
+                                                                      List.dlookup x l = some y → f x = y) ∧
+                                                                    Exec.Stark.batchTensorPrunedSpongeAcceptsZk s₀ M sys
+                                                                          prm ι f (attempt out.1) =
+                                                                        true ∧
+                                                                      Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
+                                                                        Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
+                                                                          s₀ M sys prm θ l f (attempt out.1))
+                                                              (Exec.Stark.batchExperimentTensorStarkPrunedSpongeZkBin s₀
+                                                                M sys prm ι B hbin adv attempt)
+                                                              [] ≤
+                                                            ↑(Q +
+                                                                    B.shards *
+                                                                      Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) *
+                                                                εmax +
+                                                              3 *
+                                                                  ↑(Q +
+                                                                        B.shards *
+                                                                          Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                            (TwoAdicOps.twoAdicity F)) ^
+                                                                    2 /
+                                                                (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed
@@ -1699,12 +1864,35 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq : �
                                             adv.QueryBound Q →
                                               Oracle.OracleComp.QueryBoundOn Exec.Stark.IsSqueezeQ adv Qs →
                                                 ∀ (attempt : A → Exec.Stark.SAttemptPrunedZk F EF D S),
-                                                  Oracle.OracleComp.prob ⋯ ⋯ [] ≤
+                                                  Oracle.OracleComp.prob
+                                                      (fun out l =>
+                                                        ∃ f,
+                                                          (∀
+                                                              (x :
+                                                                Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                  (Oracle.HashQuery K D))
+                                                              (y :
+                                                                Exec.Stark.STAnsSponge F EF D K fslots slots width x),
+                                                              List.dlookup x l = some y → f x = y) ∧
+                                                            Exec.Stark.verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M
+                                                                  sys prm ι f (attempt out.1) =
+                                                                true ∧
+                                                              Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
+                                                                Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ M sys
+                                                                  prm θ l f (attempt out.1))
+                                                      (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm
+                                                        ι hcap B adv attempt)
+                                                      [] ≤
                                                     ↑(Qs +
                                                             Exec.Stark.shardQueriesPrunedSponge sys B
                                                               (TwoAdicOps.twoAdicity F)) *
                                                         εmax +
-                                                      ⋯
+                                                      3 *
+                                                          ↑(Q +
+                                                                Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                  (TwoAdicOps.twoAdicity F)) ^
+                                                            2 /
+                                                        (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq
@@ -1757,7 +1945,41 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq : �
                                                   {adv :
                                                     Oracle.OracleComp
                                                       (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
-                                                  {Q Qs : ℕ}, adv.QueryBound Q → ⋯ → ⋯
+                                                  {Q Qs : ℕ},
+                                                  adv.QueryBound Q →
+                                                    Oracle.OracleComp.QueryBoundOn Exec.Stark.IsSqueezeQ adv Qs →
+                                                      ∀ (attempt : A → Exec.Stark.SAttemptPrunedZk F EF D S),
+                                                        Oracle.OracleComp.prob
+                                                            (fun out l =>
+                                                              ∃ f,
+                                                                (∀
+                                                                    (x :
+                                                                      Oracle.SpongeQuery
+                                                                        (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                        (Oracle.HashQuery K D))
+                                                                    (y :
+                                                                      Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                        x),
+                                                                    List.dlookup x l = some y → f x = y) ∧
+                                                                  Exec.Stark.verifyTensorMultiArityPrunedSpongeAcceptsZk
+                                                                        s₀ M sys prm ι f (attempt out.1) =
+                                                                      true ∧
+                                                                    Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
+                                                                      Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
+                                                                        s₀ M sys prm θ l f (attempt out.1))
+                                                            (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M
+                                                              sys prm ι hcap B adv attempt)
+                                                            [] ≤
+                                                          ↑(Qs +
+                                                                  Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                    (TwoAdicOps.twoAdicity F)) *
+                                                              εmax +
+                                                            3 *
+                                                                ↑(Q +
+                                                                      Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) ^
+                                                                  2 /
+                                                              (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq
@@ -3586,7 +3808,17 @@ info: @Exec.Stark.soundness_fixedZkSingle_sq : ∀ {F EF D K S : Type} [inst : F
                                         TwoAdicOps.twoAdicity F ≤ width →
                                           (∀ (d : D) (v : Exec.Stark.ShardView F EF D K)
                                               (hs : Exec.Stark.SupportedZk M (sys.withFixedCommit d) prm v),
-                                              Oracle.RbrSound (⋯ + 2) (PcsRbr.grindDoomed ⋯ ⋯) fun x => εpcs) →
+                                              Oracle.RbrSound ((hs.paramsMulti hcap).rounds + 2)
+                                                (PcsRbr.grindDoomed
+                                                  (Exec.powBitsMulti sys.fri
+                                                    (Fri.scheduleOfShape sys.fri
+                                                      (Exec.Stark.ShardView.shapeZk M (sys.withFixedCommit d) prm v)))
+                                                  (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt
+                                                    (hs.paramsMulti hcap).shift
+                                                    (Exec.Stark.starkTensorCoordMultiZk M (sys.withFixedCommit d) prm hs
+                                                      hcap)
+                                                    θ (hs.paramsMulti hcap).queries))
+                                                fun x => εpcs) →
                                             (∀ (i : ℕ),
                                                 Exec.Stark.roundErrJ1Zk M sys B L (Exec.Stark.zetaBoundZkMasked sys)
                                                     εpcs i ≤
@@ -3596,8 +3828,43 @@ info: @Exec.Stark.soundness_fixedZkSingle_sq : ∀ {F EF D K S : Type} [inst : F
                                                   ∀ {A : Type}
                                                     {adv :
                                                       Oracle.OracleComp
-                                                        (Exec.Stark.STAnsSponge F EF D K fslots slots width) A},
-                                                    ⋯
+                                                        (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
+                                                    {Q Qs : ℕ},
+                                                    adv.QueryBound Q →
+                                                      Oracle.OracleComp.QueryBoundOn Exec.Stark.IsSqueezeQ adv Qs →
+                                                        ∀ (attempt : A → D × Exec.Stark.SAttemptPrunedZk F EF D S),
+                                                          Oracle.OracleComp.prob
+                                                              (fun out l =>
+                                                                ∃ f,
+                                                                  (∀
+                                                                      (x :
+                                                                        Oracle.SpongeQuery
+                                                                          (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                          (Oracle.HashQuery K D))
+                                                                      (y :
+                                                                        Exec.Stark.STAnsSponge F EF D K fslots slots
+                                                                          width x),
+                                                                      List.dlookup x l = some y → f x = y) ∧
+                                                                    Exec.Stark.singleFixedAcceptsZk s₀ M sys prm ι T σ f
+                                                                          (attempt out.1) =
+                                                                        true ∧
+                                                                      Exec.Stark.SingleCoveredZk B (attempt out.1).2 ∧
+                                                                        ¬Exec.Stark.OneShardStatementHoldsFieldFixedZk M
+                                                                            sys T (attempt out.1).2.preamble)
+                                                              (Exec.Stark.experimentFixedZkSingle s₀ M sys prm ι hcap T
+                                                                σ B adv attempt)
+                                                              [] ≤
+                                                            ↑(Qs +
+                                                                    Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                      (TwoAdicOps.twoAdicity F)) *
+                                                                εmax +
+                                                              3 *
+                                                                  ↑(Q +
+                                                                          Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                            (TwoAdicOps.twoAdicity F) +
+                                                                        Exec.Stark.fixedRootQueriesZk M sys T) ^
+                                                                    2 /
+                                                                (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_fixedZkSingle_sq
@@ -4982,12 +5249,65 @@ info: @Exec.Stark.soundness_fixedZkBase_sq : ∀ {F EF D K S : Type} [inst : Fie
                                           TwoAdicOps.twoAdicity F ≤ width →
                                             (∀ (d : D) (v : Exec.Stark.ShardView F EF D K)
                                                 (hs : Exec.Stark.SupportedZk M (sys.withFixedCommit d) prm v),
-                                                Oracle.RbrSound ⋯ ⋯ fun x => εpcs) →
+                                                Oracle.RbrSound ((hs.paramsMulti hcap).rounds + 2)
+                                                  (PcsRbr.grindDoomed
+                                                    (Exec.powBitsMulti sys.fri
+                                                      (Fri.scheduleOfShape sys.fri
+                                                        (Exec.Stark.ShardView.shapeZk M (sys.withFixedCommit d) prm v)))
+                                                    (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt
+                                                      (hs.paramsMulti hcap).shift
+                                                      (Exec.Stark.starkTensorCoordMultiZk M (sys.withFixedCommit d) prm
+                                                        hs hcap)
+                                                      θ (hs.paramsMulti hcap).queries))
+                                                  fun x => εpcs) →
                                               (∀ (i : ℕ),
                                                   Exec.Stark.roundErrJ1Zk M sys B L (Exec.Stark.zetaBoundZkMasked sys)
                                                       εpcs i ≤
                                                     εmax) →
-                                                0 ≤ εmax → Exec.Stark.fixedTraceOkZk sys T = true → ∀ {A : Type}, ⋯
+                                                0 ≤ εmax →
+                                                  Exec.Stark.fixedTraceOkZk sys T = true →
+                                                    ∀ {A : Type}
+                                                      {adv :
+                                                        Oracle.OracleComp
+                                                          (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
+                                                      {Q Qs : ℕ},
+                                                      adv.QueryBound Q →
+                                                        Oracle.OracleComp.QueryBoundOn Exec.Stark.IsSqueezeQ adv Qs →
+                                                          ∀ (attempt : A → D × Exec.Stark.BAttemptPrunedZk F EF D S),
+                                                            Oracle.OracleComp.prob
+                                                                (fun out l =>
+                                                                  ∃ f,
+                                                                    (∀
+                                                                        (x :
+                                                                          Oracle.SpongeQuery
+                                                                            (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                            (Oracle.HashQuery K D))
+                                                                        (y :
+                                                                          Exec.Stark.STAnsSponge F EF D K fslots slots
+                                                                            width x),
+                                                                        List.dlookup x l = some y → f x = y) ∧
+                                                                      Exec.Stark.tensorFixedAcceptsZk s₀ M sys prm ι T σ
+                                                                            f (attempt out.1) =
+                                                                          true ∧
+                                                                        Exec.Stark.BatchCoveredZk B (attempt out.1).2 ∧
+                                                                          ¬Exec.Stark.OneShardStatementHoldsFieldFixedBaseZk
+                                                                              M sys T (attempt out.1).2.preamble)
+                                                                (Exec.Stark.batchExperimentFixedZk s₀ M sys prm ι hcap T
+                                                                  σ B adv attempt)
+                                                                [] ≤
+                                                              ↑(Qs +
+                                                                      B.shards *
+                                                                        Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                          (TwoAdicOps.twoAdicity F)) *
+                                                                  εmax +
+                                                                3 *
+                                                                    ↑(Q +
+                                                                            B.shards *
+                                                                              Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                                (TwoAdicOps.twoAdicity F) +
+                                                                          Exec.Stark.fixedRootQueriesZk M sys T) ^
+                                                                      2 /
+                                                                  (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_fixedZkBase_sq
@@ -5021,7 +5341,17 @@ info: @Exec.Stark.soundness_fixedZkSingleBase_sq : ∀ {F EF D K S : Type} [inst
                                         TwoAdicOps.twoAdicity F ≤ width →
                                           (∀ (d : D) (v : Exec.Stark.ShardView F EF D K)
                                               (hs : Exec.Stark.SupportedZk M (sys.withFixedCommit d) prm v),
-                                              Oracle.RbrSound (⋯ + 2) (PcsRbr.grindDoomed ⋯ ⋯) fun x => εpcs) →
+                                              Oracle.RbrSound ((hs.paramsMulti hcap).rounds + 2)
+                                                (PcsRbr.grindDoomed
+                                                  (Exec.powBitsMulti sys.fri
+                                                    (Fri.scheduleOfShape sys.fri
+                                                      (Exec.Stark.ShardView.shapeZk M (sys.withFixedCommit d) prm v)))
+                                                  (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt
+                                                    (hs.paramsMulti hcap).shift
+                                                    (Exec.Stark.starkTensorCoordMultiZk M (sys.withFixedCommit d) prm hs
+                                                      hcap)
+                                                    θ (hs.paramsMulti hcap).queries))
+                                                fun x => εpcs) →
                                             (∀ (i : ℕ),
                                                 Exec.Stark.roundErrJ1Zk M sys B L (Exec.Stark.zetaBoundZkMasked sys)
                                                     εpcs i ≤
@@ -5031,8 +5361,43 @@ info: @Exec.Stark.soundness_fixedZkSingleBase_sq : ∀ {F EF D K S : Type} [inst
                                                   ∀ {A : Type}
                                                     {adv :
                                                       Oracle.OracleComp
-                                                        (Exec.Stark.STAnsSponge F EF D K fslots slots width) A},
-                                                    ⋯
+                                                        (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
+                                                    {Q Qs : ℕ},
+                                                    adv.QueryBound Q →
+                                                      Oracle.OracleComp.QueryBoundOn Exec.Stark.IsSqueezeQ adv Qs →
+                                                        ∀ (attempt : A → D × Exec.Stark.SAttemptPrunedZk F EF D S),
+                                                          Oracle.OracleComp.prob
+                                                              (fun out l =>
+                                                                ∃ f,
+                                                                  (∀
+                                                                      (x :
+                                                                        Oracle.SpongeQuery
+                                                                          (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                          (Oracle.HashQuery K D))
+                                                                      (y :
+                                                                        Exec.Stark.STAnsSponge F EF D K fslots slots
+                                                                          width x),
+                                                                      List.dlookup x l = some y → f x = y) ∧
+                                                                    Exec.Stark.singleFixedAcceptsZk s₀ M sys prm ι T σ f
+                                                                          (attempt out.1) =
+                                                                        true ∧
+                                                                      Exec.Stark.SingleCoveredZk B (attempt out.1).2 ∧
+                                                                        ¬Exec.Stark.OneShardStatementHoldsFieldFixedBaseZk
+                                                                            M sys T (attempt out.1).2.preamble)
+                                                              (Exec.Stark.experimentFixedZkSingle s₀ M sys prm ι hcap T
+                                                                σ B adv attempt)
+                                                              [] ≤
+                                                            ↑(Qs +
+                                                                    Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                      (TwoAdicOps.twoAdicity F)) *
+                                                                εmax +
+                                                              3 *
+                                                                  ↑(Q +
+                                                                          Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                            (TwoAdicOps.twoAdicity F) +
+                                                                        Exec.Stark.fixedRootQueriesZk M sys T) ^
+                                                                    2 /
+                                                                (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_fixedZkSingleBase_sq

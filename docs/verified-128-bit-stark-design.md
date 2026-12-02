@@ -1157,6 +1157,20 @@ queries, bound `(Qs + shardQ) · εmax + 3 (Q + shardQ + fixedRootQueries)² /
   (`Exec/Stark/ExtractOneShardField.lean`) and the instances
   `knowledge_tensorFixedField_v6_569_unique_sq`,
   `knowledge_tensorFixedMultiField_{compact400KBBalanced,ultraCompact400KBZk}_unique_sq`.
+* Plain per-row form (`Exec/Stark/ExtractOneShardPlain.lean`): for keys whose
+  zeros are plain (`constraintsPlainOk`), the stage-1 projections of the
+  extraction satisfy `FieldWitnessPlain` (the body of
+  `OneShardStatementHoldsFieldPlain`): fixed columns equal the fixed traces
+  on every row, and every zero vanishes on every row of the extracted fixed
+  and main columns (`knowledge_tensorFixed{,Multi}_fieldPlain_unique_sq`).
+* Base field (`Exec/Stark/ExtractOneShardBase.lean`, against
+  `verified128/auditbase`): every member of the shard ball under base-field
+  rows has base-field coefficients (`inShardBall_coeff_mem_base`: the pullback
+  `a ↦ shift · a^(2^gap)` is at most `2^gap`-to-one, so a circuit of height
+  `2^k` keeps more than `2^k` base agreement points), so the extraction is
+  base-valued and its stage-1 projections are read off base-field tables on
+  which every zero vanishes (`knowledge_tensorFixed_fieldPlainBase_unique_sq`,
+  via `exists_stageOneTables`): an execution over Goldilocks.
 * Variable arity: `knowledge_tensorFixedMulti_*`
   (`Exec/Stark/ExtractOneShardMulti.lean`).
 * Instances over `GoldilocksExt3`: `knowledge_tensorFixed_v6_569_*`

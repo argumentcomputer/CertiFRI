@@ -141,7 +141,7 @@ noncomputable def pend (s : ChallengerState) : List UInt64 :=
 theorem pend_eq {s : ChallengerState} {p : List UInt64} (h : Pend s p) : pend s = p := by
   have hex : ∃ p, Pend s p := ⟨p, h⟩
   unfold pend
-  rw [dif_pos hex]
+  rw [dite_eq_left hex]
   exact pend_unique (Classical.choose_spec hex) h
 
 /-- The state is aligned on words: its output buffer holds whole words of the last digest. -/
@@ -482,7 +482,7 @@ theorem expect_exec_le {α β : Type} (v : α → Rd β) (f : β → ℝ) (hf : 
         intro d
         by_cases hb : badQ l (tq s.input) d
         · refine (expect_le_of_outcome fun r l' hr => ?_).trans (eW_nonneg hf _)
-          rw [if_pos (hasBad_of_badQ hb hr.prefix)]
+          rw [ite_eq_left (hasBad_of_badQ hb hr.prefix)]
         · exact ih _ _ _ _ (.inr ⟨d, 1, le_rfl, by omega, rfl, rfl⟩) (fr_after_hash hb 1)
       have hcard : (Fintype.card (ByteAns (tq s.input)) : ℝ) = 2 ^ 256 := by
         show (Fintype.card Digest : ℝ) = 2 ^ 256

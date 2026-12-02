@@ -353,12 +353,12 @@ theorem prob_sampleExt3C_bind_le {γ β : Type} (s : ChallengerState) (l : Log B
   refine le_trans (expect_mono_of_outcome fun r l' hr => ?_)
     (expect_exec_le V f hf _ s (pend s) l (pend_spec hp) hfr)
   by_cases hb : HasBad badQ l'
-  · rw [if_pos hb]
+  · rw [ite_eq_left hb]
     refine (prob_eq_zero_of_outcome fun x l'' hx hE' => hE'.2 ?_).le
     obtain ⟨t, rfl⟩ := hx.prefix
     obtain ⟨l₁, e, l₂, rfl, he⟩ := hasBad_iff.mp hb
     exact hasBad_iff.mpr ⟨l₁, e, l₂ ++ t, by simp, he⟩
-  · rw [if_neg hb]
+  · rw [ite_eq_right hb]
     rcases r with ⟨_ | c, s'⟩
     · exact (prob_le_one _ _ _).trans (hV _)
     · obtain ⟨h1, h2, -, h4, h5⟩ := exec_keeps (fun _ => False) _ s l (some c) s' l' hr hb hp hfr

@@ -328,9 +328,9 @@ theorem shard_step {γ' : Type} {S : ℕ} (hS : S ≤ Goldilocks.order) (B : Cha
     hζfr hζk
   by_cases hz : z ∈ Bad
   · refine (prob_le_one _ _ _).trans ?_
-    simp only [hz, if_true]
+    simp only [hz, ite_true]
     linarith
-  · simp only [hz, if_false, zero_add]
+  · simp only [hz, ite_false, zero_add]
     exact hC z l₂ hz fun h' hh' => hfresh₂ _ ⟨h', hh', rfl⟩
 
 open Classical in
@@ -347,7 +347,7 @@ theorem prob_listC_le (GM : DomainSep.KeyedInput → Digest) (B : ChallengerStat
         (hs.map fun h => 6 * rejE + accE * (Bad h).card).sum
   | [], l, _, _, _ => by
     show prob _ (OracleComp.pure []) l ≤ _
-    rw [prob_pure, if_neg (by simp)]
+    rw [prob_pure, ite_eq_right (by simp)]
     simp
   | h :: hs, l, hnd, hlt, hfresh => by
     have hnd' := List.nodup_cons.mp hnd
@@ -363,7 +363,7 @@ theorem prob_listC_le (GM : DomainSep.KeyedInput → Digest) (B : ChallengerStat
           (sampleExt3C (ChallengerState.observe3 a.2
             (.digest (quotOf sys (cmOf GM) (bw.shardAt h) (polysOf sys T bw h) β γ a.1)))).bind
             fun z => (listC (shardZetaC sys T bw GM B β γ) hs).bind fun bs => .pure (z.1 :: bs) := by
-      simp only [listC, shardZetaC, zetaC, OracleComp.bind_assoc, pure_bind] <;> rfl
+      simp only [listC, shardZetaC, zetaC, OracleComp.bind_assoc, pure_bind]; rfl
     rw [hunfold, List.map_cons, List.sum_cons]
     refine shard_step hS B h hs _ _ (Bad h) _ hRrest0
       (fun z => (listC (shardZetaC sys T bw GM B β γ) hs).bind fun bs => .pure (z :: bs))
@@ -456,7 +456,7 @@ theorem card_zetaBadSet_le (h : ℕ) :
     (genOr_ne_zero starkModel))
   rw [Finset.sum_boole] at this
   unfold zetaBadSet
-  convert this <;> rfl
+  convert this; rfl
 
 theorem card_zetaBadSetU_le (h : ℕ) :
     ((zetaBadSetU sys bw h).card : ℝ) ≤
@@ -467,7 +467,7 @@ theorem card_zetaBadSetU_le (h : ℕ) :
     (genOr_ne_zero starkModel))
   rw [Finset.sum_boole] at this
   unfold zetaBadSetU
-  convert this <;> rfl
+  convert this; rfl
 
 theorem shardBound_le (Bad : ℕ → Finset GoldilocksExt3) (N : ℕ → ℕ)
     (hN : ∀ h, ((Bad h).card : ℝ) ≤ N h) :
@@ -611,9 +611,9 @@ theorem honestRunC_ideal (GM : DomainSep.KeyedInput → Digest)
       LookupBad items (starkModel.ext.toModel cb) (starkModel.ext.toModel cg)
   · refine (prob_le_one _ _ _).trans ?_
     rcases hb with hb | hb
-    · have : i0 c = 1 := by simp only [i0]; rw [if_pos hb]
+    · have : i0 c = 1 := by simp only [i0]; rw [ite_eq_left hb]
       linarith [hiL cb cg]
-    · have : iL cb cg = 1 := by simp only [iL]; rw [if_pos hb]
+    · have : iL cb cg = 1 := by simp only [iL]; rw [ite_eq_left hb]
       linarith [hi0 c]
   · push Not at hb
     refine le_trans ?_ (show Rsh ≤ i0 c + iL cb cg + Rsh by linarith [hi0 c, hiL cb cg])
@@ -709,7 +709,7 @@ theorem honestRunUC_ideal (GM : DomainSep.KeyedInput → Digest)
   simp only [OracleComp.bind_assoc, pure_bind]
   by_cases hb : LookupBad items (starkModel.ext.toModel cb) (starkModel.ext.toModel cg)
   · refine (prob_le_one _ _ _).trans ?_
-    have : iL cb cg = 1 := by simp only [iL]; rw [if_pos hb]
+    have : iL cb cg = 1 := by simp only [iL]; rw [ite_eq_left hb]
     linarith
   · refine le_trans ?_ (show Rsh ≤ 0 + iL cb cg + Rsh by linarith [hiL cb cg])
     refine prob_after_gamma sys T bw GM s₃ l₃ cb cg Bad hex₃ hfr₃ hdp₃ hS

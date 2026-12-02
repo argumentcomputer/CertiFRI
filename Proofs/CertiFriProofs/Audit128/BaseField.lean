@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
 import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
+import CertiFriProofs.Exec.Stark.BaseFieldBall
 
 /-!
 # Axiom pins for the base-field theorems
@@ -8,7 +9,8 @@ Pins (via `#guard_msgs` on `#print axioms`) the axioms of the theorems whose sta
 base-field traces:
 
 1. the Johnson ball around a base-valued word, and the trace heights of an accepted batch
-   (`Exec/Stark/BaseField.lean`);
+   (`Exec/Stark/BaseField.lean`), and their forms for any family of ball members
+   (`Exec/Stark/BaseFieldBall.lean`);
 2. the statements with base-field tuples and tables and their relations
    (`Exec/Stark/BaseFieldStatement.lean`);
 3. the soundness theorems for them: the field-level theorem
@@ -178,5 +180,35 @@ info: 'CertiFri.P3.VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base
+
+/--
+info: 'CertiFri.Exec.Stark.inBall1_coeff_mem_base' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.inBall1_coeff_mem_base
+
+/--
+info: 'CertiFri.Exec.Stark.tuplesBase_of_inBall' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.tuplesBase_of_inBall
+
+/--
+info: 'CertiFri.Exec.Stark.tuplesBase_of_inBall1' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.tuplesBase_of_inBall1
+
+/--
+info: 'CertiFri.Exec.Stark.twoAdic_of_verifyClaimsFromTensor' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.twoAdic_of_verifyClaimsFromTensor
+
+/--
+info: 'CertiFri.Exec.Stark.twoAdic_of_verifyClaimsFromTensorMultiArity' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.twoAdic_of_verifyClaimsFromTensorMultiArity
 
 end CertiFri.Audit128

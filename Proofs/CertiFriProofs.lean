@@ -263,3 +263,4 @@ import CertiFriProofs.P3.GoldilocksExt3PinnedFixedBase
 import CertiFriProofs.P3.VerifyBytesPinnedBaseKeyed
 import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
 import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
+import CertiFriProofs.Exec.Stark.BaseFieldBall

@@ -174,7 +174,7 @@ theorem multiArity_of_compact400KBFast {P : Profile}
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, at `FriParams.compact400KBFast`** (`logBlowup 4`, `62` queries, query proof of work `24`,
 arity up to `8`, final polynomial of length `256`), with the numeric check at `L = 8` and
-`sys.maxLogDegree + 4 ≤ 32` (traces of height at most `2 ^ 28`); otherwise as
+traces of height at most `2 ^ 27` (`Key.toSystem_maxLogDegree`); otherwise as
 `verifyBytes_oneShard_soundness_ep1Balanced_keyed`. -/
 theorem verifyBytes_oneShard_soundness_ep1Fast_keyed {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
@@ -184,7 +184,6 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed {P : Profile} {k₀ : Key}
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -212,7 +211,8 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed {P : Profile} {k₀ : Key}
     (multiArity_of_compact400KBFast hfri) (by rw [hfri]; decide) hnum hstmt s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_tensorFixedMulti_compact400KBFast_checked_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hkey hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num)
-        hadv hadvS attempt
+        (hf.trans hfri) hadm hnum hkey hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 end CertiFri.P3.VerifyBytesUnpinnedMultiKeyed

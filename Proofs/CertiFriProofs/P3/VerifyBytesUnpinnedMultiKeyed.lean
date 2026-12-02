@@ -11,10 +11,10 @@ the two `EP1` presets:
 
 * `FriParams.compact400KBBalanced`: `(logBlowup 4, 58 queries, query proof of work 28)`, arity up
   to `8`, final polynomial of length `256`; the numeric check at `L = 8`; traces of height at most
-  `2 ^ 28` (`sys.maxLogDegree + 4 ≤ 32`);
+  `2 ^ 27` (`Key.toSystem_maxLogDegree`; the ideal theorem allows `2 ^ 28`);
 * `FriParams.ultraCompact400KBZk`: `(logBlowup 4, 55 queries, query proof of work 30)`, arity up
   to `8`, final polynomial of length `256`; the numeric check at `L = 10`; traces of height at
-  most `2 ^ 27` (`sys.maxLogDegree + 4 ≤ 31`).
+  most `2 ^ 27` (`Key.toSystem_maxLogDegree`).
 
 `Profile.verifyBytes` rejects every hiding profile (`P.zk = true`), so a profile with the FRI
 parameters of `ultraCompact400KBZk` is covered on the ordinary (non-hiding) proof shape only; for a
@@ -192,7 +192,7 @@ query proof of work `28`, arity up to `8`, final polynomial of length `256`).
 The key template `k₀` fits the wire format (`Key.wireOk`), passes the checks of a key with one
 commitment root, and describes a system `sys` without stage-1 pinning passing the checks of an
 admissible key, the numeric check at `L = 8`, the integer-balance check of one shard and
-`sys.maxLogDegree + 4 ≤ 32` (traces of height at most `2 ^ 28`); `T` passes the shape check of
+traces of height at most `2 ^ 27` (`Key.toSystem_maxLogDegree`); `T` passes the shape check of
 fixed traces; the profile has one shard and the statement checks on. For every byte-level
 adversary that makes at most `Q` queries on the bytes of every key, outputting claims, messages
 and a proof: in the experiment that generates the key from `T` by oracle queries, runs the
@@ -210,7 +210,6 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed {P : Profile} {k₀ : K
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -238,13 +237,14 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed {P : Profile} {k₀ : K
     (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide) hnum hstmt s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_tensorFixedMulti_compact400KBBalanced_checked_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hkey hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num)
-        hadv hadvS attempt
+        (hf.trans hfri) hadm hnum hkey hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, at the FRI parameters of the `EP1` preset `FriParams.ultraCompact400KBZk`** (`logBlowup 4`,
 `55` queries, query proof of work `30`, arity up to `8`, final polynomial of length `256`), with
-the numeric check at `L = 10` and `sys.maxLogDegree + 4 ≤ 31` (traces of height at most `2 ^ 27`);
+the numeric check at `L = 10` and traces of height at most `2 ^ 27` (`Key.toSystem_maxLogDegree`);
 otherwise as `verifyBytes_oneShard_soundness_ep1Balanced_keyed`. `Profile.verifyBytes` accepts
 nothing for a hiding profile, so the statement is about the ordinary proof shape. -/
 theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed {P : Profile} {k₀ : Key}
@@ -255,7 +255,6 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed {P : Profile} {k₀ : Ke
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -283,7 +282,8 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed {P : Profile} {k₀ : Ke
     (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide) hnum hstmt s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_tensorFixedMulti_ultraCompact400KBZk_checked_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hkey hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num)
-        hadv hadvS attempt
+        (hf.trans hfri) hadm hnum hkey hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 end CertiFri.P3.VerifyBytesUnpinnedMultiKeyed

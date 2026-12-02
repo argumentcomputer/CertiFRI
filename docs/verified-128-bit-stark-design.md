@@ -1030,7 +1030,8 @@ Hypotheses, classified:
 |---|---|
 | `k₀.wireOk`, `(keyWith k₀ default).check`, `(keyWith k₀ default).toSystem = some sys` | key checks on the template, runnable, the same for every root |
 | `fixedTraceOk sys T` | check of the fixed trace |
-| `sys.admissible`, `Admissible.numericOk Goldilocks.order 3 5 P.bounds sys`, `oneShardBalanceKeyOk Goldilocks.order P.bounds sys`, `sys.maxLogDegree + 2 ≤ 31` | key/profile checks (`Bool`, or a decidable inequality on the key) |
+| `sys.admissible`, `Admissible.numericOk Goldilocks.order 3 5 P.bounds sys`, `oneShardBalanceKeyOk Goldilocks.order P.bounds sys` | key/profile checks (`Bool`) |
+| trace height at most `2^29` | enforced by the verifier: `Key.toSystem` caps `maxLogDegree` at `31 − logBlowup` (see "The trace-height caps") |
 | `P.bounds.shards = 1`, `P.multiArity = false`, `P.fri.logBlowup = 2`, `128 ≤ P.fri.numQueries`, `P.fri.queryPowBits = 20`, `P.fri.commitPowBits ≤ 64`, `P.statementChecks` | choice of profile; the key's FRI parameters are enforced (`sys.fri = P.fri`) |
 | size bounds, shapes, statement checks, claims and messages | enforced by the verifier |
 | `∀ vk, (adv vk).QueryBound Q` | model assumption: query bound |
@@ -1389,11 +1390,11 @@ every shard bound `S`.
 three 8-ary presets of the downstream prover (`maxLogArity 3`, `logFinalPolyLen 8`, commit proof
 of work `0`):
 
-| Preset | `logBlowup`, queries, query PoW | `θ`, `L` | height cap (runnable key check) |
+| Preset | `logBlowup`, queries, query PoW | `θ`, `L` | height cap (enforced, `Key.toSystem`) |
 |---|---|---|---|
-| `FriParams.compact400KBBalanced` | `4`, `58`, `28` | `77/256`, `8` | `sys.maxLogDegree + 4 ≤ 32` (`2^28` rows) |
-| `FriParams.ultraCompact400KBZk` | `4`, `55`, `30` | `37/128`, `10` | `sys.maxLogDegree + 4 ≤ 31` (`2^27` rows) |
-| `FriParams.compact400KBFast` | `4`, `62`, `24` | `79/256`, `8` | `sys.maxLogDegree + 4 ≤ 32` (`2^28` rows) |
+| `FriParams.compact400KBBalanced` | `4`, `58`, `28` | `77/256`, `8` | `2^27` rows (the theorem allows `2^28`) |
+| `FriParams.ultraCompact400KBZk` | `4`, `55`, `30` | `37/128`, `10` | `2^27` rows |
+| `FriParams.compact400KBFast` | `4`, `62`, `24` | `79/256`, `8` | `2^27` rows (the theorem allows `2^28`) |
 
 `FriParams.compact400KBFast` is defined in `P3/UnpinnedMultiFast.lean`. Its query error is
 `(79/256)^62 / 2^24 ≤ (3/4)/2^128` (`johnson_79_256_fast_le`), and the joint variable-arity PCS
@@ -1428,7 +1429,8 @@ statement (`verifyBytes_oneShard_soundness_v6_569_keyed`) word for word: conclus
 |---|---|
 | `k₀.wireOk`, `(keyWith k₀ default).check`, `(keyWith k₀ default).toSystem = some sys` | key checks on the template, runnable, the same for every root |
 | `fixedTraceOk sys T` | check of the fixed trace |
-| `sys.admissible`, `Admissible.numericOk Goldilocks.order 3 L P.bounds sys` (`L = 8`, `10`, `8`), `oneShardBalanceKeyOk Goldilocks.order P.bounds sys`, `sys.maxLogDegree + 4 ≤ 32` (`≤ 31` for `ultraCompact400KBZk`) | key/profile checks (`Bool`, or a decidable inequality on the key) |
+| `sys.admissible`, `Admissible.numericOk Goldilocks.order 3 L P.bounds sys` (`L = 8`, `10`, `8`), `oneShardBalanceKeyOk Goldilocks.order P.bounds sys` | key/profile checks (`Bool`) |
+| trace height at most `2^27` | enforced by the verifier (`Key.toSystem`, see "The trace-height caps") |
 | `P.bounds.shards = 1`, `P.fri` equal to the preset, `P.statementChecks` | choice of profile; the key's FRI parameters are enforced (`sys.fri = P.fri`), `P.multiArity` follows from `P.fri` |
 | size bounds, shapes, statement checks, claims and messages | enforced by the verifier |
 | `∀ vk, (adv vk).QueryBound Q` | model assumption: query bound |
@@ -1486,6 +1488,65 @@ Security level (bits, `−log₂` of the bound, `N`, `N_T`, `SQ ≪ Q`, collisio
 | one shard, keyed, `compact400KBFast` | 65.7 | 45.7 |
 | one shard, field forms (keyed, no fixed traces, plain), all three presets | 65.7 | 45.7 |
 | any `S`, constraints, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.7 | 45.7 |
+
+## The trace-height caps
+
+The one-shard Johnson bounds of the opening proof reach `128` bits only on
+evaluation domains of bounded size: `logMaxHeight ≤ 31` at the binary `v6`
+parameters (`rbrSound_pcsTensorJoint_johnson_v6_569_1024_full`) and at
+`FriParams.ultraCompact400KBZk`, `≤ 32` at `compact400KBBalanced` and
+`compact400KBFast` (`P3/GoldilocksExt3JohnsonLogup.lean`,
+`P3/UnpinnedMultiFast.lean`). The ideal theorems carry this as
+`sys.maxLogDegree + logBlowup ≤ 31` (or `≤ 32`).
+
+With `maxLogDegree := twoAdicity − logBlowup` in `Key.toSystem` (the
+earlier definition), every key the verifier accepts had
+`maxLogDegree + logBlowup = 32`: the unpinned one-shard byte theorems at the
+binary profile and at `ultraCompact400KBZk` assumed a cap that no decoded key
+satisfied, and were vacuous.
+
+| Profile | `logBlowup` | cap the theorem needs | cap enforced | where |
+|---|---|---|---|---|
+| binary `v6` (`128` queries, PoW `20`), unpinned | `2` | `2^29` rows | `2^29` | `Key.toSystem`, `Stark.shapeOk` |
+| `compact400KBBalanced`, unpinned | `4` | `2^28` | `2^27` | same |
+| `compact400KBFast`, unpinned | `4` | `2^28` | `2^27` | same |
+| `ultraCompact400KBZk`, unpinned | `4` | `2^27` | `2^27` | same |
+| every pinned profile | any | row budgets (`pinningOk`) | `2^(32 − logBlowup)` | `Key.toPinnedSystem`, row budgets |
+| hiding (`verified128/hiding`) | `2`, `4` | `2^28`, `2^26` | same | `ZkKey.toSystem` |
+
+**Enforcement.** One rule for every unpinned key: `Key.toSystem` builds the
+system with `maxLogDegree := unpinnedMaxLogLdeHeight − logBlowup`
+(`unpinnedMaxLogLdeHeight = 31`, `CertiFriP3/Wire.lean`), and the shape check
+of the STARK verifier rejects every header with `k > maxLogDegree` or
+`k + log₂ q > maxLogDegree`. `Key.toSystem_maxLogDegree` states the value;
+`Profile.maxLogDegree` and `Profile.verifyBytes_maxLogDegree`
+(`CertiFriP3/VerifyBytes.lean`) state it for an accepted key. The byte-level
+theorems no longer take a height hypothesis: they derive it from `hks` and
+`sys.fri = P.fri`. The ideal theorems keep theirs, now satisfied by every
+unpinned key. Balanced and Fast are capped one level below what their theorem
+allows, so that the rule is one constant rather than a table of presets.
+
+**multi-stark.** `GoldilocksV6Config` without stage-1 pinning has
+`max_log_degree() = V6_UNPINNED_MAX_LOG_LDE_HEIGHT − log_blowup`
+(`v6_max_log_degree`, `src/types.rs`); with pinning it keeps
+`TWO_ADICITY − log_blowup`. The prover refuses taller traces and the batch
+verifier rejects them (`BatchShapeMismatch`), so Lean and Rust accept the
+same proofs. Downstream, every place that recomputes the cap from the
+parameters (`32 − logBlowup`) must use `31 − logBlowup` for unpinned keys.
+
+**Raising the caps.** At `logMaxHeight = 32` the binary and UltraZk bounds
+fail only the `α`-round inequality (`hα_exact`), by at most a factor of
+two (it holds at `31`); a sharper bound on the tensor challenge count `Kmax` (now `32`) would
+lift them to the natural `2^(32 − logBlowup)`. Not done.
+
+**The rule.** Every hypothesis of a headline theorem is either enforced by
+the verifier (a check that fails closed on the bytes it reads) or evaluated
+to `true` on a real fixture in `CertiFriTest/`. A hypothesis that is a
+decidable property of the key or profile and has not been evaluated on a key
+the verifier accepts does not count. `CertiFriTest/Stark/StatementHypotheses.lean`,
+`FieldBalanceHypotheses.lean` (pinned) and `UnpinnedOneShardHypotheses.lean`
+(unpinned one shard: `unpinned_one_shard` at the binary profile,
+`ep1_ultra_one_shard` at `ultraCompact400KBZk`) are those evaluations.
 
 ## Milestones
 

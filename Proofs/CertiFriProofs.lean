@@ -151,6 +151,7 @@ import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
 import CertiFriProofs.Audit128.FieldBalance
 import CertiFriProofs.Audit128.BaseField
+import CertiFriProofs.Audit128.BaseField2
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.JohnsonPinnedBatch
@@ -329,6 +330,19 @@ import CertiFriProofs.P3.VerifyBytesPinnedBaseKeyed
 import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
 import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
 import CertiFriProofs.Exec.Stark.BaseFieldBall
+import CertiFriProofs.Exec.Stark.OneShardStatementBase
+import CertiFriProofs.Exec.Stark.ExtractPinnedBase
+import CertiFriProofs.Exec.Stark.OneShardFieldBase
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixedMultiBase
+import CertiFriProofs.P3.VerifyBytesPinnedMultiBase
+import CertiFriProofs.P3.VerifyBytesPinnedMultiBaseImported
+import CertiFriProofs.P3.VerifyBytesPinnedExtractBase
+import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiBase
+import CertiFriProofs.P3.VerifyBytesPinnedExtractNoFixedBase
+import CertiFriProofs.P3.GoldilocksExt3OneShardFieldBase
+import CertiFriProofs.P3.VerifyBytesUnpinnedBase
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiBase
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractBase
 import CertiFriProofs.Theory.Oracle.QueryCost
 import CertiFriProofs.P3.TranscriptSimCost
 import CertiFriProofs.P3.ByteLinkHybridCost

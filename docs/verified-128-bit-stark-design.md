@@ -1086,6 +1086,41 @@ lookup coordinates. Why this is a witness, and why it is determined:
    `(3/4)/2^128 + 2^-150`); at the `EP1` presets likewise
    (`roundErrJ1O_le_128_of`).
 
+**Review of the refined state function.** `sdoomedTensorJ1O` differs from
+`sdoomedTensorJ1L` in three places; each was checked against the message
+order of the transcript (message `0`: preamble and stage-1 commitments,
+challenge `β`; message `1`, challenge `γ`; message `2`: lookup commitment and
+accumulators, challenge `α`; message `3`: quotient commitment, challenge
+`ζ`; message `4`: opened values; then the opening protocol):
+
+1. *Per-member charging is the same union bound.* The universal-form proofs
+   (`fractionLE_shardAlphaFailJ`, `fractionLE_shardZetaFailJ`) already bound,
+   for each member of the `≤ L` finset of the ball, the fraction of challenges
+   bad for that member, and take the union. The refined rounds use the same
+   per-member bounds and the same union; only the conclusion changes from
+   "every member fails" to "each member that fails the previous round fails
+   this one". The `w12` ball read in the `α` round is fixed by messages `0`
+   and `2`, before `α`; the `w12 + qw` ball read in the `ζ` round is fixed by
+   messages `0`, `2` and `3`, before `ζ`. Errors per round: unchanged.
+2. *`ZetaSeparates01` is charged in the `ζ` round* (the step that appends
+   message `3` and samples `ζ`), on the stage-1 ball under the committed rows
+   of message `0` (stage-1 and fixed commitments only, `inShardBall01_congr`).
+   That ball is fixed before `ζ` is sampled, so the event "two distinct
+   members agree at the fresh `ζ`" is a union of at most `L²` root events of
+   nonzero polynomials of degree `≤ 2 ^ maxLogDegree`; the round error grows
+   by `L² · 2 ^ maxLogDegree / |K|` (`roundErrJ1O`), at most `2^-150` at the
+   shipped presets. The clause is kept, unchanged, in all later states (the
+   rows of message `0` do not change when messages are appended,
+   `comOf_appendT`).
+3. *The unconditional opening-protocol clause needs no new hypothesis.* The
+   hypothesis `hpcs` is the round-by-round soundness of the joint opening
+   protocol from its initial (trivially doomed) state, the same instance as
+   before (`rbrSound_pcsTensorJointJ_v6_569`, and the variable-arity ones);
+   only the premise under which the state function invokes it is dropped
+   (previously `ShardCFailJ ∧ Check`). Its round error `εpcs` is charged in the
+   same rounds. The clause still sits under `SupportedJ` of the shard view, as
+   before.
+
 A list-valued extractor is not needed: the stage-1 tuple is a function of the
 log and the proof's public openings, outside an event of the stated
 probability. The lookup (stage-2) coordinates are not unique in general (two

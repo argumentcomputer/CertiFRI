@@ -1066,6 +1066,21 @@ variable arity:
 with the FRI parameters of that preset; for a hiding profile the event is
 empty. Axiom pins: `Audit128/ExtractMulti128.lean`.
 
+**Balance in the field.** `balanceKeyOk` and `statementOk` fail on keys with
+one lookup tag at several arities. `Exec/Stark/ExtractPinnedField.lean`
+restates knowledge soundness with the witness predicate `FieldWitness` (lookup
+balance in the field, `Exec/Stark/StatementField.lean`) in place of
+`StatementWitness`, without either check and at the same bound:
+`knowledge_pinnedFixedField_{all_sq,unique_sq,sq}` (generic in the arity,
+`GoodValidField`, `ExtractedValidField`). The extractor is unchanged; every
+candidate family is a field witness because its lookup messages are balanced
+in the field (`balanced_of_pinnedCand`) and its senders have the integer lift
+of `senderBound_of_not_circCFail`. Instances at the `EP1` presets:
+`P3/GoldilocksExt3PinnedExtractMultiField.lean` (field level) and
+`P3/VerifyBytesPinnedExtractMultiField.lean`
+(`verifyBytesPinned_knowledgeField_{ep1Balanced,ep1UltraZk}_keyed_checked{_unique,}`,
+byte level, `ExtractedValidBytesField`).
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`

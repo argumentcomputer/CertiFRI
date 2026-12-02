@@ -275,3 +275,11 @@ import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField
 import CertiFriProofs.P3.PinnedKeyCoverage
 import CertiFriProofs.Audit128.StatementReview
+import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
+import CertiFriProofs.P3.PinnedWalkMultiChals
+import CertiFriProofs.P3.CommitOutputsMulti
+import CertiFriProofs.P3.VerifyBytesPinnedExtractMulti
+import CertiFriProofs.Exec.Stark.ExtractPinnedField
+import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMultiField
+import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiField
+import CertiFriProofs.Audit128.ExtractMulti128

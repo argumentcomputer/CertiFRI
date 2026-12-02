@@ -1030,4 +1030,48 @@ theorem saltedTreeFreshness [Fintype Salt] [Nonempty Salt] (leafKey : Row → Sa
 
 end NodeHitProof
 
+
+/-! ## Permuting a log without repeated keys -/
+
+section Perm
+
+variable {X : Type u} {Y : X → Type v} [DecidableEq X] [∀ x, Fintype (Y x)]
+
+/-- **Expectations from permuted logs.** If the log has no repeated key, a run reads the same
+answers from any permutation of it; so the expectation of a test that does not see the order of
+the final log is the same from both logs. -/
+theorem expect_perm {β : Type*} (f : β → Log Y → ℝ)
+    (hf : ∀ a (l l' : Log Y), l.NodupKeys → l.Perm l' → f a l = f a l') (c : OracleComp Y β) :
+    ∀ l l' : Log Y, l.NodupKeys → l.Perm l' → expect f c l = expect f c l' := by
+  induction c with
+  | pure a => exact fun l l' hl hp => hf a l l' hl hp
+  | queryBind x k ih =>
+    intro l l' hl hp
+    have hd := List.perm_dlookup x hl hp
+    cases h : l.dlookup x with
+    | some y =>
+      rw [expect_queryBind_of_lookup h, expect_queryBind_of_lookup (hd.symm.trans h)]
+      exact ih y l l' hl hp
+    | none =>
+      rw [expect_queryBind_of_fresh h, expect_queryBind_of_fresh (hd.symm.trans h)]
+      congr 1
+      exact Finset.sum_congr rfl fun y _ =>
+        ih y _ _ (nodupKeys_concat y hl h) (hp.append_right _)
+
+/-- A test of the result only does not see the order of the log. -/
+theorem expect_perm_result {β : Type*} (g : β → ℝ) (c : OracleComp Y β) (l l' : Log Y)
+    (hl : l.NodupKeys) (hp : l.Perm l') :
+    expect (fun a _ => g a) c l = expect (fun a _ => g a) c l' :=
+  expect_perm _ (fun _ _ _ _ _ => rfl) c l l' hl hp
+
+/-- The expectation of a distinguisher run after `c`, from the final log of `c`, does not see
+the order of the log either. -/
+theorem expect_perm_nested {β γ : Type*} (g : γ → ℝ) (D : β → OracleComp Y γ)
+    (c : OracleComp Y β) (l l' : Log Y) (hl : l.NodupKeys) (hp : l.Perm l') :
+    expect (fun a P => expect (fun b _ => g b) (D a) P) c l =
+      expect (fun a P => expect (fun b _ => g b) (D a) P) c l' :=
+  expect_perm _ (fun a _ _ hl hp => expect_perm_result g (D a) _ _ hl hp) c l l' hl hp
+
+end Perm
+
 end CertiFri.Oracle

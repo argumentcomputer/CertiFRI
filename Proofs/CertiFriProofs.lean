@@ -543,3 +543,4 @@ import CertiFriProofs.P3.SetupKeyedMulti
 import CertiFriProofs.P3.SetupKeyedPinned
 import CertiFriProofs.P3.SetupKeyedTight
 import CertiFriProofs.P3.SetupKeyedUnpinned
+import CertiFriProofs.Audit128.SetupKeyed

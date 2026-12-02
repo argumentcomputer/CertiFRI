@@ -23,6 +23,8 @@ import CertiFriTest.Stark.FieldBalanceHypotheses
 import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.UnpinnedOneShardExtractHypotheses
 import CertiFriTest.Stark.ConstraintsPlain
+import CertiFriTest.Stark.PinnedPresetHypotheses
+import CertiFriTest.Stark.OneShardPresetHypotheses
 
 /-!
 # Tests

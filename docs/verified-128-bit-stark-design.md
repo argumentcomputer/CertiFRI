@@ -947,7 +947,6 @@ negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
 
 Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
 
-<<<<<<< HEAD
 ## Reading the keyed statement
 
 An independent review of `verifyBytesPinned_soundness_v6_569_keyed_checked`
@@ -1075,7 +1074,7 @@ fixture's claims and messages. All hold: `k₀.wireOk`, `(keyWith k₀ default).
 `pinningOk Goldilocks.order 3 5`, `mainWidthOk`, `balanceKeyOk`,
 `statementOk sys claims messages`, `constraintsPlainOk`, the profile conditions,
 the recomputed root equal to the key's, and acceptance by `verifyBytesPinned`.
-=======
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
@@ -1140,7 +1139,6 @@ every shard bound `S`.
 |---|---|---|
 | `compact400KBBalanced` | 65.7 | 45.7 |
 | `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
->>>>>>> verified128/ep1
 
 ## Milestones
 

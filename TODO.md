@@ -255,6 +255,11 @@ The rest of this section can be proved.
 - [ ] **Ix `stark-key`** must add the same check to its decoder to stay equal
   to `Key.check`.
   The exact change is in the design note, "Downstream: the `stark-key` decoder".
+- [x] **Proof-of-work as a search** (`P3/PowSearch.lean`, unbuilt): `grindList`
+  returns a passing witness whenever a candidate passes; against the oracle no
+  candidate among `W` fresh distinct queries passes with probability at most
+  `(1 - 2^-b)^W`. Remaining: thread `grindList` into the honest prover in place of
+  the `grind` argument.
 - [ ] **Upstream report to Plonky3**: `degree_multiple` gives `IsTransition`
   degree zero and `get_max_constraint_degree_extension` sizes the quotient from
   it; a constraint `IsTransition² · x · y` has no accepted honest proof. Text

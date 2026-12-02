@@ -281,3 +281,5 @@ import CertiFriProofs.Exec.Stark.CompletenessUnpinned
 import CertiFriProofs.P3.VerifyBytesComplete
 import CertiFriProofs.Audit128.CompletenessUnpinned
 import CertiFriProofs.P3.VerifyBytesCompleteChecked
+import CertiFriProofs.P3.HonestRunOracleSampler
+import CertiFriProofs.P3.PowSearch

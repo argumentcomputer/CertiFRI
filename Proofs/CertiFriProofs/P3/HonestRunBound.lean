@@ -38,7 +38,7 @@ namespace CertiFri.P3.HonestRunBound
 
 open CertiFri CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark
   CertiFri.P3.Wire CertiFri.P3.ByteOracle CertiFri.P3.Complete CertiFri.Oracle
-  CertiFri.Oracle.OracleComp Encoding HonestRunOracle OracleSplit HonestRunC
+  CertiFri.Oracle.OracleComp Encoding HonestRunOracle OracleSplit HonestRunC GoldilocksExt3
 
 /-! ## Collisions of the transcript -/
 
@@ -71,7 +71,7 @@ theorem candOf_eq {k : DomainSep.KeyedInput} {b : ByteArray} {y : Digest} (hk : 
     (hy : bl y.toBytes <+: bl b) : candOf k = some y := by
   have h : ∃ (b : ByteArray) (y : Digest), k = tq b ∧ bl y.toBytes <+: bl b := ⟨b, y, hk, hy⟩
   unfold candOf
-  rw [dif_pos h]
+  rw [dite_eq_left_of_eq_true (eq_true h)]
   have hspec := Classical.choose_spec (Classical.choose_spec h)
   have hb : Classical.choose h = b := tq_injective (hspec.1.symm.trans hk)
   have h2 : bl (Classical.choose (Classical.choose_spec h)).toBytes <+: bl b := by
@@ -145,7 +145,6 @@ theorem queryBound_sampleBaseWithC :
     split
     · exact queryBound_pure _ _
     · refine (QueryBound.bind (m := 8 * n) (queryBound_sampleWordC s) fun r => ?_).mono (by omega)
-      beta_reduce
       split
       · exact queryBound_pure _ _
       · exact queryBound_sampleBaseWithC n _
@@ -338,7 +337,7 @@ namespace CertiFri.P3.HonestRunBound
 
 open CertiFri CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark
   CertiFri.P3.Wire CertiFri.P3.ByteOracle CertiFri.P3.Complete CertiFri.Oracle
-  CertiFri.Oracle.OracleComp Encoding HonestRunOracle OracleSplit HonestRunC
+  CertiFri.Oracle.OracleComp Encoding HonestRunOracle OracleSplit HonestRunC GoldilocksExt3
 
 /-! ## Completeness with the failure probability over the transcript oracle -/
 

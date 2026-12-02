@@ -1,5 +1,6 @@
 import CertiFriProofs.Exec.Stark.StateTensorJohnsonLogupZk
 import CertiFriProofs.Exec.Stark.SoundnessBatchZk
+import CertiFriProofs.Exec.Stark.JohnsonMaskedLinkZk
 
 /-!
 # One-shard ideal-model soundness of the hiding verifier with LogUp balance
@@ -19,23 +20,32 @@ The conclusion is a tuple of the shard-wide hiding ball satisfying the constrain
 check (a predicate `Ok` on tuples, chosen with the shard events) whose lookup messages are
 balanced. The residual identity of such a tuple is the property `JEventsZk.ResidualOn` of the
 events; `residualOn_plainZk` is the instance of the events of `System.hidingView`
-(`toModel_residual_of_shardTupleZk`).
+(`toModel_residual_of_shardTupleZk`), `residualOn_maskedZk` that of the events of the masked
+check (`toModel_residual_of_shardTupleZkMasked`). The events of the hiding check,
+`JEventsZk.hidingZk`, are the masked ones on shards with more than one active circuit and those
+of `System.hidingView` on the others, so the final theorem holds for any number of active
+circuits.
 
 ## Main definitions
 
 * `sdoomedTensorMultiJ1LZkU`, `viewOfProofZk`, `JEventsZk.ResidualOn`, `tupleOkPlainZk`,
   `tupleOkIte`, `SingleShardSoundJZk`, `BatchViolatesOrUnbalancedJ1Zk`.
+* `JEventsZk.maskedZk`, `JEventsZk.hidingZk`, `tupleOkMaskedZk`, `tupleOkZk`,
+  `BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk`.
 
 ## Main results
 
 * `prob_not_goodLogTensorMultiSpongeJ1ZkU_le`, `goodOfDoomedZk_sdoomedTensorMultiJ1LZk`,
   `failCongrZk_of_goodOn`, `residualOn_plainZk`, `JEventsZk.ResidualOn.ite`.
-* `verifyBatchTensorMultiArityPrunedSpongeJ1Zk_good`: deterministic one-shard soundness with
-  lookup balance in a good log.
+* `verifyBatchTensorMultiArityPrunedSpongeJ1Zk_good`,
+  `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_of_events`: for any good events with
+  the residual property.
+* `JEventsZk.goodOn_maskedZk`, `JEventsZk.goodOn_hidingZk`, `residualOn_maskedZk`,
+  `residualOn_hidingZk`.
 * `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk`: **the probability that the hiding
   batch verifier accepts a covered one-shard batch whose shard has no tuple of its hiding ball
-  satisfying the constraints with balanced lookup messages is at most
-  `N * εmax + 3 N ^ 2 / (2 |D|)`.**
+  satisfying the constraints of the hiding check with balanced lookup messages is at most
+  `N * εmax + 3 N ^ 2 / (2 |D|)`**, any number of active circuits.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -452,7 +462,7 @@ produces, with probability at most `N * εmax + 3 N ^ 2 / (2 |D|)`
 (`N = Q + B.shards * shardQueriesPrunedSponge sys B twoAdicity`), a covered one-shard hiding
 batch that the verifier accepts and whose shard, with a header satisfying `G`, has no tuple of its
 hiding ball satisfying `Ok` with balanced lookup messages. -/
-theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk [Fintype K] [Fintype D]
+theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_of_events [Fintype K] [Fintype D]
     [Nonempty D] (hheightOk : sys.HeightOk)
     (htwo : sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N)
@@ -502,5 +512,249 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk [Fintype K] [Finty
     hshards1 hN hcast hE hR hgood hf (hunp f) (attempt a) hcomp hacc hcov hviol
 
 end BatchJ1Zk
+
+/-! ## 4. The events of the hiding check for any number of active circuits -/
+
+section HidingEventsZk
+
+variable (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams)
+
+/-- **The shard events of the masked check** (more than one active circuit): `ShardCFailJZkMasked`,
+`ShardAFailJZkMasked`, `ShardZFailJZkMasked` at the commitments, the challenges and the
+accumulators of the view. -/
+def JEventsZk.maskedZk (θ : ℝ) : JEventsZk F EF D K where
+  CF v com := ShardCFailJZkMasked M sys prm θ com v.hdr.active v.hdr.logDegrees
+    v.hdr.stage1Commit v.stage2 v.quot v.β v.γ (M.ext.toModel v.acc0) (v.accs.map M.ext.toModel)
+  AF v com := ShardAFailJZkMasked M sys prm θ com v.hdr.active v.hdr.logDegrees
+    v.hdr.stage1Commit v.stage2 v.quot v.β v.γ (M.ext.toModel v.acc0) (v.accs.map M.ext.toModel)
+    v.α
+  ZF v com := ShardZFailJZkMasked M sys prm θ com v.hdr.active v.hdr.logDegrees
+    v.hdr.stage1Commit v.stage2 v.quot v.β v.γ (M.ext.toModel v.acc0) (v.accs.map M.ext.toModel)
+    v.α v.ζ
+
+/-- **The shard events of the hiding check**: those of the masked check on shards with more than
+one active circuit, those of `System.hidingView` on the others. -/
+def JEventsZk.hidingZk (θ : ℝ) : JEventsZk F EF D K :=
+  JEventsZk.ite (JEventsZk.maskedZk M sys prm θ) (JEventsZk.plainZk M sys prm θ)
+
+/-- **A shard tuple satisfies the masked constraints**: some mask tuple forms with it a pair of the
+shard-wide hiding ball with the mask, and no active circuit fails a masked row constraint with its
+columns and that mask. -/
+def tupleOkMaskedZk (θ : ℝ) (v : ShardView F EF D K) (com : Compiled.Committed K D)
+    (V : ShardTuple sys v.hdr.active w12 K) : Prop :=
+  ∃ u : Fin (maskWidthZk M v.hdr.active) → K[X],
+    InShardBallZkMasked M sys prm com v.hdr.active v.hdr.logDegrees v.hdr.stage1Commit v.stage2
+      v.quot θ w12 V u ∧
+    ∀ i : Fin (activeIndices v.hdr.active).length,
+      ¬ CircCFailMasked M sys.hidingView v.hdr.logDegrees v.β v.γ (M.ext.toModel v.acc0)
+        (v.accs.map M.ext.toModel) (activeIndices v.hdr.active).length (tupleAt u)
+        ((activeIndices v.hdr.active)[i], i.val)
+        (colsOfTuple (sys.circuits.getD (activeIndices v.hdr.active)[i] default).hidingView
+          (qwOf M (sys.circuits.getD (activeIndices v.hdr.active)[i] default).hidingView) (V i))
+
+/-- **A shard tuple satisfies the constraints of the hiding check**: the masked constraints with
+more than one active circuit, those of `System.hidingView` otherwise. -/
+def tupleOkZk (θ : ℝ) (v : ShardView F EF D K) (com : Compiled.Committed K D)
+    (V : ShardTuple sys v.hdr.active w12 K) : Prop :=
+  tupleOkIte sys (tupleOkMaskedZk M sys prm θ) (tupleOkPlainZk M sys) v com V
+
+variable {M sys prm}
+
+omit [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- **The events of the masked check are good on the headers with more than one active circuit**,
+with the `ζ` bound `zetaBoundZkMasked`; the link is `claimsFailJoint_of_shardZFailJZkMasked`. -/
+theorem JEventsZk.goodOn_maskedZk [Fintype K] (hfixed : sys.FixedOk) {θ : ℝ} {L : ℕ}
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) :
+    (JEventsZk.maskedZk M sys prm θ).GoodOn M sys prm
+      (fun h => usesAccMask (activeIndices h.active).length = true) θ L
+      (zetaBoundZkMasked sys) where
+  congrC v v' com com' _ hh h2 hb hg ha0 has h1 h2' h3 := by
+    obtain ⟨hdr, s2, q, a0, as, b, g, α, ζ⟩ := v
+    obtain ⟨hdr', s2', q', a0', as', b', g', α', ζ'⟩ := v'
+    dsimp only at hh h2 hb hg ha0 has h1 h2' h3 ⊢
+    subst hh h2 hb hg ha0 has
+    exact shardCFailJZkMasked_congr h1 h2' h3
+  congrA v v' com com' _ hh h2 hb hg ha0 has hα h1 h2' h3 := by
+    obtain ⟨hdr, s2, q, a0, as, b, g, α, ζ⟩ := v
+    obtain ⟨hdr', s2', q', a0', as', b', g', α', ζ'⟩ := v'
+    dsimp only at hh h2 hb hg ha0 has hα h1 h2' h3 ⊢
+    subst hh h2 hb hg ha0 has hα
+    exact shardAFailJZkMasked_congr h1 h2' h3
+  alpha B v com _ hh htwo hCF :=
+    fractionLE_shardAlphaFailJZkMasked hθ0 hθ1 hgap hL htwo hh.active.le hCF
+  zeta B v com _ hh htwo hAF :=
+    fractionLE_shardZetaFailJZkMasked hθ0 hθ1 hgap hL htwo hh.active.le hh.logDegree_le
+      hh.logDegrees hAF
+  link v hs values com hu hcheck hZF hoff := by
+    obtain ⟨proof, hact, hst1, hst2, hq, haccs, hlog, hshape, hvals, hcons, hzeta⟩ := hcheck
+    have hrep : ∀ x : K, M.ext.toModel (rep M x) = x := fun x => Function.surjInv_eq M.surj x
+    have heq : hidingShape sys M.extData.d prm proof.active proof.logDegrees =
+        v.shapeZk M sys prm := by
+      unfold ShardView.shapeZk; rw [hact, hlog]
+    have hzeta' : zetaOk proof (rep M v.ζ) = true := by
+      simp only [zetaOkZk, Bool.and_eq_true] at hzeta
+      exact hzeta.1
+    have hZF' : ShardZFailJZkMasked M sys prm θ com proof.active proof.logDegrees
+        proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel (rep M v.β))
+        (M.ext.toModel (rep M v.γ)) (M.ext.toModel v.acc0)
+        (proof.intermediateAccumulators.map M.ext.toModel) (M.ext.toModel (rep M v.α))
+        (M.ext.toModel (rep M v.ζ)) := by
+      rw [hact, hlog, hst1, hst2, hq, haccs]; simp only [hrep]; exact hZF
+    have hoff' : OffCosetsZk M sys prm proof.active proof.logDegrees
+        (M.ext.toModel (rep M v.ζ)) := by
+      rw [hact, hlog, hrep]; exact hoff
+    have key : ∀ (shape : ClaimShape)
+        (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F)),
+        shape = v.shapeZk M sys prm →
+        ClaimsFailJoint
+          (modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri _ htwo)).ldt
+          (modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri _ htwo)).shift θ
+          ((modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri _ htwo)).claims
+            (view M.toFieldModel sys.fri shape
+              (firstMessage (v.commitments sys) (shapePointsZk (F := F) shape (rep M v.ζ))
+                values))
+            com) →
+        ClaimsFailJoint
+          (modelParams M.toFieldModel sys.fri (v.shapeZk M sys prm)
+            (M.wellFormed sys.fri _ hs.two)).ldt
+          (modelParams M.toFieldModel sys.fri (v.shapeZk M sys prm)
+            (M.wellFormed sys.fri _ hs.two)).shift θ
+          ((modelParams M.toFieldModel sys.fri (v.shapeZk M sys prm)
+            (M.wellFormed sys.fri _ hs.two)).claims
+            (view M.toFieldModel sys.fri (v.shapeZk M sys prm)
+              (firstMessage (v.commitments sys)
+                (shapePointsZk (F := F) (v.shapeZk M sys prm) (rep M v.ζ)) values))
+            com) := by
+      intro shape htwo h; subst h; exact id
+    have hcf := claimsFailJoint_of_shardZFailJZkMasked (com := com) hfixed proof hshape
+      (rep M v.β) (rep M v.γ) v.acc0 (rep M v.α) (rep M v.ζ) (by rw [hact]; exact hu) hcons
+      hzeta' (by rw [heq]; exact hs.two) (by rw [heq]; exact hs.final) hθρ hoff' hZF'
+    have hcom : (openingClaimsZk sys proof (rep M v.ζ)).map (·.commitment) =
+        v.commitments sys := by
+      unfold openingClaimsZk ShardView.commitments
+      rw [hst1, hst2, hq]
+      cases sys.preprocessedCommit <;> simp
+    rw [hcom, claimPoints_openingClaimsZk prm sys proof hshape, ← M.degree_eq, hvals] at hcf
+    exact key _ (by rw [heq]; exact hs.two) heq hcf
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **The events of the hiding check are good on every header**, with the `ζ` bound
+`zetaBoundZkMasked`. -/
+theorem JEventsZk.goodOn_hidingZk [Fintype K] (hfixed : sys.FixedOk) {θ : ℝ} {L : ℕ}
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2)
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) :
+    (JEventsZk.hidingZk M sys prm θ).GoodOn M sys prm (fun _ => True) θ L
+      (zetaBoundZkMasked sys) :=
+  JEventsZk.GoodOn.ite (JEventsZk.goodOn_maskedZk hfixed hθ0 hθ1 hgap hL hθρ)
+    ((JEventsZk.goodOn_plainZk hfixed hθ0 hθ1 hgap hL hθρ).mono_zb
+      (zetaBoundZk_le_zetaBoundZkMasked sys))
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **The residual property of the events of the masked check**, with `tupleOkMaskedZk`
+(`toModel_residual_of_shardTupleZkMasked`: the masks telescope). -/
+theorem residualOn_maskedZk (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := F)) (G : ShardHeader F D → Prop)
+    (θ : ℝ) :
+    (JEventsZk.maskedZk M sys prm θ).ResidualOn M sys prm (tupleOkMaskedZk M sys prm θ) G θ := by
+  rintro ⟨act, st1, logs, claims⟩ IP CP proof β γ com _ hshape hact hst1 hlog hclaims hCF
+  dsimp only at hact hst1 hlog hclaims
+  subst hact hst1 hlog
+  have hCF' : ¬ ShardCFailJZkMasked M sys prm θ com proof.active proof.logDegrees
+      proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel β)
+      (M.ext.toModel γ) (M.ext.toModel (claimsAccumulator β γ claims).2)
+      (proof.intermediateAccumulators.map M.ext.toModel) := hCF
+  unfold ShardCFailJZkMasked at hCF'
+  push Not at hCF'
+  obtain ⟨V, u, hV, hok⟩ := hCF'
+  refine ⟨V, inShardBallZk_of_masked hV, ⟨u, hV, hok⟩, fun hne => ?_⟩
+  exact toModel_residual_of_shardTupleZkMasked (prm := prm)
+    (hdr := ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) hplain h2 hshape rfl rfl
+    htwo hclaims V u hok hne
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **The residual property of the events of the hiding check**, with `tupleOkZk`, on every
+header. -/
+theorem residualOn_hidingZk (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := F)) (θ : ℝ) :
+    (JEventsZk.hidingZk M sys prm θ).ResidualOn M sys prm (tupleOkZk M sys prm θ)
+      (fun _ => True) θ :=
+  JEventsZk.ResidualOn.ite (residualOn_maskedZk hplain h2 htwo _ θ)
+    (residualOn_plainZk hplain h2 htwo _ θ)
+
+end HidingEventsZk
+
+/-! ## 5. One-shard soundness of the hiding verifier with lookup balance -/
+
+section HidingJ1Zk
+
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+  (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds)
+
+/-- **The one-shard hiding batch violates its constraints or its lookups are unbalanced**: its
+shard has no tuple of its hiding ball, read through `unsaltCom (spongeCommittedRow l)` at the
+lookup challenges of the batch, satisfying the constraints of the hiding check (`tupleOkZk`: the
+masked check with more than one active circuit) with balanced lookup messages. -/
+def BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
+    (l : Log (STAnsSponge F EF D K fslots slots width))
+    (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPrunedZk F EF D S) :
+    Prop :=
+  BatchViolatesOrUnbalancedJ1Zk s₀ M sys prm θ (tupleOkZk M sys prm θ) (fun _ => True) l f a
+
+/-- **One-shard (`B.shards = 1`) ideal-model soundness of the hiding batch verifier with LogUp
+balance**, any number of circuits and of active circuits, beyond the unique-decoding radius
+(`2 ^ (-lb) < θ ^ 2`), under any bound `εpcs` on the round errors of the joint opening protocol
+at the hiding shapes and given the unpruning of accepted hiding checks (`UnpruneZk`): an adversary
+making `Q` oracle queries produces, with probability at most `N * εmax + 3 N ^ 2 / (2 |D|)`
+(`N = Q + B.shards * shardQueriesPrunedSponge sys B twoAdicity`), a covered one-shard hiding batch
+that the verifier accepts and whose shard has no tuple of its hiding ball satisfying the
+constraints of the hiding check with balanced lookup messages. The round errors are
+`roundErrJ1Zk` with the `ζ` bound `zetaBoundZkMasked`. -/
+theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk [Fintype K] [Fintype D]
+    [Nonempty D] (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (htwo : sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
+    (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N)
+    (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedZk M sys prm v),
+      RbrSound ((hs.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shapeZk M sys prm)))
+          (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
+            (starkTensorCoordMultiZk M sys prm hs hcap) θ (hs.paramsMulti hcap).queries))
+        fun _ => εpcs)
+    (hε : ∀ i, roundErrJ1Zk M sys B L (zetaBoundZkMasked sys) εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hunp : ∀ f : ∀ x, STAnsSponge F EF D K fslots slots width x, UnpruneZk s₀ M sys prm ι hcap f)
+    {A : Type} {adv : OracleComp (STAnsSponge F EF D K fslots slots width) A} {Q : ℕ}
+    (hadv : adv.QueryBound Q) (attempt : A → BAttemptPrunedZk F EF D S) :
+    prob (fun out l => ∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
+        (∀ x y, l.dlookup x = some y → f x = y) ∧
+          batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
+          BatchCoveredZk B (attempt out.1) ∧
+          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+      (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
+          εmax +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B
+          (TwoAdicOps.twoAdicity (F := F)) : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
+    hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
+  exact soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_of_events s₀ M sys prm ι hcap θ B
+    hheightOk htwo hshards1 hN hcast (JEventsZk.goodOn_hidingZk hfixed hθ0 hθ1 hgap hL hθρ)
+    (residualOn_hidingZk hplain h2 (by omega) θ) hθ0 hθ1 hgap hL hεpcs hfslots hslots hcommit
+    hquery hwidth hpcs hε h0 hunp hadv attempt
+
+end HidingJ1Zk
 
 end CertiFri.Exec.Stark

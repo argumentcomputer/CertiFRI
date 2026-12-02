@@ -180,7 +180,7 @@
 
 use crate::config::{
     Com, Domain, EvaluationsOnDomain, PackedChallenge, PackedVal, PcsData, PcsProof, ProofConfig,
-    Val,
+    RetainedStage1Tree, Val,
 };
 use crate::eval::VarValues;
 use crate::lookup::{LookupValues, try_claims_accumulator};
@@ -291,6 +291,16 @@ pub(crate) struct AfterChallenges<EF> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PinMismatch {
     pub(crate) circuit: usize,
+}
+
+/// Whether opt-in per-phase prover timing logs are enabled via
+/// `MULTI_STARK_PHASE_TIMERS` or `MULTI_STARK_CUDA_MEMORY_LOG`.
+fn phase_timers_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("MULTI_STARK_PHASE_TIMERS").is_some()
+            || std::env::var_os("MULTI_STARK_CUDA_MEMORY_LOG").is_some()
+    })
 }
 
 /// Observes length-prefixed claims: the claim count, then each claim's
@@ -605,7 +615,40 @@ where
         &self,
         witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
     ) -> Stage1<SC> {
-        let witness = witness.into();
+        self.prove_stage_1_inner(witness.into(), false, None)
+    }
+
+    /// Commits stage-1 traces in Round 1 when the resulting [`Stage1`] will
+    /// only be used for its header (and optional compact Merkle tree
+    /// extraction) before being dropped, so 1× device traces need not be
+    /// retained for stage 2.
+    #[tracing::instrument(level = "info", skip_all, name = "stark/stage1_commit_header_only")]
+    pub(crate) fn prove_stage_1_header_only(
+        &self,
+        witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
+    ) -> Stage1<SC> {
+        self.prove_stage_1_inner(witness.into(), true, None)
+    }
+
+    /// Recommits stage-1 traces in Round 2 while attempting to reuse a compact
+    /// Merkle tree extracted in Round 1, falling back transparently to full
+    /// Merkle hashing whenever shapes or values disagree.
+    #[tracing::instrument(level = "info", skip_all, name = "stark/stage1_commit_reused_tree")]
+    pub(crate) fn prove_stage_1_with_retained_tree(
+        &self,
+        witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
+        retained_tree: Option<RetainedStage1Tree>,
+    ) -> Stage1<SC> {
+        self.prove_stage_1_inner(witness.into(), false, retained_tree)
+    }
+
+    fn prove_stage_1_inner(
+        &self,
+        witness: crate::witness::PreparedWitness<Val<SC>>,
+        header_only: bool,
+        retained_tree: Option<RetainedStage1Tree>,
+    ) -> Stage1<SC> {
+        let timer = phase_timers_enabled().then(std::time::Instant::now);
         let pcs = self.config.pcs();
 
         // Sparse activation: a circuit whose stage-1 trace is empty is
@@ -669,13 +712,40 @@ where
                 }
                 let trace_domain = pcs.natural_domain_for_degree(degree);
                 log_degrees.push(log_degree);
-                let retain_1x = !lookup.is_materialized() && self.circuits[ci].num_lookups > 0;
+                let retain_1x =
+                    !header_only && !lookup.is_materialized() && self.circuits[ci].num_lookups > 0;
                 (trace_domain, trace, retain_1x)
             });
-        let (stage_1_trace_commit, stage_1_trace_data) = self
-            .config
-            .commit_main_streaming(&mut evaluations)
-            .expect("cannot prove with every circuit deactivated (all traces empty)");
+        let ((stage_1_trace_commit, stage_1_trace_data), reused_tree) = if let Some(tree) =
+            retained_tree
+        {
+            let collected: Vec<_> = evaluations.collect();
+            match self.config.commit_main_with_retained_tree(collected, tree) {
+                Ok(committed) => (committed, true),
+                Err(fallback_evals) => (
+                    self.config
+                        .commit_main_streaming(&mut fallback_evals.into_iter())
+                        .expect("cannot prove with every circuit deactivated (all traces empty)"),
+                    false,
+                ),
+            }
+        } else {
+            (
+                self.config
+                    .commit_main_streaming(&mut evaluations)
+                    .expect("cannot prove with every circuit deactivated (all traces empty)"),
+                false,
+            )
+        };
+        if let Some(started) = timer {
+            eprintln!(
+                "[multi-stark/phase] stage1_commit: {:.3}s active={} header_only={} reused_tree={}",
+                started.elapsed().as_secs_f64(),
+                active_indices.len(),
+                usize::from(header_only),
+                usize::from(reused_tree),
+            );
+        }
 
         Stage1 {
             active,
@@ -854,6 +924,8 @@ where
 
         // Cost: "Lookup trace construction" — fingerprint (Horner), batch
         // inversion, and accumulator update. Total: Σ n_i·L_i extension field ops.
+        let timers = phase_timers_enabled();
+        let s2_started = timers.then(std::time::Instant::now);
         let _g = tracing::info_span!("stark/lookup_construction").entered();
         let group_sizes: Vec<usize> = active_indices
             .iter()
@@ -975,11 +1047,13 @@ where
 
         // Constraint challenge.
         let constraint_challenge: SC::Challenge = challenger.sample_challenge();
+        let s2_s = s2_started.map_or(0.0, |t| t.elapsed().as_secs_f64());
 
         // Cost: "Quotient computation and commit" — constraint evaluation on
         // the quotient domain (Σ n_i·q_i·eval_cost(k_i)), the forward DFT of
         // the flattened quotient (Σ D·q_i·n_i·log₂(q_i·n_i)), then LDE +
         // Merkle of the sub-polynomials (Σ q_i·D·B·n_i·log₂(B·n_i)).
+        let quotient_started = timers.then(std::time::Instant::now);
         let _g = tracing::info_span!("stark/quotient").entered();
         debug_assert_eq!(intermediate_accumulators.len(), active_indices.len());
         debug_assert_eq!(log_degrees.len(), active_indices.len());
@@ -1114,6 +1188,7 @@ where
         };
         challenger.observe_commitment(quotient_commit.clone());
         drop(_g);
+        let quotient_s = quotient_started.map_or(0.0, |t| t.elapsed().as_secs_f64());
 
         let commitments = Commitments {
             stage_1_trace: stage_1_trace_commit,
@@ -1123,6 +1198,7 @@ where
 
         // Cost: "FRI opening" — barycentric interpolation (Σ n_i·B·W_i),
         // FRI folding (≈ H), and FRI queries (Q·R·log₂ H hash ops).
+        let fri_started = timers.then(std::time::Instant::now);
         let _g = tracing::info_span!("stark/fri_open").entered();
         let zeta: SC::Challenge = challenger.sample_challenge();
         let mut round0_openings = vec![];
@@ -1231,6 +1307,15 @@ where
         let (opened_values, opening_proof) =
             self.config.open_with_known(rounds, &known, &mut challenger);
         drop(_g);
+        if let Some(started) = fri_started {
+            let fri_s = started.elapsed().as_secs_f64();
+            let total_s =
+                s2_started.map_or(s2_s + quotient_s + fri_s, |t| t.elapsed().as_secs_f64());
+            eprintln!(
+                "[multi-stark/phase] shard: active={} s2={s2_s:.3}s quotient={quotient_s:.3}s fri={fri_s:.3}s total={total_s:.3}s",
+                num_active,
+            );
+        }
         let mut opened_values_iter = opened_values.into_iter();
         let mut stage_1_opened_values = opened_values_iter.next().unwrap();
         let stage_2_opened_values = opened_values_iter.next().unwrap();

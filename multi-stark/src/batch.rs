@@ -107,7 +107,7 @@
 //! solve the two coordinates of any target imbalance). Applications must fix
 //! the admissible message set from data the verifier trusts or checks.
 
-use crate::config::{Com, PcsError, StarkGenericConfig, Val};
+use crate::config::{Com, PcsError, RetainedStage1Tree, StarkGenericConfig, Val};
 use crate::lookup::{try_claims_accumulator, try_messages_accumulator};
 use crate::pinning::{BatchPins, ShardPins, StagePin};
 use crate::prover::{AfterChallenges, Proof, Stage1, observe_claims, sample_lookup_challenges};
@@ -271,6 +271,7 @@ pub struct BatchBarrier<SC: StarkGenericConfig> {
     claims: Vec<Vec<Vec<Val<SC>>>>,
     headers: Vec<ShardHeader<SC>>,
     retained: Vec<Option<Stage1<SC>>>,
+    retained_trees: Vec<Option<RetainedStage1Tree>>,
 }
 
 impl<SC: StarkGenericConfig> BatchBarrier<SC> {
@@ -1310,17 +1311,30 @@ where
             claims: Vec::new(),
             headers: Vec::new(),
             retained: Vec::new(),
+            retained_trees: Vec::new(),
         };
         let Ok(()) = consume_ahead(round_one.into_iter(), |shard, (claims, witness)| {
             let _g = tracing::info_span!("stark/batch_round_1", shard).entered();
-            let stage_1 = self.prove_stage_1(witness);
+            let stage_1 = match retention {
+                Retention::Retain => self.prove_stage_1(witness),
+                Retention::Regenerate => self.prove_stage_1_header_only(witness),
+            };
             barrier
                 .headers
                 .push(stage_1.header(&claim_slices::<SC>(&claims)));
-            barrier.retained.push(match retention {
-                Retention::Retain => Some(stage_1),
-                Retention::Regenerate => None,
-            });
+            match retention {
+                Retention::Retain => {
+                    barrier.retained.push(Some(stage_1));
+                    barrier.retained_trees.push(None);
+                }
+                Retention::Regenerate => {
+                    let tree = self
+                        .config
+                        .extract_stage_1_tree(&stage_1.stage_1_trace_data);
+                    barrier.retained.push(None);
+                    barrier.retained_trees.push(tree);
+                }
+            }
             barrier.claims.push(claims);
             Ok::<(), core::convert::Infallible>(())
         });
@@ -1368,6 +1382,7 @@ where
             claims,
             headers,
             retained,
+            retained_trees,
         } = barrier;
         assert!(!claims.is_empty(), "cannot prove an empty batch");
         let preamble = BatchPreamble { headers, messages };
@@ -1377,15 +1392,19 @@ where
         let mut proofs = Vec::with_capacity(claims.len());
         let rebuilt: Vec<bool> = retained.iter().map(Option::is_none).collect();
         let mut retained = retained.into_iter();
+        let mut retained_trees = retained_trees.into_iter();
         let items = (0..claims.len()).map(|shard| rebuilt[shard].then(|| witness(shard)));
         consume_ahead(items, |shard, witness| {
             let _g = tracing::info_span!("stark/batch_round_2", shard).entered();
             let retained = retained.next().expect("one retained slot per shard");
+            let retained_tree = retained_trees
+                .next()
+                .expect("one retained tree slot per shard");
             let claims = claim_slices::<SC>(&claims[shard]);
             let stage_1 = match (witness, retained) {
                 (None, Some(stage_1)) => stage_1,
                 (Some(witness), None) => {
-                    let stage_1 = self.prove_stage_1(witness);
+                    let stage_1 = self.prove_stage_1_with_retained_tree(witness, retained_tree);
                     if !header_matches(&preamble, shard, &stage_1.header(&claims)) {
                         return Err(ProveError::HeaderMismatch { shard });
                     }
@@ -2705,6 +2724,101 @@ mod tests {
                 assert_eq!(batch.to_bytes().unwrap(), expected.to_bytes().unwrap());
             }
             std::fs::remove_dir_all(&dir).ok();
+        }
+
+        #[cfg(feature = "cuda")]
+        #[test]
+        #[ignore = "requires a CUDA GPU; verifies truncated stage-1 Merkle retention in multi-shard batches"]
+        fn cuda_regenerate_with_truncated_tree_matches_retain_and_detects_tampering() {
+            // Build enough rows (> 2^18 LDE cells per shard) so CUDA commits the
+            // stage-1 Merkle tree on GPU and Round 2 reuses the truncated tree.
+            let num_calls = 32_768usize;
+            let add_calls = AddCalls {
+                calls: (0..num_calls)
+                    .map(|i| {
+                        let a = u32::try_from((i * 17 + 3) & 0xFFFF).unwrap();
+                        let b = u32::try_from((i * 31 + 5) & 0xFFFF).unwrap();
+                        (a, b)
+                    })
+                    .collect(),
+            };
+            let (system, key) = byte_system(v6(false));
+            let full = add_calls.witness(&system);
+            let byte_table = full.traces[0].clone();
+            let add = &full.traces[1];
+            let half = add.height() / 2;
+            let claims_all: Vec<Vec<Val>> = add_calls
+                .calls
+                .iter()
+                .map(|&(a, b)| {
+                    vec![
+                        Val::from_u32(1),
+                        Val::from_u32(a),
+                        Val::from_u32(b),
+                        Val::from_u32(a.wrapping_add(b)),
+                    ]
+                })
+                .collect();
+            let shard_claims = vec![claims_all[..half].to_vec(), claims_all[half..].to_vec()];
+            let make_witness = |shard: usize| {
+                if shard == 0 {
+                    SystemWitness::from_stage_1(
+                        vec![byte_table.clone(), rows(add, 0..half)],
+                        &system,
+                    )
+                } else {
+                    SystemWitness::from_stage_1(
+                        vec![
+                            RowMajorMatrix::new(vec![], 1),
+                            rows(add, half..add.height()),
+                        ],
+                        &system,
+                    )
+                }
+            };
+
+            let retained = system
+                .prove_batch_with(&key, &shard_claims, vec![], Retention::Retain, make_witness)
+                .unwrap();
+            let regenerated = system
+                .prove_batch_with(
+                    &key,
+                    &shard_claims,
+                    vec![],
+                    Retention::Regenerate,
+                    make_witness,
+                )
+                .unwrap();
+            system.verify_batch(&retained).unwrap();
+            system.verify_batch(&regenerated).unwrap();
+            assert_eq!(
+                regenerated.to_bytes().unwrap(),
+                retained.to_bytes().unwrap(),
+                "Regenerate with truncated stage-1 tree must be bit-identical to Retain"
+            );
+
+            // Mutate 1 cell of shard 0 in Round 2 (in the shorter injected byte
+            // table matrix) and confirm the spot-check catches it as HeaderMismatch.
+            let mut round2_calls = [0usize; 2];
+            let tampered = system.prove_batch_with(
+                &key,
+                &shard_claims,
+                vec![],
+                Retention::Regenerate,
+                |shard| {
+                    let count = round2_calls[shard];
+                    round2_calls[shard] += 1;
+                    let mut w = make_witness(shard);
+                    if shard == 0 && count == 1 {
+                        w.traces[0].values[0] += Val::ONE;
+                    }
+                    w
+                },
+            );
+            assert_eq!(
+                tampered.err(),
+                Some(ProveError::HeaderMismatch { shard: 0 })
+            );
         }
     }
 }

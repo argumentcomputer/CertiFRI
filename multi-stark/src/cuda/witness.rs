@@ -5,12 +5,12 @@ use std::sync::{OnceLock, atomic::AtomicBool};
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
 use p3_field::{ExtensionField, Field, PrimeField64, coset::TwoAdicMultiplicativeCoset};
-use p3_matrix::{Dimensions, Matrix, dense::RowMajorMatrix};
+use p3_matrix::{Dimensions, dense::RowMajorMatrix};
 use p3_symmetric::MerkleCap;
 
 use super::mmcs::{CudaMmcs, CudaMmcsData};
 use super::pcs::CudaTwoAdicFriPcs;
-use super::{CudaDft, CudaLde, CudaMixedMerkleTree, device_memory_info};
+use super::{CudaDft, CudaLde, CudaMixedMerkleTree, TruncatedMerkleTree, device_memory_info};
 use crate::types::Val;
 use crate::witness::TraceSource;
 
@@ -59,9 +59,103 @@ where
         + CanObserve<MerkleCap<Val, [u8; 32]>>
         + GrindingChallenger<Witness = Val>,
 {
-    if evaluations
-        .iter()
-        .all(|(_, m)| matches!(m, TraceSource::Host(_)))
+    commit_inner::<EF, Ch>(pcs, evaluations, keep_traces, None, None)
+}
+
+/// Commits stage-1 traces while honoring per-matrix `retain_1x` hints so
+/// circuits without lookups (or Round-1 header-only commits) drop their 1×
+/// device traces immediately after LDE construction.
+pub(crate) fn commit_streaming<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    retain_1x: &[bool],
+) -> (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>)
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    assert_eq!(evaluations.len(), retain_1x.len());
+    commit_inner::<EF, Ch>(pcs, evaluations, None, Some(retain_1x), None)
+}
+
+type WitnessEval = (TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>);
+type WitnessCommit = (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>);
+
+/// Commits stage-1 traces in Round 2 by reusing a compact host
+/// [`TruncatedMerkleTree`] extracted in Round 1, skipping full GPU Merkle
+/// hashing and allocation after a fast all-height consistency spot-check.
+///
+/// Returns `Err(evaluations)` before doing GPU work if shapes or CUDA LDE
+/// eligibility do not match the retained tree, allowing the caller to fall
+/// back cleanly to [`commit_streaming`]. If the spot-check detects modified
+/// trace values for matching shapes, builds the real Merkle tree over the
+/// already-computed LDEs so the caller observes the exact commitment mismatch.
+pub(crate) fn commit_with_retained_tree<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<WitnessEval>,
+    retain_1x: &[bool],
+    retained_tree: TruncatedMerkleTree,
+) -> Result<WitnessCommit, Vec<WitnessEval>>
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    assert_eq!(evaluations.len(), retain_1x.len());
+    let blowup = pcs.fri.log_blowup;
+    let blowup_u32 = u32::try_from(blowup).expect("LDE blowup exceeds u32");
+    if retained_tree.domain_v6() != pcs.mmcs.is_domain_v6()
+        || retained_tree.drop_levels()
+            > retained_tree.levels().saturating_sub(pcs.mmcs.cap_height())
+        || evaluations.len() != retained_tree.dimensions().len()
+    {
+        return Err(evaluations);
+    }
+    let shape_and_cuda_ok =
+        evaluations
+            .iter()
+            .zip(retained_tree.dimensions())
+            .all(|((_, source), expected)| {
+                let Some(height) = source.height().checked_shl(blowup_u32) else {
+                    return false;
+                };
+                source.width() == expected.width
+                    && height == expected.height
+                    && CudaDft::supports_cuda_coset_lde(source.height(), source.width(), blowup)
+            });
+    if !shape_and_cuda_ok {
+        return Err(evaluations);
+    }
+    Ok(commit_inner::<EF, Ch>(
+        pcs,
+        evaluations,
+        None,
+        Some(retain_1x),
+        Some(retained_tree),
+    ))
+}
+
+fn commit_inner<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    keep_traces: Option<bool>,
+    retain_1x: Option<&[bool]>,
+    retained_tree: Option<TruncatedMerkleTree>,
+) -> (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>)
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    if retained_tree.is_none()
+        && retain_1x.is_none_or(|flags| flags.iter().all(|&keep| keep))
+        && evaluations
+            .iter()
+            .all(|(_, m)| matches!(m, TraceSource::Host(_)))
     {
         tracing::debug!(
             device = pcs.dft.device_id(),
@@ -79,6 +173,8 @@ where
     let device = pcs.dft.device_id();
     tracing::debug!(device, path = "prepared", "main commitment path");
     let blowup = pcs.fri.log_blowup;
+    let retain_flags: Vec<bool> =
+        retain_1x.map_or_else(|| vec![true; evaluations.len()], <[bool]>::to_vec);
     let dimensions: Vec<_> = evaluations
         .iter()
         .map(|(_, m)| Dimensions {
@@ -97,7 +193,12 @@ where
         );
     }
     let max_height = dimensions.iter().map(|d| d.height).max().unwrap();
-    let (initial_free, total) = device_memory_info(device);
+    let merkle_bytes = if retained_tree.is_some() {
+        0
+    } else {
+        max_height.saturating_mul(96)
+    };
+    let (initial_free, _) = device_memory_info(device);
     let minimum_free = super::minimum_free_bytes();
     let reserve = minimum_free.saturating_add(128 << 20);
     let source_bytes = evaluations
@@ -105,6 +206,24 @@ where
         .map(|(_, m)| m.height().saturating_mul(m.width()))
         .sum::<usize>()
         .saturating_mul(size_of::<Val>());
+    let retained_source_bytes = evaluations
+        .iter()
+        .zip(&retain_flags)
+        .filter(|(_, keep)| **keep)
+        .map(|((_, m), _)| m.height().saturating_mul(m.width()))
+        .sum::<usize>()
+        .saturating_mul(size_of::<Val>());
+    let max_unretained_source_bytes = evaluations
+        .iter()
+        .zip(&retain_flags)
+        .filter(|(_, keep)| !**keep)
+        .map(|((_, m), _)| m.height().saturating_mul(m.width()))
+        .max()
+        .unwrap_or(0)
+        .saturating_mul(size_of::<Val>());
+    let peak_source_bytes = retained_source_bytes
+        .saturating_add(max_unretained_source_bytes)
+        .min(source_bytes);
     let lde_bytes = source_bytes
         .checked_shl(blowup.try_into().expect("LDE blowup exceeds u32"))
         .unwrap_or(usize::MAX);
@@ -128,13 +247,15 @@ where
         .map(|(_, source)| state_restore_bytes(source))
         .max()
         .unwrap_or(0);
-    // Every trace and LDE stays resident through the tree build, as on the
-    // all-host path when its batch fits beside the minimum free headroom.
-    let resident_footprint = source_bytes
+    // Every retained trace and LDE stays resident through the tree build, as
+    // on the all-host path when its batch fits beside the minimum free
+    // headroom. Unretained traces (`!retain_1x`, e.g. header-only Round 1 or
+    // zero-lookup circuits) drop per shape group right after LDE construction.
+    let resident_footprint = peak_source_bytes
         .saturating_add(lde_bytes)
         .saturating_add(max_workspace)
         .saturating_add(restore)
-        .saturating_add(max_height.saturating_mul(96))
+        .saturating_add(merkle_bytes)
         .saturating_add(reserve);
     let keep_traces = keep_traces.unwrap_or(resident_footprint <= initial_free);
     let Constructed {
@@ -142,20 +263,111 @@ where
         mut host,
         retained,
     } = if keep_traces {
+        let batch_temp_budget = initial_free
+            .saturating_sub(peak_source_bytes)
+            .saturating_sub(lde_bytes)
+            .saturating_sub(restore)
+            .saturating_sub(merkle_bytes)
+            .saturating_sub(reserve);
         let wave_size = initial_free
-            .saturating_sub(source_bytes)
+            .saturating_sub(peak_source_bytes)
             .saturating_sub(lde_bytes)
             .saturating_sub(restore)
             .saturating_sub(reserve)
             .checked_div(max_workspace.max(1))
             .unwrap_or(1)
             .clamp(1, super::MAX_CONCURRENT_LDES);
-        construct_resident(pcs, evaluations, source_bytes, total, wave_size)
+        construct_resident(
+            pcs,
+            evaluations,
+            &retain_flags,
+            source_bytes,
+            merkle_bytes,
+            wave_size,
+            batch_temp_budget,
+        )
     } else {
         construct_bounded(pcs, evaluations, reserve)
     };
+
+    if let Some(truncated) = retained_tree {
+        let count = dimensions.len();
+        let active: Vec<AtomicBool> = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
+        let committed: Vec<OnceLock<RowMajorMatrix<Val>>> = host
+            .into_iter()
+            .map(|h| {
+                let cell = OnceLock::new();
+                if let Some(h) = h {
+                    cell.set(h).unwrap();
+                }
+                cell
+            })
+            .collect();
+        let spilled_matrices: Vec<OnceLock<crate::p3_adapter::spill::SpilledMatrix>> =
+            (0..count).map(|_| OnceLock::new()).collect();
+        let deferred_matrices = (0..count).map(|_| None).collect::<Vec<_>>();
+        let spot_ok = truncated.verify_spot_check(|height, rows| {
+            super::mmcs::hybrid_hash_height_rows(
+                &resident,
+                &active,
+                &committed,
+                &spilled_matrices,
+                &deferred_matrices,
+                &dimensions,
+                pcs.mmcs.leaf_domain(),
+                height,
+                rows,
+            )
+        });
+        if spot_ok {
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] stage1 reused retained truncated Merkle tree: rows={} drop_levels={}",
+                    truncated.row_count(),
+                    truncated.drop_levels(),
+                );
+            }
+            let commitment = truncated.cap(pcs.mmcs.cap_height());
+            return (
+                commitment,
+                CudaMmcsData::Hybrid {
+                    resident,
+                    resident_active: active,
+                    materialize: Box::new(CudaLde::to_row_major_matrix),
+                    materialize_spilled: Box::new(
+                        crate::p3_adapter::spill::SpilledMatrix::read_all,
+                    ),
+                    committed_matrices: committed,
+                    spilled_matrices,
+                    deferred_matrices,
+                    dimensions,
+                    retained_traces: retained,
+                    spilled_traces: std::sync::Mutex::new(Vec::new()),
+                    tree: super::mmcs::HybridMerkleTree::Truncated(truncated),
+                },
+            );
+        }
+        // Spot-check failed (Round-2 witness disagreed with Round 1): recover
+        // host matrices and fall through to build the real Merkle tree over
+        // the already-computed LDEs so `batch_round_two` reports HeaderMismatch.
+        host = committed.into_iter().map(OnceLock::into_inner).collect();
+    }
+
     let _merkle_span = tracing::info_span!("stark/commit_merkle").entered();
     let needed = max_height.saturating_mul(96).saturating_add(reserve);
+    // Tier-1 before spilling any LDE: free any remaining 1× device traces first.
+    if device_memory_info(device).0 < needed {
+        for lde in resident.iter().flatten() {
+            if device_memory_info(device).0 >= needed {
+                break;
+            }
+            if lde.has_device_trace() {
+                // SAFETY: all LDE construction is synchronous and complete;
+                // each matrix keeps its host copy or generator fallback.
+                unsafe { lde.release_trace() };
+            }
+        }
+    }
     for index in 0..resident.len() {
         if device_memory_info(device).0 >= needed {
             break;
@@ -279,17 +491,33 @@ fn lde_of<EF: ExtensionField<Val>>(
     }
 }
 
-/// Builds every LDE in concurrent waves and keeps each device trace for the
-/// lookup pass, releasing traces only where the all-host path would: when
-/// this commitment is large enough to crowd later stages, or free memory
-/// falls below the minimum headroom.
+/// Builds every LDE in concurrent shape-grouped waves and keeps each device
+/// trace requested by `retain_1x` for the lookup pass, releasing 1× traces
+/// immediately when `!retain_1x[i]` and otherwise only when free memory falls
+/// below `minimum_free + merkle_bytes` (rather than blindly spilling large
+/// traces when VRAM headroom is abundant).
 fn construct_resident<EF: ExtensionField<Val>>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
     evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    retain_1x: &[bool],
     source_bytes: usize,
-    total_bytes: usize,
+    merkle_bytes: usize,
     wave_size: usize,
+    batch_temp_budget: usize,
 ) -> Constructed {
+    enum ShapeGroup {
+        Host { shift: Val, indices: Vec<usize> },
+        Generated { shift: Val, indices: Vec<usize> },
+    }
+
+    impl ShapeGroup {
+        fn first_index(&self) -> usize {
+            match self {
+                Self::Host { indices, .. } | Self::Generated { indices, .. } => indices[0],
+            }
+        }
+    }
+
     let device = pcs.dft.device_id();
     let blowup = pcs.fri.log_blowup;
     for (domain, source) in &evaluations {
@@ -300,73 +528,108 @@ fn construct_resident<EF: ExtensionField<Val>>(
         );
     }
     let parallel = source_bytes >= 10_000_000 * size_of::<Val>();
-    let (pre_free, _) = device_memory_info(device);
-    let pre_min_free = super::minimum_free_bytes();
-    let lde_bytes_total = source_bytes
-        .checked_shl(u32::try_from(blowup).expect("LDE blowup exceeds u32"))
-        .unwrap_or(usize::MAX);
-    let batch_temp_cap = pre_free
-        .saturating_sub(source_bytes)
-        .saturating_sub(lde_bytes_total)
-        .saturating_sub(pre_min_free)
-        .min(64usize << 20);
 
     let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
         std::collections::BTreeMap::new();
-    let mut generated_indices = Vec::new();
+    let mut generated_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
     for (index, (domain, source)) in evaluations.iter().enumerate() {
+        let shift = Val::GENERATOR / domain.shift();
+        let key = (source.height(), shift.as_canonical_u64());
         match source {
-            TraceSource::Host(matrix) => {
-                let shift = Val::GENERATOR / domain.shift();
+            TraceSource::Host(_) => {
                 host_groups
-                    .entry((matrix.height(), shift.as_canonical_u64()))
+                    .entry(key)
                     .or_insert_with(|| (shift, Vec::new()))
                     .1
                     .push(index);
             }
-            TraceSource::Generated(_) => generated_indices.push(index),
+            TraceSource::Generated(_) => {
+                generated_groups
+                    .entry(key)
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
+            }
         }
     }
 
-    let mut lde_slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
-    let host_group_list: Vec<(Val, Vec<usize>)> = host_groups.into_values().collect();
-    let host_waves = (parallel && wave_size > 1 && host_group_list.len() > 1).then_some(wave_size);
-    let per_group_cap = host_waves.map_or(batch_temp_cap, |w| (batch_temp_cap / w).max(1));
-    let run_host_group = |(shift, indices): &(Val, Vec<usize>)| {
-        let mats: Vec<&RowMajorMatrix<Val>> = indices
-            .iter()
-            .map(|&idx| match &evaluations[idx].1 {
-                TraceSource::Host(m) => m,
-                TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
-            })
-            .collect();
-        let ldes =
-            pcs.dft
-                .coset_lde_batch_resident_many(&mats, blowup, *shift, false, per_group_cap);
-        indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+    let mut groups: Vec<ShapeGroup> = host_groups
+        .into_values()
+        .map(|(shift, indices)| ShapeGroup::Host { shift, indices })
+        .chain(
+            generated_groups
+                .into_values()
+                .map(|(shift, indices)| ShapeGroup::Generated { shift, indices }),
+        )
+        .collect();
+    // Preserve minimum-index order so leading sources start first even when
+    // waves execute serially.
+    groups.sort_unstable_by_key(ShapeGroup::first_index);
+
+    let effective_waves =
+        (parallel && wave_size > 1 && groups.len() > 1).then(|| wave_size.min(4).min(groups.len()));
+    let per_group_cap = effective_waves.map_or(batch_temp_budget.min(1usize << 30), |w| {
+        (batch_temp_budget / w).min(1usize << 30)
+    });
+    let run_group = |group: &ShapeGroup| match group {
+        ShapeGroup::Host { shift, indices } => {
+            let mats: Vec<&RowMajorMatrix<Val>> = indices
+                .iter()
+                .map(|&idx| match &evaluations[idx].1 {
+                    TraceSource::Host(m) => m,
+                    TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
+                })
+                .collect();
+            let release_all = indices.iter().all(|&idx| !retain_1x[idx]);
+            let ldes = pcs.dft.coset_lde_batch_resident_many(
+                &mats,
+                blowup,
+                *shift,
+                release_all,
+                per_group_cap,
+            );
+            if !release_all {
+                for (&idx, lde) in indices.iter().zip(&ldes) {
+                    if !retain_1x[idx] {
+                        // SAFETY: construction of this shape group is complete
+                        // and `retain_1x[idx]` is false.
+                        unsafe { lde.release_trace() };
+                    }
+                }
+            }
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+        ShapeGroup::Generated { shift, indices } => {
+            let generators: Vec<std::sync::Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
+                .iter()
+                .map(|&idx| match &evaluations[idx].1 {
+                    TraceSource::Generated(generator) => std::sync::Arc::clone(generator),
+                    TraceSource::Host(_) => unreachable!("filtered to generated traces"),
+                })
+                .collect();
+            let ldes = pcs
+                .dft
+                .generate_coset_lde_many(&generators, blowup, *shift, per_group_cap);
+            for (&idx, lde) in indices.iter().zip(&ldes) {
+                if !retain_1x[idx] {
+                    // SAFETY: construction of this shape group is complete and
+                    // `retain_1x[idx]` is false (e.g. header-only Round-1 commit
+                    // or zero-lookup circuit).
+                    unsafe { lde.release_trace() };
+                }
+            }
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
     };
-    let host_placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = host_waves {
-        super::bounded_parallel_map(&host_group_list, w, run_host_group)
+    let placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = effective_waves {
+        super::bounded_parallel_map(&groups, w, run_group)
     } else {
-        host_group_list.iter().map(run_host_group).collect()
+        groups.iter().map(run_group).collect()
     };
-    for group in host_placed {
+    let mut lde_slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
+    for group in placed {
         for (index, lde) in group {
-            lde_slots[index] = Some(lde);
-        }
-    }
-
-    if !generated_indices.is_empty() {
-        let run_gen = |&index: &usize| {
-            let (domain, source) = &evaluations[index];
-            (index, lde_of(pcs, domain, source))
-        };
-        let gen_placed: Vec<(usize, CudaLde)> = if parallel && wave_size > 1 {
-            super::bounded_parallel_map(&generated_indices, wave_size, run_gen)
-        } else {
-            generated_indices.iter().map(run_gen).collect()
-        };
-        for (index, lde) in gen_placed {
             lde_slots[index] = Some(lde);
         }
     }
@@ -375,34 +638,32 @@ fn construct_resident<EF: ExtensionField<Val>>(
         .map(|slot| slot.expect("every witness evaluation produced an LDE"))
         .collect();
     let (free_bytes, _) = device_memory_info(device);
-    let minimum_free = super::minimum_free_bytes();
-    let proactive_spill = source_bytes >= total_bytes / 12;
-    let large_matrix = total_bytes / 120;
+    let needed_headroom = super::minimum_free_bytes().saturating_add(merkle_bytes);
     let mut projected_free = free_bytes;
-    let mut by_size: Vec<_> = evaluations
-        .iter()
-        .enumerate()
-        .map(|(index, (_, source))| {
-            (
-                index,
-                source
-                    .height()
-                    .saturating_mul(source.width())
-                    .saturating_mul(size_of::<Val>()),
-            )
-        })
-        .collect();
-    by_size.sort_unstable_by_key(|&(_, bytes)| core::cmp::Reverse(bytes));
-    for (index, bytes) in by_size {
-        let needs_headroom = projected_free < minimum_free;
-        let crowds_later_stages = proactive_spill && bytes >= large_matrix;
-        if !needs_headroom && !crowds_later_stages {
-            break;
+    if projected_free < needed_headroom {
+        let mut by_size: Vec<_> = evaluations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, source))| {
+                (retain_1x[index] && ldes[index].has_device_trace()).then_some((
+                    index,
+                    source
+                        .height()
+                        .saturating_mul(source.width())
+                        .saturating_mul(size_of::<Val>()),
+                ))
+            })
+            .collect();
+        by_size.sort_unstable_by_key(|&(_, bytes)| core::cmp::Reverse(bytes));
+        for (index, bytes) in by_size {
+            if projected_free >= needed_headroom {
+                break;
+            }
+            // SAFETY: construction is synchronous and complete; a host source
+            // stays retained below and a generated one regenerates its rows.
+            unsafe { ldes[index].release_trace() };
+            projected_free = projected_free.saturating_add(bytes);
         }
-        // SAFETY: construction is synchronous and complete; a host source
-        // stays retained below and a generated one regenerates its rows.
-        unsafe { ldes[index].release_trace() };
-        projected_free = projected_free.saturating_add(bytes);
     }
     let count = ldes.len();
     Constructed {

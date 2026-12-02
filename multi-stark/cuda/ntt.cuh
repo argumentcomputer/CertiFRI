@@ -28,6 +28,13 @@ struct MultiStarkLdeGroupItem {
 
 extern "C" int multi_stark_sppark_forward(int device, uint64_t* values,
                                           const MultiStarkNttPlan* plan) noexcept;
+// Applies an in-place forward NTT across a group of same-height matrices in
+// batched column panels on `cudaStreamPerThread`. When `item_count > 64`,
+// `host_items` must stay live until the caller synchronizes `cudaStreamPerThread`.
+extern "C" int multi_stark_sppark_forward_group(int device,
+                                                const MultiStarkLdeGroupItem* host_items,
+                                                size_t item_count,
+                                                const MultiStarkNttPlan* plan) noexcept;
 extern "C" int multi_stark_sppark_coset_lde(int device, const uint64_t* trace,
                                             uint64_t* values, const MultiStarkNttPlan* plan,
                                             const uint64_t* device_shift_powers) noexcept;

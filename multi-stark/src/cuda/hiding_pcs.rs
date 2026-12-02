@@ -743,7 +743,7 @@ where
         let batch_temp_cap = initial_free
             .saturating_sub(lde_bytes)
             .saturating_sub(minimum_free)
-            .min(64usize << 20);
+            .min(512usize << 20);
         let ldes = super::pcs::batch_resident_ldes_by_shape(
             &self.dft,
             &prepared,

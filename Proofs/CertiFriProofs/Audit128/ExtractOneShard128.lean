@@ -1,6 +1,8 @@
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShard
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardMulti
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardField
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtract
+import CertiFriProofs.Exec.Stark.ExtractOneShardAllMulti
 
 /-!
 # Axiom pins for straight-line extraction of the one-shard verifier with a generated key
@@ -24,6 +26,15 @@ import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardField
 * The same for the field statement of one shard (`OneShardStatementHoldsField`), without key
   checks (`knowledge_tensorFixed_fieldWitness_unique_sq`,
   `knowledge_tensorFixedMulti_fieldWitness_unique_sq` and their instances).
+* Every member of the ball that opens to the proof is a witness in a good log
+  (`knowledge_tensorFixed_all_sq`, `knowledge_tensorFixedMulti_all_sq`,
+  `knowledge_tensorFixed_v6_569_all_sq`); the pieces of the byte-level lift: the out-of-domain
+  point of the walk (`unpinned_walk_zeta`, `byteZeta_eq_zetaOfBatchTensor`), the commitments of an
+  accepted batch are hash outputs (`commitOutputs_of_verifyBatchTensor`), the deterministic core
+  (`extractedFieldValidBytesU_of_goodValid`).
+* Byte-level knowledge soundness of the unpinned one-shard verifier for generated keys
+  (`verifyBytes_oneShard_knowledge_v6_569_keyed_field`, without key checks;
+  `verifyBytes_oneShard_knowledge_v6_569_keyed_unique`, `verifyBytes_oneShard_knowledge_v6_569_keyed`).
 -/
 
 namespace CertiFri.Audit128.ExtractOneShard128
@@ -161,5 +172,45 @@ namespace CertiFri.Audit128.ExtractOneShard128
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_ultraCompact400KBZk_unique_sq
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_all_sq
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_all_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_all_sq
+
+/-- info: 'CertiFri.P3.UnpinnedWalkChals.unpinned_walk_zeta' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.UnpinnedWalkChals.unpinned_walk_zeta
+
+/-- info: 'CertiFri.P3.UnpinnedWalkChals.byteZeta_eq_zetaOfBatchTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.UnpinnedWalkChals.byteZeta_eq_zetaOfBatchTensor
+
+/-- info: 'CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchTensor
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.extractedFieldValidBytesU_of_goodValid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.extractedFieldValidBytesU_of_goodValid
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_unique
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_field
 
 end CertiFri.Audit128.ExtractOneShard128

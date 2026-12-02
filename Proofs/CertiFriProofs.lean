@@ -284,6 +284,12 @@ import CertiFriProofs.P3.GoldilocksExt3ExtractOneShard
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardMulti
 import CertiFriProofs.Exec.Stark.ExtractOneShardField
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardField
+import CertiFriProofs.Exec.Stark.ExtractOneShardAll
+import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardAll
+import CertiFriProofs.P3.UnpinnedWalkChals
+import CertiFriProofs.P3.CommitOutputsUnpinned
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtract
+import CertiFriProofs.Exec.Stark.ExtractOneShardAllMulti
 import CertiFriProofs.Audit128.ExtractOneShard128
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.StatementField

@@ -191,7 +191,7 @@ impl CircuitStats {
 /// Inspecting this IR is sufficient to lower its relations to another backend.
 /// The witness recipes are an execution aid, never part of the trusted relation.
 pub struct Circuit<F: Field> {
-    pub(super) hashes: Option<super::hash::Compact>,
+    pub(super) hashes: Option<super::hash::HashStore>,
     pub(super) owner: u64,
     pub(super) recipes: Vec<Recipe<F>>,
     pub(super) witness_chunks: Vec<usize>,
@@ -228,8 +228,8 @@ impl<F: Field> Circuit<F> {
 
     pub fn stats(&self) -> CircuitStats {
         CircuitStats {
-            hash_calls: self.hashes.as_ref().map_or(0, |h| h.calls.len()),
-            hash_compressions: self.hashes.as_ref().map_or(0, |h| h.compressions),
+            hash_calls: self.hashes.as_ref().map_or(0, |h| h.calls().len()),
+            hash_compressions: self.hashes.as_ref().map_or(0, super::hash::HashStore::compressions),
             values: self.recipes.len(),
             inputs: self.input_names.len(),
             gates: self.gates.len(),
@@ -257,7 +257,7 @@ impl<F: Field> Circuit<F> {
     pub fn blake3_calls(&self) -> impl Iterator<Item = (&[Value], &[Value; 32])> {
         self.hashes
             .iter()
-            .flat_map(|h| &h.calls)
+            .flat_map(|h| h.calls())
             .map(|c| (c.input.as_slice(), &c.output))
     }
 
@@ -268,8 +268,25 @@ impl<F: Field> Circuit<F> {
     ) -> impl Iterator<Item = (Blake3Domain, &[Value], &[Value; 32])> {
         self.hashes
             .iter()
-            .flat_map(|h| &h.calls)
+            .flat_map(|h| h.calls())
             .map(|c| (c.domain, c.input.as_slice(), &c.output))
+    }
+
+    /// Returns `true` if this circuit lowers offloaded BLAKE3 calls through the
+    /// native 16-row/compression [`crate::blake3_air`] chip instead of the
+    /// Plonkish custom-gate decomposition.
+    pub fn is_blake3_air(&self) -> bool {
+        self.hashes
+            .as_ref()
+            .is_some_and(super::hash::HashStore::is_air)
+    }
+
+    /// Switch any recorded compact BLAKE3 calls on this circuit to the native
+    /// 16-row/compression [`crate::blake3_air`] backend (dropping Plonkish
+    /// custom-gate recipes if present).
+    pub fn with_blake3_air(mut self) -> Self {
+        self.hashes = self.hashes.map(super::hash::HashStore::into_air);
+        self
     }
 
     /// Public bindings in the order they were exposed.
@@ -415,11 +432,27 @@ impl<F: Field> CircuitBuilder<F> {
     /// input/output bytes to ordinary wires; native hash hints are not trusted.
     /// This lowering uses lookup groups of three and requires blowup >= 4.
     pub fn enable_compact_blake3(&mut self) {
-        self.circuit.hashes.get_or_insert_with(Default::default);
+        self.circuit
+            .hashes
+            .get_or_insert_with(super::hash::HashStore::new_compact);
+    }
+
+    /// Opt into the native 16-row/compression [`crate::blake3_air`] chip for
+    /// BLAKE3 calls, using a 3-byte-per-row Plonkish computation bridge.
+    /// Requires a prime field with order `> 3 * 2^32` and FRI blowup `>= 4`.
+    pub fn enable_blake3_air(&mut self) {
+        match self.circuit.hashes.take() {
+            None => self.circuit.hashes = Some(super::hash::HashStore::new_air()),
+            Some(store) => self.circuit.hashes = Some(store.into_air()),
+        }
     }
 
     pub fn compact_blake3_enabled(&self) -> bool {
         self.circuit.hashes.is_some()
+    }
+
+    pub fn blake3_air_enabled(&self) -> bool {
+        self.circuit.is_blake3_air()
     }
 
     /// Constrain existing byte wires to a BLAKE3 digest using compact traces.

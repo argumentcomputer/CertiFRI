@@ -5,7 +5,7 @@ use std::sync::{OnceLock, atomic::AtomicBool};
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
 use p3_field::{ExtensionField, Field, PrimeField64, coset::TwoAdicMultiplicativeCoset};
-use p3_matrix::{Dimensions, Matrix, dense::RowMajorMatrix};
+use p3_matrix::{Dimensions, dense::RowMajorMatrix};
 use p3_symmetric::MerkleCap;
 
 use super::mmcs::{CudaMmcs, CudaMmcsData};
@@ -142,6 +142,12 @@ where
         mut host,
         retained,
     } = if keep_traces {
+        let batch_temp_budget = initial_free
+            .saturating_sub(source_bytes)
+            .saturating_sub(lde_bytes)
+            .saturating_sub(restore)
+            .saturating_sub(max_height.saturating_mul(96))
+            .saturating_sub(reserve);
         let wave_size = initial_free
             .saturating_sub(source_bytes)
             .saturating_sub(lde_bytes)
@@ -150,7 +156,14 @@ where
             .checked_div(max_workspace.max(1))
             .unwrap_or(1)
             .clamp(1, super::MAX_CONCURRENT_LDES);
-        construct_resident(pcs, evaluations, source_bytes, total, wave_size)
+        construct_resident(
+            pcs,
+            evaluations,
+            source_bytes,
+            total,
+            wave_size,
+            batch_temp_budget,
+        )
     } else {
         construct_bounded(pcs, evaluations, reserve)
     };
@@ -279,17 +292,31 @@ fn lde_of<EF: ExtensionField<Val>>(
     }
 }
 
-/// Builds every LDE in concurrent waves and keeps each device trace for the
-/// lookup pass, releasing traces only where the all-host path would: when
-/// this commitment is large enough to crowd later stages, or free memory
-/// falls below the minimum headroom.
+/// Builds every LDE in concurrent shape-grouped waves and keeps each device
+/// trace for the lookup pass, releasing traces only where the all-host path
+/// would: when this commitment is large enough to crowd later stages, or free
+/// memory falls below the minimum headroom.
 fn construct_resident<EF: ExtensionField<Val>>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
     evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
     source_bytes: usize,
     total_bytes: usize,
     wave_size: usize,
+    batch_temp_budget: usize,
 ) -> Constructed {
+    enum ShapeGroup {
+        Host { shift: Val, indices: Vec<usize> },
+        Generated { shift: Val, indices: Vec<usize> },
+    }
+
+    impl ShapeGroup {
+        fn first_index(&self) -> usize {
+            match self {
+                Self::Host { indices, .. } | Self::Generated { indices, .. } => indices[0],
+            }
+        }
+    }
+
     let device = pcs.dft.device_id();
     let blowup = pcs.fri.log_blowup;
     for (domain, source) in &evaluations {
@@ -300,73 +327,94 @@ fn construct_resident<EF: ExtensionField<Val>>(
         );
     }
     let parallel = source_bytes >= 10_000_000 * size_of::<Val>();
-    let (pre_free, _) = device_memory_info(device);
-    let pre_min_free = super::minimum_free_bytes();
-    let lde_bytes_total = source_bytes
-        .checked_shl(u32::try_from(blowup).expect("LDE blowup exceeds u32"))
-        .unwrap_or(usize::MAX);
-    let batch_temp_cap = pre_free
-        .saturating_sub(source_bytes)
-        .saturating_sub(lde_bytes_total)
-        .saturating_sub(pre_min_free)
-        .min(64usize << 20);
 
     let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
         std::collections::BTreeMap::new();
-    let mut generated_indices = Vec::new();
+    let mut generated_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
     for (index, (domain, source)) in evaluations.iter().enumerate() {
+        let shift = Val::GENERATOR / domain.shift();
+        let key = (source.height(), shift.as_canonical_u64());
         match source {
-            TraceSource::Host(matrix) => {
-                let shift = Val::GENERATOR / domain.shift();
+            TraceSource::Host(_) => {
                 host_groups
-                    .entry((matrix.height(), shift.as_canonical_u64()))
+                    .entry(key)
                     .or_insert_with(|| (shift, Vec::new()))
                     .1
                     .push(index);
             }
-            TraceSource::Generated(_) => generated_indices.push(index),
+            TraceSource::Generated(_) => {
+                generated_groups
+                    .entry(key)
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
+            }
         }
     }
 
-    let mut lde_slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
-    let host_group_list: Vec<(Val, Vec<usize>)> = host_groups.into_values().collect();
-    let host_waves = (parallel && wave_size > 1 && host_group_list.len() > 1).then_some(wave_size);
-    let per_group_cap = host_waves.map_or(batch_temp_cap, |w| (batch_temp_cap / w).max(1));
-    let run_host_group = |(shift, indices): &(Val, Vec<usize>)| {
-        let mats: Vec<&RowMajorMatrix<Val>> = indices
-            .iter()
-            .map(|&idx| match &evaluations[idx].1 {
-                TraceSource::Host(m) => m,
-                TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
-            })
-            .collect();
-        let ldes =
-            pcs.dft
-                .coset_lde_batch_resident_many(&mats, blowup, *shift, false, per_group_cap);
-        indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+    let mut groups: Vec<ShapeGroup> = host_groups
+        .into_values()
+        .map(|(shift, indices)| ShapeGroup::Host { shift, indices })
+        .chain(
+            generated_groups
+                .into_values()
+                .map(|(shift, indices)| ShapeGroup::Generated { shift, indices }),
+        )
+        .collect();
+    // Preserve minimum-index order so leading sources start first even when
+    // waves execute serially.
+    groups.sort_unstable_by_key(ShapeGroup::first_index);
+
+    let effective_waves = (parallel && wave_size > 1 && groups.len() > 1)
+        .then(|| wave_size.min(4).min(groups.len()));
+    let per_group_cap = effective_waves.map_or(
+        batch_temp_budget.min(1usize << 30),
+        |w| (batch_temp_budget / w).min(1usize << 30),
+    );
+    let run_group = |group: &ShapeGroup| match group {
+        ShapeGroup::Host { shift, indices } => {
+            let mats: Vec<&RowMajorMatrix<Val>> = indices
+                .iter()
+                .map(|&idx| match &evaluations[idx].1 {
+                    TraceSource::Host(m) => m,
+                    TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
+                })
+                .collect();
+            let ldes = pcs.dft.coset_lde_batch_resident_many(
+                &mats,
+                blowup,
+                *shift,
+                false,
+                per_group_cap,
+            );
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+        ShapeGroup::Generated { shift, indices } => {
+            let generators: Vec<std::sync::Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
+                .iter()
+                .map(|&idx| match &evaluations[idx].1 {
+                    TraceSource::Generated(generator) => std::sync::Arc::clone(generator),
+                    TraceSource::Host(_) => unreachable!("filtered to generated traces"),
+                })
+                .collect();
+            let ldes = pcs.dft.generate_coset_lde_many(
+                &generators,
+                blowup,
+                *shift,
+                per_group_cap,
+            );
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
     };
-    let host_placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = host_waves {
-        super::bounded_parallel_map(&host_group_list, w, run_host_group)
+    let placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = effective_waves {
+        super::bounded_parallel_map(&groups, w, run_group)
     } else {
-        host_group_list.iter().map(run_host_group).collect()
+        groups.iter().map(run_group).collect()
     };
-    for group in host_placed {
+    let mut lde_slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
+    for group in placed {
         for (index, lde) in group {
-            lde_slots[index] = Some(lde);
-        }
-    }
-
-    if !generated_indices.is_empty() {
-        let run_gen = |&index: &usize| {
-            let (domain, source) = &evaluations[index];
-            (index, lde_of(pcs, domain, source))
-        };
-        let gen_placed: Vec<(usize, CudaLde)> = if parallel && wave_size > 1 {
-            super::bounded_parallel_map(&generated_indices, wave_size, run_gen)
-        } else {
-            generated_indices.iter().map(run_gen).collect()
-        };
-        for (index, lde) in gen_placed {
             lde_slots[index] = Some(lde);
         }
     }

@@ -31,7 +31,8 @@ use crate::p3_adapter::blake3_simd;
 use crate::p3_adapter::cap::{CapValidatingMmcs, verify_merkle_cap_len_for_log_height};
 use crate::p3_adapter::domain_blake3::Blake3Domain;
 use crate::p3_adapter::spill::{
-    STREAM_BLOCK_BYTES, SpillPackWriter, SpilledMatrix, build_merkle_digests_from_height_hashes,
+    MerkleDigests, STREAM_BLOCK_BYTES, SpillPackWriter, SpilledMatrix,
+    build_merkle_digests_from_height_hashes,
 };
 use crate::p3_adapter::zk::{
     HidingBatchProof, HidingMultiProof, ZK_LEAF_SALT_BYTES, derive_leaf_salt,
@@ -440,6 +441,50 @@ impl<M: Clone> HidingCudaMmcsData<M> {
                 .and_then(Clone::clone),
             HidingCudaMmcsDataInner::Cpu(_) => None,
         }
+    }
+}
+
+impl<M> HidingCudaMmcsData<M> {
+    pub(crate) fn host_digests(&self) -> Option<&MerkleDigests> {
+        match &self.0 {
+            HidingCudaMmcsDataInner::Hybrid {
+                tree: HybridMerkleTree::Host(digests),
+                ..
+            } => Some(digests),
+            _ => None,
+        }
+    }
+}
+
+impl HidingCudaMmcsData<RowMajorMatrix<Goldilocks>> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_cached_hybrid(
+        resident: Vec<Option<CudaLde>>,
+        committed_matrices: Vec<OnceLock<RowMajorMatrix<Goldilocks>>>,
+        spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
+        dimensions: Vec<Dimensions>,
+        retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>>,
+        spilled_traces: Vec<Option<SpilledMatrix>>,
+        digests: MerkleDigests,
+        salt_seed: [u8; 32],
+    ) -> Self {
+        let resident_active: Vec<AtomicBool> = resident
+            .iter()
+            .map(|opt| AtomicBool::new(opt.is_some()))
+            .collect();
+        Self(HidingCudaMmcsDataInner::Hybrid {
+            resident,
+            resident_active,
+            materialize: Box::new(CudaLde::to_row_major_matrix),
+            materialize_spilled: Box::new(SpilledMatrix::read_all),
+            committed_matrices,
+            spilled_matrices,
+            dimensions,
+            retained_traces: Mutex::new(retained_traces),
+            spilled_traces: Mutex::new(spilled_traces),
+            tree: HybridMerkleTree::Host(digests),
+            salt_seed,
+        })
     }
 }
 

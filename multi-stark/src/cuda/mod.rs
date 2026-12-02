@@ -266,8 +266,8 @@ impl CudaDft {
         let extended_height = height
             .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
             .expect("LDE height overflows usize");
-        let column_temp_bytes = extended_height
-            .saturating_add(height)
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
             .saturating_add(if release_traces { height } else { 0 })
             .saturating_mul(size_of::<Goldilocks>());
 
@@ -352,6 +352,222 @@ impl CudaDft {
             start = end;
         }
         out
+    }
+
+    /// Applies an in-place coset LDE across same-height resident handles whose
+    /// leading `height * width` words hold 1× row-major evaluations and whose
+    /// buffers are already sized to `(height << added_bits) * width`.
+    pub(crate) fn coset_lde_in_place_batch(
+        &self,
+        ldes: &[&CudaLde],
+        height: usize,
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        Self::validate_dimensions(height, 1);
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ldes[start].width;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ldes[end].width);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/lde_in_place_batch",
+                device = self.device_id,
+                count = slice.len(),
+                height,
+                total_width,
+                added_bits
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched in-place LDE device mismatch"
+                );
+                assert_eq!(
+                    lde.height, extended_height,
+                    "batched in-place LDE extended height mismatch"
+                );
+                assert!(
+                    lde.width > 0,
+                    "batched in-place LDE requires positive width"
+                );
+            }
+            Self::validate_dimensions(height, total_width);
+            Self::validate_dimensions(extended_height, total_width);
+            let plan = self.lde_plan(height, total_width, added_bits, shift);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle belongs to `self.device_id`, has validated
+            // extended dimensions, and stays live across the synchronous call.
+            let status = unsafe {
+                multi_stark_cuda_coset_lde_in_place_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    height,
+                    added_bits,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched in-place resident coset LDE");
+            start = end;
+        }
+    }
+
+    /// Applies an in-place forward NTT across same-height resident handles in
+    /// bounded column-width batches.
+    pub(crate) fn forward_in_place_batch(
+        &self,
+        ldes: &[&CudaLde],
+        height: usize,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        Self::validate_dimensions(height, 1);
+        let column_temp_bytes =
+            sppark::padded_column_stride(height).saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ldes[start].width;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ldes[end].width);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/forward_in_place_batch",
+                device = self.device_id,
+                count = slice.len(),
+                height,
+                total_width
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched forward NTT device mismatch"
+                );
+                assert_eq!(
+                    lde.height, height,
+                    "batched forward NTT height mismatch"
+                );
+                assert!(
+                    lde.width > 0,
+                    "batched forward NTT requires positive width"
+                );
+            }
+            Self::validate_dimensions(height, total_width);
+            let plan = self.forward_plan(height, total_width);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle belongs to `self.device_id`, has validated
+            // height, and stays live across the synchronous call.
+            let status = unsafe {
+                multi_stark_cuda_forward_in_place_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    height,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched in-place forward NTT");
+            start = end;
+        }
+    }
+
+    /// Phase B1 of deferred quotient LDE: transforms staged quotient buffers at
+    /// `values + ext_degree * quotient_size` (height `quotient_size`, width
+    /// `ext_degree`) in-place across same-`quotient_size` handles.
+    pub(crate) fn quotient_forward_batch(
+        &self,
+        ldes: &[&CudaLde],
+        quotient_size: usize,
+        ext_degree: usize,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        assert!(ext_degree == 2 || ext_degree == 3);
+        Self::validate_dimensions(quotient_size, ext_degree);
+        let column_temp_bytes =
+            sppark::padded_column_stride(quotient_size).saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ext_degree;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ext_degree);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/quotient_forward_batch",
+                device = self.device_id,
+                count = slice.len(),
+                quotient_size,
+                total_width
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched quotient forward NTT device mismatch"
+                );
+            }
+            Self::validate_dimensions(quotient_size, total_width);
+            let plan = self.forward_plan(quotient_size, total_width);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle holds staged quotient evaluations at
+            // `values + ext_degree * quotient_size` and stays live synchronously.
+            let status = unsafe {
+                multi_stark_cuda_quotient_forward_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    quotient_size,
+                    ext_degree,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched quotient forward NTT");
+            start = end;
+        }
     }
 
     /// Uploads the coset powers before taking a device-memory snapshot.
@@ -1092,6 +1308,116 @@ impl CudaDft {
             width,
         }
     }
+
+    /// Generates resident bit-reversed coset LDEs for a batch of same-height
+    /// trace generators sharing `(added_bits, shift)` in minimal GPU batches.
+    #[must_use]
+    pub(crate) fn generate_coset_lde_many(
+        &self,
+        generators: &[Generator],
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        if generators.is_empty() {
+            return Vec::new();
+        }
+        let height = generators[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(generators.len());
+        let mut start = 0usize;
+        while start < generators.len() {
+            let mut end = start + 1;
+            let mut total_width = generators[start].width();
+            while end < generators.len() {
+                let next_width = total_width.saturating_add(generators[end].width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &generators[start..end];
+            if slice.len() == 1 {
+                out.push(self.generate_coset_lde(Arc::clone(&slice[0]), added_bits, shift));
+            } else {
+                let _span = tracing::info_span!(
+                    "cuda/lde_generate_batch",
+                    device = self.device_id,
+                    count = slice.len(),
+                    height,
+                    total_width,
+                    added_bits
+                )
+                .entered();
+                for generator in slice {
+                    assert_eq!(
+                        generator.height(),
+                        height,
+                        "batched generated CUDA LDE requires uniform height"
+                    );
+                    assert!(
+                        generator.width() > 0,
+                        "batched generated CUDA LDE requires positive width"
+                    );
+                    Self::validate_dimensions(height, generator.width());
+                    Self::validate_dimensions(extended_height, generator.width());
+                }
+                Self::validate_dimensions(extended_height, total_width);
+                let plan = self.lde_plan(height, total_width, added_bits, shift);
+                let mut contexts: Vec<Box<Generator>> = slice
+                    .iter()
+                    .map(|generator| Box::new(Arc::clone(generator)))
+                    .collect();
+                let context_ptrs: Vec<*mut c_void> = contexts
+                    .iter_mut()
+                    .map(|boxed| core::ptr::from_mut::<Generator>(boxed.as_mut()).cast())
+                    .collect();
+                let widths: Vec<usize> = slice.iter().map(|generator| generator.width()).collect();
+                let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
+                // SAFETY: each `context_ptrs[i]` points to `contexts[i]` which stays
+                // pinned on the heap and live across the synchronous batch call.
+                // C++ sets `trace_destroy` only when the entire batch returns `0`,
+                // so on error Rust drops `contexts` cleanly without double-free.
+                let status = unsafe {
+                    multi_stark_cuda_coset_lde_generate_batch(
+                        self.device_id,
+                        handles.as_mut_ptr(),
+                        context_ptrs.as_ptr(),
+                        widths.as_ptr(),
+                        slice.len(),
+                        height,
+                        added_bits,
+                        plan.raw(),
+                        write_generated_trace,
+                        destroy_generated_trace,
+                    )
+                };
+                check_cuda(status, "batched generated trace LDE");
+                for context in contexts {
+                    let _ = Box::into_raw(context);
+                }
+                for (handle, generator) in handles.into_iter().zip(slice.iter()) {
+                    out.push(CudaLde {
+                        device_id: self.device_id,
+                        handle: NonNull::new(handle).expect("null generated LDE"),
+                        height: extended_height,
+                        width: generator.width(),
+                    });
+                }
+            }
+            start = end;
+        }
+        out
+    }
 }
 
 unsafe extern "C" {
@@ -1103,6 +1429,18 @@ unsafe extern "C" {
         added_bits: usize,
         plan: *const RawPlan,
         context: *mut c_void,
+        writer: unsafe extern "C" fn(*mut c_void, i32, *mut u64, usize, usize) -> i32,
+        destroy: unsafe extern "C" fn(*mut c_void),
+    ) -> i32;
+    fn multi_stark_cuda_coset_lde_generate_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        contexts: *const *mut c_void,
+        widths: *const usize,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
         writer: unsafe extern "C" fn(*mut c_void, i32, *mut u64, usize, usize) -> i32,
         destroy: unsafe extern "C" fn(*mut c_void),
     ) -> i32;
@@ -2435,7 +2773,323 @@ pub(crate) fn quotient_lde_mixed(
         group_size,
         quotient_degree,
         log_blowup,
+        false,
     )
+}
+
+/// Phase A of deferred batched quotient LDE: evaluates quotient values into
+/// `lde->values + ext_degree * quotient_size` without running the two forward
+/// NTTs or slice gather. Requires `log_blowup >= 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_mixed(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<mmcs::CudaMatrixSource<'_>>,
+    main: mmcs::CudaMatrixSource<'_>,
+    stage2: mmcs::CudaMatrixSource<'_>,
+    publics: &[Goldilocks],
+    selectors: CudaCosetSelectors,
+    alpha: &[Goldilocks],
+    delta: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    group_size: usize,
+    quotient_degree: usize,
+    log_blowup: usize,
+) -> CudaLde {
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval",
+        device = dft.device_id,
+        quotient_size,
+        quotient_degree,
+        added_bits = log_blowup
+    )
+    .entered();
+    quotient_lde_sources(
+        dft,
+        graph,
+        preprocessed,
+        main,
+        stage2,
+        publics,
+        selectors,
+        alpha,
+        delta,
+        ext_w,
+        ext_degree,
+        quotient_size,
+        next_step,
+        group_size,
+        quotient_degree,
+        log_blowup,
+        true,
+    )
+}
+
+#[repr(C)]
+struct CudaQuotientEvalBatchItem {
+    nodes: *const c_void,
+    node_count: usize,
+    slot_count: usize,
+    roots: *const c_void,
+    root_count: usize,
+    lookups: *const c_void,
+    lookup_count: usize,
+    lookup_args: *const u32,
+    lookup_arg_count: usize,
+    group_size: usize,
+    preprocessed_handle: *const c_void,
+    main_handle: *const c_void,
+    stage2_handle: *const c_void,
+    publics: *const u64,
+    public_count: usize,
+    alpha: *const u64,
+    constraint_count: usize,
+    delta: *const u64,
+    quotient_degree: usize,
+}
+
+/// Borrowed inputs for one all-resident circuit in [`quotient_eval_batch_resident`].
+pub(crate) struct CudaQuotientEvalItem<'a> {
+    pub(crate) graph: &'a ConstraintGraph<Goldilocks>,
+    pub(crate) preprocessed: Option<&'a CudaLde>,
+    pub(crate) main: &'a CudaLde,
+    pub(crate) stage2: &'a CudaLde,
+    pub(crate) publics: &'a [Goldilocks],
+    pub(crate) alpha: &'a [Goldilocks],
+    pub(crate) delta: &'a [Goldilocks],
+    pub(crate) group_size: usize,
+    pub(crate) quotient_degree: usize,
+}
+
+/// Phase A (batched) of deferred quotient LDE: evaluates all GPU-resident
+/// circuits sharing `(quotient_size, next_step, selectors)` in one H2D
+/// metadata upload, one coset selector generation, and one stream sync.
+/// Requires `log_blowup >= 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_batch_resident(
+    dft: &CudaDft,
+    items: &[CudaQuotientEvalItem<'_>],
+    selectors: CudaCosetSelectors,
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    log_blowup: usize,
+) -> Vec<CudaLde> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(quotient_size.is_power_of_two());
+    assert!(next_step.is_power_of_two());
+    assert!(next_step <= quotient_size);
+    assert!(
+        log_blowup >= 1,
+        "deferred batched quotient eval requires log_blowup >= 1"
+    );
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval_batch",
+        device = dft.device_id,
+        count = items.len(),
+        quotient_size,
+        next_step,
+        added_bits = log_blowup
+    )
+    .entered();
+    let mut plans = Vec::with_capacity(items.len());
+    let mut lde_heights = Vec::with_capacity(items.len());
+    for item in items {
+        assert!(
+            quotient_graph_supported(item.graph),
+            "the CUDA quotient evaluator needs a constraint graph with at least one node"
+        );
+        assert!((1..=8).contains(&item.group_size));
+        assert!(item.publics.len() >= 2 * ext_degree);
+        assert_eq!(item.delta.len(), ext_degree);
+        assert!(item.quotient_degree.is_power_of_two());
+        assert_eq!(quotient_size % item.quotient_degree, 0);
+        assert_eq!(
+            item.main.device_id, dft.device_id,
+            "quotient batch main device mismatch"
+        );
+        assert_eq!(
+            item.stage2.device_id, dft.device_id,
+            "quotient batch stage2 device mismatch"
+        );
+        if let Some(prep) = item.preprocessed {
+            assert_eq!(
+                prep.device_id, dft.device_id,
+                "quotient batch preprocessed device mismatch"
+            );
+        }
+        let plan = encode_quotient_plan(item.graph, item.group_size, ext_degree);
+        let expected_constraints = plan.roots.len()
+            + if plan.lookups.is_empty() {
+                ext_degree
+            } else {
+                ext_degree * plan.lookups.len().div_ceil(item.group_size)
+            };
+        assert_eq!(item.alpha.len(), ext_degree * expected_constraints);
+        let trace_height = quotient_size / item.quotient_degree;
+        lde_heights.push(trace_height << log_blowup);
+        plans.push(plan);
+    }
+    let ffi_items: Vec<CudaQuotientEvalBatchItem> = items
+        .iter()
+        .zip(&plans)
+        .map(|(item, plan)| CudaQuotientEvalBatchItem {
+            nodes: plan.nodes.as_ptr().cast(),
+            node_count: plan.nodes.len(),
+            slot_count: plan.slot_count,
+            roots: plan.roots.as_ptr().cast(),
+            root_count: plan.roots.len(),
+            lookups: plan.lookups.as_ptr().cast(),
+            lookup_count: plan.lookups.len(),
+            lookup_args: plan.args.as_ptr(),
+            lookup_arg_count: plan.args.len(),
+            group_size: item.group_size,
+            preprocessed_handle: item
+                .preprocessed
+                .map_or(core::ptr::null(), CudaLde::raw_handle),
+            main_handle: item.main.raw_handle(),
+            stage2_handle: item.stage2.raw_handle(),
+            publics: item.publics.as_ptr().cast(),
+            public_count: item.publics.len(),
+            alpha: item.alpha.as_ptr().cast(),
+            constraint_count: item.alpha.len() / ext_degree,
+            delta: item.delta.as_ptr().cast(),
+            quotient_degree: item.quotient_degree,
+        })
+        .collect();
+    let mut handles = vec![core::ptr::null_mut(); items.len()];
+    // SAFETY: `plans`, `items`, `ffi_items`, and `handles` remain live across
+    // the synchronous FFI call; every handle references an active resident LDE
+    // on `dft.device_id`.
+    let status = match ext_degree {
+        2 => unsafe {
+            multi_stark_cuda_quotient_eval_batch_ext2(
+                dft.device_id,
+                handles.as_mut_ptr(),
+                ffi_items.as_ptr(),
+                ffi_items.len(),
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
+                raw_u64(ext_w),
+                quotient_size,
+                next_step,
+                log_blowup,
+            )
+        },
+        3 => unsafe {
+            multi_stark_cuda_quotient_eval_batch_ext3(
+                dft.device_id,
+                handles.as_mut_ptr(),
+                ffi_items.as_ptr(),
+                ffi_items.len(),
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
+                quotient_size,
+                next_step,
+                log_blowup,
+            )
+        },
+        _ => unreachable!(),
+    };
+    check_cuda(status, "batched CUDA quotient eval");
+    handles
+        .into_iter()
+        .zip(items)
+        .zip(lde_heights)
+        .map(|((handle, item), height)| CudaLde {
+            device_id: dft.device_id,
+            handle: NonNull::new(handle).expect("CUDA returned a null batched quotient LDE"),
+            height,
+            width: ext_degree * item.quotient_degree,
+        })
+        .collect()
+}
+
+/// Phase B2 of deferred batched quotient LDE: gathers shifted quotient slices
+/// from `values + ext_degree * quotient_size` into `values[0..trace_height*width)`
+/// and zero-pads the tail for all handles in one GPU batch.
+pub(crate) fn quotient_gather_slices_batch(
+    dft: &CudaDft,
+    ldes: &[&CudaLde],
+    quotient_sizes: &[usize],
+    quotient_degrees: &[usize],
+    ext_degree: usize,
+    log_blowup: usize,
+) {
+    if ldes.is_empty() {
+        return;
+    }
+    assert_eq!(ldes.len(), quotient_sizes.len());
+    assert_eq!(ldes.len(), quotient_degrees.len());
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(log_blowup >= 1);
+    let _span = tracing::info_span!(
+        "cuda/quotient_gather_slices_batch",
+        device = dft.device_id,
+        count = ldes.len(),
+        added_bits = log_blowup
+    )
+    .entered();
+    let mut weight_cache: std::collections::BTreeMap<(usize, usize), Vec<Goldilocks>> =
+        std::collections::BTreeMap::new();
+    for (&qsize, &qdeg) in quotient_sizes.iter().zip(quotient_degrees.iter()) {
+        assert!(qsize.is_power_of_two());
+        assert!(qdeg.is_power_of_two());
+        assert_eq!(qsize % qdeg, 0);
+        weight_cache.entry((qsize, qdeg)).or_insert_with(|| {
+            let trace_height = qsize / qdeg;
+            let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(qsize) as u64);
+            let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
+            weight_step
+                .powers()
+                .take(qdeg)
+                .map(|weight| weight * height_inverse)
+                .collect()
+        });
+    }
+    let handles: Vec<*mut c_void> = ldes
+        .iter()
+        .map(|lde| {
+            assert_eq!(
+                lde.device_id, dft.device_id,
+                "quotient gather batch device mismatch"
+            );
+            lde.handle.as_ptr()
+        })
+        .collect();
+    let weight_ptrs: Vec<*const u64> = quotient_sizes
+        .iter()
+        .zip(quotient_degrees.iter())
+        .map(|(&qsize, &qdeg)| weight_cache[&(qsize, qdeg)].as_ptr().cast())
+        .collect();
+    // SAFETY: `handles`, `quotient_sizes`, `quotient_degrees`, and `weight_cache`
+    // stay live across the synchronous batch call.
+    let status = unsafe {
+        multi_stark_cuda_quotient_gather_slices_batch(
+            dft.device_id,
+            handles.as_ptr(),
+            quotient_sizes.as_ptr(),
+            quotient_degrees.as_ptr(),
+            weight_ptrs.as_ptr(),
+            ldes.len(),
+            ext_degree,
+            log_blowup,
+        )
+    };
+    check_cuda(status, "batched quotient slice gather");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2456,6 +3110,7 @@ fn quotient_lde_sources(
     group_size: usize,
     quotient_degree: usize,
     log_blowup: usize,
+    deferred_ntt: bool,
 ) -> CudaLde {
     assert!(
         quotient_graph_supported(graph),
@@ -2469,6 +3124,10 @@ fn quotient_lde_sources(
     assert!(next_step <= quotient_size);
     assert!(quotient_degree.is_power_of_two());
     assert_eq!(quotient_size % quotient_degree, 0);
+    assert!(
+        !deferred_ntt || log_blowup >= 1,
+        "deferred quotient NTT requires log_blowup >= 1"
+    );
     let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
     let expected_constraints = plan.roots.len()
@@ -2480,15 +3139,27 @@ fn quotient_lde_sources(
     assert_eq!(alpha.len(), ext_degree * expected_constraints);
     let trace_height = quotient_size / quotient_degree;
     let lde_height = trace_height << log_blowup;
-    let quotient_plan = dft.forward_plan(quotient_size, ext_degree);
-    let lde_plan = dft.forward_plan(lde_height, ext_degree * quotient_degree);
-    let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(quotient_size) as u64);
-    let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
-    let weights: Vec<_> = weight_step
-        .powers()
-        .take(quotient_degree)
-        .map(|weight| weight * height_inverse)
-        .collect();
+    let quotient_plan = (!deferred_ntt).then(|| dft.forward_plan(quotient_size, ext_degree));
+    let lde_plan =
+        (!deferred_ntt).then(|| dft.forward_plan(lde_height, ext_degree * quotient_degree));
+    let weights = (!deferred_ntt).then(|| {
+        let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(quotient_size) as u64);
+        let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
+        weight_step
+            .powers()
+            .take(quotient_degree)
+            .map(|weight| weight * height_inverse)
+            .collect::<Vec<_>>()
+    });
+    let quotient_plan_ptr = quotient_plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
+    let lde_plan_ptr = lde_plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
+    let weights_ptr = weights
+        .as_ref()
+        .map_or(core::ptr::null(), |weights| weights.as_ptr().cast());
     let source_parts =
         |source: Option<mmcs::CudaMatrixSource<'_>>| -> (*const c_void, *const u64, usize, usize) {
             match source {
@@ -2558,9 +3229,9 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         (true, 3) => unsafe {
@@ -2603,9 +3274,9 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         (false, 2) => unsafe {
@@ -2640,9 +3311,9 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         (false, 3) => unsafe {
@@ -2676,9 +3347,9 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         _ => unreachable!(),
@@ -3708,6 +4379,7 @@ impl Drop for CudaFriWorkspace {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lookup_lde_resident(
     dft: &CudaDft,
@@ -3723,9 +4395,74 @@ pub(crate) fn lookup_lde_resident(
     ext_degree: usize,
     log_blowup: usize,
 ) -> (CudaLde, Vec<Goldilocks>) {
+    lookup_lde_resident_inner(
+        dft,
+        multiplicities,
+        args,
+        arg_offsets,
+        height,
+        num_lookups,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_scan_resident(
+    dft: &CudaDft,
+    multiplicities: &[Goldilocks],
+    args: &[Goldilocks],
+    arg_offsets: &[usize],
+    height: usize,
+    num_lookups: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+) -> (CudaLde, Vec<Goldilocks>) {
+    lookup_lde_resident_inner(
+        dft,
+        multiplicities,
+        args,
+        arg_offsets,
+        height,
+        num_lookups,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_lde_resident_inner(
+    dft: &CudaDft,
+    multiplicities: &[Goldilocks],
+    args: &[Goldilocks],
+    arg_offsets: &[usize],
+    height: usize,
+    num_lookups: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+    run_lde: bool,
+) -> (CudaLde, Vec<Goldilocks>) {
     let _span = tracing::info_span!(
         "cuda/lookup_lde",
-        path = "direct",
+        path = if run_lde { "direct" } else { "direct_scan" },
         device = dft.device_id,
         height,
         num_lookups,
@@ -3767,12 +4504,17 @@ pub(crate) fn lookup_lde_resident(
     assert_eq!(multiplicities.len(), height * num_lookups);
     assert_eq!(args.len(), height * args_width);
     let extended_height = height << log_blowup;
-    let plan = dft.lde_plan(
-        height,
-        ext_degree * num_lookups.div_ceil(group_size),
-        log_blowup,
-        Goldilocks::GENERATOR,
-    );
+    let plan = run_lde.then(|| {
+        dft.lde_plan(
+            height,
+            ext_degree * num_lookups.div_ceil(group_size),
+            log_blowup,
+            Goldilocks::GENERATOR,
+        )
+    });
+    let plan_ptr = plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
     let mut tail = vec![Goldilocks::ZERO; 2 * ext_degree];
     let mut handle = core::ptr::null_mut();
     let status = match ext_degree {
@@ -3792,7 +4534,7 @@ pub(crate) fn lookup_lde_resident(
                 gamma.as_ptr().cast(),
                 raw_u64(ext_w),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         3 => unsafe {
@@ -3810,7 +4552,7 @@ pub(crate) fn lookup_lde_resident(
                 beta.as_ptr().cast(),
                 gamma.as_ptr().cast(),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         _ => unreachable!(),
@@ -4088,6 +4830,7 @@ pub(crate) fn lookup_lde_resident_partitioned(
     result
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lookup_graph_lde_resident(
     dft: &CudaDft,
@@ -4102,13 +4845,74 @@ pub(crate) fn lookup_graph_lde_resident(
     ext_degree: usize,
     log_blowup: usize,
 ) -> Option<(CudaLde, Vec<Goldilocks>)> {
+    lookup_graph_lde_resident_inner(
+        dft,
+        graph,
+        preprocessed,
+        main,
+        height,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_graph_scan_resident(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<(&CudaLde, Option<&RowMajorMatrix<Goldilocks>>)>,
+    main: &CudaLde,
+    height: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+) -> Option<(CudaLde, Vec<Goldilocks>)> {
+    lookup_graph_lde_resident_inner(
+        dft,
+        graph,
+        preprocessed,
+        main,
+        height,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_graph_lde_resident_inner(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<(&CudaLde, Option<&RowMajorMatrix<Goldilocks>>)>,
+    main: &CudaLde,
+    height: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+    run_lde: bool,
+) -> Option<(CudaLde, Vec<Goldilocks>)> {
     assert!(ext_degree == 2 || ext_degree == 3);
     assert_eq!(beta.len(), ext_degree);
     assert_eq!(gamma.len(), ext_degree);
     assert!((1..=8).contains(&group_size));
     let _span = tracing::info_span!(
         "cuda/lookup_lde",
-        path = "graph",
+        path = if run_lde { "graph" } else { "graph_scan" },
         device = dft.device_id,
         height,
         num_lookups = graph.lookups.len(),
@@ -4124,12 +4928,17 @@ pub(crate) fn lookup_graph_lde_resident(
     let num_lookups = lookups.len();
     let groups = num_lookups.div_ceil(group_size.max(1));
     let extended_height = height << log_blowup;
-    let plan = dft.lde_plan(
-        height,
-        ext_degree * num_lookups.div_ceil(group_size),
-        log_blowup,
-        Goldilocks::GENERATOR,
-    );
+    let plan = run_lde.then(|| {
+        dft.lde_plan(
+            height,
+            ext_degree * num_lookups.div_ceil(group_size),
+            log_blowup,
+            Goldilocks::GENERATOR,
+        )
+    });
+    let plan_ptr = plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
     let mut tail = vec![Goldilocks::ZERO; 2 * ext_degree];
     let mut handle = core::ptr::null_mut();
     let preprocessed_ptr = preprocessed.map_or(core::ptr::null(), |(lde, _)| lde.raw_handle());
@@ -4157,7 +4966,7 @@ pub(crate) fn lookup_graph_lde_resident(
                 gamma.as_ptr().cast(),
                 raw_u64(ext_w),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         3 => unsafe {
@@ -4179,7 +4988,7 @@ pub(crate) fn lookup_graph_lde_resident(
                 beta.as_ptr().cast(),
                 gamma.as_ptr().cast(),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         _ => unreachable!(),
@@ -6105,6 +6914,43 @@ unsafe extern "C" {
         release_traces: bool,
     ) -> i32;
 
+    fn multi_stark_cuda_coset_lde_in_place_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_forward_in_place_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        height: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_quotient_forward_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        quotient_size: usize,
+        ext_degree: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_quotient_gather_slices_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        quotient_sizes: *const usize,
+        quotient_degrees: *const usize,
+        slice_weights: *const *const u64,
+        count: usize,
+        ext_degree: usize,
+        log_blowup: usize,
+    ) -> i32;
+
     fn multi_stark_cuda_shifted_coeffs_to_lde(
         device_id: i32,
         handle: *mut *mut c_void,
@@ -6955,6 +7801,35 @@ unsafe extern "C" {
         quotient_plan: *const RawPlan,
         lde_plan: *const RawPlan,
         slice_weights: *const u64,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_batch_ext2(
+        device_id: i32,
+        output_handles: *mut *mut c_void,
+        items: *const CudaQuotientEvalBatchItem,
+        count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        ext_w: u64,
+        quotient_size: usize,
+        next_step: usize,
+        log_blowup: usize,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_batch_ext3(
+        device_id: i32,
+        output_handles: *mut *mut c_void,
+        items: *const CudaQuotientEvalBatchItem,
+        count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        quotient_size: usize,
+        next_step: usize,
+        log_blowup: usize,
     ) -> i32;
     fn multi_stark_cuda_fri_workspace_create_ext3(
         device_id: i32,

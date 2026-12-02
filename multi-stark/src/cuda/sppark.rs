@@ -15,6 +15,23 @@ use p3_goldilocks::Goldilocks;
 
 use super::check_cuda;
 
+/// Pad large power-of-two column strides by 80 `u64` elements (640 bytes =
+/// 5 × 128B cache lines): 128-byte aligned and coprime (in cache lines) to
+/// powers of two so adjacent columns avoid L2/DRAM partition camping.
+/// Must match `padded_column_stride` in `cuda/sppark_ntt.cu`.
+const COLUMN_STRIDE_PAD_MIN_ROWS: usize = 2048;
+const COLUMN_STRIDE_PAD_ELEMS: usize = 80;
+
+pub(crate) const fn padded_column_stride(rows: usize) -> usize {
+    if rows >= COLUMN_STRIDE_PAD_MIN_ROWS
+        && rows <= (u32::MAX as usize) - COLUMN_STRIDE_PAD_ELEMS
+    {
+        rows + COLUMN_STRIDE_PAD_ELEMS
+    } else {
+        rows
+    }
+}
+
 /// The allocation and launch shape shared by admission and CUDA execution.
 #[derive(Debug)]
 #[repr(C)]
@@ -126,8 +143,12 @@ impl Planner {
             .checked_mul(width)
             .and_then(|n| n.checked_mul(8))
             .expect("NTT matrix byte count overflows usize");
-        let column_bytes = extended_height
-            .checked_add(if shift.is_some() { height } else { 0 })
+        let column_bytes = padded_column_stride(extended_height)
+            .checked_add(if shift.is_some() {
+                padded_column_stride(height)
+            } else {
+                0
+            })
             .and_then(|n| n.checked_mul(8))
             .expect("NTT column byte count overflows usize");
         assert!(
@@ -163,7 +184,17 @@ impl Planner {
             )
         });
         let columns = (self.panel_bytes / column_bytes).min(width).min(65535);
-        let group = |rows: usize| (self.batch_bytes / (rows * 8)).max(1).min(columns);
+        // Keep launch groups sized to the full L2 cache so a group's columns
+        // stay resident across NTT stages; when a single column already exceeds
+        // L2, launch the whole panel at once to avoid per-column fragmentation.
+        let group = |rows: usize| {
+            let row_bytes = rows * 8;
+            if self.batch_bytes == 0 || row_bytes > self.batch_bytes {
+                columns
+            } else {
+                (self.batch_bytes / row_bytes).max(1).min(columns)
+            }
+        };
         let raw = RawPlan {
             height,
             width,
@@ -537,6 +568,86 @@ mod tests {
             let plan = dft.lde_plan(matrix.height(), matrix.width(), 2, Goldilocks::GENERATOR);
             assert!(plan.raw.columns < matrix.width());
             resident_matches_cpu(&dft, &matrix, 2, Goldilocks::GENERATOR);
+        }
+    }
+
+    #[test]
+    fn tall_panel_and_full_l2_group_match_cpu() {
+        let mut rng = SmallRng::seed_from_u64(0x12_57e9);
+        let height = 1usize << 10;
+        let added_bits = 2usize;
+        let ext_height = height << added_bits;
+        let m1 = RowMajorMatrix::new((0..height * 29).map(|_| rng.random()).collect(), 29);
+
+        // batch_bytes = 128 KiB -> forward_group = 4 for 2^12 (32 KiB/col).
+        let mut dft = super::super::CudaDft::new(0);
+        dft.planner = Planner::with_budgets(4 << 20, 128 << 10);
+        let lde_plan = dft.lde_plan(height, m1.width(), added_bits, Goldilocks::GENERATOR);
+        assert_eq!(lde_plan.raw.columns, 29);
+        assert_eq!(lde_plan.raw.forward_group, 4);
+        assert_eq!(
+            lde_plan.scratch_bytes(),
+            29 * (padded_column_stride(height) + padded_column_stride(ext_height)) * 8
+        );
+        resident_matches_cpu(&dft, &m1, added_bits, Goldilocks::GENERATOR);
+
+        // Tall column exceeding batch_bytes (32 KiB > 16 KiB) launches the full panel at once.
+        let mut tall_dft = super::super::CudaDft::new(0);
+        tall_dft.planner = Planner::with_budgets(4 << 20, 16 << 10);
+        let tall = RowMajorMatrix::new((0..height * 13).map(|_| rng.random()).collect(), 13);
+        let tall_plan = tall_dft.lde_plan(height, tall.width(), added_bits, Goldilocks::GENERATOR);
+        assert_eq!(tall_plan.raw.columns, 13);
+        assert_eq!(tall_plan.raw.forward_group, 13);
+        resident_matches_cpu(&tall_dft, &tall, added_bits, Goldilocks::GENERATOR);
+    }
+
+    #[test]
+    fn padded_stride_tiled_shift_and_swizzled_scatter_match_cpu() {
+        let mut rng = SmallRng::seed_from_u64(0x4b_90de);
+        let dft = super::super::CudaDft::new(0);
+        let cpu = Radix2DitParallel::<Goldilocks>::default();
+
+        // log_height == 10 (`mid_bits == 0`) with added_bits = 0 (no zero-fill,
+        // unpadded b_stride) and added_bits = 2 (vectorized zero-fill, padded b_stride).
+        let h10 = 1usize << 10;
+        let m10 = RowMajorMatrix::new((0..h10 * 37).map(|_| rng.random()).collect(), 37);
+        for added_bits in [0usize, 2] {
+            resident_matches_cpu(&dft, &m10, added_bits, Goldilocks::GENERATOR);
+        }
+
+        // log_height == 11: both a_stride and b_stride padded (+80 u64), wide
+        // widths spanning multiple row-major swizzled col_tiles + partial tails.
+        let h11 = 1usize << 11;
+        let m11_a = RowMajorMatrix::new((0..h11 * 37).map(|_| rng.random()).collect(), 37);
+        let m11_b = RowMajorMatrix::new((0..h11 * 65).map(|_| rng.random()).collect(), 65);
+        resident_matches_cpu(&dft, &m11_a, 2, Goldilocks::GENERATOR);
+        resident_matches_cpu(&dft, &m11_b, 2, Goldilocks::GENERATOR);
+
+        let refs = [&m11_a, &m11_b];
+        let ldes = dft.coset_lde_batch_resident_many(&refs, 2, Goldilocks::GENERATOR, true, 64 << 20);
+        assert_eq!(ldes.len(), 2);
+        let mut before_fwd = Vec::with_capacity(2);
+        for (lde, src) in ldes.iter().zip(refs) {
+            let expected = cpu
+                .coset_lde_batch(src.clone(), 2, Goldilocks::GENERATOR)
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            let actual = lde.to_row_major_matrix();
+            assert_eq!(actual, expected);
+            assert_canonical(&actual.values, "batched padded-stride LDE");
+            before_fwd.push(actual);
+        }
+
+        // Exercise padded-stride forward_in_place_batch (run_forward_group +
+        // swizzled gather_group_tiles / scatter_group_tiles).
+        let ext_height = h11 << 2;
+        let lde_refs: Vec<&super::super::CudaLde> = ldes.iter().collect();
+        dft.forward_in_place_batch(&lde_refs, ext_height, 64 << 20);
+        for (lde, prev) in ldes.iter().zip(before_fwd) {
+            let expected = cpu.dft_batch(prev).bit_reverse_rows().to_row_major_matrix();
+            let actual = lde.to_row_major_matrix();
+            assert_eq!(actual, expected);
+            assert_canonical(&actual.values, "batched padded-stride forward");
         }
     }
 

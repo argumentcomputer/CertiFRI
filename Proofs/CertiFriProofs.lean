@@ -320,14 +320,6 @@ import CertiFriProofs.Exec.Stark.OneShardFixedBall
 import CertiFriProofs.Exec.Stark.OneShardStatement
 import CertiFriProofs.Exec.Stark.OneShardFixed
 import CertiFriProofs.P3.GoldilocksExt3OneShardFixed
-import CertiFriProofs.P3.PinnedWalkMultiGrammar
-import CertiFriProofs.P3.PinnedWalkMultiFri
-import CertiFriProofs.P3.PinnedWalkMulti
-import CertiFriProofs.P3.PinnedWalkMultiFamily
-import CertiFriProofs.P3.ByteLinkPinnedFixedMulti
-import CertiFriProofs.P3.GoldilocksExt3PinnedFixedMulti
-import CertiFriProofs.P3.VerifyBytesPinnedMultiKeyed
-import CertiFriProofs.Audit128.Ep1Bytes
 import CertiFriProofs.P3.UnpinnedWalkMulti
 import CertiFriProofs.Exec.Stark.OneShardFamilyMulti
 import CertiFriProofs.Exec.Stark.OneShardFixedMulti

@@ -161,6 +161,7 @@ import CertiFriProofs.Exec.Zk.HidingNizk
 import CertiFriProofs.Exec.Zk.HonestIff
 import CertiFriProofs.Theory.Oracle.SaltedHiding
 import CertiFriProofs.Theory.Oracle.SaltedTreeZk
+import CertiFriProofs.Theory.Oracle.SaltedMmcsZk
 import CertiFriProofs.Theory.Zk.FoldLift
 import CertiFriProofs.P3.ByteZk
 import CertiFriProofs.P3.ByteZkSingle

@@ -1,5 +1,6 @@
 import CertiFriP3.CompactZk
 import CertiFriTest.Stark.ZkHypotheses
+import CertiFriTest.Stark.KeygenZkFixtures
 import CertiFriTest.Stark.Compact
 
 /-!
@@ -22,7 +23,8 @@ The checks:
 * `Profile.verifyCompactZkBytes` accepts it, and a profile of another preset rejects it;
 * tampered bytes are rejected (`Compact.tampers`), the non-canonical ones by the decoder itself;
 * the hypotheses of the hiding theorems the compact theorems are reduced to evaluate to `true`
-  (`ZkHypotheses.systemChecks`; at `ultraCompact400KBZk` also the keyed hypotheses).
+  (`ZkHypotheses.systemChecks`; at `ultraCompact400KBZk` also the keyed hypotheses), and the
+  imported-key hypotheses, the commitment `KeygenZk.fixedRootZk sys T` included, on every fixture.
 -/
 
 namespace CertiFriTest.Stark.CompactZk
@@ -164,6 +166,17 @@ def keyedHypotheses : List (String × Bool) :=
       encodeZkKey (zkKeyWith k₀ root) == ultra.system) ]
 
 #guard keyedHypotheses.all (·.2)
+
+/-- The hypotheses of the imported-key theorems on the key bytes of every fixture
+(`KeygenZkFixtures.importedKeyChecks`): the key checks, the shape of the fixed table of `512` rows,
+and the commitment `KeygenZk.fixedRootZk sys T`, evaluated by the radix-2 coset transform of the
+hiding key generator. -/
+def importedHypotheses (f : ZkCompactFixture) : List (String × Bool) :=
+  KeygenZkFixtures.importedKeyChecks f.system (CertiFriTest.Stark.KeygenZk.tableTrace 512)
+
+#guard fixtures.all fun f => (importedHypotheses f).all (·.2)
+#guard !(KeygenZkFixtures.importedKeyChecks ultra.system
+  (CertiFriTest.Stark.KeygenZk.tableTrace 256)).all (·.2)
 
 #eval presetChecks balanced 8
 #eval keyedHypotheses

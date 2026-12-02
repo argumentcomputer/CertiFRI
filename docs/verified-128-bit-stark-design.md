@@ -74,7 +74,9 @@ alone says nothing about a multi-circuit, multi-shard execution.
 
 - Quantum adversaries. All theorems stay classical.
 - Knowledge soundness with an efficient extractor.
-- Completeness of the STARK verifier.
+- Completeness of the compact codec and of the hiding verifiers (completeness
+  is proved for the non-hiding bincode verifiers only, see
+  [Completeness](#completeness)).
 - Refinement of the Rust `multi-stark` binary to the Lean verifier.
 
 ## G1: lookup balance beyond unique decoding
@@ -1360,6 +1362,17 @@ The converse of the keyed pinned statement: every honest proof of a true
 statement is accepted, except on explicit failure events. The prover is a
 mathematical (noncomputable) function; no prover program is certified.
 
+**Scope.** The theorems cover the non-hiding verifiers on the bincode batch
+encoding only: `Profile.verifyBytesPinnedOf` and `Profile.verifyBytesOf` with
+`P.zk = false`, on `encodeBatchPinned` / `encodeBatch`. There is no completeness
+theorem yet for the compact codec (`verifyCompact*Bytes`) or for the hiding
+verifiers (`verifyBytesZk`, `verifyBytesZkSingle`); in particular
+`verifyBytes_complete_final_ep1UltraZk` is about the `ultraCompact400KBZk`
+parameters with a non-hiding profile. The honest prover is a noncomputable
+model (Lagrange interpolation of the traces, a replayed transcript); it is
+never run, and nothing proves that multi-stark's prover computes the same
+bytes.
+
 ### What completeness is about
 
 Completeness here is a statement about the **Lean model of the honest prover**
@@ -1668,11 +1681,14 @@ parameters `compact400KBBalanced` (`verifyBytesOf_complete_compact400KBBalanced`
 `verifyBytesPinnedOf_complete_compact400KBBalanced`). A hiding profile is
 rejected by both verifiers, so it has no completeness theorem.
 
-**Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
-challenge tuple of the honest run is bad with probability at most the bound.
-The ideal-challenge bound is proved; the transfer needs the honest prover as an
-oracle computation (its Merkle roots fix the transcript points), freshness of
-each transcript query, and the challenger's rejection sampling.
+**From ideal challenges to the oracle.** `HonestChallengesUniform`: under the
+oracle `mix GM GT`, with the transcript oracle `GT` sampled lazily, the
+challenge tuple of the honest run is bad with probability at most the ideal
+bound plus `collisionBound (runQueries S)`. It is proved
+(`honestChallengesUniform_mix`, `honestChallengesUniformU_mix`,
+`P3/HonestRunBound.lean`) by running the honest prover as an oracle computation
+(its Merkle roots fix the transcript points), with each transcript query fresh
+up to a collision; the final theorems carry no ideal-challenge hypothesis.
 
 ## Straight-line extraction
 

@@ -226,10 +226,15 @@ evaluation of the final polynomial (`Proofs/CertiFriProofs/Poly.lean`).
   unpacked and then checked by the certified Merkle check
   (`P3.prunedMmcs_accepts`), but the soundness theorem is stated for one path
   per query.
-- That a proof-of-work witness exists: completeness assumes the search
-  succeeded. Completeness with Plonky3's pruned Merkle proofs. Anything about
-  the Rust prover: the honest prover of the completeness theorem is a
-  mathematical definition.
+- For the FRI verifier alone, that a proof-of-work witness exists: its
+  completeness theorem assumes the search succeeded, and it is stated for one
+  Merkle path per query. The STARK-level completeness theorems
+  (`verifyBytesPinned_complete_final`, `verifyBytes_complete_final`, see
+  [the design document](docs/verified-128-bit-stark-design.md#completeness))
+  search the candidates `0, …, W − 1`, bound the probability that the search
+  fails, and open with Plonky3's pruned Merkle proofs.
+- Anything about the Rust prover: the honest prover of every completeness
+  theorem is a mathematical (noncomputable) definition.
 - An efficient extractor, binding for two openings of different shapes, and
   knowledge soundness or binding for columns on cosets too small for the
   margin above.
@@ -390,8 +395,14 @@ bound (`PcsSound.lean`); the refinement of the executable checks
   two messages that differ by trailing zeros are the same message.
 - Anything about proofs that are not covered: more shards, claims or messages
   than the bounds.
-- Completeness of the STARK verifier, which is tested on proofs made by
-  multi-stark and not proved. Zero knowledge.
+- Completeness beyond the non-hiding bincode verifiers. Completeness is proved
+  for `Profile.verifyBytesPinned` and `Profile.verifyBytes` on the bincode batch
+  encoding with a non-hiding profile (`verifyBytesPinned_complete_final`,
+  `verifyBytes_complete_final`, [the design
+  document](docs/verified-128-bit-stark-design.md#completeness)), for a
+  noncomputable model of the honest prover; there is no completeness theorem
+  for the compact codec or the hiding verifiers, and acceptance of proofs made
+  by multi-stark is tested, not proved. Zero knowledge.
 - The exact degree: a decoded column has degree at most `2 ^ k`, one more than
   an honest column of a trace of `2 ^ k` rows.
 - The Plonky3 instantiation, as for the commitment scheme.

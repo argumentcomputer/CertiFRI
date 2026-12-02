@@ -344,7 +344,6 @@ import CertiFriProofs.P3.GoldilocksExt3FixedZkSingle
 import CertiFriProofs.P3.VerifyBytesZkSingleKeyed
 import CertiFriProofs.P3.KeygenZkEq
 import CertiFriProofs.P3.VerifyBytesZkSingleImported
-import CertiFriProofs.P3.KeygenZkFixtures
 import CertiFriProofs.Exec.Stark.StatementFieldZk
 import CertiFriProofs.Exec.Stark.BaseFieldZk
 import CertiFriProofs.P3.VerifyBytesZkIntBalance

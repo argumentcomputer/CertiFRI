@@ -24,4 +24,4 @@ name = "CertiFriProofs"
 # root package's test library, so it is not part of the default target.
 [[lean_lib]]
 name = "CertiFriProofsFixtures"
-roots = ["CertiFriProofs.Audit128.CompleteFinalFixtures"]
+roots = ["CertiFriProofs.Audit128.CompleteFinalFixtures", "CertiFriProofs.Audit128.CompleteWitness"]

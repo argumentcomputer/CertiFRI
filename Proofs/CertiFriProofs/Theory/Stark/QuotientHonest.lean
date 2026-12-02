@@ -1,5 +1,6 @@
 import Mathlib
 import CertiFriProofs.Theory.Stark.Check
+import CertiFri.Stark.QuotientFits
 
 /-!
 # The honest quotient of one circuit
@@ -16,7 +17,7 @@ these columns as the quotient, `compPoly` is the vanishing polynomial times
 
 ## Contents
 
-* `lookupArgDeg`, `lookupGroupFits`, `Circuit.quotientFitsOk`: a runnable
+* `Circuit.quotientFitsOk` (`CertiFri/Stark/QuotientFits.lean`): a runnable
   check on a circuit that bounds the degree of its folded constraints by
   `(quotientDegree + 1) * n - 1`. It computes, by the sweep `sweepDeg` over the
   natural numbers, a bound on the polynomial degree of every node, where the
@@ -60,40 +61,6 @@ open Polynomial
 variable {F : Type}
 
 /-! ## The degree check -/
-
-/-- A bound on the degree of the message of a lookup: the largest bound of its
-arguments, given the bounds `degs` of the nodes. -/
-def lookupArgDeg (degs : Array ℕ) (l : Lookup) : ℕ :=
-  l.args.foldl (fun acc a => max acc (degs.getD a 0)) 0
-
-/-- The degree check of one group of lookups, for a trace domain of order `n`:
-with `s` the sum of the bounds of the messages of the group, the product of all
-messages and a difference of the lookup trace (degree `n - 1`) has degree below
-`cap`, and so has, for each lookup, the product of the other messages and its
-multiplicity. -/
-def lookupGroupFits (degs : Array ℕ) (n cap : ℕ) (group : Array Lookup) : Bool :=
-  let s := ((List.range group.size).map fun j => lookupArgDeg degs (group.getD j default)).sum
-  decide (s + (n - 1) < cap) &&
-    (List.range group.size).all fun j =>
-      decide (degs.getD (group.getD j default).multiplicity 0
-        + (s - lookupArgDeg degs (group.getD j default)) < cap)
-
-/-- **The degree check of a circuit** for a trace domain of order `n = 2 ^ k`.
-It bounds the degree of each folded constraint, as a polynomial, by
-`(quotientDegree + 1) * n - 1`, so that the quotient by the vanishing
-polynomial has degree below `quotientDegree * n` and fits in `quotientDegree`
-chunks of degree below `n`. The bounds of the nodes are those of `sweepDeg`,
-with the columns and the first-row and last-row selectors of degree `n - 1`
-and the transition selector of degree one. The groups of lookups are those of
-`logupValues`. -/
-def _root_.CertiFri.Stark.Circuit.quotientFitsOk (c : Circuit F) (k : ℕ) : Bool :=
-  let n := 2 ^ k
-  let degs := sweepDeg (n - 1) (n - 1) c.graph.nodes
-  let cap := (c.quotientDegree + 1) * n
-  let size := max c.lookupGroupSize 1
-  c.graph.zeros.all (fun z => decide (degs.getD z 0 < cap)) &&
-    (List.range (lookupGroups c.graph.lookups.size c.lookupGroupSize)).all fun g =>
-      lookupGroupFits degs n cap (c.graph.lookups.extract (g * size) ((g + 1) * size))
 
 /-- The zero `isTransition * isTransition * x * y` on two main columns, with
 `maxConstraintDegree = 2`, fails the check on a domain of order `4`: its degree
@@ -475,7 +442,8 @@ private theorem quotientFitsOk_spec {c : Circuit F} {k : ℕ} (h : c.quotientFit
         ((c.quotientDegree + 1) * 2 ^ k)
         (c.graph.lookups.extract (g * max c.lookupGroupSize 1)
           ((g + 1) * max c.lookupGroupSize 1)) = true := by
-  simp only [Circuit.quotientFitsOk, Bool.and_eq_true, Array.all_eq_true, List.all_eq_true,
+  simp only [Circuit.quotientFitsOk, Graph.quotientFitsAt, Bool.and_eq_true, Array.all_eq_true,
+    List.all_eq_true,
     List.mem_range, decide_eq_true_eq] at h
   exact h
 

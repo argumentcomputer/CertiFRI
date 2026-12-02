@@ -19,6 +19,7 @@ import CertiFri.Stark.System
 import CertiFri.Stark.Verifier
 import CertiFri.Stark.Pinned
 import CertiFri.Stark.Admissible
+import CertiFri.Stark.QuotientFits
 import CertiFri.Stark.Statement
 import CertiFri.Stark.VerifierZk
 import CertiFri.Stark.ConstraintsPlain

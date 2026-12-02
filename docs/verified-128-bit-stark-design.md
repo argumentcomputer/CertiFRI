@@ -906,7 +906,11 @@ challenges and accumulators), and whose lookup messages, with the claims of
 the headers and the batch messages, have integer multiplicities (the senders'
 unique lifts of weight at most `balanceWeight`, the receivers' counts per
 message congruent to their field sums) with equal multisets of messages sent
-and received.
+and received. Two parts of this reading are weaker than they sound: the
+constraints hold only at *some* challenges, which matters for constraints that
+read the lookup trace or public values, and the multiset equality is real
+counting only on channels without table receivers. "Reading the keyed
+statement" below states both precisely.
 
 The bound, with `N = pinnedBatchQueries q S`, `N_T = fixedRootQueries`,
 `SQ = S · shardQueriesPinnedSponge`, `c = S + 11`, `M₀ = Q + 2 N_T + N`:
@@ -942,6 +946,120 @@ negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
 | `2^16` | 52.0 | 65.7 | 32.0 | 45.7 |
 
 Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
+
+## Reading the keyed statement
+
+An independent review of `verifyBytesPinned_soundness_v6_569_keyed_checked`
+found the experiment, the binding and the bound sound, and four places where
+the conclusion or its coverage is easy to over-read. Each is closed by a
+proved statement.
+
+### User constraints, without challenges
+
+In `BatchStatementHolds` the lookup challenges `β, γ`, the accumulators and the
+stage-2 columns are existential per batch, and the conjunct "no constraint
+value fails" covers the zeros of the graph together with the LogUp
+constraints. For the LogUp constraints that is the intended reading (what they
+mean is the balance conjunct). A user zero that reads a stage-2 column or a
+`.pub` node (a coordinate of `β`, `γ`, or an accumulator) is then only known to
+vanish for *some* such values, which enforces nothing.
+
+`Admissible.constraintsPlainOk` (`CertiFri/Stark/ConstraintsPlain.lean`) is a
+runnable key check: every zero of every circuit lies in the longest prefix of
+nodes that read neither the lookup trace nor a public value. For such keys
+`BatchStatementHoldsPlain` (`Exec/Stark/StatementPlain.lean`) states, with one
+tuple of fixed and main columns per (shard, active circuit) (fixed columns
+the interpolants of `T`): every zero of the graph evaluates to zero on every row
+`r < 2^k` of the trace domain, reading the fixed and main columns at the row
+and the next row (cyclically, `r + 1 mod 2^k`) and Plonky3's selectors
+(unnormalised: `isFirstRow = n` on row 0, `isLastRow = g·n` on the last row,
+`isTransition = x − g⁻¹`), with no lookup trace, no public values and no
+challenges. The lookup conjunct reads the same tuples.
+`BatchStatementHolds.plain` derives it, and
+`verifyBytesPinned_soundness_v6_569_keyed_plain`
+(`P3/VerifyBytesPinnedKeyedPlain.lean`) is the keyed theorem with this
+conclusion and the extra hypothesis `constraintsPlainOk sys = true`, at the
+same bound.
+
+Which systems fail the check: multi-stark's compiler (`compile`,
+`multi-stark/src/graph.rs`) interns lookups, then base constraints, then the
+coordinates of extension constraints. Base constraints may read public values
+(not the lookup trace); extension constraints may read both. No production
+circuit does either: Aiur's circuits (ix, `crates/aiur`) have neither public
+values nor extension constraints, the Plonky3 adapter asserts no public values,
+and in multi-stark extension constraints occur only in unit tests. A key that
+fails the check keeps the weaker theorem `_keyed_checked`, whose constraint
+conjunct is existential in the challenges; it is not silently covered.
+
+### What the lookup conclusion means, channel by channel
+
+The integers `R` of the table receivers (free-multiplicity lookups,
+`keyRecv`) are chosen by the prover: balance pins only the field sum of the
+receivers' multiplicities per message, and a table entry repeated over rows or
+shards can be split among them in any way. So `sentMsgs (S ++ R) =
+receivedMsgs (S ++ R)` is not "the messages sent are the messages received" in
+general. `Exec/Stark/LookupMeaning.lean` states what holds
+(`lookupMeaning_batchItemsJT`, `BatchStatementHolds.lookupMeaning`,
+`BatchStatementHoldsPlain.lookupMeaning`), under `balanceKeyOk`, so that every
+message carries its channel `(tag, arity)` (`OnChan`). Channels are
+classified by the runnable `CertiFri/Stark/LookupChannels.lean`
+(`chanHasReceiver`, `senderOnlyChan`, `tableChans`, `senderOnlyChans`;
+`lookupIsTable` is `keyRecv`, `keyRecv_eq_lookupIsTable`).
+
+* **Sender-only channels** (`senderOnlyChan sys ch`: no lookup with unbounded
+  multiplicity sends on `ch`): exact counting. `R` has no item on `ch`, every
+  message on `ch` has net integer count zero among the senders (claims, batch
+  messages, bounded lookups), and `(sentMsgs S).filter (OnChan ι ch) =
+  (receivedMsgs S).filter (OnChan ι ch)`: the multiset of messages pushed on
+  `ch` is the multiset pulled.
+* **Table channels** (`chanHasReceiver sys ch`): membership only. Every message
+  with a nonzero net count among the senders is the message of a row of a table:
+  a receiver lookup of an active circuit of some shard, on a row below its trace
+  height. Nothing compares the count with a table multiplicity: a table proves
+  "this tuple is in the table", not how often it is used.
+
+### The key generator
+
+The theorem's key commitment is `Merkle.root (baseHasherOf .v6Batch G)
+(fixedMatsF starkModel sys T)`, and `fixedMatsF` is noncomputable.
+`CertiFriP3/FixedKeygen.lean` computes it: the base-field low-degree extension
+of each fixed trace (Lagrange evaluation of the interpolant on the trace domain
+of `twoAdicGenerator`, at the points `Goldilocks.generator ·
+twoAdicGenerator(h)^rev(j)` of the coset, bit-reversed as `cosetPoint`), the
+matrices in circuit order, rows of equal height concatenated as in
+`MerkleTreeMmcs`, cap height 0, keyed BLAKE3 in the `v6Batch` leaf and node
+domains (`fixedRoot`). `P3/FixedKeygenEq.lean` proves it equal to the model
+for every hasher (`fixedRootWith_eq`, `fixedRootWith_baseHasherOf`) and for
+keyed BLAKE3 (`fixedRoot_eq`, `run_keygenRoot`), and in the experiment, against
+an oracle agreeing with keyed BLAKE3, the generated key is
+`keyWith k₀ (fixedRoot sys T)` (`keyedExperiment_root_eq_fixedRoot`). The
+evaluation is quadratic in the trace height per entry; it is meant for checks,
+not for production key generation.
+
+Against the real generator: `multi-stark/tests/fixed_trace_fixture.rs` dumps
+the fixed traces of the `pinned_three_shard` system
+(`pinned_three_shard/fixed_trace.bin`) and asserts that the key's
+preprocessed root is the root in `system.bin`; `CertiFriTest/Stark/FixedKeygen.lean`
+recomputes the root from the dump with `fixedRoot` and checks it equals the
+commitment of the decoded fixture key. They match.
+
+### Coverage and the hypotheses on a real fixture
+
+`keyWith k₀ d` carries one commitment root, and the wire trailer then requires
+a circuit with a fixed trace. Keys without fixed traces are covered by
+`verifyBytesPinned_soundness_v6_569_noFixed` (`P3/VerifyBytesPinnedNoFixed.lean`):
+a fixed key, no key generation, the conclusion `BatchStatementHolds` of the
+keyed theorem at the empty fixed traces `emptyTrace sys`, and the keyed bound at
+`N_T = 0`. For such keys the fixed-key shape is not vacuous: nothing is
+committed, so no digest has to be opened by an oracle answer.
+
+`CertiFriTest/Stark/StatementHypotheses.lean` evaluates every hypothesis of the
+final theorems on `pinned_three_shard` with `statementChecks` on and the
+fixture's claims and messages. All hold: `k₀.wireOk`, `(keyWith k₀ default).check`,
+`toPinnedSystem`, `fixedTraceOk sys T` (`T` from the dump), `sys.admissible`,
+`pinningOk Goldilocks.order 3 5`, `mainWidthOk`, `balanceKeyOk`,
+`statementOk sys claims messages`, `constraintsPlainOk`, the profile conditions,
+the recomputed root equal to the key's, and acceptance by `verifyBytesPinned`.
 
 ## Milestones
 

@@ -177,6 +177,31 @@ The rest of this section can be proved.
   determined, and cannot be: the integer multiplicity of an individual table
   row that occurs more than once (only the sum over its occurrences is fixed).
   The unpinned verifiers still conclude field balance only.
+  What the integer balance means per channel is stated in
+  `Exec/Stark/LookupMeaning.lean`: exact counting of the messages pushed and
+  pulled on channels with no table receiver (`senderOnlyChan`, runnable,
+  `CertiFri/Stark/LookupChannels.lean`), and only membership in the rows of the
+  tables on the others (design document, "Reading the keyed statement").
+- [x] **User constraints that read the lookup trace or public values.** The
+  keyed statement's constraint conjunct is existential in the lookup
+  challenges, so such a zero is not enforced. For keys passing the runnable
+  `Admissible.constraintsPlainOk` (every zero in the plain prefix of its
+  graph; all production circuits) the conclusion is
+  `BatchStatementHoldsPlain`: every user zero vanishes on every row of the
+  fixed and main columns alone
+  (`verifyBytesPinned_soundness_v6_569_keyed_plain`). Keys with extension
+  constraints, or base constraints reading public values, keep only the
+  existential form.
+- [x] **The modelled key generator against the real one.** `fixedMatsF` is
+  computed by `CertiFriP3/FixedKeygen.lean` (`fixedRoot`), proved equal to the
+  model (`P3/FixedKeygenEq.lean`), and the root it computes from multi-stark's
+  dump of the `pinned_three_shard` fixed traces is the commitment of that
+  fixture's key (`CertiFriTest/Stark/FixedKeygen.lean`,
+  `multi-stark/tests/fixed_trace_fixture.rs`). The evaluation is quadratic per
+  entry; a fast LDE with a proof is not done.
+- [x] **Keys without fixed traces.** Covered by
+  `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
+  keyed theorem at the empty fixed traces.
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

@@ -48,7 +48,7 @@ theorem grindList_passes (chal : Challenger σ F EF D) (cands : List F) (dflt : 
   cases hf : cands.find? (fun w => (chal.checkWitness s bits w).1) with
   | some w =>
     simp only [Option.getD_some]
-    exact List.find?_some hf
+    exact List.find?_some (p := fun w => (chal.checkWitness s bits w).1) hf
   | none =>
     obtain ⟨w, hw, hp⟩ := h
     exact absurd hp (List.find?_eq_none.mp hf w hw)
@@ -79,7 +79,8 @@ theorem checkWitness_challengerOf (G : DomainSep.KeyedInput → Digest) {s : Cha
     (G (powQuery s w)) hout rfl
   simp only [Challenger.checkWitness, challengerOf, challenger3With, hs, Bool.not_false,
     Bool.not_true, Bool.false_eq_true, ↓reduceIte, hb, ChallengerState.sampleBits, hword]
-  simp [powPass, wordsState, ChallengerState.observe3, ChallengerState.observeBytes]
+  simp [wordsState]
+  exact Bool.eq_iff_iff.mpr (beq_iff_eq.trans decide_eq_true_iff.symm)
 
 /-! ## The fraction of failing answers -/
 
@@ -156,7 +157,7 @@ theorem prob_searchM_false_le (s : ChallengerState) {bits : ℕ} (hb : bits ≤ 
       intro d
       by_cases h : powPass bits d
       · simp [h]
-      · rw [if_neg h, if_pos h, one_mul]
+      · simp only [h, ↓reduceIte, not_false_eq_true, one_mul]
         refine prob_searchM_false_le s hb ws _ hnd.2 fun w' hw' => ?_
         rw [dlookup_append_single_ne]
         · exact hfr w' (List.mem_cons_of_mem _ hw')

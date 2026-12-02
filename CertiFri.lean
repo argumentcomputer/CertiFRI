@@ -25,6 +25,7 @@ import CertiFri.Stark.ConstraintsPlain
 import CertiFri.Stark.LookupChannels
 import CertiFri.Stark.BalanceField
 import CertiFri.Stark.PrefixChannels
+import CertiFri.Stark.StatementExact
 
 /-!
 # CertiFri

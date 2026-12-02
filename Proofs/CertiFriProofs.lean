@@ -242,6 +242,7 @@ import CertiFriProofs.P3.VerifyBytesPinnedKeyedChecked
 import CertiFriProofs.Audit128.StatementBound
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.StatementField
+import CertiFriProofs.Exec.Stark.BalanceExact
 import CertiFriProofs.Exec.Stark.StatementFieldTrim
 import CertiFriProofs.Exec.Stark.PrefixChannels
 import CertiFriProofs.Exec.Stark.LookupMeaning

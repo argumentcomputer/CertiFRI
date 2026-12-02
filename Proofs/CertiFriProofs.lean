@@ -277,4 +277,12 @@ import CertiFriProofs.P3.GoldilocksExt3JohnsonStarkZkJoint
 import CertiFriProofs.P3.GoldilocksExt3JohnsonLogupZk
 import CertiFriProofs.P3.GoldilocksExt3JohnsonStarkZkSound
 import CertiFriProofs.P3.GoldilocksExt3JohnsonZkClosed
+import CertiFriProofs.P3.HidingMmcsCongr
+import CertiFriProofs.P3.TranscriptSimZk
+import CertiFriProofs.P3.ByteQueriesZk
+import CertiFriProofs.P3.ByteFaithfulZk
+import CertiFriProofs.P3.UnpinnedWalkZk
+import CertiFriProofs.P3.UnpinnedWalkZkWalk
+import CertiFriProofs.P3.VerifyBytesZkSound
+import CertiFriProofs.P3.VerifyBytesZkEp1
 import CertiFriProofs.Audit128.HidingBytes

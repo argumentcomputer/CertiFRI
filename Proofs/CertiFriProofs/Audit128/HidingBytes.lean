@@ -1,6 +1,7 @@
 import CertiFriProofs.Exec.Stark.SoundnessBatchZkClosed
 import CertiFriProofs.P3.GoldilocksExt3JohnsonZkClosed
 import CertiFriProofs.P3.WireZkRoundTrip
+import CertiFriProofs.P3.VerifyBytesZkEp1
 
 /-!
 # Axiom audit of hiding (`v6-zk`) soundness
@@ -76,5 +77,18 @@ namespace CertiFri.Audit128
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed
+
+
+/-- info: 'CertiFri.P3.TranscriptSimZk.saltEmbed_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.TranscriptSimZk.saltEmbed_injective
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard
 
 end CertiFri.Audit128

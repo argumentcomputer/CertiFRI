@@ -190,6 +190,48 @@ The rest of this section can be proved.
   check `oneShardBalanceKeyOk` (`balanceKeyOk` at the row budgets the key
   bounds for one shard, `Exec/Stark/OneShardStatement.lean`); for more shards
   it gives constraint soundness only.
+  What the integer balance means per channel is stated in
+  `Exec/Stark/LookupMeaning.lean`: exact counting of the messages pushed and
+  pulled on channels with no table receiver (`senderOnlyChan`, runnable,
+  `CertiFri/Stark/LookupChannels.lean`), and only membership in the rows of the
+  tables on the others (design document, "Reading the keyed statement").
+- [x] **Balance for keys that fail the channel check.** Real Aiur keys fail
+  `balanceKeyOk` (one tag at many arities; grouped circuits select the tag by
+  columns). `verifyBytesPinned_soundness_v6_569_{keyed,keyed_checked,keyed_plain,noFixed,noFixed_plain}_field`
+  conclude field balance of the extracted witness with no channel hypothesis;
+  with `balanceKeyOk'` (weight only, holds on the real keys) and
+  `messagesUnitOk`, `FieldWitness.tableBalanceFp` / `intBalancedTrim` give
+  integer balance per fingerprint polynomial, i.e. of messages up to trailing
+  zeros. Table in the design document ("Lookup balance for every key").
+- [ ] **Trailing-zero identification is used by the real keys.** Grouped
+  circuits pad short calls with zeros to the group arity, and the callee
+  receives the short message: exact-length balance is false for honest proofs.
+  Anyone who needs exact messages must rule out, at the circuit level, two
+  semantically different messages on one prefix that differ by trailing zeros
+  (e.g. by the prefix channel's arity, `prefixChansOk 2`, which holds, and the
+  padded branches being the channel message followed by zeros). The selector
+  analysis in `scripts/KeyBalanceChecks.lean` is heuristic, not a proof.
+- [x] **User constraints that read the lookup trace or public values.** The
+  keyed statement's constraint conjunct is existential in the lookup
+  challenges, so such a zero is not enforced. For keys passing the runnable
+  `Admissible.constraintsPlainOk` (every zero in the plain prefix of its
+  graph; all production circuits) the conclusion is
+  `BatchStatementHoldsPlain`: every user zero vanishes on every row of the
+  fixed and main columns alone
+  (`verifyBytesPinned_soundness_v6_569_keyed_plain`). Keys with extension
+  constraints, or base constraints reading public values, keep only the
+  existential form.
+- [x] **The modelled key generator against the real one.** `fixedMatsF` is
+  computed by `CertiFriP3/FixedKeygen.lean` (`fixedRoot`), proved equal to the
+  model (`P3/FixedKeygenEq.lean`), and the root it computes from multi-stark's
+  dump of the `pinned_three_shard` fixed traces is the commitment of that
+  fixture's key (`CertiFriTest/Stark/FixedKeygen.lean`,
+  `multi-stark/tests/fixed_trace_fixture.rs`). The evaluation is quadratic per
+  entry; a fast LDE with a proof is not done.
+- [x] **Keys without fixed traces.** Covered by
+  `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
+  keyed theorem at the empty fixed traces (and `_noFixed_plain`); every pinned
+  key is covered by one of the two (`Key.pinned_cases`).
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

@@ -59,7 +59,7 @@ def TuplesBase (pre : BatchPreamble F D) {wd : ℕ × ℕ → ℕ}
   ∀ q ∈ shardPairs pre, ∀ i n, (w q.1 q.2.2 i).coeff n ∈ Set.range M.base.toModel
 
 /-- What a tuple per pair satisfies in `BatchStatementHolds`: `BatchStatementHolds` is
-`∃ w, IntWitness M sys T B pre w` (`batchStatementHolds_iff`). -/
+`∃ w, IntWitness M sys T B pre w` (`batchStatementHolds_iff_intWitness`). -/
 def IntWitness (B : BatchBounds) (pre : BatchPreamble F D)
     (w : ℕ → (p : ℕ × ℕ) → Fin (w12 (sys.circuits.getD p.1 default)) → K[X]) : Prop :=
   (∀ q ∈ shardPairs pre, ∀ i,
@@ -197,7 +197,7 @@ variable {M : StarkModel F EF K} {sys : System F D} {T : FixedTrace F}
 
 /-! ## Relations between the statements -/
 
-theorem batchStatementHolds_iff {B : BatchBounds} {pre : BatchPreamble F D} :
+theorem batchStatementHolds_iff_intWitness {B : BatchBounds} {pre : BatchPreamble F D} :
     BatchStatementHolds M sys T B pre ↔ ∃ w, IntWitness M sys T B pre w :=
   Iff.rfl
 

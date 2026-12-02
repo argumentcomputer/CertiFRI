@@ -313,6 +313,7 @@ theorem Profile.powWitnessesCanonical_spec {P : Profile} {b : Batch}
   · rcases hp'.2 with h' | h'
     · exact absurd h0 h'
     · exact h'
+
 /-- **The height cap of a profile without stage-1 pinning**: the largest log
 trace height of the system of every key `Profile.verifyBytes P` accepts,
 `unpinnedMaxLogLdeHeight - logBlowup` (`29` at `logBlowup = 2`, `27` at

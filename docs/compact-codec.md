@@ -90,7 +90,14 @@ The proof mirrors the hiding single-proof development and the transparent one-sh
 * the ideal-model theorems of the single-proof verifier (`Exec/Stark/SingleMulti.lean`,
   `P3/GoldilocksExt3SingleMulti.lean`).
 
-The axioms of every headline theorem are pinned in `Audit128/CompactCodec.lean`.
+Both readings also have tight forms (`_tight`: bound `tightBound 1 N_T N SQ Q W` for adversaries whose
+transcript load is at most `W`; `P3/VerifyBytesCompactSingleTight.lean`,
+`P3/VerifyCompactBytesTight.lean`) and base-field forms (`_base`: statements over Goldilocks tuples
+and tables; `P3/VerifyBytesCompactSingleBase.lean`, `P3/VerifyCompactBytesTight.lean`), mirroring
+`P3/VerifyBytesUnpinnedMultiTight.lean` and `P3/VerifyBytesUnpinnedMultiBase.lean`.
+
+The axioms of every headline theorem are pinned in `Audit128/CompactCodec.lean`. The signature of each headline
+theorem is locked there by `#check @`.
 
 ## Shipped parameter sets
 

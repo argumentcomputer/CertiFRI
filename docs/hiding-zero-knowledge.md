@@ -248,8 +248,9 @@ All files below build (`lake build --wfail` of each module).
    2^{k+1}(Q + 2^{k+1})/|D|`); the decomposition needs that `expect` is
    invariant under permutations of a log without repeated keys. The tree
    freshness is proved (`saltedTreeFreshness_of_nodeHit`, by induction on the
-   depth) from one remaining step `NodeHit` (the node key of two fresh
-   subtrees is fresh, probability at most `(Q + 2^{k+2})/|D|`).
+   depth); `nodeHit` (the node key of two fresh
+   subtrees is fresh, probability at most `(Q + 2^{k+2})/|D|`) and
+   `saltedTreeFreshness` are proved.
 3. **Proof-of-work nonce.** `powSimulation`: the least passing nonce found by
    searching `N` candidates against fresh oracle answers has the same
    distribution (with the oracle entries up to it) as the simulator's search

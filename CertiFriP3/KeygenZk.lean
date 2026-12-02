@@ -42,8 +42,8 @@ root from the fixed traces, as multi-stark's `commit_preprocessed_streaming` doe
 * `zkKeyWith k₀ d`, `keygenZk k₀ sys T`: the hiding key template `k₀` with the commitment `d`, and
   with the commitment to `T`.
 
-The Lagrange formula of `FixedKeygen.fixedEntry` costs `O(n ^ 2)` field operations per entry; it
-is meant for small fixed traces.
+The low-degree extensions are those of `FixedKeygen.fixedMatrix`: `O(N log N)` field operations per
+column of `N` committed rows.
 -/
 
 namespace CertiFri.P3.KeygenZk
@@ -78,12 +78,14 @@ def preprocessedSalt (h j : Nat) : DomainSep.Salt16 :=
 /-! ## The salted tree of the fixed traces -/
 
 /-- The low-degree extension of the fixed trace of circuit `ci` at twice its height, for a blowup
-of `2 ^ lb` and `width` columns, entries as the real entries of a salted row. -/
+of `2 ^ lb` and `width` columns, entries as the real entries of a salted row: the rows of
+`FixedKeygen.fixedMatrix` at blowup `2 ^ (lb + 1)` (the radix-2 coset transform). -/
 def fixedMatrixZk (lb : Nat) (T : FixedTrace Goldilocks) (ci width : Nat) :
-    RowsMatrix (Goldilocks ⊕ DomainSep.Salt16) where
-  logHeight := fixedLog T ci + 1 + lb
-  width := width
-  row j := Array.ofFn fun c : Fin width => .inl (fixedEntry (lb + 1) T ci c j)
+    RowsMatrix (Goldilocks ⊕ DomainSep.Salt16) :=
+  let m := fixedMatrix (lb + 1) T ci width
+  { logHeight := fixedLog T ci + 1 + lb
+    width := width
+    row := fun j => (m.row j).map .inl }
 
 /-- The real matrices of the fixed batch, in the order of the circuits that have a position under
 the commitment. -/

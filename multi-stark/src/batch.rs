@@ -209,7 +209,33 @@ impl<SC: StarkGenericConfig> BatchMessage<SC> {
             multiplicity: Val::<SC>::NEG_ONE,
         }
     }
+
+    /// Serializes a list of messages with the encoding they have inside a
+    /// batch proof ([`BatchProof::to_bytes`]): a `Vec<BatchMessage>` in the
+    /// bincode configuration of [`Proof`]. This is the form in which a caller
+    /// hands the expected messages to a byte-level verifier.
+    pub fn list_to_bytes(messages: &[Self]) -> Result<Vec<u8>, EncodeError> {
+        encode_to_vec(messages, Proof::<SC>::serde_config())
+    }
+
+    /// Decodes [`Self::list_to_bytes`], leaving nothing over.
+    pub fn list_from_bytes(bytes: &[u8]) -> Result<Vec<Self>, DecodeError> {
+        let (messages, num_bytes): (Vec<Self>, usize) =
+            decode_from_slice(bytes, Proof::<SC>::serde_config())?;
+        if num_bytes != bytes.len() {
+            return Err(DecodeError::Other("trailing bytes after batch messages"));
+        }
+        Ok(messages)
+    }
 }
+
+impl<SC: StarkGenericConfig> PartialEq for BatchMessage<SC> {
+    fn eq(&self, other: &Self) -> bool {
+        self.args == other.args && self.multiplicity == other.multiplicity
+    }
+}
+
+impl<SC: StarkGenericConfig> Eq for BatchMessage<SC> {}
 
 /// Everything the shared lookup challenges are derived from.
 #[derive(Serialize, Deserialize)]
@@ -1040,6 +1066,45 @@ impl<SC: StarkGenericConfig> System<SC> {
         );
         self.verify_batch(batch)
     }
+
+    /// Verifies a batch against the statement it must prove: the claims its
+    /// headers carry, in shard order, must be exactly `claims`, and the
+    /// messages of its preamble exactly `messages`, in order; then
+    /// [`Self::verify_batch`].
+    ///
+    /// Claims and messages both enter the lookup sum the batch verifier
+    /// checks, and both are read from the proof, so an accepted batch states
+    /// balance against them only once the caller has fixed both. A caller
+    /// that learns the messages from the proof (`batch.preamble.messages`)
+    /// applies its own policy to them before passing them in.
+    pub fn verify_batch_statement(
+        &self,
+        claims: &[&[Val<SC>]],
+        messages: &[BatchMessage<SC>],
+        batch: &BatchProof<SC>,
+    ) -> Result<(), VerificationError<PcsError<SC>>>
+    where
+        Val<SC>: TwoAdicField + Ord,
+        Com<SC>: PartialEq,
+        SC::Challenger: Clone,
+    {
+        let preamble = &batch.preamble;
+        ensure!(
+            preamble
+                .headers
+                .iter()
+                .flat_map(|header| header.claims.iter().map(Vec::as_slice))
+                .eq(claims.iter().copied()),
+            VerificationError::InvalidClaim;
+            "the batch carries other claims than the expected ones"
+        );
+        ensure!(
+            preamble.messages.as_slice() == messages,
+            VerificationError::InvalidMessages;
+            "the batch carries other messages than the expected ones"
+        );
+        self.verify_batch(batch)
+    }
 }
 
 impl<SC> System<SC>
@@ -1725,6 +1790,65 @@ mod tests {
         let messages = vec![BatchMessage::push(args.clone()), BatchMessage::pull(args)];
         let batch = system.prove_batch(&key, two_shards(&system), messages);
         system.verify_batch(&batch).unwrap();
+    }
+
+    #[test]
+    fn statement_fixes_claims_and_messages() {
+        let (system, key) = byte_system(config());
+        let f = Val::from_u32;
+        let args = vec![f(7), f(8), f(9)];
+        let messages = vec![BatchMessage::push(args.clone()), BatchMessage::pull(args)];
+        let batch = system.prove_batch(&key, two_shards(&system), messages.clone());
+        let claims: Vec<&[Val]> = batch
+            .preamble
+            .headers
+            .iter()
+            .flat_map(|header| header.claims.iter().map(Vec::as_slice))
+            .collect();
+        system
+            .verify_batch_statement(&claims, &messages, &batch)
+            .unwrap();
+
+        let mut swapped = messages.clone();
+        swapped.swap(0, 1);
+        assert!(matches!(
+            system.verify_batch_statement(&claims, &swapped, &batch),
+            Err(VerificationError::InvalidMessages)
+        ));
+        assert!(matches!(
+            system.verify_batch_statement(&claims, &messages[..1], &batch),
+            Err(VerificationError::InvalidMessages)
+        ));
+        assert!(matches!(
+            system.verify_batch_statement(&claims[..claims.len() - 1], &messages, &batch),
+            Err(VerificationError::InvalidClaim)
+        ));
+    }
+
+    #[test]
+    fn messages_bytes_round_trip_and_match_the_proof_encoding() {
+        let (system, key) = byte_system(config());
+        let f = Val::from_u32;
+        let args = vec![f(7), f(8), f(9)];
+        let messages = vec![BatchMessage::push(args.clone()), BatchMessage::pull(args)];
+        let batch = system.prove_batch(&key, two_shards(&system), messages.clone());
+        let bytes = BatchMessage::list_to_bytes(&messages).unwrap();
+        assert!(
+            BatchMessage::<GoldilocksBlake3Config>::list_from_bytes(&bytes).unwrap() == messages
+        );
+        let headers = encode_to_vec(
+            &batch.preamble.headers,
+            Proof::<GoldilocksBlake3Config>::serde_config(),
+        )
+        .unwrap();
+        let proof_bytes = batch.to_bytes().unwrap();
+        assert_eq!(
+            &proof_bytes[headers.len()..headers.len() + bytes.len()],
+            bytes.as_slice()
+        );
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert!(BatchMessage::<GoldilocksBlake3Config>::list_from_bytes(&trailing).is_err());
     }
 
     #[test]

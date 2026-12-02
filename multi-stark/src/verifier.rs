@@ -178,9 +178,12 @@ use p3_util::log2_strict_usize;
 /// Errors that can occur during proof verification.
 #[derive(Debug)]
 pub enum VerificationError<PcsErr> {
-    /// The claims a one-shard batch carries are not the expected claims
-    /// ([`System::verify_one_shard`]).
+    /// The claims a batch carries are not the expected claims
+    /// ([`System::verify_one_shard`], [`System::verify_batch_statement`]).
     InvalidClaim,
+    /// The messages a batch carries are not the expected messages
+    /// ([`System::verify_batch_statement`]).
+    InvalidMessages,
     /// A transcript challenge makes an evaluation or lookup denominator invalid.
     InvalidChallenge,
     /// The PCS opening proof failed to verify.

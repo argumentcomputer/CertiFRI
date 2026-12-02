@@ -362,7 +362,7 @@ theorem knowledge_tensorFixedMulti_fieldPlainBase_unique_sq [Fintype K] [Fintype
       oneShardTuple (sys.withFixedCommit (attempt out.1).1) hdr
         (projShard12 M (sys.withFixedCommit (attempt out.1).1)
           (extractOneShardTupleMulti s₀ M sys T θ l (attempt out.1) hdr proof)) := by
-    unfold extractOneShard; rw [hh, hp]
+    unfold extractOneShardMulti; rw [hh, hp]
   have hbase : TuplesBase M (attempt out.1).2.preamble
       (extractOneShardMulti s₀ M sys T θ l (attempt out.1)) := by
     rw [hext]

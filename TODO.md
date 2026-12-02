@@ -279,8 +279,19 @@ the generators of the two-adic subgroups are primitive roots.
   KZG, PLONK or Groth16 over BN254. None of those verifiers is modelled.
 - [ ] **The verifier written in Aiur** is a third copy of the multi-stark
   verifier. It is out of scope by decision.
-- **Zero knowledge** is out of scope by decision: the protocol is not
-  zero-knowledge. multi-stark's v6-zk mode is not modelled: no theorem here
-  states hiding, and the `…_v6Zk_soundness_…` theorems of
-  `Exec/SoundnessZk.lean` are the soundness theorems of the unsalted,
-  Horner-batched `Fri.verify`.
+- [ ] **Zero knowledge of the hiding (`v6-zk`) STARK**
+  ([docs/hiding-zero-knowledge.md](docs/hiding-zero-knowledge.md)). Proved:
+  exact honest-verifier zero knowledge of the algebraic view of one active
+  circuit in the base-field model the Rust prover implements
+  (`Exec/Zk/HidingHvzk.lean`, `hiding_hvzk`; Goldilocks/`Fp3Model` at 55
+  queries and `log N ≥ 9`: `hiding_hvzk_goldilocks`), for every challenge
+  outside a bad set (`ζ` in the base field: `1/p²`; randomizer weights not
+  spanning `Fp3Model`); and the random-oracle step: HVZK with programming
+  implies NIZK against `Q`-query adversaries (`Theory/Oracle/Program.lean`,
+  `nizk_of_hvzkRom`; chained Fiat–Shamir: `Theory/Oracle/FiatShamirZk.lean`,
+  `nizk_fiatShamir`). The opening count shows the verifier's floor
+  `log N ≥ 9` suffices (one input row per query, `2d + 2Q ≤ N`); the older
+  `V6ZkHvzk.lean` model over-counts. Open: several active circuits (the
+  boundary mask) and different heights (FRI roll-ins); the composition with
+  salted Merkle commitments made with the oracle; the byte-level transcript
+  and the proof-of-work nonce.

@@ -1,0 +1,106 @@
+# Zero knowledge of the hiding (`v6-zk`) STARK
+
+Status: honest-verifier zero knowledge of the algebraic view of one active
+circuit is proved exactly (distance `0`) in the base-field model the Rust
+prover implements, for every challenge outside a bad set of probability at most
+`|F| / |K|` plus the randomizer-span failure. The Fiat–Shamir step (HVZK of a
+public-coin protocol ⇒ NIZK against `Q`-query adversaries in the random-oracle
+model, with oracle programming) is proved generically. What remains is listed
+at the end. Axiom pins: `Proofs/CertiFriProofs/Audit128/ZeroKnowledge.lean`.
+
+## What the verifier sees, and the opening count
+
+From the Rust prover (`multi-stark/src/p3_adapter/{zk,spill_zk,fri_batching}.rs`,
+`src/prover.rs`, Plonky3 `fri/src/prover.rs`):
+
+- Every committed column is a polynomial with coefficients in the base field
+  `F` (Goldilocks); extension-valued columns are flattened to `d = 3` base
+  columns. Witness columns are blinded as `T₀ + (X^N − 1)·b` with `deg b < N`
+  and `b` uniform over `F` (`interleave_random_rows`).
+- A query opens **one row** (one point `x` of the LDE coset) of each input
+  matrix, not a folding coset; the `2^a` coset belongs to the FRI codeword,
+  the batched combination of all columns including the randomizer.
+- Columns are opened at `ζ ∈ K` (and `g ζ` for columns read on the next row),
+  quotient slices and the randomizer at `ζ` only.
+- The quotient slices satisfy `∑ X^{kN} c'_k = Q` identically, so the slice rows
+  at `x` reveal `Q(x) = Num(x, T(x), T(g x)) / Den(x)`: the hidden value
+  `T(g x)` enters.
+
+Base-field functionals of one blinding polynomial `b` (`N` unknowns) fixed by
+the view: `2d = 6` for `ζ`, `g ζ` (each value in `K` is `d` coordinates;
+`BaseFieldEval.lean`) plus one per point of `xs ∪ g·xs` (at most `2 Q = 110`).
+So `2d + |xs ∪ g·xs| ≤ N` is the condition (`Good.count`): `116 ≤ N`, i.e.
+`log N ≥ 7`. The verifier's floor `log N ≥ 9` (`min_zk_log_degree`,
+`Q · 2^a + 2d`) is therefore sufficient; the earlier HVZK floor `log N ≥ 10`
+(`V6ZkHvzk.lean`, `2 Q 2^a + 2`) over-counted cosets that are not opened. The
+quotient masks need `d + Q ≤ N`, the randomizer `d + Q + 1 ≤ 2 N_max`. The FRI
+layer values and the final polynomial impose no count: conditioned on the
+openings, the batched polynomial is uniform on an affine space whose residue
+the simulator computes (`RandomizerMask.lean`), and every FRI message is a
+function of it. No leak was found at the shipped parameters.
+
+The verifier does not reject `ζ ∈ F`; for such `ζ` the opened values lie in
+`F` and the simulator's uniform values in `K` differ. This is the bad event
+`ζ ∈ F`, of probability `|F| / |K| = 1 / p²` (`fp3_baseField_prob_eq`).
+
+## The theorems
+
+`Exec/Zk/HidingHvzk.lean`, `hiding_hvzk`: for a circuit (`ShapeOk`: `[K:F]`
+prime, `Den` monic, `S ≥ 1`, `N > 0`, `g ≠ 0`, `g^N = 1`, no `g^k = 1` for
+`1 ≤ k ≤ d`), an honest witness (`Honest`: trace columns of degree `< N`,
+`Den` divides the constraint numerator for every blinding, quotient of degree
+`< S N`) and good challenges (`Good`: `ζ ∉ F`, `ζ^N ≠ 1`, distinct query points
+off the trace domain and off the roots of `Den`, `Den(ζ) ≠ 0`, randomizer
+weights spanning `K` over `F`, `2d + |xs ∪ g xs| ≤ N`):
+
+    unifMass (realView C ch t) y = unifMass (assemble ch) y      for every y
+
+`realView` is the honest prover's view (column openings at `ζ`, `g ζ`, `xs`;
+slice openings at `ζ`, `xs`; randomizer openings; the batched FRI polynomial),
+`assemble` the simulator, which reads only the public circuit, the challenges
+and a uniform sample. `hiding_hvzk_comp`: the same for every function of the
+view, in particular the whole FRI transcript.
+
+`Theory/Oracle/Program.lean`, `nizk_of_hvzkRom`: for adversaries `A1`
+(`Q1` queries) and `A2` (`Q2` queries),
+`|realGame − simGame| ≤ εhvzk + Q1 (δP + δS)`, where `εhvzk` bounds the
+distance of the honest prover's (proof, oracle log) from the simulator's
+(proof, programmed log) against `Q2`-query distinguishers and `δP`, `δS` bound
+the probability that a fixed query is one the prover makes or the simulator
+programs. `hvzkRom_of_hidden` adds the hidden-entries term `Q2 (δ + δ')`
+(salted leaves the adversary must guess).
+
+`Theory/Oracle/FiatShamirZk.lean`, `nizk_fiatShamir`: for an `r`-round
+public-coin protocol whose honest transcript, for every good challenge vector,
+has the distribution of a witness-free simulator, the chained Fiat–Shamir
+transform satisfies `|realGame − simGame| ≤ εbad + 2 Q1 δ0`, with `εbad` the
+probability of a bad challenge vector and `δ0` the largest probability of a
+first message.
+
+## What is hidden, and from whom
+
+Hidden: the witness columns of the circuit (main trace and lookup columns)
+beyond what the public statement fixes. Public and not hidden: the circuit,
+fixed (preprocessed) columns, the claims and messages, which circuits are
+active and their heights. Against: any adversary, statistically, with a bound
+on its oracle queries (`Q1` before and `Q2` after it receives the proof).
+
+## What remains
+
+1. More than one active circuit: the boundary mask (`(n−1)·d` columns of
+   degree `< 2 N_min`, row `0` the masks `μ_p` of the published accumulators)
+   and the per-circuit products of the theorem; and circuits of different
+   heights, whose DEEP quotients enter FRI at later rounds (a lift
+   `M(X) · D(X^{A^r})` with `fold^r(M) = 1` and `M` vanishing at the
+   conjugates of `ζ` makes the roll-in simulatable; not formalised).
+2. Composition of `hiding_hvzk` with `nizk_fiatShamir`: the protocol as a
+   public-coin protocol whose commitments are salted Merkle roots computed with
+   the oracle, and the hidden-entries bound for unopened salted leaves
+   (`Theory/Zk/SaltedMerkle.lean` proves it for a separate Merkle oracle).
+3. The byte-level transcript (`P3/TranscriptSim.lean`): the simulator samples
+   uniform digests and decodes the challenges by the verifier's rejection
+   sampling, so `hiding_hvzk`, which holds pointwise in the challenges,
+   applies unchanged; the residual is the bookkeeping of the duplex-sponge
+   states (Chiesa–Orrù §7, term `t / |Σ|^min(δ, c)`).
+4. Proof-of-work nonces: the honest prover returns the least passing nonce;
+   the simulator reproduces it against the programmed oracle.

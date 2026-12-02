@@ -1151,6 +1151,15 @@ the two logs agree under them; and in a good field-level log every member of
 the ball that opens to the proof is a witness (`knowledge_tensorFixed_all_sq`,
 `GoodValidU`).
 
+**Byte level (variable arity).** `P3/VerifyBytesUnpinnedExtractMulti.lean`:
+`verifyBytes_oneShard_knowledge_{ep1Balanced,ep1UltraZk}_keyed_field` (no key
+check), `_keyed_unique`, `_keyed`, with the same extractor (`ζ`, the committed
+rows and the ball do not depend on the folding arity) and the hypotheses of
+`verifyBytes_oneShard_soundness_{ep1Balanced,ep1UltraZk}_keyed` (minus the key
+and statement checks for the field form); pieces: `byteZeta_eq_zetaOfBatchTensorMulti`,
+`commitOutputs_of_verifyBatchTensorMultiArity_of_getElem?`,
+`knowledge_tensorFixedMulti_{compact400KBBalanced,ultraCompact400KBZk}_all_sq`.
+
 **Not provided.** Efficiency, as for the pinned extractor. Multi-shard
 unpinned batches have no extractor: their soundness (`unpinned multi-shard
 Johnson soundness`) gives per-shard balls but no lookup balance across shards

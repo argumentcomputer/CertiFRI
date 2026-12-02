@@ -206,31 +206,36 @@ third extension point `z₀`, raising the column count to `3d + |xs ∪ g·xs| �
 The files below were written while builds were paused and have not been
 compiled (commits marked "Not yet compiled").
 
-1. **Circuits of different heights** (`Exec/Zk/HidingHvzkHeights.lean`,
-   `hiding_hvzk_heights`, built: n circuits on several trace heights with the
-   mask on its own height, each circuit blinded and opened at its own height and
-   query points, FRI view an arbitrary function of the top polynomial and the
-   roll-in polynomials, under the roll-in simulation property `RollSim`, being
-   discharged in `Theory/Zk/MultiRollIn.lean`) (every Aiur zero-knowledge proof commits
-   circuits of several heights, `ZkBackend::prove`). `Theory/Zk/FoldLift.lean`
-   models multi-arity folding (`foldPoly`, `foldIter`) with a roll-in
-   (`rollLayer`, `rollInView`: the queried values of every layer and the final
-   polynomial) and proves the lift argument: replacing `(G, W)` by
-   `(G + M(X)·(c·D)(X^{ΠA}), W − D)` leaves the view unchanged when
-   `fold(M) = 1` and `D` vanishes at the queried points of the roll-in layer
-   (`rollInView_add_lift`, `rollInView_coupling`); a multiplier `M` with
-   `fold(M) = 1` divisible by the conjugate factor of `minpoly ζ` exists when
-   the first arity is at least `[K:F]` and `β` is not a conjugate of `ζ`
-   (`exists_conjQuot_lift`); hence one roll-in round is simulatable
-   (`multiHeightHvzk_of_lift`, under the support hypothesis that the
-   randomizer support `ρ + M'·K[X]_{<e}` is closed under adding multiples of
-   `M'` of the lift's degree). Open: instantiating the support with
-   `randomizer_mask_simulation`'s affine support (a degree inequality
-   `(ΠA)·n ≤ deg M' + e`), iterating over several roll-in rounds, and wiring
-   the multi-height view into `hiding_hvzk_multi`. The bad event adds
-   `Pr[β conjugate to ζ] ≤ (d − 1)/|K|` per roll-in round; when the first
-   arity is below `d` (arity 2 at the top), the lift must span several rounds
-   (`exists_foldIter_eq_one` with `A` the product of arities).
+1. **Circuits of different heights — proved, built.** Every Aiur
+   zero-knowledge proof commits circuits of several heights
+   (`ZkBackend::prove`).
+   - `Exec/Zk/HidingHvzkHeights.lean`, `hiding_hvzk_heights`: `n` circuits on
+     several trace heights, each blinded, sliced and opened at its own height
+     (`ζ`, `g_h ζ`, its own query points), the mask on its own height, the FRI
+     part an arbitrary function `V` of the top polynomial and the roll-in
+     polynomials, under the roll-in simulation property `RollSim V`.
+   - `Theory/Zk/MultiRollIn.lean`, `multiRoll_simulation` and
+     `multiRoll_rollSim`: `RollSim` holds for the multi-arity folding view with
+     roll-ins (`multiRollView`: every layer on its queried cosets, every
+     rolled-in reduced opening at its positions, the final polynomial), the
+     roll-in of layer `k` being the reduced opening rescaled to the layer's
+     coset (`mrRescale`: Plonky3 adds the smaller matrices' reduced openings by
+     index, so on layer `k`, which lives on `G^{A}·H`, the roll-in is
+     `W(G^{1−A}·Y)`). The shift that makes the roll-ins simulatable is
+     `L = Σ_i (c·(W_i − W'_i))(X^{A_0⋯A_{i−1}}) + (X − β_0)·E(X^{A_0})`, with
+     `E` interpolated so that `L` vanishes at the conjugates of `ζ`; the
+     correction term folds to zero after the first round, so any first arity
+     `A_0 ≥ 2` works (`FoldLift.lean`'s single-round lift needed `A_0 ≥ d`).
+   - `Exec/Zk/HidingHvzkHeightsFri.lean`, `hiding_hvzk_heights_fri`: the
+     composition, with the folding view as the FRI part.
+   - The extra challenge conditions: `β_0` is not a conjugate of `ζ`
+     (probability at most `(d − 1)/|K|`), and the `A_0`-th powers of the
+     conjugates of `ζ` are distinct and outside the layer-1 positions. Over
+     Goldilocks/`Fp3Model` the latter follow from `ζ ∉ F`: if `ζ^A ∈ F` with
+     `A` a power of two then `ζ^{p−1}` is an `A`-th root of unity `μ ∈ F`, so
+     `σ(ζ) = μζ`, `μ³ = 1` and `μ = 1`, i.e. `ζ ∈ F` (not yet a Lean lemma).
+     The degree budget `A_0·(d − 1 + |P_1|) + 1 < 2N_top − 1` holds at the
+     shipped parameters (`|P_1| ≤ 55`, `A_0 ≤ 8`: `8·57 + 1 < 1023`).
 2. **Salted Merkle commitments made with the oracle.**
    `Theory/Oracle/SaltedHiding.lean`: unopened salted leaves are invisible to
    a `Q`-query distinguisher up to `Q · L_u / |Salt|`

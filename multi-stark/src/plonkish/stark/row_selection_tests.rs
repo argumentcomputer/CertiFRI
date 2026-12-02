@@ -37,7 +37,7 @@ fn both_outputs<F: Field>(
         } else {
             let index = index - c.lookups.len();
             let call_index = compiled.hash_row_ends.partition_point(|&end| end <= index);
-            if let Some(call) = c.hashes.as_ref().and_then(|h| h.calls.get(call_index)) {
+            if let Some(call) = c.hashes.as_ref().and_then(|h| h.calls().get(call_index)) {
                 let offset = index
                     - call_index
                         .checked_sub(1)

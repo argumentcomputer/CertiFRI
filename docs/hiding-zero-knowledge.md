@@ -61,6 +61,13 @@ slice openings at `ζ`, `xs`; randomizer openings; the batched FRI polynomial),
 and a uniform sample. `hiding_hvzk_comp`: the same for every function of the
 view, in particular the whole FRI transcript.
 
+`Exec/Zk/HidingHvzkMulti.lean`, `hiding_hvzk_multi`: the same for `n` active
+circuits of one trace height with the boundary mask (`P` accumulators, `P·d`
+mask columns of degree `< 2N`, published accumulators `A₀ + μ` with `μ` the
+mask values at the first row); the numerators may read the mask columns and
+the published accumulators. The masks need `d + m + 1 ≤ 2N`, implied by the
+column count.
+
 `Theory/Oracle/Program.lean`, `nizk_of_hvzkRom`: for adversaries `A1`
 (`Q1` queries) and `A2` (`Q2` queries),
 `|realGame − simGame| ≤ εhvzk + Q1 (δP + δS)`, where `εhvzk` bounds the
@@ -103,10 +110,7 @@ on its oracle queries (`Q1` before and `Q2` after it receives the proof).
 
 ## What remains
 
-1. More than one active circuit: the boundary mask (`(n−1)·d` columns of
-   degree `< 2 N_min`, row `0` the masks `μ_p` of the published accumulators)
-   and the per-circuit products of the theorem; and circuits of different
-   heights, whose DEEP quotients enter FRI at later rounds (a lift
+1. Circuits of different heights, whose DEEP quotients enter FRI at later rounds (a lift
    `M(X) · D(X^{A^r})` with `fold^r(M) = 1` and `M` vanishing at the
    conjugates of `ζ` makes the roll-in simulatable; not formalised).
 2. Composition of `hiding_hvzk` with `nizk_fiatShamir`: the protocol as a

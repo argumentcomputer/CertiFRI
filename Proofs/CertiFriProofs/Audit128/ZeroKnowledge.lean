@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Zk.HidingHvzkGoldilocks
+import CertiFriProofs.Exec.Zk.HidingHvzkMulti
 import CertiFriProofs.Theory.Oracle.Program
 import CertiFriProofs.Theory.Oracle.FiatShamirZk
 
@@ -77,5 +78,9 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.Oracle.nizk_fiatShamir' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Oracle.nizk_fiatShamir
+
+/-- info: 'CertiFri.Zk.HidingMulti.hiding_hvzk_multi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingMulti.hiding_hvzk_multi
 
 end CertiFri.Audit128

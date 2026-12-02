@@ -358,7 +358,8 @@ theorem shapeOkMultiArity_replicate_one {F EF D : Type} [FieldOps F] [FieldOps E
     intro o ho
     obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp ho
     have h := List.all_eq_true.mp h13 i (List.mem_range.mpr (by omega))
-    simpa [Array.getElem?_eq_getElem hi, getD_replicate_one] using h
+    simp only [Array.getElem?_eq_getElem hi, getD_replicate_one] at h
+    exact h
   · rintro ⟨h1, h2, h3, h4, h5, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩
     have hsz : proof.commitPhaseOpenings.size = numRounds params shape := beq_iff_eq.mp h12
     have hfin : ∀ m ∈ shape.flatten, params.logFinalHeight ≤ m.logDegree + params.logBlowup := by
@@ -371,7 +372,8 @@ theorem shapeOkMultiArity_replicate_one {F EF D : Type} [FieldOps F] [FieldOps E
     intro i hi
     have hi' : i < proof.commitPhaseOpenings.size := by rw [List.mem_range] at hi; omega
     have h := Array.all_eq_true_iff_forall_mem.mp h13 _ (Array.getElem_mem hi')
-    simpa [Array.getElem?_eq_getElem hi', getD_replicate_one] using h
+    simp only [Array.getElem?_eq_getElem hi', getD_replicate_one]
+    exact h
 
 /-- **The binary tensor-batched FRI verifier is the multi-arity one at `maxLogArity = 1`**, in
 any base field in which `fieldOfNat 1 = 1`. -/

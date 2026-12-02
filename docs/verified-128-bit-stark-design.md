@@ -2778,6 +2778,82 @@ the verifier accepts does not count. `CertiFriTest/Stark/StatementHypotheses.lea
 (unpinned one shard: `unpinned_one_shard` at the binary profile,
 `ep1_ultra_one_shard` at `ultraCompact400KBZk`) are those evaluations.
 
+## Simultaneous knowledge soundness
+
+The keyed knowledge theorems bound one output of one adversary: the experiment
+runs the verifier on that output, and the bound is the probability that it
+accepts while the extracted witness is invalid. A consumer that verifies many
+proofs (the nodes of a recursion or aggregation tree) composes them by a union
+bound over node positions and loses `log₂ n` bits for `n` nodes. The
+simultaneous theorems (`P3/VerifyBytesPinnedExtractSim.lean`,
+`P3/SetupKeyedSim.lean`) bound one event of the final log instead, which covers
+every node at once.
+
+**Logged verification.** For the computation `verifyM` of `fixedCheckOf P k₀
+sys T` that the theorems provide, `LogInvalidAccepted P k₀ verifyM Valid l`
+says that the log `l` contains an accepted verification of some attempt whose
+extracted witness is invalid. There are a digest `d` and a statement
+`st = (claims, messages, proof)` such that:
+
+* `Outcome (verifyM (d, pinnedBatchOf proof)) l true l`: the run of the check
+  from `l` asks no query that `l` does not answer, and it accepts. The theorems
+  do not run the verifier. The attempt counts only if the computation under
+  study (the adversary, or the whole prover of a tree) made every query of
+  its verification.
+* Some oracle agreeing with `l` makes `verifyBytesPinnedOf` accept `st` on
+  the key bytes `encodeKey (keyWith k₀ d)`. These are the checks that read no
+  oracle beyond `fixedCheckOf`: the key, claims, messages and proof decode,
+  the key's FRI parameters are the profile's, and the statement checks pass.
+  `verifyM` does not include them. The extraction reads `sys.fri = P.fri` from
+  them, and the base-field event implication reads the trace heights.
+* `¬ Valid l d (pinnedBatchOf proof)`, for `ExtractedValidBytesField` or
+  `ExtractedFieldPlainBaseValidBytes`.
+
+**Statement.** `verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base`
+has the hypotheses of the keyed theorem
+`verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_base`
+(no new ones). For every byte-level computation `E` with at most `Q` queries,
+
+    prob (fun _ l => LogInvalidAccepted P k₀ verifyM
+        (ExtractedFieldPlainBaseValidBytes k₀ sys T P.bounds (569/1024)) l) E []
+      ≤ (5 M₀ + SQ) / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+        + (M₀ (M₀ − 1) + M₀) / 2^256 + c M₀ (c M₀ + 1) / 2^257,   M₀ = Q.
+
+`E` is arbitrary, so the bound applies to every setup. After the key
+generation for `T` (`afterSetup (keygenRoot sys T) adv`, `_sim_keyed_`), `M₀ =
+N_T + Q`. After the key generation for `T'` followed by that for `T`
+(`_sim_twoKey_`), `M₀ = (N_T' + N_T) + Q`. After any setup with `N_G` queries
+(`_sim_afterSetup_`), `M₀ = N_G + Q`. This is the keyed expression with its
+`M₀ = (N_T + Q) + (N_T + N)` replaced by the queries of the computation alone.
+The verifier's `N` queries are charged only when the computation makes them.
+The terms `SQ` and `N_T` inside `t₂` stay. In the proof, the field-level
+experiment computes the root of `T` and runs the field-level verifier on one
+attempt, which is chosen from the final byte-level log as a witness of the
+event (`pickAttempt`). The transcript hybrid for events of the final log
+(`ByteLinkHybrid.prob_le_hybridLossCost_log_all`) needs no byte-level verifier
+run. The tight forms (`_tight`) replace `c M₀` with
+`M = N_G (S + 1) + W + 9 M₀`, where `W` bounds the adversary's transcript load:
+`(5 M₀ + SQ)/2^128 + 3 (M + SQ + N_T)^2/2^257 + hybridLossCost M M₀`.
+
+**The per-output form is an instance.** The keyed experiment runs the
+verifier on the output, so its final log answers that verification
+(`logInvalidAccepted_of_byteExperiment`). As a computation it makes
+`(N_T + Q) + (N_T + N)` queries, and at that count the simultaneous bound is
+the keyed bound.
+`verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_base_of_sim`
+derives the keyed theorem this way.
+
+**Bits for a tree.** The table assumes `q = 128`, fixed traces of `2^24` rows
+and `S = 1` or `S = 2^16`; the bits are the same in both cases. A tree of `n`
+nodes under the per-output bound costs `n · κ`. Under the simultaneous bound it
+costs `κ` once, with `Q` counting every query of the whole prover. `t₁`
+dominates.
+
+| `Q` | one output | `n = 2^10`: per-output / simultaneous | `n = 2^20` | `n = 2^30` |
+|---|---|---|---|---|
+| `2^60` | 65.7 | 55.7 / 65.7 | 45.7 / 65.7 | 35.7 / 65.7 |
+| `2^80` | 45.7 | 35.7 / 45.7 | 25.7 / 45.7 | 15.7 / 45.7 |
+
 ## Milestones
 
 | # | Deliverable | Depends on | Acceptance |

@@ -1,0 +1,34 @@
+# Constants exempt from scripts/check-locks.sh, one fully qualified name per line.
+#
+# The theorems of P3/SetupKeyed.lean and P3/SetupKeyedExtract.lean (keyed experiments after an
+# arbitrary setup) are imported from the proofs root but not yet pinned or locked; their pins and
+# locks belong to Audit128/SetupKeyed.lean. check-locks.sh reports an entry here as stale once it
+# is locked, so each line is removed when that file lands.
+CertiFri.P3.SetupKeyed.RootIs.of_prefix
+CertiFri.P3.SetupKeyed.rootIs_of_byteExperiment
+CertiFri.P3.SetupKeyed.queryBound_bind_pure
+CertiFri.P3.SetupKeyed.queryBound_afterSetup
+CertiFri.P3.SetupKeyed.queryBound_pairSetup
+CertiFri.P3.SetupKeyed.rootsTo_afterSetup
+CertiFri.P3.SetupKeyed.rootIs_keygenRoot
+CertiFri.P3.SetupKeyed.genRoots_keygenRoot
+CertiFri.P3.SetupKeyed.genRoots_pairSetup
+CertiFri.P3.SetupKeyed.keyedAdversary_eq_afterSetup
+CertiFri.P3.SetupKeyed.rootsTo_keyedAdversary
+CertiFri.P3.SetupKeyed.rootsTo_setupKeyedAdversary
+CertiFri.P3.SetupKeyed.queryBound_setupKeyedAdversary
+CertiFri.P3.SetupKeyed.KeyedFamilyBound.mono
+CertiFri.P3.SetupKeyed.KeyedFamilyBound.keyed
+CertiFri.P3.SetupKeyed.KeyedFamilyBound.afterGen
+CertiFri.P3.SetupKeyed.KeyedFamilyBound.setup
+CertiFri.P3.SetupKeyed.KeyedFamilyBound.twoKey
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledge_v6_569_keyedFamily_checked_unique
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledge_v6_569_keyedFamily_checked
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_keyedFamily_checked_unique
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_keyedFamily_checked
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_setup_checked_unique
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_twoKey_checked_unique
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledge_v6_569_keyed_checked_unique_of_keyedFamily
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledge_v6_569_keyed_checked_of_keyedFamily
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_of_keyedFamily
+CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_of_keyedFamily

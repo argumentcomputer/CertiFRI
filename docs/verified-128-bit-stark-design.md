@@ -1388,6 +1388,8 @@ theorem, the load hypothesis of the family, and the bound of the family's
 | unpinned one-shard, binary, keyed, no fixed traces and imported | `P3/VerifyBytesUnpinnedBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.1 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
 | unpinned one-shard, EP1 (Balanced, UltraZk, Fast) | `P3/VerifyBytesUnpinnedMultiBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | as above | 124.1 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
 | compact single proof, EP1 (Balanced, UltraZk, Fast), keyed, no fixed traces and imported | `P3/VerifyBytesCompactSingleBaseTight.lean` (load `transcriptLoad .v6Single 2`) | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.1 / 120.6 | — |
+| compact one-shard batch, EP1 (Balanced, UltraZk, Fast), keyed and no fixed traces | `P3/VerifyCompactBytesBaseTight.lean` | as unpinned one-shard | 124.1 / 120.6 | — |
+| imported keys, balance in the field: unpinned one-shard (binary and EP1), pinned EP1 (Balanced, UltraZk) | `P3/VerifyBytesImportedFieldBaseTight.lean` | as the keyed theorem of the family | as the family | — |
 
 "As pinned" is the row of the table above for the shard bound `S`: `λ = 124.1`
 and `k = 120.6` up to `S = 2^16`, `λ = 123.4` at `S = 2^24`. Every theorem is

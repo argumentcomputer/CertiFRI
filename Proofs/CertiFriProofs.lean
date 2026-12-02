@@ -424,6 +424,8 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedBaseTight
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiBaseTight
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractBaseTight
 import CertiFriProofs.P3.VerifyBytesCompactSingleBaseTight
+import CertiFriProofs.P3.VerifyCompactBytesBaseTight
+import CertiFriProofs.P3.VerifyBytesImportedFieldBaseTight
 import CertiFriProofs.Audit128.BaseTight
 import CertiFriProofs.Exec.Stark.OneShardField
 import CertiFriProofs.P3.GoldilocksExt3OneShardField

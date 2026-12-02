@@ -303,7 +303,6 @@ import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardAllSys
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractMultiFast
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractNoFixed
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlain
-import CertiFriProofs.Exec.Stark.ExtractOneShardBase
 import CertiFriProofs.Audit128.ExtractOneShard128
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.StatementField

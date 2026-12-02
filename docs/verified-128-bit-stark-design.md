@@ -1412,6 +1412,14 @@ model (Lagrange interpolation of the traces, a replayed transcript); it is
 never run, and nothing proves that multi-stark's prover computes the same
 bytes.
 
+**A satisfying witness.** `Audit128/CompleteWitness.lean` (in the `CertiFriProofsFixtures`
+library) proves every hypothesis of `verifyBytesPinned_complete_final` at once for one
+non-degenerate instance at `FriParams.v6Binary`: one pinned circuit with a fixed table `(5, 7)`,
+a main column `x = (7, 5)`, the zero `x − t_next` and a lookup of `x` into the table. It proves
+`ZerosHold` and `Balanced` and the key and witness checks, with the commitment hypothesis
+discharged for every Merkle oracle `GM` by generating the key under `GM`, and applies the final
+theorem to them (`CompleteWitness.complete`).
+
 ### What completeness is about
 
 Completeness here is a statement about the **Lean model of the honest prover**

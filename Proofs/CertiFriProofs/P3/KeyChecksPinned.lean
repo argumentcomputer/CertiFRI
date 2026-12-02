@@ -53,8 +53,7 @@ describes a pinned system `sys` and the statement of
 `verifyBytesPinned_soundness_ep1Balanced_keyed_checked` (`.balanced`) or
 `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked` (`.ultraZk`) holds of it. -/
 theorem verifyBytesPinned_soundness_keyed_checked {P : Profile} {pre : Preset} {k₀ : Key}
-    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned pre k₀ T true false = true)
-    (s₀ : Digest) :
+    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned pre k₀ T true false = true) :
     ∃ sys, (keyWith k₀ default).toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -86,13 +85,13 @@ theorem verifyBytesPinned_soundness_keyed_checked {P : Profile} {pre : Preset} {
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytesPinned_soundness_v6_569_keyed_checked hw hck hks hT hma hbl hqn hqpow hcpow
-      hadm hpin hmain hkey hstmt s₀
+      hadm hpin hmain hkey hstmt default
   | balanced =>
     exact VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked hw hck
-      hks hT (Preset.friOk_balanced hfri) hadm hpin hmain hkey hstmt s₀
+      hks hT (Preset.friOk_balanced hfri) hadm hpin hmain hkey hstmt default
   | ultraZk =>
     exact VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1UltraZk_keyed_checked hw hck
-      hks hT (Preset.friOk_ultraZk hfri) hadm hpin hmain hkey hstmt s₀
+      hks hT (Preset.friOk_ultraZk hfri) hadm hpin hmain hkey hstmt default
   | fast => exact absurd hpre (by decide)
 
 /-- **Straight-line extraction for the pinned verifier and a key generated from fixed traces,
@@ -101,8 +100,7 @@ over the key checks.** The statement of `verifyBytesPinned_knowledge_v6_569_keye
 `verifyBytesPinned_knowledge_ep1UltraZk_keyed_checked_unique`, at the agreement `pre.theta` of the
 preset. -/
 theorem verifyBytesPinned_knowledge_keyed_unique_checked {P : Profile} {pre : Preset} {k₀ : Key}
-    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned pre k₀ T true false = true)
-    (s₀ : Digest) :
+    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned pre k₀ T true false = true) :
     ∃ sys, (keyWith k₀ default).toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -134,13 +132,13 @@ theorem verifyBytesPinned_knowledge_keyed_unique_checked {P : Profile} {pre : Pr
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytesPinned_knowledge_v6_569_keyed_checked_unique hw hck hks hT hma hbl hqn hqpow
-      hcpow hadm hpin hmain hkey hstmt s₀
+      hcpow hadm hpin hmain hkey hstmt default
   | balanced =>
     exact verifyBytesPinned_knowledge_ep1Balanced_keyed_checked_unique hw hck hks hT
-      (Preset.friOk_balanced hfri) hadm hpin hmain hkey hstmt s₀
+      (Preset.friOk_balanced hfri) hadm hpin hmain hkey hstmt default
   | ultraZk =>
     exact verifyBytesPinned_knowledge_ep1UltraZk_keyed_checked_unique hw hck hks hT
-      (Preset.friOk_ultraZk hfri) hadm hpin hmain hkey hstmt s₀
+      (Preset.friOk_ultraZk hfri) hadm hpin hmain hkey hstmt default
   | fast => exact absurd hpre (by decide)
 
 /-- **Straight-line extraction with balance in the field for the pinned verifier and a key
@@ -148,9 +146,8 @@ generated from fixed traces, over the key checks.** The statement of
 `verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique`,
 `verifyBytesPinned_knowledgeField_ep1Balanced_keyed_checked_unique` and
 `verifyBytesPinned_knowledgeField_ep1UltraZk_keyed_checked_unique`, at the agreement `pre.theta`. -/
-theorem verifyBytesPinned_knowledgeField_keyed_unique_checked {P : Profile} {pre : Preset} {k₀ : Key}
-    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned pre k₀ T false false = true)
-    (s₀ : Digest) :
+theorem verifyBytesPinned_knowledgeField_keyed_unique_checked {P : Profile} {pre : Preset}
+    {k₀ : Key} {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned pre k₀ T false false = true) :
     ∃ sys, (keyWith k₀ default).toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -181,13 +178,13 @@ theorem verifyBytesPinned_knowledgeField_keyed_unique_checked {P : Profile} {pre
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact VerifyBytesPinnedExtractField.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique
-      hw hck hks hT hma hbl hqn hqpow hcpow hadm hpin hmain s₀
+      hw hck hks hT hma hbl hqn hqpow hcpow hadm hpin hmain default
   | balanced =>
     exact verifyBytesPinned_knowledgeField_ep1Balanced_keyed_checked_unique hw hck hks hT
-      (Preset.friOk_balanced hfri) hadm hpin hmain s₀
+      (Preset.friOk_balanced hfri) hadm hpin hmain default
   | ultraZk =>
     exact verifyBytesPinned_knowledgeField_ep1UltraZk_keyed_checked_unique hw hck hks hT
-      (Preset.friOk_ultraZk hfri) hadm hpin hmain s₀
+      (Preset.friOk_ultraZk hfri) hadm hpin hmain default
   | fast => exact absurd hpre (by decide)
 
 /-! ## Keys without fixed traces, at every pinned preset -/
@@ -198,7 +195,7 @@ traces, over the key checks.** The statement of
 `verifyBytesPinned_knowledgeField_ep1Balanced_noFixed_plain` and
 `verifyBytesPinned_knowledgeField_ep1UltraZk_noFixed_plain`, at the agreement `pre.theta`. -/
 theorem verifyBytesPinned_knowledgeField_noFixed_plain_checked {P : Profile} {pre : Preset}
-    {k : Key} (hchk : P.keyChecksPinnedNoFixed pre k false true = true) (s₀ : Digest) :
+    {k : Key} (hchk : P.keyChecksPinnedNoFixed pre k false true = true) :
     ∃ sys, k.toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
@@ -229,13 +226,13 @@ theorem verifyBytesPinned_knowledgeField_noFixed_plain_checked {P : Profile} {pr
   | binary =>
     obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
     exact verifyBytesPinned_knowledgeField_v6_569_noFixed_plain hw hck hks hnf hma hbl hqn hqpow
-      hcpow hadm hpin hmain s₀ hplainC
+      hcpow hadm hpin hmain default hplainC
   | balanced =>
     exact verifyBytesPinned_knowledgeField_ep1Balanced_noFixed_plain hw hck hks hnf
-      (Preset.friOk_balanced hfri) hadm hpin hmain s₀ hplainC
+      (Preset.friOk_balanced hfri) hadm hpin hmain default hplainC
   | ultraZk =>
     exact verifyBytesPinned_knowledgeField_ep1UltraZk_noFixed_plain hw hck hks hnf
-      (Preset.friOk_ultraZk hfri) hadm hpin hmain s₀ hplainC
+      (Preset.friOk_ultraZk hfri) hadm hpin hmain default hplainC
   | fast => exact absurd hpre (by decide)
 
 /-! ## The binary preset -/
@@ -244,8 +241,7 @@ theorem verifyBytesPinned_knowledgeField_noFixed_plain_checked {P : Profile} {pr
 checks**: `verifyBytesPinned_soundness_v6_569_keyed_plain_base` with its hypotheses on the key,
 the fixed traces and the profile replaced by `Profile.keyChecksPinned .binary k₀ T true true`. -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_plain_base_checked {P : Profile} {k₀ : Key}
-    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned .binary k₀ T true true = true)
-    (s₀ : Digest) :
+    {T : FixedTrace Goldilocks} (hchk : P.keyChecksPinned .binary k₀ T true true = true) :
     ∃ sys, (keyWith k₀ default).toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -274,7 +270,7 @@ theorem verifyBytesPinned_soundness_v6_569_keyed_plain_base_checked {P : Profile
   obtain ⟨hkey, hstmt⟩ := hbal rfl
   obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
   exact ⟨sys, hks, verifyBytesPinned_soundness_v6_569_keyed_plain_base hw hck hks hT hma hbl hqn
-    hqpow hcpow hadm hpin hmain hkey hstmt (hpl rfl) s₀⟩
+    hqpow hcpow hadm hpin hmain hkey hstmt (hpl rfl) default⟩
 
 /-- **The plain statement over the base field with balance in the field for a key generated from
 fixed traces, over the key checks**: `verifyBytesPinned_soundness_v6_569_keyed_plain_field_base`
@@ -282,7 +278,7 @@ with its hypotheses on the key, the fixed traces and the profile replaced by
 `Profile.keyChecksPinned .binary k₀ T false true`. -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_checked {P : Profile}
     {k₀ : Key} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksPinned .binary k₀ T false true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksPinned .binary k₀ T false true = true) :
     ∃ sys, (keyWith k₀ default).toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -310,7 +306,7 @@ theorem verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_checked {P : P
   obtain ⟨-, hfri, hadm, hpin, hmain, -, hpl⟩ := pinnedSysOk_spec hsys
   obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
   exact ⟨sys, hks, verifyBytesPinned_soundness_v6_569_keyed_plain_field_base hw hck hks hT hma
-    hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) s₀⟩
+    hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) default⟩
 
 /-- **The plain statement over the base field for a key given as bytes, over the key checks**:
 `verifyBytesPinned_soundness_v6_569_imported_plain_base` with its hypotheses on the key bytes, the
@@ -318,7 +314,7 @@ fixed traces and the profile replaced by `Profile.keyChecksPinnedImported .binar
 true`, which decodes the key and recomputes its root from `T`. -/
 theorem verifyBytesPinned_soundness_v6_569_imported_plain_base_checked {P : Profile}
     {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
-    (hchk : P.keyChecksPinnedImported .binary vkBytes T true true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksPinnedImported .binary vkBytes T true true = true) :
     ∃ k sys, decodeKey vkBytes = some k ∧ k.toPinnedSystem = some sys ∧
     (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
     (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
@@ -358,13 +354,13 @@ theorem verifyBytesPinned_soundness_v6_569_imported_plain_base_checked {P : Prof
   obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
   exact ⟨k, sys, hdec, hks,
     VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base hdec hw hck
-      hks hT hroot hma hbl hqn hqpow hcpow hadm hpin hmain hkey hstmt (hpl rfl) s₀⟩
+      hks hT hroot hma hbl hqn hqpow hcpow hadm hpin hmain hkey hstmt (hpl rfl) default⟩
 
 /-- **The plain statement over the base field for a key without fixed traces, over the key
 checks**: `verifyBytesPinned_soundness_v6_569_noFixed_plain_base` with its hypotheses on the key
 and the profile replaced by `Profile.keyChecksPinnedNoFixed .binary k true true`. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_base_checked {P : Profile} {k : Key}
-    (hchk : P.keyChecksPinnedNoFixed .binary k true true = true) (s₀ : Digest) :
+    (hchk : P.keyChecksPinnedNoFixed .binary k true true = true) :
     ∃ sys, k.toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
@@ -391,14 +387,14 @@ theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_base_checked {P : Profi
   obtain ⟨hkey, hstmt⟩ := hbal rfl
   obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
   exact ⟨sys, hks, verifyBytesPinned_soundness_v6_569_noFixed_plain_base hw hck hks hnf hma hbl hqn
-    hqpow hcpow hadm hpin hmain hkey hstmt (hpl rfl) s₀⟩
+    hqpow hcpow hadm hpin hmain hkey hstmt (hpl rfl) default⟩
 
 /-- **The plain statement over the base field with balance in the field for a key without fixed
 traces, over the key checks**: `verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base` with
 its hypotheses on the key and the profile replaced by
 `Profile.keyChecksPinnedNoFixed .binary k false true`. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base_checked {P : Profile}
-    {k : Key} (hchk : P.keyChecksPinnedNoFixed .binary k false true = true) (s₀ : Digest) :
+    {k : Key} (hchk : P.keyChecksPinnedNoFixed .binary k false true = true) :
     ∃ sys, k.toPinnedSystem = some sys ∧
     (let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
@@ -424,6 +420,6 @@ theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base_checked {P :
   obtain ⟨-, hfri, hadm, hpin, hmain, -, hpl⟩ := pinnedSysOk_spec hsys
   obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
   exact ⟨sys, hks, verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base hw hck hks hnf hma
-    hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) s₀⟩
+    hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) default⟩
 
 end CertiFri.P3.KeyChecked

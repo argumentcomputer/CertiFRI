@@ -565,6 +565,8 @@ import CertiFriProofs.Exec.Stark.PlainBaseZk
 import CertiFriProofs.P3.VerifyBytesZkPlainBase
 import CertiFriProofs.Audit128.HidingBytes
 import CertiFriProofs.Audit128.HidingSignatures
+import CertiFriProofs.Audit128.HidingPresets
+import CertiFriProofs.Audit128.HidingImported
 
 import CertiFriProofs.P3.UnpinnedWalkMulti
 import CertiFriProofs.Exec.Stark.OneShardFamilyMulti
@@ -581,6 +583,7 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes
 import CertiFriProofs.Audit128.Signatures
 import CertiFriProofs.Audit128.KeyChecks
+import CertiFriProofs.Audit128.CompactChecked
 import CertiFriProofs.P3.CompactOracle
 import CertiFriProofs.P3.BatchRoundTrip
 import CertiFriProofs.P3.VerifyCompactBytes
@@ -598,6 +601,15 @@ import CertiFriProofs.P3.VerifyBytesCompactSingleBase
 import CertiFriProofs.P3.CompactZkTransfer
 import CertiFriProofs.P3.VerifyCompactZkBytes
 import CertiFriProofs.P3.VerifyCompactZkBytesImported
+import CertiFriProofs.P3.GoldilocksExt3ZkPreset
+import CertiFriProofs.P3.VerifyBytesZkPresetForms
+import CertiFriProofs.P3.VerifyCompactZkBytesPreset
+import CertiFriProofs.P3.VerifyBytesZkSingleImportedBase
+import CertiFriProofs.P3.VerifyBytesZkSingleImportedPreset
+import CertiFriProofs.P3.VerifyCompactZkBytesImportedBase
+import CertiFriProofs.P3.ZkKeyChecks
+import CertiFriProofs.P3.ZkKeyChecksPreset
+import CertiFriProofs.P3.VerifyCompactZkBytesImportedPreset
 import CertiFriProofs.Audit128.CompactCodec
 import CertiFriProofs.Audit128.CompactCodecSignatures
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
@@ -620,3 +632,7 @@ import CertiFriProofs.P3.SetupKeyedPinned
 import CertiFriProofs.P3.SetupKeyedTight
 import CertiFriProofs.P3.SetupKeyedUnpinned
 import CertiFriProofs.Audit128.SetupKeyed
+import CertiFriProofs.P3.ByteLinkHybridLogAll
+import CertiFriProofs.P3.VerifyBytesPinnedExtractSim
+import CertiFriProofs.P3.SetupKeyedSim
+import CertiFriProofs.Audit128.Simultaneous

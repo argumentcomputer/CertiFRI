@@ -12,6 +12,9 @@ by `scripts/gen-locks.sh`, and `scripts/check-locks.sh` checks that every consta
 
 namespace CertiFri.Audit128
 
+set_option pp.deepTerms true
+set_option pp.maxSteps 10000000
+
 /--
 info: @Oracle.OracleComp.queryBound_simulate_of_cost : ∀ {X X' : Type} {Y : X → Type} {Y' : X' → Type} {σ α : Type}
   {sim : σ → (x : X) → Oracle.OracleComp Y' (Y x × σ)} {κ : X → ℕ},
@@ -327,7 +330,12 @@ info: @P3.ByteLinkHybrid.prob_byteExperiment_le_of_simulator_log_cost : ∀ {X' 
                                         S.Inv out.1.2 s l2 ∧
                                           Oracle.OracleComp.CoordsOf e L l2 ∧
                                             Oracle.OracleComp.KeysIn L l2 ∧
-                                              ¬ByteBad out.1.2 ∧ ¬IdealBad L ∧ L <+: L'' ∧ ⋯)
+                                              ¬ByteBad out.1.2 ∧
+                                                ¬IdealBad L ∧
+                                                  L <+: L'' ∧
+                                                    Accepts out.1.2 (attempt out.1.1) ∧
+                                                      P3.ByteLinkHybrid.VerifierAccepts V out.1.2 (attempt out.1.1) ∧
+                                                        E out.1.2 (attempt out.1.1))
                                   ((S.adversaryLog verifyM adv attempt).bind cont) [] +
                                 (β (Q + N) + δ M)
 -/

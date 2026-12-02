@@ -4,6 +4,9 @@
 # inductive type a `#guard_msgs in #print name` of its body. The expected messages are produced by
 # running the same commands in the same scope (`namespace CertiFri.Audit128`), so the file builds
 # exactly when no locked statement has changed. Run from anywhere; needs the modules built.
+# Statements print with deep terms shown (`pp.deepTerms`) and an unlimited step budget, so a lock
+# fixes the whole statement; the only elisions left are proof terms (`pp.proofs` is off, so that a
+# lock does not depend on how a proof is written), which scripts/check-locks.sh checks.
 #
 #   scripts/gen-locks.sh [--axioms] OUT.lean NAMES HEADER Module...
 #
@@ -23,6 +26,9 @@ gen=$work/Gen.lean
   for m in "$@"; do echo "import $m"; done
   echo
   echo "namespace CertiFri.Audit128"
+  echo
+  echo "set_option pp.deepTerms true"
+  echo "set_option pp.maxSteps 10000000"
   echo
   echo "open Lean Elab Command in"
   echo "run_cmd do"
@@ -79,6 +85,9 @@ lake env lean "$gen"
   cat "$header"
   echo
   echo "namespace CertiFri.Audit128"
+  echo
+  echo "set_option pp.deepTerms true"
+  echo "set_option pp.maxSteps 10000000"
   echo
   cat "$work/body"
   echo "end CertiFri.Audit128"

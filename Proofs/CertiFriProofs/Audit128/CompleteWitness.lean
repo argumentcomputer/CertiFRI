@@ -47,6 +47,10 @@ evaluated by kernel reduction, including the BLAKE3 digest of the circuit in `Ke
   `sysOf (rootOf GM)`, the table, the witness and `W = 1`, for every `GM`.
 * `complete`: the conclusion of `verifyBytesPinned_complete_final` on this witness, for every
   `GM`.
+
+The instance shows that the hypotheses can hold together, not a useful success probability: with
+`W = 1` candidate for each proof-of-work witness at `queryPowBits = 20`, the bound on the
+probability of failure the theorem gives is close to `1`. Its profile is `v6PinnedProfile`.
 -/
 
 namespace CertiFri.Audit128.CompleteWitness

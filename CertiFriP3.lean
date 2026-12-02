@@ -20,6 +20,7 @@ import CertiFriP3.KeyChecks
 import CertiFriP3.WireZkSingle
 import CertiFriP3.VerifyBytesZkSingle
 import CertiFriP3.KeygenZk
+import CertiFriP3.ZkKeyChecks
 
 /-!
 # The Plonky3 instantiation

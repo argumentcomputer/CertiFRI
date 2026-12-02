@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.CompleteFinalProfiles
+import CertiFriProofs.Audit128.CompactCheckedFixtures
 import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.OneShardPresetHypotheses
 import CertiFriProofs.P3.CompleteFinalFast

@@ -1,9 +1,10 @@
 # Design: a formally verified 128-bit statement for the shipped STARKs
 
-Status: proposal, revised after review, 2026-11-30; the pinned statement is
-proved in the form of "The keyed pinned statement" below (2026-12-01).
-Baseline: `remediation/t4-certifri` at `4f563b7` (PR #8). Theorem and file
-names are from that commit.
+Status: implemented. The theorems this document names as proved are pinned (axioms) and
+locked (full statements) under `Proofs/CertiFriProofs/Audit128/`, which are authoritative
+where a name or statement here differs. The early sections record the design as proposed
+against `remediation/t4-certifri` at `4f563b7` (PR #8); where they describe a gap as open, a
+later section says whether and where it was closed.
 
 ## Problem
 
@@ -38,7 +39,7 @@ rest is checkers, restated theorems and plumbing.
 |---|---|---|---|---|
 | IxVM, recursion, aggregation | `(lb 2, q 128, pow 20)` | `verifyBatchTensor` | Johnson, `L = 5` | unique decoding only |
 | Endpoint 1 balanced | `(lb 4, q 58, pow 28)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 8` | unique decoding only |
-| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape; hiding shape at the state-function level only (G5) | unique decoding only |
+| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape; hiding shape: Johnson at the three 8-ary presets, single proofs and one-shard batches (G5, `docs/hiding-shape-soundness.md`) | unique decoding (non-hiding); Johnson for one hiding shard |
 
 With stage-1 pinning (`verifyBatchPinned`, Design C below) all three get
 Johnson-regime lookup balance jointly with the constraints, for any number of
@@ -467,9 +468,17 @@ Design:
 3. Test vectors from shipped zero-knowledge proofs, as for the other
    verifiers.
 
-Until this lands, the compact Endpoint 1 profile has a zero-knowledge theorem
-(`goldilocksExt3_ultraCompact400KBZk_hvzk`) and no soundness theorem for the
-proofs it ships.
+Status: done. The hiding verifier (`CertiFri/Stark/VerifierZk.lean`) and its
+soundness are proved end to end, in the ideal model and at the byte level for
+the bincode and compact formats, at `ultraCompact400KBZk`,
+`compact400KBBalanced` and `compact400KBFast` (one parameter `ZkPreset`,
+`P3/GoldilocksExt3ZkPreset.lean`); `docs/hiding-shape-soundness.md` lists
+which statement holds for which verifier and key. Multi-shard hiding batches
+have per-shard constraint satisfiability only. `goldilocksExt3_ultraCompact400KBZk_hvzk` is
+honest-verifier zero knowledge of the algebraic model: the verifier's challenges are inputs of
+the simulator, and the prover is a model prover (`docs/hiding-shape-soundness.md` lists where it
+differs from multi-stark's). It is not zero knowledge of the Fiat-Shamir proofs the verifier
+accepts; no theorem of this branch states that.
 
 ## G6: from ideal primitives to the byte verifier
 
@@ -529,7 +538,8 @@ What is proved toward the obligation, and what proving the rest needs:
   Merkle queries of the byte verifier are the Merkle queries of the ideal
   verifier under the injective relabelling `leaf r ↦ .rows (r.map base)`,
   `node a b ↦ .node a b`.
-* **The transcript: proved from a simulator, which is not constructed.** The
+* **The transcript: proved from a simulator, constructed in "G6: the transcript
+  simulator".** The
   byte challenger chains keyed BLAKE3 over byte encodings and samples by
   rejection; the ideal challenger is a sponge with uniform challenges. Proved
   cores: injectivity of the encodings and uniqueness of collision-free chains
@@ -539,8 +549,9 @@ What is proved toward the obligation, and what proving the rest needs:
   `(Q + N)(Q + N - 1) / 2^257`. The reduction needs a stateful simulator that
   answers the byte adversary's transcript queries from the ideal oracle, and
   an invariant between the two logs carried through `prob`. Items 4 and 5 are
-  proved; items 1 to 3 are the content of the unproved
-  `PinnedTranscriptSimulation` (see "G6 architecture"):
+  proved; items 1 to 3 are the content of `PinnedTranscriptSimulation` (see "G6
+  architecture"), proved since: `VerifyBytesPinnedSound.pinnedTranscriptSimulation` and the
+  squeeze-charged `pinnedTranscriptSimulationSq` (`P3/VerifyBytesPinnedSoundSq.lean`):
   1. *Parsing.* The simulator must parse `d ++ bytes` into observations of
      the kinds the verifier will use, before the proof exists. The kinds are
      functions of the key and of earlier messages for every accepted proof
@@ -1418,7 +1429,10 @@ non-degenerate instance at `FriParams.v6Binary`: one pinned circuit with a fixed
 a main column `x = (7, 5)`, the zero `x − t_next` and a lookup of `x` into the table. It proves
 `ZerosHold` and `Balanced` and the key and witness checks, with the commitment hypothesis
 discharged for every Merkle oracle `GM` by generating the key under `GM`, and applies the final
-theorem to them (`CompleteWitness.complete`).
+theorem to them (`CompleteWitness.complete`). This shows that the hypotheses can hold together on a
+non-degenerate instance, not a useful success probability: the instance searches `W = 1`
+candidate for each proof-of-work witness at `queryPowBits = 20`, so its bound on the probability
+of failure is close to `1`; and its profile is `v6PinnedProfile`, not the profile Ix uses.
 
 ### What completeness is about
 
@@ -2560,6 +2574,31 @@ the binary `_tight_checked`) and `keyChecksOneShardImported pre vkBytes T false 
 (`verifyBytes_oneShard_soundness_imported_plain_field_base_checked`, all four presets). No
 imported form of the knowledge theorems exists.
 
+**The compact single-proof verifier.** `P3/VerifyBytesCompactSingleImportedField.lean` gives the
+same for `Profile.verifyCompactSingleBytes`:
+`verifyCompactSingleBytes_soundness_ep1{Balanced,UltraZk,Fast}_imported_plain_field_base[_tight]`,
+concluding `OneShardStatementHoldsFieldPlainBase` (Goldilocks tables, every zero on every row in
+`ZMod p`, the fixed columns equal to `T`, lookups balanced in the cubic extension) without
+`oneShardBalanceKeyOk` and the statement checks. `P3/KeyChecksCompactSingle.lean` restates them
+with `keyChecksOneShardImported pre vkBytes T false true` as the only hypothesis on the key, the
+fixed traces and the profile
+(`verifyCompactSingleBytes_soundness_ep1X_checked_plain_field_base[_tight]`), and gives the forms
+for keys without fixed traces under `decodeKey vkBytes = some k` and
+`keyChecksOneShardNoFixed pre k true`
+(`verifyCompactSingleBytes_soundness_ep1X_noFixed_checked_plain_field_base[_tight]`).
+`CertiFriTest/Stark/CompactChecked.lean` evaluates the checkers on the compact fixtures at the
+three presets, and `Audit128/CompactCheckedFixtures.lean` instantiates the checked theorems
+there. The checked theorems take no seed `s₀`: their statements do not mention it, and they
+instantiate the theorems they restate at `default`.
+
+**Canonical key decoders.** `P3/KeyCanonical.lean` and `P3/ZkKeyCanonical.lean` prove that the
+key decoders accept only canonical encodings: `decodeKey b = some k → encodeKey k = b`
+(`encodeKey_of_decodeKey`) and the same for `decodeZkKey` (`encodeZkKey_of_decodeZkKey`), so each
+is injective on the bytes it accepts (`decodeKey_injective`, `decodeZkKey_injective`). The compact
+verifiers read the key with the same decoders; their compact layout is derived from the decoded
+key. A key is therefore identified by its bytes: two different byte strings never pass as the
+same key.
+
 (all four presets). `Audit128/KeyChecks.lean` pins their axioms and locks their statements;
 `Audit128/Signatures.lean` locks (`#guard_msgs in #check @`) the full statement of the 112
 byte-level soundness and knowledge theorems pinned in `Audit128/` and of `Key.pinned_cases` /
@@ -2841,6 +2880,82 @@ the verifier accepts does not count. `CertiFriTest/Stark/StatementHypotheses.lea
 (unpinned one shard: `unpinned_one_shard` at the binary profile,
 `ep1_ultra_one_shard` at `ultraCompact400KBZk`) are those evaluations.
 
+## Simultaneous knowledge soundness
+
+The keyed knowledge theorems bound one output of one adversary: the experiment
+runs the verifier on that output, and the bound is the probability that it
+accepts while the extracted witness is invalid. A consumer that verifies many
+proofs (the nodes of a recursion or aggregation tree) composes them by a union
+bound over node positions and loses `log₂ n` bits for `n` nodes. The
+simultaneous theorems (`P3/VerifyBytesPinnedExtractSim.lean`,
+`P3/SetupKeyedSim.lean`) bound one event of the final log instead, which covers
+every node at once.
+
+**Logged verification.** For the computation `verifyM` of `fixedCheckOf P k₀
+sys T` that the theorems provide, `LogInvalidAccepted P k₀ verifyM Valid l`
+says that the log `l` contains an accepted verification of some attempt whose
+extracted witness is invalid. There are a digest `d` and a statement
+`st = (claims, messages, proof)` such that:
+
+* `Outcome (verifyM (d, pinnedBatchOf proof)) l true l`: the run of the check
+  from `l` asks no query that `l` does not answer, and it accepts. The theorems
+  do not run the verifier. The attempt counts only if the computation under
+  study (the adversary, or the whole prover of a tree) made every query of
+  its verification.
+* Some oracle agreeing with `l` makes `verifyBytesPinnedOf` accept `st` on
+  the key bytes `encodeKey (keyWith k₀ d)`. These are the checks that read no
+  oracle beyond `fixedCheckOf`: the key, claims, messages and proof decode,
+  the key's FRI parameters are the profile's, and the statement checks pass.
+  `verifyM` does not include them. The extraction reads `sys.fri = P.fri` from
+  them, and the base-field event implication reads the trace heights.
+* `¬ Valid l d (pinnedBatchOf proof)`, for `ExtractedValidBytesField` or
+  `ExtractedFieldPlainBaseValidBytes`.
+
+**Statement.** `verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base`
+has the hypotheses of the keyed theorem
+`verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_base`
+(no new ones). For every byte-level computation `E` with at most `Q` queries,
+
+    prob (fun _ l => LogInvalidAccepted P k₀ verifyM
+        (ExtractedFieldPlainBaseValidBytes k₀ sys T P.bounds (569/1024)) l) E []
+      ≤ (5 M₀ + SQ) / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+        + (M₀ (M₀ − 1) + M₀) / 2^256 + c M₀ (c M₀ + 1) / 2^257,   M₀ = Q.
+
+`E` is arbitrary, so the bound applies to every setup. After the key
+generation for `T` (`afterSetup (keygenRoot sys T) adv`, `_sim_keyed_`), `M₀ =
+N_T + Q`. After the key generation for `T'` followed by that for `T`
+(`_sim_twoKey_`), `M₀ = (N_T' + N_T) + Q`. After any setup with `N_G` queries
+(`_sim_afterSetup_`), `M₀ = N_G + Q`. This is the keyed expression with its
+`M₀ = (N_T + Q) + (N_T + N)` replaced by the queries of the computation alone.
+The verifier's `N` queries are charged only when the computation makes them.
+The terms `SQ` and `N_T` inside `t₂` stay. In the proof, the field-level
+experiment computes the root of `T` and runs the field-level verifier on one
+attempt, which is chosen from the final byte-level log as a witness of the
+event (`pickAttempt`). The transcript hybrid for events of the final log
+(`ByteLinkHybrid.prob_le_hybridLossCost_log_all`) needs no byte-level verifier
+run. The tight forms (`_tight`) replace `c M₀` with
+`M = N_G (S + 1) + W + 9 M₀`, where `W` bounds the adversary's transcript load:
+`(5 M₀ + SQ)/2^128 + 3 (M + SQ + N_T)^2/2^257 + hybridLossCost M M₀`.
+
+**The per-output form is an instance.** The keyed experiment runs the
+verifier on the output, so its final log answers that verification
+(`logInvalidAccepted_of_byteExperiment`). As a computation it makes
+`(N_T + Q) + (N_T + N)` queries, and at that count the simultaneous bound is
+the keyed bound.
+`verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_base_of_sim`
+derives the keyed theorem this way.
+
+**Bits for a tree.** The table assumes `q = 128`, fixed traces of `2^24` rows
+and `S = 1` or `S = 2^16`; the bits are the same in both cases. A tree of `n`
+nodes under the per-output bound costs `n · κ`. Under the simultaneous bound it
+costs `κ` once, with `Q` counting every query of the whole prover. `t₁`
+dominates.
+
+| `Q` | one output | `n = 2^10`: per-output / simultaneous | `n = 2^20` | `n = 2^30` |
+|---|---|---|---|---|
+| `2^60` | 65.7 | 55.7 / 65.7 | 45.7 / 65.7 | 35.7 / 65.7 |
+| `2^80` | 45.7 | 35.7 / 45.7 | 25.7 / 45.7 | 15.7 / 45.7 |
+
 ## Milestones
 
 | # | Deliverable | Depends on | Acceptance |
@@ -3009,11 +3124,12 @@ Johnson regime, multi-arity (`docs/hiding-shape-soundness.md`):
   (`P3/GoldilocksExt3JohnsonStarkZk.lean`);
 - binding of `hidingMmcs (prunedMmcs H)` (`hidingMmcs_prunedMmcs_binding`).
 
-Not proved: the end-to-end statement about `verifyBatchTensorMultiArityZk`
-against the oracle. It needs a salted leaf in the ideal hasher and the
-Merkle model of the opening protocol, and hiding counterparts of the
-deterministic shard lemmas. Lookup balance and more than one active circuit
-are also open, so `verifyBytes` still rejects zero-knowledge profiles.
+The end-to-end statements about `verifyBatchTensorMultiArityZk` and
+`verifyTensorMultiArityZk` against the oracle, with salted leaves, more than
+one active circuit and lookup balance for one shard, are proved; the byte-level
+verifiers for hiding profiles are `Profile.verifyBytesZk`,
+`Profile.verifyBytesZkSingle` and `Profile.verifyCompactZkBytes` (see
+`docs/hiding-shape-soundness.md`).
 
 **G6, byte link.** The link is stated for both verifiers. Its
 deterministic parts, the probability and the loss accounting are proved; the

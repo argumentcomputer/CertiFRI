@@ -350,6 +350,17 @@ import CertiFriProofs.P3.ByteLinkPinnedCost
 import CertiFriProofs.P3.TightBoundDefs
 import CertiFriProofs.P3.VerifyBytesPinnedTight
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedTight
+import CertiFriProofs.P3.ByteLinkHybridLogCost
+import CertiFriProofs.P3.ByteLinkUnpinnedCost
+import CertiFriProofs.P3.ByteLinkPinnedMultiCost
+import CertiFriProofs.P3.UnpinnedTightBound
+import CertiFriProofs.P3.VerifyBytesUnpinnedTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlainTight
+import CertiFriProofs.P3.VerifyBytesPinnedMultiTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractTight
 import CertiFriProofs.Audit128.TightBound
 import CertiFriProofs.Exec.Stark.OneShardField
 import CertiFriProofs.P3.GoldilocksExt3OneShardField

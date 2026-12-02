@@ -1284,6 +1284,73 @@ extractor) are `OracleComp.QueryCost` with `queryBound_simulate_of_cost` and
 `TranscriptSim.queryBound_simStep_load` with a proof of `ParsesBytes` for the
 grammar.
 
+#### The tight bound for the other byte-level theorems
+
+The same argument gives `_tight` forms of the unpinned one-shard, pinned
+variable-arity and knowledge (extractor) theorems. The extractor theorems
+go through the hybrid that keeps the adversary's log;
+`ByteLinkHybrid.prob_byteExperiment_le_hybridLossCost_log`
+(`P3/ByteLinkHybridLogCost.lean`) is its weighted form, with
+`TranscriptSimulator.queryBound_adversaryLog_of_cost`. The grammars are
+covered as follows:
+
+- the unpinned grammars and families (`unpinnedGrammar`, `unpinnedGrammarM`,
+  `unpinnedGrammarFam`) in `P3/ByteLinkUnpinnedCost.lean`;
+- the pinned variable-arity grammars in `P3/ByteLinkPinnedMultiCost.lean`.
+
+Each of these has `maxDigests = S + 1`, so a byte-level query costs at most
+`transcriptLoad .v6Batch (S + 1) x + 9`.
+
+Every `_tight` theorem keeps the hypotheses of the theorem it extends. It adds
+the load `W` and concludes `tightBound S N_T N SQ Q W`. For unpinned
+knowledge, the per-round error `ε₁ = (3/4)/2^128 + 1/2^150` takes the place
+of `1/2^128` (as in the theorems it extends), and the bound is
+`TightBound.tightBoundE ε₁ S N_T N SQ Q W`
+(`P3/UnpinnedTightBound.lean`). For the unpinned one-shard theorems `S = 1`,
+and `N_T = 0` without fixed traces. At `W = (S + 1) Q`, each bound is at most
+the earlier bound (`tightBound_le_c`, `tightBoundE_le_c`, and
+`tightBound_one_le`, `tightBound_noFixed_le`, `tightBoundE_one_le`,
+`tightBoundE_noFixed_le` for `S = 1`, `tightBound_noFixed_le_c` for keys
+without fixed traces). The `_of_tight` corollaries of the pinned knowledge and
+variable-arity theorems restate this as the earlier theorem.
+
+The unpinned one-shard theorems state the load with the shard bound `1`:
+`∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch 2) W`. Their generic forms
+(`…_of_ideal_tight`) take `P.bounds.shards = 1`, which the named presets
+already assume. The pinned variable-arity knowledge theorems, field level
+included, are stated at `tightBound`, with the per-round error `1/2^128`.
+
+The theorem families:
+
+| family | soundness `_tight` | knowledge `_tight` |
+|---|---|---|
+| unpinned one-shard, binary (v6) | `P3/VerifyBytesUnpinnedTight.lean` | `P3/VerifyBytesUnpinnedExtractTight.lean`, `P3/VerifyBytesUnpinnedExtractPlainTight.lean` |
+| unpinned one-shard, EP1 (Balanced, UltraZk, Fast) | `P3/VerifyBytesUnpinnedMultiTight.lean` | as above |
+| pinned binary | `P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedKeyedTight.lean` | `P3/VerifyBytesPinnedExtractTight.lean` |
+| pinned EP1 | `P3/VerifyBytesPinnedMultiTight.lean` | `P3/VerifyBytesPinnedExtractMultiTight.lean` |
+
+Bits, in the format of the table above (`q = 128`, `T = M₀ + W`;
+`ε ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ) ε₁` for `T ≤ 2^k`).
+Here `ε₁` is `(3/4)/2^128 + 1/2^150` for unpinned knowledge and `1/2^128`
+otherwise:
+
+| family | `S` | `N_T` | soundness `λ` | soundness `k` | knowledge `λ` | knowledge `k` |
+|---|---|---|---|---|---|---|
+| unpinned one-shard (binary and EP1), keyed | `1` | `2^28` | 124.1 | 120.6 | 124.1 | 120.2 |
+| unpinned one-shard (binary and EP1), no fixed traces | `1` | `0` | 124.1 | 120.6 | 124.1 | 120.2 |
+| pinned binary and EP1 | `1` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
+| pinned binary and EP1 | `2^10` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
+| pinned binary and EP1 | `2^16` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
+| pinned binary and EP1 | `2^24` | `2^28` | 123.4 | 120.6 | 123.4 | 120.6 |
+
+The earlier bounds, at `c · M₀`, are `λ = 123.7` for the unpinned one-shard
+theorems (`c = 12`), and the `S` column of the earlier table for the pinned
+ones. The arity changes only `N` and `SQ`, which do not move `λ` or `k` at
+these sizes. Pinned knowledge has the soundness bound. Unpinned knowledge
+has a smaller leading term, which leaves `λ` unchanged at `S = 1`, where `λ`
+is set by the collision terms. `k` is lower for it because the target
+`(6 T + SQ) ε₁` is `3/4` as large.
+
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
 

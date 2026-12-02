@@ -1,0 +1,21 @@
+{
+  "description": "2 circuits of 512 rows (fixed table, grouped lookups), 3 shards, stage-1 pinning, 2 BatchMessages, ultraCompact400KBZk parameters",
+  "claims": [[1, 1, 1], [1, 1, 1]],
+  "log_blowup": 4,
+  "cap_height": 0,
+  "log_final_poly_len": 8,
+  "max_log_arity": 3,
+  "num_queries": 55,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 30,
+  "stage_1_pinning": 1,
+  "num_shards": 3,
+  "num_circuits": 2,
+  "num_messages": 2,
+  "system_bytes_len": 357,
+  "proof_bytes_len": 222858,
+  "claims_bytes_len": 72,
+  "system_digest": "f6a95d0efdeb6a15fded52102d6d438d501a9a83c1af88639e1ccf579e0a0078",
+  "proof_digest": "cb46be082ad1afc7b06c29e0cba3c88e08579bb6117c17f09de8dfc7d59c3fe0",
+  "claims_digest": "aef53524d843c7ab9470752b5c71a066da4e798666020a5568c03b5f2d2b4d74"
+}

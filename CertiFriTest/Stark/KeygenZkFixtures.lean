@@ -30,6 +30,7 @@ open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire CertiFri.
   CertiFri.P3.KeygenZk
 open CertiFriTest.Stark.StatementHypotheses CertiFriTest.Stark.ZkHypotheses
 open CertiFriTest.Stark.KeygenZk (tableTrace)
+open CertiFri.Stark.KeyChecks (fixedTraceOk)
 
 /-- The system read with the blowup of the doubled coset (`System.zkFixedView`), against which the
 fixed traces of a hiding key are checked. -/
@@ -49,7 +50,7 @@ def importedKeyChecks (vk : ByteArray) (T : FixedTrace Goldilocks) : List (Strin
         ("k.randomizerWidth < 65536", decide (k.randomizerWidth < 65536)),
         ("k.minLogDegree < 65536", decide (k.minLogDegree < 65536)),
         ("k.check", k.check),
-        ("fixedTraceOkZk sys T", fixedTraceOkExec (zkFixedView sys) T),
+        ("fixedTraceOkZk sys T", fixedTraceOk (zkFixedView sys) T),
         ("some circuit has a fixed trace (hfix1)",
           (List.range sys.circuits.size).any fun ci =>
             (sys.preprocessedIndices.getD ci none).isSome),

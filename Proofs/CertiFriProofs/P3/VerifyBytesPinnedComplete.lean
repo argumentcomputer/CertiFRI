@@ -1,7 +1,7 @@
 import CertiFriProofs.Exec.Stark.CompletenessProb
 import CertiFriProofs.Exec.Stark.PcsHonest
 import CertiFriProofs.P3.PrunedComplete
-import CertiFriProofs.P3.WireRoundTripBatch
+import CertiFriProofs.P3.BatchRoundTrip
 import CertiFriProofs.P3.ByteLinkPinned
 import CertiFriProofs.P3.PinnedWalkStep
 

@@ -27,28 +27,15 @@ log trace height `unpinnedMaxLogLdeHeight - logBlowup` (`Key.toSystem_maxLogDegr
 theorems they are proved from (`maxLogDegree + 2 ≤ 31`, `maxLogDegree + 4 ≤ 31`) are evaluated
 below as well.
 
-`oneShardBalanceKeyOk` is defined in the proofs package, which this package cannot import;
-`oneShardBoundsExec` below is a copy of `oneShardBounds`.
+The bounds of one shard are those of the library, `KeyChecks.oneShardBounds`, which the proofs
+package proves equal to `oneShardBounds` (`P3/KeyChecks.lean`).
 -/
 
 namespace CertiFriTest.Stark.UnpinnedOneShardHypotheses
 
 open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
 open CertiFriTest.Stark.V6Bytes CertiFriTest.Stark.StatementHypotheses
-
-/-- `Exec.Stark.oneShardBounds`: the bounds of `B` with one shard and the row budgets of every
-circuit active once at the largest trace height. -/
-def oneShardBoundsExec {D : Type} (sys : System Goldilocks D) (B : BatchBounds) : BatchBounds where
-  shards := 1
-  claims := B.claims
-  messages := B.messages
-  len := B.len
-  rows := (sys.circuits.toList.map fun _ => 2 ^ sys.maxLogDegree).sum
-  lookupRows := (sys.circuits.toList.map fun c => 2 ^ sys.maxLogDegree * c.graph.lookups.size).sum
-
-/-- `Exec.Stark.oneShardBalanceKeyOk` at Goldilocks. -/
-def oneShardBalanceKeyOkExec {D : Type} (B : BatchBounds) (sys : System Goldilocks D) : Bool :=
-  Model.balanceKeyOk Goldilocks.order (oneShardBoundsExec sys B) sys
+open CertiFri.Stark.KeyChecks (keyWith fixedTraceOk oneShardBounds)
 
 /-! ## The binary fixture -/
 
@@ -85,7 +72,7 @@ def binHypotheses : List (String × Bool) :=
   [ ("k₀.wireOk", binKey.wireOk),
     ("(keyWith k₀ default).check", (keyWith binKey default).check),
     ("(keyWith k₀ default).toSystem = some sys", ((keyWith binKey default).toSystem).isSome),
-    ("fixedTraceOk sys T", fixedTraceOkExec binSys T),
+    ("fixedTraceOk sys T", fixedTraceOk binSys T),
     ("P.bounds.shards = 1", binProfile.bounds.shards == 1),
     ("P.multiArity = false", binProfile.multiArity == false),
     ("P.fri.logBlowup = 2", binProfile.fri.logBlowup == 2),
@@ -97,7 +84,7 @@ def binHypotheses : List (String × Bool) :=
       Admissible.numericOk Goldilocks.order 3 5 binProfile.bounds binSys),
     ("Admissible.constraintsPlainOk sys (plain forms)", Admissible.constraintsPlainOk binSys),
     ("oneShardBalanceKeyOk Goldilocks.order P.bounds sys (integer form)",
-      oneShardBalanceKeyOkExec binProfileStmt.bounds binSys),
+      Model.balanceKeyOk Goldilocks.order (oneShardBounds binSys binProfileStmt.bounds) binSys),
     ("P.statementChecks (integer form)", binProfileStmt.statementChecks),
     ("Model.statementOk sys claims messages (integer form)",
       Model.statementOk binSys binClaims binMessages),
@@ -123,6 +110,7 @@ def binHeights : List (String × Bool) :=
 #guard !binSys.preprocessedIndices.all Option.isNone
 
 #guard binHypotheses.all (·.2)
+#guard binProfileStmt.keyChecksOneShard .binary binKey T true true
 #guard binHeights.all (·.2)
 
 -- The pinned key of the same circuits keeps the full height `twoAdicity - logBlowup`.
@@ -176,6 +164,7 @@ def ultraHeights : List (String × Bool) :=
 #guard ultraKey.toSystem.isSome
 #guard ultraKey.params.toFriParams == FriParams.ultraCompact400KBZk
 #guard ultraHypotheses.all (·.2)
+#guard ultraProfile.keyChecksOneShardNoFixed .ultraZk ultraKey true
 #guard ultraHeights.all (·.2)
 
 -- A profile of the same parameters with the final polynomial of one coefficient (the older

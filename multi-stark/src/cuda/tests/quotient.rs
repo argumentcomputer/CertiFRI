@@ -1211,6 +1211,70 @@ fn rematerialized_blake3_scale_quotient_plan_matches_reference() {
 }
 
 #[test]
+fn non_promotable_global_circuit_keeps_unbloated_baseline() {
+    let ext = crate::system::extension_params::<GoldilocksBlake3V6Config>();
+    let deep_count = 470usize;
+    let wide_cols = 300usize;
+    let wide_cols_u32 = u32::try_from(wide_cols).unwrap();
+    let deep_terms: Vec<Expr<Goldilocks>> = (0..deep_count)
+        .map(|k| {
+            let x = Expr::main(u32::try_from(k).unwrap() % wide_cols_u32);
+            let a = x.clone() + Expr::constant(Goldilocks::from_usize(1_000 + k));
+            let b = x.clone() + Expr::constant(Goldilocks::from_usize(2_000 + k));
+            let c = x.clone() + Expr::constant(Goldilocks::from_usize(3_000 + k));
+            let d = x + Expr::constant(Goldilocks::from_usize(4_000 + k));
+            (a * b) + (c * d)
+        })
+        .collect();
+    let mut sum_tree = deep_terms.clone();
+    while sum_tree.len() > 1 {
+        let mut next = Vec::with_capacity(sum_tree.len().div_ceil(2));
+        let mut iter = sum_tree.into_iter();
+        while let Some(a) = iter.next() {
+            next.push(match iter.next() {
+                Some(b) => a + b,
+                None => a,
+            });
+        }
+        sum_tree = next;
+    }
+    let mut constraints = Vec::with_capacity(deep_count + 1);
+    constraints.push(sum_tree.pop().unwrap());
+    for (k, term) in deep_terms.into_iter().enumerate() {
+        constraints.push(term + Expr::main(u32::try_from(k + 1).unwrap() % wide_cols_u32));
+    }
+    let graph = compile(
+        &CircuitSpec {
+            main_width: wide_cols,
+            preprocessed_width: 0,
+            stage2_width: stage2_width(0, 1, 3),
+            num_publics: 12,
+            constraints,
+            ext_constraints: vec![],
+            lookups: vec![],
+        },
+        &ext,
+    )
+    .unwrap();
+    let baseline = encode_quotient_plan_with_target(&graph, 1, 3, None);
+    let gated = encode_quotient_plan_with_target(&graph, 1, 3, Some(DEFAULT_QUOTIENT_REMAT_TARGET));
+    assert!(
+        baseline.slot_count > QUOTIENT_SMEM_SLOT_CEILING,
+        "expected > {QUOTIENT_SMEM_SLOT_CEILING} irreducible slots, got {}",
+        baseline.slot_count
+    );
+    assert_eq!(
+        gated.slot_count, baseline.slot_count,
+        "non-promotable global circuit must not swap to a bloated global remat plan"
+    );
+    assert_eq!(
+        gated.nodes.len(),
+        baseline.nodes.len(),
+        "non-promotable global circuit must preserve baseline node count"
+    );
+}
+
+#[test]
 #[ignore = "requires a CUDA GPU; compares Ext3 streaming/global quotient values and LDEs with CPU"]
 fn mixed_quotient_ext3_matches_cpu() {
     let device = configured_device();

@@ -1904,7 +1904,47 @@ struct EncodedLookupGraph {
 }
 
 const DEFAULT_QUOTIENT_REMAT_TARGET: usize = 192;
+/// Maximum live-slot count that still fits in opt-in shared memory on modern
+/// GPUs (`99 KiB / 28 threads / 8B + 16 reg slots = 468` for packed quotient;
+/// `99 KiB / 32 threads / 8B = 396` for lookup graph). Rematerialization is
+/// only accepted if it promotes a global-scratch circuit into shared memory
+/// (or boosts occupancy within shared memory without excessive node bloat),
+/// avoiding 3× instruction inflation on circuits that remain in global scratch.
+const QUOTIENT_SMEM_SLOT_CEILING: usize = 450;
+const LOOKUP_SMEM_SLOT_CEILING: usize = 384;
 const PLAN_CACHE_MAX_ENTRIES: usize = 2048;
+
+#[allow(clippy::too_many_arguments)]
+fn remat_improves_plan(
+    baseline_slots: usize,
+    baseline_nodes: usize,
+    best_slots: usize,
+    best_nodes: usize,
+    trial_slots: usize,
+    trial_nodes: usize,
+    target: usize,
+    smem_ceiling: usize,
+) -> bool {
+    let smem_cap = smem_ceiling.max(target);
+    // Never accept a rematerialized plan that still spills to global scratch:
+    // duplicating nodes without leaving the global tier only adds instructions.
+    if trial_slots > smem_cap {
+        return false;
+    }
+    // If the baseline already fit in shared memory, only accept remat when it
+    // reaches the higher-occupancy target without excessive instruction bloat
+    // (or enters the 16-slot register-only tier).
+    if baseline_slots <= smem_cap
+        && (trial_slots > target
+            || (trial_slots > 16 && trial_nodes > baseline_nodes.saturating_mul(3) / 2))
+    {
+        return false;
+    }
+    if best_slots > smem_cap {
+        return true;
+    }
+    (trial_slots > target, trial_slots, trial_nodes) < (best_slots > target, best_slots, best_nodes)
+}
 
 /// Sweep order of `(max_tree_size, reuse_window)` pairs for rematerialization.
 ///
@@ -2715,6 +2755,8 @@ fn encode_quotient_plan_with_target(
         group_size,
         ext_degree,
     );
+    let baseline_slots = best.slot_count;
+    let baseline_nodes = best.nodes.len();
     if let Some(target) = remat_target
         && best.slot_count > target
     {
@@ -2736,7 +2778,16 @@ fn encode_quotient_plan_with_target(
                 group_size,
                 ext_degree,
             );
-            if (trial.slot_count, trial.nodes.len()) < (best.slot_count, best.nodes.len()) {
+            if remat_improves_plan(
+                baseline_slots,
+                baseline_nodes,
+                best.slot_count,
+                best.nodes.len(),
+                trial.slot_count,
+                trial.nodes.len(),
+                target,
+                QUOTIENT_SMEM_SLOT_CEILING,
+            ) {
                 best = trial;
             }
             if best.slot_count <= target {
@@ -3024,6 +3075,8 @@ fn encode_lookup_nodes_with_target(
     }
 
     let mut best = encode_lookup_nodes_direct(prefix, &graph.lookups)?;
+    let baseline_slots = best.slot_count;
+    let baseline_nodes = best.nodes.len();
     if let Some(target) = remat_target
         && best.slot_count > target
     {
@@ -3036,7 +3089,16 @@ fn encode_lookup_nodes_with_target(
             let Some(trial) = encode_lookup_nodes_direct(&remat_nodes, &remat_lookups) else {
                 continue;
             };
-            if (trial.slot_count, trial.nodes.len()) < (best.slot_count, best.nodes.len()) {
+            if remat_improves_plan(
+                baseline_slots,
+                baseline_nodes,
+                best.slot_count,
+                best.nodes.len(),
+                trial.slot_count,
+                trial.nodes.len(),
+                target,
+                LOOKUP_SMEM_SLOT_CEILING,
+            ) {
                 best = trial;
             }
             if best.slot_count <= target {
@@ -7095,10 +7157,12 @@ impl CudaMixedMerkleTree {
     }
 }
 
-/// Default per-shard host RAM cap (64 MiB) for retaining truncated stage-1
+/// Default per-shard host RAM cap (512 MiB) for retaining truncated stage-1
 /// Merkle trees across a multi-shard batch barrier under
-/// [`crate::batch::Retention::Regenerate`].
-pub(crate) const DEFAULT_STAGE1_TREE_CAP_BYTES: usize = 64usize << 20;
+/// [`crate::batch::Retention::Regenerate`]. Keeps `drop_levels <= 1..2` on
+/// 2^24..2^25-row LDEs (`<= 2..4` leaves rebuilt per FRI query), eliminating
+/// subtree-hashing overhead while staying ~3–4 GiB across an 8–10 shard leaf.
+pub(crate) const DEFAULT_STAGE1_TREE_CAP_BYTES: usize = 512usize << 20;
 
 /// Per-shard host RAM cap for truncated stage-1 Merkle retention.
 ///

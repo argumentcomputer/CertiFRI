@@ -236,3 +236,7 @@ import CertiFriProofs.P3.ByteLinkPinnedFixed
 import CertiFriProofs.P3.VerifyBytesPinnedKeyed
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedChecked
 import CertiFriProofs.Audit128.StatementBound
+import CertiFriProofs.Exec.Stark.ExtractPinned
+import CertiFriProofs.P3.GoldilocksExt3PinnedExtract
+import CertiFriProofs.P3.VerifyBytesPinnedExtract
+import CertiFriProofs.Audit128.Extract128

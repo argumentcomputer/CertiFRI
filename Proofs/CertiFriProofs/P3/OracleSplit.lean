@@ -34,12 +34,12 @@ theorem isTq_tq (b : ByteArray) : IsTq (tq b) := ⟨b, rfl⟩
 theorem mix_tq (GM GT : DomainSep.KeyedInput → Digest) (b : ByteArray) :
     mix GM GT (tq b) = GT (tq b) := by
   unfold mix
-  exact if_pos (isTq_tq b)
+  simp only [isTq_tq, ↓reduceIte]
 
 theorem mix_of_not_isTq (GM GT : DomainSep.KeyedInput → Digest) {x : DomainSep.KeyedInput}
     (hx : ¬ IsTq x) : mix GM GT x = GM x := by
   unfold mix
-  exact if_neg hx
+  simp only [hx, ↓reduceIte]
 
 /-- A leaf hash is not a transcript hash. -/
 theorem not_isTq_leaf (row : Array Goldilocks) : ¬ IsTq ((HashCall.leaf row).input .v6Batch) := by

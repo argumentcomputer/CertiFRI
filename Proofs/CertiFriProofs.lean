@@ -538,3 +538,8 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtractNoFixed
 import CertiFriProofs.Audit128.ExtractKeys128
 import CertiFriProofs.P3.SetupKeyed
 import CertiFriProofs.P3.SetupKeyedExtract
+import CertiFriProofs.P3.SetupKeyedExtractBase
+import CertiFriProofs.P3.SetupKeyedMulti
+import CertiFriProofs.P3.SetupKeyedPinned
+import CertiFriProofs.P3.SetupKeyedTight
+import CertiFriProofs.P3.SetupKeyedUnpinned

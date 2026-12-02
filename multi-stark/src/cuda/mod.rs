@@ -1750,6 +1750,7 @@ impl CudaLde {
                 std::thread::scope(|s| {
                     let write_handle = s.spawn(|| {
                         let slice = &mut cur_buf[..cur_elems];
+                        #[allow(clippy::needless_for_each)]
                         if cur_elems >= 4096 {
                             slice.par_iter_mut().for_each(|v| {
                                 *v = Goldilocks::new(*v).as_canonical_u64();

@@ -251,7 +251,7 @@ use p3_fri::{
     prover, verifier::FriError,
 };
 
-struct CudaFriRound {
+pub(crate) struct CudaFriRound {
     codeword: CudaLde,
     tree: CudaMixedMerkleTree,
     arity: usize,
@@ -441,7 +441,7 @@ where
         .collect()
 }
 
-trait CudaFriMmcs<Val, Challenge: Send + Sync + Clone>: Mmcs<Challenge> {
+pub(crate) trait CudaFriMmcs<Val, Challenge: Send + Sync + Clone>: Mmcs<Challenge> {
     fn commit_cuda_fri(
         &self,
         codeword: CudaLde,

@@ -33,6 +33,8 @@ import CertiFriTest.Stark.OneShardPresetHypotheses
 import CertiFriTest.Stark.Compact
 import CertiFriTest.Stark.CompactChecked
 import CertiFriTest.Stark.CompactZk
+import CertiFriTest.Stark.ZkKeyChecks
+import CertiFriTest.Stark.ZkStatementChecks
 
 /-!
 # Tests

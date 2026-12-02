@@ -21,6 +21,8 @@ import CertiFriTest.Stark.V6ZkBytes
 import CertiFriTest.Stark.V6ZkSingle
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.StatementHypotheses
+import CertiFriTest.Stark.FieldBalanceHypotheses
+import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.ConstraintsPlain
 
 /-!

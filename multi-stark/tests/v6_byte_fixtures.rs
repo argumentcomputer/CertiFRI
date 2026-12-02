@@ -40,7 +40,7 @@ type Config = GoldilocksBlake3V6Config;
 /// The layout version of the key: the header of layout `6` with the stage-1
 /// pinning flag as an eighth parameter. Neither the digest of the circuits
 /// nor the challenger seed depends on it.
-const KEY_VERSION: usize = 7;
+const KEY_VERSION: u16 = 7;
 
 /// Byte length of the header up to the circuit count: three `u16` fields,
 /// the 32-byte digest, eight `u16` parameters.
@@ -57,7 +57,7 @@ fn key_header(bytes: &[u8]) -> Result<bool, String> {
             .ok_or_else(|| "truncated header".to_string())
     };
     let version = u16_at(0)?;
-    if version != KEY_VERSION {
+    if version != usize::from(KEY_VERSION) {
         return Err(format!("unsupported key layout version {version}"));
     }
     if u16_at(2)? != 3 || u16_at(4)? != 1 {
@@ -172,7 +172,7 @@ fn push_circuit(buf: &mut Vec<u8>, circuit: &Circuit<Val>) {
 /// The dense `v6` key of `system`.
 fn key_bytes(system: &System<Config>, cp: CommitmentParameters, fp: FriParameters) -> Vec<u8> {
     let mut buf = Vec::new();
-    for header in [KEY_VERSION, 3, 1] {
+    for header in [usize::from(KEY_VERSION), 3, 1] {
         push_u16(&mut buf, header);
     }
     buf.extend_from_slice(&system.vk_digest);
@@ -928,7 +928,7 @@ fn key_layout_version_is_checked() {
         // The same key relabelled with the current version is still not a
         // key of the current layout: its circuit count lands on the flag.
         let mut relabelled = bytes.clone();
-        relabelled[0] = KEY_VERSION as u8;
+        relabelled[..2].copy_from_slice(&KEY_VERSION.to_le_bytes());
         let current = std::fs::read(root.join(name).join("system.bin")).unwrap();
         assert_ne!(relabelled, current, "{name}");
         assert_eq!(&current[..KEY_HEADER_LEN - 2], &relabelled[..KEY_HEADER_LEN - 2]);

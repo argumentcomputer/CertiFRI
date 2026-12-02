@@ -295,4 +295,7 @@ import CertiFriProofs.P3.GoldilocksExt3JohnsonZkSingle
 import CertiFriProofs.P3.ByteFaithfulZkSingle
 import CertiFriProofs.P3.UnpinnedWalkZkSingle
 import CertiFriProofs.P3.VerifyBytesZkSingleSound
+import CertiFriProofs.Exec.Stark.VerifierZkBin
+import CertiFriProofs.Exec.Stark.SoundnessBatchZkBin
+import CertiFriProofs.P3.GoldilocksExt3JohnsonZkBinClosed
 import CertiFriProofs.Audit128.HidingBytes

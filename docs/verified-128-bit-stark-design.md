@@ -1121,6 +1121,17 @@ The theorems, with the hypotheses and bounds of the theorems they strengthen:
 `soundness_pinnedFixedFieldBase_sq`; the integer forms follow from the field
 form and the channel checks, with the same tuples (`FieldWitness.toIntWitness`).
 
+Other selections of tuples (`Exec/Stark/BaseFieldBall.lean`): any family of
+ball members under base-field rows is a family of base-field tuples
+(`tuplesBase_of_inBall`, and `tuplesBase_of_inBall1` for the stage-1 ball),
+given `1 < θ · 2^lb` and the two-adic height bound. The extractor's selection
+`pinnedSelect` is a family of `PinnedCand`s, whose first conjunct is the ball,
+so it is base-valued with the bound from `twoAdic_of_verifyBatchPinned`. A
+one-shard unpinned witness takes the bound from
+`twoAdic_of_verifyClaimsFromTensor` (or its variable-arity form) and the
+coefficients from `inBall_coeff_mem_base`; `exists_stageOneTables` then gives
+the Goldilocks tables of its plain form.
+
 ### What the lookup conclusion means, channel by channel
 
 The integers `R` of the table receivers (free-multiplicity lookups,

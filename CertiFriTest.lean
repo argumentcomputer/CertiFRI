@@ -20,6 +20,7 @@ import CertiFriTest.Stark.V6Bytes
 import CertiFriTest.Stark.V6ZkBytes
 import CertiFriTest.Stark.V6ZkSingle
 import CertiFriTest.Stark.V6ZkWholeProofZk
+import CertiFriTest.Stark.V6ZkFreshChecks
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.KeygenZk
 import CertiFriTest.Stark.KeygenZkFixtures

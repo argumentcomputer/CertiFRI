@@ -267,3 +267,37 @@ All files below build (`lake build --wfail` of each module).
    `HidingByteHvzkFromBad` (bookkeeping from `hiding_hvzk`), `ShippedBadBound`
    (needs the shipped challenge decoding, not formalised), and
    `HidingByteUnpredictable`; with ideal (digest-handle) commitments.
+
+## Design: the whole-proof theorem
+
+Target: for the shipped hiding preset (`ultraCompact400KBZk`, the only hiding
+`FriParams` in `CertiFri/MultiArity.lean`), the bytes `encodeZkSingle p` of the
+honest single proof `p` are statistically close to bytes a simulator produces
+from the statement (key, claims) and a programmable oracle, against adversaries
+with `Q1`/`Q2` queries, with an explicit loss.
+
+The proof object (`ZkShardProof`, `CertiFriP3/WireZkSingle.lean`) splits into
+parts, each a function of pieces already treated:
+
+| part of the proof | what it is a function of | treated by |
+|---|---|---|
+| stage-1, stage-2, quotient commitments | salted trees over the LDE rows of the committed polynomials | `saltedTreeFreshness`, `hvzkRom_of_saltedLeaves` |
+| opened rows at the query indices | the committed polynomials at the query points = the `xs` values of `realView` (columns, slices, randomizer, mask per height) | `hiding_hvzk_heights_fri` |
+| salts of opened leaves, sibling digests | fresh salts and digests of unopened subtrees | `HonestSaltedDecomposition` (generic part in progress) |
+| opened values at `ζ`, `g ζ` | `realView` | `hiding_hvzk_heights_fri` |
+| intermediate accumulators | `A₀ + μ` | `hiding_hvzk_heights` |
+| FRI layer commitments | salted trees over the layer codewords | as the input commitments |
+| FRI sibling values, final polynomial | `multiRollView` of the top polynomial and roll-ins | `multiRoll_rollSim` |
+| proof-of-work witness | the transcript state and the oracle | `powSimulation` |
+| challenges | the byte transcript | `ByteZk`, `DecodeZk` (in progress) |
+
+The remaining modelling step is an oracle-level honest prover that produces
+exactly this object: it commits every matrix group of a height with the salted
+mixed-height MMCS (`hidingMmcs` over `prunedMmcs`), derives the challenges with
+the single-proof challenger (`v6ZkSingleInit`, `firstMessage`), folds the FRI
+input with the shipped arity schedule, grinds, and opens. Its correctness is the
+statement that the Lean single-proof verifier accepts its output (completeness,
+the counterpart of `Exec/Stark/CompletenessPinned.lean` for the hiding shape),
+which ties the model to the bytes the Rust prover writes; the hypotheses of the
+final theorem are then checked on the hiding fixtures of
+`CertiFriTest/Stark/V6ZkSingle.lean`.

@@ -152,6 +152,11 @@ import CertiFriProofs.Audit128.IntBalance
 import CertiFriProofs.Audit128.FieldBalance
 import CertiFriProofs.Audit128.BaseField
 import CertiFriProofs.Audit128.BaseField2
+import CertiFriProofs.Audit128.ByteLinkSignatures
+import CertiFriProofs.Audit128.ExtractSignatures
+import CertiFriProofs.Audit128.BalanceSignatures
+import CertiFriProofs.Audit128.JohnsonSignatures
+import CertiFriProofs.Audit128.UnpinnedSignatures
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.JohnsonPinnedBatch
@@ -368,6 +373,7 @@ import CertiFriProofs.P3.CompleteFinal
 import CertiFriProofs.P3.CompleteFinalProfiles
 import CertiFriProofs.P3.CompleteFinalFast
 import CertiFriProofs.Audit128.CompleteFinal
+import CertiFriProofs.Audit128.CompletenessSignatures
 import CertiFriProofs.P3.VerifyBytesCompletePow
 import CertiFriProofs.Exec.Stark.BaseField
 import CertiFriProofs.Exec.Stark.BaseFieldStatement
@@ -409,6 +415,18 @@ import CertiFriProofs.P3.VerifyBytesPinnedMultiTight
 import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiTight
 import CertiFriProofs.P3.VerifyBytesPinnedExtractTight
 import CertiFriProofs.Audit128.TightBound
+import CertiFriProofs.Audit128.TightSignatures
+import CertiFriProofs.P3.VerifyBytesPinnedMultiBaseTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractBaseTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiBaseTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractNoFixedBaseTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedBaseTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiBaseTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractBaseTight
+import CertiFriProofs.P3.VerifyBytesCompactSingleBaseTight
+import CertiFriProofs.P3.VerifyCompactBytesBaseTight
+import CertiFriProofs.P3.VerifyBytesImportedFieldBaseTight
+import CertiFriProofs.Audit128.BaseTight
 import CertiFriProofs.Exec.Stark.OneShardField
 import CertiFriProofs.P3.GoldilocksExt3OneShardField
 import CertiFriProofs.P3.VerifyBytesUnpinnedKeyedField
@@ -490,6 +508,7 @@ import CertiFriProofs.P3.VerifyBytesZkKeyedBase
 import CertiFriProofs.Exec.Stark.PlainBaseZk
 import CertiFriProofs.P3.VerifyBytesZkPlainBase
 import CertiFriProofs.Audit128.HidingBytes
+import CertiFriProofs.Audit128.HidingSignatures
 
 import CertiFriProofs.P3.UnpinnedWalkMulti
 import CertiFriProofs.Exec.Stark.OneShardFamilyMulti
@@ -524,6 +543,7 @@ import CertiFriProofs.P3.CompactZkTransfer
 import CertiFriProofs.P3.VerifyCompactZkBytes
 import CertiFriProofs.P3.VerifyCompactZkBytesImported
 import CertiFriProofs.Audit128.CompactCodec
+import CertiFriProofs.Audit128.CompactCodecSignatures
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
 import CertiFriProofs.P3.PinnedWalkMultiChals
 import CertiFriProofs.P3.CommitOutputsMulti

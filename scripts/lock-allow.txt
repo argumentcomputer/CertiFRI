@@ -1,0 +1,1 @@
+# Constants exempt from scripts/check-locks.sh, one fully qualified name per line.

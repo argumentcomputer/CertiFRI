@@ -2131,7 +2131,7 @@ of work `0`):
 | `FriParams.ultraCompact400KBZk` | `4`, `55`, `30` | `37/128`, `10` | `2^27` rows |
 | `FriParams.compact400KBFast` | `4`, `62`, `24` | `79/256`, `8` | `2^27` rows (the theorem allows `2^28`) |
 
-`FriParams.compact400KBFast` is defined in `P3/UnpinnedMultiFast.lean`. Its query error is
+`FriParams.compact400KBFast` is defined in `CertiFri/MultiArityFast.lean`. Its query error is
 `(79/256)^62 / 2^24 ≤ (3/4)/2^128` (`johnson_79_256_fast_le`), and the joint variable-arity PCS
 bound `rbrSound_pcsTensorMultiJoint_compact400KBFast_full` reuses the curve-list constants of the
 balanced preset (`Rmax 5`, `Lmax 33`, `LJ_ub 6`), which bound those of `θ = 79/256`.

@@ -12,6 +12,7 @@ import CertiFri.Shape
 import CertiFri.TensorBatching
 import CertiFri.Verifier
 import CertiFri.MultiArity
+import CertiFri.MultiArityFast
 import CertiFri.Pcs
 import CertiFri.Stark.Graph
 import CertiFri.Stark.Logup

@@ -11,6 +11,7 @@ import CertiFriP3.Bn254
 import CertiFriP3.VerifyBytes
 import CertiFriP3.Wire
 import CertiFriP3.FixedKeygen
+import CertiFriP3.KeyChecks
 
 /-!
 # The Plonky3 instantiation

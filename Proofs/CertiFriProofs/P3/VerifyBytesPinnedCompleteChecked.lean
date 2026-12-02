@@ -40,7 +40,7 @@ theorem quotientFitsOk_of_decodeKey {vkBytes : ByteArray} {key : Key}
       (sys.circuits.getD p.1 default).quotientFitsOk ((bw.shardAt h).logDegrees.getD p.2 0) =
         true := by
   intro h hh p hp
-  have hb : key.buildSystem = some sys := by
+  have hb : key.buildSystem (twoAdicity - key.params.logBlowup) = some sys := by
     unfold Key.toPinnedSystem at hs
     split at hs
     · exact hs

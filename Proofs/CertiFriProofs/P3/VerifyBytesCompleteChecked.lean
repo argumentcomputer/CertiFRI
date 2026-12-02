@@ -23,12 +23,12 @@ theorem quotientFitsOk_of_decodeKey_unpinned {vkBytes : ByteArray} {key : Key}
       (sys.circuits.getD p.1 default).quotientFitsOk ((bw.shardAt h).logDegrees.getD p.2 0) =
         true := by
   intro h hh p hp
-  have hb : key.buildSystem = some sys := by
+  have hb : key.buildSystem (unpinnedMaxLogLdeHeight - key.params.logBlowup) = some sys := by
     unfold Key.toSystem at hs
     split at hs
     · cases hs
     · exact hs
-  have hmax : sys.maxLogDegree = twoAdicity - key.params.logBlowup := by
+  have hmax : sys.maxLogDegree = unpinnedMaxLogLdeHeight - key.params.logBlowup := by
     unfold Key.buildSystem at hb
     split_ifs at hb
     simp only [Option.map_eq_some_iff] at hb
@@ -43,7 +43,8 @@ theorem quotientFitsOk_of_decodeKey_unpinned {vkBytes : ByteArray} {key : Key}
     rw [← hwh.1.1.1]
     exact hlt
   exact Key.quotientFitsOk_of_check (Key.check_of_decodeKey hk) hb hci
-    (by rw [hmax] at hk'; omega)
+    (by rw [hmax] at hk'; unfold unpinnedMaxLogLdeHeight at hk'; have h32 : 31 ≤ twoAdicity := by decide
+        omega)
 
 /-- **Completeness of the byte-level verifier without pinning under an oracle `G`, for a decoded
 key**: `verifyBytesOf_complete` with the quotient-fit hypothesis discharged by `Key.check`. -/

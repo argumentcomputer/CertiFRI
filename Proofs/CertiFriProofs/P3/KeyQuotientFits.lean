@@ -51,7 +51,7 @@ theorem isSome_of_mapM {α β : Type} (f : α → Option β) :
 /-- **Every circuit of the system of a checked key passes the quotient-fit check** on every
 trace domain of order `2 ^ k`, `k ≤ twoAdicity`. -/
 theorem Key.quotientFitsOk_of_check {k : Key} (hck : k.check = true)
-    {sys : System Goldilocks Digest} (hs : k.buildSystem = some sys) {ci : ℕ}
+    {sys : System Goldilocks Digest} {m : ℕ} (hs : k.buildSystem m = some sys) {ci : ℕ}
     (hci : ci < sys.circuits.size) {t : ℕ} (ht : t ≤ twoAdicity) :
     (sys.circuits.getD ci default).quotientFitsOk t = true := by
   have hsys : sys.circuits = k.circuits.map KeyCircuit.toCircuit := by

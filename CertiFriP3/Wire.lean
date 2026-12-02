@@ -858,14 +858,27 @@ def KeyCircuit.toCircuit (c : KeyCircuit) : Circuit Goldilocks where
   constraintCount := c.constraintCount
   maxConstraintDegree := c.maxConstraintDegree
 
-/-- **The system a key describes**, whatever its pinning flag. The largest log
-trace height is `twoAdicity - logBlowup`, as in multi-stark's `v6`
-configuration.
+/-- The largest log height of a low-degree extension of a key without stage-1
+pinning: `2 ^ 31`, one below the two-adicity of Goldilocks.
+
+The one-shard soundness theorems of the verifier without pinning bound the
+error of the opening proof through the Johnson list size, which grows with the
+evaluation domain; at the binary `v6` parameters (`logBlowup = 2`) and at
+`FriParams.ultraCompact400KBZk` that bound reaches `128` bits only for
+domains of at most `2 ^ 31` points. The trace height of such a key is
+therefore at most `2 ^ (31 - logBlowup)`; the verifier's shape check
+(`k ≤ maxLogDegree`, `k + log₂ q ≤ maxLogDegree`) rejects every taller
+trace. Keys with stage-1 pinning keep `twoAdicity - logBlowup`: their
+theorems bound the rows of a batch by the row budgets of the profile. -/
+def unpinnedMaxLogLdeHeight : Nat := 31
+
+/-- **The system a key describes**, whatever its pinning flag, with the largest
+log trace height `maxLogDegree`.
 
 The verifier here opens commitments of a single root only, so the key must
 have cap height `0`, and its preprocessed commitment, if any, exactly one
 root; otherwise there is no system. -/
-def Key.buildSystem (k : Key) : Option (System Goldilocks Digest) :=
+def Key.buildSystem (k : Key) (maxLogDegree : Nat) : Option (System Goldilocks Digest) :=
   if k.params.capHeight != 0 then none
   else
     let commit? : Option (Option Digest) :=
@@ -880,19 +893,35 @@ def Key.buildSystem (k : Key) : Option (System Goldilocks Digest) :=
         preprocessedCommit := commit
         preprocessedIndices := k.preprocessedIndices
         fri := k.params.toFriParams
-        maxLogDegree := twoAdicity - k.params.logBlowup }
+        maxLogDegree := maxLogDegree }
 
 /-- **The system of a key without stage-1 pinning**, the one the verifiers of
 `CertiFri/Stark/Verifier.lean` check batches against: none for a key with the
-pinning flag set. -/
+pinning flag set. Its largest log trace height is
+`unpinnedMaxLogLdeHeight - logBlowup`. -/
 def Key.toSystem (k : Key) : Option (System Goldilocks Digest) :=
-  if k.params.stage1Pinning then none else k.buildSystem
+  if k.params.stage1Pinning then none
+  else k.buildSystem (unpinnedMaxLogLdeHeight - k.params.logBlowup)
 
 /-- **The system of a key with stage-1 pinning**, the one the verifiers of
 `CertiFri/Stark/Pinned.lean` check batches against: none for a key without the
-pinning flag. -/
+pinning flag. Its largest log trace height is `twoAdicity - logBlowup`, as in
+multi-stark's `v6` configuration. -/
 def Key.toPinnedSystem (k : Key) : Option (System Goldilocks Digest) :=
-  if k.params.stage1Pinning then k.buildSystem else none
+  if k.params.stage1Pinning then k.buildSystem (twoAdicity - k.params.logBlowup) else none
+
+/-- The system of a key without stage-1 pinning has the largest log trace
+height `unpinnedMaxLogLdeHeight - logBlowup`. -/
+theorem Key.toSystem_maxLogDegree {k : Key} {sys : System Goldilocks Digest}
+    (h : k.toSystem = some sys) :
+    sys.maxLogDegree = unpinnedMaxLogLdeHeight - sys.fri.logBlowup := by
+  unfold Key.toSystem Key.buildSystem at h
+  split at h
+  · exact absurd h (by simp)
+  · split at h
+    · exact absurd h (by simp)
+    · obtain ⟨commit, -, rfl⟩ := Option.map_eq_some_iff.mp h
+      rfl
 
 /-! ## Batch proofs -/
 

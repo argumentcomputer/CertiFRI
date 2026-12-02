@@ -1034,6 +1034,36 @@ Hypotheses, classified:
 | size bounds, shapes, statement checks, claims and messages | enforced by the verifier |
 | `∀ vk, (adv vk).QueryBound Q` | model assumption: query bound |
 
+**Every key, field balance, plain constraints, keys without fixed traces.**
+The integer statement above needs `oneShardBalanceKeyOk`, which contains the
+channel check of `balanceKeyOk` and fails on the real keys (one lookup tag at
+many arities; grouped circuits pad messages with trailing zeros). As for the
+pinned verifier ("Lookup balance for every key"), the one-shard statements come
+in a family (`P3/VerifyBytesUnpinnedKeyedField.lean`,
+`P3/VerifyBytesUnpinnedNoFixed.lean`), all with the bound above:
+
+| Theorem | Key | Conclusion | Extra hypotheses |
+|---|---|---|---|
+| `verifyBytes_oneShard_soundness_v6_569_keyed` | generated (`keyWith k₀ d`) | `OneShardStatementHolds` (integer) | `oneShardBalanceKeyOk`, `P.statementChecks` |
+| `…_keyed_field` | generated | `OneShardStatementHoldsField` | none |
+| `…_keyed_plain_field` | generated | `OneShardStatementHoldsFieldPlain` | `constraintsPlainOk` |
+| `…_keyed_plain` | generated | `OneShardStatementHoldsPlain` (integer) | `oneShardBalanceKeyOk`, `P.statementChecks`, `constraintsPlainOk` |
+| `…_noFixed_field`, `…_noFixed`, `…_noFixed_plain_field`, `…_noFixed_plain` | fixed in advance, no preprocessed index | the same four at `emptyTrace sys` | as above; bound with `fixedRootQueries = 0` |
+
+`Key.unpinned_cases`: every key that passes `Key.check` and describes a system
+without pinning is of one of the two kinds. The one-shard statements are
+`BatchStatementHolds*` at `oneShardBounds` (`Exec/Stark/OneShardField.lean`);
+`OneShardStatementHoldsField.toInt` recovers the integer statement under the
+channel checks, and with the weight check alone,
+`oneShardBalanceKeyOk' p B sys = balanceKeyOk' p (oneShardBounds sys B) sys`
+(`1 · claims + Σ_c 2^maxLogDegree · lookups_c · keyWeight + messages < p`) and
+unit batch messages, `OneShardStatementHoldsField.tableBalanceFp` /
+`.intBalancedTrim` give integer balance per fingerprint polynomial, i.e. of
+messages up to trailing zeros. The fixed-key one-shard statement behind the
+no-fixed theorems is `UnpinnedWalk.verifyBytes_oneShard_soundness_v6_569_sq`
+(event: no tuple of the shard's Johnson ball satisfies the constraints and
+field balance, for every ideal log and oracle).
+
 For more than one shard only the constraint statement above holds; balance
 across shards needs the pinned verifier.
 

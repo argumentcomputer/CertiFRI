@@ -189,7 +189,11 @@ The rest of this section can be proved.
   The unpinned verifier gives integer balance for one shard, with the key
   check `oneShardBalanceKeyOk` (`balanceKeyOk` at the row budgets the key
   bounds for one shard, `Exec/Stark/OneShardStatement.lean`); for more shards
-  it gives constraint soundness only.
+  it gives constraint soundness only. For keys failing the channel check the
+  one-shard field forms (`verifyBytes_oneShard_soundness_v6_569_{keyed,noFixed}{,_plain}_field`)
+  need no balance hypothesis, and `oneShardBalanceKeyOk'` (weight only) gives
+  balance by fingerprint polynomial; `Key.unpinned_cases` covers every
+  unpinned key.
   What the integer balance means per channel is stated in
   `Exec/Stark/LookupMeaning.lean`: exact counting of the messages pushed and
   pulled on channels with no table receiver (`senderOnlyChan`, runnable,

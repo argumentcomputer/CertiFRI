@@ -266,3 +266,12 @@ import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField
 import CertiFriProofs.P3.PinnedKeyCoverage
 import CertiFriProofs.Audit128.StatementReview
+import CertiFriProofs.Exec.Stark.OneShardField
+import CertiFriProofs.P3.GoldilocksExt3OneShardField
+import CertiFriProofs.P3.VerifyBytesUnpinnedKeyedField
+import CertiFriProofs.P3.VerifyBytesUnpinnedNoFixed
+import CertiFriProofs.Exec.Stark.OneShardFamily
+import CertiFriProofs.Exec.Stark.OneShardFixedBall
+import CertiFriProofs.Exec.Stark.OneShardStatement
+import CertiFriProofs.Exec.Stark.OneShardFixed
+import CertiFriProofs.P3.GoldilocksExt3OneShardFixed

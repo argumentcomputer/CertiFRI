@@ -261,13 +261,62 @@ hiding counterpart of the unpinned multi-shard walk
 scope: Ix ships hiding proofs as single proofs, for which the one-shard
 statements above apply.
 
+### Imported keys
+
+Ix's verifier receives hiding key bytes, so the theorems it relies on are the
+imported-key forms: under runnable checks on the key bytes `vkBytes`, the fixed
+traces `T` and the profile, the key generated from `T` against keyed BLAKE3 is
+the decoded key, the verifier reads `vkBytes` as the bytes of that key, and the
+bound of the keyed theorem holds
+(`P3/VerifyBytesZkSingleImported{,Base,Preset}.lean`,
+`P3/VerifyCompactZkBytesImported{,Base}.lean`). The strong statements
+(`{field_base, int_base, plain_field_base, plain_int_base}`) exist for bincode
+single proofs at every preset and for compact bytes at `ultraCompact400KBZk`.
+The checks are bundled into one executable checker,
+`Profile.zkKeyChecksSingleImported pre vkBytes T balance plain`
+(`CertiFriP3/ZkKeyChecks.lean`); `P3/ZkKeyChecks.lean` proves that it gives
+every hypothesis (`zkKeyChecksSingleImported_sound`).
+
+### Ix's outer hiding keys
+
+The three outer hiding keys of Ix (`stark-128-zk-{compact,balanced,fast}`: 67
+circuits, 1214 lookups, `W_R = 4`, `min_log_degree = 9`, three fixed tables in
+circuits 52, 53, 54 of `512 × 12`, `65536 × 15`, `1024 × 3`) were evaluated
+against every hypothesis of the imported-key theorems, with a profile of one
+shard, one claim of length at most 16 and the statement checks on:
+
+| check | compact (ultra, `L = 10`) | balanced (`L = 8`) | fast (`L = 8`) |
+|---|---|---|---|
+| `decodeZkKey`, `ZkKey.check` (`minLogDegree = minZkLogDegree q 3 3 = 9`) | true | true | true |
+| wire checks, `toSystem` (`maxLogDegree = 26`), `logBlowup = 4` | true | true | true |
+| `fixedTraceOkZk` (`log₂ h + lb + 1` = 14, 21, 15) and a fixed trace | true | true | true |
+| commitment `= KeygenZk.fixedRootZk sys T` | true | true | true |
+| preset, `0 < maxLogArity`, `LookupsPlain`, `FixedOk`, `HeightOk` | true | true | true |
+| `numericOkZk p 3 L` (`hB hG hC hZ hNp`) | true | true | true |
+| `constraintsPlainOk` | true | true | true |
+| `oneShardBalanceKeyOk` (`hkey`) | **false** | **false** | **false** |
+
+The checker is therefore true with `balance = false` (both values of `plain`)
+and false with `balance = true` for all three keys: the statements with balance
+in the field (`…_field_base`, `…_plain_field_base`) apply to Ix's outer keys,
+the statements with integer balance do not. `oneShardBalanceKeyOk` fails in
+`systemArityOk (keyChans sys) sys`, not in the weight bound (key weight 15,
+`2 ^ 26 · 1214` lookup rows, total `1.2 · 10 ^ 12 < p`): the outer system sends
+on tags `1` and `2` with many arities (tag `1` with arities from 3 to 163, tag
+`2` from 6 to 37; 32 channels with repeated tags, so `chansOk` fails), and 415
+of its lookups do not have a constant first argument.
+
+The commitment is computed by the radix-2 coset transform of the key generator,
+compiled: the three tables at the doubled blowup (`2 ^ 21` committed rows for
+the largest) take about a minute.
+
 ## What remains
 
-1. **Hiding keys of Ix.** The hypotheses of the theorems (the key checks,
-   `constraintsPlainOk`, `oneShardBalanceKeyOk`, `statementOk` of the claims)
-   are evaluated on test fixtures (`CertiFriTest/Stark/ZkHypotheses.lean`,
-   `CertiFriTest/Stark/ZkStatementChecks.lean`), not on the outer key Ix
-   builds in memory.
+1. **Integer balance for Ix's outer keys.** `oneShardBalanceKeyOk` fails on
+   the outer keys (channels of several arities, lookups without a constant
+   tag): the statements with integer balance need either a channel layout of
+   fixed arity in Ix or a balance key check that allows it. `statementOk` of
+   Ix's claims is not evaluated here.
 2. **The tight bound.** No hiding theorem uses the transcript-load accounting
    of the transparent theorems; the hiding bounds carry the factor `c`.
 3. **Multi-shard balance**, as above.

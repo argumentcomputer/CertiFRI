@@ -491,6 +491,7 @@ import CertiFriProofs.P3.VerifyBytesZkKeyedBase
 import CertiFriProofs.Exec.Stark.PlainBaseZk
 import CertiFriProofs.P3.VerifyBytesZkPlainBase
 import CertiFriProofs.Audit128.HidingBytes
+import CertiFriProofs.Audit128.HidingSignatures
 
 import CertiFriProofs.P3.UnpinnedWalkMulti
 import CertiFriProofs.Exec.Stark.OneShardFamilyMulti

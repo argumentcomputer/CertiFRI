@@ -43,6 +43,11 @@ constexpr size_t MAX_DEVICE_LEAF_ROW_BYTES = size_t(1024) * 1024;
 constexpr uint32_t BLAKE3_CHUNK_START = 1U << 0;
 constexpr uint32_t BLAKE3_CHUNK_END = 1U << 1;
 constexpr uint32_t BLAKE3_PARENT = 1U << 2;
+
+inline bool cuda_memory_log_enabled() {
+    static const bool enabled = getenv("MULTI_STARK_CUDA_MEMORY_LOG") != nullptr;
+    return enabled;
+}
 constexpr uint32_t BLAKE3_ROOT = 1U << 3;
 constexpr uint32_t BLAKE3_KEYED_HASH = 1U << 4;
 constexpr uint32_t BLAKE3_DERIVE_KEY_MATERIAL = 1U << 6;
@@ -6744,6 +6749,7 @@ int quotient_eval_batch_impl(
     }
 
     size_t max_scratch_bytes = 0;
+    const bool log_launch = cuda_memory_log_enabled();
     for (size_t idx = 0; status == cudaSuccess && idx < count; ++idx) {
         const size_t eff_slots = progs[idx].effective_slot_count;
         status = choose_quotient_launch<Ext>(device_id, eff_slots, progs[idx].packed, &launches[idx]);
@@ -6754,6 +6760,15 @@ int quotient_eval_batch_impl(
             if (launches[idx].global) {
                 const size_t sb = blocks * launches[idx].mem_slots * launches[idx].tile * sizeof(uint64_t);
                 if (sb > max_scratch_bytes) max_scratch_bytes = sb;
+            }
+            if (log_launch && (items[idx].slot_count >= 64 || eff_slots >= 64 || launches[idx].global)) {
+                fprintf(
+                    stderr,
+                    "[multi-stark cuda] quotient batch %zu/%zu: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+                    idx + 1, count, quotient_size, items[idx].node_count,
+                    progs[idx].packed ? 1 : 0, progs[idx].packed_node_count,
+                    items[idx].slot_count, eff_slots, launches[idx].mem_slots,
+                    launches[idx].tile, blocks, launches[idx].global ? 1 : 0);
             }
         }
     }
@@ -6982,6 +6997,14 @@ int quotient_eval_blocks_impl(
 
     QuotientLaunchConfig launch{};
     if (status == cudaSuccess) status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] quotient mixed: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu global=%d\n",
+            quotient_size, node_count, prog.packed ? 1 : 0, prog.packed_node_count,
+            slot_count, eff_slots, launch.mem_slots, launch.tile, launch.global ? 1 : 0);
+    }
 
     const bool any_callback = preprocessed_callback || main_callback || stage2_callback;
     if (!any_callback) {
@@ -8070,6 +8093,13 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     if (status == cudaSuccess) {
         status = choose_lookup_graph_launch<Ext>(device_id, slot_count, &lg_launch);
     }
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (slot_count >= 64 || lg_launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] lookup graph: rows=%zu nodes=%zu lookups=%zu slots=%zu tile=%zu global=%d\n",
+            height, node_count, lookup_count, slot_count, lg_launch.tile, lg_launch.global ? 1 : 0);
+    }
     const size_t tile = lg_launch.tile;
     const bool global = lg_launch.global;
     const size_t cap = lg_launch.block_cap;
@@ -9138,6 +9168,39 @@ extern "C" int multi_stark_cuda_mixed_merkle_open_batch(
     const ResidentMixedMerkleTree* tree=static_cast<const ResidentMixedMerkleTree*>(handle);
     for(size_t q=0;q<query_count;++q)if(indices[q]>=tree->row_count)return static_cast<int>(cudaErrorInvalidValue);
     return static_cast<int>(copy_merkle_siblings_batch(siblings,tree->digests,tree->row_count,indices,query_count));
+}
+
+extern "C" int multi_stark_cuda_mixed_merkle_copy_upper(
+    int device_id, const void* handle, size_t drop_levels, uint8_t* dst,
+    size_t dst_digest_count) {
+    if (handle == nullptr || dst == nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const ResidentMixedMerkleTree* tree =
+        static_cast<const ResidentMixedMerkleTree*>(handle);
+    if (tree->row_count == 0 || !is_power_of_two(tree->row_count)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    size_t levels = 0;
+    for (size_t h = tree->row_count; h > 1; h >>= 1) {
+        ++levels;
+    }
+    if (drop_levels > levels) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t base_count = tree->row_count >> drop_levels;
+    const size_t expected_digests = 2 * base_count - 1;
+    if (dst_digest_count != expected_digests) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t skipped_digests = 2 * tree->row_count - 2 * base_count;
+    return static_cast<int>(cudaMemcpy(
+        dst, tree->digests + skipped_digests * 32, expected_digests * 32,
+        cudaMemcpyDeviceToHost));
 }
 
 extern "C" int multi_stark_cuda_mixed_merkle_destroy(int device_id,

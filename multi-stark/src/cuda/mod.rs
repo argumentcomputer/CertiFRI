@@ -23,9 +23,10 @@ use sppark::{RawPlan, TransformPlan};
 use std::sync::Arc;
 
 use crate::expr::{RowOffset, Source};
-use crate::graph::{ConstraintGraph, Node};
+use crate::graph::{ConstraintGraph, Node, NodeId};
+use crate::lookup::Lookup;
 use crate::p3_adapter::domain_blake3::Blake3Domain;
-use crate::p3_adapter::spill::{SpillPackWriter, SpillPanel, SpilledMatrix};
+use crate::p3_adapter::spill::{MerkleDigests, SpillPackWriter, SpillPanel, SpilledMatrix};
 use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField};
 use p3_goldilocks::Goldilocks;
@@ -476,14 +477,8 @@ impl CudaDft {
                     lde.device_id, self.device_id,
                     "batched forward NTT device mismatch"
                 );
-                assert_eq!(
-                    lde.height, height,
-                    "batched forward NTT height mismatch"
-                );
-                assert!(
-                    lde.width > 0,
-                    "batched forward NTT requires positive width"
-                );
+                assert_eq!(lde.height, height, "batched forward NTT height mismatch");
+                assert!(lde.width > 0, "batched forward NTT requires positive width");
             }
             Self::validate_dimensions(height, total_width);
             let plan = self.forward_plan(height, total_width);
@@ -1901,20 +1896,408 @@ struct ScheduledQuotientSlots {
     open_groups: usize,
 }
 
-type EncodedLookupGraph = (
-    Vec<CudaConstraintNode>,
-    usize,
-    Vec<CudaConstraintLookup>,
-    Vec<u32>,
-);
+struct EncodedLookupGraph {
+    nodes: Vec<CudaConstraintNode>,
+    slot_count: usize,
+    lookups: Vec<CudaConstraintLookup>,
+    args: Vec<u32>,
+}
+
+const DEFAULT_QUOTIENT_REMAT_TARGET: usize = 192;
+const PLAN_CACHE_MAX_ENTRIES: usize = 2048;
+
+/// Sweep order of `(max_tree_size, reuse_window)` pairs for rematerialization.
+///
+/// Tries leaf-only rematerialization (`max_tree_size == 1`) from the largest
+/// reuse window down to zero first so wide rows retain L2 locality whenever
+/// possible, and falls back to shallow arithmetic subtrees (`3`, then `7`
+/// nodes) only if leaf-only rematerialization still exceeds the slot target.
+const REMAT_CANDIDATES: &[(usize, usize)] =
+    &[(1, 256), (1, 64), (1, 16), (1, 0), (3, 16), (3, 0), (7, 0)];
+
+/// Target live-slot ceiling for quotient/lookup graph rematerialization.
+///
+/// Defaults to `192` so wide circuits fit in shared memory (`tile = 64` on
+/// 99 KiB smem, `tile = 32` on 48 KiB smem) without spilling to global scratch.
+/// Set `MULTI_STARK_QUOTIENT_REMAT_TARGET=off` (or `0`) to disable.
+fn configured_remat_target() -> Option<usize> {
+    match std::env::var("MULTI_STARK_QUOTIENT_REMAT_TARGET") {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed == "0"
+            {
+                None
+            } else {
+                Some(trimmed.parse::<usize>().expect(
+                    "MULTI_STARK_QUOTIENT_REMAT_TARGET must be a positive integer or 'off'",
+                ))
+            }
+        }
+        Err(_) => Some(DEFAULT_QUOTIENT_REMAT_TARGET),
+    }
+}
+
+struct RematBuilder<'a> {
+    orig_nodes: &'a [Node<Goldilocks>],
+    is_remat: &'a [bool],
+    window: usize,
+    nodes: Vec<Node<Goldilocks>>,
+    pinned: Vec<Option<NodeId>>,
+    last_emit: Vec<Option<NodeId>>,
+}
+
+impl RematBuilder<'_> {
+    fn materialize(&mut self, orig: NodeId, batch_start: usize) -> NodeId {
+        let idx = orig.index();
+        if !self.is_remat[idx] {
+            return self.pinned[idx].expect("non-remat node must be emitted before use");
+        }
+        if let Some(prev) = self.last_emit[idx] {
+            let prev_idx = prev.index();
+            if prev_idx >= batch_start
+                || (self.window > 0 && self.nodes.len().saturating_sub(prev_idx) <= self.window)
+            {
+                return prev;
+            }
+        }
+        let node = match self.orig_nodes[idx] {
+            Node::Const(c) => Node::Const(c),
+            Node::Var(col) => Node::Var(col),
+            Node::Public(p) => Node::Public(p),
+            Node::IsFirstRow => Node::IsFirstRow,
+            Node::IsLastRow => Node::IsLastRow,
+            Node::IsTransition => Node::IsTransition,
+            Node::Neg(a) => {
+                let na = self.materialize(a, batch_start);
+                Node::Neg(na)
+            }
+            Node::Add(a, b) => {
+                let na = self.materialize(a, batch_start);
+                let nb = self.materialize(b, batch_start);
+                Node::Add(na, nb)
+            }
+            Node::Sub(a, b) => {
+                let na = self.materialize(a, batch_start);
+                let nb = self.materialize(b, batch_start);
+                Node::Sub(na, nb)
+            }
+            Node::Mul(a, b) => {
+                let na = self.materialize(a, batch_start);
+                let nb = self.materialize(b, batch_start);
+                Node::Mul(na, nb)
+            }
+        };
+        let id = NodeId(checked_u32(self.nodes.len(), "rematerialized node index"));
+        self.nodes.push(node);
+        self.last_emit[idx] = Some(id);
+        id
+    }
+}
+
+/// Rewrites `(orig_nodes, zeros, lookups)` into an equivalent graph whose
+/// small subtrees (`tree_size <= max_tree_size`, with `1` = leaves only) are
+/// rematerialized near their uses whenever their previous emission is older
+/// than `window` nodes.
+///
+/// Preserves the exact order and indices of `zeros` and `lookups` (so root
+/// constraint indices and `j / group_size` lookup groups are invariant) while
+/// eliminating dead nodes and breaking cross-graph live ranges of interned
+/// witness loads.
+type RematGraphParts = (Vec<Node<Goldilocks>>, Vec<NodeId>, Vec<Lookup<NodeId>>);
+
+fn rematerialize_graph(
+    orig_nodes: &[Node<Goldilocks>],
+    zeros: &[NodeId],
+    lookups: &[Lookup<NodeId>],
+    group_size: usize,
+    window: usize,
+    max_tree_size: usize,
+) -> Option<RematGraphParts> {
+    let n = orig_nodes.len();
+    if n == 0 || max_tree_size == 0 {
+        return None;
+    }
+
+    let mut reachable = vec![false; n];
+    let mut pending: Vec<usize> = Vec::with_capacity(zeros.len() + lookups.len() * 4);
+    pending.extend(zeros.iter().map(|id| id.index()));
+    for lookup in lookups {
+        pending.push(lookup.multiplicity.index());
+        pending.extend(lookup.args.iter().map(|id| id.index()));
+    }
+    while let Some(idx) = pending.pop() {
+        if idx >= n || reachable[idx] {
+            continue;
+        }
+        reachable[idx] = true;
+        match orig_nodes[idx] {
+            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
+                pending.push(a.index());
+                pending.push(b.index());
+            }
+            Node::Neg(a) => pending.push(a.index()),
+            _ => {}
+        }
+    }
+
+    let mut tree_size = vec![1usize; n];
+    let mut is_remat = vec![false; n];
+    let mut any_reachable_remat = false;
+    for (i, node) in orig_nodes.iter().enumerate() {
+        let size = match *node {
+            Node::Neg(a) => 1usize
+                .saturating_add(tree_size[a.index()])
+                .min(max_tree_size + 1),
+            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => 1usize
+                .saturating_add(tree_size[a.index()])
+                .saturating_add(tree_size[b.index()])
+                .min(max_tree_size + 1),
+            _ => 1,
+        };
+        tree_size[i] = size;
+        let remat = size <= max_tree_size;
+        is_remat[i] = remat;
+        if reachable[i] && remat {
+            any_reachable_remat = true;
+        }
+    }
+    if !any_reachable_remat {
+        return None;
+    }
+
+    let lookup_count = lookups.len();
+    let gs = group_size.max(1);
+    let groups = lookup_count.div_ceil(gs);
+    let raw_anchor: Vec<Option<usize>> = lookups
+        .iter()
+        .map(|lookup| {
+            core::iter::once(lookup.multiplicity.index())
+                .chain(lookup.args.iter().map(|id| id.index()))
+                .filter(|&idx| !is_remat[idx])
+                .max()
+        })
+        .collect();
+    let mut group_max_anchor = vec![None::<usize>; groups];
+    for (j, &anchor) in raw_anchor.iter().enumerate() {
+        if let Some(p) = anchor {
+            let g = j / gs;
+            group_max_anchor[g] = Some(group_max_anchor[g].map_or(p, |cur| cur.max(p)));
+        }
+    }
+
+    let mut early_lookups = Vec::new();
+    let mut anchored_lookups: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (j, &anchor) in raw_anchor.iter().enumerate() {
+        let g = j / gs;
+        if let Some(p) = anchor {
+            anchored_lookups[p].push(j);
+        } else if let Some(gp) = group_max_anchor[g] {
+            anchored_lookups[gp].push(j);
+        } else {
+            early_lookups.push(j);
+        }
+    }
+    for bucket in &mut anchored_lookups {
+        if bucket.len() > 1 {
+            bucket.sort_unstable_by_key(|&j| (j / gs, j));
+        }
+    }
+
+    let mut builder = RematBuilder {
+        orig_nodes,
+        is_remat: &is_remat,
+        window,
+        nodes: Vec::with_capacity(n),
+        pinned: vec![None; n],
+        last_emit: vec![None; n],
+    };
+    let mut new_lookups: Vec<Option<Lookup<NodeId>>> = vec![None; lookup_count];
+
+    for &j in &early_lookups {
+        let batch_start = builder.nodes.len();
+        let lookup = &lookups[j];
+        let multiplicity = builder.materialize(lookup.multiplicity, batch_start);
+        let args = lookup
+            .args
+            .iter()
+            .map(|&arg| builder.materialize(arg, batch_start))
+            .collect();
+        new_lookups[j] = Some(Lookup { multiplicity, args });
+    }
+
+    for i in 0..n {
+        if !reachable[i] || is_remat[i] {
+            continue;
+        }
+        let batch_start = builder.nodes.len();
+        let node = match orig_nodes[i] {
+            Node::Neg(a) => {
+                let na = builder.materialize(a, batch_start);
+                Node::Neg(na)
+            }
+            Node::Add(a, b) => {
+                let na = builder.materialize(a, batch_start);
+                let nb = builder.materialize(b, batch_start);
+                Node::Add(na, nb)
+            }
+            Node::Sub(a, b) => {
+                let na = builder.materialize(a, batch_start);
+                let nb = builder.materialize(b, batch_start);
+                Node::Sub(na, nb)
+            }
+            Node::Mul(a, b) => {
+                let na = builder.materialize(a, batch_start);
+                let nb = builder.materialize(b, batch_start);
+                Node::Mul(na, nb)
+            }
+            _ => unreachable!("leaves are always rematerializable when max_tree_size >= 1"),
+        };
+        let id = NodeId(checked_u32(
+            builder.nodes.len(),
+            "rematerialized node index",
+        ));
+        builder.nodes.push(node);
+        builder.pinned[i] = Some(id);
+
+        for &j in &anchored_lookups[i] {
+            let batch_start = builder.nodes.len();
+            let lookup = &lookups[j];
+            let multiplicity = builder.materialize(lookup.multiplicity, batch_start);
+            let args = lookup
+                .args
+                .iter()
+                .map(|&arg| builder.materialize(arg, batch_start))
+                .collect();
+            new_lookups[j] = Some(Lookup { multiplicity, args });
+        }
+    }
+
+    let mut new_zeros = Vec::with_capacity(zeros.len());
+    for &root in zeros {
+        let idx = root.index();
+        let id = if !is_remat[idx] {
+            builder.pinned[idx].expect("reachable non-remat root must be emitted")
+        } else {
+            let batch_start = builder.nodes.len();
+            builder.materialize(root, batch_start)
+        };
+        new_zeros.push(id);
+    }
+
+    if builder.nodes.is_empty() {
+        return None;
+    }
+
+    let lookups_out = new_lookups
+        .into_iter()
+        .map(|entry| entry.expect("every lookup must be emitted"))
+        .collect();
+    Some((builder.nodes, new_zeros, lookups_out))
+}
+
+fn hash_nodes_and_lookups(
+    hasher: &mut blake3::Hasher,
+    nodes: &[Node<Goldilocks>],
+    zeros: &[NodeId],
+    lookups: &[Lookup<NodeId>],
+) {
+    hasher.update(&u64::try_from(nodes.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for node in nodes {
+        match *node {
+            Node::Const(c) => {
+                hasher.update(&[0u8]);
+                hasher.update(&raw_u64(c).to_le_bytes());
+            }
+            Node::Var(col) => {
+                let src = match col.source {
+                    Source::Preprocessed => 0u8,
+                    Source::Main => 1u8,
+                    Source::Stage2 => 2u8,
+                };
+                let off = u8::from(matches!(col.offset, RowOffset::Next));
+                hasher.update(&[1u8, src, off]);
+                hasher.update(&col.index.to_le_bytes());
+            }
+            Node::Public(i) => {
+                hasher.update(&[2u8]);
+                hasher.update(&i.to_le_bytes());
+            }
+            Node::IsFirstRow => {
+                hasher.update(&[3u8]);
+            }
+            Node::IsLastRow => {
+                hasher.update(&[4u8]);
+            }
+            Node::IsTransition => {
+                hasher.update(&[5u8]);
+            }
+            Node::Add(a, b) => {
+                hasher.update(&[6u8]);
+                hasher.update(&a.0.to_le_bytes());
+                hasher.update(&b.0.to_le_bytes());
+            }
+            Node::Sub(a, b) => {
+                hasher.update(&[7u8]);
+                hasher.update(&a.0.to_le_bytes());
+                hasher.update(&b.0.to_le_bytes());
+            }
+            Node::Mul(a, b) => {
+                hasher.update(&[8u8]);
+                hasher.update(&a.0.to_le_bytes());
+                hasher.update(&b.0.to_le_bytes());
+            }
+            Node::Neg(a) => {
+                hasher.update(&[9u8]);
+                hasher.update(&a.0.to_le_bytes());
+            }
+        }
+    }
+    hasher.update(&u64::try_from(zeros.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for root in zeros {
+        hasher.update(&root.0.to_le_bytes());
+    }
+    hasher.update(
+        &u64::try_from(lookups.len())
+            .unwrap_or(u64::MAX)
+            .to_le_bytes(),
+    );
+    for lookup in lookups {
+        hasher.update(&lookup.multiplicity.0.to_le_bytes());
+        hasher.update(
+            &u64::try_from(lookup.args.len())
+                .unwrap_or(u64::MAX)
+                .to_le_bytes(),
+        );
+        for arg in &lookup.args {
+            hasher.update(&arg.0.to_le_bytes());
+        }
+    }
+}
+
+fn quotient_plan_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedQuotientPlan>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedQuotientPlan>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn lookup_plan_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedLookupGraph>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedLookupGraph>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 
 fn checked_u32(value: usize, what: &str) -> u32 {
     u32::try_from(value).unwrap_or_else(|_| panic!("{what} exceeds the CUDA ABI limit"))
 }
 
-fn encode_constraint_nodes(graph: &ConstraintGraph<Goldilocks>) -> Vec<CudaConstraintNode> {
-    graph
-        .nodes
+fn encode_constraint_node_slice(nodes: &[Node<Goldilocks>]) -> Vec<CudaConstraintNode> {
+    nodes
         .iter()
         .enumerate()
         .map(|(index, node)| {
@@ -1987,17 +2370,18 @@ fn find_contiguous_free(in_use: &mut Vec<bool>, width: usize) -> usize {
 }
 
 fn allocate_quotient_schedule(
-    graph: &ConstraintGraph<Goldilocks>,
+    node_count: usize,
+    lookups: &[Lookup<NodeId>],
     dag_used: &[bool],
     dag_last: &[usize],
     emit_after: &[usize],
     group_size: usize,
     ext_degree: usize,
 ) -> ScheduledQuotientSlots {
-    let n = graph.nodes.len();
+    let n = node_count;
     let mut used = dag_used.to_vec();
     let mut last = dag_last.to_vec();
-    for (lookup, &emit) in graph.lookups.iter().zip(emit_after) {
+    for (lookup, &emit) in lookups.iter().zip(emit_after) {
         for id in core::iter::once(lookup.multiplicity).chain(lookup.args.iter().copied()) {
             let idx = id.index();
             used[idx] = true;
@@ -2007,7 +2391,7 @@ fn allocate_quotient_schedule(
         }
     }
 
-    let lookup_count = graph.lookups.len();
+    let lookup_count = lookups.len();
     let groups = lookup_count.div_ceil(group_size);
     let mut group_first = vec![usize::MAX; groups];
     let mut group_last = vec![0usize; groups];
@@ -2075,14 +2459,16 @@ fn allocate_quotient_schedule(
     }
 }
 
-fn encode_quotient_plan(
-    graph: &ConstraintGraph<Goldilocks>,
+fn encode_quotient_plan_direct(
+    orig_nodes: &[Node<Goldilocks>],
+    orig_zeros: &[NodeId],
+    orig_lookups: &[Lookup<NodeId>],
     group_size: usize,
     ext_degree: usize,
 ) -> EncodedQuotientPlan {
     assert!(ext_degree == 2 || ext_degree == 3);
     assert!(group_size >= 1);
-    let n = graph.nodes.len();
+    let n = orig_nodes.len();
     if n == 0 {
         return EncodedQuotientPlan {
             nodes: Vec::new(),
@@ -2093,8 +2479,7 @@ fn encode_quotient_plan(
         };
     }
 
-    let mut roots: Vec<CudaQuotientRoot> = graph
-        .zeros
+    let mut roots: Vec<CudaQuotientRoot> = orig_zeros
         .iter()
         .enumerate()
         .map(|(constraint, root)| CudaQuotientRoot {
@@ -2106,7 +2491,7 @@ fn encode_quotient_plan(
 
     let mut dag_used = vec![false; n];
     let mut dag_last = vec![0usize; n];
-    for (i, node) in graph.nodes.iter().enumerate() {
+    for (i, node) in orig_nodes.iter().enumerate() {
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
                 dag_used[a.index()] = true;
@@ -2122,9 +2507,8 @@ fn encode_quotient_plan(
         }
     }
 
-    let lookup_count = graph.lookups.len();
-    let earliest: Vec<usize> = graph
-        .lookups
+    let lookup_count = orig_lookups.len();
+    let earliest: Vec<usize> = orig_lookups
         .iter()
         .map(|lookup| {
             core::iter::once(lookup.multiplicity.index())
@@ -2148,7 +2532,13 @@ fn encode_quotient_plan(
         .collect();
     let mut best_emit = emit_atomic;
     let mut best = allocate_quotient_schedule(
-        graph, &dag_used, &dag_last, &best_emit, group_size, ext_degree,
+        n,
+        orig_lookups,
+        &dag_used,
+        &dag_last,
+        &best_emit,
+        group_size,
+        ext_degree,
     );
 
     let has_split_group = group_size > 1
@@ -2174,7 +2564,13 @@ fn encode_quotient_plan(
         }
         if emit_seq != best_emit {
             let trial = allocate_quotient_schedule(
-                graph, &dag_used, &dag_last, &emit_seq, group_size, ext_degree,
+                n,
+                orig_lookups,
+                &dag_used,
+                &dag_last,
+                &emit_seq,
+                group_size,
+                ext_degree,
             );
             if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
                 best = trial;
@@ -2185,7 +2581,13 @@ fn encode_quotient_plan(
         // Candidate C: immediate per-lookup streaming at `earliest[j]`.
         if earliest != best_emit && earliest != emit_seq {
             let trial = allocate_quotient_schedule(
-                graph, &dag_used, &dag_last, &earliest, group_size, ext_degree,
+                n,
+                orig_lookups,
+                &dag_used,
+                &dag_last,
+                &earliest,
+                group_size,
+                ext_degree,
             );
             if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
                 best = trial;
@@ -2194,8 +2596,8 @@ fn encode_quotient_plan(
         }
     }
 
-    let mut nodes = encode_constraint_nodes(graph);
-    for (i, (encoded, node)) in nodes.iter_mut().zip(&graph.nodes).enumerate() {
+    let mut nodes = encode_constraint_node_slice(orig_nodes);
+    for (i, (encoded, node)) in nodes.iter_mut().zip(orig_nodes).enumerate() {
         encoded.out = best.node_slots[i];
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
@@ -2229,7 +2631,7 @@ fn encode_quotient_plan(
         .iter()
         .enumerate()
         .map(|(pos, &j)| {
-            let lookup = &graph.lookups[j];
+            let lookup = &orig_lookups[j];
             let g = j / group_size;
             let arg_start = checked_u32(args.len(), "lookup argument offset");
             for arg in &lookup.args {
@@ -2265,6 +2667,101 @@ fn encode_quotient_plan(
         lookups,
         args,
     }
+}
+
+fn encode_quotient_plan_with_target(
+    graph: &ConstraintGraph<Goldilocks>,
+    group_size: usize,
+    ext_degree: usize,
+    remat_target: Option<usize>,
+) -> Arc<EncodedQuotientPlan> {
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(group_size >= 1);
+    if graph.nodes.is_empty() {
+        return Arc::new(EncodedQuotientPlan {
+            nodes: Vec::new(),
+            slot_count: 0,
+            roots: Vec::new(),
+            lookups: Vec::new(),
+            args: Vec::new(),
+        });
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"multi-stark-quotient-plan-v1");
+    hasher.update(&u64::try_from(group_size).unwrap_or(u64::MAX).to_le_bytes());
+    hasher.update(&u64::try_from(ext_degree).unwrap_or(u64::MAX).to_le_bytes());
+    hasher.update(
+        &remat_target
+            .map_or(u64::MAX, |t| u64::try_from(t).unwrap_or(u64::MAX))
+            .to_le_bytes(),
+    );
+    hash_nodes_and_lookups(&mut hasher, &graph.nodes, &graph.zeros, &graph.lookups);
+    let key: [u8; 32] = hasher.finalize().into();
+
+    {
+        let cache = quotient_plan_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = cache.get(&key) {
+            return Arc::clone(cached);
+        }
+    }
+
+    let mut best = encode_quotient_plan_direct(
+        &graph.nodes,
+        &graph.zeros,
+        &graph.lookups,
+        group_size,
+        ext_degree,
+    );
+    if let Some(target) = remat_target
+        && best.slot_count > target
+    {
+        for &(max_tree_size, window) in REMAT_CANDIDATES {
+            let Some((remat_nodes, remat_zeros, remat_lookups)) = rematerialize_graph(
+                &graph.nodes,
+                &graph.zeros,
+                &graph.lookups,
+                group_size,
+                window,
+                max_tree_size,
+            ) else {
+                continue;
+            };
+            let trial = encode_quotient_plan_direct(
+                &remat_nodes,
+                &remat_zeros,
+                &remat_lookups,
+                group_size,
+                ext_degree,
+            );
+            if (trial.slot_count, trial.nodes.len()) < (best.slot_count, best.nodes.len()) {
+                best = trial;
+            }
+            if best.slot_count <= target {
+                break;
+            }
+        }
+    }
+
+    let plan = Arc::new(best);
+    let mut cache = quotient_plan_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= PLAN_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&plan));
+    plan
+}
+
+fn encode_quotient_plan(
+    graph: &ConstraintGraph<Goldilocks>,
+    group_size: usize,
+    ext_degree: usize,
+) -> Arc<EncodedQuotientPlan> {
+    encode_quotient_plan_with_target(graph, group_size, ext_degree, configured_remat_target())
 }
 
 fn quotient_global_block_cap(slot_count: usize) -> usize {
@@ -2365,14 +2862,16 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     (output_bytes, allocation_bytes.saturating_add(scratch_bytes))
 }
 
-fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLookupGraph> {
-    let n = graph.lookup_prefix_len;
-    if n == 0 || graph.lookups.is_empty() {
+fn encode_lookup_nodes_direct(
+    prefix_nodes: &[Node<Goldilocks>],
+    orig_lookups: &[Lookup<NodeId>],
+) -> Option<EncodedLookupGraph> {
+    let n = prefix_nodes.len();
+    if n == 0 || orig_lookups.is_empty() {
         return None;
     }
     let mut reachable = vec![false; n];
-    let mut pending: Vec<usize> = graph
-        .lookups
+    let mut pending: Vec<usize> = orig_lookups
         .iter()
         .flat_map(|lookup| {
             core::iter::once(lookup.multiplicity.index())
@@ -2384,7 +2883,7 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
             continue;
         }
         reachable[index] = true;
-        match graph.nodes[index] {
+        match prefix_nodes[index] {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
                 pending.push(a.index());
                 pending.push(b.index());
@@ -2406,26 +2905,25 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
     // Lookup witness expressions are base-trace expressions. Public values
     // are the logUp challenges sampled only after stage 1, and stage 2 does
     // not exist yet, so neither can legally occur in this prefix.
-    if order.iter().map(|&index| &graph.nodes[index]).any(|node| {
+    if order.iter().map(|&index| &prefix_nodes[index]).any(|node| {
         matches!(node, Node::Public(_))
             || matches!(node, Node::Var(col) if col.source == Source::Stage2)
     }) {
         return None;
     }
-    let mut last = vec![0usize; node_count];
+    let mut last: Vec<usize> = (0..node_count).collect();
     for (position, &index) in order.iter().enumerate() {
-        let node = &graph.nodes[index];
+        let node = &prefix_nodes[index];
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                last[compact[a.index()]] = position;
-                last[compact[b.index()]] = position;
+                last[compact[a.index()]] = last[compact[a.index()]].max(position);
+                last[compact[b.index()]] = last[compact[b.index()]].max(position);
             }
-            Node::Neg(a) => last[compact[a.index()]] = position,
+            Node::Neg(a) => last[compact[a.index()]] = last[compact[a.index()]].max(position),
             _ => {}
         }
     }
-    let emit_after = graph
-        .lookups
+    let emit_after = orig_lookups
         .iter()
         .map(|lookup| {
             core::iter::once(&lookup.multiplicity)
@@ -2435,7 +2933,7 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
                 .expect("lookup has a multiplicity")
         })
         .collect::<Vec<_>>();
-    for (lookup, &emit) in graph.lookups.iter().zip(&emit_after) {
+    for (lookup, &emit) in orig_lookups.iter().zip(&emit_after) {
         for id in core::iter::once(&lookup.multiplicity).chain(lookup.args.iter()) {
             last[compact[id.index()]] = last[compact[id.index()]].max(emit);
         }
@@ -2456,10 +2954,10 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
             retire[last[i] + 1].push(slot);
         }
     }
-    let encoded_all = encode_constraint_nodes(graph);
+    let encoded_all = encode_constraint_node_slice(prefix_nodes);
     let mut nodes: Vec<_> = order.iter().map(|&index| encoded_all[index]).collect();
     for (position, (&index, encoded)) in order.iter().zip(&mut nodes).enumerate() {
-        let node = &graph.nodes[index];
+        let node = &prefix_nodes[index];
         encoded.out = slots[position];
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
@@ -2471,8 +2969,7 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
         }
     }
     let mut args = Vec::new();
-    let mut lookups = graph
-        .lookups
+    let mut lookups = orig_lookups
         .iter()
         .zip(emit_after)
         .enumerate()
@@ -2489,7 +2986,78 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
         })
         .collect::<Vec<_>>();
     lookups.sort_unstable_by_key(|lookup| lookup.emit_after);
-    Some((nodes, slot_count as usize, lookups, args))
+    Some(EncodedLookupGraph {
+        nodes,
+        slot_count: slot_count as usize,
+        lookups,
+        args,
+    })
+}
+
+fn encode_lookup_nodes_with_target(
+    graph: &ConstraintGraph<Goldilocks>,
+    remat_target: Option<usize>,
+) -> Option<Arc<EncodedLookupGraph>> {
+    let n = graph.lookup_prefix_len;
+    if n == 0 || graph.lookups.is_empty() {
+        return None;
+    }
+    let prefix = &graph.nodes[..n];
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"multi-stark-lookup-plan-v1");
+    hasher.update(
+        &remat_target
+            .map_or(u64::MAX, |t| u64::try_from(t).unwrap_or(u64::MAX))
+            .to_le_bytes(),
+    );
+    hash_nodes_and_lookups(&mut hasher, prefix, &[], &graph.lookups);
+    let key: [u8; 32] = hasher.finalize().into();
+
+    {
+        let cache = lookup_plan_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = cache.get(&key) {
+            return Some(Arc::clone(cached));
+        }
+    }
+
+    let mut best = encode_lookup_nodes_direct(prefix, &graph.lookups)?;
+    if let Some(target) = remat_target
+        && best.slot_count > target
+    {
+        for &(max_tree_size, window) in REMAT_CANDIDATES {
+            let Some((remat_nodes, _, remat_lookups)) =
+                rematerialize_graph(prefix, &[], &graph.lookups, 1, window, max_tree_size)
+            else {
+                continue;
+            };
+            let Some(trial) = encode_lookup_nodes_direct(&remat_nodes, &remat_lookups) else {
+                continue;
+            };
+            if (trial.slot_count, trial.nodes.len()) < (best.slot_count, best.nodes.len()) {
+                best = trial;
+            }
+            if best.slot_count <= target {
+                break;
+            }
+        }
+    }
+
+    let encoded = Arc::new(best);
+    let mut cache = lookup_plan_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= PLAN_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&encoded));
+    Some(encoded)
+}
+
+fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<Arc<EncodedLookupGraph>> {
+    encode_lookup_nodes_with_target(graph, configured_remat_target())
 }
 
 /// Conservative device-memory requirement for one graph-based lookup job.
@@ -2508,8 +3076,9 @@ pub(crate) fn lookup_graph_lde_memory_upper_bound(
     ext_degree: usize,
 ) -> Option<(usize, usize)> {
     assert!(ext_degree == 2 || ext_degree == 3);
-    let (nodes, slot_count, lookups, args) = encode_lookup_nodes(graph)?;
-    let lookup_count = lookups.len();
+    let encoded = encode_lookup_nodes(graph)?;
+    let slot_count = encoded.slot_count;
+    let lookup_count = encoded.lookups.len();
     let groups = lookup_count.div_ceil(group_size.max(1));
     let extended_height = height
         .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))
@@ -2523,11 +3092,15 @@ pub(crate) fn lookup_graph_lde_memory_upper_bound(
     let message_count = chunk_rows.saturating_mul(lookup_count);
     let align8 = |bytes: usize| bytes.saturating_add(7) & !7;
     let metadata_bytes = [
-        nodes.len().saturating_mul(size_of::<CudaConstraintNode>()),
-        lookups
+        encoded
+            .nodes
+            .len()
+            .saturating_mul(size_of::<CudaConstraintNode>()),
+        encoded
+            .lookups
             .len()
             .saturating_mul(size_of::<CudaConstraintLookup>()),
-        args.len().saturating_mul(size_of::<u32>()),
+        encoded.args.len().saturating_mul(size_of::<u32>()),
     ]
     .into_iter()
     .map(align8)
@@ -2582,7 +3155,7 @@ pub(crate) fn constraint_graph_roots(
 ) -> RowMajorMatrix<Goldilocks> {
     assert_eq!(selectors.len(), 3 * quotient_size);
     assert!(next_step <= quotient_size);
-    let nodes = encode_constraint_nodes(graph);
+    let nodes = encode_constraint_node_slice(&graph.nodes);
     let roots: Vec<u32> = graph.zeros.iter().map(|root| root.0).collect();
     let mut output = Goldilocks::zero_vec(quotient_size * roots.len());
     let status = unsafe {
@@ -4925,8 +5498,8 @@ fn lookup_graph_lde_resident_inner(
         assert_eq!(host.height(), height, "preprocessed host trace height");
         assert_eq!(host.width(), lde.width, "preprocessed host trace width");
     }
-    let (nodes, slot_count, lookups, args) = encode_lookup_nodes(graph)?;
-    let num_lookups = lookups.len();
+    let encoded = encode_lookup_nodes(graph)?;
+    let num_lookups = encoded.lookups.len();
     let groups = num_lookups.div_ceil(group_size.max(1));
     let extended_height = height << log_blowup;
     let plan = run_lde.then(|| {
@@ -4952,13 +5525,13 @@ fn lookup_graph_lde_resident_inner(
                 dft.device_id,
                 &mut handle,
                 tail.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                encoded.nodes.as_ptr().cast(),
+                encoded.nodes.len(),
+                encoded.slot_count,
+                encoded.lookups.as_ptr().cast(),
+                encoded.lookups.len(),
+                encoded.args.as_ptr(),
+                encoded.args.len(),
                 preprocessed_ptr,
                 preprocessed_host_ptr,
                 main.raw_handle(),
@@ -4975,13 +5548,13 @@ fn lookup_graph_lde_resident_inner(
                 dft.device_id,
                 &mut handle,
                 tail.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                encoded.nodes.as_ptr().cast(),
+                encoded.nodes.len(),
+                encoded.slot_count,
+                encoded.lookups.as_ptr().cast(),
+                encoded.lookups.len(),
+                encoded.args.as_ptr(),
+                encoded.args.len(),
                 preprocessed_ptr,
                 preprocessed_host_ptr,
                 main.raw_handle(),
@@ -6483,6 +7056,452 @@ impl CudaMixedMerkleTree {
 
         PrunedMerklePaths { sibling_hashes }
     }
+
+    /// Copies the upper layers `drop_levels..=L` of this device Merkle tree
+    /// into a compact host [`TruncatedMerkleTree`] bounded by `max_bytes`.
+    #[must_use]
+    pub(crate) fn extract_truncated(
+        &self,
+        dimensions: Vec<Dimensions>,
+        cap_height: usize,
+        max_bytes: usize,
+        domain_v6: bool,
+    ) -> TruncatedMerkleTree {
+        let drop_levels =
+            TruncatedMerkleTree::choose_drop_levels(self.row_count, cap_height, max_bytes);
+        let base_count = self.row_count >> drop_levels;
+        let digest_count = 2 * base_count - 1;
+        let mut upper_digests = vec![[0u8; 32]; digest_count];
+        // SAFETY: `self.handle` is live and `upper_digests` holds exactly
+        // `2 * (row_count >> drop_levels) - 1` 32-byte digests.
+        let status = unsafe {
+            multi_stark_cuda_mixed_merkle_copy_upper(
+                self.device_id,
+                self.handle.as_ptr(),
+                drop_levels,
+                upper_digests.as_mut_ptr().cast(),
+                digest_count,
+            )
+        };
+        check_cuda(status, "resident mixed-height Merkle upper copy");
+        debug_assert_eq!(upper_digests.last().copied(), Some(self.root));
+        TruncatedMerkleTree {
+            row_count: self.row_count,
+            drop_levels,
+            upper_digests,
+            dimensions,
+            domain_v6,
+        }
+    }
+}
+
+/// Default per-shard host RAM cap (64 MiB) for retaining truncated stage-1
+/// Merkle trees across a multi-shard batch barrier under
+/// [`crate::batch::Retention::Regenerate`].
+pub(crate) const DEFAULT_STAGE1_TREE_CAP_BYTES: usize = 64usize << 20;
+
+/// Per-shard host RAM cap for truncated stage-1 Merkle retention.
+///
+/// Configured by `MULTI_STARK_STAGE1_TREE_CAP_BYTES` (bytes). Set to `0` to
+/// disable stage-1 Merkle tree retention (forces full Round-2 re-hashing for
+/// A/B benchmarking).
+pub(crate) fn configured_stage1_tree_cap_bytes() -> usize {
+    match std::env::var("MULTI_STARK_STAGE1_TREE_CAP_BYTES") {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .expect("MULTI_STARK_STAGE1_TREE_CAP_BYTES must be a non-negative integer"),
+        Err(_) => DEFAULT_STAGE1_TREE_CAP_BYTES,
+    }
+}
+
+/// Compact host representation of the upper layers `drop_levels..=L` of a
+/// mixed-height binary BLAKE3 Merkle tree.
+///
+/// Retains `2 * (row_count >> drop_levels) - 1` digests in flat level-major
+/// order (matching `ResidentMixedMerkleTree::digests` from `drop_levels` up to
+/// the root). At opening time, only the `<= num_queries` subtrees of `2^k`
+/// leaves actually queried by FRI are hashed on demand from the rebuilt LDEs
+/// and verified against the retained digests at level `drop_levels`.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct TruncatedMerkleTree {
+    row_count: usize,
+    drop_levels: usize,
+    upper_digests: Vec<[u8; 32]>,
+    dimensions: Vec<Dimensions>,
+    domain_v6: bool,
+}
+
+impl TruncatedMerkleTree {
+    #[must_use]
+    pub(crate) fn choose_drop_levels(
+        row_count: usize,
+        cap_height: usize,
+        max_bytes: usize,
+    ) -> usize {
+        assert!(
+            row_count.is_power_of_two(),
+            "row_count must be power of two"
+        );
+        let levels = row_count.trailing_zeros() as usize;
+        let max_drop = levels.saturating_sub(cap_height);
+        for drop_levels in 0..=max_drop {
+            let base = row_count >> drop_levels;
+            let bytes = (2 * base - 1).saturating_mul(32);
+            if bytes <= max_bytes {
+                return drop_levels;
+            }
+        }
+        max_drop
+    }
+
+    #[must_use]
+    pub(crate) fn from_merkle_digests(
+        digests: &MerkleDigests,
+        dimensions: Vec<Dimensions>,
+        cap_height: usize,
+        max_bytes: usize,
+        domain_v6: bool,
+    ) -> Self {
+        let row_count = digests.digest_layers[0].len();
+        assert!(
+            row_count.is_power_of_two(),
+            "row_count must be power of two"
+        );
+        assert!(
+            digests.arity_schedule.iter().all(|&arity| arity == 2),
+            "TruncatedMerkleTree requires a binary Merkle tree"
+        );
+        let drop_levels = Self::choose_drop_levels(row_count, cap_height, max_bytes);
+        let base_count = row_count >> drop_levels;
+        let mut upper_digests = Vec::with_capacity(2 * base_count - 1);
+        for layer in &digests.digest_layers[drop_levels..] {
+            upper_digests.extend_from_slice(layer);
+        }
+        debug_assert_eq!(upper_digests.len(), 2 * base_count - 1);
+        Self {
+            row_count,
+            drop_levels,
+            upper_digests,
+            dimensions,
+            domain_v6,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    #[inline]
+    pub(crate) const fn drop_levels(&self) -> usize {
+        self.drop_levels
+    }
+
+    #[inline]
+    pub(crate) const fn levels(&self) -> usize {
+        self.row_count.trailing_zeros() as usize
+    }
+
+    #[inline]
+    pub(crate) fn dimensions(&self) -> &[Dimensions] {
+        &self.dimensions
+    }
+
+    #[inline]
+    pub(crate) const fn domain_v6(&self) -> bool {
+        self.domain_v6
+    }
+
+    #[inline]
+    pub(crate) const fn compress_domain(&self) -> Blake3Domain {
+        if self.domain_v6 {
+            Blake3Domain::MerkleCompress
+        } else {
+            Blake3Domain::Plain
+        }
+    }
+
+    #[inline]
+    fn upper_offset(&self, level: usize) -> usize {
+        debug_assert!(level >= self.drop_levels && level <= self.levels());
+        let base = self.row_count >> self.drop_levels;
+        let level_len = self.row_count >> level;
+        2 * base - 2 * level_len
+    }
+
+    #[inline]
+    pub(crate) fn upper_digest(&self, level: usize, idx: usize) -> [u8; 32] {
+        let offset = self.upper_offset(level);
+        self.upper_digests[offset + idx]
+    }
+
+    #[must_use]
+    pub(crate) fn cap(&self, cap_height: usize) -> p3_symmetric::MerkleCap<Goldilocks, [u8; 32]> {
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let level = levels - eff;
+        assert!(
+            level >= self.drop_levels,
+            "cap level {level} lies below truncated tree drop_levels {}",
+            self.drop_levels
+        );
+        let start = self.upper_offset(level);
+        let len = self.row_count >> level;
+        p3_symmetric::MerkleCap::new(self.upper_digests[start..start + len].to_vec())
+    }
+
+    #[inline]
+    fn compress_pair(&self, left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+        let mut buf = [0u8; 64];
+        buf[..32].copy_from_slice(&left);
+        buf[32..].copy_from_slice(&right);
+        self.compress_domain().hash_bytes(&buf)
+    }
+
+    /// Rebuilds levels `0..drop_levels` for each subtree in `subs`, injecting
+    /// any matrices at heights `row_count >> 1 ..= row_count >> drop_levels`,
+    /// and verifies every rebuilt subtree root against `upper_digests`.
+    fn rebuild_subtrees(
+        &self,
+        subs: &[usize],
+        mut hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> Result<Vec<Vec<Vec<[u8; 32]>>>, usize> {
+        let k = self.drop_levels;
+        debug_assert!(k > 0 && !subs.is_empty());
+        let span0 = 1usize << k;
+        let mut rows0 = Vec::with_capacity(subs.len() * span0);
+        for &sub in subs {
+            let base = sub << k;
+            rows0.extend(base..base + span0);
+        }
+        let hashes0 = hash_rows(self.row_count, &rows0);
+        assert_eq!(hashes0.len(), rows0.len());
+
+        let mut levels_per_sub: Vec<Vec<Vec<[u8; 32]>>> = hashes0
+            .chunks_exact(span0)
+            .map(|chunk| {
+                let mut v = Vec::with_capacity(k);
+                v.push(chunk.to_vec());
+                v
+            })
+            .collect();
+
+        for level in 1..=k {
+            let h_l = self.row_count >> level;
+            let span = 1usize << (k - level);
+            let mut next_per_sub: Vec<Vec<[u8; 32]>> = levels_per_sub
+                .iter()
+                .map(|sub_levels| {
+                    sub_levels[level - 1]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&[left, right]| self.compress_pair(left, right))
+                        .collect()
+                })
+                .collect();
+
+            if self.dimensions.iter().any(|d| d.height == h_l) {
+                let mut rows_l = Vec::with_capacity(subs.len() * span);
+                for &sub in subs {
+                    let base = sub << (k - level);
+                    rows_l.extend(base..base + span);
+                }
+                let inj_hashes = hash_rows(h_l, &rows_l);
+                assert_eq!(inj_hashes.len(), rows_l.len());
+                for (sub_next, inj_chunk) in
+                    next_per_sub.iter_mut().zip(inj_hashes.chunks_exact(span))
+                {
+                    for (dst, &inj) in sub_next.iter_mut().zip(inj_chunk) {
+                        *dst = self.compress_pair(*dst, inj);
+                    }
+                }
+            }
+
+            if level < k {
+                for (sub_levels, next) in levels_per_sub.iter_mut().zip(next_per_sub) {
+                    sub_levels.push(next);
+                }
+            } else {
+                for (pos, &sub) in subs.iter().enumerate() {
+                    if next_per_sub[pos][0] != self.upper_digest(k, sub) {
+                        return Err(sub);
+                    }
+                }
+            }
+        }
+        Ok(levels_per_sub)
+    }
+
+    /// Fast `<0.2ms` consistency spot-check covering every active height in
+    /// `self.dimensions`. Returns `false` if any checked leaf or injected
+    /// height disagrees with the retained `upper_digests`.
+    pub(crate) fn verify_spot_check(
+        &self,
+        mut hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> bool {
+        let k = self.drop_levels;
+        let base_count = self.row_count >> k;
+        let subs: Vec<usize> = if base_count >= 2 {
+            vec![0, base_count - 1]
+        } else {
+            vec![0]
+        };
+        if k == 0 {
+            let hashes = hash_rows(self.row_count, &subs);
+            if hashes.len() != subs.len() {
+                return false;
+            }
+            for (&row, &digest) in subs.iter().zip(&hashes) {
+                if digest != self.upper_digest(0, row) {
+                    return false;
+                }
+            }
+        } else if self.rebuild_subtrees(&subs, &mut hash_rows).is_err() {
+            return false;
+        }
+
+        // Verify every injected height strictly above `drop_levels` (`h_l < row_count >> k`).
+        let levels = self.levels();
+        for level in (k + 1)..=levels {
+            let h_l = self.row_count >> level;
+            if !self.dimensions.iter().any(|d| d.height == h_l) {
+                continue;
+            }
+            let check_rows: Vec<usize> = if h_l >= 2 { vec![0, h_l - 1] } else { vec![0] };
+            let inj = hash_rows(h_l, &check_rows);
+            if inj.len() != check_rows.len() {
+                return false;
+            }
+            for (&j, &inj_digest) in check_rows.iter().zip(&inj) {
+                let left = self.upper_digest(level - 1, 2 * j);
+                let right = self.upper_digest(level - 1, 2 * j + 1);
+                let pair = self.compress_pair(left, right);
+                if self.compress_pair(pair, inj_digest) != self.upper_digest(level, j) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[must_use]
+    pub(crate) fn open_single_proof(
+        &self,
+        index: usize,
+        cap_height: usize,
+        hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> Vec<[u8; 32]> {
+        assert!(
+            index < self.row_count,
+            "truncated Merkle index out of bounds"
+        );
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let proof_levels = levels - eff;
+        assert!(
+            self.drop_levels <= proof_levels,
+            "truncated tree drop_levels {} exceeds proof_levels {proof_levels}",
+            self.drop_levels
+        );
+        let mut proof = Vec::with_capacity(proof_levels);
+        if self.drop_levels > 0 {
+            let sub = index >> self.drop_levels;
+            let rebuilt = self
+                .rebuild_subtrees(&[sub], hash_rows)
+                .expect("truncated Merkle subtree root mismatch during open_batch");
+            let mask = (1usize << self.drop_levels) - 1;
+            let local = index & mask;
+            for (level, layer) in rebuilt[0].iter().enumerate() {
+                proof.push(layer[(local >> level) ^ 1]);
+            }
+        }
+        for level in self.drop_levels..proof_levels {
+            proof.push(self.upper_digest(level, (index >> level) ^ 1));
+        }
+        proof
+    }
+
+    #[must_use]
+    pub(crate) fn open_multi_proof(
+        &self,
+        indices: &[usize],
+        cap_height: usize,
+        hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> PrunedMerklePaths<u8, 32> {
+        if indices.is_empty() {
+            return PrunedMerklePaths {
+                sibling_hashes: Vec::new(),
+            };
+        }
+        assert!(
+            indices.iter().all(|&idx| idx < self.row_count),
+            "truncated Merkle index out of bounds"
+        );
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let proof_levels = levels - eff;
+        assert!(
+            self.drop_levels <= proof_levels,
+            "truncated tree drop_levels {} exceeds proof_levels {proof_levels}",
+            self.drop_levels
+        );
+
+        let mut nodes: Vec<usize> = indices.to_vec();
+        nodes.sort_unstable();
+        nodes.dedup();
+
+        let (subs, rebuilt) = if self.drop_levels > 0 {
+            let mut subs: Vec<usize> = nodes.iter().map(|&idx| idx >> self.drop_levels).collect();
+            subs.dedup();
+            let rebuilt = self
+                .rebuild_subtrees(&subs, hash_rows)
+                .expect("truncated Merkle subtree root mismatch during open_multi_batch");
+            (subs, rebuilt)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let mut sibling_hashes = Vec::new();
+        let mut parents = Vec::with_capacity(nodes.len());
+        for level in 0..proof_levels {
+            parents.clear();
+            let mut i = 0;
+            while i < nodes.len() {
+                let group = nodes[i] >> 1;
+                let group_start = group << 1;
+                let mut member = i;
+                for bit in 0..2usize {
+                    let child = group_start + bit;
+                    if member < nodes.len() && nodes[member] == child {
+                        member += 1;
+                    } else {
+                        let sibling = if level < self.drop_levels {
+                            let shift = self.drop_levels - level;
+                            let sub = child >> shift;
+                            let local = child & ((1usize << shift) - 1);
+                            let pos = subs
+                                .binary_search(&sub)
+                                .expect("sibling subtree must be rebuilt");
+                            rebuilt[pos]
+                                .get(level)
+                                .expect("rebuilt subtree covers drop_levels")[local]
+                        } else {
+                            self.upper_digest(level, child)
+                        };
+                        sibling_hashes.push(sibling);
+                    }
+                }
+                parents.push(group);
+                i = member;
+            }
+            core::mem::swap(&mut nodes, &mut parents);
+        }
+
+        PrunedMerklePaths { sibling_hashes }
+    }
 }
 
 impl Drop for CudaMixedMerkleTree {
@@ -7397,6 +8416,13 @@ unsafe extern "C" {
         indices: *const u64,
         query_count: usize,
         siblings: *mut u8,
+    ) -> i32;
+    fn multi_stark_cuda_mixed_merkle_copy_upper(
+        device_id: i32,
+        handle: *const c_void,
+        drop_levels: usize,
+        dst: *mut u8,
+        dst_digest_count: usize,
     ) -> i32;
 
     fn multi_stark_cuda_mixed_merkle_destroy(device_id: i32, handle: *mut c_void) -> i32;

@@ -283,12 +283,12 @@ where
     let wave_size = parallel_waves
         .map(|w| w.min(4).min(groups.len()))
         .filter(|&w| w > 1);
-    let per_group_cap = wave_size.map_or(
-        max_batch_temp_bytes.min(1usize << 30),
-        |w| (max_batch_temp_bytes / w).min(1usize << 30),
-    );
+    let per_group_cap = wave_size.map_or(max_batch_temp_bytes.min(1usize << 30), |w| {
+        (max_batch_temp_bytes / w).min(1usize << 30)
+    });
     let run_group = |(shift, indices): &(Val, Vec<usize>)| {
-        let mats: Vec<&RowMajorMatrix<Val>> = indices.iter().map(|&idx| evaluations[idx].1).collect();
+        let mats: Vec<&RowMajorMatrix<Val>> =
+            indices.iter().map(|&idx| evaluations[idx].1).collect();
         let ldes = dft.coset_lde_batch_resident_many(
             &mats,
             log_blowup,
@@ -1794,10 +1794,12 @@ where
         // A free-memory snapshot immediately after commitment construction is
         // not enough: lookup construction temporarily needs buffers
         // proportional to the original trace.  Proactively spill large traces
-        // once this commitment itself is a meaningful fraction of VRAM.  The
-        // ratios retain the policy that was validated on a 96-GiB device while
-        // scaling it to smaller cards.
-        let proactive_spill = source_bytes >= total_bytes / 12;
+        // only when this commitment is a large fraction of VRAM and remaining
+        // free headroom is genuinely tight (< 1/3 of VRAM). The old
+        // `total_bytes / 12` (8.55 GB on 96 GiB) threshold tripped at >=1.57B
+        // cells with 52–64 GB still free, forcing `lookup_graph_lde_impl` to
+        // stream 1× traces over PCIe (a 6.1× lookup regression).
+        let proactive_spill = source_bytes >= total_bytes / 4 && free_bytes < total_bytes / 3;
         let large_matrix = total_bytes / 120;
         let mut projected_free = free_bytes;
         let mut by_size = evaluations
@@ -1820,7 +1822,8 @@ where
                 continue;
             }
             let needs_headroom = projected_free < minimum_free;
-            let crowds_later_stages = proactive_spill && bytes >= large_matrix;
+            let crowds_later_stages =
+                proactive_spill && projected_free < total_bytes / 3 && bytes >= large_matrix;
             if !needs_headroom && !crowds_later_stages {
                 break;
             }
@@ -1969,7 +1972,11 @@ where
         )>,
         challenger: &mut Challenger,
     ) -> (OpenedValues<Challenge>, Self::Proof) {
-        self.open_with_known(&commitment_data_with_opening_points, &Vec::new(), challenger)
+        self.open_with_known(
+            &commitment_data_with_opening_points,
+            &Vec::new(),
+            challenger,
+        )
     }
 
     fn verify(
@@ -2612,132 +2619,42 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                         .zip(dimensions.iter())
                         .zip(spilled_round_matrices.iter())
                         .enumerate()
-                        .map(|(round_idx, (((data, points), round_dimensions), spilled_mats))| {
-                            points
-                                .iter()
-                                .zip(round_dimensions)
-                                .zip(spilled_mats.iter())
-                                .enumerate()
-                                .map(|(matrix_index, ((points, dims), spilled_mat))| {
-                                    if let Some(spilled) = spilled_mat {
-                                        if points.is_empty() {
-                                            return Some(Vec::new());
-                                        }
-                                        assert_eq!(spilled.height(), dims.height);
-                                        assert_eq!(spilled.width(), dims.width);
-                                        let polynomial_height =
-                                            spilled.height() >> self.fri.log_blowup;
-                                        assert!(polynomial_height.is_power_of_two());
-                                        let log_polynomial_height =
-                                            log2_strict_usize(polynomial_height);
-                                        let shift_power = Val::GENERATOR
-                                            .exp_power_of_2(log_polynomial_height);
-                                        let known_rows: Vec<Option<&[Challenge]>> = (0..points.len())
-                                            .map(|point_idx| {
-                                                crate::traits::known_opening(
-                                                    known,
-                                                    round_idx,
-                                                    matrix_index,
-                                                    point_idx,
-                                                )
-                                            })
-                                            .collect();
-                                        let mut mat_inv_offsets = Vec::with_capacity(points.len());
-                                        let mut mat_scales_flat =
-                                            Vec::with_capacity(points.len() * ext_degree);
-                                        for (point_idx, &point) in points.iter().enumerate() {
-                                            if known_rows[point_idx].is_some() {
-                                                continue;
+                        .map(
+                            |(round_idx, (((data, points), round_dimensions), spilled_mats))| {
+                                points
+                                    .iter()
+                                    .zip(round_dimensions)
+                                    .zip(spilled_mats.iter())
+                                    .enumerate()
+                                    .map(|(matrix_index, ((points, dims), spilled_mat))| {
+                                        if let Some(spilled) = spilled_mat {
+                                            if points.is_empty() {
+                                                return Some(Vec::new());
                                             }
-                                            let scale = (point
-                                                .exp_power_of_2(log_polynomial_height)
-                                                - shift_power)
-                                                * (Val::from_usize(polynomial_height)
-                                                    * shift_power)
-                                                    .inverse();
-                                            let (scale_buf, d) =
-                                                ext_to_goldilocks::<Val, Challenge>(
-                                                    scale, ext_degree,
-                                                );
-                                            mat_inv_offsets.push(*inv_offsets.get(&point).unwrap());
-                                            mat_scales_flat.extend_from_slice(&scale_buf[..d]);
-                                        }
-                                        let mut evaluated = if mat_inv_offsets.is_empty() {
-                                            Vec::new()
-                                        } else {
-                                            workspace
-                                                .interpolate_spilled(
-                                                    spilled,
-                                                    polynomial_height,
-                                                    &mat_inv_offsets,
-                                                    &mat_scales_flat,
-                                                    ext_w,
-                                                )
-                                                .chunks_exact(spilled.width() * ext_degree)
-                                                .map(|values| {
-                                                    values
-                                                        .chunks_exact(ext_degree)
-                                                        .map(ext_from_goldilocks::<Val, Challenge>)
-                                                        .collect_vec()
-                                                })
-                                                .collect_vec()
-                                        }
-                                        .into_iter();
-                                        return Some(
-                                            known_rows
-                                                .into_iter()
-                                                .map(|row| {
-                                                    row.map_or_else(
-                                                        || {
-                                                            evaluated.next().expect(
-                                                                "one evaluation per unknown point",
-                                                            )
-                                                        },
-                                                        <[Challenge]>::to_vec,
-                                                    )
-                                                })
-                                                .collect_vec(),
-                                        );
-                                    }
-                                    if !self.mmcs.is_matrix_cuda_resident(data, matrix_index) {
-                                        return None;
-                                    }
-                                    if points.is_empty() {
-                                        return Some(Vec::new());
-                                    }
-                                    let known_rows: Vec<Option<&[Challenge]>> = (0..points.len())
-                                        .map(|point_idx| {
-                                            crate::traits::known_opening(
-                                                known,
-                                                round_idx,
-                                                matrix_index,
-                                                point_idx,
-                                            )
-                                        })
-                                        .collect();
-                                    if known_rows.iter().all(Option::is_some) {
-                                        return Some(
-                                            known_rows
-                                                .into_iter()
-                                                .map(|row| row.unwrap().to_vec())
-                                                .collect_vec(),
-                                        );
-                                    }
-                                    Some(self.mmcs.with_resident_matrix(
-                                        data,
-                                        matrix_index,
-                                        |lde| {
-                                            assert_eq!(lde.height(), dims.height);
-                                            assert_eq!(lde.width(), dims.width);
+                                            assert_eq!(spilled.height(), dims.height);
+                                            assert_eq!(spilled.width(), dims.width);
                                             let polynomial_height =
-                                                lde.height() >> self.fri.log_blowup;
+                                                spilled.height() >> self.fri.log_blowup;
                                             assert!(polynomial_height.is_power_of_two());
                                             let log_polynomial_height =
                                                 log2_strict_usize(polynomial_height);
                                             let shift_power = Val::GENERATOR
                                                 .exp_power_of_2(log_polynomial_height);
-                                            let mut tasks = CudaInterpolationTasks::new(ext_degree);
-                                            let mut unknown_count = 0usize;
+                                            let known_rows: Vec<Option<&[Challenge]>> = (0..points
+                                                .len())
+                                                .map(|point_idx| {
+                                                    crate::traits::known_opening(
+                                                        known,
+                                                        round_idx,
+                                                        matrix_index,
+                                                        point_idx,
+                                                    )
+                                                })
+                                                .collect();
+                                            let mut mat_inv_offsets =
+                                                Vec::with_capacity(points.len());
+                                            let mut mat_scales_flat =
+                                                Vec::with_capacity(points.len() * ext_degree);
                                             for (point_idx, &point) in points.iter().enumerate() {
                                                 if known_rows[point_idx].is_some() {
                                                     continue;
@@ -2752,48 +2669,146 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                                     ext_to_goldilocks::<Val, Challenge>(
                                                         scale, ext_degree,
                                                     );
-                                                tasks.push(
-                                                    lde,
-                                                    polynomial_height,
-                                                    *inv_offsets.get(&point).unwrap(),
-                                                    unknown_count * lde.width(),
-                                                    &scale_buf[..d],
-                                                );
-                                                unknown_count += 1;
+                                                mat_inv_offsets
+                                                    .push(*inv_offsets.get(&point).unwrap());
+                                                mat_scales_flat.extend_from_slice(&scale_buf[..d]);
                                             }
-                                            let mut evaluated = workspace
-                                                .interpolate(
-                                                    &tasks,
-                                                    unknown_count * lde.width(),
-                                                    ext_w,
-                                                )
-                                                .chunks_exact(lde.width() * ext_degree)
-                                                .map(|values| {
-                                                    values
+                                            let mut evaluated = if mat_inv_offsets.is_empty() {
+                                                Vec::new()
+                                            } else {
+                                                workspace
+                                                    .interpolate_spilled(
+                                                        spilled,
+                                                        polynomial_height,
+                                                        &mat_inv_offsets,
+                                                        &mat_scales_flat,
+                                                        ext_w,
+                                                    )
+                                                    .chunks_exact(spilled.width() * ext_degree)
+                                                    .map(|values| {
+                                                        values
                                                         .chunks_exact(ext_degree)
                                                         .map(ext_from_goldilocks::<Val, Challenge>)
                                                         .collect_vec()
-                                                })
-                                                .collect_vec()
-                                                .into_iter();
-                                            known_rows
-                                                .into_iter()
-                                                .map(|row| {
-                                                    row.map_or_else(
-                                                        || {
-                                                            evaluated.next().expect(
+                                                    })
+                                                    .collect_vec()
+                                            }
+                                            .into_iter();
+                                            return Some(
+                                                known_rows
+                                                    .into_iter()
+                                                    .map(|row| {
+                                                        row.map_or_else(
+                                                            || {
+                                                                evaluated.next().expect(
                                                                 "one evaluation per unknown point",
                                                             )
-                                                        },
-                                                        <[Challenge]>::to_vec,
+                                                            },
+                                                            <[Challenge]>::to_vec,
+                                                        )
+                                                    })
+                                                    .collect_vec(),
+                                            );
+                                        }
+                                        if !self.mmcs.is_matrix_cuda_resident(data, matrix_index) {
+                                            return None;
+                                        }
+                                        if points.is_empty() {
+                                            return Some(Vec::new());
+                                        }
+                                        let known_rows: Vec<Option<&[Challenge]>> = (0..points
+                                            .len())
+                                            .map(|point_idx| {
+                                                crate::traits::known_opening(
+                                                    known,
+                                                    round_idx,
+                                                    matrix_index,
+                                                    point_idx,
+                                                )
+                                            })
+                                            .collect();
+                                        if known_rows.iter().all(Option::is_some) {
+                                            return Some(
+                                                known_rows
+                                                    .into_iter()
+                                                    .map(|row| row.unwrap().to_vec())
+                                                    .collect_vec(),
+                                            );
+                                        }
+                                        Some(self.mmcs.with_resident_matrix(
+                                            data,
+                                            matrix_index,
+                                            |lde| {
+                                                assert_eq!(lde.height(), dims.height);
+                                                assert_eq!(lde.width(), dims.width);
+                                                let polynomial_height =
+                                                    lde.height() >> self.fri.log_blowup;
+                                                assert!(polynomial_height.is_power_of_two());
+                                                let log_polynomial_height =
+                                                    log2_strict_usize(polynomial_height);
+                                                let shift_power = Val::GENERATOR
+                                                    .exp_power_of_2(log_polynomial_height);
+                                                let mut tasks =
+                                                    CudaInterpolationTasks::new(ext_degree);
+                                                let mut unknown_count = 0usize;
+                                                for (point_idx, &point) in points.iter().enumerate()
+                                                {
+                                                    if known_rows[point_idx].is_some() {
+                                                        continue;
+                                                    }
+                                                    let scale = (point
+                                                        .exp_power_of_2(log_polynomial_height)
+                                                        - shift_power)
+                                                        * (Val::from_usize(polynomial_height)
+                                                            * shift_power)
+                                                            .inverse();
+                                                    let (scale_buf, d) =
+                                                        ext_to_goldilocks::<Val, Challenge>(
+                                                            scale, ext_degree,
+                                                        );
+                                                    tasks.push(
+                                                        lde,
+                                                        polynomial_height,
+                                                        *inv_offsets.get(&point).unwrap(),
+                                                        unknown_count * lde.width(),
+                                                        &scale_buf[..d],
+                                                    );
+                                                    unknown_count += 1;
+                                                }
+                                                let mut evaluated = workspace
+                                                    .interpolate(
+                                                        &tasks,
+                                                        unknown_count * lde.width(),
+                                                        ext_w,
                                                     )
-                                                })
-                                                .collect_vec()
-                                        },
-                                    ))
-                                })
-                                .collect_vec()
-                        })
+                                                    .chunks_exact(lde.width() * ext_degree)
+                                                    .map(|values| {
+                                                        values
+                                                        .chunks_exact(ext_degree)
+                                                        .map(ext_from_goldilocks::<Val, Challenge>)
+                                                        .collect_vec()
+                                                    })
+                                                    .collect_vec()
+                                                    .into_iter();
+                                                known_rows
+                                                    .into_iter()
+                                                    .map(|row| {
+                                                        row.map_or_else(
+                                                            || {
+                                                                evaluated.next().expect(
+                                                                "one evaluation per unknown point",
+                                                            )
+                                                            },
+                                                            <[Challenge]>::to_vec,
+                                                        )
+                                                    })
+                                                    .collect_vec()
+                                            },
+                                        ))
+                                    })
+                                    .collect_vec()
+                            },
+                        )
                         .collect_vec();
                     let gpu_seconds = gpu_started.elapsed().as_secs_f64();
                     let cpu_opened = cpu_opened.join().unwrap();

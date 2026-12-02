@@ -1169,12 +1169,7 @@ where
                                 .saturating_mul(ext_degree)
                                 .saturating_mul(size_of::<Val>()),
                         )
-                        .saturating_add(
-                            input
-                                .lookup_publics
-                                .len()
-                                .saturating_mul(size_of::<Val>()),
-                        )
+                        .saturating_add(input.lookup_publics.len().saturating_mul(size_of::<Val>()))
                         .saturating_add(constant_bytes);
                     let next_output = batch_output.saturating_add(output_bytes);
                     let next_workspace = batch_max_workspace.max(kernel_workspace);
@@ -1429,7 +1424,12 @@ where
         for (lde_height, indices) in by_lde_height.into_iter().rev() {
             let max_single_width = indices
                 .iter()
-                .map(|&idx| ldes[idx].as_ref().expect("quotient job did not run").width())
+                .map(|&idx| {
+                    ldes[idx]
+                        .as_ref()
+                        .expect("quotient job did not run")
+                        .width()
+                })
                 .max()
                 .unwrap_or(1);
             let min_plan = dft.forward_plan(lde_height, max_single_width);
@@ -1722,6 +1722,7 @@ where
 
     if let Some(first) = inputs.first() {
         first.stage_1.0.release_original_traces();
+        first.stage_1.0.release_all_device_traces();
     }
     if let Some(writer) = &mut pack {
         writer.flush();
@@ -2010,8 +2011,76 @@ where
         }
         result
     };
+    const SMALL_PARALLEL_LOOKUP_BYTES: usize = 16usize << 20;
+    const PARALLEL_LOOKUP_WORKERS: usize = 4;
+    const PARALLEL_LOOKUP_MIN_BATCH: usize = 4;
+    const PARALLEL_LOOKUP_MAX_BATCH: usize = 16;
+
     let mut results = (0..inputs.len()).map(|_| None).collect::<Vec<_>>();
-    for (index, output_bytes, direct_temporary_bytes, graph_temporary_bytes, _) in lookup_jobs {
+    let mut job_cursor = 0usize;
+    while job_cursor < lookup_jobs.len() {
+        // Tail of small graph-path lookup jobs: run up to 4 concurrent
+        // per-thread CUDA streams when their combined footprint fits in free
+        // VRAM without eviction, eliminating serial launch/sync stalls while
+        // preserving deterministic accumulator folding order below.
+        let mut batch_end = job_cursor;
+        let mut batch_output = 0usize;
+        let mut batch_max_temp = 0usize;
+        while batch_end < lookup_jobs.len() && batch_end - job_cursor < PARALLEL_LOOKUP_MAX_BATCH {
+            let (idx, out_bytes, _, graph_temp_opt, _) = lookup_jobs[batch_end];
+            let Some(graph_temp) = graph_temp_opt else {
+                break;
+            };
+            let input = &inputs[idx];
+            let (_, num_lookups, _, _, _) = input.lookup_values.cuda_parts();
+            let eligible = num_lookups != 0
+                && out_bytes.saturating_add(graph_temp) <= SMALL_PARALLEL_LOOKUP_BYTES
+                && input.stage_1.0.has_resident_with_trace(input.stage_1.1)
+                && input.stage_1.0.regeneration_bytes(input.stage_1.1) == 0
+                && input
+                    .preprocessed
+                    .is_none_or(|(data, matrix)| data.resident_with_host_trace(matrix).is_some());
+            if !eligible {
+                break;
+            }
+            batch_output = batch_output.saturating_add(out_bytes);
+            batch_max_temp = batch_max_temp.max(graph_temp);
+            batch_end += 1;
+        }
+        if batch_end - job_cursor >= PARALLEL_LOOKUP_MIN_BATCH {
+            let needed = batch_output
+                .saturating_add(batch_max_temp.saturating_mul(PARALLEL_LOOKUP_WORKERS))
+                .saturating_add(total_device_bytes / 64);
+            let free_bytes = crate::cuda::device_memory_info(mmcs.cuda_device_id()).0;
+            if free_bytes >= needed {
+                let batch_started = std::time::Instant::now();
+                let batch_slice = &lookup_jobs[job_cursor..batch_end];
+                let outputs = crate::cuda::bounded_parallel_map(
+                    batch_slice,
+                    PARALLEL_LOOKUP_WORKERS,
+                    |&(idx, ..)| {
+                        let input = &inputs[idx];
+                        (idx, evaluate(input, input.lookup_values, true, false))
+                    },
+                );
+                for (idx, res) in outputs {
+                    results[idx] = Some(res?);
+                }
+                if crate::cuda::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] lookup parallel batch count={} output={batch_output}: {:.3}s",
+                        batch_slice.len(),
+                        batch_started.elapsed().as_secs_f64()
+                    );
+                }
+                job_cursor = batch_end;
+                continue;
+            }
+        }
+
+        let (index, output_bytes, direct_temporary_bytes, graph_temporary_bytes, _) =
+            lookup_jobs[job_cursor];
+        job_cursor += 1;
         let job_started = std::time::Instant::now();
         let input = &inputs[index];
         // The graph kernel reads the stage-1 trace through `resident_with_trace`,
@@ -2140,7 +2209,13 @@ where
     for (height, indices) in pending_ldes.into_iter().rev() {
         let max_single_width = indices
             .iter()
-            .map(|&idx| results[idx].as_ref().expect("lookup job did not run").0.width())
+            .map(|&idx| {
+                results[idx]
+                    .as_ref()
+                    .expect("lookup job did not run")
+                    .0
+                    .width()
+            })
             .max()
             .unwrap_or(1);
         let min_plan = dft.lde_plan(height, max_single_width, log_blowup, Val::GENERATOR);
@@ -2208,6 +2283,7 @@ where
     }
     if let Some(first) = inputs.first() {
         first.stage_1.0.release_original_traces();
+        first.stage_1.0.release_all_device_traces();
     }
     let mut ldes = Vec::with_capacity(results.len());
     let mut intermediates = Vec::with_capacity(inputs.len());
@@ -2547,11 +2623,65 @@ impl ProofConfig for GoldilocksBlake3Config {
                 .map(|(domain, trace, retain_1x)| (domain, trace.materialize(), retain_1x));
             return self.pcs.commit_streaming_with_originals(&mut materialized);
         }
-        let evals: Vec<_> = evaluations.map(|(d, t, _)| (d, t)).collect();
+        let (evals, retain_flags): (Vec<_>, Vec<bool>) = evaluations
+            .map(|(domain, trace, retain_1x)| ((domain, trace), retain_1x))
+            .unzip();
         if evals.is_empty() {
             None
         } else {
-            Some(self.commit_main(evals))
+            Some(
+                crate::cuda::witness::commit_streaming::<ExtVal, Challenger>(
+                    &self.pcs,
+                    evals,
+                    &retain_flags,
+                ),
+            )
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn extract_stage_1_tree(
+        &self,
+        data: &crate::config::PcsData<Self>,
+    ) -> Option<crate::config::RetainedStage1Tree> {
+        if self.spill_dir().is_some() {
+            return None;
+        }
+        let cap_bytes = crate::cuda::configured_stage1_tree_cap_bytes();
+        self.pcs
+            .mmcs
+            .extract_truncated_tree(data, cap_bytes)
+            .map(crate::config::RetainedStage1Tree::new)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_main_with_retained_tree(
+        &self,
+        evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
+        retained_tree: crate::config::RetainedStage1Tree,
+    ) -> crate::config::MainCommitResult<Self> {
+        if self.spill_dir().is_some() {
+            return Err(evaluations);
+        }
+        let Ok(tree) = retained_tree.downcast::<crate::cuda::TruncatedMerkleTree>() else {
+            return Err(evaluations);
+        };
+        let (evals, retain_flags): (Vec<_>, Vec<bool>) = evaluations
+            .into_iter()
+            .map(|(domain, trace, retain_1x)| ((domain, trace), retain_1x))
+            .unzip();
+        match crate::cuda::witness::commit_with_retained_tree::<ExtVal, Challenger>(
+            &self.pcs,
+            evals,
+            &retain_flags,
+            tree,
+        ) {
+            Ok(committed) => Ok(committed),
+            Err(evals) => Err(evals
+                .into_iter()
+                .zip(retain_flags)
+                .map(|((domain, trace), retain_1x)| (domain, trace, retain_1x))
+                .collect()),
         }
     }
 
@@ -3922,11 +4052,68 @@ where
                 .inner()
                 .commit_streaming_with_originals(&mut inner_evals);
         }
-        let evals: Vec<_> = evaluations.map(|(d, t, _)| (d, t)).collect();
-        if evals.is_empty() {
+        let (inner_evals, retain_flags): (Vec<_>, Vec<bool>) = evaluations
+            .map(|(domain, trace, retain_1x)| ((domain.into_inner(), trace), retain_1x))
+            .unzip();
+        if inner_evals.is_empty() {
             None
         } else {
-            Some(self.commit_main(evals))
+            Some(crate::cuda::witness::commit_streaming::<
+                EF,
+                DomainChallenger<EF>,
+            >(self.pcs.inner(), inner_evals, &retain_flags))
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn extract_stage_1_tree(
+        &self,
+        data: &crate::config::PcsData<Self>,
+    ) -> Option<crate::config::RetainedStage1Tree> {
+        if self.spill_dir().is_some() {
+            return None;
+        }
+        let cap_bytes = crate::cuda::configured_stage1_tree_cap_bytes();
+        self.pcs
+            .inner()
+            .mmcs
+            .extract_truncated_tree(data, cap_bytes)
+            .map(crate::config::RetainedStage1Tree::new)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_main_with_retained_tree(
+        &self,
+        evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
+        retained_tree: crate::config::RetainedStage1Tree,
+    ) -> crate::config::MainCommitResult<Self> {
+        if self.spill_dir().is_some() {
+            return Err(evaluations);
+        }
+        let Ok(tree) = retained_tree.downcast::<crate::cuda::TruncatedMerkleTree>() else {
+            return Err(evaluations);
+        };
+        let mut orig_domains = Vec::with_capacity(evaluations.len());
+        let mut inner_evals = Vec::with_capacity(evaluations.len());
+        let mut retain_flags = Vec::with_capacity(evaluations.len());
+        for (domain, trace, retain_1x) in evaluations {
+            orig_domains.push(domain);
+            inner_evals.push((domain.into_inner(), trace));
+            retain_flags.push(retain_1x);
+        }
+        match crate::cuda::witness::commit_with_retained_tree::<EF, DomainChallenger<EF>>(
+            self.pcs.inner(),
+            inner_evals,
+            &retain_flags,
+            tree,
+        ) {
+            Ok(committed) => Ok(committed),
+            Err(inner_evals) => Err(orig_domains
+                .into_iter()
+                .zip(inner_evals)
+                .zip(retain_flags)
+                .map(|((domain, (_, trace)), retain_1x)| (domain, trace, retain_1x))
+                .collect()),
         }
     }
 

@@ -523,6 +523,15 @@ import CertiFriProofs.P3.VerifyBytesCompactSingleBase
 import CertiFriProofs.P3.CompactZkTransfer
 import CertiFriProofs.P3.VerifyCompactZkBytes
 import CertiFriProofs.P3.VerifyCompactZkBytesImported
+import CertiFriProofs.P3.GoldilocksExt3ZkPreset
+import CertiFriProofs.P3.VerifyBytesZkPresetForms
+import CertiFriProofs.P3.VerifyCompactZkBytesPreset
+import CertiFriProofs.P3.VerifyBytesZkSingleImportedBase
+import CertiFriProofs.P3.VerifyBytesZkSingleImportedPreset
+import CertiFriProofs.P3.VerifyCompactZkBytesImportedBase
+import CertiFriProofs.P3.ZkKeyChecks
+import CertiFriProofs.P3.ZkKeyChecksPreset
+import CertiFriProofs.P3.VerifyCompactZkBytesImportedPreset
 import CertiFriProofs.Audit128.CompactCodec
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
 import CertiFriProofs.P3.PinnedWalkMultiChals

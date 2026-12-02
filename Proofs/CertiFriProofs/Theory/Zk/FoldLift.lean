@@ -359,6 +359,7 @@ def MultiHeightHvzk (rs ss : List (ℕ × K)) (c : K) (Q Q' : ℕ → Set K) (S 
     ∀ v, (Supp.filter fun G => rollInView rs ss c Q Q' G W₁ = v).card =
       (Supp.filter fun G => rollInView rs ss c Q Q' G W₂ = v).card
 
+open Classical in
 theorem multiHeightHvzk_of_lift {rs : List (ℕ × K)} (ss : List (ℕ × K))
     (hrs : ∀ p ∈ rs, 0 < p.1) (c : K) (Q Q' : ℕ → Set K) (S : Set K) (Supp : Finset K[X])
     (n : ℕ) (T : K[X])

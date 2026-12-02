@@ -316,6 +316,7 @@ noncomputable def fixedTreeZk (M : StarkModel F EF K) (sys : System F D) (T : Fi
     (σ : ℕ → ℕ → K) : List (Merkle.Matrix K) :=
   fixedMatsZk M sys T ++ saltMatsZk σ (dimsOf (fixedMatsZk M sys T))
 
+omit [Field K] in
 theorem dimsOf_saltMatsZk (σ : ℕ → ℕ → K) (dims : Array Dimensions) :
     dimsOf (saltMatsZk σ dims) = saltDims dims := by
   unfold dimsOf saltMatsZk saltDims
@@ -425,17 +426,17 @@ theorem groupAt_map_of_nodup {α : Type} (mk : ℕ → Merkle.Matrix α)
     by_cases hgh : g = h
     · have hr := hrest (hgh ▸ hg)
       unfold Tree.groupAt at hr ⊢
-      rw [List.map_cons, List.filter_cons, if_pos (decide_eq_true ((hmk g).trans hgh)),
+      rw [List.map_cons, List.filter_cons, ite_eq_left (decide_eq_true ((hmk g).trans hgh)),
         List.flatMap_cons, hr, List.append_nil, hgh]
     · have hm' : h ∈ gs := (List.mem_cons.mp hm).resolve_left (Ne.symm hgh)
       have hr := groupAt_map_of_nodup mk hmk j gs h hnd' hm'
       unfold Tree.groupAt at hr ⊢
       rw [List.map_cons, List.filter_cons,
-        if_neg (fun hc => hgh ((hmk g).symm.trans (of_decide_eq_true hc))), hr]
+        ite_eq_right (fun hc => hgh ((hmk g).symm.trans (of_decide_eq_true hc))), hr]
 
 /-- The height groups of a batch are distinct. -/
 theorem nodup_saltGroups (dims : List Dimensions) : (saltGroups dims).Nodup :=
-  (List.nodup_reverse.mpr (List.nodup_range _)).filter _
+  (List.nodup_reverse.mpr List.nodup_range).filter _
 
 /-- A height of the salted tree over `F ⊕ S` is a height group of its real matrices. -/
 theorem mem_saltGroups_of_any {M : StarkModel F EF K} {sys : System F D} {T : FixedTrace F}
@@ -554,7 +555,6 @@ theorem StarkModel.gen_pow_two_pow_subZk (M : StarkModel F EF K) {H h : ℕ}
   (Domain.generator_eq_pow (g := M.gen) (fun h' hh' => M.generator_sq h' (hh'.trans_le hH))
     hh).symm
 
-omit [DecidableEq K] in
 /-- **The pullback map lands in the coset.** For `h ≤ H` and a height `H` that exists in the
 field, `M.shift * a ^ 2 ^ (H - h)` lies in the coset of `2 ^ h` points for every `a` of the
 subgroup of order `2 ^ H`. -/

@@ -1074,4 +1074,139 @@ theorem expect_perm_nested {β γ : Type*} (g : γ → ℝ) (D : β → OracleCo
 
 end Perm
 
+
+/-! ## Lazy sampling against a stream of answers -/
+
+section Stream
+
+variable {X : Type u} {D : Type v} [DecidableEq X] [Fintype D] [Nonempty D]
+
+/-- Run `c` from the log `l`, answering every query, fresh or not, with the next element of the
+list `ds` (or `d0` when it is exhausted) and appending the entry. -/
+def streamRun {Z : Type*} (d0 : D) :
+    OracleComp (fun _ : X => D) Z → List D → Log (fun _ : X => D) → Z × Log (fun _ : X => D)
+  | .pure a, _, l => (a, l)
+  | .queryBind x k, ds, l => streamRun d0 (k (ds.headD d0)) ds.tail (l ++ [⟨x, ds.headD d0⟩])
+
+/-- **Lazy sampling is stream sampling while the queries are fresh.** A computation with at most
+`N` queries, run from `l`, and the run that answers its queries with `N` uniform answers in
+order, give expectations of a test in `[0, 1]` within the probability that the lazily sampled
+run does not make `N` fresh queries. -/
+theorem abs_expect_sub_avg_stream {Z : Type*} (d0 : D) (f : Z → Log (fun _ : X => D) → ℝ)
+    (hf0 : ∀ a l, 0 ≤ f a l) (hf1 : ∀ a l, f a l ≤ 1) (c : OracleComp (fun _ : X => D) Z) :
+    ∀ (N : ℕ) (l : Log (fun _ : X => D)), c.QueryBound N →
+      |expect f c l - avg (fun ds : Fin N → D =>
+          f (streamRun d0 c (List.ofFn ds) l).1 (streamRun d0 c (List.ofFn ds) l).2)| ≤
+        prob (fun _ l' => l'.length ≠ l.length + N) c l := by
+  induction c with
+  | pure a =>
+    intro N l _
+    simp only [expect_pure, streamRun]
+    rw [avg_const, sub_self, abs_zero]
+    exact prob_nonneg _ _ _
+  | queryBind x k ih =>
+    intro N l hc
+    cases N with
+    | zero => exact absurd hc (queryBound_queryBind_zero (Y := fun _ : X => D) x k)
+    | succ M =>
+      have hA : avg (fun ds : Fin (M + 1) → D =>
+            f (streamRun d0 (.queryBind x k) (List.ofFn ds) l).1
+              (streamRun d0 (.queryBind x k) (List.ofFn ds) l).2) =
+          avg (fun y : D => avg (fun ds' : Fin M → D =>
+            f (streamRun d0 (k y) (List.ofFn ds') (l ++ [⟨x, y⟩])).1
+              (streamRun d0 (k y) (List.ofFn ds') (l ++ [⟨x, y⟩])).2)) := by
+        rw [← avg_equiv (Fin.consEquiv fun _ : Fin (M + 1) => D), avg_prod]
+        simp [streamRun, List.ofFn_succ]
+      cases h : l.dlookup x with
+      | some y0 =>
+        rw [expect_queryBind_of_lookup h, prob_queryBind_of_lookup h,
+          prob_eq_one_of_outcome fun a l' ho => by
+            have := ho.length_le (hc y0)
+            omega]
+        have h1 := expect_nonneg_of hf0 (k y0) l
+        have h2 := expect_le_one_of hf1 (k y0) l
+        have h3 := le_avg_of_le (f := fun ds : Fin (M + 1) → D =>
+            f (streamRun d0 (.queryBind x k) (List.ofFn ds) l).1
+              (streamRun d0 (.queryBind x k) (List.ofFn ds) l).2) fun ds => hf0 _ _
+        have h4 := avg_le_of_le (f := fun ds : Fin (M + 1) → D =>
+            f (streamRun d0 (.queryBind x k) (List.ofFn ds) l).1
+              (streamRun d0 (.queryBind x k) (List.ofFn ds) l).2) fun ds => hf1 _ _
+        rw [abs_le]
+        constructor <;> linarith
+      | none =>
+        rw [expect_queryBind_of_fresh h, prob_queryBind_of_fresh h, hA]
+        show |avg (fun y : D => expect f (k y) (l ++ [⟨x, y⟩])) - _| ≤
+          avg (fun y : D => prob (fun _ l' => l'.length ≠ l.length + (M + 1)) (k y)
+            (l ++ [⟨x, y⟩]))
+        refine (abs_avg_sub_le_avg _ _).trans (avg_mono fun y => ?_)
+        have := ih y M (l ++ [⟨x, y⟩]) (hc y)
+        have e : (l ++ [(⟨x, y⟩ : Sigma fun _ : X => D)]).length + M = l.length + (M + 1) := by
+          simp only [List.length_append, List.length_singleton]
+          omega
+        rw [e] at this
+        exact this
+
+end Stream
+
+/-! ## The honest decomposition from stream sampling -/
+
+section Decomposition
+
+variable {X : Type u} {D : Type v} [DecidableEq X] [Fintype D] [Nonempty D]
+  {S Wt Pf R : Type*} [Fintype R] {U : Type*} [Fintype U]
+  {Row Salt : Type*} [Fintype Salt] {L : ℕ}
+
+/-- **The combinatorial decomposition** of a committing prover. With its `N` queries answered by
+uniform answers in order (`streamRun`) and its final log rearranged by `reorder`, the honest
+prover's proof and log have the law of a public proof and log `pub s u` (for uniform `u`)
+followed by the unopened salted leaves of the rows `rows s w u` (for uniform salts). For a salted
+Merkle commitment, `u` holds the digests and the salts of the opened leaves, and `reorder` moves
+the unopened leaf entries, at their fixed positions in the stream, to the end. -/
+def StreamDecomposition (d0 : D) (Rel : S → Wt → Prop)
+    (prove : S → Wt → R → OracleComp (fun _ : X => D) Pf) (N : ℕ)
+    (reorder : Log (fun _ : X => D) → Log (fun _ : X => D)) (leafKey : Row → Salt → X)
+    (pub : S → U → Pf × Log (fun _ : X => D)) (rows : S → Wt → U → Fin L → Row)
+    (dig : S → Wt → U → Fin L → Salt → D) (unopened : List (Fin L)) : Prop :=
+  ∀ s w, Rel s w → ∀ G : Pf → Log (fun _ : X => D) → ℝ,
+    avg (fun r => avg (fun ds : Fin N → D =>
+      G (streamRun d0 (prove s w r) (List.ofFn ds) []).1
+        (reorder (streamRun d0 (prove s w r) (List.ofFn ds) []).2))) =
+    avg (fun u => avg (fun σ : Fin L → Salt => G (pub s u).1
+      ((pub s u).2 ++ saltedLeaves leafKey (rows s w u) (dig s w u) unopened σ)))
+
+/-- **The honest decomposition of a committing prover.** If the prover makes at most `N`
+queries, `reorder` only permutes logs, the stream decomposition holds, and the prover's queries
+are all fresh except with average probability `εfresh`, then `HonestSaltedDecomposition` holds
+with `εalg = εfresh`. -/
+theorem honestSaltedDecomposition_of_stream (d0 : D) (Rel : S → Wt → Prop)
+    (prove : S → Wt → R → OracleComp (fun _ : X => D) Pf) {N : ℕ}
+    (hq : ∀ s w r, (prove s w r).QueryBound N)
+    (reorder : Log (fun _ : X => D) → Log (fun _ : X => D))
+    (hperm : ∀ P, (reorder P).Perm P) (leafKey : Row → Salt → X)
+    (pub : S → U → Pf × Log (fun _ : X => D)) (rows : S → Wt → U → Fin L → Row)
+    (dig : S → Wt → U → Fin L → Salt → D) (unopened : List (Fin L)) {εfresh : ℝ}
+    (hstruct : StreamDecomposition d0 Rel prove N reorder leafKey pub rows dig unopened)
+    (hfresh : ∀ s w, Rel s w →
+      avg (fun r => prob (fun _ l' => l'.length ≠ N) (prove s w r) []) ≤ εfresh)
+    (Q2 : ℕ) :
+    HonestSaltedDecomposition Rel prove leafKey pub rows dig unopened Q2 εfresh := by
+  intro s w hR D' _
+  let G : Pf → Log (fun _ : X => D) → ℝ := fun π P => expect accept (D' π) P
+  have hG0 : ∀ π P, 0 ≤ G π P := fun _ _ => expect_nonneg_of accept_nonneg _ _
+  have hG1 : ∀ π P, G π P ≤ 1 := fun _ _ => expect_le_one_of accept_le_one _ _
+  have hre : ∀ r, expect (fun π P => expect accept (D' π) P) (prove s w r) [] =
+      expect (fun π P => G π (reorder P)) (prove s w r) [] := fun r =>
+    expect_congr_of_outcome fun π P hP =>
+      expect_perm_result (fun b => if b then (1 : ℝ) else 0) (D' π) P (reorder P)
+        (hP.nodupKeys List.nodupKeys_nil) (hperm P).symm
+  rw [← hstruct s w hR G]
+  refine (abs_avg_sub_le_avg _ _).trans ((avg_mono fun r => ?_).trans (hfresh s w hR))
+  rw [hre r]
+  have := abs_expect_sub_avg_stream d0 (fun π P => G π (reorder P)) (fun _ _ => hG0 _ _)
+    (fun _ _ => hG1 _ _) (prove s w r) N [] (hq s w r)
+  simp only [List.length_nil, zero_add] at this
+  exact this
+
+end Decomposition
+
 end CertiFri.Oracle

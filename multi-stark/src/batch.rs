@@ -2332,6 +2332,31 @@ mod tests {
         }
 
         #[test]
+        fn unpinned_traces_are_capped_below_the_two_adicity() {
+            use crate::types::{V6_UNPINNED_MAX_LOG_LDE_HEIGHT, v6_max_log_degree};
+            assert_eq!(V6_UNPINNED_MAX_LOG_LDE_HEIGHT, 31);
+            assert_eq!(v6_max_log_degree(2, false), 29);
+            assert_eq!(v6_max_log_degree(4, false), 27);
+            assert_eq!(v6_max_log_degree(2, true), 30);
+            assert_eq!(v6_max_log_degree(4, true), 28);
+            assert_eq!(v6(false).max_log_degree(), 30);
+            assert_eq!(v6(true).max_log_degree(), 31);
+            assert_eq!(v6(true).with_stage_1_pinning(false).max_log_degree(), 30);
+
+            let (system, key) = byte_system(v6(false));
+            let batch = system.prove_batch(&key, shards(&system), vec![]);
+            system.verify_batch(&batch).unwrap();
+            let cap = system.config.max_log_degree();
+            assert!(cap < v6(true).max_log_degree());
+            let mut tall = batch.preamble.clone();
+            tall.headers[0].log_degrees[0] = u8::try_from(cap + 1).unwrap();
+            assert!(matches!(
+                system.verify_batch_shard(&tall, &[], 0, &batch.proofs[0]),
+                Err(VerificationError::BatchShapeMismatch)
+            ));
+        }
+
+        #[test]
         fn row_budget_bounds_the_headers() {
             use crate::config::BatchRowBudget;
             let (mut system, batch) = batch();

@@ -329,7 +329,25 @@ final theorem are then checked on the hiding fixtures of
   `Exec/Zk/HidingHeightsAveraged.lean`, `hiding_hvzk_heights_fri_avg_fp3`:
   the multi-height theorem averaged over uniform `(ζ, β₀)`, with loss
   `1/p² + 2/p³ + ε_rest`.
+- **Salted commitments with the same oracle.** `Theory/Oracle/SaltedTreeZk.lean`:
+  commit-and-open with salted leaves is HVZK in the ROM (`hvzkRom_openProve`,
+  binary tree `hvzkRom_proveTree`), with loss
+  `εfresh + 2·(Q₂ + N)·|unopened|/|Salt|`, given the opened-rows law
+  `OpenedRowsLaw` (the opened rows of the real prover have the law of the
+  simulator's rows). The proof object carries every digest in query order and
+  the opened rows and salts. The argument: lazy sampling equals sampling the
+  `N` answers in order up to a non-fresh query (`abs_expect_sub_avg_stream`);
+  the unopened leaves' entries are hidden keys of the log
+  (`abs_expect_agree_sub_le_prob`), so the honest log can be replaced by its
+  public part. `Theory/Oracle/SaltedMmcsZk.lean` instantiates this for
+  Plonky3's mixed-height salted MMCS: `mmcsCommit` equals `Merkle.root` of the
+  salted matrices (`run_mmcsCommit`), with its exact query count, labelled
+  stream log and freshness bound (one salt hit and one compression hit per
+  injected level), giving `hvzkRom_mmcs` / `hvzkRom_hidingMmcs`.
 - **Open for the byte level:** that the byte challenger's output has the law of
   the uniform sample up to chain collisions and rejection failures
-  (`ShippedBadBound` parts (1)–(2)); the two remaining byte obligations; and
-  the Merkle realisation inside the byte prover.
+  (`ShippedBadBound` parts (1)–(2)); the remaining byte obligations
+  (`P3/ByteZkObligations.lean`, not yet compiled); `OpenedRowsLaw` for the
+  STARK rows; relating the proof object of `hvzkRom_openProve` to the pruned
+  `HidingMultiProof`; and the honest single prover
+  (`Exec/Zk/HidingProver*.lean`, not yet compiled).

@@ -294,10 +294,14 @@ the generators of the two-adic subgroups are primitive roots.
   `log N ≥ 9` suffices (one input row per query, `2d + 2Q ≤ N`); the older
   `V6ZkHvzk.lean` model over-counts. Also: several active circuits of one
   height with the boundary mask (`hiding_hvzk_multi`) and the NIZK theorem with
-  ideal hiding commitments (`Exec/Zk/HidingNizk.lean`, `hiding_nizk`). Open:
-  different heights (FRI roll-ins); the realisation of the commitments by
-  salted Merkle trees made with the oracle; the byte-level transcript
-  and the proof-of-work nonce.
+  ideal hiding commitments (`Exec/Zk/HidingNizk.lean`, `hiding_nizk`);
+  different heights with FRI roll-ins (`hiding_hvzk_heights_fri`, averaged
+  over `(ζ, β₀)`: `hiding_hvzk_heights_fri_avg_fp3`); the shipped challenge
+  decoding (`P3/DecodeZk.lean`); salted mixed-height MMCS commitments with the
+  same oracle (`Theory/Oracle/SaltedMmcsZk.lean`, `hvzkRom_hidingMmcs`, from
+  `OpenedRowsLaw`); proof-of-work simulation (`powSimulation`). Open: the
+  byte challenger's law (`ShippedBadBound`); the honest single prover and the
+  whole-proof theorem (see the progress section of the notes).
 - The `…_v6Zk_soundness_…` theorems of `Exec/SoundnessZk.lean` are the soundness
   theorems of the unsalted,
   Horner-batched `Fri.verify`.

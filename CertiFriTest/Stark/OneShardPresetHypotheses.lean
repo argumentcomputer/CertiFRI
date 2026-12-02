@@ -18,6 +18,10 @@ made by multi-stark at that preset, with bounds of one shard at production scale
 * `unpinned_one_shard_balanced`, `unpinned_one_shard_fast`, `unpinned_one_shard_ultra_keyed`:
   the two-circuit system with traces and fixed table of `512` rows, claims and two batch messages.
 
+The base-field forms (`*_base`), the tight forms (`*_tight`, whose load bound is a bound on the
+adversary) and the imported forms with balance in the field (`*_imported_plain_field_base`,
+the checks of `keyChecksOneShardImported pre vkBytes T false true`) take the same hypotheses.
+
 The theorems for keys without fixed traces are evaluated on `ep1_ultra_one_shard`
 (`UnpinnedOneShardHypotheses.lean`) at the same bounds.
 -/
@@ -107,7 +111,11 @@ def hypotheses (c : Case) : List (String × Bool) :=
     ("P.verifyBytes accepts the proof", accepts P c.fixture),
     ("keyChecksOneShard pre k₀ T true true", P.keyChecksOneShard c.pre c.key c.T true true),
     ("keyChecksOneShard pre k₀ T true false", P.keyChecksOneShard c.pre c.key c.T true false),
-    ("keyChecksOneShard pre k₀ T false true", P.keyChecksOneShard c.pre c.key c.T false true) ]
+    ("keyChecksOneShard pre k₀ T false true", P.keyChecksOneShard c.pre c.key c.T false true),
+    ("keyChecksOneShardImported pre vkBytes T true true",
+      P.keyChecksOneShardImported c.pre c.fixture.system c.T true true),
+    ("keyChecksOneShardImported pre vkBytes T false true",
+      P.keyChecksOneShardImported c.pre c.fixture.system c.T false true) ]
 
 /-- Changes each of which the verifier must reject. -/
 def changes (c : Case) : List (String × Bool) :=

@@ -17,10 +17,11 @@ take on a key, its fixed traces and a profile. This file proves that each checke
   profile conditions of the theorems at each preset;
 * `pinnedSysOk_spec`, `oneShardSysOk_spec`: the checks on the system and the profile;
 * `keyChecksPinned_spec`, `keyChecksPinnedImported_spec`, `keyChecksPinnedNoFixed_spec`,
-  `keyChecksOneShard_spec`, `keyChecksOneShardNoFixed_spec`: the checks on the key, with the
-  system it describes.
+  `keyChecksOneShard_spec`, `keyChecksOneShardImported_spec`, `keyChecksOneShardNoFixed_spec`: the
+  checks on the key, with the system it describes.
 
-`P3/KeyChecksPinned.lean` and `P3/KeyChecksOneShard.lean` restate the theorems over the checkers.
+`P3/KeyChecksPinned.lean`, `P3/KeyChecksOneShard.lean` and `P3/KeyChecksImported.lean` restate the
+theorems over the checkers.
 -/
 
 namespace CertiFri.P3.KeyChecked
@@ -174,6 +175,24 @@ theorem keyChecksOneShard_spec {P : Profile} {pre : Preset} {k₀ : Key}
   · rename_i sys hsys
     simp only [Bool.and_eq_true] at h
     exact ⟨sys, hsys, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+
+/-- What `Profile.keyChecksOneShardImported` says. -/
+theorem keyChecksOneShardImported_spec {P : Profile} {pre : Preset} {vkBytes : ByteArray}
+    {T : FixedTrace Goldilocks} {balance plain : Bool}
+    (h : P.keyChecksOneShardImported pre vkBytes T balance plain = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧ k.wireOk = true ∧
+      k.check = true ∧ fixedTraceOk sys T = true ∧
+      k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T] ∧
+      KeyChecks.oneShardSysOk P pre sys balance plain = true := by
+  unfold Profile.keyChecksOneShardImported at h
+  split at h
+  · exact absurd h Bool.false_ne_true
+  · rename_i k hk
+    split at h
+    · exact absurd h Bool.false_ne_true
+    · rename_i sys hsys
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      exact ⟨k, sys, hk, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
 
 /-- What `Profile.keyChecksOneShardNoFixed` says. -/
 theorem keyChecksOneShardNoFixed_spec {P : Profile} {pre : Preset} {k : Key} {plain : Bool}

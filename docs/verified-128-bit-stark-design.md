@@ -1535,20 +1535,26 @@ field (`W = p`) gives `≤ 2^{−1.4427·2^{64−b}}`, which is
 **Every hypothesis.** "Guarded" means `#guard`ed with the theorem's own
 definition in `Proofs/CertiFriProofs/Audit128/CompleteFinalFixtures.lean` on
 the fixtures `pinned_three_shard` (binary pinned), `ep1_ultra_one_shard`
-(`ultraCompact400KBZk`) and `ep1_balanced` (one circuit, one shard). The
+(`ultraCompact400KBZk`), `ep1_balanced` (one circuit, one shard), and
+`unpinned_one_shard_balanced` and `unpinned_one_shard_fast` (two circuits with a fixed table of
+`512` rows, one shard, exactly `compact400KBBalanced` and `compact400KBFast`). On the last two
+every runnable check holds except `witnessPreambleChecks`: their batches carry two batch
+messages, and the one-shard profile of the completeness theorems (`Profile.oneShard`) bounds the
+messages by `0`; the checks hold on the same witness without its messages. The one-shard
+completeness theorems are therefore about batches without messages. The
 witness checks are evaluated on a witness with the shape (activation bitmaps,
 log heights, claims, messages) of the fixture's proof, which is all they read.
 
 | Hypothesis | Status |
 |---|---|
 | `decodeKey vkBytes = some key`, `key.toPinnedSystem / toSystem = some sys` | verifier-enforced (the verifier's own first steps) |
-| `decide (sys.fri = P.fri)` | runnable. Guarded true at `v6Binary` (`pinned_three_shard`) and `ultraCompact400KBZk` (`ep1_ultra_one_shard`). **Unevaluated at `compact400KBBalanced` and `compact400KBFast`**: no fixture is at either preset (`ep1_balanced` has `logFinalPolyLen 0`, not `8`, and the guard records that the check fails on it) |
+| `decide (sys.fri = P.fri)` | runnable. Guarded true at `v6Binary` (`pinned_three_shard`), `ultraCompact400KBZk` (`ep1_ultra_one_shard`), `compact400KBBalanced` (`unpinned_one_shard_balanced`) and `compact400KBFast` (`unpinned_one_shard_fast`); `ep1_balanced` has `logFinalPolyLen 0`, not `8`, and the guard records that the check fails on it |
 | `P.zk = false`, `P.stage1Pinning`, `P.multiArity` | `rfl` at the production profiles; guarded |
 | `Admissible.fixedOk`, `rankOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` | runnable key checks; guarded on all three |
 | `maxLogDegree ≤ twoAdicity`, `quotientFitsOk` per active circuit | discharged from the decoded key (`Key.check`) |
 | `fixedTraceOk sys T` | runnable; guarded on all three |
 | `bw.shards.size != 0`, `allShardsOk`, `allPcsShapeOk(U)`, `shardCountOk`, `messagesWireOkB` | runnable witness checks; guarded |
-| `witnessPinnedPreambleChecks` / `witnessPreambleChecks` | runnable (the profile's preamble checks on the witness); guarded |
+| `witnessPinnedPreambleChecks` / `witnessPreambleChecks` | runnable (the profile's preamble checks on the witness); guarded; false on the batches with messages at the one-shard profiles (bound `0`) |
 | `statementAdmitted` / `statementOk` on `witnessClaims bw`, `bw.messages` | runnable; guarded |
 | `honestWireOk sys bw`, `claimsWireOkB (witnessClaims bw)` | runnable; guarded |
 | `ZerosHold` on every shard, `Balanced (honestBatchItems …)` | the definition of a satisfying witness |
@@ -2454,6 +2460,7 @@ bundles them in one executable checker per family of theorems, in the main libra
 | `Profile.keyChecksPinnedImported P pre vkBytes T balance plain` | `verifyBytesPinned` | key bytes, root recomputed from `T` | imported pinned soundness |
 | `Profile.keyChecksPinnedNoFixed P pre k balance plain` | `verifyBytesPinned` | no fixed traces | pinned no-fixed soundness and knowledge |
 | `Profile.keyChecksOneShard P pre k₀ T balance plain` | `verifyBytes`, one shard | template `k₀`, fixed traces `T` | keyed one-shard soundness and knowledge |
+| `Profile.keyChecksOneShardImported P pre vkBytes T balance plain` | `verifyBytes`, one shard | key bytes, root recomputed from `T` | imported one-shard soundness |
 | `Profile.keyChecksOneShardNoFixed P pre k plain` | `verifyBytes`, one shard | no fixed traces | no-fixed one-shard soundness and knowledge |
 
 `pre : Preset` is `binary`, `balanced`, `ultraZk` or `fast`; the checker requires the profile's FRI
@@ -2472,6 +2479,24 @@ them all: `verifyBytesPinned_soundness_keyed_checked`, `verifyBytesPinned_knowle
 `verifyBytesPinned_knowledgeField_noFixed_plain_checked` (binary, balanced, ultraZk);
 `verifyBytesPinned_soundness_v6_569_{keyed_plain_base,keyed_plain_field_base,imported_plain_base,noFixed_plain_base,noFixed_plain_field_base}_checked`
 (binary); `verifyBytes_oneShard_{soundness_keyed,soundness_keyed_plain_field,knowledge_keyed_plain_field,soundness_noFixed_plain_field,knowledge_noFixed_plain_field}_checked`
+(all four presets).
+
+**Imported keys with balance in the field.** The imported-key theorems assumed `balanceKeyOk`
+(integer balance), which the real keys fail (below). `P3/VerifyBytesPinnedImportedField.lean` and
+`P3/VerifyBytesUnpinnedImportedField.lean` give the four items of the imported theorem (the key
+generated from `T` is `k`, the generated key of every run agreeing with keyed BLAKE3 is `k`, the
+verifier reads `vkBytes` as `k`, and the bound) for the statements with base-field tables and
+balance in the field, from the keyed `*_keyed_plain_field_base[_tight]` theorems, without
+`balanceKeyOk` and the statement checks:
+`verifyBytesPinned_soundness_{v6_569,ep1Balanced,ep1UltraZk}_imported_plain_field_base`,
+`verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight`, and
+`verifyBytes_oneShard_soundness_{v6_569,ep1Balanced,ep1UltraZk,ep1Fast}_imported_plain_field_base`.
+`P3/KeyChecksImported.lean` restates them over `keyChecksPinnedImported pre vkBytes T false true`
+(`verifyBytesPinned_soundness_imported_plain_field_base_checked`, binary, balanced, ultraZk; and
+the binary `_tight_checked`) and `keyChecksOneShardImported pre vkBytes T false true`
+(`verifyBytes_oneShard_soundness_imported_plain_field_base_checked`, all four presets). No
+imported form of the knowledge theorems exists.
+
 (all four presets). `Audit128/KeyChecks.lean` pins their axioms and locks their statements;
 `Audit128/Signatures.lean` locks (`#guard_msgs in #check @`) the full statement of the 112
 byte-level soundness and knowledge theorems pinned in `Audit128/` and of `Key.pinned_cases` /
@@ -2509,18 +2534,18 @@ work `20`), with the bounds above and the fixed tables Ix dumps for them (three 
 | `balanceKeyOk` (`systemArityOk`) | **false** (false) | **false** (false) | **false** (false) |
 | `balanceKeyOk'` | true | true | true |
 | `keyChecksPinned .binary k T false true` (field, plain) | true | true | true |
-| `keyChecksPinnedImported .binary bytes T false true` | true | true | true |
+| `keyChecksPinnedImported .binary bytes T false true`: every hypothesis of `verifyBytesPinned_soundness_v6_569_imported_plain_field_base[_tight]` | true | true | true |
 | `keyChecksPinned .binary k T true false` (integer balance) | false | false | false |
 | `keyChecksPinnedImported .binary bytes T true true` | false | false | false |
 
 The real keys pass every check of the field forms, including the recomputation of their root
 from the fixed tables, but fail `balanceKeyOk`: their lookups are not all on channels of fixed
 arity (`systemArityOk` is false). The integer-balance theorems therefore do not apply to them,
-and in particular neither does the only imported theorem
-(`verifyBytesPinned_soundness_v6_569_imported_plain_base`); the theorems that do are the keyed
-field forms (`verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_checked`,
-`verifyBytesPinned_knowledgeField_keyed_unique_checked`) for the key generated from the dumped
-tables. A field-balance form of the imported theorem would cover the key bytes directly.
+including `verifyBytesPinned_soundness_v6_569_imported_plain_base`. They satisfy every hypothesis
+of the imported theorems with balance in the field,
+`verifyBytesPinned_soundness_v6_569_imported_plain_field_base` and its `_tight` form (through
+`verifyBytesPinned_soundness_imported_plain_field_base_checked`), which are about their key bytes
+directly, and of the keyed field forms (`verifyBytesPinned_knowledgeField_keyed_unique_checked`).
 
 ## The keyed pinned statement with variable arity (Endpoint 1)
 

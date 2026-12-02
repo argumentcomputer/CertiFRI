@@ -20,6 +20,7 @@ on the theorems. This file bundles them, one checker per family of theorems:
 | `Profile.keyChecksPinnedImported` | `verifyBytesPinned` | given as bytes, its root recomputed from `T` |
 | `Profile.keyChecksPinnedNoFixed` | `verifyBytesPinned` | without fixed traces |
 | `Profile.keyChecksOneShard` | `verifyBytes`, one shard | generated from fixed traces `T` |
+| `Profile.keyChecksOneShardImported` | `verifyBytes`, one shard | given as bytes, its root recomputed from `T` |
 | `Profile.keyChecksOneShardNoFixed` | `verifyBytes`, one shard | without fixed traces |
 
 The flag `balance` adds the checks of integer lookup balance (`Model.balanceKeyOk` and the
@@ -196,6 +197,21 @@ def Profile.keyChecksOneShard (P : Profile) (pre : Preset) (k₀ : Key)
   | some sys =>
     k₀.wireOk && (keyWith k₀ default).check && fixedTraceOk sys T
       && oneShardSysOk P pre sys balance plain
+
+/-- **The checks of the one-shard theorems for a key given as bytes and its fixed traces.** As
+`Profile.keyChecksPinnedImported`, for a system without stage-1 pinning (`Key.toSystem`) and the
+checks `KeyChecks.oneShardSysOk`. -/
+def Profile.keyChecksOneShardImported (P : Profile) (pre : Preset) (vkBytes : ByteArray)
+    (T : FixedKeygen.FixedTrace Goldilocks) (balance plain : Bool) : Bool :=
+  match decodeKey vkBytes with
+  | none => false
+  | some k =>
+    match k.toSystem with
+    | none => false
+    | some sys =>
+      k.wireOk && k.check && fixedTraceOk sys T
+        && decide (k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
+        && oneShardSysOk P pre sys balance plain
 
 /-- **The checks of the one-shard theorems for a key without fixed traces.** As
 `Profile.keyChecksPinnedNoFixed`, for a system without stage-1 pinning and the checks

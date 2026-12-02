@@ -21,7 +21,12 @@ rows, lookup rows) and the statement checks on:
   `compact400KBBalanced` and `ultraCompact400KBZk`.
 
 Each fixture's key has a fixed table, so the keyed and imported theorems apply to it, not the
-theorems for keys without fixed traces. The hypotheses are evaluated one by one and through the
+theorems for keys without fixed traces. The base-field forms (`*_base`, conclusions over
+`ZMod p` with base-field tables) and the tight forms (`*_tight`) of these theorems take the same
+hypotheses on the key, the fixed traces and the profile, with `constraintsPlainOk` for the plain
+forms; the tight forms add the adversary's transcript load `W`, a bound on the adversary, not a
+check. The imported forms with balance in the field (`*_imported_plain_field_base[_tight]`) take
+the checks of `keyChecksPinnedImported pre vkBytes T false true`. The hypotheses are evaluated one by one and through the
 library checkers (`CertiFriP3/KeyChecks.lean`); the verifier is checked to accept the batch and to
 reject changed ones.
 -/
@@ -145,7 +150,9 @@ def Case.hypotheses (c : Case) : List (String × Bool) :=
     ("keyChecksPinned pre k₀ T true false", P.keyChecksPinned c.pre c.key c.T true false),
     ("keyChecksPinned pre k₀ T false false", P.keyChecksPinned c.pre c.key c.T false false),
     ("keyChecksPinnedImported pre vkBytes T true true",
-      P.keyChecksPinnedImported c.pre c.fixture.system c.T true true) ]
+      P.keyChecksPinnedImported c.pre c.fixture.system c.T true true),
+    ("keyChecksPinnedImported pre vkBytes T false true",
+      P.keyChecksPinnedImported c.pre c.fixture.system c.T false true) ]
 
 /-- Changes to the batch, the statement and the key at the production profile, each of which the
 verifier must reject. -/

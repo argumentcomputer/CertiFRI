@@ -115,9 +115,32 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
   and the headline statement generates the key from its fixed trace inside the
   experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
-  "The keyed pinned statement"). Missing: `TranscriptSimulation` and
-  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
-  walks; the simulator, coupling and faithful computation are generic.
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. The verifier without stage-1 pinning
+  (`Profile.verifyBytes`, binary) is done as well: constraint soundness for
+  any number of shards (`UnpinnedWalk.verifyBytes_soundness_v6_569_sq`) and,
+  for one shard with the key generated from its fixed trace, constraints and
+  integer lookup balance
+  (`VerifyBytesUnpinnedKeyed.verifyBytes_oneShard_soundness_v6_569_keyed`);
+  design document, "The unpinned byte-level statements". The simulator is
+  `BatchTranscriptSimulation`, for the batch check with its size bounds;
+  `TranscriptSimulation` and `TranscriptSimulationMultiArity` as stated
+  (`verifyBatchBoundedOf`, no size bounds) are not proved: without bounds on
+  lengths the first message is not determined by its bytes. Without stage-1
+  pinning, variable arity: the grammar `unpinnedGrammarWith multiTail`, walk
+  and simulators (`P3/UnpinnedWalkMulti.lean`,
+  `P3/ByteLinkUnpinnedFixedMulti.lean`); one shard, generated key, at
+  `compact400KBBalanced`, `ultraCompact400KBZk` (non-hiding) and
+  `compact400KBFast` (`P3/VerifyBytesUnpinnedMultiKeyed.lean`,
+  `P3/VerifyBytesUnpinnedMultiField.lean`, `P3/UnpinnedMultiFast.lean`); any
+  number of shards, constraints only (`verifyBytes_soundness_ep1*_sq`,
+  `P3/VerifyBytesUnpinnedMultiSound.lean`); design document, "The unpinned
+  byte-level statements with variable arity".
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's
@@ -176,7 +199,14 @@ The rest of this section can be proved.
   the Horner fingerprint injective (no trailing-zero ambiguity). What is not
   determined, and cannot be: the integer multiplicity of an individual table
   row that occurs more than once (only the sum over its occurrences is fixed).
-  The unpinned verifiers still conclude field balance only.
+  The unpinned verifier gives integer balance for one shard, with the key
+  check `oneShardBalanceKeyOk` (`balanceKeyOk` at the row budgets the key
+  bounds for one shard, `Exec/Stark/OneShardStatement.lean`); for more shards
+  it gives constraint soundness only. For keys failing the channel check the
+  one-shard field forms (`verifyBytes_oneShard_soundness_v6_569_{keyed,noFixed}{,_plain}_field`)
+  need no balance hypothesis, and `oneShardBalanceKeyOk'` (weight only) gives
+  balance by fingerprint polynomial; `Key.unpinned_cases` covers every
+  unpinned key.
   What the integer balance means per channel is stated in
   `Exec/Stark/LookupMeaning.lean`: exact counting of the messages pushed and
   pulled on channels with no table receiver (`senderOnlyChan`, runnable,

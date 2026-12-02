@@ -1,5 +1,5 @@
 import CertiFriProofs.Exec.Stark.StateZk
-import CertiFriProofs.Exec.Stark.HidingModel
+import CertiFriProofs.Exec.Stark.HidingSponge
 import CertiFriProofs.Exec.MultiArity.StarkSoundness
 
 /-!
@@ -25,7 +25,6 @@ for systems with one circuit is `goodOfDoomedZk_sdoomedTensorMultiJLZk`
 
 ## Main definitions
 
-* `nextMsgTensorMultiZk`: the raw message of round `i` of a hiding shard chain.
 * `RunFactsZk`: what an accepted hiding check computes against an oracle.
 * `GoodOfDoomedZk`, `FailCongrZk`: the plug point.
 
@@ -48,29 +47,6 @@ open CertiFri.Exec.Transcript (answer)
 
 variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] {fslots slots width : ℕ}
-
-/-! ## The chain of a hiding shard -/
-
-section ChainZk
-
-variable (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams)
-  {InputProof CommitProof : Type} (proof : Proof F EF D InputProof CommitProof)
-  (m0 mid : RawMsg F EF D)
-
-/-- Raw message of round `i` of a hiding shard chain: the transcript of an ordinary shard, with
-the opened values of the hiding claims and the folding schedule of the hiding shape. -/
-noncomputable def nextMsgTensorMultiZk :
-    (i : ℕ) → Transcript (RawMsg F EF D) (UTensorChal K fslots slots width) i → RawMsg F EF D
-  | 0, _ => m0
-  | 1, t => [.ext (rep M (tLastField t))]
-  | 2, t => .ext (rep M (tLastField t)) :: (mid ++ secondMessage proof)
-  | 3, _ => [.digest proof.quotientCommit]
-  | 4, t => (claimValues (openingClaimsZk sys proof (rep M (tLastField t)))).toList.map .ext
-  | j + 5, _ => messagesMulti sys.fri
-      (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
-      #[] #[] #[] proof.openingProof (j + 1)
-
-end ChainZk
 
 /-! ## Helpers -/
 

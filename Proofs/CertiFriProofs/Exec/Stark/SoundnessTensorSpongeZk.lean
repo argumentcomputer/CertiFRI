@@ -220,6 +220,253 @@ structure RunFactsZk (fFS : ∀ x, STAns F EF D K fslots slots width x)
       (logMaxHeight sys.fri.logBlowup
         (hidingShape sys M.extData.d prm proof.active proof.logDegrees))) = true
 
+/-- **Incremental-sponge soundness of one hiding shard.** Given `GoodLogSponge` for a state
+function `P` whose unsalted readings are in a state `Q` that rules out the shard failure `Fail`
+(`GoodOfDoomedZk`), a `deriveSpongeA` outcome of the hiding chain, a later run of the salted
+compiled verifier on the hash queries of the oracle, and the run facts of the hiding check at the
+chain: the shard, with the commitments, accumulators and challenges of the proof, does not fail,
+read through `unsaltCom (spongeCommittedRow l)`, and the logical transcript of the shard is in
+state `P` (`ShardTranscript`). -/
+theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B : Bounds)
+    {Q : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    {Fail : ShardView F EF D K → Compiled.Committed K D → Prop}
+    (hgoodQ : GoodOfDoomedZk M sys prm hcap V B Q Fail) (hFail : FailCongrZk sys Fail)
+    (hheightOk : sys.HeightOk)
+    {l : Log (STAnsSponge F EF D K fslots slots width)}
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs msgs) chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀ (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
+    {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y)
+    {InputProof CommitProof : Type} (proof : Proof F EF D InputProof CommitProof)
+    (m0 mid : RawMsg F EF D) (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (hidingShape sys M.extData.d prm proof.active proof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    {l₀ l' l'' l₁ : Log (STAnsSponge F EF D K fslots slots width)}
+    {sc : SpongeChain F EF D K fslots slots width}
+    {t : Transcript (RawMsg F EF D) (UTensorChal K fslots slots width)
+      (4 + ((scheduleOfShape sys.fri
+        (hidingShape sys M.extData.d prm proof.active proof.logDegrees)).length + 2))}
+    {b : Bool}
+    (hder : Outcome (deriveSpongeA s₀ (nextMsgTensorMultiZk M sys prm proof m0 mid)
+      (starkSpongeDigCap B) (4 + ((scheduleOfShape sys.fri
+        (hidingShape sys M.extData.d prm proof.active proof.logDegrees)).length + 2)))
+      l₀ (some (sc, t)) l')
+    (hl' : l' <+: l'')
+    (pf : MultiProofZk K D (hidingShape sys M.extData.d prm proof.active proof.logDegrees).length
+      sys.fri.numQueries)
+    (hver : Outcome (mapHashToSponge (verifyWithTensorZk (M' := Empty) (C := fun _ => PUnit)
+        (modelParamsMulti M.toFieldModel sys.fri
+          (hidingShape sys M.extData.d prm proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+        (maxWidth (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+        (maxOpeningsPerHeight sys.fri.logBlowup
+          (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+        (tensorCoordMulti sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri
+            (hidingShape sys M.extData.d prm proof.active proof.logDegrees))) pf
+        (fun j => viewMulti M.toFieldModel sys.fri
+          (hidingShape sys M.extData.d prm proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+          (messagesMulti sys.fri
+            (scheduleOfShape sys.fri
+              (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+            ((openingClaimsZk sys proof (rep M (tFieldAt (chalsOf t) 3))).map (·.commitment))
+            (claimPoints (openingClaimsZk sys proof (rep M (tFieldAt (chalsOf t) 3))))
+            (claimValues (openingClaimsZk sys proof (rep M (tFieldAt (chalsOf t) 3))))
+            proof.openingProof j))
+        (tensorChalOfAns (maxWidth (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+          (maxOpeningsPerHeight sys.fri.logBlowup
+            (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
+          (tAnsAt (chalsOf t) 4))
+        (fun i => if i < (scheduleOfShape sys.fri
+            (hidingShape sys M.extData.d prm proof.active proof.logDegrees)).length then
+          tFieldAt (chalsOf t) (5 + i) else 0)
+        (fun k => (tAnsAt (chalsOf t) (5 + (scheduleOfShape sys.fri
+            (hidingShape sys M.extData.d prm proof.active proof.logDegrees)).length)).bits
+          (k.val + if sys.fri.queryPowBits = 0 then 0 else 1)
+          (logMaxHeight sys.fri.logBlowup
+            (hidingShape sys M.extData.d prm proof.active proof.logDegrees))))) l'' b l₁)
+    (hl₁ : l₁ <+: l)
+    {pre : BatchPreamble F D} (hdec : V.dec0 m0 = some pre) (hpre : PreOk sys B pre)
+    {hdr : ShardHeader F D}
+    (hhdr : pre.headers[V.shard (nextMsgTensorMultiZk M sys prm proof m0 mid 2
+      (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) 2))]? =
+        some hdr)
+    (hactive : hdr.active = proof.active) (hstage1 : hdr.stage1Commit = proof.stage1Commit)
+    (hlogs : hdr.logDegrees = proof.logDegrees)
+    (hdig : proof.stage1Commit ∈ digestsIn m0)
+    (hdigFixed : ∀ c, sys.preprocessedCommit = some c → c ∈ digestsIn m0)
+    (hshape : shapeOkZk prm sys proof = true) (β γ acc : EF)
+    (hβ : β = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
+        (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
+        0).field)
+    (hγ : γ = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
+        (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
+        1).field)
+    (hacc : acc = (claimsAccumulator β γ hdr.claims).2)
+    (hrf : RunFactsZk M sys prm hcap (spongeToFS s₀ f) proof
+      (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
+        (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
+      β γ acc htwo pf) :
+    ¬ Fail ⟨hdr, proof.stage2Commit, proof.quotientCommit, acc, proof.intermediateAccumulators,
+        M.ext.toModel β, M.ext.toModel γ,
+        (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
+          (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
+          2).field,
+        (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
+          (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
+          3).field⟩
+      (M.baseRows (unsaltCom (spongeCommittedRow l))) ∧
+      ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
+  obtain ⟨act, stage1, logs, claims⟩ := hdr
+  dsimp only at hactive hstage1 hlogs hacc
+  subst hactive hstage1 hlogs
+  set fFS := spongeToFS s₀ f
+  set next := nextMsgTensorMultiZk (fslots := fslots) (slots := slots) (width := width)
+    M sys prm proof m0 mid
+  set ms := fun j => next j (fsTranscriptA fFS next j)
+  let shape := hidingShape sys M.extData.d prm proof.active proof.logDegrees
+  let arities := scheduleOfShape sys.fri shape
+  let Pm := modelParamsMulti M.toFieldModel sys.fri shape arities
+    (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)
+  set rMax := starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))
+  have hP_rounds : Pm.rounds ≤ TwoAdicOps.twoAdicity (F := F) := Pm.rounds_le.trans htwo
+  have hPa : Pm.rounds = arities.length := rfl
+  have harl : arities.length = (scheduleOfShape sys.fri
+      (hidingShape sys M.extData.d prm proof.active proof.logDegrees)).length := rfl
+  have hr_le : deriveSpongeQueries (starkSpongeDigCap B) (4 + (arities.length + 2)) ≤ rMax :=
+    deriveSpongeQueries_mono _ (by omega)
+  have hl'₁ : l' <+: l₁ := hl'.trans hver.prefix
+  have hl'_l : l' <+: l := hl'₁.trans hl₁
+  have hfl' : ∀ x y, l'.dlookup x = some y → f x = y := fun x y hxy =>
+    hf x y (dlookup_of_prefix hxy hl'_l)
+  obtain ⟨hsup, hsc_le, htl_eq, _, hcol_sc⟩ :=
+    outcome_deriveSpongeA (l_fin := l) (r := rMax) f hder hfl' hr_le
+  have hdl := doomedL_of_goodLogSponge hgood hnil
+    (hsc_le.trans hr_le) (hsup.of_prefix hl'_l)
+  rw [hcol_sc] at hdl
+  dsimp only at hdl
+  set msgs : List (IMsg F EF D K) := t.msgs.map fun m =>
+    (m, fun root => if root ∈ digestsIn m then spongeCommittedRow l root else fun _ _ _ => none)
+  have hlen : msgs.length = 4 + (arities.length + 2) := by
+    simp only [msgs, List.length_map, Transcript.length_msgs]; rfl
+  have hraw : ∀ j < msgs.length, rawAt msgs j = ms j := fun j hj => by
+    have hj' : j < 4 + (arities.length + 2) := hlen ▸ hj
+    simp only [rawAt, msgs, List.getElem?_map]
+    rw [htl_eq, getElem?_msgs_fsTranscriptA_S fFS next hj']
+    rfl
+  have hcom : ∀ j < msgs.length, comAt msgs j =
+      (fun root => if root ∈ digestsIn (ms j) then spongeCommittedRow l root
+        else fun _ _ _ => none) :=
+    fun j hj => by
+      have hj' : j < 4 + (arities.length + 2) := hlen ▸ hj
+      simp only [comAt, msgs, List.getElem?_map]
+      rw [htl_eq, getElem?_msgs_fsTranscriptA_S fFS next hj']
+      rfl
+  have hans : ∀ j < msgs.length, tAnsAt (chalsOf t) j = answer fFS ms j := fun j hj => by
+    rw [htl_eq]
+    exact tAnsAt_chalsOf_fsTranscriptA_S fFS next (hlen ▸ hj)
+  have hfield : ∀ j < msgs.length, tFieldAt (chalsOf t) j = (answer fFS ms j).field :=
+    fun j hj => congrArg UTensorAns.field (hans j hj)
+  have hlast := tLastField_fsTranscriptA_S fFS next
+  have hcol_h : ¬ LogCollision hashObs (projHashLog l) :=
+    fun hc => not_logCollision_sponge_of_not_jointHit hgood.2 (logCollision_projHashLog_iff.mp hc)
+  have hcom_proj : committedRow (projHashLog l) = spongeCommittedRow l := committedRow_projHashLog l
+  have hcom_proj₁ : committedRow (projHashLog l₁) = spongeCommittedRow l₁ :=
+    committedRow_projHashLog l₁
+  have hpres := outcome_deriveSpongeA_merklePresent hder hr_le
+  have e3 : rep M (tFieldAt (chalsOf t) 3) = Function.surjInv M.surj (answer fFS ms 3).field :=
+    congrArg (rep M) (hfield 3 (by omega))
+  have hulen : (unsaltMsgs msgs).length = 4 + (arities.length + 2) := by
+    rw [length_unsaltMsgs]; exact hlen
+  have hres := shard_goodTensorMultiJ_of_doomedLZk M sys prm hcap V B hgoodQ hFail hheightOk
+    (projHashLog_prefix hl₁) hcol_h (projHashFun_of_dlookup hl₁ hf)
+    (hasherOf_spongeToFS s₀ f).symm proof m0 mid hmid hdec hpre hhdr rfl htwo rfl hulen
+    (fun j hj => by rw [rawAt_unsaltMsgs]; exact hraw j (by simpa using hj))
+    (fun j hj => hans j (by simpa using hj)) (hP _ _ hdl)
+    (fun root hroot => by
+      rw [comAt_unsaltMsgs, hcom 0 (by omega), hcom_proj]
+      have hmem : root ∈ digestsIn (ms 0) := hroot.elim (fun h => h ▸ hdig) (hdigFixed root)
+      exact unsaltCom_congr (ite_eq_left hmem))
+    (by
+      rw [comAt_unsaltMsgs, hcom 2 (by omega), hcom_proj]
+      have h2eq : ms 2 = .ext γ :: (mid ++ secondMessage proof) := by
+        show Observation.ext (rep M (tLastField (fsTranscriptA fFS next 2))) ::
+          (mid ++ secondMessage proof) = _
+        rw [hlast 1, hγ]; rfl
+      have hmem : proof.stage2Commit ∈ digestsIn (ms 2) := by
+        rw [h2eq, digestsIn_secondZk _ hmid proof]; exact List.mem_singleton_self _
+      exact unsaltCom_congr (ite_eq_left hmem))
+    (by
+      rw [comAt_unsaltMsgs, hcom 3 (by omega), hcom_proj]
+      have hmem : proof.quotientCommit ∈ digestsIn (ms 3) := by
+        show proof.quotientCommit ∈ digestsIn [.digest proof.quotientCommit]
+        simp [digestsIn]
+      exact unsaltCom_congr (ite_eq_left hmem))
+    (fun k hk => by
+      have hj : 4 + (k + 1) < msgs.length := by omega
+      have hms : ms (4 + (k + 1)) =
+          messagesMulti sys.fri arities #[] #[] #[] proof.openingProof (k + 1) := by
+        rw [show 4 + (k + 1) = 5 + k by omega, Nat.add_comm 5 k]; rfl
+      have hmem_dig : proof.openingProof.commitPhaseCommits.getD k default ∈
+          digestsIn (ms (4 + (k + 1))) := by
+        rw [hms, messagesMulti, ite_eq_right (Nat.succ_ne_zero k),
+          ite_eq_left (Nat.succ_le_of_lt hk), Nat.add_sub_cancel]
+        simp [digestsIn]
+      have hmem_msg : ms (4 + (k + 1)) ∈ t.msgs := by
+        rw [htl_eq]
+        exact List.mem_of_getElem? (getElem?_msgs_fsTranscriptA_S fFS next (hlen ▸ hj))
+      have hp₁ : SpongeMerklePresent (spongeStepDigests (F := F) (EF := EF)) rMax l₁
+          (proof.openingProof.commitPhaseCommits.getD k default) :=
+        (hpres _ hmem_msg _ hmem_dig).mono hl'₁.subset
+      rw [comAt_unsaltMsgs, hcom _ hj, hcom_proj₁]
+      exact unsaltCom_congr ((ite_eq_left hmem_dig).trans
+        (spongeCommittedRow_eq_of_prefix hl₁ hgood.2 hp₁)))
+    hshape β γ acc hβ hγ rfl e3 rfl
+    (by
+      show Observation.ext (rep M (tLastField (fsTranscriptA fFS next 2))) ::
+        (mid ++ secondMessage proof) = _
+      rw [hlast 1, hγ]; rfl)
+    rfl
+    (by
+      show List.map Observation.ext (claimValues (openingClaimsZk sys proof
+        (rep M (tLastField (fsTranscriptA fFS next 4))))).toList = _
+      rw [hlast 3, hfield 3 (by omega)])
+    (fun j => by rw [Nat.add_comm 5 j]; rfl)
+    hacc hrf.final hrf.cap (by rw [e3]; exact hrf.zeta) (by rw [e3]; exact hrf.cons)
+    hrf.powC hrf.powQ pf hrf.rows
+    (congrArg (tensorChalOfAns _ _) (hans 4 (by omega)))
+    (fun i => ite_congr rfl (fun _ => hfield (5 + i) (by omega)) fun _ => rfl)
+    (fun k => congrArg (fun u : UTensorAns K fslots slots width => u.bits _ _)
+      (hans (5 + arities.length) (by omega)))
+    (by rw [e3]; exact hrf.model)
+    (outcome_projHashLog hver)
+  obtain ⟨hv2, hv3, hva, hno⟩ := hres
+  rw [hcom_proj] at hno
+  have hβ' : β = rep M (tFieldAt (chalsOf t) 0) := by rw [hβ, hfield 0 (by omega)]; rfl
+  have hγ' : γ = rep M (tFieldAt (chalsOf t) 1) := by rw [hγ, hfield 1 (by omega)]; rfl
+  have e0 : tFieldAt (chalsOf t) 0 = M.ext.toModel β := by
+    rw [hfield 0 (by omega), hβ]; exact (Function.surjInv_eq M.surj _).symm
+  have e1 : tFieldAt (chalsOf t) 1 = M.ext.toModel γ := by
+    rw [hfield 1 (by omega), hγ]; exact (Function.surjInv_eq M.surj _).symm
+  have hview : tViewOf M (unsaltMsgs msgs) (chalsOf t)
+      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩ =
+      ⟨⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩, proof.stage2Commit,
+        proof.quotientCommit, acc, proof.intermediateAccumulators, M.ext.toModel β,
+        M.ext.toModel γ, (answer fFS ms 2).field, (answer fFS ms 3).field⟩ := by
+    unfold tViewOf
+    dsimp only
+    rw [← hv2, ← hv3, ← hva, hacc, ← hβ', ← hγ', e0, e1, hfield 2 (by omega),
+      hfield 3 (by omega)]
+  refine ⟨by rw [← hview]; exact hno, msgs, chalsOf t, hdl, by omega, hraw 0 (by omega),
+    hcom 0 (by omega), e0, e1⟩
+
 end ShardSpongeZk
 
 end CertiFri.Exec.Stark

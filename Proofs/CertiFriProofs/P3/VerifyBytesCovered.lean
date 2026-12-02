@@ -29,10 +29,11 @@ theorem Profile.verifyBytes_covered {P : Profile}
         ∧ decodeBatch proofBytes = some b
         ∧ BatchCoveredPruned P.bounds.toBounds b
         ∧ P.verifyBatch (v6BatchInit key) sys b = true
-        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs := by
-  obtain ⟨hzk, key, sys, expected, msgs, b, hk, hs, hf, hc, hm, hb, hpre, hv, hcl, hms⟩ :=
+        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true := by
+  obtain ⟨hzk, key, sys, expected, msgs, b, hk, hs, hf, hc, hm, hb, hpre, hv, hcl, hms, hadm⟩ :=
     Profile.verifyBytes_eq_true h
   exact ⟨hzk, key, sys, expected, msgs, b, hk, hs, hf, hc, hm, hb,
-    Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hpre).1, hv, hcl, hms⟩
+    Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hpre).1, hv, hcl, hms, hadm⟩
 
 end CertiFri.Stark

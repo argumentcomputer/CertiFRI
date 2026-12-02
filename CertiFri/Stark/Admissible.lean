@@ -108,7 +108,12 @@ besides the verifying key.
 * `stage1Pinning`: whether batches pin their stage-1 columns at an
   out-of-domain point before the lookup challenges
   (`CertiFri/Stark/Pinned.lean`). The key must carry the same flag. Meant for
-  multi-circuit, multi-shard profiles. -/
+  multi-circuit, multi-shard profiles.
+* `statementChecks`: whether the statement a batch is checked against is
+  rejected unless every claim and every message is on a channel of the key
+  with its arity and every message has multiplicity `1` or `-1`
+  (`Model.statementOk`, `CertiFri/Stark/Statement.lean`). Lookup balance
+  over the integers, message by message, is stated for such statements. -/
 structure Profile where
   /-- The parameters of the opening proof. -/
   fri : FriParams
@@ -122,6 +127,8 @@ structure Profile where
   rejectInactivePreprocessed : Bool := false
   /-- Whether batches pin their stage-1 columns before the lookup challenges. -/
   stage1Pinning : Bool := false
+  /-- Whether the statement must pass `Model.statementOk`. -/
+  statementChecks : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- **The profile of proofs of one shard** under `P`: batches of at most one

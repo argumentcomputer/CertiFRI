@@ -202,6 +202,7 @@ import CertiFriProofs.Exec.Stark.StatePinnedMulti
 import CertiFriProofs.Exec.Stark.SoundnessPinnedSpongeMulti
 import CertiFriProofs.Exec.Stark.SoundnessPinnedBatch
 import CertiFriProofs.Exec.Stark.FixedKey
+import CertiFriProofs.Exec.Stark.FixedFamily
 import CertiFriProofs.P3.MerkleRootBytes
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedOneShard

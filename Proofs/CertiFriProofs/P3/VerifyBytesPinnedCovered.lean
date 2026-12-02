@@ -32,12 +32,14 @@ theorem Profile.verifyBytesPinned_covered {P : Profile}
         ∧ decodeBatchPinned proofBytes = some pb
         ∧ BatchCoveredPinned sys P.bounds.toBounds pb
         ∧ P.verifyBatchPinned (v6BatchInit key) sys pb = true
-        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs := by
+        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true := by
   obtain ⟨hzk, hpin, key, sys, expected, msgs, pb, hk, hflag, hs, hf, hc, hm, hb, hpre, hv, hcl,
-    hms⟩ :=
+    hms, hadm⟩ :=
     Profile.verifyBytesPinned_eq_true h
   simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks, Bool.and_eq_true] at hpre
   exact ⟨hzk, hpin, key, sys, expected, msgs, pb, hk, hflag, hs, hf, hc, hm, hb,
-    ⟨Admissible.batchCoveredOk_sound hpre.1.1, Admissible.rowBudgetOk_sound hpre.2⟩, hv, hcl, hms⟩
+    ⟨Admissible.batchCoveredOk_sound hpre.1.1, Admissible.rowBudgetOk_sound hpre.2⟩, hv, hcl, hms,
+    hadm⟩
 
 end CertiFri.Stark

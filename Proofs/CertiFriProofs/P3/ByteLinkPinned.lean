@@ -117,6 +117,7 @@ def Profile.verifyBytesPinnedOf (P : Profile) (G : DomainSep.KeyedInput → Dige
             P.pinnedPreambleChecks sys pb.batch
               && verifyBatchPinnedOf P.multiArity .v6Batch G (v6BatchInit key) sys pb
               && carriesStatement pb.batch expected msgs
+              && P.statementAdmitted sys expected msgs
           | _, _, _ => false
 
 /-- **At the keyed BLAKE3 digest, the pinned byte-level verifier of a profile is
@@ -150,7 +151,8 @@ theorem Profile.verifyBytesPinnedOf_accepts {P : Profile} {G : DomainSep.KeyedIn
         ∧ decodeBatchPinned proofBytes = some pb
         ∧ Exec.Stark.BatchCoveredPinned sys P.bounds.toBounds pb
         ∧ P.pinnedBatchCheckOf key sys G pb = true
-        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs := by
+        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true := by
   unfold Profile.verifyBytesPinnedOf at h
   cases hzk : P.zk <;> cases hp : P.stage1Pinning <;>
     simp only [hzk, hp, Bool.or_false, Bool.or_true, Bool.not_false, Bool.not_true,
@@ -176,13 +178,13 @@ theorem Profile.verifyBytesPinnedOf_accepts {P : Profile} {G : DomainSep.KeyedIn
           | none => simp only [hc, hm, hb] at h; exact absurd h Bool.false_ne_true
           | some pb =>
             simp only [hc, hm, hb, carriesStatement, Bool.and_eq_true, decide_eq_true_eq] at h
-            obtain ⟨⟨hpre, hv⟩, hcl, hml⟩ := h
+            obtain ⟨⟨⟨hpre, hv⟩, hcl, hml⟩, hadm⟩ := h
             have hpre' := hpre
             simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks,
               Bool.and_eq_true] at hpre'
             refine ⟨key, sys, expected, msgs, pb, rfl, hs, hf, rfl, rfl, rfl,
               ⟨Admissible.batchCoveredOk_sound hpre'.1.1,
-                Admissible.rowBudgetOk_sound hpre'.2⟩, ?_, hcl, hml⟩
+                Admissible.rowBudgetOk_sound hpre'.2⟩, ?_, hcl, hml, hadm⟩
             simp only [Profile.pinnedBatchCheckOf, hpre, hv, Bool.and_self]
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true

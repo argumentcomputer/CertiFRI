@@ -430,6 +430,7 @@ def _root_.CertiFri.Stark.Profile.verifyBytesOf (P : Profile) (G : DomainSep.Key
               && (if P.multiArity then verifyBatchMultiArityOf .v6Batch G (v6BatchInit key) sys b
                 else verifyBatchOf .v6Batch G (v6BatchInit key) sys b)
               && carriesStatement b expected msgs
+              && P.statementAdmitted sys expected msgs
           | _, _, _ => false
 
 theorem _root_.CertiFri.Stark.Profile.verifyBatch_eq_keyedDigest (P : Profile)
@@ -471,7 +472,8 @@ theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_accepts {P : Profile}
         ∧ (if P.multiArity
             then verifyBatchMultiArityBoundedOf P.bounds.shards .v6Batch G (v6BatchInit key) sys b
             else verifyBatchBoundedOf P.bounds.shards .v6Batch G (v6BatchInit key) sys b) = true
-        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs := by
+        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true := by
   unfold Profile.verifyBytesOf at h
   cases hzk : P.zk
   · simp only [hzk, Bool.false_eq_true, ↓reduceIte] at h
@@ -497,11 +499,11 @@ theorem _root_.CertiFri.Stark.Profile.verifyBytesOf_accepts {P : Profile}
             | some b =>
               simp only [hc, hms, hb, carriesStatement, Bool.and_eq_true,
                 decide_eq_true_eq] at h
-              obtain ⟨⟨hcov, hv⟩, hcl, hml⟩ := h
+              obtain ⟨⟨⟨hcov, hv⟩, hcl, hml⟩, hadm⟩ := h
               have hcv := Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hcov).1
               have hsh : b.preamble.headers.size ≤ P.bounds.shards := hcv.shards
               refine ⟨key, sys, expected, msgs, b, rfl, hs, hf, rfl, rfl, rfl, hcv,
-                ?_, hcl, hml⟩
+                ?_, hcl, hml, hadm⟩
               cases hm : P.multiArity
               · simp only [hm, Bool.false_eq_true, ↓reduceIte] at hv ⊢
                 simp [verifyBatchBoundedOf, hsh, hv]

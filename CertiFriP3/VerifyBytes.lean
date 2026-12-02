@@ -1,4 +1,5 @@
 import CertiFri.Stark.Admissible
+import CertiFri.Stark.Statement
 import CertiFri.Stark.Verifier
 import CertiFriP3.Wire
 import CertiFriP3.DomainSep
@@ -113,6 +114,26 @@ end CertiFri.P3
 
 namespace CertiFri.Stark
 
+open CertiFri.P3
+
+/-- The statement passes the profile's checks on statements: if the profile asks
+for them (`statementChecks`), every claim and message is on a channel of the
+key with its arity and every message has multiplicity `1` or `-1`
+(`Model.statementOk`). -/
+def Profile.statementAdmitted (P : Profile) (sys : System Goldilocks Digest)
+    (claims : Array (Array Goldilocks)) (messages : Array (BatchMessage Goldilocks)) : Bool :=
+  !P.statementChecks || Model.statementOk sys claims messages
+
+theorem Profile.statementAdmitted_spec {P : Profile} {sys : System Goldilocks Digest}
+    {claims : Array (Array Goldilocks)} {messages : Array (BatchMessage Goldilocks)}
+    (h : P.statementAdmitted sys claims messages = true) (hP : P.statementChecks = true) :
+    Model.statementOk sys claims messages = true := by
+  simpa [Profile.statementAdmitted, hP] using h
+
+end CertiFri.Stark
+
+namespace CertiFri.Stark
+
 open CertiFri.P3 CertiFri.P3.Wire
 
 /-- Whether a profile folds by more than two in some round. -/
@@ -179,6 +200,7 @@ def Profile.verifyBytes (P : Profile) (vkBytes claimsBytes messagesBytes proofBy
             P.preambleOk sys b
               && P.verifyBatch (v6BatchInit key) sys b
               && carriesStatement b expected msgs
+              && P.statementAdmitted sys expected msgs
           | _, _, _ => false
 
 /-- **What acceptance means**, unfolded: the profile is not hiding, the four
@@ -194,7 +216,8 @@ theorem Profile.verifyBytes_eq_true {P : Profile}
         ∧ decodeBatch proofBytes = some b
         ∧ P.preambleOk sys b = true
         ∧ P.verifyBatch (v6BatchInit key) sys b = true
-        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs := by
+        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true := by
   unfold Profile.verifyBytes at h
   cases hzk : P.zk
   · simp only [hzk, Bool.false_eq_true, ↓reduceIte] at h
@@ -220,8 +243,8 @@ theorem Profile.verifyBytes_eq_true {P : Profile}
               | some b =>
                 simp only [hc, hm, hb, carriesStatement, Bool.and_eq_true,
                   decide_eq_true_eq] at h
-                exact ⟨key, sys, expected, msgs, b, rfl, hs, hf, rfl, rfl, rfl, h.1.1,
-                  h.1.2, h.2.1, h.2.2⟩
+                exact ⟨key, sys, expected, msgs, b, rfl, hs, hf, rfl, rfl, rfl, h.1.1.1,
+                  h.1.1.2, h.1.2.1, h.1.2.2, h.2⟩
         · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
           exact absurd h Bool.false_ne_true
   · simp only [hzk, ↓reduceIte] at h
@@ -326,6 +349,7 @@ def Profile.verifyBytesPinned (P : Profile)
             P.pinnedPreambleChecks sys pb.batch
               && P.verifyBatchPinned (v6BatchInit key) sys pb
               && carriesStatement pb.batch expected msgs
+              && P.statementAdmitted sys expected msgs
           | _, _, _ => false
 
 /-- **The byte-level verifier a profile selects**: `Profile.verifyBytesPinned`
@@ -351,7 +375,8 @@ theorem Profile.verifyBytesPinned_eq_true {P : Profile}
         ∧ decodeBatchPinned proofBytes = some pb
         ∧ P.pinnedPreambleChecks sys pb.batch = true
         ∧ P.verifyBatchPinned (v6BatchInit key) sys pb = true
-        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs := by
+        ∧ batchClaims pb.batch = expected ∧ pb.batch.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true := by
   unfold Profile.verifyBytesPinned at h
   cases hzk : P.zk <;> cases hp : P.stage1Pinning <;>
     simp only [hzk, hp, Bool.or_false, Bool.or_true, Bool.not_false, Bool.not_true,
@@ -383,8 +408,8 @@ theorem Profile.verifyBytesPinned_eq_true {P : Profile}
             | some pb =>
               simp only [hc, hm, hb, carriesStatement, Bool.and_eq_true,
                 decide_eq_true_eq] at h
-              exact ⟨key, sys, expected, msgs, pb, rfl, hflag, hs, hf, rfl, rfl, rfl, h.1.1,
-                h.1.2, h.2.1, h.2.2⟩
+              exact ⟨key, sys, expected, msgs, pb, rfl, hflag, hs, hf, rfl, rfl, rfl, h.1.1.1,
+                h.1.1.2, h.1.2.1, h.1.2.2, h.2⟩
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true
 

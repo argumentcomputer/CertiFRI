@@ -1131,6 +1131,26 @@ queries, bound `(Qs + shardQ) · εmax + 3 (Q + shardQ + fixedRootQueries)² /
   corresponding soundness instances (all `Bool` checks), the `_field_` forms
   without `oneShardBalanceKeyOk`.
 
+**Byte level (binary).** `P3/VerifyBytesUnpinnedExtract.lean` defines
+`extractBytesU k₀ sys θ l d proofBytes`: the same selection under the
+committed rows of the Merkle entries of the final byte-level log
+(`merkleLogOf`), at the out-of-domain point the log-strict challenger samples
+(`byteZeta`, a function of the log and the proof). With the hypotheses of
+`verifyBytes_oneShard_soundness_v6_569_keyed_field` (no key check),
+`verifyBytes_oneShard_knowledge_v6_569_keyed_field` bounds Pr[`verifyBytesOf`
+accepts ∧ the extraction is not a `FieldWitness` of the decoded preamble at
+the bounds of one shard, or its stage-1 tuple is not the only member of the
+stage-1 ball under the byte-level log with its values at `byteZeta`] by the
+keyed soundness bound with per-round error `(3/4)/2^128 + 2^-150`;
+`verifyBytes_oneShard_knowledge_v6_569_keyed{,_unique}` are the integer
+forms. The proof follows the pinned lift: the log-carrying hybrid; the walk
+gives `byteZeta = zetaOfBatchTensor` (`byteZeta_eq_zetaOfBatchTensor`); the
+stage-1, stage-2, quotient and fixed commitments of an accepted batch are
+hash outputs (`commitOutputs_of_verifyBatchTensor`), so the committed rows of
+the two logs agree under them; and in a good field-level log every member of
+the ball that opens to the proof is a witness (`knowledge_tensorFixed_all_sq`,
+`GoodValidU`).
+
 **Not provided.** Efficiency, as for the pinned extractor. Multi-shard
 unpinned batches have no extractor: their soundness (`unpinned multi-shard
 Johnson soundness`) gives per-shard balls but no lookup balance across shards

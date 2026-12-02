@@ -159,9 +159,9 @@ counterparts of `Exec/Stark/JohnsonShardLink.lean` and
 for a first domain of at most `2^31` points: at `2^32` its `α` condition needs
 at most 18 tensor challenges, and the verifier allows 32. A hiding trace of
 `2^k` rows is committed at height `k + 1 + lb`, so the hiding system of a key
-(`ZkKey.toSystem`) has `maxLogDegree = 32 − 2 − lb` (26 at `lb = 4`), one
-below Rust's `max_log_degree = 32 − 1 − lb`, and `shapeOkZk` rejects traces of
-`2^27` rows that Rust accepts (completeness only).
+(`ZkKey.toSystem`) has `maxLogDegree = 32 − 2 − lb` (26 at `lb = 4`), the
+`max_log_degree` of multi-stark's hiding configuration, and `shapeOkZk`
+rejects every taller trace.
 `ZkKey.maxLogDegree_add_five_le_of_toSystem` discharges the height hypothesis
 for every hiding key.
 
@@ -252,11 +252,11 @@ non-hiding unpinned statement.
    `log₂ preprocessedHeight + 1`), the check at `ζ` (signs and indices of
    the masks, first-row injection normalised by `(2^k)⁻¹`), the transcript
    (nothing hiding-specific is absorbed; salts are not observed) and the
-   salted leaves identical. Three differences remain, none of which lets
+   salted leaves identical. Three differences were found, none of which lets
    Lean accept what Rust rejects in a way that matters:
-   - Rust's hiding `max_log_degree` is `32 − 1 − lb`; the key builder sets
-     `twoAdicity − lb`. A proof at `k = 32 − lb` is rejected by Lean later
-     (`tensorCapOk`, the FRI height bound), so acceptance agrees.
+   - Rust's hiding `max_log_degree` was `32 − 1 − lb`, one above the Lean
+     hiding system's `32 − 2 − lb`; both are now `32 − 2 − lb` (see the
+     height cap below).
    - Rust rejects `preprocessed_opened = Some([])` for a system without
      fixed traces; a decoder reading it as `#[]` accepts a second encoding
      of the same proof (malleability, not soundness).
@@ -268,26 +268,37 @@ non-hiding unpinned statement.
    `ζ` and at the query rows, the batched FRI polynomial resampled from its
    residue; the floor `log N ≥ 9` suffices. One active circuit (one height).
 
-## The height cap and what Rust should do
+## The height cap in Rust and in Ix
 
-Rust's hiding configuration allows traces of `2^(32 − 1 − lb)` rows
-(`GoldilocksV6ZkConfig::max_log_degree`, 27 at `lb = 4`), and Ix's prover
-(`check_shape_for` in `crates/aiur/src/trace/stark.rs`, with the extra blowup
-bit of the hiding scheme) accepts the same: `log + 1 + lb ≤ 32`. Nothing else
-in the hiding single-proof path caps a circuit's height (the only other bound
-is the weighted row budget `2^39`), so a hiding proof with a circuit of
-`2^27` rows can be produced by an execution that large. The Lean hiding
-system accepts at most `2^26` rows at `lb = 4`, because the joint
-opening-protocol bound at `θ = 37/128` holds for a first domain of at most
-`2^31` points and fails at `2^32` (its `α` condition would need at most 18
-tensor challenges; the verifier allows 32).
+The Lean hiding system accepts at most `2^(32 − 2 − lb)` rows per circuit
+(`2^26` at `lb = 4`), because the joint opening-protocol bound at
+`θ = 37/128` holds for a first domain of at most `2^31` points and fails at
+`2^32` (its `α` condition would need at most 18 tensor challenges; the
+verifier allows 32).
 
-Recommendation: lower the Rust bound to match, `max_log_degree = 32 − 2 − lb`
-in `GoldilocksV6ZkConfig::with_options` and `log + 2 + lb ≤ 32` in Ix's
-`check_shape_for` for the hiding backend, so that both verifiers accept the
-same proofs and every accepted proof is inside the theorem. The cost is a
-maximum of `2^26` rows per circuit in one hiding proof at `lb = 4`. Not
-changed here.
+multi-stark now applies the same cap: `GoldilocksV6ZkConfig::with_options`
+sets `max_log_degree = v6_zk_max_log_degree(lb) = 31 − 1 − lb`
+(`V6_ZK_MAX_LOG_LDE_HEIGHT = 31`), so the prover refuses and the verifier
+rejects a hiding trace taller than `2^26` rows at `lb = 4`, and the two
+verifiers accept the same proofs; every accepted proof is inside the theorem
+(`hiding_height_cap` in `multi-stark/tests/v6_zk_byte_fixtures.rs` pins the
+cap; the checked-in fixtures still verify). The cost is a maximum of `2^26`
+rows per circuit in one hiding proof at `lb = 4`.
+
+Still to change downstream: Ix's prover (`check_shape_for` in
+`crates/aiur/src/trace/stark.rs`, and the `max_log_deg` of
+`crates/aiur/src/trace/stark/zk.rs`) accepts `log + 1 + lb ≤ 32` for the
+hiding backend, one row-doubling more than multi-stark now proves or
+verifies; it should require `log + 2 + lb ≤ 32`, so that an execution of
+`2^27` rows fails at shape checking instead of in multi-stark's prover.
+Nothing else in the hiding single-proof path caps a circuit's height (the
+only other bound is the weighted row budget `2^39`).
+
+The 8-ary presets `compact400KBBalanced` and `compact400KBFast` have joint
+opening bounds up to a first domain of `2^32` points, so the cap is a bit
+lower than they need (`P3/GoldilocksExt3ZkPresets.lean` takes
+`maxLogDegree + 5 ≤ 32`); one cap for every hiding key keeps the system of a
+key independent of the profile.
 
 ## For the zero-knowledge argument: salts and the transcript
 

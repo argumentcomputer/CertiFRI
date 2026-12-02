@@ -693,3 +693,17 @@ fn hiding_key_parameters() {
     let at = |i: usize| u16::from_le_bytes([bytes[params + 2 * i], bytes[params + 2 * i + 1]]);
     assert_eq!(at(8), 9);
 }
+
+/// The largest log trace height of a hiding configuration is that of the Lean
+/// hiding system (`ZkKey.toSystem`): `32 - 2 - log_blowup`, so the first
+/// evaluation domain of a hiding proof has at most `2^31` points.
+#[test]
+fn hiding_height_cap() {
+    assert_eq!(config(BINARY).max_log_degree(), 28);
+    assert_eq!(config(OCTAL).max_log_degree(), 28);
+    assert_eq!(config(ULTRA_COMPACT_ZK).max_log_degree(), 26);
+    for log_blowup in 1..=4 {
+        let cap = multi_stark::types::v6_zk_max_log_degree(log_blowup).unwrap();
+        assert_eq!(cap + 1 + log_blowup, 31);
+    }
+}

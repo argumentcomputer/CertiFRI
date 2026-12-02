@@ -182,7 +182,10 @@ The statement is that of `verifyBytesPinned_soundness_v6_569_keyed_checked` at
 key `k` in place of `keyWith k₀ d` and no key generation (`fixedRootQueries = 0`). By the trailer
 check, a key that passes `Key.check` and describes a pinned system either has a commitment of one
 root and a circuit with a fixed trace, and is `keyWith k₀ d` for `k₀ = k`, or has no commitment
-and no preprocessed index, and is covered here. -/
+and no preprocessed index, and is covered here.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)

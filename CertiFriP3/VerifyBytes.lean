@@ -149,13 +149,28 @@ def Profile.verifyBatch (P : Profile) (init : ChallengerState) (sys : System Gol
   else
     verifyBatchTensor v6InputMmcs v6FriMmcs challenger3V6Batch init sys b
 
-/-- The profile's checks on the preamble of a batch: it is within the size
-bounds (`Admissible.batchCoveredOk`) and, if the profile rejects inactive fixed
-traces, every shard activates every circuit with a fixed trace
-(`Admissible.fixedActiveOk`). -/
+/-- The grinding witnesses of a batch are canonical for the profile: with no
+commit grinding every commit witness of every shard proof is `0`, and with no
+query grinding so is every query witness. At zero bits a witness is neither
+absorbed nor checked (`Challenger.checkWitness`), so without this check every
+value of it would give another encoding of the same proof; `0` is what the
+prover's grinding returns, and what multi-stark's verifier requires
+(`pow_witnesses_admissible`). -/
+def Profile.powWitnessesCanonical (P : Profile) (b : Batch) : Bool :=
+  b.proofs.all fun p =>
+    (P.fri.commitPowBits != 0 || p.openingProof.commitPowWitnesses.all (· == 0))
+      && (P.fri.queryPowBits != 0 || p.openingProof.queryPowWitness == 0)
+
+/-- The profile's checks on a batch before the STARK verifier runs, none of
+which reads the transcript: the batch is within the size bounds
+(`Admissible.batchCoveredOk`); if the profile rejects inactive fixed traces,
+every shard activates every circuit with a fixed trace
+(`Admissible.fixedActiveOk`); and the grinding witnesses are canonical
+(`Profile.powWitnessesCanonical`). -/
 def Profile.preambleChecks (P : Profile) (sys : System Goldilocks Digest) (b : Batch) : Bool :=
   Admissible.batchCoveredOk P.bounds b &&
-    (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+    ((!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+      && P.powWitnessesCanonical b)
 
 /-- The batch passes the profile's checks on its preamble for the verifier
 without stage-1 pinning: `Profile.preambleChecks`, and the profile does not ask
@@ -179,7 +194,8 @@ key `vkBytes`. In order:
    (`decodeClaims`, `decodeMessages`, `decodeBatch`);
 4. the preamble passes the profile's checks (`Profile.preambleOk`): the batch
    is within the profile's bounds and, if the profile asks for it, leaves no
-   circuit with a fixed trace inactive, and the profile does not ask for
+   circuit with a fixed trace inactive, its grinding witnesses are canonical
+   (`Profile.powWitnessesCanonical`), and the profile does not ask for
    stage-1 pinning;
 5. the STARK verifier accepts the batch (`Profile.verifyBatch`), from the
    `v6` initial state of the key (`v6BatchInit`);
@@ -262,9 +278,41 @@ theorem Profile.preambleOk_spec {P : Profile} {sys : System Goldilocks Digest} {
   simp only [Profile.preambleOk, Profile.preambleChecks, Bool.and_eq_true, Bool.or_eq_true,
     Bool.not_eq_true'] at h
   refine ⟨h.1.1, fun hr => ?_⟩
-  rcases h.1.2 with h' | h'
+  rcases h.1.2.1 with h' | h'
   · rw [hr] at h'; exact absurd h' (by decide)
   · exact h'
+
+/-- The three parts of `Profile.preambleChecks`: the size bounds, the fixed traces' activity if
+the profile asks for it, and canonical grinding witnesses. -/
+theorem Profile.preambleChecks_spec {P : Profile} {sys : System Goldilocks Digest} {b : Batch}
+    (h : P.preambleChecks sys b = true) :
+    Admissible.batchCoveredOk P.bounds b = true ∧
+      (P.rejectInactivePreprocessed = true → Admissible.fixedActiveOk sys b.preamble = true) ∧
+      P.powWitnessesCanonical b = true := by
+  simp only [Profile.preambleChecks, Bool.and_eq_true, Bool.or_eq_true,
+    Bool.not_eq_true'] at h
+  refine ⟨h.1, fun hr => ?_, h.2.2⟩
+  rcases h.2.1 with h' | h'
+  · rw [hr] at h'; exact absurd h' (by decide)
+  · exact h'
+
+/-- What `Profile.powWitnessesCanonical` says: in every shard proof, with no commit grinding
+every commit witness is `0`, and with no query grinding the query witness is `0`. -/
+theorem Profile.powWitnessesCanonical_spec {P : Profile} {b : Batch}
+    (h : P.powWitnessesCanonical b = true) :
+    ∀ p ∈ b.proofs,
+      (P.fri.commitPowBits = 0 → ∀ w ∈ p.openingProof.commitPowWitnesses, w = 0) ∧
+      (P.fri.queryPowBits = 0 → p.openingProof.queryPowWitness = 0) := by
+  intro p hp
+  have hp' := Array.all_eq_true'.mp h p hp
+  simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hp'
+  refine ⟨fun h0 w hw => ?_, fun h0 => ?_⟩
+  · rcases hp'.1 with h' | h'
+    · exact absurd h0 h'
+    · exact (beq_iff_eq.mp (Array.all_eq_true'.mp h' w hw))
+  · rcases hp'.2 with h' | h'
+    · exact absurd h0 h'
+    · exact h'
 
 /-- **The height cap of a profile without stage-1 pinning**: the largest log
 trace height of the system of every key `Profile.verifyBytes P` accepts,

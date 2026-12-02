@@ -73,7 +73,10 @@ output, against an oracle agreeing with the final log, while the decoded preambl
 satisfy `BatchStatementHoldsField` for the empty fixed traces, is at most
 `(5 (Q + N) + S · shardQ) / 2 ^ 128 + 3 (c (Q + N) + S · shardQ) ^ 2 / 2 ^ 257
 + ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`,
-`N = pinnedBatchQueries q S`, `c = S + 11`. -/
+`N = pinnedBatchQueries q S`, `c = S + 11`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_field {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)
@@ -126,7 +129,14 @@ theorem verifyBytesPinned_soundness_v6_569_noFixed_field {P : Profile} {k : Key}
 every constraint enforced on every row and lookup balance in the field**, for a key whose
 constraints pass `Admissible.constraintsPlainOk`: the event is that an accepted batch fails
 `BatchStatementHoldsFieldPlain` for the empty fixed traces, whose zeros vanish on every row of
-the main columns, for no particular lookup challenges. -/
+the main columns, for no particular lookup challenges.
+
+The bound, with `N = pinnedBatchQueries q S`, `SQ = S · shardQueriesPinnedSponge` and
+`c = S + 11`: `(5 (Q + N) + SQ) / 2 ^ 128 + 3 (c (Q + N) + SQ) ^ 2 / 2 ^ 257
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_field {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)

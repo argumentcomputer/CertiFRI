@@ -49,6 +49,37 @@ pub type AcceleratedLookupTraces<SC> = (
 pub type AcceleratedLookupCommitment<SC> =
     (Com<SC>, PcsData<SC>, Vec<<SC as ProofConfig>::Challenge>);
 
+/// One streaming stage-1 trace evaluation item: `(domain, trace_source, retain_1x_for_lookups)`.
+pub type MainTraceEvaluation<SC> = (Domain<SC>, crate::witness::TraceSource<Val<SC>>, bool);
+
+/// Result of attempting to commit stage-1 traces while reusing a retained
+/// Merkle tree: either the commitment and prover data, or the untouched
+/// evaluations returned for fallback commitment.
+pub type MainCommitResult<SC> = Result<(Com<SC>, PcsData<SC>), Vec<MainTraceEvaluation<SC>>>;
+
+/// Opaque backend-owned compact representation of a shard's stage-1 Merkle
+/// tree (e.g. truncated upper layers in host RAM) retained across a batch
+/// barrier under [`crate::batch::Retention::Regenerate`] so round two can
+/// rebuild stage-1 LDEs without re-hashing the Merkle tree.
+pub struct RetainedStage1Tree(
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))] Box<dyn core::any::Any + Send>,
+);
+
+impl RetainedStage1Tree {
+    #[cfg(feature = "cuda")]
+    pub(crate) fn new<T: 'static + Send>(value: T) -> Self {
+        Self(Box::new(value))
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn downcast<T: 'static>(self) -> Result<T, Self> {
+        match self.0.downcast::<T>() {
+            Ok(boxed) => Ok(*boxed),
+            Err(raw) => Err(Self(raw)),
+        }
+    }
+}
+
 /// Reference to the committed cross-circuit LogUp accumulator boundary mask
 /// matrix `U` (matrix `#num_active` inside `stage_2_trace`) for multi-circuit
 /// `v6-zk` proofs (`num_active > 1`).
@@ -380,6 +411,33 @@ pub trait ProofConfig {
         } else {
             Some(self.commit_main(evals))
         }
+    }
+
+    /// Extracts a compact representation of `data`'s stage-1 Merkle tree to
+    /// retain across a multi-shard batch barrier under
+    /// [`crate::batch::Retention::Regenerate`]. Returns `None` by default.
+    fn extract_stage_1_tree(&self, _data: &PcsData<Self>) -> Option<RetainedStage1Tree>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Commits stage-1 traces in round two while reusing `retained_tree` from
+    /// round one to skip full Merkle hashing after a fast consistency check.
+    ///
+    /// Implementations that do not support tree reuse (or whose pre-checks
+    /// disagree with `retained_tree`) return `Err(evaluations)` so the prover
+    /// falls back cleanly to [`Self::commit_main_streaming`].
+    fn commit_main_with_retained_tree(
+        &self,
+        evaluations: Vec<MainTraceEvaluation<Self>>,
+        _retained_tree: RetainedStage1Tree,
+    ) -> MainCommitResult<Self>
+    where
+        Self: Sized,
+    {
+        Err(evaluations)
     }
 
     /// Normalize any backend-dependent field representatives before proof

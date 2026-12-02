@@ -87,7 +87,8 @@ theorem preprocessedRound_inverts : Inverts preprocessedRound encPreprocessedRou
     rfl
   · simp only [encPreprocessedRound, he, Bool.false_eq_true, ↓reduceIte, List.append_assoc]
     rw [bind_apply, option_some_enc openedRound_inverts h]
-    simp only [he, Bool.false_eq_true, ↓reduceIte]
+    have hs : r.size ≠ 0 := fun h0 => he (Array.isEmpty_iff_size_eq_zero.mpr h0)
+    simp only [hs, ↓reduceIte]
     rfl
 
 /-! ## Salts and hiding multi-proofs -/

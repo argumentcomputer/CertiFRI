@@ -69,7 +69,14 @@ the decoded batch is bad for every ideal log and oracle. With `N = pinnedBatchQu
 (`2304 + S · (50721 + 6985 q)`), `M = (S + 11) · (Q + N)` and
 `M' = M + S · shardQueriesPinnedSponge`, its probability is at most
 `(5 (Q + N) + S · shardQueriesPinnedSponge) / 2 ^ 128 + 3 M' ^ 2 / 2 ^ 257
-+ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + M (M + 1) / 2 ^ 257`, for every `Q`. -/
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + M (M + 1) / 2 ^ 257`, for every `Q`.
+
+The key condition: the key bytes `vkBytes` are fixed before the experiment and given to the
+adversary as they are. For a key that commits to fixed traces the event says nothing about which
+traces: a root fixed in advance is the answer of no oracle query except with negligible
+probability, so the rows the verifier reads under it are tied to no fixed trace. The keyed
+theorems (`verifyBytesPinned_soundness_v6_569_keyed`) generate the key from its fixed traces
+inside the experiment instead. -/
 theorem verifyBytesPinned_soundness_v6_569_sq {P : Profile} {vkBytes : ByteArray}
     {key : Key} {sys : System Goldilocks Digest} (hk : decodeKey vkBytes = some key)
     (hs : key.toPinnedSystem = some sys) (hma : P.multiArity = false)

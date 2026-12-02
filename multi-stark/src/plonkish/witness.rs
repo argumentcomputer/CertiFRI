@@ -5,7 +5,7 @@ use std::{fmt, sync::OnceLock};
 use crate::traits::Field;
 
 use super::builder::Recipe;
-use super::hash::Prepared;
+use super::hash::PreparedHash;
 use super::{Circuit, CircuitId, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub struct Assignment<F> {
     owner: u64,
     values: Vec<F>,
     publics: Vec<F>,
-    hash_preparation: OnceLock<Result<Prepared, WitnessError>>,
+    hash_preparation: OnceLock<Result<PreparedHash, WitnessError>>,
 }
 
 impl<F: Field> Assignment<F> {
@@ -56,7 +56,7 @@ impl<F: Field> Assignment<F> {
         Ok(&self.values)
     }
 
-    pub(super) fn prepared_hash(&self, circuit: &Circuit<F>) -> Result<&Prepared, WitnessError> {
+    pub(super) fn prepared_hash(&self, circuit: &Circuit<F>) -> Result<&PreparedHash, WitnessError> {
         if self.owner != circuit.owner {
             return Err(WitnessError::ForeignAssignment);
         }

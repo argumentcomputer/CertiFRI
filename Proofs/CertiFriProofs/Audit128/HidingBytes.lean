@@ -18,6 +18,7 @@ import CertiFriProofs.P3.VerifyBytesZkPresets
 import CertiFriProofs.P3.VerifyBytesZkChecked
 import CertiFriProofs.P3.VerifyBytesZkBase
 import CertiFriProofs.P3.VerifyBytesZkKeyedBase
+import CertiFriProofs.P3.VerifyBytesZkPlainBase
 
 /-!
 # Axiom audit of hiding (`v6-zk`) soundness
@@ -710,5 +711,91 @@ namespace CertiFri.Audit128
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_int_base_sq
+
+/-! ## Plain zeros and base-field tables of one hiding shard -/
+
+/-- info: 'CertiFri.Exec.Stark.exists_tableZk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.exists_tableZk
+
+/-- info: 'CertiFri.Exec.Stark.exists_stageOneTablesZk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.exists_stageOneTablesZk
+
+/-- info: 'CertiFri.Exec.Stark.exists_stageOneTablesFixedZk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.exists_stageOneTablesFixedZk
+
+/-- info: 'CertiFri.Exec.Stark.OneShardStatementHoldsFieldLiftBaseZk.plainBase' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.OneShardStatementHoldsFieldLiftBaseZk.plainBase
+
+/-- info: 'CertiFri.Exec.Stark.OneShardStatementHoldsIntBaseZk.plainBase' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.OneShardStatementHoldsIntBaseZk.plainBase
+
+/-- info: 'CertiFri.Exec.Stark.OneShardStatementHoldsFieldLiftFixedBaseZk.plainBase' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.OneShardStatementHoldsFieldLiftFixedBaseZk.plainBase
+
+/-- info: 'CertiFri.Exec.Stark.OneShardStatementHoldsIntFixedBaseZk.plainBase' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.OneShardStatementHoldsIntFixedBaseZk.plainBase
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_field_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_field_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_int_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_int_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_plain_field_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_plain_field_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_plain_int_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_plain_int_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_int_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_int_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_int_base_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_int_base_sq
 
 end CertiFri.Audit128

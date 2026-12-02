@@ -169,17 +169,6 @@ multi-stark writes a proof for a key without fixed traces. -/
 def encPreprocessedRound (r : Array (Array (Array GoldilocksExt3))) : List UInt8 :=
   if r.isEmpty then encU8 0 else encU8 1 ++ encOpenedRound r
 
-/-- The opened values of the fixed traces: `None` is no opened matrices, and
-`Some` must carry at least one matrix. multi-stark's verifier rejects
-`Some([])` (`verify_shape`: an opening of fixed traces exactly when the key has
-some), so reading it as no matrices would accept bytes multi-stark rejects;
-whether the number of matrices is that of the key is `shapeOkZk`'s check. -/
-def preprocessedRound : Decoder (Array (Array (Array GoldilocksExt3))) := do
-  let r ← option openedRound
-  match r with
-  | none => pure #[]
-  | some r => if r.isEmpty then fail else pure r
-
 /-- One shard proof (`Proof`): as `Wire.shardProof`, except that the opened
 values of the fixed traces are read by `preprocessedRound`. -/
 def shardProofWith (proof : Decoder P) :

@@ -115,6 +115,7 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
   and the headline statement generates the key from its fixed trace inside the
   experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
+  "The keyed pinned statement"). The verifier without stage-1 pinning
   "The keyed pinned statement"). The same statement holds for the pinned
   verifier with variable-arity folding at the two `EP1` presets
   (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
@@ -134,6 +135,20 @@ The rest of this section can be proved.
   (`VerifyBytesUnpinnedKeyed.verifyBytes_oneShard_soundness_v6_569_keyed`);
   design document, "The unpinned byte-level statements". The simulator is
   `BatchTranscriptSimulation`, for the batch check with its size bounds;
+  `TranscriptSimulation` as stated (`verifyBatchBoundedOf`, no size bounds)
+  is not proved: without bounds on lengths the first message is not
+  determined by its bytes. Missing: the multi-arity verifier (a `FriTail` for
+  variable-arity folding and its walk; the grammar, the family grammar and
+  the faithful computation `fqc_verifyBatchTensorMultiArity` are in place).
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. Missing: `TranscriptSimulation` and
+  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
+  walks; the simulator, coupling and faithful computation are generic.
   `TranscriptSimulation` and `TranscriptSimulationMultiArity` as stated
   (`verifyBatchBoundedOf`, no size bounds) are not proved: without bounds on
   lengths the first message is not determined by its bytes. Without stage-1
@@ -145,7 +160,14 @@ The rest of this section can be proved.
   `P3/VerifyBytesUnpinnedMultiField.lean`, `P3/UnpinnedMultiFast.lean`); any
   number of shards, constraints only (`verifyBytes_soundness_ep1*_sq`,
   `P3/VerifyBytesUnpinnedMultiSound.lean`); design document, "The unpinned
-  byte-level statements with variable arity".
+  byte-level statements with variable arity". The tight bound (collision
+  terms at the transcript load `W` in place of `c · M₀`) covers the unpinned
+  one-shard soundness and knowledge theorems (binary and the three `EP1`
+  presets), pinned variable-arity soundness, and pinned binary, variable-arity
+  and no-fixed knowledge (`_tight`, `P3/*Tight.lean`; design document, "The
+  tight bound for the other byte-level theorems"). Not covered: the
+  any-shard unpinned `_sq` theorems (binary and variable arity), and the integer
+  noFixed unpinned forms with variable arity (which have no earlier theorem).
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's
@@ -248,8 +270,8 @@ The rest of this section can be proved.
   model (`P3/FixedKeygenEq.lean`), and the root it computes from multi-stark's
   dump of the `pinned_three_shard` fixed traces is the commitment of that
   fixture's key (`CertiFriTest/Stark/FixedKeygen.lean`,
-  `multi-stark/tests/fixed_trace_fixture.rs`). The evaluation is quadratic per
-  entry; a fast LDE with a proof is not done.
+  `multi-stark/tests/fixed_trace_fixture.rs`). The extension is a radix-2 coset
+  transform, proved equal to the model (`P3/FixedKeygenFast.lean`).
 - [x] **Keys without fixed traces.** Covered by
   `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
   keyed theorem at the empty fixed traces (and `_noFixed_plain`); every pinned
@@ -267,19 +289,87 @@ The rest of this section can be proved.
   more than an honest column of a trace of `2 ^ k` rows.
 - [ ] **No efficient extractor.** The traces of the conclusion are decoded
   from the oracle's log by a mathematical definition, not by an algorithm
-  with a stated running time.
+  with a stated running time. For the pinned verifier with a generated key
+  there is now a straight-line extractor with knowledge soundness at the
+  soundness bound (`Exec/Stark/ExtractPinned.lean`,
+  `P3/GoldilocksExt3PinnedExtract.lean`; see "Straight-line extraction" in
+  `docs/verified-128-bit-stark-design.md`), at the field and byte level, for
+  binary folding at `v6` and for variable arity at the two `EP1` presets
+  (`P3/GoldilocksExt3PinnedExtractMulti.lean`,
+  `P3/VerifyBytesPinnedExtractMulti.lean`; with lookup balance in the field
+  and without `balanceKeyOk`/`statementOk`: `Exec/Stark/ExtractPinnedField.lean`,
+  `P3/VerifyBytesPinnedExtractMultiField.lean`, binary
+  `P3/VerifyBytesPinnedExtractBinField.lean`; keys without fixed traces:
+  `P3/VerifyBytesPinnedExtractNoFixed.lean`), but it is still a choice
+  `docs/verified-128-bit-stark-design.md`), and likewise for the unpinned
+  one-shard verifier, binary and variable arity, selecting the member of the
+  shard ball that opens to the proof at the out-of-domain point
+  (`Exec/Stark/ExtractOneShard.lean`, `Exec/Stark/ExtractOneShardMulti.lean`,
+  "The unpinned one-shard verifier"). Multi-shard unpinned batches have no
+  extractor (no cross-shard lookup balance to extract). Both are still a choice
+  function: list decoding, the committed rows and the challenges are
+  classical choices. Missing: a Guruswami–Sudan list decoder in the model,
+  committed words reconstructed from the Merkle entries of the log, the
+  challenges by replaying the verifier against the log, and the proof that
+  this algorithm returns the defined family.
+- [ ] **Unpinned one-shard extraction: unbuilt pieces.** Written during the
+  build pause and not yet compiled: the variable-arity byte-level knowledge
+  theorems (`P3/VerifyBytesUnpinnedExtractMulti.lean`), the plain form
+  (`Exec/Stark/ExtractOneShardPlain.lean`), the base-field tables
+  (`Exec/Stark/ExtractOneShardBase.lean`, needs `verified128/auditbase`
+  merged) and their axiom pins (`Audit128/ExtractOneShard128.lean`).
 
 ## 4. Completeness
 
-- [ ] **Completeness of the STARK verifier is not proved.** That honest proofs
-  are accepted is tested on proofs made by multi-stark. A theorem needs a
-  model of the honest prover (traces, their low-degree extensions, the lookup
-  traces, the quotient, the openings), as `Exec.completeness` has for the
-  opening proof. This is the theorem that would have caught the selector
-  values in lookups (section 6): an honest proof that the verifier rejects.
-- [ ] **Completeness of the opening proof** assumes that the search for a
-  proof-of-work witness succeeded, and is stated for one Merkle path per
-  query, not for pruned proofs.
+- [x] **Completeness of the pinned STARK verifier, to the byte level.**
+  `verifyBytesPinnedOf_complete` and `verifyBytesPinned_complete`
+  (`P3/VerifyBytesPinnedComplete.lean`): the encoded proof of the honest prover
+  (`Exec/Stark/HonestProver.lean`, a mathematical function) is accepted, for a
+  key generated from fixed traces and a witness whose zeros hold on every row
+  and whose messages balance; failure events are a vanishing lookup denominator
+  and bad `z₀`/`ζ` points (`Exec/Stark/CompletenessProb.lean`, density bound over
+  ideal challenges). See the design note, section "Completeness".
+- [x] **Completeness of the unpinned verifier** (`P3/VerifyBytesComplete.lean`) and of
+  variable-arity profiles (Endpoint 1, `compact400KBBalanced`).
+- [x] **Completeness of the opening proof** for tensor batching, binary and
+  variable-arity folding (`Exec/HonestTensor.lean`) and Plonky3's pruned Merkle
+  proofs (`P3/PrunedComplete.lean`), conditional on the proof-of-work search
+  succeeding (or no proof of work).
+- [x] **Keys whose quotient does not fit.** `Key.check` and multi-stark's
+  `System::new` now require `Graph.quotientFits` / `quotient_fits`.
+- [ ] **Ix `stark-key`** must add the same check to its decoder to stay equal
+  to `Key.check`.
+  The exact change is in the design note, "Downstream: the `stark-key` decoder".
+- [x] **Proof-of-work as a search** (`P3/PowSearch.lean`, unbuilt): `grindList`
+  returns a passing witness whenever a candidate passes; against the oracle no
+  candidate among `W` fresh distinct queries passes with probability at most
+  `(1 - 2^-b)^W`. Threaded into the honest run in `P3/CompleteEndPow.lean`.
+- [ ] **Upstream report to Plonky3**: `degree_multiple` gives `IsTransition`
+  degree zero and `get_max_constraint_degree_extension` sizes the quotient from
+  it; a constraint `IsTransition² · x · y` has no accepted honest proof. Text
+  ready in the design note, "Upstream report: the transition selector's degree".
+- [x] **The honest run over the oracle** (`P3/OracleSplit.lean`,
+  `P3/HonestRunC.lean`, `P3/HonestRunBound.lean`, unbuilt): the oracle splits into
+  its transcript and Merkle parts (`mix GM GT`); for every `GM` the challenge part
+  of the honest run is an oracle computation over `GT` that computes
+  `ChallengesGood` (pinned and unpinned); at most `6144 (3 + 2S)` queries;
+  transcript collisions bounded by `Σ_{i<Q} (i+1)/2^256` (`badQFraction`);
+  `verifyBytesPinned_complete_prob`, `verifyBytes_complete_prob`.
+- [x] **The ideal bound of the honest run** (`HonestRunIdealBound`): without a
+  transcript collision, the run returns `false` with probability at most
+  `idealPinned` / `idealUnpinned` (`honestRunC_ideal`, `honestRunUC_ideal`,
+  `P3/HonestRunIdeal.lean`).
+- [x] **Proof-of-work search in the final theorem**: the honest run searches
+  `candsOf W` with `grindList` (`P3/CompleteEndPow.lean`, cost `powCost`), and
+  the final theorems `verifyBytesPinned_complete_final`,
+  `verifyBytes_complete_final` (`P3/CompleteFinal.lean`) have no hypothesis on
+  the honest bytes or the search: every hypothesis is the decoded key, a
+  runnable check, `ZerosHold`/`Balanced`, the key's commitment to `T`, or
+  `1 ≤ W ≤ p`. Profile instances in `P3/CompleteFinalProfiles.lean` (binary
+  pinned `v6`, `EP1` balanced and ultra-compact one shard) and
+  `P3/CompleteFinalFast.lean`; checks guarded on fixtures in
+  `Audit128/CompleteFinalFixtures.lean`; table in the design note, "The final
+  theorems".
 
 ## 5. Fields
 

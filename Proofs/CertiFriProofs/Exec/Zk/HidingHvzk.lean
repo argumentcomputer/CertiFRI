@@ -153,6 +153,12 @@ abbrev Core [DecidableEq F] (C : Circuit F K d) (ch : Chal C WR m) : Type :=
   (Fin C.w → K × K × ({x // x ∈ ptSet ch} → F)) × (Fin d → Fin (C.S - 1) → K × (Fin m → F)) ×
     ((Fin WR → K) × (Fin WR → Fin m → F)) × (Fin (2 * C.N - (finrank F K + m)) → K)
 
+/-- The core sample space is finite. -/
+noncomputable instance instFintypeCore [DecidableEq F] [Fintype F] [Fintype K]
+    (C : Circuit F K d) (ch : Chal C WR m) : Fintype (Core C ch) := by
+  unfold Core
+  infer_instance
+
 /-- A base polynomial of degree `< N` with given values at `ζ`, `g ζ` and the query points. -/
 noncomputable def lift2 [Fintype F] {C : Circuit F K d} (ch : Chal C WR m)
     (v : K × K × (Fin m → F)) : F[X] :=

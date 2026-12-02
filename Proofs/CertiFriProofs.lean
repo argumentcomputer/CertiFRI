@@ -246,7 +246,6 @@ import CertiFriProofs.Audit128.StatementBound
 import CertiFriProofs.Exec.HonestMmcs
 import CertiFriProofs.Exec.HonestTensor
 import CertiFriProofs.P3.PrunedComplete
-import CertiFriProofs.P3.WireRoundTripBatch
 import CertiFriProofs.Theory.Stark.QuotientHonest
 import CertiFriProofs.Theory.Stark.LogupHonest
 import CertiFriProofs.Theory.Stark.CompletenessEvents
@@ -521,6 +520,7 @@ import CertiFriProofs.P3.VerifyBytesCompactSingleTight
 import CertiFriProofs.P3.VerifyBytesCompactSingleBase
 import CertiFriProofs.P3.CompactZkTransfer
 import CertiFriProofs.P3.VerifyCompactZkBytes
+import CertiFriProofs.P3.VerifyCompactZkBytesImported
 import CertiFriProofs.Audit128.CompactCodec
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
 import CertiFriProofs.P3.PinnedWalkMultiChals

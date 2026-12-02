@@ -46,9 +46,8 @@ theorem decodeCompactV6Zk_canonical {sh : CompactShape} {bytes : ByteArray} {p :
 /-- `hidingWireOk` gives the wire conditions of the hiding multi-proof codec. -/
 theorem hidingWireOk_spec {h : HidingPaths} (hw : hidingWireOk h = true) :
     HidingPathsWireOk h := by
-  simp only [hidingWireOk, Bool.and_eq_true, Array.all_eq_true', lenOk,
-    decide_eq_true_eq] at hw
-  exact ⟨⟨hw.1.1, fun g hg => ⟨hw.1.2 g hg, fun _ _ => trivial⟩⟩, ⟨hw.2, fun _ _ => trivial⟩⟩
+  simp only [hidingWireOk, Bool.and_eq_true] at hw
+  exact ⟨vecOk_spec (fun _ => vecOk_spec anyOk_spec) hw.1, prunedPathsWireOk_spec hw.2⟩
 
 /-- `zkSingleWireOk` gives the wire conditions of the hiding single-proof codec. -/
 theorem zkSingleWireOk_spec {p : ZkShardProof} (h : zkSingleWireOk p = true) :

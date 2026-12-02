@@ -194,7 +194,7 @@ theorem batchOpeningWireOk_inputOpeningH (H : MerkleHasher Goldilocks Digest)
     batchOpeningWireOk (inputOpeningH (HonestMmcs.pruned H) params (claimShape claims) w indices b)
       = true := by
   have hnq : params.numQueries < wireCap := lt_of_le_of_lt (Nat.le_mul_of_pos_left _ (by omega)) hq
-  simp only [batchOpeningWireOk, inputOpeningH, Bool.and_eq_true]
+  simp only [batchOpeningWireOk, batchOpeningWireOkWith, inputOpeningH, Bool.and_eq_true]
   refine ⟨vecOk_of ?_ fun r hr => ?_, ?_⟩
   · simp only [Array.size_map, inputIndices, Array.size_ofFn]
     exact hnq
@@ -243,7 +243,7 @@ theorem friProofWireOk_tensorPcsProve (multiArity : Bool)
   unfold tensorPcsProve
   split_ifs with hlog hm
   · simp only [honestProofTensorMulti, honestProofTensorWithSchedule, friProofWireOk,
-      Bool.and_eq_true]
+      friProofWireOkWith, Bool.and_eq_true]
     refine ⟨⟨⟨⟨vecOk_of ?_ fun _ _ => rfl, vecOk_of ?_ fun _ _ => rfl⟩,
       vecOk_of ?_ fun x hx => ?_⟩, vecOk_of ?_ fun x hx => ?_⟩, vecOk_of ?_ fun _ _ => rfl⟩
     · rw [commitRunM, size_commits]
@@ -260,7 +260,7 @@ theorem friProofWireOk_tensorPcsProve (multiArity : Bool)
       have ha : (scheduleOfShape params (claimShape claims)).getD i.val 1 ≤ params.maxLogArity := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem i.isLt, Option.getD_some]
         exact le_maxLogArity_of_mem_scheduleOfShape (List.getElem_mem _)
-      simp only [commitPhaseStepWireOk, roundOpeningM, Bool.and_eq_true]
+      simp only [commitPhaseStepWireOkWith, roundOpeningM, Bool.and_eq_true]
       refine ⟨⟨?_, vecOk_of ?_ fun x hx => ?_⟩, ?_⟩
       · simp only [byteOk, decide_eq_true_eq]
         omega
@@ -280,7 +280,7 @@ theorem friProofWireOk_tensorPcsProve (multiArity : Bool)
         exact (Nat.sub_le _ _).trans hlog
     · rw [finalPolyM, Array.size_ofFn]
       exact hfin
-  · simp only [honestProofTensor, friProofWireOk, Bool.and_eq_true]
+  · simp only [honestProofTensor, friProofWireOk, friProofWireOkWith, Bool.and_eq_true]
     refine ⟨⟨⟨⟨vecOk_of ?_ fun _ _ => rfl, vecOk_of ?_ fun _ _ => rfl⟩,
       vecOk_of ?_ fun x hx => ?_⟩, vecOk_of ?_ fun x hx => ?_⟩, vecOk_of ?_ fun _ _ => rfl⟩
     · rw [commitRunT, size_commits]
@@ -294,7 +294,7 @@ theorem friProofWireOk_tensorPcsProve (multiArity : Bool)
     · refine size_ofFn_lt _ ?_
       exact lt_of_le_of_lt ((Nat.sub_le _ _).trans hlog) twoAdicity_lt_wireCap
     · obtain ⟨i, rfl⟩ := Array.mem_ofFn.mp hx
-      simp only [commitPhaseStepWireOk, roundOpeningT, Bool.and_eq_true]
+      simp only [commitPhaseStepWireOkWith, roundOpeningT, Bool.and_eq_true]
       refine ⟨⟨rfl, vecOk_of ?_ fun x hx => ?_⟩, ?_⟩
       · refine size_ofFn_lt _ ?_
         exact hnq
@@ -307,7 +307,7 @@ theorem friProofWireOk_tensorPcsProve (multiArity : Bool)
         exact (Nat.sub_le _ _).trans ((Nat.sub_le _ _).trans hlog)
     · rw [finalPolyT, Array.size_ofFn]
       exact hfin
-  · simp only [friProofWireOk, Bool.and_eq_true]
+  · simp only [friProofWireOk, friProofWireOkWith, Bool.and_eq_true]
     exact ⟨⟨⟨⟨vecOk_empty _, vecOk_empty _⟩, vecOk_empty _⟩, vecOk_empty _⟩, vecOk_empty _⟩
 
 end Fri

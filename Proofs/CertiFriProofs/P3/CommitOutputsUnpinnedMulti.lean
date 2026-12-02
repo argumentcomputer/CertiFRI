@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.CommitOutputsUnpinned
+import CertiFriProofs.P3.CommitOutputsMulti
 import CertiFri.MultiArity
 
 /-!
@@ -14,36 +15,6 @@ commitment of the system are outputs of the input-matrix hasher.
 namespace CertiFri.P3.CommitOutputs
 
 open CertiFri.Fri CertiFri.Stark
-
-section Fri
-
-variable {F EF D : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
-  [DecidableEq D] {H : MerkleHasher F D}
-
-theorem inputChecks_of_verifyWithTensorMulti {fM : Mmcs EF D} {params : FriParams}
-    {shape : ClaimShape} {arities : List ℕ} {commitments : Array D} {points values : Array EF}
-    {proof : FriProof F EF D (prunedMmcs H).MultiProof fM.MultiProof}
-    {ch : TensorChallenges EF}
-    (h : verifyWithTensorMulti (prunedMmcs H) fM params shape arities commitments points values
-      proof ch = true) :
-    inputChecks (prunedMmcs H) params shape commitments proof.inputOpenings ch.indices = true := by
-  simp only [verifyWithTensorMulti, Bool.and_eq_true] at h
-  exact h.1.1.2
-
-/-- **The commitments of the claims of an accepted variable-arity opening proof are outputs.** -/
-theorem isHashOutput_of_verifyClaimsFromTensorMultiArity [Inhabited D] {σ : Type}
-    {fM : Mmcs EF D} {chal : Challenger σ F EF D} {s : σ} {params : FriParams}
-    {claims : Array (CommitmentOpening EF D)}
-    {proof : FriProof F EF D (prunedMmcs H).MultiProof fM.MultiProof}
-    (h : verifyClaimsFromTensorMultiArity (prunedMmcs H) fM chal s params claims proof = true)
-    (hq : 0 < params.numQueries) {i : ℕ} (hi : i < claims.size) :
-    IsHashOutput H claims[i].commitment := by
-  simp only [verifyClaimsFromTensorMultiArity, verifyFromTensorMultiArity,
-    verifyFromTensorWithSchedule, Bool.and_eq_true] at h
-  exact isHashOutput_of_inputChecks (inputChecks_of_verifyWithTensorMulti h.2.2) hq
-    (b := i) (r := claims[i].commitment) (by simp [claimShape, hi]) (by simp [hi])
-
-end Fri
 
 variable {σ F EF D : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Inhabited D] [DecidableEq D]

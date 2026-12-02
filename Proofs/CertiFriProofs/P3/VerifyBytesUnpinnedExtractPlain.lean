@@ -62,7 +62,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed_plain_field {P : Profile} {k
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -85,7 +85,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed_plain_field {P : Profile} {k
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_v6_569_keyed_field hw hck hks hT hshards1 hma hbl hqn hqpow hcpow hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_v6_569_keyed_field hw hck hks hT hshards1 hma hbl hqn hqpow hcpow hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -102,7 +102,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed_plain_field {P : Profil
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBBalanced)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -125,7 +125,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed_plain_field {P : Profil
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Balanced_keyed_field hw hck hks hT hshards1 hfri hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Balanced_keyed_field hw hck hks hT hshards1 hfri hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -142,7 +142,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_plain_field {P : Profile
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.ultraCompact400KBZk)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -165,7 +165,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_plain_field {P : Profile
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_field hw hck hks hT hshards1 hfri hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_field hw hck hks hT hshards1 hfri hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -182,7 +182,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Fast_keyed_plain_field {P : Profile} {
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBFast)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -205,7 +205,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Fast_keyed_plain_field {P : Profile} {
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Fast_keyed_field hw hck hks hT hshards1 hfri hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Fast_keyed_field hw hck hks hT hshards1 hfri hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -223,7 +223,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_noFixed_plain_field {P : Profile} 
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -243,7 +243,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_noFixed_plain_field {P : Profile} 
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_v6_569_noFixed_field hw hck hks hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_v6_569_noFixed_field hw hck hks hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -270,7 +270,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_plain_field {P : Prof
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -290,7 +290,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_plain_field {P : Prof
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_field hw hck hks hnf hshards1 hfri hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_field hw hck hks hnf hshards1 hfri hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -315,7 +315,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_plain_field {P : Profi
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -335,7 +335,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_plain_field {P : Profi
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_field hw hck hks hnf hshards1 hfri hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_field hw hck hks hnf hshards1 hfri hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -360,7 +360,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Fast_noFixed_plain_field {P : Profile}
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBFast) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -380,7 +380,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Fast_noFixed_plain_field {P : Profile}
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Fast_noFixed_field hw hck hks hnf hshards1 hfri hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_knowledge_ep1Fast_noFixed_field hw hck hks hnf hshards1 hfri hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>

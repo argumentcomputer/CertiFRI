@@ -784,7 +784,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_noFixed_field {P : Profile} {k : K
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -807,7 +807,8 @@ theorem verifyBytes_oneShard_knowledge_v6_569_noFixed_field {P : Profile} {k : K
   verifyBytesUnpinned_knowledge_noFixed_field_of_ideal hw hck hks hma (by omega) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorSys_v6_569_all_sq s₀ sys (emptyTrace sys) P.bounds (by rw [hf]; exact hbl)
-        (by rw [hf]; exact hqn) (by rw [hf]; exact hqpow) hadm hnum hshards1 htwo
+        (by rw [hf]; exact hqn) (by rw [hf]; exact hqpow) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf, hbl]; decide)
         (preprocessedIndices_getD_eq_none hnf) (le_max_right _ _) le_rfl
         (by rw [hf]; exact hcpow) (by rw [hf, hqpow]; norm_num) (by norm_num) hadv hadvS attempt
 
@@ -825,7 +826,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_field {P : Profile} {
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -849,7 +850,8 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_noFixed_field {P : Profile} {
     (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorSysMulti_compact400KBBalanced_all_sq s₀ sys (emptyTrace sys)
-        P.bounds (hf.trans hfri) hadm hnum hshards1 htwo (preprocessedIndices_getD_eq_none hnf)
+        P.bounds (hf.trans hfri) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (preprocessedIndices_getD_eq_none hnf)
         (le_max_right _ _) le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys without fixed traces, at
@@ -866,7 +868,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_field {P : Profile} {k
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -890,7 +892,8 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_noFixed_field {P : Profile} {k
     (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorSysMulti_ultraCompact400KBZk_all_sq s₀ sys (emptyTrace sys)
-        P.bounds (hf.trans hfri) hadm hnum hshards1 htwo (preprocessedIndices_getD_eq_none hnf)
+        P.bounds (hf.trans hfri) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (preprocessedIndices_getD_eq_none hnf)
         (le_max_right _ _) le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys without fixed traces, at
@@ -907,7 +910,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Fast_noFixed_field {P : Profile} {k : 
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBFast) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -931,7 +934,8 @@ theorem verifyBytes_oneShard_knowledge_ep1Fast_noFixed_field {P : Profile} {k : 
     (multiArity_of_compact400KBFast hfri) (by rw [hfri]; decide) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorSysMulti_compact400KBFast_all_sq s₀ sys (emptyTrace sys)
-        P.bounds (hf.trans hfri) hadm hnum hshards1 htwo (preprocessedIndices_getD_eq_none hnf)
+        P.bounds (hf.trans hfri) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (preprocessedIndices_getD_eq_none hnf)
         (le_max_right _ _) le_rfl (by norm_num) hadv hadvS attempt
 
 end CertiFri.P3.VerifyBytesUnpinnedExtract

@@ -567,7 +567,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed_field {P : Profile} {k�
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBBalanced)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -594,7 +594,8 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed_field {P : Profile} {k�
     (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorFixedMulti_compact400KBBalanced_all_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
+        (hf.trans hfri) hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _) le_rfl (by norm_num) hadv
         hadvS attempt
 
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys generated from fixed
@@ -614,7 +615,6 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed_unique {P : Profile} {k
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -643,7 +643,8 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed_unique {P : Profile} {k
     hnum hkey hstmt s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorFixedMulti_compact400KBBalanced_all_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
+        (hf.trans hfri) hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _) le_rfl (by norm_num) hadv
         hadvS attempt
 
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys generated from fixed
@@ -662,7 +663,6 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed {P : Profile} {k₀ : K
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -689,7 +689,7 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed {P : Profile} {k₀ : K
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
   intro N NT SQ c
   obtain ⟨verifyM, hv, h⟩ := verifyBytes_oneShard_knowledge_ep1Balanced_keyed_unique hw hck hks hT
-    hshards1 hfri hadm hnum hkey htwo hstmt s₀
+    hshards1 hfri hadm hnum hkey hstmt s₀
   exact ⟨verifyM, hv, fun A adv Q hadv output => (prob_mono (fun out l ⟨hacc, hnot⟩ =>
     ⟨hacc, fun hv' => hnot hv'.1⟩) _ _).trans (h A adv Q hadv output)⟩
 
@@ -716,7 +716,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_field {P : Profile} {k�
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.ultraCompact400KBZk)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -743,7 +743,8 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_field {P : Profile} {k�
     (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorFixedMulti_ultraCompact400KBZk_all_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
+        (hf.trans hfri) hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _) le_rfl (by norm_num) hadv
         hadvS attempt
 
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys generated from fixed
@@ -764,7 +765,6 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_unique {P : Profile} {k�
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -793,7 +793,8 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_unique {P : Profile} {k�
     hnum hkey hstmt s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       knowledge_tensorFixedMulti_ultraCompact400KBZk_all_sq s₀ sys T P.bounds
-        (hf.trans hfri) hadm hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
+        (hf.trans hfri) hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _) le_rfl (by norm_num) hadv
         hadvS attempt
 
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys generated from fixed
@@ -812,7 +813,6 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed {P : Profile} {k₀ : Ke
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -839,7 +839,7 @@ theorem verifyBytes_oneShard_knowledge_ep1UltraZk_keyed {P : Profile} {k₀ : Ke
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
   intro N NT SQ c
   obtain ⟨verifyM, hv, h⟩ := verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_unique hw hck hks hT
-    hshards1 hfri hadm hnum hkey htwo hstmt s₀
+    hshards1 hfri hadm hnum hkey hstmt s₀
   exact ⟨verifyM, hv, fun A adv Q hadv output => (prob_mono (fun out l ⟨hacc, hnot⟩ =>
     ⟨hacc, fun hv' => hnot hv'.1⟩) _ _).trans (h A adv Q hadv output)⟩
 

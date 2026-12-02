@@ -454,7 +454,6 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed_unique {P : Profile} {k₀ :
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -528,7 +527,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed_unique {P : Profile} {k₀ :
     (fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch
       (unpinnedGrammarFam binaryTail P k₀ sys) s₀ s x) hv.queryBound hadvK attempt
   have hideal := knowledge_tensorFixed_v6_569_all_sq s₀ sys T P.bounds hbl' hqn' hqpow' hadm
-    hnum hT hshards1 htwo (le_max_right _ _) le_rfl hcpow' (by rw [hqpow']; norm_num)
+    hnum hT hshards1 (by rw [Key.toSystem_maxLogDegree hks, hbl']; decide) (le_max_right _ _) le_rfl hcpow' (by rw [hqpow']; norm_num)
     (by norm_num) hQ hQs attemptL
   rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
     show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hideal
@@ -576,7 +575,6 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed {P : Profile} {k₀ : Key}
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -603,7 +601,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed {P : Profile} {k₀ : Key}
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
   intro N NT SQ c
   obtain ⟨verifyM, hv, h⟩ := verifyBytes_oneShard_knowledge_v6_569_keyed_unique hw hck hks hT
-    hshards1 hma hbl hqn hqpow hcpow hadm hnum hkey htwo hstmt s₀
+    hshards1 hma hbl hqn hqpow hcpow hadm hnum hkey hstmt s₀
   exact ⟨verifyM, hv, fun A adv Q hadv output => (prob_mono (fun out l ⟨hacc, hnot⟩ =>
     ⟨hacc, fun hv' => hnot hv'.1⟩) _ _).trans (h A adv Q hadv output)⟩
 
@@ -625,7 +623,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed_field {P : Profile} {k₀ : 
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -697,7 +695,7 @@ theorem verifyBytes_oneShard_knowledge_v6_569_keyed_field {P : Profile} {k₀ : 
     (fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch
       (unpinnedGrammarFam binaryTail P k₀ sys) s₀ s x) hv.queryBound hadvK attempt
   have hideal := knowledge_tensorFixed_v6_569_all_sq s₀ sys T P.bounds hbl' hqn' hqpow' hadm
-    hnum hT hshards1 htwo (le_max_right _ _) le_rfl hcpow' (by rw [hqpow']; norm_num)
+    hnum hT hshards1 (by rw [Key.toSystem_maxLogDegree hks, hbl']; decide) (le_max_right _ _) le_rfl hcpow' (by rw [hqpow']; norm_num)
     (by norm_num) hQ hQs attemptL
   rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
     show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hideal

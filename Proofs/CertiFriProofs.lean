@@ -289,4 +289,10 @@ import CertiFriProofs.Exec.Stark.SoundnessBatchZkSq
 import CertiFriProofs.P3.GoldilocksExt3ZkSq
 import CertiFriProofs.P3.VerifyBytesZkSq
 import CertiFriProofs.P3.VerifyBytesZkNoFixed
+import CertiFriProofs.P3.WireZkSingleRoundTrip
+import CertiFriProofs.Exec.Stark.SoundnessSingleZk
+import CertiFriProofs.P3.GoldilocksExt3JohnsonZkSingle
+import CertiFriProofs.P3.ByteFaithfulZkSingle
+import CertiFriProofs.P3.UnpinnedWalkZkSingle
+import CertiFriProofs.P3.VerifyBytesZkSingleSound
 import CertiFriProofs.Audit128.HidingBytes

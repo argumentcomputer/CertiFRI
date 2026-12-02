@@ -35,12 +35,12 @@ theorem fri_fast : HidingPreset.fast.fri = FriParams.compact400KBFast := rfl
 
 /-- The executable shape check of the fixed traces of a hiding key is `fixedTraceOkZk`. -/
 theorem fixedTraceOk_zkFixedView (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks) :
-    ZkKeyChecks.fixedTraceOk (ZkKeyChecks.zkFixedView sys) T = fixedTraceOkZk sys T :=
+    KeyChecks.fixedTraceOk (ZkKeyChecks.zkFixedView sys) T = fixedTraceOkZk sys T :=
   rfl
 
 /-- The executable key check of integer balance for one shard is `oneShardBalanceKeyOk`. -/
 theorem balanceKeyOk_oneShardBounds (B : BatchBounds) (sys : System Goldilocks Digest) :
-    Model.balanceKeyOk Goldilocks.order (ZkKeyChecks.oneShardBounds sys B) sys =
+    Model.balanceKeyOk Goldilocks.order (KeyChecks.oneShardBounds sys B) sys =
       oneShardBalanceKeyOk Goldilocks.order B sys :=
   rfl
 

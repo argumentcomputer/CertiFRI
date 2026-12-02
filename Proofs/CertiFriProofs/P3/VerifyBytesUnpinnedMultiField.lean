@@ -482,7 +482,7 @@ theorem verifyBytesUnpinnedMulti_noFixed_field_of_ideal {P : Profile} {k : Key}
 traces, with lookup balance in the field, at `FriParams.compact400KBBalanced`** (`logBlowup 4, 58 queries, query proof of work 28`). The key template
 `k₀` fits the wire format, passes the checks of a key with one commitment root and describes a
 system `sys` without stage-1 pinning passing `System.admissible`, the numeric check at `L = 8`
-and the height cap `sys.maxLogDegree + 4 ≤ 32`; `T` passes the shape check of fixed traces; the
+(traces of at most `2 ^ 27` rows, `Key.toSystem_maxLogDegree`); `T` passes the shape check of fixed traces; the
 profile has one shard. No integer-balance check of the key and no statement check of the profile.
 The event is that `verifyBytesOf` accepts the generated key with the adversary's output, against
 an oracle agreeing with the final log, while the decoded preamble does not satisfy
@@ -494,7 +494,7 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_field {P : Profile} {k�
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBBalanced)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -522,7 +522,9 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_field {P : Profile} {k�
     (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_tensorFixedMultiField_compact400KBBalanced_checked_sq s₀ sys T P.bounds (hf.trans hfri) hadm
-        hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv hadvS attempt
+        hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row and lookup balance in the field, at
@@ -537,7 +539,6 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field {P : Profil
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBBalanced)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -562,7 +563,7 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field {P : Profil
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_ep1Balanced_keyed_field hw hck
-    hks hT hshards1 hfri hadm hnum htwo s₀
+    hks hT hshards1 hfri hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -574,7 +575,7 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field {P : Profil
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys without fixed traces,
 with lookup balance in the field, at `FriParams.compact400KBBalanced`** (`logBlowup 4, 58 queries, query proof of work 28`). The key `k` fits the wire
 format, passes the checks of a key, and describes a system `sys` without preprocessed indices
-passing `System.admissible`, the numeric check at `L = 8` and `sys.maxLogDegree + 4 ≤ 32`; the
+passing `System.admissible`, the numeric check at `L = 8` (traces of at most `2 ^ 27` rows); the
 profile has one shard. The event is that `verifyBytesOf` accepts `k`, given to the adversary,
 with the adversary's output while the decoded preamble does not satisfy
 `OneShardStatementHoldsField` for the empty fixed traces. -/
@@ -584,7 +585,7 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_noFixed_field {P : Profile} {
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -609,8 +610,9 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_noFixed_field {P : Profile} {
     (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sq s₀ sys P.bounds
-        (hf.trans hfri) hadm hnum hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
-        hadvS attempt
+        (hf.trans hfri) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys without fixed traces,
 with every constraint enforced on every row and lookup balance in the field, at
@@ -623,7 +625,6 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_noFixed_plain_field {P : Prof
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -645,7 +646,7 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_noFixed_plain_field {P : Prof
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_ep1Balanced_noFixed_field hw hck
-    hks hnf hshards1 hfri hadm hnum htwo s₀
+    hks hnf hshards1 hfri hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -667,7 +668,7 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_noFixed_plain_field {P : Prof
 traces, with lookup balance in the field, at `FriParams.ultraCompact400KBZk`** (`logBlowup 4, 55 queries, query proof of work 30, non-hiding`). The key template
 `k₀` fits the wire format, passes the checks of a key with one commitment root and describes a
 system `sys` without stage-1 pinning passing `System.admissible`, the numeric check at `L = 10`
-and the height cap `sys.maxLogDegree + 4 ≤ 31`; `T` passes the shape check of fixed traces; the
+(traces of at most `2 ^ 27` rows, `Key.toSystem_maxLogDegree`); `T` passes the shape check of fixed traces; the
 profile has one shard. No integer-balance check of the key and no statement check of the profile.
 The event is that `verifyBytesOf` accepts the generated key with the adversary's output, against
 an oracle agreeing with the final log, while the decoded preamble does not satisfy
@@ -679,7 +680,7 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field {P : Profile} {k�
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.ultraCompact400KBZk)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -707,7 +708,9 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field {P : Profile} {k�
     (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_tensorFixedMultiField_ultraCompact400KBZk_checked_sq s₀ sys T P.bounds (hf.trans hfri) hadm
-        hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv hadvS attempt
+        hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row and lookup balance in the field, at
@@ -722,7 +725,6 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field {P : Profile
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.ultraCompact400KBZk)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -747,7 +749,7 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field {P : Profile
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field hw hck
-    hks hT hshards1 hfri hadm hnum htwo s₀
+    hks hT hshards1 hfri hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -759,7 +761,7 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field {P : Profile
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys without fixed traces,
 with lookup balance in the field, at `FriParams.ultraCompact400KBZk`** (`logBlowup 4, 55 queries, query proof of work 30, non-hiding`). The key `k` fits the wire
 format, passes the checks of a key, and describes a system `sys` without preprocessed indices
-passing `System.admissible`, the numeric check at `L = 10` and `sys.maxLogDegree + 4 ≤ 31`; the
+passing `System.admissible`, the numeric check at `L = 10` (traces of at most `2 ^ 27` rows); the
 profile has one shard. The event is that `verifyBytesOf` accepts `k`, given to the adversary,
 with the adversary's output while the decoded preamble does not satisfy
 `OneShardStatementHoldsField` for the empty fixed traces. -/
@@ -769,7 +771,7 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_field {P : Profile} {k
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -794,8 +796,9 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_field {P : Profile} {k
     (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sq s₀ sys P.bounds
-        (hf.trans hfri) hadm hnum hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
-        hadvS attempt
+        (hf.trans hfri) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys without fixed traces,
 with every constraint enforced on every row and lookup balance in the field, at
@@ -808,7 +811,6 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_plain_field {P : Profi
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 31)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -830,7 +832,7 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_plain_field {P : Profi
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_field hw hck
-    hks hnf hshards1 hfri hadm hnum htwo s₀
+    hks hnf hshards1 hfri hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -852,7 +854,7 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_noFixed_plain_field {P : Profi
 traces, with lookup balance in the field, at `FriParams.compact400KBFast`** (`logBlowup 4, 62 queries, query proof of work 24`). The key template
 `k₀` fits the wire format, passes the checks of a key with one commitment root and describes a
 system `sys` without stage-1 pinning passing `System.admissible`, the numeric check at `L = 8`
-and the height cap `sys.maxLogDegree + 4 ≤ 32`; `T` passes the shape check of fixed traces; the
+(traces of at most `2 ^ 27` rows, `Key.toSystem_maxLogDegree`); `T` passes the shape check of fixed traces; the
 profile has one shard. No integer-balance check of the key and no statement check of the profile.
 The event is that `verifyBytesOf` accepts the generated key with the adversary's output, against
 an oracle agreeing with the final log, while the decoded preamble does not satisfy
@@ -864,7 +866,7 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_field {P : Profile} {k₀ :
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBFast)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -892,7 +894,9 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_field {P : Profile} {k₀ :
     (multiArity_of_compact400KBFast hfri) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_tensorFixedMultiField_compact400KBFast_checked_sq s₀ sys T P.bounds (hf.trans hfri) hadm
-        hnum hT hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv hadvS attempt
+        hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row and lookup balance in the field, at
@@ -907,7 +911,6 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field {P : Profile} {
     (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBFast)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -932,7 +935,7 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field {P : Profile} {
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_ep1Fast_keyed_field hw hck
-    hks hT hshards1 hfri hadm hnum htwo s₀
+    hks hT hshards1 hfri hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -944,7 +947,7 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field {P : Profile} {
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys without fixed traces,
 with lookup balance in the field, at `FriParams.compact400KBFast`** (`logBlowup 4, 62 queries, query proof of work 24`). The key `k` fits the wire
 format, passes the checks of a key, and describes a system `sys` without preprocessed indices
-passing `System.admissible`, the numeric check at `L = 8` and `sys.maxLogDegree + 4 ≤ 32`; the
+passing `System.admissible`, the numeric check at `L = 8` (traces of at most `2 ^ 27` rows); the
 profile has one shard. The event is that `verifyBytesOf` accepts `k`, given to the adversary,
 with the adversary's output while the decoded preamble does not satisfy
 `OneShardStatementHoldsField` for the empty fixed traces. -/
@@ -954,7 +957,7 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_noFixed_field {P : Profile} {k : 
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBFast) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -979,8 +982,9 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_noFixed_field {P : Profile} {k : 
     (multiArity_of_compact400KBFast hfri) (by rw [hfri]; decide) hnum s₀
     fun hf _ _ _ _ hadv hadvS attempt =>
       soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sq s₀ sys P.bounds
-        (hf.trans hfri) hadm hnum hshards1 htwo (le_max_right _ _) le_rfl (by norm_num) hadv
-        hadvS attempt
+        (hf.trans hfri) hadm hnum hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys without fixed traces,
 with every constraint enforced on every row and lookup balance in the field, at
@@ -993,7 +997,6 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_noFixed_plain_field {P : Profile}
     (hnf : sys.preprocessedIndices.all Option.isNone = true) (hshards1 : P.bounds.shards = 1)
     (hfri : P.fri = FriParams.compact400KBFast) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 4 ≤ 32)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -1015,7 +1018,7 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_noFixed_plain_field {P : Profile}
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_ep1Fast_noFixed_field hw hck
-    hks hnf hshards1 hfri hadm hnum htwo s₀
+    hks hnf hshards1 hfri hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := VerifyBytesUnpinnedNoFixed.fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>

@@ -683,6 +683,87 @@ fn endpoint_1_fixtures() {
     }
 }
 
+/// `FriParams.ultraCompact400KBZk` of the Lean verifier: blowup `16`, a final
+/// polynomial of `256` coefficients, folding by eight, `55` queries, `30` bits
+/// of query grinding.
+const EP1_ULTRA: (CommitmentParameters, FriParameters) = (
+    CommitmentParameters {
+        log_blowup: 4,
+        cap_height: 0,
+    },
+    FriParameters {
+        log_final_poly_len: 8,
+        max_log_arity: 3,
+        num_queries: 55,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 30,
+    },
+);
+
+/// The trace of [`one_circuit`] with `2^9` rows, `x = i + 3`, `y = x²`, the
+/// selector set on the first row only: FRI under [`EP1_ULTRA`] needs every
+/// committed height above the final polynomial (`2^8` coefficients) times
+/// the blowup.
+fn one_circuit_trace_512() -> RowMajorMatrix<Val> {
+    let values = (0..512u64)
+        .flat_map(|i| {
+            let x = i + 3;
+            [x, x * x, u64::from(i == 0)]
+        })
+        .map(v)
+        .collect();
+    RowMajorMatrix::new(values, 3)
+}
+
+/// Proofs of one shard without stage-1 pinning, at the parameters of the
+/// unpinned one-shard soundness theorems: the two-circuit system at the
+/// multi-circuit profile (binary folding, blowup `4`, `128` queries, `20`
+/// bits), and the one-circuit system at `FriParams.ultraCompact400KBZk`.
+fn unpinned_one_shard_fixtures() {
+    let (system, key) = two_circuits(config(MULTI_CIRCUIT, false), false);
+    assert_eq!(system.config.max_log_degree(), 29);
+    let claims = vec![vec![v(1), v(1), v(1)]];
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.clone(),
+            witness: SystemWitness::from_stage_1(vec![trace_a(), trace_b()], &system),
+        }],
+        vec![],
+    );
+    dump(&Made {
+        dir: "unpinned_one_shard",
+        description: "2 circuits (fixed table, grouped lookups), 1 shard, no pinning, \
+                      multi-circuit profile",
+        system: &system,
+        cp: MULTI_CIRCUIT.0,
+        fp: MULTI_CIRCUIT.1,
+        batch: &batch,
+        claims: &claims,
+    });
+
+    let (system, key) = one_circuit(config(EP1_ULTRA, false));
+    assert_eq!(system.config.max_log_degree(), 27);
+    let claims = one_circuit_claims();
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.clone(),
+            witness: SystemWitness::from_stage_1(vec![one_circuit_trace_512()], &system),
+        }],
+        vec![],
+    );
+    dump(&Made {
+        dir: "ep1_ultra_one_shard",
+        description: "1 circuit of 512 rows, 1 shard, no pinning, ultraCompact400KBZk parameters",
+        system: &system,
+        cp: EP1_ULTRA.0,
+        fp: EP1_ULTRA.1,
+        batch: &batch,
+        claims: &claims,
+    });
+}
+
 /// The fixtures made downstream with Ix's generator, from the same circuits
 /// and parameters: the proofs must come out byte for byte.
 fn original_fixtures() {
@@ -871,6 +952,13 @@ fn v6_byte_fixtures() {
     pinned_fixtures();
     one_shard_fixtures();
     endpoint_1_fixtures();
+    unpinned_one_shard_fixtures();
+}
+
+#[test]
+#[ignore = "grinds 30 bits of proof of work; run with --release -- --ignored"]
+fn v6_unpinned_one_shard_fixtures() {
+    unpinned_one_shard_fixtures();
 }
 
 #[test]

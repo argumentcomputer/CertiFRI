@@ -93,8 +93,8 @@ in the field, for a fixed key, at
 error charged per squeeze query.**
 
 For a key that decodes to a system `sys` (`Key.toSystem`) passing `System.admissible` and the
-numeric check `Admissible.numericOk Goldilocks.order 3 5 P.bounds` and `maxLogDegree + 2 ≤ 31`, and
-a binary profile of one shard with those
+numeric check `Admissible.numericOk Goldilocks.order 3 5 P.bounds` (its traces are at
+most `2 ^ 29` rows, `Key.toSystem_maxLogDegree`), and a binary profile of one shard with those
 FRI parameters and at most 64 bits of commit-phase proof of work: an adversary in the byte-level
 experiment with at most `Q` queries outputs claims, messages and a proof that
 `Profile.verifyBytesOf P G` accepts, for an oracle `G` that agrees with the final log, while the
@@ -111,7 +111,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_sq {P : Profile} {vkBytes : ByteAr
     (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (hshards1 : P.bounds.shards = 1) (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (hshards1 : P.bounds.shards = 1) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let c := P.bounds.shards + 11
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
@@ -155,6 +155,8 @@ theorem verifyBytes_oneShard_soundness_v6_569_sq {P : Profile} {vkBytes : ByteAr
   have hqn' : 128 ≤ sys.fri.numQueries := hf ▸ hqn
   have hqpow' : sys.fri.queryPowBits = 20 := hf ▸ hqpow
   have hcpow' : sys.fri.commitPowBits ≤ 64 := hf ▸ hcpow
+  have htwo : sys.maxLogDegree + 2 ≤ 31 := by
+    rw [Key.toSystem_maxLogDegree hs, hbl']; decide
   have hmain := prob_byteExperiment_batchJ1_le_sq hma hbl' hqn' hqpow' hadm hnum hshards1 htwo
     (le_max_right _ _) (Nat.succ_le_succ (le_max_right _ _)) hcpow' (by rw [hqpow']; norm_num)
     (by norm_num) hv hfaith S hsq adv hadv fun a => batchOf (output a).2.2
@@ -295,7 +297,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed_field {P : Profile} {k : K
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -318,7 +320,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed_field {P : Profile} {k : K
   intro N SQ c
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_sq (P := P) hdec hks hma
-    hbl hqn hqpow hcpow hadm hnum hshards1 htwo s₀
+    hbl hqn hqpow hcpow hadm hnum hshards1 s₀
   refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
   refine (prob_mono_of_outcome fun out l _ hE => ?_).trans
     ((hbound A (adv (encodeKey k)) Q (hadv _) output).trans (le_of_eq (add_assoc _ _ _).symm))
@@ -349,7 +351,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed {P : Profile} {k : Key}
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
     (hstmt : P.statementChecks = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -370,7 +372,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed {P : Profile} {k : Key}
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_noFixed_field hw hck hks
-    hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum htwo s₀
+    hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have := fp3Model_charP
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -402,7 +404,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed_plain_field {P : Profile} 
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
     (hplainC : Admissible.constraintsPlainOk sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -423,7 +425,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed_plain_field {P : Profile} 
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_noFixed_field hw hck hks
-    hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum htwo s₀
+    hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -457,7 +459,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed_plain {P : Profile} {k : K
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
     (hstmt : P.statementChecks = true)
     (hplainC : Admissible.constraintsPlainOk sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31) (s₀ : Digest) :
+    (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
     let c := P.bounds.shards + 11
@@ -478,7 +480,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_noFixed_plain {P : Profile} {k : K
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
   obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_noFixed hw hck hks
-    hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum hkey hstmt htwo s₀
+    hnf hshards1 hma hbl hqn hqpow hcpow hadm hnum hkey hstmt s₀
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have hT := fixedTraceOk_emptyTrace_of_toSystem hw hks hnf
   refine ⟨verifyM, hcomp, fun A adv Q hadv output =>

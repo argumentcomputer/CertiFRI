@@ -109,7 +109,6 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed_field {P : Profile} {k₀ : 
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31)
     (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -173,6 +172,8 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed_field {P : Profile} {k₀ : 
   have hqn' : 128 ≤ sys.fri.numQueries := hf ▸ hqn
   have hqpow' : sys.fri.queryPowBits = 20 := hf ▸ hqpow
   have hcpow' : sys.fri.commitPowBits ≤ 64 := hf ▸ hcpow
+  have htwo : sys.maxLogDegree + 2 ≤ 31 := by
+    rw [Key.toSystem_maxLogDegree hks, hbl']; decide
   let cont : Digest × A → OracleComp (IdealAns (max 32 (fslotsBound sys 3))
       (sys.fri.numQueries + 1) 64) ((Digest × A) × Bool) := fun a =>
     batchExperimentTensorFixed s₀ starkModel sys T P.bounds.toBounds (.pure a) attempt
@@ -225,7 +226,6 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed_plain_field {P : Profile} {k
     (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -249,7 +249,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed_plain_field {P : Profile} {k
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_keyed_field hw hck hks hT hshards1 hma hbl hqn hqpow hcpow hadm hnum htwo s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_keyed_field hw hck hks hT hshards1 hma hbl hqn hqpow hcpow hadm hnum s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
@@ -272,7 +272,6 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed_plain {P : Profile} {k₀ : 
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
     (hstmt : P.statementChecks = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31)
     (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -296,7 +295,7 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed_plain {P : Profile} {k₀ : 
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_keyed hw hck hks hT hshards1 hma hbl hqn hqpow hcpow hadm hnum hkey htwo hstmt s₀
+  obtain ⟨verifyM, hcomp, hbound⟩ := verifyBytes_oneShard_soundness_v6_569_keyed hw hck hks hT hshards1 hma hbl hqn hqpow hcpow hadm hnum hkey hstmt s₀
   have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
   have hsys := keyWith_toSystem hks
   exact ⟨verifyM, hcomp, fun A adv Q hadv output =>

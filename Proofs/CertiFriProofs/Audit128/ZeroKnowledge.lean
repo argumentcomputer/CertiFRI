@@ -130,4 +130,9 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.P3.ByteZk.nizk_progSim
 
+
+/-- info: 'CertiFri.Oracle.saltedTreeFreshness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.saltedTreeFreshness
+
 end CertiFri.Audit128

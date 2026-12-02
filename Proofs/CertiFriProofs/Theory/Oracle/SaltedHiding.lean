@@ -37,10 +37,14 @@ fraction `unopened.length / card Salt` of the salt vectors put `x` among their k
   rows. It needs the fact that all queries of the commitment are fresh (a collision term) and the
   layout of the Merkle tree of `Theory/Oracle/MerkleVerify.lean` (mixed matrix heights,
   compression of inner nodes), which this file does not model.
-* `SaltedTreeFreshness`: for the binary salted tree `commitTree` modelled here, the queries of
-  the commitment are all fresh except with probability
-  `2 ^ k * (Q + 2 ^ (k + 1)) / card Salt + 2 ^ (k + 1) * (Q + 2 ^ (k + 1)) / card D`. Stated as
-  a `Prop`. With it, the remaining step to `HonestSaltedDecomposition` is that on the fresh event
+* `NodeHit`: for the binary salted tree `commitTree` modelled here, both subtrees fresh, the
+  root's node query is already present with probability at most `(Q + 2 ^ (k + 2)) / card D`.
+  Stated as a `Prop`. From it, `saltedTreeFreshness_of_nodeHit` proves `SaltedTreeFreshness`:
+  the queries of the commitment are all fresh except with probability
+  `2 ^ k * (Q + 2 ^ (k + 1)) / card Salt + 2 ^ (k + 1) * (Q + 2 ^ (k + 1)) / card D`, by
+  induction on the depth (`avg_prob_notFresh_le`), splitting the salts into halves
+  (`avg_halves`) and the run into left subtree, right subtree and root query
+  (`prob_grow_bind3`). The remaining step to `HonestSaltedDecomposition` is that on the fresh event
   the final log is a permutation of the public part (root, inner nodes, opened leaves) followed
   by the unopened leaves, and that expectations from logs without repeated keys are invariant
   under permutation.
@@ -434,5 +438,333 @@ def SaltedTreeFreshness [DecidableEq X] [Fintype D] [Nonempty D] [Fintype Salt]
           (2 ^ (k + 1) * (Q + 2 ^ (k + 1)) : ℝ) / Fintype.card D
 
 end Tree
+
+
+/-! ## Freshness of the salted tree, from the node step -/
+
+section Fresh
+
+variable {X : Type u} {D : Type v} {Row Salt : Type*}
+
+/-- Splitting `2 ^ (k + 1)` values into the left and right halves. -/
+def halvesEquiv (β : Type*) (k : ℕ) :
+    (Fin (2 ^ k) → β) × (Fin (2 ^ k) → β) ≃ (Fin (2 ^ (k + 1)) → β) where
+  toFun p i := if h : (i : ℕ) < 2 ^ k then p.1 ⟨i, h⟩
+    else p.2 ⟨i - 2 ^ k, by have := i.2; have := Nat.pow_succ 2 k; omega⟩
+  invFun s := (leftHalf s, rightHalf s)
+  left_inv p := by
+    refine Prod.ext (funext fun i => ?_) (funext fun i => ?_)
+    · dsimp only [leftHalf]
+      exact dite_eq_left i.2
+    · dsimp only [rightHalf]
+      rw [dite_eq_right (by omega : ¬ ((i : ℕ) + 2 ^ k < 2 ^ k))]
+      exact congrArg p.2 (Fin.ext (by simp))
+  right_inv s := by
+    funext i
+    dsimp only [leftHalf, rightHalf]
+    split_ifs with h
+    · rfl
+    · exact congrArg s (Fin.ext (Nat.sub_add_cancel (by omega)))
+
+/-- An average over `2 ^ (k + 1)` values of a function of the two halves is the iterated
+average over the halves. -/
+theorem avg_halves {β : Type*} [Fintype β] {k : ℕ}
+    (F : (Fin (2 ^ k) → β) → (Fin (2 ^ k) → β) → ℝ) :
+    avg (fun s : Fin (2 ^ (k + 1)) → β => F (leftHalf s) (rightHalf s)) =
+      avg (fun u => avg (fun v => F u v)) := by
+  calc avg (fun s : Fin (2 ^ (k + 1)) → β => F (leftHalf s) (rightHalf s))
+      = avg (fun p : (Fin (2 ^ k) → β) × (Fin (2 ^ k) → β) =>
+          F (leftHalf (halvesEquiv β k p)) (rightHalf (halvesEquiv β k p))) :=
+        (avg_equiv (halvesEquiv β k) (fun s => F (leftHalf s) (rightHalf s))).symm
+    _ = avg (fun p : (Fin (2 ^ k) → β) × (Fin (2 ^ k) → β) => F p.1 p.2) := by
+        refine congrArg avg (funext fun p => ?_)
+        rw [show leftHalf (halvesEquiv β k p) = p.1 from
+            congrArg Prod.fst ((halvesEquiv β k).symm_apply_apply p),
+          show rightHalf (halvesEquiv β k p) = p.2 from
+            congrArg Prod.snd ((halvesEquiv β k).symm_apply_apply p)]
+    _ = avg (fun u => avg (fun v => F u v)) := avg_prod _
+
+/-- The commitment to `2 ^ k` leaves makes `2 ^ (k + 1) - 1` queries. -/
+theorem queryBound_commitTree (leafKey : Row → Salt → X) (nodeKey : D → D → X) :
+    ∀ (k : ℕ) (ls : Fin (2 ^ k) → Row × Salt),
+      (commitTree leafKey nodeKey k ls).QueryBound (2 ^ (k + 1) - 1)
+  | 0, _ => queryBound_query _
+  | k + 1, ls => by
+    show ((commitTree leafKey nodeKey k (leftHalf ls)).bind fun a =>
+      (commitTree leafKey nodeKey k (rightHalf ls)).bind fun b =>
+        OracleComp.query (nodeKey a b)).QueryBound (2 ^ (k + 1 + 1) - 1)
+    refine ((queryBound_commitTree leafKey nodeKey k (leftHalf ls)).bind fun a =>
+      (queryBound_commitTree leafKey nodeKey k (rightHalf ls)).bind fun b =>
+        queryBound_query (nodeKey a b)).mono ?_
+    have h2 := Nat.pow_succ 2 (k + 1)
+    have h3 : 0 < 2 ^ (k + 1) := pow_pos (by norm_num) _
+    omega
+
+/-- The indicator of a proposition. -/
+noncomputable def indR (p : Prop) : ℝ := by classical exact if p then 1 else 0
+
+theorem indR_of {p : Prop} (h : p) : indR p = 1 := by
+  unfold indR
+  rw [ite_eq_left h]
+
+theorem indR_nonneg (p : Prop) : 0 ≤ indR p := by
+  unfold indR
+  split <;> norm_num
+
+variable [DecidableEq X] [Fintype D] [Nonempty D]
+
+/-- **Composition of freshness.** For a computation `cL`, then `cR`, then a query depending on
+both results (each of `cL`, `cR` with at most `n` queries), the log fails to grow by
+`2 n + 1` only if `cL` does not grow it by `n`, or `cR` then does not grow it by `n`, or both do
+and the last query is already present. -/
+theorem prob_grow_bind3 {A B : Type*} (cL : OracleComp (fun _ : X => D) A)
+    (cR : OracleComp (fun _ : X => D) B) (x : A → B → X) {n : ℕ} (hL : cL.QueryBound n)
+    (hR : cR.QueryBound n) (l : Log (fun _ : X => D)) :
+    prob (fun _ l3 => l3.length ≠ l.length + (2 * n + 1))
+        (cL.bind fun a => cR.bind fun b => OracleComp.query (x a b)) l ≤
+      prob (fun _ l1 => l1.length ≠ l.length + n) cL l +
+        expect (fun _ l1 => prob (fun _ l2 => l2.length ≠ l1.length + n) cR l1) cL l +
+        prob (fun ab l2 => l2.length = l.length + 2 * n ∧ x ab.1 ab.2 ∈ l2.keys)
+          (cL.bind fun a => cR.bind fun b => OracleComp.pure (a, b)) l := by
+  calc prob (fun _ l3 => l3.length ≠ l.length + (2 * n + 1))
+        (cL.bind fun a => cR.bind fun b => OracleComp.query (x a b)) l
+      = expect (fun a l1 => prob (fun _ l3 => l3.length ≠ l.length + (2 * n + 1))
+          (cR.bind fun b => OracleComp.query (x a b)) l1) cL l := prob_bind _ _ _ _
+    _ ≤ expect (fun a l1 => (indR (l1.length ≠ l.length + n) +
+          prob (fun _ l2 => l2.length ≠ l1.length + n) cR l1) +
+          prob (fun ab l2 => l2.length = l.length + 2 * n ∧ x ab.1 ab.2 ∈ l2.keys)
+            (cR.bind fun b => OracleComp.pure (a, b)) l1) cL l := by
+        refine expect_mono_of_outcome fun a l1 h1 => ?_
+        obtain ⟨t1, rfl, -⟩ := h1.exists_append hL
+        rw [prob_bind, prob_bind]
+        calc expect (fun b l2 => prob (fun _ l3 => l3.length ≠ l.length + (2 * n + 1))
+              (OracleComp.query (x a b)) l2) cR (l ++ t1)
+            ≤ expect (fun b l2 => (indR ((l ++ t1).length ≠ l.length + n) +
+                indR (l2.length ≠ (l ++ t1).length + n)) +
+                prob (fun ab l2 => l2.length = l.length + 2 * n ∧ x ab.1 ab.2 ∈ l2.keys)
+                  (OracleComp.pure (a, b)) l2) cR (l ++ t1) := by
+              refine expect_mono_of_outcome fun b l2 h2 => ?_
+              obtain ⟨t2, rfl, -⟩ := h2.exists_append hR
+              have hnode : prob (fun ab l2 => l2.length = l.length + 2 * n ∧ x ab.1 ab.2 ∈ l2.keys)
+                  (OracleComp.pure (a, b)) (l ++ t1 ++ t2) =
+                  indR ((l ++ t1 ++ t2).length = l.length + 2 * n ∧
+                    x a b ∈ (l ++ t1 ++ t2).keys) := rfl
+              rw [hnode]
+              have hn1 := indR_nonneg ((l ++ t1).length ≠ l.length + n)
+              have hn2 := indR_nonneg ((l ++ t1 ++ t2).length ≠ (l ++ t1).length + n)
+              have hn3 := indR_nonneg ((l ++ t1 ++ t2).length = l.length + 2 * n ∧
+                    x a b ∈ (l ++ t1 ++ t2).keys)
+              have hle := prob_le_one (fun _ l3 => l3.length ≠ l.length + (2 * n + 1))
+                (OracleComp.query (x a b)) (l ++ t1 ++ t2)
+              by_cases hg : t1.length = n ∧ t2.length = n
+              · obtain ⟨hg1, hg2⟩ := hg
+                have hlen : (l ++ t1 ++ t2).length = l.length + 2 * n := by
+                  simp only [List.length_append]
+                  omega
+                by_cases hx : x a b ∈ (l ++ t1 ++ t2).keys
+                · rw [indR_of (And.intro hlen hx)]
+                  linarith
+                · rw [prob_eq_zero_of_outcome]
+                  · linarith
+                  · intro y l3 h3 hbad
+                    rcases outcome_query.mp h3 with ⟨hl3, rfl⟩ | ⟨-, rfl⟩
+                    · exact hx (List.mem_keys_of_mem
+                        (List.of_mem_dlookup (Option.mem_def.mpr hl3)))
+                    · apply hbad
+                      simp only [List.length_append, List.length_singleton]
+                      omega
+              · have h1 : 1 ≤ indR ((l ++ t1).length ≠ l.length + n) +
+                    indR ((l ++ t1 ++ t2).length ≠ (l ++ t1).length + n) := by
+                  by_cases ht1 : t1.length = n
+                  · have ht2 : t2.length ≠ n := fun h => hg ⟨ht1, h⟩
+                    rw [indR_of (show (l ++ t1 ++ t2).length ≠ (l ++ t1).length + n by
+                      simp only [List.length_append]
+                      omega)]
+                    linarith
+                  · rw [indR_of (show (l ++ t1).length ≠ l.length + n by
+                      simp only [List.length_append]
+                      omega)]
+                    linarith
+                linarith
+          _ = (indR ((l ++ t1).length ≠ l.length + n) +
+                prob (fun _ l2 => l2.length ≠ (l ++ t1).length + n) cR (l ++ t1)) +
+                expect (fun b l2 =>
+                  prob (fun ab l2 => l2.length = l.length + 2 * n ∧ x ab.1 ab.2 ∈ l2.keys)
+                    (OracleComp.pure (a, b)) l2) cR (l ++ t1) := by
+              rw [expect_add, expect_add, expect_const]
+              rfl
+    _ = prob (fun _ l1 => l1.length ≠ l.length + n) cL l +
+        expect (fun _ l1 => prob (fun _ l2 => l2.length ≠ l1.length + n) cR l1) cL l +
+        prob (fun ab l2 => l2.length = l.length + 2 * n ∧ x ab.1 ab.2 ∈ l2.keys)
+          (cL.bind fun a => cR.bind fun b => OracleComp.pure (a, b)) l := by
+        rw [expect_add, expect_add, prob_bind (c := cL)]
+        rfl
+
+/-- **The node step** (stated, not proved here). Both subtrees fresh, the node query of the
+root is a key already present with probability at most `(Q + 2 ^ (k + 2)) / card D`, averaged
+over the salts: the left child's answer is uniform, and the node key of a given present key
+fixes it. The proof needs the independence of the right subtree's run from that answer. -/
+def NodeHit [Fintype Salt]
+    (leafKey : Row → Salt → X) (nodeKey : D → D → X) : Prop :=
+  (∀ r, Function.Injective (leafKey r)) →
+    (∀ a b a' b', nodeKey a b = nodeKey a' b' → a = a' ∧ b = b') →
+    ∀ (k Q : ℕ) (rowsL rowsR : Fin (2 ^ k) → Row) (l : Log (fun _ : X => D)), l.length ≤ Q →
+      avg (fun u : Fin (2 ^ k) → Salt => avg (fun v : Fin (2 ^ k) → Salt =>
+        prob (fun ab l2 => l2.length = l.length + 2 * (2 ^ (k + 1) - 1) ∧
+            nodeKey ab.1 ab.2 ∈ l2.keys)
+          ((commitTree leafKey nodeKey k fun i => (rowsL i, u i)).bind fun a =>
+            (commitTree leafKey nodeKey k fun i => (rowsR i, v i)).bind fun b =>
+              OracleComp.pure (a, b)) l)) ≤ ((Q : ℝ) + 2 ^ (k + 2)) / Fintype.card D
+
+/-- The bound of the induction. -/
+noncomputable def freshBound (cS cD k : ℕ) (Q : ℝ) : ℝ :=
+  (2 : ℝ) ^ k * (Q + 2 ^ (k + 1)) / cS + ((2 : ℝ) ^ k - 1) * (Q + 2 ^ (k + 1)) / cD
+
+omit [DecidableEq X] [Fintype D] [Nonempty D] in
+theorem freshBound_step (cS cD k : ℕ) (Q : ℝ) :
+    freshBound cS cD k Q + freshBound cS cD k (Q + 2 ^ (k + 1)) + (Q + 2 ^ (k + 2)) / cD ≤
+      freshBound cS cD (k + 1) Q := by
+  unfold freshBound
+  have hp : (1 : ℝ) ≤ 2 ^ k := one_le_pow₀ (by norm_num)
+  set p : ℝ := 2 ^ k with hpdef
+  have e1 : (2 : ℝ) ^ (k + 1) = 2 * p := by rw [pow_succ, hpdef]; ring
+  have e2 : (2 : ℝ) ^ (k + 2) = 4 * p := by rw [pow_add, hpdef]; ring
+  rw [e1, e2]
+  have hS : p * (Q + 2 * p) + p * (Q + 2 * p + 2 * p) ≤ 2 * p * (Q + 4 * p) := by
+    nlinarith [sq_nonneg p]
+  have hD : (p - 1) * (Q + 2 * p) + (p - 1) * (Q + 2 * p + 2 * p) + (Q + 4 * p) ≤
+      (2 * p - 1) * (Q + 4 * p) := by
+    nlinarith [mul_nonneg (by linarith : (0 : ℝ) ≤ p) (by linarith : (0 : ℝ) ≤ p - 1)]
+  calc p * (Q + 2 * p) / cS + (p - 1) * (Q + 2 * p) / cD +
+        (p * (Q + 2 * p + 2 * p) / cS + (p - 1) * (Q + 2 * p + 2 * p) / cD) +
+        (Q + 4 * p) / cD
+      = (p * (Q + 2 * p) + p * (Q + 2 * p + 2 * p)) / cS +
+        ((p - 1) * (Q + 2 * p) + (p - 1) * (Q + 2 * p + 2 * p) + (Q + 4 * p)) / cD := by ring
+    _ ≤ 2 * p * (Q + 4 * p) / cS + (2 * p - 1) * (Q + 4 * p) / cD :=
+        add_le_add (div_le_div_of_nonneg_right hS (Nat.cast_nonneg _))
+          (div_le_div_of_nonneg_right hD (Nat.cast_nonneg _))
+
+/-- **Freshness by induction on the depth**, from the node step. -/
+theorem avg_prob_notFresh_le [Fintype Salt] [Nonempty Salt] (leafKey : Row → Salt → X)
+    (nodeKey : D → D → X) (hleaf : ∀ r, Function.Injective (leafKey r))
+    (hnode : ∀ a b a' b', nodeKey a b = nodeKey a' b' → a = a' ∧ b = b')
+    (hN : NodeHit leafKey nodeKey) :
+    ∀ (k Q : ℕ) (rows : Fin (2 ^ k) → Row) (l : Log (fun _ : X => D)), l.length ≤ Q →
+      avg (fun s : Fin (2 ^ k) → Salt =>
+        prob (fun _ l' => l'.length ≠ l.length + (2 ^ (k + 1) - 1))
+          (commitTree leafKey nodeKey k fun i => (rows i, s i)) l) ≤
+        freshBound (Fintype.card Salt) (Fintype.card D) k Q
+  | 0, Q, rows, l, hl => by
+    let i0 : Fin (2 ^ 0) := ⟨0, by positivity⟩
+    have hpt : ∀ s : Fin (2 ^ 0) → Salt,
+        prob (fun _ l' => l'.length ≠ l.length + (2 ^ (0 + 1) - 1))
+          (commitTree leafKey nodeKey 0 fun i => (rows i, s i)) l ≤
+        if ∃ x ∈ l.keys, leafKey (rows i0) (s i0) = x then (1 : ℝ) else 0 := by
+      intro s
+      by_cases hm : leafKey (rows i0) (s i0) ∈ l.keys
+      · rw [ite_eq_left ⟨_, hm, rfl⟩]
+        exact prob_le_one _ _ _
+      · rw [ite_eq_right (fun ⟨x, hx, he⟩ => hm (by subst he; exact hx)),
+          prob_eq_zero_of_outcome]
+        intro y l' h hbad
+        rcases outcome_query.mp h with ⟨hl', rfl⟩ | ⟨-, rfl⟩
+        · exact hm (List.mem_keys_of_mem (List.of_mem_dlookup (Option.mem_def.mpr hl')))
+        · apply hbad
+          simp
+    have hex := avg_ind_exists_le (R := Fin (2 ^ 0) → Salt) l.keys
+      (fun x s => leafKey (rows i0) (s i0) = x) fun x _ => frac_leaf_le leafKey hleaf rows i0 x
+    have hk' : l.keys.length ≤ Q := by simpa [List.keys] using hl
+    have hk : (l.keys.length : ℝ) ≤ Q := by exact_mod_cast hk'
+    have e : freshBound (Fintype.card Salt) (Fintype.card D) 0 Q =
+        ((Q : ℝ) + 2) / Fintype.card Salt := by
+      unfold freshBound
+      ring
+    refine (avg_mono hpt).trans
+      ((le_trans (le_of_eq (congrArg avg (funext fun s => by congr))) hex).trans ?_)
+    rw [e, mul_one_div]
+    exact div_le_div_of_nonneg_right (by linarith) (Nat.cast_nonneg _)
+  | k + 1, Q, rows, l, hl => by
+    have hN2 : 2 ^ (k + 1 + 1) - 1 = 2 * (2 ^ (k + 1) - 1) + 1 := by
+      have h2 := Nat.pow_succ 2 (k + 1)
+      have h3 : 0 < 2 ^ (k + 1) := pow_pos (by norm_num) _
+      omega
+    rw [hN2]
+    have hqb := queryBound_commitTree leafKey nodeKey k
+    have ih := avg_prob_notFresh_le leafKey nodeKey hleaf hnode hN k
+    calc avg (fun s : Fin (2 ^ (k + 1)) → Salt =>
+          prob (fun _ l' => l'.length ≠ l.length + (2 * (2 ^ (k + 1) - 1) + 1))
+            (commitTree leafKey nodeKey (k + 1) fun i => (rows i, s i)) l)
+        ≤ avg (fun s : Fin (2 ^ (k + 1)) → Salt =>
+          prob (fun _ l1 => l1.length ≠ l.length + (2 ^ (k + 1) - 1))
+              (commitTree leafKey nodeKey k fun i => (leftHalf rows i, leftHalf s i)) l +
+            expect (fun _ l1 => prob (fun _ l2 => l2.length ≠ l1.length + (2 ^ (k + 1) - 1))
+                (commitTree leafKey nodeKey k fun i => (rightHalf rows i, rightHalf s i)) l1)
+              (commitTree leafKey nodeKey k fun i => (leftHalf rows i, leftHalf s i)) l +
+            prob (fun ab l2 => l2.length = l.length + 2 * (2 ^ (k + 1) - 1) ∧
+                nodeKey ab.1 ab.2 ∈ l2.keys)
+              ((commitTree leafKey nodeKey k fun i => (leftHalf rows i, leftHalf s i)).bind
+                fun a =>
+                (commitTree leafKey nodeKey k fun i => (rightHalf rows i, rightHalf s i)).bind
+                  fun b => OracleComp.pure (a, b)) l) :=
+          avg_mono fun s => prob_grow_bind3 _ _ nodeKey (hqb _) (hqb _) l
+      _ = avg (fun u : Fin (2 ^ k) → Salt => avg (fun v : Fin (2 ^ k) → Salt =>
+          prob (fun _ l1 => l1.length ≠ l.length + (2 ^ (k + 1) - 1))
+              (commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)) l +
+            expect (fun _ l1 => prob (fun _ l2 => l2.length ≠ l1.length + (2 ^ (k + 1) - 1))
+                (commitTree leafKey nodeKey k fun i => (rightHalf rows i, v i)) l1)
+              (commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)) l +
+            prob (fun ab l2 => l2.length = l.length + 2 * (2 ^ (k + 1) - 1) ∧
+                nodeKey ab.1 ab.2 ∈ l2.keys)
+              ((commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)).bind fun a =>
+                (commitTree leafKey nodeKey k fun i => (rightHalf rows i, v i)).bind
+                  fun b => OracleComp.pure (a, b)) l)) :=
+          avg_halves (fun u v =>
+            prob (fun _ l1 => l1.length ≠ l.length + (2 ^ (k + 1) - 1))
+              (commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)) l +
+            expect (fun _ l1 => prob (fun _ l2 => l2.length ≠ l1.length + (2 ^ (k + 1) - 1))
+                (commitTree leafKey nodeKey k fun i => (rightHalf rows i, v i)) l1)
+              (commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)) l +
+            prob (fun ab l2 => l2.length = l.length + 2 * (2 ^ (k + 1) - 1) ∧
+                nodeKey ab.1 ab.2 ∈ l2.keys)
+              ((commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)).bind fun a =>
+                (commitTree leafKey nodeKey k fun i => (rightHalf rows i, v i)).bind
+                  fun b => OracleComp.pure (a, b)) l)
+      _ ≤ freshBound (Fintype.card Salt) (Fintype.card D) (k + 1) Q := by
+          simp only [avg_add, avg_const]
+          have h1 := ih Q (leftHalf rows) l hl
+          have h2 : avg (fun u : Fin (2 ^ k) → Salt => avg (fun v : Fin (2 ^ k) → Salt =>
+              expect (fun _ l1 => prob (fun _ l2 => l2.length ≠ l1.length + (2 ^ (k + 1) - 1))
+                  (commitTree leafKey nodeKey k fun i => (rightHalf rows i, v i)) l1)
+                (commitTree leafKey nodeKey k fun i => (leftHalf rows i, u i)) l)) ≤
+              freshBound (Fintype.card Salt) (Fintype.card D) k ((Q : ℝ) + 2 ^ (k + 1)) := by
+            refine (avg_mono (g := fun _ => freshBound (Fintype.card Salt) (Fintype.card D) k
+              ((Q : ℝ) + 2 ^ (k + 1))) fun u => ?_).trans (avg_const _).le
+            · rw [← expect_avg]
+              refine expect_le_of_outcome fun _ l1 h => ?_
+              have hl1 : l1.length ≤ Q + 2 ^ (k + 1) := by
+                have := h.length_le (hqb _)
+                omega
+              have := ih (Q + 2 ^ (k + 1)) (rightHalf rows) l1 hl1
+              push_cast at this
+              exact this
+          have h3 := hN hleaf hnode k Q (leftHalf rows) (rightHalf rows) l hl
+          have hst := freshBound_step (Fintype.card Salt) (Fintype.card D) k
+            (Q : ℝ)
+          linarith
+
+/-- **Freshness of the salted Merkle commitment**, from the node step. -/
+theorem saltedTreeFreshness_of_nodeHit [Fintype Salt] [Nonempty Salt] (leafKey : Row → Salt → X)
+    (nodeKey : D → D → X) (hN : NodeHit leafKey nodeKey) :
+    SaltedTreeFreshness leafKey nodeKey := by
+  intro hleaf hnode k Q rows l hl
+  refine (avg_prob_notFresh_le leafKey nodeKey hleaf hnode hN k Q rows l hl).trans ?_
+  unfold freshBound
+  have hp : (1 : ℝ) ≤ 2 ^ k := one_le_pow₀ (by norm_num)
+  have hle : (2 : ℝ) ^ k - 1 ≤ 2 ^ (k + 1) := by rw [pow_succ]; linarith
+  have hQ : (0 : ℝ) ≤ Q + 2 ^ (k + 1) := by positivity
+  exact add_le_add le_rfl (div_le_div_of_nonneg_right
+    (mul_le_mul_of_nonneg_right hle hQ) (Nat.cast_nonneg _))
+
+end Fresh
 
 end CertiFri.Oracle

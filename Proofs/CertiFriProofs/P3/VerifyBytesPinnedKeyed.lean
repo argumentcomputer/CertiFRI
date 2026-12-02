@@ -99,7 +99,14 @@ key with the adversary's output, against an oracle agreeing with the final log, 
 preamble does not satisfy `BatchStatementHolds` for `T`, is at most
 `(5 M₀ + S · shardQ) / 2 ^ 128 + 3 (c M₀ + S · shardQ + N_T) ^ 2 / 2 ^ 257
 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256 + c M₀ (c M₀ + 1) / 2 ^ 257`, `N_T = fixedRootQueries`,
-`N = pinnedBatchQueries q S`, `M₀ = (N_T + Q) + (N_T + N)`, `c = S + 11`. -/
+`N = pinnedBatchQueries q S`, `M₀ = (N_T + Q) + (N_T + N)`, `c = S + 11`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.WireOk) (hck : (keyWith k₀ default).check = true)

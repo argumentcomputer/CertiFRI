@@ -779,7 +779,12 @@ So for the shipped 32-byte digest:
 
 `N` counts the verifier's queries as well as the adversary's. This is a
 literal 128-bit statement for every adversary below about `2^125.4` queries,
-and needs no change to the hash. Deliver it as a corollary per profile,
+and needs no change to the hash. `N` here is the number of *field-level*
+queries. For the byte-level pinned verifier it is `(S + 11) M₀` byte-level
+queries (or `tightQueries` with the transcript load). So the byte-level form
+holds only below the thresholds of "Security level" (`M₀ ≤ 2^94.9` at
+`S = 2^16` with the query count alone, `T ≤ 2^120.6` for every `S` with the
+transcript load). Deliver it as a corollary per profile,
 alongside the unrestricted bound. The `_digest64` corollaries remain the ones
 without the side condition.
 
@@ -892,7 +897,10 @@ the statement above. It differs in four ways.
 4. **The round error is charged to squeeze queries only.** Absorb steps of the
    sponge never change the state function, so the `S + 11` field-level queries
    a byte-level query may cost are charged at most `5` times
-   (`P3/TranscriptSimSq.lean`); `S` is left in the collision terms only.
+   (`P3/TranscriptSimSq.lean`); `S` is left in the collision terms only. The
+   `_tight` theorems also remove it from the adversary's part of the
+   collision terms, by counting the words its transcript hashes carry (see
+   "Security level").
 
 The event is: some oracle agreeing with the final log makes
 `P.verifyBytesPinnedOf` accept the generated key, the claims, the messages and
@@ -922,6 +930,39 @@ No condition on `Q` is needed. The `N_T` queries are counted twice (key
 generation, and the recomputation of the root by the verifier computation of
 the hybrid); both are constants of the key.
 
+**The key condition, to be quoted with the bound.** The theorem is about the
+key *generated inside the experiment* from the fixed traces `T`: its root is
+the answer of the oracle queries of key generation. It applies to an imported
+key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` (keyed BLAKE3,
+`CertiFriP3/FixedKeygen.lean`) and comparing the result with the commitment of
+the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`). `Key.pinned_cases`
+(`P3/PinnedKeyCoverage.lean`) does not establish this: it classifies the shape
+of an imported key (one root, or no fixed trace), not where its root came from.
+A root fixed in advance is the answer of no oracle query except with
+probability `≤ Q / 2^256`, and for such a key the theorem would say nothing
+about the fixed columns.
+
+`verifyBytesPinned_soundness_v6_569_imported_plain_base`
+(`P3/VerifyBytesPinnedBaseImported.lean`) states the chain from the key bytes,
+with only runnable hypotheses: `decodeKey vkBytes = some k`, `k.wireOk`,
+`k.check`, `k.toPinnedSystem = some sys`, `fixedTraceOk sys T`,
+`k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T]`, and the key and
+profile checks on `sys`. It concludes (1) `keyWith k (fixedRoot sys T) = k`
+and `(keygenBytes k sys T).run keyedDigest = encodeKey k`: key generation from
+`T` against keyed BLAKE3 produces `k`; (2) on every run of the experiment whose
+final log agrees with keyed BLAKE3, the key the adversary received is `k`;
+(3) `verifyBytesPinnedOf G vkBytes = verifyBytesPinnedOf G (encodeKey k)` for
+every oracle `G`: the verifier reads the imported bytes as the generated key;
+(4) the bound above for the base-field statement `BatchStatementHoldsPlainBase`
+(see "Base-field traces"). There is no stronger literal statement: in the
+random-oracle model the hash is the random oracle, so "the adversary receives
+the real key" can only mean that the adversary receives the key the generation
+algorithm computes from `T` with the oracle, which is `k` exactly when the
+oracle is instantiated with keyed BLAKE3 (1, 2); the probability is over the
+oracle, as for every random-oracle statement.
+
 Hypotheses: `k₀.wireOk`, `(keyWith k₀ default).check`,
 `(keyWith k₀ default).toPinnedSystem = some sys` (runnable key checks on the
 template, the same for every root); `fixedTraceOk sys T`; `System.admissible`,
@@ -934,18 +975,148 @@ the statement checks are enforced by the verifier.
 
 ### Security level
 
-Bits `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` (for `S = 2^16`,
-`N ≈ 2^35.9`) and the collision terms (`≤ 2^-63` at `Q = 2^80`, `S = 2^16`)
-negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
-`verifyBytesPinned_soundness_v6_569_final`.
+Bits are `−log₂` of the whole bound of the keyed statement, term by term
 
-| `S` (shard bound) | `Q = 2^60` before | `Q = 2^60` now | `Q = 2^80` before | `Q = 2^80` now |
-|---|---|---|---|---|
-| `1` | 64.4 | 65.7 | 44.4 | 45.7 |
-| `2^10` | 58.0 | 65.7 | 38.0 | 45.7 |
-| `2^16` | 52.0 | 65.7 | 32.0 | 45.7 |
+    t₁ = (5 M₀ + SQ) / 2^128              t₂ = 3 (c M₀ + SQ + N_T)^2 / 2^257
+    t₃ = (M₀ (M₀ − 1) + M₀) / 2^256       t₄ = c M₀ (c M₀ + 1) / 2^257
 
-Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
+with the query counts of the verifier and of key generation, at blowup 4,
+`q` FRI queries, `S` the shard bound and a tallest fixed trace of `2^n` rows:
+
+    N   = pinnedBatchQueries q S = 2304 + S (50721 + 6985 q)      (verifier)
+    N_T = fixedRootQueries = 2^(n+4) − 3                         (key generation:
+          nodeFromQueries (n + 2), nodeFromQueries h = 2^(h+2) − 3)
+    SQ  = S · shardQueriesPinnedSponge = S (S + 75 + 6984 q)      (twoAdicity 32)
+    M₀  = Q + 2 N_T + N,   c = S + 11.
+
+Worked rows at `q = 128`:
+
+| `S` | fixed rows `2^n` | `Q` | `N` | `N_T` | `SQ` | `M₀` | `t₂` | bits | `128 − log₂(5 Q)` |
+|---|---|---|---|---|---|---|---|---|---|
+| `1` | `2^20` | `2^20` | `2^19.85` | `2^24.00` | `2^19.77` | `2^25.08` | `2^-198.0` | 100.6 | 105.7 |
+| `2^16` | `2^24` | `2^40` | `2^35.85` | `2^28.00` | `2^35.87` | `2^40.08` | `2^-143.3` | 85.6 | 85.7 |
+| `2^16` | `2^24` | `2^80` | `2^35.85` | `2^28.00` | `2^35.87` | `2^80.00` | `2^-63.4` | 45.7 | 45.7 |
+| `2^24` | `2^24` | `2^80` | `2^43.85` | `2^28.00` | `2^48.07` | `2^80.00` | `2^-47.4` | 45.2 | 45.7 |
+| `2^32` | `2^24` | `2^60` | `2^51.85` | `2^28.00` | `2^64.00` | `2^60.01` | `2^-71.4` | 63.6 | 65.7 |
+
+The verifier and key-generation counts matter only when `Q` is small against
+them (first row: `N_T = 2^24` against `Q = 2^20` costs 5 bits). `SQ` grows as
+`S^2` and enters the leading term once `S^2` approaches `5 Q` (last row).
+
+When the collision terms stop being negligible: `t₂ / t₁ ≈ (3/5) c² M₀ / 2^129`
+(for `SQ, N_T ≪ c M₀`). They stay below `2^-10` of the leading term while
+`c² M₀ ≤ 2^119.7`, and equal it at `c² M₀ ≈ 2^129.7`; these two thresholds are
+`Q ≈ 2^87.7` and `Q ≈ 2^97.7` for `S = 2^16`, `Q ≈ 2^71.7` and `Q ≈ 2^81.7` for
+`S = 2^24`, `Q ≈ 2^55.7` and `Q ≈ 2^65.7` for `S = 2^32` (where `SQ ≈ S^2 = 2^64`
+also enters `t₁`, which moves both a little later). Between them the bits fall below
+`128 − log₂(5 Q)` by up to one bit (fourth row: half a bit); past the second the
+bound is at least `2 t₁`. For `S ≤ 2^16` and `Q ≤ 2^80` the collision terms are
+below `2^-17 t₁`.
+
+`verifyBytesPinned_soundness_v6_569_final`, before the squeeze charging, had
+the leading term `(S + 11)(Q + N)/2^128`: `log₂ S` bits fewer for large `S`
+(`32.0` bits at `S = 2^16`, `Q = 2^80`).
+
+**Bits for every adversary at once.** The rows above are the bound at one
+`Q`. `128 − log₂ 5 ≈ 125.7` is the leading term alone; it is *not* a statement
+for every `Q`. Read as "`ε ≤ M₀ / 2^λ` for every adversary" (`M₀` the
+byte-level queries of key generation, adversary and verifier), the bound gives
+only `λ = −log₂ sup_{M₀} min(1, ε)/M₀`. The collision terms
+`t₂ + t₄ ≈ 4 c² M₀² / 2^257` bring `ε` to `1` at `M₀ ≈ 2^127.5 / c`, so
+`λ ≈ 127.5 − log₂ c`. Equivalently, `ε ≤ (6 M₀ + SQ)/2^128` holds only while
+`M₀ ≤ 2^k`. Both figures at `q = 128` and `N_T = 2^28`:
+
+| `S` | `λ` for every `Q` | `k` |
+|---|---|---|
+| `1` | 123.7 | 119.8 |
+| `2^10` | 117.5 | 106.9 |
+| `2^16` | 111.5 | 94.9 |
+| `2^24` | 103.5 | 78.9 |
+
+#### Where `c = S + 11` comes from, and what removes it
+
+The transcript simulator spends at most `maxDigests + 10` coordinate queries
+on one byte-level query (`TranscriptSim.queryBound_simStep`). The
+field-level sponge absorbs a message one digest per query (`splitToSponge`
+splits it at digests), and the first round of a batch, `batchFirstMessage`,
+carries one commitment per shard. So the pinned grammars have
+`maxDigests = S + 1`. Every later round of the transcript has at most one
+digest. The field-level challenge coordinates and numbers cost at most nine
+per byte-level query whatever `S` is. So `c` is the absorb chain of the first
+round.
+
+Under the hypothesis `adv.QueryBound Q` alone, this cost cannot be amortised.
+An adversary can make every one of its `Q` queries a first-round hash with
+`S + 1` fresh commitments. The simulator must then ask `(S + 1) Q` fresh
+absorb steps, because the byte answer must be built from the squeeze
+answer at the end of the chain. Their next states are uniform digests, and the
+field-level collision events (`SpongeBad` of the hybrid and the `JointHit`
+term of the ideal side) must cover them. An absorb-state collision would make
+the state function of the ideal verifier ambiguous. So any proof through this
+field-level model pays `≈ (S Q)² / 2^256`. Charging only squeeze queries (as
+for the round error) does not apply to collisions. The transcript cannot be
+split per shard without changing the verifier's hashing.
+
+What does remove `S` is counting the adversary's work by what it hashes. A
+digest occupies 32 bytes, so a transcript hash of `b` bytes carries at most
+`b / 32` digests, and costs the simulator at most
+`transcriptLoad .v6Batch (S + 1) x + 9` coordinate queries
+(`TranscriptSim.queryBound_simStep_load`; `transcriptLoad` is the number of
+32-byte words of a transcript hash, capped at `S + 1`, and zero for other
+queries). A weighted query count `QueryCost` (`Theory/Oracle/QueryCost.lean`)
+carries this through the simulation (`queryBound_simulate_of_cost`), the
+hybrid (`ByteLinkHybrid.prob_byteExperiment_le_of_simulator_cost`,
+`prob_byteExperiment_le_hybridLossCost`) and the pinned experiment
+(`ByteLinkPinned.prob_byteExperiment_pinned_le_cost`). The `_tight`
+theorems (`P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedKeyedTight.lean`)
+keep every hypothesis of the theorems they extend. They take one more
+parameter, `W`, with `∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch (S + 1)) W`
+(the adversary's transcript hashes carry at most `W` words in all), and
+conclude `ε ≤ tightBound S N_T N SQ Q W`:
+
+    (5 M₀ + SQ) / 2^128 + 3 (M + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + M (M + 1) / 2^257,
+    M = (2 N_T + N)(S + 10) + W + 9 Q.
+
+`S` is left only in the constant `(2 N_T + N)(S + 10)` of key generation and
+the verifier (and in `SQ`). Every adversary has `W ≤ (S + 1) Q`
+(`TightBound.queryCost_transcriptLoad`). At that load `M = (S + 10) M₀`, and
+`tightBound` is at most the earlier bound (`TightBound.tightBound_le_c`), so
+the `_tight` theorems imply the earlier ones. For consumers,
+`TightBound.tightBound_le_of_le_pow121` gives:
+if `x = M + SQ + N_T ≤ 2^121`, then `ε ≤ (5 M₀ + SQ + x / 32) / 2^128`.
+
+With the work `T = M₀ + W` (byte-level queries plus 32-byte words hashed in
+transcript hashes, about twice the BLAKE3 compressions they cost), the bound
+satisfies `ε ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ)/2^128` for
+`T ≤ 2^k`, with:
+
+| `S` | `λ` for every adversary, in `T` | `k` |
+|---|---|---|
+| `1` | 124.1 | 120.6 |
+| `2^10` | 124.1 | 120.6 |
+| `2^16` | 124.1 | 120.6 |
+| `2^24` | 123.4 | 120.6 |
+
+At `S = 2^24`, `λ` is limited by `SQ ≈ 18.7 N` in the leading term, which is
+linear in the shard bound. The gap from `125.7` to `124.1` is the constant
+`9` per byte-level query: eight coordinate queries for the four words of a
+digest (each a spare word and at most one field coordinate) and one for the
+next state. With the query count alone (`W = (S + 1) Q`), the first table
+still applies.
+
+The generic lemmas for the other byte-level links (8-ary, unpinned,
+extractor) are `OracleComp.QueryCost` with `queryBound_simulate_of_cost` and
+`queryBound_memo_of_cost`; `ByteLinkHybrid.queryCost_byteExperiment`,
+`TranscriptSimulator.queryBound_adversary_of_cost` (in place of
+`queryBound_adversary`), `prob_byteExperiment_le_of_simulator_cost` and
+`prob_byteExperiment_le_hybridLossCost` (in place of
+`prob_byteExperiment_le_hybridLoss`); and
+`TranscriptSim.queryBound_simStep_load` with a proof of `ParsesBytes` for the
+grammar.
+
+Every bound above is about the key generated from `T` in the experiment; it is
+quoted for an imported key only with the key condition of the previous section.
 
 ## Completeness
 
@@ -1181,6 +1352,79 @@ and in multi-stark extension constraints occur only in unit tests. A key that
 fails the check keeps the weaker theorem `_keyed_checked`, whose constraint
 conjunct is existential in the challenges; it is not silently covered.
 
+### Base-field traces
+
+In `BatchStatementHolds` and its plain and field forms the tuples are
+polynomials over `Fp3Model`, the cubic extension. The fixed coordinates are
+tied to `T`, but nothing said that the main coordinates take Goldilocks values
+on the rows: the statement held for some execution over the extension. The
+base-field statements close this.
+
+Every committed matrix of the STARK is a matrix of Goldilocks elements: the
+leaves of the four input commitments (fixed, main, stage 2, quotient) are rows
+of base-field elements, and the model reads a committed row only when all its
+entries are base-field values (`StarkModel.baseRows`). The stage-2 (LogUp)
+accumulators and the quotient chunks, which are extension elements, are
+committed as three base-field columns each, and the constraints recombine them
+with the basis (`logupConstraintValues` reads columns `g · d + k`). So every
+coordinate of a Johnson-ball tuple, of every kind, agrees with a base-valued
+word on a set `B` of base-field points with `|B| ≥ θ · 2^(k + lb)`. When
+`1 < θ · 2^lb` (the rate is below `θ`; `569/1024 · 4 > 1`, and at blowup 16
+`77/256 · 16 > 1` and `37/128 · 16 > 1`), `|B| > 2^k` exceeds the degree bound,
+and the tuple coordinate is the Lagrange interpolant of base values at base
+points: it has base-field coefficients (`coeff_mem_base_of_agree`,
+`inBall_coeff_mem_base`, `Exec/Stark/BaseField.lean`). The basis argument
+(`f = f₀ + α f₁ + α² f₂`, `f₁ = f₂ = 0` from `|B| > deg`) is the same fact; the
+proof uses the interpolation form. The lemma is generic in `θ`, the blowup and
+the folding arity; it needs the trace height within the two-adic subgroup,
+which acceptance gives (`twoAdic_of_verifyBatchPinned`, from the shape check of
+the opening protocol). What stays over the extension: the challenges, the
+lookup accumulators as extension elements, the values at the out-of-domain
+point, and the lookup balance (`Balanced` by fingerprint in `Fp3Model`, or the
+integer statement whose messages are lists of `Fp3Model` values); the messages
+and multiplicities themselves are values of the base-field tables.
+
+The statements (`Exec/Stark/BaseFieldStatement.lean`):
+`BatchStatementHoldsBase` and `BatchStatementHoldsFieldBase` add to
+`BatchStatementHolds` and `BatchStatementHoldsField` that every coordinate of
+every tuple has Goldilocks coefficients (`TuplesBase`).
+`BatchStatementHoldsPlainBase` and `BatchStatementHoldsFieldPlainBase` (for
+`constraintsPlainOk` keys) give, per (shard, active circuit), a table
+`row → column → Goldilocks` of the fixed and main columns, equal to `T` on the
+fixed columns, on every row of which every zero of the circuit vanishes in
+`ZMod p` (`tableRow`: the row and the next row cyclically, the selectors
+`n` on row 0, `n·g` on the last row, `g^r − g⁻¹`, no lookup trace, no public
+values), and stage-1 tuples of Goldilocks coefficients that take the table
+values on the rows and carry the lookup conjunct. No extension field appears in
+what these say about the execution.
+
+The theorems, with the hypotheses and bounds of the theorems they strengthen:
+
+| Base-field theorem | Strengthens |
+|---|---|
+| `…_keyed_base`, `…_keyed_checked_base` | `…_keyed`, `…_keyed_checked` |
+| `…_keyed_plain_base` | `…_keyed_plain` |
+| `…_keyed_field_base`, `…_keyed_checked_field_base`, `…_keyed_plain_field_base` | the `_field` theorems |
+| `…_noFixed_base`, `…_noFixed_plain_base`, `…_noFixed_field_base`, `…_noFixed_plain_field_base` | the `noFixed` theorems |
+| `…_imported_plain_base` | the key condition, from the key bytes |
+
+(`P3/VerifyBytesPinnedBaseKeyed.lean`, `P3/VerifyBytesPinnedBaseNoFixed.lean`,
+`P3/VerifyBytesPinnedBaseImported.lean`; axioms pinned in
+`Audit128/BaseField.lean`.) The field-level theorem is
+`soundness_pinnedFixedFieldBase_sq`; the integer forms follow from the field
+form and the channel checks, with the same tuples (`FieldWitness.toIntWitness`).
+
+Other selections of tuples (`Exec/Stark/BaseFieldBall.lean`): any family of
+ball members under base-field rows is a family of base-field tuples
+(`tuplesBase_of_inBall`, and `tuplesBase_of_inBall1` for the stage-1 ball),
+given `1 < θ · 2^lb` and the two-adic height bound. The extractor's selection
+`pinnedSelect` is a family of `PinnedCand`s, whose first conjunct is the ball,
+so it is base-valued with the bound from `twoAdic_of_verifyBatchPinned`. A
+one-shard unpinned witness takes the bound from
+`twoAdic_of_verifyClaimsFromTensor` (or its variable-arity form) and the
+coefficients from `inBall_coeff_mem_base`; `exists_stageOneTables` then gives
+the Goldilocks tables of its plain form.
+
 ### What the lookup conclusion means, channel by channel
 
 The integers `R` of the table receivers (free-multiplicity lookups,
@@ -1370,7 +1614,10 @@ proves that a key `k` with `k.check` and `k.toPinnedSystem = some sys` either
 has no preprocessed index (the no-fixed theorems apply) or carries one root `d`
 with `keyWith k d = k`, `(keyWith k default).check` and
 `(keyWith k d').toPinnedSystem = some (sys.withFixedCommit d')` for every `d'`
-(the keyed theorems apply with `k₀ := k`).
+(the keyed theorems apply with `k₀ := k`). This classifies the shape of a key
+only: the keyed theorems are about `k` as the key generated from `T` exactly
+when its root `d` is `FixedKeygen.fixedRoot sys T` (the key condition, "The
+keyed pinned statement"; `verifyBytesPinned_soundness_v6_569_imported_plain_base`).
 
 `CertiFriTest/Stark/StatementHypotheses.lean` evaluates every hypothesis of the
 final theorems on `pinned_three_shard` with `statementChecks` on and the

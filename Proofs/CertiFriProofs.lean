@@ -344,6 +344,9 @@ import CertiFriProofs.Exec.Stark.StatementFieldZk
 import CertiFriProofs.Exec.Stark.BaseFieldZk
 import CertiFriProofs.P3.VerifyBytesZkIntBalance
 import CertiFriProofs.P3.VerifyBytesZkBase
+import CertiFriProofs.Exec.Stark.FixedFamilyZkBase
+import CertiFriProofs.P3.GoldilocksExt3FixedZkBase
+import CertiFriProofs.P3.VerifyBytesZkKeyedBase
 import CertiFriProofs.Audit128.HidingBytes
 
 import CertiFriProofs.P3.UnpinnedWalkMulti

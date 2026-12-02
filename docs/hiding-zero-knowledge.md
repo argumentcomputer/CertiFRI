@@ -199,12 +199,11 @@ third extension point `z₀`, raising the column count to `3d + |xs ∪ g·xs| �
   query answers (functions of the FRI input: `hiding_hvzk_comp`), the
   proof-of-work witness (open, in progress), the public preprocessed openings
   and DEEP terms (public), the stage-1 pins (not used in zero-knowledge mode by
-  ix; see above), and circuits of different heights (open, in progress).
+  ix; see above), and circuits of different heights (`hiding_hvzk_heights_fri`).
 
 ## What remains
 
-The files below were written while builds were paused and have not been
-compiled (commits marked "Not yet compiled").
+All files below build (`lake build --wfail` of each module).
 
 1. **Circuits of different heights — proved, built.** Every Aiur
    zero-knowledge proof commits circuits of several heights
@@ -247,7 +246,10 @@ compiled (commits marked "Not yet compiled").
    freshness of an honest salted binary tree's queries
    (`SaltedTreeFreshness`, loss `2^k (Q + 2^{k+1})/|Salt| +
    2^{k+1}(Q + 2^{k+1})/|D|`); the decomposition needs that `expect` is
-   invariant under permutations of a log without repeated keys.
+   invariant under permutations of a log without repeated keys. The tree
+   freshness is proved (`saltedTreeFreshness_of_nodeHit`, by induction on the
+   depth) from one remaining step `NodeHit` (the node key of two fresh
+   subtrees is fresh, probability at most `(Q + 2^{k+2})/|D|`).
 3. **Proof-of-work nonce.** `powSimulation`: the least passing nonce found by
    searching `N` candidates against fresh oracle answers has the same
    distribution (with the oracle entries up to it) as the simulator's search

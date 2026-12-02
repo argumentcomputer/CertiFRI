@@ -1,8 +1,10 @@
 # Soundness of the hiding (`v6-zk`) proof shape
 
-Status: end-to-end soundness of the hiding batch verifier is proved in the ideal
+Status: end-to-end soundness of the hiding verifiers is proved in the ideal
 model (Johnson regime, multi-arity, any number of active circuits; lookup
-balance for one shard). Milestone M6 of
+balance for one shard) and at the byte level for the bincode and compact
+formats, batches and single proofs, at the three 8-ary hiding presets (see
+"Byte level" for which statement holds where). Milestone M6 of
 `docs/verified-128-bit-stark-design.md` (G5).
 
 ## The executable verifier
@@ -167,50 +169,108 @@ for every hiding key.
 
 ## Byte level
 
-Written, not yet compiled (`P3/VerifyBytesZkSound.lean`,
-`P3/VerifyBytesZkEp1.lean`; the grammar, faithful computation, query bounds
-and simulator pieces `P3/HidingMmcsCongr.lean`, `P3/TranscriptSimZk.lean`,
-`P3/ByteQueriesZk.lean`, `P3/ByteFaithfulZk.lean`, `P3/UnpinnedWalkZk.lean`,
-`P3/UnpinnedWalkZkWalk.lean` are built). A byte salt enters the ideal oracle
-as `saltEmbed : Salt16 → Fp3Model`, injective since `p³ > 2¹²⁸`; a salted
-byte leaf is `rowBytes row ++ salt` and maps to the ideal query
-`rows (row.map embed ++ [saltEmbed s])`.
+Proved (`P3/VerifyBytesZkSound.lean`, `P3/VerifyBytesZkSq.lean`,
+`P3/VerifyBytesZkSingleSound.lean`, `P3/VerifyBytesZkSingleSq.lean`, and the
+files listed below). A byte salt enters the ideal oracle as
+`saltEmbed : Salt16 → Fp3Model`, injective since `p³ > 2¹²⁸`; a salted byte
+leaf is `rowBytes row ++ salt` and maps to the ideal query
+`rows (row.map embed ++ [saltEmbed s])`. The theorems charge the squeeze
+queries only (`_sq`): for an adversary of `Q` byte-level queries the bound is
 
-`verifyBytesZk_soundness_v6zk` (constraints, any number of shards) and
-`verifyBytesZk_soundness_v6zk_oneShard` (constraints and lookup balance,
-`P.bounds.shards = 1`), for `Profile.verifyBytesZk` with
-`P.fri = ultraCompact400KBZk` and a key that decodes (`decodeZkKey`), has a
-system (`ZkKey.toSystem`) and `logBlowup = 4`, under the runnable checks
-`FixedOk`, `HeightOk`, `boundsMax < p`, `hC`, `hZ` (and `LookupsPlain`, `hB`,
-`hG` for one shard): for an adversary of `Q` byte-level queries,
+`(5 (Q + N) + SQ) · (3/4)/2^128 + 3 (c (Q + N) + SQ)² / 2^257 + hybridLoss c N Q`,
 
-`(c (Q + N) + SQ) · (3/4)/2^128 + 3 (c (Q + N) + SQ)² / 2^257 + hybridLoss c N Q`,
-`c = S + 11`, `N = 1536 + 434896 S`, `SQ = S · shardQueriesPrunedSponge`.
+`c = S + 11` (`12` for a single proof), `N = byteBatchQueries q S`,
+`SQ = S · shardQueriesPrunedSponge`; for a key generated from fixed traces
+`T`, `Q` and `N` are replaced by `N_T + Q` and `N_T + N` and the squared term
+gains `N_T = fixedRootQueriesZk`.
 
-| `Q` | `S = 1` | `S = 16` |
-|---|---|---|
-| `2^40` | ≈ 84.8 bits | ≈ 83.7 bits |
-| `2^60` | ≈ 64.8 bits | ≈ 63.7 bits |
-| `2^64` | ≈ 60.8 bits | |
-| `2^80` | | ≈ 43.7 bits |
+### The presets
 
-The factor `c = S + 11` comes from ideal theorems that charge every ideal
-query; ideal theorems charging only squeeze queries would give `5`, as for the
-non-hiding unpinned statement.
+The three 8-ary hiding presets are one parameter, `ZkPreset`
+(`P3/GoldilocksExt3ZkPreset.lean`): the FRI parameters, the agreement `θ`, the
+Johnson list bound `L`, the numeric facts of the Johnson regime and the joint
+opening bound `(3/4)/2^128` at `θ`.
+
+| preset | `ZkPreset` | queries, PoW | `θ` | `L` |
+|---|---|---|---|---|
+| `ultraCompact400KBZk` | `ZkPreset.ultra` | 55, 30 | `37/128` | 10 |
+| `compact400KBBalanced` (Ix's default hiding profile) | `ZkPreset.balanced` | 58, 28 | `77/256` | 8 |
+| `compact400KBFast` | `ZkPreset.fast` | 62, 24 | `79/256` | 8 |
+
+Every theorem named `…_preset_sq` takes `(pr : ZkPreset) (hfriP : P.fri = pr.fri)`
+and states the numeric hypotheses `hB`, `hG`, `hC`, `hZ` with the factor
+`pr.L`; it holds at each preset by instantiating `pr`. The theorems without
+`_preset` are the earlier statements at a single preset.
+
+### Which statement, for which verifier
+
+The strength of a statement, weakest first:
+
+* **weak** (`_sq`, `_lookups_sq`, `_checked`): the event is
+  `accept ∧ ∀ l' f, Violates … l' f attempt`, i.e. the conclusion is that for
+  *some* log and oracle the constraints (and, with `_lookups`, lookup balance
+  in the field) are satisfiable by a tuple over `Fp3` at some challenges. The
+  log is arbitrary, so the fixed columns are not tied to any fixed trace and
+  nothing is base-valued;
+* **field** (`field`, `plain_field`, `fieldLift`): a statement about the
+  decoded preamble alone (`OneShardStatementHoldsField{,Fixed}Zk`,
+  `…FieldLift{,Fixed}Zk`): one tuple per active circuit, the zeros on every
+  row (at challenges, or plain), lookup balance in `Fp3`, and with `Lift` the
+  integer lift of the senders; for a generated key, the fixed coordinates are
+  the interpolants of `T`;
+* **int**: integer balance message by message (`OneShardStatementHoldsInt{,Fixed}Zk`),
+  under the key check `oneShardBalanceKeyOk` and `P.statementChecks`;
+* **base** (`field_base`, `int_base`, `keyed_base`): every coordinate of the
+  tuple has Goldilocks coefficients (`TupleBaseZk`);
+* **plain base** (`plain_field_base`, `plain_int_base`): for plain zeros
+  (`Admissible.constraintsPlainOk`), Goldilocks tables of the fixed and main
+  traces on the trace domain on which every zero vanishes in `ZMod p`
+  (`StageOneTablesZk`), for a generated key with the fixed columns equal to
+  `T` (`FixedTablesZk`).
+
+| verifier | key | `ultraCompact400KBZk` | `compact400KBBalanced`, `compact400KBFast` |
+|---|---|---|---|
+| bincode batch, any number of shards | any | weak (constraints only) | weak (constraints only) |
+| bincode batch, one shard | without fixed traces | weak, field … plain base | weak; field … plain base (`_preset_sq`) |
+| bincode batch, one shard | generated from `T` | field … plain base | field … plain base (`_preset_sq`) |
+| bincode single proof | without fixed traces | weak, fieldLift … plain base | weak; fieldLift … plain base (`_preset_sq`) |
+| bincode single proof | generated from `T` | field … plain base | field … plain base (`_preset_sq`) |
+| compact single proof | without fixed traces | weak, fieldLift … plain base | weak; fieldLift … plain base (`_preset_sq`) |
+| compact single proof | generated from `T` | field … plain base | field … plain base (`_preset_sq`) |
+| bincode / compact single proof | imported (`hroot`) | see `P3/VerifyBytesZkSingleImported*.lean`, `P3/VerifyCompactZkBytesImported*.lean` | see the `…Preset` imported files |
+
+Files: `P3/VerifyBytesZkNoFixed.lean`, `P3/VerifyBytesZkKeyed.lean`,
+`P3/VerifyBytesZkSingleKeyed.lean`, `P3/VerifyBytesZkIntBalance.lean`,
+`P3/VerifyBytesZkBase.lean`, `P3/VerifyBytesZkKeyedBase.lean`,
+`P3/VerifyBytesZkPlainBase.lean` (at `ultraCompact400KBZk`);
+`P3/VerifyBytesZkPresetForms.lean`, `P3/VerifyCompactZkBytesPreset.lean`
+(at any preset); `P3/VerifyCompactZkBytes.lean` (compact, at
+`ultraCompact400KBZk`, and the weak forms at the two other presets).
+
+### Multi-shard hiding batches
+
+For more than one shard the theorems
+(`verifyBytesZk_soundness_v6zk{,_sq,_balanced_sq,_fast_sq,_sq_checked}`) are
+per-shard constraint satisfiability only: the event is
+`BatchViolatesTensorPrunedSpongeJZk`, some shard with no tuple of its ball
+satisfying its constraints at the accumulators the proof supplies. Nothing is
+stated about lookup balance across shards, the claims, or the fixed columns.
+A claims-and-balance statement for several hiding shards would need the
+hiding counterpart of the unpinned multi-shard walk
+(`P3/UnpinnedWalkMulti*.lean`) with the masks of every shard, and is out of
+scope: Ix ships hiding proofs as single proofs, for which the one-shard
+statements above apply.
 
 ## What remains
 
-1. **Single hiding proofs.** Ix ships hiding proofs as one `Proof` under the
-   `ZkTranscriptSingle` domain; the byte verifier and the theorems here are
-   about batches (`ZkTranscriptBatch`). A single proof is the batch of one
-   shard only up to the transcript domain and the claim layout.
-2. **Binary folding.** The ideal chain is for the multi-arity verifier
-   (`verifyBatchTensorMultiArityZk`); the binary hiding verifier has accept
-   definitions only.
-3. **The key format.** Ix's `stark-key` has no hiding key format; the one of
-   `CertiFriP3/WireZk.lean` is the `v6` layout with the randomizer width and
-   the height floor as two more parameters and the vk digest in the
-   `ZkVerifyingKey` domain.
+1. **Hiding keys of Ix.** The hypotheses of the theorems (the key checks,
+   `constraintsPlainOk`, `oneShardBalanceKeyOk`, `statementOk` of the claims)
+   are evaluated on test fixtures (`CertiFriTest/Stark/ZkHypotheses.lean`,
+   `CertiFriTest/Stark/ZkStatementChecks.lean`), not on the outer key Ix
+   builds in memory.
+2. **The tight bound.** No hiding theorem uses the transcript-load accounting
+   of the transparent theorems; the hiding bounds carry the factor `c`.
+3. **Multi-shard balance**, as above.
 
 ## Discrepancies between the Rust verifier and the Lean `v6-zk` model
 

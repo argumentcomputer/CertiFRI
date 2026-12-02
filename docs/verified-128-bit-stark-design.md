@@ -38,7 +38,7 @@ rest is checkers, restated theorems and plumbing.
 |---|---|---|---|---|
 | IxVM, recursion, aggregation | `(lb 2, q 128, pow 20)` | `verifyBatchTensor` | Johnson, `L = 5` | unique decoding only |
 | Endpoint 1 balanced | `(lb 4, q 58, pow 28)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 8` | unique decoding only |
-| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape; hiding shape at the state-function level only (G5) | unique decoding only |
+| Endpoint 1 compact, zk | `(lb 4, q 55, pow 30)`, 8-ary | `verifyBatchTensorMultiArity` | Johnson, `L = 10`, for the non-hiding shape; hiding shape: Johnson at the three 8-ary presets, single proofs and one-shard batches (G5, `docs/hiding-shape-soundness.md`) | unique decoding (non-hiding); Johnson for one hiding shard |
 
 With stage-1 pinning (`verifyBatchPinned`, Design C below) all three get
 Johnson-regime lookup balance jointly with the constraints, for any number of
@@ -465,9 +465,14 @@ Design:
 3. Test vectors from shipped zero-knowledge proofs, as for the other
    verifiers.
 
-Until this lands, the compact Endpoint 1 profile has a zero-knowledge theorem
-(`goldilocksExt3_ultraCompact400KBZk_hvzk`) and no soundness theorem for the
-proofs it ships.
+Status: done. The hiding verifier (`CertiFri/Stark/VerifierZk.lean`) and its
+soundness are proved end to end, in the ideal model and at the byte level for
+the bincode and compact formats, at `ultraCompact400KBZk`,
+`compact400KBBalanced` and `compact400KBFast` (one parameter `ZkPreset`,
+`P3/GoldilocksExt3ZkPreset.lean`); `docs/hiding-shape-soundness.md` lists
+which statement holds for which verifier and key. Multi-shard hiding batches
+have per-shard constraint satisfiability only. The zero-knowledge theorem is
+`goldilocksExt3_ultraCompact400KBZk_hvzk`.
 
 ## G6: from ideal primitives to the byte verifier
 
@@ -2840,11 +2845,12 @@ Johnson regime, multi-arity (`docs/hiding-shape-soundness.md`):
   (`P3/GoldilocksExt3JohnsonStarkZk.lean`);
 - binding of `hidingMmcs (prunedMmcs H)` (`hidingMmcs_prunedMmcs_binding`).
 
-Not proved: the end-to-end statement about `verifyBatchTensorMultiArityZk`
-against the oracle. It needs a salted leaf in the ideal hasher and the
-Merkle model of the opening protocol, and hiding counterparts of the
-deterministic shard lemmas. Lookup balance and more than one active circuit
-are also open, so `verifyBytes` still rejects zero-knowledge profiles.
+The end-to-end statements about `verifyBatchTensorMultiArityZk` and
+`verifyTensorMultiArityZk` against the oracle, with salted leaves, more than
+one active circuit and lookup balance for one shard, are proved; the byte-level
+verifiers for hiding profiles are `Profile.verifyBytesZk`,
+`Profile.verifyBytesZkSingle` and `Profile.verifyCompactZkBytes` (see
+`docs/hiding-shape-soundness.md`).
 
 **G6, byte link.** The link is stated for both verifiers. Its
 deterministic parts, the probability and the loss accounting are proved; the

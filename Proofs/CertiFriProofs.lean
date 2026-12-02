@@ -576,3 +576,7 @@ import CertiFriProofs.P3.SetupKeyedPinned
 import CertiFriProofs.P3.SetupKeyedTight
 import CertiFriProofs.P3.SetupKeyedUnpinned
 import CertiFriProofs.Audit128.SetupKeyed
+import CertiFriProofs.P3.ByteLinkHybridLogAll
+import CertiFriProofs.P3.VerifyBytesPinnedExtractSim
+import CertiFriProofs.P3.SetupKeyedSim
+import CertiFriProofs.Audit128.Simultaneous

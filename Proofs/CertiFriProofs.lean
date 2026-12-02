@@ -315,3 +315,14 @@ import CertiFriProofs.Exec.Stark.OneShardFieldMulti
 import CertiFriProofs.P3.GoldilocksExt3OneShardFieldMulti
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes
+import CertiFriProofs.P3.CompactOracle
+import CertiFriProofs.P3.BatchRoundTrip
+import CertiFriProofs.P3.VerifyCompactBytes
+import CertiFriProofs.Exec.Stark.SingleMulti
+import CertiFriProofs.P3.GoldilocksExt3SingleMulti
+import CertiFriProofs.P3.UnpinnedWalkSingle
+import CertiFriProofs.P3.ByteFaithfulSingle
+import CertiFriProofs.P3.VerifyBytesCompactSingleSound
+import CertiFriProofs.P3.VerifyBytesCompactSingleKeyed
+import CertiFriProofs.P3.VerifyBytesCompactSingleEp1
+import CertiFriProofs.Audit128.CompactCodec

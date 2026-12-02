@@ -402,6 +402,71 @@ is the random oracle itself: the keyed byte hash is modelled as a random oracle.
 | `ClaimsCommitmentsHonest` | the claim commitments are the salted roots of the committed batches | open (definitional for the prover's batches; a direct proof timed out) | prover model (completeness) |
 | `HidingAlg` from the trace | the algebraic engine of `hidingSingleProofO` computed from the trace polynomials and the prover's randomness | open (an input today) | prover model |
 
+### Findings of the satisfiability sweep
+
+Some named Props were found to be unsatisfiable by the model. These negative
+results are proved and pinned in `Audit128.ZeroKnowledge`.
+
+- **Unpredictability with fixed traces** (`not_proverUnpredictable_preset`,
+  `not_simUnpredictable_preset`, `Exec/Zk/WholeProofSweep.lean`).
+  - With a preprocessed tree, every run of the prover and of the simulator queries
+    a leaf key of the public fixed tree.
+  - Restatement: the key carries keygen's node table, and the game starts from
+    keygen's log (`Exec/Zk/HidingProverKeyed.lean`).
+- **Freshness of the unmemoized prover** (`not_progFresh_hidingSingleProofO`).
+  - The unmemoized prover repeats queries, so its programmed runs are never fresh.
+  - Restatement: the memoized prover `hidingSingleProofMO`, equal on every oracle
+    (`run_hidingSingleProofMO`), together with the count form of freshness
+    (`Exec/Zk/WholeProofFresh.lean`).
+- **Small layers** (`not_wholeBadBound_of_small`, `not_wholeBadBound_of_count`).
+  - A layer below the opening count makes every record bad.
+  - The floor is enforced by the code: `ZkKey.check` gives
+    `minLogDegree = minZkLogDegree`, and the shape check gives every active height
+    `≥ minLogDegree`.
+  - The per-layer count follows (`Exec/Zk/WholeProofFloor.lean`,
+    `hGood_count_of_floor`), as do the FRI conditions (`friGood_hD_of_floor`,
+    `friGood_hEdeg_of_floor`).
+- **Vacuous parts** (`freshAgree_of_not_progFresh`, `hiddenUnhit_false`).
+  - `FreshAgree` and `HiddenUnhit` hold vacuously as first stated.
+  - They become meaningful after the restatements above.
+- **The mask count.** `HGood.mask_count` needs
+  `finrank + |MPts| + 1 ≤ 2·N_lm`, where `MPts` collects the query points of
+  every layer.
+  - This follows from the floor only for at most `2^(max a 1 + 1) = 16` distinct
+    heights (`hGood_maskCount_of_layers`).
+  - An accepted key allows log heights 9 to 26, which is 18 layers. At 18 layers
+    the condition needs `18q + 4 ≤ 1024`:
+
+    | preset | q | 18q + 4 | at 18 layers |
+    |---|---|---|---|
+    | `ultraCompact400KBZk` | 55 | 994 | holds |
+    | `compact400KBBalanced` | 58 | 1048 | fails |
+    | `compact400KBFast` | 62 | 1120 | fails (17 layers already give 1058) |
+
+  - Where the protocol opens the mask matrix: the PCS opens it only at `ζ` and at
+    its own layer's query points. The quotient of circuit `pos` contains
+    `L_first·(−U_pos + U_{pos−1})`, so the quotient openings expose mask columns
+    `pos` and `pos − 1` at layer(pos)'s query points.
+  - Each mask column is therefore read by at most two circuits. It is exposed at
+    no more than `3 + 3q` points, which is 172 / 181 / 193 against 1024 at the
+    three presets, for any number of heights.
+  - The per-mask theorem `hiding_hvzk_heights_mask`
+    (`Exec/Zk/HidingHvzkHeightsMask.lean`) samples each mask on its own point set
+    and generalises the old theorem (`HGood.toM`). Its count follows from
+    `ZkKey.check` and the shape (`maskCountP_of_check_shape`,
+    `Exec/Zk/WholeProofMaskFloor.lean`), with no limit on the number of heights.
+  - Until the whole-proof statement is switched to the per-mask simulator, the
+    Balanced and Fast preset theorem is vacuous for proofs with more than 16
+    distinct active heights. For those proofs the old condition `mask_count`
+    fails at every challenge record, so `WholeBadBound` cannot hold.
+  - This matters for Ix. The outer system has 67 circuits with
+    witness-dependent heights between `2⁹` and `2²⁶`, so 17 or 18 distinct heights
+    are possible in principle.
+  - The exported outer shapes (`stark-128-*.shape.txt`) list the circuits'
+    widths and constraints but not their heights, which depend on the witness.
+    The number of distinct heights of real outer proofs is therefore not
+    determined by the key.
+
 The completeness rows (`StarkChecksHonest`, `FriQueriesHonest`,
 `PrunedComplete`, `ClaimsCommitmentsHonest`) are not hypotheses of the
 zero-knowledge theorem. They show that the prover model is the prover whose

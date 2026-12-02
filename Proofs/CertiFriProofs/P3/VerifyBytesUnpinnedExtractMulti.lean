@@ -548,8 +548,9 @@ theorem verifyBytesUnpinnedMulti_knowledge_keyed_unique_of_ideal {P : Profile} {
 /-- **Knowledge soundness of the one-shard byte-level verifier for keys generated from fixed
 traces, at `FriParams.compact400KBBalanced`, with the field statement of one shard**: the
 hypotheses of
-`verifyBytes_oneShard_soundness_ep1Balanced_keyed` without the check of integer balance and without
-the statement checks of the profile. The probability that `verifyBytesOf` accepts the generated
+`verifyBytes_oneShard_soundness_ep1Balanced_keyed_field`, the field form of
+`verifyBytes_oneShard_soundness_ep1Balanced_keyed` (no check of integer balance, no statement
+checks of the profile). The probability that `verifyBytesOf` accepts the generated
 key with the adversary's output while the extraction at agreement `θ = 77 / 256` is not valid
 (`ExtractedFieldValidBytesU`: the extracted family is a `FieldWitness` of the decoded preamble at
 the bounds of one shard, so `OneShardStatementHoldsField` holds, and its stage-1 tuple is
@@ -696,8 +697,9 @@ theorem verifyBytes_oneShard_knowledge_ep1Balanced_keyed {P : Profile} {k₀ : K
 traces, at the FRI parameters of `FriParams.ultraCompact400KBZk`, with the field statement of
 one shard**: the
 hypotheses of
-`verifyBytes_oneShard_soundness_ep1UltraZk_keyed` without the check of integer balance and without
-the statement checks of the profile. The probability that `verifyBytesOf` accepts the generated
+`verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field`, the field form of
+`verifyBytes_oneShard_soundness_ep1UltraZk_keyed` (no check of integer balance, no statement
+checks of the profile). The probability that `verifyBytesOf` accepts the generated
 key with the adversary's output while the extraction at agreement `θ = 37 / 128` is not valid
 (`ExtractedFieldValidBytesU`: the extracted family is a `FieldWitness` of the decoded preamble at
 the bounds of one shard, so `OneShardStatementHoldsField` holds, and its stage-1 tuple is

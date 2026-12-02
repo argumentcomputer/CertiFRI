@@ -988,22 +988,36 @@ body of `BatchStatementHolds` for `w` (`batchStatementHolds_iff`), so the
 knowledge event contains the soundness event.
 
 **Byte level.** `P3/VerifyBytesPinnedExtract.lean` defines `extractBytes`,
-which reads the byte-level log (its Merkle entries as field-level Merkle
+which reads the final byte-level log (its Merkle entries as field-level Merkle
 entries, `merkleLogOf`; `z₀`, `β`, `γ` from the log-strict challenger,
-`byteChals`), the key's digest and the proof bytes, and proves
-`verifyBytesPinned_knowledge_v6_569_keyed_checked`: with the hypotheses of
-`verifyBytesPinned_soundness_v6_569_keyed_checked` and the named residual
-`ByteExtractTransfer`, the knowledge event of the byte-level experiment has the
-bound of the keyed byte-level soundness theorem. `ByteExtractTransfer` is the
-transcript hybrid for the knowledge event: the proved hybrid
-(`prob_byteExperiment_le_of_simulator`) transfers events of the attempt only,
-and the knowledge event reads the log. Discharging it needs, in the reached
-states of the simulator without bad entries: the byte-level challenges equal
-the field-level ones (proved inside the walk, `PinnedWalk.pinned_walk`, but
-not stated), the committed rows of `merkleLogOf` equal those of the final
-field-level log under the roots of an accepted proof (`SimMerkle.Reach.merkle`
-for the entries; no new opening from the field-level verification), and a
-hybrid whose field-level adversary also returns the byte-level log.
+`byteChals`, a function of the log and the proof computable from them), the
+digest of the generated key and the proof bytes.
+`verifyBytesPinned_knowledge_v6_569_keyed_checked`
+(`P3/VerifyBytesPinnedExtractKeyed.lean`): with exactly the hypotheses of
+`verifyBytesPinned_soundness_v6_569_keyed_checked`, Pr[`verifyBytesPinnedOf`
+accepts ∧ ¬ `StatementWitness` of `extractBytes`] is at most the bound of that
+theorem; `_unique` adds that the extracted stage-1 tuples are the only pinned
+members of their stage-1 balls under the byte-level log. The proof:
+
+1. a transcript hybrid whose field-level adversary also returns the byte-level
+   log, for events that read it (`prob_byteExperiment_le_hybridLoss_log`), in
+   reached simulator states with no bad entry in either log, with every query of
+   the field-level log having a coordinate in the coordinate log
+   (`Outcome.of_merge_keys`);
+2. the byte-level challenges are those of every field-level oracle that agrees
+   with the log (`byteChals_eq_pinnedChalsOf`, from the walk,
+   `pinned_walk_chals`);
+3. every commitment an accepted batch opens is a hash output
+   (`commitOutputs_of_verifyBatchPinned`); against the oracle that answers
+   everything outside the log with another digest, it is therefore the answer
+   of a byte-level Merkle entry, so a digest of the field-level log of the
+   simulated adversary; the committed rows of the byte-level Merkle entries are
+   those of that log (`spongeCommittedRow_merkleLogOf`), and, without a joint
+   hit in the final field-level log, those of the final log under these digests
+   (`spongeCommittedRow_append_of_present`);
+4. so the candidates of every pair agree on both sides, and every candidate
+   family is a witness when the final field-level log is `GoodValid`
+   (`knowledge_pinnedFixed_v6_569_all_sq`, at the soundness bound).
 
 **Not provided.** Efficiency: the extractor is a choice function (committed
 rows, challenges, ball members). An efficient extractor would replay the

@@ -240,3 +240,11 @@ import CertiFriProofs.Exec.Stark.ExtractPinned
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtract
 import CertiFriProofs.P3.VerifyBytesPinnedExtract
 import CertiFriProofs.Audit128.Extract128
+import CertiFriProofs.Exec.Stark.ExtractPinnedAll
+import CertiFriProofs.P3.GoldilocksExt3PinnedExtractAll
+import CertiFriProofs.Theory.Oracle.SplitKeys
+import CertiFriProofs.P3.ByteLinkHybridLog
+import CertiFriProofs.P3.PinnedWalkChals
+import CertiFriProofs.P3.CommitOutputs
+import CertiFriProofs.P3.ExtractWords
+import CertiFriProofs.P3.VerifyBytesPinnedExtractKeyed

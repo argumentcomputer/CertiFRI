@@ -84,18 +84,44 @@ transform satisfies `|realGame − simGame| ≤ εbad + 2 Q1 δ0`, with `εbad` 
 probability of a bad challenge vector and `δ0` the largest probability of a
 first message.
 
-## The bad challenges
+## The bad challenges, in closed form
 
-Over Goldilocks and its cubic extension, `Good` fails only if `ζ ∈ F`
-(`1/p²`; `ζ^N = 1` and `Den(ζ) = 0` imply it, since `Den = X^N − 1` splits
-over `F`) or the randomizer weights fail to span `K`: under tensor batching the
-weights are `w_open · (1, r₀, r₁, r₀ r₁)`, failing when `r₀ ∈ F` or `r₁ ∈ F` or
-`w_open = 0`, about `2/p² + k_open/p³`. The query conditions cost nothing:
-LDE points are `7 · ω^i`, never in a trace domain, and the theorem is stated for
-the distinct query points (the transcript with repeated queries is a function
-of it). Total `≈ 3/p² ≈ 2^−126.4`, just under a strict 128-bit target. Over the
-quadratic extension (`d = 2`, also allowed by `ShapeOk`) the first term is
+With `p = |F|` (Goldilocks) and `K = F_{p³}`, `Good` can fail in two ways:
+
+- `ζ ∈ F`. The challenger samples `ζ` uniformly in `K` (three base words by
+  exact rejection sampling), so the probability is exactly `p / p³ = 1/p²`
+  (`fp3_baseField_prob_eq`). `ζ^N = 1` and `Den(ζ) = 0` imply `ζ ∈ F` because
+  `Den = X^N − 1` splits over `F` (`N | 2^32`), so they add nothing.
+- The randomizer weights do not span `K` over `F`. Under tensor batching
+  (`fri_batching.rs:142–231`) the four randomizer columns get
+  `w_open[m_R] · (1, r₀, r₁, r₀ r₁)` with `r₀, r₁` the first two column
+  challenges and `w_open[m_R]` a product of opening challenges. The span fails
+  iff `w_open[m_R] = 0` (probability at most `k_open / p³`, a union over the
+  `k_open` factors) or `1, r₀, r₁, r₀ r₁` lie in a 2-dimensional `F`-subspace
+  (probability at most `2 / p²`, `fp3_tensor4_span_failure_prob_le`).
+
+So `Pr[¬ Good] ≤ 1/p² + 2/p² + k_open/p³ = 3/p² + k_open/p³`, which is
+`≈ 2^−126.4` (`p ≈ 2^64`). The query conditions cost nothing: LDE points are
+`7 · ω^i`, never in a trace domain, and the theorem is stated for the distinct
+query points (the transcript with repeated queries is a function of it). Over
+the quadratic extension (`d = 2`, also allowed by `ShapeOk`) the first term is
 `1/p = 2^−64`.
+
+Both terms can be removed without touching soundness:
+
+- `ζ ∈ F`: sample `ζ` outside `F` by construction, i.e. resample (squeeze
+  again) while `ζ ∈ F`, in the prover and the verifier alike; `ζ` is then
+  uniform on `K ∖ F` and the bad event is empty. The soundness bounds change
+  by the factor `|K| / |K ∖ F|`, at most `1 + 2/p²`.
+- span failure: weight the randomizer columns by `w_open[m_R] · e_j` for a
+  fixed `F`-basis `e` of `K` (commit `R` as one extension-valued column,
+  `d` base columns) instead of by the tensor column weights, or resample the
+  column challenges while `1, r₀, r₁, r₀ r₁` do not span. The remaining term
+  `w_open[m_R] = 0` (`k_open / p³ ≈ 2^−190`) is removed likewise by resampling
+  an opening challenge that is zero.
+
+With both changes the zero-knowledge loss has no bad-challenge term. Neither
+change is made here.
 
 `Exec/Zk/HidingNizk.lean`, `hiding_nizk`: the composition of `hiding_hvzk`
 with `nizk_fiatShamir` for the hiding circuit with **ideal hiding
@@ -113,18 +139,73 @@ the same oracle is item 2 below.
 
 ## What is hidden, and from whom
 
-Hidden: the witness columns of the circuit (main trace and lookup columns)
-beyond what the public statement fixes. Public and not hidden: the circuit,
-fixed (preprocessed) columns, the claims and messages, which circuits are
-active and their heights, and everything the constraint data `Num` carries in
-the clear: in batch mode the published shard residual of the lookup argument
-(a sum of `mult / (β + fingerprint)` over the shard's messages) depends on the
-witness and is revealed. Against: any adversary, statistically, with a bound
-on its oracle queries (`Q1` before and `Q2` after it receives the proof).
+Hidden: the witness columns of the circuits (main trace and lookup columns,
+and the masks) beyond what the public statement fixes. Public and not hidden,
+and given to the simulator: the circuit and its constraint data (fixed
+columns, publics, the challenges drawn before `ζ`), the claims, which
+circuits are active and their heights, and the published lookup data that
+`Num` reads. Against: any adversary, statistically, with `Q1` oracle queries
+before and `Q2` after it receives the proof.
+
+**The leakage function.** The theorems give the simulator the public
+coefficients of `Num`, so they are zero knowledge *relative to* whatever those
+coefficients carry. For a single proof (`System::prove`) they carry nothing
+beyond the statement: the last accumulator is fixed by the claims and the
+others are published masked (`A'_p = S_p + μ_p`, uniform; `hiding_hvzk_multi`).
+In batch mode (`System::prove_batch` with a `v6-zk` configuration, which
+multi-stark allows, `batch.rs:655–799`) each shard `k` publishes its residual
+
+    res_k(w; β, γ) = Σ_{rows r of shard k} Σ_{lookups ℓ} m_ℓ(r) / (β + fp_γ(args_ℓ(r)))
+                     + (claims of shard k),
+
+an element of `K` that depends on the witness of the shard; only `Σ_k res_k` is
+fixed by the public messages. With one shard nothing leaks; with `s ≥ 2`
+shards the leakage function is `L(w) = (res_k(w; β, γ))_{k < s}` at the
+challenges `β, γ`, and the theorem holds relative to `L` (the residuals enter
+each shard's `Num` as public coefficients). **Downstream use:** ix proves its
+zero-knowledge proofs with `System::prove` (`crates/aiur/src/trace/stark/zk.rs`,
+`ZkBackend::prove`, `prove_streaming`; the `--stark-128-zk` shrinker decodes a
+single `Proof<GoldilocksBlake3V6ZkConfig>`, `compact_codec.rs:736–829`), never
+`prove_batch` in zero-knowledge mode, so the residual leak does not arise for
+ix. Stage-1 pinning (an extra opening of every main column at `z₀`) is only
+for batch proofs and only offered by the non-hiding configuration: the hiding
+configuration keeps the default `false` (`config.rs:238`), so it does not
+arise; a hiding batch with pinning would open main columns at a
+third extension point `z₀`, raising the column count to `3d + |xs ∪ g·xs| ≤ N`
+(`119 ≤ 512`) and adding the bad event that `z₀` is conjugate to `ζ` or
+`g ζ` (probability at most `2d / |K|`); not modelled.
+
+## Self-review of the statements
+
+- **What the simulator receives.** `assemble ch core` reads the challenges
+  `ch`, the public circuit `C` (heights, generator, `Den`, `Num` with its
+  public coefficients, the basis) and a uniform core sample; never the witness
+  `t` (nor `A₀` in `hiding_hvzk_multi`). `hiding_nizk`'s simulator reads
+  only the statement (`Unit`, the circuit fixed), its randomness and the
+  challenges it programs.
+- **`Honest` versus constraint satisfaction.** `Den ∣ Num(f)` for every
+  blinding is equivalent to `Den ∣ Num(t)` (`f ≡ t` and `f(gX) ≡ t(gX)` modulo
+  `X^N − 1`), i.e. the `α`-folded constraint vanishes on every row of the trace
+  domain. This is implied by constraint satisfaction, and implies it except
+  with probability `(#constraints)/|K|` over `α`; as a hypothesis about the
+  honest witness only the first direction is used. `qdeg` is the degree bound
+  of the quotient, which follows from the constraint degree and
+  `S = 2 q_zk`.
+- **Is the view the full proof?** No. `View` holds the opened values and the
+  batched FRI input; the following are covered elsewhere or open:
+  commitments, Merkle authentication paths and salts (ideal handles in
+  `hiding_nizk`; salted trees: open, in progress), FRI layer commitments and
+  paths (functions of the FRI input and fresh salts), the final polynomial and
+  query answers (functions of the FRI input: `hiding_hvzk_comp`), the
+  proof-of-work witness (open, in progress), the public preprocessed openings
+  and DEEP terms (public), the stage-1 pins (not used in zero-knowledge mode by
+  ix; see above), and circuits of different heights (open, in progress).
 
 ## What remains
 
-1. Circuits of different heights, whose DEEP quotients enter FRI at later rounds (a lift
+1. Circuits of different heights (the case of every Aiur zero-knowledge proof:
+   `ZkBackend::prove` commits many circuits of different heights), whose DEEP
+   quotients enter FRI at later rounds (a lift
    `M(X) · D(X^{A^r})` with `fold^r(M) = 1` and `M` vanishing at the
    conjugates of `ζ` makes the roll-in simulatable; not formalised).
 2. Composition of `hiding_hvzk` with `nizk_fiatShamir`: the protocol as a

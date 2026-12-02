@@ -1612,6 +1612,7 @@ Johnson soundness`) gives per-shard balls but no lookup balance across shards
 beyond unique decoding, so there is no statement with a cross-shard balanced
 witness to extract; and the joint-ball union over shards would cost `L ^ S`.
 
+
 ## The unpinned byte-level statements
 
 `Profile.verifyBytes` (no stage-1 pinning), binary profiles at
@@ -2184,6 +2185,7 @@ every shard bound `S`.
 |---|---|---|
 | `compact400KBBalanced` | 65.7 | 45.7 |
 | `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
+
 
 ## The unpinned byte-level statements with variable arity (Endpoint 1)
 

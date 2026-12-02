@@ -1,0 +1,22 @@
+{
+  "description": "3 circuits active, heights 512, 512, 1024, with the boundary mask, at ultraCompact400KBZk",
+  "claims": [[1, 1, 1]],
+  "active": "111",
+  "log_degrees": [9, 9, 10],
+  "log_blowup": 4,
+  "cap_height": 0,
+  "log_final_poly_len": 8,
+  "max_log_arity": 3,
+  "num_queries": 55,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 30,
+  "randomizer_width": 4,
+  "min_log_degree": 9,
+  "num_circuits": 3,
+  "system_bytes_len": 339,
+  "proof_bytes_len": 144497,
+  "claims_bytes_len": 40,
+  "system_digest": "b71929a10c84bcdcae6b7df70aa6f6817b6468a37c745e7d2d509da762552551",
+  "claims_digest": "c2ee0262d5602c28c5a761f5bda6c11600496ef78b4dfa60448f4f90efb9b5c3",
+  "proof_digest": "ab9308e5e8e1e69979743dca7086ebe244e95f2cd812a2551887cacdc6d67b47"
+}

@@ -264,11 +264,27 @@ The rest of this section can be proved.
   degree zero and `get_max_constraint_degree_extension` sizes the quotient from
   it; a constraint `IsTransition² · x · y` has no accepted honest proof. Text
   ready in the design note, "Upstream report: the transition selector's degree".
-- [ ] **The random-oracle transfer of the failure probability**
-  (`HonestChallengesUniform`): the honest prover as an oracle computation, the
-  freshness of its transcript queries, and rejection sampling.
-- [ ] **Proof-of-work search success** is assumed (`hgrind`); its probability
-  (expected `2^bits` attempts) is not stated over the oracle.
+- [x] **The honest run over the oracle** (`P3/OracleSplit.lean`,
+  `P3/HonestRunC.lean`, `P3/HonestRunBound.lean`, unbuilt): the oracle splits into
+  its transcript and Merkle parts (`mix GM GT`); for every `GM` the challenge part
+  of the honest run is an oracle computation over `GT` that computes
+  `ChallengesGood` (pinned and unpinned); at most `6144 (3 + 2S)` queries;
+  transcript collisions bounded by `Σ_{i<Q} (i+1)/2^256` (`badQFraction`);
+  `verifyBytesPinned_complete_prob`, `verifyBytes_complete_prob`.
+- [ ] **The ideal bound of the honest run** (`HonestRunIdealBound`): without a
+  transcript collision, the run returns `false` with probability at most the
+  ideal fraction plus `3 (3 + 2S) · rejectProb 256`. Needs the readers' uniform
+  bound (`ExecFreshBound` for `sampleExt3C`: a fresh hash gives four uniform
+  words, `DigestWords.digestWords`), freshness kept along a run
+  (`ExecKeepsFresh`) and across the forked shard states (distinct positions,
+  `observeNat_shard_injective` under `bw.shards.size ≤ Goldilocks.order`), and a
+  union bound over the `3 + 2S` samples.
+- [ ] **Proof-of-work search in the final theorem**: the completeness theorems
+  take `hgrind : ∀ s bits, checkWitness s bits (grind s bits)`, which no search
+  meets at every state. Replacing it by `grindList` needs the opening proof's
+  completeness (`Exec/HonestTensor.lean`, `Exec/Stark/PcsHonest.lean`) to assume
+  the check only at the states where the honest prover grinds, and those grinds
+  written into `honestRunC`, with `prob_searchM_false_le` for each.
 
 ## 5. Fields
 

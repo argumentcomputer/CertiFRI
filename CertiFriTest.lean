@@ -24,6 +24,7 @@ import CertiFriTest.Stark.KeygenZk
 import CertiFriTest.Stark.StatementHypotheses
 import CertiFriTest.Stark.FieldBalanceHypotheses
 import CertiFriTest.Stark.UnpinnedOneShardHypotheses
+import CertiFriTest.Stark.ZkHypotheses
 import CertiFriTest.Stark.ConstraintsPlain
 
 /-!

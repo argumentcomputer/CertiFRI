@@ -148,6 +148,7 @@ import CertiFriProofs.Audit128.ByteLink
 import CertiFriProofs.Audit128.Checkers
 import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
+import CertiFriProofs.Audit128.FieldBalance
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.JohnsonPinnedBatch

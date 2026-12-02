@@ -40,7 +40,7 @@ the fingerprint of a receiver's message.
 
 A fingerprint polynomial `∑ m_i X ^ i` identifies a message up to trailing zeros: two messages
 have the same one exactly when they agree after their trailing zeros are dropped
-(`Theory/Stark/TrailingZeros.lean`).
+(`Exec/Stark/TrailingZeros.lean`).
 
 ## Contents
 

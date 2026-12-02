@@ -15,9 +15,9 @@ channels.
   carry a total weight below the characteristic.
 
 What they give, proved in `Proofs/CertiFriProofs/Exec/Stark/StatementField.lean`: balance in the
-field becomes, for every fingerprint polynomial, exact cancellation over the integers of the
-sender counts against the sum of the multiplicities of the table receivers; equivalently,
-integer balance of the messages up to trailing zeros.
+field becomes, for every fingerprint polynomial, cancellation of the integer net count of the
+senders against the sum, in the field, of the multiplicities of the table receivers; equivalently,
+the same for the messages up to trailing zeros.
 -/
 
 namespace CertiFri.Stark.Model

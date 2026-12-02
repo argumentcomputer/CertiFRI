@@ -17,7 +17,9 @@ dropped (`trimZeros`). This file states it in that form, for every key: under th
 * there are integers `R` for the receivers, summing over the receivers of each trimmed message
   to the sum of their multiplicities, such that the trimmed senders followed by `R` are balanced
   message by message over the integers: the multiset of the trimmed messages sent is the
-  multiset of the trimmed messages received.
+  multiset of the trimmed messages received, counted through `R`. Only the sum of `R` over the
+  receivers of one trimmed message is fixed, and only its image in the field: a table entry on
+  several rows may split its count between them in any way.
 
 A message and the same message followed by zeros are one message here. Keys whose grouped
 circuits pad the call of a short function with zeros up to the arity of the group rely on it.

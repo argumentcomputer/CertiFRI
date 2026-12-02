@@ -8,6 +8,7 @@ import CertiFriProofs.P3.VerifyBytesZkKeyed
 import CertiFriProofs.P3.WireZkSingleRoundTrip
 import CertiFriProofs.P3.VerifyBytesZkSingleSound
 import CertiFriProofs.P3.VerifyBytesZkSingleSq
+import CertiFriProofs.P3.VerifyBytesZkSingleKeyed
 import CertiFriProofs.Exec.Stark.SoundnessBatchZkBin
 import CertiFriProofs.P3.GoldilocksExt3JohnsonZkBinClosed
 
@@ -247,5 +248,27 @@ namespace CertiFri.Audit128
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_sq
+
+/-- info: 'CertiFri.Exec.Stark.soundness_fixedZkSingle_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_fixedZkSingle_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingle_ultraCompact400KBZk_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingle_ultraCompact400KBZk_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_field_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_field_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_sq
 
 end CertiFri.Audit128

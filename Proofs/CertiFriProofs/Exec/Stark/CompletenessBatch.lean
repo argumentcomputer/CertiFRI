@@ -275,7 +275,14 @@ theorem verifyBatchPinned_complete [BEq D] [LawfulBEq D] [Inhabited D]
       (M.ext.toModel (honestZeta M sys T commitIn chal prover.prove bw
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init h))
       (M.ext.toModel (honestZ0 M sys commitIn chal bw
-        (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1)) :
+        (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1))
+    (hopen : ∀ h < bw.shards.size, ShardPre M sys T commitIn chal prover (bw.shardAt h)
+      (honestShardPolys M sys T (bw.shardAt h))
+      (honestLookup M sys T commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.2
+      (honestLookup M sys T commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1
+      (honestLookup M sys T commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1
+      (honestZ0 M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1 h :=
+      by intros; trivial) :
     verifyBatchPinned multiArity inputMmcs friMmcs chal init sys
       (honestPinnedBatch M sys T commitIn chal prover.prove bw
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init) = true := by
@@ -322,7 +329,7 @@ theorem verifyBatchPinned_complete [BEq D] [LawfulBEq D] [Inhabited D]
     (fun h hh => honestShardPolys_honest M sys T (bw.shardAt h) hindep hT (hw h hh) htwo
       (fun p hp => hplain _ (getD_mem_circuits sys (hci h hh _ (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hp)))))
       (fun p hp => hwidth _ (getD_mem_circuits sys (hci h hh _ (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hp)))))
-      (hfit h hh) (hzeros h hh) _ _ _ ?_) hgood ?_
+      (hfit h hh) (hzeros h hh) _ _ _ ?_) hgood ?_ hopen
   · -- no message of a row has a vanishing denominator
     intro p hp r hr l hl
     obtain ⟨ci, pos⟩ := p

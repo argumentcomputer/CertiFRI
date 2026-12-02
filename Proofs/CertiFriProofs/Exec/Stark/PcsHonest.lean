@@ -50,7 +50,7 @@ noncomputable def tensorPcsProver (M : StarkModel F EF K) (multiArity : Bool)
     (hgrind : ∀ s bits, (chal.checkWitness s bits (grind s bits)).1 = true) :
     PcsProver M inH.commit (pinnedPcsCheck multiArity inputMmcs friMmcs chal) where
   prove := tensorPcsProve M multiArity inH friH chal grind
-  complete s params w claims hlog hst hshape hbatch hwidth hunif hcomm := by
+  complete s params w claims hlog hst hshape hbatch hwidth hunif hcomm _hpre := by
     simp only [tensorPcsProve, hlog, ↓reduceDIte]
     unfold pinnedPcsCheck
     cases multiArity
@@ -60,5 +60,50 @@ noncomputable def tensorPcsProver (M : StarkModel F EF K) (multiArity : Bool)
     · simp only [↓reduceIte]
       exact completeness_verifyClaimsFromTensorMultiArity M.toFieldModel params claims _ inH friH
         chal s w grind hunif hcomm hinj hst hshape hbatch hwidth hbits hgrind
+
+/-! ## With the proof of work as a condition -/
+
+/-- The proof-of-work witnesses of the honest opening proof's own run pass their checks: the
+condition under which the honest opening prover is complete for any witness search. True for
+claims whose first domain does not exist in the field. -/
+def tensorPowOk (M : StarkModel F EF K) (multiArity : Bool)
+    {friMmcs : Mmcs EF D} (friH : HonestMmcs friMmcs) (chal : Challenger σ F EF D) (grind : σ → ℕ → F) (s : σ)
+    (params : FriParams) (w : Committed F K) (claims : Array (CommitmentOpening EF D)) : Prop :=
+  ∀ h : logMaxHeight params.logBlowup (claimShape claims) ≤ TwoAdicOps.twoAdicity (F := F),
+    if multiArity then
+      (honestChallengesTensorMulti M.toFieldModel params (claimShape claims)
+        (M.wellFormed params _ h) friH chal s w (claimPoints claims) (claimValues claims)
+        grind).powOk = true
+    else
+      (honestChallengesTensor M.toFieldModel params (claimShape claims)
+        (M.wellFormed params _ h) friH chal s w (claimPoints claims) (claimValues claims)
+        grind).powOk = true
+
+/-- **The honest opening prover with the proof of work as its condition** (`tensorPcsProverPow`):
+the prover of `tensorPcsProver`, complete for any witness search at every call where the
+witnesses of its own run pass (`tensorPowOk`). -/
+noncomputable def tensorPcsProverPow (M : StarkModel F EF K) (multiArity : Bool)
+    {inputMmcs : Mmcs F D} {friMmcs : Mmcs EF D} (inH : HonestMmcs inputMmcs)
+    (friH : HonestMmcs friMmcs) (chal : Challenger σ F EF D) (grind : σ → ℕ → F)
+    (hinj : Function.Injective M.ext.toModel)
+    (hbits : ∀ s bits, (chal.sampleBits s bits).1 < 2 ^ bits) :
+    PcsProver M inH.commit (pinnedPcsCheck multiArity inputMmcs friMmcs chal) where
+  prove := tensorPcsProve M multiArity inH friH chal grind
+  pre := tensorPowOk M multiArity friH chal grind
+  complete s params w claims hlog hst hshape hbatch hwidth hunif hcomm hpow := by
+    have hp := hpow hlog
+    simp only [tensorPcsProve, hlog, ↓reduceDIte]
+    unfold pinnedPcsCheck
+    cases multiArity
+    · simp only [Bool.false_eq_true, ↓reduceIte] at hp ⊢
+      unfold verifyClaimsFromTensor
+      rw [hunif, hcomm, Bool.true_and]
+      exact completeness_honestProverTensor_from_of_pow M.toFieldModel params _ _ inH friH chal s w
+        _ _ grind hinj hst hshape hbatch hwidth hbits hp
+    · simp only [↓reduceIte] at hp ⊢
+      unfold verifyClaimsFromTensorMultiArity
+      rw [hunif, hcomm, Bool.true_and]
+      exact completeness_honestProverTensorMulti_from_of_pow M.toFieldModel params _ _ inH friH
+        chal s w _ _ grind hinj hst hshape hbatch hwidth hbits hp
 
 end CertiFri.Exec.Stark

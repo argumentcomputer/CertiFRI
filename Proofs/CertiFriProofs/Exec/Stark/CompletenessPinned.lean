@@ -75,7 +75,11 @@ theorem verifyBatchPinned_honest [BEq D] [LawfulBEq D] [Inhabited D]
           (M.ext.toModel (honestLookup M sys T commitIn chal bw P init).2.1)
           (M.ext.toModel (claimsAccumulator (honestLookup M sys T commitIn chal bw P init).1
             (honestLookup M sys T commitIn chal bw P init).2.1 (bw.shardAt h).claims).2)
-          ((activeIndices (bw.shardAt h).active).length - 1) = 0) :
+          ((activeIndices (bw.shardAt h).active).length - 1) = 0)
+    (hopen : ∀ h < bw.shards.size, ShardPre M sys T commitIn chal prover (bw.shardAt h) (P h)
+      (honestLookup M sys T commitIn chal bw P init).2.2 (honestLookup M sys T commitIn chal bw P init).1
+      (honestLookup M sys T commitIn chal bw P init).2.1 (honestZ0 M sys commitIn chal bw P init).1 h :=
+      by intros; trivial) :
     verifyBatchPinned multiArity inputMmcs friMmcs chal init sys
       (honestPinnedBatch M sys T commitIn chal prover.prove bw P init) = true := by
   have hpre : (honestPinnedBatch M sys T commitIn chal prover.prove bw P init).batch.preamble =
@@ -166,7 +170,7 @@ theorem verifyBatchPinned_honest [BEq D] [LawfulBEq D] [Inhabited D]
     rw [hpg]
     exact shardOkPinned_honest M sys T multiArity inputMmcs friMmcs chal commitIn prover hinj
       hfixed hrank hT hcommit (bw.shardAt h) (P h) (hw h hlt) (hpcs h hlt) _ _ _ _ h
-      (hclaims h hlt) (hP h hlt) (hgood h hlt)
+      (hclaims h hlt) (hP h hlt) (hgood h hlt) (hopen h hlt)
   · refine (M.ext.beq_iff _ _).mpr ?_
     rw [← Array.foldl_toList, toModel_foldl_residual, M.ext.map_zero, Array.toList_ofFn,
       List.map_ofFn, List.sum_ofFn, ← hbal, Finset.sum_range]

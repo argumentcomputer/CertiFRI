@@ -18,7 +18,8 @@ point `z₀`, when:
   height, with base-field values at base-field points, and, for every constraint challenge `α`,
   the folded constraints of every active circuit are the vanishing polynomial of its trace domain
   times its quotient;
-* the opening prover is complete (`PcsProver`);
+* the opening prover is complete (`PcsProver`), and its condition `pre` holds at the call the
+  honest proof makes (`ShardPre`; no condition for a prover without one);
 * the out-of-domain point the verifier derives and the pinning point are good
   (`ShardPointsGood`): not zero, outside every trace domain and, with the successor of `ζ`, outside
   the coset of every committed matrix of the shard;
@@ -42,6 +43,31 @@ section Main
 
 variable [DecidableEq K] (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
 
+/-- The condition of the opening prover at the call the honest proof of the shard at position `h`
+makes: at the state after `ζ`, on the committed data of the shard and its pinned opening claims. -/
+def ShardPre {IP CP : Type}
+    {check : σ → FriParams → Array (CommitmentOpening EF D) → FriProof F EF D IP CP → Bool}
+    (commitIn : List (Merkle.Matrix F) → D) (chal : Challenger σ F EF D)
+    (prover : PcsProver M commitIn check) (w : ShardWitness F) (P : ShardPolys K) (s : σ)
+    (β γ z0 : EF) (h : ℕ) : Prop :=
+  prover.pre
+    (mainChallenges chal (chal.observe s (observeNat h))
+      (honestShardProof M sys T commitIn chal prover.prove w P (chal.observe s (observeNat h))
+        β γ z0 (honestPins M sys T w P (M.ext.toModel z0)))).state
+    sys.fri
+    (shardCommitted M sys T w P (M.ext.toModel β) (M.ext.toModel γ)
+      (M.ext.toModel (claimsAccumulator β γ w.claims).2)
+      (M.ext.toModel (mainChallenges chal (chal.observe s (observeNat h))
+        (honestShardProof M sys T commitIn chal prover.prove w P (chal.observe s (observeNat h))
+          β γ z0 (honestPins M sys T w P (M.ext.toModel z0)))).alpha))
+    (openingClaimsPinned sys
+      (honestShardProof M sys T commitIn chal prover.prove w P (chal.observe s (observeNat h))
+        β γ z0 (honestPins M sys T w P (M.ext.toModel z0)))
+      (mainChallenges chal (chal.observe s (observeNat h))
+        (honestShardProof M sys T commitIn chal prover.prove w P (chal.observe s (observeNat h))
+          β γ z0 (honestPins M sys T w P (M.ext.toModel z0)))).zeta
+      z0 (honestPins M sys T w P (M.ext.toModel z0)))
+
 
 /-- **Completeness for one shard.** For the lookup challenges `β`, `γ`, the pinning point `z0` and
 the shard's position `h`, the pinned shard check accepts the header and the proof of the honest
@@ -64,7 +90,8 @@ theorem shardOkPinned_honest [BEq D] [LawfulBEq D] [Inhabited D]
       (M.ext.toModel (mainChallenges chal (chal.observe s (observeNat h))
         (honestShardProof M sys T commitIn chal prover.prove w P (chal.observe s (observeNat h))
           β γ z0 (honestPins M sys T w P (M.ext.toModel z0)))).zeta)
-      (M.ext.toModel z0)) :
+      (M.ext.toModel z0))
+    (hpre : ShardPre M sys T commitIn chal prover w P s β γ z0 h := by trivial) :
     shardOkPinned multiArity inputMmcs friMmcs chal sys s β γ z0 h
       (honestHeader M sys commitIn w P) (honestPins M sys T w P (M.ext.toModel z0))
       (honestShardProof M sys T commitIn chal prover.prove w P (chal.observe s (observeNat h))
@@ -130,7 +157,7 @@ theorem shardOkPinned_honest [BEq D] [LawfulBEq D] [Inhabited D]
       true := by
     rw [hcl]; exact hcap
   have hpcsOk := pcsCheck_honest M sys T commitIn _ prover hfixed hrank hT hcommit w P hw
-    hpcs0 βK γK accK αK z.1 z0 z.2 hP hgood
+    hpcs0 βK γK accK αK z.1 z0 z.2 hP hgood hpre
   have hcons : constraintsOk sys prf β γ (claimsAccumulator β γ w.claims).2 a.1 z.1 = true :=
     constraintsOk_skeleton M sys T commitIn hfixed hrank w P hw β γ _ a.1 z.1 stage2 quot op hP
       (fun pos hpos => by have := htwo pos hpos; omega) fun pos hpos => (hgood.2.2.1 pos hpos).1

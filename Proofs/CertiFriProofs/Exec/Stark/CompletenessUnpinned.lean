@@ -111,7 +111,11 @@ theorem verifyBatchTensorOf_honest [BEq D] [LawfulBEq D] [Inhabited D]
           (M.ext.toModel (honestLookupU M sys commitIn chal bw P init).2.1)
           (M.ext.toModel (claimsAccumulator (honestLookupU M sys commitIn chal bw P init).1
             (honestLookupU M sys commitIn chal bw P init).2.1 (bw.shardAt h).claims).2)
-          ((activeIndices (bw.shardAt h).active).length - 1) = 0) :
+          ((activeIndices (bw.shardAt h).active).length - 1) = 0)
+    (hopen : ∀ h < bw.shards.size, ShardPreU M sys T commitIn chal prover (bw.shardAt h) (P h)
+      (honestLookupU M sys commitIn chal bw P init).2.2 (honestLookupU M sys commitIn chal bw P init).1
+      (honestLookupU M sys commitIn chal bw P init).2.1 h :=
+      by intros; trivial) :
     verifyBatchTensorOf multiArity inputMmcs friMmcs chal init sys
       (honestBatch M sys T commitIn chal prover.prove bw P init) = true := by
   have hpre : (honestBatch M sys T commitIn chal prover.prove bw P init).preamble =
@@ -170,7 +174,7 @@ theorem verifyBatchTensorOf_honest [BEq D] [LawfulBEq D] [Inhabited D]
     subst h1 h2
     exact shardOkTensorOf_honest M sys T multiArity inputMmcs friMmcs chal commitIn prover
       hfixed hrank hT hcommit (bw.shardAt h) (P h) (hw h hlt) (hpcs h hlt) _ _ _ h
-      (hclaims h hlt) (hP h hlt) (hgood h hlt)
+      (hclaims h hlt) (hP h hlt) (hgood h hlt) (hopen h hlt)
   · refine (M.ext.beq_iff _ _).mpr ?_
     rw [← Array.foldl_toList, toModel_foldl_residualU, M.ext.map_zero, Array.toList_ofFn,
       List.map_ofFn, List.sum_ofFn, ← hbal, Finset.sum_range]
@@ -212,7 +216,13 @@ theorem verifyBatchTensorOf_complete [BEq D] [LawfulBEq D] [Inhabited D]
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1))
     (hgood : ∀ h < bw.shards.size, ShardPointsGoodU M sys (bw.shardAt h)
       (M.ext.toModel (honestZetaU M sys T commitIn chal prover.prove bw
-        (fun h => honestShardPolys M sys T (bw.shardAt h)) init h))) :
+        (fun h => honestShardPolys M sys T (bw.shardAt h)) init h)))
+    (hopen : ∀ h < bw.shards.size, ShardPreU M sys T commitIn chal prover (bw.shardAt h)
+      (honestShardPolys M sys T (bw.shardAt h))
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.2
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1 h :=
+      by intros; trivial) :
     verifyBatchTensorOf multiArity inputMmcs friMmcs chal init sys
       (honestBatch M sys T commitIn chal prover.prove bw
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init) = true := by
@@ -259,7 +269,7 @@ theorem verifyBatchTensorOf_complete [BEq D] [LawfulBEq D] [Inhabited D]
         (hci h hh _ (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hp)))))
       (fun p hp => hwidth _ (getD_mem_circuits sys
         (hci h hh _ (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hp)))))
-      (hfit h hh) (hzeros h hh) _ _ _ ?_) hgood ?_
+      (hfit h hh) (hzeros h hh) _ _ _ ?_) hgood ?_ hopen
   · intro p hp r hr l hl
     obtain ⟨ci, pos⟩ := p
     dsimp only at hp hr hl ⊢
@@ -339,12 +349,18 @@ theorem verifyBatchTensor_complete [BEq D] [LawfulBEq D] [Inhabited D]
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1))
     (hgood : ∀ h < bw.shards.size, ShardPointsGoodU M sys (bw.shardAt h)
       (M.ext.toModel (honestZetaU M sys T commitIn chal prover.prove bw
-        (fun h => honestShardPolys M sys T (bw.shardAt h)) init h))) :
+        (fun h => honestShardPolys M sys T (bw.shardAt h)) init h)))
+    (hopen : ∀ h < bw.shards.size, ShardPreU M sys T commitIn chal prover (bw.shardAt h)
+      (honestShardPolys M sys T (bw.shardAt h))
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.2
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1 h :=
+      by intros; trivial) :
     verifyBatchTensor inputMmcs friMmcs chal init sys
       (honestBatch M sys T commitIn chal prover.prove bw
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init) = true :=
   verifyBatchTensorOf_complete M sys T false inputMmcs friMmcs chal commitIn prover hindep hfixed
-    hrank hT hcommit htwo hplain hwidth bw init hS hw hpcs hfit hzeros hbal hden hgood
+    hrank hT hcommit htwo hplain hwidth bw init hS hw hpcs hfit hzeros hbal hden hgood hopen
 
 /-- `verifyBatchTensorOf_complete` for the variable-arity verifier
 `verifyBatchTensorMultiArity`. -/
@@ -375,12 +391,18 @@ theorem verifyBatchTensorMultiArity_complete [BEq D] [LawfulBEq D] [Inhabited D]
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1))
     (hgood : ∀ h < bw.shards.size, ShardPointsGoodU M sys (bw.shardAt h)
       (M.ext.toModel (honestZetaU M sys T commitIn chal prover.prove bw
-        (fun h => honestShardPolys M sys T (bw.shardAt h)) init h))) :
+        (fun h => honestShardPolys M sys T (bw.shardAt h)) init h)))
+    (hopen : ∀ h < bw.shards.size, ShardPreU M sys T commitIn chal prover (bw.shardAt h)
+      (honestShardPolys M sys T (bw.shardAt h))
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.2
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).1
+      (honestLookupU M sys commitIn chal bw (fun h => honestShardPolys M sys T (bw.shardAt h)) init).2.1 h :=
+      by intros; trivial) :
     verifyBatchTensorMultiArity inputMmcs friMmcs chal init sys
       (honestBatch M sys T commitIn chal prover.prove bw
         (fun h => honestShardPolys M sys T (bw.shardAt h)) init) = true :=
   verifyBatchTensorOf_complete M sys T true inputMmcs friMmcs chal commitIn prover hindep hfixed
-    hrank hT hcommit htwo hplain hwidth bw init hS hw hpcs hfit hzeros hbal hden hgood
+    hrank hT hcommit htwo hplain hwidth bw init hS hw hpcs hfit hzeros hbal hden hgood hopen
 
 end Main
 

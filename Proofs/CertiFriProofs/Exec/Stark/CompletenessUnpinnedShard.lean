@@ -38,6 +38,31 @@ def shardOkTensorOf [BEq D] [Inhabited D] (multiArity : Bool) (inputMmcs : Mmcs 
   if multiArity then shardOkTensorMultiArity inputMmcs friMmcs chal sys s β γ shard header proof
   else shardOkTensor inputMmcs friMmcs chal sys s β γ shard header proof
 
+/-- The condition of the opening prover at the call the honest proof without pinning of the shard
+at position `h` makes: at the state after `ζ`, on the committed data of the shard and its opening
+claims. -/
+def ShardPreU {IP CP : Type}
+    {check : σ → FriParams → Array (CommitmentOpening EF D) → FriProof F EF D IP CP → Bool}
+    (commitIn : List (Merkle.Matrix F) → D) (chal : Challenger σ F EF D)
+    (prover : PcsProver M commitIn check) (w : ShardWitness F) (P : ShardPolys K) (s : σ)
+    (β γ : EF) (h : ℕ) : Prop :=
+  prover.pre
+    (mainChallenges chal (chal.observe s (observeNat h))
+      (honestShardProofUnpinned M sys T commitIn chal prover.prove w P
+        (chal.observe s (observeNat h)) β γ)).state
+    sys.fri
+    (shardCommitted M sys T w P (M.ext.toModel β) (M.ext.toModel γ)
+      (M.ext.toModel (claimsAccumulator β γ w.claims).2)
+      (M.ext.toModel (mainChallenges chal (chal.observe s (observeNat h))
+        (honestShardProofUnpinned M sys T commitIn chal prover.prove w P
+          (chal.observe s (observeNat h)) β γ)).alpha))
+    (openingClaims sys
+      (honestShardProofUnpinned M sys T commitIn chal prover.prove w P
+        (chal.observe s (observeNat h)) β γ)
+      (mainChallenges chal (chal.observe s (observeNat h))
+        (honestShardProofUnpinned M sys T commitIn chal prover.prove w P
+          (chal.observe s (observeNat h)) β γ)).zeta)
+
 /-- **Completeness for one shard without pinning.** For the lookup challenges `β`, `γ` and the
 shard's position `h`, the shard check of the verifier without pinning (binary or variable-arity
 folding) accepts the header and the proof of the honest prover, under the hypotheses listed in
@@ -58,7 +83,8 @@ theorem shardOkTensorOf_honest [BEq D] [LawfulBEq D] [Inhabited D]
     (hgood : ShardPointsGoodU M sys w
       (M.ext.toModel (mainChallenges chal (chal.observe s (observeNat h))
         (honestShardProofUnpinned M sys T commitIn chal prover.prove w P
-          (chal.observe s (observeNat h)) β γ)).zeta)) :
+          (chal.observe s (observeNat h)) β γ)).zeta))
+    (hpre : ShardPreU M sys T commitIn chal prover w P s β γ h := by trivial) :
     shardOkTensorOf multiArity inputMmcs friMmcs chal sys s β γ h
       (honestHeader M sys commitIn w P)
       (honestShardProofUnpinned M sys T commitIn chal prover.prove w P
@@ -114,7 +140,7 @@ theorem shardOkTensorOf_honest [BEq D] [LawfulBEq D] [Inhabited D]
   have hcapOk : tensorCapOk sys.fri (claimShape (openingClaims sys prf z.1)) = true := by
     rw [hcl]; exact hcap
   have hpcsOk := pcsCheck_honestU M sys T commitIn _ prover hrank hT hcommit w P hw
-    hpcs0 βK γK accK αK z.1 z.2 hP hgood
+    hpcs0 βK γK accK αK z.1 z.2 hP hgood hpre
   have hcons : constraintsOk sys prf β γ (claimsAccumulator β γ w.claims).2 a.1 z.1 = true :=
     constraintsOk_skeleton M sys T commitIn hfixed hrank w P hw β γ _ a.1 z.1 stage2 quot op hP
       (fun pos hpos => by have := htwo pos hpos; omega) fun pos hpos => hgood.2.1 pos hpos

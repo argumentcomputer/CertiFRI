@@ -38,7 +38,13 @@ theorem pcsCheck_honest [Inhabited D] {IP CP : Type}
     (hpcs : pcsShapeOk sys (ExtensionOps.degree (F := F) (EF := EF)) w = true)
     (βK γK acc αK : K) (ζ z0 : EF) (st : σ)
     (hP : P.Honest M sys T w βK γK acc)
-    (hgood : ShardPointsGood M sys w (M.ext.toModel ζ) (M.ext.toModel z0)) :
+    (hgood : ShardPointsGood M sys w (M.ext.toModel ζ) (M.ext.toModel z0))
+    (hpre : prover.pre st sys.fri (shardCommitted M sys T w P βK γK acc αK)
+      (openingClaimsPinned sys
+        (shardSkeleton M sys T commitIn w P βK γK acc αK (M.ext.toModel ζ)
+          (commitIn (stage2Mats M sys w P βK γK acc))
+          (commitIn (quotientMats M sys w P βK γK acc αK)) emptyFriProof) ζ z0
+        (honestPins M sys T w P (M.ext.toModel z0)))) :
     check st sys.fri
       (openingClaimsPinned sys
         (shardSkeleton M sys T commitIn w P βK γK acc αK (M.ext.toModel ζ)
@@ -71,7 +77,7 @@ theorem pcsCheck_honest [Inhabited D] {IP CP : Type}
   have hne := ne_nil_of_mem_starkShapePinned sys hiff hw (ExtensionOps.degree (F := F) (EF := EF))
   refine prover.complete st sys.fri _ claims hlog
     (honestStatement_skeleton M sys T commitIn hfixed hrank hT hiff w P hw βK γK acc αK ζ z0
-      stage2 quot _ hP hgood hlog) ?_ ?_ ?_ huni ?_
+      stage2 quot _ hP hgood hlog) ?_ ?_ ?_ huni ?_ hpre
   · refine ⟨hq, ha, ?_, ?_, ?_, hlog, size_claimPoints _ _,
       size_claimValues_of_uniform _ _ huni⟩
     · rw [hS]

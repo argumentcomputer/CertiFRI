@@ -170,12 +170,16 @@ noncomputable def shardCommitted (w : ShardWitness F) (P : ShardPolys K) (β γ 
 that are honest for the committed data (`HonestStatement`) and have the shape the opening proof
 requires (`StatementShape`, every batch has a matrix, the rows have the widths of their matrices,
 the claims have uniform widths and their commitments are the commitments of the input scheme `inH`
-to the committed matrices), the check accepts its proof. -/
+to the committed matrices), the check accepts its proof, provided the condition `pre` holds at the
+state, parameters, committed data and claims of the call. By default there is no condition; a
+prover whose proof of work is a search that may fail takes the success of the search as `pre`. -/
 structure PcsProver {IP CP : Type}
     (commitIn : List (Merkle.Matrix F) → D)
     (check : σ → FriParams → Array (CommitmentOpening EF D) → FriProof F EF D IP CP → Bool) where
   /-- The proof. -/
   prove : σ → FriParams → Committed F K → Array (CommitmentOpening EF D) → FriProof F EF D IP CP
+  /-- The condition under which a call is complete. -/
+  pre : σ → FriParams → Committed F K → Array (CommitmentOpening EF D) → Prop := fun _ _ _ _ => True
   /-- Completeness. -/
   complete : ∀ (s : σ) (params : FriParams) (w : Committed F K)
     (claims : Array (CommitmentOpening EF D))
@@ -191,6 +195,7 @@ structure PcsProver {IP CP : Type}
       widthsUniform claims = true →
       claims.map (·.commitment) = Array.ofFn (n := (claimShape claims).length) (fun b =>
         commitIn (HonestProver.inputMatrices params (claimShape claims) w b.val)) →
+      pre s params w claims →
       check s params claims (prove s params w claims) = true
 
 /-! ## The proof of one shard -/

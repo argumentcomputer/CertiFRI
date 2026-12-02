@@ -2815,7 +2815,7 @@ mod tests {
 
     #[test]
     fn cuda_truncated_tree_extraction_and_opening_match_device_tree() {
-        let matrices = vec![
+        let matrices = [
             matrix(256, 5, 17),
             matrix(64, 3, 211),
             matrix(256, 2, 521),

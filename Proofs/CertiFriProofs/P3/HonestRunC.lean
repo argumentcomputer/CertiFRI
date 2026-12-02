@@ -26,7 +26,7 @@ namespace CertiFri.P3.HonestRunC
 
 open CertiFri CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark
   CertiFri.P3.Wire CertiFri.P3.ByteOracle CertiFri.P3.Complete CertiFri.Oracle
-  CertiFri.Oracle.OracleComp Encoding HonestRunOracle OracleSplit
+  CertiFri.Oracle.OracleComp Encoding HonestRunOracle OracleSplit GoldilocksExt3
 
 /-- The observations the byte challenger of the cubic extension absorbs. -/
 abbrev Obs : Type := Observation Goldilocks GoldilocksExt3 Digest
@@ -63,7 +63,6 @@ theorem run_sampleBaseWithC (G : DomainSep.KeyedInput → Digest) :
               (ChallengerState.sampleWord (transcriptOf .v6Batch G) s).2 := by
         rw [ChallengerState.sampleBaseWith, hs]; rfl
       rw [hl, hr, run_bind, run_sampleWordC]
-      beta_reduce
       cases Goldilocks.ofCanonical? (ChallengerState.sampleWord (transcriptOf .v6Batch G) s).1 with
       | some a => rfl
       | none => exact run_sampleBaseWithC G n _
@@ -94,14 +93,14 @@ theorem run_sampleExt3OptC (G : DomainSep.KeyedInput → Digest) (s : Challenger
   | none => rfl
   | some p =>
     obtain ⟨c0, s1⟩ := p
-    show ((sampleBaseWithC ChallengerState.rejectionFuel s1).bind _).run G = _
+    dsimp only
     rw [run_bind, run_sampleBaseWithC]
     cases ChallengerState.sampleBaseWith (transcriptOf .v6Batch G) ChallengerState.rejectionFuel
         s1 with
     | none => rfl
     | some q =>
       obtain ⟨c1, s2⟩ := q
-      show ((sampleBaseWithC ChallengerState.rejectionFuel s2).bind _).run G = _
+      dsimp only
       rw [run_bind, run_sampleBaseWithC]
       cases ChallengerState.sampleBaseWith (transcriptOf .v6Batch G)
           ChallengerState.rejectionFuel s2 with
@@ -351,8 +350,7 @@ theorem run_honestRunC (GM GT : DomainSep.KeyedInput → Digest) (P : Profile)
       ChallengesGood starkModel sys T bw (honestChallengeTuple P (mix GM GT) key sys T bw grind) := by
   rw [honestChallengeTuple_mix]
   unfold honestRunC
-  simp only [run_bind, run_sampleExt3C, run_pure, run_lookupRestC]
-  exact decide_eq_true_iff
+  simp only [run_bind, run_sampleExt3C, run_pure, run_lookupRestC, decide_eq_true_eq]
 
 /-- The unpinned honest tuple, with the Merkle hashes answered by `GM` and the transcript by
 `GT`. -/
@@ -379,7 +377,6 @@ theorem run_honestRunUC (GM GT : DomainSep.KeyedInput → Digest) (P : Profile)
         (honestChallengeTupleU P (mix GM GT) key sys T bw grind) := by
   rw [honestChallengeTupleU_mix]
   unfold honestRunUC
-  simp only [run_bind, run_pure, run_lookupRestC]
-  exact decide_eq_true_iff
+  simp only [run_bind, run_pure, run_lookupRestC, decide_eq_true_eq]
 
 end CertiFri.P3.HonestRunC

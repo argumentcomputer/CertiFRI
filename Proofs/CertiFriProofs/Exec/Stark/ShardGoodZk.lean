@@ -552,7 +552,13 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
         (messagesMulti sys.fri (scheduleOfShape sys.fri shape)
           ((openingClaimsZk sys proof ζ).map (·.commitment))
           (claimPoints (openingClaimsZk sys proof ζ))
-          (claimValues (openingClaimsZk sys proof ζ)) proof.openingProof j)) rT bF idx = true)
+          (claimValues (openingClaimsZk sys proof ζ)) proof.openingProof j))
+      (tensorChalOfAns (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+        (answer fFS ms 4))
+      (fun i => if i < R then (answer fFS ms (5 + i)).field else 0)
+      (fun k => (answer fFS ms (5 + R)).bits
+        (k.val + if sys.fri.queryPowBits = 0 then 0 else 1)
+        (logMaxHeight sys.fri.logBlowup shape)) = true)
     (hrun : Outcome (verifyWithTensorZk (M' := Mq) (C := Cq) (modelParamsMulti M.toFieldModel
         sys.fri shape (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
         (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
@@ -790,7 +796,13 @@ theorem shard_goodTensorMultiJ_of_doomedLZk (M : StarkModel F EF K) (sys : Syste
         (messagesMulti sys.fri (scheduleOfShape sys.fri shape)
           ((openingClaimsZk sys proof ζ).map (·.commitment))
           (claimPoints (openingClaimsZk sys proof ζ))
-          (claimValues (openingClaimsZk sys proof ζ)) proof.openingProof j)) rT bF idx = true)
+          (claimValues (openingClaimsZk sys proof ζ)) proof.openingProof j))
+      (tensorChalOfAns (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+        (answer fFS ms 4))
+      (fun i => if i < R then (answer fFS ms (5 + i)).field else 0)
+      (fun k => (answer fFS ms (5 + R)).bits
+        (k.val + if sys.fri.queryPowBits = 0 then 0 else 1)
+        (logMaxHeight sys.fri.logBlowup shape)) = true)
     (hrun : Outcome (verifyWithTensorZk (M' := Mq) (C := Cq) (modelParamsMulti M.toFieldModel
         sys.fri shape (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
         (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))

@@ -114,26 +114,30 @@ theorem abs_avg_bind_sub_le_prob {β M Pf R R₂ : Type*} [Fintype R] [Fintype R
   · rw [sub_le_iff_le_add', ← expect_add]
     refine expect_mono (fun b l' => ?_) pre l
     try dsimp only
-    split_ifs with hb
+    by_cases hb : good b
+    · have h := hgood b hb (fun x => expect F (post b x) l')
+      beta_reduce at h
+      split_ifs
+      linarith
     · have h1 : avg (fun r => expect F (post b (mR b r)) l') ≤ 1 :=
         avg_le_of_le fun r => expect_le_one_of hF1 _ _
       have h2 : 0 ≤ avg (fun r => expect F (post b (mS b r)) l') :=
         le_avg_of_le fun r => expect_nonneg_of hF0 _ _
-      linarith
-    · have h := hgood b (not_not.mp hb) (fun x => expect F (post b x) l')
-      beta_reduce at h
+      split_ifs
       linarith
   · rw [sub_le_iff_le_add', ← expect_add]
     refine expect_mono (fun b l' => ?_) pre l
     try dsimp only
-    split_ifs with hb
+    by_cases hb : good b
+    · have h := hgood b hb (fun x => expect F (post b x) l')
+      beta_reduce at h
+      split_ifs
+      linarith
     · have h1 : avg (fun r => expect F (post b (mS b r)) l') ≤ 1 :=
         avg_le_of_le fun r => expect_le_one_of hF1 _ _
       have h2 : 0 ≤ avg (fun r => expect F (post b (mR b r)) l') :=
         le_avg_of_le fun r => expect_nonneg_of hF0 _ _
-      linarith
-    · have h := hgood b (not_not.mp hb) (fun x => expect F (post b x) l')
-      beta_reduce at h
+      split_ifs
       linarith
 
 end LastMessage
@@ -165,7 +169,7 @@ theorem progRun_queryBind_of_lookup [Inhabited Ans] {x : X} {y : Ans}
     {l : Log (fun _ : X => Ans)} (h : l.dlookup x = some y)
     (k : Ans → OracleComp (fun _ : X => Ans) α) (ω : List Ans) :
     progRun (.queryBind x k) l ω = progRun (k y) l ω := by
-  simp only [progRun, h]
+  cases ω <;> simp only [progRun, h]
 
 theorem progRun_queryBind_of_fresh [Inhabited Ans] {x : X} {l : Log (fun _ : X => Ans)}
     (h : l.dlookup x = none) (k : Ans → OracleComp (fun _ : X => Ans) α) (y : Ans)
@@ -174,6 +178,13 @@ theorem progRun_queryBind_of_fresh [Inhabited Ans] {x : X} {l : Log (fun _ : X =
   simp only [progRun, h]
 
 variable [Fintype Ans] [Inhabited Ans]
+
+omit [DecidableEq X] [Inhabited Ans] in
+/-- An average over `B + 1` answers is the average over the first answer and the rest. -/
+theorem avg_fin_succ {B : ℕ} (G : (Fin (B + 1) → Ans) → ℝ) :
+    avg G = avg (fun y : Ans => avg (fun ω : Fin B → Ans => G (Fin.cons y ω))) := by
+  rw [← avg_equiv (Fin.consEquiv fun _ : Fin (B + 1) => Ans) G]
+  exact avg_prod _
 
 /-- **Programming uniform answers.** For a computation with at most `n ≤ B` queries, the lazily
 sampled run from `l` and the run that answers the fresh queries by a uniform `ω : Fin B → Ans`
@@ -192,7 +203,7 @@ theorem expect_eq_avg_progRun (F : α → Log (fun _ : X => Ans) → ℝ) :
   | queryBind x k ih =>
     intro n B hc hnB l
     cases n with
-    | zero => exact absurd hc (queryBound_queryBind_zero x k)
+    | zero => exact absurd hc (queryBound_queryBind_zero (Y := fun _ : X => Ans) x k)
     | succ n =>
       cases hx : l.dlookup x with
       | some y =>
@@ -201,11 +212,10 @@ theorem expect_eq_avg_progRun (F : α → Log (fun _ : X => Ans) → ℝ) :
         exact ih y n B (hc y) (by omega) l
       | none =>
         obtain ⟨B', rfl⟩ : ∃ B', B = B' + 1 := ⟨B - 1, by omega⟩
-        rw [expect_queryBind_of_fresh hx, ← avg_equiv (Fin.consEquiv fun _ : Fin (B' + 1) => Ans),
-          avg_prod]
+        rw [expect_queryBind_of_fresh hx, avg_fin_succ]
         change avg (fun y : Ans => expect F (k y) (l ++ [⟨x, y⟩])) = _
         refine congrArg avg (funext fun y => ?_)
-        simp only [Fin.consEquiv_apply, List.ofFn_cons, progRun_queryBind_of_fresh hx]
+        simp only [List.ofFn_cons, progRun_queryBind_of_fresh hx]
         exact ih y n B' (hc y) (by omega) (l ++ [⟨x, y⟩])
 
 /-- **Decoding programmed digests.** If the result of the programmed run is a function `decode`
@@ -294,7 +304,7 @@ theorem run_sampleBytesO (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
   | 0, _, _, _ => rfl
   | count + 1, shift, acc, s => by
     simp only [sampleBytesO, ChallengerState.sampleBytes, run_bind, run_sampleByteO,
-      run_sampleBytesO sep G count] <;> rfl
+      run_sampleBytesO sep G count]
 
 /-- `ChallengerState.sampleBits` against the byte oracle: the low `bits` bits of one word. -/
 def sampleBitsO (sep : DomainSep) (s : ChallengerState) (bits : ℕ) :
@@ -305,7 +315,7 @@ theorem run_sampleBitsO (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
     (s : ChallengerState) (bits : ℕ) :
     (sampleBitsO sep s bits).run G = ChallengerState.sampleBits (zkTranscriptOf sep G) s bits := by
   simp only [sampleBitsO, ChallengerState.sampleBits, ChallengerState.sampleWord, run_bind,
-    run_sampleBytesO, run_pure] <;> rfl
+    run_sampleBytesO, run_pure]
 
 /-- `ChallengerState.sampleBaseWith` against the byte oracle: rejection sampling of a base
 element, the first of at most `fuel` words below `p`. -/
@@ -331,11 +341,9 @@ theorem run_sampleBaseWithO (sep : DomainSep) (G : DomainSep.KeyedInput → Dige
     cases hc : Goldilocks.ofCanonical? (ChallengerState.sampleBytes (zkTranscriptOf sep G) 8 0 0
       ⟨input, output, false⟩).1 with
     | none =>
-      try simp only [hc]
+      simp only []
       exact run_sampleBaseWithO sep G fuel _
-    | some a =>
-      try simp only [hc, run_pure]
-      try rfl
+    | some a => simp only [run_pure]
 
 /-- `ChallengerState.sampleExt3` against the byte oracle: three base elements by rejection; an
 exhausted rejection marks the state exhausted and returns `0`. -/
@@ -433,7 +441,7 @@ theorem byteFsProve_hNext_prefix {Ch : ℕ → Type} {V0 : Type} (enc : Digest �
     have hi : i < k := by omega
     have hm : ∀ t : Transcript (Digest ⊕ V0) Ch i,
         Zk.Hiding.hNext k hs V i t = Zk.Hiding.hNext k hs V' i t := fun t => by
-      simp only [Zk.Hiding.hNext, dif_pos hi]
+      simp only [Zk.Hiding.hNext, dite_eq_left hi]
     simp only [byteFsProve, hm, byteFsProve_hNext_prefix enc samp hs V V' i (by omega) s]
 
 /-- The bytes of a message: a commitment is observed as its 32 bytes. -/

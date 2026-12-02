@@ -43,6 +43,15 @@ section VerifierSingle
 
 variable (sep : DomainSep)
 
+/-- The first message of a hiding proof does not read the opening proofs, so it is the same
+whether the proof is typed by the hiding commitment schemes of an oracle or by `HidingPaths`. -/
+theorem firstMessage_zkMmcsOf (G : DomainSep.KeyedInput → Digest)
+    (sys : System Goldilocks Digest) (proof : ZkShardProof) (claims : Array (Array Goldilocks)) :
+    firstMessage (InputProof := (zkInputMmcsOf sep G).MultiProof)
+        (CommitProof := (zkFriMmcsOf sep G).MultiProof) sys proof claims =
+      firstMessage sys proof claims :=
+  rfl
+
 /-- **The hiding multi-arity single-proof verifier, query by query.** -/
 theorem fqc_verifyTensorMultiArityZk (hp : HidingParams) (init : ChallengerState)
     (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks)) (proof : ZkShardProof) :
@@ -76,7 +85,9 @@ theorem fqc_verifyTensorMultiArityZk (hp : HidingParams) (init : ChallengerState
     rw [hb G hG]
   · intro l lc v hlc h G hG
     rw [← h G hG]
-    simp only [verifyTensorMultiArityZk, strictLog_observeAll_toStrict, hlc]
+    unfold verifyTensorMultiArityZk
+    rw [firstMessage_zkMmcsOf, strictLog_observeAll_toStrict, hlc]
+    rfl
 
 end VerifierSingle
 

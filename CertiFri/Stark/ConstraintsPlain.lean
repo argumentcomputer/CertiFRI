@@ -25,9 +25,10 @@ variable {F D : Type}
 
 /-- Every zero of the circuit is a node of the longest plain prefix of its
 graph: it reads neither the lookup trace nor a public value, directly or
-through an earlier node. -/
+through an earlier node. The prefix is measured once, not once per zero. -/
 def circuitZerosPlainOk (c : Circuit F) : Bool :=
-  c.graph.zeros.all fun z => decide (z < plainPrefixLen c.graph.nodes)
+  let k := plainPrefixLen c.graph.nodes
+  c.graph.zeros.all fun z => decide (z < k)
 
 /-- **The zeros of every circuit are plain** (`circuitZerosPlainOk`).
 

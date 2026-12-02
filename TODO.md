@@ -216,7 +216,12 @@ The rest of this section can be proved.
   there is now a straight-line extractor with knowledge soundness at the
   soundness bound (`Exec/Stark/ExtractPinned.lean`,
   `P3/GoldilocksExt3PinnedExtract.lean`; see "Straight-line extraction" in
-  `docs/verified-128-bit-stark-design.md`), but it is still a choice
+  `docs/verified-128-bit-stark-design.md`), and likewise for the unpinned
+  one-shard verifier, binary and variable arity, selecting the member of the
+  shard ball that opens to the proof at the out-of-domain point
+  (`Exec/Stark/ExtractOneShard.lean`, `Exec/Stark/ExtractOneShardMulti.lean`,
+  "The unpinned one-shard verifier"). Multi-shard unpinned batches have no
+  extractor (no cross-shard lookup balance to extract). Both are still a choice
   function: list decoding, the committed rows and the challenges are
   classical choices. Missing: a Guruswami–Sudan list decoder in the model,
   committed words reconstructed from the Merkle entries of the log, the

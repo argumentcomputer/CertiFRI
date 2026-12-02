@@ -1037,6 +1037,95 @@ nor its agreement with the definition is proved. The quotient columns are not
 extracted (they are not part of the statement). The main trace is recovered as
 the values of the extracted `main` polynomials on the `2 ^ k` rows; there is no
 witness beyond the committed columns.
+
+### The unpinned one-shard verifier
+
+Without stage-1 pinning there is no value at an early point that names one
+member of a stage-1 ball. The shard's commitments (fixed, main, lookup and
+quotient columns) are close, jointly on one dense set of the top domain, to a
+list of at most `L` tuples (`InShardBall`, the pullback ball of
+`Exec/Stark/JohnsonShardBall.lean`).
+
+**Selection rule.** The proof opens every committed column at the
+out-of-domain point `ζ` (and the fixed, main and lookup columns at the
+successor of `ζ` on the trace domain). These openings play the role of the
+pins: the extractor selects a member of the ball with quotients that takes the
+opened values (`OpensTo`, `openSelect`), and outputs its fixed, main and
+lookup coordinates. Why this is a witness, and why it is determined:
+
+1. *Existence.* If the joint opening claims of the opening protocol do not
+   fail, the decoded polynomials of the claims form one member of the ball,
+   and it takes the claimed values (`exists_opensTo_of_not_claimsFailJoint`,
+   split out of the proof of `claimsFailJoint_of_shardZFailJ`). The opening
+   protocol accepts, so in a good log its claims do not fail. The state
+   function `sdoomedTensorJ1L` of the soundness theorem charges the opening
+   protocol only when every member of the ball fails a constraint, so it says
+   nothing about the openings of a shard that has a valid member. The refined
+   state function `sdoomedTensorJ1O` (`Exec/Stark/OneShardOpenDefs.lean`)
+   keeps the opening protocol doomed unconditionally, at the same error per
+   round (`εpcs`).
+2. *Validity.* `sdoomedTensorJ1O` charges the constraint rounds member by
+   member: a member that fails a constraint has a non-zero `α`-folded
+   constraint, and then every member of the ball with quotients that extends
+   it fails the identity at `ζ`. The verifier checks the identity at `ζ` on
+   the opened values (`constraintsOk`), so a member that takes them satisfies
+   every constraint (`not_circZFail_of_opensTo`). The union over the at most
+   `L` members is the same factor `L` as in the universal form. Balance of
+   its lookup messages follows from the residual check as before.
+3. *Uniqueness.* Distinct members of the stage-1 ball (at most `L` tuples,
+   fixed by the first message, before `ζ`) differ at `ζ` except with
+   probability `L² · 2 ^ maxLogDegree / |K|` (`ZetaSeparates01`,
+   `fractionLE_zetaSeparates01`), charged to the `ζ` round (`roundErrJ1O`).
+   Outside it the stage-1 coordinates of the extraction are the only member
+   of the stage-1 ball with the opened values at `ζ`. At `v6` this adds at
+   most `2^-150` per round (`roundErrJ1O_le_128`: per-round error
+   `(3/4)/2^128 + 2^-150`); at the `EP1` presets likewise
+   (`roundErrJ1O_le_128_of`).
+
+A list-valued extractor is not needed: the stage-1 tuple is a function of the
+log and the proof's public openings, outside an event of the stated
+probability. The lookup (stage-2) coordinates are not unique in general (two
+members can share the stage-1 tuple), but every member that opens to the
+proof is a valid witness.
+
+**Extractor.** `extractOneShard s₀ M sys T θ l a`
+(`Exec/Stark/ExtractOneShard.lean`) reads the log `l` and the attempt
+`a = (d, batch)`: `ζ` of the run of the verifier against an oracle that
+agrees with `l` and accepts (`extractZetaOneShard`), the committed rows of
+`l` under the key's digest and the shard's commitments, and the selection
+above for shard `0`, laid out over the pairs of the preamble
+(`oneShardTuple`). It does not rewind and reads nothing outside the key, the
+proof and `l` (`extractOneShard_congr`).
+
+**Theorems** (field level, key generated from fixed traces, charging squeeze
+queries, bound `(Qs + shardQ) · εmax + 3 (Q + shardQ + fixedRootQueries)² /
+(2|D|)` with `εmax ≥ roundErrJ1O`):
+
+* `knowledge_tensorFixed_field_unique_sq`: no balance-key or statement check;
+  the extraction is a field witness (`OneShardFieldWitness`: degrees, fixed
+  columns equal to the interpolants of `T`, constraints, lookup balance in the
+  field) and its stage-1 tuple is unique (`ExtractedOneShardFieldValid`).
+* `knowledge_tensorFixed_unique_sq`, `knowledge_tensorFixed_sq`: with
+  `oneShardBalanceKeyOk` and `statementOk`, the extraction is a
+  `StatementWitness` for `oneShardBounds`, the body of the unpinned one-shard
+  statement `OneShardStatementHolds` (`statementWitness_of_fieldWitness`), so
+  the soundness event of `soundness_tensorFixed_sq` is contained in the
+  knowledge event.
+* Variable arity: `knowledge_tensorFixedMulti_*`
+  (`Exec/Stark/ExtractOneShardMulti.lean`).
+* Instances over `GoldilocksExt3`: `knowledge_tensorFixed_v6_569_*`
+  (`P3/GoldilocksExt3ExtractOneShard.lean`) and
+  `knowledge_tensorFixedMulti_{compact400KBBalanced,ultraCompact400KBZk}_*`
+  (`P3/GoldilocksExt3ExtractOneShardMulti.lean`), with the hypotheses of the
+  corresponding soundness instances (all `Bool` checks), the `_field_` forms
+  without `oneShardBalanceKeyOk`.
+
+**Not provided.** Efficiency, as for the pinned extractor. Multi-shard
+unpinned batches have no extractor: their soundness (`unpinned multi-shard
+Johnson soundness`) gives per-shard balls but no lookup balance across shards
+beyond unique decoding, so there is no statement with a cross-shard balanced
+witness to extract; and the joint-ball union over shards would cost `L ^ S`.
+
 ## The unpinned byte-level statements
 
 `Profile.verifyBytes` (no stage-1 pinning), binary profiles at

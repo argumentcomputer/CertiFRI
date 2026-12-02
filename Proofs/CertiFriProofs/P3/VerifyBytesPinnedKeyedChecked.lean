@@ -17,7 +17,19 @@ open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkPinned CertiFri.P3.Wire
   ByteLinkPinnedFixed
 
 /-- **Random-oracle soundness of the pinned byte-level verifier for keys generated from fixed
-traces**, for a template key whose wire widths pass the executable check `Key.wireOk`. -/
+traces**, for a template key whose wire widths pass the executable check `Key.wireOk`.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_checked {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)

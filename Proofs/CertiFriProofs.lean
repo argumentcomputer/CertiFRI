@@ -11,6 +11,7 @@ import CertiFriProofs.Theory.SoundnessCount
 import CertiFriProofs.Theory.Quotient
 import CertiFriProofs.Theory.Unconditional
 import CertiFriProofs.Theory.Pcs
+import CertiFriProofs.Theory.Ntt
 import CertiFriProofs.Theory.Oracle.Collision
 import CertiFriProofs.Theory.Oracle.FiatShamirInterp
 import CertiFriProofs.Theory.PcsRbr.Grinding
@@ -149,6 +150,7 @@ import CertiFriProofs.Audit128.Checkers
 import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
 import CertiFriProofs.Audit128.FieldBalance
+import CertiFriProofs.Audit128.BaseField
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.JohnsonPinnedBatch
@@ -301,6 +303,7 @@ import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardAllSys
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractMultiFast
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractNoFixed
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlain
+import CertiFriProofs.Exec.Stark.ExtractOneShardBase
 import CertiFriProofs.Audit128.ExtractOneShard128
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.StatementField
@@ -312,6 +315,7 @@ import CertiFriProofs.Exec.Stark.LookupMeaning
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedField
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixed
+import CertiFriProofs.P3.FixedKeygenFast
 import CertiFriProofs.P3.FixedKeygenEq
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField
@@ -339,3 +343,11 @@ import CertiFriProofs.Exec.Stark.OneShardFieldMulti
 import CertiFriProofs.P3.GoldilocksExt3OneShardFieldMulti
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes
+import CertiFriProofs.Exec.Stark.BaseField
+import CertiFriProofs.Exec.Stark.BaseFieldStatement
+import CertiFriProofs.Exec.Stark.SoundnessPinnedFixedBase
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixedBase
+import CertiFriProofs.P3.VerifyBytesPinnedBaseKeyed
+import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
+import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
+import CertiFriProofs.Exec.Stark.BaseFieldBall

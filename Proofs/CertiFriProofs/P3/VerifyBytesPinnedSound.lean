@@ -49,7 +49,14 @@ outputs claims, messages and a proof that `Profile.verifyBytesPinnedOf P G` acce
 oracle `G` that agrees with the final log, while the decoded batch is bad for every ideal log and oracle,
 with probability at most
 `(M + S · shardQueriesPinnedSponge) / 2 ^ 128 + ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256
-+ M (M + 1) / 2 ^ 257`, whenever `6 · (M + S · shardQueriesPinnedSponge) ≤ 2 ^ 128`. -/
++ M (M + 1) / 2 ^ 257`, whenever `6 · (M + S · shardQueriesPinnedSponge) ≤ 2 ^ 128`.
+
+The key condition: the key bytes `vkBytes` are fixed before the experiment and given to the
+adversary as they are. For a key that commits to fixed traces the event says nothing about which
+traces: a root fixed in advance is the answer of no oracle query except with negligible
+probability, so the rows the verifier reads under it are tied to no fixed trace. The keyed
+theorems (`verifyBytesPinned_soundness_v6_569_keyed`) generate the key from its fixed traces
+inside the experiment instead. -/
 theorem verifyBytesPinned_soundness_v6_569_final {P : Profile} {vkBytes : ByteArray}
     {key : Key} {sys : System Goldilocks Digest} (hk : decodeKey vkBytes = some key)
     (hs : key.toPinnedSystem = some sys) (hma : P.multiArity = false)

@@ -190,9 +190,9 @@ theorem sampleBaseWith_eq_runH (h : ByteArray → ByteArray) :
     unfold ChallengerState.sampleBaseWith
     simp only [hs, Bool.false_eq_true, ↓reduceIte]
     cases hc : Goldilocks.ofCanonical? (ChallengerState.sampleWord h s).1 with
-    | some a => simp only [hc]; rfl
+    | some a => simp only; rfl
     | none =>
-      simp only [hc]
+      simp only
       exact sampleBaseWith_eq_runH h n _ (ChallengerUniform.sampleWord_exhausted h hs)
 
 /-! ## Expectations under uniform words -/

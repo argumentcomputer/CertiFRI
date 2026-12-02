@@ -943,7 +943,6 @@ negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
 
 Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
 
-<<<<<<< HEAD
 ## Straight-line extraction
 
 `BatchStatementHolds` says that *some* tuple family witnesses the statement.
@@ -1014,7 +1013,7 @@ nor its agreement with the definition is proved. The quotient columns are not
 extracted (they are not part of the statement). The main trace is recovered as
 the values of the extracted `main` polynomials on the `2 ^ k` rows; there is no
 witness beyond the committed columns.
-=======
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
@@ -1079,7 +1078,6 @@ every shard bound `S`.
 |---|---|---|
 | `compact400KBBalanced` | 65.7 | 45.7 |
 | `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
->>>>>>> verified128/ep1
 
 ## Milestones
 

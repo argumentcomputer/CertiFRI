@@ -157,6 +157,8 @@ bincode (`encodeZkSingle`) and runs `Profile.verifyBytesZkSingleOf`.
 
 `P3/VerifyCompactZkBytes.lean` states every `verifyBytesZkSingle_soundness_*` theorem
 (29 of them) as `verifyCompactZkBytes_soundness_*`, with the same hypotheses, experiment and bound.
+For imported hiding keys (the shipped use case), `P3/VerifyCompactZkBytesImported.lean` gives
+`verifyCompactZkBytes_soundness_v6zk_imported_{field,plain_field,plain_field_base}_sq`.
 The reduction is in `P3/CompactZkTransfer.lean`: the adversary is unchanged, acceptance carries
 over, and the decoded attempt is the same by `decodeZkSingle_encodeZkSingle`. The decoder is
 canonical (`decodeCompactV6Zk_canonical`).
@@ -169,5 +171,5 @@ three-circuit hiding system (a fixed table and the boundary mask) at the three p
 * the verifier accepts each one and rejects the tampers;
 * the hypotheses of the hiding theorems evaluate to `true`.
 
-One hypothesis is not evaluated: that the key's root is `KeygenZk.fixedRootZk sys T`. It is too
-slow for the interpreter, as in `CertiFriTest/Stark/ZkHypotheses.lean`.
+The imported-key hypotheses, the commitment `KeygenZk.fixedRootZk sys T` included, are evaluated
+on all three fixtures (`KeygenZkFixtures.importedKeyChecks`).

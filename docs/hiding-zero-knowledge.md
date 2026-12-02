@@ -203,19 +203,44 @@ third extension point `z₀`, raising the column count to `3d + |xs ∪ g·xs| �
 
 ## What remains
 
-1. Circuits of different heights (the case of every Aiur zero-knowledge proof:
-   `ZkBackend::prove` commits many circuits of different heights), whose DEEP
-   quotients enter FRI at later rounds (a lift
-   `M(X) · D(X^{A^r})` with `fold^r(M) = 1` and `M` vanishing at the
-   conjugates of `ζ` makes the roll-in simulatable; not formalised).
-2. Composition of `hiding_hvzk` with `nizk_fiatShamir`: the protocol as a
-   public-coin protocol whose commitments are salted Merkle roots computed with
-   the oracle, and the hidden-entries bound for unopened salted leaves
-   (`Theory/Zk/SaltedMerkle.lean` proves it for a separate Merkle oracle).
-3. The byte-level transcript (`P3/TranscriptSim.lean`): the simulator samples
-   uniform digests and decodes the challenges by the verifier's rejection
-   sampling, so `hiding_hvzk`, which holds pointwise in the challenges,
-   applies unchanged; the residual is the bookkeeping of the duplex-sponge
-   states (Chiesa–Orrù §7, term `t / |Σ|^min(δ, c)`).
-4. Proof-of-work nonces: the honest prover returns the least passing nonce;
-   the simulator reproduces it against the programmed oracle.
+The files below were written while builds were paused and have not been
+compiled (commits marked "Not yet compiled").
+
+1. **Circuits of different heights** (every Aiur zero-knowledge proof commits
+   circuits of several heights, `ZkBackend::prove`). `Theory/Zk/FoldLift.lean`
+   models multi-arity folding (`foldPoly`, `foldIter`) with a roll-in
+   (`rollLayer`, `rollInView`: the queried values of every layer and the final
+   polynomial) and proves the lift argument: replacing `(G, W)` by
+   `(G + M(X)·(c·D)(X^{ΠA}), W − D)` leaves the view unchanged when
+   `fold(M) = 1` and `D` vanishes at the queried points of the roll-in layer
+   (`rollInView_add_lift`, `rollInView_coupling`); a multiplier `M` with
+   `fold(M) = 1` divisible by the conjugate factor of `minpoly ζ` exists when
+   the first arity is at least `[K:F]` and `β` is not a conjugate of `ζ`
+   (`exists_conjQuot_lift`); hence one roll-in round is simulatable
+   (`multiHeightHvzk_of_lift`, under the support hypothesis that the
+   randomizer support `ρ + M'·K[X]_{<e}` is closed under adding multiples of
+   `M'` of the lift's degree). Open: instantiating the support with
+   `randomizer_mask_simulation`'s affine support (a degree inequality
+   `(ΠA)·n ≤ deg M' + e`), iterating over several roll-in rounds, and wiring
+   the multi-height view into `hiding_hvzk_multi`. The bad event adds
+   `Pr[β conjugate to ζ] ≤ (d − 1)/|K|` per roll-in round; when the first
+   arity is below `d` (arity 2 at the top), the lift must span several rounds
+   (`exists_foldIter_eq_one` with `A` the product of arities).
+2. **Salted Merkle commitments made with the oracle.**
+   `Theory/Oracle/SaltedHiding.lean`: unopened salted leaves are invisible to
+   a `Q`-query distinguisher up to `Q · L_u / |Salt|`
+   (`abs_avg_expect_saltedLeaves_sub_le`), so a prover whose oracle log
+   decomposes into a witness-independent public part plus its unopened salted
+   leaves is HVZK in the ROM with loss `εalg + 2 Q2 L_u / |Salt|`
+   (`hvzkRom_of_saltedLeaves`). Open, as precisely typed Props: the
+   decomposition for the real prover (`HonestSaltedDecomposition`) and the
+   freshness of an honest salted binary tree's queries
+   (`SaltedTreeFreshness`, loss `2^k (Q + 2^{k+1})/|Salt| +
+   2^{k+1}(Q + 2^{k+1})/|D|`); the decomposition needs that `expect` is
+   invariant under permutations of a log without repeated keys.
+3. **Proof-of-work nonce.** `powSimulation`: the least passing nonce found by
+   searching `N` candidates against fresh oracle answers has the same
+   distribution (with the oracle entries up to it) as the simulator's search
+   on sampled answers that it programs. Nothing leaks: the search keys contain
+   the transcript state, so a pre-query is covered by the first-message term.
+4. **Byte-level transcript**: in progress (`P3/ByteZk.lean`).

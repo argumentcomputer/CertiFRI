@@ -1,0 +1,272 @@
+import CertiFriProofs.Exec.Stark.ExtractPinnedField
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixedMulti
+
+/-!
+# Straight-line extraction with balance in the field, variable arity, over `GoldilocksExt3`
+
+Concrete instances of `knowledge_pinnedFixedField_all_sq`, `knowledge_pinnedFixedField_unique_sq`
+and `knowledge_pinnedFixedField_sq` (`Exec/Stark/ExtractPinnedField.lean`) with variable-arity
+folding (`multiArity = true`) at the two `EP1` presets of
+`P3/GoldilocksExt3PinnedFixedMulti.lean`: `FriParams.compact400KBBalanced` (`θ = 77 / 256`,
+`L = 8`) and `FriParams.ultraCompact400KBZk` (`θ = 37 / 128`, `L = 10`, non-hiding proof shape),
+per-round error `(3 / 4) / 2 ^ 128`. The hypotheses are `System.admissible`,
+`Admissible.pinningOk` at `L`, `Admissible.mainWidthOk` and `fixedTraceOk`; neither the integer
+balance check `balanceKeyOk` nor `statementOk` is assumed. The witness predicate is `FieldWitness`
+(lookup balance in the field).
+-/
+
+namespace CertiFri.P3.GoldilocksExt3
+
+open CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark
+  CertiFri.Oracle CertiFri.PcsRbr OracleComp CertiFri.P3.Exec
+
+variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
+  {fslots slots width : ℕ}
+
+/-- **Every candidate family is a field witness,
+at `FriParams.compact400KBBalanced`**: over `GoldilocksExt3`, variable
+arity, for a key generated from the fixed traces `T`, with lookup balance in the field, at the bound of
+`soundness_pinnedFixed_compact400KBBalanced_checked_sq`. -/
+theorem knowledge_pinnedFixedField_compact400KBBalanced_all_sq (s₀ : D)
+    (sys : System Goldilocks D)
+    (T : FixedTrace Goldilocks) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hT : fixedTraceOk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            pinnedFixedAccepts s₀ starkModel sys T true f (attempt out.1) = true) ∧
+          BatchCoveredPinned (sys.withFixedCommit (attempt out.1).1) B.toBounds
+            (attempt out.1).2 ∧
+          ¬ GoodValidField s₀ starkModel sys T (77 / 256) B true l (attempt out.1))
+      (batchExperimentPinnedFixed s₀ starkModel sys T B.toBounds true adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 +
+          fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact knowledge_pinnedFixedField_all_sq s₀ starkModel sys T (77 / 256) B true
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) Fp3Model.two_ne_zero
+    (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 8) (by rw [hlb]; norm_num)
+    (by positivity) hfslots hslots (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
+    (fun d => ⟨hcap, fun v hs =>
+      rbrSound_pcsTensorPMulti_compact400KBBalanced (sys.withFixedCommit d) hfri hcap v hs⟩)
+    (fun d => roundErrP_le_128 (sys.withFixedCommit d) B.toBounds 8 hC hZ hβ hγ hpin)
+    (by positivity) hT hadv hadvS attempt
+
+/-- **Knowledge soundness, with uniqueness of the extracted stage-1 tuples,,
+at `FriParams.compact400KBBalanced`**: over `GoldilocksExt3`, variable
+arity, for a key generated from the fixed traces `T`, with lookup balance in the field, at the bound of
+`soundness_pinnedFixed_compact400KBBalanced_checked_sq`. -/
+theorem knowledge_pinnedFixedField_compact400KBBalanced_unique_sq (s₀ : D)
+    (sys : System Goldilocks D)
+    (T : FixedTrace Goldilocks) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hT : fixedTraceOk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            pinnedFixedAccepts s₀ starkModel sys T true f (attempt out.1) = true) ∧
+          BatchCoveredPinned (sys.withFixedCommit (attempt out.1).1) B.toBounds
+            (attempt out.1).2 ∧
+          ¬ ExtractedValidField s₀ starkModel sys T (77 / 256) B true l (attempt out.1))
+      (batchExperimentPinnedFixed s₀ starkModel sys T B.toBounds true adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 +
+          fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact knowledge_pinnedFixedField_unique_sq s₀ starkModel sys T (77 / 256) B true
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) Fp3Model.two_ne_zero
+    (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 8) (by rw [hlb]; norm_num)
+    (by positivity) hfslots hslots (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
+    (fun d => ⟨hcap, fun v hs =>
+      rbrSound_pcsTensorPMulti_compact400KBBalanced (sys.withFixedCommit d) hfri hcap v hs⟩)
+    (fun d => roundErrP_le_128 (sys.withFixedCommit d) B.toBounds 8 hC hZ hβ hγ hpin)
+    (by positivity) hT hadv hadvS attempt
+
+/-- **Knowledge soundness,
+at `FriParams.compact400KBBalanced`**: over `GoldilocksExt3`, variable
+arity, for a key generated from the fixed traces `T`, with lookup balance in the field, at the bound of
+`soundness_pinnedFixed_compact400KBBalanced_checked_sq`. -/
+theorem knowledge_pinnedFixedField_compact400KBBalanced_sq (s₀ : D) (sys : System Goldilocks D)
+    (T : FixedTrace Goldilocks) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 8 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hT : fixedTraceOk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            pinnedFixedAccepts s₀ starkModel sys T true f (attempt out.1) = true) ∧
+          BatchCoveredPinned (sys.withFixedCommit (attempt out.1).1) B.toBounds
+            (attempt out.1).2 ∧
+          ¬ FieldWitness starkModel sys T B (attempt out.1).2.batch.preamble
+            (extractPinnedFixed s₀ starkModel sys T (77 / 256) true l (attempt out.1)))
+      (batchExperimentPinnedFixed s₀ starkModel sys T B.toBounds true adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 +
+          fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact knowledge_pinnedFixedField_sq s₀ starkModel sys T (77 / 256) B true
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) Fp3Model.two_ne_zero
+    (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 8) (by rw [hlb]; norm_num)
+    (by positivity) hfslots hslots (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
+    (fun d => ⟨hcap, fun v hs =>
+      rbrSound_pcsTensorPMulti_compact400KBBalanced (sys.withFixedCommit d) hfri hcap v hs⟩)
+    (fun d => roundErrP_le_128 (sys.withFixedCommit d) B.toBounds 8 hC hZ hβ hγ hpin)
+    (by positivity) hT hadv hadvS attempt
+
+/-- **Every candidate family is a field witness,
+at `FriParams.ultraCompact400KBZk`**: over `GoldilocksExt3`, variable
+arity, for a key generated from the fixed traces `T`, with lookup balance in the field, at the bound of
+`soundness_pinnedFixed_ultraCompact400KBZk_checked_sq`. -/
+theorem knowledge_pinnedFixedField_ultraCompact400KBZk_all_sq (s₀ : D)
+    (sys : System Goldilocks D)
+    (T : FixedTrace Goldilocks) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hT : fixedTraceOk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            pinnedFixedAccepts s₀ starkModel sys T true f (attempt out.1) = true) ∧
+          BatchCoveredPinned (sys.withFixedCommit (attempt out.1).1) B.toBounds
+            (attempt out.1).2 ∧
+          ¬ GoodValidField s₀ starkModel sys T (37 / 128) B true l (attempt out.1))
+      (batchExperimentPinnedFixed s₀ starkModel sys T B.toBounds true adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 +
+          fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact knowledge_pinnedFixedField_all_sq s₀ starkModel sys T (37 / 128) B true
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) Fp3Model.two_ne_zero
+    (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 10) (by rw [hlb]; norm_num)
+    (by positivity) hfslots hslots (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
+    (fun d => ⟨hcap, fun v hs =>
+      rbrSound_pcsTensorPMulti_ultraCompact400KBZk (sys.withFixedCommit d) hfri hcap v hs⟩)
+    (fun d => roundErrP_le_128 (sys.withFixedCommit d) B.toBounds 10 hC hZ hβ hγ hpin)
+    (by positivity) hT hadv hadvS attempt
+
+/-- **Knowledge soundness, with uniqueness of the extracted stage-1 tuples,,
+at `FriParams.ultraCompact400KBZk`**: over `GoldilocksExt3`, variable
+arity, for a key generated from the fixed traces `T`, with lookup balance in the field, at the bound of
+`soundness_pinnedFixed_ultraCompact400KBZk_checked_sq`. -/
+theorem knowledge_pinnedFixedField_ultraCompact400KBZk_unique_sq (s₀ : D)
+    (sys : System Goldilocks D)
+    (T : FixedTrace Goldilocks) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hT : fixedTraceOk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            pinnedFixedAccepts s₀ starkModel sys T true f (attempt out.1) = true) ∧
+          BatchCoveredPinned (sys.withFixedCommit (attempt out.1).1) B.toBounds
+            (attempt out.1).2 ∧
+          ¬ ExtractedValidField s₀ starkModel sys T (37 / 128) B true l (attempt out.1))
+      (batchExperimentPinnedFixed s₀ starkModel sys T B.toBounds true adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 +
+          fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact knowledge_pinnedFixedField_unique_sq s₀ starkModel sys T (37 / 128) B true
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) Fp3Model.two_ne_zero
+    (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 10) (by rw [hlb]; norm_num)
+    (by positivity) hfslots hslots (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
+    (fun d => ⟨hcap, fun v hs =>
+      rbrSound_pcsTensorPMulti_ultraCompact400KBZk (sys.withFixedCommit d) hfri hcap v hs⟩)
+    (fun d => roundErrP_le_128 (sys.withFixedCommit d) B.toBounds 10 hC hZ hβ hγ hpin)
+    (by positivity) hT hadv hadvS attempt
+
+/-- **Knowledge soundness,
+at `FriParams.ultraCompact400KBZk`**: over `GoldilocksExt3`, variable
+arity, for a key generated from the fixed traces `T`, with lookup balance in the field, at the bound of
+`soundness_pinnedFixed_ultraCompact400KBZk_checked_sq`. -/
+theorem knowledge_pinnedFixedField_ultraCompact400KBZk_sq (s₀ : D) (sys : System Goldilocks D)
+    (T : FixedTrace Goldilocks) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 10 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hT : fixedTraceOk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            pinnedFixedAccepts s₀ starkModel sys T true f (attempt out.1) = true) ∧
+          BatchCoveredPinned (sys.withFixedCommit (attempt out.1).1) B.toBounds
+            (attempt out.1).2 ∧
+          ¬ FieldWitness starkModel sys T B (attempt out.1).2.batch.preamble
+            (extractPinnedFixed s₀ starkModel sys T (37 / 128) true l (attempt out.1)))
+      (batchExperimentPinnedFixed s₀ starkModel sys T B.toBounds true adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 +
+          fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact knowledge_pinnedFixedField_sq s₀ starkModel sys T (37 / 128) B true
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) Fp3Model.two_ne_zero
+    (Admissible.mainWidthOk_sound hmainOk) hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp)
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 10) (by rw [hlb]; norm_num)
+    (by positivity) hfslots hslots (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
+    (fun d => ⟨hcap, fun v hs =>
+      rbrSound_pcsTensorPMulti_ultraCompact400KBZk (sys.withFixedCommit d) hfri hcap v hs⟩)
+    (fun d => roundErrP_le_128 (sys.withFixedCommit d) B.toBounds 10 hC hZ hβ hγ hpin)
+    (by positivity) hT hadv hadvS attempt
+
+end CertiFri.P3.GoldilocksExt3

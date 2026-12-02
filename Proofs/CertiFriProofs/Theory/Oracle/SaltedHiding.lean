@@ -63,6 +63,14 @@ theorem avg_apply_eval {ι : Type*} [Fintype ι] [DecidableEq ι] {β : ι → T
     fun p => congrArg Prod.fst ((Equiv.piSplitAt c0 β).apply_symm_apply p)
   simp only [h, avg_const]
 
+/-- The value of a uniform function at a fixed point is uniform (non-dependent form). -/
+theorem avg_apply_eval_fun {ι β : Type*} [Fintype ι] [DecidableEq ι] [Fintype β] [Nonempty β]
+    (c0 : ι) (φ : β → ℝ) : avg (fun f : ι → β => φ (f c0)) = avg φ := by
+  rw [← avg_equiv (Equiv.funSplitAt c0 β).symm, avg_prod]
+  have h : ∀ p : β × ({j // j ≠ c0} → β), ((Equiv.funSplitAt c0 β).symm p) c0 = p.1 :=
+    fun p => congrArg Prod.fst ((Equiv.funSplitAt c0 β).apply_symm_apply p)
+  simp only [h, avg_const]
+
 /-! ## Salted leaves -/
 
 section Salted
@@ -78,7 +86,7 @@ def saltedLeaves (leafKey : Row → Salt → X) (r : Fin L → Row)
     (s : Fin L → Salt) : Log Y :=
   unopened.map fun i => ⟨leafKey (r i) (s i), dig i (s i)⟩
 
-omit [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] [Fintype Salt] [Nonempty Salt] in
+omit [DecidableEq X] [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] [Fintype Salt] [Nonempty Salt] in
 theorem mem_keys_saltedLeaves (leafKey : Row → Salt → X) (r : Fin L → Row)
     (dig : ∀ (i : Fin L) (σ : Salt), Y (leafKey (r i) σ)) (unopened : List (Fin L))
     (s : Fin L → Salt) (x : X) :
@@ -92,8 +100,12 @@ theorem avg_salt_hit_le (key : Salt → X) (hinj : Function.Injective key) (x : 
     avg (fun σ : Salt => if key σ = x then (1 : ℝ) else 0) ≤ 1 / Fintype.card Salt := by
   rw [avg_indicator]
   refine div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _)
-  exact_mod_cast Finset.card_le_one.mpr fun a ha b hb =>
-    hinj ((Finset.mem_filter.mp ha).2.trans (Finset.mem_filter.mp hb).2.symm)
+  have hle : (Finset.univ.filter fun σ => key σ = x).card ≤ 1 := by
+    rw [Finset.card_le_one]
+    intro a ha b hb
+    simp only [Finset.mem_filter, Finset.mem_univ, true_and] at ha hb
+    exact hinj (ha.trans hb.symm)
+  exact_mod_cast hle
 
 omit [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)] in
 /-- The salt of one leaf hits a fixed query with probability at most `1 / card Salt`. -/
@@ -102,7 +114,7 @@ theorem frac_leaf_le (leafKey : Row → Salt → X) (hinj : ∀ row, Function.In
     ((Finset.univ.filter fun s : Fin L → Salt => leafKey (r i) (s i) = x).card : ℝ) /
       Fintype.card (Fin L → Salt) ≤ 1 / Fintype.card Salt := by
   rw [← avg_indicator]
-  exact (le_of_eq (avg_apply_eval (β := fun _ : Fin L => Salt) i
+  exact (le_of_eq (avg_apply_eval_fun i
     (fun σ => if leafKey (r i) σ = x then (1 : ℝ) else 0))).trans
     (avg_salt_hit_le (leafKey (r i)) (hinj (r i)) x)
 
@@ -125,10 +137,13 @@ theorem frac_saltedLeaves_le (leafKey : Row → Salt → X)
         ite_eq_left ((mem_keys_saltedLeaves leafKey r dig unopened s x).mp h)]
     · rw [ite_eq_right h]
       split <;> norm_num
-  refine (avg_mono hpt).trans ((avg_ind_exists_le unopened
-    (fun i s => leafKey (r i) (s i) = x) fun i _ => frac_leaf_le leafKey hinj r i x).trans
-    (le_of_eq ?_))
-  ring
+  have hex := avg_ind_exists_le (R := Fin L → Salt) unopened
+    (fun i s => leafKey (r i) (s i) = x) fun i _ => frac_leaf_le leafKey hinj r i x
+  have hring : (unopened.length : ℝ) * (1 / Fintype.card Salt) =
+      unopened.length / Fintype.card Salt := by ring
+  have hmono := avg_mono hpt
+  rw [← hring]
+  exact hmono.trans (le_trans (le_of_eq (congrArg avg (funext fun s => by congr))) hex)
 
 /-- **Salted leaves hide their rows.** Averaged over the salts, a computation with at most `Q`
 queries run from `V` followed by the unopened salted leaves has, on a test of its result, the
@@ -358,7 +373,6 @@ theorem powSimulation (key : ℕ → X) (ok : ∀ n, Y (key n) → Bool) :
         simp only [Bool.false_eq_true, ↓reduceIte, zero_add, powSearch_one, expect_bind,
           expect_pure]
         refine (ih (l ++ [⟨key 0, y⟩]) hfr hdi _).trans (congrArg avg (funext fun ds' => ?_))
-        beta_reduce
         congr 1
         · split_ifs <;> first | rfl | omega
         · simp [List.take_succ_cons]

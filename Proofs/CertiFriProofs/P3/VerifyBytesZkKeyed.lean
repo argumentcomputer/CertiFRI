@@ -90,7 +90,7 @@ theorem zkKeyWith_toSystem {k₀ : ZkKey} {sys : System Goldilocks Digest}
   by_cases h₁ : k₀.key.params.stage1Pinning = true <;>
     by_cases h₂ : (k₀.key.params.capHeight != 0) = true
   all_goals simp only [KeygenZk.zkKeyWith, h₁, h₂, ↓reduceIte, Bool.false_eq_true,
-    reduceCtorEq, Option.map_none] at hs ⊢
+    reduceCtorEq] at hs ⊢
   cases hs
   rfl
 

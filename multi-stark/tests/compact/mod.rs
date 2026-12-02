@@ -463,7 +463,7 @@ fn read_input_rows(
 }
 
 /// Canonical fixed-shape compact encoding of a transparent Protocol `v6` proof.
-pub fn encode_v6(
+pub(crate) fn encode_v6(
     system: &System<GoldilocksBlake3V6Config>,
     proof: &Proof<GoldilocksBlake3V6Config>,
 ) -> Result<Vec<u8>, String> {
@@ -548,7 +548,7 @@ pub fn encode_v6(
     Ok(out)
 }
 /// Fail-closed canonical fixed-shape decoder for a transparent Protocol `v6` proof.
-pub fn decode_v6(
+pub(crate) fn decode_v6(
     system: &System<GoldilocksBlake3V6Config>,
     bytes: &[u8],
 ) -> Result<Proof<GoldilocksBlake3V6Config>, String> {

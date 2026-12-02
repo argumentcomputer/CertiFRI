@@ -10,6 +10,7 @@ import CertiFriP3.BabyBear
 import CertiFriP3.Bn254
 import CertiFriP3.VerifyBytes
 import CertiFriP3.Wire
+import CertiFriP3.FixedKeygen
 
 /-!
 # The Plonky3 instantiation

@@ -15,6 +15,9 @@ and `scripts/check-locks.sh` checks that every constant pinned under `Audit128/`
 
 namespace CertiFri.Audit128
 
+set_option pp.deepTerms true
+set_option pp.maxSteps 10000000
+
 /--
 info: @Exec.Stark.lookupSum_of_not_circCFail : ∀ {F EF D K : Type} [inst : FieldOps F] [inst_1 : FieldOps EF]
   [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [DecidableEq K]
@@ -608,7 +611,40 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL : ∀ {F 
                                                           (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
                                                       {Q : ℕ},
                                                       adv.QueryBound Q →
-                                                        ∀ (attempt : A → Exec.Stark.BAttemptPruned F EF D), ⋯
+                                                        ∀ (attempt : A → Exec.Stark.BAttemptPruned F EF D),
+                                                          Oracle.OracleComp.prob
+                                                              (fun out l =>
+                                                                ∃ f,
+                                                                  (∀
+                                                                      (x :
+                                                                        Oracle.SpongeQuery
+                                                                          (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                          (Oracle.HashQuery K D))
+                                                                      (y :
+                                                                        Exec.Stark.STAnsSponge F EF D K fslots slots
+                                                                          width x),
+                                                                      List.dlookup x l = some y → f x = y) ∧
+                                                                    Exec.Stark.batchTensorMultiArityPrunedSpongeAccepts
+                                                                          s₀ M sys f (attempt out.1) =
+                                                                        true ∧
+                                                                      Exec.Stark.BatchCoveredPruned B (attempt out.1) ∧
+                                                                        Exec.Stark.BatchViolatesBalancedTensorPrunedSpongeJ
+                                                                          s₀ M sys θ l f (attempt out.1))
+                                                              (Exec.Stark.batchExperimentTensorMultiStarkPrunedSponge s₀
+                                                                M sys hcap B adv attempt)
+                                                              [] ≤
+                                                            ↑(Q +
+                                                                    B.shards *
+                                                                      Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) *
+                                                                εmax +
+                                                              3 *
+                                                                  ↑(Q +
+                                                                        B.shards *
+                                                                          Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                            (TwoAdicOps.twoAdicity F)) ^
+                                                                    2 /
+                                                                (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBL
@@ -699,7 +735,40 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBL : ∀ {F EF D K : T
                                                           (Exec.Stark.STAnsSponge F EF D K fslots slots width) A}
                                                       {Q : ℕ},
                                                       adv.QueryBound Q →
-                                                        ∀ (attempt : A → Exec.Stark.BAttemptPruned F EF D), ⋯ ≤ ⋯
+                                                        ∀ (attempt : A → Exec.Stark.BAttemptPruned F EF D),
+                                                          Oracle.OracleComp.prob
+                                                              (fun out l =>
+                                                                ∃ f,
+                                                                  (∀
+                                                                      (x :
+                                                                        Oracle.SpongeQuery
+                                                                          (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                          (Oracle.HashQuery K D))
+                                                                      (y :
+                                                                        Exec.Stark.STAnsSponge F EF D K fslots slots
+                                                                          width x),
+                                                                      List.dlookup x l = some y → f x = y) ∧
+                                                                    Exec.Stark.batchTensorPrunedSpongeAccepts s₀ M sys f
+                                                                          (attempt out.1) =
+                                                                        true ∧
+                                                                      Exec.Stark.BatchCoveredPruned B (attempt out.1) ∧
+                                                                        Exec.Stark.BatchViolatesBalancedTensorPrunedSpongeJ
+                                                                          s₀ M sys θ l f (attempt out.1))
+                                                              (Exec.Stark.batchExperimentTensorStarkPrunedSponge s₀ M
+                                                                sys B adv attempt)
+                                                              [] ≤
+                                                            ↑(Q +
+                                                                    B.shards *
+                                                                      Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) *
+                                                                εmax +
+                                                              3 *
+                                                                  ↑(Q +
+                                                                        B.shards *
+                                                                          Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                            (TwoAdicOps.twoAdicity F)) ^
+                                                                    2 /
+                                                                (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBL
@@ -956,7 +1025,13 @@ info: @Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJ_good : ∀ {F EF D K 
                                                   (M.ext.toModel
                                                     (Exec.Stark.batchLookupOfTensorPruned M sys
                                                         (Exec.Stark.spongeToFS s₀ f) a).2)
-                                                  (M.ext.toModel (Stark.claimsAccumulator ⋯.1 ⋯.2 hdr.claims).2)
+                                                  (M.ext.toModel
+                                                    (Stark.claimsAccumulator
+                                                        (Exec.Stark.batchLookupOfTensorPruned M sys
+                                                            (Exec.Stark.spongeToFS s₀ f) a).1
+                                                        (Exec.Stark.batchLookupOfTensorPruned M sys
+                                                            (Exec.Stark.spongeToFS s₀ f) a).2
+                                                        hdr.claims).2)
                                                   (Array.map M.ext.toModel proof.intermediateAccumulators) ∧
                                               Fri.logMaxHeight sys.fri.logBlowup
                                                     (Exec.Stark.starkShape sys M.extData.d proof.active
@@ -1945,7 +2020,234 @@ info: @Exec.Stark.shard_goodPinned_of_doomedL : ∀ {F EF D K : Type} [inst : Fi
                                                 R = Fri.numRounds sys.fri shape →
                                                   ∀ {msgs : List (Exec.Stark.IMsg F EF D K)}
                                                     {chals : List (Stark.UTensorAns K fslots slots width)},
-                                                    msgs.length = 4 + (R + 2) → Exec.Stark.rawAt msgs 0 = ms 0 → ⋯
+                                                    msgs.length = 4 + (R + 2) →
+                                                      Exec.Stark.rawAt msgs 0 = ms 0 →
+                                                        (∀ (j : ℕ),
+                                                            j + 1 < msgs.length →
+                                                              Exec.Stark.rawAt msgs (j + 1) = ms (j + 2)) →
+                                                          (∀ j < msgs.length,
+                                                              Exec.Stark.tAnsAt chals j =
+                                                                Exec.Transcript.answer fFS ms (j + 1)) →
+                                                            ∀ {z0 : EF},
+                                                              Exec.Stark.sdoomedPinShardL M sys
+                                                                  (Exec.Stark.pinPcsBin M sys θ) V θ B z0 y msgs chals →
+                                                                (∀ (root : D),
+                                                                    root = proof.stage1Commit ∨
+                                                                        sys.preprocessedCommit = some root →
+                                                                      Exec.Stark.comAt msgs 0 root =
+                                                                        Oracle.committedRow l_h root) →
+                                                                  Exec.Stark.comAt msgs 2 proof.stage2Commit =
+                                                                      Oracle.committedRow l_h proof.stage2Commit →
+                                                                    Exec.Stark.comAt msgs 3 proof.quotientCommit =
+                                                                        Oracle.committedRow l_h proof.quotientCommit →
+                                                                      (∀ k < R,
+                                                                          Exec.Stark.comAt msgs (4 + (k + 1))
+                                                                              (proof.openingProof.commitPhaseCommits.getD
+                                                                                k default) =
+                                                                            Oracle.committedRow l_h₁
+                                                                              (proof.openingProof.commitPhaseCommits.getD
+                                                                                k default)) →
+                                                                        Stark.shapeOk sys proof = true →
+                                                                          ∀ (β γ acc : EF)
+                                                                            (s : Exec.Stark.UStateTensor F EF D)
+                                                                            {ζ : EF},
+                                                                            β =
+                                                                                Function.surjInv ⋯
+                                                                                  (Stark.UTensorAns.field
+                                                                                    (Exec.Transcript.answer fFS ms 1)) →
+                                                                              γ =
+                                                                                  Function.surjInv ⋯
+                                                                                    (Stark.UTensorAns.field
+                                                                                      (Exec.Transcript.answer fFS ms
+                                                                                        2)) →
+                                                                                ζ =
+                                                                                    Function.surjInv ⋯
+                                                                                      (Stark.UTensorAns.field
+                                                                                        (Exec.Transcript.answer fFS ms
+                                                                                          4)) →
+                                                                                  ms 0 = m0 →
+                                                                                    ms 3 =
+                                                                                        Observation.ext γ ::
+                                                                                          (mid ++
+                                                                                            Stark.secondMessage proof) →
+                                                                                      ms 4 =
+                                                                                          [Observation.digest
+                                                                                              proof.quotientCommit] →
+                                                                                        ms 5 =
+                                                                                            List.map Observation.ext
+                                                                                              (Fri.claimValues
+                                                                                                  (Stark.openingClaimsPinned
+                                                                                                    sys proof ζ z0
+                                                                                                    pins)).toList →
+                                                                                          (∀ (j : ℕ),
+                                                                                              ms (6 + j) =
+                                                                                                Exec.messages sys.fri
+                                                                                                  shape #[] #[] #[]
+                                                                                                  proof.openingProof
+                                                                                                  (j + 1)) →
+                                                                                            Exec.Stark.UAtTensor ms s 3
+                                                                                                (Observation.ext γ ::
+                                                                                                  mid)
+                                                                                                false 0 0 →
+                                                                                              acc =
+                                                                                                  (Stark.claimsAccumulator
+                                                                                                      β γ claims).2 →
+                                                                                                Stark.checkAfterChallengesPinned
+                                                                                                      false
+                                                                                                      (merkleMmcs
+                                                                                                        (Exec.inputHasher
+                                                                                                          M.toFieldModel
+                                                                                                          (Oracle.hasherOf
+                                                                                                            fFS)))
+                                                                                                      (merkleMmcs
+                                                                                                        (Exec.friHasher
+                                                                                                          M.toFieldModel
+                                                                                                          (Oracle.hasherOf
+                                                                                                            fFS)))
+                                                                                                      (Exec.Stark.uChallengerTensor
+                                                                                                        fFS
+                                                                                                        M.toFieldModel)
+                                                                                                      sys proof s β γ
+                                                                                                      acc z0 pins =
+                                                                                                    true →
+                                                                                                  ∀ {b : Bool}
+                                                                                                    {rT :
+                                                                                                      PcsRbr.TensorChal
+                                                                                                        K
+                                                                                                        (Fri.maxWidth
+                                                                                                          shape)
+                                                                                                        (Fri.maxOpeningsPerHeight
+                                                                                                          sys.fri.logBlowup
+                                                                                                          shape)}
+                                                                                                    {bF : ℕ → K}
+                                                                                                    {idx :
+                                                                                                      Fin
+                                                                                                          sys.fri.numQueries →
+                                                                                                        ℕ},
+                                                                                                    rT =
+                                                                                                        Exec.Stark.tensorChalOfAns
+                                                                                                          (Fri.maxWidth
+                                                                                                            shape)
+                                                                                                          (Fri.maxOpeningsPerHeight
+                                                                                                            sys.fri.logBlowup
+                                                                                                            shape)
+                                                                                                          (Exec.Transcript.answer
+                                                                                                            fFS ms 5) →
+                                                                                                      (∀ (i : ℕ),
+                                                                                                          bF i =
+                                                                                                            if
+                                                                                                                i <
+                                                                                                                  R then
+                                                                                                              Stark.UTensorAns.field
+                                                                                                                (Exec.Transcript.answer
+                                                                                                                  fFS ms
+                                                                                                                  (6 +
+                                                                                                                    i))
+                                                                                                            else 0) →
+                                                                                                        (∀
+                                                                                                            (k :
+                                                                                                              Fin
+                                                                                                                sys.fri.numQueries),
+                                                                                                            idx k =
+                                                                                                              Stark.UTensorAns.bits
+                                                                                                                (Exec.Transcript.answer
+                                                                                                                  fFS ms
+                                                                                                                  (6 +
+                                                                                                                    R))
+                                                                                                                (↑k +
+                                                                                                                  if
+                                                                                                                      sys.fri.queryPowBits =
+                                                                                                                        0 then
+                                                                                                                    0
+                                                                                                                  else
+                                                                                                                    1)
+                                                                                                                (Fri.logMaxHeight
+                                                                                                                  sys.fri.logBlowup
+                                                                                                                  shape)) →
+                                                                                                          ((Exec.modelParams
+                                                                                                                      M.toFieldModel
+                                                                                                                      sys.fri
+                                                                                                                      shape
+                                                                                                                      ⋯).verifyWithTensor
+                                                                                                                  (Fri.maxWidth
+                                                                                                                    shape)
+                                                                                                                  (Fri.maxOpeningsPerHeight
+                                                                                                                    sys.fri.logBlowup
+                                                                                                                    shape)
+                                                                                                                  (Exec.tensorCoord
+                                                                                                                    sys.fri
+                                                                                                                    shape)
+                                                                                                                  (Exec.modelProof
+                                                                                                                    M.toFieldModel
+                                                                                                                    sys.fri
+                                                                                                                    shape
+                                                                                                                    proof.openingProof)
+                                                                                                                  (fun
+                                                                                                                      j =>
+                                                                                                                    Exec.view
+                                                                                                                      M.toFieldModel
+                                                                                                                      sys.fri
+                                                                                                                      shape
+                                                                                                                      (Exec.messages
+                                                                                                                        sys.fri
+                                                                                                                        shape
+                                                                                                                        (Array.map
+                                                                                                                          (fun
+                                                                                                                              x =>
+                                                                                                                            x.commitment)
+                                                                                                                          (Stark.openingClaimsPinned
+                                                                                                                            sys
+                                                                                                                            proof
+                                                                                                                            ζ
+                                                                                                                            z0
+                                                                                                                            pins))
+                                                                                                                        (Fri.claimPoints
+                                                                                                                          (Stark.openingClaimsPinned
+                                                                                                                            sys
+                                                                                                                            proof
+                                                                                                                            ζ
+                                                                                                                            z0
+                                                                                                                            pins))
+                                                                                                                        (Fri.claimValues
+                                                                                                                          (Stark.openingClaimsPinned
+                                                                                                                            sys
+                                                                                                                            proof
+                                                                                                                            ζ
+                                                                                                                            z0
+                                                                                                                            pins))
+                                                                                                                        proof.openingProof
+                                                                                                                        j))
+                                                                                                                  rT bF
+                                                                                                                  idx).Outcome
+                                                                                                              l_h' b
+                                                                                                              l_h₁ →
+                                                                                                            ¬Exec.Stark.ConstraintFailJW
+                                                                                                                M sys
+                                                                                                                (Exec.Stark.PinOk
+                                                                                                                  sys
+                                                                                                                  (M.ext.toModel
+                                                                                                                    z0)
+                                                                                                                  (Exec.Stark.pinVals
+                                                                                                                    M
+                                                                                                                    pins))
+                                                                                                                θ
+                                                                                                                (M.baseRows
+                                                                                                                  (Oracle.committedRow
+                                                                                                                    l_h))
+                                                                                                                proof.active
+                                                                                                                proof.logDegrees
+                                                                                                                proof.stage1Commit
+                                                                                                                proof.stage2Commit
+                                                                                                                proof.quotientCommit
+                                                                                                                (M.ext.toModel
+                                                                                                                  β)
+                                                                                                                (M.ext.toModel
+                                                                                                                  γ)
+                                                                                                                (M.ext.toModel
+                                                                                                                  acc)
+                                                                                                                (Array.map
+                                                                                                                  M.ext.toModel
+                                                                                                                  proof.intermediateAccumulators)
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.shard_goodPinned_of_doomedL
@@ -2127,13 +2429,39 @@ info: @Exec.Stark.soundness_verifyBatchPinnedPrunedSpongeJ : ∀ {F EF D K : Typ
                                                   {Q : ℕ},
                                                   adv.QueryBound Q →
                                                     ∀ (attempt : A → Exec.Stark.PAttemptPruned F EF D),
-                                                      Oracle.OracleComp.prob ⋯ ⋯ [] ≤
+                                                      Oracle.OracleComp.prob
+                                                          (fun out l =>
+                                                            ∃ f,
+                                                              (∀
+                                                                  (x :
+                                                                    Oracle.SpongeQuery
+                                                                      (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                      (Oracle.HashQuery K D))
+                                                                  (y :
+                                                                    Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                      x),
+                                                                  List.dlookup x l = some y → f x = y) ∧
+                                                                Exec.Stark.batchPinnedPrunedSpongeAccepts s₀ M sys
+                                                                      multiArity f (attempt out.1) =
+                                                                    true ∧
+                                                                  Exec.Stark.BatchCoveredPinned sys B (attempt out.1) ∧
+                                                                    Exec.Stark.BatchViolatesPinnedJ s₀ M sys θ l f
+                                                                      (attempt out.1))
+                                                          (Exec.Stark.batchExperimentPinnedSponge s₀ M sys B multiArity
+                                                            adv attempt)
+                                                          [] ≤
                                                         ↑(Q +
                                                                 B.shards *
                                                                   Exec.Stark.shardQueriesPinnedSponge sys B
                                                                     (TwoAdicOps.twoAdicity F)) *
                                                             εmax +
-                                                          ⋯
+                                                          3 *
+                                                              ↑(Q +
+                                                                    B.shards *
+                                                                      Exec.Stark.shardQueriesPinnedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) ^
+                                                                2 /
+                                                            (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchPinnedPrunedSpongeJ
@@ -2840,7 +3168,251 @@ info: @Exec.Stark.shard_goodPinnedMulti_of_doomedL : ∀ {F EF D K : Type} [inst
                                                 R = (Fri.scheduleOfShape sys.fri shape).length →
                                                   ∀ {msgs : List (Exec.Stark.IMsg F EF D K)}
                                                     {chals : List (Stark.UTensorAns K fslots slots width)},
-                                                    msgs.length = 4 + (R + 2) → ⋯
+                                                    msgs.length = 4 + (R + 2) →
+                                                      Exec.Stark.rawAt msgs 0 = ms 0 →
+                                                        (∀ (j : ℕ),
+                                                            j + 1 < msgs.length →
+                                                              Exec.Stark.rawAt msgs (j + 1) = ms (j + 2)) →
+                                                          (∀ j < msgs.length,
+                                                              Exec.Stark.tAnsAt chals j =
+                                                                Exec.Transcript.answer fFS ms (j + 1)) →
+                                                            ∀ {z0 : EF},
+                                                              Exec.Stark.sdoomedPinShardL M sys
+                                                                  (Exec.Stark.pinPcsMulti M sys θ) V θ B z0 y msgs
+                                                                  chals →
+                                                                (∀ (root : D),
+                                                                    root = proof.stage1Commit ∨
+                                                                        sys.preprocessedCommit = some root →
+                                                                      Exec.Stark.comAt msgs 0 root =
+                                                                        Oracle.committedRow l_h root) →
+                                                                  Exec.Stark.comAt msgs 2 proof.stage2Commit =
+                                                                      Oracle.committedRow l_h proof.stage2Commit →
+                                                                    Exec.Stark.comAt msgs 3 proof.quotientCommit =
+                                                                        Oracle.committedRow l_h proof.quotientCommit →
+                                                                      (∀ k < R,
+                                                                          Exec.Stark.comAt msgs (4 + (k + 1))
+                                                                              (proof.openingProof.commitPhaseCommits.getD
+                                                                                k default) =
+                                                                            Oracle.committedRow l_h₁
+                                                                              (proof.openingProof.commitPhaseCommits.getD
+                                                                                k default)) →
+                                                                        Stark.shapeOk sys proof = true →
+                                                                          ∀ (β γ acc : EF)
+                                                                            (s : Exec.Stark.UStateTensor F EF D)
+                                                                            {ζ : EF},
+                                                                            β =
+                                                                                Function.surjInv ⋯
+                                                                                  (Stark.UTensorAns.field
+                                                                                    (Exec.Transcript.answer fFS ms 1)) →
+                                                                              γ =
+                                                                                  Function.surjInv ⋯
+                                                                                    (Stark.UTensorAns.field
+                                                                                      (Exec.Transcript.answer fFS ms
+                                                                                        2)) →
+                                                                                ζ =
+                                                                                    Function.surjInv ⋯
+                                                                                      (Stark.UTensorAns.field
+                                                                                        (Exec.Transcript.answer fFS ms
+                                                                                          4)) →
+                                                                                  ms 0 = m0 →
+                                                                                    ms 3 =
+                                                                                        Observation.ext γ ::
+                                                                                          (mid ++
+                                                                                            Stark.secondMessage proof) →
+                                                                                      ms 4 =
+                                                                                          [Observation.digest
+                                                                                              proof.quotientCommit] →
+                                                                                        ms 5 =
+                                                                                            List.map Observation.ext
+                                                                                              (Fri.claimValues
+                                                                                                  (Stark.openingClaimsPinned
+                                                                                                    sys proof ζ z0
+                                                                                                    pins)).toList →
+                                                                                          (∀ (j : ℕ),
+                                                                                              ms (6 + j) =
+                                                                                                Exec.messagesMulti
+                                                                                                  sys.fri
+                                                                                                  (Fri.scheduleOfShape
+                                                                                                    sys.fri shape)
+                                                                                                  #[] #[] #[]
+                                                                                                  proof.openingProof
+                                                                                                  (j + 1)) →
+                                                                                            Exec.Stark.UAtTensor ms s 3
+                                                                                                (Observation.ext γ ::
+                                                                                                  mid)
+                                                                                                false 0 0 →
+                                                                                              acc =
+                                                                                                  (Stark.claimsAccumulator
+                                                                                                      β γ claims).2 →
+                                                                                                Stark.checkAfterChallengesPinned
+                                                                                                      true
+                                                                                                      (merkleMmcs
+                                                                                                        (Exec.inputHasher
+                                                                                                          M.toFieldModel
+                                                                                                          (Oracle.hasherOf
+                                                                                                            fFS)))
+                                                                                                      (merkleMmcs
+                                                                                                        (Exec.friHasher
+                                                                                                          M.toFieldModel
+                                                                                                          (Oracle.hasherOf
+                                                                                                            fFS)))
+                                                                                                      (Exec.Stark.uChallengerTensor
+                                                                                                        fFS
+                                                                                                        M.toFieldModel)
+                                                                                                      sys proof s β γ
+                                                                                                      acc z0 pins =
+                                                                                                    true →
+                                                                                                  ∀ {b : Bool}
+                                                                                                    {rT :
+                                                                                                      PcsRbr.TensorChal
+                                                                                                        K
+                                                                                                        (Fri.maxWidth
+                                                                                                          shape)
+                                                                                                        (Fri.maxOpeningsPerHeight
+                                                                                                          sys.fri.logBlowup
+                                                                                                          shape)}
+                                                                                                    {bF : ℕ → K}
+                                                                                                    {idx :
+                                                                                                      Fin
+                                                                                                          sys.fri.numQueries →
+                                                                                                        ℕ},
+                                                                                                    rT =
+                                                                                                        Exec.Stark.tensorChalOfAns
+                                                                                                          (Fri.maxWidth
+                                                                                                            shape)
+                                                                                                          (Fri.maxOpeningsPerHeight
+                                                                                                            sys.fri.logBlowup
+                                                                                                            shape)
+                                                                                                          (Exec.Transcript.answer
+                                                                                                            fFS ms 5) →
+                                                                                                      (∀ (i : ℕ),
+                                                                                                          bF i =
+                                                                                                            if
+                                                                                                                i <
+                                                                                                                  R then
+                                                                                                              Stark.UTensorAns.field
+                                                                                                                (Exec.Transcript.answer
+                                                                                                                  fFS ms
+                                                                                                                  (6 +
+                                                                                                                    i))
+                                                                                                            else 0) →
+                                                                                                        (∀
+                                                                                                            (k :
+                                                                                                              Fin
+                                                                                                                sys.fri.numQueries),
+                                                                                                            idx k =
+                                                                                                              Stark.UTensorAns.bits
+                                                                                                                (Exec.Transcript.answer
+                                                                                                                  fFS ms
+                                                                                                                  (6 +
+                                                                                                                    R))
+                                                                                                                (↑k +
+                                                                                                                  if
+                                                                                                                      sys.fri.queryPowBits =
+                                                                                                                        0 then
+                                                                                                                    0
+                                                                                                                  else
+                                                                                                                    1)
+                                                                                                                (Fri.logMaxHeight
+                                                                                                                  sys.fri.logBlowup
+                                                                                                                  shape)) →
+                                                                                                          ((Exec.modelParamsMulti
+                                                                                                                      M.toFieldModel
+                                                                                                                      sys.fri
+                                                                                                                      shape
+                                                                                                                      (Fri.scheduleOfShape
+                                                                                                                        sys.fri
+                                                                                                                        shape)
+                                                                                                                      ⋯
+                                                                                                                      ⋯
+                                                                                                                      ⋯).verifyWithTensor
+                                                                                                                  (Fri.maxWidth
+                                                                                                                    shape)
+                                                                                                                  (Fri.maxOpeningsPerHeight
+                                                                                                                    sys.fri.logBlowup
+                                                                                                                    shape)
+                                                                                                                  (Exec.tensorCoordMulti
+                                                                                                                    sys.fri
+                                                                                                                    shape
+                                                                                                                    (Fri.scheduleOfShape
+                                                                                                                      sys.fri
+                                                                                                                      shape))
+                                                                                                                  (Exec.modelProofMulti
+                                                                                                                    M.toFieldModel
+                                                                                                                    sys.fri
+                                                                                                                    shape
+                                                                                                                    proof.openingProof)
+                                                                                                                  (fun
+                                                                                                                      j =>
+                                                                                                                    Exec.viewMulti
+                                                                                                                      M.toFieldModel
+                                                                                                                      sys.fri
+                                                                                                                      shape
+                                                                                                                      (Fri.scheduleOfShape
+                                                                                                                        sys.fri
+                                                                                                                        shape)
+                                                                                                                      (Exec.messagesMulti
+                                                                                                                        sys.fri
+                                                                                                                        (Fri.scheduleOfShape
+                                                                                                                          sys.fri
+                                                                                                                          shape)
+                                                                                                                        (Array.map
+                                                                                                                          (fun
+                                                                                                                              x =>
+                                                                                                                            x.commitment)
+                                                                                                                          (Stark.openingClaimsPinned
+                                                                                                                            sys
+                                                                                                                            proof
+                                                                                                                            ζ
+                                                                                                                            z0
+                                                                                                                            pins))
+                                                                                                                        (Fri.claimPoints
+                                                                                                                          (Stark.openingClaimsPinned
+                                                                                                                            sys
+                                                                                                                            proof
+                                                                                                                            ζ
+                                                                                                                            z0
+                                                                                                                            pins))
+                                                                                                                        (Fri.claimValues
+                                                                                                                          (Stark.openingClaimsPinned
+                                                                                                                            sys
+                                                                                                                            proof
+                                                                                                                            ζ
+                                                                                                                            z0
+                                                                                                                            pins))
+                                                                                                                        proof.openingProof
+                                                                                                                        j))
+                                                                                                                  rT bF
+                                                                                                                  idx).Outcome
+                                                                                                              l_h' b
+                                                                                                              l_h₁ →
+                                                                                                            ¬Exec.Stark.ConstraintFailJW
+                                                                                                                M sys
+                                                                                                                (Exec.Stark.PinOk
+                                                                                                                  sys
+                                                                                                                  (M.ext.toModel
+                                                                                                                    z0)
+                                                                                                                  (Exec.Stark.pinVals
+                                                                                                                    M
+                                                                                                                    pins))
+                                                                                                                θ
+                                                                                                                (M.baseRows
+                                                                                                                  (Oracle.committedRow
+                                                                                                                    l_h))
+                                                                                                                proof.active
+                                                                                                                proof.logDegrees
+                                                                                                                proof.stage1Commit
+                                                                                                                proof.stage2Commit
+                                                                                                                proof.quotientCommit
+                                                                                                                (M.ext.toModel
+                                                                                                                  β)
+                                                                                                                (M.ext.toModel
+                                                                                                                  γ)
+                                                                                                                (M.ext.toModel
+                                                                                                                  acc)
+                                                                                                                (Array.map
+                                                                                                                  M.ext.toModel
+                                                                                                                  proof.intermediateAccumulators)
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.shard_goodPinnedMulti_of_doomedL
@@ -2920,7 +3492,110 @@ info: @Exec.Stark.shard_goodPinnedBinSponge : ∀ {F EF D K : Type} [inst : Fiel
                                                   hdr.active = pproof.active →
                                                     hdr.stage1Commit = pproof.stage1Commit →
                                                       hdr.logDegrees = pproof.logDegrees →
-                                                        pproof.stage1Commit ∈ Exec.digestsIn m0 → ⋯
+                                                        pproof.stage1Commit ∈ Exec.digestsIn m0 →
+                                                          (∀ (c : D),
+                                                              sys.preprocessedCommit = some c → c ∈ Exec.digestsIn m0) →
+                                                            Stark.shapeOk sys pproof = true →
+                                                              ∀ (s : Exec.Stark.UStateTensor F EF D),
+                                                                z0 =
+                                                                    Function.surjInv ⋯
+                                                                      (Stark.UTensorAns.field
+                                                                        (Exec.Transcript.answer
+                                                                          (Exec.Stark.spongeToFS s₀ f)
+                                                                          (fun j =>
+                                                                            Exec.Stark.nextMsgPinned false M sys
+                                                                              (pproof.withPaths #[] #[]) m0 pm mid pins
+                                                                              j
+                                                                              (Oracle.fsTranscriptA
+                                                                                (Exec.Stark.spongeToFS s₀ f)
+                                                                                (Exec.Stark.nextMsgPinned false M sys
+                                                                                  (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                  pins)
+                                                                                j))
+                                                                          0)) →
+                                                                  β =
+                                                                      Function.surjInv ⋯
+                                                                        (Stark.UTensorAns.field
+                                                                          (Exec.Transcript.answer
+                                                                            (Exec.Stark.spongeToFS s₀ f)
+                                                                            (fun j =>
+                                                                              Exec.Stark.nextMsgPinned false M sys
+                                                                                (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                pins j
+                                                                                (Oracle.fsTranscriptA
+                                                                                  (Exec.Stark.spongeToFS s₀ f)
+                                                                                  (Exec.Stark.nextMsgPinned false M sys
+                                                                                    (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                    pins)
+                                                                                  j))
+                                                                            1)) →
+                                                                    γ =
+                                                                        Function.surjInv ⋯
+                                                                          (Stark.UTensorAns.field
+                                                                            (Exec.Transcript.answer
+                                                                              (Exec.Stark.spongeToFS s₀ f)
+                                                                              (fun j =>
+                                                                                Exec.Stark.nextMsgPinned false M sys
+                                                                                  (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                  pins j
+                                                                                  (Oracle.fsTranscriptA
+                                                                                    (Exec.Stark.spongeToFS s₀ f)
+                                                                                    (Exec.Stark.nextMsgPinned false M
+                                                                                      sys (pproof.withPaths #[] #[]) m0
+                                                                                      pm mid pins)
+                                                                                    j))
+                                                                              2)) →
+                                                                      Exec.Stark.UAtTensor
+                                                                          (fun j =>
+                                                                            Exec.Stark.nextMsgPinned false M sys
+                                                                              (pproof.withPaths #[] #[]) m0 pm mid pins
+                                                                              j
+                                                                              (Oracle.fsTranscriptA
+                                                                                (Exec.Stark.spongeToFS s₀ f)
+                                                                                (Exec.Stark.nextMsgPinned false M sys
+                                                                                  (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                  pins)
+                                                                                j))
+                                                                          s 3 (Observation.ext γ :: mid) false 0 0 →
+                                                                        acc =
+                                                                            (Stark.claimsAccumulator β γ hdr.claims).2 →
+                                                                          Stark.checkAfterChallengesPinned false
+                                                                                (P3.prunedMmcs
+                                                                                  (Exec.inputHasher M.toFieldModel
+                                                                                    (Oracle.hasherOf
+                                                                                      (Exec.Stark.spongeToFS s₀ f))))
+                                                                                (P3.prunedMmcs
+                                                                                  (Exec.friHasher M.toFieldModel
+                                                                                    (Oracle.hasherOf
+                                                                                      (Exec.Stark.spongeToFS s₀ f))))
+                                                                                (Exec.Stark.uChallengerTensor
+                                                                                  (Exec.Stark.spongeToFS s₀ f)
+                                                                                  M.toFieldModel)
+                                                                                sys pproof s β γ acc z0 pins =
+                                                                              true →
+                                                                            ¬Exec.Stark.ConstraintFailJW M sys
+                                                                                  (Exec.Stark.PinOk sys
+                                                                                    (M.ext.toModel z0)
+                                                                                    (Exec.Stark.pinVals M pins))
+                                                                                  θ
+                                                                                  (M.baseRows
+                                                                                    (Oracle.spongeCommittedRow l))
+                                                                                  pproof.active pproof.logDegrees
+                                                                                  pproof.stage1Commit
+                                                                                  pproof.stage2Commit
+                                                                                  pproof.quotientCommit
+                                                                                  (M.ext.toModel β) (M.ext.toModel γ)
+                                                                                  (M.ext.toModel acc)
+                                                                                  (Array.map M.ext.toModel
+                                                                                    pproof.intermediateAccumulators) ∧
+                                                                              Fri.logMaxHeight sys.fri.logBlowup
+                                                                                    (Exec.Stark.starkShape sys
+                                                                                      M.extData.d pproof.active
+                                                                                      pproof.logDegrees) ≤
+                                                                                  TwoAdicOps.twoAdicity F ∧
+                                                                                Exec.Stark.PinnedTranscript P m0 pm l
+                                                                                  (M.ext.toModel z0) (M.ext.toModel β)
+                                                                                  (M.ext.toModel γ)
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.shard_goodPinnedBinSponge
@@ -3065,7 +3740,117 @@ info: @Exec.Stark.shard_goodPinnedMultiSponge : ∀ {F EF D K : Type} [inst : Fi
                                                     Stark.shardPinsOk sys pproof.active pins = true →
                                                       hdr.active = pproof.active →
                                                         hdr.stage1Commit = pproof.stage1Commit →
-                                                          hdr.logDegrees = pproof.logDegrees → ⋯
+                                                          hdr.logDegrees = pproof.logDegrees →
+                                                            pproof.stage1Commit ∈ Exec.digestsIn m0 →
+                                                              (∀ (c : D),
+                                                                  sys.preprocessedCommit = some c →
+                                                                    c ∈ Exec.digestsIn m0) →
+                                                                Stark.shapeOk sys pproof = true →
+                                                                  ∀ (s : Exec.Stark.UStateTensor F EF D),
+                                                                    z0 =
+                                                                        Function.surjInv ⋯
+                                                                          (Stark.UTensorAns.field
+                                                                            (Exec.Transcript.answer
+                                                                              (Exec.Stark.spongeToFS s₀ f)
+                                                                              (fun j =>
+                                                                                Exec.Stark.nextMsgPinned true M sys
+                                                                                  (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                  pins j
+                                                                                  (Oracle.fsTranscriptA
+                                                                                    (Exec.Stark.spongeToFS s₀ f)
+                                                                                    (Exec.Stark.nextMsgPinned true M sys
+                                                                                      (pproof.withPaths #[] #[]) m0 pm
+                                                                                      mid pins)
+                                                                                    j))
+                                                                              0)) →
+                                                                      β =
+                                                                          Function.surjInv ⋯
+                                                                            (Stark.UTensorAns.field
+                                                                              (Exec.Transcript.answer
+                                                                                (Exec.Stark.spongeToFS s₀ f)
+                                                                                (fun j =>
+                                                                                  Exec.Stark.nextMsgPinned true M sys
+                                                                                    (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                    pins j
+                                                                                    (Oracle.fsTranscriptA
+                                                                                      (Exec.Stark.spongeToFS s₀ f)
+                                                                                      (Exec.Stark.nextMsgPinned true M
+                                                                                        sys (pproof.withPaths #[] #[])
+                                                                                        m0 pm mid pins)
+                                                                                      j))
+                                                                                1)) →
+                                                                        γ =
+                                                                            Function.surjInv ⋯
+                                                                              (Stark.UTensorAns.field
+                                                                                (Exec.Transcript.answer
+                                                                                  (Exec.Stark.spongeToFS s₀ f)
+                                                                                  (fun j =>
+                                                                                    Exec.Stark.nextMsgPinned true M sys
+                                                                                      (pproof.withPaths #[] #[]) m0 pm
+                                                                                      mid pins j
+                                                                                      (Oracle.fsTranscriptA
+                                                                                        (Exec.Stark.spongeToFS s₀ f)
+                                                                                        (Exec.Stark.nextMsgPinned true M
+                                                                                          sys (pproof.withPaths #[] #[])
+                                                                                          m0 pm mid pins)
+                                                                                        j))
+                                                                                  2)) →
+                                                                          Exec.Stark.UAtTensor
+                                                                              (fun j =>
+                                                                                Exec.Stark.nextMsgPinned true M sys
+                                                                                  (pproof.withPaths #[] #[]) m0 pm mid
+                                                                                  pins j
+                                                                                  (Oracle.fsTranscriptA
+                                                                                    (Exec.Stark.spongeToFS s₀ f)
+                                                                                    (Exec.Stark.nextMsgPinned true M sys
+                                                                                      (pproof.withPaths #[] #[]) m0 pm
+                                                                                      mid pins)
+                                                                                    j))
+                                                                              s 3 (Observation.ext γ :: mid) false 0 0 →
+                                                                            acc =
+                                                                                (Stark.claimsAccumulator β γ
+                                                                                    hdr.claims).2 →
+                                                                              Stark.checkAfterChallengesPinned true
+                                                                                    (P3.prunedMmcs
+                                                                                      (Exec.inputHasher M.toFieldModel
+                                                                                        (Oracle.hasherOf
+                                                                                          (Exec.Stark.spongeToFS s₀
+                                                                                            f))))
+                                                                                    (P3.prunedMmcs
+                                                                                      (Exec.friHasher M.toFieldModel
+                                                                                        (Oracle.hasherOf
+                                                                                          (Exec.Stark.spongeToFS s₀
+                                                                                            f))))
+                                                                                    (Exec.Stark.uChallengerTensor
+                                                                                      (Exec.Stark.spongeToFS s₀ f)
+                                                                                      M.toFieldModel)
+                                                                                    sys pproof s β γ acc z0 pins =
+                                                                                  true →
+                                                                                ¬Exec.Stark.ConstraintFailJW M sys
+                                                                                      (Exec.Stark.PinOk sys
+                                                                                        (M.ext.toModel z0)
+                                                                                        (Exec.Stark.pinVals M pins))
+                                                                                      θ
+                                                                                      (M.baseRows
+                                                                                        (Oracle.spongeCommittedRow l))
+                                                                                      pproof.active pproof.logDegrees
+                                                                                      pproof.stage1Commit
+                                                                                      pproof.stage2Commit
+                                                                                      pproof.quotientCommit
+                                                                                      (M.ext.toModel β)
+                                                                                      (M.ext.toModel γ)
+                                                                                      (M.ext.toModel acc)
+                                                                                      (Array.map M.ext.toModel
+                                                                                        pproof.intermediateAccumulators) ∧
+                                                                                  Fri.logMaxHeight sys.fri.logBlowup
+                                                                                        (Exec.Stark.starkShape sys
+                                                                                          M.extData.d pproof.active
+                                                                                          pproof.logDegrees) ≤
+                                                                                      TwoAdicOps.twoAdicity F ∧
+                                                                                    Exec.Stark.PinnedTranscript P m0 pm
+                                                                                      l (M.ext.toModel z0)
+                                                                                      (M.ext.toModel β)
+                                                                                      (M.ext.toModel γ)
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.shard_goodPinnedMultiSponge
@@ -3134,7 +3919,121 @@ info: @Exec.Stark.shard_goodPinnedSponge : ∀ {F EF D K : Type} [inst : FieldOp
                                                       pins →
                                                     Stark.shardPinsOk sys pproof.active pins = true →
                                                       hdr.active = pproof.active →
-                                                        hdr.stage1Commit = pproof.stage1Commit → ⋯
+                                                        hdr.stage1Commit = pproof.stage1Commit →
+                                                          hdr.logDegrees = pproof.logDegrees →
+                                                            pproof.stage1Commit ∈ Exec.digestsIn m0 →
+                                                              (∀ (c : D),
+                                                                  sys.preprocessedCommit = some c →
+                                                                    c ∈ Exec.digestsIn m0) →
+                                                                Stark.shapeOk sys pproof = true →
+                                                                  ∀ (s : Exec.Stark.UStateTensor F EF D),
+                                                                    z0 =
+                                                                        Function.surjInv ⋯
+                                                                          (Stark.UTensorAns.field
+                                                                            (Exec.Transcript.answer
+                                                                              (Exec.Stark.spongeToFS s₀ f)
+                                                                              (fun j =>
+                                                                                Exec.Stark.nextMsgPinned multiArity M
+                                                                                  sys (pproof.withPaths #[] #[]) m0 pm
+                                                                                  mid pins j
+                                                                                  (Oracle.fsTranscriptA
+                                                                                    (Exec.Stark.spongeToFS s₀ f)
+                                                                                    (Exec.Stark.nextMsgPinned multiArity
+                                                                                      M sys (pproof.withPaths #[] #[])
+                                                                                      m0 pm mid pins)
+                                                                                    j))
+                                                                              0)) →
+                                                                      β =
+                                                                          Function.surjInv ⋯
+                                                                            (Stark.UTensorAns.field
+                                                                              (Exec.Transcript.answer
+                                                                                (Exec.Stark.spongeToFS s₀ f)
+                                                                                (fun j =>
+                                                                                  Exec.Stark.nextMsgPinned multiArity M
+                                                                                    sys (pproof.withPaths #[] #[]) m0 pm
+                                                                                    mid pins j
+                                                                                    (Oracle.fsTranscriptA
+                                                                                      (Exec.Stark.spongeToFS s₀ f)
+                                                                                      (Exec.Stark.nextMsgPinned
+                                                                                        multiArity M sys
+                                                                                        (pproof.withPaths #[] #[]) m0 pm
+                                                                                        mid pins)
+                                                                                      j))
+                                                                                1)) →
+                                                                        γ =
+                                                                            Function.surjInv ⋯
+                                                                              (Stark.UTensorAns.field
+                                                                                (Exec.Transcript.answer
+                                                                                  (Exec.Stark.spongeToFS s₀ f)
+                                                                                  (fun j =>
+                                                                                    Exec.Stark.nextMsgPinned multiArity
+                                                                                      M sys (pproof.withPaths #[] #[])
+                                                                                      m0 pm mid pins j
+                                                                                      (Oracle.fsTranscriptA
+                                                                                        (Exec.Stark.spongeToFS s₀ f)
+                                                                                        (Exec.Stark.nextMsgPinned
+                                                                                          multiArity M sys
+                                                                                          (pproof.withPaths #[] #[]) m0
+                                                                                          pm mid pins)
+                                                                                        j))
+                                                                                  2)) →
+                                                                          Exec.Stark.UAtTensor
+                                                                              (fun j =>
+                                                                                Exec.Stark.nextMsgPinned multiArity M
+                                                                                  sys (pproof.withPaths #[] #[]) m0 pm
+                                                                                  mid pins j
+                                                                                  (Oracle.fsTranscriptA
+                                                                                    (Exec.Stark.spongeToFS s₀ f)
+                                                                                    (Exec.Stark.nextMsgPinned multiArity
+                                                                                      M sys (pproof.withPaths #[] #[])
+                                                                                      m0 pm mid pins)
+                                                                                    j))
+                                                                              s 3 (Observation.ext γ :: mid) false 0 0 →
+                                                                            acc =
+                                                                                (Stark.claimsAccumulator β γ
+                                                                                    hdr.claims).2 →
+                                                                              Stark.checkAfterChallengesPinned
+                                                                                    multiArity
+                                                                                    (P3.prunedMmcs
+                                                                                      (Exec.inputHasher M.toFieldModel
+                                                                                        (Oracle.hasherOf
+                                                                                          (Exec.Stark.spongeToFS s₀
+                                                                                            f))))
+                                                                                    (P3.prunedMmcs
+                                                                                      (Exec.friHasher M.toFieldModel
+                                                                                        (Oracle.hasherOf
+                                                                                          (Exec.Stark.spongeToFS s₀
+                                                                                            f))))
+                                                                                    (Exec.Stark.uChallengerTensor
+                                                                                      (Exec.Stark.spongeToFS s₀ f)
+                                                                                      M.toFieldModel)
+                                                                                    sys pproof s β γ acc z0 pins =
+                                                                                  true →
+                                                                                ¬Exec.Stark.ConstraintFailJW M sys
+                                                                                      (Exec.Stark.PinOk sys
+                                                                                        (M.ext.toModel z0)
+                                                                                        (Exec.Stark.pinVals M pins))
+                                                                                      θ
+                                                                                      (M.baseRows
+                                                                                        (Oracle.spongeCommittedRow l))
+                                                                                      pproof.active pproof.logDegrees
+                                                                                      pproof.stage1Commit
+                                                                                      pproof.stage2Commit
+                                                                                      pproof.quotientCommit
+                                                                                      (M.ext.toModel β)
+                                                                                      (M.ext.toModel γ)
+                                                                                      (M.ext.toModel acc)
+                                                                                      (Array.map M.ext.toModel
+                                                                                        pproof.intermediateAccumulators) ∧
+                                                                                  Fri.logMaxHeight sys.fri.logBlowup
+                                                                                        (Exec.Stark.starkShape sys
+                                                                                          M.extData.d pproof.active
+                                                                                          pproof.logDegrees) ≤
+                                                                                      TwoAdicOps.twoAdicity F ∧
+                                                                                    Exec.Stark.PinnedTranscript P m0 pm
+                                                                                      l (M.ext.toModel z0)
+                                                                                      (M.ext.toModel β)
+                                                                                      (M.ext.toModel γ)
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.shard_goodPinnedSponge
@@ -3204,7 +4103,24 @@ info: @Exec.Stark.soundness_verifyBatchTensorPinnedPrunedSpongeJ : ∀ {F EF D K
                                                   {Q : ℕ},
                                                   adv.QueryBound Q →
                                                     ∀ (attempt : A → Exec.Stark.PAttemptPruned F EF D),
-                                                      Oracle.OracleComp.prob (fun out l => ⋯)
+                                                      Oracle.OracleComp.prob
+                                                          (fun out l =>
+                                                            ∃ f,
+                                                              (∀
+                                                                  (x :
+                                                                    Oracle.SpongeQuery
+                                                                      (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                      (Oracle.HashQuery K D))
+                                                                  (y :
+                                                                    Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                      x),
+                                                                  List.dlookup x l = some y → f x = y) ∧
+                                                                Exec.Stark.batchPinnedPrunedSpongeAccepts s₀ M sys false
+                                                                      f (attempt out.1) =
+                                                                    true ∧
+                                                                  Exec.Stark.BatchCoveredPinned sys B (attempt out.1) ∧
+                                                                    Exec.Stark.BatchViolatesPinnedJ s₀ M sys θ l f
+                                                                      (attempt out.1))
                                                           (Exec.Stark.batchExperimentPinnedSponge s₀ M sys B false adv
                                                             attempt)
                                                           [] ≤
@@ -3270,13 +4186,39 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ : ∀
                                                   {Q : ℕ},
                                                   adv.QueryBound Q →
                                                     ∀ (attempt : A → Exec.Stark.PAttemptPruned F EF D),
-                                                      Oracle.OracleComp.prob ⋯ ⋯ [] ≤
+                                                      Oracle.OracleComp.prob
+                                                          (fun out l =>
+                                                            ∃ f,
+                                                              (∀
+                                                                  (x :
+                                                                    Oracle.SpongeQuery
+                                                                      (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                      (Oracle.HashQuery K D))
+                                                                  (y :
+                                                                    Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                      x),
+                                                                  List.dlookup x l = some y → f x = y) ∧
+                                                                Exec.Stark.batchPinnedPrunedSpongeAccepts s₀ M sys true
+                                                                      f (attempt out.1) =
+                                                                    true ∧
+                                                                  Exec.Stark.BatchCoveredPinned sys B (attempt out.1) ∧
+                                                                    Exec.Stark.BatchViolatesPinnedJ s₀ M sys θ l f
+                                                                      (attempt out.1))
+                                                          (Exec.Stark.batchExperimentPinnedSponge s₀ M sys B true adv
+                                                            attempt)
+                                                          [] ≤
                                                         ↑(Q +
                                                                 B.shards *
                                                                   Exec.Stark.shardQueriesPinnedSponge sys B
                                                                     (TwoAdicOps.twoAdicity F)) *
                                                             εmax +
-                                                          ⋯
+                                                          3 *
+                                                              ↑(Q +
+                                                                    B.shards *
+                                                                      Exec.Stark.shardQueriesPinnedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) ^
+                                                                2 /
+                                                            (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ
@@ -5035,7 +5977,24 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJBS : ∀ {F EF D K : T
                                                   {Q : ℕ},
                                                   adv.QueryBound Q →
                                                     ∀ (attempt : A → Exec.Stark.BAttemptPruned F EF D),
-                                                      Oracle.OracleComp.prob (fun out l => ⋯)
+                                                      Oracle.OracleComp.prob
+                                                          (fun out l =>
+                                                            ∃ f,
+                                                              (∀
+                                                                  (x :
+                                                                    Oracle.SpongeQuery
+                                                                      (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                      (Oracle.HashQuery K D))
+                                                                  (y :
+                                                                    Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                      x),
+                                                                  List.dlookup x l = some y → f x = y) ∧
+                                                                Exec.Stark.batchTensorPrunedSpongeAccepts s₀ M sys f
+                                                                      (attempt out.1) =
+                                                                    true ∧
+                                                                  Exec.Stark.BatchCoveredPruned B (attempt out.1) ∧
+                                                                    Exec.Stark.BatchViolatesBalancedSelJ s₀ M sys θ l f
+                                                                      (attempt out.1))
                                                           (Exec.Stark.batchExperimentTensorStarkPrunedSponge s₀ M sys B
                                                             adv attempt)
                                                           [] ≤
@@ -5101,13 +6060,39 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBS : ∀ {F 
                                                   {Q : ℕ},
                                                   adv.QueryBound Q →
                                                     ∀ (attempt : A → Exec.Stark.BAttemptPruned F EF D),
-                                                      Oracle.OracleComp.prob ⋯ ⋯ [] ≤
+                                                      Oracle.OracleComp.prob
+                                                          (fun out l =>
+                                                            ∃ f,
+                                                              (∀
+                                                                  (x :
+                                                                    Oracle.SpongeQuery
+                                                                      (Exec.Stark.SpongeStarkMsg F EF D) D
+                                                                      (Oracle.HashQuery K D))
+                                                                  (y :
+                                                                    Exec.Stark.STAnsSponge F EF D K fslots slots width
+                                                                      x),
+                                                                  List.dlookup x l = some y → f x = y) ∧
+                                                                Exec.Stark.batchTensorMultiArityPrunedSpongeAccepts s₀ M
+                                                                      sys f (attempt out.1) =
+                                                                    true ∧
+                                                                  Exec.Stark.BatchCoveredPruned B (attempt out.1) ∧
+                                                                    Exec.Stark.BatchViolatesBalancedSelJ s₀ M sys θ l f
+                                                                      (attempt out.1))
+                                                          (Exec.Stark.batchExperimentTensorMultiStarkPrunedSponge s₀ M
+                                                            sys hcap B adv attempt)
+                                                          [] ≤
                                                         ↑(Q +
                                                                 B.shards *
                                                                   Exec.Stark.shardQueriesPrunedSponge sys B
                                                                     (TwoAdicOps.twoAdicity F)) *
                                                             εmax +
-                                                          ⋯
+                                                          3 *
+                                                              ↑(Q +
+                                                                    B.shards *
+                                                                      Exec.Stark.shardQueriesPrunedSponge sys B
+                                                                        (TwoAdicOps.twoAdicity F)) ^
+                                                                2 /
+                                                            (2 * ↑(Fintype.card D))
 -/
 #guard_msgs in
 #check @CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJBS

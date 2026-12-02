@@ -29,3 +29,20 @@ fi
 [ -s "$work/stale" ] && exit 1
 echo "every pinned constant under Audit128/ has a statement lock" \
   "($(wc -l < "$work/pinned") pinned, $(wc -l < "$work/allowed") allowed without a lock)"
+
+# A lock whose expected message elides a hypothesis, a binder type or the conclusion does not fix
+# that part of the statement. scripts/lock-elision-allow.txt may list a name whose elision is a
+# proof term that the patterns above mistake for a proposition, with the reason.
+elide_allow=$root/scripts/lock-elision-allow.txt
+{ [ -e "$elide_allow" ] && sed -e 's/#.*//' -e 's/[[:space:]]//g' "$elide_allow" | grep -v '^$' || true; } |
+  sort -u > "$work/elide_allowed"
+awk -f "$root/scripts/check-lock-elisions.awk" "$dir"/*.lean > "$work/elided_all"
+awk -F': ' -v allow="$work/elide_allowed" '
+  BEGIN { while ((getline l < allow) > 0) ok[l] = 1 }
+  !($2 in ok)' "$work/elided_all" > "$work/elided"
+if [ -s "$work/elided" ]; then
+  echo "statement locks that elide more than a proof term (regenerate with scripts/gen-locks.sh):"
+  cat "$work/elided"
+  exit 1
+fi
+echo "no statement lock elides a hypothesis, a binder type or the conclusion"

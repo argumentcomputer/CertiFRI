@@ -274,4 +274,264 @@ theorem commitSalts_withPathsZk (ip : IP → Array (List D)) (cp : CP → Array 
 
 end ModelData
 
+/-! ## The run lemma -/
+
+section Run
+
+variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
+  [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D]
+  (m : FieldModel F EF K) (ι : S → K) (params : FriParams) (shape : ClaimShape)
+  (arities : List ℕ) (wf : WellFormed m params shape)
+  (hpos : ∀ a ∈ arities, 0 < a) (hsum : arities.sum ≤ logMaxHeight params.logBlowup shape)
+
+omit [TwoAdicOps F] [DecidableEq K] [DecidableEq D] in
+private theorem extsIn_messagesMulti_lastZk {commitments : Array D} {points values : Array EF}
+    {InputProof CommitProof : Type} (proof : FriProof F EF D InputProof CommitProof) :
+    extsIn m (messagesMulti params arities commitments points values proof (arities.length + 1)) =
+      proof.finalPoly.toList.map m.ext.toModel := by
+  have hbase : extsIn m (arities.map fun a => (Observation.base (fieldOfNat (F := F) a) :
+      Observation F EF D)) = [] := by
+    induction arities with
+    | nil => rfl
+    | cons a as ih => simp [extsIn]
+  have hnot : ¬ (arities.length + 1 ≤ arities.length) := by omega
+  simp only [messagesMulti, Nat.succ_ne_zero, ↓reduceIte, hnot, Arith.extsIn_append,
+    finalMessageMulti, Arith.extsIn_map_ext, hbase, List.append_nil]
+  split <;> simp [extsIn]
+
+omit [DecidableEq K] [DecidableEq D] in
+/-- The final check of the compiled verifier, from the accepted query checks of an executable run
+that agrees with the compiled messages and challenges. -/
+theorem finalCheckTensor_of_queryResults {commitments : Array D} {points values : Array EF}
+    {proof : FriProof F EF D (Array (List D)) (Array (List D))} {ch : TensorChallenges EF}
+    {msg : ℕ → Compiled.Msg K D shape.length}
+    {r : PcsRbr.TensorChal K (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)}
+    {β : ℕ → K} {index : Fin params.numQueries → ℕ}
+    (hshape : shapeOkMultiArity (F := F) arities params shape commitments points values proof = true)
+    (hag : AgreesTensorMulti m params shape arities commitments points values proof ch msg r β index)
+    (hok_all : ∀ t : Fin params.numQueries,
+      (queryResultTensorMulti (F := F) params shape arities points values proof ch t.val).ok =
+        true) :
+    (modelParamsMulti m params shape arities wf hpos hsum).FinalCheckTensor (maxWidth shape)
+      (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
+      (modelProofMulti m params shape proof) msg r β index := by
+  let P := modelParamsMulti m params shape arities wf hpos hsum
+  have hwidths_all : ∀ t : Fin params.numQueries, ∀ o ∈ openingRefs params.logBlowup shape,
+      (openedRow (queryRows proof t.val) o.batch o.matrix).size = o.width := fun t o ho => by
+    have hq := hok_all t
+    simp only [queryResultTensorMulti, checkQueryTensorMulti, Bool.and_eq_true,
+      List.all_eq_true, beq_iff_eq] at hq
+    exact hq.1.1.1 o ho
+  intro t
+  have hq := hok_all t
+  simp only [queryResultTensorMulti, checkQueryTensorMulti, Bool.and_eq_true] at hq
+  have hfeq := (m.ext.beq_iff _ _).mp hq.2
+  have hchain := (toModel_foldChainMulti m params shape arities wf hpos hsum hshape hag
+    t (index t) (hwidths_all t) arities.length le_rfl).1
+  have hdp : m.base.toModel (domainPoint (F := F) (logMaxHeight params.logBlowup shape)
+      arities.sum (ch.indices.getD t.val 0 >>> arities.sum)) =
+      pointOfIndex P.ω P.n (P.n - arities.sum) (index t >>> arities.sum) := by
+    rw [← hag.index t]
+    exact toModel_domainPoint m params shape wf hsum (index t >>> arities.sum)
+  have hfp_sz : proof.finalPoly.size = params.finalPolyLen := by
+    simp only [shapeOkMultiArity, Bool.and_eq_true, beq_iff_eq] at hshape
+    exact hshape.1.1.2
+  have hcoeffs : ((msg (arities.length + 1)).finalCoeffs.take P.finalDegree) =
+      proof.finalPoly.toList.map m.ext.toModel := by
+    rw [hag.msg (arities.length + 1) le_rfl]
+    simp only [viewMulti, extsIn_messagesMulti_lastZk]
+    exact List.take_of_length_le (by simp [P, modelParamsMulti, hfp_sz])
+  have hlhs : P.foldedTensor (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
+      (tensorCoordMulti params shape arities) (modelProofMulti m params shape proof)
+      (msg 0) r β (index t) t P.rounds =
+      m.ext.toModel (foldChainMulti (F := F) (logMaxHeight params.logBlowup shape) arities
+        (reducedOpeningsTensorMulti (F := F) (logMaxHeight params.logBlowup shape) arities
+          (levelOpeningsMultiOf params shape arities) ch.schedule points values
+          (queryRows proof t.val) (ch.indices.getD t.val 0))
+        (fun k => siblingsMulti proof k t.val) ch.betas (ch.indices.getD t.val 0)
+        arities.length).1 := by
+    rw [← hag.index t]
+    exact hchain.symm
+  have hsum_ar : P.arities.sum = arities.sum := rfl
+  show P.foldedTensor (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
+      (tensorCoordMulti params shape arities) (modelProofMulti m params shape proof)
+      (msg 0) r β (index t) t P.rounds =
+    Compiled.hornerEval ((msg (P.rounds + 1)).finalCoeffs.take P.finalDegree)
+      (pointOfIndex P.ω P.n (P.n - P.arities.sum) (index t >>> P.arities.sum))
+  rw [hlhs, hfeq, m.ext.horner_eq_eval, m.embed, hsum_ar, hdp, ← Compiled.hornerEval_eq_eval,
+    ← hcoeffs]
+  rfl
+
+omit [DecidableEq K] in
+/-- **A salted input batch of an accepted run, as a plain opening over `K`.** -/
+theorem inputOpenZk_of_inputChecks (H : MerkleHasher K D) {coms : Array D}
+    {pts vals : Array EF}
+    {proof : FriProof F EF D (HidingMultiProof S (PrunedPaths D))
+      (HidingMultiProof S (PrunedPaths D))} {ch : TensorChallenges EF}
+    {msg : ℕ → Compiled.Msg K D shape.length}
+    {r : PcsRbr.TensorChal K (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)}
+    {β : ℕ → K} {index : Fin params.numQueries → ℕ}
+    (hag : AgreesTensorMulti m params shape arities coms pts vals proof ch msg r β index)
+    (hin : inputChecks (hidingMmcs (prunedMmcs (inputHasherZk m ι H))) params shape coms
+      proof.inputOpenings ch.indices = true)
+    (b : Fin shape.length) :
+    let P := modelParamsMulti m params shape arities wf hpos hsum
+    let pf0 := modelProofMultiZk m ι params shape arities (fun _ => #[]) (fun _ => #[]) proof index
+    ∃ (root : D) (o : BatchOpening F (HidingMultiProof S (PrunedPaths D)))
+      (paths : Array (List D)),
+      coms[b.val]? = some root ∧ proof.inputOpenings[b.val]? = some o ∧
+      (∀ t, (pf0.inputRows b t).size = (P.dims b).size) ∧
+      restorePaths H (dimsZk (P.dims b))
+          (Array.ofFn fun k : Fin P.queries =>
+            index k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
+          (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k)
+          o.openingProof.pruned = some paths ∧
+      Merkle.verifyOpenings H root (dimsZk (P.dims b))
+          (Array.ofFn fun k : Fin P.queries =>
+            index k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
+          (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k) paths = true := by
+  intro P pf0
+  simp only [Fri.inputChecks, List.all_eq_true, List.mem_range] at hin
+  have hb := hin b.val b.isLt
+  split at hb
+  · next root o hroot ho =>
+    obtain ⟨hsz, hrows, paths, hrest, hver⟩ := hidingMmcs_prunedMmcs_map m.base.toModel ι H hb
+    have ho' : proof.inputOpenings[b.val]? =
+        some (o : BatchOpening F (HidingMultiProof S (PrunedPaths D))) := ho
+    have hI : (Array.ofFn (n := params.numQueries) fun t => ch.indices.getD t.val 0 >>>
+        (logMaxHeight params.logBlowup shape -
+          Merkle.maxLogHeight (batchDims params.logBlowup (shape.getD b.val [])).toList)) =
+        inputIndicesZk params shape index b.val := by
+      unfold inputIndicesZk; congr 1; funext k; rw [hag.index k]
+    rw [hI] at hsz hrest hver
+    have hq : ∀ k, (queryRows proof k).getD b.val #[] = o.openedValues.getD k #[] := fun k => by
+      unfold queryRows; rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, ho']; rfl
+    have hszq : o.openedValues.size = params.numQueries := by rw [hsz]; simp [inputIndicesZk]
+    have hrowsEq : extRowsMap m.base.toModel ι (batchDims params.logBlowup (shape.getD b.val []))
+        o.openingProof.salts (inputIndicesZk params shape index b.val) o.openedValues =
+        Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k := by
+      refine Array.ext (by simp [extRowsMap, hszq]) fun k h1 h2 => ?_
+      have hk : k < params.numQueries := by simpa using h2
+      have hko : k < o.openedValues.size := by omega
+      simp only [extRowsMap, Array.getElem_mapIdx, Array.getElem_ofFn, pf0, modelProofMultiZk, hq,
+        ho']
+      congr 2
+      simp [Array.getD_eq_getD_getElem?, hko]
+    refine ⟨root, o, paths, hroot, ho, fun t => ?_, ?_, ?_⟩
+    · have ht : t.val < o.openedValues.size := by have := t.isLt; omega
+      simp only [pf0, modelProofMultiZk, hq, Array.size_map]
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem ht, Option.getD_some]
+      exact hrows _ (Array.getElem_mem ht)
+    · rw [← hrowsEq]; exact hrest
+    · rw [← hrowsEq]; exact hver
+  · exact absurd hb (by simp)
+
+omit [DecidableEq K] in
+/-- **A salted folding round of an accepted run, as a plain opening over `K`.** -/
+theorem commitOpenZk_of_commitChecks (H : MerkleHasher K D) {coms : Array D}
+    {pts vals : Array EF}
+    {proof : FriProof F EF D (HidingMultiProof S (PrunedPaths D))
+      (HidingMultiProof S (PrunedPaths D))} {ch : TensorChallenges EF}
+    {msg : ℕ → Compiled.Msg K D shape.length}
+    {r : PcsRbr.TensorChal K (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)}
+    {β : ℕ → K} {index : Fin params.numQueries → ℕ}
+    (hshape : shapeOkMultiArity (F := F) arities params shape coms pts vals proof = true)
+    (hag : AgreesTensorMulti m params shape arities coms pts vals proof ch msg r β index)
+    (hok_all : ∀ t : Fin params.numQueries,
+      (queryResultTensorMulti (F := F) params shape arities pts vals proof ch t.val).ok = true)
+    (hcom : commitChecksMulti (hidingMmcs (prunedMmcs (friHasherZk m ι H))) params.numQueries
+      (logMaxHeight params.logBlowup shape) arities proof.commitPhaseCommits
+      proof.commitPhaseOpenings ch.indices
+      ((Array.ofFn fun t : Fin params.numQueries =>
+        queryResultTensorMulti (F := F) params shape arities pts vals proof ch t.val).map
+          (·.rows)) = true)
+    {i : ℕ} (hi : i < arities.length) :
+    let P := modelParamsMulti m params shape arities wf hpos hsum
+    let pf0 := modelProofMultiZk m ι params shape arities (fun _ => #[]) (fun _ => #[]) proof index
+    ∃ (root : D) (o : CommitPhaseStep EF (HidingMultiProof S (PrunedPaths D)))
+      (paths : Array (List D)),
+      proof.commitPhaseCommits[i]? = some root ∧ proof.commitPhaseOpenings[i]? = some o ∧
+      restorePaths H (dimsZk (P.commitDims i))
+          (Array.ofFn fun k : Fin P.queries => index k >>> P.cum (i + 1))
+          (Array.ofFn fun k : Fin P.queries =>
+            #[P.encRow (P.commitRowTensor (maxWidth shape)
+                (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
+                pf0.toMultiProof (msg 0) r β (index k) k i)] ++ pf0.commitSalts i k)
+          o.openingProof.pruned = some paths ∧
+      Merkle.verifyOpenings H root (dimsZk (P.commitDims i))
+          (Array.ofFn fun k : Fin P.queries => index k >>> P.cum (i + 1))
+          (Array.ofFn fun k : Fin P.queries =>
+            #[P.encRow (P.commitRowTensor (maxWidth shape)
+                (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
+                pf0.toMultiProof (msg 0) r β (index k) k i)] ++ pf0.commitSalts i k)
+          paths = true := by
+  intro P pf0
+  simp only [Fri.commitChecksMulti, List.all_eq_true, List.mem_range] at hcom
+  have hci := hcom i hi
+  split at hci
+  · next root o hroot ho =>
+    have ho' : proof.commitPhaseOpenings[i]? =
+        some (o : CommitPhaseStep EF (HidingMultiProof S (PrunedPaths D))) := ho
+    have hg : ∀ e : EF,
+        ((ExtensionOps.toBasis (F := F) e).map m.base.toModel).size = m.leafWidth := fun e => by
+      rw [← m.leafEnc_ext, m.leafEnc_size]
+    obtain ⟨-, -, paths, hrest, hver⟩ := hidingMmcs_prunedMmcs_flatMap
+      (fun e => (ExtensionOps.toBasis (F := F) e).map m.base.toModel) hg m.leafWidth_pos ι H hci
+    have hC : (Array.ofFn (n := params.numQueries) fun t =>
+        ch.indices.getD t.val 0 >>> cumLogArity arities (i + 1)) =
+        commitIndicesZk params arities index i := by
+      unfold commitIndicesZk; congr 1; funext k; rw [hag.index k]
+    have ha_eq : arities.getD i 1 = P.logArity i := by
+      simp only [P, modelParamsMulti, Compiled.MultiParams.logArity, List.getD_eq_getElem _ _ hi]
+    have hdims : #[Dimensions.mk (2 ^ arities.getD i 1)
+        (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))].map
+          (scaleWidth m.leafWidth) = P.commitDims i := by
+      rw [ha_eq]
+      simp only [List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+      rfl
+    rw [hC, hdims] at hrest hver
+    have hfs' : shapeOkMultiArity (F := F) arities params shape coms pts vals proof.forgetZk = true := by
+      rw [shapeOkMultiArity_forgetZk]; exact hshape
+    have hag' : AgreesTensorMulti m params shape arities coms pts vals proof.forgetZk ch msg r β index :=
+      ⟨fun j hj => hag.msg j hj, hag.colSize, hag.openSize, hag.colWeights, hag.openWeights,
+        hag.colChals, hag.openChals, hag.beta, hag.index⟩
+    have hrowsEq : extRowsFlat (fun e => (ExtensionOps.toBasis (F := F) e).map m.base.toModel) ι
+        (commitDimsExec params shape arities i) o.openingProof.salts
+        (commitIndicesZk params arities index i)
+        (Array.ofFn (n := params.numQueries) fun t =>
+          #[(((Array.ofFn fun t : Fin params.numQueries =>
+            queryResultTensorMulti (F := F) params shape arities pts vals proof ch t.val).map
+              (·.rows)).getD t.val []).getD i #[]]) =
+        Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow (P.commitRowTensor (maxWidth shape)
+              (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
+              pf0.toMultiProof (msg 0) r β (index k) k i)] ++ pf0.commitSalts i k := by
+      refine Array.ext (by simp only [extRowsFlat, Array.size_mapIdx, Array.size_ofFn]; rfl) fun k h1 h2 => ?_
+      have hk : k < params.numQueries := by simp only [Array.size_ofFn] at h2; exact h2
+      have hqr := rows_queryResultTensorMulti m params shape arities wf hpos hsum hfs' hag'
+        ⟨k, hk⟩ (by rw [queryResultTensorMulti_forgetZk]; exact hok_all ⟨k, hk⟩) hi
+      rw [queryResultTensorMulti_forgetZk] at hqr
+      have hqr2 := hqr.trans (commitRowTensor_congr P (tensorCoordMulti params shape arities)
+        (inputRows_modelProofMultiZk m ι params shape arities proof index (fun _ => #[])
+          (fun _ => #[])).symm
+        (siblings_modelProofMultiZk m ι params shape arities proof index (fun _ => #[])
+          (fun _ => #[])).symm (msg 0) r β (index ⟨k, hk⟩) ⟨k, hk⟩ i)
+      have hflat : ∀ row : Array EF,
+          row.flatMap (fun e => (ExtensionOps.toBasis (F := F) e).map m.base.toModel) =
+            Compiled.encRow m.leafEnc (row.map m.ext.toModel) := fun row => by
+        rw [← m.flatMap_toBasis]
+        apply Array.toList_inj.mp
+        simp [List.map_flatMap]
+      simp only [extRowsFlat, Array.getElem_mapIdx, Array.getElem_ofFn, Array.map_singleton,
+        hflat, Exec.Checks.getD_map_ofFn]
+      simp only [pf0, modelProofMultiZk, ho', commitDimsExec]
+      erw [hqr2]
+      rfl
+    refine ⟨root, o, paths, hroot, ho, ?_, ?_⟩
+    · rw [← hrowsEq]; exact hrest
+    · rw [← hrowsEq]; exact hver
+  · exact absurd hci (by simp)
+
+end Run
+
 end CertiFri.Exec.Stark

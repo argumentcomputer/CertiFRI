@@ -1,0 +1,91 @@
+import CertiFriProofs.Exec.Stark.StatementPlain
+import CertiFriProofs.Exec.Stark.LookupMeaning
+import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixed
+import CertiFriProofs.P3.FixedKeygenEq
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
+import CertiFriProofs.P3.PinnedKeyCoverage
+
+/-!
+# Axiom pins for the restated keyed pinned statement
+
+* For keys whose user constraints read only fixed and main columns and selectors
+  (`Admissible.constraintsPlainOk`), the statement with every user constraint vanishing on every
+  row, without lookup challenges or lookup trace (`BatchStatementHolds.plain`), and the keyed
+  pinned soundness theorem with that conclusion (`verifyBytesPinned_soundness_v6_569_keyed_plain`).
+* What integer lookup balance says per channel: exact counting on channels with no table
+  receiver, membership in the rows of the tables otherwise (`lookupMeaning_batchItemsJT`,
+  `BatchStatementHolds.lookupMeaning`, `BatchStatementHoldsPlain.lookupMeaning`), and the
+  agreement of the executable receiver classification with the one of the weight analysis
+  (`keyRecv_eq_lookupIsTable`).
+* The executable commitment to fixed traces is the root of the model's key generation, for every
+  oracle and for keyed BLAKE3 (`fixedRootWith_eq`, `fixedRoot_eq`, `run_keygenRoot`,
+  `keyedExperiment_root_eq_fixedRoot`).
+* The pinned byte-level soundness for keys without fixed traces, with the statement of the keyed
+  theorem at the empty fixed traces (`verifyBytesPinned_soundness_v6_569_noFixed`), and with the
+  plain statement (`verifyBytesPinned_soundness_v6_569_noFixed_plain`).
+* Every key that passes the key checks and describes a pinned system either has no fixed trace or
+  is the key generated with its own commitment root (`Key.pinned_cases`).
+-/
+
+namespace CertiFri.Audit128.StatementReview
+
+/-- info: 'CertiFri.Exec.Stark.BatchStatementHolds.plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.BatchStatementHolds.plain
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_plain' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedKeyed.verifyBytesPinned_soundness_v6_569_keyed_plain
+
+/-- info: 'CertiFri.Exec.Stark.lookupMeaning_batchItemsJT' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.lookupMeaning_batchItemsJT
+
+/-- info: 'CertiFri.Exec.Stark.BatchStatementHolds.lookupMeaning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.BatchStatementHolds.lookupMeaning
+
+/-- info: 'CertiFri.Exec.Stark.BatchStatementHoldsPlain.lookupMeaning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.BatchStatementHoldsPlain.lookupMeaning
+
+/-- info: 'CertiFri.Exec.Stark.keyRecv_eq_lookupIsTable' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.keyRecv_eq_lookupIsTable
+
+/-- info: 'CertiFri.P3.FixedKeygenEq.fixedRootWith_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.FixedKeygenEq.fixedRootWith_eq
+
+/-- info: 'CertiFri.P3.FixedKeygenEq.fixedRoot_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.FixedKeygenEq.fixedRoot_eq
+
+/-- info: 'CertiFri.P3.FixedKeygenEq.run_keygenRoot' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.FixedKeygenEq.run_keygenRoot
+
+/-- info: 'CertiFri.P3.FixedKeygenEq.keyedExperiment_root_eq_fixedRoot' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.FixedKeygenEq.keyedExperiment_root_eq_fixedRoot
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed
+
+/-- info: 'CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesPinnedNoFixed.verifyBytesPinned_soundness_v6_569_noFixed_plain
+
+/-- info: 'CertiFri.P3.PinnedKeyCoverage.Key.pinned_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.PinnedKeyCoverage.Key.pinned_cases
+
+end CertiFri.Audit128.StatementReview

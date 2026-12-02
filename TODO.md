@@ -121,20 +121,26 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
   `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
   statement with variable arity"), non-hiding only: `verifyBytesPinned`
-  rejects hiding profiles. Without stage-1 pinning, variable arity: the
-  grammar `unpinnedGrammarWith multiTail`, walk and simulators
-  (`P3/UnpinnedWalkMulti.lean`, `P3/ByteLinkUnpinnedFixedMulti.lean`); one
-  shard, generated key, constraints + fixed columns + integer balance at
+  rejects hiding profiles. The verifier without stage-1 pinning
+  (`Profile.verifyBytes`, binary) is done as well: constraint soundness for
+  any number of shards (`UnpinnedWalk.verifyBytes_soundness_v6_569_sq`) and,
+  for one shard with the key generated from its fixed trace, constraints and
+  integer lookup balance
+  (`VerifyBytesUnpinnedKeyed.verifyBytes_oneShard_soundness_v6_569_keyed`);
+  design document, "The unpinned byte-level statements". The simulator is
+  `BatchTranscriptSimulation`, for the batch check with its size bounds;
+  `TranscriptSimulation` and `TranscriptSimulationMultiArity` as stated
+  (`verifyBatchBoundedOf`, no size bounds) are not proved: without bounds on
+  lengths the first message is not determined by its bytes. Without stage-1
+  pinning, variable arity: the grammar `unpinnedGrammarWith multiTail`, walk
+  and simulators (`P3/UnpinnedWalkMulti.lean`,
+  `P3/ByteLinkUnpinnedFixedMulti.lean`); one shard, generated key, at
   `compact400KBBalanced`, `ultraCompact400KBZk` (non-hiding) and
-  `compact400KBFast` (`verifyBytes_oneShard_soundness_ep1*_keyed`,
-  `P3/VerifyBytesUnpinnedMultiKeyed.lean`, `P3/UnpinnedMultiFast.lean`); any
+  `compact400KBFast` (`P3/VerifyBytesUnpinnedMultiKeyed.lean`,
+  `P3/VerifyBytesUnpinnedMultiField.lean`, `P3/UnpinnedMultiFast.lean`); any
   number of shards, constraints only (`verifyBytes_soundness_ep1*_sq`,
   `P3/VerifyBytesUnpinnedMultiSound.lean`); design document, "The unpinned
-  byte-level statements with variable arity". `TranscriptSimulation` and
-  `TranscriptSimulationMultiArity` as stated (shard bound only, no size
-  bounds) are not proved and not needed: the first message is not
-  determined by its bytes without the size bounds `Profile.verifyBytes`
-  checks.
+  byte-level statements with variable arity".
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's
@@ -193,7 +199,56 @@ The rest of this section can be proved.
   the Horner fingerprint injective (no trailing-zero ambiguity). What is not
   determined, and cannot be: the integer multiplicity of an individual table
   row that occurs more than once (only the sum over its occurrences is fixed).
-  The unpinned verifiers still conclude field balance only.
+  The unpinned verifier gives integer balance for one shard, with the key
+  check `oneShardBalanceKeyOk` (`balanceKeyOk` at the row budgets the key
+  bounds for one shard, `Exec/Stark/OneShardStatement.lean`); for more shards
+  it gives constraint soundness only. For keys failing the channel check the
+  one-shard field forms (`verifyBytes_oneShard_soundness_v6_569_{keyed,noFixed}{,_plain}_field`)
+  need no balance hypothesis, and `oneShardBalanceKeyOk'` (weight only) gives
+  balance by fingerprint polynomial; `Key.unpinned_cases` covers every
+  unpinned key.
+  What the integer balance means per channel is stated in
+  `Exec/Stark/LookupMeaning.lean`: exact counting of the messages pushed and
+  pulled on channels with no table receiver (`senderOnlyChan`, runnable,
+  `CertiFri/Stark/LookupChannels.lean`), and only membership in the rows of the
+  tables on the others (design document, "Reading the keyed statement").
+- [x] **Balance for keys that fail the channel check.** Real Aiur keys fail
+  `balanceKeyOk` (one tag at many arities; grouped circuits select the tag by
+  columns). `verifyBytesPinned_soundness_v6_569_{keyed,keyed_checked,keyed_plain,noFixed,noFixed_plain}_field`
+  conclude field balance of the extracted witness with no channel hypothesis;
+  with `balanceKeyOk'` (weight only, holds on the real keys) and
+  `messagesUnitOk`, `FieldWitness.tableBalanceFp` / `intBalancedTrim` give
+  integer balance per fingerprint polynomial, i.e. of messages up to trailing
+  zeros. Table in the design document ("Lookup balance for every key").
+- [ ] **Trailing-zero identification is used by the real keys.** Grouped
+  circuits pad short calls with zeros to the group arity, and the callee
+  receives the short message: exact-length balance is false for honest proofs.
+  Anyone who needs exact messages must rule out, at the circuit level, two
+  semantically different messages on one prefix that differ by trailing zeros
+  (e.g. by the prefix channel's arity, `prefixChansOk 2`, which holds, and the
+  padded branches being the channel message followed by zeros). The selector
+  analysis in `scripts/KeyBalanceChecks.lean` is heuristic, not a proof.
+- [x] **User constraints that read the lookup trace or public values.** The
+  keyed statement's constraint conjunct is existential in the lookup
+  challenges, so such a zero is not enforced. For keys passing the runnable
+  `Admissible.constraintsPlainOk` (every zero in the plain prefix of its
+  graph; all production circuits) the conclusion is
+  `BatchStatementHoldsPlain`: every user zero vanishes on every row of the
+  fixed and main columns alone
+  (`verifyBytesPinned_soundness_v6_569_keyed_plain`). Keys with extension
+  constraints, or base constraints reading public values, keep only the
+  existential form.
+- [x] **The modelled key generator against the real one.** `fixedMatsF` is
+  computed by `CertiFriP3/FixedKeygen.lean` (`fixedRoot`), proved equal to the
+  model (`P3/FixedKeygenEq.lean`), and the root it computes from multi-stark's
+  dump of the `pinned_three_shard` fixed traces is the commitment of that
+  fixture's key (`CertiFriTest/Stark/FixedKeygen.lean`,
+  `multi-stark/tests/fixed_trace_fixture.rs`). The evaluation is quadratic per
+  entry; a fast LDE with a proof is not done.
+- [x] **Keys without fixed traces.** Covered by
+  `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
+  keyed theorem at the empty fixed traces (and `_noFixed_plain`); every pinned
+  key is covered by one of the two (`Key.pinned_cases`).
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It

@@ -30,6 +30,7 @@ import CertiFriTest.Stark.ZkHypotheses
 import CertiFriTest.Stark.ConstraintsPlain
 import CertiFriTest.Stark.Compact
 import CertiFriTest.Stark.CompactZk
+import CertiFriTest.Stark.ZkKeyChecks
 import CertiFriTest.Stark.ZkStatementChecks
 
 /-!

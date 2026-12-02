@@ -48,177 +48,177 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlain
 namespace CertiFri.Audit128.ExtractOneShard128
 
 /-- info: 'CertiFri.Exec.Stark.exists_opensTo_of_not_claimsFailJoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.exists_opensTo_of_not_claimsFailJoint
 
 /-- info: 'CertiFri.Exec.Stark.not_circZFail_of_opensTo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.not_circZFail_of_opensTo
 
 /-- info: 'CertiFri.Exec.Stark.fractionLE_zetaSeparates01' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.fractionLE_zetaSeparates01
 
 /-- info: 'CertiFri.Exec.Stark.fractionLE_sdoomedTensorJ1O' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.fractionLE_sdoomedTensorJ1O
 
 /-- info: 'CertiFri.Exec.Stark.fractionLE_sdoomedTensorMultiJ1O' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.fractionLE_sdoomedTensorMultiJ1O
 
 /-- info: 'CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJ1O_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.verifyBatchTensorPrunedSpongeJ1O_good
 
 /-- info: 'CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJ1O_good' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.verifyBatchTensorMultiArityPrunedSpongeJ1O_good
 
 /-- info: 'CertiFri.Exec.Stark.extractOneShard_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.extractOneShard_congr
 
 /-- info: 'CertiFri.Exec.Stark.extractOneShardMulti_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.extractOneShardMulti_congr
 
 /-- info: 'CertiFri.Exec.Stark.statementWitness_of_fieldWitness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.statementWitness_of_fieldWitness
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_field_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_field_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_field_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_field_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_field_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_field_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_checked_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_checked_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_compact400KBBalanced_field_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_compact400KBBalanced_field_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_compact400KBBalanced_checked_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_compact400KBBalanced_checked_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_field_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_field_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_checked_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_checked_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_fieldWitness_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_fieldWitness_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldWitness_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldWitness_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedField_v6_569_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedField_v6_569_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_compact400KBBalanced_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_compact400KBBalanced_unique_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_ultraCompact400KBZk_unique_sq' depends on axioms: [propext,
  Classical.choice,
  Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMultiField_ultraCompact400KBZk_unique_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_all_sq
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_all_sq
 
 /-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixed_v6_569_all_sq
 
 /-- info: 'CertiFri.P3.UnpinnedWalkChals.unpinned_walk_zeta' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.UnpinnedWalkChals.unpinned_walk_zeta
 
 /-- info: 'CertiFri.P3.UnpinnedWalkChals.byteZeta_eq_zetaOfBatchTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.UnpinnedWalkChals.byteZeta_eq_zetaOfBatchTensor
 
 /-- info: 'CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchTensor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchTensor
 
 /-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.extractedFieldValidBytesU_of_goodValid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.extractedFieldValidBytesU_of_goodValid
 
 /-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_unique
 
 /-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed
 
 /-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_field
 
 /-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_fieldPlain_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/

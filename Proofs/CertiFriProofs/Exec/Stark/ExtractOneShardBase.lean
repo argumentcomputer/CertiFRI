@@ -20,7 +20,8 @@ reading `F` (`exists_stageOneTables`): an execution over the base field.
 * `inShardBall_coeff_mem_base`: every coordinate of every member of the shard ball under
   base-field rows has base-field coefficients.
 * `tuplesBase_oneShardTuple`: the family of a member of the shard ball is base-valued.
-* `knowledge_tensorFixed_fieldPlainBase_unique_sq`: the probability that the verifier accepts
+* `knowledge_tensorFixed_fieldPlainBase_unique_sq`, `knowledge_tensorFixedMulti_fieldPlainBase_unique_sq`:
+  the probability that the verifier accepts
   while the extraction has no base-field tables satisfying the plain field statement of one shard
   (`FieldWitnessPlain` and `StageOneTables`, the body of `BatchStatementHoldsFieldPlainBase` at
   the bounds of one shard), or its stage-1 tuple is not determined by the openings, is at most
@@ -260,5 +261,122 @@ theorem knowledge_tensorFixed_fieldPlainBase_unique_sq [Fintype K] [Fintype D] [
   exact ⟨t, hv.1, ht⟩
 
 end Main
+
+section MainMulti
+
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
+  (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
+
+/-- **The extraction is an execution over the base field**: the stage-1 projections of the
+extracted family satisfy the plain field statement of one shard (`FieldWitnessPlain` at
+`oneShardBounds`) and are read off base-field tables, through `ι`, on which every zero vanishes
+(`StageOneTables`); and the extracted stage-1 tuple is determined by the log and the openings. -/
+def ExtractedOneShardFieldPlainBaseValidMulti {R : Type} [CommRing R] (ι : F → R) (B : BatchBounds)
+    (l : Log (STAnsSponge F EF D K fslots slots width)) (a : D × BAttemptPruned F EF D) : Prop :=
+  (∃ t : ℕ × ShardHeader F D × (ℕ × ℕ) → ℕ → ℕ → F,
+    FieldWitnessPlain M sys T (oneShardBounds sys B) a.2.preamble
+        (fun h p => projTuple1 _ (extractOneShardMulti s₀ M sys T θ l a h p)) ∧
+      StageOneTables M sys T ι a.2.preamble
+        (fun h p => projTuple1 _ (extractOneShardMulti s₀ M sys T θ l a h p)) t) ∧
+    ExtractedStageOneUniqueMulti s₀ M sys T θ l a
+
+/-- **Knowledge soundness of the one-shard variable-arity verifier for a key generated from fixed traces, with
+base-field tables.** The hypotheses of `knowledge_tensorFixedMulti_fieldPlain_unique_sq`, and a ring
+`R` reading `F` through `ι` and mapped injectively into `K` by `φ` with
+`φ (ι a) = M.base.toModel a`: the probability that the verifier accepts while the extraction is
+not an execution over the base field (`ExtractedOneShardFieldPlainBaseValidMulti`) is at most the
+bound of `knowledge_tensorFixedMulti_fieldPlain_unique_sq`. -/
+theorem knowledge_tensorFixedMulti_fieldPlainBase_unique_sq [Fintype K] [Fintype D] [Nonempty D]
+    {R : Type} [CommRing R] {ι : F → R} {φ : R →+* K} (hφ : Function.Injective φ)
+    (hι : ∀ a, φ (ι a) = M.base.toModel a)
+    (B : BatchBounds) (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain)
+    (h2 : (2 : K) ≠ 0) (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (htwo : sys.maxLogDegree + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
+    (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B.toBounds N)
+    (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
+    (hlb : 1 ≤ sys.fri.logBlowup) (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : fslotsBound sys M.extData.d ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : ∀ (d : D) (v : ShardView F EF D K) (hs : SupportedJ M (sys.withFixedCommit d) v),
+      RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri
+            (v.shape M (sys.withFixedCommit d))))
+          (PcsRbr.doomedTensorMultiJoint (hs.sup.paramsMulti hcap).ldt
+            (hs.sup.paramsMulti hcap).shift
+            (starkTensorCoordMulti M (sys.withFixedCommit d) hs.sup hcap) θ
+            (hs.sup.paramsMulti hcap).queries))
+        fun _ => εpcs)
+    (hε : ∀ i, roundErrJ1O M sys B.toBounds L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hT : fixedTraceOk sys T = true) (hplainC : Admissible.constraintsPlainOk sys = true)
+    {A : Type} {adv : OracleComp (STAnsSponge F EF D K fslots slots width) A} {Q Qs : ℕ}
+    (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × BAttemptPruned F EF D) :
+    prob (fun out l =>
+        (∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            tensorFixedMultiAccepts s₀ M sys T f (attempt out.1) = true) ∧
+          BatchCoveredPruned B.toBounds (attempt out.1).2 ∧
+          ¬ ExtractedOneShardFieldPlainBaseValidMulti s₀ M sys T θ ι B l (attempt out.1))
+      (batchExperimentTensorMultiFixed s₀ M sys T hcap B.toBounds adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPrunedSponge sys B.toBounds (TwoAdicOps.twoAdicity (F := F)) :
+          ℕ) * εmax +
+        3 * ((Q + B.shards * shardQueriesPrunedSponge sys B.toBounds
+          (TwoAdicOps.twoAdicity (F := F)) + fixedRootQueries M sys T : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) := by
+  have hθ : 1 < θ * 2 ^ sys.fri.logBlowup := by
+    have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
+      hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
+    have h1 : (1 / 2 : ℝ) ^ sys.fri.logBlowup * 2 ^ sys.fri.logBlowup = 1 := by
+      rw [← mul_pow]; norm_num
+    have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
+    nlinarith
+  refine (prob_mono (fun out l ⟨hex, hcov, hnot⟩ => ⟨hex, hcov, fun hv => hnot ⟨?_, hv.2⟩⟩)
+    _ _).trans
+    (knowledge_tensorFixedMulti_fieldPlain_unique_sq s₀ M sys T hcap θ B hplain h2 hfixed
+      hheightOk htwo
+      hshards1 hN hcast hlb hθ0 hθ1 hgap hL hεpcs hfslots hslots hcommit hquery hwidth hpcs hε h0
+      hT hplainC hadv hadvS attempt)
+  obtain ⟨f, -, hacc⟩ := hex
+  simp only [tensorFixedMultiAccepts, Bool.and_eq_true] at hacc
+  obtain ⟨hdr, proof, hh, hp, hhdr1, hpre', -⟩ :=
+    oneShard_of_batchTensorMultiArityPrunedAccepts (M := M) (sys := sys.withFixedCommit (attempt out.1).1)
+      hshards1 hacc.2 hcov
+  obtain ⟨-, hdr', proof', -, hh', hp', hball, -⟩ := hv.2
+  rw [hh] at hh'
+  rw [hp] at hp'
+  cases hh'
+  cases hp'
+  have hok : HeaderOk (sys.withFixedCommit (attempt out.1).1) B.toBounds hdr :=
+    hpre'.header hdr (by rw [hhdr1]; simp)
+  have htwoH : logMaxHeight sys.fri.logBlowup
+      (starkShape (sys.withFixedCommit (attempt out.1).1) M.extData.d hdr.active hdr.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) :=
+    (logMaxHeight_le_of_headerOk (M := M) (sys := sys.withFixedCommit (attempt out.1).1)
+      hheightOk hok).trans htwo
+  have hext : extractOneShardMulti s₀ M sys T θ l (attempt out.1) =
+      oneShardTuple (sys.withFixedCommit (attempt out.1).1) hdr
+        (projShard12 M (sys.withFixedCommit (attempt out.1).1)
+          (extractOneShardTupleMulti s₀ M sys T θ l (attempt out.1) hdr proof)) := by
+    unfold extractOneShard; rw [hh, hp]
+  have hbase : TuplesBase M (attempt out.1).2.preamble
+      (extractOneShardMulti s₀ M sys T θ l (attempt out.1)) := by
+    rw [hext]
+    exact tuplesBase_oneShardTuple hhdr1 hball htwoH hθ
+  have hplainW := hv.1
+  obtain ⟨-, hfix, hzero, -, -⟩ := hplainW
+  have htwoP : ∀ q ∈ shardPairs (attempt out.1).2.preamble,
+      q.2.1.logDegrees.getD q.2.2.2 0 ≤ TwoAdicOps.twoAdicity (F := F) := by
+    intro q hq
+    obtain ⟨i, rfl⟩ := exists_eq_of_mem_shardPairs hhdr1 hq
+    exact (hok.logDegree_le _).trans ((Nat.le_add_right _ _).trans htwo)
+  obtain ⟨t, ht⟩ := exists_stageOneTables (T := T) hφ hι hbase.proj hfix hzero htwoP
+  exact ⟨t, hv.1, ht⟩
+
+end MainMulti
 
 end CertiFri.Exec.Stark

@@ -148,6 +148,7 @@ import CertiFriProofs.Audit128.ByteLink
 import CertiFriProofs.Audit128.Checkers
 import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
+import CertiFriProofs.Audit128.FieldBalance
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.JohnsonPinnedBatch
@@ -157,6 +158,7 @@ import CertiFriProofs.Exec.Stark.AdmissibleSound
 import CertiFriProofs.Exec.Stark.BalanceIntBatch
 import CertiFriProofs.Exec.Stark.BalanceReceiverBatch
 import CertiFriProofs.Exec.Stark.BalancePinnedBatch
+import CertiFriProofs.Exec.Stark.TrailingZeros
 import CertiFriProofs.Theory.Stark.BalanceReceiver
 import CertiFriProofs.Theory.Stark.Booleanity
 import CertiFriProofs.Theory.Stark.ChannelArity
@@ -231,6 +233,8 @@ import CertiFriProofs.P3.ByteLinkPinnedSq
 import CertiFriProofs.P3.VerifyBytesPinnedSoundSq
 import CertiFriProofs.Exec.Stark.SoundnessPinnedFixed
 import CertiFriProofs.P3.GoldilocksExt3PinnedFixed
+import CertiFriProofs.Exec.Stark.SoundnessPinnedFixedField
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixedField
 import CertiFriProofs.P3.PinnedWalkFamily
 import CertiFriProofs.P3.ByteLinkPinnedFixed
 import CertiFriProofs.P3.VerifyBytesPinnedKeyed
@@ -256,3 +260,18 @@ import CertiFriProofs.P3.PinnedWalkChals
 import CertiFriProofs.P3.CommitOutputs
 import CertiFriProofs.P3.ExtractWords
 import CertiFriProofs.P3.VerifyBytesPinnedExtractKeyed
+import CertiFriProofs.Exec.Stark.StatementPlain
+import CertiFriProofs.Exec.Stark.StatementField
+import CertiFriProofs.Exec.Stark.BalanceExact
+import CertiFriProofs.Exec.Stark.StatementFieldTrim
+import CertiFriProofs.Exec.Stark.StatementFieldExact
+import CertiFriProofs.Exec.Stark.PrefixChannels
+import CertiFriProofs.Exec.Stark.LookupMeaning
+import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain
+import CertiFriProofs.P3.VerifyBytesPinnedKeyedField
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixed
+import CertiFriProofs.P3.FixedKeygenEq
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
+import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField
+import CertiFriProofs.P3.PinnedKeyCoverage
+import CertiFriProofs.Audit128.StatementReview

@@ -247,7 +247,9 @@ The rest of this section can be proved.
   (`P3/GoldilocksExt3PinnedExtractMulti.lean`,
   `P3/VerifyBytesPinnedExtractMulti.lean`; with lookup balance in the field
   and without `balanceKeyOk`/`statementOk`: `Exec/Stark/ExtractPinnedField.lean`,
-  `P3/VerifyBytesPinnedExtractMultiField.lean`), but it is still a choice
+  `P3/VerifyBytesPinnedExtractMultiField.lean`, binary
+  `P3/VerifyBytesPinnedExtractBinField.lean`; keys without fixed traces:
+  `P3/VerifyBytesPinnedExtractNoFixed.lean`), but it is still a choice
   function: list decoding, the committed rows and the challenges are
   classical choices. Missing: a Guruswami–Sudan list decoder in the model,
   committed words reconstructed from the Merkle entries of the log, the

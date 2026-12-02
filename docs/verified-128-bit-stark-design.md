@@ -1081,6 +1081,30 @@ of `senderBound_of_not_circCFail`. Instances at the `EP1` presets:
 (`verifyBytesPinned_knowledgeField_{ep1Balanced,ep1UltraZk}_keyed_checked{_unique,}`,
 byte level, `ExtractedValidBytesField`).
 
+The binary pinned verifier at `v6` has the same field-balance forms, at the
+bound of `verifyBytesPinned_soundness_v6_569_keyed_checked_field`:
+`knowledge_pinnedFixedField_v6_569_{all_sq,unique_sq,sq}` and
+`verifyBytesPinned_knowledgeField_v6_569_keyed_checked{_unique,}`
+(`P3/VerifyBytesPinnedExtractBinField.lean`).
+
+**Keys without fixed traces.** By `PinnedKeyCoverage.Key.pinned_cases`, every
+pinned key either commits to fixed traces by one root (covered above) or has
+no preprocessed index. For the latter the key is a constant of the experiment
+and the extractor is `extractBytesKey k sys θ l proofBytes`: the byte-level
+log's committed rows and the challenges of the log-strict challenger from the
+key's initial state (`byteChalsKey`), then `pinnedSelect`.
+`Exec/Stark/ExtractPinnedNoFixed.lean` gives the field-level statement
+(`knowledge_pinnedFieldNF_all_sq`, `GoodValidFieldNF`, experiment
+`batchExperimentPinnedSponge`); `P3/VerifyBytesPinnedExtractNoFixed.lean` the
+byte-level theorems
+`verifyBytesPinned_knowledgeField_{v6_569,ep1Balanced,ep1UltraZk}_noFixed{_unique,,_plain}`,
+at the bound of `verifyBytesPinned_soundness_v6_569_noFixed_field` (and its
+variable-arity counterpart). The `_plain` forms, for keys passing
+`Admissible.constraintsPlainOk`, conclude `FieldWitnessPlain` of the stage-1
+projections of the extracted family (`FieldWitness.plain`): the extracted
+main traces satisfy every constraint of their circuit on every row. Axiom pins:
+`Audit128/ExtractKeys128.lean`.
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`

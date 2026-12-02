@@ -290,6 +290,7 @@ import CertiFriProofs.P3.PowSearch
 import CertiFriProofs.P3.OracleSplit
 import CertiFriProofs.P3.HonestRunC
 import CertiFriProofs.P3.HonestRunBound
+import CertiFriProofs.P3.HonestRunIdeal
 import CertiFriProofs.Exec.Stark.BaseField
 import CertiFriProofs.Exec.Stark.BaseFieldStatement
 import CertiFriProofs.Exec.Stark.SoundnessPinnedFixedBase

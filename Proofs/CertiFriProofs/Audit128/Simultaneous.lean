@@ -20,6 +20,9 @@ Each lock is followed by a pin of the constant's axioms.
 
 namespace CertiFri.Audit128
 
+set_option pp.deepTerms true
+set_option pp.maxSteps 10000000
+
 /--
 info: @P3.ByteLinkHybrid.TranscriptSimulator.forget : {X' : Type} →
   [inst : DecidableEq X'] →

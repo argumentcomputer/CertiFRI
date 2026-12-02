@@ -441,10 +441,11 @@ theorem soundness_fixedZk_sq [Fintype K] [Fintype D] [Nonempty D]
   have hsz1 : pa.preamble.headers.size = 1 := by
     have := hcov.shards
     omega
+  have hsz' : pa.preamble.headers.size = pa.proofs.size := hsz
   obtain ⟨hdr, hhdr⟩ : ∃ hdr, pa.preamble.headers[0]? = some hdr :=
     ⟨_, Array.getElem?_eq_getElem (by omega)⟩
   obtain ⟨proof, hproof⟩ : ∃ proof, pa.proofs[0]? = some proof :=
-    ⟨_, Array.getElem?_eq_getElem (by omega)⟩
+    ⟨_, Array.getElem?_eq_getElem (show 0 < pa.proofs.size by omega)⟩
   have hhdr1 : pa.preamble.headers = #[hdr] := array_eq_singleton_of_size_one_zk hsz1 hhdr
   obtain ⟨hshape, hactive, -, hlogs, -⟩ := hall 0 hdr proof hhdr hproof
   have hss : SingleShardSoundJZk M sys' prm θ (tupleOkZk M sys' prm θ)

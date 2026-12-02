@@ -291,7 +291,9 @@ the generators of the two-adic subgroups are primitive roots.
   `nizk_of_hvzkRom`; chained Fiat–Shamir: `Theory/Oracle/FiatShamirZk.lean`,
   `nizk_fiatShamir`). The opening count shows the verifier's floor
   `log N ≥ 9` suffices (one input row per query, `2d + 2Q ≤ N`); the older
-  `V6ZkHvzk.lean` model over-counts. Open: several active circuits (the
-  boundary mask) and different heights (FRI roll-ins); the composition with
-  salted Merkle commitments made with the oracle; the byte-level transcript
+  `V6ZkHvzk.lean` model over-counts. Also: several active circuits of one
+  height with the boundary mask (`hiding_hvzk_multi`) and the NIZK theorem with
+  ideal hiding commitments (`Exec/Zk/HidingNizk.lean`, `hiding_nizk`). Open:
+  different heights (FRI roll-ins); the realisation of the commitments by
+  salted Merkle trees made with the oracle; the byte-level transcript
   and the proof-of-work nonce.

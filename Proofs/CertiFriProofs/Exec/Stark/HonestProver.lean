@@ -34,7 +34,7 @@ The prover runs the challenger as the pinned verifier does (`CertiFri/Stark/Pinn
 1. it commits to the low-degree extensions of the main traces of each shard (`stage1Mats`) and
    publishes the headers; the preamble is the headers and the messages of the batch;
 2. it squeezes `z₀` after `batchFirstMessage`, and sends the values at `z₀` of the fixed and main
-   columns of every active circuit (`pinsOf`);
+   columns of every active circuit (`honestPins`);
 3. it squeezes `β`, `γ` after absorbing them;
 4. in every shard, from the shared state after absorbing the shard's position: it commits to the
    lookup traces (`stage2Mats`), sends the lookup sums leaving the circuits, squeezes `α`, commits
@@ -290,10 +290,55 @@ noncomputable def honestPreamble (bw : BatchWitness F) (P : ℕ → ShardPolys K
 
 /-- The values at `z0` the prover of a shard sends: for every active circuit, its fixed columns
 (if it has a fixed trace) and then its main columns. -/
-noncomputable def pinsOf (w : ShardWitness F) (P : ShardPolys K) (z0 : K) : Array (Array EF) :=
+noncomputable def honestPins (w : ShardWitness F) (P : ShardPolys K) (z0 : K) : Array (Array EF) :=
   ((activeIndices w.active).zipIdx.map fun (ci, pos) =>
     openRow M (pinnedFixedWidth sys ci) (fixedCol M sys T ci) z0
       ++ openRow M (sys.circuits.getD ci default).mainWidth (P.main pos) z0).toArray
+
+/-- The pinning point of the honest run, with the state after it. -/
+noncomputable def honestZ0 (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) : EF × σ :=
+  chal.sampleExt (chal.observeAll init (batchFirstMessage sys (honestPreamble M sys commitIn bw P)))
+
+/-- The values at `z₀` of the honest run. -/
+noncomputable def honestPinned (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) :
+    Array (Array (Array EF)) :=
+  Array.ofFn (n := bw.shards.size) fun h =>
+    honestPins M sys T (bw.shardAt h.val) (P h.val)
+      (M.ext.toModel (honestZ0 M sys commitIn chal bw P init).1)
+
+/-- The lookup challenges `β`, `γ` of the honest run, with the state after them. -/
+noncomputable def honestLookup (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) :
+    EF × EF × σ :=
+  lookupChallenges chal (chal.observeAll (honestZ0 M sys commitIn chal bw P init).2
+    (pinnedMessage (honestPinned M sys T commitIn chal bw P init)))
+
+/-- The state from which shard `h` of the honest run is checked: after `β`, `γ` and the shard's
+position. -/
+noncomputable def honestShardState (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ)
+    (h : ℕ) : σ :=
+  chal.observe (honestLookup M sys T commitIn chal bw P init).2.2 (observeNat h)
+
+/-- The proof of shard `h` of the honest run. -/
+noncomputable def honestShard {IP CP : Type}
+    (prove : σ → FriParams → Committed F K → Array (CommitmentOpening EF D) →
+      FriProof F EF D IP CP)
+    (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) (h : ℕ) : Proof F EF D IP CP :=
+  honestShardProof M sys T commitIn chal prove (bw.shardAt h) (P h)
+    (honestShardState M sys T commitIn chal bw P init h)
+    (honestLookup M sys T commitIn chal bw P init).1
+    (honestLookup M sys T commitIn chal bw P init).2.1
+    (honestZ0 M sys commitIn chal bw P init).1
+    (honestPins M sys T (bw.shardAt h) (P h) (M.ext.toModel (honestZ0 M sys commitIn chal bw P init).1))
+
+/-- The out-of-domain point of shard `h` of the honest run, as the verifier derives it. -/
+noncomputable def honestZeta {IP CP : Type}
+    (prove : σ → FriParams → Committed F K → Array (CommitmentOpening EF D) →
+      FriProof F EF D IP CP)
+    (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) (h : ℕ) : EF :=
+  (mainChallenges chal (honestShardState M sys T commitIn chal bw P init h)
+    (honestShard M sys T commitIn chal prove bw P init h)).zeta
+
+
 
 /-- **The batch proof of the honest prover under stage-1 pinning**, from the challenger state
 `init`, for the batch witness `bw` with the polynomials `P h` of shard `h`, the commitment
@@ -301,18 +346,13 @@ noncomputable def pinsOf (w : ShardWitness F) (P : ShardPolys K) (z0 : K) : Arra
 noncomputable def honestPinnedBatch {IP CP : Type}
     (prove : σ → FriParams → Committed F K → Array (CommitmentOpening EF D) →
       FriProof F EF D IP CP)
-    (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) : PinnedBatchProof F EF D IP CP :=
-  let pre := honestPreamble M sys commitIn bw P
-  let z0 := chal.sampleExt (chal.observeAll init (batchFirstMessage sys pre))
-  let pinned : Array (Array (Array EF)) := Array.ofFn (n := bw.shards.size) fun h =>
-    pinsOf M sys T (bw.shardAt h.val) (P h.val) (M.ext.toModel z0.1)
-  let lc := lookupChallenges chal (chal.observeAll z0.2 (pinnedMessage pinned))
-  { batch :=
-      { preamble := pre
-        proofs := Array.ofFn (n := bw.shards.size) fun h =>
-          honestShardProof M sys T commitIn chal prove (bw.shardAt h.val) (P h.val)
-            (chal.observe lc.2.2 (observeNat h.val)) lc.1 lc.2.1 z0.1 (pinned.getD h.val #[]) }
-    pinned := pinned }
+    (bw : BatchWitness F) (P : ℕ → ShardPolys K) (init : σ) : PinnedBatchProof F EF D IP CP where
+  batch :=
+    { preamble := honestPreamble M sys commitIn bw P
+      proofs := Array.ofFn (n := bw.shards.size) fun h =>
+        honestShard M sys T commitIn chal prove bw P init h.val }
+  pinned := honestPinned M sys T commitIn chal bw P init
+
 
 end Batch
 

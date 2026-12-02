@@ -84,9 +84,15 @@ def v6ZkSingleInit (k : ZkKey) : ChallengerState :=
   challenger3V6ZkSingle.observeAll (ChallengerState.new (v6ZkSeed k))
     [observeNat 3, observeNat 2, .digest k.key.vkDigest]
 
+/-- Observing does not hash: the challengers of any two hashes observe alike. -/
+theorem challenger3With_observeAll (h₁ h₂ : ByteArray → ByteArray) (s : ChallengerState)
+    (obs : List (Observation Goldilocks GoldilocksExt3 Digest)) :
+    (challenger3With h₁).observeAll s obs = (challenger3With h₂).observeAll s obs := rfl
+
 /-- Observing does not hash: the single-proof and the batch challengers start
 from the same state. -/
-theorem v6ZkSingleInit_eq (k : ZkKey) : v6ZkSingleInit k = v6ZkBatchInit k := rfl
+theorem v6ZkSingleInit_eq (k : ZkKey) : v6ZkSingleInit k = v6ZkBatchInit k :=
+  challenger3With_observeAll _ _ _ _
 
 /-- At `keyedBlake3` the single-proof hiding challenger is
 `challenger3V6ZkSingle`. -/

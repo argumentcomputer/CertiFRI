@@ -355,6 +355,11 @@ import CertiFriProofs.P3.HonestRunC
 import CertiFriProofs.P3.HonestRunBound
 import CertiFriProofs.P3.HonestRunIdeal
 import CertiFriProofs.P3.CompleteEnd
+import CertiFriProofs.P3.PowProgram
+import CertiFriProofs.P3.PowProgramFri
+import CertiFriProofs.P3.HonestRunPow
+import CertiFriProofs.P3.HonestRunPowIdeal
+import CertiFriProofs.P3.CompleteEndPow
 import CertiFriProofs.P3.VerifyBytesCompletePow
 import CertiFriProofs.Exec.Stark.BaseField
 import CertiFriProofs.Exec.Stark.BaseFieldStatement

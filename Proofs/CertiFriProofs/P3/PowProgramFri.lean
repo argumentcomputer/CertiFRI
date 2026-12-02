@@ -169,7 +169,8 @@ noncomputable def finalPolyOfM (arities : List ℕ) (sched : TensorSchedule Gold
 noncomputable def progM : Pw Unit :=
   friProg (values.toList.map .ext) (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
     (scheduleOfShape params shape).length params.commitPowBits params.queryPowBits
-    (HonestTensor.roundCommitM m params shape (scheduleOfShape params shape) wf friH w points values)
+    (HonestTensor.roundCommitM m params shape (scheduleOfShape params shape) wf friH w points
+      values)
     (fun sched betas => finalMessageMulti (scheduleOfShape params shape)
       (finalPolyOfM m params shape wf w points values (scheduleOfShape params shape) sched betas))
 

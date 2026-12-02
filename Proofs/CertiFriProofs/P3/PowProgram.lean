@@ -316,7 +316,9 @@ theorem eW_feed_bind_add (R : ℝ) :
       eW id (feed q (w.bind fun x => .done (x + R))) = eW id (feed q w) + R := by
   intro w
   induction w with
-  | done a => intro q; rw [show (Rd.done a).bind (fun x => Rd.done (x + R)) = .done (a + R) from rfl,
+  | done a =>
+    intro q
+    rw [show (Rd.done a).bind (fun x => Rd.done (x + R)) = .done (a + R) from rfl,
       feed_done, feed_done]; rfl
   | read k ih =>
     intro q
@@ -685,7 +687,8 @@ theorem prob_execP_bind_le (Q : ByteArray → Prop) (cands : List Goldilocks) (h
       · show prob _ ((OracleComp.pure none).bind C) l' ≤ eW id (feed (pend s1) (Rd.done (1 + R)))
         rw [feed_done]
         show _ ≤ 1 + R
-        linarith [prob_le_one (fun r l'' => E r l'' ∧ ¬ HasBad badQ l'') ((OracleComp.pure none).bind C) l']
+        linarith [prob_le_one (fun r l'' => E r l'' ∧ ¬ HasBad badQ l'')
+          ((OracleComp.pure none).bind C) l']
       · have hs1 : s1.exhausted = false := h5 hs
         show prob _ ((if s1.exhausted then OracleComp.pure none
           else execP cands (k c) s1).bind C) l' ≤

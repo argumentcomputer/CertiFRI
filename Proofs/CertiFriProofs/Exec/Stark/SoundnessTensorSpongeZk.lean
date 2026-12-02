@@ -469,4 +469,194 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
 
 end ShardSpongeZk
 
+/-! ## One hiding shard with pruned salted openings -/
+
+section PrunedZk
+
+variable [DecidableEq F] [DecidableEq EF] {S : Type} (s₀ : D) (M : StarkModel F EF K)
+  (sys : System F D) (prm : HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity)
+
+omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- The messages of a hiding chain carry no more commitments than the digest caps of the sponge
+chain. -/
+theorem digestsIn_nextMsgTensorMultiZk_le (B : Bounds) {IP CP : Type}
+    (proof : Proof F EF D IP CP) (m0 mid : RawMsg F EF D)
+    (hm0 : (digestsIn m0).length ≤ B.shards + 1) (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    (j : ℕ) (t : Transcript (RawMsg F EF D) (UTensorChal K fslots slots width) j) :
+    (digestsIn (nextMsgTensorMultiZk M sys prm proof m0 mid j t)).length ≤
+      starkSpongeDigCap B j := by
+  match j with
+  | 0 => exact hm0
+  | 1 => simp [nextMsgTensorMultiZk, digestsIn, starkSpongeDigCap]
+  | 2 =>
+    have hnil := digestsIn_base_nil hmid
+    simp only [digestsIn] at hnil
+    simp [nextMsgTensorMultiZk, secondMessage, digestsIn, List.filterMap_append,
+      List.filterMap_map, hnil, starkSpongeDigCap]
+  | 3 => simp [nextMsgTensorMultiZk, digestsIn, starkSpongeDigCap]
+  | 4 => simp [nextMsgTensorMultiZk, digestsIn, List.filterMap_map, starkSpongeDigCap]
+  | k + 5 => exact digestsIn_messagesMulti_le_one sys.fri _ #[] #[] #[] proof.openingProof k
+
+omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- Restoring explicit paths does not change the chain of a hiding shard. -/
+theorem nextMsgTensorMultiZk_withPathsZk
+    (pproof : Proof F EF D (HidingMultiProof S (PrunedPaths D))
+      (HidingMultiProof S (PrunedPaths D))) (inPaths comPaths : Array (Array (List D)))
+    (m0 mid : RawMsg F EF D) :
+    nextMsgTensorMultiZk (fslots := fslots) (slots := slots) (width := width) M sys prm
+        (pproof.withPathsZk inPaths comPaths) m0 mid =
+      nextMsgTensorMultiZk M sys prm pproof m0 mid := by
+  funext j t
+  rcases j with _ | _ | _ | _ | _ | _ <;> rfl
+
+/-- **What unpruning an accepted hiding check with pruned salted openings gives**: the trace
+domains exist in the field, the restoration of the salted paths on the hash queries of the
+oracle returns explicit paths, and the run facts of the hiding check hold for the proof with
+these paths, with the model proof data `modelProofMultiZk` at the query indices of the chain. -/
+def UnpruneFactsZk (f : ∀ x, STAnsSponge F EF D K fslots slots width x)
+    (pproof : Proof F EF D (HidingMultiProof S (PrunedPaths D))
+      (HidingMultiProof S (PrunedPaths D))) (m0 mid : RawMsg F EF D) (β γ acc : EF) : Prop :=
+  ∃ (htwo : logMaxHeight sys.fri.logBlowup
+      (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (inPaths comPaths : Array (Array (List D))),
+    (mapHashToSponge (restoreShardPathsMultiHashMZk M sys prm ι hcap pproof htwo
+      (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid)
+        (4 + ((modelParamsMulti M.toFieldModel sys.fri
+          (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees)
+          (scheduleOfShape sys.fri
+            (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees))
+          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+          (scheduleOfShape_sum_le hcap)).rounds + 2))))).run f =
+        some (inPaths, comPaths) ∧
+    RunFactsZk M sys prm hcap (spongeToFS s₀ f) (pproof.withPathsZk inPaths comPaths)
+      (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
+        (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
+      β γ acc htwo
+      (modelProofMultiZk M.toFieldModel ι sys.fri
+        (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees))
+        id id (pproof.withPathsZk inPaths comPaths).openingProof
+        (fun k => (tAnsAt (chalsOf (fsTranscriptA (spongeToFS s₀ f)
+            (nextMsgTensorMultiZk M sys prm pproof m0 mid)
+            (4 + ((modelParamsMulti M.toFieldModel sys.fri
+              (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees)
+              (scheduleOfShape sys.fri
+                (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees))
+              (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).rounds + 2))))
+          (5 + (modelParamsMulti M.toFieldModel sys.fri
+              (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees)
+              (scheduleOfShape sys.fri
+                (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees))
+              (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).rounds)).bits
+          (k.val + if sys.fri.queryPowBits = 0 then 0 else 1)
+          (logMaxHeight sys.fri.logBlowup
+            (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees))))
+
+/-- **Incremental-sponge soundness of one hiding shard with pruned salted openings**: the
+conclusion of `shard_goodTensorMultiSpongeJ_of_derive_verifyZk` for a run of
+`shardCompTensorMultiPrunedSpongeZk`, given the unpruning facts of its accepted check; the trace
+domains of the shard exist in the field. -/
+theorem shard_goodTensorMultiPrunedSpongeJZk (V : Variant F EF D) (B : Bounds)
+    {Q : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    {Fail : ShardView F EF D K → Compiled.Committed K D → Prop}
+    (hgoodQ : GoodOfDoomedZk M sys prm hcap V B Q Fail) (hFail : FailCongrZk sys Fail)
+    (hheightOk : sys.HeightOk)
+    {l : Log (STAnsSponge F EF D K fslots slots width)}
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs msgs) chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀ (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
+    {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y)
+    (pproof : Proof F EF D (HidingMultiProof S (PrunedPaths D))
+      (HidingMultiProof S (PrunedPaths D))) (m0 mid : RawMsg F EF D)
+    (hm0 : (digestsIn m0).length ≤ B.shards + 1)
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {l₀ l₁ : Log (STAnsSponge F EF D K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardCompTensorMultiPrunedSpongeZk s₀ M sys prm ι hcap B pproof m0 mid)
+      l₀ b l₁)
+    (hl₁ : l₁ <+: l)
+    {pre : BatchPreamble F D} (hdec : V.dec0 m0 = some pre) (hpre : PreOk sys B pre)
+    {hdr : ShardHeader F D}
+    (hhdr : pre.headers[V.shard (nextMsgTensorMultiZk M sys prm pproof m0 mid 2
+      (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) 2))]? =
+        some hdr)
+    (hactive : hdr.active = pproof.active) (hstage1 : hdr.stage1Commit = pproof.stage1Commit)
+    (hlogs : hdr.logDegrees = pproof.logDegrees)
+    (hdig : pproof.stage1Commit ∈ digestsIn m0)
+    (hdigFixed : ∀ c, sys.preprocessedCommit = some c → c ∈ digestsIn m0)
+    (hshape : shapeOkZk prm sys pproof = true) (β γ acc : EF)
+    (hβ : β = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
+        (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
+        0).field)
+    (hγ : γ = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
+        (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
+        1).field)
+    (hacc : acc = (claimsAccumulator β γ hdr.claims).2)
+    (hunp : UnpruneFactsZk s₀ M sys prm ι hcap f pproof m0 mid β γ acc) :
+    ¬ Fail ⟨hdr, pproof.stage2Commit, pproof.quotientCommit, acc,
+        pproof.intermediateAccumulators, M.ext.toModel β, M.ext.toModel γ,
+        (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
+          (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
+          2).field,
+        (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
+          (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
+          3).field⟩
+      (M.baseRows (unsaltCom (spongeCommittedRow l))) ∧
+      logMaxHeight sys.fri.logBlowup
+          (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) ∧
+      ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
+  obtain ⟨htwo, inPaths, comPaths, hrestRun, hrf⟩ := hunp
+  have hnextEq := nextMsgTensorMultiZk_withPathsZk (fslots := fslots) (slots := slots)
+    (width := width) M sys prm pproof inPaths comPaths m0 mid
+  unfold shardCompTensorMultiPrunedSpongeZk at hout
+  rw [dite_eq_left htwo, outcome_bind] at hout
+  obtain ⟨optD, l', hder, hrest1⟩ := hout
+  cases optD with
+  | none =>
+    obtain ⟨_, rfl⟩ := outcome_pure.mp hrest1
+    exact absurd (outcome_deriveSpongeA_ne_none f hder
+      (fun x y hxy => hf x y (dlookup_of_prefix hxy hl₁))
+      (fun j _ => digestsIn_nextMsgTensorMultiZk_le M sys prm B _ m0 mid hm0 hmid j _))
+      False.elim
+  | some p =>
+    rcases p with ⟨sc, t⟩
+    rw [outcome_bind] at hrest1
+    obtain ⟨optR, l'', hrestOut, hver⟩ := hrest1
+    have hl'l : l' <+: l := hrestOut.prefix.trans (hver.prefix.trans hl₁)
+    have hfl' : ∀ x y, l'.dlookup x = some y → f x = y := fun x y hxy =>
+      hf x y (dlookup_of_prefix hxy hl'l)
+    have hfl'' : ∀ x y, l''.dlookup x = some y → f x = y := fun x y hxy =>
+      hf x y (dlookup_of_prefix hxy (hver.prefix.trans hl₁))
+    obtain ⟨_, _, htl_eq, _, _⟩ :=
+      outcome_deriveSpongeA (l_fin := l)
+        (r := starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) f hder hfl'
+        (deriveSpongeQueries_mono _ (by
+          have := (modelParamsMulti M.toFieldModel sys.fri
+            (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees)
+            (scheduleOfShape sys.fri
+              (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees))
+            (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).rounds_le.trans htwo
+          omega))
+    subst htl_eq
+    have hoptEq : optR = some (inPaths, comPaths) :=
+      (hrestOut.run_eq hfl'').symm.trans hrestRun
+    subst hoptEq
+    rw [← hnextEq] at hder hhdr hβ hγ
+    have hres := shard_goodTensorMultiSpongeJ_of_derive_verifyZk s₀ M sys prm hcap V B hgoodQ
+      hFail hheightOk hP hnil hgood hf (pproof.withPathsZk inPaths comPaths) m0 mid hmid htwo
+      hder hrestOut.prefix _ hver hl₁ hdec hpre hhdr hactive hstage1 hlogs hdig hdigFixed
+      hshape β γ acc hβ hγ hacc (by rw [hnextEq]; exact hrf)
+    rw [hnextEq] at hres
+    exact ⟨hres.1, htwo, hres.2⟩
+
+end PrunedZk
+
 end CertiFri.Exec.Stark

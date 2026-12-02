@@ -162,6 +162,7 @@ import CertiFriProofs.Exec.Zk.HonestIff
 import CertiFriProofs.Theory.Oracle.SaltedHiding
 import CertiFriProofs.Theory.Zk.FoldLift
 import CertiFriProofs.P3.ByteZk
+import CertiFriProofs.Exec.Zk.HidingHvzkHeights
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink

@@ -172,6 +172,7 @@ import CertiFriProofs.P3.ByteZkBad
 import CertiFriProofs.P3.ByteZkStreamLaw
 import CertiFriProofs.P3.ByteZkStreamCompose
 import CertiFriProofs.P3.ByteZkStreamPhases
+import CertiFriProofs.P3.ByteZkStreamPrefix
 import CertiFriProofs.Exec.Zk.HidingHvzkHeights
 import CertiFriProofs.Theory.Zk.MultiRollIn
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsFri
@@ -183,6 +184,7 @@ import CertiFriProofs.Exec.Zk.HidingProverKeyed
 import CertiFriProofs.Exec.Zk.WholeProofFresh
 import CertiFriProofs.Exec.Zk.WholeProofFreshBound
 import CertiFriProofs.Exec.Zk.WholeProofFreshPhases
+import CertiFriProofs.Exec.Zk.WholeProofFreshStark
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

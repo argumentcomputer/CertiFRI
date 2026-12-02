@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Stark.SoundnessTensorSpongeZk
+import CertiFriProofs.Exec.Stark.StateMaskedZk
 
 /-!
 # Ideal-model soundness of the hiding batch verifier
@@ -20,9 +21,11 @@ proof.
 
 * `batchLookupZk`: the lookup challenges of a hiding batch.
 * `BatchCoveredZk`: the preamble of a hiding batch is within the bounds.
-* `BatchViolatesTensorPrunedSpongeJZk`: some active circuit of some shard has no tuple of its
-  Johnson ball satisfying its constraints, read through `unsaltCom (spongeCommittedRow l)`.
+* `BatchViolatesTensorPrunedSpongeJZk`: some shard fails `CFailJMZk`: its active circuits have no
+  member of their joint Johnson ball satisfying their constraints, read through
+  `unsaltCom (spongeCommittedRow l)`.
 * `UnpruneZk`: the unpruning of accepted hiding checks against an oracle.
+* `sdoomedTensorMultiJMZkU`: the state function `sdoomedTensorMultiJMZk` on unsalted readings.
 
 ## Main results
 
@@ -30,10 +33,12 @@ proof.
   shard.
 * `verifyBatchTensorMultiArityPrunedSpongeJZk_good`: deterministic soundness of an accepted hiding
   batch in a good log, for any plug point.
-* `soundness_verifyBatchTensorMultiArityPrunedSpongeJZk`: **for a system with one circuit, the
-  probability that the hiding batch verifier accepts a covered batch in which some active circuit
-  of some shard has no tuple of its Johnson ball satisfying its constraints is at most
-  `N * εmax + 3 N ^ 2 / (2 |D|)`**, with `N = Q + B.shards * shardQueriesPrunedSponge`.
+* `prob_not_goodLogTensorMultiSpongeJMZkU_le`: the bad-log bound of `sdoomedTensorMultiJMZkU`.
+* `soundness_verifyBatchTensorMultiArityPrunedSpongeJZk`: **for any number of circuits, active
+  circuits and shards, the probability that the hiding batch verifier accepts a covered batch in
+  which the active circuits of some shard have no member of their joint Johnson ball satisfying
+  their constraints is at most `N * εmax + 3 N ^ 2 / (2 |D|)`**, with
+  `N = Q + B.shards * shardQueriesPrunedSponge`.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -69,9 +74,10 @@ structure BatchCoveredZk (a : BAttemptPrunedZk F EF D S) : Prop where
   messages : a.preamble.messages.size ≤ B.messages
   message_len : ∀ m ∈ a.preamble.messages, m.args.size ≤ B.len
 
-/-- **The hiding batch violates its constraints**: some shard has an active circuit failing some
-constraint for every tuple of its Johnson ball, read through `unsaltCom (spongeCommittedRow l)`,
-at the lookup challenges of the batch. -/
+/-- **The hiding batch violates its constraints**: some shard, with the lookup challenges of the
+batch and the commitments and accumulators of its proof, fails `CFailJMZk`: its active circuits
+have no member of their joint Johnson ball satisfying their constraints (the masked check when
+more than one circuit is active), read through `unsaltCom (spongeCommittedRow l)`. -/
 def BatchViolatesTensorPrunedSpongeJZk (l : Log (STAnsSponge F EF D K fslots slots width))
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPrunedZk F EF D S) :
     Prop :=
@@ -79,13 +85,13 @@ def BatchViolatesTensorPrunedSpongeJZk (l : Log (STAnsSponge F EF D K fslots slo
     (proof : Proof F EF D (HidingMultiProof S (PrunedPaths D))
       (HidingMultiProof S (PrunedPaths D))),
     a.preamble.headers[i]? = some hdr ∧ a.proofs[i]? = some proof ∧
-    ConstraintFailJZk M sys prm θ (M.baseRows (unsaltCom (spongeCommittedRow l))) proof.active
-      proof.logDegrees proof.stage1Commit proof.stage2Commit proof.quotientCommit
+    (ShardView.mk hdr proof.stage2Commit proof.quotientCommit
+      (claimsAccumulator (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).1
+        (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).2 hdr.claims).2
+      proof.intermediateAccumulators
       (M.ext.toModel (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).1)
-      (M.ext.toModel (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).2)
-      (M.ext.toModel (claimsAccumulator (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).1
-        (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).2 hdr.claims).2)
-      (proof.intermediateAccumulators.map M.ext.toModel)
+      (M.ext.toModel (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).2) 0 0).CFailJMZk
+      M sys prm θ (M.baseRows (unsaltCom (spongeCommittedRow l)))
 
 /-- **The unpruning of accepted hiding checks against the oracle `f`**: a proof with salted
 pruned openings that passes `shapeOkZk` and whose check after the lookup challenges passes, on
@@ -275,15 +281,61 @@ theorem verifyBatchTensorMultiArityPrunedSpongeJZk_good {N : ℕ} (hN : BoundsLE
     hshape _ _ _ hβ hγ rfl hup
   exact ⟨⟨_, _, hres⟩, htwo, ht⟩
 
-/-- **Ideal-model soundness of the hiding batch verifier, constraints**, for a system with one
-circuit, any number of shards, beyond the unique-decoding radius (`2 ^ (-lb) < θ ^ 2`), under any
-bound `εpcs` on the round errors of the opening protocol at the hiding shapes: an adversary
-making `Q` oracle queries produces, with probability at most `N * εmax + 3 N ^ 2 / (2 |D|)`
-(`N = Q + B.shards * shardQueriesPrunedSponge sys B twoAdicity`), a covered hiding batch that the
-verifier accepts and in which some active circuit of some shard has no tuple of its Johnson ball
-satisfying its constraints. -/
+/-- **The hiding state function of any number of circuits on a chain read through the sponge**:
+`sdoomedTensorMultiJMZk` on the chain with unsalted readings. -/
+def sdoomedTensorMultiJMZkU (V : Variant F EF D)
+    (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width)) : Prop :=
+  sdoomedTensorMultiJMZk M sys prm hcap V θ B (unsaltMsgs msgs) chals
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- The empty transcript is in the hiding state. -/
+theorem sdoomedTensorMultiJMZkU_nil (V : Variant F EF D) :
+    sdoomedTensorMultiJMZkU (fslots := fslots) (slots := slots) (width := width)
+      M sys prm hcap θ B V [] [] :=
+  sdoomedTensorMultiJMZk_nil
+
+/-- **The probability of a bad log for the hiding state function of any number of circuits on
+unsalted readings**: at most `N * εmax + 3 N ^ 2 / (2 |D|)`, with the round errors of
+`fractionLE_sdoomedTensorMultiJMZk`. -/
+theorem prob_not_goodLogTensorMultiSpongeJMZkU_le [Fintype K] [Fintype D] [Nonempty D]
+    (V : Variant F EF D) (r : ℕ) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedZk M sys prm v),
+      RbrSound ((hs.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shapeZk M sys prm)))
+          (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
+            (starkTensorCoordMultiZk M sys prm hs hcap) θ (hs.paramsMulti hcap).queries))
+        fun _ => εpcs)
+    (hε : ∀ i, roundErrJMZk M sys L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {N : ℕ}
+    (hc : c.QueryBound N) :
+    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJMZkU M sys prm hcap θ B V) s₀ r l) c []
+      ≤ N * εmax + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card D) :=
+  prob_not_goodLogSponge_le h0
+    (fun msgs _ hlen hd m => by
+      have h := (fractionLE_sdoomedTensorMultiJMZk hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit
+        hquery hwidth hpcs (msgs := unsaltMsgs msgs) (by rw [length_unsaltMsgs]; exact hlen)
+        (m.1, unsaltCom m.2) hd).mono_right (hε (unsaltMsgs msgs).length)
+      unfold sdoomedTensorMultiJMZkU
+      simpa only [unsaltMsgs_append] using h)
+    hc
+
+/-- **Ideal-model soundness of the hiding batch verifier, constraints**, for any number of
+circuits, active circuits and shards, beyond the unique-decoding radius (`2 ^ (-lb) < θ ^ 2`),
+under any bound `εpcs` on the round errors of the joint opening protocol at the hiding shapes:
+an adversary making `Q` oracle queries produces, with probability at most
+`N * εmax + 3 N ^ 2 / (2 |D|)` (`N = Q + B.shards * shardQueriesPrunedSponge sys B twoAdicity`),
+a covered hiding batch that the verifier accepts and in which the active circuits of some shard
+have no member of their joint Johnson ball satisfying their constraints (`CFailJMZk`). -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintype D] [Nonempty D]
-    (hfixed : sys.FixedOk) (hone : sys.circuits.size ≤ 1) (hheightOk : sys.HeightOk) {N : ℕ}
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ}
     (hN : BoundsLE sys B N) (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
     (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
     (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
@@ -296,10 +348,10 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintyp
     (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedZk M sys prm v),
       RbrSound ((hs.paramsMulti hcap).rounds + 2)
         (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shapeZk M sys prm)))
-          (PcsRbr.doomedTensorMulti (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
+          (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
             (starkTensorCoordMultiZk M sys prm hs hcap) θ (hs.paramsMulti hcap).queries))
         fun _ => εpcs)
-    (hε : ∀ i, roundErrJZk M sys L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε : ∀ i, roundErrJMZk M sys L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
     (hunp : ∀ f : ∀ x, STAnsSponge F EF D K fslots slots width x, UnpruneZk s₀ M sys prm ι hcap f)
     {A : Type} {adv : OracleComp (STAnsSponge F EF D K fslots slots width) A} {Q : ℕ}
     (hadv : adv.QueryBound Q) (attempt : A → BAttemptPrunedZk F EF D S) :
@@ -316,7 +368,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintyp
   have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
     hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJZkU_le M sys prm hcap s₀ (batchVariant sys B N) θ B
+    (prob_not_goodLogTensorMultiSpongeJMZkU_le s₀ M sys prm hcap θ B (batchVariant sys B N)
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hεpcs hθ0 hθ1 hgap hL hfslots
       hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B hadv
@@ -325,17 +377,12 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintyp
   obtain ⟨a, l₀, -, hout⟩ := outcome_bind.mp hout
   obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
   obtain ⟨rfl, rfl⟩ := hpure
-  obtain ⟨hsz, hall⟩ := shardOkTensorMultiArityZk_of_batchAcceptsZk M sys prm ι (f := spongeToFS s₀ f) hacc
-  obtain ⟨-, hactive, hstage1, hlogs, -⟩ := hall i hdr proof hhdr hproof
   obtain ⟨⟨α, ζ, hno⟩, -, -⟩ := verifyBatchTensorMultiArityPrunedSpongeJZk_good s₀ M sys prm ι
-    hcap B hN hcast (goodOfDoomedZk_sdoomedTensorMultiJLZk hfixed hone hθρ hθ1)
-    failCongrZk_cFailJZk hheightOk (fun _ _ h => h)
-    (sdoomedTensorMultiJLZkU_nil M sys prm hcap _ θ B) hgood hf (hunp f) (attempt a) hcomp
+    hcap B hN hcast (goodOfDoomedZk_sdoomedTensorMultiJMZk hfixed hθρ)
+    failCongrZk_cFailJMZk hheightOk (fun _ _ h => h)
+    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B _) hgood hf (hunp f) (attempt a) hcomp
     hacc hcov hhdr hproof
-  refine hno ?_
-  show ConstraintFailJZk M sys prm θ _ hdr.active hdr.logDegrees hdr.stage1Commit _ _ _ _ _ _
-  rw [hactive, hstage1, hlogs]
-  exact hfail
+  exact hno hfail
 
 end BatchZk
 

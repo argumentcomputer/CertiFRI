@@ -1,4 +1,5 @@
 import CertiFri.Stark.Pinned
+import CertiFri.Stark.QuotientFits
 import CertiFriP3.GoldilocksExt3
 import CertiFriP3.Digest
 import CertiFriP3.Pruned
@@ -735,7 +736,13 @@ the record passes:
 * the compiler's contexts (`contextsOk`);
 * the recorded constraint degree is the larger of the degree of the roots and
   of the lookup constraints;
-* the quotient has at most `2 ^ logBlowup` chunks. -/
+* the quotient has at most `2 ^ logBlowup` chunks;
+* the quotient fits in its chunks on every trace height up to `2 ^ twoAdicity`
+  (`Graph.quotientFits`): every folded constraint has degree below
+  `(quotientDegree + 1) * n` with the transition selector counted as degree
+  one. The recorded degree counts it as zero, and a zero with two
+  transition-selector factors would otherwise pass with a quotient that does not
+  fit, rejecting every honest proof. -/
 def KeyCircuit.validate (logBlowup : Nat) (c : KeyCircuit) : Option Nat := do
   let h := c.preprocessedHeight
   if h == 0 then
@@ -751,6 +758,7 @@ def KeyCircuit.validate (logBlowup : Nat) (c : KeyCircuit) : Option Nat := do
   let userMax := c.graph.zeros.foldl (fun acc z => max acc (degrees.getD z 0)) 0
   if max userMax (c.lookupDegree degrees) != c.maxConstraintDegree then none
   if !decide (c.quotientDegree ≤ 2 ^ logBlowup) then none
+  if !c.graph.quotientFits c.quotientDegree c.lookupGroupSize twoAdicity then none
   some userMax
 
 /-- The bytes hashed into the digest of the circuits

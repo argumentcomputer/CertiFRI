@@ -1354,6 +1354,326 @@ is set by the collision terms. `k` is lower for it because the target
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
 
+## Completeness
+
+The converse of the keyed pinned statement: every honest proof of a true
+statement is accepted, except on explicit failure events. The prover is a
+mathematical (noncomputable) function; no prover program is certified.
+
+### What completeness is about
+
+Completeness here is a statement about the **Lean model of the honest prover**
+(`Exec/Stark/HonestProver.lean`, `HonestProverUnpinned.lean`,
+`Exec/Stark/PcsHonest.lean`, encoded by `P3/WireRoundTripBatch.lean`): the bytes
+that model produces for a key and a satisfying witness are accepted by the Lean
+byte-level verifier (`Profile.verifyBytesPinnedOf`, `Profile.verifyBytesOf`). It
+is not a statement about multi-stark's Rust prover, which is not modelled.
+
+The end-to-end form is `P3/CompleteEnd.lean`. For every oracle `GM` of the
+Merkle hashes, the transcript oracle `GT` is sampled lazily. The challenge part
+of the honest run is bad with probability at most `idealPinned`
+(`idealUnpinned` without pinning) plus `collisionBound (runQueries S)`. On every
+other `GT`, the verifier under `mix GM GT` accepts, given the runnable checks on
+the honest bytes and that the honest run's own proof-of-work witnesses pass
+(`HonestPowOk`, `HonestPowOkU`).
+
+What ties the Rust prover to the verifier is testing, not proof:
+`CertiFriTest/Stark/V6Bytes.lean` runs the Lean byte-level verifier on batch
+proofs written by multi-stark (`multi-stark/tests/v6_byte_fixtures.rs`) and
+checks that each is accepted, at each fixture's own parameters. The fixtures
+are pinned and unpinned, with one and several shards, and fold by two and by
+eight. `CertiFriTest/Stark/StatementHypotheses.lean` and
+`UnpinnedOneShardHypotheses.lean` evaluate the hypotheses of the theorems on
+real fixtures. multi-stark's own tests, including
+`transition_squared_is_rejected_or_proves`, check its prover against its own
+verifier. None of this shows that the Rust prover computes the same bytes as the
+Lean model.
+
+**The theorem.** `verifyBytesPinnedOf_complete`
+(`Proofs/CertiFriProofs/P3/VerifyBytesPinnedComplete.lean`): for an oracle `G`
+answering keyed BLAKE3, `Profile.verifyBytesPinnedOf G` accepts
+`encodeBatchPinned (honestBytesBatch …)` with the encoded claims of its shards
+and the encoded messages of the batch. `verifyBytesPinned_complete` is the
+same for the executable verifier (`G = keyedDigest`).
+`verifyBytesPinnedOf_complete_except` packages it as: (1) acceptance whenever
+the challenge tuple of the honest run is good (`ChallengesGood`), and (2) the
+bad tuples are a fraction at most
+`(pointBadCount lb ks₀ + |items| + Σ_h pointBadCount lb ks_h) / p³` of all
+tuples (`fractionLE_not_challengesGood`), with
+`pointBadCount lb ks = 1 + Σ_{k ∈ ks} (2^k + 2·2^(k+lb))`.
+
+**Hypotheses, by kind.**
+
+| Kind | Hypothesis | Runnable |
+|---|---|---|
+| key | decodes, pinned, profile's FRI parameters; fixed commitment is the root of `fixedMatsF T` under `G` | decoder / equality |
+| key | `rankOk`, `fixedTraceOk`, `maxLogDegree ≤ twoAdicity` | yes |
+| key | `FixedOk`, `LookupsPlain ∧ ZerosPlain`, `stage2Width = lookupGroups · 3` | `fixedOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` (`verifyBytesPinnedOf_complete_bool`) |
+| witness | `shardWitnessOk`, `pcsShapeOk`; `quotientFitsOk` per active circuit follows from `Key.check` (`verifyBytesPinnedOf_complete_checked`) | yes |
+| witness | `ZerosHold` (zeros vanish on every row), `Balanced (honestBatchItems …)` | Prop |
+| bytes | `pinnedPreambleChecks`, `statementAdmitted`, `PinnedBatch.wireOk`, claims/messages wire bounds | yes |
+| failure events | `BatchDenominatorsOk` at `β, γ`; `ShardPointsGood` at `z₀, ζ_h` | probability bounded |
+| proof of work | the search `grind` returns a passing witness in every state | labelled assumption |
+
+**How it brackets soundness.** `BatchStatementHolds` (soundness) asks for one
+polynomial tuple per (shard, active circuit) with the fixed interpolants of `T`,
+satisfying every constraint on every row at some `β, γ` and accumulators, with
+messages balanced over the integers. Completeness assumes: main traces whose
+zeros vanish on every row (`ZerosHold`, on the interpolants), fixed columns from
+`T`, and the messages balanced in the field by fingerprint (`Balanced`), which
+integer balance implies. Differences: the lookup trace is not part of the
+witness (the prover builds it for the challenges of the run); balance is in the
+field, so a table's free multiplicities need only cancel in the field; the
+selectors are the verifier's polynomials evaluated on the domain (first row `n`,
+last row `n·g`, transition `g^r − g⁻¹`), in both directions.
+
+**Finding: admissible keys with no accepted honest proofs, and the fix.** The
+degree a key records (`recomputeDegrees?` here, `recompute_degrees` in Ix's
+`stark-key`, `Interner::degree_of` in multi-stark's compiler) gives the
+transition selector degree zero, as Plonky3's `degree_multiple` does (Plonky3
+at `3152b14` has a separate `poly_degree` with degree one, but sizes the
+quotient from the degree multiples whenever there are no periodic columns). On
+the trace domain the selector is `X − g⁻¹`. A zero
+`isTransition · isTransition · x · y` therefore records `maxConstraintDegree =
+2` and `quotientDegree = 1`, while its constraint polynomial has degree `2n`;
+with `x = [1,0,…]`, `y = [0,1,0,…]` it holds on every row, and no quotient chunk
+of degree below `n` passes the check at `ζ` except for at most `2n` values of
+`ζ`. The multi-stark test `transition_squared_is_rejected_or_proves`
+(`multi-stark/src/system.rs`) shows it end to end: before the fix `System::new`
+accepts the circuit and `verify_multiple_claims` rejects the honest proof at
+height 4.
+
+The fix makes the true-degree check part of the key check on both sides, with
+no change to the recorded degree: `Graph.quotientFits`
+(`CertiFri/Stark/QuotientFits.lean`), required by `KeyCircuit.validate` and so
+by `Key.check`, and `ConstraintGraph::quotient_fits`, asserted by multi-stark's
+`System::new`, check that every zero and every lookup constraint has degree
+below `(quotientDegree + 1) · n` for every trace height `n = 2^k`, `k ≤ 32`,
+with the transition selector of degree one. No key bytes or digests change; a
+key that fails is rejected. Ix's `stark-key` decoder must run the same check to
+stay equal to `Key.check`. For decoded keys completeness no longer needs the
+check as a hypothesis (`verifyBytesPinnedOf_complete_checked`,
+`P3/KeyQuotientFits.lean`).
+
+### The final theorems
+
+`verifyBytesPinned_complete_final` and `verifyBytes_complete_final`
+(`Proofs/CertiFriProofs/P3/CompleteFinal.lean`) are the end-to-end statements
+with the proof of work searched for and every hypothesis runnable or
+definitional. The honest prover searches the candidates `0, 1, …, W − 1`
+(`candsOf W`, `PowSearch.grindList`, default `0`). For every Merkle oracle `GM`
+under which the key commits to the fixed traces, the honest run
+`c = honestRunPowC sys T key bw P (candsOf W) GM` (`honestRunPowUC` without
+pinning) over the transcript oracle makes at most
+`runQueries S + powQueries sys bw W P.multiArity` queries, and
+
+    prob (fun b _ => b = false) c [] ≤ ε
+    ∀ GT, c.run GT = true →
+      P.verifyBytesPinnedOf (mix GM GT) vkBytes (encodeClaims (witnessClaims bw))
+        (encodeMessages bw.messages) (encodeBatchPinned (honestBytesBatch … grind)) = true
+
+with `ε = idealPinned sys T bw + powCost sys bw W P.multiArity +
+collisionBound (runQueries S + powQueries sys bw W P.multiArity)`. Without
+pinning it is `P.verifyBytesOf … (encodeBatch (honestBytesBatchU …))` with
+`ε = idealUnpinned + powCostU + collisionBound (runQueries S + powQueriesU)`.
+`powCost` sums `friCost W` over the shards: `3 · rejectProb 256` per extension
+sample of the opening prover, and `powFail W b = (1 − 2^−b)^W` per search at
+difficulty `b ≠ 0`.
+
+At the production profiles (`P3/CompleteFinalProfiles.lean`, `P3/CompleteFinalFast.lean`),
+the profile's constants are evaluated and, with no commit proof of work, the
+cost of the searches is the query search's:
+
+| Theorem | Profile | ε |
+|---|---|---|
+| `verifyBytesPinned_complete_final_v6` | `v6PinnedProfile B r`: `FriParams.v6Binary` `(lb 2, 128 q, commit pow 0, pow 20)`, binary, pinned | `idealPinned + Σ_h (friSamples_h · 3 rejE + powFail W 20) + collisionBound (runQueries S + powQueries)` |
+| `verifyBytes_complete_final_ep1Balanced` | `ep1BalancedProfile B r`: `oneShard`, `compact400KBBalanced`, 8-ary | `idealUnpinned + (friSamples_0 · 3 rejE + powFail W 28) + collisionBound (runQueries 1 + powQueriesU)` |
+| `verifyBytes_complete_final_ep1UltraZk` | `ep1UltraZkProfile B r`: `oneShard`, `ultraCompact400KBZk`, 8-ary, non-hiding | same with `powFail W 30` |
+| `verifyBytes_complete_final_ep1Fast` | `ep1FastProfile B r`: `oneShard`, `compact400KBFast`, 8-ary | same with `powFail W 24` |
+
+The one-shard theorems also conclude `bw.shards.size = 1`; all four have the
+statement checks on (`statementOk` is the hypothesis on the statement).
+
+**The error in numbers.** With `(1 − x)^W ≤ e^{−xW}`, one search at difficulty
+`b` fails with probability at most `exp(−W / 2^b)`, that is `2^{−1.4427·W/2^b}`.
+Every production profile has commit proof of work `0`, so the proof-of-work
+term is one search per shard: one for each one-shard profile, `S` for the
+binary pinned one.
+
+| Profile | `b` | search failure at `W = 2^26` | at `W = 2^32` | smallest `W` for `≤ 2^−40` per search |
+|---|---|---|---|---|
+| `v6Binary` (pinned) | 20 | `2^−92.3` | `2^−5909` | `29 072 700` (`≈ 2^24.79`) |
+| `compact400KBFast` | 24 | `2^−5.77` | `2^−369.3` | `465 163 199` (`≈ 2^28.79`) |
+| `compact400KBBalanced` | 28 | `2^−0.36` | `2^−23.1` | `7 442 611 180` (`≈ 2^32.79`) |
+| `ultraCompact400KBZk` | 30 | `2^−0.09` | `2^−5.77` | `29 770 444 718` (`≈ 2^34.79`) |
+
+The smallest `W` is `⌈40 ln 2 · 2^b⌉`, which is `≈ 2^{b + 4.79}`. It is far
+below `p ≈ 2^64`, so the hypothesis `W ≤ p` costs nothing.
+
+The other terms are negligible at these sizes:
+
+* **Rejection.** `rejectProb 256 = ((2^32 − 1)/2^64)^256 < 2^−8191`. It is
+  charged `3(3 + 2S)` times by `idealPinned`/`idealUnpinned`, and
+  `3 · friSamples` times per shard by the opening prover's term, so it stays
+  below `2^−8150`.
+* **Collision.** `collisionBound Q = Q(Q + 1)/2^257`. Here
+  `Q = 6144 (3 + 2S) + powQueries`, and `powQueries` is about
+  `(friRounds + 1)·W` per shard. With `W = 2^32` and at most `2^4` rounds this
+  is `Q ≲ 2^37 S`, so the term is `≲ 2^−183 S²`.
+* **Ideal fraction.** `(pointBadCount + |items| + …)/p^3` with
+  `p^3 ≈ 2^191.99`. The counts grow polynomially in the trace heights and the
+  number of messages (`pointBadCount` is linear in the committed heights).
+  Below `2^60` in all, this term is `≤ 2^−131`.
+
+So at each profile the completeness error is the proof-of-work term to within
+a factor `1 + 2^−90`. At `W = 2^32` it is below `2^−40` for `v6Binary` and
+`compact400KBFast` only. `compact400KBBalanced` needs `W ≥ 2^32.79` and
+`ultraCompact400KBZk` needs `W ≥ 2^34.79`. A search over the whole
+field (`W = p`) gives `≤ 2^{−1.4427·2^{64−b}}`, which is
+`< 2^−10^9` at every profile here.
+
+**Every hypothesis.** "Guarded" means `#guard`ed with the theorem's own
+definition in `Proofs/CertiFriProofs/Audit128/CompleteFinalFixtures.lean` on
+the fixtures `pinned_three_shard` (binary pinned), `ep1_ultra_one_shard`
+(`ultraCompact400KBZk`) and `ep1_balanced` (one circuit, one shard). The
+witness checks are evaluated on a witness with the shape (activation bitmaps,
+log heights, claims, messages) of the fixture's proof, which is all they read.
+
+| Hypothesis | Status |
+|---|---|
+| `decodeKey vkBytes = some key`, `key.toPinnedSystem / toSystem = some sys` | verifier-enforced (the verifier's own first steps) |
+| `decide (sys.fri = P.fri)` | runnable. Guarded true at `v6Binary` (`pinned_three_shard`) and `ultraCompact400KBZk` (`ep1_ultra_one_shard`). **Unevaluated at `compact400KBBalanced` and `compact400KBFast`**: no fixture is at either preset (`ep1_balanced` has `logFinalPolyLen 0`, not `8`, and the guard records that the check fails on it) |
+| `P.zk = false`, `P.stage1Pinning`, `P.multiArity` | `rfl` at the production profiles; guarded |
+| `Admissible.fixedOk`, `rankOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` | runnable key checks; guarded on all three |
+| `maxLogDegree ≤ twoAdicity`, `quotientFitsOk` per active circuit | discharged from the decoded key (`Key.check`) |
+| `fixedTraceOk sys T` | runnable; guarded on all three |
+| `bw.shards.size != 0`, `allShardsOk`, `allPcsShapeOk(U)`, `shardCountOk`, `messagesWireOkB` | runnable witness checks; guarded |
+| `witnessPinnedPreambleChecks` / `witnessPreambleChecks` | runnable (the profile's preamble checks on the witness); guarded |
+| `statementAdmitted` / `statementOk` on `witnessClaims bw`, `bw.messages` | runnable; guarded |
+| `honestWireOk sys bw`, `claimsWireOkB (witnessClaims bw)` | runnable; guarded |
+| `ZerosHold` on every shard, `Balanced (honestBatchItems …)` | the definition of a satisfying witness |
+| `sys.preprocessedCommit` is the Merkle root of `fixedMatsF T` under `GM` | key generation (keygen-enforced) |
+| `1 ≤ W ≤ p` | parameter of the prover's search; `1 ≤ W` makes the search return `0` at difficulty zero (`grindList_zero`), as the canonical witnesses require |
+
+Axioms: `Audit128/CompleteFinal.lean` pins `[propext, Classical.choice,
+Quot.sound]` for each theorem above.
+
+### Upstream report: the transition selector's degree
+
+For filing with Plonky3 (and multi-stark).
+
+**Where.** Plonky3 at `3152b14a89067c83775a8076cc262ffc48a1fd7c`:
+
+* `air/src/symbolic/expression.rs`, `impl SymLeaf for BaseLeaf<F>`,
+  `fn degree_multiple`: `Self::IsTransition | Self::Constant(_) => 0`. The same
+  impl's `fn poly_degree` gives `Self::IsTransition => 1`, with the comment
+  "the transition selector only needs to vanish on the last row and so is
+  linear".
+* `air/src/symbolic/builder.rs`, `fn get_max_constraint_degree_extension`: when
+  `layout.num_periodic_columns == 0` it returns the largest `degree_multiple`
+  and skips `poly_degree`, with the comment "the linear transition selector
+  never changes the constraint degree, and every other leaf scales with
+  `trace_len - 1`". `uni-stark/src/symbolic.rs`,
+  `get_log_num_quotient_chunks` / `get_log_quotient_degree_extension`, then
+  size the quotient as `log2_ceil(max(D, 2) - 1)` chunks of the trace height.
+
+The comment is false for a constraint with more than one transition factor: on
+a trace of `n` rows such a constraint with degree multiple `D` and `t`
+transition factors has degree `D (n - 1) + t`, and the quotient by `X^n - 1`
+fits in `max(D, 2) - 1` chunks only if `t < D` (or there is slack in the power
+of two). multi-stark copies the rule (`src/graph.rs`, `Interner::degree_of`:
+`Node::IsTransition => 0`), and so does Ix's key decoder (`stark-key`,
+`recompute_degrees`).
+
+**Minimal counterexample.** One circuit, two main columns `x`, `y`, no lookups,
+the single constraint `IsTransition · IsTransition · x · y`. Its degree
+multiple is `2`, so it gets one quotient chunk; its polynomial degree is `2n`,
+so its quotient has degree `n`. The trace `x = [1, 0, 0, …]`,
+`y = [0, 1, 0, …]` satisfies it on every row (`x · y = 0`).
+
+**Observed.** multi-stark (this repository's `multi-stark`, the test
+`transition_squared_is_rejected_or_proves` in `src/system.rs`, run before the
+fix): `System::new` accepts the circuit, `prove_multiple_claims` produces a
+proof, and `verify_multiple_claims` rejects it at height 4. The check at the
+out-of-domain point can pass for at most `2n` values of `ζ`, so every honest
+proof of this true statement is rejected except with negligible probability.
+Soundness is not affected: the verifier only rejects more.
+
+**Fix.** Count the transition selector as degree one when sizing the quotient,
+or check, as this repository now does, that every constraint's polynomial
+degree (columns and the first-row and last-row selectors `n - 1`, the
+transition selector `1`) is below `(quotient_degree + 1) · n` for every
+supported `n` (`ConstraintGraph::quotient_fits` in multi-stark,
+`Graph.quotientFits` in `Key.check`). For Plonky3 the smallest change is to
+drop the shortcut in `get_max_constraint_degree_extension` and use
+`poly_degree` with `trace_len` the smallest supported trace height, or to
+count `IsTransition` as degree one in `degree_multiple`; the latter can raise
+the number of quotient chunks of existing AIRs.
+
+### Downstream: the `stark-key` decoder
+
+Ix's `stark-key` (`crates/stark-key/src/lib.rs`) must run the same check so that
+its decoder accepts exactly the keys `Key.check` accepts. With a multi-stark
+that has `ConstraintGraph::quotient_fits` and `graph::MAX_TRACE_LOG`, in
+`fn decode_circuit`, after the line that builds
+`let graph = ConstraintGraph { … };` and before `Ok(Circuit { … })`:
+
+```rust
+  // The quotient fits in its chunks on every trace height: the recorded degree
+  // counts the transition selector as zero, but on the trace domain it is
+  // `X − g⁻¹`, of degree one (`Graph.quotientFits` of CertiFRI's `Key.check`).
+  let quotient_degree = (max_constraint_degree.max(2) - 1).next_power_of_two();
+  if let Err(k) = graph.quotient_fits(
+    quotient_degree,
+    lookup_group_size,
+    multi_stark::graph::MAX_TRACE_LOG,
+  ) {
+    return Err(format!(
+      "a constraint does not fit in {quotient_degree} quotient chunks on a trace of 2^{k} rows"
+    ));
+  }
+```
+
+`quotient_fits` computes, for `k = 0, …, 32` and `n = 2^k`, a degree bound per
+node (constants and public values `0`, columns and the first-row and last-row
+selectors `n − 1`, the transition selector `1`, sums the larger operand,
+products the sum of the operands) and requires every zero below
+`(quotient_degree + 1)·n`, and for every lookup group of `max(group_size, 1)`
+lookups, with `m_j` the largest bound of the arguments of lookup `j` and `s`
+their sum, `s + n − 1` and every `mult_j + s − m_j` below the same bound. It
+reads no key bytes beyond those already decoded, and no current key changes:
+the IxVM, recursive-verifier and aggregation keys pass it.
+
+**Soundness is unaffected.** The soundness bounds take the degree of the
+polynomial the out-of-domain check is about from `zetaDegree`
+(`CertiFri/Stark/Admissible.lean`), which uses the true node degrees
+(`Admissible.sweepDeg`, transition selector of degree one) and the number of
+committed quotient chunks; `numericOk` and `pinningOk` use `zetaBound` and
+`constraintBound`, which do not read the recorded degree. A recorded degree
+that is too small only shrinks the quotient the prover can commit to.
+**The real keys.** `scripts/CompletenessKeyChecks.lean` on the key files of the
+downstream systems (IxVM, 247 circuits; the recursive verifier, 67; aggregation,
+74; and the three test keys): every check is true on every key, `Key.check`
+with the quotient-fit check included.
+
+
+**Without pinning, and with variable-arity folding.** The same statement holds
+for the unpinned batch verifier (`verifyBatchTensor`,
+`verifyBatchTensorMultiArity`) and `Profile.verifyBytes`
+(`verifyBytesOf_complete`, `verifyBytes_complete`, `verifyBytesOf_complete_except`
+in `P3/VerifyBytesComplete.lean`; `verifyBytesOf_complete_checked` for decoded
+keys), with ζ the only point and no `z₀` term in the bound. Both byte-level
+theorems cover profiles that fold with variable arity, e.g. the Endpoint-1
+parameters `compact400KBBalanced` (`verifyBytesOf_complete_compact400KBBalanced`,
+`verifyBytesPinnedOf_complete_compact400KBBalanced`). A hiding profile is
+rejected by both verifiers, so it has no completeness theorem.
+
+**Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
+challenge tuple of the honest run is bad with probability at most the bound.
+The ideal-challenge bound is proved; the transfer needs the honest prover as an
+oracle computation (its Merkle roots fix the transcript points), freshness of
+each transcript query, and the challenger's rejection sampling.
+
 ## Straight-line extraction
 
 `BatchStatementHolds` says that *some* tuple family witnesses the statement.

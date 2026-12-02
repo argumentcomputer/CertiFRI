@@ -1256,7 +1256,11 @@ fn key_layout_version_is_checked() {
     ];
     for dir in current {
         let bytes = std::fs::read(root.join(dir).join("system.bin")).unwrap();
-        assert!(key_header(&bytes).is_ok(), "{dir}: {:?}", key_header(&bytes));
+        assert!(
+            key_header(&bytes).is_ok(),
+            "{dir}: {:?}",
+            key_header(&bytes)
+        );
     }
     for name in [
         "grouped_prep",
@@ -1275,7 +1279,10 @@ fn key_layout_version_is_checked() {
         relabelled[..2].copy_from_slice(&KEY_VERSION.to_le_bytes());
         let current = std::fs::read(root.join(name).join("system.bin")).unwrap();
         assert_ne!(relabelled, current, "{name}");
-        assert_eq!(&current[..KEY_HEADER_LEN - 2], &relabelled[..KEY_HEADER_LEN - 2]);
+        assert_eq!(
+            &current[..KEY_HEADER_LEN - 2],
+            &relabelled[..KEY_HEADER_LEN - 2]
+        );
         assert_eq!(
             &current[KEY_HEADER_LEN..],
             &relabelled[KEY_HEADER_LEN - 2..],
@@ -1404,4 +1411,139 @@ fn noncanonical_encodings_are_rejected() {
         assert!(system.verify_batch(&decoded).is_err(), "{name} verified");
         write_or_compare(&dir.join(name), &bytes);
     }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Compact proofs (Ix's Endpoint 1 wire format)                           */
+/* ---------------------------------------------------------------------- */
+
+mod compact;
+
+/// The three Endpoint 1 presets of the Lean verifier (`FriParams.compact400KBBalanced`,
+/// `FriParams.ultraCompact400KBZk`, `compact400KBFast`): blowup `16`, folding by eight, a final
+/// polynomial of `256` coefficients, and `(queries, query grinding bits)` of `(58, 28)`,
+/// `(55, 30)` and `(62, 24)`.
+const fn ep1_preset(
+    num_queries: usize,
+    query_proof_of_work_bits: usize,
+) -> (CommitmentParameters, FriParameters) {
+    (
+        CommitmentParameters {
+            log_blowup: 4,
+            cap_height: 0,
+        },
+        FriParameters {
+            log_final_poly_len: 8,
+            max_log_arity: 3,
+            num_queries,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits,
+        },
+    )
+}
+
+/// One circuit with a fixed column `p` of `2^9` rows, `p_i = i + 3`: the main trace
+/// `(x, y, sel)` of [`one_circuit`] with `x = p`, and its pull of `(1, 0, x, y)`.
+fn one_fixed_circuit(config: Config) -> (System<Config>, ProverKey<Config>) {
+    let x = Expr::main(0);
+    let y = Expr::main(1);
+    let sel = Expr::main(2);
+    let one = Expr::constant(Val::ONE);
+    let column = (0..512u64).map(|i| v(i + 3)).collect();
+    System::new(
+        config,
+        vec![CircuitInputs {
+            main_width: 3,
+            preprocessed: Some(RowMajorMatrix::new(column, 1)),
+            constraints: vec![
+                x.clone() - Expr::preprocessed(0),
+                x.clone() * x.clone() - y.clone(),
+                sel.clone() * (sel.clone() - one.clone()),
+            ],
+            lookups: vec![Lookup::pull(
+                sel,
+                vec![one, Expr::constant(Val::ZERO), x, y],
+            )],
+            lookup_group_size: 1,
+            ..Default::default()
+        }],
+    )
+}
+
+/// For one system: the key, the claims, the compact encoding of a single proof
+/// (`System::prove`, the protocol Ix ships) and the compact encoding of the
+/// shard proof of a batch of one shard (`prove_one_shard`). Both decode back to
+/// the proofs they encode, re-encode to the same bytes, and verify.
+fn dump_compact(
+    dir: &str,
+    system: &System<Config>,
+    key: &ProverKey<Config>,
+    (cp, fp): (CommitmentParameters, FriParameters),
+    trace: &RowMajorMatrix<Val>,
+) {
+    let claims = one_circuit_claims();
+    let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+    let witness = || SystemWitness::from_stage_1(vec![trace.clone()], system);
+
+    let single = system.prove(key, &claims[0], witness());
+    system.verify(&claims[0], &single).unwrap();
+    let single_bytes = compact::encode_v6(system, &single).unwrap();
+    let decoded = compact::decode_v6(system, &single_bytes).unwrap();
+    assert_eq!(compact::encode_v6(system, &decoded).unwrap(), single_bytes);
+    system.verify(&claims[0], &decoded).unwrap();
+
+    let batch = system
+        .prove_one_shard(key, &claim_refs, system.prove_stage_1(witness()))
+        .unwrap();
+    system.verify_one_shard(&claim_refs, &batch).unwrap();
+    let shard_bytes = compact::encode_v6(system, &batch.proofs[0]).unwrap();
+    let decoded_shard = compact::decode_v6(system, &shard_bytes).unwrap();
+    assert_eq!(compact::encode_v6(system, &decoded_shard).unwrap(), shard_bytes);
+    let mut rebuilt = batch.clone();
+    rebuilt.proofs[0] = decoded_shard;
+    system.verify_one_shard(&claim_refs, &rebuilt).unwrap();
+
+    // The two transcripts differ: neither proof verifies under the other protocol.
+    assert!(system.verify(&claims[0], &batch.proofs[0]).is_err());
+    let mut swapped = batch.clone();
+    swapped.proofs[0] = single;
+    assert!(system.verify_one_shard(&claim_refs, &swapped).is_err());
+
+    let root = fixture_root().join(dir);
+    write_or_compare(&root.join("system.bin"), &key_bytes(system, cp, fp));
+    write_or_compare(&root.join("claims.bin"), &claims_bytes(&claims));
+    write_or_compare(&root.join("single.bin"), &single_bytes);
+    write_or_compare(&root.join("one_shard.bin"), &shard_bytes);
+}
+
+fn compact_fixtures() {
+    for (name, preset) in [
+        ("balanced", ep1_preset(58, 28)),
+        ("ultra", ep1_preset(55, 30)),
+        ("fast", ep1_preset(62, 24)),
+    ] {
+        let (system, key) = one_circuit(config(preset, false));
+        assert_eq!(system.config.max_log_degree(), 27);
+        dump_compact(
+            &format!("compact_{name}"),
+            &system,
+            &key,
+            preset,
+            &one_circuit_trace_512(),
+        );
+        let (system, key) = one_fixed_circuit(config(preset, false));
+        dump_compact(
+            &format!("compact_{name}_fixed"),
+            &system,
+            &key,
+            preset,
+            &one_circuit_trace_512(),
+        );
+    }
+}
+
+#[test]
+#[ignore = "grinds 24 to 30 bits of proof of work; run with --release -- --ignored"]
+fn v6_compact_fixtures() {
+    compact_fixtures();
 }

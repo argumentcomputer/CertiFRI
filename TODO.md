@@ -121,9 +121,20 @@ The rest of this section can be proved.
   `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
   `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
   statement with variable arity"), non-hiding only: `verifyBytesPinned`
-  rejects hiding profiles. Missing: `TranscriptSimulation` and
-  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
-  walks; the simulator, coupling and faithful computation are generic.
+  rejects hiding profiles. Without stage-1 pinning, variable arity: the
+  grammar `unpinnedGrammarWith multiTail`, walk and simulators
+  (`P3/UnpinnedWalkMulti.lean`, `P3/ByteLinkUnpinnedFixedMulti.lean`); one
+  shard, generated key, constraints + fixed columns + integer balance at
+  `compact400KBBalanced`, `ultraCompact400KBZk` (non-hiding) and
+  `compact400KBFast` (`verifyBytes_oneShard_soundness_ep1*_keyed`,
+  `P3/VerifyBytesUnpinnedMultiKeyed.lean`, `P3/UnpinnedMultiFast.lean`); any
+  number of shards, constraints only (`verifyBytes_soundness_ep1*_sq`,
+  `P3/VerifyBytesUnpinnedMultiSound.lean`); design document, "The unpinned
+  byte-level statements with variable arity". `TranscriptSimulation` and
+  `TranscriptSimulationMultiArity` as stated (shard bound only, no size
+  bounds) are not proved and not needed: the first message is not
+  determined by its bytes without the size bounds `Profile.verifyBytes`
+  checks.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's

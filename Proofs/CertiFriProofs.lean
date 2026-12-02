@@ -244,3 +244,13 @@ import CertiFriProofs.P3.ByteLinkPinnedFixedMulti
 import CertiFriProofs.P3.GoldilocksExt3PinnedFixedMulti
 import CertiFriProofs.P3.VerifyBytesPinnedMultiKeyed
 import CertiFriProofs.Audit128.Ep1Bytes
+import CertiFriProofs.P3.UnpinnedWalkMulti
+import CertiFriProofs.Exec.Stark.OneShardFamilyMulti
+import CertiFriProofs.Exec.Stark.OneShardFixedMulti
+import CertiFriProofs.P3.GoldilocksExt3OneShardFixedMulti
+import CertiFriProofs.P3.ByteLinkUnpinnedFixedMulti
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiKeyed
+import CertiFriProofs.P3.UnpinnedMultiFast
+import CertiFriProofs.Exec.Stark.SoundnessTensorMultiSq
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiSound
+import CertiFriProofs.Audit128.UnpinnedMultiBytes

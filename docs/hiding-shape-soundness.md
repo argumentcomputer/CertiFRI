@@ -147,7 +147,19 @@ matrices do not change the height of the tree
    theorems need a higher floor than the verifier enforces:
    `2 · Q · 2^a + 2 ≤ N` (`log N ≥ 10` for `ultraCompact400KBZk`), or
    `Q · 2^a + 2 ≤ N` for query sets closed under the trace generator
-   (`_logN9`).
+   (`_logN9`). The verifier's floor is the right one and the HVZK model
+   over-counts: a query opens one row of each input matrix at the query's
+   reduced index (`fri_batching.rs`, `opened_values.len() == indices.len()`);
+   the `2^a` folding coset belongs to the commit-phase codeword, the batched
+   combination of all matrices including the randomizer `R`, not to input
+   rows. A blinded column `T₀ + Z_H · b` (`deg b < N`) is therefore
+   constrained by at most `2 Q` base-field values (`T(x)` at each query and,
+   through the opened quotient row `Q(x) = C(T(x), T(g x), …)/Z_H(x)`,
+   `T(g x)`) and `2 D` base-field equations at `ζ`, `g ζ`: `2 Q + 2 D ≤ N`
+   suffices (`log N ≥ 7` at `Q = 55`, `D = 3`), and `Q · 2^{max(a,1)} + 2 D`
+   is at least that for every `a`. The HVZK model should take one input
+   opening per query (`numOpenings = Q`); the masking of the FRI siblings and
+   the final polynomial by `R` is a separate counting condition on `R`.
 2. The HVZK model (`Exec/Zk/V6ZkHvzk.lean`) has one FRI randomizer polynomial
    of degree `2^{Σ arities} · finalPolyLen + 1` with a single `randomizerOod`
    value. Rust commits `W_R ≥ 4` base-field columns of degree below
@@ -158,3 +170,21 @@ matrices do not change the height of the tree
 4. Rust rejects `ζ` in the domain of an inactive fixed trace and checks
    `q ≤ 2^logBlowup`; the non-hiding Lean `zetaOk` and `shapeOk` do not.
    `zetaOkZk` and `shapeOkZk` do.
+5. A line-by-line audit of `VerifierZk.lean` against `verifier.rs`,
+   `batch.rs`, `spill_zk.rs`, `zk.rs` and `fri_batching.rs` found the shape,
+   the opening claims (log-height `k + 1`, coset shift `1`, successor
+   `g_k ζ` on the trace domain, mask on the smallest and randomizer on the
+   largest doubled domain, inactive fixed traces at
+   `log₂ preprocessedHeight + 1`), the check at `ζ` (signs and indices of
+   the masks, first-row injection normalised by `(2^k)⁻¹`), the transcript
+   (nothing hiding-specific is absorbed; salts are not observed) and the
+   salted leaves identical. Three differences remain, none of which lets
+   Lean accept what Rust rejects in a way that matters:
+   - Rust's hiding `max_log_degree` is `32 − 1 − lb`; the key builder sets
+     `twoAdicity − lb`. A proof at `k = 32 − lb` is rejected by Lean later
+     (`tensorCapOk`, the FRI height bound), so acceptance agrees.
+   - Rust rejects `preprocessed_opened = Some([])` for a system without
+     fixed traces; a decoder reading it as `#[]` accepts a second encoding
+     of the same proof (malleability, not soundness).
+   - Rust accepts any per-round arity schedule with the right sum; Lean
+     requires the canonical one (completeness only).

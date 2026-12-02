@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.CompleteFinalProfiles
 import CertiFriProofs.P3.WireRoundTrip
+import CertiFriProofs.P3.PowFailBound
 
 /-!
 # A non-degenerate witness meeting every hypothesis of the final completeness theorem
@@ -46,11 +47,15 @@ evaluated by kernel reduction, including the BLAKE3 digest of the circuit in `Ke
 * `hypotheses`: every hypothesis of `verifyBytesPinned_complete_final` at `keyOf (rootOf GM)`,
   `sysOf (rootOf GM)`, the table, the witness and `W = 1`, for every `GM`.
 * `complete`: the conclusion of `verifyBytesPinned_complete_final` on this witness, for every
-  `GM`.
+  `GM`, with one candidate per search (`W = 1`); `complete_of`: the same for every `1 ≤ W ≤ p`.
+* `complete_budget`: with `W = 2 ^ 30` candidates per search, the honest run fails with
+  probability at most `2 ^ -128`, for every `GM`. The terms of the bound are evaluated on the
+  instance: the proof-of-work term is at most `2 ^ -1024` (`powFail_two_pow_le`), the ideal term
+  at most `1000 / 2 ^ 189`, the rejection terms at most `3015 / 2 ^ 200`, the collision term at
+  most `2 ^ 80 / 2 ^ 256`.
 
-The instance shows that the hypotheses can hold together, not a useful success probability: with
-`W = 1` candidate for each proof-of-work witness at `queryPowBits = 20`, the bound on the
-probability of failure the theorem gives is close to `1`. Its profile is `v6PinnedProfile`.
+With `W = 1` the bound on the probability of failure is close to `1`: one candidate passes a
+search at `queryPowBits = 20` with probability `2 ^ -20`. The profile is `v6PinnedProfile`.
 -/
 
 namespace CertiFri.Audit128.CompleteWitness
@@ -59,7 +64,7 @@ open CertiFri CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec Cer
   CertiFri.P3 CertiFri.P3.Wire CertiFri.P3.ByteOracle CertiFri.P3.Complete CertiFri.P3.HonestWire
   CertiFri.P3.HonestChecks CertiFri.P3.HonestRunPow CertiFri.P3.HonestRunBound
   CertiFri.P3.CompleteFinal CertiFri.P3.GoldilocksExt3 CertiFri.Oracle CertiFri.Oracle.OracleComp
-  Encoding HonestRunOracle OracleSplit HonestRunC PowSearch PowProgram
+  Encoding HonestRunOracle OracleSplit HonestRunC PowSearch PowProgram HonestRunIdeal
 
 /-! ## The system and the witness -/
 
@@ -337,5 +342,186 @@ theorem complete (GM : DomainSep.KeyedInput → Digest) :
     hcount, hmw, hpre, hadm, hwire, hcw, hzeros, hbal, hW1, hW, hcommit⟩ := hypotheses GM
   exact verifyBytesPinned_complete_final P hk hs hfri hzk hpin hfixed hrank hplainL hplainZ hwidth
     table hT bw hS hw hpcs hcount hmw hpre hadm hwire hcw hzeros hbal 1 hW1 hW GM hcommit
+
+/-! ## Any number of candidates
+
+No hypothesis but `1 ≤ W ≤ p` reads the number `W` of candidates of the witness search, so the
+instance meets the hypotheses for every such `W`. -/
+
+/-- **The final completeness theorem on the witness, with `W` candidates per search**, for every
+`1 ≤ W ≤ p` and every Merkle oracle `GM`. -/
+theorem complete_of (W : ℕ) (hW1 : 1 ≤ W) (hW : W ≤ Goldilocks.order)
+    (GM : DomainSep.KeyedInput → Digest) :
+    let d := rootOf GM
+    (honestRunPowC (sysOf d) table (keyOf d) bw P (candsOf W) GM).QueryBound
+        (runQueries bw.shards.size + powQueries (sysOf d) bw W P.multiArity) ∧
+      prob (fun b _ => b = false) (honestRunPowC (sysOf d) table (keyOf d) bw P (candsOf W) GM)
+          [] ≤
+        idealPinned (sysOf d) table bw + powCost (sysOf d) bw W P.multiArity +
+          collisionBound (runQueries bw.shards.size + powQueries (sysOf d) bw W P.multiArity) ∧
+      ∀ GT : DomainSep.KeyedInput → Digest,
+        (honestRunPowC (sysOf d) table (keyOf d) bw P (candsOf W) GM).run GT = true →
+        P.verifyBytesPinnedOf (mix GM GT) (encodeKey (keyOf d))
+          (encodeClaims (witnessClaims bw)) (encodeMessages bw.messages)
+          (encodeBatchPinned (honestBytesBatch P (mix GM GT) (keyOf d) (sysOf d) table bw
+            (fun s b => grindList (challengerOf .v6Batch (mix GM GT)) (candsOf W) 0 s b))) =
+            true := by
+  intro d
+  obtain ⟨hk, hs, hfri, hzk, hpin, hfixed, hrank, hplainL, hplainZ, hwidth, hT, hS, hw, hpcs,
+    hcount, hmw, hpre, hadm, hwire, hcw, hzeros, hbal, -, -, hcommit⟩ := hypotheses GM
+  exact verifyBytesPinned_complete_final P hk hs hfri hzk hpin hfixed hrank hplainL hplainZ hwidth
+    table hT bw hS hw hpcs hcount hmw hpre hadm hwire hcw hzeros hbal W hW1 hW GM hcommit
+
+/-! ## A search over `2 ^ 30` candidates
+
+At `queryPowBits = 20` a search over `2 ^ 30 = 2 ^ (20 + 10)` candidates fails with probability at
+most `2 ^ -1024` (`powFail_two_pow_le`). The other terms of the bound are evaluated on the
+instance: the counts of bad challenges and the numbers of samples and of transcript queries are
+computed by kernel reduction, and the rejection and collision terms bounded in closed form. -/
+
+/-- The number of candidates of the witness search. -/
+abbrev budget : ℕ := 2 ^ 30
+
+/-- `collisionBound Q ≤ Q ^ 2 / 2 ^ 256`. -/
+theorem collisionBound_le_sq (Q : ℕ) : collisionBound Q ≤ (Q : ℝ) ^ 2 / 2 ^ 256 := by
+  unfold collisionBound
+  calc ∑ i ∈ Finset.range Q, ((i : ℝ) + 1) / 2 ^ 256
+      ≤ ∑ _i ∈ Finset.range Q, (Q : ℝ) / 2 ^ 256 := by
+        refine Finset.sum_le_sum fun i hi => ?_
+        have : (i : ℝ) + 1 ≤ Q := by
+          have := Finset.mem_range.mp hi
+          exact_mod_cast this
+        gcongr
+    _ = (Q : ℝ) ^ 2 / 2 ^ 256 := by
+        rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul]
+        ring
+
+/-- `1 / 2 ^ b ≤ 1 / 2 ^ a` for `a ≤ b`. -/
+theorem inv_two_pow_le {a b : ℕ} (h : a ≤ b) : (1 : ℝ) / 2 ^ b ≤ 1 / 2 ^ a :=
+  one_div_le_one_div_of_le (by positivity) (pow_le_pow_right₀ (by norm_num) h)
+
+theorem rejE_le : rejE ≤ 1 / 2 ^ 200 := by
+  have h := ChallengerUniform.rejectProb_rejectionFuel_lt
+  rw [div_pow, one_pow, ← pow_mul] at h
+  exact h.le.trans (inv_two_pow_le (by norm_num))
+
+theorem bw_size : bw.shards.size = 1 := rfl
+
+/-- The count of bad challenges of the instance's ideal bound, over a commitment `d`. -/
+def idealCount (d : Digest) : ℕ :=
+  pointBadCount (sysOf d).fri.logBlowup (batchKs (sysOf d) bw 3) + 4 +
+    pointBadCount (sysOf d).fri.logBlowup (shardKs (sysOf d) shard 3)
+
+theorem idealCount_eq (d : Digest) : idealCount d = idealCount default := rfl
+
+theorem idealCount_le : idealCount default ≤ 1000 := by decide +kernel
+
+theorem idealPinned_le (d : Digest) :
+    idealPinned (sysOf d) table bw ≤ 1000 / 2 ^ 189 + 15 * rejE := by
+  have hitems : ((honestBatchItems starkModel (sysOf d) table bw).map Prod.snd).length = 4 := by
+    rw [honestBatchItems_eq]; rfl
+  have hn : (pointBadCount (sysOf d).fri.logBlowup (batchKs (sysOf d) bw starkModel.extData.d)
+      + ((honestBatchItems starkModel (sysOf d) table bw).map Prod.snd).length
+      + ∑ h : Fin bw.shards.size,
+          pointBadCount (sysOf d).fri.logBlowup (shardKs (sysOf d) (bw.shardAt h)
+            starkModel.extData.d) : ℕ) = idealCount d := by
+    rw [hitems, Fin.sum_univ_eq_sum_range (fun i => pointBadCount (sysOf d).fri.logBlowup
+      (shardKs (sysOf d) (bw.shardAt i) starkModel.extData.d)) bw.shards.size, bw_size,
+      Finset.sum_range_one]
+    rfl
+  unfold idealPinned rejectionTerm
+  rw [hn, idealCount_eq, Fp3Model.card_fp3Model, bw_size]
+  have hc : (idealCount default : ℝ) ≤ 1000 := by exact_mod_cast idealCount_le
+  have hp : (2 : ℝ) ^ 189 ≤ ((Goldilocks.order ^ 3 : ℕ) : ℝ) := by
+    have : 2 ^ 189 ≤ Goldilocks.order ^ 3 := by decide
+    exact_mod_cast this
+  have h1 : (idealCount default : ℝ) / ((Goldilocks.order ^ 3 : ℕ) : ℝ) ≤ 1000 / 2 ^ 189 :=
+    div_le_div₀ (by norm_num) hc (by positivity) hp
+  have h2 : 3 * (3 + 2 * ((1 : ℕ) : ℝ)) * ChallengerUniform.rejectProb
+      ChallengerState.rejectionFuel = 15 * rejE := by
+    rw [rejE]; push_cast; ring
+  rw [h2]
+  linarith
+
+/-- The number of extension samples of the opening prover on the instance's shard. -/
+def samples (d : Digest) : ℕ :=
+  friSamples false FriParams.v6Binary (starkShapePinned (sysOf d) 3 shard.active shard.logDegrees)
+
+theorem samples_eq (d : Digest) : samples d = samples default := rfl
+
+theorem samples_le : samples default ≤ 1000 := by decide +kernel
+
+theorem powCost_le (d : Digest) :
+    powCost (sysOf d) bw budget P.multiArity ≤ 3000 * rejE + 1 / 2 ^ 200 := by
+  have hc : powCost (sysOf d) bw budget P.multiArity =
+      friCost budget false FriParams.v6Binary
+        (starkShapePinned (sysOf d) 3 shard.active shard.logDegrees) := by
+    unfold powCost
+    exact Fin.sum_univ_one _
+  rw [hc, friCost_of_commitPowBits _ rfl]
+  have hs : (friSamples false FriParams.v6Binary
+      (starkShapePinned (sysOf d) 3 shard.active shard.logDegrees) : ℝ) ≤ 1000 := by
+    have := samples_le
+    rw [← samples_eq d] at this
+    exact_mod_cast this
+  have hpow : powFail budget FriParams.v6Binary.queryPowBits ≤ 1 / 2 ^ 200 :=
+    (powFail_two_pow_le 20 10 (by norm_num)).trans (inv_two_pow_le (by norm_num))
+  have hr := rejE_nonneg
+  have h3 : (friSamples false FriParams.v6Binary
+      (starkShapePinned (sysOf d) 3 shard.active shard.logDegrees) : ℝ) * (3 * rejE) ≤
+      1000 * (3 * rejE) :=
+    mul_le_mul_of_nonneg_right hs (by positivity)
+  linarith
+
+/-- The number of transcript queries of the honest run with `2 ^ 30` candidates, over a
+commitment `d`. -/
+def queries (d : Digest) : ℕ := runQueries 1 + powQueries (sysOf d) bw budget false
+
+theorem queries_eq (d : Digest) : queries d = queries default := rfl
+
+theorem queries_le : queries default ≤ 2 ^ 40 := by decide +kernel
+
+theorem collision_le (d : Digest) :
+    collisionBound (runQueries bw.shards.size + powQueries (sysOf d) bw budget P.multiArity) ≤
+      2 ^ 80 / 2 ^ 256 := by
+  have hq : runQueries bw.shards.size + powQueries (sysOf d) bw budget P.multiArity =
+      queries d := rfl
+  rw [hq]
+  refine (collisionBound_le_sq _).trans ?_
+  have h : (queries d : ℝ) ≤ 2 ^ 40 := by
+    have := queries_le
+    rw [← queries_eq d] at this
+    exact_mod_cast this
+  have h0 : (0 : ℝ) ≤ queries d := Nat.cast_nonneg _
+  have : (queries d : ℝ) ^ 2 ≤ 2 ^ 80 := by
+    have := pow_le_pow_left₀ h0 h 2
+    rwa [← pow_mul] at this
+  exact div_le_div_of_nonneg_right this (by norm_num)
+
+/-- **The completeness error of the instance with `2 ^ 30` candidates is below `2 ^ -128`**: for
+every Merkle oracle `GM`, the honest run with the key generated under `GM` fails with probability
+at most `2 ^ -128` over the lazily sampled transcript oracle, and on every transcript oracle on
+which it succeeds the pinned byte-level verifier accepts the honest proof. -/
+theorem complete_budget (GM : DomainSep.KeyedInput → Digest) :
+    let d := rootOf GM
+    prob (fun b _ => b = false)
+        (honestRunPowC (sysOf d) table (keyOf d) bw P (candsOf budget) GM) [] ≤ 1 / 2 ^ 128 ∧
+      ∀ GT : DomainSep.KeyedInput → Digest,
+        (honestRunPowC (sysOf d) table (keyOf d) bw P (candsOf budget) GM).run GT = true →
+        P.verifyBytesPinnedOf (mix GM GT) (encodeKey (keyOf d))
+          (encodeClaims (witnessClaims bw)) (encodeMessages bw.messages)
+          (encodeBatchPinned (honestBytesBatch P (mix GM GT) (keyOf d) (sysOf d) table bw
+            (fun s b => grindList (challengerOf .v6Batch (mix GM GT)) (candsOf budget) 0 s b))) =
+            true := by
+  intro d
+  obtain ⟨-, hprob, hacc⟩ := complete_of budget (by norm_num) (by decide) GM
+  refine ⟨hprob.trans ?_, hacc⟩
+  have h1 := idealPinned_le d
+  have h2 := powCost_le d
+  have h3 := collision_le d
+  have hr := rejE_le
+  have hnum : (1000 : ℝ) / 2 ^ 189 + 3015 * (1 / 2 ^ 200) + 1 / 2 ^ 200 + 2 ^ 80 / 2 ^ 256 ≤
+      1 / 2 ^ 128 := by norm_num
+  linarith
 
 end CertiFri.Audit128.CompleteWitness

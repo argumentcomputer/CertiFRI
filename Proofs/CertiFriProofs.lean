@@ -372,6 +372,9 @@ import CertiFriProofs.P3.CompleteEndPow
 import CertiFriProofs.P3.CompleteFinal
 import CertiFriProofs.P3.CompleteFinalProfiles
 import CertiFriProofs.P3.CompleteFinalFast
+import CertiFriProofs.P3.CompleteFinalOneShard
+import CertiFriProofs.P3.PowFailBound
+import CertiFriProofs.P3.CompactRoundTrip
 import CertiFriProofs.Audit128.CompleteFinal
 import CertiFriProofs.Audit128.CompletenessSignatures
 import CertiFriProofs.P3.VerifyBytesCompletePow

@@ -152,6 +152,7 @@ where
         + GrindingChallenger<Witness = Val>,
 {
     if retained_tree.is_none()
+        && retain_1x.is_none_or(|flags| flags.iter().all(|&keep| keep))
         && evaluations
             .iter()
             .all(|(_, m)| matches!(m, TraceSource::Host(_)))
@@ -205,6 +206,24 @@ where
         .map(|(_, m)| m.height().saturating_mul(m.width()))
         .sum::<usize>()
         .saturating_mul(size_of::<Val>());
+    let retained_source_bytes = evaluations
+        .iter()
+        .zip(&retain_flags)
+        .filter(|(_, keep)| **keep)
+        .map(|((_, m), _)| m.height().saturating_mul(m.width()))
+        .sum::<usize>()
+        .saturating_mul(size_of::<Val>());
+    let max_unretained_source_bytes = evaluations
+        .iter()
+        .zip(&retain_flags)
+        .filter(|(_, keep)| !**keep)
+        .map(|((_, m), _)| m.height().saturating_mul(m.width()))
+        .max()
+        .unwrap_or(0)
+        .saturating_mul(size_of::<Val>());
+    let peak_source_bytes = retained_source_bytes
+        .saturating_add(max_unretained_source_bytes)
+        .min(source_bytes);
     let lde_bytes = source_bytes
         .checked_shl(blowup.try_into().expect("LDE blowup exceeds u32"))
         .unwrap_or(usize::MAX);
@@ -228,9 +247,11 @@ where
         .map(|(_, source)| state_restore_bytes(source))
         .max()
         .unwrap_or(0);
-    // Every trace and LDE stays resident through the tree build, as on the
-    // all-host path when its batch fits beside the minimum free headroom.
-    let resident_footprint = source_bytes
+    // Every retained trace and LDE stays resident through the tree build, as
+    // on the all-host path when its batch fits beside the minimum free
+    // headroom. Unretained traces (`!retain_1x`, e.g. header-only Round 1 or
+    // zero-lookup circuits) drop per shape group right after LDE construction.
+    let resident_footprint = peak_source_bytes
         .saturating_add(lde_bytes)
         .saturating_add(max_workspace)
         .saturating_add(restore)
@@ -243,13 +264,13 @@ where
         retained,
     } = if keep_traces {
         let batch_temp_budget = initial_free
-            .saturating_sub(source_bytes)
+            .saturating_sub(peak_source_bytes)
             .saturating_sub(lde_bytes)
             .saturating_sub(restore)
             .saturating_sub(merkle_bytes)
             .saturating_sub(reserve);
         let wave_size = initial_free
-            .saturating_sub(source_bytes)
+            .saturating_sub(peak_source_bytes)
             .saturating_sub(lde_bytes)
             .saturating_sub(restore)
             .saturating_sub(reserve)

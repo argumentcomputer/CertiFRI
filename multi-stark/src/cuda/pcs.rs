@@ -1795,9 +1795,10 @@ where
         // not enough: lookup construction temporarily needs buffers
         // proportional to the original trace.  Proactively spill large traces
         // only when this commitment is a large fraction of VRAM and remaining
-        // free headroom is genuinely tight (< 1/3 of VRAM), so larger cards do
-        // not discard 1× device traces while tens of GiB remain free (forcing
-        // `lookup_graph_lde_impl` to stream traces back over PCIe).
+        // free headroom is genuinely tight (< 1/3 of VRAM). The old
+        // `total_bytes / 12` (8.55 GB on 96 GiB) threshold tripped at >=1.57B
+        // cells with 52–64 GB still free, forcing `lookup_graph_lde_impl` to
+        // stream 1× traces over PCIe (a 6.1× lookup regression).
         let proactive_spill = source_bytes >= total_bytes / 4 && free_bytes < total_bytes / 3;
         let large_matrix = total_bytes / 120;
         let mut projected_free = free_bytes;

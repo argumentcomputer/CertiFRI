@@ -620,21 +620,31 @@ where
 
     /// Commits stage-1 traces in Round 1 when the resulting [`Stage1`] will
     /// only be used for its header (and optional compact Merkle tree
-    /// extraction) before being dropped, so 1× device traces need not be
-    /// retained for stage 2.
+    /// extraction via [`Self::extract_stage_1_tree`]) before being dropped, so
+    /// 1× device traces need not be retained for stage 2.
     #[tracing::instrument(level = "info", skip_all, name = "stark/stage1_commit_header_only")]
-    pub(crate) fn prove_stage_1_header_only(
+    pub fn prove_stage_1_header_only(
         &self,
         witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
     ) -> Stage1<SC> {
         self.prove_stage_1_inner(witness.into(), true, None)
     }
 
+    /// Extracts a compact backend-owned representation of `stage_1`'s Merkle
+    /// tree (e.g. a truncated upper-layer tree in host RAM) to pass to
+    /// [`Self::prove_stage_1_with_retained_tree`] in Round 2 of a multi-shard
+    /// batch, avoiding redundant full Merkle hashing when regenerating shards.
+    #[must_use]
+    pub fn extract_stage_1_tree(&self, stage_1: &Stage1<SC>) -> Option<RetainedStage1Tree> {
+        self.config
+            .extract_stage_1_tree(&stage_1.stage_1_trace_data)
+    }
+
     /// Recommits stage-1 traces in Round 2 while attempting to reuse a compact
     /// Merkle tree extracted in Round 1, falling back transparently to full
     /// Merkle hashing whenever shapes or values disagree.
     #[tracing::instrument(level = "info", skip_all, name = "stark/stage1_commit_reused_tree")]
-    pub(crate) fn prove_stage_1_with_retained_tree(
+    pub fn prove_stage_1_with_retained_tree(
         &self,
         witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
         retained_tree: Option<RetainedStage1Tree>,

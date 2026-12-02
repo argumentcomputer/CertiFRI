@@ -1328,9 +1328,7 @@ where
                     barrier.retained_trees.push(None);
                 }
                 Retention::Regenerate => {
-                    let tree = self
-                        .config
-                        .extract_stage_1_tree(&stage_1.stage_1_trace_data);
+                    let tree = self.extract_stage_1_tree(&stage_1);
                     barrier.retained.push(None);
                     barrier.retained_trees.push(tree);
                 }

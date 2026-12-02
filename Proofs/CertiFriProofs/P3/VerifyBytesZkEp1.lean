@@ -55,6 +55,14 @@ open CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Exec CertiFri.Exec.Star
 open Encoding ByteOracle ByteLink ByteLinkHybrid CertiFri.P3.Wire GoldilocksExt3
 open TranscriptSim TranscriptSimZk ByteFaithful CertiFri.Stark.Model CertiFri.P3.Exec
 
+/-- The ideal bounds at `ultraCompact400KBZk` are nonnegative. Stated for variables, so that
+the bound passed to `verifyBytesZk_soundness_of_ideal` is not unfolded at the counts of a
+system. -/
+theorem idealBound128_nonneg (SQ a b : ℕ) :
+    (0 : ℝ) ≤ ((b + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+      3 * ((a + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 := by
+  positivity
+
 /-- **Random-oracle constraint soundness of `Profile.verifyBytesZk` at `ultraCompact400KBZk`,
 for any number of shards.** -/
 theorem verifyBytesZk_soundness_v6zk {P : Profile} {vkBytes : ByteArray} {key : ZkKey}
@@ -90,7 +98,7 @@ theorem verifyBytesZk_soundness_v6zk {P : Profile} {vkBytes : ByteArray} {key : 
     (fun l f a => BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams
       (37 / 128) l f a)
     (fun Q _ => ((Q + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun _ _ => by positivity)
+      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun a _ => idealBound128_nonneg SQ a a)
     (fun hf {A} {adv} {Q} {_} hadv _ attempt => by
       have hfri : sys.fri = FriParams.ultraCompact400KBZk := hf.trans hfriP
       have hslots : 56 ≤ sys.fri.numQueries + 1 := by rw [hfri]; decide
@@ -143,7 +151,7 @@ theorem verifyBytesZk_soundness_v6zk_oneShard {P : Profile} {vkBytes : ByteArray
     (fun l f a => BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
       key.hidingParams (37 / 128) l f a)
     (fun Q _ => ((Q + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun _ _ => by positivity)
+      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun a _ => idealBound128_nonneg SQ a a)
     (fun hf {A} {adv} {Q} {_} hadv _ attempt => by
       have hfri : sys.fri = FriParams.ultraCompact400KBZk := hf.trans hfriP
       have hslots : 56 ≤ sys.fri.numQueries + 1 := by rw [hfri]; decide

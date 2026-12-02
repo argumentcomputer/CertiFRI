@@ -82,12 +82,12 @@ theorem placeRowMulti_two {EF : Type} [FieldOps EF] (folded : EF) (sibs : Array 
   rcases Nat.mod_two_eq_zero_or_one index with h | h
   · have hp : placeRow folded (sibs.getD 0 0) index = (folded, sibs.getD 0 0) := by
       unfold placeRow
-      rw [if_pos h]
+      rw [ite_eq_left h]
     rw [hp, h]
     refine array_two_ext ?_ ?_ ?_ <;> simp [placeRowMulti]
   · have hp : placeRow folded (sibs.getD 0 0) index = (sibs.getD 0 0, folded) := by
       unfold placeRow
-      rw [if_neg (show ¬ index % 2 = 0 by omega)]
+      rw [ite_eq_right (show ¬ index % 2 = 0 by omega)]
     rw [hp, h]
     refine array_two_ext ?_ ?_ ?_ <;> simp [placeRowMulti]
 
@@ -110,7 +110,7 @@ theorem foldChainMulti_replicate_one {F EF : Type} [FieldOps F] [FieldOps EF] [T
             fun p => #[p.1, p.2])
   | 0, _ => rfl
   | i + 1, hi => by
-    have ih := foldChainMulti_replicate_one n R ros sibs betas index i (by omega)
+    have ih := foldChainMulti_replicate_one (F := F) n R ros sibs betas index i (by omega)
     have ih1 : (foldChainMulti (F := F) n (List.replicate R 1) ros sibs betas index i).1 =
         (foldChain (F := F) n ros (fun j => (sibs j).getD 0 0) betas index i).1 :=
       congrArg Prod.fst ih
@@ -176,7 +176,7 @@ theorem checkQueryTensorMulti_replicate_one {F EF D : Type} [FieldOps F] [FieldO
   dsimp only
   rw [reducedOpeningsTensorMulti_replicate_one, hlen, sum_replicate_one,
     foldChainMulti_replicate_one _ _ _ _ _ _ _ (Nat.le_refl _)]
-  simp only [sibling_eq_siblingsMulti] <;> rfl
+  simp only [sibling_eq_siblingsMulti]
 
 /-- After `rounds` rounds a binary query holds `rounds` rows. -/
 theorem length_checkQueryTensor_rows {F EF D : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F]
@@ -228,7 +228,7 @@ theorem lt_length_getD_rows {EF : Type} {q R : ℕ} (f : Fin q → QueryResult E
     (hf : ∀ t, (f t).rows.length = R) :
     ∀ t, t < q → ∀ i, i < R → i < (((Array.ofFn f).map (·.rows)).getD t []).length := by
   intro t ht i hi
-  rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, Array.getElem?_ofFn, dif_pos ht]
+  rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, Array.getElem?_ofFn, dite_eq_left ht]
   simpa [hf] using hi
 
 /-! ## The commitments of the folding rounds -/
@@ -242,7 +242,8 @@ theorem getD_map_pairs {EF : Type} [FieldOps EF] (rows : Array (List (EF × EF))
     rw [Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_map]
     cases rows[t]? <;> rfl
   rw [hm, List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map,
-    List.getElem?_eq_getElem h] <;> rfl
+    List.getElem?_eq_getElem h]
+  rfl
 
 /-- **The commitment checks of the binary schedule are the binary commitment checks**, when
 every query holds a row for every round: round `i` commits a matrix of width `2 ^ 1` at height
@@ -420,7 +421,7 @@ theorem checkAfterChallengesTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps 
       checkAfterChallengesTensorMultiArityZk inputMmcs friMmcs chal sys := by
   funext proof s beta gamma acc
   unfold checkAfterChallengesTensorZk checkAfterChallengesTensorMultiArityZk
-  simp only [CertiFri.Fri.verifyClaimsFromTensor_eq_multiArity hbin hone] <;> rfl
+  simp only [CertiFri.Fri.verifyClaimsFromTensor_eq_multiArity hbin hone]
 
 /-- **The binary hiding verifier of one proof is the multi-arity one at `maxLogArity = 1`.** -/
 theorem verifyTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps F] [FieldOps EF]
@@ -431,7 +432,7 @@ theorem verifyTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps F] [FieldOps E
     verifyTensorZk hp inputMmcs friMmcs chal init sys claims proof =
       verifyTensorMultiArityZk hp inputMmcs friMmcs chal init sys claims proof := by
   unfold verifyTensorZk verifyTensorMultiArityZk
-  rw [checkAfterChallengesTensorZk_eq_multiArity inputMmcs friMmcs chal sys hbin hone] <;> rfl
+  rw [checkAfterChallengesTensorZk_eq_multiArity inputMmcs friMmcs chal sys hbin hone]
 
 /-- The check of one shard of a hiding batch agrees at `maxLogArity = 1`. -/
 theorem shardOkTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps F] [FieldOps EF]
@@ -442,7 +443,7 @@ theorem shardOkTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps F] [FieldOps 
       shardOkTensorMultiArityZk hp inputMmcs friMmcs chal sys := by
   funext s beta gamma shard header proof
   unfold shardOkTensorZk shardOkTensorMultiArityZk
-  rw [checkAfterChallengesTensorZk_eq_multiArity inputMmcs friMmcs chal sys hbin hone] <;> rfl
+  rw [checkAfterChallengesTensorZk_eq_multiArity inputMmcs friMmcs chal sys hbin hone]
 
 /-- **The binary hiding batch verifier is the multi-arity one at `maxLogArity = 1`.** -/
 theorem verifyBatchTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps F] [FieldOps EF]
@@ -453,7 +454,7 @@ theorem verifyBatchTensorZk_eq_multiArity {σ F EF D : Type} [FieldOps F] [Field
     verifyBatchTensorZk hp inputMmcs friMmcs chal init sys batch =
       verifyBatchTensorMultiArityZk hp inputMmcs friMmcs chal init sys batch := by
   unfold verifyBatchTensorZk verifyBatchTensorMultiArityZk
-  rw [shardOkTensorZk_eq_multiArity hp inputMmcs friMmcs chal sys hbin hone] <;> rfl
+  rw [shardOkTensorZk_eq_multiArity hp inputMmcs friMmcs chal sys hbin hone]
 
 end CertiFri.Stark
 

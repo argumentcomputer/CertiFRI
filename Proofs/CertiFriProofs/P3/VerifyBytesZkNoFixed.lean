@@ -310,6 +310,7 @@ theorem single_of_batchCheckZkOf {P : Profile} {G : DomainSep.KeyedInput → Dig
   unfold verifyBatchTensorMultiArityZk at hv
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hv
   obtain ⟨⟨hne, hsz⟩, -⟩ := hv
+  have hsz' : b.preamble.headers.size = b.proofs.size := hsz
   have h1 : b.preamble.headers.size = 1 := by omega
   obtain ⟨hdr, hh⟩ : ∃ hdr, b.preamble.headers[0]? = some hdr :=
     ⟨_, Array.getElem?_eq_getElem (by omega)⟩

@@ -90,7 +90,7 @@ theorem zkKeyWith_toSystem {k₀ : ZkKey} {sys : System Goldilocks Digest}
   by_cases h₁ : k₀.key.params.stage1Pinning = true <;>
     by_cases h₂ : (k₀.key.params.capHeight != 0) = true
   all_goals simp only [KeygenZk.zkKeyWith, h₁, h₂, ↓reduceIte, Bool.false_eq_true,
-    reduceCtorEq, Option.map_none] at hs ⊢
+    reduceCtorEq] at hs ⊢
   cases hs
   rfl
 
@@ -202,7 +202,10 @@ theorem root_mergedOracleZ_fixedTreeZkB [NeZero fslots] [NeZero slots] {sep : Do
             exact hashRows_salted_mergedOracleZ hr hco hf s₁ _ _)
     _ = Merkle.root (funHasher spongeIface f) ((fixedTreeZkB sys T).map
           (matrixMap (Sum.elim GoldilocksExt3.starkModel.toFieldModel.base.toModel saltEmbed))) :=
-        root_mapHasher _ _ _ (fun _ => rfl) (fun _ _ => rfl) _
+        root_mapHasher (Sum.elim GoldilocksExt3.starkModel.toFieldModel.base.toModel saltEmbed)
+          (funHasher spongeIface f)
+          (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
+            (hasherOf (spongeToFS s₁ f))) (fun _ => rfl) (fun _ _ => rfl) (fixedTreeZkB sys T)
     _ = Merkle.root (funHasher spongeIface f) (fixedTreeZk starkModel sys T fixedSaltsZk) := by
         rw [fixedTreeZkB, map_fixedTreeZkS]
         rfl
@@ -697,7 +700,8 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_field_sq {P : Profile} {k₀
   · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l hout hE =>
       hf (hred out l hout hE).1).trans ?_
     rw [prob_false]
-    exact add_nonneg (add_nonneg (by positivity) (by positivity))
+    exact add_nonneg (add_nonneg (mul_nonneg (Nat.cast_nonneg _) (by norm_num))
+      (div_nonneg (mul_nonneg (by norm_num) (sq_nonneg _)) (by norm_num)))
       (hybridLoss_nonneg c (NT + N) (NT + Q))
   have hfri : sys.fri = FriParams.ultraCompact400KBZk := hf.trans hfriP
   have hslots : 56 ≤ sys.fri.numQueries + 1 := by rw [hfri]; decide

@@ -729,8 +729,18 @@ read by the log-strict challenger, carry the ideal challenges; for grammars
 that parse each message from one byte string only and have no empty round
 after the first) and the *walk* (`P3/PinnedWalk*.lean`: the pinned grammar,
 and acceptance by the log-strict pinned verifier gives acceptance by the ideal
-one). `TranscriptSimulation` and `TranscriptSimulationMultiArity` (unpinned
-verifiers) are not proved: their grammars and walks are not written.
+one). For the verifier without stage-1 pinning the grammar is the pinned one
+without the round of `z₀` (`P3/UnpinnedWalkGrammar.lean`, opening rounds
+parametric in `FriTail`), the walk is `P3/UnpinnedWalk.lean`, and the simulator
+is `BatchTranscriptSimulation` for the batch check `Profile.batchCheckOf`
+(preamble checks, then the STARK verifier); see "The unpinned byte-level
+statements". `TranscriptSimulation` and `TranscriptSimulationMultiArity` as
+stated in `P3/ByteLinkHybrid.lean` are about `verifyBatchBoundedOf`, which
+bounds only the number of shards: the lengths of claims and messages are then
+unbounded, an `observeNat n` with `n ≥ p` is the observation of `n - p`, and
+the first message is not determined by its bytes, so no grammar parses round
+`0`. They are not proved and not needed: `Profile.verifyBytes` checks the size
+bounds before it hashes.
 
 ## G7: one Lean verifier
 
@@ -947,6 +957,129 @@ negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
 
 Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
 
+
+## The unpinned byte-level statements
+
+`Profile.verifyBytes` (no stage-1 pinning), binary profiles at
+`(logBlowup 2, ≥ 128 queries, query proof of work 20)`, keyed BLAKE3 a random
+oracle `G` (`Profile.verifyBytesOf`). Both statements charge the round error to
+squeeze queries only (leading constant `5`) and have no condition on `Q`.
+
+**The pieces.** The batch check `Profile.batchCheckOf` (preamble checks, then
+`verifyBatchTensor` against `G`) has a computation with at most
+`N = byteBatchQueries q S = 1536 + S (50721 + 6985 q)` queries whose accepting
+runs are accepted by the log-strict challenger (`exists_faithfulBatch`,
+`P3/ByteFaithfulBatch.lean`). The grammar (`P3/UnpinnedWalkGrammar.lean`) has
+the rounds `batchFirstMessage → β`, `[ext β] → γ`,
+`[ext γ, observeNat k] ++ secondMessage → α`, `[digest quotientCommit] → ζ`,
+the claimed values, then the rounds of the opening proof (`FriTail`;
+`binaryTail` is that of the pinned grammar). The walk
+(`P3/UnpinnedWalk.lean`) reuses `mainChallenges_joint` and
+`verifyClaimsFromTensor_joint` of the pinned walk; its own pieces are
+`prefixU_joint` (`β`, `γ`) and `shardU_joint`. `batchTranscriptSimulationSq`:
+at most `S + 11` coordinate queries per byte-level query, at most `5` of them
+squeeze coordinates. The grammar for the family `sys.withFixedCommit d` is
+`P3/UnpinnedWalkFamily.lean`.
+
+**Any number of shards: constraints only.**
+`UnpinnedWalk.verifyBytes_soundness_v6_569_sq`
+(`P3/VerifyBytesUnpinnedSound.lean`): for a key decoding to `sys`
+(`Key.toSystem`) with `System.admissible` and
+`Admissible.numericOk Goldilocks.order 3 5 P.bounds`, `commitPowBits ≤ 64`,
+`N = byteBatchQueries q S`, `c = S + 11`, `M = c (Q + N)`,
+`SQ = S · shardQueriesPrunedSponge`,
+
+    Pr[verifyBytesOf G accepts ∧ ∀ ideal log, oracle: BatchViolatesTensorPrunedSpongeJ (569/1024)]
+      ≤ (5 (Q + N) + SQ) / 2^128 + 3 (M + SQ)^2 / 2^257
+        + ((Q + N)(Q + N − 1) + (Q + N)) / 2^256 + M (M + 1) / 2^257.
+
+`BatchViolatesTensorPrunedSpongeJ`: some shard has no tuple in the Johnson
+balls of its commitments satisfying every constraint. No lookup balance: the
+lookup challenges are drawn before any column is fixed, and the Johnson ball of
+a batch has up to `L^(S · C)` stage-1 tuples (`C` circuits), which the two
+lookup rounds would have to pay for; this is what stage-1 pinning is for. The
+key is fixed in advance here, so the fixed columns are not tied to it.
+
+**One shard: constraints and integer balance, generated key.**
+`VerifyBytesUnpinnedKeyed.verifyBytes_oneShard_soundness_v6_569_keyed`
+(`P3/VerifyBytesUnpinnedKeyed.lean`), for profiles with `P.bounds.shards = 1`
+(`Profile.oneShard`). The key is generated in the experiment from its fixed
+trace `T` as in "The keyed pinned statement"; the claims and messages are the
+caller's (`carriesStatement`); the conclusion is
+`OneShardStatementHolds starkModel sys T P.bounds pre`
+(`Exec/Stark/OneShardStatement.lean`): `BatchStatementHolds` at the bounds of
+one shard (`oneShardBounds`: one shard, row budgets
+`Σ_c 2^maxLogDegree` and `Σ_c 2^maxLogDegree · lookups_c`): one tuple per
+active circuit of degree at most the trace height, fixed columns the
+interpolants of `T`, every constraint satisfied on every row, lookup messages
+with the caller's claims and messages balanced over the integers message by
+message. The row-budget argument of the pinned statement carries over without
+a verifier-enforced budget: one shard activates each circuit at most once at
+height at most `2^maxLogDegree`, so the key alone bounds the rows
+(`headerRows_le_of_headerOk`), and the key check is
+`oneShardBalanceKeyOk p B sys = balanceKeyOk p (oneShardBounds sys B) sys`.
+With `N_T = fixedRootQueries`, `N = byteBatchQueries q 1`,
+`M₀ = (N_T + Q) + (N_T + N)`, `c = 12`, `SQ = shardQueriesPrunedSponge`:
+
+    5 M₀ / 2^128 + SQ / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + c M₀ (c M₀ + 1) / 2^257.
+
+Hypotheses, classified:
+
+| Hypothesis | Kind |
+|---|---|
+| `k₀.wireOk`, `(keyWith k₀ default).check`, `(keyWith k₀ default).toSystem = some sys` | key checks on the template, runnable, the same for every root |
+| `fixedTraceOk sys T` | check of the fixed trace |
+| `sys.admissible`, `Admissible.numericOk Goldilocks.order 3 5 P.bounds sys`, `oneShardBalanceKeyOk Goldilocks.order P.bounds sys` | key/profile checks (`Bool`) |
+| trace height at most `2^29` | enforced by the verifier: `Key.toSystem` caps `maxLogDegree` at `31 − logBlowup` (see "The trace-height caps") |
+| `P.bounds.shards = 1`, `P.multiArity = false`, `P.fri.logBlowup = 2`, `128 ≤ P.fri.numQueries`, `P.fri.queryPowBits = 20`, `P.fri.commitPowBits ≤ 64`, `P.statementChecks` | choice of profile; the key's FRI parameters are enforced (`sys.fri = P.fri`) |
+| size bounds, shapes, statement checks, claims and messages | enforced by the verifier |
+| `∀ vk, (adv vk).QueryBound Q` | model assumption: query bound |
+
+**Every key, field balance, plain constraints, keys without fixed traces.**
+The integer statement above needs `oneShardBalanceKeyOk`, which contains the
+channel check of `balanceKeyOk` and fails on the real keys (one lookup tag at
+many arities; grouped circuits pad messages with trailing zeros). As for the
+pinned verifier ("Lookup balance for every key"), the one-shard statements come
+in a family (`P3/VerifyBytesUnpinnedKeyedField.lean`,
+`P3/VerifyBytesUnpinnedNoFixed.lean`), all with the bound above:
+
+| Theorem | Key | Conclusion | Extra hypotheses |
+|---|---|---|---|
+| `verifyBytes_oneShard_soundness_v6_569_keyed` | generated (`keyWith k₀ d`) | `OneShardStatementHolds` (integer) | `oneShardBalanceKeyOk`, `P.statementChecks` |
+| `…_keyed_field` | generated | `OneShardStatementHoldsField` | none |
+| `…_keyed_plain_field` | generated | `OneShardStatementHoldsFieldPlain` | `constraintsPlainOk` |
+| `…_keyed_plain` | generated | `OneShardStatementHoldsPlain` (integer) | `oneShardBalanceKeyOk`, `P.statementChecks`, `constraintsPlainOk` |
+| `…_noFixed_field`, `…_noFixed`, `…_noFixed_plain_field`, `…_noFixed_plain` | fixed in advance, no preprocessed index | the same four at `emptyTrace sys` | as above; bound with `fixedRootQueries = 0` |
+
+`Key.unpinned_cases`: every key that passes `Key.check` and describes a system
+without pinning is of one of the two kinds. The one-shard statements are
+`BatchStatementHolds*` at `oneShardBounds` (`Exec/Stark/OneShardField.lean`);
+`OneShardStatementHoldsField.toInt` recovers the integer statement under the
+channel checks, and with the weight check alone,
+`oneShardBalanceKeyOk' p B sys = balanceKeyOk' p (oneShardBounds sys B) sys`
+(`1 · claims + Σ_c 2^maxLogDegree · lookups_c · keyWeight + messages < p`) and
+unit batch messages, `OneShardStatementHoldsField.tableBalanceFp` /
+`.intBalancedTrim` give integer balance per fingerprint polynomial, i.e. of
+messages up to trailing zeros. The fixed-key one-shard statement behind the
+no-fixed theorems is `UnpinnedWalk.verifyBytes_oneShard_soundness_v6_569_sq`
+(event: no tuple of the shard's Johnson ball satisfies the constraints and
+field balance, for every ideal log and oracle).
+
+For more than one shard only the constraint statement above holds; balance
+across shards needs the pinned verifier.
+
+### Security level
+
+Bits `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` and the collision terms
+negligible (`≤ 2^-63` at `Q = 2^80`, `S = 2^16`): `128 − log₂ Q − log₂ 5`,
+independent of `S`, for both statements.
+
+| Statement | `Q = 2^60` | `Q = 2^80` |
+|---|---|---|
+| any `S`, constraints (`verifyBytes_soundness_v6_569_sq`) | 65.7 | 45.7 |
+| one shard, constraints + integer balance, generated key | 65.7 | 45.7 |
+
 ## Reading the keyed statement
 
 An independent review of `verifyBytesPinned_soundness_v6_569_keyed_checked`
@@ -1020,6 +1153,115 @@ classified by the runnable `CertiFri/Stark/LookupChannels.lean`
   a receiver lookup of an active circuit of some shard, on a row below its trace
   height. Nothing compares the count with a table multiplicity: a table proves
   "this tuple is in the table", not how often it is used.
+
+### Lookup balance for every key: the field statements
+
+The integer theorems above need `balanceKeyOk` (every lookup on a constant tag,
+one arity per tag) and `statementOk`. Evaluated on the keys of the downstream
+zkVM (Aiur: the 247-circuit IxVM key, the recursive verifier key, the
+aggregation key) `admissible`, `pinningOk`, `mainWidthOk`, `wireOk` and the
+weight bound hold, but `balanceKeyOk` fails: the call tag `1` is used at 20–30
+arities and the memory tag `2` at 12–20, and 415–1638 lookups of grouped
+circuits have a first argument that is a column expression
+(`Σ selector_i · tag_i`). The integer theorems apply to none of them.
+
+**Field statements.** `BatchStatementHoldsField` and
+`BatchStatementHoldsFieldPlain` (`Exec/Stark/StatementField.lean`) keep every
+conjunct of `BatchStatementHolds` / `BatchStatementHoldsPlain` except the
+integer one, and state balance as the verifier proves it: the lookup messages
+of the stage-1 projections of the witness, with the claims of every shard and
+the messages of the batch, are `Balanced` in the field (one balance across all
+shards, by fingerprint polynomial). The witness also carries the sender bound:
+if the batch messages have multiplicity `±1`, the bounded lookups, claims and
+messages have an integer lift within `balanceWeight B sys`. The byte-level
+theorems `verifyBytesPinned_soundness_v6_569_keyed{,_checked,_plain}_field`
+(`P3/VerifyBytesPinnedKeyedField.lean`) and
+`verifyBytesPinned_soundness_v6_569_noFixed{,_plain}_field`
+(`P3/VerifyBytesPinnedNoFixedField.lean`) have the hypotheses of the integer
+theorems without `balanceKeyOk` and without `P.statementChecks`, the same
+bounds, and these conclusions. `BatchStatementHoldsField.toInt` derives
+`BatchStatementHolds` from the field statement under the two checks, so the
+field theorems are at least as strong wherever both apply.
+
+**Counting for a consumer with count bounds.** `FieldWitness.tableBalanceFp`:
+with the weight check `balanceKeyOk' p B sys`
+(`shards · claims + lookupRows · keyWeight + messages < p`,
+`CertiFri/Stark/BalanceField.lean`; it holds on the three real keys, with the
+row budgets of `KeyChecks`) and `messagesUnitOk` of the batch messages, for
+every fingerprint polynomial the integer net count of the senders cancels
+against the field sum of the multiplicities of the table receivers with that
+fingerprint, and every fingerprint sent with a nonzero net count is received
+(`TableBalanceBy hornerPoly`). A fingerprint polynomial `Σ m_i X^i` identifies
+a message up to trailing zeros: `hornerPoly m = hornerPoly m'` iff
+`trimZeros m = trimZeros m'` (`Exec/Stark/TrailingZeros.lean`).
+`FieldWitness.intBalancedTrim` restates it as integer balance of the trimmed
+messages: table balance by `trimZeros`, and integers for the receivers with
+which the multisets of trimmed messages sent and received are equal.
+
+**Trailing zeros are used by the real keys.** In a grouped circuit a lookup
+`(Σ s_i·t_i, Σ s_i·f_i, Σ s_i·a_{i,1}, …)` of arity `n` (up to 163), with one
+selector `s_i` on, sends the message of branch `i` followed by zeros: the
+message of a function of arity `n_i < n` padded to `n`. The callee receives it
+at arity `n_i`. Sender and receiver match only up to trailing zeros. Examples
+from the verifier key (circuit/lookup, `scripts/KeyBalanceChecks.lean`):
+`C2/L1`, arity 163, selector `m246`, branch `(2, 10, …)` with at most 13
+nonzero arguments, against the memory lookups `(2, 10, …)` of arity 13 (`C0/L48`);
+`C2/L1` branch `(1, 45, …)` against the call `(1, 45, …)` of arity 37
+(`C0/L27`). The analysis finds 160 such (circuit, prefix, padded arity, short
+arity) combinations in the verifier key, 282 in the aggregation key and 1237
+in the IxVM key. Integer balance of exact messages therefore fails for
+honest proofs that exercise such a branch; integer balance up to trailing zeros is what holds
+and what is proved.
+
+**Channels by constant prefix.** Among the lookups whose first two arguments
+are constants, the prefix `(tag, index)` fixes the arity on all three keys
+(`prefixChansOk 2`, `CertiFri/Stark/PrefixChannels.lean`; 99, 108 and 304
+prefix channels); no two such lookups with the same prefix have different
+arities, so there is no trailing-zero pair between constant-prefix lookups.
+On such a channel of arity `n`, a message of length `n` is its trimmed form
+padded with zeros (`trimZeros_append_replicate`,
+`eq_of_trimZeros_eq_of_length_eq`, `Exec/Stark/PrefixChannels.lean`): the
+trimmed count is the count of the messages of the channel, with the padded
+messages of the grouped lookups counted on the channel they trim to. The
+grouped lookups are dynamic (no constant prefix) and get the trimmed
+conclusion only. Exact-length balance is certified per lookup by
+`statementExactOk`/`exactLookupOk` (`CertiFri/Stark/StatementExact.lean`): a
+lookup is exact when its signature (the constants among its arguments, and its
+arity) is separated from every signature of another arity, by a differing
+constant or a nonzero constant past the shorter arity; it generalises
+`systemArityOk`. On the three real keys no lookup is exact: every
+constant-prefix signature meets a dynamic signature of another arity with no
+separating constant (verifier key: `C0/L0`, `(1, 0, …)` of arity 18, against
+an arity-3 lookup with no constant argument), which is the padding above. On
+multi-stark's test keys it is strictly more general than `balanceKeyOk`:
+`mixed_memory` fails `balanceKeyOk` (tags at several arities) and passes
+`exactKeyOk` (all 53 lookups exact); `grouped` fails both, with 9 of its 19
+lookups exact; `pinned_three_shard` passes both.
+`FieldWitness.tableBalanceExact` (exact table balance by message from
+`statementExactOk`, `balanceKeyOk'` and `messagesUnitOk`) and
+`FieldWitness.exactLookup` (per exact lookup) are in
+`Exec/Stark/StatementFieldExact.lean`.
+
+Evaluation (`scripts/KeyBalanceChecks.lean`, bounds `2^16` shards, `2^17`
+messages, row budgets from a `3 p^3 / 2^130` round budget):
+
+| Key | circuits / lookups | admissible, pinningOk, mainWidthOk, wireOk | `balanceKeyOk` (`systemArityOk`, `chansOk`) | `balanceKeyOk'` (`keyWeight`) | `prefixChansOk 1` / `2` (dynamic) | `exactKeyOk` (exact lookups) | padding matches |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| verifier (`c71394`) | 67 / 1238 | all true | false (false, false) | true (15) | false / true (415) | false (0) | 160 |
+| aggregation (`bfb46e`) | 74 / 1353 | all true | false (false, false) | true (42) | false / true (548) | false (0) | 282 |
+| IxVM (`6cf1a6`) | 247 / 3642 | all true | false (false, false) | true (18) | false / true (1638) | false (0) | 1237 |
+| `pinned_three_shard` | 4 / 17 | all true | true | true (1) | true / true (0) | true (17) | 0 |
+| `grouped` | 3 / 19 | all true | false | true (3) | false / true (3) | false (9) | 2 |
+| `mixed_memory` | 5 / 53 | all true | false | true (1) | false / true (0) | true (53) | 0 |
+
+| Theorem | Keys | Conclusion on lookups |
+| --- | --- | --- |
+| `…_keyed_checked`, `…_noFixed` (and `_plain`) | `balanceKeyOk`, with `statementChecks`; fixture only, no real Aiur key | integer multiset balance of exact messages; per channel `(tag, arity)`: exact counts on sender-only channels, membership on table channels (`LookupMeaning`) |
+| `…_keyed_checked_field`, `…_noFixed_field` (and `_plain_field`) | every admissible key (no channel check) | `Balanced` in the field over the extracted witness, claims and messages included, plus the sender bound |
+| + `FieldWitness.tableBalanceFp` | `balanceKeyOk'` and `messagesUnitOk`: all three real keys | per fingerprint polynomial: integer sender count = − field sum of receiver multiplicities; nonzero counts are received |
+| + `FieldWitness.intBalancedTrim` | same | integer multiset balance of messages up to trailing zeros (`trimZeros`) |
+| + `trimZeros_injOn_length`, `prefixChansOk 2` | same; `prefixChansOk 2` holds on all three | on a prefix channel `(tag, index)` of arity `n`: messages of length `n` counted exactly; padded messages of dynamic lookups count on the channel they trim to |
+| + `statementExactOk`, `FieldWitness.tableBalanceExact` / `exactLookup` | keys and statements passing it (`pinned_three_shard`, `mixed_memory`; no lookup of the real keys) | exact-message table balance (`TableBalanceBy id`), per exact lookup or for the whole batch |
 
 ### The key generator
 
@@ -1139,6 +1381,172 @@ every shard bound `S`.
 |---|---|---|
 | `compact400KBBalanced` | 65.7 | 45.7 |
 | `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
+
+
+## The unpinned byte-level statements with variable arity (Endpoint 1)
+
+`Profile.verifyBytes` without stage-1 pinning for profiles that fold with variable arity
+(`P.multiArity`, so `Profile.batchCheckOf` runs `Stark.verifyBatchTensorMultiArity`), at the
+three 8-ary presets of the downstream prover (`maxLogArity 3`, `logFinalPolyLen 8`, commit proof
+of work `0`):
+
+| Preset | `logBlowup`, queries, query PoW | `θ`, `L` | height cap (enforced, `Key.toSystem`) |
+|---|---|---|---|
+| `FriParams.compact400KBBalanced` | `4`, `58`, `28` | `77/256`, `8` | `2^27` rows (the theorem allows `2^28`) |
+| `FriParams.ultraCompact400KBZk` | `4`, `55`, `30` | `37/128`, `10` | `2^27` rows |
+| `FriParams.compact400KBFast` | `4`, `62`, `24` | `79/256`, `8` | `2^27` rows (the theorem allows `2^28`) |
+
+`FriParams.compact400KBFast` is defined in `P3/UnpinnedMultiFast.lean`. Its query error is
+`(79/256)^62 / 2^24 ≤ (3/4)/2^128` (`johnson_79_256_fast_le`), and the joint variable-arity PCS
+bound `rbrSound_pcsTensorMultiJoint_compact400KBFast_full` reuses the curve-list constants of the
+balanced preset (`Rmax 5`, `Lmax 33`, `LJ_ub 6`), which bound those of `θ = 79/256`.
+
+**The pieces.** The grammar is `unpinnedGrammarWith multiTail` (`P3/UnpinnedWalkMulti.lean`):
+the unpinned binary grammar whose opening rounds (`FriTail`) are those of the variable-arity
+pinned grammar, `R = roundsM params shape` folding rounds read from the canonical schedule of the
+opening shape, then `finalMessageMulti`. The walk `unpinnedM_walk` reuses `prefixU_joint`,
+`mainChallenges_joint` and `verifyClaimsFromTensorMultiArity_joint`; the simulators are
+`batchTranscriptSimulationM` / `batchTranscriptSimulationSqM` (key fixed in advance) and
+`fixedBatchTranscriptSimulationSqM` (`P3/ByteLinkUnpinnedFixedMulti.lean`, generated key), each with
+at most `S + 11` coordinate queries per byte-level query, at most `5` of them squeeze coordinates.
+The ideal side for a generated key is `soundness_tensorFixedMulti_sq`
+(`Exec/Stark/OneShardFamilyMulti.lean`, `Exec/Stark/OneShardFixedMulti.lean`), the argument of
+`soundness_tensorFixed_sq` with `sdoomedTensorMultiJ1L` and the variable-arity joint PCS bound, and
+its preset instances `soundness_tensorFixedMulti_*_checked_sq`.
+
+**One shard: constraints, fixed columns and integer balance, generated key.**
+`VerifyBytesUnpinnedMultiKeyed.verifyBytes_oneShard_soundness_ep1Balanced_keyed`,
+`_ep1UltraZk_keyed` (`P3/VerifyBytesUnpinnedMultiKeyed.lean`) and `_ep1Fast_keyed`
+(`P3/UnpinnedMultiFast.lean`): the statement, event and bound of the binary one-shard keyed
+statement (`verifyBytes_oneShard_soundness_v6_569_keyed`) word for word: conclusion
+`OneShardStatementHolds starkModel sys T P.bounds pre`; with `N = byteBatchQueries q 1`,
+`N_T = fixedRootQueries`, `SQ = shardQueriesPrunedSponge`, `c = 12`, `M₀ = (N_T + Q) + (N_T + N)`,
+
+    (5 M₀ + SQ) / 2^128 + 3 (c M₀ + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + c M₀ (c M₀ + 1) / 2^257.
+
+| Hypothesis | Kind |
+|---|---|
+| `k₀.wireOk`, `(keyWith k₀ default).check`, `(keyWith k₀ default).toSystem = some sys` | key checks on the template, runnable, the same for every root |
+| `fixedTraceOk sys T` | check of the fixed trace |
+| `sys.admissible`, `Admissible.numericOk Goldilocks.order 3 L P.bounds sys` (`L = 8`, `10`, `8`), `oneShardBalanceKeyOk Goldilocks.order P.bounds sys` | key/profile checks (`Bool`) |
+| trace height at most `2^27` | enforced by the verifier (`Key.toSystem`, see "The trace-height caps") |
+| `P.bounds.shards = 1`, `P.fri` equal to the preset, `P.statementChecks` | choice of profile; the key's FRI parameters are enforced (`sys.fri = P.fri`), `P.multiArity` follows from `P.fri` |
+| size bounds, shapes, statement checks, claims and messages | enforced by the verifier |
+| `∀ vk, (adv vk).QueryBound Q` | model assumption: query bound |
+
+**One shard, balance in the field: the forms that apply to real keys.** The channel check
+`oneShardBalanceKeyOk` fails on keys whose circuits are grouped, and `P.statementChecks` is a
+choice of profile; the following drop both, with the same bound
+(`P3/VerifyBytesUnpinnedMultiField.lean`), for `X ∈ {Balanced, UltraZk, Fast}`:
+
+| Theorem | Key | Conclusion | Extra hypothesis |
+|---|---|---|---|
+| `verifyBytes_oneShard_soundness_ep1X_keyed_field` | generated from `T` (`keyWith k₀ d`) | `OneShardStatementHoldsField` | — |
+| `verifyBytes_oneShard_soundness_ep1X_keyed_plain_field` | generated from `T` | `OneShardStatementHoldsFieldPlain` | `Admissible.constraintsPlainOk sys` |
+| `verifyBytes_oneShard_soundness_ep1X_noFixed_field` | no preprocessed index, given to the adversary | `OneShardStatementHoldsField` at `emptyTrace sys` | `sys.preprocessedIndices.all Option.isNone` |
+| `verifyBytes_oneShard_soundness_ep1X_noFixed_plain_field` | no preprocessed index | `OneShardStatementHoldsFieldPlain` at `emptyTrace sys` | both |
+
+Every key that passes `Key.check` and describes a system without pinning is of one of the two kinds
+(`VerifyBytesUnpinnedNoFixed.Key.unpinned_cases`). Integer balance by fingerprint polynomial or up
+to trailing zeros follows from the field statement under the weight check `oneShardBalanceKeyOk'`
+and unit messages (`OneShardStatementHoldsField.tableBalanceFp`, `.intBalancedTrim`). The ideal
+side is `soundness_tensorFixedMultiField_sq` and `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1_sq`
+(`Exec/Stark/OneShardFieldMulti.lean`) and their preset instances
+(`P3/GoldilocksExt3OneShardFieldMulti.lean`). For a key without fixed traces `N_T = 0`. The
+hypotheses: the key checks (`wireOk`, `check`, `toSystem`), `fixedTraceOk sys T` (keyed),
+`sys.admissible`, `Admissible.numericOk Goldilocks.order 3 L P.bounds sys`, the height cap — all
+runnable `Bool` checks or decidable inequalities on the key; `P.bounds.shards = 1` and `P.fri`
+equal to the preset (choice of profile); the query bound of the model.
+
+**Any number of shards: constraints only.** `UnpinnedWalk.verifyBytes_soundness_ep1Balanced_sq`,
+`verifyBytes_soundness_ep1UltraZk_sq` (`P3/VerifyBytesUnpinnedMultiSound.lean`), key fixed in
+advance, the statement of `verifyBytes_soundness_v6_569_sq` at `θ = 77/256` (`37/128`) with the
+numeric check at `L = 8` (`10`), from the squeeze-charged variable-arity Johnson theorem
+`soundness_verifyBatchTensorMultiArityPrunedSpongeJ_sq` (`Exec/Stark/SoundnessTensorMultiSq.lean`).
+No lookup balance and no tie of the fixed columns to a key, for the reason given in "The unpinned
+byte-level statements": the lookup challenges come before any column is fixed at a point.
+
+**Hiding.** `Profile.verifyBytes` rejects every profile with `P.zk = true`; the
+`ultraCompact400KBZk` theorems are about the ordinary (non-hiding) proof shape at its FRI
+parameters, and for a hiding profile the event is empty.
+
+**`TranscriptSimulationMultiArity`.** As stated in `P3/ByteLinkHybrid.lean` it is about
+`verifyBatchMultiArityBoundedOf`, which bounds only the number of shards; with unbounded claim and
+message counts an `observeNat n` with `n ≥ p` observes `n − p`, the first message is not determined
+by its bytes, and no grammar parses round `0`. It is not proved and not needed: the simulator of
+the check `Profile.verifyBytes` makes (`Profile.batchCheckOf`, size bounds before hashing) is
+`batchTranscriptSimulationM`.
+
+Security level (bits, `−log₂` of the bound, `N`, `N_T`, `SQ ≪ Q`, collision terms negligible):
+`128 − log₂ Q − log₂ 5` for every statement and preset.
+
+| Statement | `Q = 2^60` | `Q = 2^80` |
+|---|---|---|
+| one shard, keyed, `compact400KBBalanced` | 65.7 | 45.7 |
+| one shard, keyed, `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
+| one shard, keyed, `compact400KBFast` | 65.7 | 45.7 |
+| one shard, field forms (keyed, no fixed traces, plain), all three presets | 65.7 | 45.7 |
+| any `S`, constraints, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.7 | 45.7 |
+
+## The trace-height caps
+
+The one-shard Johnson bounds of the opening proof reach `128` bits only on
+evaluation domains of bounded size: `logMaxHeight ≤ 31` at the binary `v6`
+parameters (`rbrSound_pcsTensorJoint_johnson_v6_569_1024_full`) and at
+`FriParams.ultraCompact400KBZk`, `≤ 32` at `compact400KBBalanced` and
+`compact400KBFast` (`P3/GoldilocksExt3JohnsonLogup.lean`,
+`P3/UnpinnedMultiFast.lean`). The ideal theorems carry this as
+`sys.maxLogDegree + logBlowup ≤ 31` (or `≤ 32`).
+
+With `maxLogDegree := twoAdicity − logBlowup` in `Key.toSystem` (the
+earlier definition), every key the verifier accepts had
+`maxLogDegree + logBlowup = 32`: the unpinned one-shard byte theorems at the
+binary profile and at `ultraCompact400KBZk` assumed a cap that no decoded key
+satisfied, and were vacuous.
+
+| Profile | `logBlowup` | cap the theorem needs | cap enforced | where |
+|---|---|---|---|---|
+| binary `v6` (`128` queries, PoW `20`), unpinned | `2` | `2^29` rows | `2^29` | `Key.toSystem`, `Stark.shapeOk` |
+| `compact400KBBalanced`, unpinned | `4` | `2^28` | `2^27` | same |
+| `compact400KBFast`, unpinned | `4` | `2^28` | `2^27` | same |
+| `ultraCompact400KBZk`, unpinned | `4` | `2^27` | `2^27` | same |
+| every pinned profile | any | row budgets (`pinningOk`) | `2^(32 − logBlowup)` | `Key.toPinnedSystem`, row budgets |
+| hiding (`verified128/hiding`) | `2`, `4` | `2^28`, `2^26` | same | `ZkKey.toSystem` |
+
+**Enforcement.** One rule for every unpinned key: `Key.toSystem` builds the
+system with `maxLogDegree := unpinnedMaxLogLdeHeight − logBlowup`
+(`unpinnedMaxLogLdeHeight = 31`, `CertiFriP3/Wire.lean`), and the shape check
+of the STARK verifier rejects every header with `k > maxLogDegree` or
+`k + log₂ q > maxLogDegree`. `Key.toSystem_maxLogDegree` states the value;
+`Profile.maxLogDegree` and `Profile.verifyBytes_maxLogDegree`
+(`CertiFriP3/VerifyBytes.lean`) state it for an accepted key. The byte-level
+theorems no longer take a height hypothesis: they derive it from `hks` and
+`sys.fri = P.fri`. The ideal theorems keep theirs, now satisfied by every
+unpinned key. Balanced and Fast are capped one level below what their theorem
+allows, so that the rule is one constant rather than a table of presets.
+
+**multi-stark.** `GoldilocksV6Config` without stage-1 pinning has
+`max_log_degree() = V6_UNPINNED_MAX_LOG_LDE_HEIGHT − log_blowup`
+(`v6_max_log_degree`, `src/types.rs`); with pinning it keeps
+`TWO_ADICITY − log_blowup`. The prover refuses taller traces and the batch
+verifier rejects them (`BatchShapeMismatch`), so Lean and Rust accept the
+same proofs. Downstream, every place that recomputes the cap from the
+parameters (`32 − logBlowup`) must use `31 − logBlowup` for unpinned keys.
+
+**Raising the caps.** At `logMaxHeight = 32` the binary and UltraZk bounds
+fail only the `α`-round inequality (`hα_exact`), by at most a factor of
+two (it holds at `31`); a sharper bound on the tensor challenge count `Kmax` (now `32`) would
+lift them to the natural `2^(32 − logBlowup)`. Not done.
+
+**The rule.** Every hypothesis of a headline theorem is either enforced by
+the verifier (a check that fails closed on the bytes it reads) or evaluated
+to `true` on a real fixture in `CertiFriTest/`. A hypothesis that is a
+decidable property of the key or profile and has not been evaluated on a key
+the verifier accepts does not count. `CertiFriTest/Stark/StatementHypotheses.lean`,
+`FieldBalanceHypotheses.lean` (pinned) and `UnpinnedOneShardHypotheses.lean`
+(unpinned one shard: `unpinned_one_shard` at the binary profile,
+`ep1_ultra_one_shard` at `ultraCompact400KBZk`) are those evaluations.
 
 ## Milestones
 

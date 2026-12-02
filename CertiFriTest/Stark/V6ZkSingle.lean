@@ -262,8 +262,10 @@ def batchShardAcceptedAsSingle : Bool :=
   | some b =>
     match b.proofs[0]? with
     | some p =>
-      (profile { system := f.system, claims := f.claims, proof := encodeZkSingle p, fri := f.fri,
-        bounds := ⟨1, 1, 0, 4, 0, 0⟩ }).verifyBytesZkSingle f.system f.claims (encodeZkSingle p)
+      let g : Fixture :=
+        { system := f.system, claims := f.claims, proof := encodeZkSingle p, fri := f.fri,
+          bounds := ⟨1, 1, 0, 4, 0, 0⟩ }
+      (profile g).verifyBytesZkSingle f.system f.claims (encodeZkSingle p)
     | none => true
   | none => true
 

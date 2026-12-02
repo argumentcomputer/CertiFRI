@@ -172,7 +172,9 @@ key `vkBytes`. In order:
    circuit, a shape no verifier of this library accepts;
 2. the key decodes and passes its checks (`decodeKey`), describes a system
    without stage-1 pinning (`Key.toSystem`), and has the profile's FRI
-   parameters;
+   parameters; the system's largest log trace height is then
+   `Profile.maxLogDegree P`, which the STARK verifier's shape check enforces
+   on every trace and quotient domain;
 3. the expected claims, the expected messages and the batch decode
    (`decodeClaims`, `decodeMessages`, `decodeBatch`);
 4. the preamble passes the profile's checks (`Profile.preambleOk`): the batch
@@ -263,6 +265,25 @@ theorem Profile.preambleOk_spec {P : Profile} {sys : System Goldilocks Digest} {
   rcases h.1.2 with h' | h'
   · rw [hr] at h'; exact absurd h' (by decide)
   · exact h'
+
+/-- **The height cap of a profile without stage-1 pinning**: the largest log
+trace height of the system of every key `Profile.verifyBytes P` accepts,
+`unpinnedMaxLogLdeHeight - logBlowup` (`29` at `logBlowup = 2`, `27` at
+`logBlowup = 4`). -/
+def Profile.maxLogDegree (P : Profile) : Nat := unpinnedMaxLogLdeHeight - P.fri.logBlowup
+
+/-- **The verifier enforces the height cap of the profile**: an accepted key
+describes a system whose largest log trace height is `P.maxLogDegree`, and every
+batch the STARK verifier accepts against it has traces and quotient domains of
+log height at most that. -/
+theorem Profile.verifyBytes_maxLogDegree {P : Profile}
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytes vkBytes claimsBytes messagesBytes proofBytes = true) :
+    ∃ key sys, decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧
+      sys.maxLogDegree = P.maxLogDegree := by
+  obtain ⟨-, key, sys, -, -, -, hk, hs, hf, -⟩ := Profile.verifyBytes_eq_true h
+  refine ⟨key, sys, hk, hs, ?_⟩
+  rw [Key.toSystem_maxLogDegree hs, hf, Profile.maxLogDegree]
 
 /-- **Acceptance under a profile that rejects inactive fixed traces.** The key
 and the batch decode, the STARK verifier accepts the batch, and in every shard

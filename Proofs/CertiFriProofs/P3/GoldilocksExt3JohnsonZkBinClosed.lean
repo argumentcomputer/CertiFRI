@@ -511,7 +511,7 @@ theorem rbrSound_pcsTensorMultiJointJZkBin_v6_569 (sys : System Goldilocks D)
 theorem ZkKey.maxLogDegree_add_three_le_of_toSystem {k : CertiFri.P3.Wire.ZkKey}
     {sys : System Goldilocks CertiFri.P3.Digest} (hs : k.toSystem = some sys)
     (hlb : k.key.params.logBlowup = 2) : sys.maxLogDegree + 3 ≤ 31 := by
-  unfold CertiFri.P3.Wire.ZkKey.toSystem at hs
+  unfold CertiFri.P3.Wire.ZkKey.toSystem CertiFri.P3.Wire.Key.buildSystem at hs
   split_ifs at hs
   obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hs
   simp [hlb, CertiFri.P3.Wire.twoAdicity]

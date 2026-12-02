@@ -78,7 +78,7 @@ theorem verifyBytesZk_soundness_v6zk_sq {P : Profile} {vkBytes : ByteArray} {key
     (fun l f a => BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams
       (37 / 128) l f a)
     (fun Q Qs => ((Qs + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun _ _ => by positivity)
+      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun a b => idealBound128_nonneg SQ a b)
     (fun hf {A} {adv} {Q} {Qs} hadv hadvS attempt => by
       have hfri : sys.fri = FriParams.ultraCompact400KBZk := hf.trans hfriP
       have hslots : 56 ≤ sys.fri.numQueries + 1 := by rw [hfri]; decide
@@ -133,7 +133,7 @@ theorem verifyBytesZk_soundness_v6zk_oneShard_sq {P : Profile} {vkBytes : ByteAr
     (fun l f a => BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
       key.hidingParams (37 / 128) l f a)
     (fun Q Qs => ((Qs + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun _ _ => by positivity)
+      3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun a b => idealBound128_nonneg SQ a b)
     (fun hf {A} {adv} {Q} {Qs} hadv hadvS attempt => by
       have hfri : sys.fri = FriParams.ultraCompact400KBZk := hf.trans hfriP
       have hslots : 56 ≤ sys.fri.numQueries + 1 := by rw [hfri]; decide

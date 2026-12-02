@@ -609,3 +609,70 @@ fn v6_zk_single_fixtures() {
         fixture(spec);
     }
 }
+
+/* ---------------------------------------------------------------------- */
+/* Compact hiding proofs (Ix's Endpoint 1 wire format)                    */
+/* ---------------------------------------------------------------------- */
+
+mod compact_zk;
+
+/// The three Endpoint 1 presets of the Lean verifier at the hiding shape:
+/// blowup `16`, folding by eight, a final polynomial of `256` coefficients,
+/// and `(queries, query grinding bits)` of `(58, 28)` (`compact400KBBalanced`),
+/// `(55, 30)` (`ultraCompact400KBZk`) and `(62, 24)` (`compact400KBFast`).
+const COMPACT_PRESETS: [(&str, (CommitmentParameters, FriParameters)); 3] = [
+    ("balanced", params(4, 8, 3, 58, 0, 28)),
+    ("ultra", params(4, 8, 3, 55, 0, 30)),
+    ("fast", params(4, 8, 3, 62, 0, 24)),
+];
+
+/// The three-circuit system of `ultra_compact_400kb_zk` (a fixed table and the
+/// boundary mask) at each preset: the key, the claims, and a hiding single
+/// proof in the compact format (`compact.bin`) and in bincode (`proof.bin`).
+/// Under `CERTIFRI_REGEN_FIXTURES` the proofs are made afresh; otherwise the
+/// checked-in compact proof must decode, re-encode to the same bytes, equal
+/// the checked-in bincode proof and verify.
+fn compact_zk_fixture(name: &str, preset: (CommitmentParameters, FriParameters)) {
+    let Spec {
+        system,
+        key,
+        params: (cp, fp),
+        claims,
+        witness,
+        ..
+    } = three_circuit_spec("", "", preset, (512, 512, 1024));
+    let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+    let path = fixture_root()
+        .join("../v6-zk-compact")
+        .join(name);
+    let compact = if regenerating() {
+        let proof = system.prove_multiple_claims(&key, &claim_refs, witness);
+        system
+            .verify_multiple_claims(&claim_refs, &proof)
+            .unwrap_or_else(|e| panic!("{name}: verify_multiple_claims: {e:?}"));
+        let compact = compact_zk::encode_v6_zk(&system, &proof).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("compact.bin"), &compact).unwrap();
+        std::fs::write(path.join("proof.bin"), proof.to_bytes().unwrap()).unwrap();
+        compact
+    } else {
+        read(&path.join("compact.bin"))
+    };
+    write_or_compare(&path.join("system.bin"), &key_bytes(&system, cp, fp));
+    write_or_compare(&path.join("claims.bin"), &claims_bytes(&claims));
+    let decoded = compact_zk::decode_v6_zk(&system, &compact)
+        .unwrap_or_else(|e| panic!("{name}: decoding compact.bin: {e}"));
+    assert_eq!(compact_zk::encode_v6_zk(&system, &decoded).unwrap(), compact);
+    assert_eq!(decoded.to_bytes().unwrap(), read(&path.join("proof.bin")));
+    system
+        .verify_multiple_claims(&claim_refs, &decoded)
+        .unwrap_or_else(|e| panic!("{name}: verify_multiple_claims of compact.bin: {e:?}"));
+}
+
+#[test]
+#[ignore = "grinds 24 to 30 bits of proof of work; run with --release -- --ignored"]
+fn v6_zk_compact_fixtures() {
+    for (name, preset) in COMPACT_PRESETS {
+        compact_zk_fixture(name, preset);
+    }
+}

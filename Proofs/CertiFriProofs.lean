@@ -519,6 +519,8 @@ import CertiFriProofs.P3.VerifyCompactBytesTight
 import CertiFriProofs.Exec.Stark.SingleMultiBase
 import CertiFriProofs.P3.VerifyBytesCompactSingleTight
 import CertiFriProofs.P3.VerifyBytesCompactSingleBase
+import CertiFriProofs.P3.CompactZkTransfer
+import CertiFriProofs.P3.VerifyCompactZkBytes
 import CertiFriProofs.Audit128.CompactCodec
 import CertiFriProofs.P3.GoldilocksExt3PinnedExtractMulti
 import CertiFriProofs.P3.PinnedWalkMultiChals

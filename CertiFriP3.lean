@@ -11,6 +11,7 @@ import CertiFriP3.Bn254
 import CertiFriP3.VerifyBytes
 import CertiFriP3.Wire
 import CertiFriP3.Compact
+import CertiFriP3.CompactZk
 import CertiFriP3.WireZk
 import CertiFriP3.VerifyBytesZk
 import CertiFriP3.FixedKeygen

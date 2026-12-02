@@ -139,11 +139,35 @@ theorem for it would need four things:
 
 ## The hiding format
 
-`decode_v6_zk` differs only in the layout parameters and the Merkle multi-proof codec, which are
-parameters of `compactProof` (`CompactShape`): `ldeShift = 1`; a stage-2 mask matrix of width
-`3 (m - 1)` opened at one point when `m > 1` circuits are active (`stage2Mask`); a quotient
-randomizer matrix of width `zk_randomizer_width` opened at one point (`quotientRandomizer`);
-quotient width `2 q_zk · 3` with `q_zk = nextPowerOfTwo (max d 1)`; and the hiding multi-proof
-(`u16` group count at most `64`, each group a `u32` count of 16-byte salts, then the transparent
-`u32` count and digests) in place of `prunedHashes`. The transcript domain is
-`multi-stark/v6-zk/transcript/single`.
+`decode_v6_zk` differs from the transparent decoder only in the layout parameters and the Merkle
+multi-proof codec. `CertiFriP3/CompactZk.lean` instantiates `compactProof` with
+`ZkKey.compactShape` and `compactHiding`:
+
+* `ldeShift = 1`;
+* a stage-2 mask matrix of width `3 (m - 1)`, opened at one point when `m > 1` circuits are active;
+* a quotient randomizer of width `zk_randomizer_width`, opened at one point;
+* a quotient width of `2 q_zk · 3`, with `q_zk = nextPowerOfTwo (max d 1)`;
+* the hiding multi-proof: a `u16` number of salt groups (at most `64`), each a `u32` count of
+  16-byte salts, then the transparent `u32` count and digests.
+
+Unlike the transparent case, the hiding bytes and the bincode hiding single proof that
+`Profile.verifyBytesZkSingle` reads are the same protocol: one hiding single proof under
+`multi-stark/v6-zk/transcript/single`. So `Profile.verifyCompactZkBytes` decodes, re-encodes in
+bincode (`encodeZkSingle`) and runs `Profile.verifyBytesZkSingleOf`.
+
+`P3/VerifyCompactZkBytes.lean` states every `verifyBytesZkSingle_soundness_*` theorem
+(29 of them) as `verifyCompactZkBytes_soundness_*`, with the same hypotheses, experiment and bound.
+The reduction is in `P3/CompactZkTransfer.lean`: the adversary is unchanged, acceptance carries
+over, and the decoded attempt is the same by `decodeZkSingle_encodeZkSingle`. The decoder is
+canonical (`decodeCompactV6Zk_canonical`).
+
+The fixtures `CertiFriTest/vectors/stark/v6-zk-compact/{balanced,ultra,fast}` hold the
+three-circuit hiding system (a fixed table and the boundary mask) at the three presets. In
+`CertiFriTest/Stark/CompactZk.lean`:
+
+* each compact proof re-encodes in bincode to Rust's `proof.bin` byte for byte;
+* the verifier accepts each one and rejects the tampers;
+* the hypotheses of the hiding theorems evaluate to `true`.
+
+One hypothesis is not evaluated: that the key's root is `KeygenZk.fixedRootZk sys T`. It is too
+slow for the interpreter, as in `CertiFriTest/Stark/ZkHypotheses.lean`.

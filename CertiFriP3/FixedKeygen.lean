@@ -1,0 +1,171 @@
+import CertiFri.Stark.System
+import CertiFri.Merkle
+import CertiFri.Bits
+import CertiFriP3.DomainSep
+
+/-!
+# The commitment to the fixed traces of a key
+
+A verifying key commits to the fixed (preprocessed) traces of its circuits by the root of one
+Merkle tree. This file computes that root from the fixed traces.
+
+For each circuit with a position under the commitment, in the order of the circuits, the fixed
+trace of `2 ^ k` rows is read as the values of its columns at the points `g ^ r` of the subgroup of
+order `2 ^ k` (`g = twoAdicGenerator k`). Each column is interpolated and evaluated on the coset
+`s · ⟨g'⟩` of `2 ^ (k + logBlowup)` points (`s = cosetShift`, `g'` the generator of that order),
+row `j` holding the values at `s · g' ^ reverseBitsLen j (k + logBlowup)`. The matrices are
+committed with Plonky3's `MerkleTreeMmcs` layout of cap height `0`: the rows of the matrices of the
+same height are concatenated into one leaf or injection, in batch order.
+
+## Contents
+
+* `FixedTrace`, `fixedRows`, `fixedLog`: the fixed traces, one array of rows per circuit.
+* `lagrangeEval n x v z`: the value at `z` of the polynomial of degree below `n` taking the value
+  `v i` at `x i`, by the Lagrange formula `Σ_i v_i Π_{k ≠ i} (z - x_k) / (x_i - x_k)`.
+* `fixedEntry`, `fixedMatrix`, `fixedMats`: the low-degree extensions of the fixed traces.
+* `RowsMatrix`, `Tree.nodeFrom`, `root`: the Merkle tree over a list of matrices, in the layout
+  of `CertiFri.Merkle`, for any `MerkleHasher`.
+* `fixedRootWith H sys T`: the root of the fixed traces under the hasher `H`; `fixedRoot`: under
+  the keyed BLAKE3 hasher of the `v6` batch domain (`baseHasherSep .v6Batch`).
+
+The proofs package relates `fixedRootWith` to the commitment of the soundness theorems
+(`Proofs/CertiFriProofs/P3/FixedKeygenEq.lean`). The Lagrange formula costs `O(n ^ 2)` field
+operations per entry; it is meant for small fixed traces.
+-/
+
+namespace CertiFri.P3.FixedKeygen
+
+open CertiFri.Stark CertiFri.Merkle
+
+/-! ## Fixed traces and their low-degree extensions -/
+
+section Field
+
+variable {F D : Type} [FieldOps F] [TwoAdicOps F]
+
+/-- The fixed traces of a system: for each circuit, the rows of its fixed trace, empty when it
+has none. -/
+abbrev FixedTrace (F : Type) : Type := Array (Array (Array F))
+
+/-- The rows of the fixed trace of circuit `ci`. -/
+def fixedRows (T : FixedTrace F) (ci : Nat) : Array (Array F) := T.getD ci #[]
+
+/-- The log of the number of rows of the fixed trace of circuit `ci`. -/
+def fixedLog (T : FixedTrace F) (ci : Nat) : Nat := Nat.log2 (fixedRows T ci).size
+
+/-- `x ^ n`, by `n` multiplications. -/
+def npow (x : F) : Nat → F
+  | 0 => 1
+  | n + 1 => npow x n * x
+
+/-- `f 0 + ⋯ + f (n - 1)`. -/
+def sumTo (f : Nat → F) : Nat → F
+  | 0 => 0
+  | n + 1 => sumTo f n + f n
+
+/-- `f 0 * ⋯ * f (n - 1)`. -/
+def prodTo (f : Nat → F) : Nat → F
+  | 0 => 1
+  | n + 1 => prodTo f n * f n
+
+/-- **The Lagrange interpolant at a point**: the value at `z` of the polynomial of degree below
+`n` taking the value `v i` at `x i` for `i < n`, for distinct nodes. -/
+def lagrangeEval (n : Nat) (x v : Nat → F) (z : F) : F :=
+  sumTo (fun i => v i * prodTo (fun k => if k = i then 1 else (x i - x k)⁻¹ * (z - x k)) n) n
+
+/-- The point of row `r` of the trace domain of `2 ^ k` rows. -/
+def tracePoint (k r : Nat) : F := npow (TwoAdicOps.twoAdicGenerator k) r
+
+/-- The point of index `j` of the coset of `2 ^ h` points, in the order the rows are
+committed. -/
+def cosetPoint (h j : Nat) : F :=
+  TwoAdicOps.cosetShift * npow (TwoAdicOps.twoAdicGenerator h) (reverseBitsLen j h)
+
+/-- Entry `col` of row `j` of the low-degree extension of the fixed trace of circuit `ci`, for a
+blowup of `2 ^ lb`. -/
+def fixedEntry (lb : Nat) (T : FixedTrace F) (ci col j : Nat) : F :=
+  lagrangeEval (2 ^ fixedLog T ci) (tracePoint (fixedLog T ci))
+    (fun r => ((fixedRows T ci).getD r #[]).getD col 0) (cosetPoint (fixedLog T ci + lb) j)
+
+end Field
+
+/-! ## The Merkle tree -/
+
+/-- A matrix to commit to: `2 ^ logHeight` rows of `width` entries, row `i` given by `row i`. -/
+structure RowsMatrix (T : Type) where
+  /-- Log of the number of rows. -/
+  logHeight : Nat
+  /-- Number of columns. -/
+  width : Nat
+  /-- Row `i`, for `i < 2 ^ logHeight`. -/
+  row : Nat → Array T
+
+section Tree
+
+variable {T D : Type}
+
+/-- The dimensions of the matrices, in batch order. -/
+def dims (ms : List (RowsMatrix T)) : List Dimensions :=
+  ms.map fun M => { width := M.width, logHeight := M.logHeight }
+
+namespace Tree
+
+/-- Row `j` of every matrix of log-height `h`, concatenated in batch order. -/
+def groupAt (ms : List (RowsMatrix T)) (h j : Nat) : List T :=
+  (ms.filter fun M => M.logHeight = h).flatMap fun M => (M.row j).toList
+
+/-- Node `j` of the layer with `2 ^ h` nodes, from the compression `digest` of its two children:
+compressed once more with the hash of row `j` of the matrices of log-height `h`, if any. -/
+def injectAt (H : MerkleHasher T D) (ms : List (RowsMatrix T)) (h j : Nat) (digest : D) : D :=
+  if ms.any fun M => M.logHeight = h then
+    H.compress digest (H.hashRows (groupAt ms h j).toArray)
+  else digest
+
+/-- Node `j` of the layer with `2 ^ h` nodes, in a tree whose leaves are `dist` layers above
+that layer. -/
+def nodeFrom (H : MerkleHasher T D) (ms : List (RowsMatrix T)) : (dist h j : Nat) → D
+  | 0, h, j => H.hashRows (groupAt ms h j).toArray
+  | dist + 1, h, j =>
+    injectAt H ms h j
+      (H.compress (nodeFrom H ms dist (h + 1) (2 * j)) (nodeFrom H ms dist (h + 1) (2 * j + 1)))
+
+end Tree
+
+/-- **The root of the Merkle tree over `ms`**, of cap height `0`. -/
+def root (H : MerkleHasher T D) (ms : List (RowsMatrix T)) : D :=
+  Tree.nodeFrom H ms (maxLogHeight (dims ms)) 0 0
+
+end Tree
+
+/-! ## The commitment -/
+
+section Commit
+
+variable {F D D' : Type} [FieldOps F] [TwoAdicOps F]
+
+/-- The low-degree extension of the fixed trace of circuit `ci`, for a blowup of `2 ^ lb` and
+`width` columns. -/
+def fixedMatrix (lb : Nat) (T : FixedTrace F) (ci width : Nat) : RowsMatrix F where
+  logHeight := fixedLog T ci + lb
+  width := width
+  row j := Array.ofFn fun c : Fin width => fixedEntry lb T ci c j
+
+/-- The matrices of the fixed batch, in the order of the circuits that have a position under the
+commitment. -/
+def fixedMats (sys : System F D) (T : FixedTrace F) : List (RowsMatrix F) :=
+  (List.range sys.circuits.size).filterMap fun ci =>
+    if (sys.preprocessedIndices.getD ci none).isNone then none
+    else some (fixedMatrix sys.fri.logBlowup T ci (sys.circuits.getD ci default).preprocessedWidth)
+
+/-- **The root of the fixed traces `T` of `sys` under the hasher `H`.** -/
+def fixedRootWith (H : MerkleHasher F D') (sys : System F D) (T : FixedTrace F) : D' :=
+  root H (fixedMats sys T)
+
+end Commit
+
+/-- **The commitment of a key to its fixed traces**: their root under keyed BLAKE3 in the `v6`
+batch domain. -/
+def fixedRoot {D : Type} (sys : System Goldilocks D) (T : FixedTrace Goldilocks) : Digest :=
+  fixedRootWith (baseHasherSep .v6Batch) sys T
+
+end CertiFri.P3.FixedKeygen

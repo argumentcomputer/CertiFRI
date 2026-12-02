@@ -262,3 +262,48 @@ non-hiding unpinned statement.
      of the same proof (malleability, not soundness).
    - Rust accepts any per-round arity schedule with the right sum; Lean
      requires the canonical one (completeness only).
+
+## The height cap and what Rust should do
+
+Rust's hiding configuration allows traces of `2^(32 − 1 − lb)` rows
+(`GoldilocksV6ZkConfig::max_log_degree`, 27 at `lb = 4`), and Ix's prover
+(`check_shape_for` in `crates/aiur/src/trace/stark.rs`, with the extra blowup
+bit of the hiding scheme) accepts the same: `log + 1 + lb ≤ 32`. Nothing else
+in the hiding single-proof path caps a circuit's height (the only other bound
+is the weighted row budget `2^39`), so a hiding proof with a circuit of
+`2^27` rows can be produced by an execution that large. The Lean hiding
+system accepts at most `2^26` rows at `lb = 4`, because the joint
+opening-protocol bound at `θ = 37/128` holds for a first domain of at most
+`2^31` points and fails at `2^32` (its `α` condition would need at most 18
+tensor challenges; the verifier allows 32).
+
+Recommendation: lower the Rust bound to match, `max_log_degree = 32 − 2 − lb`
+in `GoldilocksV6ZkConfig::with_options` and `log + 2 + lb ≤ 32` in Ix's
+`check_shape_for` for the hiding backend, so that both verifiers accept the
+same proofs and every accepted proof is inside the theorem. The cost is a
+maximum of `2^26` rows per circuit in one hiding proof at `lb = 4`. Not
+changed here.
+
+## For the zero-knowledge argument: salts and the transcript
+
+The leaf salts are never observed by the challenger: the transcript absorbs
+the Merkle roots and the opened values only (`zk.rs`, `spill_zk.rs`; the
+Lean verifiers read salts only inside `hidingMmcs`). Consequences for a
+simulator that programs the random oracle:
+
+- the challenges are functions of roots and opened values, so a simulator
+  that fixes the opened values (from the algebraic HVZK simulator) and samples
+  the roots can program the challenger queries without knowing any salt;
+- the salts enter only the leaf hash queries. A simulated unopened leaf is a
+  hash of an unknown row and a fresh 128-bit salt, so a distinguisher that
+  queries the oracle on a guessed (row, salt) pair hits a programmed leaf with
+  probability at most (number of its queries) / 2^128 per leaf, as in
+  `v6Zk_hvzk` (`N_RO · L_unopened / |Salt|`);
+- opened leaves reveal their salts in the proof, so their hashes are
+  consistent with the oracle by construction; the salts of opened leaves give
+  no information about unopened ones (independent per leaf; in Rust they are
+  derived from a fresh 256-bit seed by keyed BLAKE3, which the ROM model
+  treats as independent uniform salts);
+- the soundness proofs here do not use the salts at all: the ideal model maps a
+  salt into the oracle field (`ι`, `saltEmbed`) only so that a salted leaf is
+  an ordinary leaf of the ideal Merkle model.

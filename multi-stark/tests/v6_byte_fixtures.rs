@@ -7,7 +7,9 @@
 //! fixture and compares it with the checked-in files; with
 //! `CERTIFRI_REGEN_FIXTURES=1` it rewrites them. The test is ignored by
 //! default because the fixtures at the Endpoint 1 parameters grind 28 and 30
-//! bits of proof of work.
+//! bits of proof of work. `-- --ignored v6_hypothesis_fixtures` makes only
+//! the batches with claims and messages at the FRI presets of the Lean
+//! soundness theorems.
 //!
 //! The key is the dense `v6` format of Ix's `stark-key` crate in layout
 //! version [`KEY_VERSION`], as the Lean decoder (`CertiFriP3/Wire.lean`)
@@ -945,6 +947,247 @@ fn original_fixtures() {
     });
 }
 
+/* ---------------------------------------------------------------------- */
+/* Fixtures at the presets of the soundness theorems                      */
+/* ---------------------------------------------------------------------- */
+
+/// `FriParams.compact400KBBalanced` of the Lean verifier: blowup `16`, a final
+/// polynomial of `256` coefficients, folding by eight, `58` queries, `28` bits
+/// of query grinding.
+const BALANCED: (CommitmentParameters, FriParameters) = (
+    CommitmentParameters {
+        log_blowup: 4,
+        cap_height: 0,
+    },
+    FriParameters {
+        log_final_poly_len: 8,
+        max_log_arity: 3,
+        num_queries: 58,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 28,
+    },
+);
+
+/// `FriParams.compact400KBFast` of the Lean verifier: blowup `16`, a final
+/// polynomial of `256` coefficients, folding by eight, `62` queries, `24` bits
+/// of query grinding.
+const FAST: (CommitmentParameters, FriParameters) = (
+    CommitmentParameters {
+        log_blowup: 4,
+        cap_height: 0,
+    },
+    FriParameters {
+        log_final_poly_len: 8,
+        max_log_arity: 3,
+        num_queries: 62,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 24,
+    },
+);
+
+/// The two circuits of [`two_circuits`] over `n` rows: circuit `A` counts
+/// `x = 1, …, n` with `y = x²`, and circuit `B` holds the fixed table
+/// `(i, i²)` for `i = 1, …, n`. At `n = 4` this is `two_circuits(config,
+/// false)`.
+fn two_circuits_n(config: Config, n: u64) -> (System<Config>, ProverKey<Config>) {
+    let x = Expr::main(0);
+    let y = Expr::main(1);
+    let sel = Expr::main(2);
+    let one = Expr::constant(Val::ONE);
+    let a = CircuitInputs {
+        main_width: 3,
+        constraints: vec![
+            -y.clone() + x.clone() * x.clone(),
+            Expr::IsFirstRow
+                * ((x.clone() + Expr::constant(v(100_000))) - Expr::constant(v(100_001))),
+            Expr::IsLastRow * (x.clone() - Expr::constant(v(n))),
+            Expr::IsTransition * (Expr::main_next(0) - x.clone() - one.clone()),
+            sel.clone() * (sel.clone() - one.clone()),
+            Expr::IsFirstRow * (sel.clone() - one.clone()),
+            Expr::IsTransition * Expr::main_next(2),
+        ],
+        lookups: vec![
+            Lookup::pull(sel.clone(), vec![one.clone(), x.clone(), y.clone()]),
+            Lookup::push(one, vec![Expr::constant(v(2)), x.clone(), y.clone()]),
+            Lookup::push(sel, vec![Expr::constant(v(3)), x, y]),
+        ],
+        lookup_group_size: 2,
+        ..Default::default()
+    };
+    let p0 = Expr::preprocessed(0);
+    let p1 = Expr::preprocessed(1);
+    let b = CircuitInputs {
+        main_width: 2,
+        preprocessed: Some(RowMajorMatrix::new(
+            (1..=n).flat_map(|i| [i, i * i]).map(v).collect(),
+            2,
+        )),
+        constraints: vec![p0.clone() * p0.clone() - p1.clone()],
+        lookups: vec![
+            Lookup::pull(
+                Expr::main(0),
+                vec![Expr::constant(v(2)), p0.clone(), p1.clone()],
+            ),
+            Lookup::pull(Expr::main(1), vec![Expr::constant(v(3)), p0, p1]),
+        ],
+        lookup_group_size: 1,
+        ..Default::default()
+    };
+    System::new(config, vec![a, b])
+}
+
+/// The trace of circuit `A` of [`two_circuits_n`]: rows `(i, i², [i = 1])`.
+fn trace_a_n(n: u64) -> RowMajorMatrix<Val> {
+    let values = (1..=n)
+        .flat_map(|i| [i, i * i, u64::from(i == 1)])
+        .map(v)
+        .collect();
+    RowMajorMatrix::new(values, 3)
+}
+
+/// The multiplicities of circuit `B` of [`two_circuits_n`]: `B` pulls
+/// `(2, i, i²)` once on every row but the first, where it pulls `(2, 1, 1)`
+/// `first_2` times, and pulls `(3, 1, 1)` `first_3` times.
+fn trace_b_n(n: u64, first_2: u64, first_3: u64) -> RowMajorMatrix<Val> {
+    let values = (0..n)
+        .flat_map(|row| {
+            if row == 0 {
+                [first_2, first_3]
+            } else {
+                [1, 0]
+            }
+        })
+        .map(v)
+        .collect();
+    RowMajorMatrix::new(values, 2)
+}
+
+/// The messages that close [`three_shards_with_messages`] and
+/// [`one_shard_with_messages`]: a push of `(2, 1, 1)` for the extra pull of it
+/// by circuit `B`, and a pull of `(3, 1, 1)` for the push of it by circuit `A`
+/// that no circuit pulls.
+fn closing_messages() -> Vec<BatchMessage<Config>> {
+    vec![
+        BatchMessage::push(vec![v(2), v(1), v(1)]),
+        BatchMessage::pull(vec![v(3), v(1), v(1)]),
+    ]
+}
+
+/// The system of [`two_circuits_n`] in three shards, balanced only together
+/// with [`closing_messages`]: shard `0` runs both circuits and balances by
+/// itself; shard `1` runs circuit `A` alone; shard `2` runs circuit `B` alone,
+/// pulling `(2, 1, 1)` twice and `(3, 1, 1)` not at all.
+fn three_shards_with_messages(system: &System<Config>, n: u64) -> Vec<ShardInput<Config>> {
+    let claim = vec![v(1), v(1), v(1)];
+    vec![
+        ShardInput {
+            claims: vec![claim.clone()],
+            witness: SystemWitness::from_stage_1(vec![trace_a_n(n), trace_b_n(n, 1, 1)], system),
+        },
+        ShardInput {
+            claims: vec![claim],
+            witness: SystemWitness::from_stage_1(vec![trace_a_n(n), empty(2)], system),
+        },
+        ShardInput {
+            claims: vec![],
+            witness: SystemWitness::from_stage_1(vec![empty(3), trace_b_n(n, 2, 0)], system),
+        },
+    ]
+}
+
+/// The system of [`two_circuits_n`] in one shard, balanced only together with
+/// [`closing_messages`]: circuit `B` pulls `(2, 1, 1)` twice and `(3, 1, 1)`
+/// not at all.
+fn one_shard_with_messages(system: &System<Config>, n: u64) -> Vec<ShardInput<Config>> {
+    vec![ShardInput {
+        claims: vec![vec![v(1), v(1), v(1)]],
+        witness: SystemWitness::from_stage_1(vec![trace_a_n(n), trace_b_n(n, 2, 0)], system),
+    }]
+}
+
+/// Batches with nonzero claims and messages at the FRI presets of the Lean
+/// soundness theorems: three pinned shards at the multi-circuit profile,
+/// `compact400KBBalanced` and `ultraCompact400KBZk`, and one unpinned shard at
+/// `compact400KBBalanced`, `compact400KBFast` and `ultraCompact400KBZk`. The
+/// presets that fold by eight need traces of at least `2^9` rows.
+fn hypothesis_fixtures() {
+    for (dir, description, p, n) in [
+        (
+            "pinned_three_shard_messages",
+            "2 circuits of 4 rows (fixed table, grouped lookups), 3 shards, stage-1 pinning, \
+             2 BatchMessages, multi-circuit profile",
+            MULTI_CIRCUIT,
+            4,
+        ),
+        (
+            "pinned_three_shard_balanced",
+            "2 circuits of 512 rows (fixed table, grouped lookups), 3 shards, stage-1 pinning, \
+             2 BatchMessages, compact400KBBalanced parameters",
+            BALANCED,
+            512,
+        ),
+        (
+            "pinned_three_shard_ultra",
+            "2 circuits of 512 rows (fixed table, grouped lookups), 3 shards, stage-1 pinning, \
+             2 BatchMessages, ultraCompact400KBZk parameters",
+            EP1_ULTRA,
+            512,
+        ),
+    ] {
+        let (system, key) = two_circuits_n(config(p, true), n);
+        let shards = three_shards_with_messages(&system, n);
+        let claims = flat_claims(&shards);
+        let batch = system.prove_batch(&key, shards, closing_messages());
+        assert_eq!(batch.proofs[1].active, vec![true, false]);
+        assert_eq!(batch.proofs[2].active, vec![false, true]);
+        dump(&Made {
+            dir,
+            description,
+            system: &system,
+            cp: p.0,
+            fp: p.1,
+            batch: &batch,
+            claims: &claims,
+        });
+    }
+
+    for (dir, description, p) in [
+        (
+            "unpinned_one_shard_balanced",
+            "2 circuits of 512 rows (fixed table, grouped lookups), 1 shard, no pinning, \
+             2 BatchMessages, compact400KBBalanced parameters",
+            BALANCED,
+        ),
+        (
+            "unpinned_one_shard_fast",
+            "2 circuits of 512 rows (fixed table, grouped lookups), 1 shard, no pinning, \
+             2 BatchMessages, compact400KBFast parameters",
+            FAST,
+        ),
+        (
+            "unpinned_one_shard_ultra_keyed",
+            "2 circuits of 512 rows (fixed table, grouped lookups), 1 shard, no pinning, \
+             2 BatchMessages, ultraCompact400KBZk parameters",
+            EP1_ULTRA,
+        ),
+    ] {
+        let (system, key) = two_circuits_n(config(p, false), 512);
+        assert_eq!(system.config.max_log_degree(), 27);
+        let shards = one_shard_with_messages(&system, 512);
+        let claims = flat_claims(&shards);
+        let batch = system.prove_batch(&key, shards, closing_messages());
+        dump(&Made {
+            dir,
+            description,
+            system: &system,
+            cp: p.0,
+            fp: p.1,
+            batch: &batch,
+            claims: &claims,
+        });
+    }
+}
+
 #[test]
 #[ignore = "grinds 28 and 30 bits of proof of work; run with --release -- --ignored"]
 fn v6_byte_fixtures() {
@@ -953,6 +1196,13 @@ fn v6_byte_fixtures() {
     one_shard_fixtures();
     endpoint_1_fixtures();
     unpinned_one_shard_fixtures();
+    hypothesis_fixtures();
+}
+
+#[test]
+#[ignore = "grinds 24, 28 and 30 bits of proof of work; run with --release -- --ignored"]
+fn v6_hypothesis_fixtures() {
+    hypothesis_fixtures();
 }
 
 #[test]
@@ -993,10 +1243,16 @@ fn key_layout_version_is_checked() {
         "pinned_one_shard_8ary",
         "pinned_three_shard",
         "pinned_three_shard_8ary",
+        "pinned_three_shard_balanced",
+        "pinned_three_shard_messages",
+        "pinned_three_shard_ultra",
         "prep_first",
         "single_no_prep",
         "single_no_prep/below_floor",
         "two_shard",
+        "unpinned_one_shard_balanced",
+        "unpinned_one_shard_fast",
+        "unpinned_one_shard_ultra_keyed",
     ];
     for dir in current {
         let bytes = std::fs::read(root.join(dir).join("system.bin")).unwrap();
@@ -1048,6 +1304,39 @@ fn pinned_batch_requires_the_z0_openings() {
                 .is_err()
         );
     }
+}
+
+/// The batches of [`hypothesis_fixtures`], pinned or not, verify with both
+/// closing messages and fail with either one dropped.
+#[test]
+fn closing_messages_are_all_needed() {
+    let quick = params(2, 1, 16, 0);
+    for pinning in [true, false] {
+        let (system, key) = two_circuits_n(config(quick, pinning), 4);
+        for shards in [three_shards_with_messages, one_shard_with_messages] {
+            let messages = closing_messages();
+            let batch = system.prove_batch(&key, shards(&system, 4), messages.clone());
+            system.verify_batch(&batch).unwrap();
+            for dropped in 0..messages.len() {
+                let mut fewer = messages.clone();
+                fewer.remove(dropped);
+                let batch = system.prove_batch(&key, shards(&system, 4), fewer);
+                assert!(system.verify_batch(&batch).is_err(), "message {dropped} dropped");
+            }
+        }
+    }
+}
+
+/// [`two_circuits_n`] at four rows is [`two_circuits`].
+#[test]
+fn two_circuits_n_extends_two_circuits() {
+    let quick = params(2, 1, 16, 0);
+    let (four, _) = two_circuits_n(config(quick, true), 4);
+    let (fixed, _) = two_circuits(config(quick, true), false);
+    let (cp, fp) = quick;
+    assert_eq!(key_bytes(&four, cp, fp), key_bytes(&fixed, cp, fp));
+    assert_eq!(trace_a_n(4), trace_a());
+    assert_eq!(trace_b_n(4, 1, 1), trace_b());
 }
 
 #[test]

@@ -1957,25 +1957,31 @@ const REMAT_CANDIDATES: &[(usize, usize)] =
 
 /// Target live-slot ceiling for quotient/lookup graph rematerialization.
 ///
-/// Defaults to `192` so wide circuits fit in shared memory (`tile = 64` on
-/// 99 KiB smem, `tile = 32` on 48 KiB smem) without spilling to global scratch.
-/// Set `MULTI_STARK_QUOTIENT_REMAT_TARGET=off` (or `0`) to disable.
+/// Defaults to `None` (`off`) because on large-L2 GPUs (e.g. 96 MB L2
+/// Blackwell), wide verifier/BLAKE3 circuits run faster in high-occupancy
+/// L2-cached global scratch (`128–256` threads/block, `1×` nodes) than in
+/// 1-warp/SM rematerialized shared memory (`tile = 32`, `~3×` nodes).
+/// Set `MULTI_STARK_QUOTIENT_REMAT_TARGET=on` (uses `192`) or `<N>` to opt in
+/// on smaller-L2 GPUs, or `off`/`0` to disable explicitly.
 fn configured_remat_target() -> Option<usize> {
     match std::env::var("MULTI_STARK_QUOTIENT_REMAT_TARGET") {
         Ok(value) => {
             let trimmed = value.trim();
-            if trimmed.eq_ignore_ascii_case("off")
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
                 || trimmed.eq_ignore_ascii_case("none")
                 || trimmed == "0"
             {
                 None
+            } else if trimmed.eq_ignore_ascii_case("on") || trimmed.eq_ignore_ascii_case("auto") {
+                Some(DEFAULT_QUOTIENT_REMAT_TARGET)
             } else {
                 Some(trimmed.parse::<usize>().expect(
-                    "MULTI_STARK_QUOTIENT_REMAT_TARGET must be a positive integer or 'off'",
+                    "MULTI_STARK_QUOTIENT_REMAT_TARGET must be a positive integer, 'on', or 'off'",
                 ))
             }
         }
-        Err(_) => Some(DEFAULT_QUOTIENT_REMAT_TARGET),
+        Err(_) => None,
     }
 }
 

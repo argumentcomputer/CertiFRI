@@ -1395,7 +1395,8 @@ fn mixed_quotient_ext3_matches_cpu() {
         "expected >= {wide_cols} baseline live slots before rematerialization, got {}",
         baseline_wide_plan.slot_count
     );
-    let remat_wide_plan = encode_quotient_plan(&global_graph, 2, 3);
+    let remat_wide_plan =
+        encode_quotient_plan_with_target(&global_graph, 2, 3, Some(DEFAULT_QUOTIENT_REMAT_TARGET));
     assert!(
         remat_wide_plan.slot_count <= DEFAULT_QUOTIENT_REMAT_TARGET,
         "expected rematerialization to drop wide-column circuit below {DEFAULT_QUOTIENT_REMAT_TARGET} slots, got {}",

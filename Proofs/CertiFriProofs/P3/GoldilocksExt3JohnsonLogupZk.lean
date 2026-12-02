@@ -1,5 +1,6 @@
 import CertiFriProofs.Exec.Stark.SoundnessTensorJohnsonLogupZk
 import CertiFriProofs.P3.GoldilocksExt3JohnsonLogup
+import CertiFriP3.WireZk
 
 /-!
 # One-shard soundness of the hiding verifier with LogUp balance over `GoldilocksExt3`
@@ -28,7 +29,11 @@ The lookup rounds are those of the ordinary shape (`hB`, `hG`, unchanged), the c
 is unchanged (`hC`), and the round of `ζ` reads the masked bound and the cosets of the hiding
 shape: `4 · 2 ^ 128 · (10 · zetaBoundZkMasked + cosetBoundZk) ≤ 3 p ^ 3`. Every column of a
 hiding proof has twice the height of its trace, so the first domain is at most
-`maxLogDegree + 1 + 4`; the joint tensor PCS theorem of the profile needs it at most `31`.
+`maxLogDegree + 1 + 4`; the joint tensor PCS theorem of the profile needs it at most `31`
+(at `32` its `α` condition fails for 32 tensor challenges). The system of a hiding key
+(`ZkKey.toSystem`) has `maxLogDegree = twoAdicity - 2 - logBlowup = 26`, so
+`maxLogDegree + 5 ≤ 31` holds for every hiding key at `logBlowup = 4`
+(`ZkKey.maxLogDegree_add_five_le_of_toSystem`).
 -/
 
 namespace CertiFri.P3.GoldilocksExt3
@@ -105,6 +110,15 @@ theorem rbrSound_pcsTensorMultiJointJZk_ultraCompact400KBZk (sys : System Goldil
   exact rbrSound_pcsTensorMultiJoint_ultraCompact400KBZk_full _ _ hmax (scheduleOfShape_pos hcap)
     hsum_eq hk
 
+/-- **The system of a hiding key at `logBlowup = 4` satisfies the height hypothesis**
+`maxLogDegree + 5 ≤ 31`: `ZkKey.toSystem` sets `maxLogDegree = twoAdicity - 2 - logBlowup`. -/
+theorem ZkKey.maxLogDegree_add_five_le_of_toSystem {k : CertiFri.P3.Wire.ZkKey}
+    {sys : System Goldilocks CertiFri.P3.Digest} (hs : k.toSystem = some sys)
+    (hlb : k.key.params.logBlowup = 4) : sys.maxLogDegree + 5 ≤ 31 := by
+  unfold CertiFri.P3.Wire.ZkKey.toSystem at hs
+  split_ifs at hs
+  obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hs
+  simp [hlb, CertiFri.P3.Wire.twoAdicity]
 end JohnsonLogupZk
 
 section ConcreteJohnsonLogupZk

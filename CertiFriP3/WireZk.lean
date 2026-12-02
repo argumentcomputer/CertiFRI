@@ -358,14 +358,19 @@ def encodeZkKey (k : ZkKey) : ByteArray := ⟨(encZkKey k).toArray⟩
 
 /-- **The system of a hiding key**: the system of the underlying key
 (`Key.buildSystem`, so cap height `0` and at most one root), with the largest
-log trace height of a `v6-zk` configuration, `twoAdicity - 1 - logBlowup`:
-every committed polynomial of a hiding proof has degree below twice its trace
-height. -/
+log trace height `twoAdicity - 2 - logBlowup`. Every committed polynomial of a
+hiding proof has degree below twice its trace height, so its first domain has
+log size at most `maxLogDegree + 1 + logBlowup = twoAdicity - 1`; the joint
+Johnson bound of the opening protocol at `ultraCompact400KBZk` holds up to that
+size and not at `twoAdicity`. A `v6-zk` configuration allows one more,
+`twoAdicity - 1 - logBlowup`: proofs with a trace of `2 ^ (twoAdicity - 1 -
+logBlowup)` rows, which Rust accepts, are rejected here (a loss of completeness
+only). -/
 def ZkKey.toSystem (k : ZkKey) : Option (System Goldilocks Digest) :=
   if k.key.params.stage1Pinning then none
   else
     k.key.buildSystem.map fun sys =>
-      { sys with maxLogDegree := twoAdicity - 1 - k.key.params.logBlowup }
+      { sys with maxLogDegree := twoAdicity - 2 - k.key.params.logBlowup }
 
 /-- The hiding parameters the verifier reads, from the key: its randomizer
 width and least log trace height, and the two-adicity of Goldilocks as the

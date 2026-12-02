@@ -56,7 +56,14 @@ theorem heights_of_pinnedBatchCheckOf {P : Profile} {key : Key} {sys : System Go
 
 /-- **Random-oracle soundness of `Profile.verifyBytesPinned` for keys without fixed traces, with
 every constraint enforced on every row**, for a key whose constraints pass
-`Admissible.constraintsPlainOk`. -/
+`Admissible.constraintsPlainOk`.
+
+The bound, with `N = pinnedBatchQueries q S`, `SQ = S · shardQueriesPinnedSponge` and
+`c = S + 11`: `(5 (Q + N) + SQ) / 2 ^ 128 + 3 (c (Q + N) + SQ) ^ 2 / 2 ^ 257
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_plain {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)

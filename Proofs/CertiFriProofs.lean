@@ -150,6 +150,7 @@ import CertiFriProofs.Audit128.Checkers
 import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
 import CertiFriProofs.Audit128.FieldBalance
+import CertiFriProofs.Audit128.BaseField
 import CertiFriProofs.Audit128.JohnsonLookups
 import CertiFriProofs.Audit128.JohnsonPinning
 import CertiFriProofs.Audit128.JohnsonPinnedBatch
@@ -257,3 +258,11 @@ import CertiFriProofs.P3.VerifyBytesPinnedNoFixedPlain
 import CertiFriProofs.P3.VerifyBytesPinnedNoFixedField
 import CertiFriProofs.P3.PinnedKeyCoverage
 import CertiFriProofs.Audit128.StatementReview
+import CertiFriProofs.Exec.Stark.BaseField
+import CertiFriProofs.Exec.Stark.BaseFieldStatement
+import CertiFriProofs.Exec.Stark.SoundnessPinnedFixedBase
+import CertiFriProofs.P3.GoldilocksExt3PinnedFixedBase
+import CertiFriProofs.P3.VerifyBytesPinnedBaseKeyed
+import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
+import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
+import CertiFriProofs.Exec.Stark.BaseFieldBall

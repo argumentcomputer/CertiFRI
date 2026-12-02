@@ -13,8 +13,7 @@ the claims. This file evaluates both on the hiding fixtures, with the statement 
 * the compact fixtures of `v6-zk-compact/<preset>` at the three presets (compact bytes and the
   same proof in bincode), and the single proof of `v6-zk-single/ultra_compact_400kb_zk`;
 * with the statement checks on, the verifiers accept, the claims pass `statementOk`, and the key
-  passes `oneShardBalanceKeyOk` (`UnpinnedOneShardHypotheses.oneShardBalanceKeyOkExec`, equal to
-  the library check by `rfl`, `Proofs/CertiFriProofs/Audit128/TestCopies.lean`);
+  passes `oneShardBalanceKeyOk` (`Model.balanceKeyOk` at `KeyChecks.oneShardBounds`);
 * changed claims are rejected, with the statement checks on and off: the claims enter the
   transcript before the lookup challenges, so the verifier binds them;
 * the keyed hypotheses of the generated-key theorems hold for the keys of all three presets.
@@ -44,7 +43,7 @@ claims, with the value of each. -/
 def intHypotheses (f : ZkCompactFixture) : List (String × Bool) :=
   let P := profileStmt f true
   [ ("P.statementChecks", P.statementChecks),
-    ("oneShardBalanceKeyOk p P.bounds sys", oneShardBalanceKeyOkExec P.bounds (zkSys f)),
+    ("oneShardBalanceKeyOk p P.bounds sys", Model.balanceKeyOk Goldilocks.order (KeyChecks.oneShardBounds (zkSys f) P.bounds) (zkSys f)),
     ("statementOk sys claims #[]", Model.statementOk (zkSys f) (claimsOf f) #[]),
     ("the verifiers accept with the statement checks on", acceptsUnder P f) ]
 
@@ -80,7 +79,7 @@ def keyedHypothesesOf (f : ZkCompactFixture) : List (String × Bool) :=
     ("(zkKeyWith k₀ default).check", (zkKeyWith k₀ default).check),
     ("(zkKeyWith k₀ default).toSystem = some sys", (zkKeyWith k₀ default).toSystem.isSome),
     ("fixedTraceOkZk sys T",
-      fixedTraceOkExec { sys with fri := { sys.fri with logBlowup := sys.fri.logBlowup + 1 } }
+      KeyChecks.fixedTraceOk { sys with fri := { sys.fri with logBlowup := sys.fri.logBlowup + 1 } }
         ZkHypotheses.batchFixedTrace),
     ("some circuit has a fixed trace (hfix1)",
       (List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome),
@@ -98,7 +97,8 @@ def singleProfileStmt : Profile :=
   { V6ZkSingle.profile V6ZkSingle.ultraCompact with statementChecks := true }
 
 #guard V6ZkSingle.accepts singleProfileStmt V6ZkSingle.ultraCompact
-#guard oneShardBalanceKeyOkExec singleProfileStmt.bounds ZkHypotheses.singleSys
+#guard Model.balanceKeyOk Goldilocks.order
+  (KeyChecks.oneShardBounds ZkHypotheses.singleSys singleProfileStmt.bounds) ZkHypotheses.singleSys
 #guard Model.statementOk ZkHypotheses.singleSys
   ((decodeClaims V6ZkSingle.ultraCompact.claims).getD #[]) #[]
 #guard !V6ZkSingle.acceptsClaimsChanged V6ZkSingle.ultraCompact (·.modify 0 (·.modify 0 (· + 1)))

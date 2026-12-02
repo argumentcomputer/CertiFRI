@@ -3,6 +3,7 @@ import CertiFri.Stark.ConstraintsPlain
 import CertiFri.Stark.Statement
 import CertiFriP3.KeygenZk
 import CertiFriP3.VerifyBytesZkSingle
+import CertiFriP3.KeyChecks
 
 /-!
 # The checks on an imported hiding key that the imported-key theorems assume
@@ -32,9 +33,7 @@ inductive HidingPreset where
   | ultra
   /-- `FriParams.compact400KBBalanced`. -/
   | balanced
-  /-- The fast 400KB parameters: blowup `16`, up to 8-ary folding, final polynomial length `256`,
-  `62` queries, a `24`-bit query proof of work (`FriParams.compact400KBFast` of the proofs
-  package). -/
+  /-- `FriParams.compact400KBFast`. -/
   | fast
   deriving Repr, DecidableEq, Inhabited
 
@@ -44,9 +43,7 @@ namespace HidingPreset
 def fri : HidingPreset → FriParams
   | ultra => FriParams.ultraCompact400KBZk
   | balanced => FriParams.compact400KBBalanced
-  | fast =>
-    { logBlowup := 4, logFinalPolyLen := 8, maxLogArity := 3, numQueries := 62,
-      commitPowBits := 0, queryPowBits := 24 }
+  | fast => FriParams.compact400KBFast
 
 /-- The Johnson list bound `L` of the preset's numeric checks. -/
 def listBound : HidingPreset → Nat
@@ -65,39 +62,9 @@ column on `2 ^ (k + 1 + lb)` points. -/
 def zkFixedView {D : Type} (sys : System Goldilocks D) : System Goldilocks D :=
   { sys with fri := { sys.fri with logBlowup := sys.fri.logBlowup + 1 } }
 
-/-- **The shape check of fixed traces**, at Goldilocks: one fixed trace per circuit; a circuit has
-a non-empty one exactly when it has a position under the commitment, and then it has
-`preprocessedHeight` rows, a power of two whose coset, blown up, exists in the field, each of
-`preprocessedWidth` entries. No circuit beyond the last has a position. -/
-def fixedTraceOk {D : Type} (sys : System Goldilocks D) (T : FixedKeygen.FixedTrace Goldilocks) :
-    Bool :=
-  T.size == sys.circuits.size
-    && decide (sys.preprocessedIndices.size ≤ sys.circuits.size)
-    && (List.range sys.circuits.size).all fun ci =>
-      if (sys.preprocessedIndices.getD ci none).isSome then
-        (sys.circuits.getD ci default).preprocessedHeight ==
-            2 ^ Nat.log2 (sys.circuits.getD ci default).preprocessedHeight
-          && decide (Nat.log2 (sys.circuits.getD ci default).preprocessedHeight +
-              sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := Goldilocks))
-          && (FixedKeygen.fixedRows T ci).size == (sys.circuits.getD ci default).preprocessedHeight
-          && (FixedKeygen.fixedRows T ci).all fun row =>
-            row.size == (sys.circuits.getD ci default).preprocessedWidth
-      else (FixedKeygen.fixedRows T ci).isEmpty
-
 /-- Some circuit of the system has a fixed trace. -/
 def hasFixed {D : Type} (sys : System Goldilocks D) : Bool :=
   (List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome
-
-/-- **The bounds of one shard**: those of `B`, with one shard, and the row budgets bounded by the
-key: every circuit active once at the largest trace height `2 ^ maxLogDegree`, for the rows, and
-times its number of lookups, for the lookup rows. -/
-def oneShardBounds {D : Type} (sys : System Goldilocks D) (B : BatchBounds) : BatchBounds where
-  shards := 1
-  claims := B.claims
-  messages := B.messages
-  len := B.len
-  rows := (sys.circuits.toList.map fun _ => 2 ^ sys.maxLogDegree).sum
-  lookupRows := (sys.circuits.toList.map fun c => 2 ^ sys.maxLogDegree * c.graph.lookups.size).sum
 
 /-- The key checks of an imported hiding key `k` with system `sys` and fixed traces `T`: the wire
 checks, the key checks, a fixed trace, the shape of `T`, and the commitment to
@@ -105,7 +72,7 @@ the root of `T`. -/
 def keyOk (k : ZkKey) (sys : System Goldilocks Digest) (T : FixedKeygen.FixedTrace Goldilocks) :
     Bool :=
   k.key.wireOk && decide (k.randomizerWidth < 65536) && decide (k.minLogDegree < 65536)
-    && k.check && fixedTraceOk (zkFixedView sys) T
+    && k.check && KeyChecks.fixedTraceOk (zkFixedView sys) T
     && hasFixed sys && k.key.preprocessedCommit == some #[KeygenZk.fixedRootZk sys T]
 
 /-- The checks of the hiding single-proof theorems on a key `k`, its system and a profile at the
@@ -121,7 +88,7 @@ def sysOk (P : Profile) (pre : HidingPreset) (k : ZkKey) (sys : System Goldilock
     && Admissible.fixedOk sys && Admissible.heightOk sys
     && Admissible.numericOkZk Goldilocks.order 3 pre.listBound P.bounds sys
     && (!balance
-      || (Model.balanceKeyOk Goldilocks.order (oneShardBounds sys P.bounds) sys
+      || (Model.balanceKeyOk Goldilocks.order (KeyChecks.oneShardBounds sys P.bounds) sys
         && P.statementChecks))
     && (!plain || Admissible.constraintsPlainOk sys)
 

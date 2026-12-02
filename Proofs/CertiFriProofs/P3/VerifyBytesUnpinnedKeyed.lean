@@ -43,11 +43,12 @@ traces**, for binary profiles of one shard at `(logBlowup 2, ≥ 128 queries, qu
 
 The key template `k₀` fits the wire format (`Key.wireOk`), passes the checks of a key with one
 commitment root, and describes a system `sys` without stage-1 pinning passing the checks of an
-admissible key, the numeric check at `L = 5`, the integer-balance check of one shard and
-`sys.maxLogDegree + 2 ≤ 31`; `T` passes the shape check of fixed traces. For every byte-level
-adversary that makes at most `Q` queries on the bytes of every key, outputting claims, messages
-and a proof: in the experiment that generates the key from `T` by oracle queries, runs the
-adversary on its bytes and then the byte-level check, the probability that `verifyBytesOf`
+admissible key, the numeric check at `L = 5` and the integer-balance check of one shard;
+`T` passes the shape check of fixed traces. The system has traces of height at most `2 ^ 29`
+(`Key.toSystem_maxLogDegree`), which the verifier enforces. For every byte-level adversary that
+makes at most `Q` queries on the bytes of every key, outputting claims, messages and a proof: in
+the experiment that generates the key from `T` by oracle queries, runs the adversary on its bytes
+and then the byte-level check, the probability that `verifyBytesOf`
 accepts the generated key with the adversary's output, against an oracle agreeing with the final
 log, while the decoded preamble does not satisfy `OneShardStatementHolds` for `T`, is at most
 `(5 M₀ + shardQ) / 2 ^ 128 + 3 (c M₀ + shardQ + N_T) ^ 2 / 2 ^ 257
@@ -63,7 +64,6 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed {P : Profile} {k₀ : Key}
     (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
     (hkey : oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true)
-    (htwo : sys.maxLogDegree + 2 ≤ 31)
     (hstmt : P.statementChecks = true) (s₀ : Digest) :
     let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
     let NT := fixedRootQueries starkModel sys T
@@ -131,6 +131,8 @@ theorem verifyBytes_oneShard_soundness_v6_569_keyed {P : Profile} {k₀ : Key}
   have hqn' : 128 ≤ sys.fri.numQueries := hf ▸ hqn
   have hqpow' : sys.fri.queryPowBits = 20 := hf ▸ hqpow
   have hcpow' : sys.fri.commitPowBits ≤ 64 := hf ▸ hcpow
+  have htwo : sys.maxLogDegree + 2 ≤ 31 := by
+    rw [Key.toSystem_maxLogDegree hks, hbl']; decide
   let cont : Digest × A → OracleComp (IdealAns (max 32 (fslotsBound sys 3))
       (sys.fri.numQueries + 1) 64) ((Digest × A) × Bool) := fun a =>
     batchExperimentTensorFixed s₀ starkModel sys T P.bounds.toBounds (.pure a) attempt

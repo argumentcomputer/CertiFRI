@@ -1,0 +1,21 @@
+{
+  "description": "1 circuit of 512 rows, 1 shard, no pinning, ultraCompact400KBZk parameters",
+  "claims": [[1, 0, 3, 9]],
+  "log_blowup": 4,
+  "cap_height": 0,
+  "log_final_poly_len": 8,
+  "max_log_arity": 3,
+  "num_queries": 55,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 30,
+  "stage_1_pinning": 0,
+  "num_shards": 1,
+  "num_circuits": 1,
+  "num_messages": 0,
+  "system_bytes_len": 132,
+  "proof_bytes_len": 58902,
+  "claims_bytes_len": 48,
+  "system_digest": "dc3e38c738bce7458059123bd993b3f4d2767b7a5871527b6cbba21b64c9203c",
+  "proof_digest": "649f55fba5edd3a6d272df531e7de63dcd251002b1774d29b42b232e799882d8",
+  "claims_digest": "94068039a64584117ccc858629239fe1ec52d32940e88cdc870109ede6931165"
+}

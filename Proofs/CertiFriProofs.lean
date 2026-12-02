@@ -355,6 +355,9 @@ import CertiFriProofs.P3.HonestRunC
 import CertiFriProofs.P3.HonestRunBound
 import CertiFriProofs.P3.HonestRunIdeal
 import CertiFriProofs.P3.CompleteEnd
+import CertiFriProofs.P3.HonestBytesWire
+import CertiFriProofs.P3.HonestBytesWireBatch
+import CertiFriProofs.P3.HonestBytesChecks
 import CertiFriProofs.P3.PowProgram
 import CertiFriProofs.P3.PowProgramFri
 import CertiFriProofs.P3.HonestRunPow

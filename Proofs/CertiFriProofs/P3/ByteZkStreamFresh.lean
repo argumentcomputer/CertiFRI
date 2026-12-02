@@ -1015,7 +1015,7 @@ theorem det_powCheckMO (bits fuel : ℕ) {s : ChallengerState} {l : Log ByteAns}
         (fun e he P hP hAP => absurd hAP (hu e he P hP)) (fun q hq => by cases hq)).mono
         fun _ _ h => Or.inl h
 
-theorem qb_grindCheckMO (sep : DomainSep) (bits : ℕ) (s : ChallengerState) :
+theorem qb_grindCheckMO_fresh (sep : DomainSep) (bits : ℕ) (s : ChallengerState) :
     ∀ (fuel w : ℕ) (first : Option (ℕ × ChallengerState)),
       (grindCheckMO sep bits fuel w first s).QueryBound (8 * fuel + 8)
   | 0, _, none => qb_bind_le (qb_sampleBitsO sep _ bits) (fun _ => queryBound_pure _ 0) (by omega)
@@ -1024,15 +1024,15 @@ theorem qb_grindCheckMO (sep : DomainSep) (bits : ℕ) (s : ChallengerState) :
       (fun p => by
         split
         · exact queryBound_pure _ _
-        · exact qb_grindCheckMO sep bits s fuel (w + 1) _) (by omega)
+        · exact qb_grindCheckMO_fresh sep bits s fuel (w + 1) _) (by omega)
 
-theorem qb_powCheckMO (sep : DomainSep) (bits fuel : ℕ) (s : ChallengerState) :
+theorem qb_powCheckMO_fresh (sep : DomainSep) (bits fuel : ℕ) (s : ChallengerState) :
     (powCheckMO sep bits fuel s).QueryBound (8 * fuel + 8) := by
   unfold powCheckMO
   split_ifs
   · exact queryBound_pure _ _
   · exact queryBound_pure _ _
-  · exact qb_grindCheckMO sep bits s fuel 0 none
+  · exact qb_grindCheckMO_fresh sep bits s fuel 0 none
 
 end Det
 
@@ -1117,7 +1117,7 @@ theorem nfP_powCheckMO_le (bits fuel : ℕ) {s : ChallengerState} {l : Log ByteA
       (Goldilocks.ofNat v').pushBytes ByteArray.empty → v = v') :
     nfP (powCheckMO sep bits fuel s) l ≤
       ((8 * fuel + 8 : ℕ) : ℝ) * (((l.length + (8 * fuel + 8) + 1 : ℕ) : ℝ) / 2 ^ 256) :=
-  nfP_le_of_det (det_powCheckMO bits fuel h h32 hdist) (qb_powCheckMO sep bits fuel s)
+  nfP_le_of_det (det_powCheckMO bits fuel h h32 hdist) (qb_powCheckMO_fresh sep bits fuel s)
 
 theorem nfP_sampleIndicesO_le (bits count : ℕ) {s : ChallengerState} {l : Log ByteAns}
     (h : Hs sep s l) :

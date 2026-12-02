@@ -1427,6 +1427,44 @@ cost of the searches is the query search's:
 The one-shard theorems also conclude `bw.shards.size = 1`; all four have the
 statement checks on (`statementOk` is the hypothesis on the statement).
 
+**The error in numbers.** With `(1 − x)^W ≤ e^{−xW}`, one search at difficulty
+`b` fails with probability at most `exp(−W / 2^b)`, that is `2^{−1.4427·W/2^b}`.
+Every production profile has commit proof of work `0`, so the proof-of-work
+term is one search per shard: one for each one-shard profile, `S` for the
+binary pinned one.
+
+| Profile | `b` | search failure at `W = 2^26` | at `W = 2^32` | smallest `W` for `≤ 2^−40` per search |
+|---|---|---|---|---|
+| `v6Binary` (pinned) | 20 | `2^−92.3` | `2^−5909` | `29 072 700` (`≈ 2^24.79`) |
+| `compact400KBFast` | 24 | `2^−5.77` | `2^−369.3` | `465 163 199` (`≈ 2^28.79`) |
+| `compact400KBBalanced` | 28 | `2^−0.36` | `2^−23.1` | `7 442 611 180` (`≈ 2^32.79`) |
+| `ultraCompact400KBZk` | 30 | `2^−0.09` | `2^−5.77` | `29 770 444 718` (`≈ 2^34.79`) |
+
+The smallest `W` is `⌈40 ln 2 · 2^b⌉`, which is `≈ 2^{b + 4.79}`. It is far
+below `p ≈ 2^64`, so the hypothesis `W ≤ p` costs nothing.
+
+The other terms are negligible at these sizes:
+
+* **Rejection.** `rejectProb 256 = ((2^32 − 1)/2^64)^256 < 2^−8191`. It is
+  charged `3(3 + 2S)` times by `idealPinned`/`idealUnpinned`, and
+  `3 · friSamples` times per shard by the opening prover's term, so it stays
+  below `2^−8150`.
+* **Collision.** `collisionBound Q = Q(Q + 1)/2^257`. Here
+  `Q = 6144 (3 + 2S) + powQueries`, and `powQueries` is about
+  `(friRounds + 1)·W` per shard. With `W = 2^32` and at most `2^4` rounds this
+  is `Q ≲ 2^37 S`, so the term is `≲ 2^−183 S²`.
+* **Ideal fraction.** `(pointBadCount + |items| + …)/p^3` with
+  `p^3 ≈ 2^191.99`. The counts grow polynomially in the trace heights and the
+  number of messages (`pointBadCount` is linear in the committed heights).
+  Below `2^60` in all, this term is `≤ 2^−131`.
+
+So at each profile the completeness error is the proof-of-work term to within
+a factor `1 + 2^−90`. At `W = 2^32` it is below `2^−40` for `v6Binary` and
+`compact400KBFast` only. `compact400KBBalanced` needs `W ≥ 2^32.79` and
+`ultraCompact400KBZk` needs `W ≥ 2^34.79`. A search over the whole
+field (`W = p`) gives `≤ 2^{−1.4427·2^{64−b}}`, which is
+`< 2^−10^9` at every profile here.
+
 **Every hypothesis.** "Guarded" means `#guard`ed with the theorem's own
 definition in `Proofs/CertiFriProofs/Audit128/CompleteFinalFixtures.lean` on
 the fixtures `pinned_three_shard` (binary pinned), `ep1_ultra_one_shard`
@@ -1437,7 +1475,7 @@ log heights, claims, messages) of the fixture's proof, which is all they read.
 | Hypothesis | Status |
 |---|---|
 | `decodeKey vkBytes = some key`, `key.toPinnedSystem / toSystem = some sys` | verifier-enforced (the verifier's own first steps) |
-| `decide (sys.fri = P.fri)` | runnable; guarded on all three (fails on `ep1_balanced`, whose key has `logFinalPolyLen 0`, not `compact400KBBalanced`'s `8`; no fixture is at `compact400KBBalanced` or `compact400KBFast`) |
+| `decide (sys.fri = P.fri)` | runnable. Guarded true at `v6Binary` (`pinned_three_shard`) and `ultraCompact400KBZk` (`ep1_ultra_one_shard`). **Unevaluated at `compact400KBBalanced` and `compact400KBFast`**: no fixture is at either preset (`ep1_balanced` has `logFinalPolyLen 0`, not `8`, and the guard records that the check fails on it) |
 | `P.zk = false`, `P.stage1Pinning`, `P.multiArity` | `rfl` at the production profiles; guarded |
 | `Admissible.fixedOk`, `rankOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` | runnable key checks; guarded on all three |
 | `maxLogDegree ≤ twoAdicity`, `quotientFitsOk` per active circuit | discharged from the decoded key (`Key.check`) |

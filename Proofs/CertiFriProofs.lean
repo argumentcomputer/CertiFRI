@@ -367,7 +367,6 @@ import CertiFriProofs.P3.CompleteFinal
 import CertiFriProofs.P3.CompleteFinalProfiles
 import CertiFriProofs.P3.CompleteFinalFast
 import CertiFriProofs.Audit128.CompleteFinal
-import CertiFriProofs.Audit128.CompleteFinalFixtures
 import CertiFriProofs.P3.VerifyBytesCompletePow
 import CertiFriProofs.Exec.Stark.BaseField
 import CertiFriProofs.Exec.Stark.BaseFieldStatement

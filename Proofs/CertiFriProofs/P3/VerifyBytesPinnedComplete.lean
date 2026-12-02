@@ -1,4 +1,4 @@
-import CertiFriProofs.Exec.Stark.CompletenessBatch
+import CertiFriProofs.Exec.Stark.CompletenessProb
 import CertiFriProofs.Exec.Stark.PcsHonest
 import CertiFriProofs.P3.PrunedComplete
 import CertiFriProofs.P3.WireRoundTripBatch
@@ -225,5 +225,106 @@ theorem verifyBytesPinned_complete (P : Profile)
   exact verifyBytesPinnedOf_complete P Encoding.keyedDigest hk hs hfri hzk hpin T bw grind hfixed
     hrank hT hcommit htwo hplain hwidth hS hw hpcs hfit hzeros hbal hpre hadm hwire hcw hmw hden
     hgood hgrind
+
+
+/-! ## The failure events and their probability -/
+
+/-- **The challenges of the honest run under `G`** that completeness depends on: the pinning
+point, the lookup challenges and the out-of-domain point of every shard, in the model. -/
+noncomputable def honestChallengeTuple (P : Profile) (G : DomainSep.KeyedInput → Digest)
+    (key : Key) (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks)
+    (bw : BatchWitness Goldilocks) (grind : ChallengerState → ℕ → Goldilocks) :
+    CompletenessChallenges Fp3Model bw.shards.size where
+  z0 := starkModel.ext.toModel (honestZ0 starkModel sys (Merkle.root (baseHasherOf .v6Batch G))
+    (challengerOf .v6Batch G) bw (fun h => honestShardPolys starkModel sys T (bw.shardAt h))
+    (v6BatchInit key)).1
+  beta := starkModel.ext.toModel (honestLookup starkModel sys T
+    (Merkle.root (baseHasherOf .v6Batch G)) (challengerOf .v6Batch G) bw
+    (fun h => honestShardPolys starkModel sys T (bw.shardAt h)) (v6BatchInit key)).1
+  gamma := starkModel.ext.toModel (honestLookup starkModel sys T
+    (Merkle.root (baseHasherOf .v6Batch G)) (challengerOf .v6Batch G) bw
+    (fun h => honestShardPolys starkModel sys T (bw.shardAt h)) (v6BatchInit key)).2.1
+  zeta h := starkModel.ext.toModel (honestZeta starkModel sys T
+    (Merkle.root (baseHasherOf .v6Batch G)) (challengerOf .v6Batch G)
+    (tensorPcsProve starkModel P.multiArity (HonestMmcs.pruned (baseHasherOf .v6Batch G))
+      (HonestMmcs.pruned (ext3HasherOf .v6Batch G)) (challengerOf .v6Batch G) grind)
+    bw (fun h => honestShardPolys starkModel sys T (bw.shardAt h)) (v6BatchInit key) h)
+
+/-- **Completeness except on failure events, with their probability.** Under the hypotheses of
+`verifyBytesPinnedOf_complete` other than the failure events, (1) for every oracle `G` whose
+honest run has good challenges (`ChallengesGood`), the pinned byte-level verifier accepts the
+encoded honest proof, and (2) among challenge tuples drawn uniformly at random, the fraction that
+are not good is at most
+`(pointBadCount lb ks₀ + |items| + Σ_h pointBadCount lb ks_h) / p ^ 3`. -/
+theorem verifyBytesPinnedOf_complete_except (P : Profile)
+    {vkBytes : ByteArray} {key : Key} {sys : System Goldilocks Digest}
+    (hk : decodeKey vkBytes = some key) (hs : key.toPinnedSystem = some sys)
+    (hfri : sys.fri = P.fri) (hzk : P.zk = false) (hpin : P.stage1Pinning = true)
+    (T : FixedTrace Goldilocks) (bw : BatchWitness Goldilocks)
+    (grind : ChallengerState → ℕ → Goldilocks)
+    (hfixed : sys.FixedOk) (hrank : rankOk sys = true) (hT : fixedTraceOk sys T = true)
+    (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks))
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain ∧ c.ZerosPlain)
+    (hwidth : ∀ c ∈ sys.circuits.toList,
+      c.stage2Width = lookupGroups c.graph.lookups.size c.lookupGroupSize * starkModel.extData.d)
+    (hS : bw.shards.size ≠ 0)
+    (hw : ∀ h < bw.shards.size, shardWitnessOk sys (bw.shardAt h) = true)
+    (hpcs : ∀ h < bw.shards.size,
+      pcsShapeOk sys (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3))
+        (bw.shardAt h) = true)
+    (hfit : ∀ h < bw.shards.size, ∀ p ∈ (activeIndices (bw.shardAt h).active).zipIdx,
+      (sys.circuits.getD p.1 default).quotientFitsOk ((bw.shardAt h).logDegrees.getD p.2 0) = true)
+    (hzeros : ∀ h < bw.shards.size, ZerosHold starkModel sys T (bw.shardAt h))
+    (hbal : Balanced (honestBatchItems starkModel sys T bw))
+    (hmw : MessagesWireOk bw.messages) :
+    (∀ G : DomainSep.KeyedInput → Digest,
+      sys.preprocessedCommit = (if fixedCircuits sys = [] then none
+        else some (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T))) →
+      P.pinnedPreambleChecks sys (honestBytesBatch P G key sys T bw grind).batch = true →
+      P.statementAdmitted sys (batchClaims (honestBytesBatch P G key sys T bw grind).batch)
+        bw.messages = true →
+      (honestBytesBatch P G key sys T bw grind).wireOk = true →
+      ClaimsWireOk (batchClaims (honestBytesBatch P G key sys T bw grind).batch) →
+      (∀ s bits, ((challengerOf .v6Batch G).checkWitness s bits (grind s bits)).1 = true) →
+      ChallengesGood starkModel sys T bw (honestChallengeTuple P G key sys T bw grind) →
+      P.verifyBytesPinnedOf G vkBytes
+        (encodeClaims (batchClaims (honestBytesBatch P G key sys T bw grind).batch))
+        (encodeMessages bw.messages) (encodeBatchPinned (honestBytesBatch P G key sys T bw grind))
+        = true) ∧
+    Oracle.FractionLE (fun c : CompletenessChallenges Fp3Model bw.shards.size =>
+        ¬ ChallengesGood starkModel sys T bw c)
+      ((pointBadCount sys.fri.logBlowup (batchKs sys bw starkModel.extData.d)
+          + ((honestBatchItems starkModel sys T bw).map Prod.snd).length
+          + ∑ h : Fin bw.shards.size,
+              pointBadCount sys.fri.logBlowup (shardKs sys (bw.shardAt h) starkModel.extData.d)
+            : ℕ) / Fintype.card Fp3Model) := by
+  refine ⟨fun G hcommit hpre hadm hwire hcw hgrind hgood =>
+    verifyBytesPinnedOf_complete P G hk hs hfri hzk hpin T bw grind hfixed hrank hT hcommit htwo
+      hplain hwidth hS hw hpcs hfit hzeros hbal hpre hadm hwire hcw hmw hgood.1
+      (fun h hh => hgood.2 ⟨h, hh⟩) hgrind, ?_⟩
+  refine fractionLE_not_challengesGood starkModel sys T bw fun h hh => ?_
+  have hp := hpcs h hh
+  simp only [pcsShapeOk, Bool.and_eq_true, decide_eq_true_eq] at hp
+  exact hp.1.2
+
+/-- **The residual of the probabilistic statement**: that the challenge tuple of the honest run
+under a uniformly random oracle `G` (`honestChallengeTuple`) is not good with probability at most
+`ε`. In the lazily sampled random-oracle model of `Theory/Oracle/Prob.lean`: some oracle
+computation with at most `N` queries computes, against every oracle, whether the tuple is good,
+and returns `false` with probability at most `ε`.
+
+`verifyBytesPinnedOf_complete_except` bounds by `ε` the fraction of bad tuples among uniform
+tuples. Transferring this to the oracle needs the honest prover written as an oracle computation
+(its Merkle commitments, which fix the transcript points of the challenges, are themselves
+answers of `G`), the freshness of every transcript query of the honest run, and the distribution
+of the challenger's rejection sampling of 64-bit words (`P3/ChallengerUniform.lean` bounds a single
+sample; a sample that exhausts its fuel makes the verifier reject). -/
+def HonestChallengesUniform (P : Profile) (key : Key) (sys : System Goldilocks Digest)
+    (T : FixedTrace Goldilocks) (bw : BatchWitness Goldilocks)
+    (grind : ChallengerState → ℕ → Goldilocks) (N : ℕ) (ε : ℝ) : Prop :=
+  ∃ c : Oracle.OracleComp ByteAns Bool, c.QueryBound N ∧
+    (∀ G, c.run G = true ↔
+      ChallengesGood starkModel sys T bw (honestChallengeTuple P G key sys T bw grind)) ∧
+    Oracle.OracleComp.prob (fun b _ => b = false) c [] ≤ ε
 
 end CertiFri.P3.Complete

@@ -116,6 +116,13 @@ The rest of this section can be proved.
   and the headline statement generates the key from its fixed trace inside the
   experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
   "The keyed pinned statement"). The verifier without stage-1 pinning
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. The verifier without stage-1 pinning
   (`Profile.verifyBytes`, binary) is done as well: constraint soundness for
   any number of shards (`UnpinnedWalk.verifyBytes_soundness_v6_569_sq`) and,
   for one shard with the key generated from its fixed trace, constraints and
@@ -137,6 +144,18 @@ The rest of this section can be proved.
   rejects hiding profiles. Missing: `TranscriptSimulation` and
   `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
   walks; the simulator, coupling and faithful computation are generic.
+  `TranscriptSimulation` and `TranscriptSimulationMultiArity` as stated
+  (`verifyBatchBoundedOf`, no size bounds) are not proved: without bounds on
+  lengths the first message is not determined by its bytes. Without stage-1
+  pinning, variable arity: the grammar `unpinnedGrammarWith multiTail`, walk
+  and simulators (`P3/UnpinnedWalkMulti.lean`,
+  `P3/ByteLinkUnpinnedFixedMulti.lean`); one shard, generated key, at
+  `compact400KBBalanced`, `ultraCompact400KBZk` (non-hiding) and
+  `compact400KBFast` (`P3/VerifyBytesUnpinnedMultiKeyed.lean`,
+  `P3/VerifyBytesUnpinnedMultiField.lean`, `P3/UnpinnedMultiFast.lean`); any
+  number of shards, constraints only (`verifyBytes_soundness_ep1*_sq`,
+  `P3/VerifyBytesUnpinnedMultiSound.lean`); design document, "The unpinned
+  byte-level statements with variable arity".
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's

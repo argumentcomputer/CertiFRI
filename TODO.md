@@ -213,8 +213,8 @@ The rest of this section can be proved.
   model (`P3/FixedKeygenEq.lean`), and the root it computes from multi-stark's
   dump of the `pinned_three_shard` fixed traces is the commitment of that
   fixture's key (`CertiFriTest/Stark/FixedKeygen.lean`,
-  `multi-stark/tests/fixed_trace_fixture.rs`). The evaluation is quadratic per
-  entry; a fast LDE with a proof is not done.
+  `multi-stark/tests/fixed_trace_fixture.rs`). The extension is a radix-2 coset
+  transform, proved equal to the model (`P3/FixedKeygenFast.lean`).
 - [x] **Keys without fixed traces.** Covered by
   `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
   keyed theorem at the empty fixed traces (and `_noFixed_plain`); every pinned

@@ -1135,25 +1135,34 @@ messages, row budgets from a `3 p^3 / 2^130` round budget):
 The theorem's key commitment is `Merkle.root (baseHasherOf .v6Batch G)
 (fixedMatsF starkModel sys T)`, and `fixedMatsF` is noncomputable.
 `CertiFriP3/FixedKeygen.lean` computes it: the base-field low-degree extension
-of each fixed trace (Lagrange evaluation of the interpolant on the trace domain
-of `twoAdicGenerator`, at the points `Goldilocks.generator ·
-twoAdicGenerator(h)^rev(j)` of the coset, bit-reversed as `cosetPoint`), the
+of each fixed trace, the values of the interpolant on the trace domain of
+`twoAdicGenerator` at the points `Goldilocks.generator ·
+twoAdicGenerator(h)^rev(j)` of the coset, bit-reversed as `cosetPoint`; the
 matrices in circuit order, rows of equal height concatenated as in
 `MerkleTreeMmcs`, cap height 0, keyed BLAKE3 in the `v6Batch` leaf and node
-domains (`fixedRoot`). `P3/FixedKeygenEq.lean` proves it equal to the model
-for every hasher (`fixedRootWith_eq`, `fixedRootWith_baseHasherOf`) and for
-keyed BLAKE3 (`fixedRoot_eq`, `run_keygenRoot`), and in the experiment, against
-an oracle agreeing with keyed BLAKE3, the generated key is
-`keyWith k₀ (fixedRoot sys T)` (`keyedExperiment_root_eq_fixedRoot`). The
-evaluation is quadratic in the trace height per entry; it is meant for checks,
-not for production key generation.
+domains (`fixedRoot`). Each column is extended by a radix-2 transform
+(`cosetLde`: inverse transform to coefficients, scaling by the powers of the
+shift, transform of the blown-up size), `O(N log N)` field operations for `N`
+committed rows; when the blown-up domain does not exist in the field, by the
+Lagrange formula with precomputed barycentric weights (`baryMatrix`).
+`P3/FixedKeygenFast.lean` proves what both compute (`toModel_nttGo`,
+`toModel_cosetLde`, `toModel_baryEntry`, on `Theory/Ntt.lean`), and
+`P3/FixedKeygenEq.lean` proves the extension equal to the model and, under an
+injective embedding, to the entrywise Lagrange formula
+(`fixedMatrix_eq_lagrangeMatrix`, `baryMatrix_eq_lagrangeMatrix`); the root is
+equal to the model for every hasher (`fixedRootWith_eq`,
+`fixedRootWith_baseHasherOf`) and for keyed BLAKE3 (`fixedRoot_eq`,
+`run_keygenRoot`), and in the experiment, against an oracle agreeing with keyed
+BLAKE3, the generated key is `keyWith k₀ (fixedRoot sys T)`
+(`keyedExperiment_root_eq_fixedRoot`).
 
 Against the real generator: `multi-stark/tests/fixed_trace_fixture.rs` dumps
 the fixed traces of the `pinned_three_shard` system
 (`pinned_three_shard/fixed_trace.bin`) and asserts that the key's
-preprocessed root is the root in `system.bin`; `CertiFriTest/Stark/FixedKeygen.lean`
-recomputes the root from the dump with `fixedRoot` and checks it equals the
-commitment of the decoded fixture key. They match.
+preprocessed root is the root in `system.bin`, and dumps the root of two
+synthetic fixed traces of `2^10` and `2^8` rows (`fixed-keygen/synthetic_root.bin`);
+`CertiFriTest/Stark/FixedKeygen.lean` recomputes both roots with `fixedRoot`.
+They match.
 
 ### Coverage and the hypotheses on a real fixture
 

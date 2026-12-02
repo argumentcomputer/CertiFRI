@@ -32,6 +32,7 @@ namespace CertiFriTest.Stark.CompactZk
 open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire CertiFri.P3.KeygenZk
 open CertiFriTest.Stark.V6Bytes CertiFriTest.Stark.StatementHypotheses CertiFriTest.Stark.Compact
 open CertiFriTest.Stark.ZkHypotheses
+open CertiFri.Stark.KeyChecks (fixedTraceOk)
 
 /-- A hiding compact fixture. -/
 structure ZkCompactFixture where
@@ -158,7 +159,7 @@ def keyedHypotheses : List (String × Bool) :=
     ("(zkKeyWith k₀ default).check", (zkKeyWith k₀ default).check),
     ("(zkKeyWith k₀ default).toSystem = some sys", (zkKeyWith k₀ default).toSystem.isSome),
     ("fixedTraceOkZk sys T",
-      fixedTraceOkExec { sys with fri := { sys.fri with logBlowup := sys.fri.logBlowup + 1 } }
+      fixedTraceOk { sys with fri := { sys.fri with logBlowup := sys.fri.logBlowup + 1 } }
         batchFixedTrace),
     ("some circuit has a fixed trace (hfix1)",
       (List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome),

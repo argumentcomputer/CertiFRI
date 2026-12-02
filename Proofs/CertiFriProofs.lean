@@ -417,6 +417,15 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiTight
 import CertiFriProofs.P3.VerifyBytesPinnedExtractTight
 import CertiFriProofs.Audit128.TightBound
 import CertiFriProofs.Audit128.TightSignatures
+import CertiFriProofs.P3.VerifyBytesPinnedMultiBaseTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractBaseTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiBaseTight
+import CertiFriProofs.P3.VerifyBytesPinnedExtractNoFixedBaseTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedBaseTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedMultiBaseTight
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractBaseTight
+import CertiFriProofs.P3.VerifyBytesCompactSingleBaseTight
+import CertiFriProofs.Audit128.BaseTight
 import CertiFriProofs.Exec.Stark.OneShardField
 import CertiFriProofs.P3.GoldilocksExt3OneShardField
 import CertiFriProofs.P3.VerifyBytesUnpinnedKeyedField

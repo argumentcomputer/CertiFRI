@@ -5,13 +5,16 @@
 # running the same commands in the same scope (`namespace CertiFri.Audit128`), so the file builds
 # exactly when no locked statement has changed. Run from anywhere; needs the modules built.
 #
-#   scripts/gen-locks.sh OUT.lean NAMES HEADER Module...
+#   scripts/gen-locks.sh [--axioms] OUT.lean NAMES HEADER Module...
 #
+# With `--axioms`, every lock is followed by a pin of the constant's axioms (`#print axioms`).
 # HEADER is a file holding the module docstring (with its `/-!` and `-/`); Module... are the
 # imports of OUT.lean.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-[ $# -ge 4 ] || { echo "usage: scripts/gen-locks.sh OUT.lean NAMES HEADER Module..." >&2; exit 2; }
+axioms=false
+if [ "${1:-}" = "--axioms" ]; then axioms=true; shift; fi
+[ $# -ge 4 ] || { echo "usage: scripts/gen-locks.sh [--axioms] OUT.lean NAMES HEADER Module..." >&2; exit 2; }
 out=$(realpath -m "$1"); names=$2; header=$3; shift 3
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -26,19 +29,10 @@ gen=$work/Gen.lean
   echo "  let names : Array String := #["
   grep -v '^[[:space:]]*$' "$names" | sed 's/.*/    "&",/'
   echo "  ]"
+  echo "  let withAxioms := $axioms"
   cat <<'EOF'
-  let mut out := ""
-  for s in names do
-    let n := s.toName
-    let some ci := (← getEnv).find? n | throwError "unknown constant {s}"
-    let body ← match ci with
-      | .defnInfo d => liftTermElabM <|
-          Meta.forallTelescopeReducing d.type fun _ b => pure (b == .sort .zero)
-      | .inductInfo _ => pure true
-      | _ => pure false
+  let capture (s : String) (cmd : Syntax) : CommandElabM String := do
     modify fun st => { st with messages := {} }
-    let id := mkIdent n
-    let cmd ← if body then `(command| #print $id) else `(command| #check @$id)
     elabCommand cmd
     let msgs := (← get).messages.toList
     modify fun st => { st with messages := {} }
@@ -55,9 +49,23 @@ gen=$work/Gen.lean
       strs := strs ++ [str]
     let res := ("---\n".intercalate strs).trimAscii.copy
     if (res.splitOn "-/").length > 1 then throwError "{s}: message contains a comment terminator"
-    let res := res.replace "⏎\n" "⏎⏎\n" |>.replace "\t\n" "\t⏎\n" |>.replace " \n" " ⏎\n"
+    return res.replace "⏎\n" "⏎⏎\n" |>.replace "\t\n" "\t⏎\n" |>.replace " \n" " ⏎\n"
+  let mut out := ""
+  for s in names do
+    let n := s.toName
+    let some ci := (← getEnv).find? n | throwError "unknown constant {s}"
+    let body ← match ci with
+      | .defnInfo d => liftTermElabM <|
+          Meta.forallTelescopeReducing d.type fun _ b => pure (b == .sort .zero)
+      | .inductInfo _ => pure true
+      | _ => pure false
+    let id := mkIdent n
+    let res ← capture s (← if body then `(command| #print $id) else `(command| #check @$id))
     let cmdStr := if body then s!"#print {s}" else s!"#check @{s}"
     out := out ++ s!"/--\n{res}\n-/\n#guard_msgs in\n{cmdStr}\n\n"
+    if withAxioms then
+      let ax ← capture s (← `(command| #print axioms $id))
+      out := out ++ s!"/--\n{ax}\n-/\n#guard_msgs (whitespace := lax) in\n#print axioms {s}\n\n"
 EOF
   echo "  IO.FS.writeFile \"$work/body\" out"
   echo

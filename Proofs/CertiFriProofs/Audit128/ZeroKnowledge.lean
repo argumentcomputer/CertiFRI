@@ -7,6 +7,9 @@ import CertiFriProofs.Theory.Oracle.SaltedHiding
 import CertiFriProofs.P3.ByteZk
 import CertiFriProofs.P3.ByteZkSingle
 import CertiFriProofs.P3.DecodeZk
+import CertiFriProofs.P3.ByteZkBad
+import CertiFriProofs.Theory.Oracle.SaltedMmcsZk
+import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.HidingHeightsAveraged
 import CertiFriProofs.Theory.Oracle.Program
 import CertiFriProofs.Theory.Oracle.FiatShamirZk
@@ -179,5 +182,66 @@ namespace CertiFri.Audit128
 /-- info: 'CertiFri.P3.ByteZk.byteLevelZkSingle_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ByteZk.byteLevelZkSingle_of
+
+
+/-- info: 'CertiFri.Oracle.hvzkRom_openProve' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.hvzkRom_openProve
+
+/-- info: 'CertiFri.Oracle.hvzkRom_proveTree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.hvzkRom_proveTree
+
+/-- info: 'CertiFri.Oracle.hvzkRom_mmcs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.hvzkRom_mmcs
+
+/-- info: 'CertiFri.Oracle.hvzkRom_hidingMmcs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.hvzkRom_hidingMmcs
+
+/-- info: 'CertiFri.Oracle.run_mmcsCommit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Oracle.run_mmcsCommit
+
+/-- info: 'CertiFri.Zk.HidingProver.hidingSingleComplete_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingProver.hidingSingleComplete_of
+
+/-- info: 'CertiFri.Zk.HidingProver.hidingMmcs_verifyMultiBatch_salted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingProver.hidingMmcs_verifyMultiBatch_salted
+
+/-- info: 'CertiFri.P3.ByteZk.lazyHvzk_byteProveA' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.lazyHvzk_byteProveA
+
+/-- info: 'CertiFri.P3.ByteZk.lazyHvzk_heightsFri' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.lazyHvzk_heightsFri
+
+/-- info: 'CertiFri.P3.ByteZk.unpredictable_heights' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.unpredictable_heights
+
+/-- info: 'CertiFri.P3.ByteZk.heightsFriGood_of_not_bad' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.heightsFriGood_of_not_bad
+
+/-- info: 'CertiFri.P3.ByteZk.expect_ext3M_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.ByteZk.expect_ext3M_le
+
+/-- info: 'CertiFri.Zk.WholeProof.hvzkRom_hidingSingle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.hvzkRom_hidingSingle
+
+/-- info: 'CertiFri.Zk.WholeProof.nizk_hidingSingle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.nizk_hidingSingle
+
+/-- info: 'CertiFri.Zk.WholeProof.nizk_hidingSingle_preset' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.nizk_hidingSingle_preset
 
 end CertiFri.Audit128

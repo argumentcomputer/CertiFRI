@@ -155,7 +155,14 @@ The rest of this section can be proved.
   `P3/VerifyBytesUnpinnedMultiField.lean`, `P3/UnpinnedMultiFast.lean`); any
   number of shards, constraints only (`verifyBytes_soundness_ep1*_sq`,
   `P3/VerifyBytesUnpinnedMultiSound.lean`); design document, "The unpinned
-  byte-level statements with variable arity".
+  byte-level statements with variable arity". The tight bound (collision
+  terms at the transcript load `W` in place of `c · M₀`) covers the unpinned
+  one-shard soundness and knowledge theorems (binary and the three `EP1`
+  presets), pinned variable-arity soundness, and pinned binary, variable-arity
+  and no-fixed knowledge (`_tight`, `P3/*Tight.lean`; design document, "The
+  tight bound for the other byte-level theorems"). Not covered: the
+  any-shard unpinned `_sq` theorems (binary and variable arity), and the integer
+  noFixed unpinned forms with variable arity (which have no earlier theorem).
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's

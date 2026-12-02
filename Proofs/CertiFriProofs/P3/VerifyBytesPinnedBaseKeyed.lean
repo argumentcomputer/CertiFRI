@@ -112,7 +112,19 @@ theorem statementOk_of_verifyBytesPinnedOf {P : Profile} {k₀ : Key}
 traces, with lookup balance in the field and base-field tuples**: the hypotheses and the bound of
 `verifyBytesPinned_soundness_v6_569_keyed_field`, on the event that the decoded preamble of an
 accepted batch does not satisfy `BatchStatementHoldsFieldBase` for `T`: every coordinate of
-every tuple of the statement has Goldilocks coefficients. -/
+every tuple of the statement has Goldilocks coefficients.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_field_base {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.WireOk) (hck : (keyWith k₀ default).check = true)
@@ -221,7 +233,19 @@ theorem verifyBytesPinned_soundness_v6_569_keyed_field_base {P : Profile} {k₀ 
 
 /-- **Random-oracle soundness of the pinned byte-level verifier for keys generated from fixed
 traces, with lookup balance in the field and base-field tuples**, for a template key whose wire
-widths pass the executable check `Key.wireOk`. -/
+widths pass the executable check `Key.wireOk`.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_checked_field_base {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
@@ -265,7 +289,19 @@ the field**, for a template key whose wire widths pass `Key.wireOk` and whose co
 circuit), a table `row → column → Goldilocks` of its fixed and main columns, equal to `T` on the
 fixed columns, on every row of which every zero of the circuit vanishes in `ZMod p`, and stage-1
 tuples of Goldilocks coefficients taking the values of the tables on the rows, whose lookup
-messages are balanced in `Fp3Model`. -/
+messages are balanced in `Fp3Model`.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_plain_field_base {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
@@ -314,7 +350,19 @@ theorem verifyBytesPinned_soundness_v6_569_keyed_plain_field_base {P : Profile} 
 traces, with base-field tuples**: the hypotheses and the bound of
 `verifyBytesPinned_soundness_v6_569_keyed`, on the event that the decoded preamble of an accepted
 batch does not satisfy `BatchStatementHoldsBase` for `T`: the statement `BatchStatementHolds`
-with every coordinate of every tuple of Goldilocks coefficients. -/
+with every coordinate of every tuple of Goldilocks coefficients.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_base {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.WireOk) (hck : (keyWith k₀ default).check = true)
@@ -360,7 +408,19 @@ theorem verifyBytesPinned_soundness_v6_569_keyed_base {P : Profile} {k₀ : Key}
 
 /-- **Random-oracle soundness of the pinned byte-level verifier for keys generated from fixed
 traces, with base-field tuples**, for a template key whose wire widths pass the executable check
-`Key.wireOk`. -/
+`Key.wireOk`.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_checked_base {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
@@ -406,7 +466,19 @@ every pair (shard, active circuit), a table `row → column → Goldilocks` of i
 columns, equal to `T` on the fixed columns, on every row of which every zero of the circuit
 vanishes in `ZMod p`, and stage-1 tuples of Goldilocks coefficients taking the values of the
 tables on the rows, whose lookup messages are balanced message by message over the
-integers. -/
+integers.
+
+The bound, with `N_T = fixedRootQueries`, `N = pinnedBatchQueries q S`,
+`M₀ = (N_T + Q) + (N_T + N)`, `SQ = S · shardQueriesPinnedSponge` and `c = S + 11`:
+`(5 M₀ + SQ) / 2 ^ 128 + 3 (c M₀ + SQ + N_T) ^ 2 / 2 ^ 257 + (M₀ (M₀ - 1) + M₀) / 2 ^ 256
++ c M₀ (c M₀ + 1) / 2 ^ 257`.
+
+The key condition: the key is generated inside the experiment from `T`, and the theorem applies
+to an imported key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` and comparing it with the
+commitment of the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`,
+`VerifyBytesPinnedImported.verifyBytesPinned_soundness_v6_569_imported_plain_base`). -/
 theorem verifyBytesPinned_soundness_v6_569_keyed_plain_base {P : Profile} {k₀ : Key}
     {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
     (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)

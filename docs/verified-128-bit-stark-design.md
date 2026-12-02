@@ -922,6 +922,39 @@ No condition on `Q` is needed. The `N_T` queries are counted twice (key
 generation, and the recomputation of the root by the verifier computation of
 the hybrid); both are constants of the key.
 
+**The key condition, to be quoted with the bound.** The theorem is about the
+key *generated inside the experiment* from the fixed traces `T`: its root is
+the answer of the oracle queries of key generation. It applies to an imported
+key `k` exactly when `k = keyWith k₀ (FixedKeygen.fixedRoot sys T)`, which a
+consumer establishes by running `FixedKeygen.fixedRoot sys T` (keyed BLAKE3,
+`CertiFriP3/FixedKeygen.lean`) and comparing the result with the commitment of
+the key (`FixedKeygenEq.fixedRoot_eq`,
+`FixedKeygenEq.keyedExperiment_root_eq_fixedRoot`). `Key.pinned_cases`
+(`P3/PinnedKeyCoverage.lean`) does not establish this: it classifies the shape
+of an imported key (one root, or no fixed trace), not where its root came from.
+A root fixed in advance is the answer of no oracle query except with
+probability `≤ Q / 2^256`, and for such a key the theorem would say nothing
+about the fixed columns.
+
+`verifyBytesPinned_soundness_v6_569_imported_plain_base`
+(`P3/VerifyBytesPinnedBaseImported.lean`) states the chain from the key bytes,
+with only runnable hypotheses: `decodeKey vkBytes = some k`, `k.wireOk`,
+`k.check`, `k.toPinnedSystem = some sys`, `fixedTraceOk sys T`,
+`k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T]`, and the key and
+profile checks on `sys`. It concludes (1) `keyWith k (fixedRoot sys T) = k`
+and `(keygenBytes k sys T).run keyedDigest = encodeKey k`: key generation from
+`T` against keyed BLAKE3 produces `k`; (2) on every run of the experiment whose
+final log agrees with keyed BLAKE3, the key the adversary received is `k`;
+(3) `verifyBytesPinnedOf G vkBytes = verifyBytesPinnedOf G (encodeKey k)` for
+every oracle `G`: the verifier reads the imported bytes as the generated key;
+(4) the bound above for the base-field statement `BatchStatementHoldsPlainBase`
+(see "Base-field traces"). There is no stronger literal statement: in the
+random-oracle model the hash is the random oracle, so "the adversary receives
+the real key" can only mean that the adversary receives the key the generation
+algorithm computes from `T` with the oracle, which is `k` exactly when the
+oracle is instantiated with keyed BLAKE3 (1, 2); the probability is over the
+oracle, as for every random-oracle statement.
+
 Hypotheses: `k₀.wireOk`, `(keyWith k₀ default).check`,
 `(keyWith k₀ default).toPinnedSystem = some sys` (runnable key checks on the
 template, the same for every root); `fixedTraceOk sys T`; `System.admissible`,
@@ -934,18 +967,50 @@ the statement checks are enforced by the verifier.
 
 ### Security level
 
-Bits `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` (for `S = 2^16`,
-`N ≈ 2^35.9`) and the collision terms (`≤ 2^-63` at `Q = 2^80`, `S = 2^16`)
-negligible. "Before" is the leading term `(S + 11)(Q + N)/2^128` of
-`verifyBytesPinned_soundness_v6_569_final`.
+Bits are `−log₂` of the whole bound of the keyed statement, term by term
 
-| `S` (shard bound) | `Q = 2^60` before | `Q = 2^60` now | `Q = 2^80` before | `Q = 2^80` now |
-|---|---|---|---|---|
-| `1` | 64.4 | 65.7 | 44.4 | 45.7 |
-| `2^10` | 58.0 | 65.7 | 38.0 | 45.7 |
-| `2^16` | 52.0 | 65.7 | 32.0 | 45.7 |
+    t₁ = (5 M₀ + SQ) / 2^128              t₂ = 3 (c M₀ + SQ + N_T)^2 / 2^257
+    t₃ = (M₀ (M₀ − 1) + M₀) / 2^256       t₄ = c M₀ (c M₀ + 1) / 2^257
 
-Now: `128 − log₂ Q − log₂ 5`, independent of `S`.
+with the query counts of the verifier and of key generation, at blowup 4,
+`q` FRI queries, `S` the shard bound and a tallest fixed trace of `2^n` rows:
+
+    N   = pinnedBatchQueries q S = 2304 + S (50721 + 6985 q)      (verifier)
+    N_T = fixedRootQueries = 2^(n+4) − 3                         (key generation:
+          nodeFromQueries (n + 2), nodeFromQueries h = 2^(h+2) − 3)
+    SQ  = S · shardQueriesPinnedSponge = S (S + 75 + 6984 q)      (twoAdicity 32)
+    M₀  = Q + 2 N_T + N,   c = S + 11.
+
+Worked rows at `q = 128`:
+
+| `S` | fixed rows `2^n` | `Q` | `N` | `N_T` | `SQ` | `M₀` | `t₂` | bits | `128 − log₂(5 Q)` |
+|---|---|---|---|---|---|---|---|---|---|
+| `1` | `2^20` | `2^20` | `2^19.85` | `2^24.00` | `2^19.77` | `2^25.08` | `2^-198.0` | 100.6 | 105.7 |
+| `2^16` | `2^24` | `2^40` | `2^35.85` | `2^28.00` | `2^35.87` | `2^40.08` | `2^-143.3` | 85.6 | 85.7 |
+| `2^16` | `2^24` | `2^80` | `2^35.85` | `2^28.00` | `2^35.87` | `2^80.00` | `2^-63.4` | 45.7 | 45.7 |
+| `2^24` | `2^24` | `2^80` | `2^43.85` | `2^28.00` | `2^48.07` | `2^80.00` | `2^-47.4` | 45.2 | 45.7 |
+| `2^32` | `2^24` | `2^60` | `2^51.85` | `2^28.00` | `2^64.00` | `2^60.01` | `2^-71.4` | 63.6 | 65.7 |
+
+The verifier and key-generation counts matter only when `Q` is small against
+them (first row: `N_T = 2^24` against `Q = 2^20` costs 5 bits). `SQ` grows as
+`S^2` and enters the leading term once `S^2` approaches `5 Q` (last row).
+
+When the collision terms stop being negligible: `t₂ / t₁ ≈ (3/5) c² M₀ / 2^129`
+(for `SQ, N_T ≪ c M₀`). They stay below `2^-10` of the leading term while
+`c² M₀ ≤ 2^119.7`, and equal it at `c² M₀ ≈ 2^129.7`; these two thresholds are
+`Q ≈ 2^87.7` and `Q ≈ 2^97.7` for `S = 2^16`, `Q ≈ 2^71.7` and `Q ≈ 2^81.7` for
+`S = 2^24`, `Q ≈ 2^55.7` and `Q ≈ 2^65.7` for `S = 2^32` (where `SQ ≈ S^2 = 2^64`
+also enters `t₁`, which moves both a little later). Between them the bits fall below
+`128 − log₂(5 Q)` by up to one bit (fourth row: half a bit); past the second the
+bound is at least `2 t₁`. For `S ≤ 2^16` and `Q ≤ 2^80` the collision terms are
+below `2^-17 t₁`.
+
+`verifyBytesPinned_soundness_v6_569_final`, before the squeeze charging, had
+the leading term `(S + 11)(Q + N)/2^128`: `log₂ S` bits fewer for large `S`
+(`32.0` bits at `S = 2^16`, `Q = 2^80`).
+
+Every bound above is about the key generated from `T` in the experiment; it is
+quoted for an imported key only with the key condition of the previous section.
 
 ## Reading the keyed statement
 
@@ -993,6 +1058,68 @@ values nor extension constraints, the Plonky3 adapter asserts no public values,
 and in multi-stark extension constraints occur only in unit tests. A key that
 fails the check keeps the weaker theorem `_keyed_checked`, whose constraint
 conjunct is existential in the challenges; it is not silently covered.
+
+### Base-field traces
+
+In `BatchStatementHolds` and its plain and field forms the tuples are
+polynomials over `Fp3Model`, the cubic extension. The fixed coordinates are
+tied to `T`, but nothing said that the main coordinates take Goldilocks values
+on the rows: the statement held for some execution over the extension. The
+base-field statements close this.
+
+Every committed matrix of the STARK is a matrix of Goldilocks elements: the
+leaves of the four input commitments (fixed, main, stage 2, quotient) are rows
+of base-field elements, and the model reads a committed row only when all its
+entries are base-field values (`StarkModel.baseRows`). The stage-2 (LogUp)
+accumulators and the quotient chunks, which are extension elements, are
+committed as three base-field columns each, and the constraints recombine them
+with the basis (`logupConstraintValues` reads columns `g · d + k`). So every
+coordinate of a Johnson-ball tuple, of every kind, agrees with a base-valued
+word on a set `B` of base-field points with `|B| ≥ θ · 2^(k + lb)`. When
+`1 < θ · 2^lb` (the rate is below `θ`; `569/1024 · 4 > 1`, and at blowup 16
+`77/256 · 16 > 1` and `37/128 · 16 > 1`), `|B| > 2^k` exceeds the degree bound,
+and the tuple coordinate is the Lagrange interpolant of base values at base
+points: it has base-field coefficients (`coeff_mem_base_of_agree`,
+`inBall_coeff_mem_base`, `Exec/Stark/BaseField.lean`). The basis argument
+(`f = f₀ + α f₁ + α² f₂`, `f₁ = f₂ = 0` from `|B| > deg`) is the same fact; the
+proof uses the interpolation form. The lemma is generic in `θ`, the blowup and
+the folding arity; it needs the trace height within the two-adic subgroup,
+which acceptance gives (`twoAdic_of_verifyBatchPinned`, from the shape check of
+the opening protocol). What stays over the extension: the challenges, the
+lookup accumulators as extension elements, the values at the out-of-domain
+point, and the lookup balance (`Balanced` by fingerprint in `Fp3Model`, or the
+integer statement whose messages are lists of `Fp3Model` values); the messages
+and multiplicities themselves are values of the base-field tables.
+
+The statements (`Exec/Stark/BaseFieldStatement.lean`):
+`BatchStatementHoldsBase` and `BatchStatementHoldsFieldBase` add to
+`BatchStatementHolds` and `BatchStatementHoldsField` that every coordinate of
+every tuple has Goldilocks coefficients (`TuplesBase`).
+`BatchStatementHoldsPlainBase` and `BatchStatementHoldsFieldPlainBase` (for
+`constraintsPlainOk` keys) give, per (shard, active circuit), a table
+`row → column → Goldilocks` of the fixed and main columns, equal to `T` on the
+fixed columns, on every row of which every zero of the circuit vanishes in
+`ZMod p` (`tableRow`: the row and the next row cyclically, the selectors
+`n` on row 0, `n·g` on the last row, `g^r − g⁻¹`, no lookup trace, no public
+values), and stage-1 tuples of Goldilocks coefficients that take the table
+values on the rows and carry the lookup conjunct. No extension field appears in
+what these say about the execution.
+
+The theorems, with the hypotheses and bounds of the theorems they strengthen:
+
+| Base-field theorem | Strengthens |
+|---|---|
+| `…_keyed_base`, `…_keyed_checked_base` | `…_keyed`, `…_keyed_checked` |
+| `…_keyed_plain_base` | `…_keyed_plain` |
+| `…_keyed_field_base`, `…_keyed_checked_field_base`, `…_keyed_plain_field_base` | the `_field` theorems |
+| `…_noFixed_base`, `…_noFixed_plain_base`, `…_noFixed_field_base`, `…_noFixed_plain_field_base` | the `noFixed` theorems |
+| `…_imported_plain_base` | the key condition, from the key bytes |
+
+(`P3/VerifyBytesPinnedBaseKeyed.lean`, `P3/VerifyBytesPinnedBaseNoFixed.lean`,
+`P3/VerifyBytesPinnedBaseImported.lean`; axioms pinned in
+`Audit128/BaseField.lean`.) The field-level theorem is
+`soundness_pinnedFixedFieldBase_sq`; the integer forms follow from the field
+form and the channel checks, with the same tuples (`FieldWitness.toIntWitness`).
 
 ### What the lookup conclusion means, channel by channel
 
@@ -1174,7 +1301,10 @@ proves that a key `k` with `k.check` and `k.toPinnedSystem = some sys` either
 has no preprocessed index (the no-fixed theorems apply) or carries one root `d`
 with `keyWith k d = k`, `(keyWith k default).check` and
 `(keyWith k d').toPinnedSystem = some (sys.withFixedCommit d')` for every `d'`
-(the keyed theorems apply with `k₀ := k`).
+(the keyed theorems apply with `k₀ := k`). This classifies the shape of a key
+only: the keyed theorems are about `k` as the key generated from `T` exactly
+when its root `d` is `FixedKeygen.fixedRoot sys T` (the key condition, "The
+keyed pinned statement"; `verifyBytesPinned_soundness_v6_569_imported_plain_base`).
 
 `CertiFriTest/Stark/StatementHypotheses.lean` evaluates every hypothesis of the
 final theorems on `pinned_three_shard` with `statementChecks` on and the

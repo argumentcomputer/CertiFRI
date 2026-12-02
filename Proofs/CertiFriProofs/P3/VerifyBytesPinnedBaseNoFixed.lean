@@ -115,7 +115,14 @@ theorem batchStatementHoldsFieldBase_of_not_violates {B : BatchBounds}
 lookup balance in the field and base-field tuples**: the hypotheses and the bound of
 `verifyBytesPinned_soundness_v6_569_noFixed_field`, on the event that the decoded preamble of an
 accepted batch does not satisfy `BatchStatementHoldsFieldBase` for the empty fixed traces: every
-coordinate of every tuple of the statement has Goldilocks coefficients. -/
+coordinate of every tuple of the statement has Goldilocks coefficients.
+
+The bound, with `N = pinnedBatchQueries q S`, `SQ = S · shardQueriesPinnedSponge` and
+`c = S + 11`: `(5 (Q + N) + SQ) / 2 ^ 128 + 3 (c (Q + N) + SQ) ^ 2 / 2 ^ 257
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_field_base {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)
@@ -176,7 +183,14 @@ fails `BatchStatementHoldsFieldPlainBase` for the empty fixed traces. Outside th
 are, for every pair (shard, active circuit), a table `row → column → Goldilocks` of its main
 columns, on every row of which every zero of the circuit vanishes in `ZMod p`, and stage-1 tuples
 of Goldilocks coefficients taking the values of the tables on the rows, whose lookup messages are
-balanced in `Fp3Model`. -/
+balanced in `Fp3Model`.
+
+The bound, with `N = pinnedBatchQueries q S`, `SQ = S · shardQueriesPinnedSponge` and
+`c = S + 11`: `(5 (Q + N) + SQ) / 2 ^ 128 + 3 (c (Q + N) + SQ) ^ 2 / 2 ^ 257
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)
@@ -231,7 +245,14 @@ theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_field_base {P : Profile
 /-- **Random-oracle soundness of `Profile.verifyBytesPinned` for keys without fixed traces, with
 base-field tuples**: the hypotheses and the bound of `verifyBytesPinned_soundness_v6_569_noFixed`,
 on the event that the decoded preamble of an accepted batch does not satisfy
-`BatchStatementHoldsBase` for the empty fixed traces. -/
+`BatchStatementHoldsBase` for the empty fixed traces.
+
+The bound, with `N = pinnedBatchQueries q S`, `SQ = S · shardQueriesPinnedSponge` and
+`c = S + 11`: `(5 (Q + N) + SQ) / 2 ^ 128 + 3 (c (Q + N) + SQ) ^ 2 / 2 ^ 257
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_base {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)
@@ -279,7 +300,14 @@ every constraint enforced on every row of base-field tables**, for a key whose c
 every pair (shard, active circuit), a table `row → column → Goldilocks` of its main columns, on
 every row of which every zero of the circuit vanishes in `ZMod p`, and stage-1 tuples of
 Goldilocks coefficients taking the values of the tables on the rows, whose lookup messages are
-balanced message by message over the integers. -/
+balanced message by message over the integers.
+
+The bound, with `N = pinnedBatchQueries q S`, `SQ = S · shardQueriesPinnedSponge` and
+`c = S + 11`: `(5 (Q + N) + SQ) / 2 ^ 128 + 3 (c (Q + N) + SQ) ^ 2 / 2 ^ 257
++ ((Q + N)(Q + N - 1) + (Q + N)) / 2 ^ 256 + c (Q + N) (c (Q + N) + 1) / 2 ^ 257`.
+
+The key condition: none beyond the checks above; the key commits to no fixed trace, and the
+adversary receives the bytes of `k` itself. -/
 theorem verifyBytesPinned_soundness_v6_569_noFixed_plain_base {P : Profile} {k : Key}
     {sys : System Goldilocks Digest}
     (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)

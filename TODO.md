@@ -248,11 +248,10 @@ The rest of this section can be proved.
   variable-arity folding (`Exec/HonestTensor.lean`) and Plonky3's pruned Merkle
   proofs (`P3/PrunedComplete.lean`), conditional on the proof-of-work search
   succeeding (or no proof of work).
-- [ ] **Keys whose quotient does not fit.** A zero with two transition-selector
-  factors and `maxConstraintDegree = 2` passes `Key.check` but its honest proofs
-  are rejected: the key's degree counts the transition selector as zero.
-  Completeness assumes `Circuit.quotientFitsOk`; the key decoder (and
-  multi-stark's `recompute_degrees`) could count it as one.
+- [x] **Keys whose quotient does not fit.** `Key.check` and multi-stark's
+  `System::new` now require `Graph.quotientFits` / `quotient_fits`.
+- [ ] **Ix `stark-key`** must add the same check to its decoder to stay equal
+  to `Key.check`.
 - [ ] **The random-oracle transfer of the failure probability**
   (`HonestChallengesUniform`): the honest prover as an oracle computation, the
   freshness of its transcript queries, and rejection sampling.

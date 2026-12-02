@@ -972,8 +972,8 @@ tuples (`fractionLE_not_challengesGood`), with
 |---|---|---|
 | key | decodes, pinned, profile's FRI parameters; fixed commitment is the root of `fixedMatsF T` under `G` | decoder / equality |
 | key | `rankOk`, `fixedTraceOk`, `maxLogDegree ≤ twoAdicity` | yes |
-| key | `FixedOk`, `LookupsPlain ∧ ZerosPlain`, `stage2Width = lookupGroups · 3` | Prop (as in soundness) |
-| witness | `shardWitnessOk`, `pcsShapeOk`, `quotientFitsOk` per active circuit | yes |
+| key | `FixedOk`, `LookupsPlain ∧ ZerosPlain`, `stage2Width = lookupGroups · 3` | `fixedOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` (`verifyBytesPinnedOf_complete_bool`) |
+| witness | `shardWitnessOk`, `pcsShapeOk`; `quotientFitsOk` per active circuit follows from `Key.check` (`verifyBytesPinnedOf_complete_checked`) | yes |
 | witness | `ZerosHold` (zeros vanish on every row), `Balanced (honestBatchItems …)` | Prop |
 | bytes | `pinnedPreambleChecks`, `statementAdmitted`, `PinnedBatch.wireOk`, claims/messages wire bounds | yes |
 | failure events | `BatchDenominatorsOk` at `β, γ`; `ShardPointsGood` at `z₀, ζ_h` | probability bounded |
@@ -991,18 +991,46 @@ field, so a table's free multiplicities need only cancel in the field; the
 selectors are the verifier's polynomials evaluated on the domain (first row `n`,
 last row `n·g`, transition `g^r − g⁻¹`), in both directions.
 
-**Finding: an admissible key with no accepted honest proofs.** The key's
-recorded degree (`recomputeDegrees?`, as in multi-stark) gives the transition
-selector degree zero, but it is the polynomial `X − g⁻¹`. A zero
-`isTransition · isTransition · x · y` with `maxConstraintDegree = 2` passes
-`Key.check`, has `quotientDegree = 1`, and is satisfied by `x = [1,0,…]`,
-`y = [0,1,0,…]`; its constraint polynomial has degree `2n`, so the quotient has
-degree `n` and no single chunk of degree `< n` satisfies the check at `ζ`
-except for at most `2n` values of `ζ`. `Circuit.quotientFitsOk` (runnable)
-counts the transition selector as degree one; it holds for zeros with at most
-one transition factor and for lookups, which the key's compiler contexts keep
-free of selectors. The check is a hypothesis of completeness for this reason
-(two `decide` examples in `Theory/Stark/QuotientHonest.lean`).
+**Finding: admissible keys with no accepted honest proofs, and the fix.** The
+degree a key records (`recomputeDegrees?` here, `recompute_degrees` in Ix's
+`stark-key`, `Interner::degree_of` in multi-stark's compiler) gives the
+transition selector degree zero, as Plonky3's `degree_multiple` does (Plonky3
+at `3152b14` has a separate `poly_degree` with degree one, but sizes the
+quotient from the degree multiples whenever there are no periodic columns). On
+the trace domain the selector is `X − g⁻¹`. A zero
+`isTransition · isTransition · x · y` therefore records `maxConstraintDegree =
+2` and `quotientDegree = 1`, while its constraint polynomial has degree `2n`;
+with `x = [1,0,…]`, `y = [0,1,0,…]` it holds on every row, and no quotient chunk
+of degree below `n` passes the check at `ζ` except for at most `2n` values of
+`ζ`. The multi-stark test `transition_squared_is_rejected_or_proves`
+(`multi-stark/src/system.rs`) shows it end to end: before the fix `System::new`
+accepts the circuit and `verify_multiple_claims` rejects the honest proof at
+height 4.
+
+The fix makes the true-degree check part of the key check on both sides, with
+no change to the recorded degree: `Graph.quotientFits`
+(`CertiFri/Stark/QuotientFits.lean`), required by `KeyCircuit.validate` and so
+by `Key.check`, and `ConstraintGraph::quotient_fits`, asserted by multi-stark's
+`System::new`, check that every zero and every lookup constraint has degree
+below `(quotientDegree + 1) · n` for every trace height `n = 2^k`, `k ≤ 32`,
+with the transition selector of degree one. No key bytes or digests change; a
+key that fails is rejected. Ix's `stark-key` decoder must run the same check to
+stay equal to `Key.check`. For decoded keys completeness no longer needs the
+check as a hypothesis (`verifyBytesPinnedOf_complete_checked`,
+`P3/KeyQuotientFits.lean`).
+
+**Soundness is unaffected.** The soundness bounds take the degree of the
+polynomial the out-of-domain check is about from `zetaDegree`
+(`CertiFri/Stark/Admissible.lean`), which uses the true node degrees
+(`Admissible.sweepDeg`, transition selector of degree one) and the number of
+committed quotient chunks; `numericOk` and `pinningOk` use `zetaBound` and
+`constraintBound`, which do not read the recorded degree. A recorded degree
+that is too small only shrinks the quotient the prover can commit to.
+**The real keys.** `scripts/CompletenessKeyChecks.lean` on the key files of the
+downstream systems (IxVM, 247 circuits; the recursive verifier, 67; aggregation,
+74; and the three test keys): every check is true on every key, `Key.check`
+with the quotient-fit check included.
+
 
 **Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
 challenge tuple of the honest run is bad with probability at most the bound.

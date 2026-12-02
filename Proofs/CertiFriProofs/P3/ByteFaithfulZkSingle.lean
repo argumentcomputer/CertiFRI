@@ -142,7 +142,7 @@ theorem singleCoveredZk_of_singleCheckZkOf {P : Profile} {G : DomainSep.KeyedInp
   obtain ⟨hs, hc, -, -⟩ := Admissible.preambleCoveredOk_spec (Profile.singleCheckZkOf_spec h).1
   have hh : (⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩ :
       ShardHeader Goldilocks Digest) ∈ (zkSinglePreamble a.proof a.claims).headers :=
-    List.mem_singleton.mpr rfl
+    Array.mem_toList_iff.mp (List.mem_singleton.mpr rfl)
   exact ⟨hs, (hc _ hh).1, (hc _ hh).2⟩
 
 end CheckSingle

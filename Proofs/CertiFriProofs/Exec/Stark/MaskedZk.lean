@@ -552,7 +552,6 @@ theorem asm_maskedDeltaAt_one (logDegrees : Array ℕ) (β γ acc0 : K) (accs : 
       Option.getD_some]
     split_ifs
     all_goals simp only [shardPublics, eval_mul, eval_add, eval_sub, eval_C, eval_zero]
-    all_goals ring
   suffices h : asm M.extData.basis M.extData.d
       ((maskedDeltaAt M logDegrees β γ acc0 accs nAct U p).map (eval 1)) =
       (asm M.extData.basis M.extData.d

@@ -301,3 +301,35 @@ the counterpart of `Exec/Stark/CompletenessPinned.lean` for the hiding shape),
 which ties the model to the bytes the Rust prover writes; the hypotheses of the
 final theorem are then checked on the hiding fixtures of
 `CertiFriTest/Stark/V6ZkSingle.lean`.
+
+## Progress towards the whole-proof theorem
+
+- **Single-proof bytes.** `P3/ByteZkSingle.lean`: the byte-level prover and
+  simulator output `encodeZkSingle` and start from the single-proof challenger
+  (`singleInit`, the first message split around the stage-1 commitment and
+  tied to `firstMessage` by `observeAll_firstMessage_single`); the statement
+  carries the claims. The byte obligations are stated once (`…Gen`) for any
+  statement type, initial state and output encoding, with the batch statement
+  an instance.
+- **The shipped challenge decoding.** `P3/DecodeZk.lean`: `decH` reads the
+  multi-height challenge record `HChal` from the verifier's own challenges
+  (`zkChallenges`, the tensor schedule), with the decoded weights proved equal
+  to the verifier's multipliers in its reduced openings
+  (`toModel_reducedOpeningsTensor`) and the decoded query points equal to the
+  LDE points it reads (`mem_layerPts`); repeated query indices are merged, so
+  the single-circuit `Chal`/`Good` (which needs distinct points) is not the
+  right target for the shipped queries, `HChal`/`HGood` is. The bad set over
+  the uniform sample (ζ, r₀, r₁, opening challenges, β₀) has probability at
+  most `3/p² + k_open/p³ + 2/p³` (`avg_algBad_betaBad_le`), and a good sample
+  gives `HGood` and the `β₀` condition (`hGood_of_not_bad`), given shape facts
+  (heights powers of two, `Den = X^N − 1`, row counts, `W_R ≥ 4`).
+- **Challenge conditions discharged.** `P3/GoldilocksExt3ConjPow.lean`:
+  `hinj_of_not_mem_range`, `hdisj_of_not_mem_range` (the `A₀`-th powers of the
+  conjugates of `ζ ∉ F` are distinct and outside `F`, for `A₀` a power of two);
+  `Exec/Zk/HidingHeightsAveraged.lean`, `hiding_hvzk_heights_fri_avg_fp3`:
+  the multi-height theorem averaged over uniform `(ζ, β₀)`, with loss
+  `1/p² + 2/p³ + ε_rest`.
+- **Open for the byte level:** that the byte challenger's output has the law of
+  the uniform sample up to chain collisions and rejection failures
+  (`ShippedBadBound` parts (1)–(2)); the two remaining byte obligations; and
+  the Merkle realisation inside the byte prover.

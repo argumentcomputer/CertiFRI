@@ -178,6 +178,7 @@ import CertiFriProofs.Exec.Zk.HidingHeightsAveraged
 import CertiFriProofs.Exec.Zk.HidingProverComplete
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
+import CertiFriProofs.Exec.Zk.WholeProofResiduals
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink

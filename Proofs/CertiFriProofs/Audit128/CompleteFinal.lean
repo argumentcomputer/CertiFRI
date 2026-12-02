@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.CompleteFinalProfiles
+import CertiFriProofs.P3.CompleteFinalFast
 
 /-!
 # Axiom pins for the final completeness theorems
@@ -6,9 +7,9 @@ import CertiFriProofs.P3.CompleteFinalProfiles
 Mechanically pins (`#guard_msgs` on `#print axioms`) the end-to-end completeness theorems whose
 hypotheses are the decoded key, runnable checks, the definition of a satisfying witness, the
 commitment of the key to the fixed traces and `1 ≤ W ≤ p` (`P3/CompleteFinal.lean`), and their
-instances at the production profiles (`P3/CompleteFinalProfiles.lean`); and the oracle-free
-checks on the honest bytes they rest on (`P3/HonestBytesChecks.lean`,
-`P3/HonestBytesWireBatch.lean`).
+instances at the production profiles (`P3/CompleteFinalProfiles.lean`,
+`P3/CompleteFinalFast.lean`); and the oracle-free checks on the honest bytes they rest on
+(`P3/HonestBytesChecks.lean`, `P3/HonestBytesWireBatch.lean`).
 -/
 
 namespace CertiFri.Audit128.CompleteFinal
@@ -44,6 +45,12 @@ namespace CertiFri.Audit128.CompleteFinal
  Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.CompleteFinal.verifyBytes_complete_final_ep1UltraZk
+
+/-- info: 'CertiFri.P3.CompleteFinal.verifyBytes_complete_final_ep1Fast' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.CompleteFinal.verifyBytes_complete_final_ep1Fast
 
 /-- info: 'CertiFri.P3.HonestChecks.verifyBytesPinned_complete_end_checked' depends on axioms: [propext,
  Classical.choice,

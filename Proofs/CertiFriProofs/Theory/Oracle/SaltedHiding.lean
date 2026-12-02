@@ -1209,4 +1209,67 @@ theorem honestSaltedDecomposition_of_stream (d0 : D) (Rel : S → Wt → Prop)
 
 end Decomposition
 
+
+/-! ## Hidden entries anywhere in the log -/
+
+section Agree
+
+variable {X : Type u} {Y : X → Type v} {α : Type w}
+  [DecidableEq X] [∀ x, Fintype (Y x)] [∀ x, Nonempty (Y x)]
+
+/-- **Logs that agree outside a set of keys.** If `A` and `C` give the same answer to every
+query outside `Hk` (for instance, `A` is `C` with entries of keys in `Hk` inserted anywhere), a
+run with a test of its result has the same expectation from both, followed by any `T`, up to the
+probability that the final log of the run from `C ++ T` holds a key in `Hk`. -/
+theorem abs_expect_agree_sub_le_prob {g : α → ℝ} (hg0 : ∀ a, 0 ≤ g a) (hg1 : ∀ a, g a ≤ 1)
+    (A C : Log Y) (Hk : X → Prop) (hAC : ∀ x, ¬ Hk x → A.dlookup x = C.dlookup x)
+    (c : OracleComp Y α) (T : Log Y) :
+    |expect (fun a _ => g a) c (A ++ T) - expect (fun a _ => g a) c (C ++ T)| ≤
+      prob (fun _ L => ∃ x ∈ L.keys, Hk x) c (C ++ T) := by
+  induction c generalizing T with
+  | pure a =>
+    rw [expect_pure, expect_pure, sub_self, abs_zero]
+    exact prob_nonneg _ _ _
+  | queryBind x k ih =>
+    by_cases hx : Hk x
+    · have hmem : ∀ a l', Outcome (.queryBind x k) (C ++ T) a l' → x ∈ l'.keys := by
+        intro a l' h
+        cases hl : (C ++ T).dlookup x with
+        | some y =>
+          have hm : x ∈ (C ++ T).keys :=
+            List.mem_keys_of_mem (List.of_mem_dlookup (Option.mem_def.mpr hl))
+          obtain ⟨t, rfl⟩ := h.prefix
+          rw [List.keys_append]
+          exact List.mem_append_left _ hm
+        | none => exact mem_keys_of_outcome_fresh hl h
+      rw [prob_eq_one_of_outcome fun a l' h => ⟨x, hmem a l' h, hx⟩, abs_le]
+      have := expect_nonneg_of (f := fun a (_ : Log Y) => g a) (fun a _ => hg0 a)
+        (.queryBind x k) (A ++ T)
+      have := expect_le_one_of (f := fun a (_ : Log Y) => g a) (fun a _ => hg1 a)
+        (.queryBind x k) (A ++ T)
+      have := expect_nonneg_of (f := fun a (_ : Log Y) => g a) (fun a _ => hg0 a)
+        (.queryBind x k) (C ++ T)
+      have := expect_le_one_of (f := fun a (_ : Log Y) => g a) (fun a _ => hg1 a)
+        (.queryBind x k) (C ++ T)
+      constructor <;> linarith
+    · have hd : (A ++ T).dlookup x = (C ++ T).dlookup x := by
+        rw [List.dlookup_append, List.dlookup_append, hAC x hx]
+      cases h : (C ++ T).dlookup x with
+      | some y =>
+        rw [expect_queryBind_of_lookup (hd.trans h), expect_queryBind_of_lookup h,
+          prob_queryBind_of_lookup h]
+        exact ih y T
+      | none =>
+        have hcard : (0 : ℝ) < Fintype.card (Y x) := Nat.cast_pos.mpr Fintype.card_pos
+        rw [expect_queryBind_of_fresh (hd.trans h), expect_queryBind_of_fresh h,
+          prob_queryBind_of_fresh h, ← sub_div, abs_div, abs_of_pos hcard]
+        refine div_le_div_of_nonneg_right ?_ hcard.le
+        rw [← Finset.sum_sub_distrib]
+        refine (Finset.abs_sum_le_sum_abs _ _).trans (Finset.sum_le_sum fun y _ => ?_)
+        have := ih y (T ++ [⟨x, y⟩])
+        simp only [List.append_assoc] at this ⊢
+        exact this
+
+end Agree
+
 end CertiFri.Oracle

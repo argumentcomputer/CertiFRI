@@ -3,6 +3,8 @@ import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardMulti
 import CertiFriProofs.P3.GoldilocksExt3ExtractOneShardField
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtract
 import CertiFriProofs.Exec.Stark.ExtractOneShardAllMulti
+import CertiFriProofs.Exec.Stark.ExtractOneShardPlain
+import CertiFriProofs.P3.VerifyBytesUnpinnedExtractMulti
 
 /-!
 # Axiom pins for straight-line extraction of the one-shard verifier with a generated key
@@ -35,6 +37,10 @@ import CertiFriProofs.Exec.Stark.ExtractOneShardAllMulti
 * Byte-level knowledge soundness of the unpinned one-shard verifier for generated keys
   (`verifyBytes_oneShard_knowledge_v6_569_keyed_field`, without key checks;
   `verifyBytes_oneShard_knowledge_v6_569_keyed_unique`, `verifyBytes_oneShard_knowledge_v6_569_keyed`).
+* The plain field statement of one shard (`knowledge_tensorFixed_fieldPlain_unique_sq`,
+  `knowledge_tensorFixedMulti_fieldPlain_unique_sq`); variable-arity byte-level knowledge
+  soundness at the two `EP1` presets (`verifyBytes_oneShard_knowledge_ep1{Balanced,UltraZk}_keyed*`)
+  and its pieces.
 -/
 
 namespace CertiFri.Audit128.ExtractOneShard128
@@ -212,5 +218,53 @@ namespace CertiFri.Audit128.ExtractOneShard128
 /-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_v6_569_keyed_field
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_fieldPlain_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_fieldPlain_unique_sq
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldPlain_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldPlain_unique_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_compact400KBBalanced_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_compact400KBBalanced_all_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_all_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.knowledge_tensorFixedMulti_ultraCompact400KBZk_all_sq
+
+/-- info: 'CertiFri.P3.UnpinnedWalkChals.byteZeta_eq_zetaOfBatchTensorMulti' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.UnpinnedWalkChals.byteZeta_eq_zetaOfBatchTensorMulti
+
+/-- info: 'CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchTensorMultiArity_of_getElem?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CommitOutputs.commitOutputs_of_verifyBatchTensorMultiArity_of_getElem?
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Balanced_keyed_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Balanced_keyed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Balanced_keyed_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Balanced_keyed_unique
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Balanced_keyed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Balanced_keyed
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_field
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1UltraZk_keyed_unique
+
+/-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1UltraZk_keyed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1UltraZk_keyed
 
 end CertiFri.Audit128.ExtractOneShard128

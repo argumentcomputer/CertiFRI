@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Stark.ExtractOneShardAllMulti
+import CertiFriProofs.Exec.Stark.SoundnessTensorMultiSq
 
 /-!
 # Every member that opens to the proof is a witness (one shard, a fixed system)

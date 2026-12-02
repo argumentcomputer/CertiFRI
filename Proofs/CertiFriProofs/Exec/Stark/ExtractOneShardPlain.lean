@@ -115,7 +115,8 @@ theorem knowledge_tensorFixed_fieldPlain_unique_sq [Fintype K] [Fintype D] [None
   obtain ⟨hdr, proof, -, -, hhdr1, -, hshape, hactive, hlogs⟩ :=
     oneShard_of_batchTensorPrunedAccepts (M := M) (sys := sys.withFixedCommit (attempt out.1).1)
       hshards1 hacc.2 hcov
-  exact hv.1.plain hplainC hT (oneShard_heights hhdr1 hshape hactive hlogs)
+  exact hv.1.plain hplainC hT fun q hq =>
+    oneShard_heights (sys := sys.withFixedCommit (attempt out.1).1) hhdr1 hshape hactive hlogs q hq
 
 end Main
 
@@ -184,7 +185,8 @@ theorem knowledge_tensorFixedMulti_fieldPlain_unique_sq [Fintype K] [Fintype D] 
   obtain ⟨hdr, proof, -, -, hhdr1, -, hshape, hactive, hlogs⟩ :=
     oneShard_of_batchTensorMultiArityPrunedAccepts (M := M) (sys := sys.withFixedCommit (attempt out.1).1)
       hshards1 hacc.2 hcov
-  exact hv.1.plain hplainC hT (oneShard_heights hhdr1 hshape hactive hlogs)
+  exact hv.1.plain hplainC hT fun q hq =>
+    oneShard_heights (sys := sys.withFixedCommit (attempt out.1).1) hhdr1 hshape hactive hlogs q hq
 
 end MainMulti
 

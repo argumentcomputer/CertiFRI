@@ -2,6 +2,14 @@ import CertiFriProofs.Exec.Stark.SoundnessBatchZkClosed
 import CertiFriProofs.P3.GoldilocksExt3JohnsonZkClosed
 import CertiFriProofs.P3.WireZkRoundTrip
 import CertiFriProofs.P3.VerifyBytesZkEp1
+import CertiFriProofs.P3.VerifyBytesZkSq
+import CertiFriProofs.P3.VerifyBytesZkNoFixed
+import CertiFriProofs.P3.VerifyBytesZkKeyed
+import CertiFriProofs.P3.WireZkSingleRoundTrip
+import CertiFriProofs.P3.VerifyBytesZkSingleSound
+import CertiFriProofs.P3.VerifyBytesZkSingleSq
+import CertiFriProofs.Exec.Stark.SoundnessBatchZkBin
+import CertiFriProofs.P3.GoldilocksExt3JohnsonZkBinClosed
 
 /-!
 # Axiom audit of hiding (`v6-zk`) soundness
@@ -12,8 +20,13 @@ Johnson balls, links and residuals of the hiding shape with one or more active c
 (`Exec/Stark/JohnsonShard*Zk.lean`, `Exec/Stark/*MaskedZk.lean`), the ideal-model theorems
 for the hiding batch verifier (`Exec/Stark/SoundnessBatchZkClosed.lean`), their
 `ultraCompact400KBZk` instances (`P3/GoldilocksExt3JohnsonZkClosed.lean`), the hiding wire
-round trips (`P3/WireZkRoundTrip.lean`), and the byte-level theorems for `Profile.verifyBytesZk`:
-the standard axioms only.
+round trips (`P3/WireZkRoundTrip.lean`, `P3/WireZkSingleRoundTrip.lean`), the byte-level theorems
+for `Profile.verifyBytesZk` (charging all queries, charging the squeeze queries, with the field
+statement of one shard, for generated keys), the ideal and byte-level theorems for hiding single
+proofs (`Exec/Stark/SoundnessSingleZk*.lean`, `P3/GoldilocksExt3*ZkSingle*.lean`,
+`P3/VerifyBytesZkSingle*.lean`) and the closed theorems of the binary hiding verifier
+(`Exec/Stark/SoundnessBatchZkBin.lean`, `P3/GoldilocksExt3JohnsonZkBinClosed.lean`): the standard
+axioms only.
 -/
 
 namespace CertiFri.Audit128
@@ -87,8 +100,152 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk
 
-/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_field_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_field_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_field_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_field_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_field_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_field_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkKeyed.verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_fixedZk_ultraCompact400KBZk_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_fixedZk_ultraCompact400KBZk_sq
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_closed
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJZkBin_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJZkBin_closed
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJZkBin_v6_569_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJZkBin_v6_569_closed
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_closed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_closed
+
+/-- info: 'CertiFri.P3.Wire.decodeZkSingle_encodeZkSingle' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.Wire.decodeZkSingle_encodeZkSingle
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq
+
+/-- info: 'CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_closed_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_closed_sq
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_sq
+
+/-- info: 'CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_sq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_sq
 
 end CertiFri.Audit128

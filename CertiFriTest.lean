@@ -18,6 +18,7 @@ import CertiFriTest.Stark.Arith
 import CertiFriTest.Stark.MultiStark
 import CertiFriTest.Stark.V6Bytes
 import CertiFriTest.Stark.V6ZkBytes
+import CertiFriTest.Stark.V6ZkSingle
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.StatementHypotheses
 import CertiFriTest.Stark.ConstraintsPlain

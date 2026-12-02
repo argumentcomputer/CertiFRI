@@ -46,6 +46,20 @@ theorem quotientFitsOk_of_decodeKey_unpinned {vkBytes : ByteArray} {key : Key}
     (by rw [hmax] at hk'; unfold unpinnedMaxLogLdeHeight at hk'; have h32 : 31 ≤ twoAdicity := by decide
         omega)
 
+/-- **The height cap of the verifier without pinning, on the witness.** For a key without
+pinning, a witness that passes `shardWitnessOk` has, for every active circuit, log trace height
+`k` with `k + log₂ q ≤ 31 − logBlowup`, `q` the circuit's quotient degree: the largest log trace
+height of the system is `unpinnedMaxLogLdeHeight - logBlowup`. -/
+theorem shardWitnessOk_unpinnedCap {key : Key} {sys : System Goldilocks Digest}
+    (hs : key.toSystem = some sys) {w : ShardWitness Goldilocks}
+    (hw : shardWitnessOk sys w = true) {ci pos : ℕ}
+    (hp : (ci, pos) ∈ (activeIndices w.active).zipIdx) :
+    w.logDegrees.getD pos 0 + Nat.log2 (sys.circuits.getD ci default).quotientDegree ≤
+      unpinnedMaxLogLdeHeight - sys.fri.logBlowup := by
+  rw [← Key.toSystem_maxLogDegree hs]
+  simp only [shardWitnessOk, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hw
+  exact (hw.2 _ hp).1.2
+
 /-- **Completeness of the byte-level verifier without pinning under an oracle `G`, for a decoded
 key**: `verifyBytesOf_complete` with the quotient-fit hypothesis discharged by `Key.check`. -/
 theorem verifyBytesOf_complete_checked (P : Profile) (G : DomainSep.KeyedInput → Digest)

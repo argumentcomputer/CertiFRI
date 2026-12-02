@@ -283,6 +283,19 @@ theorem getD_preprocessedOpened (r : Array (Array (Array GoldilocksExt3))) :
     exact (Array.isEmpty_iff.mp he).symm
   · simp only [he, Bool.false_eq_true, ↓reduceIte, Option.getD_some]
 
+theorem preprocessedRound_encPreprocessedOpened {r : Array (Array (Array GoldilocksExt3))}
+    (h : openedRoundWireOk r = true) (rest : List UInt8) :
+    preprocessedRound (encPreprocessedOpened r ++ rest) = some (r, rest) := by
+  unfold preprocessedRound
+  rw [bind_apply, option_openedRound_encPreprocessedOpened h]
+  by_cases he : r.isEmpty
+  · simp only [he, ↓reduceIte]
+    rw [Array.isEmpty_iff.mp he]
+    rfl
+  · have hs : r.size ≠ 0 := fun h0 => he (Array.isEmpty_iff_size_eq_zero.mpr h0)
+    simp only [he, Bool.false_eq_true, ↓reduceIte, hs]
+    rfl
+
 theorem shardProof_inverts : Inverts shardProof encShardProof (shardProofWireOk · = true) := by
   intro sp h rest
   simp only [shardProofWireOk, Bool.and_eq_true] at h
@@ -296,10 +309,9 @@ theorem shardProof_inverts : Inverts shardProof encShardProof (shardProofWireOk 
     bind_enc (vecOk_inverts u8_inverts_byteOk) h₃,
     bind_enc friProof_inverts h₄,
     bind_enc openedRound_inverts h₅,
-    bind_apply (option openedRound), option_openedRound_encPreprocessedOpened h₆,
+    bind_apply preprocessedRound, preprocessedRound_encPreprocessedOpened h₆,
     bind_enc openedRound_inverts h₇,
-    bind_enc openedRound_inverts h₈,
-    getD_preprocessedOpened]
+    bind_enc openedRound_inverts h₈]
   rfl
 
 theorem shardHeader_inverts :

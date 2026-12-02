@@ -176,6 +176,7 @@ import CertiFriProofs.P3.GoldilocksExt3ConjPow
 import CertiFriProofs.Exec.Zk.HidingHeightsAveraged
 import CertiFriProofs.Exec.Zk.HidingProverComplete
 import CertiFriProofs.Exec.Zk.WholeProofZk
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink

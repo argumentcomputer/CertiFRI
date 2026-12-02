@@ -185,6 +185,7 @@ import CertiFriProofs.Exec.Zk.WholeProofFresh
 import CertiFriProofs.Exec.Zk.WholeProofFreshBound
 import CertiFriProofs.Exec.Zk.WholeProofFreshPhases
 import CertiFriProofs.Exec.Zk.WholeProofFreshStark
+import CertiFriProofs.Exec.Zk.WholeProofFreshTree
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

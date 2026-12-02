@@ -1,8 +1,8 @@
 # Soundness of the hiding (`v6-zk`) proof shape
 
-Status: the round-by-round core is proved for one active circuit, in the
-Johnson regime, multi-arity; the end-to-end statement about the hiding
-verifier against the oracle is not. Milestone M6 of
+Status: end-to-end soundness of the hiding batch verifier is proved in the ideal
+model (Johnson regime, multi-arity, any number of active circuits; lookup
+balance for one shard). Milestone M6 of
 `docs/verified-128-bit-stark-design.md` (G5).
 
 ## The executable verifier
@@ -103,40 +103,81 @@ same row of a real matrix, open the same row, or `H` collides. The salt
 matrices do not change the height of the tree
 (`maxLogHeight_append_saltDims`).
 
+## End-to-end soundness in the ideal model
+
+Proved, for `verifyBatchTensorMultiArityZk` instantiated with the salted
+commitment scheme against the sponge oracle, for any number of circuits and
+of active circuits per shard. Axioms pinned in `Audit128/HidingBytes.lean`.
+
+**Salts.** A salt is a value `s : S` carried into the oracle field by a map
+`ι : S → K`: an input leaf hashes `rows.map embed ++ [ι s]`
+(`inputHasherZk`), a folding leaf the base coordinates of its extension
+entries then `ι s` (`friHasherZk`, Rust's `ExtensionMmcs` over the hiding
+scheme). A salted pruned opening is then a plain one at `dimsZk dims =
+dims ++ saltDims dims` (`Exec/Stark/HidingRun*.lean`), and the committed rows
+are read through `unsaltCom` (`Exec/Stark/HidingModel.lean`); the
+round-by-round theorems of the opening protocol apply unchanged to the
+unsalted readings. `unpruneZk` (`Exec/Stark/HidingUnpruneBatch.lean`)
+restores the Merkle paths of an accepted pruned hiding check and gives its run
+facts.
+
+**More than one active circuit.** The check with masked intermediate sums is
+sound: on the trace domain the first-row selector is non-zero only at `1`, so
+circuit `pos` reads the masks only through `μ_p = U_p(1)`, one value shared by
+consecutive circuits, and the `μ` terms telescope away
+(`lookupSum_of_forall_not_circCFailMasked`, `Exec/Stark/MaskedZk.lean`). The
+mask columns form one tuple of the same shard-wide Johnson ball as the traces
+(`InShardBallZkMasked`, `Exec/Stark/JohnsonMaskedZk.lean`), so the list size
+stays `L`. The out-of-domain degree bound is `zetaBoundZkMasked ≥
+zetaBoundZk`.
+
+**Shard-wide balls.** `InShardBallZk` (`Exec/Stark/JohnsonShardBallZk.lean`)
+pulls every column of degree `≤ 2^(k+1)` back from height `k + 1 + lb` to the
+top subgroup; the link `claimsFailJoint_of_shardZFailJZk{,Masked}` and the
+residual identity `toModel_residual_of_shardTupleZk{,Masked}` are the hiding
+counterparts of `Exec/Stark/JohnsonShardLink.lean` and
+`toModel_residual_of_shardTuple`.
+
+**Theorems.**
+
+- `soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed`
+  (`Exec/Stark/SoundnessBatchZkClosed.lean`): any number of shards,
+  constraints. The bad event: accepted, within the bounds, and some shard has
+  no tuple of its joint Johnson ball satisfying its constraints (the masked
+  ones when the shard has more than one active circuit).
+- `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed`: one shard,
+  constraints and lookup balance: no tuple of the ball both satisfies the
+  constraints and has balanced lookup messages (round errors
+  `roundErrJ1Zk`, `Exec/Stark/StateTensorJohnsonLogupZk.lean`).
+- Both are bounded by `N · εmax + 3 N² / (2 |D|)`, `N = Q + S ·
+  shardQueriesPrunedSponge sys B 32`; at `ultraCompact400KBZk`
+  (`P3/GoldilocksExt3JohnsonZkClosed.lean`, `θ = 37/128`, `L = 10`)
+  `εmax = (3/4)/2^128` under the numeric hypotheses `hB`, `hG`, `hC` and
+  `hZ : 4 · 2^128 · (10 · zetaBoundZkMasked + cosetBoundZk) ≤ 3 p³`.
+
+**The height cap.** The joint opening-protocol bound at `θ = 37/128` holds
+for a first domain of at most `2^31` points: at `2^32` its `α` condition needs
+at most 18 tensor challenges, and the verifier allows 32. A hiding trace of
+`2^k` rows is committed at height `k + 1 + lb`, so the hiding system of a key
+(`ZkKey.toSystem`) has `maxLogDegree = 32 − 2 − lb` (26 at `lb = 4`), one
+below Rust's `max_log_degree = 32 − 1 − lb`, and `shapeOkZk` rejects traces of
+`2^27` rows that Rust accepts (completeness only).
+`ZkKey.maxLogDegree_add_five_le_of_toSystem` discharges the height hypothesis
+for every hiding key.
+
 ## What remains
 
-1. **The end-to-end theorem.** A statement of the form
-   `prob (accepts ∧ covered ∧ violates) ≤ N · (3/4)/2^128 + 3 N²/(2|D|)` for
-   `verifyBatchTensorMultiArityZk` with `hidingMmcs (prunedMmcs H)` needs:
-   - a salted leaf in the ideal model: the hasher over `F ⊕ Salt` and the
-     committed rows read from leaves whose last entry per height group is a
-     salt (`spongeCommittedRow` and `Compiled.Committed` keyed by
-     `dims ++ saltDims`), and a run lemma relating the executable salted
-     opening check to the model check of the opening protocol;
-     `hidingMmcs_prunedMmcs_binding` is the binding step;
-   - hiding counterparts of the deterministic shard lemmas:
-     `nextMsgTensorMulti` with `openingClaimsZk` values,
-     `shard_goodTensorMultiJ_of_doomedL`,
-     `unprune_of_checkAfterChallengesTensorMultiArity_pruned`,
-     `shard_goodTensorMultiSpongeJ_of_derive_verify`, and the batch wrappers,
-     with `good_of_sdoomedTensorMultiJLZk` in place of
-     `good_of_sdoomedTensorMultiJL`.
-2. **Lookup balance.** `LookupDoomedJ` reads the stage-1 ball at the trace
-   height; the hiding counterpart needs the stage-1 ball at `k + 1` and
-   `balanced_of_johnson` for it, then `sdoomedTensorMultiJLZk` with the lookup
-   rounds. The lookup identity reads the columns on the trace domain only, so
-   no new argument is needed.
-3. **More than one active circuit.** The boundary term reads the decoded mask
-   (`compPolyMasked`, `ZetaFailZkMasked`); `natDegree_logupValues_le` must be
-   generalized to a non-constant delta, and the lookup identity needs the
-   telescoping of the masks.
-4. **One proof for both shapes.** The hiding events and state function
-   parallel the ordinary ones with the shape, the column height (`k` or
-   `k + 1`), the successor point and the circuit view changed. Generalizing
-   `ShardView.shape`, `Supported`, `pcsMsgMulti`'s points and the `…J`
-   events over that layout would merge `StateZk.lean` with the Johnson part
-   of `MultiArity/StarkState.lean`; only the Johnson list bound is shared so
-   far.
+1. **Single hiding proofs.** Ix ships hiding proofs as one `Proof` under the
+   `ZkTranscriptSingle` domain; the byte verifier and the theorems here are
+   about batches (`ZkTranscriptBatch`). A single proof is the batch of one
+   shard only up to the transcript domain and the claim layout.
+2. **Binary folding.** The ideal chain is for the multi-arity verifier
+   (`verifyBatchTensorMultiArityZk`); the binary hiding verifier has accept
+   definitions only.
+3. **The key format.** Ix's `stark-key` has no hiding key format; the one of
+   `CertiFriP3/WireZk.lean` is the `v6` layout with the randomizer width and
+   the height floor as two more parameters and the vk digest in the
+   `ZkVerifyingKey` domain.
 
 ## Discrepancies between the Rust verifier and the Lean `v6-zk` model
 

@@ -1879,6 +1879,59 @@ cudaError_t batch_inverse_norms(uint64_t* output,const uint64_t* input,size_t co
     cudaFree(inverses);cudaFree(products);return status;
 }
 
+inline uint64_t canonicalize_host(uint64_t value) {
+    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
+}
+
+inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
+    const uint64_t gap = GOLDILOCKS_P - b;
+    return a >= gap ? a - gap : a + b;
+}
+
+inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
+    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
+}
+
+inline uint64_t goldilocks_neg_host(uint64_t a) {
+    return a == 0 ? 0 : GOLDILOCKS_P - a;
+}
+
+inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
+    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
+    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0;
+    const uint64_t p01 = a0 * b1;
+    const uint64_t p10 = a1 * b0;
+    const uint64_t p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
+    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    const uint64_t high_high = high >> 32;
+    uint64_t reduced_low = low - high_high;
+    if (low < high_high) {
+        reduced_low -= GOLDILOCKS_EPSILON;
+    }
+    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
+    const uint64_t sum = reduced_low + reduced_high;
+    if (sum < reduced_low) {
+        return sum + GOLDILOCKS_EPSILON;
+    }
+    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
+}
+
+inline uint64_t goldilocks_pow_host(uint64_t base, uint64_t exponent) {
+    uint64_t result = 1;
+    base = canonicalize_host(base);
+    while (exponent != 0) {
+        if (exponent & 1ULL) {
+            result = goldilocks_mul_host(result, base);
+        }
+        base = goldilocks_mul_host(base, base);
+        exponent >>= 1;
+    }
+    return result;
+}
+
 __device__ __forceinline__ size_t reverse_low_bits(size_t value,
                                                    unsigned int bits) {
     return bits == 0
@@ -1886,6 +1939,58 @@ __device__ __forceinline__ size_t reverse_low_bits(size_t value,
                : static_cast<size_t>(
                      __brevll(static_cast<unsigned long long>(value)) >>
                      (64U - bits));
+}
+
+// Coalesced bit-reversed selector initialization for quotient_size >= 32:
+// each warp writes 32 consecutive storage indices `sr = warp_base + lane`.
+// Splitting `sr = (hi << 5) | lane` gives
+//   row = rev(sr) = (rev5(lane) << (log_size - 5)) | rev(hi),
+// so lane 0 computes `x_base = coset_shift * g^rev(hi)` once per warp,
+// broadcasts via __shfl_sync, and each lane scales by precomputed
+// `lane_pow[lane] = g^(rev5(lane) * (quotient_size >> 5))`.
+__global__ void initialize_coset_selector_denominators_bitrev(
+    uint64_t* __restrict__ denominators, size_t quotient_size, size_t next_step,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t bitrev_step,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step) {
+    __shared__ uint64_t lane_pow[32];
+    if (threadIdx.x < 32) {
+        const unsigned int r5 = __brev(threadIdx.x) >> 27;
+        lane_pow[threadIdx.x] = goldilocks_pow(bitrev_step, r5);
+    }
+    __syncthreads();
+
+    const unsigned int log_size =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const unsigned int hi_bits = log_size - 5U;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int r5 = __brev(lane) >> 27;
+    const uint64_t lp = lane_pow[lane];
+    const size_t first_warp_base =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) & ~size_t(31);
+    const size_t warp_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) & ~size_t(31);
+    for (size_t warp_base = first_warp_base; warp_base < quotient_size;
+         warp_base += warp_stride) {
+        const size_t base_row = reverse_low_bits(warp_base >> 5, hi_bits);
+        unsigned long long x_base_ull = 0;
+        if (lane == 0) {
+            x_base_ull = static_cast<unsigned long long>(
+                goldilocks_mul(coset_shift, goldilocks_pow(coset_generator, base_row)));
+        }
+        const uint64_t x_base = static_cast<uint64_t>(
+            __shfl_sync(0xffffffffU, x_base_ull, 0));
+        const uint64_t x = goldilocks_mul(x_base, lp);
+        const size_t row = (static_cast<size_t>(r5) << hi_bits) | base_row;
+        const uint64_t vanishing_power =
+            goldilocks_pow(vanishing_step, row & (next_step - 1));
+        const uint64_t vanishing =
+            goldilocks_sub(goldilocks_mul(vanishing_start, vanishing_power), 1);
+        const size_t sr = warp_base + lane;
+        denominators[sr] = goldilocks_sub(x, 1);
+        denominators[quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[2 * quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[3 * quotient_size + sr] = vanishing;
+    }
 }
 
 __global__ void initialize_coset_selector_denominators(
@@ -1943,12 +2048,20 @@ cudaError_t generate_coset_selectors(
     uint64_t coset_shift, uint64_t coset_generator,
     uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
     bool bit_reversed = false) {
-    constexpr size_t ROWS_PER_WORKER = 16;
-    const size_t worker_count =
-        (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
-    initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
-        selectors, quotient_size, next_step, coset_shift, coset_generator,
-        trace_last, vanishing_start, vanishing_step, bit_reversed);
+    if (bit_reversed && quotient_size >= 32) {
+        const uint64_t bitrev_step =
+            goldilocks_pow_host(coset_generator, quotient_size >> 5);
+        initialize_coset_selector_denominators_bitrev<<<blocks_for(quotient_size), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            bitrev_step, trace_last, vanishing_start, vanishing_step);
+    } else {
+        constexpr size_t ROWS_PER_WORKER = 16;
+        const size_t worker_count =
+            (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
+        initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            trace_last, vanishing_start, vanishing_step, bit_reversed);
+    }
     cudaError_t status = cudaGetLastError();
     if (status == cudaSuccess) {
         status = batch_inverse_norms(selectors, selectors, 2 * quotient_size);
@@ -2249,46 +2362,6 @@ struct PackedQuotientProgram {
         delete[] packed_lookup_args;
     }
 };
-
-inline uint64_t canonicalize_host(uint64_t value) {
-    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
-}
-
-inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
-    const uint64_t gap = GOLDILOCKS_P - b;
-    return a >= gap ? a - gap : a + b;
-}
-
-inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
-    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
-}
-
-inline uint64_t goldilocks_neg_host(uint64_t a) {
-    return a == 0 ? 0 : GOLDILOCKS_P - a;
-}
-
-inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
-    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
-    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
-    const uint64_t p00 = a0 * b0;
-    const uint64_t p01 = a0 * b1;
-    const uint64_t p10 = a1 * b0;
-    const uint64_t p11 = a1 * b1;
-    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
-    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
-    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-    const uint64_t high_high = high >> 32;
-    uint64_t reduced_low = low - high_high;
-    if (low < high_high) {
-        reduced_low -= GOLDILOCKS_EPSILON;
-    }
-    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
-    const uint64_t sum = reduced_low + reduced_high;
-    if (sum < reduced_low) {
-        return sum + GOLDILOCKS_EPSILON;
-    }
-    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
-}
 
 struct PackedIrNode {
     uint8_t op;
@@ -5517,15 +5590,35 @@ extern "C" int multi_stark_cuda_mixed_lde_open_row(
     if(hv==nullptr||hw==nullptr){delete[] hv;delete[] hw;return static_cast<int>(cudaErrorMemoryAllocation);} size_t* hr=hw+handle_count;size_t* ho=hr+handle_count;
     size_t off=0;for(size_t i=0;i<handle_count;++i){const ResidentLde* l=static_cast<const ResidentLde*>(handles[i]);hv[i]=l->values;hw[i]=l->width;
         hr[i]=index>>(strict_log2(max_height)-strict_log2(l->height));ho[i]=off;off+=l->width;}
-    const uint64_t** dv=nullptr;size_t* dm=nullptr;uint64_t* dout=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dv),handle_count*sizeof(*dv));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dm),3*handle_count*sizeof(size_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dout),total*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMemcpy(dv,hv,handle_count*sizeof(*dv),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess)status=cudaMemcpy(dm,hw,3*handle_count*sizeof(size_t),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess){gather_mixed_lde_row<<<static_cast<unsigned int>(handle_count),THREADS>>>(dout,dv,dm,dm+handle_count,dm+2*handle_count,handle_count);status=cudaGetLastError();}
-    if(status==cudaSuccess)status=cudaMemcpy(output,dout,total*sizeof(uint64_t),cudaMemcpyDeviceToHost);
-    cudaFree(dout);cudaFree(dm);cudaFree(dv);delete[] hw;delete[] hv;return static_cast<int>(status);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t dv_bytes = handle_count * sizeof(const uint64_t*);
+    const size_t dm_bytes = 3 * handle_count * sizeof(size_t);
+    const size_t dout_bytes = total * sizeof(uint64_t);
+    const size_t o_dm = align64(dv_bytes);
+    const size_t o_dout = o_dm + align64(dm_bytes);
+    uint8_t* slab = nullptr;
+    const uint64_t** dv = nullptr;
+    size_t* dm = nullptr;
+    uint64_t* dout = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&slab), o_dout + dout_bytes);
+    if (status == cudaSuccess) {
+        dv = reinterpret_cast<const uint64_t**>(slab);
+        dm = reinterpret_cast<size_t*>(slab + o_dm);
+        dout = reinterpret_cast<uint64_t*>(slab + o_dout);
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dv, hv, dv_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dm, hw, dm_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        gather_mixed_lde_row<<<static_cast<unsigned int>(handle_count), THREADS, 0, cudaStreamPerThread>>>(
+            dout, dv, dm, dm + handle_count, dm + 2 * handle_count, handle_count);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) status = cudaMemcpy(output, dout, dout_bytes, cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    cudaFree(slab);
+    delete[] hw;
+    delete[] hv;
+    return static_cast<int>(status);
 }
 
 extern "C" int multi_stark_cuda_mixed_lde_open_rows(
@@ -5545,18 +5638,40 @@ extern "C" int multi_stark_cuda_mixed_lde_open_rows(
     if(!is_power_of_two(max_height)||max_height<handles_max_height){delete[] hm;delete[] hv;return static_cast<int>(cudaErrorInvalidValue);}
     for(size_t i=0;i<handle_count;++i)hh[i]=strict_log2(max_height)-strict_log2(hh[i]);
     for(size_t q=0;q<query_count;++q)if(indices[q]>=max_height){delete[] hm;delete[] hv;return static_cast<int>(cudaErrorInvalidValue);}
-    const uint64_t** dv=nullptr;size_t* dm=nullptr;uint64_t* di=nullptr;uint64_t* dout=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dv),handle_count*sizeof(*dv));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dm),3*handle_count*sizeof(size_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&di),query_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dout),query_count*total*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMemcpyAsync(dv,hv,handle_count*sizeof(*dv),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess)status=cudaMemcpyAsync(dm,hm,3*handle_count*sizeof(size_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess)status=cudaMemcpyAsync(di,indices,query_count*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess){gather_mixed_lde_rows<<<static_cast<unsigned int>(handle_count*query_count),THREADS,0,cudaStreamPerThread>>>(dout,dv,dm,dm+handle_count,dm+2*handle_count,di,handle_count,query_count,max_height,total);status=cudaGetLastError();}
-    if(status==cudaSuccess)status=cudaMemcpy(output,dout,query_count*total*sizeof(uint64_t),cudaMemcpyDeviceToHost);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t dv_bytes = handle_count * sizeof(const uint64_t*);
+    const size_t dm_bytes = 3 * handle_count * sizeof(size_t);
+    const size_t di_bytes = query_count * sizeof(uint64_t);
+    const size_t dout_bytes = query_count * total * sizeof(uint64_t);
+    const size_t o_dm = align64(dv_bytes);
+    const size_t o_di = o_dm + align64(dm_bytes);
+    const size_t o_dout = o_di + align64(di_bytes);
+    uint8_t* slab = nullptr;
+    const uint64_t** dv = nullptr;
+    size_t* dm = nullptr;
+    uint64_t* di = nullptr;
+    uint64_t* dout = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&slab), o_dout + dout_bytes);
+    if (status == cudaSuccess) {
+        dv = reinterpret_cast<const uint64_t**>(slab);
+        dm = reinterpret_cast<size_t*>(slab + o_dm);
+        di = reinterpret_cast<uint64_t*>(slab + o_di);
+        dout = reinterpret_cast<uint64_t*>(slab + o_dout);
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dv, hv, dv_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dm, hm, dm_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(di, indices, di_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        gather_mixed_lde_rows<<<static_cast<unsigned int>(handle_count * query_count), THREADS, 0, cudaStreamPerThread>>>(
+            dout, dv, dm, dm + handle_count, dm + 2 * handle_count, di, handle_count, query_count, max_height, total);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) status = cudaMemcpy(output, dout, dout_bytes, cudaMemcpyDeviceToHost);
     else (void)cudaStreamSynchronize(cudaStreamPerThread);
-    cudaFree(dout);cudaFree(di);cudaFree(dm);cudaFree(dv);delete[] hm;delete[] hv;return static_cast<int>(status);
+    cudaFree(slab);
+    delete[] hm;
+    delete[] hv;
+    return static_cast<int>(status);
 }
 
 extern "C" int multi_stark_cuda_constraint_graph(
@@ -7309,19 +7424,35 @@ int fri_interpolate_batch_impl(int device_id,void* handle,uint64_t* output,
         if(pair){const auto& u=tasks[i+1];for(size_t column=0;column<l->width;++column)
             host_finishes[finish_at++]={dev_out+u.output_offset+column,p1,partial_rows,l->width,column,task_scale(u)};}
         partial_at+=one_count*(pair?2:1);i+=pair?2:1;}
-    BlockDesc* device_blocks=nullptr;FinishDesc* device_finishes=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&device_blocks),block_count*sizeof(BlockDesc));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&device_finishes),finish_count*sizeof(FinishDesc));
-    if(status==cudaSuccess)status=cudaMemcpyAsync(device_blocks,host_blocks,block_count*sizeof(BlockDesc),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess)status=cudaMemcpyAsync(device_finishes,host_finishes,finish_count*sizeof(FinishDesc),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(cudaStreamPerThread);
-    delete[] host_finishes;host_finishes=nullptr;delete[] host_blocks;host_blocks=nullptr;
-    if(status==cudaSuccess){const dim3 block(INTERPOLATION_COLUMNS,INTERPOLATION_LANES);
-        interpolate_lde_blocks_t<Ext><<<static_cast<unsigned int>(block_count),block>>>(device_blocks,ext_w);status=cudaGetLastError();}
-    if(status==cudaSuccess){finish_lde_interpolation_blocks_t<Ext><<<static_cast<unsigned int>(finish_count),THREADS,THREADS*sizeof(Ext)>>>(device_finishes,ext_w);status=cudaGetLastError();}
-    if(device_finishes)cudaFree(device_finishes);if(device_blocks)cudaFree(device_blocks);
-    delete[] host_finishes;delete[] host_blocks;
-    if(status==cudaSuccess)status=cudaMemcpy(output,w->output,output_count*sizeof(Ext),cudaMemcpyDeviceToHost);return static_cast<int>(status);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t blocks_bytes = block_count * sizeof(BlockDesc);
+    const size_t finishes_bytes = finish_count * sizeof(FinishDesc);
+    const size_t o_finishes = align64(blocks_bytes);
+    uint8_t* desc_slab = nullptr;
+    BlockDesc* device_blocks = nullptr;
+    FinishDesc* device_finishes = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&desc_slab), o_finishes + finishes_bytes);
+    if (status == cudaSuccess) {
+        device_blocks = reinterpret_cast<BlockDesc*>(desc_slab);
+        device_finishes = reinterpret_cast<FinishDesc*>(desc_slab + o_finishes);
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(device_blocks, host_blocks, blocks_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(device_finishes, host_finishes, finishes_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        const dim3 block(INTERPOLATION_COLUMNS, INTERPOLATION_LANES);
+        interpolate_lde_blocks_t<Ext><<<static_cast<unsigned int>(block_count), block>>>(device_blocks, ext_w);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        finish_lde_interpolation_blocks_t<Ext><<<static_cast<unsigned int>(finish_count), THREADS, THREADS * sizeof(Ext)>>>(device_finishes, ext_w);
+        status = cudaGetLastError();
+    }
+    if (desc_slab) cudaFree(desc_slab);
+    if (status == cudaSuccess) status = cudaMemcpy(output, w->output, output_count * sizeof(Ext), cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_finishes;
+    delete[] host_blocks;
+    return static_cast<int>(status);
 }
 
 template <typename Ext, typename Task>
@@ -7332,7 +7463,14 @@ int fri_reduce_batch_impl(int device_id,void* handle,
     cudaError_t status=cudaSetDevice(device_id);auto* w=static_cast<ResidentFriWorkspace*>(handle);
     if(w->ext_degree!=D)return static_cast<int>(cudaErrorInvalidValue);
     if(status==cudaSuccess&&w->alpha_capacity<alpha_count){if(w->alpha)status=cudaFree(w->alpha);w->alpha=nullptr;if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&w->alpha),alpha_count*sizeof(Ext));if(status==cudaSuccess)w->alpha_capacity=alpha_count;}
-    if(status==cudaSuccess)status=cudaMemcpy(w->alpha,alpha,alpha_count*sizeof(Ext),cudaMemcpyHostToDevice);
+    const size_t alpha_bytes = alpha_count * sizeof(Ext);
+    if (status == cudaSuccess) {
+        if (alpha_bytes <= size_t(64) << 10) {
+            status = cudaMemcpyAsync(w->alpha, alpha, alpha_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+        } else {
+            status = cudaMemcpy(w->alpha, alpha, alpha_bytes, cudaMemcpyHostToDevice);
+        }
+    }
     for(size_t i=0;status==cudaSuccess&&i<task_count;++i){const auto& t=tasks[i];auto* r=static_cast<ResidentReducedOpening*>(t.reduced);auto* l=static_cast<const ResidentLde*>(t.lde);
         if(!r||!l||r->ext_degree!=D||t.height!=r->height||t.height>l->height||t.inv_offset+t.height>w->inv_count||l->width>alpha_count){status=cudaErrorInvalidValue;break;}
         accumulate_reduced_opening_t<Ext><<<blocks_for(t.height),THREADS>>>(
@@ -7360,12 +7498,31 @@ int fri_fold_resident_impl(int device_id,void** output,const void* input,
     cudaError_t status=cudaSetDevice(device_id);
     Ext *out_buf=nullptr,*scratch_a=nullptr,*scratch_b=nullptr;
     uint64_t *powers_a=nullptr,*powers_b=nullptr;
+    uint8_t* temp_slab=nullptr;
     const size_t first_half=in->height>>1;
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t temp_bytes = 0;
+    auto reserve_temp = [&](size_t n) {
+        const size_t at = temp_bytes;
+        temp_bytes += align64(n);
+        return at;
+    };
+    const size_t o_pa = reserve_temp(first_half * sizeof(uint64_t));
+    const size_t o_sa = log_arity >= 2 ? reserve_temp(first_half * sizeof(Ext)) : 0;
+    const size_t o_pb = log_arity >= 2 ? reserve_temp((first_half >> 1) * sizeof(uint64_t)) : 0;
+    const size_t o_sb = log_arity >= 3 ? reserve_temp((first_half >> 1) * sizeof(Ext)) : 0;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&out_buf),final_height*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&powers_a),first_half*sizeof(uint64_t));
-    if(status==cudaSuccess&&log_arity>=2)status=cudaMalloc(reinterpret_cast<void**>(&scratch_a),first_half*sizeof(Ext));
-    if(status==cudaSuccess&&log_arity>=2)status=cudaMalloc(reinterpret_cast<void**>(&powers_b),(first_half>>1)*sizeof(uint64_t));
-    if(status==cudaSuccess&&log_arity>=3)status=cudaMalloc(reinterpret_cast<void**>(&scratch_b),(first_half>>1)*sizeof(Ext));
+    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&temp_slab),temp_bytes);
+    if(status==cudaSuccess){
+        powers_a = reinterpret_cast<uint64_t*>(temp_slab + o_pa);
+        if(log_arity>=2){
+            scratch_a = reinterpret_cast<Ext*>(temp_slab + o_sa);
+            powers_b = reinterpret_cast<uint64_t*>(temp_slab + o_pb);
+        }
+        if(log_arity>=3){
+            scratch_b = reinterpret_cast<Ext*>(temp_slab + o_sb);
+        }
+    }
     const Ext* src=reinterpret_cast<const Ext*>(in->values);
     const uint64_t* cur_powers=powers_a;
     size_t half_height=first_half;
@@ -7405,7 +7562,7 @@ int fri_fold_resident_impl(int device_id,void** output,const void* input,
     }else{
         destroy_resident_lde(result);
     }
-    cudaFree(powers_b);cudaFree(powers_a);cudaFree(scratch_b);cudaFree(scratch_a);cudaFree(out_buf);
+    cudaFree(temp_slab);cudaFree(out_buf);
     return static_cast<int>(status);
 }
 
@@ -7416,7 +7573,7 @@ int reduced_create_impl(int device_id,void** handle,size_t height){
     auto* r=new(std::nothrow) ResidentReducedOpening;if(!r)return static_cast<int>(cudaErrorMemoryAllocation);
     r->height=height;r->ext_degree=D;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&r->values),height*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMemset(r->values,0,height*sizeof(Ext));
+    if(status==cudaSuccess)status=cudaMemsetAsync(r->values,0,height*sizeof(Ext),cudaStreamPerThread);
     if(status!=cudaSuccess){delete r;return static_cast<int>(status);}*handle=r;return static_cast<int>(cudaSuccess);
 }
 
@@ -7882,12 +8039,31 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(metadata+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     cp(on,nodes,node_count*sizeof(ConstraintNode));cp(ol,lookups,lookup_count*sizeof(ConstraintLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     auto* dn=reinterpret_cast<ConstraintNode*>(metadata+on);auto* dl=reinterpret_cast<ConstraintLookup*>(metadata+ol);auto* da=reinterpret_cast<uint32_t*>(metadata+oa);
-    Ext *conjugates=nullptr,*deltas=nullptr;uint64_t *norms=nullptr,*norm_inverses=nullptr,*multiplicities=nullptr,*scratch=nullptr,*trace_chunk=nullptr,*prep_chunk=nullptr;ResidentLde* lde=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&conjugates),message_count*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norms),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norm_inverses),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&multiplicities),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&deltas),count*sizeof(Ext));
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t work_bytes = 0;
+    auto reserve_work = [&](size_t n) {
+        const size_t at = work_bytes;
+        work_bytes += align64(n);
+        return at;
+    };
+    const size_t o_conj = reserve_work(message_count * sizeof(Ext));
+    const size_t o_norms = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_inv = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_mult = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_deltas = reserve_work(count * sizeof(Ext));
+    uint8_t* work_slab = nullptr;
+    Ext *conjugates = nullptr, *deltas = nullptr;
+    uint64_t *norms = nullptr, *norm_inverses = nullptr, *multiplicities = nullptr,
+             *scratch = nullptr, *trace_chunk = nullptr, *prep_chunk = nullptr;
+    ResidentLde* lde = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&work_slab), work_bytes);
+    if (status == cudaSuccess) {
+        conjugates = reinterpret_cast<Ext*>(work_slab + o_conj);
+        norms = reinterpret_cast<uint64_t*>(work_slab + o_norms);
+        norm_inverses = reinterpret_cast<uint64_t*>(work_slab + o_inv);
+        multiplicities = reinterpret_cast<uint64_t*>(work_slab + o_mult);
+        deltas = reinterpret_cast<Ext*>(work_slab + o_deltas);
+    }
     if(status==cudaSuccess)status=create_resident_lde(&lde);
     if(status==cudaSuccess){lde->height=extended_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),extended_height*width*sizeof(uint64_t));}
     LookupGraphLaunchConfig lg_launch{};
@@ -7960,7 +8136,7 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
     if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess)*output_handle=lde;else destroy_resident_lde(lde);
-    cudaFree(prep_chunk);cudaFree(trace_chunk);cudaFree(scratch);cudaFree(deltas);cudaFree(multiplicities);cudaFree(norm_inverses);cudaFree(norms);cudaFree(conjugates);cudaFree(metadata);
+    cudaFree(prep_chunk);cudaFree(trace_chunk);cudaFree(scratch);cudaFree(work_slab);cudaFree(metadata);
     return static_cast<int>(status);
 }
 
@@ -7989,15 +8165,32 @@ int lookup_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const size_t chunk_rows=height<LOOKUP_ROWS_PER_CHUNK?height:LOOKUP_ROWS_PER_CHUNK;
     const size_t message_count=chunk_rows*num_lookups;
     uint64_t *dm=nullptr,*da=nullptr,*norms=nullptr,*norm_inverses=nullptr;size_t* offsets=nullptr;
-    Ext *conjugates=nullptr,*deltas=nullptr;ResidentLde* lde=nullptr;
+    Ext *conjugates=nullptr,*deltas=nullptr;ResidentLde* lde=nullptr;uint8_t* work_slab=nullptr;
     cudaError_t status=cudaSetDevice(device_id);
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dm),chunk_rows*num_lookups*sizeof(uint64_t));
-    if(status==cudaSuccess&&args_width)status=cudaMalloc(reinterpret_cast<void**>(&da),chunk_rows*args_width*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&offsets),(num_lookups+1)*sizeof(size_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&deltas),count*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&conjugates),message_count*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norms),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norm_inverses),message_count*sizeof(uint64_t));
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t work_bytes = 0;
+    auto reserve_work = [&](size_t n) {
+        const size_t at = work_bytes;
+        work_bytes += align64(n);
+        return at;
+    };
+    const size_t o_dm = reserve_work(chunk_rows * num_lookups * sizeof(uint64_t));
+    const size_t o_da = args_width ? reserve_work(chunk_rows * args_width * sizeof(uint64_t)) : 0;
+    const size_t o_off = reserve_work((num_lookups + 1) * sizeof(size_t));
+    const size_t o_deltas = reserve_work(count * sizeof(Ext));
+    const size_t o_conj = reserve_work(message_count * sizeof(Ext));
+    const size_t o_norms = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_inv = reserve_work(message_count * sizeof(uint64_t));
+    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&work_slab),work_bytes);
+    if(status==cudaSuccess){
+        dm = reinterpret_cast<uint64_t*>(work_slab + o_dm);
+        if(args_width) da = reinterpret_cast<uint64_t*>(work_slab + o_da);
+        offsets = reinterpret_cast<size_t*>(work_slab + o_off);
+        deltas = reinterpret_cast<Ext*>(work_slab + o_deltas);
+        conjugates = reinterpret_cast<Ext*>(work_slab + o_conj);
+        norms = reinterpret_cast<uint64_t*>(work_slab + o_norms);
+        norm_inverses = reinterpret_cast<uint64_t*>(work_slab + o_inv);
+    }
     if(status==cudaSuccess)status=create_resident_lde(&lde);
     if(status==cudaSuccess){lde->height=extended_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),extended_height*width*sizeof(uint64_t));}
     if(status==cudaSuccess)status=cudaMemcpyAsync(offsets,arg_offsets,(num_lookups+1)*sizeof(size_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
@@ -8027,8 +8220,7 @@ int lookup_lde_impl(int device_id,void** output_handle,uint64_t* total,
         height,num_lookups,slots,args_width,allocated-started,rows_done-allocated,
         scan_done-rows_done,finished-scan_done);}
     if(status==cudaSuccess)*output_handle=lde;else destroy_resident_lde(lde);
-    cudaFree(norm_inverses);cudaFree(norms);cudaFree(conjugates);cudaFree(deltas);
-    cudaFree(offsets);cudaFree(da);cudaFree(dm);return static_cast<int>(status);
+    cudaFree(work_slab);return static_cast<int>(status);
 }
 
 template <typename Ext>
@@ -8098,8 +8290,9 @@ int lookup_lde_begin_partitioned_impl(
                             extended_height * width * sizeof(uint64_t));
     }
     if (status == cudaSuccess)
-        status = cudaMemset(pending->lde->values, 0,
-                            extended_height * width * sizeof(uint64_t));
+        status = cudaMemsetAsync(pending->lde->values, 0,
+                                 extended_height * width * sizeof(uint64_t),
+                                 cudaStreamPerThread);
     if (status == cudaSuccess)
         status = cudaMemcpy(pending->arg_offsets, arg_offsets,
                             (num_lookups + 1) * sizeof(size_t),
@@ -8760,13 +8953,27 @@ cudaError_t copy_merkle_siblings(uint8_t* output,const uint8_t* digests,
 cudaError_t copy_merkle_siblings_batch(uint8_t* output,const uint8_t* digests,
     size_t row_count,const uint64_t* indices,size_t query_count){
     const size_t levels=strict_log2(row_count),bytes=query_count*levels*32;
-    uint64_t* device_indices=nullptr;uint8_t* gathered=nullptr;
-    cudaError_t status=cudaMalloc(reinterpret_cast<void**>(&device_indices),query_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&gathered),bytes);
-    if(status==cudaSuccess)status=cudaMemcpy(device_indices,indices,query_count*sizeof(uint64_t),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess){gather_merkle_siblings_batch<<<blocks_for(bytes),THREADS>>>(gathered,digests,row_count,device_indices,query_count,levels);status=cudaGetLastError();}
-    if(status==cudaSuccess)status=cudaMemcpy(output,gathered,bytes,cudaMemcpyDeviceToHost);
-    cudaFree(gathered);cudaFree(device_indices);return status;
+    if (levels == 0 || query_count == 0) return cudaSuccess;
+    const size_t idx_bytes = query_count * sizeof(uint64_t);
+    const size_t o_gath = (idx_bytes + 63) & ~size_t(63);
+    uint8_t* slab = nullptr;
+    uint64_t* device_indices = nullptr;
+    uint8_t* gathered = nullptr;
+    cudaError_t status = cudaMalloc(reinterpret_cast<void**>(&slab), o_gath + bytes);
+    if (status == cudaSuccess) {
+        device_indices = reinterpret_cast<uint64_t*>(slab);
+        gathered = slab + o_gath;
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(device_indices, indices, idx_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        gather_merkle_siblings_batch<<<blocks_for(bytes), THREADS, 0, cudaStreamPerThread>>>(
+            gathered, digests, row_count, device_indices, query_count, levels);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) status = cudaMemcpy(output, gathered, bytes, cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    cudaFree(slab);
+    return status;
 }
 
 extern "C" int multi_stark_cuda_merkle_open(

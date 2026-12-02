@@ -1742,25 +1742,12 @@ fn quotient_eval_batch_resident_matches_direct_for_ext2_and_ext3() {
 }
 
 #[test]
-#[ignore = "requires a CUDA GPU; verifies register-only, inline-const, prev2, duplicate-root, and Acc160 carry parity against CPU"]
+#[ignore = "requires a CUDA GPU; verifies register-only, inline-const, prev2, coalesced bit-rev selectors, duplicate-root, and Acc160 carry parity against CPU"]
 fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
     let device = configured_device();
     let cpu = Radix2DitParallel::<Goldilocks>::default();
-    let n = 64usize;
     let log_blowup = 2usize;
     let quotient_degree = 2usize;
-    let quotient_size = n * quotient_degree;
-    let trace = TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
-    let quotient =
-        TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, quotient_size.ilog2() as usize)
-            .unwrap();
-    let selectors = CudaCosetSelectors {
-        coset_shift: quotient.shift(),
-        coset_generator: quotient.subgroup_generator(),
-        trace_last: trace.subgroup_generator().inverse(),
-        vanishing_start: quotient.shift().exp_u64(n as u64),
-        vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
-    };
     let p = Goldilocks::ORDER_U64;
     let extreme_words = [
         0u64,
@@ -1774,7 +1761,26 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
         0x7fff_ffff_0000_0001u64,
     ];
 
-    for ext_degree in [2usize, 3] {
+    // Cover both quotient_size = 16 (< 32 fallback) and quotient_size = 128
+    // (>= 32 coalesced bit-reversed selector initialization).
+    for n in [8usize, 64] {
+        let quotient_size = n * quotient_degree;
+        let trace =
+            TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, n.ilog2() as usize).unwrap();
+        let quotient = TwoAdicMultiplicativeCoset::new(
+            Goldilocks::GENERATOR,
+            quotient_size.ilog2() as usize,
+        )
+        .unwrap();
+        let selectors = CudaCosetSelectors {
+            coset_shift: quotient.shift(),
+            coset_generator: quotient.subgroup_generator(),
+            trace_last: trace.subgroup_generator().inverse(),
+            vanishing_start: quotient.shift().exp_u64(n as u64),
+            vanishing_step: Goldilocks::two_adic_generator(quotient_degree.ilog2() as usize),
+        };
+
+        for ext_degree in [2usize, 3] {
         let ext = if ext_degree == 2 {
             crate::system::extension_params::<GoldilocksBlake3Config>()
         } else {
@@ -2064,8 +2070,11 @@ fn quotient_packed_v2_optimizations_match_cpu_for_ext2_and_ext3() {
             assert_matrix_eq(
                 &actual_mat,
                 &expected_mat,
-                &format!("packed v2 quotient mismatch case={label} ext_degree={ext_degree}"),
+                &format!(
+                    "packed v2 quotient mismatch n={n} case={label} ext_degree={ext_degree}"
+                ),
             );
+        }
         }
     }
 }

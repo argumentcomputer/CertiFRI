@@ -198,19 +198,18 @@ theorem sampleBaseWith_eq_runH (h : ByteArray → ByteArray) :
 /-! ## Expectations under uniform words -/
 
 /-- The expectation of `f` over the result of the reader `w` when the words it reads are
-independent and uniform (word `i` for `i < 2 ^ 64`, each with probability `2 ^ -64`);
-absorptions do not change it. -/
+independent and uniform; absorptions do not change it. -/
 noncomputable def eW {α : Type} (f : α → ℝ) : Rd α → ℝ
   | .done a => f a
-  | .read k => (∑ i ∈ Finset.range (2 ^ 64), eW f (k (UInt64.ofNat i))) / 2 ^ 64
+  | .read k => (∑ x : UInt64, eW f (k x)) / 2 ^ 64
   | .absorb _ w => eW f w
 
 theorem eW_nonneg {α : Type} {f : α → ℝ} (hf : ∀ a, 0 ≤ f a) (w : Rd α) : 0 ≤ eW f w := by
   induction w with
   | done a => exact hf a
   | read k ih =>
-    show 0 ≤ (∑ i ∈ Finset.range (2 ^ 64), eW f (k (UInt64.ofNat i))) / 2 ^ 64
-    exact div_nonneg (Finset.sum_nonneg fun i _ => ih _) (by positivity)
+    show 0 ≤ (∑ x : UInt64, eW f (k x)) / 2 ^ 64
+    exact div_nonneg (Finset.sum_nonneg fun x _ => ih x) (by positivity)
   | absorb o w ih => exact ih
 
 theorem eW_mono {α : Type} {f g : α → ℝ} (hfg : ∀ a, f a ≤ g a) (w : Rd α) :
@@ -218,9 +217,8 @@ theorem eW_mono {α : Type} {f g : α → ℝ} (hfg : ∀ a, f a ≤ g a) (w : R
   induction w with
   | done a => exact hfg a
   | read k ih =>
-    show (∑ i ∈ Finset.range (2 ^ 64), eW f (k (UInt64.ofNat i))) / 2 ^ 64 ≤
-      (∑ i ∈ Finset.range (2 ^ 64), eW g (k (UInt64.ofNat i))) / 2 ^ 64
-    exact div_le_div_of_nonneg_right (Finset.sum_le_sum fun i _ => ih _) (by positivity)
+    show (∑ x : UInt64, eW f (k x)) / 2 ^ 64 ≤ (∑ x : UInt64, eW g (k x)) / 2 ^ 64
+    exact div_le_div_of_nonneg_right (Finset.sum_le_sum fun x _ => ih x) (by positivity)
   | absorb o w ih => exact ih
 
 theorem eW_bind {α β : Type} (f : β → ℝ) (g : α → Rd β) (w : Rd α) :
@@ -228,8 +226,7 @@ theorem eW_bind {α β : Type} (f : β → ℝ) (g : α → Rd β) (w : Rd α) :
   induction w with
   | done a => rfl
   | read k ih =>
-    show (∑ i ∈ Finset.range (2 ^ 64), eW f ((k (UInt64.ofNat i)).bind g)) / 2 ^ 64 =
-      (∑ i ∈ Finset.range (2 ^ 64), eW _ (k (UInt64.ofNat i))) / 2 ^ 64
+    show (∑ x : UInt64, eW f ((k x).bind g)) / 2 ^ 64 = (∑ x : UInt64, eW _ (k x)) / 2 ^ 64
     simp only [ih]
   | absorb o w ih => exact ih
 

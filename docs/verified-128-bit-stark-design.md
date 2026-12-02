@@ -779,7 +779,12 @@ So for the shipped 32-byte digest:
 
 `N` counts the verifier's queries as well as the adversary's. This is a
 literal 128-bit statement for every adversary below about `2^125.4` queries,
-and needs no change to the hash. Deliver it as a corollary per profile,
+and needs no change to the hash. `N` here is the number of *field-level*
+queries. For the byte-level pinned verifier it is `(S + 11) M₀` byte-level
+queries (or `tightQueries` with the transcript load). So the byte-level form
+holds only below the thresholds of "Security level" (`M₀ ≤ 2^94.9` at
+`S = 2^16` with the query count alone, `T ≤ 2^120.6` for every `S` with the
+transcript load). Deliver it as a corollary per profile,
 alongside the unrestricted bound. The `_digest64` corollaries remain the ones
 without the side condition.
 
@@ -892,7 +897,10 @@ the statement above. It differs in four ways.
 4. **The round error is charged to squeeze queries only.** Absorb steps of the
    sponge never change the state function, so the `S + 11` field-level queries
    a byte-level query may cost are charged at most `5` times
-   (`P3/TranscriptSimSq.lean`); `S` is left in the collision terms only.
+   (`P3/TranscriptSimSq.lean`); `S` is left in the collision terms only. The
+   `_tight` theorems also remove it from the adversary's part of the
+   collision terms, by counting the words its transcript hashes carry (see
+   "Security level").
 
 The event is: some oracle agreeing with the final log makes
 `P.verifyBytesPinnedOf` accept the generated key, the claims, the messages and
@@ -1008,6 +1016,104 @@ below `2^-17 t₁`.
 `verifyBytesPinned_soundness_v6_569_final`, before the squeeze charging, had
 the leading term `(S + 11)(Q + N)/2^128`: `log₂ S` bits fewer for large `S`
 (`32.0` bits at `S = 2^16`, `Q = 2^80`).
+
+**Bits for every adversary at once.** The rows above are the bound at one
+`Q`. `128 − log₂ 5 ≈ 125.7` is the leading term alone; it is *not* a statement
+for every `Q`. Read as "`ε ≤ M₀ / 2^λ` for every adversary" (`M₀` the
+byte-level queries of key generation, adversary and verifier), the bound gives
+only `λ = −log₂ sup_{M₀} min(1, ε)/M₀`. The collision terms
+`t₂ + t₄ ≈ 4 c² M₀² / 2^257` bring `ε` to `1` at `M₀ ≈ 2^127.5 / c`, so
+`λ ≈ 127.5 − log₂ c`. Equivalently, `ε ≤ (6 M₀ + SQ)/2^128` holds only while
+`M₀ ≤ 2^k`. Both figures at `q = 128` and `N_T = 2^28`:
+
+| `S` | `λ` for every `Q` | `k` |
+|---|---|---|
+| `1` | 123.7 | 119.8 |
+| `2^10` | 117.5 | 106.9 |
+| `2^16` | 111.5 | 94.9 |
+| `2^24` | 103.5 | 78.9 |
+
+#### Where `c = S + 11` comes from, and what removes it
+
+The transcript simulator spends at most `maxDigests + 10` coordinate queries
+on one byte-level query (`TranscriptSim.queryBound_simStep`). The
+field-level sponge absorbs a message one digest per query (`splitToSponge`
+splits it at digests), and the first round of a batch, `batchFirstMessage`,
+carries one commitment per shard. So the pinned grammars have
+`maxDigests = S + 1`. Every later round of the transcript has at most one
+digest. The field-level challenge coordinates and numbers cost at most nine
+per byte-level query whatever `S` is. So `c` is the absorb chain of the first
+round.
+
+Under the hypothesis `adv.QueryBound Q` alone, this cost cannot be amortised.
+An adversary can make every one of its `Q` queries a first-round hash with
+`S + 1` fresh commitments. The simulator must then ask `(S + 1) Q` fresh
+absorb steps, because the byte answer must be built from the squeeze
+answer at the end of the chain. Their next states are uniform digests, and the
+field-level collision events (`SpongeBad` of the hybrid and the `JointHit`
+term of the ideal side) must cover them. An absorb-state collision would make
+the state function of the ideal verifier ambiguous. So any proof through this
+field-level model pays `≈ (S Q)² / 2^256`. Charging only squeeze queries (as
+for the round error) does not apply to collisions. The transcript cannot be
+split per shard without changing the verifier's hashing.
+
+What does remove `S` is counting the adversary's work by what it hashes. A
+digest occupies 32 bytes, so a transcript hash of `b` bytes carries at most
+`b / 32` digests, and costs the simulator at most
+`transcriptLoad .v6Batch (S + 1) x + 9` coordinate queries
+(`TranscriptSim.queryBound_simStep_load`; `transcriptLoad` is the number of
+32-byte words of a transcript hash, capped at `S + 1`, and zero for other
+queries). A weighted query count `QueryCost` (`Theory/Oracle/QueryCost.lean`)
+carries this through the simulation (`queryBound_simulate_of_cost`), the
+hybrid (`ByteLinkHybrid.prob_byteExperiment_le_of_simulator_cost`,
+`prob_byteExperiment_le_hybridLossCost`) and the pinned experiment
+(`ByteLinkPinned.prob_byteExperiment_pinned_le_cost`). The `_tight`
+theorems (`P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedKeyedTight.lean`)
+keep every hypothesis of the theorems they extend. They take one more
+parameter, `W`, with `∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch (S + 1)) W`
+(the adversary's transcript hashes carry at most `W` words in all), and
+conclude `ε ≤ tightBound S N_T N SQ Q W`:
+
+    (5 M₀ + SQ) / 2^128 + 3 (M + SQ + N_T)^2 / 2^257
+      + (M₀ (M₀ − 1) + M₀) / 2^256 + M (M + 1) / 2^257,
+    M = (2 N_T + N)(S + 10) + W + 9 Q.
+
+`S` is left only in the constant `(2 N_T + N)(S + 10)` of key generation and
+the verifier (and in `SQ`). Every adversary has `W ≤ (S + 1) Q`
+(`TightBound.queryCost_transcriptLoad`). At that load `M = (S + 10) M₀`, and
+`tightBound` is at most the earlier bound (`TightBound.tightBound_le_c`), so
+the `_tight` theorems imply the earlier ones. For consumers,
+`TightBound.tightBound_le_of_le_pow121` gives:
+if `x = M + SQ + N_T ≤ 2^121`, then `ε ≤ (5 M₀ + SQ + x / 32) / 2^128`.
+
+With the work `T = M₀ + W` (byte-level queries plus 32-byte words hashed in
+transcript hashes, about twice the BLAKE3 compressions they cost), the bound
+satisfies `ε ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ)/2^128` for
+`T ≤ 2^k`, with:
+
+| `S` | `λ` for every adversary, in `T` | `k` |
+|---|---|---|
+| `1` | 124.1 | 120.6 |
+| `2^10` | 124.1 | 120.6 |
+| `2^16` | 124.1 | 120.6 |
+| `2^24` | 123.4 | 120.6 |
+
+At `S = 2^24`, `λ` is limited by `SQ ≈ 18.7 N` in the leading term, which is
+linear in the shard bound. The gap from `125.7` to `124.1` is the constant
+`9` per byte-level query: eight coordinate queries for the four words of a
+digest (each a spare word and at most one field coordinate) and one for the
+next state. With the query count alone (`W = (S + 1) Q`), the first table
+still applies.
+
+The generic lemmas for the other byte-level links (8-ary, unpinned,
+extractor) are `OracleComp.QueryCost` with `queryBound_simulate_of_cost` and
+`queryBound_memo_of_cost`; `ByteLinkHybrid.queryCost_byteExperiment`,
+`TranscriptSimulator.queryBound_adversary_of_cost` (in place of
+`queryBound_adversary`), `prob_byteExperiment_le_of_simulator_cost` and
+`prob_byteExperiment_le_hybridLossCost` (in place of
+`prob_byteExperiment_le_hybridLoss`); and
+`TranscriptSim.queryBound_simStep_load` with a proof of `ParsesBytes` for the
+grammar.
 
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.

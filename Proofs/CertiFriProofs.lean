@@ -266,3 +266,11 @@ import CertiFriProofs.P3.VerifyBytesPinnedBaseKeyed
 import CertiFriProofs.P3.VerifyBytesPinnedBaseNoFixed
 import CertiFriProofs.P3.VerifyBytesPinnedBaseImported
 import CertiFriProofs.Exec.Stark.BaseFieldBall
+import CertiFriProofs.Theory.Oracle.QueryCost
+import CertiFriProofs.P3.TranscriptSimCost
+import CertiFriProofs.P3.ByteLinkHybridCost
+import CertiFriProofs.P3.ByteLinkPinnedCost
+import CertiFriProofs.P3.TightBoundDefs
+import CertiFriProofs.P3.VerifyBytesPinnedTight
+import CertiFriProofs.P3.VerifyBytesPinnedKeyedTight
+import CertiFriProofs.Audit128.TightBound

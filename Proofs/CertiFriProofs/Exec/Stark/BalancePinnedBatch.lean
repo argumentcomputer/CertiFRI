@@ -44,6 +44,8 @@ count to the first receiver of each message and zero to the others.
 * `netBy_cons`, `firstLift`, `map_snd_firstLift`, `netBy_id_firstLift`,
   `TableBalanceBy.exists_intBalanced`: integer receivers for table balance by message.
 * `keyRecv`, `balanceWeight`: the classification of the lookups of a key and the weight bound.
+  `le_keyWeight`, `keyRecv_eq_true_iff`: the receivers are the lookups whose multiplicity the
+  analysis does not bound.
 * `batchItemsJT`, `map_snd_batchItemsJT`: the lookup messages of a batch for a selection,
   `batchItemsJ`, tagged with their role.
 * `statementOk_spec`, `multiplicity_lift_of_statementOk`, `hasArity_batchItemsJT`,
@@ -155,7 +157,7 @@ variable [FieldOps F]
 /-- **The roles of the lookups of a key**: a lookup is a sender when the weight analysis, with
 the constants `0`, `±1` and the columns its circuit forces boolean, bounds its multiplicity by
 `keyWeight`, and a table receiver otherwise. Every lookup with a bound is a sender, since
-`keyWeight` is the largest bound. -/
+`keyWeight` is the largest bound (`keyRecv_eq_true_iff`). -/
 def keyRecv (sys : System F D) : Circuit F → Lookup → Bool :=
   checkedRecv unitWeight (· == 1) fun _ => keyWeight sys
 
@@ -164,6 +166,47 @@ one, the lookup messages of the traces, of weight at most `keyWeight`, and the m
 batch, of weight one. -/
 def balanceWeight (B : BatchBounds) (sys : System F D) : ℕ :=
   B.shards * B.claims + B.lookupRows * keyWeight sys + B.messages
+
+omit [FieldOps F] in
+/-- A running maximum is at least its start and at least every value it runs over. -/
+private theorem le_foldl_max {α : Type} (f : α → ℕ) :
+    ∀ (l : List α) (init : ℕ), init ≤ l.foldl (fun acc a => max acc (f a)) init ∧
+      ∀ a ∈ l, f a ≤ l.foldl (fun acc a => max acc (f a)) init
+  | [], init => ⟨le_rfl, fun _ h => by cases h⟩
+  | b :: l, init => by
+    obtain ⟨h1, h2⟩ := le_foldl_max f l (max init (f b))
+    refine ⟨(le_max_left _ _).trans h1, fun a ha => ?_⟩
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact (le_max_right _ _).trans h1
+    · exact h2 a ha
+
+/-- The weight of a lookup of a circuit of the key is at most `keyWeight`. -/
+theorem le_keyWeight {sys : System F D} {c : Circuit F} (hc : c ∈ sys.circuits) {l : Lookup}
+    (hl : l ∈ c.graph.lookups) {x : ℕ}
+    (hx : (sweepWeight unitWeight (boolZeroCols (· == 1) c.graph) c.graph.nodes).getD
+      l.multiplicity none = some x) : x ≤ keyWeight sys := by
+  have hcw : x ≤ circuitWeight c := by
+    rw [circuitWeight, ← Array.foldl_toList]
+    refine le_of_eq_of_le ?_ ((le_foldl_max (fun w : Option ℕ => w.getD 0) _ 0).2 (some x) ?_)
+    · rfl
+    · rw [lookupWeights, Array.toList_map, ← hx]
+      exact List.mem_map_of_mem (Array.mem_toList_iff.mpr hl)
+  rw [keyWeight, ← Array.foldl_toList]
+  exact hcw.trans ((le_foldl_max circuitWeight _ 0).2 c (Array.mem_toList_iff.mpr hc))
+
+/-- **The receivers of a key are the lookups without a bound.** A lookup of a circuit of the
+key is a table receiver for `keyRecv` exactly when the weight analysis gives no bound on its
+multiplicity. -/
+theorem keyRecv_eq_true_iff {sys : System F D} {c : Circuit F} (hc : c ∈ sys.circuits)
+    {l : Lookup} (hl : l ∈ c.graph.lookups) :
+    keyRecv sys c l = true ↔
+      (sweepWeight unitWeight (boolZeroCols (· == 1) c.graph) c.graph.nodes).getD
+        l.multiplicity none = none := by
+  unfold keyRecv checkedRecv lookupRecv senderOk
+  cases h : (sweepWeight unitWeight (boolZeroCols (· == 1) c.graph) c.graph.nodes).getD
+      l.multiplicity none with
+  | none => simp
+  | some x => simp [le_keyWeight hc hl h]
 
 end Key
 

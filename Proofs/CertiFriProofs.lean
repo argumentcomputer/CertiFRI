@@ -157,6 +157,7 @@ import CertiFriProofs.P3.GoldilocksExt3Zk
 import CertiFriProofs.Exec.Zk.HidingHvzk
 import CertiFriProofs.Exec.Zk.HidingHvzkGoldilocks
 import CertiFriProofs.Exec.Zk.HidingHvzkMulti
+import CertiFriProofs.Exec.Zk.HidingNizk
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink

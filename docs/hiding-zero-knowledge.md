@@ -97,6 +97,20 @@ of it). Total `≈ 3/p² ≈ 2^−126.4`, just under a strict 128-bit target. Ov
 quadratic extension (`d = 2`, also allowed by `ShapeOk`) the first term is
 `1/p = 2^−64`.
 
+`Exec/Zk/HidingNizk.lean`, `hiding_nizk`: the composition of `hiding_hvzk`
+with `nizk_fiatShamir` for the hiding circuit with **ideal hiding
+commitments**: a `k + 1`-round public-coin protocol whose first `k` messages
+are fresh uniform handles from a finite type `H` (the commitments) and whose
+last message is the algebraic view at the challenges decoded by a public map
+`dec`; the simulator (handles uniform, view `assemble`, no witness) programs the
+chained oracle. For every adversary with `Q1` queries before and `Q2` after
+the proof:
+
+    |realGame − simGame| ≤ Pr_cs[¬ Good C (dec cs)] + Q1 · 2 / |H|.
+
+The realisation of the ideal commitments by salted Merkle trees computed with
+the same oracle is item 2 below.
+
 ## What is hidden, and from whom
 
 Hidden: the witness columns of the circuit (main trace and lookup columns)

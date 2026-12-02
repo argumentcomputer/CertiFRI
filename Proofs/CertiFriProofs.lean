@@ -285,4 +285,8 @@ import CertiFriProofs.P3.UnpinnedWalkZk
 import CertiFriProofs.P3.UnpinnedWalkZkWalk
 import CertiFriProofs.P3.VerifyBytesZkSound
 import CertiFriProofs.P3.VerifyBytesZkEp1
+import CertiFriProofs.Exec.Stark.SoundnessBatchZkSq
+import CertiFriProofs.P3.GoldilocksExt3ZkSq
+import CertiFriProofs.P3.VerifyBytesZkSq
+import CertiFriProofs.P3.VerifyBytesZkNoFixed
 import CertiFriProofs.Audit128.HidingBytes

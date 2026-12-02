@@ -7,6 +7,7 @@ import CertiFriProofs.Exec.Stark.ExtractOneShardPlain
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractMulti
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractNoFixed
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlain
+import CertiFriProofs.Exec.Stark.ExtractOneShardBase
 
 /-!
 # Axiom pins for straight-line extraction of the one-shard verifier with a generated key
@@ -43,6 +44,9 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlain
   `knowledge_tensorFixedMulti_fieldPlain_unique_sq`); variable-arity byte-level knowledge
   soundness at the two `EP1` presets (`verifyBytes_oneShard_knowledge_ep1{Balanced,UltraZk}_keyed*`)
   and its pieces.
+* Base-field values: every member of the shard ball under base-field rows has base-field
+  coefficients (`inShardBall_coeff_mem_base`), and the extraction is read off base-field tables
+  (`knowledge_tensorFixed{,Multi}_fieldPlainBase_unique_sq`).
 -/
 
 namespace CertiFri.Audit128.ExtractOneShard128
@@ -332,5 +336,21 @@ namespace CertiFri.Audit128.ExtractOneShard128
 /-- info: 'CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Fast_noFixed_plain_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedExtract.verifyBytes_oneShard_knowledge_ep1Fast_noFixed_plain_field
+
+/-- info: 'CertiFri.Exec.Stark.inShardBall_coeff_mem_base' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.inShardBall_coeff_mem_base
+
+/-- info: 'CertiFri.Exec.Stark.tuplesBase_oneShardTuple' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.tuplesBase_oneShardTuple
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixed_fieldPlainBase_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixed_fieldPlainBase_unique_sq
+
+/-- info: 'CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldPlainBase_unique_sq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.knowledge_tensorFixedMulti_fieldPlainBase_unique_sq
 
 end CertiFri.Audit128.ExtractOneShard128

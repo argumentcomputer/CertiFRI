@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiKeyed
+import CertiFri.MultiArityFast
 
 /-!
 # The fast 8-ary profile: `(logBlowup 4, 62 queries, query proof of work 24)`
@@ -20,21 +21,6 @@ two `EP1` presets (`P3/GoldilocksExt3JohnsonLogup.lean`, `P3/GoldilocksExt3OneSh
 * `verifyBytes_oneShard_soundness_ep1Fast_keyed`: the byte-level theorem, with the statement and
   bound of `verifyBytes_oneShard_soundness_ep1Balanced_keyed`.
 -/
-
-namespace CertiFri.FriParams
-
-/-- Fast 400KB multi-arity FRI parameters: blowup `16` (`logBlowup = 4`), up to 8-ary folding
-(`maxLogArity = 3`), final polynomial length `256` (`logFinalPolyLen = 8`), `62` queries, no
-commit-phase proof of work and a `24`-bit query proof of work. -/
-def compact400KBFast : FriParams where
-  logBlowup := 4
-  logFinalPolyLen := 8
-  maxLogArity := 3
-  numQueries := 62
-  commitPowBits := 0
-  queryPowBits := 24
-
-end CertiFri.FriParams
 
 namespace CertiFri.P3.GoldilocksExt3
 

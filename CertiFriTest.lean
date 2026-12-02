@@ -17,12 +17,21 @@ import CertiFriTest.P3.FriTensor
 import CertiFriTest.Stark.Arith
 import CertiFriTest.Stark.MultiStark
 import CertiFriTest.Stark.V6Bytes
+import CertiFriTest.Stark.V6ZkBytes
+import CertiFriTest.Stark.V6ZkSingle
 import CertiFriTest.Stark.FixedKeygen
+import CertiFriTest.Stark.KeygenZk
+import CertiFriTest.Stark.KeygenZkFixtures
 import CertiFriTest.Stark.StatementHypotheses
 import CertiFriTest.Stark.FieldBalanceHypotheses
 import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.UnpinnedOneShardExtractHypotheses
+import CertiFriTest.Stark.ZkHypotheses
 import CertiFriTest.Stark.ConstraintsPlain
+import CertiFriTest.Stark.PinnedPresetHypotheses
+import CertiFriTest.Stark.OneShardPresetHypotheses
+import CertiFriTest.Stark.Compact
+import CertiFriTest.Stark.CompactZk
 
 /-!
 # Tests

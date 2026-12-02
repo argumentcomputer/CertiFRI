@@ -1,0 +1,22 @@
+{
+  "description": "3 circuits active (grouped lookups, a fixed table, no lookups), heights 64, 32, 128, with the boundary mask; folding by two",
+  "claims": [[1, 1, 1]],
+  "active": "111",
+  "log_degrees": [6, 5, 7],
+  "log_blowup": 2,
+  "cap_height": 0,
+  "log_final_poly_len": 0,
+  "max_log_arity": 1,
+  "num_queries": 8,
+  "commit_proof_of_work_bits": 2,
+  "query_proof_of_work_bits": 4,
+  "randomizer_width": 4,
+  "min_log_degree": 5,
+  "num_circuits": 3,
+  "system_bytes_len": 339,
+  "proof_bytes_len": 25255,
+  "claims_bytes_len": 40,
+  "system_digest": "9de7cff6a208c7d3381704e94f3388e855e25ed7b65ec11e7b0574a386d7410a",
+  "claims_digest": "c2ee0262d5602c28c5a761f5bda6c11600496ef78b4dfa60448f4f90efb9b5c3",
+  "proof_digest": "dbd2d1eaf11d31b1fcb70ce38625249270f5833aa0caf33582ae28d440f7b13b"
+}

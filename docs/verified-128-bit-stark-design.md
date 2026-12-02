@@ -1284,8 +1284,401 @@ extractor) are `OracleComp.QueryCost` with `queryBound_simulate_of_cost` and
 `TranscriptSim.queryBound_simStep_load` with a proof of `ParsesBytes` for the
 grammar.
 
+#### The tight bound for the other byte-level theorems
+
+The same argument gives `_tight` forms of the unpinned one-shard, pinned
+variable-arity and knowledge (extractor) theorems. The extractor theorems
+go through the hybrid that keeps the adversary's log;
+`ByteLinkHybrid.prob_byteExperiment_le_hybridLossCost_log`
+(`P3/ByteLinkHybridLogCost.lean`) is its weighted form, with
+`TranscriptSimulator.queryBound_adversaryLog_of_cost`. The grammars are
+covered as follows:
+
+- the unpinned grammars and families (`unpinnedGrammar`, `unpinnedGrammarM`,
+  `unpinnedGrammarFam`) in `P3/ByteLinkUnpinnedCost.lean`;
+- the pinned variable-arity grammars in `P3/ByteLinkPinnedMultiCost.lean`.
+
+Each of these has `maxDigests = S + 1`, so a byte-level query costs at most
+`transcriptLoad .v6Batch (S + 1) x + 9`.
+
+Every `_tight` theorem keeps the hypotheses of the theorem it extends. It adds
+the load `W` and concludes `tightBound S N_T N SQ Q W`. For unpinned
+knowledge, the per-round error `ε₁ = (3/4)/2^128 + 1/2^150` takes the place
+of `1/2^128` (as in the theorems it extends), and the bound is
+`TightBound.tightBoundE ε₁ S N_T N SQ Q W`
+(`P3/UnpinnedTightBound.lean`). For the unpinned one-shard theorems `S = 1`,
+and `N_T = 0` without fixed traces. At `W = (S + 1) Q`, each bound is at most
+the earlier bound (`tightBound_le_c`, `tightBoundE_le_c`, and
+`tightBound_one_le`, `tightBound_noFixed_le`, `tightBoundE_one_le`,
+`tightBoundE_noFixed_le` for `S = 1`, `tightBound_noFixed_le_c` for keys
+without fixed traces). The `_of_tight` corollaries of the pinned knowledge and
+variable-arity theorems restate this as the earlier theorem.
+
+The unpinned one-shard theorems state the load with the shard bound `1`:
+`∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch 2) W`. Their generic forms
+(`…_of_ideal_tight`) take `P.bounds.shards = 1`, which the named presets
+already assume. The pinned variable-arity knowledge theorems, field level
+included, are stated at `tightBound`, with the per-round error `1/2^128`.
+
+The theorem families:
+
+| family | soundness `_tight` | knowledge `_tight` |
+|---|---|---|
+| unpinned one-shard, binary (v6) | `P3/VerifyBytesUnpinnedTight.lean` | `P3/VerifyBytesUnpinnedExtractTight.lean`, `P3/VerifyBytesUnpinnedExtractPlainTight.lean` |
+| unpinned one-shard, EP1 (Balanced, UltraZk, Fast) | `P3/VerifyBytesUnpinnedMultiTight.lean` | as above |
+| pinned binary | `P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedKeyedTight.lean` | `P3/VerifyBytesPinnedExtractTight.lean` |
+| pinned EP1 | `P3/VerifyBytesPinnedMultiTight.lean` | `P3/VerifyBytesPinnedExtractMultiTight.lean` |
+
+Bits, in the format of the table above (`q = 128`, `T = M₀ + W`;
+`ε ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ) ε₁` for `T ≤ 2^k`).
+Here `ε₁` is `(3/4)/2^128 + 1/2^150` for unpinned knowledge and `1/2^128`
+otherwise:
+
+| family | `S` | `N_T` | soundness `λ` | soundness `k` | knowledge `λ` | knowledge `k` |
+|---|---|---|---|---|---|---|
+| unpinned one-shard (binary and EP1), keyed | `1` | `2^28` | 124.1 | 120.6 | 124.1 | 120.2 |
+| unpinned one-shard (binary and EP1), no fixed traces | `1` | `0` | 124.1 | 120.6 | 124.1 | 120.2 |
+| pinned binary and EP1 | `1` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
+| pinned binary and EP1 | `2^10` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
+| pinned binary and EP1 | `2^16` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
+| pinned binary and EP1 | `2^24` | `2^28` | 123.4 | 120.6 | 123.4 | 120.6 |
+
+The earlier bounds, at `c · M₀`, are `λ = 123.7` for the unpinned one-shard
+theorems (`c = 12`), and the `S` column of the earlier table for the pinned
+ones. The arity changes only `N` and `SQ`, which do not move `λ` or `k` at
+these sizes. Pinned knowledge has the soundness bound. Unpinned knowledge
+has a smaller leading term, which leaves `λ` unchanged at `S = 1`, where `λ`
+is set by the collision terms. `k` is lower for it because the target
+`(6 T + SQ) ε₁` is `3/4` as large.
+
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
+
+## Completeness
+
+The converse of the keyed pinned statement: every honest proof of a true
+statement is accepted, except on explicit failure events. The prover is a
+mathematical (noncomputable) function; no prover program is certified.
+
+### What completeness is about
+
+Completeness here is a statement about the **Lean model of the honest prover**
+(`Exec/Stark/HonestProver.lean`, `HonestProverUnpinned.lean`,
+`Exec/Stark/PcsHonest.lean`, encoded by `CertiFriP3/WireBatch.lean`, round trip in `P3/BatchRoundTrip.lean`): the bytes
+that model produces for a key and a satisfying witness are accepted by the Lean
+byte-level verifier (`Profile.verifyBytesPinnedOf`, `Profile.verifyBytesOf`). It
+is not a statement about multi-stark's Rust prover, which is not modelled.
+
+The end-to-end form is `P3/CompleteEnd.lean`. For every oracle `GM` of the
+Merkle hashes, the transcript oracle `GT` is sampled lazily. The challenge part
+of the honest run is bad with probability at most `idealPinned`
+(`idealUnpinned` without pinning) plus `collisionBound (runQueries S)`. On every
+other `GT`, the verifier under `mix GM GT` accepts, given the runnable checks on
+the honest bytes and that the honest run's own proof-of-work witnesses pass
+(`HonestPowOk`, `HonestPowOkU`).
+
+What ties the Rust prover to the verifier is testing, not proof:
+`CertiFriTest/Stark/V6Bytes.lean` runs the Lean byte-level verifier on batch
+proofs written by multi-stark (`multi-stark/tests/v6_byte_fixtures.rs`) and
+checks that each is accepted, at each fixture's own parameters. The fixtures
+are pinned and unpinned, with one and several shards, and fold by two and by
+eight. `CertiFriTest/Stark/StatementHypotheses.lean` and
+`UnpinnedOneShardHypotheses.lean` evaluate the hypotheses of the theorems on
+real fixtures. multi-stark's own tests, including
+`transition_squared_is_rejected_or_proves`, check its prover against its own
+verifier. None of this shows that the Rust prover computes the same bytes as the
+Lean model.
+
+**The theorem.** `verifyBytesPinnedOf_complete`
+(`Proofs/CertiFriProofs/P3/VerifyBytesPinnedComplete.lean`): for an oracle `G`
+answering keyed BLAKE3, `Profile.verifyBytesPinnedOf G` accepts
+`encodeBatchPinned (honestBytesBatch …)` with the encoded claims of its shards
+and the encoded messages of the batch. `verifyBytesPinned_complete` is the
+same for the executable verifier (`G = keyedDigest`).
+`verifyBytesPinnedOf_complete_except` packages it as: (1) acceptance whenever
+the challenge tuple of the honest run is good (`ChallengesGood`), and (2) the
+bad tuples are a fraction at most
+`(pointBadCount lb ks₀ + |items| + Σ_h pointBadCount lb ks_h) / p³` of all
+tuples (`fractionLE_not_challengesGood`), with
+`pointBadCount lb ks = 1 + Σ_{k ∈ ks} (2^k + 2·2^(k+lb))`.
+
+**Hypotheses, by kind.**
+
+| Kind | Hypothesis | Runnable |
+|---|---|---|
+| key | decodes, pinned, profile's FRI parameters; fixed commitment is the root of `fixedMatsF T` under `G` | decoder / equality |
+| key | `rankOk`, `fixedTraceOk`, `maxLogDegree ≤ twoAdicity` | yes |
+| key | `FixedOk`, `LookupsPlain ∧ ZerosPlain`, `stage2Width = lookupGroups · 3` | `fixedOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` (`verifyBytesPinnedOf_complete_bool`) |
+| witness | `shardWitnessOk`, `pcsShapeOk`; `quotientFitsOk` per active circuit follows from `Key.check` (`verifyBytesPinnedOf_complete_checked`) | yes |
+| witness | `ZerosHold` (zeros vanish on every row), `Balanced (honestBatchItems …)` | Prop |
+| bytes | `pinnedPreambleChecks`, `statementAdmitted`, `PinnedBatch.wireOk`, claims/messages wire bounds | yes |
+| failure events | `BatchDenominatorsOk` at `β, γ`; `ShardPointsGood` at `z₀, ζ_h` | probability bounded |
+| proof of work | the search `grind` returns a passing witness in every state | labelled assumption |
+
+**How it brackets soundness.** `BatchStatementHolds` (soundness) asks for one
+polynomial tuple per (shard, active circuit) with the fixed interpolants of `T`,
+satisfying every constraint on every row at some `β, γ` and accumulators, with
+messages balanced over the integers. Completeness assumes: main traces whose
+zeros vanish on every row (`ZerosHold`, on the interpolants), fixed columns from
+`T`, and the messages balanced in the field by fingerprint (`Balanced`), which
+integer balance implies. Differences: the lookup trace is not part of the
+witness (the prover builds it for the challenges of the run); balance is in the
+field, so a table's free multiplicities need only cancel in the field; the
+selectors are the verifier's polynomials evaluated on the domain (first row `n`,
+last row `n·g`, transition `g^r − g⁻¹`), in both directions.
+
+**Finding: admissible keys with no accepted honest proofs, and the fix.** The
+degree a key records (`recomputeDegrees?` here, `recompute_degrees` in Ix's
+`stark-key`, `Interner::degree_of` in multi-stark's compiler) gives the
+transition selector degree zero, as Plonky3's `degree_multiple` does (Plonky3
+at `3152b14` has a separate `poly_degree` with degree one, but sizes the
+quotient from the degree multiples whenever there are no periodic columns). On
+the trace domain the selector is `X − g⁻¹`. A zero
+`isTransition · isTransition · x · y` therefore records `maxConstraintDegree =
+2` and `quotientDegree = 1`, while its constraint polynomial has degree `2n`;
+with `x = [1,0,…]`, `y = [0,1,0,…]` it holds on every row, and no quotient chunk
+of degree below `n` passes the check at `ζ` except for at most `2n` values of
+`ζ`. The multi-stark test `transition_squared_is_rejected_or_proves`
+(`multi-stark/src/system.rs`) shows it end to end: before the fix `System::new`
+accepts the circuit and `verify_multiple_claims` rejects the honest proof at
+height 4.
+
+The fix makes the true-degree check part of the key check on both sides, with
+no change to the recorded degree: `Graph.quotientFits`
+(`CertiFri/Stark/QuotientFits.lean`), required by `KeyCircuit.validate` and so
+by `Key.check`, and `ConstraintGraph::quotient_fits`, asserted by multi-stark's
+`System::new`, check that every zero and every lookup constraint has degree
+below `(quotientDegree + 1) · n` for every trace height `n = 2^k`, `k ≤ 32`,
+with the transition selector of degree one. No key bytes or digests change; a
+key that fails is rejected. Ix's `stark-key` decoder must run the same check to
+stay equal to `Key.check`. For decoded keys completeness no longer needs the
+check as a hypothesis (`verifyBytesPinnedOf_complete_checked`,
+`P3/KeyQuotientFits.lean`).
+
+### The final theorems
+
+`verifyBytesPinned_complete_final` and `verifyBytes_complete_final`
+(`Proofs/CertiFriProofs/P3/CompleteFinal.lean`) are the end-to-end statements
+with the proof of work searched for and every hypothesis runnable or
+definitional. The honest prover searches the candidates `0, 1, …, W − 1`
+(`candsOf W`, `PowSearch.grindList`, default `0`). For every Merkle oracle `GM`
+under which the key commits to the fixed traces, the honest run
+`c = honestRunPowC sys T key bw P (candsOf W) GM` (`honestRunPowUC` without
+pinning) over the transcript oracle makes at most
+`runQueries S + powQueries sys bw W P.multiArity` queries, and
+
+    prob (fun b _ => b = false) c [] ≤ ε
+    ∀ GT, c.run GT = true →
+      P.verifyBytesPinnedOf (mix GM GT) vkBytes (encodeClaims (witnessClaims bw))
+        (encodeMessages bw.messages) (encodeBatchPinned (honestBytesBatch … grind)) = true
+
+with `ε = idealPinned sys T bw + powCost sys bw W P.multiArity +
+collisionBound (runQueries S + powQueries sys bw W P.multiArity)`. Without
+pinning it is `P.verifyBytesOf … (encodeBatch (honestBytesBatchU …))` with
+`ε = idealUnpinned + powCostU + collisionBound (runQueries S + powQueriesU)`.
+`powCost` sums `friCost W` over the shards: `3 · rejectProb 256` per extension
+sample of the opening prover, and `powFail W b = (1 − 2^−b)^W` per search at
+difficulty `b ≠ 0`.
+
+At the production profiles (`P3/CompleteFinalProfiles.lean`, `P3/CompleteFinalFast.lean`),
+the profile's constants are evaluated and, with no commit proof of work, the
+cost of the searches is the query search's:
+
+| Theorem | Profile | ε |
+|---|---|---|
+| `verifyBytesPinned_complete_final_v6` | `v6PinnedProfile B r`: `FriParams.v6Binary` `(lb 2, 128 q, commit pow 0, pow 20)`, binary, pinned | `idealPinned + Σ_h (friSamples_h · 3 rejE + powFail W 20) + collisionBound (runQueries S + powQueries)` |
+| `verifyBytes_complete_final_ep1Balanced` | `ep1BalancedProfile B r`: `oneShard`, `compact400KBBalanced`, 8-ary | `idealUnpinned + (friSamples_0 · 3 rejE + powFail W 28) + collisionBound (runQueries 1 + powQueriesU)` |
+| `verifyBytes_complete_final_ep1UltraZk` | `ep1UltraZkProfile B r`: `oneShard`, `ultraCompact400KBZk`, 8-ary, non-hiding | same with `powFail W 30` |
+| `verifyBytes_complete_final_ep1Fast` | `ep1FastProfile B r`: `oneShard`, `compact400KBFast`, 8-ary | same with `powFail W 24` |
+
+The one-shard theorems also conclude `bw.shards.size = 1`; all four have the
+statement checks on (`statementOk` is the hypothesis on the statement).
+
+**The error in numbers.** With `(1 − x)^W ≤ e^{−xW}`, one search at difficulty
+`b` fails with probability at most `exp(−W / 2^b)`, that is `2^{−1.4427·W/2^b}`.
+Every production profile has commit proof of work `0`, so the proof-of-work
+term is one search per shard: one for each one-shard profile, `S` for the
+binary pinned one.
+
+| Profile | `b` | search failure at `W = 2^26` | at `W = 2^32` | smallest `W` for `≤ 2^−40` per search |
+|---|---|---|---|---|
+| `v6Binary` (pinned) | 20 | `2^−92.3` | `2^−5909` | `29 072 700` (`≈ 2^24.79`) |
+| `compact400KBFast` | 24 | `2^−5.77` | `2^−369.3` | `465 163 199` (`≈ 2^28.79`) |
+| `compact400KBBalanced` | 28 | `2^−0.36` | `2^−23.1` | `7 442 611 180` (`≈ 2^32.79`) |
+| `ultraCompact400KBZk` | 30 | `2^−0.09` | `2^−5.77` | `29 770 444 718` (`≈ 2^34.79`) |
+
+The smallest `W` is `⌈40 ln 2 · 2^b⌉`, which is `≈ 2^{b + 4.79}`. It is far
+below `p ≈ 2^64`, so the hypothesis `W ≤ p` costs nothing.
+
+The other terms are negligible at these sizes:
+
+* **Rejection.** `rejectProb 256 = ((2^32 − 1)/2^64)^256 < 2^−8191`. It is
+  charged `3(3 + 2S)` times by `idealPinned`/`idealUnpinned`, and
+  `3 · friSamples` times per shard by the opening prover's term, so it stays
+  below `2^−8150`.
+* **Collision.** `collisionBound Q = Q(Q + 1)/2^257`. Here
+  `Q = 6144 (3 + 2S) + powQueries`, and `powQueries` is about
+  `(friRounds + 1)·W` per shard. With `W = 2^32` and at most `2^4` rounds this
+  is `Q ≲ 2^37 S`, so the term is `≲ 2^−183 S²`.
+* **Ideal fraction.** `(pointBadCount + |items| + …)/p^3` with
+  `p^3 ≈ 2^191.99`. The counts grow polynomially in the trace heights and the
+  number of messages (`pointBadCount` is linear in the committed heights).
+  Below `2^60` in all, this term is `≤ 2^−131`.
+
+So at each profile the completeness error is the proof-of-work term to within
+a factor `1 + 2^−90`. At `W = 2^32` it is below `2^−40` for `v6Binary` and
+`compact400KBFast` only. `compact400KBBalanced` needs `W ≥ 2^32.79` and
+`ultraCompact400KBZk` needs `W ≥ 2^34.79`. A search over the whole
+field (`W = p`) gives `≤ 2^{−1.4427·2^{64−b}}`, which is
+`< 2^−10^9` at every profile here.
+
+**Every hypothesis.** "Guarded" means `#guard`ed with the theorem's own
+definition in `Proofs/CertiFriProofs/Audit128/CompleteFinalFixtures.lean` on
+the fixtures `pinned_three_shard` (binary pinned), `ep1_ultra_one_shard`
+(`ultraCompact400KBZk`), `ep1_balanced` (one circuit, one shard), and
+`unpinned_one_shard_balanced` and `unpinned_one_shard_fast` (two circuits with a fixed table of
+`512` rows, one shard, exactly `compact400KBBalanced` and `compact400KBFast`). On the last two
+every runnable check holds except `witnessPreambleChecks`: their batches carry two batch
+messages, and the one-shard profile of the completeness theorems (`Profile.oneShard`) bounds the
+messages by `0`; the checks hold on the same witness without its messages. The one-shard
+completeness theorems are therefore about batches without messages. The
+witness checks are evaluated on a witness with the shape (activation bitmaps,
+log heights, claims, messages) of the fixture's proof, which is all they read.
+
+| Hypothesis | Status |
+|---|---|
+| `decodeKey vkBytes = some key`, `key.toPinnedSystem / toSystem = some sys` | verifier-enforced (the verifier's own first steps) |
+| `decide (sys.fri = P.fri)` | runnable. Guarded true at `v6Binary` (`pinned_three_shard`), `ultraCompact400KBZk` (`ep1_ultra_one_shard`), `compact400KBBalanced` (`unpinned_one_shard_balanced`) and `compact400KBFast` (`unpinned_one_shard_fast`); `ep1_balanced` has `logFinalPolyLen 0`, not `8`, and the guard records that the check fails on it |
+| `P.zk = false`, `P.stage1Pinning`, `P.multiArity` | `rfl` at the production profiles; guarded |
+| `Admissible.fixedOk`, `rankOk`, `lookupsPlainOk`, `constraintsPlainOk`, `stage2WidthOk 3` | runnable key checks; guarded on all three |
+| `maxLogDegree ≤ twoAdicity`, `quotientFitsOk` per active circuit | discharged from the decoded key (`Key.check`) |
+| `fixedTraceOk sys T` | runnable; guarded on all three |
+| `bw.shards.size != 0`, `allShardsOk`, `allPcsShapeOk(U)`, `shardCountOk`, `messagesWireOkB` | runnable witness checks; guarded |
+| `witnessPinnedPreambleChecks` / `witnessPreambleChecks` | runnable (the profile's preamble checks on the witness); guarded; false on the batches with messages at the one-shard profiles (bound `0`) |
+| `statementAdmitted` / `statementOk` on `witnessClaims bw`, `bw.messages` | runnable; guarded |
+| `honestWireOk sys bw`, `claimsWireOkB (witnessClaims bw)` | runnable; guarded |
+| `ZerosHold` on every shard, `Balanced (honestBatchItems …)` | the definition of a satisfying witness |
+| `sys.preprocessedCommit` is the Merkle root of `fixedMatsF T` under `GM` | key generation (keygen-enforced) |
+| `1 ≤ W ≤ p` | parameter of the prover's search; `1 ≤ W` makes the search return `0` at difficulty zero (`grindList_zero`), as the canonical witnesses require |
+
+Axioms: `Audit128/CompleteFinal.lean` pins `[propext, Classical.choice,
+Quot.sound]` for each theorem above.
+
+### Upstream report: the transition selector's degree
+
+For filing with Plonky3 (and multi-stark).
+
+**Where.** Plonky3 at `3152b14a89067c83775a8076cc262ffc48a1fd7c`:
+
+* `air/src/symbolic/expression.rs`, `impl SymLeaf for BaseLeaf<F>`,
+  `fn degree_multiple`: `Self::IsTransition | Self::Constant(_) => 0`. The same
+  impl's `fn poly_degree` gives `Self::IsTransition => 1`, with the comment
+  "the transition selector only needs to vanish on the last row and so is
+  linear".
+* `air/src/symbolic/builder.rs`, `fn get_max_constraint_degree_extension`: when
+  `layout.num_periodic_columns == 0` it returns the largest `degree_multiple`
+  and skips `poly_degree`, with the comment "the linear transition selector
+  never changes the constraint degree, and every other leaf scales with
+  `trace_len - 1`". `uni-stark/src/symbolic.rs`,
+  `get_log_num_quotient_chunks` / `get_log_quotient_degree_extension`, then
+  size the quotient as `log2_ceil(max(D, 2) - 1)` chunks of the trace height.
+
+The comment is false for a constraint with more than one transition factor: on
+a trace of `n` rows such a constraint with degree multiple `D` and `t`
+transition factors has degree `D (n - 1) + t`, and the quotient by `X^n - 1`
+fits in `max(D, 2) - 1` chunks only if `t < D` (or there is slack in the power
+of two). multi-stark copies the rule (`src/graph.rs`, `Interner::degree_of`:
+`Node::IsTransition => 0`), and so does Ix's key decoder (`stark-key`,
+`recompute_degrees`).
+
+**Minimal counterexample.** One circuit, two main columns `x`, `y`, no lookups,
+the single constraint `IsTransition · IsTransition · x · y`. Its degree
+multiple is `2`, so it gets one quotient chunk; its polynomial degree is `2n`,
+so its quotient has degree `n`. The trace `x = [1, 0, 0, …]`,
+`y = [0, 1, 0, …]` satisfies it on every row (`x · y = 0`).
+
+**Observed.** multi-stark (this repository's `multi-stark`, the test
+`transition_squared_is_rejected_or_proves` in `src/system.rs`, run before the
+fix): `System::new` accepts the circuit, `prove_multiple_claims` produces a
+proof, and `verify_multiple_claims` rejects it at height 4. The check at the
+out-of-domain point can pass for at most `2n` values of `ζ`, so every honest
+proof of this true statement is rejected except with negligible probability.
+Soundness is not affected: the verifier only rejects more.
+
+**Fix.** Count the transition selector as degree one when sizing the quotient,
+or check, as this repository now does, that every constraint's polynomial
+degree (columns and the first-row and last-row selectors `n - 1`, the
+transition selector `1`) is below `(quotient_degree + 1) · n` for every
+supported `n` (`ConstraintGraph::quotient_fits` in multi-stark,
+`Graph.quotientFits` in `Key.check`). For Plonky3 the smallest change is to
+drop the shortcut in `get_max_constraint_degree_extension` and use
+`poly_degree` with `trace_len` the smallest supported trace height, or to
+count `IsTransition` as degree one in `degree_multiple`; the latter can raise
+the number of quotient chunks of existing AIRs.
+
+### Downstream: the `stark-key` decoder
+
+Ix's `stark-key` (`crates/stark-key/src/lib.rs`) must run the same check so that
+its decoder accepts exactly the keys `Key.check` accepts. With a multi-stark
+that has `ConstraintGraph::quotient_fits` and `graph::MAX_TRACE_LOG`, in
+`fn decode_circuit`, after the line that builds
+`let graph = ConstraintGraph { … };` and before `Ok(Circuit { … })`:
+
+```rust
+  // The quotient fits in its chunks on every trace height: the recorded degree
+  // counts the transition selector as zero, but on the trace domain it is
+  // `X − g⁻¹`, of degree one (`Graph.quotientFits` of CertiFRI's `Key.check`).
+  let quotient_degree = (max_constraint_degree.max(2) - 1).next_power_of_two();
+  if let Err(k) = graph.quotient_fits(
+    quotient_degree,
+    lookup_group_size,
+    multi_stark::graph::MAX_TRACE_LOG,
+  ) {
+    return Err(format!(
+      "a constraint does not fit in {quotient_degree} quotient chunks on a trace of 2^{k} rows"
+    ));
+  }
+```
+
+`quotient_fits` computes, for `k = 0, …, 32` and `n = 2^k`, a degree bound per
+node (constants and public values `0`, columns and the first-row and last-row
+selectors `n − 1`, the transition selector `1`, sums the larger operand,
+products the sum of the operands) and requires every zero below
+`(quotient_degree + 1)·n`, and for every lookup group of `max(group_size, 1)`
+lookups, with `m_j` the largest bound of the arguments of lookup `j` and `s`
+their sum, `s + n − 1` and every `mult_j + s − m_j` below the same bound. It
+reads no key bytes beyond those already decoded, and no current key changes:
+the IxVM, recursive-verifier and aggregation keys pass it.
+
+**Soundness is unaffected.** The soundness bounds take the degree of the
+polynomial the out-of-domain check is about from `zetaDegree`
+(`CertiFri/Stark/Admissible.lean`), which uses the true node degrees
+(`Admissible.sweepDeg`, transition selector of degree one) and the number of
+committed quotient chunks; `numericOk` and `pinningOk` use `zetaBound` and
+`constraintBound`, which do not read the recorded degree. A recorded degree
+that is too small only shrinks the quotient the prover can commit to.
+**The real keys.** `scripts/CompletenessKeyChecks.lean` on the key files of the
+downstream systems (IxVM, 247 circuits; the recursive verifier, 67; aggregation,
+74; and the three test keys): every check is true on every key, `Key.check`
+with the quotient-fit check included.
+
+
+**Without pinning, and with variable-arity folding.** The same statement holds
+for the unpinned batch verifier (`verifyBatchTensor`,
+`verifyBatchTensorMultiArity`) and `Profile.verifyBytes`
+(`verifyBytesOf_complete`, `verifyBytes_complete`, `verifyBytesOf_complete_except`
+in `P3/VerifyBytesComplete.lean`; `verifyBytesOf_complete_checked` for decoded
+keys), with ζ the only point and no `z₀` term in the bound. Both byte-level
+theorems cover profiles that fold with variable arity, e.g. the Endpoint-1
+parameters `compact400KBBalanced` (`verifyBytesOf_complete_compact400KBBalanced`,
+`verifyBytesPinnedOf_complete_compact400KBBalanced`). A hiding profile is
+rejected by both verifiers, so it has no completeness theorem.
+
+**Residual.** `HonestChallengesUniform`: that under a uniformly random oracle the
+challenge tuple of the honest run is bad with probability at most the bound.
+The ideal-challenge bound is proved; the transfer needs the honest prover as an
+oracle computation (its Merkle roots fix the transcript points), freshness of
+each transcript query, and the challenger's rejection sampling.
 
 ## Straight-line extraction
 
@@ -1544,6 +1937,7 @@ unpinned batches have no extractor: their soundness (`unpinned multi-shard
 Johnson soundness`) gives per-shard balls but no lookup balance across shards
 beyond unique decoding, so there is no statement with a cross-shard balanced
 witness to extract; and the joint-ball union over shards would cost `L ^ S`.
+
 
 ## The unpinned byte-level statements
 
@@ -2053,6 +2447,106 @@ fixture's claims and messages. All hold: `k₀.wireOk`, `(keyWith k₀ default).
 `statementOk sys claims messages`, `constraintsPlainOk`, the profile conditions,
 the recomputed root equal to the key's, and acceptance by `verifyBytesPinned`.
 
+### The key checkers and the hypotheses at the exact presets
+
+The verifiers do not run the key and profile hypotheses of the theorems (`System.admissible`,
+`pinningOk`/`numericOk`, `mainWidthOk`, `balanceKeyOk`, `constraintsPlainOk`, `fixedTraceOk`,
+the root of the fixed traces, the wire checks, the profile equalities). `CertiFriP3/KeyChecks.lean`
+bundles them in one executable checker per family of theorems, in the main library:
+
+| Checker | Verifier | Key | Theorems |
+|---|---|---|---|
+| `Profile.keyChecksPinned P pre k₀ T balance plain` | `verifyBytesPinned` | template `k₀`, fixed traces `T` | keyed pinned soundness and knowledge |
+| `Profile.keyChecksPinnedImported P pre vkBytes T balance plain` | `verifyBytesPinned` | key bytes, root recomputed from `T` | imported pinned soundness |
+| `Profile.keyChecksPinnedNoFixed P pre k balance plain` | `verifyBytesPinned` | no fixed traces | pinned no-fixed soundness and knowledge |
+| `Profile.keyChecksOneShard P pre k₀ T balance plain` | `verifyBytes`, one shard | template `k₀`, fixed traces `T` | keyed one-shard soundness and knowledge |
+| `Profile.keyChecksOneShardImported P pre vkBytes T balance plain` | `verifyBytes`, one shard | key bytes, root recomputed from `T` | imported one-shard soundness |
+| `Profile.keyChecksOneShardNoFixed P pre k plain` | `verifyBytes`, one shard | no fixed traces | no-fixed one-shard soundness and knowledge |
+
+`pre : Preset` is `binary`, `balanced`, `ultraZk` or `fast`; the checker requires the profile's FRI
+parameters to be those of the preset (and, for the pinned checkers, a preset with pinned theorems:
+there is no pinned theorem at `compact400KBFast`) and uses its Johnson list bound (`5`, `8`, `10`,
+`8`). `balance` adds `balanceKeyOk` (one-shard: at `oneShardBounds`) and `P.statementChecks`;
+`plain` adds `constraintsPlainOk`. The checkers read the library's `KeyChecks.keyWith`,
+`KeyChecks.fixedTraceOk` and `KeyChecks.oneShardBounds`, which `P3/KeyChecks.lean` proves equal
+(`rfl`) to the definitions the theorems state, and proves for each checker that `true` gives every
+hypothesis of its family (`keyChecks*_spec`, `pinnedSysOk_spec`, `oneShardSysOk_spec`,
+`Preset.friOk_*`). `P3/KeyChecksPinned.lean` and `P3/KeyChecksOneShard.lean` restate the theorems
+with the checker as the only hypothesis besides the adversary's query bound; where the statement
+is the same at several presets (up to the extractor's agreement `Preset.theta`) one theorem covers
+them all: `verifyBytesPinned_soundness_keyed_checked`, `verifyBytesPinned_knowledge_keyed_unique_checked`,
+`verifyBytesPinned_knowledgeField_keyed_unique_checked`,
+`verifyBytesPinned_knowledgeField_noFixed_plain_checked` (binary, balanced, ultraZk);
+`verifyBytesPinned_soundness_v6_569_{keyed_plain_base,keyed_plain_field_base,imported_plain_base,noFixed_plain_base,noFixed_plain_field_base}_checked`
+(binary); `verifyBytes_oneShard_{soundness_keyed,soundness_keyed_plain_field,knowledge_keyed_plain_field,soundness_noFixed_plain_field,knowledge_noFixed_plain_field}_checked`
+(all four presets).
+
+**Imported keys with balance in the field.** The imported-key theorems assumed `balanceKeyOk`
+(integer balance), which the real keys fail (below). `P3/VerifyBytesPinnedImportedField.lean` and
+`P3/VerifyBytesUnpinnedImportedField.lean` give the four items of the imported theorem (the key
+generated from `T` is `k`, the generated key of every run agreeing with keyed BLAKE3 is `k`, the
+verifier reads `vkBytes` as `k`, and the bound) for the statements with base-field tables and
+balance in the field, from the keyed `*_keyed_plain_field_base[_tight]` theorems, without
+`balanceKeyOk` and the statement checks:
+`verifyBytesPinned_soundness_{v6_569,ep1Balanced,ep1UltraZk}_imported_plain_field_base`,
+`verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight`, and
+`verifyBytes_oneShard_soundness_{v6_569,ep1Balanced,ep1UltraZk,ep1Fast}_imported_plain_field_base`.
+`P3/KeyChecksImported.lean` restates them over `keyChecksPinnedImported pre vkBytes T false true`
+(`verifyBytesPinned_soundness_imported_plain_field_base_checked`, binary, balanced, ultraZk; and
+the binary `_tight_checked`) and `keyChecksOneShardImported pre vkBytes T false true`
+(`verifyBytes_oneShard_soundness_imported_plain_field_base_checked`, all four presets). No
+imported form of the knowledge theorems exists.
+
+(all four presets). `Audit128/KeyChecks.lean` pins their axioms and locks their statements;
+`Audit128/Signatures.lean` locks (`#guard_msgs in #check @`) the full statement of the 112
+byte-level soundness and knowledge theorems pinned in `Audit128/` and of `Key.pinned_cases` /
+`Key.unpinned_cases`.
+
+**Fixtures at the exact presets.** `multi-stark/tests/v6_byte_fixtures.rs` (`v6_hypothesis_fixtures`)
+makes, from the two-circuit system with a fixed table, batches with claims and two batch messages
+(a push and a pull that the batch needs to balance): `pinned_three_shard_messages` (binary, four
+rows), `pinned_three_shard_balanced` and `pinned_three_shard_ultra` (three shards, `512` rows,
+exactly `compact400KBBalanced` / `ultraCompact400KBZk`, final polynomial of `256` coefficients),
+`unpinned_one_shard_{balanced,fast,ultra_keyed}` (one shard, `512` rows).
+`CertiFriTest/Stark/PinnedPresetHypotheses.lean` and `OneShardPresetHypotheses.lean` evaluate
+every hypothesis of the keyed, plain, base, knowledge and imported theorems at each fixture's
+preset with bounds `⟨2^16, 64, 1024, 64, 2^36, 2^40⟩` (one shard: `shards = 1`) and the statement
+checks on, one by one and through the checkers, and check that the verifier accepts the batch and
+rejects changed proofs, claims, messages, keys and parameters. Every hypothesis holds on every
+fixture, including `pinningOk` at `L = 8` and `L = 10` and `statementOk` on the messages; no
+theorem's hypotheses are vacuous on these batches.
+
+**Real keys.** The checkers evaluated (scratch file, not part of the build) on the `v7` keys of
+three Ix programs, all pinned at the binary preset (`logBlowup 2`, `128` queries, query proof of
+work `20`), with the bounds above and the fixed tables Ix dumps for them (three tables, `256 × 12`,
+`65536 × 15`, `1024 × 3`):
+
+| Check | IxVM (`ixvm-6cf1a6`, 247 circuits) | verifier (`stark-export-c71394`, 67) | aggregation (`stark-export-bfb46e`, 74) |
+|---|---|---|---|
+| `decodeKey`, `k.wireOk`, `(keyWith k default).check`, `toPinnedSystem` | true | true | true |
+| `Preset.binary.friOk P` (`sys.fri = P.fri`) | true | true | true |
+| `sys.admissible` | true | true | true |
+| `pinningOk Goldilocks.order 3 5 P.bounds sys` | true | true | true |
+| `mainWidthOk` | true | true | true |
+| `constraintsPlainOk` | true | true | true |
+| `fixedTraceOk sys T` (dumped tables) | true | true | true |
+| root recomputed from `T` = key root; `keyWith k root = k` | true | true | true |
+| `balanceKeyOk` (`systemArityOk`) | **false** (false) | **false** (false) | **false** (false) |
+| `balanceKeyOk'` | true | true | true |
+| `keyChecksPinned .binary k T false true` (field, plain) | true | true | true |
+| `keyChecksPinnedImported .binary bytes T false true`: every hypothesis of `verifyBytesPinned_soundness_v6_569_imported_plain_field_base[_tight]` | true | true | true |
+| `keyChecksPinned .binary k T true false` (integer balance) | false | false | false |
+| `keyChecksPinnedImported .binary bytes T true true` | false | false | false |
+
+The real keys pass every check of the field forms, including the recomputation of their root
+from the fixed tables, but fail `balanceKeyOk`: their lookups are not all on channels of fixed
+arity (`systemArityOk` is false). The integer-balance theorems therefore do not apply to them,
+including `verifyBytesPinned_soundness_v6_569_imported_plain_base`. They satisfy every hypothesis
+of the imported theorems with balance in the field,
+`verifyBytesPinned_soundness_v6_569_imported_plain_field_base` and its `_tight` form (through
+`verifyBytesPinned_soundness_imported_plain_field_base_checked`), which are about their key bytes
+directly, and of the keyed field forms (`verifyBytesPinned_knowledgeField_keyed_unique_checked`).
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
@@ -2118,6 +2612,7 @@ every shard bound `S`.
 | `compact400KBBalanced` | 65.7 | 45.7 |
 | `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
 
+
 ## The unpinned byte-level statements with variable arity (Endpoint 1)
 
 `Profile.verifyBytes` without stage-1 pinning for profiles that fold with variable arity
@@ -2131,7 +2626,7 @@ of work `0`):
 | `FriParams.ultraCompact400KBZk` | `4`, `55`, `30` | `37/128`, `10` | `2^27` rows |
 | `FriParams.compact400KBFast` | `4`, `62`, `24` | `79/256`, `8` | `2^27` rows (the theorem allows `2^28`) |
 
-`FriParams.compact400KBFast` is defined in `P3/UnpinnedMultiFast.lean`. Its query error is
+`FriParams.compact400KBFast` is defined in `CertiFri/MultiArityFast.lean`. Its query error is
 `(79/256)^62 / 2^24 ≤ (3/4)/2^128` (`johnson_79_256_fast_le`), and the joint variable-arity PCS
 bound `rbrSound_pcsTensorMultiJoint_compact400KBFast_full` reuses the curve-list constants of the
 balanced preset (`Rmax 5`, `Lmax 33`, `LJ_ub 6`), which bound those of `θ = 79/256`.

@@ -165,6 +165,39 @@ below Rust's `max_log_degree = 32 − 1 − lb`, and `shapeOkZk` rejects traces 
 `ZkKey.maxLogDegree_add_five_le_of_toSystem` discharges the height hypothesis
 for every hiding key.
 
+## Byte level
+
+Written, not yet compiled (`P3/VerifyBytesZkSound.lean`,
+`P3/VerifyBytesZkEp1.lean`; the grammar, faithful computation, query bounds
+and simulator pieces `P3/HidingMmcsCongr.lean`, `P3/TranscriptSimZk.lean`,
+`P3/ByteQueriesZk.lean`, `P3/ByteFaithfulZk.lean`, `P3/UnpinnedWalkZk.lean`,
+`P3/UnpinnedWalkZkWalk.lean` are built). A byte salt enters the ideal oracle
+as `saltEmbed : Salt16 → Fp3Model`, injective since `p³ > 2¹²⁸`; a salted
+byte leaf is `rowBytes row ++ salt` and maps to the ideal query
+`rows (row.map embed ++ [saltEmbed s])`.
+
+`verifyBytesZk_soundness_v6zk` (constraints, any number of shards) and
+`verifyBytesZk_soundness_v6zk_oneShard` (constraints and lookup balance,
+`P.bounds.shards = 1`), for `Profile.verifyBytesZk` with
+`P.fri = ultraCompact400KBZk` and a key that decodes (`decodeZkKey`), has a
+system (`ZkKey.toSystem`) and `logBlowup = 4`, under the runnable checks
+`FixedOk`, `HeightOk`, `boundsMax < p`, `hC`, `hZ` (and `LookupsPlain`, `hB`,
+`hG` for one shard): for an adversary of `Q` byte-level queries,
+
+`(c (Q + N) + SQ) · (3/4)/2^128 + 3 (c (Q + N) + SQ)² / 2^257 + hybridLoss c N Q`,
+`c = S + 11`, `N = 1536 + 434896 S`, `SQ = S · shardQueriesPrunedSponge`.
+
+| `Q` | `S = 1` | `S = 16` |
+|---|---|---|
+| `2^40` | ≈ 84.8 bits | ≈ 83.7 bits |
+| `2^60` | ≈ 64.8 bits | ≈ 63.7 bits |
+| `2^64` | ≈ 60.8 bits | |
+| `2^80` | | ≈ 43.7 bits |
+
+The factor `c = S + 11` comes from ideal theorems that charge every ideal
+query; ideal theorems charging only squeeze queries would give `5`, as for the
+non-hiding unpinned statement.
+
 ## What remains
 
 1. **Single hiding proofs.** Ix ships hiding proofs as one `Proof` under the

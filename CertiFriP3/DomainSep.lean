@@ -1075,7 +1075,7 @@ theorem ext3RowBytes_injective {r₁ r₂ : Array GoldilocksExt3}
 
 /-- **The byte length of a `v6-zk` Merkle leaf salt** (`ZK_LEAF_SALT_BYTES` in
 `multi-stark`). A salt is a prefix of a 32-byte BLAKE3 output (`saltLen_le`). -/
-def saltLen : Nat := 25
+def saltLen : Nat := 32
 
 theorem saltLen_le : saltLen ≤ 32 := by decide
 

@@ -434,7 +434,7 @@ simulator that programs the random oracle:
 
 ## The salt length
 
-A leaf salt is `saltLen = 25` bytes: `ZK_LEAF_SALT_BYTES` in
+A leaf salt is `saltLen = 32` bytes: `ZK_LEAF_SALT_BYTES` in
 `multi-stark/src/p3_adapter/zk.rs`, `DomainSep.saltLen` in
 `CertiFriP3/DomainSep.lean` (the CUDA leaf kernels carry a copy,
 `ZK_LEAF_SALT_BYTES` in `multi-stark/cuda/kernels.cu`, checked against the
@@ -442,22 +442,16 @@ Rust constant whenever a hiding tree is built on the device). The length is
 absorbed into the `v6-zk` challenger seed (`build_v6_zk_challenger_seed`,
 `v6ZkSeed`), so proofs at different salt lengths have different transcripts.
 A salt is the first `saltLen` bytes of a keyed BLAKE3 output, so
-`saltLen ≤ 32`; it need not be a multiple of the 8-byte word: a salted leaf is
-the row bytes followed by exactly `saltLen` salt bytes.
+`saltLen ≤ 32`; at 32 it is the whole output. The code does not require a
+multiple of the 8-byte word: a salted leaf is the row bytes followed by
+exactly `saltLen` salt bytes.
 
-**Why 25 bytes.** The whole-proof zero-knowledge bound has two salt terms that
-both scale as `2^(−8 · saltLen)`: a per-query term (an adversary's query hits an
-unopened programmed leaf, as in `v6Zk_hvzk`) and an additive term. Each salt
-byte gains eight bits in both:
-
-| salt bytes | per-query term | additive term |
-|---|---|---|
-| 16 | ≈ 94 bits | ≈ 2^−57 |
-| 24 | ≈ 158 bits | ≈ 2^−121 |
-| 25 | ≈ 166 bits | ≈ 2^−129 |
-| 32 | ≈ 222 bits | ≈ 2^−185 |
-
-25 bytes is the shortest salt whose additive term is below `2^−128`.
+**Why the length matters.** The salt terms of the zero-knowledge loss (an
+adversary's oracle query hitting an unopened programmed leaf, as in
+`v6Zk_hvzk`) scale as `2^(−8 · saltLen)`: each salt byte gains eight bits.
+The proved numeric bounds live with the zero-knowledge theorems, on another
+branch; this document states none. The soundness theorems do not depend on
+the salt length.
 
 **Proof size.** Every salted leaf opening carries one salt: a hiding proof has
 one salt per height group per distinct opened leaf index, in each input
@@ -467,12 +461,12 @@ the fixtures under `CertiFriTest/vectors/stark/v6-zk-compact` (the three
 hiding presets at the three-circuit fixture system), the sizes at the other
 lengths computed from the same salt counts.
 
-| preset | salts | compact at 16 B | at 24 B | at 25 B (fixture) | at 32 B | 25 B − 16 B |
+| preset | salts | compact at 16 B | at 24 B | at 25 B | at 32 B (fixture) | 32 B − 16 B |
 |---|---|---|---|---|---|---|
-| `compact400KBBalanced` | 512 | 138 016 | 142 112 | 142 624 | 146 208 | +4 608 (+3.3 %) |
-| `ultraCompact400KBZk` | 494 | 130 144 | 134 096 | 134 590 | 138 048 | +4 446 (+3.4 %) |
-| `compact400KBFast` | 558 | 147 584 | 152 048 | 152 606 | 156 512 | +5 022 (+3.4 %) |
+| `compact400KBBalanced` | 522 | 141 184 | 145 360 | 145 882 | 149 536 | +8 352 (+5.9 %) |
+| `ultraCompact400KBZk` | 495 | 136 240 | 140 200 | 140 695 | 144 160 | +7 920 (+5.8 %) |
+| `compact400KBFast` | 558 | 150 848 | 155 312 | 155 870 | 159 776 | +8 928 (+5.9 %) |
 
-Each byte of salt length adds one byte per salt: 9 bytes per salted leaf
-opening from 16 to 25 bytes, 8 from 16 to 24, 16 from 16 to 32. The bincode
+Each byte of salt length adds one byte per salt: 16 bytes per salted leaf
+opening from 16 to 32 bytes, 9 from 16 to 25, 8 from 16 to 24. The bincode
 proofs (`proof.bin`) grow by the same amounts.

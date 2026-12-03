@@ -374,7 +374,7 @@ __device__ __forceinline__ void blake3_hash_digest_pair(
 // a salt occupies `ZK_LEAF_SALT_WORDS` words, the last of which carries only its
 // low `8 - ZK_LEAF_SALT_PAD_BYTES` bytes, and a salted leaf message ends at the
 // salt's last byte.
-constexpr size_t ZK_LEAF_SALT_BYTES = 25;
+constexpr size_t ZK_LEAF_SALT_BYTES = 32;
 constexpr size_t ZK_LEAF_SALT_WORDS = (ZK_LEAF_SALT_BYTES + 7) / 8;
 constexpr size_t ZK_LEAF_SALT_PAD_BYTES = ZK_LEAF_SALT_WORDS * 8 - ZK_LEAF_SALT_BYTES;
 static_assert(ZK_LEAF_SALT_BYTES >= 1 && ZK_LEAF_SALT_BYTES <= 32,

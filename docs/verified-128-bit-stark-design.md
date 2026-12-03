@@ -480,16 +480,15 @@ the simulator, and the prover is a model prover (`docs/hiding-shape-soundness.md
 differs from multi-stark's). It is not zero knowledge of the Fiat-Shamir proofs the verifier
 accepts; no theorem of this branch states that.
 
-**Salt length.** A leaf salt is 25 bytes (`ZK_LEAF_SALT_BYTES` in multi-stark, `DomainSep.saltLen`
-in Lean, one constant on each side, absorbed into the `v6-zk` challenger seed). The whole-proof
-zero-knowledge bound has a per-query salt term and an additive salt term, both scaling as
-`2^(−8 · saltLen)`: at 16 bytes they are about 94 bits per query and `2^−57`, at 25 bytes about
-166 bits and `2^−129`; 25 is the shortest length with the additive term below `2^−128`. It costs
-9 bytes per salted leaf opening over 16-byte salts, about 4.4 to 5.0 KB (3.3 to 3.4 %) per compact
-proof at the three hiding presets; `docs/hiding-shape-soundness.md` ("The salt length") has the
-table. The soundness theorems are independent of the salt length: the ideal model reads a salt as
-`saltLen` base-field values (`saltEmbed`, injective for every length), one salt matrix of width
-`saltLen` per height group (`dimsZk sw`).
+**Salt length.** A leaf salt is 32 bytes, the whole keyed-BLAKE3 output (`ZK_LEAF_SALT_BYTES` in
+multi-stark, `DomainSep.saltLen` in Lean, one constant on each side, absorbed into the `v6-zk`
+challenger seed). The salt terms of the zero-knowledge loss scale as `2^(−8 · saltLen)`; the proved
+numeric bounds live with the zero-knowledge theorems, on another branch. It costs 16 bytes per
+salted leaf opening over 16-byte salts, about 7.9 to 8.9 KB (5.8 to 5.9 %) per compact proof at
+the three hiding presets; `docs/hiding-shape-soundness.md` ("The salt length") has the table. The
+soundness theorems are independent of the salt length: the ideal model reads a salt as `saltLen`
+base-field values (`saltEmbed`, injective for every length), one salt matrix of width `saltLen` per
+height group (`dimsZk sw`).
 
 ## G6: from ideal primitives to the byte verifier
 

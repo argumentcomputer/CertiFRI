@@ -26,7 +26,7 @@ use crate::types::Val;
 /// Goldilocks word: a salted leaf message is the row bytes followed by exactly
 /// this many salt bytes. The CUDA leaf kernels carry their own copy of this
 /// constant (`cuda/kernels.cu`), checked against this one at run time.
-pub const ZK_LEAF_SALT_BYTES: usize = 25;
+pub const ZK_LEAF_SALT_BYTES: usize = 32;
 
 const _: () = assert!(ZK_LEAF_SALT_BYTES >= 1 && ZK_LEAF_SALT_BYTES <= blake3::OUT_LEN);
 
@@ -920,7 +920,9 @@ mod tests {
             1,
             5,
             8,
+            120 - salt_words,
             120 - salt_words + 1,
+            128 - salt_words,
             128 - salt_words + 1,
             300,
         ] {
@@ -931,21 +933,25 @@ mod tests {
                 .collect();
             let salt = derive_leaf_salt(&seed, height, row_index);
 
-            let mut salt_bytes_padded = vec![0u8; 8 * salt_words];
-            salt_bytes_padded[..ZK_LEAF_SALT_BYTES].copy_from_slice(&salt);
+            // `blake3_derive_leaf_salt`: the first `salt_words` words of the
+            // keyed digest, the last one masked to the salt's bytes.
+            let pad = 8 * salt_words - ZK_LEAF_SALT_BYTES;
+            let mut counter = [0u8; 16];
+            counter[..8].copy_from_slice(&u64::try_from(height).unwrap().to_le_bytes());
+            counter[8..].copy_from_slice(&u64::try_from(row_index).unwrap().to_le_bytes());
+            let digest = blake3::keyed_hash(&seed, &counter);
+            let mut salt_words_le: Vec<u64> = digest.as_bytes().as_chunks::<8>().0[..salt_words]
+                .iter()
+                .map(|w| u64::from_le_bytes(*w))
+                .collect();
+            salt_words_le[salt_words - 1] &= u64::MAX >> (8 * pad);
+
             let words: Vec<u64> = row
                 .iter()
                 .map(PrimeField64::as_canonical_u64)
-                .chain(
-                    salt_bytes_padded
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|w| u64::from_le_bytes(*w)),
-                )
+                .chain(salt_words_le)
                 .collect();
             let mut kernel_message: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            let pad = 8 * salt_words - ZK_LEAF_SALT_BYTES;
             assert!(
                 kernel_message[kernel_message.len() - pad..]
                     .iter()

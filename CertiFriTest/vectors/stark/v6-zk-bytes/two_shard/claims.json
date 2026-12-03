@@ -16,11 +16,11 @@
   "num_circuits": 3,
   "num_messages": 1,
   "system_bytes_len": 339,
-  "proof_bytes_len": 46976,
+  "proof_bytes_len": 47095,
   "claims_bytes_len": 40,
   "messages_bytes_len": 48,
-  "system_digest": "c47b8ad9465b49af0cf62feff45cd6607e100ef05e0e0b16331b4e4992e1f197",
+  "system_digest": "4ae60669282f98c80a2e2243565c5ec89b5edcce2ea85c969e8ccb5563837c2a",
   "claims_digest": "c2ee0262d5602c28c5a761f5bda6c11600496ef78b4dfa60448f4f90efb9b5c3",
   "messages_digest": "2a2a7eb7bab0e3ce5d3e5bf6e368f29bf1e59302468f3ec3f080f05838aa1fc0",
-  "proof_digest": "0c4812028b9f94ca1ebd71871f686252bc2b166cf4daf46132a2d1d4904751ae"
+  "proof_digest": "b341ed7fa36c71e0d7b202443c518be7db16999b7f0151d9355812a19426df19"
 }

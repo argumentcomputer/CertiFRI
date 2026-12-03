@@ -57,7 +57,8 @@ theorem preOk_of_batchCheckZkOf {P : Profile} {G : DomainSep.KeyedInput → Dige
     Bool.and_eq_true] at h
   obtain ⟨hpre, hv⟩ := h
   have hpre' : (Admissible.batchCoveredOk P.bounds b &&
-      (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)) = true := hpre
+      ((!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+        && P.powWitnessesCanonicalZk b)) = true := hpre
   have hcov : Admissible.batchCoveredOk P.bounds b = true := (Bool.and_eq_true_iff.mp hpre').1
   obtain ⟨hsh, hcl, hms, hml⟩ := Admissible.batchCoveredOk_spec hcov
   simp only [Stark.verifyBatchTensorMultiArityZk, Bool.and_eq_true, beq_iff_eq,
@@ -364,8 +365,9 @@ theorem preOk_of_singleCheckZkOf {P : Profile} {G : DomainSep.KeyedInput → Dig
     Bool.and_eq_true] at h
   obtain ⟨hpre, hv⟩ := h
   have hpre' : (Admissible.preambleCoveredOk P.bounds (zkSinglePreamble a.proof a.claims) &&
-      (!P.rejectInactivePreprocessed ||
-        Admissible.fixedActiveOk sys (zkSinglePreamble a.proof a.claims))) = true := hpre
+      ((!P.rejectInactivePreprocessed ||
+        Admissible.fixedActiveOk sys (zkSinglePreamble a.proof a.claims))
+        && P.powWitnessCanonicalZk a.proof)) = true := hpre
   have hcov : Admissible.preambleCoveredOk P.bounds a.preamble = true :=
     (Bool.and_eq_true_iff.mp hpre').1
   obtain ⟨hsh, hcl, hms, hml⟩ := Admissible.preambleCoveredOk_spec hcov

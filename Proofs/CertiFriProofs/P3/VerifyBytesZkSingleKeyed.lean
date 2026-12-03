@@ -380,9 +380,10 @@ theorem fixedSingleSoundZ [NeZero fslots] [NeZero slots]
   generalize mergedOracleZ .v6ZkSingle l f = G at e₁ e₂ hs'
   obtain ⟨hpc, hver⟩ := Bool.and_eq_true_iff.mp hs'
   have hpre : (Admissible.preambleCoveredOk P.bounds (zkSinglePreamble a.2.proof a.2.claims) &&
-      (!P.rejectInactivePreprocessed ||
+      ((!P.rejectInactivePreprocessed ||
         Admissible.fixedActiveOk (sys.withFixedCommit a.1)
-          (zkSinglePreamble a.2.proof a.2.claims))) = true := hpc
+          (zkSinglePreamble a.2.proof a.2.claims))
+        && P.powWitnessCanonicalZk a.2.proof)) = true := hpc
   have hcov : Admissible.preambleCoveredOk P.bounds (zkSinglePreamble a.2.proof a.2.claims) =
       true := (Bool.and_eq_true_iff.mp hpre).1
   have hstrict : verifyTensorMultiArityZk (KeygenZk.zkKeyWith k₀ a.1).hidingParams

@@ -304,7 +304,8 @@ theorem single_of_batchCheckZkOf {P : Profile} {G : DomainSep.KeyedInput → Dig
     Bool.and_eq_true] at h
   obtain ⟨hpre, hv⟩ := h
   have hpre' : (Admissible.batchCoveredOk P.bounds b &&
-      (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)) = true := hpre
+      ((!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+        && P.powWitnessesCanonicalZk b)) = true := hpre
   have hcov : Admissible.batchCoveredOk P.bounds b = true := (Bool.and_eq_true_iff.mp hpre').1
   have hle : b.preamble.headers.size ≤ P.bounds.shards := (Admissible.batchCoveredOk_spec hcov).1
   unfold verifyBatchTensorMultiArityZk at hv

@@ -215,6 +215,7 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfUnshifted
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestRow
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonest
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestTriv
+import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDeg
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
 import CertiFriProofs.Exec.Zk.WholeProofFreshTotal
@@ -242,6 +243,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFresh
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenAssembly
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenOpened
 import CertiFriProofs.Exec.Zk.WholeProofZkFinal
+import CertiFriProofs.Exec.Zk.WholeProofZkFinalScaled
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf
 import CertiFriProofs.Exec.Zk.WholeProofZk

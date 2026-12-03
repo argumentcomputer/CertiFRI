@@ -52,6 +52,7 @@ import CertiFriProofs.Theory.Oracle.Adaptive
 import CertiFriProofs.Theory.Stark.Graph
 import CertiFriProofs.Theory.Stark.Logup
 import CertiFriProofs.Theory.Stark.LogupDegree
+import CertiFriProofs.Theory.Stark.LogupDegreeTight
 import CertiFriProofs.Theory.Stark.Balance
 import CertiFriProofs.Theory.Stark.Air
 import CertiFriProofs.Theory.Stark.Uniform
@@ -176,6 +177,7 @@ import CertiFriProofs.P3.ByteZkStreamPrefix
 import CertiFriProofs.P3.ByteZkStreamFresh
 import CertiFriProofs.Exec.Zk.HidingHvzkHeights
 import CertiFriProofs.Theory.Zk.MultiRollIn
+import CertiFriProofs.Theory.Zk.MultiRollTrunc
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsFri
 import CertiFriProofs.P3.GoldilocksExt3ConjPow
 import CertiFriProofs.Exec.Zk.HidingHeightsAveraged
@@ -223,6 +225,12 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfConcrete2
 import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful
 import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful2
 import CertiFriProofs.Exec.Zk.HidingAlgOfRollIns
+import CertiFriProofs.Exec.Zk.HidingAlgOfLay3
+import CertiFriProofs.Exec.Zk.HidingAlgOfConcrete3
+import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful3
+import CertiFriProofs.Exec.Zk.HidingAlgOfRollIns3
+import CertiFriProofs.Exec.Zk.HidingAlgOfFixSplit
+import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTight
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
@@ -261,6 +269,8 @@ import CertiFriProofs.Exec.Zk.WholeProofStreamDecode
 import CertiFriProofs.Exec.Zk.WholeProofStreamGood
 import CertiFriProofs.Exec.Zk.WholeProofStreamKey
 import CertiFriProofs.Exec.Zk.WholeProofStreamRounds
+import CertiFriProofs.Exec.Zk.WholeProofStreamTrunc
+import CertiFriProofs.Exec.Zk.WholeProofStreamKeyT
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf
 import CertiFriProofs.Exec.Zk.WholeProofZk

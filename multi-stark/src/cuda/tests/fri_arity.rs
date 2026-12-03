@@ -1129,8 +1129,8 @@ fn cuda_full_system_multi_arity_v6_zk() {
                 );
             }
 
-            // 2. Multi-circuit mismatched heights: rom=256 (LDE 2048), work=2048 (LDE 16384), sq=512 (LDE 4096).
-            // All ZK LDE heights > 2^(8+2) = 1024!
+            // 2. Multi-circuit mismatched heights: rom=512 (LDE 4096), work=4096 (LDE 32768), sq=1024 (LDE 8192).
+            // All trace heights >= v6-zk minimum (512) and all ZK LDE heights > 2^(8+2) = 1024!
             let (msys, mkey) = System::new(
                 GoldilocksBlake3V6ZkConfig::with_device(
                     comm,
@@ -1138,9 +1138,9 @@ fn cuda_full_system_multi_arity_v6_zk() {
                     FriBatching::Tensor,
                     Some(device),
                 ),
-                mismatched_height_system_inputs(256),
+                mismatched_height_system_inputs(512),
             );
-            let (mtraces, mclaims) = mismatched_height_system_witness(256, 2048, 512);
+            let (mtraces, mclaims) = mismatched_height_system_witness(512, 4096, 1024);
             let mclaim_refs: Vec<&[Val]> = mclaims.iter().map(Vec::as_slice).collect();
             let mproof = msys.prove_multiple_claims(
                 &mkey,

@@ -116,13 +116,29 @@ fn batched_lookup_scan_and_in_place_lde_matches_direct() {
     for (ext, beta_all, gamma_all) in [
         (
             crate::system::extension_params::<GoldilocksBlake3Config>(),
-            [Goldilocks::from_u8(3), Goldilocks::from_u8(5), Goldilocks::ZERO],
-            [Goldilocks::from_u8(7), Goldilocks::from_u8(11), Goldilocks::ZERO],
+            [
+                Goldilocks::from_u8(3),
+                Goldilocks::from_u8(5),
+                Goldilocks::ZERO,
+            ],
+            [
+                Goldilocks::from_u8(7),
+                Goldilocks::from_u8(11),
+                Goldilocks::ZERO,
+            ],
         ),
         (
             crate::system::extension_params::<GoldilocksBlake3V6Config>(),
-            [Goldilocks::from_u8(3), Goldilocks::from_u8(5), Goldilocks::from_u8(13)],
-            [Goldilocks::from_u8(7), Goldilocks::from_u8(11), Goldilocks::from_u8(17)],
+            [
+                Goldilocks::from_u8(3),
+                Goldilocks::from_u8(5),
+                Goldilocks::from_u8(13),
+            ],
+            [
+                Goldilocks::from_u8(7),
+                Goldilocks::from_u8(11),
+                Goldilocks::from_u8(17),
+            ],
         ),
     ] {
         let beta = &beta_all[..ext.degree];
@@ -295,7 +311,10 @@ fn batched_lookup_scan_and_in_place_lde_matches_direct() {
         for (idx, ((actual_lde, actual_total), (want_mat, want_total))) in
             scanned_direct.iter().zip(&expected_direct).enumerate()
         {
-            assert_eq!(actual_total, want_total, "direct lookup total mismatch {idx}");
+            assert_eq!(
+                actual_total, want_total,
+                "direct lookup total mismatch {idx}"
+            );
             assert_eq!(
                 actual_lde.to_row_major_matrix(),
                 *want_mat,

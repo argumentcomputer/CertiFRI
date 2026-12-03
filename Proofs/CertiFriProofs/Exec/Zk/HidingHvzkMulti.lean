@@ -816,11 +816,18 @@ theorem maskAcc_uniform (hC : MShapeOk C) (hG : MGood C ch) (a : K) :
     (fun _ => mask_eval_uniform hC hG)
   exact isUniformPushforward_comp_equiv h (accEquiv C.basis a)
 
-set_option synthInstance.maxHeartbeats 400000 in
-set_option synthInstance.maxSize 1024 in
 /-- **Step 3.** The core sample the hybrid determines is uniform. -/
 theorem coreHyb_uniform (hC : MShapeOk C) (hG : MGood C ch) :
     IsUniformPushforward (coreHyb C ch t A₀) := by
+  let _ : Fintype (Fin n → Fin w → K × K × ({x // x ∈ ptSet ch} → F)) := inferInstance
+  let _ : Fintype (Fin P → (Fin d → K × (Fin m → F)) × K) := inferInstance
+  let _ : Fintype (Fin n → Fin d → Fin (S - 1) → K × (Fin m → F)) := inferInstance
+  let _ : Fintype ((Fin WR → K) × (Fin WR → Fin m → F)) := inferInstance
+  have : Nonempty (((Fin n → Fin w → K × K × ({x // x ∈ ptSet ch} → F)) ×
+      (Fin P → (Fin d → K × (Fin m → F)) × K)) ×
+      (Fin n → Fin d → Fin (S - 1) → K × (Fin m → F))) :=
+    ⟨((fun _ _ => (0, 0, fun _ => 0), fun _ => (fun _ => (0, fun _ => 0), 0)),
+      fun _ _ _ => (0, fun _ => 0))⟩
   have hcol : IsUniformPushforward (colCore C ch t) :=
     isUniformPushforward_pi (Ω := fun _ : Fin n => Fin w → Fin C.N → F)
       (α := fun _ => Fin w → K × K × ({x // x ∈ ptSet ch} → F)) _

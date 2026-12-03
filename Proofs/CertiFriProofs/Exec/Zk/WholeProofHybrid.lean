@@ -46,9 +46,6 @@ run from the middle log, queries a hidden key.
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program CertiFri.P3
 open CertiFri.P3.ByteOracle
 open CertiFri.P3.ByteZk (progRun progRun_pure progRun_queryBind_of_lookup

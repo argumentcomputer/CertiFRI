@@ -277,8 +277,6 @@ theorem hiding_hvzk_heights_fri_avg [FiniteDimensional F K] (hfin : finrank F K 
         rw [e1]; linarith
     _ = _ := by ring
 
-set_option synthInstance.maxSize 2048 in
-set_option synthInstance.maxHeartbeats 200000 in
 /-- `hiding_hvzk_heights_fri_avg` for `Fp3Model / GoldilocksField`: the averaged advantage is at
 most `1 / p² + 2 / p³ + εrest`. -/
 theorem hiding_hvzk_heights_fri_avg_fp3

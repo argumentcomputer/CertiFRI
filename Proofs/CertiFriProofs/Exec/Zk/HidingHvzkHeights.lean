@@ -135,6 +135,24 @@ abbrev XRand (C : HCircuit F K d n w S P R) : Type :=
 abbrev Rand (C : HCircuit F K d n w S P R) (WR : ℕ) : Type :=
   XRand C × (Fin WR → Fin (2 * C.N 0) → F)
 
+instance instFintypeXRand [Fintype F] (C : HCircuit F K d n w S P R) : Fintype (XRand C) := by
+  haveI : Fintype ((c : Fin n) → Fin w → Fin (C.N (C.lay c)) → F) := inferInstance
+  haveI : Fintype (Fin P → Fin d → Fin (2 * C.N C.lm) → F) := inferInstance
+  haveI : Fintype ((c : Fin n) → Fin d → Fin (S - 1) → Fin (C.N (C.lay c)) → F) :=
+    inferInstance
+  unfold XRand
+  infer_instance
+
+instance instFintypeRand [Fintype F] (C : HCircuit F K d n w S P R) (WR : ℕ) :
+    Fintype (Rand C WR) :=
+  inferInstanceAs (Fintype (XRand C × (Fin WR → Fin (2 * C.N 0) → F)))
+
+instance instNonemptyXRand (C : HCircuit F K d n w S P R) : Nonempty (XRand C) :=
+  ⟨((fun _ _ _ => 0, fun _ _ _ => 0), fun _ _ _ _ => 0)⟩
+
+instance instNonemptyRand (C : HCircuit F K d n w S P R) (WR : ℕ) : Nonempty (Rand C WR) :=
+  ⟨(Classical.arbitrary (XRand C), fun _ _ => 0)⟩
+
 /-- The randomizer openings. -/
 abbrev Opn {C : HCircuit F K d n w S P R} (ch : HChal C WR) : Type :=
   (Fin WR → K) × (Fin WR → Fin (ch.mq 0) → F)
@@ -319,12 +337,19 @@ abbrev HCore [DecidableEq F] {C : HCircuit F K d n w S P R} (ch : HChal C WR) : 
     ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F))) ×
     (Opn ch × UVec ch)
 
-set_option synthInstance.maxHeartbeats 400000 in
-set_option synthInstance.maxSize 1024 in
 /-- The core sample space is finite. -/
 noncomputable instance instFintypeHCore [DecidableEq F] [Fintype F] [Fintype K]
     {C : HCircuit F K d n w S P R} (ch : HChal C WR) : Fintype (HCore ch) := by
-  unfold HCore Opn UVec
+  haveI : Fintype ((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) :=
+    inferInstance
+  haveI : Fintype (Fin P → (Fin d → K × ({x // x ∈ MPts ch} → F)) × K) := inferInstance
+  haveI : Fintype ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F)) :=
+    inferInstance
+  haveI : Fintype (Opn ch) :=
+    inferInstanceAs (Fintype ((Fin WR → K) × (Fin WR → Fin (ch.mq 0) → F)))
+  haveI : Fintype (UVec ch) :=
+    inferInstanceAs (Fintype (Fin (2 * C.N 0 - (finrank F K + ch.mq 0)) → K))
+  unfold HCore
   infer_instance
 
 /-- A base polynomial of degree `< N h` with given values at `ζ`, `g h * ζ` and the points of
@@ -1001,11 +1026,19 @@ theorem maskAcc_uniform (hC : HShapeOk C) (hG : HGood C ch) (a : K) :
     (fun _ => mask_eval_uniform hC hG)
   exact isUniformPushforward_comp_equiv hu (accEquiv C.basis a)
 
-set_option synthInstance.maxHeartbeats 400000 in
-set_option synthInstance.maxSize 1024 in
 /-- **Step 4.** The core sample a hybrid sample determines is uniform. -/
 theorem coreHyb_uniform (hC : HShapeOk C) (hG : HGood C ch) :
     IsUniformPushforward (coreHyb C ch t A₀) := by
+  let _ : Fintype ((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) :=
+    inferInstance
+  let _ : Fintype (Fin P → (Fin d → K × ({x // x ∈ MPts ch} → F)) × K) := inferInstance
+  let _ : Fintype ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F)) :=
+    inferInstance
+  have : Nonempty ((((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) ×
+      (Fin P → (Fin d → K × ({x // x ∈ MPts ch} → F)) × K)) ×
+      ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F))) :=
+    ⟨((fun _ _ => (0, 0, fun _ => 0), fun _ => (fun _ => (0, fun _ => 0), 0)),
+      fun _ _ _ => (0, fun _ => 0))⟩
   have hcol : IsUniformPushforward (colCore C ch t) :=
     isUniformPushforward_pi (Ω := fun c : Fin n => Fin w → Fin (C.N (C.lay c)) → F)
       (α := fun c => Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) _

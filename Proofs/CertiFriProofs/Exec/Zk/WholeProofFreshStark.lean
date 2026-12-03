@@ -20,9 +20,6 @@ import CertiFriProofs.Exec.Zk.WholeProofFreshBound
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.P3 CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program
 open CertiFri.P3.ByteOracle
 

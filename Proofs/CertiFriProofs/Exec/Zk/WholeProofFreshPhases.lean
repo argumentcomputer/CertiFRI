@@ -17,9 +17,6 @@ the committed batches are at most `logMaxHeight` high and the fixed table covers
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Stark CertiFri.Fri CertiFri.P3 CertiFri.Oracle CertiFri.Oracle.OracleComp
 open CertiFri.Oracle.Program
 open CertiFri.P3.ByteOracle CertiFri.P3.ByteZk

@@ -55,9 +55,6 @@ whose keys differ from transcript keys (`DomainSep.leafInput_ne_transcriptInput`
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program CertiFri.P3
 open CertiFri.P3.ByteOracle
 open CertiFri.Zk.HidingProver

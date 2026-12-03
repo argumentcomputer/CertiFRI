@@ -73,11 +73,19 @@ abbrev HCoreM [DecidableEq F] {C : HCircuit F K d n w S P R} (ch : HChal C WR) :
     ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F))) ×
     (Opn ch × UVec ch)
 
-set_option synthInstance.maxHeartbeats 400000 in
-set_option synthInstance.maxSize 1024 in
 noncomputable instance instFintypeHCoreM [DecidableEq F] [Fintype F] [Fintype K]
     {C : HCircuit F K d n w S P R} (ch : HChal C WR) : Fintype (HCoreM rd ch) := by
-  unfold HCoreM Opn UVec
+  haveI : Fintype ((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) :=
+    inferInstance
+  haveI : Fintype ((p : Fin P) → (Fin d → K × ({x // x ∈ MPtsP rd ch p} → F)) × K) :=
+    inferInstance
+  haveI : Fintype ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F)) :=
+    inferInstance
+  haveI : Fintype (Opn ch) :=
+    inferInstanceAs (Fintype ((Fin WR → K) × (Fin WR → Fin (ch.mq 0) → F)))
+  haveI : Fintype (UVec ch) :=
+    inferInstanceAs (Fintype (Fin (2 * C.N 0 - (finrank F K + ch.mq 0)) → K))
+  unfold HCoreM
   infer_instance
 
 /-- The column openings of a core sample. -/
@@ -608,11 +616,23 @@ theorem maskAcc_uniformM (hC : HShapeOk C) (hG : HGoodM rd C ch) (q : Fin P) (a 
     (fun _ => mask_eval_uniformM hC hG q)
   exact isUniformPushforward_comp_equiv hu (accEquiv C.basis a)
 
-set_option synthInstance.maxHeartbeats 400000 in
-set_option synthInstance.maxSize 1024 in
 /-- **Step 4.** The core sample a hybrid sample determines is uniform. -/
 theorem coreHyb_uniformM (hC : HShapeOk C) (hG : HGoodM rd C ch) :
     IsUniformPushforward (coreHybM rd C ch t A₀) := by
+  let _ : Fintype ((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) :=
+    inferInstance
+  let _ : Fintype ((p : Fin P) → (Fin d → K × ({x // x ∈ MPtsP rd ch p} → F)) × K) :=
+    inferInstance
+  let _ : Fintype ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F)) :=
+    inferInstance
+  have : Nonempty ((((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) ×
+      ((p : Fin P) → (Fin d → K × ({x // x ∈ MPtsP rd ch p} → F)) × K)) ×
+      ((c : Fin n) → Fin d → Fin (S - 1) → K × (Fin (ch.mq (C.lay c)) → F))) :=
+    ⟨((fun _ _ => (0, 0, fun _ => 0), fun _ => (fun _ => (0, fun _ => 0), 0)),
+      fun _ _ _ => (0, fun _ => 0))⟩
+  have : Nonempty (((c : Fin n) → Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) ×
+      ((p : Fin P) → (Fin d → K × ({x // x ∈ MPtsP rd ch p} → F)) × K)) :=
+    ⟨(fun _ _ => (0, 0, fun _ => 0), fun _ => (fun _ => (0, fun _ => 0), 0))⟩
   have hcol : IsUniformPushforward (colCore C ch t) :=
     isUniformPushforward_pi (Ω := fun c : Fin n => Fin w → Fin (C.N (C.lay c)) → F)
       (α := fun c => Fin w → K × K × ({x // x ∈ ptSetL ch (C.lay c)} → F)) _

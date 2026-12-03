@@ -32,9 +32,6 @@ A commitment queries no transcript input and absorbing observations keeps the in
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Stark CertiFri.Fri CertiFri.P3 CertiFri.Oracle CertiFri.Oracle.OracleComp
 open CertiFri.Oracle.Program
 open CertiFri.P3.ByteOracle CertiFri.P3.ByteZk
@@ -338,7 +335,6 @@ section Stark
 
 variable {nF H L : ℕ}
 
-set_option maxHeartbeats 800000 in
 /-- **`StarkPhaseFresh` with the samples `α`, `ζ` fresh under an invariant of their states**, the
 run cut after the lookup challenges and after `α`, each ending outside the invariant with
 probability at most `βL`, `βα`. -/
@@ -475,7 +471,6 @@ theorem starkPhaseFresh_of' (pk : ProvingKey) (alg : HidingAlg) (claims : Claims
   refine avg_le_of_le fun _ => (nfP_bind_pure_le _ _ l₅).trans ?_
   exact hζ σ0 p l₁ hp q l₂ hq σ1 r l₃ hr a l₄ ha σ2 s l₅ hs hI₅
 
-set_option maxHeartbeats 800000 in
 /-- **The STARK part ends in the invariant**, except with probability `βL + βα + βζ`: the
 lookup challenges, `α` and `ζ` each end outside it with probability at most `βL`, `βα`, `βζ`
 from a state in it, and the commitments and observations between them keep it. -/
@@ -706,7 +701,6 @@ def friFinalState (pk : ProvingKey) (alg : HidingAlg) (st : StarkRun) (sched : T
     (scheduleOfShape pk.pub.sys.fri (claimShape (friClaims pk alg st)))
     (alg.finalPoly st.ch sched rr.betas))
 
-set_option maxHeartbeats 800000 in
 /-- **`FriPhaseFresh` with every transcript sample fresh under an invariant of its state.** The
 STARK part ends outside `InvS` with probability at most `βS`, the tensor schedule at most
 `βsch`, each round as in `RoundsGuarded`; the query indices need `InvI`, which the final proof

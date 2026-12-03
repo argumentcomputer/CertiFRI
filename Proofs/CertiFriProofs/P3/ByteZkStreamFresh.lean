@@ -55,9 +55,6 @@ with probability `epsD m` (`prob_draw_bad_le`: a bad answer, or exhaustion,
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program CertiFri.P3
 open CertiFri.P3.ByteOracle CertiFri.P3.ByteZk
 open CertiFri.Zk.HidingProver

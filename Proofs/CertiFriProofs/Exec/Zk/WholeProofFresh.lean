@@ -33,9 +33,6 @@ that the log does not grow by `N` is of no use. Here the run counts its own quer
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program CertiFri.P3
 open CertiFri.P3.ByteOracle
 open CertiFri.P3.ByteZk (progRun progRun_queryBind_of_lookup expect_eq_avg_progRun)

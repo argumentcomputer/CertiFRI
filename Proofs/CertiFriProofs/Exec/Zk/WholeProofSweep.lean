@@ -39,9 +39,6 @@ on every algebraic part and salts, logs one of the `2 ^ t` leaf hashes of the fi
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Stark CertiFri.Fri CertiFri.P3 CertiFri.Oracle CertiFri.Oracle.OracleComp
 open CertiFri.Oracle.Program
 open CertiFri.P3.ByteOracle CertiFri.P3.ByteZk
@@ -552,7 +549,8 @@ theorem fixedKey_logged (pk : ProvingKey) (hpre : pk.pub.sys.preprocessedCommit.
   subst e7
   have hidx := inputIdx_lt _ _ _ pk.fixed (outcome_friOutO_indices _ _ _ _ _ _ _ hfr)
   obtain ⟨i, hi, hk⟩ := hidingProofO_logs _ _ _ _ _
-    (by simp only [inputIdx, Array.size_ofFn]; omega) (by simp only [inputIdx, Array.size_ofFn]; omega) hidx hpf
+    (by simp only [inputIdx, Array.size_ofFn]; omega)
+    (by simp only [inputIdx, Array.size_ofFn]; omega) hidx hpf
   refine ⟨_, Finset.mem_image.mpr ⟨i, Finset.mem_range.mpr hi, rfl⟩, ?_⟩
   exact keys_subset_of_prefix (hLb.trans (Outcome.prefix h6)) hk
 

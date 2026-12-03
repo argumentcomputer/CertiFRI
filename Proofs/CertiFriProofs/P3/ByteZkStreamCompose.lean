@@ -44,9 +44,6 @@ before it, with the freshness of every transcript query of the run.
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program CertiFri.P3
 open CertiFri.P3.ByteOracle
 open CertiFri.P3.ByteZk (progRun expect_eq_avg_progRun)

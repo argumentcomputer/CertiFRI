@@ -16,9 +16,6 @@ sample is fresh only under an invariant of the state it starts from.
 
 namespace CertiFri.Zk.WholeProof
 
-set_option synthInstance.maxSize 2048
-set_option synthInstance.maxHeartbeats 400000
-
 open CertiFri CertiFri.P3 CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Oracle.Program
 open CertiFri.P3.ByteOracle CertiFri.P3.ByteZk
 open CertiFri.Zk.HidingProver

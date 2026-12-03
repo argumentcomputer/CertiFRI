@@ -2992,6 +2992,54 @@ fail only the `α`-round inequality (`hα_exact`), by at most a factor of
 two (it holds at `31`); a sharper bound on the tensor challenge count `Kmax` (now `32`) would
 lift them to the natural `2^(32 − logBlowup)`. Not done.
 
+### The quotient-domain bound is not a soundness check
+
+For every active circuit with a trace of `2^k` rows, `Stark.shapeOk` checks
+two bounds against `maxLogDegree`: the trace domain, `k ≤ maxLogDegree`, and
+the quotient domain, `k + log₂ quotientDegree ≤ maxLogDegree`. The second is
+what the honest prover needs: it evaluates the quotient on a domain of
+`2^k · quotientDegree` points, then on its blown-up coset, before splitting it
+into `quotientDegree` chunks of degree below `2^k`. Those domains must exist
+in the two-adic subgroup the system supports (the two-adicity budget, 32 for
+Goldilocks). The verifier never uses that domain. Each chunk is committed and
+opened like a trace column, on the coset of `2^(k + logBlowup)` points, and
+is read at `ζ` only, where the quotient is reassembled as
+`∑ (ζ^(2^k))^i · chunk_i`. The FRI domains the soundness proofs need come
+from the trace bound together with the key's admissibility
+(`maxLogDegree + logBlowup` within the two-adicity and the Johnson caps
+above).
+
+The soundness theorems therefore hold without the quotient-domain bound.
+`CertiFri/Stark/PinnedWeak.lean` parameterises the shape check by the
+quotient-domain term: `shapeOkWith qlog` checks `k + qlog c ≤ maxLogDegree`,
+`shapeOk` is `shapeOkWith quotientLog` (by `rfl`), and `shapeOkWeak`, which
+checks `k ≤ maxLogDegree` in its place, is `shapeOkWith (fun _ => 0)`. The
+pinned verifiers are parameterised the same way: `verifyBatchPinnedWith`,
+`Profile.verifyBytesPinnedWith` (`CertiFriP3/VerifyBytesPinnedWeak.lean`),
+and the weak entry points `verifyBatchPinnedWeak` and
+`Profile.verifyBytesPinnedWeak`. The shipped definitions are unchanged.
+Every lemma of the pinned soundness chain that reads the shape check or the
+verifier is proved for every `qlog` (the theorems named `…With`). The
+existing theorems are their instances at `quotientLog`, and
+`P3/VerifyBytesPinnedWeak.lean` states the instances at `fun _ => 0`:
+`verifyBytesPinnedWeak_soundness_v6_569_final`, `…_keyed_checked`,
+`…_keyed_plain_field`, `…_keyed_plain_field_base_tight`, `…_noFixed`,
+`…_noFixed_plain_field`, `…_noFixed_plain_field_base_tight` and
+`…_imported_plain_field_base_tight_checked`. They have the bounds and
+conclusions of the shipped theorems. `Exec/Stark/PinnedWeak.lean` proves that
+a smaller quotient-domain term accepts more (`shapeOkWith_mono`,
+`verifyBatchPinnedWith_mono`), so every batch the shipped verifier accepts is
+accepted by the weak one. The weak statements are therefore the stronger
+statements.
+
+A downstream verifier that performs every other check of
+`Profile.verifyBytesPinned` but checks only `k ≤ maxLogDegree` is
+`Profile.verifyBytesPinnedWeak`, and has the soundness of the shipped
+verifier. It also accepts headers, for example `k = 29` or `30` with
+`quotientDegree ≥ 2` at `logBlowup = 2`, that the shipped prover does not
+produce, because their quotient domain would exceed `maxLogDegree`.
+Completeness is unaffected, since every honest proof passes both checks.
+
 **The rule.** Every hypothesis of a headline theorem is either enforced by
 the verifier (a check that fails closed on the bytes it reads) or evaluated
 to `true` on a real fixture in `CertiFriTest/`. A hypothesis that is a

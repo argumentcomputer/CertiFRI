@@ -58,6 +58,31 @@ open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkPinned CertiFri.P3.Wire
 
 /-! ## What acceptance gives -/
 
+/-- `twoAdic_of_verifyBytesPinnedOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem twoAdic_of_verifyBytesPinnedOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest}
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    (hfixed : sys.FixedOk) {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    ∀ q ∈ shardPairs (pinnedBatchOf proofBytes).batch.preamble,
+      q.2.1.logDegrees.getD q.2.2.2 0 ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
+  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
+    Profile.verifyBytesPinnedOf_acceptsWith (qlog := qlog) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
+  rw [hbo]
+  simp only [Profile.pinnedBatchCheckOfWith, Bool.and_eq_true] at hchk
+  intro q hq
+  have h := twoAdic_of_verifyBatchPinnedWith (qlog := qlog) (sys := sys.withFixedCommit d) hfixed hchk.2 q hq
+  omega
+
 /-- **An accepted batch for a generated key has every trace height within the two-adic subgroup
 of Goldilocks**, with the blowup. -/
 theorem twoAdic_of_verifyBytesPinnedOf {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest}
@@ -68,19 +93,9 @@ theorem twoAdic_of_verifyBytesPinnedOf {P : Profile} {k₀ : Key} {sys : System 
     (hacc : P.verifyBytesPinnedOf G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
       proofBytes = true) :
     ∀ q ∈ shardPairs (pinnedBatchOf proofBytes).batch.preamble,
-      q.2.1.logDegrees.getD q.2.2.2 0 ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
-    Profile.verifyBytesPinnedOf_accepts hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
-  rw [hbo]
-  simp only [Profile.pinnedBatchCheckOf, Bool.and_eq_true] at hchk
-  intro q hq
-  have h := twoAdic_of_verifyBatchPinned (sys := sys.withFixedCommit d) hfixed hchk.2 q hq
-  omega
+      q.2.1.logDegrees.getD q.2.2.2 0 ≤ TwoAdicOps.twoAdicity (F := Goldilocks) :=
+  twoAdic_of_verifyBytesPinnedOfWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys)
+    (hfixed := hfixed) (hacc := hacc)
 
 /-- **An accepted batch for a generated key, with the statement checks of the profile on, has
 claims and messages that pass `statementOk`.** -/

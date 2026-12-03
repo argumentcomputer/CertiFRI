@@ -358,10 +358,12 @@ theorem point_of_mem_openingClaimsPinned (sys : System F D) (proof : Proof F EF 
           exact key _ _ _ (h1 _) hpo
     · exact absurd hc (Array.not_mem_empty c)
 
-/-- **The pinned opening claims of a proof** that passes the shape check, with pinned values of
-the layout of its bitmap, have the shape `starkShapePinned`. -/
-theorem claimShape_openingClaimsPinned (sys : System F D) (proof : Proof F EF D IP CP)
-    (h : shapeOk sys proof = true) (hfixed : sys.FixedOk) (ζ z0 : EF) (pins : Array (Array EF))
+/-- `claimShape_openingClaimsPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem claimShape_openingClaimsPinnedWith {qlog : Circuit F → ℕ}
+    (sys : System F D) (proof : Proof F EF D IP CP)
+    (h : shapeOkWith qlog sys proof = true) (hfixed : sys.FixedOk) (ζ z0 : EF)
+    (pins : Array (Array EF))
     (hpins : shardPinsOk sys proof.active pins = true) :
     claimShape (openingClaimsPinned sys proof ζ z0 pins) =
       starkShapePinned sys (ExtensionOps.degree (F := F) (EF := EF)) proof.active
@@ -378,15 +380,15 @@ theorem claimShape_openingClaimsPinned (sys : System F D) (proof : Proof F EF D 
     rw [List.map_map, traceShapes]
     refine List.map_congr_left fun p hp => ?_
     exact shape_matrixOpening _ (List.cons_ne_nil _ _)
-      (rowsOk_push (rowsOk_of_shapeOk h hp).1 (size_mainPins hpins hp))
+      (rowsOk_push (rowsOk_of_shapeOkWith (qlog := qlog) h hp).1 (size_mainPins hpins hp))
   have h2 := map_shape_traces (activeIndices proof.active) proof.logDegrees proof.stage2Opened
     (fun k => [ζ, nextPoint (F := F) k ζ]) (fun ci => (sys.circuits.getD ci default).stage2Width)
-    2 (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOk h hp).2.1
+    2 (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOkWith (qlog := qlog) h hp).2.1
   have h3 := map_shape_traces (activeIndices proof.active) proof.logDegrees proof.quotientOpened
     (fun _ => [ζ])
     (fun ci => (sys.circuits.getD ci default).quotientDegree *
       ExtensionOps.degree (F := F) (EF := EF)) 1
-    (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOk h hp).2.2.1
+    (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOkWith (qlog := qlog) h hp).2.2.1
   simp only [openingClaimsPinned, claimShape, starkShapePinned]
   cases sys.preprocessedCommit with
   | none =>
@@ -405,17 +407,28 @@ theorem claimShape_openingClaimsPinned (sys : System F D) (proof : Proof F EF D 
       | some pos =>
         have hp := mem_zipIdx_of_idxOf? hidx
         exact congrArg some (shape_matrixOpening _ (List.cons_ne_nil _ _)
-          (rowsOk_push ((rowsOk_of_shapeOk h hp).2.2.2 hn) (size_fixedPins hfixed hpins hp)))
+          (rowsOk_push ((rowsOk_of_shapeOkWith (qlog := qlog) h hp).2.2.2 hn) (size_fixedPins hfixed hpins hp)))
       | none =>
         exact congrArg some (shape_matrixOpening _ (List.cons_ne_nil _ _)
-          (rowsOk_fixed_of_shapeOk h (List.mem_range.mp hci)
+          (rowsOk_fixed_of_shapeOkWith (qlog := qlog) h (List.mem_range.mp hci)
             (List.idxOf?_eq_none_iff.mp hidx) hn))
 
+/-- **The pinned opening claims of a proof** that passes the shape check, with pinned values of
+the layout of its bitmap, have the shape `starkShapePinned`. -/
+theorem claimShape_openingClaimsPinned (sys : System F D) (proof : Proof F EF D IP CP)
+    (h : shapeOk sys proof = true) (hfixed : sys.FixedOk) (ζ z0 : EF) (pins : Array (Array EF))
+    (hpins : shardPinsOk sys proof.active pins = true) :
+    claimShape (openingClaimsPinned sys proof ζ z0 pins) =
+      starkShapePinned sys (ExtensionOps.degree (F := F) (EF := EF)) proof.active
+        proof.logDegrees :=
+  claimShape_openingClaimsPinnedWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof)
+    (h := h) (hfixed := hfixed) (ζ := ζ) (z0 := z0) (pins := pins) (hpins := hpins) ..
 
-/-- Every matrix of the pinned claims of a proof that passes the shape check, with pinned values
-of the layout of its bitmap, is given by rows that pass `rowsOk`. -/
-theorem exists_rowsOk_of_mem_openingClaimsPinned {sys : System F D} {proof : Proof F EF D IP CP}
-    (h : Stark.shapeOk sys proof = true) (hfixed : sys.FixedOk) {ζ z0 : EF}
+/-- `exists_rowsOk_of_mem_openingClaimsPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem exists_rowsOk_of_mem_openingClaimsPinnedWith {qlog : Circuit F → ℕ}
+    {sys : System F D} {proof : Proof F EF D IP CP}
+    (h : Stark.shapeOkWith qlog sys proof = true) (hfixed : sys.FixedOk) {ζ z0 : EF}
     {pins : Array (Array EF)} (hpins : shardPinsOk sys proof.active pins = true)
     {c : CommitmentOpening EF D} (hc : c ∈ openingClaimsPinned sys proof ζ z0 pins)
     {m : MatrixOpening EF} (hm : m ∈ c.matrices) :
@@ -425,13 +438,13 @@ theorem exists_rowsOk_of_mem_openingClaimsPinned {sys : System F D} {proof : Pro
   rcases hc with (rfl | rfl | rfl) | hc
   · simp only [List.mem_toArray, List.mem_map] at hm
     obtain ⟨p, hp, rfl⟩ := hm
-    exact ⟨_, _, _, _, _, rfl, rowsOk_push (rowsOk_of_shapeOk h hp).1 (size_mainPins hpins hp)⟩
+    exact ⟨_, _, _, _, _, rfl, rowsOk_push (rowsOk_of_shapeOkWith (qlog := qlog) h hp).1 (size_mainPins hpins hp)⟩
   · simp only [List.mem_toArray, List.mem_map] at hm
     obtain ⟨p, hp, rfl⟩ := hm
-    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOk h hp).2.1⟩
+    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOkWith (qlog := qlog) h hp).2.1⟩
   · simp only [List.mem_toArray, List.mem_map] at hm
     obtain ⟨p, hp, rfl⟩ := hm
-    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOk h hp).2.2.1⟩
+    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOkWith (qlog := qlog) h hp).2.2.1⟩
   · split at hc
     · simp only [List.mem_toArray, List.mem_cons, List.not_mem_nil, or_false] at hc
       subst hc
@@ -447,17 +460,30 @@ theorem exists_rowsOk_of_mem_openingClaimsPinned {sys : System F D} {proof : Pro
           rw [hidx, Option.some.injEq] at hm
           have hp := mem_zipIdx_of_idxOf? hidx
           exact ⟨_, _, _, _, _, hm.symm,
-            rowsOk_push ((rowsOk_of_shapeOk h hp).2.2.2 hn) (size_fixedPins hfixed hpins hp)⟩
+            rowsOk_push ((rowsOk_of_shapeOkWith (qlog := qlog) h hp).2.2.2 hn) (size_fixedPins hfixed hpins hp)⟩
         | none =>
           rw [hidx, Option.some.injEq] at hm
           exact ⟨_, _, _, _, _, hm.symm,
-            rowsOk_fixed_of_shapeOk h hci (List.idxOf?_eq_none_iff.mp hidx) hn⟩
+            rowsOk_fixed_of_shapeOkWith (qlog := qlog) h hci (List.idxOf?_eq_none_iff.mp hidx) hn⟩
     · exact absurd hc (Array.not_mem_empty c)
 
-/-- The pinned claims of a proof that passes the shape check, with pinned values of the layout of
-its bitmap, have as many values at every point of a matrix as at its first. -/
-theorem widthsUniform_openingClaimsPinned (sys : System F D) (proof : Proof F EF D IP CP)
-    (h : shapeOk sys proof = true) (hfixed : sys.FixedOk) (ζ z0 : EF) (pins : Array (Array EF))
+/-- Every matrix of the pinned claims of a proof that passes the shape check, with pinned values
+of the layout of its bitmap, is given by rows that pass `rowsOk`. -/
+theorem exists_rowsOk_of_mem_openingClaimsPinned {sys : System F D} {proof : Proof F EF D IP CP}
+    (h : Stark.shapeOk sys proof = true) (hfixed : sys.FixedOk) {ζ z0 : EF}
+    {pins : Array (Array EF)} (hpins : shardPinsOk sys proof.active pins = true)
+    {c : CommitmentOpening EF D} (hc : c ∈ openingClaimsPinned sys proof ζ z0 pins)
+    {m : MatrixOpening EF} (hm : m ∈ c.matrices) :
+    ∃ k points rows count w, m = matrixOpening k points rows ∧ rowsOk rows count w = true :=
+  exists_rowsOk_of_mem_openingClaimsPinnedWith (qlog := Stark.quotientLog) (h := h)
+    (hfixed := hfixed) (hpins := hpins) (hc := hc) (hm := hm) ..
+
+/-- `widthsUniform_openingClaimsPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem widthsUniform_openingClaimsPinnedWith {qlog : Circuit F → ℕ}
+    (sys : System F D) (proof : Proof F EF D IP CP)
+    (h : shapeOkWith qlog sys proof = true) (hfixed : sys.FixedOk) (ζ z0 : EF)
+    (pins : Array (Array EF))
     (hpins : shardPinsOk sys proof.active pins = true) :
     widthsUniform (openingClaimsPinned sys proof ζ z0 pins) = true := by
   rw [widthsUniform, Array.all_eq_true_iff_forall_mem]
@@ -465,8 +491,17 @@ theorem widthsUniform_openingClaimsPinned (sys : System F D) (proof : Proof F EF
   rw [Array.all_eq_true_iff_forall_mem]
   intro m hm
   obtain ⟨k, points, rows, count, w, rfl, hrows⟩ :=
-    exists_rowsOk_of_mem_openingClaimsPinned h hfixed hpins hc hm
+    exists_rowsOk_of_mem_openingClaimsPinnedWith (qlog := qlog) h hfixed hpins hc hm
   exact uniform_matrixOpening k points hrows
+
+/-- The pinned claims of a proof that passes the shape check, with pinned values of the layout of
+its bitmap, have as many values at every point of a matrix as at its first. -/
+theorem widthsUniform_openingClaimsPinned (sys : System F D) (proof : Proof F EF D IP CP)
+    (h : shapeOk sys proof = true) (hfixed : sys.FixedOk) (ζ z0 : EF) (pins : Array (Array EF))
+    (hpins : shardPinsOk sys proof.active pins = true) :
+    widthsUniform (openingClaimsPinned sys proof ζ z0 pins) = true :=
+  widthsUniform_openingClaimsPinnedWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof)
+    (h := h) (hfixed := hfixed) (ζ := ζ) (z0 := z0) (pins := pins) (hpins := hpins) ..
 
 end ClaimsPinned
 
@@ -549,21 +584,12 @@ theorem batchDims_starkShapePinned (d lb : ℕ) (active : Array Bool) (logDegree
     cases h2 : (starkShape sys d active logDegrees)[b]? <;> simp_all
 
 set_option maxHeartbeats 1600000 in
-/-- **The pinned link (Johnson regime).** Let a proof pass the shape check and the executable
-constraint checks for `β, γ, acc0, α, ζ`, with `ζ` usable, `z0` accepted by `pinningPointOk`, the
-pinned values `pins` of the layout of its bitmap, the first domain existing in the field, no column
-shorter than the final height, `ζ` off the cosets of the proof, and the agreement `θ` above the
-rate. If some active circuit fails the check at `ζ` for every tuple of its Johnson ball that takes
-the pinned values at `z0` (`ZetaFailJW` with `PinOk`), then the pinned opening claims fail.
-
-The claims at each height share one agreement set, on which every column decodes to one
-polynomial. The decoded columns of the failing circuit form a tuple of its Johnson ball whose
-values at `ζ` and its successor are the opened rows, which pass the executable check, and whose
-`pre` and `main` columns take at `z0` the claimed values at `z0`, which are the pinned values: a
-contradiction. -/
-theorem claimsFail_of_zetaFailJPinned [Inhabited D] {IP CP : Type}
+/-- `claimsFail_of_zetaFailJPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem claimsFail_of_zetaFailJPinnedWith {qlog : Circuit F → ℕ}
+    [Inhabited D] {IP CP : Type}
     (hfixed : sys.FixedOk) (proof : Proof F EF D IP CP)
-    (hshape : shapeOk sys proof = true) (pins : Array (Array EF))
+    (hshape : shapeOkWith qlog sys proof = true) (pins : Array (Array EF))
     (hpins : shardPinsOk sys proof.active pins = true) (β γ acc0 α ζ z0 : EF)
     (hcheck : constraintsOk sys proof β γ acc0 α ζ = true) (hzeta : zetaOk proof ζ = true)
     (hz0 : pinningPointOk sys.fri.logBlowup proof z0 = true)
@@ -598,10 +624,10 @@ theorem claimsFail_of_zetaFailJPinned [Inhabited D] {IP CP : Type}
   set S := starkShapePinned sys M.extData.d proof.active proof.logDegrees with hS
   set claims := openingClaimsPinned sys proof ζ z0 pins with hclaims
   have hsh : claimShape claims = S := by
-    rw [hclaims, hS, claimShape_openingClaimsPinned sys proof hshape hfixed ζ z0 pins hpins,
+    rw [hclaims, hS, (claimShape_openingClaimsPinnedWith (qlog := qlog)) sys proof hshape hfixed ζ z0 pins hpins,
       M.degree_eq]
   have huni : widthsUniform claims = true :=
-    widthsUniform_openingClaimsPinned sys proof hshape hfixed ζ z0 pins hpins
+    widthsUniform_openingClaimsPinnedWith (qlog := qlog) sys proof hshape hfixed ζ z0 pins hpins
   have htwoS : logMaxHeight sys.fri.logBlowup
       (starkShape sys M.extData.d proof.active proof.logDegrees) ≤
         TwoAdicOps.twoAdicity (F := F) := by
@@ -655,7 +681,7 @@ theorem claimsFail_of_zetaFailJPinned [Inhabited D] {IP CP : Type}
     rw [hsh, hS, batchDims_starkShapePinned]
   -- The circuit that fails for every pinned tuple of its Johnson ball.
   obtain ⟨⟨ci, pos⟩, hp, hall⟩ := hfail
-  obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := shapeOk_active hshape hp
+  obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := shapeOk_activeWith (qlog := qlog) hshape hp
   obtain ⟨⟨ms0, hb0, hm0⟩, ⟨ms1, hb1, hm1⟩, ms2, hb2, hm2⟩ :=
     openingClaimsPinned_traces sys proof ζ z0 pins hp
   set c := sys.circuits.getD ci default with hc
@@ -932,6 +958,57 @@ theorem claimsFail_of_zetaFailJPinned [Inhabited D] {IP CP : Type}
   dsimp only at hz
   rw [hpub] at hz
   exact hz key
+
+set_option maxHeartbeats 1600000 in
+/-- **The pinned link (Johnson regime).** Let a proof pass the shape check and the executable
+constraint checks for `β, γ, acc0, α, ζ`, with `ζ` usable, `z0` accepted by `pinningPointOk`, the
+pinned values `pins` of the layout of its bitmap, the first domain existing in the field, no column
+shorter than the final height, `ζ` off the cosets of the proof, and the agreement `θ` above the
+rate. If some active circuit fails the check at `ζ` for every tuple of its Johnson ball that takes
+the pinned values at `z0` (`ZetaFailJW` with `PinOk`), then the pinned opening claims fail.
+
+The claims at each height share one agreement set, on which every column decodes to one
+polynomial. The decoded columns of the failing circuit form a tuple of its Johnson ball whose
+values at `ζ` and its successor are the opened rows, which pass the executable check, and whose
+`pre` and `main` columns take at `z0` the claimed values at `z0`, which are the pinned values: a
+contradiction. -/
+theorem claimsFail_of_zetaFailJPinned [Inhabited D] {IP CP : Type}
+    (hfixed : sys.FixedOk) (proof : Proof F EF D IP CP)
+    (hshape : shapeOk sys proof = true) (pins : Array (Array EF))
+    (hpins : shardPinsOk sys proof.active pins = true) (β γ acc0 α ζ z0 : EF)
+    (hcheck : constraintsOk sys proof β γ acc0 α ζ = true) (hzeta : zetaOk proof ζ = true)
+    (hz0 : pinningPointOk sys.fri.logBlowup proof z0 = true)
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShapePinned sys M.extData.d proof.active proof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (hfinal : ∀ m ∈ (starkShapePinned sys M.extData.d proof.active proof.logDegrees).flatten,
+      sys.fri.logFinalHeight ≤ m.logDegree + sys.fri.logBlowup)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    (hoff : OffCosets M sys proof.active proof.logDegrees (M.ext.toModel ζ))
+    (hfail : ZetaFailJW M sys (PinOk sys (M.ext.toModel z0) (pinVals M pins)) θ com proof.active
+      proof.logDegrees proof.stage1Commit proof.stage2Commit proof.quotientCommit
+      (M.ext.toModel β) (M.ext.toModel γ) (M.ext.toModel acc0)
+      (proof.intermediateAccumulators.map M.ext.toModel) (M.ext.toModel α) (M.ext.toModel ζ)) :
+    PcsRbr.ClaimsFail
+      (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).ldt
+      (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).shift θ
+      ((modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).claims
+        (view M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d proof.active proof.logDegrees)
+          (firstMessage ((openingClaimsPinned sys proof ζ z0 pins).map (·.commitment))
+            (claimPoints (openingClaimsPinned sys proof ζ z0 pins))
+            (claimValues (openingClaimsPinned sys proof ζ z0 pins))))
+        com) :=
+  claimsFail_of_zetaFailJPinnedWith (qlog := Stark.quotientLog) (hfixed := hfixed) (proof := proof)
+    (hshape := hshape) (pins := pins) (hpins := hpins) (β := β) (γ := γ) (acc0 := acc0) (α := α)
+    (ζ := ζ) (z0 := z0) (hcheck := hcheck) (hzeta := hzeta) (hz0 := hz0) (htwo := htwo)
+    (hfinal := hfinal) (hθρ := hθρ) (hθ1 := hθ1) (hoff := hoff) (hfail := hfail) ..
 
 end LinkPinned
 

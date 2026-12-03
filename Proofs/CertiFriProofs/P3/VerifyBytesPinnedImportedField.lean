@@ -89,6 +89,62 @@ theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base {P : Profil
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT
       hma hbl hqn hqpow hcpow hadm hpinOk hmainOk hplainC s₀
 
+/-- `verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tightWith
+    {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile}
+    {vkBytes : ByteArray} {k : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hdec : decodeKey vkBytes = some k) (hw : k.wireOk = true) (hck : k.check = true)
+    (hks : k.toPinnedSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hroot : k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
+    (hma : P.multiArity = false) (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries)
+    (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesPinnedOfWith qlog G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesPinnedOfWith qlog G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedCheckOfWith qlog P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch (P.bounds.shards + 1)) W) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ BatchStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (pinnedBatchOf (output out.1.2).2.2).batch.preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, pinnedBatchOf (output p.2).2.2)) [] ≤
+            tightBound P.bounds.shards NT N SQ Q W := by
+  have hkd : keyWith k (FixedKeygen.fixedRoot sys T) = k := keyWith_eq_self hroot
+  have hsys := toPinnedSystem_keyWith hks hroot
+  have hck' : (keyWith k default).check = true := by
+    rw [keyWith_check k default (FixedKeygen.fixedRoot sys T), hkd]
+    exact hck
+  have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
+  refine ⟨hkd, ?_, fun verifyM adv attempt out l hout hG => ?_, fun G c m p =>
+    verifyBytesPinnedOf_congr_keyWith (qlog := qlog) (hdec.trans hdec'.symm) c m p, ?_⟩
+  · rw [FixedKeygenEq.run_keygenBytes, hkd]
+  · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
+  · exact verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_tightWith (qlog := qlog)
+      (sys := sys.withFixedCommit default) hw hck' (hsys default) hT
+      hma hbl hqn hqpow hcpow hadm hpinOk hmainOk hplainC s₀
+
 /-- **The tight form of `verifyBytesPinned_soundness_v6_569_imported_plain_field_base`**: the
 bound `tightBound` of `verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_tight`, for an
 adversary with at most `Q` queries of total transcript load at most `W`. -/
@@ -130,19 +186,11 @@ theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight {P : 
             (byteExperiment verifyM (keyedAdversary k sys T adv)
               fun p => (p.1, pinnedBatchOf (output p.2).2.2)) [] ≤
             tightBound P.bounds.shards NT N SQ Q W := by
-  have hkd : keyWith k (FixedKeygen.fixedRoot sys T) = k := keyWith_eq_self hroot
-  have hsys := toPinnedSystem_keyWith hks hroot
-  have hck' : (keyWith k default).check = true := by
-    rw [keyWith_check k default (FixedKeygen.fixedRoot sys T), hkd]
-    exact hck
-  have hdec' : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
-  refine ⟨hkd, ?_, fun verifyM adv attempt out l hout hG => ?_, fun G c m p =>
-    verifyBytesPinnedOf_congr_key (hdec.trans hdec'.symm) c m p, ?_⟩
-  · rw [FixedKeygenEq.run_keygenBytes, hkd]
-  · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact verifyBytesPinned_soundness_v6_569_keyed_plain_field_base_tight
-      (sys := sys.withFixedCommit default) hw hck' (hsys default) hT
-      hma hbl hqn hqpow hcpow hadm hpinOk hmainOk hplainC s₀
+  simp only [Profile.verifyBytesPinnedOf_eq_with, fixedCheckOf_eq_with]
+  exact verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tightWith (qlog := Stark.quotientLog)
+    (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hma := hma)
+    (hbl := hbl) (hqn := hqn) (hqpow := hqpow) (hcpow := hcpow) (hadm := hadm) (hpinOk := hpinOk)
+    (hmainOk := hmainOk) (hplainC := hplainC) (s₀ := s₀) ..
 
 /-- **Soundness for an imported key at the FRI parameters of `FriParams.compact400KBBalanced`, from
 runnable checks, with base-field tables and balance in the field**: items 1 to 4 of

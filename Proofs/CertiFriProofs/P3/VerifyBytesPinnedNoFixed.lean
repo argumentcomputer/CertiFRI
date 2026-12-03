@@ -106,17 +106,18 @@ theorem fixedTraceOk_emptyTrace_of_key {k : Key} {sys : System Goldilocks Digest
 
 /-! ## The statement outside the violation event -/
 
-/-- A batch accepted by the byte-level check of a pinned profile, within the bounds and the row
-budgets, has a preamble within the size bounds: every header agrees with a proof that passes the
-shape check. -/
-theorem preOk_of_pinnedBatchCheckOf {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+/-- `preOk_of_pinnedBatchCheckOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem preOk_of_pinnedBatchCheckOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {key : Key} {sys : System Goldilocks Digest}
     {G : DomainSep.KeyedInput → Digest} {pb : PinnedBatch}
-    (hchk : P.pinnedBatchCheckOf key sys G pb = true)
+    (hchk : P.pinnedBatchCheckOfWith qlog key sys G pb = true)
     (hcov : BatchCoveredPinned sys P.bounds.toBounds pb) :
     PreOk sys P.bounds.toBounds pb.batch.preamble := by
-  simp only [Profile.pinnedBatchCheckOf, Bool.and_eq_true] at hchk
+  simp only [Profile.pinnedBatchCheckOfWith, Bool.and_eq_true] at hchk
   have hacc' := hchk.2
-  simp only [verifyBatchPinnedOf, Stark.verifyBatchPinned, Bool.and_eq_true, List.all_eq_true,
+  simp only
+    [verifyBatchPinnedOfWith, Stark.verifyBatchPinnedWith, Bool.and_eq_true, List.all_eq_true,
     bne_iff_ne, ne_eq] at hacc'
   obtain ⟨⟨⟨-, hszb⟩, -⟩, ⟨-, hall⟩, -⟩ := hacc'
   have hsz : pb.batch.preamble.headers.size = pb.batch.proofs.size := beq_iff_eq.mp hszb
@@ -128,9 +129,19 @@ theorem preOk_of_pinnedBatchCheckOf {P : Profile} {key : Key} {sys : System Gold
     rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
       Array.getElem?_toList]
     exact ⟨hi, Array.getElem?_eq_getElem hlt⟩)
-  simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at hs
-  exact headerOk_of_shardOkS sys _ hs.1.1.1.1 hs.1.1.1.2 hs.1.2 (hcov.covered.claims hdr hh).1
+  simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at hs
+  exact headerOk_of_shardOkSWith (qlog := qlog) sys _ hs.1.1.1.1 hs.1.1.1.2 hs.1.2 (hcov.covered.claims hdr hh).1
     (hcov.covered.claims hdr hh).2
+
+/-- A batch accepted by the byte-level check of a pinned profile, within the bounds and the row
+budgets, has a preamble within the size bounds: every header agrees with a proof that passes the
+shape check. -/
+theorem preOk_of_pinnedBatchCheckOf {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    {G : DomainSep.KeyedInput → Digest} {pb : PinnedBatch}
+    (hchk : P.pinnedBatchCheckOf key sys G pb = true)
+    (hcov : BatchCoveredPinned sys P.bounds.toBounds pb) :
+    PreOk sys P.bounds.toBounds pb.batch.preamble :=
+  preOk_of_pinnedBatchCheckOfWith (qlog := Stark.quotientLog) (hchk := hchk) (hcov := hcov) ..
 
 /-- **Outside the joint violation event, the statement holds**, for a system without
 preprocessed indices: a witness of the Johnson balls whose tuples satisfy the constraints and
@@ -161,6 +172,64 @@ theorem batchStatementHolds_of_not_violates {B : BatchBounds} {sys : System Gold
     exact absurd hfix (by simp)
 
 /-! ## Soundness -/
+
+/-- `verifyBytesPinned_soundness_v6_569_noFixed`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinned_soundness_v6_569_noFixedWith
+    {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {k : Key}
+    {sys : System Goldilocks Digest}
+    (hw : k.wireOk = true) (hck : k.check = true) (hks : k.toPinnedSystem = some sys)
+    (hnf : sys.preprocessedIndices.all Option.isNone = true)
+    (hma : P.multiArity = false) (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries)
+    (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    (hkey : balanceKeyOk Goldilocks.order P.bounds sys = true)
+    (hstmt : P.statementChecks = true) (s₀ : Digest) :
+    let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
+    let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier
+    (fun G pb => P.pinnedBatchCheckOfWith qlog k sys G pb) N verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesPinnedOfWith qlog G (encodeKey k) (output out.1).1 (output out.1).2.1
+                  (output out.1).2.2 = true) ∧
+              ¬ BatchStatementHolds starkModel sys (emptyTrace sys) P.bounds
+                (pinnedBatchOf (output out.1).2.2).batch.preamble)
+            (byteExperiment verifyM (adv (encodeKey k)) fun a => pinnedBatchOf (output a).2.2)
+              [] ≤
+            ((5 * (Q + N) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
+  intro N SQ c
+  have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
+  obtain ⟨verifyM, hv, hbound⟩ := VerifyBytesPinnedSound.verifyBytesPinned_soundness_v6_569_sqWith (qlog := qlog)
+    (P := P) hdec hks hma hbl hqn hqpow hcpow hadm hpinOk hmainOk s₀
+  refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
+  refine (prob_mono_of_outcome fun out l _ hE => ?_).trans
+    ((hbound A (adv (encodeKey k)) Q (hadv _) output).trans (le_of_eq (add_assoc _ _ _).symm))
+  obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
+  refine ⟨⟨G, hG, hacc⟩, fun l' f hex => hbad ?_⟩
+  obtain ⟨-, -, key', sys', expected, msgs, pb, hk', hs', -, -, -, hb, hcov, hchk, hcl, hml,
+    hadmit⟩ := Profile.verifyBytesPinnedOf_acceptsWith (qlog := qlog) hacc
+  rw [hdec] at hk'
+  cases hk'
+  rw [hks] at hs'
+  cases hs'
+  have hbo : pinnedBatchOf (output out.1).2.2 = pb := by simp [pinnedBatchOf, hb]
+  rw [hbo] at hex ⊢
+  have hst := Profile.statementAdmitted_spec hadmit hstmt
+  rw [← hcl, ← hml, VerifyBytesPinnedKeyed.batchClaims_eq] at hst
+  exact batchStatementHolds_of_not_violates hnf
+    (preOk_of_pinnedBatchCheckOfWith (qlog := qlog) hchk hcov) hcov.rows
+    hkey hst fun hv => hv hex
 
 /-- **Random-oracle soundness of `Profile.verifyBytesPinned` for keys without fixed traces**, for
 binary profiles at `(logBlowup 2, ≥ 128 queries, query proof of work 20)` with at most 64 bits of
@@ -215,27 +284,10 @@ theorem verifyBytesPinned_soundness_v6_569_noFixed {P : Profile} {k : Key}
             ((5 * (Q + N) + SQ : ℕ) : ℝ) / 2 ^ 128 +
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
               (((Q + N : ℕ) : ℝ) * ((Q + N : ℕ) - 1) + (Q + N : ℕ)) / 2 ^ 256 +
-                1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 := by
-  intro N SQ c
-  have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
-  obtain ⟨verifyM, hv, hbound⟩ := VerifyBytesPinnedSound.verifyBytesPinned_soundness_v6_569_sq
-    (P := P) hdec hks hma hbl hqn hqpow hcpow hadm hpinOk hmainOk s₀
-  refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
-  refine (prob_mono_of_outcome fun out l _ hE => ?_).trans
-    ((hbound A (adv (encodeKey k)) Q (hadv _) output).trans (le_of_eq (add_assoc _ _ _).symm))
-  obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
-  refine ⟨⟨G, hG, hacc⟩, fun l' f hex => hbad ?_⟩
-  obtain ⟨-, -, key', sys', expected, msgs, pb, hk', hs', -, -, -, hb, hcov, hchk, hcl, hml,
-    hadmit⟩ := Profile.verifyBytesPinnedOf_accepts hacc
-  rw [hdec] at hk'
-  cases hk'
-  rw [hks] at hs'
-  cases hs'
-  have hbo : pinnedBatchOf (output out.1).2.2 = pb := by simp [pinnedBatchOf, hb]
-  rw [hbo] at hex ⊢
-  have hst := Profile.statementAdmitted_spec hadmit hstmt
-  rw [← hcl, ← hml, VerifyBytesPinnedKeyed.batchClaims_eq] at hst
-  exact batchStatementHolds_of_not_violates hnf (preOk_of_pinnedBatchCheckOf hchk hcov) hcov.rows
-    hkey hst fun hv => hv hex
+                1 / 2 ^ 256 * ((c * (Q + N) : ℕ) : ℝ) * (((c * (Q + N) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytesPinned_soundness_v6_569_noFixedWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck)
+    (hks := hks) (hnf := hnf) (hma := hma) (hbl := hbl) (hqn := hqn) (hqpow := hqpow)
+    (hcpow := hcpow) (hadm := hadm) (hpinOk := hpinOk) (hmainOk := hmainOk) (hkey := hkey)
+    (hstmt := hstmt) (s₀ := s₀) ..
 
 end CertiFri.P3.VerifyBytesPinnedNoFixed

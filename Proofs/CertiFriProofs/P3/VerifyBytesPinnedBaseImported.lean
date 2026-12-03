@@ -51,14 +51,25 @@ open CertiFri.Stark.Model (balanceKeyOk)
 open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkPinned CertiFri.P3.Wire GoldilocksExt3
   ByteLinkPinnedFixed VerifyBytesPinnedKeyed
 
+/-- `verifyBytesPinnedOf_congr_key`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinnedOf_congr_keyWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {G : DomainSep.KeyedInput → Digest}
+    {a b : ByteArray} (h : decodeKey a = decodeKey b)
+    (claimsBytes messagesBytes proofBytes : ByteArray) :
+    P.verifyBytesPinnedOfWith qlog G a claimsBytes messagesBytes proofBytes =
+      P.verifyBytesPinnedOfWith qlog G b claimsBytes messagesBytes proofBytes := by
+  unfold Profile.verifyBytesPinnedOfWith
+  rw [h]
+
 /-- The byte-level verifier reads the key bytes only through `decodeKey`. -/
 theorem verifyBytesPinnedOf_congr_key {P : Profile} {G : DomainSep.KeyedInput → Digest}
     {a b : ByteArray} (h : decodeKey a = decodeKey b)
     (claimsBytes messagesBytes proofBytes : ByteArray) :
     P.verifyBytesPinnedOf G a claimsBytes messagesBytes proofBytes =
-      P.verifyBytesPinnedOf G b claimsBytes messagesBytes proofBytes := by
-  unfold Profile.verifyBytesPinnedOf
-  rw [h]
+      P.verifyBytesPinnedOf G b claimsBytes messagesBytes proofBytes :=
+  verifyBytesPinnedOf_congr_keyWith (qlog := Stark.quotientLog) (h := h)
+    (claimsBytes := claimsBytes) (messagesBytes := messagesBytes) (proofBytes := proofBytes) ..
 
 /-- A key whose commitment is the single root `d` is `keyWith k d`. -/
 theorem keyWith_eq_self {k : Key} {d : Digest} (hc : k.preprocessedCommit = some #[d]) :

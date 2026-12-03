@@ -22,6 +22,39 @@ open CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Exec CertiFri.Exec.Star
 open CertiFri.Stark.Model (balanceKeyOk)
 open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkPinned CertiFri.P3.Wire GoldilocksExt3
 
+/-- `heights_of_pinnedBatchCheckOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_pinnedBatchCheckOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    {G : DomainSep.KeyedInput → Digest} {pb : PinnedBatch}
+    (hchk : P.pinnedBatchCheckOfWith qlog key sys G pb = true) :
+    ∀ q ∈ shardPairs pb.batch.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  intro q hq
+  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
+  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
+  simp only [Profile.pinnedBatchCheckOfWith, Bool.and_eq_true] at hchk
+  have hacc := hchk.2
+  simp only
+    [verifyBatchPinnedOfWith, Stark.verifyBatchPinnedWith, Bool.and_eq_true, List.all_eq_true,
+    bne_iff_ne, ne_eq] at hacc
+  obtain ⟨⟨⟨-, hszb⟩, -⟩, ⟨-, hall⟩, -⟩ := hacc
+  have hsz : pb.batch.preamble.headers.size = pb.batch.proofs.size := beq_iff_eq.mp hszb
+  have hi : i < pb.batch.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
+  have h := hall ((q.2.1, pb.batch.proofs[i]), i) (by
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
+  simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
+  rw [hactive] at hp
+  rw [hlogs]
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+    decide_eq_true_eq, Bool.or_eq_true] at hshape
+  exact (hshape.2 _ hp).1.1.1.1.2
+
 /-- **A batch accepted by the byte-level check has the heights of the fixed traces**: every
 active circuit with a fixed trace of every header has trace height `preprocessedHeight`, read off
 the shape check of the pinned verifier. -/
@@ -31,28 +64,8 @@ theorem heights_of_pinnedBatchCheckOf {P : Profile} {key : Key} {sys : System Go
     ∀ q ∈ shardPairs pb.batch.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  intro q hq
-  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
-  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
-  simp only [Profile.pinnedBatchCheckOf, Bool.and_eq_true] at hchk
-  have hacc := hchk.2
-  simp only [verifyBatchPinnedOf, Stark.verifyBatchPinned, Bool.and_eq_true, List.all_eq_true,
-    bne_iff_ne, ne_eq] at hacc
-  obtain ⟨⟨⟨-, hszb⟩, -⟩, ⟨-, hall⟩, -⟩ := hacc
-  have hsz : pb.batch.preamble.headers.size = pb.batch.proofs.size := beq_iff_eq.mp hszb
-  have hi : i < pb.batch.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
-  have h := hall ((q.2.1, pb.batch.proofs[i]), i) (by
-    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
-      Array.getElem?_toList]
-    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
-  simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
-  rw [hactive] at hp
-  rw [hlogs]
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq, Bool.or_eq_true] at hshape
-  exact (hshape.2 _ hp).1.1.1.1.2
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_pinnedBatchCheckOfWith (qlog := Stark.quotientLog) (hchk := hchk)
 
 /-- **Random-oracle soundness of `Profile.verifyBytesPinned` for keys without fixed traces, with
 every constraint enforced on every row**, for a key whose constraints pass

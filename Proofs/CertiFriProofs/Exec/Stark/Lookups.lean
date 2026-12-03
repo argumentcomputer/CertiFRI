@@ -1,3 +1,4 @@
+import CertiFri.Stark.PinnedWeak
 import CertiFriProofs.Exec.Stark.SoundnessBatch
 import CertiFriProofs.Exec.Stark.Meaning
 
@@ -228,19 +229,30 @@ private theorem getD_mem_circuits_of_active {active : Array Bool}
   exact Array.getElem_mem hlt
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- `sizes_of_shapeOk`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem sizes_of_shapeOkWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type}
+    {proof : Proof F EF D InputProof CommitProof}
+    (hshape : Stark.shapeOkWith qlog sys proof = true) :
+    proof.active.size = sys.circuits.size ∧ 0 < (activeIndices proof.active).length ∧
+      proof.intermediateAccumulators.size = (activeIndices proof.active).length := by
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+    decide_eq_true_eq] at hshape
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, hact⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, haccs⟩, -⟩, -⟩ := hshape
+  refine ⟨hsize, List.length_pos_iff.mpr fun hnil => ?_, haccs⟩
+  rw [hnil] at hact
+  cases hact
+
+omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- What the shape check says about the sizes: the bitmap has one bit per
 circuit, some circuit is active, and there is one lookup sum per active
 circuit. -/
 theorem sizes_of_shapeOk {InputProof CommitProof : Type}
     {proof : Proof F EF D InputProof CommitProof} (hshape : Stark.shapeOk sys proof = true) :
     proof.active.size = sys.circuits.size ∧ 0 < (activeIndices proof.active).length ∧
-      proof.intermediateAccumulators.size = (activeIndices proof.active).length := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq] at hshape
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, hact⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, haccs⟩, -⟩, -⟩ := hshape
-  refine ⟨hsize, List.length_pos_iff.mpr fun hnil => ?_, haccs⟩
-  rw [hnil] at hact
-  cases hact
+      proof.intermediateAccumulators.size = (activeIndices proof.active).length :=
+  sizes_of_shapeOkWith (qlog := Stark.quotientLog) (hshape := hshape) ..
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- For a system of one circuit, a proof that passes the shape check has that circuit as its

@@ -232,6 +232,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkHiddenFour
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenFreeze
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenGen
 import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFresh
+import CertiFriProofs.Exec.Zk.WholeProofZkHiddenAssembly
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf
 import CertiFriProofs.Exec.Zk.WholeProofZk

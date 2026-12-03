@@ -585,6 +585,7 @@ import CertiFriProofs.Audit128.UnpinnedMultiBytes
 import CertiFriProofs.Audit128.Signatures
 import CertiFriProofs.Audit128.KeyChecks
 import CertiFriProofs.Audit128.CompactChecked
+import CertiFriProofs.Audit128.ZkCompactChecked
 import CertiFriProofs.P3.CompactOracle
 import CertiFriProofs.P3.BatchRoundTrip
 import CertiFriProofs.P3.VerifyCompactBytes

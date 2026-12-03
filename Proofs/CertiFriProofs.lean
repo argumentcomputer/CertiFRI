@@ -278,6 +278,12 @@ import CertiFriProofs.Exec.Zk.WholeProofZkConcretePer
 import CertiFriProofs.Exec.Zk.WholeProofZkConcreteMainPer
 import CertiFriProofs.Exec.Zk.WholeProofStreamRoundsLePer
 import CertiFriProofs.Exec.Zk.WholeProofZkKeyOkBTightPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogupPer
+import CertiFriProofs.Exec.Zk.WholeProofZkConcreteLogupPer
+import CertiFriProofs.Exec.Zk.WholeProofStreamGoodPer
+import CertiFriProofs.Exec.Zk.WholeProofStreamPqPer
+import CertiFriProofs.Exec.Zk.WholeProofStreamKeyTPer
+import CertiFriProofs.Exec.Zk.WholeProofZkHeadlinePer
 import CertiFriProofs.Exec.Zk.HidingCompletePruned
 import CertiFriProofs.Exec.Zk.HidingCompleteConcrete
 import CertiFriProofs.Exec.Zk.HidingCompleteBound

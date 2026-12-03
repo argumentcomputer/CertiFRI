@@ -28,6 +28,7 @@ import CertiFriP3.ZkShapeOraclePerRows
 import CertiFriP3.ZkFixedChecks
 import CertiFriP3.ZkFixedLevels
 import CertiFriP3.ZkInputLevels
+import CertiFriP3.ZkStreamChecks
 import CertiFriP3.VerifyBytesZkSingle
 import CertiFriP3.KeygenZk
 import CertiFriP3.ZkKeyChecks

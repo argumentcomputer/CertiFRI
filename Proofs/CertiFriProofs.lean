@@ -201,6 +201,10 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoGood
 import CertiFriProofs.Exec.Zk.WholeProofZkMemo
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoResidSkel
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoSkelChal
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoLayOpens
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoUnpred
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoBG
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoAssembled
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

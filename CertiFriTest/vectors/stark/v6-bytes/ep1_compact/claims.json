@@ -15,7 +15,7 @@
   "system_bytes_len": 132,
   "proof_bytes_len": 14046,
   "claims_bytes_len": 48,
-  "system_digest": "6de7efdb7169e6a23005a130f0183cc6cba6d0393e47fb1309cb143e3103070f",
+  "system_digest": "b5fb0a683b20b7c5df0d27e33c423150ef06e74810b902a8a2cf1a5192eafc8c",
   "proof_digest": "37516c27d7dc539a38dbd1f7d75bb4aa48745490272bd1ea50271f6f099bcac8",
   "claims_digest": "94068039a64584117ccc858629239fe1ec52d32940e88cdc870109ede6931165"
 }

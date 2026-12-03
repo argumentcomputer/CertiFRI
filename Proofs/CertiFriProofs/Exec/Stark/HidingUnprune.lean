@@ -152,7 +152,6 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
   (arities : List ℕ) (wf : WellFormed m params shape)
   (hpos : ∀ a ∈ arities, 0 < a) (hsum : arities.sum ≤ logMaxHeight params.logBlowup shape)
 
-set_option maxHeartbeats 1000000 in
 /-- **The run lemma of the salted opening protocol.** -/
 theorem restoreVerifyZk_of_verifyWithTensorMulti_pruned (H : MerkleHasher K D) {coms : Array D}
     {pts vals : Array EF}
@@ -254,7 +253,10 @@ theorem restoreVerifyZk_of_verifyWithTensorMulti_pruned (H : MerkleHasher K D) {
         simp only [FriProof.withPathsZk, Array.getElem?_mapIdx, ho, Option.map_some]
       simp only [Array.getElem_ofFn, modelProofMultiZk, ho', id, hget,
         Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h2, Option.getD_some]
-    convert hver using 2 <;> first | exact hroot' | exact hpaths | rfl | (simp only [hR, hS]; done) | (simp only [hR, hS]; rfl)
+    convert hver using 2
+    · simp only [hR, hS]
+      rfl
+    · exact hpaths
   · intro b t
     obtain ⟨-, -, -, -, -, hsz, -, -⟩ := hinEach b
     exact hsz t
@@ -298,7 +300,10 @@ theorem restoreVerifyZk_of_verifyWithTensorMulti_pruned (H : MerkleHasher K D) {
         (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
         (tensorCoordMulti params shape arities) pf0.toMultiProof (msg 0) r β (index k) k i :=
       fun k => commitRowTensor_congr _ _ hR hSib _ _ _ _ _ _
-    convert hver using 2 <;> first | exact hroot' | exact hpaths | rfl | (simp only [hCS]; exact congrArg Array.ofFn (funext fun t => by rw [hCR t]))
+    convert hver using 2
+    · simp only [hCS]
+      exact congrArg Array.ofFn (funext fun t => by rw [hCR t])
+    · exact hpaths
 
 end Run
 

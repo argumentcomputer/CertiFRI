@@ -284,7 +284,6 @@ theorem openingClaimsZk_mask {InputProof CommitProof : Type}
   refine ⟨_, (Array.getElem?_append_left (show 1 < 3 by omega)).trans rfl, ?_⟩
   simp [hu, maskMinHeight, minLogTraceHeight]
 
-set_option maxHeartbeats 1600000 in
 /-- **The shard-wide Johnson link for a hiding proof with the boundary mask
 (`ShardZFailJZkMasked → ClaimsFailJoint`).** Let a proof with more than one active circuit pass
 `shapeOkZk`, the masked check `constraintsOkZk` and `zetaOk`, with the first domain in the field,

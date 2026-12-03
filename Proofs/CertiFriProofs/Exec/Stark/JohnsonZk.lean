@@ -807,7 +807,6 @@ theorem circWordZk_quot_eq :
 
 variable {M}
 
-set_option maxHeartbeats 400000 in
 /-- **The Johnson-regime link for a hiding proof with one active circuit.** Let a proof pass
 `shapeOkZk` and the constraint check of the circuits of the hiding check (`constraintsOk` of
 `System.hidingView`, which is `constraintsOkZk` for one active circuit), with `ζ` usable, the

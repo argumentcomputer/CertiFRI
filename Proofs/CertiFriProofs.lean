@@ -349,6 +349,7 @@ import CertiFriProofs.Exec.Stark.JohnsonLookupsSoundness
 import CertiFriProofs.Exec.Stark.JohnsonPinning
 import CertiFriProofs.Exec.Stark.JohnsonPinnedBatch
 import CertiFriProofs.Exec.Stark.PinnedLink
+import CertiFriProofs.Exec.Stark.PinnedWeak
 import CertiFriProofs.Exec.Stark.StatePinned
 import CertiFriProofs.Exec.Stark.ShardGoodPinned
 import CertiFriProofs.Exec.Stark.SoundnessPinnedSponge
@@ -402,6 +403,7 @@ import CertiFriProofs.P3.PinnedSim
 import CertiFriProofs.P3.PinnedWalk
 import CertiFriProofs.P3.SimCoupling
 import CertiFriProofs.P3.VerifyBytesPinnedSound
+import CertiFriProofs.P3.VerifyBytesPinnedWeak
 import CertiFriProofs.Audit128.TranscriptSim
 import CertiFriProofs.Audit128.FlatHasher
 import CertiFriProofs.Theory.Oracle.QueryCount
@@ -761,4 +763,6 @@ import CertiFriProofs.Audit128.SetupKeyed
 import CertiFriProofs.P3.ByteLinkHybridLogAll
 import CertiFriProofs.P3.VerifyBytesPinnedExtractSim
 import CertiFriProofs.P3.SetupKeyedSim
+import CertiFriProofs.P3.VerifyBytesPinnedWeakExtract
 import CertiFriProofs.Audit128.Simultaneous
+import CertiFriProofs.Audit128.PinnedWeak

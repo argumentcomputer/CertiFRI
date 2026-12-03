@@ -1,3 +1,4 @@
+import CertiFri.Stark.PinnedWeak
 import CertiFriProofs.Exec.Stark.Shard
 import CertiFriProofs.Exec.Stark.JohnsonBall
 
@@ -200,11 +201,12 @@ private theorem opened_row [Inhabited D] (M : StarkModel F EF K) (lb : ℕ) (θ 
   rw [Array.getElem_map, Array.getElem_ofFn, h]
 
 omit [TwoAdicOps F] in
-/-- **What the shape check says of an active circuit**: it is a circuit of the
-system, it has no fixed trace if the system has no commitment to fixed traces,
-and its opened rows have the numbers and the widths of its matrices. -/
-theorem shapeOk_active {InputProof CommitProof : Type}
-    {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) {ci pos : ℕ}
+/-- `shapeOk_active`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem shapeOk_activeWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type}
+    {proof : Proof F EF D InputProof CommitProof}
+    (h : shapeOkWith qlog sys proof = true) {ci pos : ℕ}
     (hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
     ci < sys.circuits.size ∧
       (sys.preprocessedCommit = none → sys.preprocessedIndices.getD ci none = none) ∧
@@ -218,7 +220,7 @@ theorem shapeOk_active {InputProof CommitProof : Type}
       rowsOk (proof.quotientOpened.getD pos #[]) 1
         ((sys.circuits.getD ci default).quotientDegree *
           ExtensionOps.degree (F := F) (EF := EF)) = true := by
-  rw [Stark.shapeOk] at h
+  rw [Stark.shapeOkWith] at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, -⟩, -⟩, hcommit⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hact⟩ := h
   have hact' := List.all_eq_true.mp hact (ci, pos) hp
@@ -242,6 +244,27 @@ theorem shapeOk_active {InputProof CommitProof : Type}
   · rcases (Bool.or_eq_true _ _).mp hpre with hn | hr
     · exact absurd (Option.isNone_iff_eq_none.mp hn) hsome
     · exact hr
+
+omit [TwoAdicOps F] in
+/-- **What the shape check says of an active circuit**: it is a circuit of the
+system, it has no fixed trace if the system has no commitment to fixed traces,
+and its opened rows have the numbers and the widths of its matrices. -/
+theorem shapeOk_active {InputProof CommitProof : Type}
+    {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) {ci pos : ℕ}
+    (hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
+    ci < sys.circuits.size ∧
+      (sys.preprocessedCommit = none → sys.preprocessedIndices.getD ci none = none) ∧
+      rowsOk (proof.stage1Opened.getD pos #[]) 2
+        (sys.circuits.getD ci default).mainWidth = true ∧
+      rowsOk (proof.stage2Opened.getD pos #[]) 2
+        (sys.circuits.getD ci default).stage2Width = true ∧
+      (sys.preprocessedIndices.getD ci none ≠ none →
+        rowsOk (preprocessedRows sys proof ci) 2
+          (sys.circuits.getD ci default).preprocessedWidth = true) ∧
+      rowsOk (proof.quotientOpened.getD pos #[]) 1
+        ((sys.circuits.getD ci default).quotientDegree *
+          ExtensionOps.degree (F := F) (EF := EF)) = true :=
+  shapeOk_activeWith (qlog := Stark.quotientLog) (h := h) (hp := hp) ..
 
 /-- **The claims about the traces of an active circuit.** At the position of an
 active circuit, the first three commitments of the opening claims are those to

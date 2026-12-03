@@ -70,6 +70,24 @@ theorem isHashOutput_of_checkAfterChallengesPinned {multiArity : Bool} {H₁ : M
     simp only [checkAfterChallengesPinned, ↓reduceIte, Bool.and_eq_true] at h
     exact isHashOutput_of_verifyClaimsFromTensorMultiArity h.1.2 hq hi
 
+/-- `commitOutputs_of_verifyBatchPinned_any`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem commitOutputs_of_verifyBatchPinned_anyWith {qlog : CertiFri.Stark.Circuit F → ℕ}
+    {multiArity : Bool} {H₁ : MerkleHasher F D}
+    {H₂ : MerkleHasher EF D} {C : Challenger σ F EF D} {init : σ} {sys : System F D}
+    {pb : PinnedBatchProof F EF D (prunedMmcs H₁).MultiProof (prunedMmcs H₂).MultiProof}
+    (hq : 0 < sys.fri.numQueries)
+    (h : verifyBatchPinnedWith qlog multiArity (prunedMmcs H₁) (prunedMmcs H₂) C init sys pb = true)
+    {k : ℕ} (hk : k < pb.batch.proofs.size) :
+    IsHashOutput H₁ pb.batch.proofs[k].stage1Commit ∧
+      IsHashOutput H₁ pb.batch.proofs[k].stage2Commit ∧
+      IsHashOutput H₁ pb.batch.proofs[k].quotientCommit ∧
+      ∀ c, sys.preprocessedCommit = some c → IsHashOutput H₁ c := by
+  obtain ⟨_, _, _, _, _, _, hs⟩ := shardOkPinned_of_verifyBatchPinnedWith (qlog := qlog) h hk
+  obtain ⟨_, _, hc⟩ := checkAfterChallengesPinned_of_shardOkPinnedWith (qlog := qlog) hs
+  exact forall_commitment_openingClaimsPinned sys _ _ _ _ fun _ hi =>
+    isHashOutput_of_checkAfterChallengesPinned hc hq hi
+
 /-- **An accepting run of the pinned batch verifier, of either arity, hashes to every commitment
 it opens**: with at least one query, the stage-1, stage-2 and quotient commitments of every shard
 and the fixed commitment of the system are outputs of the input-matrix hasher. -/
@@ -82,11 +100,9 @@ theorem commitOutputs_of_verifyBatchPinned_any {multiArity : Bool} {H₁ : Merkl
     IsHashOutput H₁ pb.batch.proofs[k].stage1Commit ∧
       IsHashOutput H₁ pb.batch.proofs[k].stage2Commit ∧
       IsHashOutput H₁ pb.batch.proofs[k].quotientCommit ∧
-      ∀ c, sys.preprocessedCommit = some c → IsHashOutput H₁ c := by
-  obtain ⟨_, _, _, _, _, _, hs⟩ := shardOkPinned_of_verifyBatchPinned h hk
-  obtain ⟨_, _, hc⟩ := checkAfterChallengesPinned_of_shardOkPinned hs
-  exact forall_commitment_openingClaimsPinned sys _ _ _ _ fun _ hi =>
-    isHashOutput_of_checkAfterChallengesPinned hc hq hi
+      ∀ c, sys.preprocessedCommit = some c → IsHashOutput H₁ c :=
+  commitOutputs_of_verifyBatchPinned_anyWith (qlog := Stark.quotientLog) (hq := hq) (h := h)
+    (hk := hk) ..
 
 end Pinned
 

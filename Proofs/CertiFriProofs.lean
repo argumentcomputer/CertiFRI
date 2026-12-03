@@ -296,6 +296,7 @@ import CertiFriProofs.Exec.Zk.HidingCompleteInputShape
 import CertiFriProofs.Exec.Zk.HidingCompleteSizes
 import CertiFriProofs.Exec.Zk.HidingCompleteFaithful
 import CertiFriProofs.Exec.Zk.HidingCompleteEngine
+import CertiFriProofs.Exec.Zk.HidingCompletePow
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded

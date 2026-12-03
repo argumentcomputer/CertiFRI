@@ -13,6 +13,9 @@ import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofSweep
 import CertiFriProofs.Exec.Zk.WholeProofResiduals
 import CertiFriProofs.Exec.Zk.HidingProverMemo
+import CertiFriProofs.Exec.Zk.WholeProofFreshTotalAssembly
+import CertiFriProofs.Exec.Zk.WholeProofMaskFloor
+import CertiFriProofs.P3.ByteZkStreamFresh
 import CertiFriProofs.Exec.Zk.HidingHeightsAveraged
 import CertiFriProofs.Theory.Oracle.Program
 import CertiFriProofs.Theory.Oracle.FiatShamirZk
@@ -292,5 +295,44 @@ with no fresh run the agreement and hidden-key parts hold vacuously. -/
 /-- info: 'CertiFri.Zk.WholeProof.wholeQueryBound_of_dims' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.wholeQueryBound_of_dims
+
+
+/-- info: 'CertiFri.Zk.WholeProof.avg_nfP_hidingSingleProveMOWith_total_keygen' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.avg_nfP_hidingSingleProveMOWith_total_keygen
+
+/-- info: 'CertiFri.Zk.WholeProof.starkPhaseFresh_of'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.starkPhaseFresh_of'
+
+/-- info: 'CertiFri.Zk.WholeProof.friPhaseFresh_of'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.friPhaseFresh_of'
+
+/-- info: 'CertiFri.Zk.WholeProof.streamAlgLaw_memo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.streamAlgLaw_memo
+
+/-- info: 'CertiFri.Zk.WholeProof.prefixAlgLaw_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.prefixAlgLaw_fresh
+
+/-- info: 'CertiFri.Zk.HidingHeightsMask.hiding_hvzk_heights_mask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.HidingHeightsMask.hiding_hvzk_heights_mask
+
+/-- info: 'CertiFri.Zk.WholeProof.MaskFloor.maskCountP_of_check_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.MaskFloor.maskCountP_of_check_shape
+
+/-- info: 'CertiFri.Zk.WholeProof.keygenTableOf_nonT_nil' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.keygenTableOf_nonT_nil
+
+/-- info: 'CertiFri.Zk.WholeProof.Floor.floor_of_check_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.Floor.floor_of_check_shape
 
 end CertiFri.Audit128

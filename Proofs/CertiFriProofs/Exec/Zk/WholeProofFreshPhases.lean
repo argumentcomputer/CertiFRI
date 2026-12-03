@@ -136,7 +136,7 @@ end Tables
 
 section Range
 
-theorem mem_missingIdx : ∀ (fr : List ℕ), ∀ x ∈ missingIdx fr, ∃ j ∈ fr, x = j ^^^ 1
+theorem mem_missingIdx_fp : ∀ (fr : List ℕ), ∀ x ∈ missingIdx fr, ∃ j ∈ fr, x = j ^^^ 1
   | [], x, hx => by simp [missingIdx] at hx
   | [j], x, hx => by
     simp only [missingIdx, List.mem_singleton] at hx
@@ -144,14 +144,14 @@ theorem mem_missingIdx : ∀ (fr : List ℕ), ∀ x ∈ missingIdx fr, ∃ j ∈
   | j :: k :: rest, x, hx => by
     simp only [missingIdx] at hx
     split_ifs at hx
-    · obtain ⟨i, hi, rfl⟩ := mem_missingIdx rest x hx
+    · obtain ⟨i, hi, rfl⟩ := mem_missingIdx_fp rest x hx
       exact ⟨i, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hi), rfl⟩
     · rcases List.mem_cons.mp hx with rfl | hx
       · exact ⟨j, List.mem_cons_self, rfl⟩
-      · obtain ⟨i, hi, rfl⟩ := mem_missingIdx (k :: rest) x hx
+      · obtain ⟨i, hi, rfl⟩ := mem_missingIdx_fp (k :: rest) x hx
         exact ⟨i, List.mem_cons_of_mem _ hi, rfl⟩
 
-theorem mem_parentIndices : ∀ (fr : List ℕ), ∀ x ∈ parentIndices fr, ∃ j ∈ fr, x = j / 2
+theorem mem_parentIndices_fp : ∀ (fr : List ℕ), ∀ x ∈ parentIndices fr, ∃ j ∈ fr, x = j / 2
   | [], x, hx => by simp [parentIndices] at hx
   | [j], x, hx => by
     simp only [parentIndices, List.mem_singleton] at hx
@@ -161,11 +161,11 @@ theorem mem_parentIndices : ∀ (fr : List ℕ), ∀ x ∈ parentIndices fr, ∃
     split_ifs at hx
     · rcases List.mem_cons.mp hx with rfl | hx
       · exact ⟨j, List.mem_cons_self, rfl⟩
-      · obtain ⟨i, hi, rfl⟩ := mem_parentIndices rest x hx
+      · obtain ⟨i, hi, rfl⟩ := mem_parentIndices_fp rest x hx
         exact ⟨i, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hi), rfl⟩
     · rcases List.mem_cons.mp hx with rfl | hx
       · exact ⟨j, List.mem_cons_self, rfl⟩
-      · obtain ⟨i, hi, rfl⟩ := mem_parentIndices (k :: rest) x hx
+      · obtain ⟨i, hi, rfl⟩ := mem_parentIndices_fp (k :: rest) x hx
         exact ⟨i, List.mem_cons_of_mem _ hi, rfl⟩
 
 /-- **The siblings of a frontier inside the tree lie inside the tree.** -/
@@ -175,13 +175,13 @@ theorem siblingPositions_range : ∀ (top : ℕ) (fr : List ℕ), (∀ j ∈ fr,
   | top + 1, fr, hfr, p, hp => by
     simp only [siblingPositions, List.mem_append, List.mem_map] at hp
     rcases hp with ⟨x, hx, rfl⟩ | hp
-    · obtain ⟨j, hj, rfl⟩ := mem_missingIdx fr x hx
+    · obtain ⟨j, hj, rfl⟩ := mem_missingIdx_fp fr x hx
       refine ⟨le_rfl, Nat.xor_lt_two_pow (hfr j hj) ?_⟩
       have := Nat.one_lt_two_pow (n := top + 1) (by omega)
       omega
     · have hpar : ∀ x ∈ parentIndices fr, x < 2 ^ top := by
         intro x hx
-        obtain ⟨j, hj, rfl⟩ := mem_parentIndices fr x hx
+        obtain ⟨j, hj, rfl⟩ := mem_parentIndices_fp fr x hx
         have := hfr j hj
         rw [pow_succ] at this
         omega

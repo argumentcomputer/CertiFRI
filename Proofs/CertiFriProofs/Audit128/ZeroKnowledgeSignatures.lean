@@ -1529,4 +1529,500 @@ info: @Zk.WholeProof.wholeProofSim : {n w S P R WR : ℕ} →
 #guard_msgs in
 #check @CertiFri.Zk.WholeProof.wholeProofSim
 
+/--
+info: @Zk.WholeProof.avg_nfP_hidingSingleProveMOWith_total_keygen : ∀ {nF H L : ℕ} (pk : Zk.HidingProver.ProvingKey)
+  (alg : Zk.HidingProver.HidingAlg) (claims : P3.ByteZk.Claims) (fuel : ℕ)
+  (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16))) {dt : P3.Digest × Zk.HidingProver.NodeTable}
+  {l₀ : Oracle.Log P3.ByteOracle.ByteAns},
+  (Zk.HidingProverKeyed.keygenTableOf ms).Outcome [] dt l₀ →
+    ∀ (fx : Zk.HidingProver.NodeTable) {h LS NN hF LSF NNF nR TS : ℕ},
+      fuel < P3.Goldilocks.order →
+        0 < H →
+          0 < L →
+            Zk.WholeProof.StarkTreesOk alg H L h LS NN →
+              Zk.WholeProof.FriTreesOk alg H L hF LSF NNF →
+                nR ≤ nF →
+                  (∀ (st : Zk.HidingProver.StarkRun),
+                      Zk.WholeProof.friRounds pk alg st ≤ nR ∧
+                        Fri.tensorNumChallenges (Fri.maxWidth (Fri.claimShape (Zk.WholeProof.friClaims pk alg st))) +
+                            Fri.tensorNumChallenges
+                              (Fri.maxOpeningsPerHeight pk.pub.sys.fri.logBlowup
+                                (Fri.claimShape (Zk.WholeProof.friClaims pk alg st))) ≤
+                          TS) →
+                    (∀ (st : Zk.HidingProver.StarkRun),
+                        2 ≤
+                            Fri.tensorNumChallenges
+                              (Fri.maxWidth (Fri.claimShape (Zk.WholeProof.friClaims pk alg st))) ∧
+                          (Fri.claimValues (Zk.WholeProof.friClaims pk alg st)).toList ≠ []) →
+                      Zk.WholeProof.InputHeightsOk pk alg →
+                        Zk.WholeProof.RoundHeightsOk pk alg →
+                          Zk.WholeProof.Cover (Zk.HidingProver.saltedMats pk.fixed pk.fixedSalt) fx →
+                            (Oracle.Program.avg fun σ =>
+                                Zk.WholeProof.nfP
+                                  (Zk.HidingProverKeyed.hidingSingleProveMOWith pk alg (Zk.WholeProof.saltsOf σ) claims
+                                    fuel fx)
+                                  l₀) ≤
+                              Zk.WholeProof.epsStark (List.length l₀) h LS NN +
+                                Zk.WholeProof.epsFri (List.length l₀) h LSF NNF hF nR TS fuel pk.pub.sys.fri.numQueries
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.avg_nfP_hidingSingleProveMOWith_total_keygen
+
+/--
+info: @Zk.WholeProof.starkPhaseFresh_of' : ∀ {nF H L : ℕ} (pk : Zk.HidingProver.ProvingKey) (alg : Zk.HidingProver.HidingAlg)
+  (claims : P3.ByteZk.Claims) (l₀ : Oracle.Log P3.ByteOracle.ByteAns)
+  (InvS : P3.ChallengerState → Oracle.Log P3.ByteOracle.ByteAns → Prop) {h LS NN : ℕ} {εβγ εα εζ βL βα : ℝ},
+  0 < H →
+    0 < L →
+      Zk.WholeProof.StarkTreesOk alg H L h LS NN →
+        Zk.WholeProof.InvCarries InvS →
+          0 ≤ εα →
+            0 ≤ εζ →
+              0 ≤ βα →
+                (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L) (p : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                    (l₁ : Oracle.Log fun x => P3.Digest),
+                    (Zk.WholeProof.withCount
+                            (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes alg.stage1
+                              (Zk.WholeProof.saltsOf σ0).stage1)).Outcome
+                        l₀ p l₁ →
+                      Zk.WholeProof.nfP
+                          (Zk.HidingProver.lookupChallengesO P3.DomainSep.v6ZkSingle
+                            (Zk.HidingProver.obs3 (P3.v6ZkSingleInit pk.pub.key)
+                              (Zk.HidingProver.firstMsg pk.pub p.1.1 claims)))
+                          l₁ ≤
+                        εβγ) →
+                  (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L) (p : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                      (l₁ : Oracle.Log fun x => P3.Digest),
+                      (Zk.WholeProof.withCount
+                              (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes alg.stage1
+                                (Zk.WholeProof.saltsOf σ0).stage1)).Outcome
+                          l₀ p l₁ →
+                        Oracle.OracleComp.prob (fun q l' => ¬InvS q.1.2.2 l')
+                            (Zk.WholeProof.withCount
+                              (Zk.HidingProver.lookupChallengesO P3.DomainSep.v6ZkSingle
+                                (Zk.HidingProver.obs3 (P3.v6ZkSingleInit pk.pub.key)
+                                  (Zk.HidingProver.firstMsg pk.pub p.1.1 claims))))
+                            l₁ ≤
+                          βL) →
+                    (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L) (p : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                        (l₁ : Oracle.Log fun x => P3.Digest),
+                        (Zk.WholeProof.withCount
+                                (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes alg.stage1
+                                  (Zk.WholeProof.saltsOf σ0).stage1)).Outcome
+                            l₀ p l₁ →
+                          ∀ (q : (P3.GoldilocksExt3 × P3.GoldilocksExt3 × P3.ChallengerState) × ℕ)
+                            (l₂ : Oracle.Log fun x => P3.Digest),
+                            (Zk.WholeProof.withCount
+                                    (Zk.HidingProver.lookupChallengesO P3.DomainSep.v6ZkSingle
+                                      (Zk.HidingProver.obs3 (P3.v6ZkSingleInit pk.pub.key)
+                                        (Zk.HidingProver.firstMsg pk.pub p.1.1 claims)))).Outcome
+                                l₁ q l₂ →
+                              ∀ (σ1 : Zk.WholeProof.SaltRnd nF H L) (r : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                                (l₃ : Oracle.Log fun x => P3.Digest),
+                                (Zk.WholeProof.withCount
+                                        (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes
+                                          (alg.stage2 q.1.1 q.1.2.1) (Zk.WholeProof.saltsOf σ1).stage2)).Outcome
+                                    l₂ r l₃ →
+                                  InvS
+                                      (Zk.HidingProver.obs3 q.1.2.2
+                                        (Observation.digest r.1.1 ::
+                                          List.map Observation.ext (alg.accs q.1.1 q.1.2.1).toList))
+                                      l₃ →
+                                    Zk.WholeProof.nfP
+                                        (P3.ByteZk.sampleExt3O P3.DomainSep.v6ZkSingle
+                                          (Zk.HidingProver.obs3 q.1.2.2
+                                            (Observation.digest r.1.1 ::
+                                              List.map Observation.ext (alg.accs q.1.1 q.1.2.1).toList)))
+                                        l₃ ≤
+                                      εα) →
+                      (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L) (p : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                          (l₁ : Oracle.Log fun x => P3.Digest),
+                          (Zk.WholeProof.withCount
+                                  (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes
+                                    alg.stage1 (Zk.WholeProof.saltsOf σ0).stage1)).Outcome
+                              l₀ p l₁ →
+                            ∀ (q : (P3.GoldilocksExt3 × P3.GoldilocksExt3 × P3.ChallengerState) × ℕ)
+                              (l₂ : Oracle.Log fun x => P3.Digest),
+                              (Zk.WholeProof.withCount
+                                      (Zk.HidingProver.lookupChallengesO P3.DomainSep.v6ZkSingle
+                                        (Zk.HidingProver.obs3 (P3.v6ZkSingleInit pk.pub.key)
+                                          (Zk.HidingProver.firstMsg pk.pub p.1.1 claims)))).Outcome
+                                  l₁ q l₂ →
+                                ∀ (σ1 : Zk.WholeProof.SaltRnd nF H L) (r : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                                  (l₃ : Oracle.Log fun x => P3.Digest),
+                                  (Zk.WholeProof.withCount
+                                          (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes
+                                            (alg.stage2 q.1.1 q.1.2.1) (Zk.WholeProof.saltsOf σ1).stage2)).Outcome
+                                      l₂ r l₃ →
+                                    InvS
+                                        (Zk.HidingProver.obs3 q.1.2.2
+                                          (Observation.digest r.1.1 ::
+                                            List.map Observation.ext (alg.accs q.1.1 q.1.2.1).toList))
+                                        l₃ →
+                                      Oracle.OracleComp.prob (fun a l' => ¬InvS a.1.2 l')
+                                          (Zk.WholeProof.withCount
+                                            (P3.ByteZk.sampleExt3O P3.DomainSep.v6ZkSingle
+                                              (Zk.HidingProver.obs3 q.1.2.2
+                                                (Observation.digest r.1.1 ::
+                                                  List.map Observation.ext (alg.accs q.1.1 q.1.2.1).toList))))
+                                          l₃ ≤
+                                        βα) →
+                        (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L) (p : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                            (l₁ : Oracle.Log fun x => P3.Digest),
+                            (Zk.WholeProof.withCount
+                                    (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle P3.saltedEntriesBytes
+                                      alg.stage1 (Zk.WholeProof.saltsOf σ0).stage1)).Outcome
+                                l₀ p l₁ →
+                              ∀ (q : (P3.GoldilocksExt3 × P3.GoldilocksExt3 × P3.ChallengerState) × ℕ)
+                                (l₂ : Oracle.Log fun x => P3.Digest),
+                                (Zk.WholeProof.withCount
+                                        (Zk.HidingProver.lookupChallengesO P3.DomainSep.v6ZkSingle
+                                          (Zk.HidingProver.obs3 (P3.v6ZkSingleInit pk.pub.key)
+                                            (Zk.HidingProver.firstMsg pk.pub p.1.1 claims)))).Outcome
+                                    l₁ q l₂ →
+                                  ∀ (σ1 : Zk.WholeProof.SaltRnd nF H L)
+                                    (r : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                                    (l₃ : Oracle.Log fun x => P3.Digest),
+                                    (Zk.WholeProof.withCount
+                                            (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle
+                                              P3.saltedEntriesBytes (alg.stage2 q.1.1 q.1.2.1)
+                                              (Zk.WholeProof.saltsOf σ1).stage2)).Outcome
+                                        l₂ r l₃ →
+                                      ∀ (a : (P3.GoldilocksExt3 × P3.ChallengerState) × ℕ)
+                                        (l₄ : Oracle.Log fun x => P3.Digest),
+                                        (Zk.WholeProof.withCount
+                                                (P3.ByteZk.sampleExt3O P3.DomainSep.v6ZkSingle
+                                                  (Zk.HidingProver.obs3 q.1.2.2
+                                                    (Observation.digest r.1.1 ::
+                                                      List.map Observation.ext
+                                                        (alg.accs q.1.1 q.1.2.1).toList)))).Outcome
+                                            l₃ a l₄ →
+                                          ∀ (σ2 : Zk.WholeProof.SaltRnd nF H L)
+                                            (s : (P3.Digest × Zk.HidingProver.NodeTable) × ℕ)
+                                            (l₅ : Oracle.Log fun x => P3.Digest),
+                                            (Zk.WholeProof.withCount
+                                                    (Zk.HidingProver.saltedCommitTO P3.DomainSep.v6ZkSingle
+                                                      P3.saltedEntriesBytes (alg.quotient q.1.1 q.1.2.1 a.1.1)
+                                                      (Zk.WholeProof.saltsOf σ2).quotient)).Outcome
+                                                l₄ s l₅ →
+                                              InvS (a.1.2.observe3 (Observation.digest s.1.1)) l₅ →
+                                                Zk.WholeProof.nfP
+                                                    (P3.ByteZk.sampleExt3O P3.DomainSep.v6ZkSingle
+                                                      (a.1.2.observe3 (Observation.digest s.1.1)))
+                                                    l₅ ≤
+                                                  εζ) →
+                          Zk.WholeProof.StarkPhaseFresh pk alg claims l₀
+                            (3 *
+                                      (↑LS *
+                                          (↑(List.length l₀ + (3 * Zk.WholeProof.treeQ h + 4 * Zk.WholeProof.extQ)) /
+                                            ↑(Fintype.card P3.Wire.Salt)) +
+                                        ↑NN *
+                                          (↑(List.length l₀ + (3 * Zk.WholeProof.treeQ h + 4 * Zk.WholeProof.extQ)) /
+                                            ↑(Fintype.card P3.Digest))) +
+                                    εβγ +
+                                  βL +
+                                (εα + βα) +
+                              εζ)
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.starkPhaseFresh_of'
+
+/--
+info: @Zk.WholeProof.friPhaseFresh_of' : ∀ {nF H L : ℕ} (pk : Zk.HidingProver.ProvingKey) (alg : Zk.HidingProver.HidingAlg)
+  (claims : P3.ByteZk.Claims) (fuel : ℕ) (l₀ : Oracle.Log P3.ByteOracle.ByteAns)
+  (InvS InvI : P3.ChallengerState → Oracle.Log P3.ByteOracle.ByteAns → Prop) {h LS NN hF LSF NNF nR TS : ℕ}
+  {εS εpow εβ εP εI βS βsch βp ββ βi : ℝ},
+  0 < H →
+    0 < L →
+      Zk.WholeProof.StarkTreesOk alg H L h LS NN →
+        Zk.WholeProof.FriTreesOk alg H L hF LSF NNF →
+          nR ≤ nF →
+            (∀ (st : Zk.HidingProver.StarkRun),
+                Zk.WholeProof.friRounds pk alg st ≤ nR ∧
+                  Fri.tensorNumChallenges (Fri.maxWidth (Fri.claimShape (Zk.WholeProof.friClaims pk alg st))) +
+                      Fri.tensorNumChallenges
+                        (Fri.maxOpeningsPerHeight pk.pub.sys.fri.logBlowup
+                          (Fri.claimShape (Zk.WholeProof.friClaims pk alg st))) ≤
+                    TS) →
+              Zk.WholeProof.InvCarries InvS →
+                0 ≤ εS →
+                  0 ≤ εpow →
+                    0 ≤ εβ →
+                      0 ≤ εP →
+                        0 ≤ εI →
+                          0 ≤ βsch →
+                            0 ≤ βp →
+                              0 ≤ ββ →
+                                0 ≤ βi →
+                                  (∀ (σ : Zk.WholeProof.SaltRnd nF H L),
+                                      Oracle.OracleComp.prob (fun a l' => ¬InvS a.1.1.state l')
+                                          (Zk.WholeProof.withCount
+                                            (Zk.HidingProver.starkRunMO pk alg (Zk.WholeProof.saltsOf σ) claims))
+                                          l₀ ≤
+                                        βS) →
+                                    (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L)
+                                        (a :
+                                          (Zk.HidingProver.StarkRun ×
+                                              Zk.HidingProver.NodeTable ×
+                                                Zk.HidingProver.NodeTable × Zk.HidingProver.NodeTable) ×
+                                            ℕ)
+                                        (l₁ : Oracle.Log fun x => P3.Digest),
+                                        (Zk.WholeProof.withCount
+                                                (Zk.HidingProver.starkRunMO pk alg (Zk.WholeProof.saltsOf σ0)
+                                                  claims)).Outcome
+                                            l₀ a l₁ →
+                                          InvS (Zk.WholeProof.friSchedState pk alg a.1.1) l₁ →
+                                            Zk.WholeProof.nfP (Zk.WholeProof.friSchedO pk alg a.1.1) l₁ ≤ εS ∧
+                                              Oracle.OracleComp.prob (fun sch l' => ¬InvS sch.1.2 l')
+                                                  (Zk.WholeProof.withCount (Zk.WholeProof.friSchedO pk alg a.1.1)) l₁ ≤
+                                                βsch) →
+                                      (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L)
+                                          (a :
+                                            (Zk.HidingProver.StarkRun ×
+                                                Zk.HidingProver.NodeTable ×
+                                                  Zk.HidingProver.NodeTable × Zk.HidingProver.NodeTable) ×
+                                              ℕ)
+                                          (l₁ : Oracle.Log fun x => P3.Digest),
+                                          (Zk.WholeProof.withCount
+                                                  (Zk.HidingProver.starkRunMO pk alg (Zk.WholeProof.saltsOf σ0)
+                                                    claims)).Outcome
+                                              l₀ a l₁ →
+                                            InvS (Zk.WholeProof.friSchedState pk alg a.1.1) l₁ →
+                                              ∀
+                                                (sch :
+                                                  (Fri.TensorSchedule Zk.HidingProver.Ext × P3.ChallengerState) × ℕ)
+                                                (l₂ : Oracle.Log fun x => P3.Digest),
+                                                (Zk.WholeProof.withCount (Zk.WholeProof.friSchedO pk alg a.1.1)).Outcome
+                                                    l₁ sch l₂ →
+                                                  InvS sch.1.2 l₂ →
+                                                    Zk.WholeProof.RoundsGuarded alg a.1.1.ch sch.1.1
+                                                      pk.pub.sys.fri.commitPowBits fuel sch.1.2 l₂
+                                                      (Zk.WholeProof.friRounds pk alg a.1.1) InvS εpow βp εβ ββ) →
+                                        (∀ (σ0 : Zk.WholeProof.SaltRnd nF H L)
+                                            (a :
+                                              (Zk.HidingProver.StarkRun ×
+                                                  Zk.HidingProver.NodeTable ×
+                                                    Zk.HidingProver.NodeTable × Zk.HidingProver.NodeTable) ×
+                                                ℕ)
+                                            (l₁ : Oracle.Log fun x => P3.Digest),
+                                            (Zk.WholeProof.withCount
+                                                    (Zk.HidingProver.starkRunMO pk alg (Zk.WholeProof.saltsOf σ0)
+                                                      claims)).Outcome
+                                                l₀ a l₁ →
+                                              InvS (Zk.WholeProof.friSchedState pk alg a.1.1) l₁ →
+                                                ∀
+                                                  (sch :
+                                                    (Fri.TensorSchedule Zk.HidingProver.Ext × P3.ChallengerState) × ℕ)
+                                                  (l₂ : Oracle.Log fun x => P3.Digest),
+                                                  (Zk.WholeProof.withCount
+                                                          (Zk.WholeProof.friSchedO pk alg a.1.1)).Outcome
+                                                      l₁ sch l₂ →
+                                                    ∀ (σr : Zk.WholeProof.SaltRnd nF H L)
+                                                      (rr :
+                                                        (Exec.HonestProver.Run P3.ChallengerState P3.Goldilocks
+                                                              Zk.HidingProver.Ext P3.Digest ×
+                                                            List
+                                                              (Exec.HonestProver.Run P3.ChallengerState P3.Goldilocks
+                                                                  Zk.HidingProver.Ext P3.Digest ×
+                                                                Zk.HidingProver.NodeTable)) ×
+                                                          ℕ)
+                                                      (l₃ : Oracle.Log fun x => P3.Digest),
+                                                      (Zk.WholeProof.withCount
+                                                              (Zk.HidingProver.friRunMO alg (Zk.WholeProof.saltsOf σr)
+                                                                a.1.1.ch sch.1.1 pk.pub.sys.fri.commitPowBits fuel
+                                                                sch.1.2 (Zk.WholeProof.friRounds pk alg a.1.1))).Outcome
+                                                          l₂ rr l₃ →
+                                                        InvS (Zk.WholeProof.friFinalState pk alg a.1.1 sch.1.1 rr.1.1)
+                                                            l₃ →
+                                                          Zk.WholeProof.nfP
+                                                                (Zk.HidingProver.powCheckMO P3.DomainSep.v6ZkSingle
+                                                                  pk.pub.sys.fri.queryPowBits fuel
+                                                                  (Zk.WholeProof.friFinalState pk alg a.1.1 sch.1.1
+                                                                    rr.1.1))
+                                                                l₃ ≤
+                                                              εP ∧
+                                                            Oracle.OracleComp.prob (fun pq l' => ¬InvI pq.1.2.2 l')
+                                                                  (Zk.WholeProof.withCount
+                                                                    (Zk.HidingProver.powCheckMO P3.DomainSep.v6ZkSingle
+                                                                      pk.pub.sys.fri.queryPowBits fuel
+                                                                      (Zk.WholeProof.friFinalState pk alg a.1.1 sch.1.1
+                                                                        rr.1.1)))
+                                                                  l₃ ≤
+                                                                βi ∧
+                                                              ∀ (pq : (P3.Goldilocks × Bool × P3.ChallengerState) × ℕ)
+                                                                (l₄ : Oracle.Log fun x => P3.Digest),
+                                                                (Zk.WholeProof.withCount
+                                                                        (Zk.HidingProver.powCheckMO
+                                                                          P3.DomainSep.v6ZkSingle
+                                                                          pk.pub.sys.fri.queryPowBits fuel
+                                                                          (Zk.WholeProof.friFinalState pk alg a.1.1
+                                                                            sch.1.1 rr.1.1))).Outcome
+                                                                    l₃ pq l₄ →
+                                                                  InvI pq.1.2.2 l₄ →
+                                                                    Zk.WholeProof.nfP
+                                                                        (Zk.HidingProver.sampleIndicesO
+                                                                          P3.DomainSep.v6ZkSingle
+                                                                          (Fri.logMaxHeight pk.pub.sys.fri.logBlowup
+                                                                            (Fri.claimShape
+                                                                              (Zk.WholeProof.friClaims pk alg a.1.1)))
+                                                                          pk.pub.sys.fri.numQueries pq.1.2.2)
+                                                                        l₄ ≤
+                                                                      εI) →
+                                          Zk.WholeProof.FriPhaseFresh pk alg claims fuel l₀
+                                            (βS +
+                                              (εS +
+                                                (βsch +
+                                                  (↑nR *
+                                                      (↑LSF *
+                                                            (↑(List.length l₀ +
+                                                                      (3 * Zk.WholeProof.treeQ h +
+                                                                        4 * Zk.WholeProof.extQ) +
+                                                                    TS * Zk.WholeProof.extQ +
+                                                                  nR * Zk.WholeProof.stepQ hF fuel) /
+                                                              ↑(Fintype.card P3.Wire.Salt)) +
+                                                          ↑NNF *
+                                                            (↑(List.length l₀ +
+                                                                      (3 * Zk.WholeProof.treeQ h +
+                                                                        4 * Zk.WholeProof.extQ) +
+                                                                    TS * Zk.WholeProof.extQ +
+                                                                  nR * Zk.WholeProof.stepQ hF fuel) /
+                                                              ↑(Fintype.card P3.Digest)) +
+                                                        (εpow + βp + (εβ + ββ))) +
+                                                    (εP + (βi + εI))))))
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.friPhaseFresh_of'
+
+/--
+info: Zk.WholeProof.streamAlgLaw_memo : ∀ (pk : Zk.HidingProver.ProvingKey) (alg : Zk.HidingProver.HidingAlg)
+  (fuel kOpen Mz MS MP C1 Qc : ℕ),
+  fuel < P3.Goldilocks.order →
+    ∀ {nF H L N B : ℕ} {Cf : Type} (toC : Zk.HidingProver.RunChal → Cf) (toAlg : Cf → P3.DecodeZk.AlgSample kOpen),
+      (∀ (c : Zk.HidingProver.RunChal), toAlg (toC c) = Zk.WholeProof.algSampleRC kOpen c) →
+        (∀ (cl : P3.ByteZk.Claims) (σ : Zk.WholeProof.SaltRnd nF H L),
+            (Zk.HidingProver.hidingSingleProofO pk alg (Zk.WholeProof.saltsOf σ) cl fuel).QueryBound N) →
+          N ≤ B →
+            (∀ (salts : Zk.HidingProver.HidingSalts) (cl : P3.ByteZk.Claims),
+                (Zk.WholeProof.preZO pk alg salts cl).QueryBound Mz) →
+              Mz + Zk.WholeProof.extQ ≤ MS →
+                MS + (C1 + kOpen) * Zk.WholeProof.extQ + Qc ≤ MP →
+                  (∀ (x : Zk.WholeProof.PreZ) (z : Zk.HidingProver.Ext × P3.ChallengerState),
+                      2 ≤ Fri.tensorNumChallenges (Zk.WholeProof.mwOf pk alg x z) ∧
+                        Fri.tensorNumChallenges (Zk.WholeProof.mwOf pk alg x z) ≤ C1 ∧
+                          Fri.tensorNumChallenges (Zk.WholeProof.moOf pk alg x z) = kOpen ∧
+                            (Fri.claimValues (Zk.WholeProof.clOf pk alg x z)).toList ≠ []) →
+                    (∀ (x : Zk.WholeProof.PreZ) (z : Zk.HidingProver.Ext × P3.ChallengerState),
+                        1 ≤
+                          (Fri.scheduleOfShape pk.pub.sys.fri
+                              (Fri.claimShape (Zk.WholeProof.clOf pk alg x z))).length) →
+                      (∀ (salts : Zk.HidingProver.HidingSalts) (x : Zk.WholeProof.PreZ)
+                          (z : Zk.HidingProver.Ext × P3.ChallengerState) (t : Fri.TensorSchedule Zk.HidingProver.Ext),
+                          (Zk.HidingProver.saltedCommitO P3.DomainSep.v6ZkSingle P3.saltedExt3EntriesBytes
+                                [alg.friRound (Zk.WholeProof.mkSR alg x z).ch t #[] 0] (salts.fri 0)).QueryBound
+                            Qc) →
+                        ∀ (cl : P3.ByteZk.Claims) (f : P3.DecodeZk.AlgSample kOpen → ℝ),
+                          (∀ (a : P3.DecodeZk.AlgSample kOpen), 0 ≤ f a) →
+                            (∀ (a : P3.DecodeZk.AlgSample kOpen), f a ≤ 1) →
+                              (Oracle.Program.avg fun σω =>
+                                  f (toAlg (toC (Zk.WholeProof.streamChalMO pk fuel alg cl σω.1 σω.2)))) ≤
+                                Oracle.Program.avg f +
+                                  (Zk.WholeProof.deltaZ Mz +
+                                        (Zk.WholeProof.deltaS kOpen MS C1 + Zk.WholeProof.deltaP fuel MP +
+                                          Zk.WholeProof.epsP kOpen MS C1) +
+                                      Zk.WholeProof.epsD Mz +
+                                    (Zk.WholeProof.epsD Mz + Zk.WholeProof.epsD (Mz + Zk.WholeProof.extQ) +
+                                      Zk.WholeProof.epsD Mz))
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.streamAlgLaw_memo
+
+/--
+info: Zk.WholeProof.prefixAlgLaw_fresh : ∀ (pk : Zk.HidingProver.ProvingKey) (alg : Zk.HidingProver.HidingAlg)
+  (fuel kOpen Mz MS MP C1 Qc : ℕ),
+  fuel < P3.Goldilocks.order →
+    ∀ {nF H L : ℕ} {Cf : Type} (toC : Zk.HidingProver.RunChal → Cf) (toAlg : Cf → P3.DecodeZk.AlgSample kOpen),
+      (∀ (c : Zk.HidingProver.RunChal), toAlg (toC c) = Zk.WholeProof.algSampleRC kOpen c) →
+        (∀ (salts : Zk.HidingProver.HidingSalts) (cl : P3.ByteZk.Claims),
+            (Zk.WholeProof.preZO pk alg salts cl).QueryBound Mz) →
+          Mz + Zk.WholeProof.extQ ≤ MS →
+            MS + (C1 + kOpen) * Zk.WholeProof.extQ + Qc ≤ MP →
+              (∀ (x : Zk.WholeProof.PreZ) (z : Zk.HidingProver.Ext × P3.ChallengerState),
+                  2 ≤ Fri.tensorNumChallenges (Zk.WholeProof.mwOf pk alg x z) ∧
+                    Fri.tensorNumChallenges (Zk.WholeProof.mwOf pk alg x z) ≤ C1 ∧
+                      Fri.tensorNumChallenges (Zk.WholeProof.moOf pk alg x z) = kOpen ∧
+                        (Fri.claimValues (Zk.WholeProof.clOf pk alg x z)).toList ≠ []) →
+                (∀ (x : Zk.WholeProof.PreZ) (z : Zk.HidingProver.Ext × P3.ChallengerState),
+                    1 ≤ (Fri.scheduleOfShape pk.pub.sys.fri (Fri.claimShape (Zk.WholeProof.clOf pk alg x z))).length) →
+                  (∀ (salts : Zk.HidingProver.HidingSalts) (x : Zk.WholeProof.PreZ)
+                      (z : Zk.HidingProver.Ext × P3.ChallengerState) (t : Fri.TensorSchedule Zk.HidingProver.Ext),
+                      (Zk.HidingProver.saltedCommitO P3.DomainSep.v6ZkSingle P3.saltedExt3EntriesBytes
+                            [alg.friRound (Zk.WholeProof.mkSR alg x z).ch t #[] 0] (salts.fri 0)).QueryBound
+                        Qc) →
+                    Zk.WholeProof.PrefixAlgLaw pk fuel alg toC toAlg nF H L
+                      (Zk.WholeProof.deltaZ Mz +
+                            (Zk.WholeProof.deltaS kOpen MS C1 + Zk.WholeProof.deltaP fuel MP +
+                              Zk.WholeProof.epsP kOpen MS C1) +
+                          Zk.WholeProof.epsD Mz +
+                        (Zk.WholeProof.epsD Mz + Zk.WholeProof.epsD (Mz + Zk.WholeProof.extQ) + Zk.WholeProof.epsD Mz))
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.prefixAlgLaw_fresh
+
+/--
+info: @Zk.HidingHeightsMask.hiding_hvzk_heights_mask : ∀ {F K : Type} [inst : Field F] [inst_1 : Field K]
+  [inst_2 : Algebra F K] {d n w S P R WR : ℕ} {rd : Fin n → Fin P → Prop} [inst_3 : DecidableRel rd]
+  [inst_4 : DecidableEq F] [inst_5 : Fintype F] [inst_6 : Fintype K] {β : Type}
+  {C : Zk.HidingHeights.HCircuit F K d n w S P R} {ch : Zk.HidingHeights.HChal C WR}
+  {V : Polynomial K → (Fin R → Polynomial K) → β} {t : Fin n → Fin w → Polynomial F} {A₀ : Fin P → K},
+  Zk.HidingHeights.HShapeOk C →
+    Zk.HidingHeightsMask.HGoodM rd C ch →
+      Zk.HidingHeights.HHonest C t A₀ →
+        Zk.HidingHeightsMask.ReadsOnly C rd →
+          Zk.HidingHeights.RollSim V (Zk.HidingHeights.rollPts ch) (Zk.HidingHeights.rollDeg C)
+              (Zk.maskQuot ch.ζ (ch.xs 0)) (2 * C.N 0 - (Module.finrank F K + ch.mq 0)) →
+            ∀ (y : Zk.HidingHeights.HView ch β),
+              Zk.unifMass (Zk.HidingHeights.realView C ch V t A₀) y =
+                Zk.unifMass (Zk.HidingHeightsMask.assembleM rd ch V) y
+-/
+#guard_msgs in
+#check @CertiFri.Zk.HidingHeightsMask.hiding_hvzk_heights_mask
+
+/--
+info: @Zk.WholeProof.MaskFloor.maskCountP_of_check_shape : ∀ {F K : Type} [inst : Field F] [inst_1 : Field K]
+  [inst_2 : Algebra F K] [inst_3 : DecidableEq F] {d n w S P R WR : ℕ} {G EF D InputProof CommitProof : Type}
+  [inst_4 : FieldOps G] [inst_5 : FieldOps EF] [inst_6 : ExtensionOps G EF] {key : P3.Wire.ZkKey}
+  {sys : Stark.System G D} {proof : Stark.Proof G EF D InputProof CommitProof},
+  key.check = true →
+    Stark.shapeOkZk key.hidingParams sys proof = true →
+      ∀ {C : Zk.HidingHeights.HCircuit F K d n w S P R} (ch : Zk.HidingHeights.HChal C WR),
+        Module.finrank F K = 3 →
+          (∃ pp ∈ (Stark.activeIndices proof.active).zipIdx, C.N C.lm = 2 ^ proof.logDegrees.getD pp.2 0) →
+            (∀ (h : Fin (R + 1)), ch.mq h ≤ key.key.params.numQueries) →
+              ∀ (p : Fin P),
+                Module.finrank F K + (Zk.HidingHeightsMask.MPtsP Zk.WholeProof.MaskFloor.rdAdj ch p).card + 1 ≤
+                  2 * C.N C.lm
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.MaskFloor.maskCountP_of_check_shape
+
+/--
+info: Zk.WholeProof.keygenTableOf_nonT_nil : ∀ (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)))
+  {l₀ : Oracle.Log P3.ByteOracle.ByteAns} {dt : P3.Digest × Zk.HidingProver.NodeTable},
+  (Zk.HidingProverKeyed.keygenTableOf ms).Outcome [] dt l₀ → Zk.WholeProof.NoTranscript l₀
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.keygenTableOf_nonT_nil
+
+/--
+info: @Zk.WholeProof.Floor.floor_of_check_shape : ∀ {F EF D InputProof CommitProof : Type} [inst : FieldOps F]
+  [inst_1 : FieldOps EF] [inst_2 : ExtensionOps F EF] {key : P3.Wire.ZkKey} {sys : Stark.System F D}
+  {proof : Stark.Proof F EF D InputProof CommitProof},
+  key.check = true →
+    Stark.shapeOkZk key.hidingParams sys proof = true →
+      ∀ p ∈ (Stark.activeIndices proof.active).zipIdx,
+        key.key.params.numQueries * 2 ^ max key.key.params.maxLogArity 1 + 6 ≤ 2 ^ proof.logDegrees.getD p.2 0
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.Floor.floor_of_check_shape
+
 end CertiFri.Audit128

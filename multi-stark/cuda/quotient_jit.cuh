@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -191,12 +192,10 @@ inline size_t configured_jit_workers() {
                 return parsed > 16 ? 16 : static_cast<size_t>(parsed);
             }
         }
-        const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-        if (cpus <= 4) return 2;
-        size_t w = static_cast<size_t>(cpus) / 4;
-        if (w < 2) w = 2;
-        if (w > 6) w = 6;
-        return w;
+        // Keep background compilation lean (2 low-priority `nice +15` workers)
+        // so `ptxas` never steals CPU or adds >~3 GiB transient RSS during
+        // concurrent CPU witness execution.
+        return 2;
     }();
     return val;
 }
@@ -748,6 +747,8 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
 
     bool ok = false;
     if (sp_rc == 0 && child > 0) {
+        // Yield CPU immediately to foreground `nice 0` witness-execution threads.
+        (void)setpriority(PRIO_PROCESS, static_cast<id_t>(child), 15);
         int wstatus = 0;
         while (waitpid(child, &wstatus, 0) < 0 && errno == EINTR) {}
         if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) {
@@ -800,6 +801,7 @@ inline JitCacheState& jit_cache() {
 
 inline void* jit_worker_thread_main(void* arg) {
     auto* state = static_cast<JitCacheState*>(arg);
+    (void)setpriority(PRIO_PROCESS, 0, 15);
     for (;;) {
         pthread_mutex_lock(&state->lock);
         while (state->pending_queue.empty()) {

@@ -229,7 +229,7 @@ theorem checkAfterChallengesTensorMultiArity_ufreeTensor (M : StarkModel F EF K)
   obtain ⟨hζ, a3'⟩ := a3.sampleExt_zero f M.toFieldModel
   simp only [checkAfterChallengesTensorMultiArity, mainChallenges, Bool.and_eq_true] at h
   rw [hα, hζ] at h
-  obtain ⟨⟨hz, hv⟩, hc⟩ := h
+  obtain ⟨⟨⟨hz, _htcap⟩, hv⟩, hc⟩ := h
   rw [verifyClaimsFromTensorMultiArity, Bool.and_eq_true] at hv
   obtain ⟨hu, hvf⟩ := hv
   rw [verifyFromTensorMultiArity, verifyFromTensorWithSchedule, Bool.and_eq_true] at hvf
@@ -976,9 +976,10 @@ private theorem commitments_openingClaimsTM {InputProof CommitProof : Type} {sys
   unfold openingClaims
   cases sys.preprocessedCommit <;> simp
 
-omit [Inhabited D] in
-private theorem baseRows_of_opensTM (M : StarkModel F EF K)
-    {l l₁ : Log (STAns F EF D K fslots slots width)} (hl₁ : l₁ <+: l)
+omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+private theorem baseRows_of_opensTM (M : StarkModel F EF K) {Mq : Type} {Cq : ℕ → Type}
+    [DecidableEq (FSQuery Mq Cq (HashQuery K D))]
+    {l l₁ : Log (MerkleAnswer Mq Cq K D)} (hl₁ : l₁ <+: l)
     (hl : ¬ LogCollision hashObs l) {com : Compiled.Committed K D} {root : D}
     (hcom : com root = committedRow l root) {dims : Array Dimensions} {index : ℕ}
     {rows : Array (Array F)}
@@ -1157,6 +1158,240 @@ private theorem accepts_pcsTTensorMulti {M : StarkModel F EF K} {sys : System F 
     · obtain rfl : k = P.rounds := by omega
       exact (P.read_word_last _ _).trans (P.read_word_last _ _).symm
 
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D]
+  [DecidableEq F] [DecidableEq EF] in
+private theorem run_verifyWithTensorMulti_congr {Mq Mq' : Type} {Cq Cq' : ℕ → Type}
+    (P : Compiled.MultiParams K) (W M : ℕ)
+    (coord : ∀ j, Fin (P.numClaims j) → Fin M × Fin W)
+    {f : ∀ x : FSQuery Mq Cq (HashQuery K D), MerkleAnswer Mq Cq K D x}
+    {f' : ∀ x : FSQuery Mq' Cq' (HashQuery K D), MerkleAnswer Mq' Cq' K D x}
+    (h : hasherOf f = hasherOf f')
+    (pf : Compiled.MultiProof K D P.batches P.queries) (msg : ℕ → Compiled.Msg K D P.batches)
+    (r : TensorChal K W M) (β : ℕ → K) (index : Fin P.queries → ℕ) :
+    (P.verifyWithTensor (M' := Mq) (C := Cq) W M coord pf msg r β index).run f =
+      (P.verifyWithTensor (M' := Mq') (C := Cq') W M coord pf msg r β index).run f' := by
+  rw [P.run_verifyWithTensor, P.run_verifyWithTensor, h]
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **Oracle-agnostic deterministic multi-arity shard soundness from a doomed logical `(msgs, chals)`
+list:** shared verbatim by both full-transcript `GoodLogTensorMulti` and incremental-sponge
+`GoodLogSponge` (`c = 3 / 2`), parameterized over any hash log family `MerkleAnswer Mq Cq K D`. -/
+theorem shard_goodTensorMulti_of_doomedL (M : StarkModel F EF K) (sys : System F D)
+    (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (θ : ℝ) (B : Bounds)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ : 1 + (1 / 2 : ℝ) ^ sys.fri.logBlowup < 2 * θ)
+    {Mq : Type} {Cq : ℕ → Type} [DecidableEq (FSQuery Mq Cq (HashQuery K D))]
+    {l_h l_h' l_h₁ : Log (MerkleAnswer Mq Cq K D)}
+    (hl₁ : l_h₁ <+: l_h) (hcol : ¬ LogCollision hashObs l_h)
+    {fFS : ∀ x, STAns F EF D K fslots slots width x}
+    {f_h : ∀ x : FSQuery Mq Cq (HashQuery K D), MerkleAnswer Mq Cq K D x}
+    (hf_h : ∀ x y, l_h₁.dlookup x = some y → f_h x = y)
+    (hhash_eq : hasherOf f_h = hasherOf fFS)
+    (proof : Proof F EF D (Array (List D)) (Array (List D))) (m0 mid : RawMsg F EF D)
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {pre : BatchPreamble F D} (hdec : V.dec0 m0 = some pre) (hpre : PreOk sys B pre)
+    {ms : ℕ → RawMsg F EF D} {claims : Array (Array F)}
+    (hhdr : pre.headers[V.shard (ms 2)]? =
+      some ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩)
+    {shape : ClaimShape} (hsh : shape = starkShape sys M.extData.d proof.active proof.logDegrees)
+    (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))
+    {R : ℕ} (hR : R = (scheduleOfShape sys.fri shape).length)
+    {msgs : List (IMsg F EF D K)} {chals : List (UTensorAns K fslots slots width)}
+    (hlen : msgs.length = 4 + (R + 2))
+    (hraw : ∀ j < msgs.length, rawAt msgs j = ms j)
+    (hans : ∀ j < msgs.length, tAnsAt chals j = answer fFS ms j)
+    (hdl : sdoomedTensorMultiL M sys hcap V θ B msgs chals)
+    (hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
+      comAt msgs 0 root = committedRow l_h root)
+    (hc2 : comAt msgs 2 proof.stage2Commit = committedRow l_h proof.stage2Commit)
+    (hc3 : comAt msgs 3 proof.quotientCommit = committedRow l_h proof.quotientCommit)
+    (hcK : ∀ k < R,
+      comAt msgs (4 + (k + 1)) (proof.openingProof.commitPhaseCommits.getD k default) =
+        committedRow l_h₁ (proof.openingProof.commitPhaseCommits.getD k default))
+    (hshape : Stark.shapeOk sys proof = true) (β γ acc : EF) (s : UStateTensor F EF D) {ζ : EF}
+    (hβ : β = Function.surjInv M.surj (answer fFS ms 0).field)
+    (hγ : γ = Function.surjInv M.surj (answer fFS ms 1).field)
+    (hζ : ζ = Function.surjInv M.surj (answer fFS ms 3).field) (h0 : ms 0 = m0)
+    (h2 : ms 2 = .ext γ :: (mid ++ secondMessage proof))
+    (h3 : ms 3 = [.digest proof.quotientCommit])
+    (h4 : ms 4 = (claimValues (openingClaims sys proof ζ)).toList.map .ext)
+    (h5 : ∀ j, ms (5 + j) =
+      messagesMulti sys.fri (scheduleOfShape sys.fri shape) #[] #[] #[] proof.openingProof (j + 1))
+    (hs : UAtTensor ms s 2 (.ext γ :: mid) false 0 0) (hacc : acc = (claimsAccumulator β γ claims).2)
+    (hcheck : checkAfterChallengesTensorMultiArity
+      (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+      (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS))) (uChallengerTensor fFS M.toFieldModel)
+      sys proof s β γ acc = true)
+    {b : Bool}
+    {rT : TensorChal K (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)}
+    {bF : ℕ → K} {idx : Fin sys.fri.numQueries → ℕ}
+    (hrT : rT = tensorChalOfAns (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+      (answer fFS ms 4))
+    (hbF : ∀ i, bF i = if i < R then (answer fFS ms (5 + i)).field else 0)
+    (hidx : ∀ k, idx k = (answer fFS ms (5 + R)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) (logMaxHeight sys.fri.logBlowup shape))
+    (hrun : Outcome ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+        (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).verifyWithTensor (M' := Mq) (C := Cq)
+      (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+      (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape))
+      (modelProofMulti M.toFieldModel sys.fri shape proof.openingProof)
+      (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+        (messagesMulti sys.fri (scheduleOfShape sys.fri shape)
+          ((openingClaims sys proof ζ).map (·.commitment)) (claimPoints (openingClaims sys proof ζ))
+          (claimValues (openingClaims sys proof ζ)) proof.openingProof j)) rT bF idx) l_h' b l_h₁) :
+    ¬ ConstraintFail M sys θ (M.baseRows (committedRow l_h)) proof.active proof.logDegrees
+        proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel β)
+        (M.ext.toModel γ) (M.ext.toModel acc)
+        (proof.intermediateAccumulators.map M.ext.toModel) ∧
+      (¬ Balanced (allItems M sys θ (M.baseRows (comAt msgs 0)) pre) →
+        ((balPoly (allItems M sys θ (M.baseRows (comAt msgs 0)) pre)).eval
+          (C (M.ext.toModel β))).eval (M.ext.toModel γ) ≠ 0) := by
+  have hfield : ∀ j < msgs.length, tFieldAt chals j = (answer fFS ms j).field := fun j hj =>
+    congrArg UTensorAns.field (hans j hj)
+  have hβ' : β = rep M (tFieldAt chals 0) := by rw [hβ, hfield 0 (by omega)]; rfl
+  have hγ' : γ = rep M (tFieldAt chals 1) := by rw [hγ, hfield 1 (by omega)]; rfl
+  have hζ' : ζ = rep M (tFieldAt chals 3) := by rw [hζ, hfield 3 (by omega)]; rfl
+  have hα : rep M (tFieldAt chals 2) = Function.surjInv M.surj (answer fFS ms 2).field := by
+    rw [hfield 2 (by omega)]; rfl
+  subst hsh hR hrT hβ' hγ' hζ' hacc
+  obtain rfl : bF = _ := funext hbF
+  obtain rfl : idx = _ := funext hidx
+  obtain ⟨_, hfinal, hz, hc, hrunf, hpowC, hpowQ⟩ := run_of_checkTensorMulti M sys hcap fFS proof
+    hshape (fun ζ => by rw [claimShape_openingClaims sys proof hshape ζ, M.degree_eq]) _ _ _ hα hζ
+    hs h2 h3 h4 h5 hcheck
+  have hrunf_eq : _ = true :=
+    (run_verifyWithTensorMulti_congr _ _ _ _ hhash_eq _ _ _ _ _).trans hrunf
+  obtain rfl : b = true := (hrun.run_eq hf_h).symm.trans hrunf_eq
+  have hheight := logMaxHeight_starkShape_le hheightOk hshape M.extData.d
+  have hmargin : ∀ m ∈ (starkShape sys M.extData.d proof.active proof.logDegrees).flatten,
+      StrictMargin (M.coset (m.logDegree + sys.fri.logBlowup)) (2 ^ m.logDegree) θ :=
+    fun m hm => M.strictMargin_coset ((CertiFri.Exec.le_logMaxHeight hm).trans htwo) hθ
+  have hactive : proof.active.size = sys.circuits.size := by
+    have h := hshape
+    simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+      decide_eq_true_eq] at h
+    exact h.1.1.1.1.1.1.1.1.1.1.2
+  have hsv : Supported M sys θ (tViewOf M msgs chals
+      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) :=
+    ⟨htwo, hfinal, hmargin, hactive, hheight⟩
+  have hlen' : msgs.length = 4 + ((hsv.paramsMulti hcap).rounds + 2) := hlen
+  have hv2 : proof.stage2Commit = (digestsIn (rawAt msgs 2)).getD 0 default := by
+    rw [hraw 2 (by omega), h2, digestsIn_secondTM _ hmid proof]; rfl
+  have hv3 : proof.quotientCommit = (digestsIn (rawAt msgs 3)).getD 0 default := by
+    rw [hraw 3 (by omega), h3]; rfl
+  have hva : proof.intermediateAccumulators = ((extsOf (rawAt msgs 2)).drop 1).toArray := by
+    rw [hraw 2 (by omega), h2, extsOf_secondTM _ hmid proof]; rfl
+  have hvals : valuesOf msgs =
+      claimValues (openingClaims sys proof (rep M (tFieldAt chals 3))) := by
+    rw [valuesOf, hraw 4 (by omega), h4, extsOf_map_extTM]
+  have hc2' : comAt msgs 2 ((digestsIn (rawAt msgs 2)).getD 0 default) =
+      committedRow l_h ((digestsIn (rawAt msgs 2)).getD 0 default) := by
+    rw [← hv2]; exact hc2
+  have hc3' : comAt msgs 3 ((digestsIn (rawAt msgs 3)).getD 0 default) =
+      committedRow l_h ((digestsIn (rawAt msgs 3)).getD 0 default) := by
+    rw [← hv3]; exact hc3
+  have hcomOf : ∀ root, (root = proof.stage1Commit ∨ root = _ ∨ root = _ ∨
+      sys.preprocessedCommit = some root) → comOf sys (tViewOf M msgs chals
+        ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) msgs root =
+        committedRow l_h root := fun root h => comOf_eqTM hc0 hc2' hc3' h
+  obtain ⟨pm, hpm⟩ : ∃ pm : ℕ → RawMsg F EF D, pm = messagesMulti sys.fri
+      (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+      ((openingClaims sys proof (rep M (tFieldAt chals 3))).map (·.commitment))
+      (claimPoints (openingClaims sys proof (rep M (tFieldAt chals 3))))
+      (claimValues (openingClaims sys proof (rep M (tFieldAt chals 3)))) proof.openingProof :=
+    ⟨_, rfl⟩
+  rw [← hpm] at hrun
+  have hpm0 : pm 0 = firstMessage (ShardView.commitments sys (tViewOf M msgs chals
+      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩))
+      (shapePoints (F := F) (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (rep M (tFieldAt chals 3))) (valuesOf msgs) := by
+    rw [hpm]
+    refine (ite_eq_left rfl).trans ?_
+    rw [commitments_openingClaimsTM, claimPoints_openingClaims sys proof hshape, ← M.degree_eq,
+      ← hvals, hv2, hv3]
+    rfl
+  have hpmraw : ∀ k ≤ (hsv.paramsMulti hcap).rounds, rawAt msgs (4 + (k + 1)) = pm (k + 1) :=
+    fun k hk => by
+      rw [hraw _ (by omega), show 4 + (k + 1) = 5 + k by omega, h5 k, hpm]
+      exact messagesMulti_succ_congr _ _ _ _ _ _ _ _ _ _
+  have hpmmin : ∀ j, pm (min j ((hsv.paramsMulti hcap).rounds + 1)) = pm j := fun j => by
+    rw [hpm]; exact messagesMulti_min _ _ _ _ _ _ j
+  have hacc := accepts_pcsTTensorMulti hsv hcap pm (answer fFS ms) (fun j hj => hans j (by omega))
+    hpmmin hpm0 hpmraw hrun (fun h => hcol (h.of_prefix hl₁))
+    (fun b k mi d hd => by
+      have hopen := ((hsv.paramsMulti hcap).outcome_verifyWithTensor hrun).1 b k
+      rw [hpm0] at hopen ⊢
+      have h := baseRows_of_opensTM M hl₁ hcol
+        (hcomOf _ (mem_commitmentsTM (inputRoots_mem_commitmentsTM M _ _ _ _ b))) hopen hd
+      have hle := Merkle.le_maxLogHeight
+        (List.mem_of_getElem? (by rw [Array.getElem?_toList]; exact hd))
+      have hH := (hsv.paramsMulti hcap).height_le b
+      rw [← Nat.shiftRight_add, show (hsv.paramsMulti hcap).n -
+          Merkle.maxLogHeight ((hsv.paramsMulti hcap).dims b).toList +
+        (Merkle.maxLogHeight ((hsv.paramsMulti hcap).dims b).toList - d.logHeight) =
+          (hsv.paramsMulti hcap).n - d.logHeight by omega] at h
+      exact h)
+    (fun k hk => by
+      have hk' : k < (scheduleOfShape sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)).length := hk
+      have hroot : (viewMulti M.toFieldModel sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+          (pm (k + 1))).commitRoot =
+          proof.openingProof.commitPhaseCommits.getD k default := by
+        rw [hpm, messagesMulti_succ_of_lt _ _ _ _ _ _ hk']
+        rfl
+      show comAt msgs (4 + (k + 1)) (viewMulti M.toFieldModel sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+          (pm (k + 1))).commitRoot =
+        committedRow l_h₁ (viewMulti M.toFieldModel sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+          (pm (k + 1))).commitRoot
+      rw [hroot]
+      exact hcK k hk')
+  have hpow : PowPasses (pcsTTensorMulti msgs chals hsv hcap
+      ((hsv.paramsMulti hcap).rounds + 2)) := by
+    refine (powPasses_pcsTTensorMulti hsv hcap _).mpr fun i hi => ?_
+    rw [hans (4 + i) (by omega)]
+    rcases i with _ | i
+    · exact tBits_eq_zeroM _ _ (powBitsMulti_zero sys.fri _)
+    · rcases Nat.lt_or_ge i (hsv.paramsMulti hcap).rounds with hlt | hge
+      · refine (congrArg (UTensorAns.bits _ 0) (powBitsMulti_succ_of_lt sys.fri _ hlt)).trans ?_
+        by_cases hb : sys.fri.commitPowBits = 0
+        · exact tBits_eq_zeroM _ _ hb
+        · have h := hpowC hb i hlt
+          rwa [show 5 + i = 4 + (i + 1) by omega] at h
+      · obtain rfl : i = (hsv.paramsMulti hcap).rounds := by omega
+        refine (congrArg (UTensorAns.bits _ 0) (powBitsMulti_last sys.fri _)).trans ?_
+        by_cases hb : sys.fri.queryPowBits = 0
+        · exact tBits_eq_zeroM _ _ hb
+        · have h : (answer fFS ms (5 + (hsv.paramsMulti hcap).rounds)).bits 0
+              sys.fri.queryPowBits = 0 := hpowQ hb
+          rwa [show 5 + (hsv.paramsMulti hcap).rounds =
+            4 + ((hsv.paramsMulti hcap).rounds + 1) by omega] at h
+  have hdec' : V.dec0 (rawAt msgs 0) = some pre := by rw [hraw 0 (by omega), h0]; exact hdec
+  have e0 : M.ext.toModel (rep M (tFieldAt chals 0)) = tFieldAt chals 0 :=
+    Function.surjInv_eq M.surj _
+  have e1 : M.ext.toModel (rep M (tFieldAt chals 1)) = tFieldAt chals 1 :=
+    Function.surjInv_eq M.surj _
+  have hgl := good_of_sdoomedTensorMultiL hfixed hdl hdec' hpre
+    (by rw [hraw 2 (by omega)]; exact hhdr) hsv hlen'
+    (by
+      rw [hvals]
+      exact check_of_proofTM M sys _ proof rfl rfl hv2 hv3 hva rfl hshape hc hz)
+    hpow hacc
+  refine ⟨fun hfail => hgl ?_, fun hbal => ?_⟩
+  · rw [e0, e1, hv2, hv3, hva] at hfail
+    exact (constraintFail_congrSGM
+      (baseRows_congrSGM M (hcomOf _ (.inl rfl)).symm)
+      (baseRows_congrSGM M (hcomOf _ (.inr (.inl rfl))).symm)
+      fun root hroot => baseRows_congrSGM M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
+  · rw [e0, e1]
+    exact balance_of_sdoomedTensorMultiL hdl hdec' hpre (by omega) hbal
+
 private theorem shard_goodTensorMulti_aux (M : StarkModel F EF K) (sys : System F D)
     (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (θ : ℝ) (B : Bounds) (r : ℕ)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
@@ -1240,149 +1475,42 @@ private theorem shard_goodTensorMulti_aux (M : StarkModel F EF K) (sys : System 
         rw [mapIdx_mkTTM]
         exact tAnsAt_chalsOf_mkTTM _ _ (hlen ▸ hj),
       fun j hj => mentions_of_supports_mkTTM hsup j (hlen ▸ hj), hd⟩
-  clear hd hsup
-  have hfield : ∀ j < msgs.length, tFieldAt chals j = (answer f ms j).field := fun j hj =>
-    congrArg UTensorAns.field (hans j hj)
-  have hβ' : β = rep M (tFieldAt chals 0) := by rw [hβ, hfield 0 (by omega)]; rfl
-  have hγ' : γ = rep M (tFieldAt chals 1) := by rw [hγ, hfield 1 (by omega)]; rfl
-  have hζ' : ζ = rep M (tFieldAt chals 3) := by rw [hζ, hfield 3 (by omega)]; rfl
-  have hα : rep M (tFieldAt chals 2) = Function.surjInv M.surj (answer f ms 2).field := by
-    rw [hfield 2 (by omega)]; rfl
-  subst hsh hR hrT hβ' hγ' hζ' hacc
-  obtain rfl : bF = _ := funext hbF
-  obtain rfl : idx = _ := funext hidx
-  obtain ⟨_, hfinal, hz, hc, hrunf, hpowC, hpowQ⟩ := run_of_checkTensorMulti M sys hcap f proof
-    hshape (fun ζ => by rw [claimShape_openingClaims sys proof hshape ζ, M.degree_eq]) _ _ _ hα hζ
-    hs h2 h3 h4 h5 hcheck
-  obtain rfl : b = true := (hrun.run_eq hf).symm.trans hrunf
-  have hheight := logMaxHeight_starkShape_le hheightOk hshape M.extData.d
-  have hmargin : ∀ m ∈ (starkShape sys M.extData.d proof.active proof.logDegrees).flatten,
-      StrictMargin (M.coset (m.logDegree + sys.fri.logBlowup)) (2 ^ m.logDegree) θ :=
-    fun m hm => M.strictMargin_coset ((CertiFri.Exec.le_logMaxHeight hm).trans htwo) hθ
-  have hactive : proof.active.size = sys.circuits.size := by
-    have h := hshape
-    simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-      decide_eq_true_eq] at h
-    exact h.1.1.1.1.1.1.1.1.1.1.2
-  have hsv : Supported M sys θ (tViewOf M msgs chals
-      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) :=
-    ⟨htwo, hfinal, hmargin, hactive, hheight⟩
-  have hlen' : msgs.length = 4 + ((hsv.paramsMulti hcap).rounds + 2) := hlen
-  have hv2 : proof.stage2Commit = (digestsIn (rawAt msgs 2)).getD 0 default := by
-    rw [hraw 2 (by omega), h2, digestsIn_secondTM _ hmid proof]; rfl
-  have hv3 : proof.quotientCommit = (digestsIn (rawAt msgs 3)).getD 0 default := by
-    rw [hraw 3 (by omega), h3]; rfl
-  have hva : proof.intermediateAccumulators = ((extsOf (rawAt msgs 2)).drop 1).toArray := by
-    rw [hraw 2 (by omega), h2, extsOf_secondTM _ hmid proof]; rfl
-  have hvals : valuesOf msgs =
-      claimValues (openingClaims sys proof (rep M (tFieldAt chals 3))) := by
-    rw [valuesOf, hraw 4 (by omega), h4, extsOf_map_extTM]
   have hcol : ¬ LogCollision hashObs l := not_logCollision_of_not_hasBad_hit hgood.2
-  have hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
-      comAt msgs 0 root = committedRow l root := by
-    intro root hroot
-    rw [hcom 0 (by omega), h0]
-    exact readMsg_snd_of_memTM B _ (hroot.elim (fun h => h ▸ hdig) (hdigFixed root))
-  have hc2 : comAt msgs 2 ((digestsIn (rawAt msgs 2)).getD 0 default) =
-      committedRow l ((digestsIn (rawAt msgs 2)).getD 0 default) := by
-    rw [hcom 2 (by omega), hraw 2 (by omega)]
-    exact readMsg_snd_of_memTM B _ (getD_zero_mem_digestsOfTM B
-      (by rw [h2, digestsIn_secondTM _ hmid proof]; exact List.cons_ne_nil _ _))
-  have hc3 : comAt msgs 3 ((digestsIn (rawAt msgs 3)).getD 0 default) =
-      committedRow l ((digestsIn (rawAt msgs 3)).getD 0 default) := by
-    rw [hcom 3 (by omega), hraw 3 (by omega)]
-    exact readMsg_snd_of_memTM B _ (getD_zero_mem_digestsOfTM B
-      (by rw [h3]; exact List.cons_ne_nil proof.quotientCommit []))
-  have hcomOf : ∀ root, (root = proof.stage1Commit ∨ root = _ ∨ root = _ ∨
-      sys.preprocessedCommit = some root) → comOf sys (tViewOf M msgs chals
-        ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) msgs root =
-        committedRow l root := fun root h => comOf_eqTM hc0 hc2 hc3 h
-  obtain ⟨pm, hpm⟩ : ∃ pm : ℕ → RawMsg F EF D, pm = messagesMulti sys.fri
-      (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
-      ((openingClaims sys proof (rep M (tFieldAt chals 3))).map (·.commitment))
-      (claimPoints (openingClaims sys proof (rep M (tFieldAt chals 3))))
-      (claimValues (openingClaims sys proof (rep M (tFieldAt chals 3)))) proof.openingProof :=
-    ⟨_, rfl⟩
-  rw [← hpm] at hrun
-  have hpm0 : pm 0 = firstMessage (ShardView.commitments sys (tViewOf M msgs chals
-      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩))
-      (shapePoints (F := F) (starkShape sys M.extData.d proof.active proof.logDegrees)
-        (rep M (tFieldAt chals 3))) (valuesOf msgs) := by
-    rw [hpm]
-    refine (ite_eq_left rfl).trans ?_
-    rw [commitments_openingClaimsTM, claimPoints_openingClaims sys proof hshape, ← M.degree_eq,
-      ← hvals, hv2, hv3]
-    rfl
-  have hpmraw : ∀ k ≤ (hsv.paramsMulti hcap).rounds, rawAt msgs (4 + (k + 1)) = pm (k + 1) :=
-    fun k hk => by
-      rw [hraw _ (by omega), show 4 + (k + 1) = 5 + k by omega, h5 k, hpm]
-      exact messagesMulti_succ_congr _ _ _ _ _ _ _ _ _ _
-  have hpmmin : ∀ j, pm (min j ((hsv.paramsMulti hcap).rounds + 1)) = pm j := fun j => by
-    rw [hpm]; exact messagesMulti_min _ _ _ _ _ _ j
-  have hacc := accepts_pcsTTensorMulti hsv hcap pm (answer f ms) (fun j hj => hans j (by omega))
-    hpmmin hpm0 hpmraw hrun (fun h => hcol (h.of_prefix hl₁))
-    (fun b k mi d hd => by
-      have hopen := ((hsv.paramsMulti hcap).outcome_verifyWithTensor hrun).1 b k
-      rw [hpm0] at hopen ⊢
-      have h := baseRows_of_opensTM M hl₁ hcol
-        (hcomOf _ (mem_commitmentsTM (inputRoots_mem_commitmentsTM M _ _ _ _ b))) hopen hd
-      have hle := Merkle.le_maxLogHeight
-        (List.mem_of_getElem? (by rw [Array.getElem?_toList]; exact hd))
-      have hH := (hsv.paramsMulti hcap).height_le b
-      rw [← Nat.shiftRight_add, show (hsv.paramsMulti hcap).n -
-          Merkle.maxLogHeight ((hsv.paramsMulti hcap).dims b).toList +
-        (Merkle.maxLogHeight ((hsv.paramsMulti hcap).dims b).toList - d.logHeight) =
-          (hsv.paramsMulti hcap).n - d.logHeight by omega] at h
-      exact h)
+  have hres := shard_goodTensorMulti_of_doomedL M sys hcap V θ B hfixed hheightOk hθ hl₁ hcol hf rfl
+    proof m0 mid hmid hdec hpre hhdr hsh htwo hR hlen hraw hans hdl
+    (fun root hroot => by
+      rw [hcom 0 (by omega), h0]
+      exact readMsg_snd_of_memTM B _ (hroot.elim (fun h => h ▸ hdig) (hdigFixed root)))
+    (by
+      rw [hcom 2 (by omega)]
+      have hmem : proof.stage2Commit ∈ digestsOf B (ms 2) := by
+        have h := getD_zero_mem_digestsOfTM B (m := ms 2)
+          (by rw [h2, digestsIn_secondTM _ hmid proof]; exact List.cons_ne_nil _ _)
+        simpa [h2, digestsIn_secondTM _ hmid proof] using h
+      exact readMsg_snd_of_memTM B _ hmem)
+    (by
+      rw [hcom 3 (by omega)]
+      have hmem : proof.quotientCommit ∈ digestsOf B (ms 3) := by
+        have h := getD_zero_mem_digestsOfTM B (m := ms 3)
+          (by rw [h3]; exact List.cons_ne_nil proof.quotientCommit [])
+        simpa [h3, digestsIn] using h
+      exact readMsg_snd_of_memTM B _ hmem)
     (fun k hk => by
       have hj : 4 + (k + 1) < msgs.length := by omega
-      have hms : ms (4 + (k + 1)) = pm (k + 1) := (hraw _ hj).symm.trans (hpmraw k hk.le)
-      have hmem := getD_zero_mem_digestsOfTM B (m := pm (k + 1))
-        (by rw [hpm]; exact digestsIn_messagesMulti_ne_nil _ _ _ _ _ _ hk)
-      rw [hcom _ hj, hms]
+      have hms : ms (4 + (k + 1)) =
+          messagesMulti sys.fri (scheduleOfShape sys.fri shape) #[] #[] #[] proof.openingProof (k + 1) := by
+        rw [show 4 + (k + 1) = 5 + k by omega, h5 k]
+      have hlt : k < (scheduleOfShape sys.fri shape).length := hR ▸ hk
+      have hmem : proof.openingProof.commitPhaseCommits.getD k default ∈
+          digestsOf B (ms (4 + (k + 1))) := by
+        have h := getD_zero_mem_digestsOfTM B (m := ms (4 + (k + 1)))
+          (by rw [hms]; exact digestsIn_messagesMulti_ne_nil _ _ _ _ _ _ hlt)
+        simpa [hms, messagesMulti_succ_of_lt _ _ _ _ _ _ hlt, digestsIn] using h
+      rw [hcom _ hj]
       refine (readMsg_snd_of_memTM B _ hmem).trans ?_
-      exact committedRow_of_mentionsTM B r hl₁ hgood.2 (hms ▸ hment _ hj) (by omega) hmem)
-  have hpow : PowPasses (pcsTTensorMulti msgs chals hsv hcap
-      ((hsv.paramsMulti hcap).rounds + 2)) := by
-    refine (powPasses_pcsTTensorMulti hsv hcap _).mpr fun i hi => ?_
-    rw [hans (4 + i) (by omega)]
-    rcases i with _ | i
-    · exact tBits_eq_zeroM _ _ (powBitsMulti_zero sys.fri _)
-    · rcases Nat.lt_or_ge i (hsv.paramsMulti hcap).rounds with hlt | hge
-      · refine (congrArg (UTensorAns.bits _ 0) (powBitsMulti_succ_of_lt sys.fri _ hlt)).trans ?_
-        by_cases hb : sys.fri.commitPowBits = 0
-        · exact tBits_eq_zeroM _ _ hb
-        · have h := hpowC hb i hlt
-          rwa [show 5 + i = 4 + (i + 1) by omega] at h
-      · obtain rfl : i = (hsv.paramsMulti hcap).rounds := by omega
-        refine (congrArg (UTensorAns.bits _ 0) (powBitsMulti_last sys.fri _)).trans ?_
-        by_cases hb : sys.fri.queryPowBits = 0
-        · exact tBits_eq_zeroM _ _ hb
-        · have h : (answer f ms (5 + (hsv.paramsMulti hcap).rounds)).bits 0
-              sys.fri.queryPowBits = 0 := hpowQ hb
-          rwa [show 5 + (hsv.paramsMulti hcap).rounds =
-            4 + ((hsv.paramsMulti hcap).rounds + 1) by omega] at h
-  have hdec' : V.dec0 (rawAt msgs 0) = some pre := by rw [hraw 0 (by omega), h0]; exact hdec
-  have e0 : M.ext.toModel (rep M (tFieldAt chals 0)) = tFieldAt chals 0 :=
-    Function.surjInv_eq M.surj _
-  have e1 : M.ext.toModel (rep M (tFieldAt chals 1)) = tFieldAt chals 1 :=
-    Function.surjInv_eq M.surj _
-  have hgl := good_of_sdoomedTensorMultiL hfixed hdl hdec' hpre
-    (by rw [hraw 2 (by omega)]; exact hhdr) hsv hlen'
-    (by
-      rw [hvals]
-      exact check_of_proofTM M sys _ proof rfl rfl hv2 hv3 hva rfl hshape hc hz)
-    hpow hacc
-  refine ⟨fun hfail => hgl ?_, fun hbal => ?_⟩
-  · rw [e0, e1, hv2, hv3, hva] at hfail
-    exact (constraintFail_congrSGM
-      (baseRows_congrSGM M (hcomOf _ (.inl rfl)).symm)
-      (baseRows_congrSGM M (hcomOf _ (.inr (.inl rfl))).symm)
-      fun root hroot => baseRows_congrSGM M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
-  · rw [e0, e1]
-    have h := balance_of_sdoomedTensorMultiL hdl hdec' hpre (by omega)
-      (by rw [hcom 0 (by omega), h0]; exact hbal)
-    rwa [hcom 0 (by omega), h0] at h
+      exact committedRow_of_mentionsTM B r hl₁ hgood.2 (hment _ hj) (by omega) hmem)
+    hshape β γ acc s hβ hγ hζ h0 h2 h3 h4 h5 hs hacc hcheck hrT hbF hidx hrun
+  rwa [hcom 0 (by omega), h0] at hres
 
 /-- **Deterministic multi-arity shard soundness from separated `deriveA` and `verifyWithTensor`
 outcomes.** Shared directly by both unpruned `merkleMmcs` and pruned `prunedMmcs`! -/
@@ -1591,6 +1719,348 @@ theorem shard_goodTensorMulti (M : StarkModel F EF K) (sys : System F D)
   exact shard_goodTensorMulti_of_derive_verify M sys hcap V θ B r hfixed hheightOk hθ hgood hf
     proof m0 mid hmid htwo hder (List.prefix_refl l') hver hl₁ hdec hpre hhdr hactive hstage1 hlogs
     hdig hdigFixed hr hshape β γ acc s hβ hγ hs hacc hcheck
+
+
+omit [Field K] [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- **The runtime tensor cap of an accepting multi-arity check**:
+`checkAfterChallengesTensorMultiArity` enforces `tensorCapOk`, hence `kCol + kOpen ≤ 32`. -/
+theorem tensorCap_of_checkTensorMulti {σ : Type} (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
+    (chal : Challenger σ F EF D) (sys : System F D)
+    (proof : Proof F EF D inputMmcs.MultiProof friMmcs.MultiProof) (s : σ) (β γ acc : EF)
+    {shape : ClaimShape} (hsh : ∀ ζ, claimShape (openingClaims sys proof ζ) = shape)
+    (hcheck : checkAfterChallengesTensorMultiArity inputMmcs friMmcs chal sys proof s β γ acc =
+      true) :
+    tensorNumChallenges (maxWidth shape) +
+        tensorNumChallenges (maxOpeningsPerHeight sys.fri.logBlowup shape) ≤
+      defaultTensorChallengeCap := by
+  simp only [checkAfterChallengesTensorMultiArity, Bool.and_eq_true] at hcheck
+  have h := hcheck.1.1.2
+  rw [hsh] at h
+  simp only [tensorCapOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.2
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **PCS-transcript extraction for an accepted multi-arity tensor STARK check.** -/
+theorem shard_pcsTTensorMulti_of_check (M : StarkModel F EF K) (sys : System F D)
+    (hcap : 0 < sys.fri.maxLogArity)
+    (hheightOk : sys.HeightOk) (hlb : 1 ≤ sys.fri.logBlowup)
+    {Mq : Type} {Cq : ℕ → Type} [DecidableEq (FSQuery Mq Cq (HashQuery K D))]
+    {l_h l_h' l_h₁ : Log (MerkleAnswer Mq Cq K D)}
+    (hl₁ : l_h₁ <+: l_h) (hcol : ¬ LogCollision hashObs l_h)
+    {fFS : ∀ x, STAns F EF D K fslots slots width x}
+    {f_h : ∀ x : FSQuery Mq Cq (HashQuery K D), MerkleAnswer Mq Cq K D x}
+    (hf_h : ∀ x y, l_h₁.dlookup x = some y → f_h x = y)
+    (hhash_eq : hasherOf f_h = hasherOf fFS)
+    (proof : Proof F EF D (Array (List D)) (Array (List D))) (mid : RawMsg F EF D)
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {ms : ℕ → RawMsg F EF D} {claims : Array (Array F)}
+    {shape : ClaimShape} (hsh : shape = starkShape sys M.extData.d proof.active proof.logDegrees)
+    (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))
+    {R : ℕ} (hR : R = (scheduleOfShape sys.fri shape).length)
+    {msgs : List (IMsg F EF D K)} {chals : List (UTensorAns K fslots slots width)}
+    (hlen : msgs.length = 4 + (R + 2))
+    (hraw : ∀ j < msgs.length, rawAt msgs j = ms j)
+    (hans : ∀ j < msgs.length, tAnsAt chals j = answer fFS ms j)
+    (hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
+      comAt msgs 0 root = committedRow l_h root)
+    (hc2 : comAt msgs 2 proof.stage2Commit = committedRow l_h proof.stage2Commit)
+    (hc3 : comAt msgs 3 proof.quotientCommit = committedRow l_h proof.quotientCommit)
+    (hcK : ∀ k < R,
+      comAt msgs (4 + (k + 1)) (proof.openingProof.commitPhaseCommits.getD k default) =
+        committedRow l_h₁ (proof.openingProof.commitPhaseCommits.getD k default))
+    (hshape : Stark.shapeOk sys proof = true) (β γ acc : EF) (s : UStateTensor F EF D) {ζ : EF}
+    (hβ : β = Function.surjInv M.surj (answer fFS ms 0).field)
+    (hγ : γ = Function.surjInv M.surj (answer fFS ms 1).field)
+    (hζ : ζ = Function.surjInv M.surj (answer fFS ms 3).field)
+    (h2 : ms 2 = .ext γ :: (mid ++ secondMessage proof))
+    (h3 : ms 3 = [.digest proof.quotientCommit])
+    (h4 : ms 4 = (claimValues (openingClaims sys proof ζ)).toList.map .ext)
+    (h5 : ∀ j, ms (5 + j) =
+      messagesMulti sys.fri (scheduleOfShape sys.fri shape) #[] #[] #[] proof.openingProof (j + 1))
+    (hs : UAtTensor ms s 2 (.ext γ :: mid) false 0 0) (hacc : acc = (claimsAccumulator β γ claims).2)
+    (hcheck : checkAfterChallengesTensorMultiArity
+      (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+      (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS))) (uChallengerTensor fFS M.toFieldModel)
+      sys proof s β γ acc = true)
+    {b : Bool}
+    {rT : TensorChal K (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)}
+    {bF : ℕ → K} {idx : Fin sys.fri.numQueries → ℕ}
+    (hrT : rT = tensorChalOfAns (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+      (answer fFS ms 4))
+    (hbF : ∀ i, bF i = if i < R then (answer fFS ms (5 + i)).field else 0)
+    (hidx : ∀ k, idx k = (answer fFS ms (5 + R)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) (logMaxHeight sys.fri.logBlowup shape))
+    (hrun : Outcome ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+        (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).verifyWithTensor (M' := Mq) (C := Cq)
+      (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+      (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape))
+      (modelProofMulti M.toFieldModel sys.fri shape proof.openingProof)
+      (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+        (messagesMulti sys.fri (scheduleOfShape sys.fri shape)
+          ((openingClaims sys proof ζ).map (·.commitment)) (claimPoints (openingClaims sys proof ζ))
+          (claimValues (openingClaims sys proof ζ)) proof.openingProof j)) rT bF idx) l_h' b l_h₁) :
+    ∃ hsj : SupportedJ M sys (tViewOf M msgs chals
+        ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩),
+      proof.stage2Commit = (digestsIn (rawAt msgs 2)).getD 0 default ∧
+      proof.quotientCommit = (digestsIn (rawAt msgs 3)).getD 0 default ∧
+      proof.intermediateAccumulators = ((extsOf (rawAt msgs 2)).drop 1).toArray ∧
+      (∀ root, (root = proof.stage1Commit ∨
+          root = (digestsIn (rawAt msgs 2)).getD 0 default ∨
+          root = (digestsIn (rawAt msgs 3)).getD 0 default ∨
+          sys.preprocessedCommit = some root) →
+        comOf sys (tViewOf M msgs chals
+          ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) msgs root =
+          committedRow l_h root) ∧
+      (tViewOf M msgs chals ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩).Check
+        M sys (valuesOf msgs) ∧
+      PowPasses (pcsTTensorMulti msgs chals hsj.sup hcap ((hsj.sup.paramsMulti hcap).rounds + 2)) ∧
+      AcceptsTensorMulti (hsj.sup.paramsMulti hcap).ldt (hsj.sup.paramsMulti hcap).shift
+        (starkTensorCoordMulti M sys hsj.sup hcap)
+        (ungrind (pcsTTensorMulti msgs chals hsj.sup hcap
+          ((hsj.sup.paramsMulti hcap).rounds + 2))) := by
+  have hfield : ∀ j < msgs.length, tFieldAt chals j = (answer fFS ms j).field := fun j hj =>
+    congrArg UTensorAns.field (hans j hj)
+  have hβ' : β = rep M (tFieldAt chals 0) := by rw [hβ, hfield 0 (by omega)]; rfl
+  have hγ' : γ = rep M (tFieldAt chals 1) := by rw [hγ, hfield 1 (by omega)]; rfl
+  have hζ' : ζ = rep M (tFieldAt chals 3) := by rw [hζ, hfield 3 (by omega)]; rfl
+  have hα : rep M (tFieldAt chals 2) = Function.surjInv M.surj (answer fFS ms 2).field := by
+    rw [hfield 2 (by omega)]; rfl
+  subst hsh hR hrT hβ' hγ' hζ' hacc
+  obtain rfl : bF = _ := funext hbF
+  obtain rfl : idx = _ := funext hidx
+  obtain ⟨_, hfinal, hz, hc, hrunf, hpowC, hpowQ⟩ := run_of_checkTensorMulti M sys hcap fFS proof
+    hshape (fun ζ => by rw [claimShape_openingClaims sys proof hshape ζ, M.degree_eq]) _ _ _ hα hζ
+    hs h2 h3 h4 h5 hcheck
+  have hrunf_eq : _ = true :=
+    (run_verifyWithTensorMulti_congr _ _ _ _ hhash_eq _ _ _ _ _).trans hrunf
+  obtain rfl : b = true := (hrun.run_eq hf_h).symm.trans hrunf_eq
+  have hheight := logMaxHeight_starkShape_le hheightOk hshape M.extData.d
+  have hone : 1 + (1 / 2 : ℝ) ^ sys.fri.logBlowup < 2 * 1 := by
+    have hhalf : (1 / 2 : ℝ) ^ sys.fri.logBlowup ≤ 1 / 2 :=
+      (pow_le_pow_of_le_one (by norm_num) (by norm_num) hlb).trans_eq (pow_one _)
+    linarith
+  have hmargin : ∀ m ∈ (starkShape sys M.extData.d proof.active proof.logDegrees).flatten,
+      StrictMargin (M.coset (m.logDegree + sys.fri.logBlowup)) (2 ^ m.logDegree) 1 :=
+    fun m hm => M.strictMargin_coset ((CertiFri.Exec.le_logMaxHeight hm).trans htwo) hone
+  have hactive : proof.active.size = sys.circuits.size := by
+    have h := hshape
+    simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+      decide_eq_true_eq] at h
+    exact h.1.1.1.1.1.1.1.1.1.1.2
+  have hcap' : tensorNumChallenges
+        (maxWidth (starkShape sys M.extData.d proof.active proof.logDegrees)) +
+      tensorNumChallenges (maxOpeningsPerHeight sys.fri.logBlowup
+        (starkShape sys M.extData.d proof.active proof.logDegrees)) ≤
+      defaultTensorChallengeCap := by
+    refine tensorCap_of_checkTensorMulti (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+      (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS))) (uChallengerTensor fFS M.toFieldModel)
+      sys proof s _ _ _ (fun ζ => ?_) hcheck
+    change claimShape (openingClaims sys proof ζ) = _
+    rw [claimShape_openingClaims sys proof hshape ζ, M.degree_eq]
+  have hsj : SupportedJ M sys (tViewOf M msgs chals
+      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) :=
+    ⟨⟨htwo, hfinal, hmargin, hactive, hheight⟩, hcap'⟩
+  have hlen' : msgs.length = 4 + ((hsj.sup.paramsMulti hcap).rounds + 2) := hlen
+  have hv2 : proof.stage2Commit = (digestsIn (rawAt msgs 2)).getD 0 default := by
+    rw [hraw 2 (by omega), h2, digestsIn_secondTM _ hmid proof]; rfl
+  have hv3 : proof.quotientCommit = (digestsIn (rawAt msgs 3)).getD 0 default := by
+    rw [hraw 3 (by omega), h3]; rfl
+  have hva : proof.intermediateAccumulators = ((extsOf (rawAt msgs 2)).drop 1).toArray := by
+    rw [hraw 2 (by omega), h2, extsOf_secondTM _ hmid proof]; rfl
+  have hvals : valuesOf msgs =
+      claimValues (openingClaims sys proof (rep M (tFieldAt chals 3))) := by
+    rw [valuesOf, hraw 4 (by omega), h4, extsOf_map_extTM]
+  have hc2' : comAt msgs 2 ((digestsIn (rawAt msgs 2)).getD 0 default) =
+      committedRow l_h ((digestsIn (rawAt msgs 2)).getD 0 default) := by
+    rw [← hv2]; exact hc2
+  have hc3' : comAt msgs 3 ((digestsIn (rawAt msgs 3)).getD 0 default) =
+      committedRow l_h ((digestsIn (rawAt msgs 3)).getD 0 default) := by
+    rw [← hv3]; exact hc3
+  have hcomOf : ∀ root, (root = proof.stage1Commit ∨ root = _ ∨ root = _ ∨
+      sys.preprocessedCommit = some root) → comOf sys (tViewOf M msgs chals
+        ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) msgs root =
+        committedRow l_h root := fun root h => comOf_eqTM hc0 hc2' hc3' h
+  obtain ⟨pm, hpm⟩ : ∃ pm : ℕ → RawMsg F EF D, pm = messagesMulti sys.fri
+      (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+      ((openingClaims sys proof (rep M (tFieldAt chals 3))).map (·.commitment))
+      (claimPoints (openingClaims sys proof (rep M (tFieldAt chals 3))))
+      (claimValues (openingClaims sys proof (rep M (tFieldAt chals 3)))) proof.openingProof :=
+    ⟨_, rfl⟩
+  rw [← hpm] at hrun
+  have hpm0 : pm 0 = firstMessage (ShardView.commitments sys (tViewOf M msgs chals
+      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩))
+      (shapePoints (F := F) (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (rep M (tFieldAt chals 3))) (valuesOf msgs) := by
+    rw [hpm]
+    refine (ite_eq_left rfl).trans ?_
+    rw [commitments_openingClaimsTM, claimPoints_openingClaims sys proof hshape, ← M.degree_eq,
+      ← hvals, hv2, hv3]
+    rfl
+  have hpmraw : ∀ k ≤ (hsj.sup.paramsMulti hcap).rounds, rawAt msgs (4 + (k + 1)) = pm (k + 1) :=
+    fun k hk => by
+      rw [hraw _ (by omega), show 4 + (k + 1) = 5 + k by omega, h5 k, hpm]
+      exact messagesMulti_succ_congr _ _ _ _ _ _ _ _ _ _
+  have hpmmin : ∀ j, pm (min j ((hsj.sup.paramsMulti hcap).rounds + 1)) = pm j := fun j => by
+    rw [hpm]; exact messagesMulti_min _ _ _ _ _ _ j
+  have hacc := accepts_pcsTTensorMulti hsj.sup hcap pm (answer fFS ms)
+    (fun j hj => hans j (by omega))
+    hpmmin hpm0 hpmraw hrun (fun h => hcol (h.of_prefix hl₁))
+    (fun b k mi d hd => by
+      have hopen := ((hsj.sup.paramsMulti hcap).outcome_verifyWithTensor hrun).1 b k
+      rw [hpm0] at hopen ⊢
+      have h := baseRows_of_opensTM M hl₁ hcol
+        (hcomOf _ (mem_commitmentsTM (inputRoots_mem_commitmentsTM M _ _ _ _ b))) hopen hd
+      have hle := Merkle.le_maxLogHeight
+        (List.mem_of_getElem? (by rw [Array.getElem?_toList]; exact hd))
+      have hH := (hsj.sup.paramsMulti hcap).height_le b
+      rw [← Nat.shiftRight_add, show (hsj.sup.paramsMulti hcap).n -
+          Merkle.maxLogHeight ((hsj.sup.paramsMulti hcap).dims b).toList +
+        (Merkle.maxLogHeight ((hsj.sup.paramsMulti hcap).dims b).toList - d.logHeight) =
+          (hsj.sup.paramsMulti hcap).n - d.logHeight by omega] at h
+      exact h)
+    (fun k hk => by
+      have hk' : k < (scheduleOfShape sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)).length := hk
+      have hroot : (viewMulti M.toFieldModel sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+          (pm (k + 1))).commitRoot =
+          proof.openingProof.commitPhaseCommits.getD k default := by
+        rw [hpm, messagesMulti_succ_of_lt _ _ _ _ _ _ hk']
+        rfl
+      show comAt msgs (4 + (k + 1)) (viewMulti M.toFieldModel sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+          (pm (k + 1))).commitRoot =
+        committedRow l_h₁ (viewMulti M.toFieldModel sys.fri
+          (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (scheduleOfShape sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees))
+          (pm (k + 1))).commitRoot
+      rw [hroot]
+      exact hcK k hk')
+  have hpow : PowPasses (pcsTTensorMulti msgs chals hsj.sup hcap
+      ((hsj.sup.paramsMulti hcap).rounds + 2)) := by
+    refine (powPasses_pcsTTensorMulti hsj.sup hcap _).mpr fun i hi => ?_
+    rw [hans (4 + i) (by omega)]
+    rcases i with _ | i
+    · exact tBits_eq_zeroM _ _ (powBitsMulti_zero sys.fri _)
+    · rcases Nat.lt_or_ge i (hsj.sup.paramsMulti hcap).rounds with hlt | hge
+      · refine (congrArg (UTensorAns.bits _ 0) (powBitsMulti_succ_of_lt sys.fri _ hlt)).trans ?_
+        by_cases hb : sys.fri.commitPowBits = 0
+        · exact tBits_eq_zeroM _ _ hb
+        · have h := hpowC hb i hlt
+          rwa [show 5 + i = 4 + (i + 1) by omega] at h
+      · obtain rfl : i = (hsj.sup.paramsMulti hcap).rounds := by omega
+        refine (congrArg (UTensorAns.bits _ 0) (powBitsMulti_last sys.fri _)).trans ?_
+        by_cases hb : sys.fri.queryPowBits = 0
+        · exact tBits_eq_zeroM _ _ hb
+        · have h : (answer fFS ms (5 + (hsj.sup.paramsMulti hcap).rounds)).bits 0
+              sys.fri.queryPowBits = 0 := hpowQ hb
+          rwa [show 5 + (hsj.sup.paramsMulti hcap).rounds =
+            4 + ((hsj.sup.paramsMulti hcap).rounds + 1) by omega] at h
+  exact ⟨hsj, hv2, hv3, hva, hcomOf, by
+    rw [hvals]
+    exact check_of_proofTM M sys _ proof rfl rfl hv2 hv3 hva rfl hshape hc hz, hpow, hacc⟩
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **Johnson-regime deterministic multi-arity shard soundness from a doomed logical
+`(msgs, chals)` list.** Counterpart of `shard_goodTensorMulti_of_doomedL` for the Johnson state
+function `sdoomedTensorMultiJL`: no unique-decoding margin on `θ` (only `2 ^ (-lb) < θ ≤ 1` and
+`lb ≥ 1`); every active circuit has a tuple of its Johnson ball satisfying all of its
+constraints. -/
+theorem shard_goodTensorMultiJ_of_doomedL (M : StarkModel F EF K) (sys : System F D)
+    (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (θ : ℝ) (B : Bounds)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hlb : 1 ≤ sys.fri.logBlowup) (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    {Mq : Type} {Cq : ℕ → Type} [DecidableEq (FSQuery Mq Cq (HashQuery K D))]
+    {l_h l_h' l_h₁ : Log (MerkleAnswer Mq Cq K D)}
+    (hl₁ : l_h₁ <+: l_h) (hcol : ¬ LogCollision hashObs l_h)
+    {fFS : ∀ x, STAns F EF D K fslots slots width x}
+    {f_h : ∀ x : FSQuery Mq Cq (HashQuery K D), MerkleAnswer Mq Cq K D x}
+    (hf_h : ∀ x y, l_h₁.dlookup x = some y → f_h x = y)
+    (hhash_eq : hasherOf f_h = hasherOf fFS)
+    (proof : Proof F EF D (Array (List D)) (Array (List D))) (m0 mid : RawMsg F EF D)
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {pre : BatchPreamble F D} (hdec : V.dec0 m0 = some pre) (hpre : PreOk sys B pre)
+    {ms : ℕ → RawMsg F EF D} {claims : Array (Array F)}
+    (hhdr : pre.headers[V.shard (ms 2)]? =
+      some ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩)
+    {shape : ClaimShape} (hsh : shape = starkShape sys M.extData.d proof.active proof.logDegrees)
+    (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))
+    {R : ℕ} (hR : R = (scheduleOfShape sys.fri shape).length)
+    {msgs : List (IMsg F EF D K)} {chals : List (UTensorAns K fslots slots width)}
+    (hlen : msgs.length = 4 + (R + 2))
+    (hraw : ∀ j < msgs.length, rawAt msgs j = ms j)
+    (hans : ∀ j < msgs.length, tAnsAt chals j = answer fFS ms j)
+    (hdl : sdoomedTensorMultiJL M sys hcap V θ B msgs chals)
+    (hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
+      comAt msgs 0 root = committedRow l_h root)
+    (hc2 : comAt msgs 2 proof.stage2Commit = committedRow l_h proof.stage2Commit)
+    (hc3 : comAt msgs 3 proof.quotientCommit = committedRow l_h proof.quotientCommit)
+    (hcK : ∀ k < R,
+      comAt msgs (4 + (k + 1)) (proof.openingProof.commitPhaseCommits.getD k default) =
+        committedRow l_h₁ (proof.openingProof.commitPhaseCommits.getD k default))
+    (hshape : Stark.shapeOk sys proof = true) (β γ acc : EF) (s : UStateTensor F EF D) {ζ : EF}
+    (hβ : β = Function.surjInv M.surj (answer fFS ms 0).field)
+    (hγ : γ = Function.surjInv M.surj (answer fFS ms 1).field)
+    (hζ : ζ = Function.surjInv M.surj (answer fFS ms 3).field) (h0 : ms 0 = m0)
+    (h2 : ms 2 = .ext γ :: (mid ++ secondMessage proof))
+    (h3 : ms 3 = [.digest proof.quotientCommit])
+    (h4 : ms 4 = (claimValues (openingClaims sys proof ζ)).toList.map .ext)
+    (h5 : ∀ j, ms (5 + j) =
+      messagesMulti sys.fri (scheduleOfShape sys.fri shape) #[] #[] #[] proof.openingProof (j + 1))
+    (hs : UAtTensor ms s 2 (.ext γ :: mid) false 0 0) (hacc : acc = (claimsAccumulator β γ claims).2)
+    (hcheck : checkAfterChallengesTensorMultiArity
+      (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+      (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS))) (uChallengerTensor fFS M.toFieldModel)
+      sys proof s β γ acc = true)
+    {b : Bool}
+    {rT : TensorChal K (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)}
+    {bF : ℕ → K} {idx : Fin sys.fri.numQueries → ℕ}
+    (hrT : rT = tensorChalOfAns (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+      (answer fFS ms 4))
+    (hbF : ∀ i, bF i = if i < R then (answer fFS ms (5 + i)).field else 0)
+    (hidx : ∀ k, idx k = (answer fFS ms (5 + R)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) (logMaxHeight sys.fri.logBlowup shape))
+    (hrun : Outcome ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+        (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).verifyWithTensor (M' := Mq) (C := Cq)
+      (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+      (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape))
+      (modelProofMulti M.toFieldModel sys.fri shape proof.openingProof)
+      (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+        (messagesMulti sys.fri (scheduleOfShape sys.fri shape)
+          ((openingClaims sys proof ζ).map (·.commitment)) (claimPoints (openingClaims sys proof ζ))
+          (claimValues (openingClaims sys proof ζ)) proof.openingProof j)) rT bF idx) l_h' b l_h₁) :
+    ¬ ConstraintFailJ M sys θ (M.baseRows (committedRow l_h)) proof.active proof.logDegrees
+        proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel β)
+        (M.ext.toModel γ) (M.ext.toModel acc)
+        (proof.intermediateAccumulators.map M.ext.toModel) := by
+  obtain ⟨hsj, hv2, hv3, hva, hcomOf, hchk, hpow, haccP⟩ :=
+    shard_pcsTTensorMulti_of_check M sys hcap hheightOk hlb hl₁ hcol hf_h hhash_eq proof mid hmid
+      hsh htwo hR hlen hraw hans hc0 hc2 hc3 hcK hshape β γ acc s hβ hγ hζ h2 h3 h4 h5 hs hacc
+      hcheck hrT hbF hidx hrun
+  have hfield : ∀ j < msgs.length, tFieldAt chals j = (answer fFS ms j).field := fun j hj =>
+    congrArg UTensorAns.field (hans j hj)
+  have hβ' : β = rep M (tFieldAt chals 0) := by rw [hβ, hfield 0 (by omega)]; rfl
+  have hγ' : γ = rep M (tFieldAt chals 1) := by rw [hγ, hfield 1 (by omega)]; rfl
+  subst hsh hR hβ' hγ' hacc
+  have hlen' : msgs.length = 4 + ((hsj.sup.paramsMulti hcap).rounds + 2) := hlen
+  have hdec' : V.dec0 (rawAt msgs 0) = some pre := by rw [hraw 0 (by omega), h0]; exact hdec
+  have e0 : M.ext.toModel (rep M (tFieldAt chals 0)) = tFieldAt chals 0 :=
+    Function.surjInv_eq M.surj _
+  have e1 : M.ext.toModel (rep M (tFieldAt chals 1)) = tFieldAt chals 1 :=
+    Function.surjInv_eq M.surj _
+  have hgl := good_of_sdoomedTensorMultiJL hfixed hθρ hθ1 hdl hdec' hpre
+    (by rw [hraw 2 (by omega)]; exact hhdr) hsj hlen' hchk hpow haccP
+  intro hfail
+  refine hgl ?_
+  rw [e0, e1, hv2, hv3, hva] at hfail
+  exact (constraintFailJ_congr
+    (baseRows_congrSGM M (hcomOf _ (.inl rfl)).symm)
+    (baseRows_congrSGM M (hcomOf _ (.inr (.inl rfl))).symm)
+    fun root hroot => baseRows_congrSGM M (hcomOf _ (.inr (.inr (.inr hroot)))).symm).mp hfail
 
 end ShardGoodMulti
 
@@ -2960,9 +3430,17 @@ theorem unprune_of_checkAfterChallengesTensorMultiArity_pruned
         (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).state sys.fri shape arities
         vals (pproof.withPaths inPaths comPaths).openingProof = ch := by
       dsimp only [vals]; rw [hζ_eq]; exact hch.symm
+    have htcap : tensorCapOk sys.fri
+        (claimShape (openingClaims sys pproof
+          (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta)) = true := by
+      simp only [checkAfterChallengesTensorMultiArity, Bool.and_eq_true] at hcheck
+      exact hcheck.1.1.2
     simp only [checkAfterChallengesTensorMultiArity, verifyClaimsFromTensorMultiArity,
       verifyFromTensorMultiArity, verifyFromTensorWithSchedule, Bool.and_eq_true]
-    change (zetaOk pproof (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true ∧
+    change (((zetaOk pproof (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true ∧
+        tensorCapOk sys.fri
+          (claimShape (openingClaims sys pproof
+            (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta)) = true) ∧
         widthsUniform (openingClaims sys pproof
           (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta) = true ∧
         Fri.shapeOkMultiArity
@@ -3002,11 +3480,12 @@ theorem unprune_of_checkAfterChallengesTensorMultiArity_pruned
             (pproof.withPaths inPaths comPaths).openingProof) = true) ∧
       constraintsOk sys pproof β γ acc
         (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).alpha
-        (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true
-    rw [hα_s, hζ_st]
-    refine ⟨⟨by rw [hζ_eq]; exact hz, by rw [hζ_eq]; exact hu, ?_, ?_⟩, by rw [hζ_eq]; exact hc⟩
-    · rw [hsh_t, withPaths_friShapeOkMultiArity]; exact hfs_t
-    · suffices ∀ sh : ClaimShape, sh = shape →
+        (mainChallenges (uChallengerTensor f M.toFieldModel) s pproof).zeta = true)
+    refine ⟨⟨⟨by rw [hζ_st, hζ_eq]; exact hz, htcap⟩, by rw [hζ_st, hζ_eq]; exact hu, ?_, ?_⟩,
+      by rw [hα_s, hζ_st, hζ_eq]; exact hc⟩
+    · rw [hζ_st, hsh_t, withPaths_friShapeOkMultiArity]; exact hfs_t
+    · rw [hζ_st]
+      suffices ∀ sh : ClaimShape, sh = shape →
           verifyWithTensorMulti (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
             (merkleMmcs (friHasher M.toFieldModel (hasherOf f))) sys.fri sh
             (scheduleOfShape sys.fri sh) coms pts vals

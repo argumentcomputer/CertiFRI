@@ -952,7 +952,10 @@ fn v6_zk_fail_closed_security_negative_controls() {
 #[should_panic(expected = "below v6-zk minimum height")]
 fn v6_zk_rejects_undersized_trace_at_prove() {
     let fri = zk_fri_params(20, 0); // min_log_degree = 6 -> 64 rows
-    assert_eq!(min_zk_log_degree(20, 3), 6);
+    assert_eq!(min_zk_log_degree(20, 3, 1), 6);
+    assert_eq!(min_zk_log_degree(55, 3, 1), 7);
+    assert_eq!(min_zk_log_degree(55, 3, 2), 8);
+    assert_eq!(min_zk_log_degree(55, 3, 3), 9);
     let config = GoldilocksBlake3V6ZkConfig::new(
         CommitmentParameters {
             log_blowup: 2,
@@ -1204,10 +1207,12 @@ fn v6_zk_multi_arity_and_final_poly_roundtrip() {
     let multi_claim_refs: Vec<&[Val]> = multi_claims.iter().map(Vec::as_slice).collect();
 
     for max_log_arity in [2usize, 3, 4] {
+        // Choose query count so `Q * 2^{max_log_arity} + 2*D <= 256` (smallest table height),
+        // exercising valid HVZK across `max_log_arity in {2, 3, 4}`.
         let fri = FriParameters {
             log_final_poly_len: 8,
             max_log_arity,
-            num_queries: 24,
+            num_queries: if max_log_arity == 4 { 15 } else { 24 },
             commit_proof_of_work_bits: 0,
             query_proof_of_work_bits: 0,
         };
@@ -1268,4 +1273,64 @@ fn v6_zk_multi_arity_and_final_poly_roundtrip() {
             "v6-zk multi-circuit expected mixed arities containing {max_log_arity} and 1, got {marities:?}"
         );
     }
+}
+
+/// Regression test for multi-arity HVZK floor (`Q * 2^{max_log_arity} + 2*D <= N`):
+/// on 8-ary `ultraCompact400KBZk` (`Q = 55, max_log_arity = 3`), `logN >= 9`
+/// (`512` rows) is required, so a `256`-row trace (`logN = 8`) MUST be rejected
+/// fail-closed at `System::new` (preprocessed) and at prove time.
+#[test]
+#[should_panic(expected = "below v6-zk minimum height")]
+fn v6_zk_multi_arity_8ary_rejects_256_row_trace_at_prove() {
+    assert_eq!(min_zk_log_degree(55, 3, 1), 7);
+    assert_eq!(min_zk_log_degree(55, 3, 2), 8);
+    assert_eq!(min_zk_log_degree(55, 3, 3), 9);
+
+    let fri = FriParameters {
+        log_final_poly_len: 8,
+        max_log_arity: 3,
+        num_queries: 55,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    let config = GoldilocksBlake3V6ZkConfig::new(
+        CommitmentParameters {
+            log_blowup: 4,
+            cap_height: 0,
+        },
+        fri,
+    );
+    let (system, key) = System::new(config, single_circuit_private_sum_inputs(256));
+    let (traces, claims) = build_single_circuit_witness(256, 100, 1);
+    let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+    let witness = SystemWitness::from_stage_1(traces, &system);
+    let _ = system.prove_multiple_claims(&key, &claim_refs, witness);
+}
+
+#[test]
+#[should_panic(expected = "below v6-zk minimum height")]
+fn v6_zk_multi_arity_8ary_rejects_256_row_preprocessed_at_setup() {
+    let fri = FriParameters {
+        log_final_poly_len: 8,
+        max_log_arity: 3,
+        num_queries: 55,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    let config = GoldilocksBlake3V6ZkConfig::new(
+        CommitmentParameters {
+            log_blowup: 4,
+            cap_height: 0,
+        },
+        fri,
+    );
+    let prep_256 = CircuitInputs {
+        main_width: 1,
+        preprocessed: Some(RowMajorMatrix::new(vec![Val::ZERO; 256], 1)),
+        constraints: vec![Expr::main(0) - Expr::preprocessed(0)],
+        ext_constraints: vec![],
+        lookups: vec![],
+        lookup_group_size: 1,
+    };
+    let _ = System::new(config, [prep_256]);
 }

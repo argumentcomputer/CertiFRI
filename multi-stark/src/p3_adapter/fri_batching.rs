@@ -79,6 +79,61 @@ pub const fn tensor_num_challenges(count: usize) -> usize {
     }
 }
 
+/// Default proved Tier-0 `htensor` cap exponent (`log2(2^(k_col + k_open) * 2^H) <= 37`)
+/// matching CertiFRI's `v6` (`θ = 71/128` / `569/1024`) and `EP1 ultraCompact400KBZk`
+/// (`θ = 37/128`) unconditional Johnson-regime theorems.
+pub const DEFAULT_TENSOR_HTENSOR_CAP_EXP: usize = 37;
+
+/// Proved Tier-0 `htensor` cap exponent (`<= 38`) for the `EP1 compact400KBBalanced`
+/// profile (`log_blowup >= 4`, `num_queries >= 58`, `θ = 77/256`).
+pub const BALANCED_TENSOR_HTENSOR_CAP_EXP: usize = 38;
+
+/// Returns the proved Tier-0 `htensor` cap exponent for `(log_blowup, num_queries)`.
+#[inline]
+pub const fn default_tensor_htensor_cap_exp(log_blowup: usize, num_queries: usize) -> usize {
+    if log_blowup >= 4 && num_queries >= 58 {
+        BALANCED_TENSOR_HTENSOR_CAP_EXP
+    } else {
+        DEFAULT_TENSOR_HTENSOR_CAP_EXP
+    }
+}
+
+/// Tier-2 full-Goldilocks certified tensor challenge cap (`k_col + k_open <= 32`),
+/// unconditionally proved via `batchedLineListCA_of_curveListCA` across all three
+/// profiles (`v6` `θ = 71/128` & `569/1024`, `EP1 compact400KBBalanced` `θ = 77/256`,
+/// `EP1 ultraCompact400KBZk` `θ = 37/128`) for ALL `W <= 2^16, M <= 2^16, H <= 32`.
+pub const DEFAULT_TENSOR_CHALLENGE_CAP: usize = 32;
+
+/// Checks whether a tensor-batched FRI opening shape lies within the Tier-2
+/// unconditionally certified domain (`log_max_height <= 32` and
+/// `k_col + k_open <= max_challenges`, default `32`).
+#[inline]
+pub const fn tensor_shape_within_tier2_cap(
+    max_width: usize,
+    max_openings_per_height: usize,
+    log_max_height: usize,
+    max_challenges: usize,
+) -> bool {
+    let k_col = tensor_num_challenges(max_width);
+    let k_open = tensor_num_challenges(max_openings_per_height);
+    log_max_height <= 32 && k_col.saturating_add(k_open) <= max_challenges
+}
+
+/// Checks whether a tensor-batched FRI opening shape lies within the Tier-0
+/// exponential `htensor` budget (`log_max_height <= 32` and
+/// `k_col + k_open + log_max_height <= cap_exp`).
+#[inline]
+pub const fn tensor_htensor_within_cap(
+    max_width: usize,
+    max_openings_per_height: usize,
+    log_max_height: usize,
+    cap_exp: usize,
+) -> bool {
+    let k_col = tensor_num_challenges(max_width);
+    let k_open = tensor_num_challenges(max_openings_per_height);
+    log_max_height <= 32 && k_col.saturating_add(k_open).saturating_add(log_max_height) <= cap_exp
+}
+
 /// Expands `challenges` into `len` multilinear tensor weights where index
 /// `j = Σ_b j_b 2^b` gets weight `∏_{b: j_b = 1} challenges[b]`.
 ///
@@ -333,6 +388,23 @@ where
         }
     }
     let max_openings_per_height = openings_per_height.values().copied().max().unwrap_or(0);
+
+    if matches!(batching, FriBatching::Tensor) {
+        let log_max_height = openings_per_height.keys().next_back().copied().unwrap_or(0);
+        if !tensor_shape_within_tier2_cap(
+            max_width,
+            max_openings_per_height,
+            log_max_height,
+            DEFAULT_TENSOR_CHALLENGE_CAP,
+        ) {
+            let total_challenges = tensor_num_challenges(max_width)
+                .saturating_add(tensor_num_challenges(max_openings_per_height));
+            return Err(FriError::GlobalMaxHeightTooLarge {
+                log_global_max_height: total_challenges.max(log_max_height),
+                two_adicity: DEFAULT_TENSOR_CHALLENGE_CAP.min(Val::TWO_ADICITY),
+            });
+        }
+    }
 
     let schedule = FriBatchingSchedule::<Challenge>::sample(
         batching,
@@ -1248,5 +1320,124 @@ mod tests {
     fn fri_batching_horner_parity_and_tensor_fp2_and_fp3() {
         run_pcs_horner_parity_and_tensor_roundtrip::<crate::types::ExtVal2>();
         run_pcs_horner_parity_and_tensor_roundtrip::<crate::types::ExtVal3>();
+    }
+
+    #[test]
+    fn tensor_htensor_cap_helpers_and_reject_oversized_shape() {
+        assert_eq!(default_tensor_htensor_cap_exp(2, 68), 37);
+        assert_eq!(default_tensor_htensor_cap_exp(4, 55), 37);
+        assert_eq!(default_tensor_htensor_cap_exp(4, 58), 38);
+
+        // Tier-0 helper checks.
+        assert!(tensor_htensor_within_cap(1024, 32, 22, 37));
+        assert!(!tensor_htensor_within_cap(1024, 32, 23, 37));
+        assert!(tensor_htensor_within_cap(1024, 32, 23, 38));
+        assert!(!tensor_htensor_within_cap(1, 1, 33, 38));
+
+        // Tier-2 full-Goldilocks helper checks (k_col + k_open <= 32 && H <= 32).
+        // Admits IxVM's 2^{39.5} shape (W = 16384 -> kCol=14, M = 64 -> kOpen=6, H = 20 -> 20 <= 32)
+        // and full W = 2^16, M = 2^16, H = 32 (16 + 16 = 32 <= 32).
+        assert!(tensor_shape_within_tier2_cap(16384, 64, 20, 32));
+        assert!(tensor_shape_within_tier2_cap(1 << 16, 1 << 16, 32, 32));
+        // Rejects k_col + k_open = 33 > 32 or H = 33 > 32.
+        assert!(!tensor_shape_within_tier2_cap(
+            (1 << 16) + 1,
+            1 << 16,
+            20,
+            32
+        ));
+        assert!(!tensor_shape_within_tier2_cap(1, 1, 33, 32));
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn tensor_verifier_rejects_oversized_htensor_shape() {
+        use crate::p3_adapter::challenger::DomainChallenger;
+        use crate::p3_adapter::domain_blake3::Blake3Domain;
+        use crate::p3_adapter::spill::SpillableMmcs;
+        use crate::types::ExtVal3;
+        use p3_commit::ExtensionMmcs;
+        use p3_fri::TwoAdicFriFolding;
+        use p3_goldilocks::Goldilocks;
+        use p3_merkle_tree::MerkleCap;
+
+        let fri_params = FriParameters {
+            log_blowup: 2,
+            log_final_poly_len: 1,
+            max_log_arity: 1,
+            num_queries: 68,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 0,
+            mmcs: ExtensionMmcs::<Goldilocks, ExtVal3, _>::new(SpillableMmcs::new_v6(0)),
+        };
+        let input_mmcs = SpillableMmcs::new_v6(0);
+        let folding = TwoAdicFriFolding(core::marker::PhantomData);
+
+        // Domain size 2^28 + log_blowup 2 -> log_max_height = 30.
+        // Construct k_col = 20 (W = 2^20? too big to allocate in a unit test) -> instead
+        // use width = 2^17 = 131072 (k_col = 17) and 65536 openings (k_open = 16 -> 17 + 16 = 33 > 32),
+        // or even lighter: 1 matrix with width = 65537 (k_col = 17) opened at 1 point? No, we want
+        // minimal allocation: 17 + 16 = 33 needs 2^16 openings at width 2^17 -> too much RAM!
+        // Instead: use width = 2^18? Wait: width = 1 << 20 (~24MB) opened at 1 point is k_col = 20.
+        // Better: 1 matrix of width = 1 << 17 (131072, ~3MB) and 65536 separate 1-col matrices
+        // at the same height (65536 * 1 = 65536 elems, ~1.5MB):
+        // max_width = 131072 -> k_col = 17, openings_per_height[30] = 1 + 65536 = 65537 -> k_open = 17,
+        // k_col + k_open = 34 > 32! Total allocation < 5 MB!
+        let big_domain = TwoAdicMultiplicativeCoset::new(Goldilocks::GENERATOR, 28).unwrap();
+        let wide_evals = vec![<ExtVal3 as PrimeCharacteristicRing>::ZERO; 1 << 17];
+        let one_eval = vec![<ExtVal3 as PrimeCharacteristicRing>::ZERO; 1];
+        let comm = MerkleCap::new(vec![[0u8; 32]]);
+        let mut mats = Vec::with_capacity(1 + 65536);
+        mats.push((
+            big_domain,
+            vec![(<ExtVal3 as PrimeCharacteristicRing>::ONE, wide_evals)],
+        ));
+        for _ in 0..65536 {
+            mats.push((
+                big_domain,
+                vec![(<ExtVal3 as PrimeCharacteristicRing>::ONE, one_eval.clone())],
+            ));
+        }
+        let commitments_with_opening_points = vec![(comm, mats)];
+
+        // Construct 27 binary commit-phase rounds so total_log_reduction + log_blowup
+        // + log_final_poly_len = 27 + 2 + 1 = 30 matches `big_domain` and passes
+        // cap validation before hitting the tensor `htensor` guard.
+        let zero_cap = MerkleCap::new(vec![[0u8; 32]]);
+        let oversized_proof = FriProof {
+            commit_phase_commits: vec![zero_cap; 27],
+            commit_pow_witnesses: vec![Goldilocks::ZERO; 27],
+            input_openings: vec![],
+            final_poly: vec![],
+            query_pow_witness: Goldilocks::ZERO,
+            commit_phase_openings: (0..27)
+                .map(|_| CommitPhaseMultiStep {
+                    log_arity: 1,
+                    sibling_values: vec![],
+                    opening_proof:
+                        <ExtensionMmcs<Goldilocks, ExtVal3, SpillableMmcs> as CapValidatingMmcs<
+                            ExtVal3,
+                        >>::empty_multi_proof(),
+                })
+                .collect(),
+        };
+        let mut ch = DomainChallenger::<ExtVal3>::from_domain(
+            b"oversized-htensor".to_vec(),
+            Blake3Domain::TranscriptSingle,
+        );
+        let err = verify_fri_with_batching_inner(
+            &folding,
+            &fri_params,
+            &oversized_proof,
+            &mut ch,
+            &commitments_with_opening_points,
+            &input_mmcs,
+            FriBatching::Tensor,
+        )
+        .expect_err("oversized tensor htensor shape must be rejected fail-closed");
+        assert!(
+            matches!(err, FriError::GlobalMaxHeightTooLarge { .. }),
+            "expected GlobalMaxHeightTooLarge, got {err:?}"
+        );
     }
 }

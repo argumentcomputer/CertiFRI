@@ -322,7 +322,7 @@ omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [De
   [Inhabited D] in
 /-- A claim of a shape is about a column of a matrix of the shape, of the
 committed height of that matrix. -/
-private theorem exists_matrix_of_mem_claimRefs {lb : ℕ} {c : ClaimRef}
+theorem exists_matrix_of_mem_claimRefs {lb : ℕ} {c : ClaimRef}
     (hc : c ∈ claimRefs lb shape) : ∃ m ∈ shape.flatten, c.logHeight = m.logDegree + lb := by
   obtain ⟨p, hp, -, -, hh, -⟩ := mem_claimRefs hc
   obtain ⟨mats, ms, hmats, hms, hph, -⟩ := mem_pointRefs (List.mem_of_getElem? hp)
@@ -446,6 +446,105 @@ theorem eval_colPoly_of_not_claimsFail {θ : ℝ} (commitments : Array D) (point
   rw [← point_firstMessage M params shape commitments points values hpoints hj k,
     ← value_firstMessage M params shape commitments points values hpoints hj k]
   exact hext
+
+omit [DecidableEq K] [Inhabited D] in
+open Classical in
+/-- The common agreement set of claims that hold away from their opening points (a choice),
+empty when they do not hold. -/
+noncomputable def holdSet (Dom : Finset K) (d : ℕ) (θ : ℝ) {m : ℕ} (claims : Fin m → Claim K) :
+    Finset K :=
+  if hh : PcsRbr.ClaimsHoldOff Dom d θ claims then Classical.choose hh else ∅
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq K] [Inhabited D] in
+/-- The specification of `holdSet` for claims that hold away from their opening points. -/
+theorem holdSet_spec {Dom : Finset K} {d : ℕ} {θ : ℝ} {m : ℕ} {claims : Fin m → Claim K}
+    (hh : PcsRbr.ClaimsHoldOff Dom d θ claims) :
+    holdSet Dom d θ claims ⊆ Dom ∧ θ * Dom.card ≤ (holdSet Dom d θ claims).card ∧
+      ∀ k, ∃ P : K[X], P.degree < (d + 1 : ℕ) ∧ P.eval (claims k).z = (claims k).y ∧
+        ∀ x ∈ holdSet Dom d θ claims, x ≠ (claims k).z → (claims k).f x = P.eval x := by
+  unfold holdSet
+  rw [dite_eq_left hh]
+  exact Classical.choose_spec hh
+
+/-- **Claims that do not fail are explained on one agreement set per height (Johnson regime).**
+With no unique-decoding margin: if the claims of an opening, read from the committed rows `com`,
+do not fail at agreement `θ`, then there is a choice of one set `Bsel j` per level `j` such that,
+for every claim of the shape, `Bsel` at its level is a subset of the coset of its column holding a
+fraction `θ` of it, and some polynomial of degree at most `2 ^ (h - lb)` agrees with the word of
+its column on `Bsel` (off its opening point) and takes the claimed value at its opening point. -/
+theorem exists_agreement_of_not_claimsFail {θ : ℝ} (commitments : Array D)
+    (points values : Array EF) (com : Compiled.Committed K D)
+    (hpoints : points.size = (pointRefs params.logBlowup shape).length)
+    (hfinal : ∀ m ∈ shape.flatten, params.logFinalHeight ≤ m.logDegree + params.logBlowup)
+    (h : ¬ PcsRbr.ClaimsFail
+      (modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)).ldt
+      (modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)).shift θ
+      ((modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)).claims
+        (view M.toFieldModel params shape (firstMessage commitments points values)) com)) :
+    ∃ Bsel : ℕ → Finset K, ∀ c ∈ claimRefs params.logBlowup shape,
+      Bsel (logMaxHeight params.logBlowup shape - c.logHeight) ⊆ M.coset c.logHeight ∧
+      θ * (M.coset c.logHeight).card ≤
+        (Bsel (logMaxHeight params.logBlowup shape - c.logHeight)).card ∧
+      ∃ Q : K[X], Q.degree < (2 ^ (c.logHeight - params.logBlowup) + 1 : ℕ) ∧
+        Q.eval (M.ext.toModel (points.getD c.pointIdx 0)) =
+          M.ext.toModel (values.getD c.valueIdx 0) ∧
+        ∀ x ∈ Bsel (logMaxHeight params.logBlowup shape - c.logHeight),
+          x ≠ M.ext.toModel (points.getD c.pointIdx 0) →
+          M.colWord com (commitments.getD c.batch default)
+            (batchDims params.logBlowup (shape.getD c.batch [])) c.matrix c.col c.logHeight x =
+            Q.eval x := by
+  set P := modelParams M.toFieldModel params shape (M.wellFormed params shape hshape)
+  refine ⟨fun j => holdSet ((P.ldt.domain j).image (P.shift * ·)) (P.ldt.degree j) θ
+    (P.claims (view M.toFieldModel params shape (firstMessage commitments points values)) com j),
+    fun c hc => ?_⟩
+  beta_reduce
+  obtain ⟨ms, hms, hcms⟩ := exists_matrix_of_mem_claimRefs shape hc
+  have hle : ms.logDegree + params.logBlowup ≤ logMaxHeight params.logBlowup shape :=
+    le_logMaxHeight hms
+  have hfin := hfinal ms hms
+  have hheight : params.logFinalHeight ≤ logMaxHeight params.logBlowup shape := hfin.trans hle
+  obtain ⟨j, hlog⟩ : ∃ j, c.logHeight + j = logMaxHeight params.logBlowup shape :=
+    ⟨logMaxHeight params.logBlowup shape - c.logHeight, by omega⟩
+  have hjn : j ≤ logMaxHeight params.logBlowup shape := by omega
+  have hn : logMaxHeight params.logBlowup shape - j = c.logHeight := by omega
+  have hj : j ≤ numRounds params shape := by
+    unfold numRounds
+    omega
+  have hjeq : logMaxHeight params.logBlowup shape - c.logHeight = j := by omega
+  rw [hjeq]
+  have hmem : c ∈ levelClaims params.logBlowup shape (logMaxHeight params.logBlowup shape) j :=
+    List.mem_filter.mpr ⟨hc, beq_iff_eq.mpr hlog⟩
+  obtain ⟨k, rfl⟩ := List.mem_iff_get.mp hmem
+  have hhold : PcsRbr.ClaimsHoldOff ((P.ldt.domain j).image (P.shift * ·)) (P.ldt.degree j) θ
+      (P.claims (view M.toFieldModel params shape (firstMessage commitments points values))
+        com j) :=
+    not_not.mp fun hn => h ⟨j, hj, hn⟩
+  obtain ⟨hBD, hB, hk⟩ := holdSet_spec hhold
+  have hdom : (P.ldt.domain j).image (P.shift * ·) =
+      M.coset ((levelClaims params.logBlowup shape (logMaxHeight params.logBlowup shape) j).get
+        k).logHeight := by
+    rw [Compiled.Params.ldt_domain, coset_eq M params shape hshape hjn, hn]
+  have hdeg : P.ldt.degree j = 2 ^ (((levelClaims params.logBlowup shape
+      (logMaxHeight params.logBlowup shape) j).get k).logHeight - params.logBlowup) := by
+    rw [ldt_degree_eq M params shape hshape hheight hj, hn]
+  have hword := claims_f_eq_colWord M params shape hshape
+    (view M.toFieldModel params shape (firstMessage commitments points values)) com hjn k
+  rw [inputRoots_firstMessage M params shape hshape, hn] at hword
+  refine ⟨hBD.trans hdom.le, ?_, ?_⟩
+  · calc θ * (M.coset ((levelClaims params.logBlowup shape
+          (logMaxHeight params.logBlowup shape) j).get k).logHeight).card =
+        θ * ((P.ldt.domain j).image (P.shift * ·)).card := by rw [hdom]
+      _ ≤ _ := hB
+  · obtain ⟨Q, hQ, hQz, hQB⟩ := hk k
+    refine ⟨Q, by rw [← hdeg]; exact hQ, ?_, fun x hx hxz => ?_⟩
+    · rw [← point_firstMessage M params shape commitments points values hpoints hj k,
+        ← value_firstMessage M params shape commitments points values hpoints hj k]
+      exact hQz
+    · have hxz' := hxz
+      rw [← point_firstMessage M params shape commitments points values hpoints hj k] at hxz'
+      have h1 := hQB x hx hxz'
+      rw [hword] at h1
+      exact h1
 
 end Claims
 

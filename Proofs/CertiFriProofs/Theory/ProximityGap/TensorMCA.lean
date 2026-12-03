@@ -1192,6 +1192,440 @@ theorem tensor2DMCA_of_curveMCA_two {D : Finset F} {d W M : ℕ} {θ ε : ℝ}
       (((2 ^ (Fri.tensorNumChallenges W + Fri.tensorNumChallenges M) - 1 : ℕ) : ℝ) * ε) :=
   tensor2DMCA_of_tensorMCA (tensorMCA_of_curveMCA_two h1 _)
 
+/-! ## Unconditional Discharge of `BatchedLineListCA` from `CurveListCA` (`m = 2`)
+
+This eliminates the exponential `2 ^ (kCol + kOpen)` union-bound factor completely
+in the Johnson regime! By collapsing `M` parallel lines `u₀ j + β * u₁ j` along a
+uniformly random scalar `γ : F` (`uγ γ b x := ∑ j, γ ^ j * u_b j x`), applying
+single-line Johnson MCA (`curve_mca_of_curveListCA` at `m = 2`) for each `γ`, and
+double-counting good pairs `(β, γ) ∈ G × F`, whenever
+`(T n d A 2 + L_J * (n - A) + 1) * M ≤ |F|` we find ONE challenge `β* ∈ G` with a
+FIXED agreement set `B* ⊆ D` (`|B*| ≥ A`) and at least `M` good collapse parameters
+`γ`. Lagrange interpolation on any `d`-subset `S₀ ⊆ B*` followed by
+`ProximityGap.card_roots_lt` extracts a new correlated `M`-pair `v ∉ L` agreeing
+with `(u₀, u₁)` on all of `B*`. -/
+
+/-- Threshold for discharging `BatchedLineListCA F` unconditionally from `CurveListCA F T`
+(at `m = 2`) via random-linear collapse across `M` parallel lines:
+`K := T n d A 2 + johnsonListBound n d A * (n - A)`.
+Whenever `(K + 1) * M ≤ cardF`, the threshold equals `K` (completely independent of `M`!). -/
+def batchedLineThreshold (cardF : ℕ) (T : ℕ → ℕ → ℕ → ℕ → ℕ) (n d A M : ℕ) : ℕ :=
+  let K := T n d A 2 + johnsonListBound n d A * (n - A)
+  if (K + 1) * M ≤ cardF then K else cardF
+
+/-- **Unconditional discharge of `BatchedLineListCA` from `CurveListCA` (`m = 2`):**
+for any finite field `F` and any `CurveListCA F T`, `BatchedLineListCA F (batchedLineThreshold |F| T)`
+holds with ZERO additional proximity assumptions. -/
+theorem batchedLineListCA_of_curveListCA {T : ℕ → ℕ → ℕ → ℕ → ℕ}
+    (hca : CurveListCA F T) :
+    BatchedLineListCA F (batchedLineThreshold (Fintype.card F) T) := by
+  classical
+  intro D d A M hJ u₀ u₁ L G hL hGcard hG
+  set K : ℕ := T D.card d A 2 + johnsonListBound D.card d A * (D.card - A)
+  have hG_le_F : G.card ≤ Fintype.card F := card_le_univ G
+  unfold batchedLineThreshold at hGcard
+  dsimp only at hGcard
+  have hKM : (K + 1) * M ≤ Fintype.card F := by
+    by_contra hnot
+    rw [ite_eq_right hnot] at hGcard
+    omega
+  have hKG : K < G.card := by
+    rw [ite_eq_left hKM] at hGcard
+    exact hGcard
+  have hGne : G.Nonempty := card_pos.mp (by omega)
+  -- Trivial case `M = 0`: `Fin.elim0` agrees on all of `D` and cannot lie in `L`.
+  rcases Nat.eq_zero_or_pos M with rfl | hMpos
+  · obtain ⟨β₀, hβ₀⟩ := hGne
+    obtain ⟨q₀, B₀, _, hB₀D, hB₀A, hnotL₀, _⟩ := hG β₀ hβ₀
+    refine ⟨Fin.elim0, ?_, fun j => j.elim0, ?_⟩
+    · intro hmem
+      obtain ⟨j, _⟩ := hnotL₀ Fin.elim0 hmem
+      exact j.elim0
+    · have hfilt : (D.filter fun x => ∀ j : Fin 0,
+          u₀ j x = (Fin.elim0 (α := F[X] × F[X]) j).1.eval x ∧
+          u₁ j x = (Fin.elim0 (α := F[X] × F[X]) j).2.eval x) = D := by
+        ext x; simp
+      rw [hfilt]
+      exact hB₀A.trans (card_le_card hB₀D)
+  -- For each collapse scalar `γ : F`, apply single-line Johnson MCA (`m = 2`).
+  let uγ : F → Fin 2 → F → F := fun γ k x =>
+    if k.val = 0 then ∑ j : Fin M, γ ^ (j : ℕ) * u₀ j x
+    else ∑ j : Fin M, γ ^ (j : ℕ) * u₁ j x
+  have hbad_ex : ∀ γ : F, ∃ bad : Finset F, bad.card ≤ K ∧
+      ∀ β ∉ bad, ∀ p : F[X], p.degree < d → ∀ B ⊆ D, A ≤ B.card →
+        (∀ x ∈ B, ∑ k : Fin 2, β ^ (k : ℕ) * uγ γ k x = p.eval x) →
+        ∃ w : Fin 2 → F[X], (∀ k, (w k).degree < d) ∧
+          ∀ k, ∀ x ∈ B, uγ γ k x = (w k).eval x := by
+    intro γ
+    obtain ⟨bad, hcard, hbad⟩ := curve_mca_of_curveListCA hca D d A 2 hJ (uγ γ)
+    refine ⟨bad, ?_, hbad⟩
+    simpa only [K, Nat.reduceSub, mul_one] using hcard
+  choose badOf hbad_card hbad using hbad_ex
+  -- Double-count good `(β, γ)` pairs over `G × univ`: find `β* ∈ G` with `M` good `γ`'s.
+  let goodγ : F → Finset F := fun β => univ.filter fun γ => β ∉ badOf γ
+  have hdouble : Fintype.card F * (G.card - K) ≤ ∑ β ∈ G, (goodγ β).card := by
+    have hswap : ∑ β ∈ G, (goodγ β).card =
+        ∑ γ : F, (G.filter fun β => β ∉ badOf γ).card := by
+      simp_rw [goodγ, card_filter]
+      rw [sum_comm]
+    rw [hswap]
+    have hper : ∀ γ : F, G.card - K ≤ (G.filter fun β => β ∉ badOf γ).card := by
+      intro γ
+      have hsplit := card_filter_add_card_filter_not (s := G) (fun β => β ∈ badOf γ)
+      have hle : (G.filter fun β => β ∈ badOf γ).card ≤ K :=
+        (card_le_card fun β hβ => (mem_filter.mp hβ).2).trans (hbad_card γ)
+      omega
+    calc Fintype.card F * (G.card - K)
+        = ∑ _γ : F, (G.card - K) := by simp
+      _ ≤ ∑ γ : F, (G.filter fun β => β ∉ badOf γ).card := sum_le_sum fun γ _ => hper γ
+  have hex_β : ∃ β ∈ G, M ≤ (goodγ β).card := by
+    by_contra hall
+    push Not at hall
+    have hupper : ∑ β ∈ G, (goodγ β).card ≤ G.card * (M - 1) := by
+      calc ∑ β ∈ G, (goodγ β).card
+          ≤ ∑ _β ∈ G, (M - 1) := sum_le_sum fun β hβ => by have := hall β hβ; omega
+        _ = G.card * (M - 1) := by simp
+    have hstrict : G.card * (M - 1) < Fintype.card F * (G.card - K) := by
+      set t := G.card - K
+      have ht : 1 ≤ t := by omega
+      have hG_le_Kt : G.card ≤ (K + 1) * t := by
+        have hK : K ≤ K * t := Nat.le_mul_of_pos_right K (by omega)
+        calc G.card = K + t := by omega
+          _ ≤ K * t + t := Nat.add_le_add_right hK t
+          _ = (K + 1) * t := by ring
+      have hpos_Kt : 0 < (K + 1) * t := Nat.mul_pos (Nat.succ_pos K) (by omega)
+      calc G.card * (M - 1)
+          ≤ ((K + 1) * t) * (M - 1) := Nat.mul_le_mul_right _ hG_le_Kt
+        _ < ((K + 1) * t) * M := Nat.mul_lt_mul_of_pos_left (by omega) hpos_Kt
+        _ = ((K + 1) * M) * t := by ring
+        _ ≤ Fintype.card F * t := Nat.mul_le_mul_right t hKM
+    omega
+  obtain ⟨βstar, hβstarG, hM_le_good⟩ := hex_β
+  obtain ⟨q, B, hq, hBD, hBA, hnotL, hagree⟩ := hG βstar hβstarG
+  -- Helper: for every `γ ∈ goodγ βstar`, `uγ γ 0` and `uγ γ 1` each agree on `B` with a
+  -- degree-`< d` polynomial `w 0, w 1`.
+  have hdeg_lin : ∀ (f : Fin M → F[X]), (∀ j, (f j).degree < d) →
+      ∀ γ : F, (∑ j : Fin M, γ ^ (j : ℕ) • f j).degree < d := by
+    intro f hf γ
+    have hsub : ∀ s : Finset (Fin M), (∑ j ∈ s, γ ^ (j : ℕ) • f j).degree < d := by
+      intro s
+      refine Finset.induction_on s ?_ ?_
+      · rw [sum_empty, degree_zero]; exact WithBot.bot_lt_coe d
+      · intro a s ha ih
+        rw [sum_insert ha]
+        exact (degree_add_le _ _).trans_lt (max_lt ((degree_smul_le _ _).trans_lt (hf a)) ih)
+    exact hsub univ
+  have hgood_w : ∀ γ ∈ goodγ βstar,
+      ∃ w : Fin 2 → F[X], (∀ k, (w k).degree < d) ∧
+        ∀ k, ∀ x ∈ B, uγ γ k x = (w k).eval x := by
+    intro γ hγ
+    have hβnot : βstar ∉ badOf γ := (mem_filter.mp hγ).2
+    let pγ : F[X] := ∑ j : Fin M, γ ^ (j : ℕ) • q j
+    refine hbad γ βstar hβnot pγ (hdeg_lin q hq γ) B hBD hBA fun x hx => ?_
+    rw [Fin.sum_univ_two, Fin.val_zero, Fin.val_one, pow_zero, one_mul, pow_one]
+    simp only [uγ, Fin.val_zero, ↓reduceIte, Fin.val_one, Nat.one_ne_zero]
+    dsimp only [pγ]
+    rw [eval_finsetSum, mul_sum, ← sum_add_distrib]
+    refine sum_congr rfl fun j _ => ?_
+    rw [eval_smul, smul_eq_mul, ← hagree j x hx]
+    ring
+  -- Split on `d = 0` vs `1 ≤ d` to construct the correlated `M`-pair `v`.
+  rcases Nat.eq_zero_or_pos d with rfl | hdpos
+  · -- When `d = 0`, every degree-`< 0` polynomial is `0`.
+    have eq_zero_of_deg_lt_zero : ∀ p : F[X], p.degree < (0 : ℕ) → p = 0 := by
+      intro p hp
+      cases hd : p.degree with
+      | bot => exact degree_eq_bot.mp hd
+      | coe n =>
+        rw [hd] at hp
+        exact absurd (WithBot.coe_lt_coe.mp hp) (Nat.not_lt_zero n)
+    have hq0 : ∀ j, q j = 0 := fun j => eq_zero_of_deg_lt_zero (q j) (hq j)
+    let v : Fin M → F[X] × F[X] := fun _ => (0, 0)
+    have hB_ag : ∀ x ∈ B, ∀ j : Fin M, u₀ j x = 0 ∧ u₁ j x = 0 := by
+      intro x hx
+      have hu0 : ∀ j : Fin M, u₀ j x = 0 := by
+        by_contra hne
+        push Not at hne
+        have ha : (fun j => u₀ j x) ≠ 0 := fun h0 => by
+          obtain ⟨j, hj⟩ := hne; exact hj (congrFun h0 j)
+        have hlt := ProximityGap.card_roots_lt ha (goodγ βstar)
+        have hfilt : (goodγ βstar).filter (fun γ => ∑ j : Fin M, γ ^ (j : ℕ) * u₀ j x = 0) =
+            goodγ βstar := by
+          rw [filter_eq_self]
+          intro γ hγ
+          obtain ⟨w, hw_deg, hw_ag⟩ := hgood_w γ hγ
+          have hw0 : w 0 = 0 := eq_zero_of_deg_lt_zero (w 0) (hw_deg 0)
+          have h0 := hw_ag 0 x hx
+          simp only [uγ, Fin.val_zero, ↓reduceIte, hw0, eval_zero] at h0
+          exact h0
+        rw [hfilt] at hlt
+        omega
+      have hu1 : ∀ j : Fin M, u₁ j x = 0 := by
+        by_contra hne
+        push Not at hne
+        have ha : (fun j => u₁ j x) ≠ 0 := fun h0 => by
+          obtain ⟨j, hj⟩ := hne; exact hj (congrFun h0 j)
+        have hlt := ProximityGap.card_roots_lt ha (goodγ βstar)
+        have hfilt : (goodγ βstar).filter (fun γ => ∑ j : Fin M, γ ^ (j : ℕ) * u₁ j x = 0) =
+            goodγ βstar := by
+          rw [filter_eq_self]
+          intro γ hγ
+          obtain ⟨w, hw_deg, hw_ag⟩ := hgood_w γ hγ
+          have hw1 : w 1 = 0 := eq_zero_of_deg_lt_zero (w 1) (hw_deg 1)
+          have h1 := hw_ag 1 x hx
+          simp only [uγ, Fin.val_one, Nat.one_ne_zero, ↓reduceIte, hw1, eval_zero] at h1
+          exact h1
+        rw [hfilt] at hlt
+        omega
+      exact fun j => ⟨hu0 j, hu1 j⟩
+    refine ⟨v, ?_, fun _ => ⟨by simp [v], by simp [v]⟩, ?_⟩
+    · intro hvL
+      obtain ⟨j, hj⟩ := hnotL v hvL
+      exact hj (by simp [v, hq0 j])
+    · refine hBA.trans (card_le_card fun x hx => mem_filter.mpr ⟨hBD hx, fun j => ?_⟩)
+      simpa [v] using hB_ag x hx j
+  · -- When `1 ≤ d`, Johnson condition `D.card * (d - 1) < A ^ 2` with `A ≤ D.card` forces `d ≤ A`.
+    have hAD : A ≤ D.card := hBA.trans (card_le_card hBD)
+    have hdA : d ≤ A := by
+      by_contra hlt
+      have h1 : A ≤ d - 1 := by omega
+      have h2 : A ^ 2 ≤ D.card * (d - 1) := by
+        rw [sq]; exact Nat.mul_le_mul hAD h1
+      omega
+    obtain ⟨S₀, hS₀B, hS₀card⟩ := exists_subset_card_eq (hdA.trans hBA)
+    let v : Fin M → F[X] × F[X] := fun j =>
+      (Lagrange.interpolate S₀ id (u₀ j), Lagrange.interpolate S₀ id (u₁ j))
+    have hv_deg : ∀ j, (v j).1.degree < d ∧ (v j).2.degree < d := by
+      intro j
+      refine ⟨?_, ?_⟩
+      · have h := Lagrange.degree_interpolate_lt (s := S₀) (v := id) (u₀ j) (Set.injOn_id _)
+        rwa [hS₀card] at h
+      · have h := Lagrange.degree_interpolate_lt (s := S₀) (v := id) (u₁ j) (Set.injOn_id _)
+        rwa [hS₀card] at h
+    have hv_S₀ : ∀ j, ∀ y ∈ S₀, (v j).1.eval y = u₀ j y ∧ (v j).2.eval y = u₁ j y := fun j y hy =>
+      ⟨Lagrange.eval_interpolate_at_node (s := S₀) (v := id) (u₀ j) (Set.injOn_id _) hy,
+       Lagrange.eval_interpolate_at_node (s := S₀) (v := id) (u₁ j) (Set.injOn_id _) hy⟩
+    -- Prove `v` agrees with `(u₀, u₁)` on ALL of `B` via `card_roots_lt` on `goodγ βstar`.
+    have hB_ag : ∀ x ∈ B, ∀ j : Fin M, u₀ j x = (v j).1.eval x ∧ u₁ j x = (v j).2.eval x := by
+      intro x hx
+      have hu0 : ∀ j : Fin M, u₀ j x = (v j).1.eval x := by
+        by_contra hne
+        push Not at hne
+        let a : Fin M → F := fun j => u₀ j x - (v j).1.eval x
+        have ha : a ≠ 0 := fun h0 => by
+          obtain ⟨j, hj⟩ := hne
+          exact hj (sub_eq_zero.mp (congrFun h0 j))
+        have hlt := ProximityGap.card_roots_lt ha (goodγ βstar)
+        have hfilt : (goodγ βstar).filter (fun γ => ∑ j : Fin M, γ ^ (j : ℕ) * a j = 0) =
+            goodγ βstar := by
+          rw [filter_eq_self]
+          intro γ hγ
+          obtain ⟨w, hw_deg, hw_ag⟩ := hgood_w γ hγ
+          let P₀ : F[X] := ∑ j : Fin M, γ ^ (j : ℕ) • (v j).1
+          have hP₀_deg : P₀.degree < d := hdeg_lin (fun j => (v j).1) (fun j => (hv_deg j).1) γ
+          have heq : w 0 = P₀ := eq_of_agree_of_card (D := S₀) (B₁ := S₀) (B₂ := S₀)
+            (f := fun y => uγ γ 0 y) (hw_deg 0) hP₀_deg Subset.rfl Subset.rfl (by omega)
+            (fun y hy => hw_ag 0 y (hS₀B hy))
+            (fun y hy => by
+              simp only [uγ, Fin.val_zero, ↓reduceIte, P₀, eval_finsetSum, eval_smul, smul_eq_mul]
+              exact sum_congr rfl fun j _ => by rw [(hv_S₀ j y hy).1])
+          have hx0 := hw_ag 0 x hx
+          rw [heq] at hx0
+          simp only [uγ, Fin.val_zero, ↓reduceIte, P₀, eval_finsetSum, eval_smul,
+            smul_eq_mul] at hx0
+          simp only [a, mul_sub, sum_sub_distrib, hx0, sub_self]
+        rw [hfilt] at hlt
+        omega
+      have hu1 : ∀ j : Fin M, u₁ j x = (v j).2.eval x := by
+        by_contra hne
+        push Not at hne
+        let a : Fin M → F := fun j => u₁ j x - (v j).2.eval x
+        have ha : a ≠ 0 := fun h0 => by
+          obtain ⟨j, hj⟩ := hne
+          exact hj (sub_eq_zero.mp (congrFun h0 j))
+        have hlt := ProximityGap.card_roots_lt ha (goodγ βstar)
+        have hfilt : (goodγ βstar).filter (fun γ => ∑ j : Fin M, γ ^ (j : ℕ) * a j = 0) =
+            goodγ βstar := by
+          rw [filter_eq_self]
+          intro γ hγ
+          obtain ⟨w, hw_deg, hw_ag⟩ := hgood_w γ hγ
+          let P₁ : F[X] := ∑ j : Fin M, γ ^ (j : ℕ) • (v j).2
+          have hP₁_deg : P₁.degree < d := hdeg_lin (fun j => (v j).2) (fun j => (hv_deg j).2) γ
+          have heq : w 1 = P₁ := eq_of_agree_of_card (D := S₀) (B₁ := S₀) (B₂ := S₀)
+            (f := fun y => uγ γ 1 y) (hw_deg 1) hP₁_deg Subset.rfl Subset.rfl (by omega)
+            (fun y hy => hw_ag 1 y (hS₀B hy))
+            (fun y hy => by
+              simp only [uγ, Fin.val_one, Nat.one_ne_zero, ↓reduceIte, P₁, eval_finsetSum,
+                eval_smul, smul_eq_mul]
+              exact sum_congr rfl fun j _ => by rw [(hv_S₀ j y hy).2])
+          have hx1 := hw_ag 1 x hx
+          rw [heq] at hx1
+          simp only [uγ, Fin.val_one, Nat.one_ne_zero, ↓reduceIte, P₁, eval_finsetSum,
+            eval_smul, smul_eq_mul] at hx1
+          simp only [a, mul_sub, sum_sub_distrib, hx1, sub_self]
+        rw [hfilt] at hlt
+        omega
+      exact fun j => ⟨hu0 j, hu1 j⟩
+    refine ⟨v, ?_, hv_deg, ?_⟩
+    · intro hvL
+      obtain ⟨j, hj⟩ := hnotL v hvL
+      have hdeg_comb : ((v j).1 + βstar • (v j).2).degree < d :=
+        (degree_add_le _ _).trans_lt (max_lt (hv_deg j).1 ((degree_smul_le _ _).trans_lt (hv_deg j).2))
+      have heq_q : q j = (v j).1 + βstar • (v j).2 :=
+        eq_of_agree_of_card (D := S₀) (B₁ := S₀) (B₂ := S₀)
+          (f := fun y => u₀ j y + βstar * u₁ j y) (hq j) hdeg_comb Subset.rfl Subset.rfl (by omega)
+          (fun y hy => hagree j y (hS₀B hy))
+          (fun y hy => by
+            rw [eval_add, eval_smul, smul_eq_mul, (hv_S₀ j y hy).1, (hv_S₀ j y hy).2])
+      exact hj heq_q
+    · exact hBA.trans (card_le_card fun x hx => mem_filter.mpr ⟨hBD hx, hB_ag x hx⟩)
+
+/-- **Unconditional logarithmic-scaling Johnson `TensorMCA` from `CurveListCA` (`m = 2`):**
+replaces the exponential `2 ^ k` union-bound factor with linear `k` whenever the
+field size satisfies `(T |D| d ⌈θ |D|⌉₊ 2 + L_J * (|D| - ⌈θ |D|⌉₊) + 1) * 2 ^ i ≤ |F|`
+for all `i < k`. -/
+theorem tensorMCA_johnson_of_curveListCA {T : ℕ → ℕ → ℕ → ℕ → ℕ} (hca : CurveListCA F T)
+    (D : Finset F) (hD : D.Nonempty) (d k : ℕ) {θ cT : ℝ} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (d : ℝ) / D.card < θ ^ 2)
+    (hT : (T D.card d ⌈θ * D.card⌉₊ 2 : ℝ) ≤ cT)
+    (hKM : ∀ i < k,
+      (T D.card d ⌈θ * D.card⌉₊ 2 +
+        johnsonListBound D.card d ⌈θ * D.card⌉₊ * (D.card - ⌈θ * D.card⌉₊) + 1) * 2 ^ i ≤
+        Fintype.card F) :
+    TensorMCA D d k θ
+      ((k : ℝ) * ((cT + 2 * ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) *
+          ((1 - θ) * D.card)) / Fintype.card F)) := by
+  have hDpos : (0 : ℝ) < D.card := Nat.cast_pos.mpr hD.card_pos
+  let A : ℕ := ⌈θ * D.card⌉₊
+  have hA_ge : θ * D.card ≤ A := Nat.le_ceil _
+  have hLJ : (johnsonListBound D.card d A : ℝ) ≤
+      (θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card) :=
+    johnsonListBound_le_rel hD.card_pos hθ0 hθ1
+      (by rw [div_mul_cancel₀ _ hDpos.ne']) hgap hA_ge
+  have hDA : ((D.card - A : ℕ) : ℝ) ≤ (1 - θ) * D.card := by
+    by_cases hle : A ≤ D.card
+    · rw [Nat.cast_sub hle]; linarith
+    · rw [Nat.sub_eq_zero_of_le (Nat.le_of_not_ge hle), Nat.cast_zero]
+      exact mul_nonneg (by linarith) hDpos.le
+  have hLJ_nn : 0 ≤ (θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card) := by
+    have hnum : 0 ≤ θ - (d : ℝ) / D.card := by
+      have hsq : θ ^ 2 ≤ θ := by nlinarith
+      linarith
+    have hden : 0 < θ ^ 2 - (d : ℝ) / D.card := by linarith
+    exact div_nonneg hnum hden.le
+  let cT' : ℝ := cT + ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) * ((1 - θ) * D.card)
+  have hT' : ∀ i < k, (batchedLineThreshold (Fintype.card F) T D.card d A (2 ^ i) : ℝ) ≤ cT' := by
+    intro i hi
+    have hkm := hKM i hi
+    unfold batchedLineThreshold
+    dsimp only
+    rw [ite_eq_left hkm]
+    push_cast
+    have hmul : (johnsonListBound D.card d A : ℝ) * ((D.card - A : ℕ) : ℝ) ≤
+        ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) * ((1 - θ) * D.card) :=
+      mul_le_mul hLJ hDA (Nat.cast_nonneg _) hLJ_nn
+    dsimp only [cT', A] at *
+    linarith
+  have hbase := tensorMCA_johnson (batchedLineListCA_of_curveListCA hca) D hD d k hθ0 hθ1 hgap
+    (cT := cT') hT'
+  have hcomb : cT' + ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) * ((1 - θ) * D.card) =
+      cT + 2 * ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) * ((1 - θ) * D.card) := by
+    dsimp only [cT']; ring
+  rwa [hcomb] at hbase
+
+/-- **Unconditional logarithmic-scaling Johnson `Tensor2DMCA` (`FriBatching::Tensor`):**
+for `W` columns and `M` opening groups (`kCol = ⌈log₂ W⌉`, `kOpen = ⌈log₂ M⌉`),
+incurs error `(kCol + kOpen) * (cT + 2 * L_J * (1 - θ) * |D|) / |F|` directly from
+`CurveListCA F T` (`m = 2`) with ZERO additional proximity assumptions! -/
+theorem tensor2DMCA_johnson_of_curveListCA {T : ℕ → ℕ → ℕ → ℕ → ℕ} (hca : CurveListCA F T)
+    (D : Finset F) (hD : D.Nonempty) (d W M : ℕ) {θ cT : ℝ} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (d : ℝ) / D.card < θ ^ 2)
+    (hT : (T D.card d ⌈θ * D.card⌉₊ 2 : ℝ) ≤ cT)
+    (hKM : ∀ i < Fri.tensorNumChallenges W + Fri.tensorNumChallenges M,
+      (T D.card d ⌈θ * D.card⌉₊ 2 +
+        johnsonListBound D.card d ⌈θ * D.card⌉₊ * (D.card - ⌈θ * D.card⌉₊) + 1) * 2 ^ i ≤
+        Fintype.card F) :
+    Tensor2DMCA D d W M θ
+      (((Fri.tensorNumChallenges W + Fri.tensorNumChallenges M : ℕ) : ℝ) *
+        ((cT + 2 * ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) *
+          ((1 - θ) * D.card)) / Fintype.card F)) :=
+  tensor2DMCA_of_tensorMCA (tensorMCA_johnson_of_curveListCA hca D hD d _ hθ0 hθ1 hgap hT hKM)
+
+/-- Rate- and domain-size-monotone form of `tensor2DMCA_johnson_of_curveListCA`:
+given `(d : ℝ) ≤ ρ * |D|`, `ρ < θ ^ 2`, `|D| ≤ Nmax`, and the single field-size check
+`(cT + L_J(ρ) * (1 - θ) * Nmax + 1) * 2 ^ (kCol + kOpen) ≤ |F|`, discharges
+`Tensor2DMCA` unconditionally with error
+`(kCol + kOpen) * (cT + 2 * L_J(ρ) * (1 - θ) * Nmax) / |F|`. -/
+theorem tensor2DMCA_johnson_of_curveListCA_of_card_le {T : ℕ → ℕ → ℕ → ℕ → ℕ}
+    (hca : CurveListCA F T) (D : Finset F) (hD : D.Nonempty) (d W M : ℕ)
+    {θ ρ cT Nmax : ℝ} (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hrate : (d : ℝ) ≤ ρ * D.card) (hgap : ρ < θ ^ 2)
+    (hT : (T D.card d ⌈θ * D.card⌉₊ 2 : ℝ) ≤ cT)
+    (hcard : (D.card : ℝ) ≤ Nmax)
+    (hKM : (cT + ((θ - ρ) / (θ ^ 2 - ρ)) * ((1 - θ) * Nmax) + 1) *
+      (2 : ℝ) ^ (Fri.tensorNumChallenges W + Fri.tensorNumChallenges M) ≤ Fintype.card F) :
+    Tensor2DMCA D d W M θ
+      (((Fri.tensorNumChallenges W + Fri.tensorNumChallenges M : ℕ) : ℝ) *
+        ((cT + 2 * ((θ - ρ) / (θ ^ 2 - ρ)) * ((1 - θ) * Nmax)) / Fintype.card F)) := by
+  have hDpos : (0 : ℝ) < D.card := Nat.cast_pos.mpr hD.card_pos
+  have hr_le : (d : ℝ) / D.card ≤ ρ := (div_le_iff₀ hDpos).mpr hrate
+  have hgap' : (d : ℝ) / D.card < θ ^ 2 := lt_of_le_of_lt hr_le hgap
+  have hLJ_mono : (θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card) ≤ (θ - ρ) / (θ ^ 2 - ρ) := by
+    rw [div_le_div_iff₀ (sub_pos.mpr hgap') (sub_pos.mpr hgap)]
+    have hprod : 0 ≤ (ρ - (d : ℝ) / D.card) * (θ * (1 - θ)) :=
+      mul_nonneg (sub_nonneg.mpr hr_le) (mul_nonneg hθ0.le (sub_nonneg.mpr hθ1))
+    linarith
+  have hLJ_nn : 0 ≤ (θ - ρ) / (θ ^ 2 - ρ) := by
+    have hsq : θ ^ 2 ≤ θ := by nlinarith
+    exact div_nonneg (by linarith) (sub_pos.mpr hgap).le
+  have h1θ : 0 ≤ 1 - θ := sub_nonneg.mpr hθ1
+  have hterm_le : ((θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card)) * ((1 - θ) * D.card) ≤
+      ((θ - ρ) / (θ ^ 2 - ρ)) * ((1 - θ) * Nmax) :=
+    mul_le_mul hLJ_mono (mul_le_mul_of_nonneg_left hcard h1θ)
+      (mul_nonneg h1θ hDpos.le) hLJ_nn
+  let A : ℕ := ⌈θ * D.card⌉₊
+  have hA_ge : θ * D.card ≤ A := Nat.le_ceil _
+  have hLJ_nat : (johnsonListBound D.card d A : ℝ) ≤
+      (θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card) :=
+    johnsonListBound_le_rel hD.card_pos hθ0 hθ1
+      (by rw [div_mul_cancel₀ _ hDpos.ne']) hgap' hA_ge
+  have hDA : ((D.card - A : ℕ) : ℝ) ≤ (1 - θ) * D.card := by
+    by_cases hle : A ≤ D.card
+    · rw [Nat.cast_sub hle]; linarith
+    · rw [Nat.sub_eq_zero_of_le (Nat.le_of_not_ge hle), Nat.cast_zero]
+      exact mul_nonneg h1θ hDpos.le
+  have hLJ'_nn : 0 ≤ (θ - (d : ℝ) / D.card) / (θ ^ 2 - (d : ℝ) / D.card) := by
+    have hsq : θ ^ 2 ≤ θ := by nlinarith
+    exact div_nonneg (by linarith) (sub_pos.mpr hgap').le
+  have hKM_nat : ∀ i < Fri.tensorNumChallenges W + Fri.tensorNumChallenges M,
+      (T D.card d A 2 + johnsonListBound D.card d A * (D.card - A) + 1) * 2 ^ i ≤
+        Fintype.card F := by
+    intro i hi
+    have hreal : (((T D.card d A 2 + johnsonListBound D.card d A * (D.card - A) + 1) * 2 ^ i : ℕ) : ℝ) ≤
+        (Fintype.card F : ℝ) := by
+      push_cast
+      have hmul1 : (johnsonListBound D.card d A : ℝ) * ((D.card - A : ℕ) : ℝ) ≤
+          ((θ - ρ) / (θ ^ 2 - ρ)) * ((1 - θ) * Nmax) :=
+        (mul_le_mul hLJ_nat hDA (Nat.cast_nonneg _) hLJ'_nn).trans hterm_le
+      have hpow : (2 : ℝ) ^ i ≤
+          (2 : ℝ) ^ (Fri.tensorNumChallenges W + Fri.tensorNumChallenges M) := by
+        exact_mod_cast Nat.pow_le_pow_right two_pos hi.le
+      have h1 : (T D.card d A 2 : ℝ) + (johnsonListBound D.card d A : ℝ) * ((D.card - A : ℕ) : ℝ) + 1 ≤
+          cT + ((θ - ρ) / (θ ^ 2 - ρ)) * ((1 - θ) * Nmax) + 1 := by
+        dsimp only [A] at *
+        linarith
+      have hnn1 : 0 ≤ (T D.card d A 2 : ℝ) +
+          (johnsonListBound D.card d A : ℝ) * ((D.card - A : ℕ) : ℝ) + 1 := by positivity
+      exact (mul_le_mul h1 hpow (by positivity) (hnn1.trans h1)).trans hKM
+    exact_mod_cast hreal
+  have hbase := tensor2DMCA_johnson_of_curveListCA hca D hD d W M hθ0 hθ1 hgap' hT hKM_nat
+  intro u
+  obtain ⟨bad, hbad_card, hbad⟩ := hbase u
+  refine ⟨bad, hbad_card.trans (mul_le_mul_of_nonneg_right ?_ (Nat.cast_nonneg _)), hbad⟩
+  refine mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _))
+    (Nat.cast_nonneg _)
+  linarith
+
 end JohnsonTensor
 
 end CertiFri

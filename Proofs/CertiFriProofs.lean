@@ -594,3 +594,4 @@ import CertiFriProofs.P3.ByteLinkHybridLogAll
 import CertiFriProofs.P3.VerifyBytesPinnedExtractSim
 import CertiFriProofs.P3.SetupKeyedSim
 import CertiFriProofs.Audit128.Simultaneous
+import CertiFriProofs.Audit128.PinnedWeak

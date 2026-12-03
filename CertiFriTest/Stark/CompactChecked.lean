@@ -39,4 +39,19 @@ def presets : List (Preset × FriParams × CompactFixture × CompactFixture) :=
 #guard !(profile FriParams.compact400KBBalanced false).keyChecksOneShardImported .fast
   balancedFixed.system fixedT false true
 
+-- A key checked for another preset, under a profile with that preset's parameters, fails the
+-- checker, as the verifier rejects the key's proof under that profile; so does a key under a
+-- hiding or a pinned profile.
+#guard presets.all fun (pre, fri, _, f) =>
+  presets.all fun (pre', fri', _, _) =>
+    pre' == pre ||
+      (!(profile fri' false).keyChecksOneShardImported pre' f.system fixedT false true
+        && !(profile fri' false).verifyCompactSingleBytes f.system f.claims f.single)
+#guard presets.all fun (pre, fri, g, f) =>
+  [{ profile fri false with zk := true }, { profile fri false with stage1Pinning := true }].all
+    fun P =>
+      !P.keyChecksOneShardImported pre f.system fixedT false true
+        && !P.keyChecksOneShardNoFixed pre (key g) true
+        && !P.verifyCompactSingleBytes f.system f.claims f.single
+
 end CertiFriTest.Stark.CompactChecked

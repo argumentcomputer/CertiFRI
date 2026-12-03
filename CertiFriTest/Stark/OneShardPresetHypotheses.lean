@@ -131,7 +131,19 @@ def changes (c : Case) : List (String × Bool) :=
     ("key last byte", v (flipByte f.system (f.system.size - 1)) f.claims (messagesOf f) f.proof),
     ("query proof of work one bit less",
       accepts { P with fri := { P.fri with queryPowBits := P.fri.queryPowBits - 1 } } f),
-    ("hiding", accepts { P with zk := true } f) ]
+    ("hiding", accepts { P with zk := true } f),
+    ("pinned", accepts { P with stage1Pinning := true } f),
+    ("checker, hiding profile",
+      ({ P with zk := true }).keyChecksOneShardImported c.pre f.system c.T false true),
+    ("checker, pinned profile",
+      ({ P with stage1Pinning := true }).keyChecksOneShardImported c.pre f.system c.T false true),
+    ("checker, template, pinned profile",
+      ({ P with stage1Pinning := true }).keyChecksOneShard c.pre c.key c.T false true),
+    ("checker, one query more",
+      ({ P with fri := { P.fri with numQueries := P.fri.numQueries + 1 } }).keyChecksOneShardImported
+        c.pre f.system c.T false true),
+    ("verifier, one query more",
+      accepts { P with fri := { P.fri with numQueries := P.fri.numQueries + 1 } } f) ]
 
 #eval cases.map fun (name, c) => (name, namesWith false (hypotheses c))
 #eval cases.map fun (name, c) => (name, namesWith true (changes c))

@@ -40,6 +40,7 @@ constexpr int CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES = 3;
 constexpr int CU_FUNC_ATTRIBUTE_NUM_REGS = 4;
 constexpr int CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8;
 constexpr int CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT = 9;
+constexpr int CU_JIT_MAX_REGISTERS = 0;
 constexpr int CU_JIT_ERROR_LOG_BUFFER = 5;
 constexpr int CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES = 6;
 constexpr int CU_JIT_OPTIMIZATION_LEVEL = 7;
@@ -122,15 +123,28 @@ inline JitMode configured_jit_mode() {
     return mode;
 }
 
+inline size_t configured_jit_min_rows() {
+    static const size_t val = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MIN_ROWS");
+        if (raw == nullptr || raw[0] == '\0') {
+            return 1048576ULL;
+        }
+        char* end = nullptr;
+        const unsigned long long parsed = strtoull(raw, &end, 10);
+        return end == raw ? 1048576ULL : static_cast<size_t>(parsed);
+    }();
+    return val;
+}
+
 inline size_t configured_jit_min_work() {
     static const size_t val = []() -> size_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MIN_WORK");
         if (raw == nullptr || raw[0] == '\0') {
-            return 16000000ULL;
+            return 256000000ULL;
         }
         char* end = nullptr;
         const unsigned long long parsed = strtoull(raw, &end, 10);
-        return end == raw ? 16000000ULL : static_cast<size_t>(parsed);
+        return end == raw ? 256000000ULL : static_cast<size_t>(parsed);
     }();
     return val;
 }
@@ -139,14 +153,46 @@ inline size_t configured_jit_reg_slots() {
     static const size_t val = []() -> size_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_REGS");
         if (raw == nullptr || raw[0] == '\0') {
-            return 24;
+            return 20;
         }
         char* end = nullptr;
         const unsigned long parsed = strtoul(raw, &end, 10);
-        if (end == raw) return 24;
+        if (end == raw) return 20;
         if (parsed < 8) return 8;
         if (parsed > 36) return 36;
         return static_cast<size_t>(parsed);
+    }();
+    return val;
+}
+
+inline unsigned int configured_jit_opt_level() {
+    static const unsigned int val = []() -> unsigned int {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_OPT");
+        if (raw == nullptr || raw[0] == '\0') {
+            return 1U;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw || parsed < 1) return 1U;
+        if (parsed > 4) return 4U;
+        return static_cast<unsigned int>(parsed);
+    }();
+    return val;
+}
+
+inline unsigned int configured_jit_max_regs() {
+    static const unsigned int val = []() -> unsigned int {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MAX_REGS");
+        if (raw == nullptr || raw[0] == '\0') {
+            return 128U;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw) return 128U;
+        if (parsed == 0) return 0U;
+        if (parsed < 32) return 32U;
+        if (parsed > 255) return 255U;
+        return static_cast<unsigned int>(parsed);
     }();
     return val;
 }
@@ -159,11 +205,10 @@ inline bool jit_eligible(size_t quotient_size, size_t node_count) {
     if (mode == JitMode::Force) {
         return node_count > 0;
     }
-    if (node_count < 32) {
+    if (node_count < 32 || quotient_size < configured_jit_min_rows()) {
         return false;
     }
     const size_t min_work = configured_jit_min_work();
-    if (quotient_size == 0) return false;
     return quotient_size >= (min_work + node_count - 1) / node_count;
 }
 
@@ -305,54 +350,130 @@ inline void emit_acc160_madd(
     b.fmt("  addc.u32 %%acc%d_c, %%acc%d_c, 0;\n", coord, coord);
 }
 
-// Inline alias-safe Ext2 multiplication (`o` may alias `a` or `b`).
-// Uses `%ev0, %ev1, %em0, %em1, %em2, %tl, %th, %t0, %t1, %t2`.
-inline void emit_ext2_mul_inline(
-    PtxBuf& b, const char* o0, const char* o1,
-    const char* a0, const char* a1, const char* b0, const char* b1,
-    const char* w) {
-    emit_canonical_mul(b, "%ev0", a0, b0, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_mul(b, "%ev1", a1, b1, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_mul(b, "%em0", w, "%ev1", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_mul(b, "%em1", a0, b1, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_mul(b, "%em2", a1, b0, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_add(b, o0, "%ev0", "%em0", "%t0", "%kp", "%ke");
-    emit_canonical_add(b, o1, "%em1", "%em2", "%t0", "%kp", "%ke");
+// Standard PTX ABI `.param` helper functions for Ext2 / Ext3 multiplication.
+// Outlining extension multiplies shrinks lookup-heavy PTX modules ~15x and
+// prevents register/compile-time spikes in `ptxas`.
+inline void emit_ext2_mul_func(PtxBuf& b) {
+    b.line(".func (.param .align 8 .b8 fo[16]) ext2_mul(");
+    b.line("    .param .b64 fa0, .param .b64 fa1,");
+    b.line("    .param .b64 fb0, .param .b64 fb1, .param .b64 fw) {");
+    b.line("  .reg .pred %p0, %p1;");
+    b.line("  .reg .u64 %a0, %a1, %b0, %b1, %w, %o0, %o1;");
+    b.line("  .reg .u64 %kp, %ke, %ev0, %ev1, %em0, %em1, %em2, %tl, %th, %t0, %t1, %t2;");
+    b.line("  ld.param.u64 %a0, [fa0];");
+    b.line("  ld.param.u64 %a1, [fa1];");
+    b.line("  ld.param.u64 %b0, [fb0];");
+    b.line("  ld.param.u64 %b1, [fb1];");
+    b.line("  ld.param.u64 %w, [fw];");
+    b.line("  mov.u64 %kp, 0xffffffff00000001U;");
+    b.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+    emit_canonical_mul(b, "%ev0", "%a0", "%b0", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_mul(b, "%ev1", "%a1", "%b1", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_mul(b, "%em0", "%w", "%ev1", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_mul(b, "%em1", "%a0", "%b1", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_mul(b, "%em2", "%a1", "%b0", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_add(b, "%o0", "%ev0", "%em0", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%o1", "%em1", "%em2", "%t0", "%kp", "%ke");
+    b.line("  st.param.u64 [fo], %o0;");
+    b.line("  st.param.u64 [fo+8], %o1;");
+    b.line("  ret;");
+    b.line("}");
 }
 
-// Inline alias-safe Ext3 multiplication (`o` may alias `a` or `b`).
-// Uses `%ev0..2, %em0..2, %va, %vb, %vv, %tl, %th, %t0, %t1, %t2`.
-inline void emit_ext3_mul_inline(
-    PtxBuf& b, const char* o0, const char* o1, const char* o2,
-    const char* a0, const char* a1, const char* a2,
-    const char* b0, const char* b1, const char* b2) {
-    emit_canonical_mul(b, "%ev0", a0, b0, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_mul(b, "%ev1", a1, b1, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-    emit_canonical_mul(b, "%ev2", a2, b2, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+inline void emit_ext3_mul_func(PtxBuf& b) {
+    b.line(".func (.param .align 8 .b8 fo[24]) ext3_mul(");
+    b.line("    .param .b64 fa0, .param .b64 fa1, .param .b64 fa2,");
+    b.line("    .param .b64 fb0, .param .b64 fb1, .param .b64 fb2) {");
+    b.line("  .reg .pred %p0, %p1;");
+    b.line("  .reg .u64 %a0, %a1, %a2, %b0, %b1, %b2, %o0, %o1, %o2;");
+    b.line("  .reg .u64 %kp, %ke, %ev0, %ev1, %ev2, %em0, %em1, %em2, %va, %vb, %vv, %tl, %th, %t0, %t1, %t2;");
+    b.line("  ld.param.u64 %a0, [fa0];");
+    b.line("  ld.param.u64 %a1, [fa1];");
+    b.line("  ld.param.u64 %a2, [fa2];");
+    b.line("  ld.param.u64 %b0, [fb0];");
+    b.line("  ld.param.u64 %b1, [fb1];");
+    b.line("  ld.param.u64 %b2, [fb2];");
+    b.line("  mov.u64 %kp, 0xffffffff00000001U;");
+    b.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+    emit_canonical_mul(b, "%ev0", "%a0", "%b0", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_mul(b, "%ev1", "%a1", "%b1", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+    emit_canonical_mul(b, "%ev2", "%a2", "%b2", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
     // em0 = (a0+a1)*(b0+b1) - ev0 - ev1
-    emit_canonical_add(b, "%va", a0, a1, "%t0", "%kp", "%ke");
-    emit_canonical_add(b, "%vb", b0, b1, "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%va", "%a0", "%a1", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%vb", "%b0", "%b1", "%t0", "%kp", "%ke");
     emit_canonical_mul(b, "%vv", "%va", "%vb", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
     emit_canonical_sub(b, "%vv", "%vv", "%ev0", "%ke");
     emit_canonical_sub(b, "%em0", "%vv", "%ev1", "%ke");
     // em1 = (a0+a2)*(b0+b2) - ev0 - ev2
-    emit_canonical_add(b, "%va", a0, a2, "%t0", "%kp", "%ke");
-    emit_canonical_add(b, "%vb", b0, b2, "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%va", "%a0", "%a2", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%vb", "%b0", "%b2", "%t0", "%kp", "%ke");
     emit_canonical_mul(b, "%vv", "%va", "%vb", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
     emit_canonical_sub(b, "%vv", "%vv", "%ev0", "%ke");
     emit_canonical_sub(b, "%em1", "%vv", "%ev2", "%ke");
     // em2 = (a1+a2)*(b1+b2) - ev1 - ev2
-    emit_canonical_add(b, "%va", a1, a2, "%t0", "%kp", "%ke");
-    emit_canonical_add(b, "%vb", b1, b2, "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%va", "%a1", "%a2", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%vb", "%b1", "%b2", "%t0", "%kp", "%ke");
     emit_canonical_mul(b, "%vv", "%va", "%vb", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
     emit_canonical_sub(b, "%vv", "%vv", "%ev1", "%ke");
     emit_canonical_sub(b, "%em2", "%vv", "%ev2", "%ke");
     // o0 = ev0 + em2; o1 = em0 + em2 + ev2; o2 = em1 + ev1 + ev2
-    emit_canonical_add(b, o0, "%ev0", "%em2", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%o0", "%ev0", "%em2", "%t0", "%kp", "%ke");
     emit_canonical_add(b, "%va", "%em0", "%em2", "%t0", "%kp", "%ke");
-    emit_canonical_add(b, o1, "%va", "%ev2", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%o1", "%va", "%ev2", "%t0", "%kp", "%ke");
     emit_canonical_add(b, "%vb", "%em1", "%ev1", "%t0", "%kp", "%ke");
-    emit_canonical_add(b, o2, "%vb", "%ev2", "%t0", "%kp", "%ke");
+    emit_canonical_add(b, "%o2", "%vb", "%ev2", "%t0", "%kp", "%ke");
+    b.line("  st.param.u64 [fo], %o0;");
+    b.line("  st.param.u64 [fo+8], %o1;");
+    b.line("  st.param.u64 [fo+16], %o2;");
+    b.line("  ret;");
+    b.line("}");
+}
+
+inline void emit_ext2_mul_call_abi(
+    PtxBuf& b, const char* o0, const char* o1,
+    const char* a0, const char* a1, const char* b0, const char* b1,
+    const char* w) {
+    b.line("  {");
+    b.line("    .param .b64 pa0;");
+    b.line("    .param .b64 pa1;");
+    b.line("    .param .b64 pb0;");
+    b.line("    .param .b64 pb1;");
+    b.line("    .param .b64 pw;");
+    b.line("    .param .align 8 .b8 po[16];");
+    b.fmt("    st.param.u64 [pa0], %s;\n", a0);
+    b.fmt("    st.param.u64 [pa1], %s;\n", a1);
+    b.fmt("    st.param.u64 [pb0], %s;\n", b0);
+    b.fmt("    st.param.u64 [pb1], %s;\n", b1);
+    b.fmt("    st.param.u64 [pw], %s;\n", w);
+    b.line("    call.uni (po), ext2_mul, (pa0, pa1, pb0, pb1, pw);");
+    b.fmt("    ld.param.u64 %s, [po];\n", o0);
+    b.fmt("    ld.param.u64 %s, [po+8];\n", o1);
+    b.line("  }");
+}
+
+inline void emit_ext3_mul_call_abi(
+    PtxBuf& b, const char* o0, const char* o1, const char* o2,
+    const char* a0, const char* a1, const char* a2,
+    const char* b0, const char* b1, const char* b2) {
+    b.line("  {");
+    b.line("    .param .b64 pa0;");
+    b.line("    .param .b64 pa1;");
+    b.line("    .param .b64 pa2;");
+    b.line("    .param .b64 pb0;");
+    b.line("    .param .b64 pb1;");
+    b.line("    .param .b64 pb2;");
+    b.line("    .param .align 8 .b8 po[24];");
+    b.fmt("    st.param.u64 [pa0], %s;\n", a0);
+    b.fmt("    st.param.u64 [pa1], %s;\n", a1);
+    b.fmt("    st.param.u64 [pa2], %s;\n", a2);
+    b.fmt("    st.param.u64 [pb0], %s;\n", b0);
+    b.fmt("    st.param.u64 [pb1], %s;\n", b1);
+    b.fmt("    st.param.u64 [pb2], %s;\n", b2);
+    b.line("    call.uni (po), ext3_mul, (pa0, pa1, pa2, pb0, pb1, pb2);");
+    b.fmt("    ld.param.u64 %s, [po];\n", o0);
+    b.fmt("    ld.param.u64 %s, [po+8];\n", o1);
+    b.fmt("    ld.param.u64 %s, [po+16];\n", o2);
+    b.line("  }");
 }
 
 inline void format_offset_addr(char* out, size_t out_sz, const char* base, size_t byte_off) {

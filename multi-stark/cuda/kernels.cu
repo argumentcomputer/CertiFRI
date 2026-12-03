@@ -4649,8 +4649,10 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                 if (chosen_reg >= 0) {
                     loc[ci] = chosen_reg;
                     expire_at[last_use[ci]].push_back(static_cast<uint32_t>(ci));
-                } else if (cur.op == 1 && use_count[ci] <= 4) {
-                    // Rematerialize low-fanout Vars from L1/L2 rather than spilling to scratch.
+                } else if (cur.op == 1) {
+                    // Never spill column loads to scratch memory: re-reading via
+                    // `ld.global.nc` uses strictly fewer global ops than load +
+                    // scratch store + reload, and slashes long-lived mem_slots.
                     loc[ci] = LOC_INLINE;
                 } else {
                     const size_t m = alloc_mem_block(1);
@@ -4719,6 +4721,15 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     ptx.line(".address_size 64");
     ptx.line("");
 
+    if (lookup_count > 0) {
+        if constexpr (D == 2) {
+            emit_ext2_mul_func(ptx);
+        } else {
+            emit_ext3_mul_func(ptx);
+        }
+        ptx.line("");
+    }
+
     if (!use_global && jit_mem_slots > 0) {
         ptx.line(".extern .shared .align 8 .b64 shared_values[];");
         ptx.line("");
@@ -4745,7 +4756,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     ptx.line("    .param .u64 p_work_count");
     ptx.line(") {");
 
-    ptx.line("  .reg .pred %p0, %p1, %p_zlog;");
+    ptx.line("  .reg .pred %p0, %p1, %p_zlog, %p_never;");
     ptx.line("  .reg .u32 %utid, %uctaid, %unctaid, %ulog, %ursh;");
     ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
     ptx.line("  .reg .u64 %r_tid, %r_ctaid, %r_nctaid;");
@@ -4785,10 +4796,8 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     if (lookup_count > 0) {
         if constexpr (D == 2) {
             ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
-            ptx.line("  .reg .u64 %ev0, %ev1, %em0, %em1, %em2;");
         } else {
             ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
-            ptx.line("  .reg .u64 %ev0, %ev1, %ev2, %em0, %em1, %em2;");
         }
     } else {
         if constexpr (D == 2) {
@@ -4847,6 +4856,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
 
     ptx.line("  bfind.u64 %ulog, %r_qsize;");
     ptx.line("  setp.eq.u32 %p_zlog, %ulog, 0;");
+    ptx.line("  setp.eq.u64 %p_never, %r_qsize, 0;");
     ptx.line("  sub.u32 %ursh, 64, %ulog;");
     ptx.line("  sub.u64 %r_qmask, %r_qsize, 1;");
     ptx.fmt("  mad.lo.u64 %%r_wrow, %%r_ctaid, %zu, %%r_tid;\n", JIT_TILE);
@@ -4974,9 +4984,9 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                                  const char* b0, const char* b1, const char* b2) {
         if constexpr (D == 2) {
             (void)o2; (void)a2; (void)b2;
-            emit_ext2_mul_inline(ptx, o0, o1, a0, a1, b0, b1, "%r_ext_w");
+            emit_ext2_mul_call_abi(ptx, o0, o1, a0, a1, b0, b1, "%r_ext_w");
         } else {
-            emit_ext3_mul_inline(ptx, o0, o1, o2, a0, a1, a2, b0, b1, b2);
+            emit_ext3_mul_call_abi(ptx, o0, o1, o2, a0, a1, a2, b0, b1, b2);
         }
     };
     auto emit_canonical_load_ext = [&](const char* r0, const char* r1, const char* r2,
@@ -5002,14 +5012,21 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         }
     };
 
-    // Emit straight-line body for all compacted nodes.
+    // Emit straight-line body for all compacted nodes, inserting an opaque
+    // never-taken branch every 256 emitted nodes to break superlinear
+    // intra-BB scheduling in `ptxas` on 2K-17K-node circuits.
     size_t next_root_idx = 0;
+    size_t emitted_nodes = 0;
     for (size_t ci = 0; ci < comp_count; ++ci) {
         const PackedIrNode& cur = comp[ci];
         const int32_t dl = loc[ci];
         const bool is_root = (cur.flags & 1U) != 0;
         const bool must_emit_val = (dl >= 0) || is_root;
         if (node_needed[ci] && must_emit_val) {
+            if (emitted_nodes > 0 && (emitted_nodes & 255U) == 0) {
+                ptx.line("  @%p_never bra DONE;");
+            }
+            ++emitted_nodes;
             char dst_buf[32];
             const char* dst = "%vv";
             if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
@@ -5307,18 +5324,27 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
 
     // Step 6: JIT-compile PTX via `libcuda.so.1` `cuModuleLoadDataEx`.
     char err_log[4096] = {};
-    int opts[3] = {
-        CU_JIT_OPTIMIZATION_LEVEL,
-        CU_JIT_ERROR_LOG_BUFFER,
-        CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
-    };
-    void* opt_vals[3] = {
-        reinterpret_cast<void*>(static_cast<uintptr_t>(3)),
-        static_cast<void*>(err_log),
-        reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log))),
-    };
+    const unsigned int opt_level = configured_jit_opt_level();
+    const unsigned int max_regs = configured_jit_max_regs();
+    int opts[4] = {};
+    void* opt_vals[4] = {};
+    unsigned int num_opts = 0;
+    opts[num_opts] = CU_JIT_OPTIMIZATION_LEVEL;
+    opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(opt_level));
+    ++num_opts;
+    if (max_regs > 0) {
+        opts[num_opts] = CU_JIT_MAX_REGISTERS;
+        opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(max_regs));
+        ++num_opts;
+    }
+    opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER;
+    opt_vals[num_opts] = static_cast<void*>(err_log);
+    ++num_opts;
+    opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
+    opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log)));
+    ++num_opts;
     CUmodule mod = nullptr;
-    CUresult cr = api.module_load_data_ex(&mod, ptx.s.c_str(), 3, opts, opt_vals);
+    CUresult cr = api.module_load_data_ex(&mod, ptx.s.c_str(), num_opts, opts, opt_vals);
     if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
         if (cuda_memory_log_enabled()) {
             fprintf(stderr,

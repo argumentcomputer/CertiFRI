@@ -48,6 +48,25 @@ inline bool cuda_memory_log_enabled() {
     static const bool enabled = getenv("MULTI_STARK_CUDA_MEMORY_LOG") != nullptr;
     return enabled;
 }
+
+inline bool s1_profile_enabled() {
+    static const bool enabled = getenv("MULTI_STARK_S1_PROFILE") != nullptr;
+    return enabled;
+}
+
+inline uint64_t monotonic_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+// Thread-safe nanosecond accumulators for `MULTI_STARK_S1_PROFILE=1`:
+// [0]=alloc_ns, [1]=upload_ns, [2]=write_ns, [3]=ntt_ns, [4]=sync_ns, [5]=calls.
+uint64_t g_s1_prof[6] = {0, 0, 0, 0, 0, 0};
+
+inline void s1_prof_add(size_t idx, uint64_t delta) {
+    __atomic_fetch_add(&g_s1_prof[idx], delta, __ATOMIC_RELAXED);
+}
 constexpr uint32_t BLAKE3_ROOT = 1U << 3;
 constexpr uint32_t BLAKE3_KEYED_HASH = 1U << 4;
 constexpr uint32_t BLAKE3_DERIVE_KEY_MATERIAL = 1U << 6;
@@ -4880,6 +4899,8 @@ static int coset_lde_create(
     const size_t input_elements = height * width;
     const size_t output_elements = extended_height * width;
     const size_t input_bytes=input_elements*sizeof(uint64_t);
+    const bool prof = s1_profile_enabled();
+    uint64_t t0 = prof ? monotonic_ns() : 0;
     status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
                         output_elements * sizeof(uint64_t));
     if (status == cudaSuccess) {
@@ -4887,6 +4908,11 @@ static int coset_lde_create(
                             input_elements * sizeof(uint64_t));
     }
     if (status == cudaSuccess) lde->trace_height = height;
+    if (prof) {
+        const uint64_t t1 = monotonic_ns();
+        s1_prof_add(0, t1 - t0);
+        t0 = t1;
+    }
 
     if (status == cudaSuccess) {
         if (writer) {
@@ -4901,15 +4927,35 @@ static int coset_lde_create(
                                      cudaStreamPerThread);
         }
     }
+    if (prof) {
+        const uint64_t t1 = monotonic_ns();
+        s1_prof_add(writer ? 2 : 1, t1 - t0);
+        t0 = t1;
+    }
     if (status == cudaSuccess)
         status = coset_lde(device_id, lde->trace_values, lde->values, height, width, extended_height, plan);
+    if (prof) {
+        const uint64_t t1 = monotonic_ns();
+        s1_prof_add(3, t1 - t0);
+        t0 = t1;
+    }
     if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
+    if (prof) {
+        s1_prof_add(4, monotonic_ns() - t0);
+        s1_prof_add(5, 1);
+    }
     if (status != cudaSuccess) {
         destroy_resident_lde(lde);
         return static_cast<int>(status);
     }
     *handle = lde;
     return static_cast<int>(cudaSuccess);
+}
+
+extern "C" void multi_stark_cuda_s1_profile_take(uint64_t out[6]) {
+    for (size_t i = 0; i < 6; ++i) {
+        out[i] = __atomic_exchange_n(&g_s1_prof[i], 0ULL, __ATOMIC_RELAXED);
+    }
 }
 
 extern "C" int multi_stark_cuda_coset_lde_create(
@@ -4978,16 +5024,22 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
         }
     }
 
+    const bool prof = s1_profile_enabled();
+    uint64_t alloc_ns = 0;
+    uint64_t upload_ns = 0;
+    uint64_t temp_t0 = prof ? monotonic_ns() : 0;
     uint64_t* temp_traces = nullptr;
     if (release_traces) {
         status = cudaMalloc(reinterpret_cast<void**>(&temp_traces),
                             height * total_width * sizeof(uint64_t));
     }
+    if (prof) alloc_ns += monotonic_ns() - temp_t0;
 
     size_t trace_offset = 0;
     uint32_t col_prefix = 0;
     for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
         const size_t width = widths[i];
+        const uint64_t ta = prof ? monotonic_ns() : 0;
         status = create_resident_lde(&ldes[i]);
         if (status != cudaSuccess) {
             break;
@@ -5014,6 +5066,8 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
                 }
             }
         }
+        const uint64_t tu = prof ? monotonic_ns() : 0;
+        if (prof) alloc_ns += tu - ta;
         if (status == cudaSuccess) {
             if (input_bytes >= (size_t(8) << 20)) {
                 status = staged_upload(dst_trace, inputs[i], input_bytes);
@@ -5023,6 +5077,7 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
                                          cudaStreamPerThread);
             }
         }
+        if (prof) upload_ns += monotonic_ns() - tu;
         if (status == cudaSuccess) {
             items[i] = {dst_trace, ldes[i]->values, static_cast<uint32_t>(width),
                         col_prefix};
@@ -5030,10 +5085,12 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
         }
     }
 
+    const uint64_t tn = prof ? monotonic_ns() : 0;
     if (status == cudaSuccess) {
         status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
             device_id, items, count, plan, powers));
     }
+    const uint64_t ts = prof ? monotonic_ns() : 0;
     if (temp_traces != nullptr) {
         const cudaError_t freed = cudaFree(temp_traces);
         if (status == cudaSuccess) {
@@ -5043,6 +5100,13 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
     const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
     if (status == cudaSuccess) {
         status = synced;
+    }
+    if (prof) {
+        s1_prof_add(0, alloc_ns);
+        s1_prof_add(1, upload_ns);
+        s1_prof_add(3, ts - tn);
+        s1_prof_add(4, monotonic_ns() - ts);
+        s1_prof_add(5, 1);
     }
 
     if (status != cudaSuccess) {
@@ -5200,9 +5264,13 @@ extern "C" int multi_stark_cuda_coset_lde_generate_batch(
         }
     }
 
+    const bool prof = s1_profile_enabled();
+    uint64_t alloc_ns = 0;
+    uint64_t write_ns = 0;
     uint32_t col_prefix = 0;
     for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
         const size_t width = widths[i];
+        const uint64_t ta = prof ? monotonic_ns() : 0;
         status = create_resident_lde(&ldes[i]);
         if (status != cudaSuccess) {
             break;
@@ -5219,11 +5287,14 @@ extern "C" int multi_stark_cuda_coset_lde_generate_batch(
             status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->trace_values),
                                 input_elements * sizeof(uint64_t));
         }
+        const uint64_t tw = prof ? monotonic_ns() : 0;
+        if (prof) alloc_ns += tw - ta;
         if (status == cudaSuccess) {
             ldes[i]->trace_height = height;
             status = static_cast<cudaError_t>(
                 writer(contexts[i], device_id, ldes[i]->trace_values, 0, height));
         }
+        if (prof) write_ns += monotonic_ns() - tw;
         if (status == cudaSuccess) {
             items[i] = {ldes[i]->trace_values, ldes[i]->values,
                         static_cast<uint32_t>(width), col_prefix};
@@ -5231,13 +5302,22 @@ extern "C" int multi_stark_cuda_coset_lde_generate_batch(
         }
     }
 
+    const uint64_t tn = prof ? monotonic_ns() : 0;
     if (status == cudaSuccess) {
         status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
             device_id, items, count, plan, powers));
     }
+    const uint64_t ts = prof ? monotonic_ns() : 0;
     const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
     if (status == cudaSuccess) {
         status = synced;
+    }
+    if (prof) {
+        s1_prof_add(0, alloc_ns);
+        s1_prof_add(2, write_ns);
+        s1_prof_add(3, ts - tn);
+        s1_prof_add(4, monotonic_ns() - ts);
+        s1_prof_add(5, 1);
     }
 
     if (status != cudaSuccess) {

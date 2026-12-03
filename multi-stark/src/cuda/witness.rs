@@ -151,6 +151,36 @@ where
         + CanObserve<MerkleCap<Val, [u8; 32]>>
         + GrindingChallenger<Witness = Val>,
 {
+    let prof = super::s1_profile_enabled();
+    let total_started = prof.then(|| {
+        let _ = super::take_s1_profile();
+        std::time::Instant::now()
+    });
+    let (host_mats, host_bytes, gen_mats, gen_bytes) = if prof {
+        let mut hm = 0usize;
+        let mut hb = 0usize;
+        let mut gm = 0usize;
+        let mut gb = 0usize;
+        for (_, m) in &evaluations {
+            let bytes = m
+                .height()
+                .saturating_mul(m.width())
+                .saturating_mul(size_of::<Val>());
+            match m {
+                TraceSource::Host(_) => {
+                    hm += 1;
+                    hb = hb.saturating_add(bytes);
+                }
+                TraceSource::Generated(_) => {
+                    gm += 1;
+                    gb = gb.saturating_add(bytes);
+                }
+            }
+        }
+        (hm, hb, gm, gb)
+    } else {
+        (0, 0, 0, 0)
+    };
     if retained_tree.is_none()
         && retain_1x.is_none_or(|flags| flags.iter().all(|&keep| keep))
         && evaluations
@@ -162,13 +192,35 @@ where
             path = "host_pcs",
             "main commitment path"
         );
-        return <CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>> as Pcs<
-            EF,
-            Ch,
-        >>::commit(
-            pcs,
-            evaluations.into_iter().map(|(d, m)| (d, m.materialize())),
-        );
+        let result =
+            <CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>> as Pcs<
+                EF,
+                Ch,
+            >>::commit(
+                pcs,
+                evaluations.into_iter().map(|(d, m)| (d, m.materialize())),
+            );
+        if let Some(started) = total_started {
+            let [alloc, upload, write, ntt, sync, calls] = super::take_s1_profile();
+            let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+            let free_mb = device_memory_info(pcs.dft.device_id()).0 >> 20;
+            eprintln!(
+                "[multi-stark/s1-prof] path=host_pcs reused=0 keep=1 mats={} (host={}/{}MB gen=0/0MB) \
+                 wall={:.1}ms [alloc={:.1}ms upload={:.1}ms write={:.1}ms ntt={:.1}ms sync={:.1}ms calls={calls}] \
+                 free={}MB",
+                host_mats,
+                host_mats,
+                host_bytes >> 20,
+                started.elapsed().as_secs_f64() * 1e3,
+                ms(alloc),
+                ms(upload),
+                ms(write),
+                ms(ntt),
+                ms(sync),
+                free_mb,
+            );
+        }
+        return result;
     }
     let device = pcs.dft.device_id();
     tracing::debug!(device, path = "prepared", "main commitment path");
@@ -258,6 +310,7 @@ where
         .saturating_add(merkle_bytes)
         .saturating_add(reserve);
     let keep_traces = keep_traces.unwrap_or(resident_footprint <= initial_free);
+    let construct_started = prof.then(std::time::Instant::now);
     let Constructed {
         resident,
         mut host,
@@ -289,8 +342,11 @@ where
     } else {
         construct_bounded(pcs, evaluations, reserve)
     };
+    let construct_ms = construct_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+    let mut spot_ms = 0.0;
 
     if let Some(truncated) = retained_tree {
+        let spot_started = prof.then(std::time::Instant::now);
         let count = dimensions.len();
         let active: Vec<AtomicBool> = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
         let committed: Vec<OnceLock<RowMajorMatrix<Val>>> = host
@@ -319,12 +375,39 @@ where
                 rows,
             )
         });
+        spot_ms = spot_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
         if spot_ok {
             if super::memory_diagnostics_enabled() {
                 eprintln!(
                     "[multi-stark/cuda] stage1 reused retained truncated Merkle tree: rows={} drop_levels={}",
                     truncated.row_count(),
                     truncated.drop_levels(),
+                );
+            }
+            if let Some(started) = total_started {
+                let [alloc, upload, write, ntt, sync, calls] = super::take_s1_profile();
+                let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+                let free_mb = device_memory_info(device).0 >> 20;
+                eprintln!(
+                    "[multi-stark/s1-prof] path=reused reused=1 keep={} mats={} \
+                     (host={}/{}MB gen={}/{}MB) wall={:.1}ms \
+                     (construct={:.1}ms [alloc={:.1}ms upload={:.1}ms write={:.1}ms ntt={:.1}ms sync={:.1}ms calls={calls}] \
+                     spot={:.1}ms merkle=0.0ms) free={}MB",
+                    usize::from(keep_traces),
+                    host_mats + gen_mats,
+                    host_mats,
+                    host_bytes >> 20,
+                    gen_mats,
+                    gen_bytes >> 20,
+                    started.elapsed().as_secs_f64() * 1e3,
+                    construct_ms,
+                    ms(alloc),
+                    ms(upload),
+                    ms(write),
+                    ms(ntt),
+                    ms(sync),
+                    spot_ms,
+                    free_mb,
                 );
             }
             let commitment = truncated.cap(pcs.mmcs.cap_height());
@@ -352,6 +435,8 @@ where
         // the already-computed LDEs so `batch_round_two` reports HeaderMismatch.
         host = committed.into_iter().map(OnceLock::into_inner).collect();
     }
+
+    let merkle_started = prof.then(std::time::Instant::now);
 
     let _merkle_span = tracing::info_span!("stark/commit_merkle").entered();
     let needed = max_height.saturating_mul(96).saturating_add(reserve);
@@ -417,6 +502,34 @@ where
         pcs.mmcs.is_domain_v6(),
     );
     let commitment = MerkleCap::new(vec![tree.root()]);
+    if let Some(started) = total_started {
+        let [alloc, upload, write, ntt, sync, calls] = super::take_s1_profile();
+        let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+        let merkle_ms = merkle_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+        let free_mb = device_memory_info(device).0 >> 20;
+        eprintln!(
+            "[multi-stark/s1-prof] path=full reused=0 keep={} mats={} \
+             (host={}/{}MB gen={}/{}MB) wall={:.1}ms \
+             (construct={:.1}ms [alloc={:.1}ms upload={:.1}ms write={:.1}ms ntt={:.1}ms sync={:.1}ms calls={calls}] \
+             spot={:.1}ms merkle={:.1}ms) free={}MB",
+            usize::from(keep_traces),
+            host_mats + gen_mats,
+            host_mats,
+            host_bytes >> 20,
+            gen_mats,
+            gen_bytes >> 20,
+            started.elapsed().as_secs_f64() * 1e3,
+            construct_ms,
+            ms(alloc),
+            ms(upload),
+            ms(write),
+            ms(ntt),
+            ms(sync),
+            spot_ms,
+            merkle_ms,
+            free_mb,
+        );
+    }
     let active = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
     let committed = host
         .into_iter()

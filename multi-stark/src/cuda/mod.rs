@@ -7163,6 +7163,20 @@ impl CudaMixedMerkleTree {
     }
 }
 
+pub(crate) fn s1_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("MULTI_STARK_S1_PROFILE").is_some())
+}
+
+/// Drains thread-safe nanosecond counters `[alloc, upload, write, ntt, sync, calls]`
+/// accumulated by CUDA coset-LDE entry points when `MULTI_STARK_S1_PROFILE` is set.
+pub(crate) fn take_s1_profile() -> [u64; 6] {
+    let mut out = [0u64; 6];
+    // SAFETY: `out` points to six writable `u64` words.
+    unsafe { multi_stark_cuda_s1_profile_take(out.as_mut_ptr()) };
+    out
+}
+
 /// Default per-shard host RAM cap (512 MiB) for retaining truncated stage-1
 /// Merkle trees across a multi-shard batch barrier under
 /// [`crate::batch::Retention::Regenerate`]. Keeps `drop_levels <= 1..2` on
@@ -7991,6 +8005,8 @@ unsafe extern "C" {
         added_bits: usize,
         plan: *const RawPlan,
     ) -> i32;
+
+    fn multi_stark_cuda_s1_profile_take(out: *mut u64);
 
     fn multi_stark_cuda_coset_lde_create_batch(
         device_id: i32,

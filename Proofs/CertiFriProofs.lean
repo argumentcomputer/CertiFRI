@@ -235,6 +235,8 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfKeyOk3
 import CertiFriProofs.Exec.Zk.HidingAlgOfKeyOk3Key
 import CertiFriProofs.Exec.Zk.HidingAlgOfFixDeep
 import CertiFriProofs.Exec.Zk.HidingAlgOfFixWithin
+import CertiFriProofs.Exec.Zk.HidingAlgOfLevelW
+import CertiFriProofs.Exec.Zk.WholeProofStreamRoundsLe3
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTight
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTightPer
 import CertiFriProofs.Exec.Zk.HidingAlgOfAccs

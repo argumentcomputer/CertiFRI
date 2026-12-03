@@ -4746,7 +4746,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     ptx.line(") {");
 
     ptx.line("  .reg .pred %p0, %p1, %p_zlog;");
-    ptx.line("  .reg .u32 %tid, %ctaid, %nctaid, %ulog, %ursh;");
+    ptx.line("  .reg .u32 %utid, %uctaid, %unctaid, %ulog, %ursh;");
     ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
     ptx.line("  .reg .u64 %r_tid, %r_ctaid, %r_nctaid;");
     ptx.line("  .reg .u64 %r_out, %r_ra, %r_la, %r_pub, %r_sel, %r_delta;");
@@ -4801,12 +4801,12 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     // Load constants and kernel arguments once outside the row loop.
     ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
     ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
-    ptx.line("  mov.u32 %tid, %tid.x;");
-    ptx.line("  mov.u32 %ctaid, %ctaid.x;");
-    ptx.line("  mov.u32 %nctaid, %nctaid.x;");
-    ptx.line("  cvt.u64.u32 %r_tid, %tid;");
-    ptx.line("  cvt.u64.u32 %r_ctaid, %ctaid;");
-    ptx.line("  cvt.u64.u32 %r_nctaid, %nctaid;");
+    ptx.line("  mov.u32 %utid, %tid.x;");
+    ptx.line("  mov.u32 %uctaid, %ctaid.x;");
+    ptx.line("  mov.u32 %unctaid, %nctaid.x;");
+    ptx.line("  cvt.u64.u32 %r_tid, %utid;");
+    ptx.line("  cvt.u64.u32 %r_ctaid, %uctaid;");
+    ptx.line("  cvt.u64.u32 %r_nctaid, %unctaid;");
     ptx.line("  ld.param.u64 %r_out, [p_output];");
     ptx.line("  ld.param.u64 %r_ra, [p_root_alpha];");
     ptx.line("  ld.param.u64 %r_la, [p_lookup_alpha];");

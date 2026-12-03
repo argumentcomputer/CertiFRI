@@ -38,7 +38,10 @@ open CertiFri CertiFri.Stark CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark Cert
 /-! ## The runnable check -/
 
 /-- **The check of the compact layout on a shard witness**: the multi-proofs fit a `u32` count,
-and every inactive fixed trace is no taller than the tallest active trace. -/
+and no opened inactive fixed trace is taller than every active trace. Every fixed trace of an
+inactive circuit is opened at `ζ`, so it is an input of the opening proof and its height counts
+towards the first folding domain; the compact layout derives that domain from the active traces
+alone. -/
 def compactWitnessOk (sys : System Goldilocks Digest) (w : ShardWitness Goldilocks) : Bool :=
   decide ((TwoAdicOps.twoAdicity (F := Goldilocks) + 1) * sys.fri.numQueries < 4294967296) &&
     (List.range sys.circuits.size).all fun ci =>

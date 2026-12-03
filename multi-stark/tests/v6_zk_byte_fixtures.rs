@@ -707,3 +707,40 @@ fn hiding_height_cap() {
         assert_eq!(cap + 1 + log_blowup, 31);
     }
 }
+
+/// A nonzero commit grinding witness under parameters without commit grinding.
+/// The challenger neither absorbs nor checks the witness at zero bits, so it
+/// would be a byte of the proof that changes nothing; the batch verifier
+/// requires it to be zero (`pow_witnesses_admissible`). For the fixtures
+/// without commit grinding, the checked-in batch with the first commit witness
+/// of its shard proof set to `1` is written next to it (`commit_pow.bin`), for
+/// the Lean verifier to reject the same bytes; the verifier rejects it with
+/// `FriError::InvalidPowWitness`.
+#[test]
+fn nonzero_commit_pow_witness_is_rejected() {
+    for spec in [three_circuit_octal(), ultra_compact()] {
+        let Spec {
+            dir,
+            system,
+            params: (_, fp),
+            ..
+        } = spec;
+        assert_eq!(fp.commit_proof_of_work_bits, 0, "{dir}");
+        let path = fixture_root().join(dir);
+        let mut batch = BatchProof::<Config>::from_bytes(&read(&path.join("proof.bin")))
+            .unwrap_or_else(|e| panic!("{dir}: decoding proof.bin: {e:?}"));
+        system
+            .verify_batch(&batch)
+            .unwrap_or_else(|e| panic!("{dir}: verify_batch: {e:?}"));
+        batch.proofs[0].opening_proof.commit_pow_witnesses[0] = Val::ONE;
+        let bytes = batch.to_bytes().unwrap();
+        write_or_compare(&path.join("commit_pow.bin"), &bytes);
+        let err = system
+            .verify_batch(&BatchProof::<Config>::from_bytes(&bytes).unwrap())
+            .expect_err("a nonzero commit witness at zero commit grinding bits is accepted");
+        assert!(
+            format!("{err:?}").contains("InvalidPowWitness"),
+            "{dir}: rejected for another reason: {err:?}"
+        );
+    }
+}

@@ -298,6 +298,46 @@ the three quotients. -/
 #guard acceptedChanges threeCircuit8ary == []
 #guard acceptedChanges ultraCompact == []
 
+/-! ## Grinding witnesses at zero bits
+
+`three_circuit_8ary` and `ultra_compact_400kb_zk` do not grind in the commit
+phase, so the challenger neither absorbs nor checks a commit witness and the
+STARK verifier accepts a proof whatever witness it carries there.
+`commit_pow.bin` is the fixture's proof with its first commit witness set to
+`1`, written by `multi-stark/tests/v6_zk_single_fixtures.rs`
+(`nonzero_commit_pow_witness_is_rejected`), whose verifier rejects it. Lean
+writes the same bytes for the same change; every stage of the verifier but the
+size checks accepts the changed proof, its grinding witnesses are not canonical
+(`Profile.powWitnessCanonicalZk`), and the verifier rejects it. -/
+
+/-- The proof with its first commit grinding witness set to `1`. -/
+def withCommitPow : ZkShardProof → ZkShardProof :=
+  onFri fun f => { f with commitPowWitnesses := f.commitPowWitnesses.modify 0 fun _ => 1 }
+
+/-- The fixtures without commit grinding and multi-stark's bytes of their changed proofs. -/
+def commitPowBytes : List (Fixture × ByteArray) :=
+  [(threeCircuit8ary, include_bytes "../vectors/stark/v6-zk-single/three_circuit_8ary/commit_pow.bin"),
+   (ultraCompact,
+     include_bytes "../vectors/stark/v6-zk-single/ultra_compact_400kb_zk/commit_pow.bin")]
+
+#guard commitPowBytes.all fun (f, bin) =>
+  f.fri.commitPowBits == 0
+    && (decodeZkSingle f.proof).map (fun p => (encodeZkSingle (withCommitPow p)).data) == some bin.data
+    && (decodeZkSingle bin).any (fun p => p.openingProof.commitPowWitnesses.any (· != 0))
+    && (decodeZkSingle bin).map (profile f).powWitnessCanonicalZk == some false
+    && !accepts (profile f) { f with proof := bin }
+    && stages { f with proof := bin } ==
+      [("FRI parameters", true), ("size checks", false), ("shape", true), ("lookup sum", true),
+       ("STARK verifier", true)]
+
+/- The query witness is checked alike: under the profile with no query
+grinding, the fixture's query witness (nonzero, ground at the key's bits) is
+not canonical. -/
+#guard
+  let P := { profile threeCircuit8ary with fri := { octalFri with queryPowBits := 0 } }
+  (decodeZkSingle threeCircuit8ary.proof).map (fun p =>
+    p.openingProof.queryPowWitness != 0 && !P.powWitnessCanonicalZk p) == some true
+
 /-! ## Single proofs and batches
 
 The single-proof transcript (`multi-stark/v6-zk/transcript/single`, first

@@ -471,8 +471,9 @@ theorem fixedBatchSoundZ [NeZero fslots] [NeZero slots]
   generalize mergedOracleZ .v6ZkBatch l f = G at e₁ e₂ hs'
   obtain ⟨hpc, hver⟩ := Bool.and_eq_true_iff.mp hs'
   have hpre : (Admissible.batchCoveredOk P.bounds a.2 &&
-      (!P.rejectInactivePreprocessed ||
-        Admissible.fixedActiveOk (sys.withFixedCommit a.1) a.2.preamble)) = true := hpc
+      ((!P.rejectInactivePreprocessed ||
+        Admissible.fixedActiveOk (sys.withFixedCommit a.1) a.2.preamble)
+        && P.powWitnessesCanonicalZk a.2)) = true := hpc
   have hcov : Admissible.batchCoveredOk P.bounds a.2 = true := (Bool.and_eq_true_iff.mp hpre).1
   have hstrict : verifyBatchTensorMultiArityZk (KeygenZk.zkKeyWith k₀ a.1).hidingParams
       (hidingMmcs (prunedMmcs (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed

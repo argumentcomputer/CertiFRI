@@ -133,8 +133,9 @@ theorem singleTranscriptSimulationZk {P : Profile} {key : ZkKey} {sys : System G
         a.claims a.proof = true :=
     Bool.and_eq_true_iff.mp hs
   have hpre : (Admissible.preambleCoveredOk P.bounds (zkSinglePreamble a.proof a.claims) &&
-      (!P.rejectInactivePreprocessed ||
-        Admissible.fixedActiveOk sys (zkSinglePreamble a.proof a.claims))) = true :=
+      ((!P.rejectInactivePreprocessed ||
+        Admissible.fixedActiveOk sys (zkSinglePreamble a.proof a.claims))
+        && P.powWitnessCanonicalZk a.proof)) = true :=
     hs'.1
   have hcov : Admissible.preambleCoveredOk P.bounds (zkSinglePreamble a.proof a.claims) = true :=
     (Bool.and_eq_true_iff.mp hpre).1

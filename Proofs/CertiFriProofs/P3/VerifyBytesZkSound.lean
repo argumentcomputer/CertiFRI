@@ -134,7 +134,8 @@ theorem batchTranscriptSimulationZk {P : Profile} {key : ZkKey} {sys : System Go
         true :=
     Bool.and_eq_true_iff.mp hs
   have hpre : (Admissible.batchCoveredOk P.bounds b &&
-      (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)) = true :=
+      ((!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+        && P.powWitnessesCanonicalZk b)) = true :=
     hs'.1
   have hcov : Admissible.batchCoveredOk P.bounds b = true := (Bool.and_eq_true_iff.mp hpre).1
   have hstrict : verifyBatchTensorMultiArityZk key.hidingParams

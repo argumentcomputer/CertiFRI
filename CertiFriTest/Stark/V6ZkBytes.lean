@@ -329,6 +329,39 @@ the three quotients. -/
 #guard acceptedChanges twoShard == []
 #guard acceptedChanges ultraCompact == []
 
+/-! ## A nonzero commit grinding witness
+
+`three_circuit_8ary` and `ultra_compact_400kb_zk` do not grind in the commit
+phase, so the challenger neither absorbs nor checks a commit witness and the
+STARK verifier accepts a batch whatever witness its shard proof carries there.
+`commit_pow.bin` is the fixture's batch with the first commit witness of its
+shard proof set to `1`, written by `multi-stark/tests/v6_zk_byte_fixtures.rs`
+(`nonzero_commit_pow_witness_is_rejected`), whose verifier rejects it. Lean
+writes the same bytes for the same change; every stage of the verifier but the
+preamble checks accepts the changed batch, its grinding witnesses are not
+canonical (`Profile.powWitnessesCanonicalZk`), and the verifier rejects it. -/
+
+/-- The first commit grinding witness of the first shard proof set to `1`. -/
+def withCommitPow : ZkBatch → ZkBatch :=
+  onFri fun f => { f with commitPowWitnesses := f.commitPowWitnesses.modify 0 fun _ => 1 }
+
+/-- The fixtures without commit grinding and multi-stark's bytes of their changed batches. -/
+def commitPowBytes : List (Fixture × ByteArray) :=
+  [(threeCircuit8ary, include_bytes "../vectors/stark/v6-zk-bytes/three_circuit_8ary/commit_pow.bin"),
+   (ultraCompact,
+     include_bytes "../vectors/stark/v6-zk-bytes/ultra_compact_400kb_zk/commit_pow.bin")]
+
+#guard commitPowBytes.all fun (f, bin) =>
+  f.fri.commitPowBits == 0
+    && (decodeZkBatch f.proof).map (fun b => (encodeZkBatch (withCommitPow b)).data) == some bin.data
+    && (decodeZkBatch bin).any (fun b => b.proofs.any fun p =>
+        p.openingProof.commitPowWitnesses.any (· != 0))
+    && (decodeZkBatch bin).map (profile f).powWitnessesCanonicalZk == some false
+    && !accepts (profile f) { f with proof := bin }
+    && stages { f with proof := bin } ==
+      [("FRI parameters", true), ("preamble", false), ("shape", true), ("STARK verifier", true),
+       ("statement", true)]
+
 /-! ## `v6` proofs and hiding proofs
 
 The hiding verifier rejects a `v6` key and proof under a hiding profile with

@@ -161,7 +161,11 @@ For imported hiding keys (the shipped use case), `P3/VerifyCompactZkBytesImporte
 `verifyCompactZkBytes_soundness_v6zk_imported_{field,plain_field,plain_field_base}_sq`.
 The reduction is in `P3/CompactZkTransfer.lean`: the adversary is unchanged, acceptance carries
 over, and the decoded attempt is the same by `decodeZkSingle_encodeZkSingle`. The decoder is
-canonical (`decodeCompactV6Zk_canonical`).
+canonical (`decodeCompactV6Zk_canonical`). The presets do not grind in the commit phase, and the
+hiding verifiers, like the transparent ones and Rust's, require every grinding witness at zero
+bits to be `0` (`Profile.powWitnessCanonicalZk`, in `Profile.singleChecksZk` and
+`Profile.preambleChecksZk`): `verifyCompactZkBytesOf_rejects_nonzero_pow` and its bincode and batch
+forms (`P3/HidingCanonical.lean`).
 
 The fixtures `CertiFriTest/vectors/stark/v6-zk-compact/{balanced,ultra,fast}` hold the
 three-circuit hiding system (a fixed table and the boundary mask) at the three presets. In
@@ -169,6 +173,8 @@ three-circuit hiding system (a fixed table and the boundary mask) at the three p
 
 * each compact proof re-encodes in bincode to Rust's `proof.bin` byte for byte;
 * the verifier accepts each one and rejects the tampers;
+* the proof with a commit witness of `1` (`commit_pow{,_compact}.bin`, written by Rust, whose
+  verifier rejects it) passes every check but the canonical witnesses, and is rejected;
 * the hypotheses of the hiding theorems evaluate to `true`.
 
 The imported-key hypotheses, the commitment `KeygenZk.fixedRootZk sys T` included, are evaluated

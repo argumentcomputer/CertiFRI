@@ -15,7 +15,9 @@ run: the key decodes, fits the wire format and passes its checks, its system has
 `T` passes the shape check of the fixed traces of a hiding key and the key commits to the root
 `KeygenZk.fixedRootZk sys T`; the system passes the admissibility and numeric checks of the hiding
 theorems at the preset of the profile; for integer balance, the key check of balance for one shard
-and the profile's statement checks; for plain statements, plain zeros. This file bundles them into
+and the profile's statement checks; for plain statements, plain zeros; and the flag and parameter
+checks the verifier makes before it reads a proof (the profile is hiding and not pinned and has
+the key's FRI parameters), so that a key that passes is one the verifier reads proofs for. This file bundles them into
 one checker, `Profile.zkKeyChecksSingleImported`, which whoever accepts key bytes for a profile
 runs once. `Proofs/CertiFriProofs/P3/ZkKeyChecks.lean` proves that a checker that returns `true`
 gives every hypothesis of the imported-key theorems.
@@ -92,13 +94,19 @@ def sysOk (P : Profile) (pre : HidingPreset) (k : ZkKey) (sys : System Goldilock
         && P.statementChecks))
     && (!plain || Admissible.constraintsPlainOk sys)
 
+/-- The flag and parameter checks of `Profile.verifyBytesZkSingleOf` on the system `sys` of a
+hiding key: the profile is hiding and not pinned, and has the FRI parameters of the key. -/
+def gateOk (P : Profile) (sys : System Goldilocks Digest) : Bool :=
+  P.zk && !P.stage1Pinning && decide (sys.fri = P.fri)
+
 end ZkKeyChecks
 
 open ZkKeyChecks
 
 /-- **The checks of the imported-key theorems for hiding single proofs** on the key bytes
 `vkBytes` and the fixed traces `T`, for the profile `P` at the preset `pre`: the key decodes,
-describes a system, and passes `keyOk` and `sysOk`. -/
+describes a system, and passes `keyOk`, `sysOk` and the verifier's flag and parameter checks
+`gateOk`. -/
 def Profile.zkKeyChecksSingleImported (P : Profile) (pre : HidingPreset) (vkBytes : ByteArray)
     (T : FixedKeygen.FixedTrace Goldilocks) (balance plain : Bool) : Bool :=
   match decodeZkKey vkBytes with
@@ -106,6 +114,6 @@ def Profile.zkKeyChecksSingleImported (P : Profile) (pre : HidingPreset) (vkByte
   | some k =>
     match k.toSystem with
     | none => false
-    | some sys => keyOk k sys T && sysOk P pre k sys balance plain
+    | some sys => keyOk k sys T && sysOk P pre k sys balance plain && gateOk P sys
 
 end CertiFri.Stark

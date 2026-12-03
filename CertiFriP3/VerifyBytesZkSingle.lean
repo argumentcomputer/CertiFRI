@@ -140,15 +140,18 @@ def Profile.verifySingleZkOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
     verifyTensorZk hp (zkInputMmcsOf .v6ZkSingle G) (zkFriMmcsOf .v6ZkSingle G)
       (zkChallengerOf .v6ZkSingle G) init sys claims p
 
-/-- The profile's checks on a single proof and its claims: the batch of one
-shard they describe (`zkSinglePreamble`) is within the size bounds
-(`Admissible.preambleCoveredOk`: at least one shard allowed, few enough claims,
-none too long) and, if the profile rejects inactive fixed traces, the proof
-activates every circuit with a fixed trace (`Admissible.fixedActiveOk`). -/
+/-- The profile's checks on a single proof and its claims, none of which reads
+the transcript: the batch of one shard they describe (`zkSinglePreamble`) is
+within the size bounds (`Admissible.preambleCoveredOk`: at least one shard
+allowed, few enough claims, none too long); if the profile rejects inactive
+fixed traces, the proof activates every circuit with a fixed trace
+(`Admissible.fixedActiveOk`); and the proof's grinding witnesses are canonical
+(`Profile.powWitnessCanonicalZk`). -/
 def Profile.singleChecksZk (P : Profile) (sys : System Goldilocks Digest)
     (claims : Array (Array Goldilocks)) (p : ZkShardProof) : Bool :=
   Admissible.preambleCoveredOk P.bounds (zkSinglePreamble p claims) &&
-    (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys (zkSinglePreamble p claims))
+    ((!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys (zkSinglePreamble p claims))
+      && P.powWitnessCanonicalZk p)
 
 /-- **The check a hiding profile makes on a decoded single proof** for the
 hiding key `key` with system `sys` and the claims `claims`, against `G`: the
@@ -171,8 +174,8 @@ hiding key `vkBytes`. In order:
 3. the expected claims and the proof decode (`decodeClaims`,
    `decodeZkSingle`);
 4. the single check accepts (`Profile.singleCheckZkOf`): the proof and the
-   claims are within the profile's bounds and the hiding single-proof verifier
-   accepts against `G`;
+   claims are within the profile's bounds, the proof's grinding witnesses are
+   canonical, and the hiding single-proof verifier accepts against `G`;
 5. the claims pass the profile's statement checks, with no messages. -/
 def Profile.verifyBytesZkSingleOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
     (vkBytes claimsBytes proofBytes : ByteArray) : Bool :=
@@ -265,5 +268,13 @@ theorem Profile.singleCheckZkOf_spec {P : Profile} {G : DomainSep.KeyedInput →
       P.verifySingleZkOf G key.hidingParams (v6ZkSingleInit key) sys claims p = true := by
   simp only [Profile.singleCheckZkOf, Profile.singleChecksZk, Bool.and_eq_true] at h
   exact ⟨h.1.1, h.2⟩
+
+/-- An accepted single check has canonical grinding witnesses. -/
+theorem Profile.singleCheckZkOf_powWitnessCanonicalZk {P : Profile}
+    {G : DomainSep.KeyedInput → Digest} {key : ZkKey} {sys : System Goldilocks Digest}
+    {claims : Array (Array Goldilocks)} {p : ZkShardProof}
+    (h : P.singleCheckZkOf G key sys claims p = true) : P.powWitnessCanonicalZk p = true := by
+  simp only [Profile.singleCheckZkOf, Profile.singleChecksZk, Bool.and_eq_true] at h
+  exact h.1.2.2
 
 end CertiFri.Stark

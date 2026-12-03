@@ -16,7 +16,8 @@ imported-key theorems for hiding single proofs, bincode and compact. This file r
   `ultra_compact_400kb_zk` at `ultraCompact400KBZk` and on the three hiding compact fixtures
   (`v6-zk-compact`) at their presets, under the fixture's profile with the statement checks on;
   and that the bincode and compact verifiers accept the fixtures under these profiles;
-* that it rejects the wrong table and the wrong preset.
+* that it rejects the wrong table, the wrong preset, and a profile with another preset's parameters
+  or flags, under which the verifiers reject the honest proof.
 
 Nothing is proved here.
 -/
@@ -84,5 +85,32 @@ open CertiFriTest.Stark.CompactZk in
   [HidingPreset.ultra, .balanced, .fast].all fun pre' =>
     pre' == pre || !(withStatementChecks (zkProfile f)).zkKeyChecksSingleImported pre' f.system
       (tableTrace 512) false false
+
+-- A key checked for another preset, under a profile with that preset's parameters, fails the
+-- checker, as the verifiers reject the key's proof under that profile; so does a key under a
+-- profile that is not hiding or is pinned.
+open CertiFriTest.Stark.CompactZk in
+#guard compactFixtures.all fun (f, pre) =>
+  [HidingPreset.ultra, .balanced, .fast].all fun pre' =>
+    let P : Profile := { withStatementChecks (zkProfile f) with fri := pre'.fri }
+    pre' == pre ||
+      (!P.zkKeyChecksSingleImported pre' f.system (tableTrace 512) false false
+        && !P.verifyCompactZkBytes f.system f.claims f.compact
+        && !P.verifyBytesZkSingle f.system f.claims f.proof)
+
+open CertiFriTest.Stark.CompactZk in
+#guard compactFixtures.all fun (f, pre) =>
+  [{ withStatementChecks (zkProfile f) with zk := false },
+    { withStatementChecks (zkProfile f) with stage1Pinning := true }].all fun P =>
+      !P.zkKeyChecksSingleImported pre f.system (tableTrace 512) false false
+        && !P.verifyCompactZkBytes f.system f.claims f.compact
+
+/-- `singleProfile` at the parameters of `compact400KBBalanced`. -/
+def balancedProfile : Profile := { singleProfile with fri := FriParams.compact400KBBalanced }
+
+#guard !balancedProfile.zkKeyChecksSingleImported .balanced V6ZkSingle.ultraCompact.system
+  (tableTrace 512) false false
+#guard !V6ZkSingle.accepts balancedProfile V6ZkSingle.ultraCompact
+  V6ZkSingle.ultraCompact
 
 end CertiFriTest.Stark.ZkKeyChecks

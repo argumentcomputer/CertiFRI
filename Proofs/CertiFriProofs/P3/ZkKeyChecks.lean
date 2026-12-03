@@ -94,8 +94,8 @@ theorem zkKeyChecksSingleImported_sound {P : Profile} {pre : HidingPreset} {vkBy
     · rename_i sys hs
       simp only [ZkKeyChecks.keyOk, ZkKeyChecks.sysOk, ZkKeyChecks.hasFixed, Bool.and_eq_true,
         decide_eq_true_eq, beq_iff_eq] at h
-      obtain ⟨⟨⟨⟨⟨⟨⟨hw, hrw⟩, hml⟩, hck⟩, hT⟩, hfix1⟩, hroot⟩,
-        ⟨⟨⟨⟨⟨⟨⟨⟨hfri, hlb⟩, hcap⟩, hpl⟩, hfx⟩, hho⟩, hnum⟩, hbal⟩, hpc⟩⟩ := h
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨hw, hrw⟩, hml⟩, hck⟩, hT⟩, hfix1⟩, hroot⟩,
+        ⟨⟨⟨⟨⟨⟨⟨⟨hfri, hlb⟩, hcap⟩, hpl⟩, hfx⟩, hho⟩, hnum⟩, hbal⟩, hpc⟩⟩, -⟩ := h
       obtain ⟨hC, hZ, hB, hG, hNp⟩ := Admissible.numericOkZk_sound hnum
       have hbal' : balance = true →
           oneShardBalanceKeyOk Goldilocks.order P.bounds sys = true ∧

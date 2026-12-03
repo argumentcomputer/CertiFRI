@@ -172,7 +172,19 @@ def Case.changes (c : Case) : List (String × Bool) :=
       ({ P with fri := { P.fri with queryPowBits := P.fri.queryPowBits - 1 } }).verifyBytesPinned
         f.system f.claims (messagesOf f) f.proof),
     ("other fixed table", P.keyChecksPinnedImported c.pre f.system
-      (c.T.set! 1 ((c.T[1]!).set! 0 #[Goldilocks.ofNat 1, Goldilocks.ofNat 2])) true true) ]
+      (c.T.set! 1 ((c.T[1]!).set! 0 #[Goldilocks.ofNat 1, Goldilocks.ofNat 2])) true true),
+    ("checker, profile without pinning",
+      ({ P with stage1Pinning := false }).keyChecksPinnedImported c.pre f.system c.T false true),
+    ("checker, hiding profile",
+      ({ P with zk := true }).keyChecksPinnedImported c.pre f.system c.T false true),
+    ("checker, template, hiding profile",
+      ({ P with zk := true }).keyChecksPinned c.pre c.key c.T false false),
+    ("checker, one query more",
+      ({ P with fri := { P.fri with numQueries := P.fri.numQueries + 1 } }).keyChecksPinnedImported
+        c.pre f.system c.T false true),
+    ("verifier, one query more",
+      ({ P with fri := { P.fri with numQueries := P.fri.numQueries + 1 } }).verifyBytesPinned
+        f.system f.claims (messagesOf f) f.proof) ]
 
 /-- The names of the entries that are `b`. -/
 def namesWith (b : Bool) (l : List (String × Bool)) : List String :=

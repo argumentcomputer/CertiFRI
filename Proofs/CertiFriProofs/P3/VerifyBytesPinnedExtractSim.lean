@@ -8,10 +8,11 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtractBase
 The knowledge theorems of `P3/VerifyBytesPinnedExtractBinField.lean` and
 `P3/VerifyBytesPinnedExtractBase.lean` bound, for one output of one adversary, the event that the
 verifier accepts it while the witness extracted from the final log is invalid, in the experiment
-that runs the verifier on that output. Here the event concerns every attempt at once: for a
-byte-level computation `E` (any computation: an adversary after any setup, a prover of a whole
-proof tree), `LogInvalidAccepted P k₀ verifyM Valid l` says that its final log `l` contains an
-accepted verification of some attempt whose extracted witness is not valid:
+that runs the verifier on that output. Here the event concerns every attempt at once, for one
+profile `P`, one key template `k₀` with its system `sys` and one fixed trace `T`: for a
+byte-level computation `E` (any computation, for instance an adversary after any setup),
+`LogInvalidAccepted P k₀ verifyM Valid l` says that its final log `l` contains an accepted
+verification of some attempt whose extracted witness is not valid:
 
 * a digest `d` and a statement `st = (claims, messages, proof)`;
 * **logged verification**: the run of the byte-level check `verifyM` on `(d, pinnedBatchOf proof)`
@@ -24,6 +25,12 @@ accepted verification of some attempt whose extracted witness is not valid:
   key's FRI parameters with the profile's, and the extraction and the base-field event
   implications read those facts;
 * `¬ Valid l d (pinnedBatchOf proof)`.
+
+An attempt counts only when its whole verification is answered by `l`. The check `verifyM`
+computes `fixedCheckOf P k₀ sys T`, which accepts only when `d` is the root of the fixed matrices
+of `T`, so every counted attempt is a verification under the key generated from `T`.
+Verifications under other profiles, keys or fixed traces are outside the event. The selected
+attempt (`pickAttempt`) and the extracted witness are classical choices, not computations.
 
 The bound charges the queries of `E` alone, the verifications it contains included; the
 experiment does not run the verifier. With `M₀ = Q` the query bound of `E`,

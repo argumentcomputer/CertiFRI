@@ -676,3 +676,74 @@ fn v6_zk_compact_fixtures() {
         compact_zk_fixture(name, preset);
     }
 }
+
+/// A nonzero commit grinding witness under parameters without commit grinding.
+/// The challenger neither absorbs nor checks the witness at zero bits, so it
+/// would be a byte of the proof that changes nothing; the verifier requires it
+/// to be zero (`pow_witnesses_admissible`). For every fixture without commit
+/// grinding (the three-circuit octal and `ultraCompact400KBZk` fixtures and
+/// the three compact presets), the checked-in proof with its first commit
+/// witness set to `1` is written next to it in bincode (`commit_pow.bin`)
+/// and, for the compact presets, in the compact format
+/// (`commit_pow_compact.bin`), for the Lean verifiers to reject the same
+/// bytes; the verifier rejects both with `FriError::InvalidPowWitness`.
+#[test]
+fn nonzero_commit_pow_witness_is_rejected() {
+    let mut cases: Vec<(PathBuf, bool, Spec)> = COMPACT_PRESETS
+        .iter()
+        .map(|&(name, preset)| {
+            (
+                fixture_root().join("../v6-zk-compact").join(name),
+                true,
+                three_circuit_spec("", "", preset, (512, 512, 1024)),
+            )
+        })
+        .collect();
+    cases.push((
+        fixture_root().join("three_circuit_8ary"),
+        false,
+        three_circuit_octal(),
+    ));
+    cases.push((
+        fixture_root().join("ultra_compact_400kb_zk"),
+        false,
+        ultra_compact(),
+    ));
+    for (path, compact, spec) in cases {
+        let Spec {
+            system,
+            params: (_, fp),
+            claims,
+            ..
+        } = spec;
+        assert_eq!(fp.commit_proof_of_work_bits, 0, "{}", path.display());
+        let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+        let mut proof = Proof::<Config>::from_bytes(&read(&path.join("proof.bin")))
+            .unwrap_or_else(|e| panic!("{}: decoding proof.bin: {e:?}", path.display()));
+        system
+            .verify_multiple_claims(&claim_refs, &proof)
+            .unwrap_or_else(|e| panic!("{}: verify_multiple_claims: {e:?}", path.display()));
+        proof.opening_proof.commit_pow_witnesses[0] = Val::ONE;
+        let bytes = proof.to_bytes().unwrap();
+        write_or_compare(&path.join("commit_pow.bin"), &bytes);
+        let rejected = |p: &Proof<Config>| {
+            let err = system
+                .verify_multiple_claims(&claim_refs, p)
+                .expect_err("a nonzero commit witness at zero commit grinding bits is accepted");
+            assert!(
+                format!("{err:?}").contains("InvalidPowWitness"),
+                "{}: rejected for another reason: {err:?}",
+                path.display()
+            );
+        };
+        rejected(&Proof::<Config>::from_bytes(&bytes).unwrap());
+        if compact {
+            let compact_bytes = compact_zk::encode_v6_zk(&system, &proof).unwrap();
+            write_or_compare(&path.join("commit_pow_compact.bin"), &compact_bytes);
+            let decoded = compact_zk::decode_v6_zk(&system, &compact_bytes)
+                .unwrap_or_else(|e| panic!("{}: decoding the compact proof: {e}", path.display()));
+            assert_eq!(decoded.to_bytes().unwrap(), bytes);
+            rejected(&decoded);
+        }
+    }
+}

@@ -194,14 +194,33 @@ def Profile.verifyBatchZkOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
     verifyBatchTensorZk hp (zkInputMmcsOf .v6ZkBatch G) (zkFriMmcsOf .v6ZkBatch G)
       (zkChallengerOf .v6ZkBatch G) init sys b
 
-/-- The profile's checks on the preamble of a hiding batch: it is within the
-size bounds (`Admissible.batchCoveredOk`) and, if the profile rejects inactive
-fixed traces, every shard activates every circuit with a fixed trace
-(`Admissible.fixedActiveOk`). The body of `Profile.preambleChecks`. -/
+/-- The grinding witnesses of a hiding shard proof are canonical for the
+profile: with no commit grinding every commit witness is `0`, and with no query
+grinding so is the query witness. At zero bits a witness is neither absorbed
+nor checked (`Challenger.checkWitness`), so without this check every value of
+it would give another encoding of the same proof; `0` is what the prover's
+grinding returns, and what multi-stark's verifier requires of hiding proofs as
+of transparent ones (`pow_witnesses_admissible`). -/
+def Profile.powWitnessCanonicalZk (P : Profile) (p : ZkShardProof) : Bool :=
+  (P.fri.commitPowBits != 0 || p.openingProof.commitPowWitnesses.all (· == 0))
+    && (P.fri.queryPowBits != 0 || p.openingProof.queryPowWitness == 0)
+
+/-- The grinding witnesses of every shard proof of a hiding batch are canonical
+(`Profile.powWitnessCanonicalZk`). -/
+def Profile.powWitnessesCanonicalZk (P : Profile) (b : ZkBatch) : Bool :=
+  b.proofs.all P.powWitnessCanonicalZk
+
+/-- The profile's checks on the preamble of a hiding batch, none of which reads
+the transcript: it is within the size bounds (`Admissible.batchCoveredOk`); if
+the profile rejects inactive fixed traces, every shard activates every circuit
+with a fixed trace (`Admissible.fixedActiveOk`); and the grinding witnesses are
+canonical (`Profile.powWitnessesCanonicalZk`). The body of
+`Profile.preambleChecks`. -/
 def Profile.preambleChecksZk (P : Profile) (sys : System Goldilocks Digest) (b : ZkBatch) :
     Bool :=
   Admissible.batchCoveredOk P.bounds b &&
-    (!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+    ((!P.rejectInactivePreprocessed || Admissible.fixedActiveOk sys b.preamble)
+      && P.powWitnessesCanonicalZk b)
 
 /-- **The check a hiding profile makes on a decoded batch** for the hiding key
 `key` with system `sys`, against `G`: the preamble checks, then the hiding
@@ -221,7 +240,8 @@ messages `messagesBytes` for the hiding key `vkBytes`. In order:
 3. the expected claims, the expected messages and the batch decode
    (`decodeClaims`, `decodeMessages`, `decodeZkBatch`);
 4. the batch check accepts (`Profile.batchCheckZkOf`): the preamble passes the
-   profile's checks and the hiding STARK verifier accepts against `G`;
+   profile's checks (size bounds, fixed traces, canonical grinding witnesses)
+   and the hiding STARK verifier accepts against `G`;
 5. the claims and the messages the batch carries are the expected ones
    (`carriesStatementZk`), and they pass the profile's statement checks. -/
 def Profile.verifyBytesZkOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
@@ -323,6 +343,61 @@ theorem Profile.verifyBytesZkOf_not_zk {P : Profile} (hzk : P.zk = false)
     P.verifyBytesZkOf G vkBytes claimsBytes messagesBytes proofBytes = false := by
   unfold Profile.verifyBytesZkOf
   simp only [hzk, Bool.not_false, Bool.true_or, ↓reduceIte]
+
+/-- What `Profile.powWitnessCanonicalZk` says: with no commit grinding every
+commit witness is `0`, and with no query grinding the query witness is `0`. -/
+theorem Profile.powWitnessCanonicalZk_iff {P : Profile} {p : ZkShardProof} :
+    P.powWitnessCanonicalZk p = true ↔
+      (P.fri.commitPowBits = 0 → ∀ w ∈ p.openingProof.commitPowWitnesses, w = 0) ∧
+      (P.fri.queryPowBits = 0 → p.openingProof.queryPowWitness = 0) := by
+  simp only [Profile.powWitnessCanonicalZk, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne,
+    ne_eq, beq_iff_eq, Array.all_eq_true']
+  constructor
+  · rintro ⟨h₁, h₂⟩
+    refine ⟨fun h0 w hw => ?_, fun h0 => ?_⟩
+    · rcases h₁ with h' | h'
+      · exact absurd h0 h'
+      · exact h' w hw
+    · rcases h₂ with h' | h'
+      · exact absurd h0 h'
+      · exact h'
+  · rintro ⟨h₁, h₂⟩
+    refine ⟨?_, ?_⟩
+    · by_cases h0 : P.fri.commitPowBits = 0
+      · exact Or.inr fun w hw => h₁ h0 w hw
+      · exact Or.inl h0
+    · by_cases h0 : P.fri.queryPowBits = 0
+      · exact Or.inr (h₂ h0)
+      · exact Or.inl h0
+
+/-- A hiding shard proof with a nonzero grinding witness at zero grinding bits
+is not canonical. -/
+theorem Profile.powWitnessCanonicalZk_eq_false {P : Profile} {p : ZkShardProof}
+    (h : (P.fri.commitPowBits = 0 ∧ ∃ w ∈ p.openingProof.commitPowWitnesses, w ≠ 0) ∨
+      (P.fri.queryPowBits = 0 ∧ p.openingProof.queryPowWitness ≠ 0)) :
+    P.powWitnessCanonicalZk p = false := by
+  cases hc : P.powWitnessCanonicalZk p with
+  | false => rfl
+  | true =>
+    obtain ⟨h₁, h₂⟩ := Profile.powWitnessCanonicalZk_iff.mp hc
+    rcases h with ⟨h0, w, hw, hne⟩ | ⟨h0, hne⟩
+    · exact absurd (h₁ h0 w hw) hne
+    · exact absurd (h₂ h0) hne
+
+/-- The three parts of `Profile.preambleChecksZk`: the size bounds, the fixed
+traces' activity if the profile asks for it, and canonical grinding witnesses
+in every shard proof. -/
+theorem Profile.preambleChecksZk_spec {P : Profile} {sys : System Goldilocks Digest}
+    {b : ZkBatch} (h : P.preambleChecksZk sys b = true) :
+    Admissible.batchCoveredOk P.bounds b = true ∧
+      (P.rejectInactivePreprocessed = true → Admissible.fixedActiveOk sys b.preamble = true) ∧
+      ∀ p ∈ b.proofs, P.powWitnessCanonicalZk p = true := by
+  simp only [Profile.preambleChecksZk, Profile.powWitnessesCanonicalZk, Bool.and_eq_true,
+    Bool.or_eq_true, Bool.not_eq_true', Array.all_eq_true'] at h
+  refine ⟨h.1, fun hr => ?_, h.2.2⟩
+  rcases h.2.1 with h' | h'
+  · rw [hr] at h'; exact absurd h' (by decide)
+  · exact h'
 
 /-! ## The hiding profile of `ultraCompact400KBZk` -/
 

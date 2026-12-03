@@ -11,6 +11,11 @@ single batch. The soundness and knowledge theorems about them assume more, of th
 traces and the profile: the key's wire and structural checks, the shape of the fixed traces, the
 admissibility and numeric checks of the system the key describes, its lookup-channel and weight
 checks, and that the profile has the parameters of one of the presets the theorems are proved at.
+A checker also runs the flag and parameter checks its verifier makes on the key and the profile
+before it reads a proof (`KeyChecks.pinnedGateOk`, `KeyChecks.oneShardGateOk`): the hiding and
+pinning flags of the profile, and the key's FRI parameters equal to the profile's. A key that
+passes a checker for a profile is therefore one the profile's verifier reads proofs for, not one
+it rejects before reading any.
 Each of these is a `Bool` check that whoever accepts a key for a profile runs once, before relying
 on the theorems. This file bundles them, one checker per family of theorems:
 
@@ -141,6 +146,17 @@ def oneShardSysOk (P : Profile) (pre : Preset) (sys : System Goldilocks Digest)
         && P.statementChecks))
     && (!plain || Admissible.constraintsPlainOk sys)
 
+/-- The flag and parameter checks of `Profile.verifyBytesPinned` on the pinned system `sys` of a
+key: the profile is not hiding, asks for stage-1 pinning, and has the FRI parameters of the key. -/
+def pinnedGateOk (P : Profile) (sys : System Goldilocks Digest) : Bool :=
+  !P.zk && P.stage1Pinning && decide (sys.fri = P.fri)
+
+/-- The flag and parameter checks of `Profile.verifyBytes` and `Profile.verifyCompactSingleBytes`
+on the system `sys` of a key: the profile is neither hiding nor pinned, and has the FRI parameters
+of the key. -/
+def oneShardGateOk (P : Profile) (sys : System Goldilocks Digest) : Bool :=
+  !P.zk && !P.stage1Pinning && decide (sys.fri = P.fri)
+
 end KeyChecks
 
 open KeyChecks
@@ -150,20 +166,21 @@ open KeyChecks
 /-- **The checks of the pinned theorems for a key generated from fixed traces.** The template
 `k₀` passes the wire checks; with the default root it passes the key checks and describes a
 pinned system `sys`; the fixed traces `T` have the shape `sys` asks for; and `sys` and the profile
-pass `KeyChecks.pinnedSysOk`. The checks do not read the root of `k₀`. -/
+pass `KeyChecks.pinnedSysOk` and `KeyChecks.pinnedGateOk`. The checks do not read the root of
+`k₀`. -/
 def Profile.keyChecksPinned (P : Profile) (pre : Preset) (k₀ : Key)
     (T : FixedKeygen.FixedTrace Goldilocks) (balance plain : Bool) : Bool :=
   match (keyWith k₀ default).toPinnedSystem with
   | none => false
   | some sys =>
     k₀.wireOk && (keyWith k₀ default).check && fixedTraceOk sys T
-      && pinnedSysOk P pre sys balance plain
+      && pinnedSysOk P pre sys balance plain && pinnedGateOk P sys
 
 /-- **The checks of the pinned theorems for a key given as bytes and its fixed traces.** The bytes
 decode to a key `k` that passes the wire checks and describes a pinned system `sys`; the fixed
 traces `T` have the shape `sys` asks for; the key commits to them, its commitment being the single
 root recomputed from `T` (`FixedKeygen.fixedRoot`); and `sys` and the profile pass
-`KeyChecks.pinnedSysOk`. -/
+`KeyChecks.pinnedSysOk` and `KeyChecks.pinnedGateOk`. -/
 def Profile.keyChecksPinnedImported (P : Profile) (pre : Preset) (vkBytes : ByteArray)
     (T : FixedKeygen.FixedTrace Goldilocks) (balance plain : Bool) : Bool :=
   match decodeKey vkBytes with
@@ -174,33 +191,33 @@ def Profile.keyChecksPinnedImported (P : Profile) (pre : Preset) (vkBytes : Byte
     | some sys =>
       k.wireOk && k.check && fixedTraceOk sys T
         && decide (k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
-        && pinnedSysOk P pre sys balance plain
+        && pinnedSysOk P pre sys balance plain && pinnedGateOk P sys
 
 /-- **The checks of the pinned theorems for a key without fixed traces.** The key passes the wire
 and key checks and describes a pinned system `sys` in which no circuit has a fixed trace; and
-`sys` and the profile pass `KeyChecks.pinnedSysOk`. -/
+`sys` and the profile pass `KeyChecks.pinnedSysOk` and `KeyChecks.pinnedGateOk`. -/
 def Profile.keyChecksPinnedNoFixed (P : Profile) (pre : Preset) (k : Key)
     (balance plain : Bool) : Bool :=
   match k.toPinnedSystem with
   | none => false
   | some sys =>
     k.wireOk && k.check && sys.preprocessedIndices.all Option.isNone
-      && pinnedSysOk P pre sys balance plain
+      && pinnedSysOk P pre sys balance plain && pinnedGateOk P sys
 
 /-- **The checks of the one-shard theorems for a key generated from fixed traces.** As
 `Profile.keyChecksPinned`, for a system without stage-1 pinning (`Key.toSystem`) and the checks
-`KeyChecks.oneShardSysOk`. -/
+`KeyChecks.oneShardSysOk` and `KeyChecks.oneShardGateOk`. -/
 def Profile.keyChecksOneShard (P : Profile) (pre : Preset) (k₀ : Key)
     (T : FixedKeygen.FixedTrace Goldilocks) (balance plain : Bool) : Bool :=
   match (keyWith k₀ default).toSystem with
   | none => false
   | some sys =>
     k₀.wireOk && (keyWith k₀ default).check && fixedTraceOk sys T
-      && oneShardSysOk P pre sys balance plain
+      && oneShardSysOk P pre sys balance plain && oneShardGateOk P sys
 
 /-- **The checks of the one-shard theorems for a key given as bytes and its fixed traces.** As
 `Profile.keyChecksPinnedImported`, for a system without stage-1 pinning (`Key.toSystem`) and the
-checks `KeyChecks.oneShardSysOk`. -/
+checks `KeyChecks.oneShardSysOk` and `KeyChecks.oneShardGateOk`. -/
 def Profile.keyChecksOneShardImported (P : Profile) (pre : Preset) (vkBytes : ByteArray)
     (T : FixedKeygen.FixedTrace Goldilocks) (balance plain : Bool) : Bool :=
   match decodeKey vkBytes with
@@ -211,17 +228,17 @@ def Profile.keyChecksOneShardImported (P : Profile) (pre : Preset) (vkBytes : By
     | some sys =>
       k.wireOk && k.check && fixedTraceOk sys T
         && decide (k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
-        && oneShardSysOk P pre sys balance plain
+        && oneShardSysOk P pre sys balance plain && oneShardGateOk P sys
 
 /-- **The checks of the one-shard theorems for a key without fixed traces.** As
 `Profile.keyChecksPinnedNoFixed`, for a system without stage-1 pinning and the checks
-`KeyChecks.oneShardSysOk`. -/
+`KeyChecks.oneShardSysOk` and `KeyChecks.oneShardGateOk`. -/
 def Profile.keyChecksOneShardNoFixed (P : Profile) (pre : Preset) (k : Key)
     (plain : Bool) : Bool :=
   match k.toSystem with
   | none => false
   | some sys =>
     k.wireOk && k.check && sys.preprocessedIndices.all Option.isNone
-      && oneShardSysOk P pre sys false plain
+      && oneShardSysOk P pre sys false plain && oneShardGateOk P sys
 
 end CertiFri.Stark

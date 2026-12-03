@@ -271,6 +271,8 @@ import CertiFriProofs.Exec.Zk.WholeProofStreamKey
 import CertiFriProofs.Exec.Zk.WholeProofStreamRounds
 import CertiFriProofs.Exec.Zk.WholeProofStreamTrunc
 import CertiFriProofs.Exec.Zk.WholeProofStreamKeyT
+import CertiFriProofs.Exec.Zk.WholeProofStreamRoundsLe
+import CertiFriProofs.Exec.Zk.WholeProofZkKeyPre2
 import CertiFriProofs.Exec.Zk.ZkShapeOracleMirror
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf

@@ -20,6 +20,7 @@ import CertiFriP3.KeyChecks
 import CertiFriP3.WireZkSingle
 import CertiFriP3.ZkFreshChecks
 import CertiFriP3.ZkConcreteChecks
+import CertiFriP3.ZkConcreteChecksTight
 import CertiFriP3.ZkShapeOracle
 import CertiFriP3.VerifyBytesZkSingle
 import CertiFriP3.KeygenZk

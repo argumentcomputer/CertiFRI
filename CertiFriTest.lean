@@ -26,6 +26,7 @@ import CertiFriTest.Stark.V6ZkMaskCount
 import CertiFriTest.Stark.V6ZkWholeProofZkMemo
 import CertiFriTest.Stark.V6ZkConcrete
 import CertiFriTest.Stark.V6ZkSlicesFit
+import CertiFriTest.Stark.V6ZkSlicesFitTight
 import CertiFriTest.Stark.V6ZkRounds
 import CertiFriTest.Stark.V6ZkRoundsT
 import CertiFriTest.Stark.V6ZkShapeOracle

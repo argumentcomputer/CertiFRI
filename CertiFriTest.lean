@@ -34,6 +34,7 @@ import CertiFriTest.Stark.V6ZkShapeOracle
 import CertiFriTest.Stark.V6ZkOpensNextRow
 import CertiFriTest.Stark.V6ZkShapeOraclePer
 import CertiFriTest.Stark.V6ZkFixedChecks
+import CertiFriTest.Stark.V6ZkFixedLevels
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.KeygenZk
 import CertiFriTest.Stark.KeygenZkFixtures

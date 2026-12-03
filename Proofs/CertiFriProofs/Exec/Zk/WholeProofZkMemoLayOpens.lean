@@ -1,4 +1,4 @@
-import CertiFriProofs.Exec.Zk.WholeProofZkMemo
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 
 /-!
 # The algebraic part of the keyed proof, read off at the run's challenges
@@ -18,7 +18,8 @@ The claim shape the openings read does not depend on the commitments of the run
 (`claimShape_claimsOfRun_ch`), and the folding challenges of a round prefix the final ones
 (`friRun_betas_eq_betasBefore`).
 
-Consequences for the layout obligations of `nizk_hidingSingleMemo`:
+Consequences for the layout obligations of `nizk_hidingSingle`, in their single-circuit form (the
+per-record forms are in `WholeProofZk.lean`):
 
 * `layOpensK_algPartAt`: **`LayOpensK` holds for every layout** with the canonical
   `pub c v = algPartAt pk (lay c v) c`;

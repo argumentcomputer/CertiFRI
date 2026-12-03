@@ -1,16 +1,14 @@
-import CertiFriProofs.Exec.Zk.WholeProofHybrid
+import CertiFriProofs.Exec.Zk.WholeProofBase
 
 /-!
-# Residuals of the whole-proof hybrid
-
-Statements of `WholeProofHybrid.lean` discharged or refuted.
+# Query bounds and repeated queries of the unmemoized honest prover
 
 ## A uniform query bound
 
-`wholeQueryBound_of_dims`: `WholeQueryBound … (proverQ q fuel h nR T)` when every committed
-matrix group of every algebraic part has log height at most `h` (`DimsLe`), the folding
-schedule has at most `nR` rounds and the tensor schedule at most `T` extension samples. The
-count is assembled from per-operation bounds:
+`qb_hidingSingleProve`: the unmemoized honest prover `hidingSingleProve` makes at most
+`proverQ q fuel h nR T` queries when every committed matrix group of the algebraic part has log
+height at most `h` (`DimsLe`), the folding schedule has at most `nR` rounds and the tensor
+schedule at most `T` extension samples. The count is assembled from per-operation bounds:
 
 * a challenger byte costs at most one query (a hash only when the output buffer is empty), a
   word eight, a base sample `8 · rejectionFuel`, an extension sample `extQ = 3 · 8 ·
@@ -21,16 +19,17 @@ count is assembled from per-operation bounds:
 * a pruned opening of `q` indices reads at most `h · q` sibling nodes (`siblingPositions`),
   each recomputed: `openQ q h = h · q · treeQ h`.
 
-## Programmed freshness fails for the honest prover
+## Programmed freshness fails for the unmemoized prover
 
-`not_progFresh_hidingSingleProofO`: the honest prover recomputes the tensor batching schedule
-from the state it already sampled it from, so its second schedule query repeats the first. Hence
-`ProgFresh (hidingSingleProve …) [] ω` is false on every stream `ω` for which the state after
-`ζ` is not exhausted, the claims have a value and the schedule has a column challenge.
-`RealFresh`, `DummyFresh` and `LayoutFresh` with `ε < 1` are therefore false in general: the
-honest prover also repeats the query-phase proof-of-work word in its check (`powCheckO`), every
+`not_progFresh_hidingSingleProofO`: the unmemoized prover recomputes the tensor batching
+schedule from the state it already sampled it from, so its second schedule query repeats the
+first. Hence `ProgFresh (hidingSingleProve …) [] ω` is false on every stream `ω` for which the
+state after `ζ` is not exhausted, the claims have a value and the schedule has a column
+challenge. It also repeats the query-phase proof-of-work word in its check (`powCheckO`), every
 pruned sibling of an opening (`prunedProofO` recomputes tree nodes) and every folding round
-before the opened one (`friRunO` is replayed for each round opening).
+before the opened one (`friRunO` is replayed for each round opening). This is why the whole
+prover of `WholeProofZk.lean` is the memoized one, whose programmed runs are fresh except with
+small probability (`realFresh_of_shape`).
 -/
 
 namespace CertiFri.Zk.WholeProof
@@ -491,16 +490,6 @@ theorem qb_hidingSingleProve {pk : ProvingKey} {nR T : ℕ} (hd : DimsLe pk alg 
   unfold hidingSingleProve
   exact qb_bind_le (qb_hidingSingleProofO hd salts claims fuel) (fun _ => queryBound_pure _ 0)
     (by omega)
-
-/-- **`WholeQueryBound` with an explicit count.** If every algebraic part `algOf wt r` meets
-the dimension bounds `DimsLe … h nR T`, the whole prover makes at most
-`proverQ q fuel h nR T` queries on every path, `q` the number of FRI queries of the key. -/
-theorem wholeQueryBound_of_dims {n w S P R WR : ℕ}
-    (C : HCircuit GoldilocksField Fp3Model 3 n w S P R) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : Wit n w P → Rand C WR → HidingAlg) (nF H L : ℕ) {nR T : ℕ}
-    (hd : ∀ wt r, DimsLe pk (algOf wt r) h nR T) :
-    WholeQueryBound C pk fuel algOf nF H L (proverQ pk.pub.sys.fri.numQueries fuel h nR T) :=
-  fun cl wt ρ => qb_hidingSingleProve (hd wt ρ.1) (saltsOf ρ.2) cl fuel
 
 end Prover
 

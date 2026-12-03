@@ -20,7 +20,7 @@ run's own queries.
   covers the fixed tree, for an algebraic part whose trees fit the salt table, carries an answer
   digest at a position of `W st x`, or a salt of the table.
 * `proverUnpredictable_of_keys`, `simUnpredictable_of_keys`: `ProverUnpredictable` and
-  `SimUnpredictable` of the keyed prover and of the per-mask simulator from `CodeKeysFrom`, at
+  `SimUnpredictable` of the whole prover and of the simulator from `CodeKeysFrom`, at
   `N · w / |Digest| + (nF + 3) · H · L / |Salt|` (`N ≤ B` the query bound, `w` a bound on
   `|W st x|`), the shape of `unpredLossK`.
 -/
@@ -307,63 +307,65 @@ def CodeKeysFrom (pk : ProvingKey) (fuel : ℕ) (W : KStmt → DomainSep.KeyedIn
     Cover (saltedMats pk.fixed pk.fixedSalt) st.2 → Ok alg →
       QOK (AnsOr (W st) (SaltHit σ)) (codeK pk fuel st alg (saltsOf σ)) []
 
-/-- **`ProverUnpredictable` of the keyed prover from `CodeKeysFrom`**, at
-`N · w / |Digest| + (nF + 3) · H · L / |Salt|`. -/
-theorem proverUnpredictable_of_keys (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : WitBG n w P → ByteZk.Claims) (εL : ℝ) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : WitBG n w P → Rand C WR → HidingAlg)
+/-- **`ProverUnpredictable` of the whole prover from `CodeKeysFrom`**, for any relation whose
+statements carry a covering table, at `N · w / |Digest| + (nF + 3) · H · L / |Salt|`. -/
+theorem proverUnpredictable_of_keys (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
+    (hcov : ∀ st wt, Rel st wt → Cover (saltedMats pk.fixed pk.fixedSalt) st.2)
+    (fuel : ℕ) (algOf : WitBG n w P → Rand C₀ WR → HidingAlg)
     {W : KStmt → DomainSep.KeyedInput → Finset Digest} {Ok : HidingAlg → Prop} {N wd : ℕ}
     (hK : CodeKeysFrom pk fuel W Ok nF H L) (hok : ∀ wt r, Ok (algOf wt r))
-    (hq : ∀ st wt ρ, (wholeProveK C pk fuel algOf nF H L st wt ρ).QueryBound N)
+    (hq : ∀ st wt ρ, (wholeProve C₀ pk fuel algOf nF H L st wt ρ).QueryBound N)
     (hw : ∀ st x, (W st x).card ≤ wd) :
-    ProverUnpredictable (relK C claimsOf pk εL) (wholeProveK C pk fuel algOf nF H L)
+    ProverUnpredictable Rel (wholeProve C₀ pk fuel algOf nF H L)
       (N * ((wd : ℝ) / Fintype.card Digest) +
         ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ))) := by
   intro st wt hR x
-  have hpt : ∀ ρ : Rand C WR × SaltRnd nF H L,
-      prob (fun _ P => x ∈ P.keys) (wholeProveK C pk fuel algOf nF H L st wt ρ) [] ≤
+  have hpt : ∀ ρ : Rand C₀ WR × SaltRnd nF H L,
+      prob (fun _ P => x ∈ P.keys) (wholeProve C₀ pk fuel algOf nF H L st wt ρ) [] ≤
         N * ((wd : ℝ) / Fintype.card Digest) + DecodeZk.ind (SaltHit ρ.2 x) := fun ρ => by
     refine (prob_mem_keys_le_of_QOK (W st) (SaltHit ρ.2) (hq st wt ρ)
-      (hK st (algOf wt ρ.1) ρ.2 hR.2.1 (hok wt ρ.1)) x).trans (add_le_add ?_ le_rfl)
+      (hK st (algOf wt ρ.1) ρ.2 (hcov st wt hR) (hok wt ρ.1)) x).trans (add_le_add ?_ le_rfl)
     refine mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _))
       (Nat.cast_nonneg _)
     exact_mod_cast hw st x
-  have hs : avg (fun ρ : Rand C WR × SaltRnd nF H L => DecodeZk.ind (SaltHit ρ.2 x)) =
+  have hs : avg (fun ρ : Rand C₀ WR × SaltRnd nF H L => DecodeZk.ind (SaltHit ρ.2 x)) =
       avg (fun σ : SaltRnd nF H L => DecodeZk.ind (SaltHit σ x)) := by
     rw [avg_prod]
-    show avg (fun _ : Rand C WR => avg (fun σ : SaltRnd nF H L => DecodeZk.ind (SaltHit σ x))) =
+    show avg (fun _ : Rand C₀ WR => avg (fun σ : SaltRnd nF H L => DecodeZk.ind (SaltHit σ x))) =
       _
     exact avg_const _
   refine (avg_mono hpt).trans ?_
   rw [avg_add, avg_const, hs]
   exact add_le_add le_rfl (avg_saltHit_le x)
 
-/-- **`SimUnpredictable` of the per-mask simulator from `CodeKeysFrom`**, at
-`B · w / |Digest| + (nF + 3) · H · L / |Salt|`, for layouts with `Ok` and at most `N ≤ B`
-queries. -/
-theorem simUnpredictable_of_keys (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (rd : Fin n → Fin P → Prop) [DecidableRel rd] (claimsOf : WitBG n w P → ByteZk.Claims)
-    (εL : ℝ) (pk : ProvingKey) (fuel : ℕ) (dummy : HidingAlg) (toC : RunChal → Cf)
-    (dec : Cf → HChal C WR) {β : Type}
+/-- **`SimUnpredictable` of the simulator from `CodeKeysFrom`**, at
+`B · w / |Digest| + (nF + 3) · H · L / |Salt|`. -/
+theorem simUnpredictable_of_keys (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (NumOf : Cf → NumFam n w P) (rd : Fin n → Fin P → Prop) [DecidableRel rd]
+    (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
+    (hcov : ∀ st wt, Rel st wt → Cover (saltedMats pk.fixed pk.fixedSalt) st.2)
+    (fuel : ℕ) (dummy : HidingAlg) (toC : ByteZk.Claims → RunChal → Cf)
+    (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR) {β : Type}
     (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
     {W : KStmt → DomainSep.KeyedInput → Finset Digest} {Ok : HidingAlg → Prop} {N wd : ℕ}
-    (hK : CodeKeysFrom pk fuel W Ok nF H L) (hok : ∀ c v, Ok (lay c v))
+    (hK : CodeKeysFrom pk fuel W Ok nF H L) (hok : ∀ cl c v, Ok (lay cl c v))
     (hq : ∀ st c v (σ : SaltRnd nF H L),
-      (codeK pk fuel st (lay c v) (saltsOf σ)).QueryBound N) (hNB : N ≤ B)
+      (codeK pk fuel st (lay st.1 c v) (saltsOf σ)).QueryBound N) (hNB : N ≤ B)
     (hw : ∀ st x, (W st x).card ≤ wd) :
-    SimUnpredictable (relK C claimsOf pk εL)
-      (wholeProofSimK C rd pk fuel dummy toC dec V lay nF H L B)
+    SimUnpredictable Rel (wholeProofSim C₀ NumOf rd pk fuel dummy toC dec V lay nF H L B)
       (B * ((wd : ℝ) / Fintype.card Digest) +
         ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ))) := by
   classical
   intro st wt hR x
   rw [← avg_indicator, avg_ite_eq_avg_ind]
   have hpt : ∀ ρ' : (∀ y : Cf, HCoreM rd (dec y)) × SaltRnd nF H L × (Fin B → Digest),
-      DecodeZk.ind (x ∈ (wholeProofSimK C rd pk fuel dummy toC dec V lay nF H L B st ρ').2.keys)
-        ≤ DecodeZk.ind (∃ i, ρ'.2.2 i ∈ W st x) + DecodeZk.ind (SaltHit ρ'.2.1 x) := fun ρ' =>
+      DecodeZk.ind (x ∈ (wholeProofSim C₀ NumOf rd pk fuel dummy toC dec V lay nF H L B st
+        ρ').2.keys) ≤
+        DecodeZk.ind (∃ i, ρ'.2.2 i ∈ W st x) + DecodeZk.ind (SaltHit ρ'.2.1 x) := fun ρ' =>
     ind_mem_keys_progRun_le (W st) (SaltHit ρ'.2.1) (hq st _ _ ρ'.2.1) hNB
-      (hK st _ ρ'.2.1 hR.2.1 (hok _ _)) x ρ'.2.2
+      (hK st _ ρ'.2.1 (hcov st wt hR) (hok _ _ _)) x ρ'.2.2
   refine (avg_mono hpt).trans ?_
   have e1 : avg (fun ρ' : (∀ y : Cf, HCoreM rd (dec y)) × SaltRnd nF H L × (Fin B → Digest) =>
       DecodeZk.ind (∃ i, ρ'.2.2 i ∈ W st x)) =

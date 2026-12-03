@@ -349,36 +349,39 @@ open CertiFri.Zk.HidingHeights CertiFri.Zk.HidingHeightsMask
 variable {n w S P R WR nF H L B : ℕ} {Cf : Type} [Fintype Cf] [DecidableEq Cf]
 
 /-- **`ProverUnpredictable` of the keyed prover** at `N · 2 / |Digest| + (nF + 3) · H · L / |Salt|`
-for algebraic parts with `MemoShape` and at most `nF` rounds. -/
-theorem proverUnpredictable_memo (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : WitBG n w P → ByteZk.Claims) (εL : ℝ) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : WitBG n w P → Rand C WR → HidingAlg) {h LS NN hF LSF NNF nR TS N : ℕ}
+for algebraic parts with `MemoShape` and at most `nF` rounds, for any relation whose statements
+carry a covering table. -/
+theorem proverUnpredictable_memo (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
+    (hcov : ∀ st wt, Rel st wt → Cover (saltedMats pk.fixed pk.fixedSalt) st.2) (fuel : ℕ)
+    (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) {h LS NN hF LSF NNF nR TS N : ℕ}
     (hs : ∀ wt r, MemoShape pk (algOf wt r) H L h LS NN hF LSF NNF nR TS) (hnR : nR ≤ nF)
-    (hq : ∀ st wt ρ, (wholeProveK C pk fuel algOf nF H L st wt ρ).QueryBound N) :
-    ProverUnpredictable (relK C claimsOf pk εL) (wholeProveK C pk fuel algOf nF H L)
+    (hq : ∀ st wt ρ, (wholeProve C₀ pk fuel algOf nF H L st wt ρ).QueryBound N) :
+    ProverUnpredictable Rel (wholeProve C₀ pk fuel algOf nF H L)
       (N * (((2 : ℕ) : ℝ) / Fintype.card Digest) +
         ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ))) :=
-  proverUnpredictable_of_keys C claimsOf εL pk fuel algOf (codeKeysFrom_memo pk fuel hnR) hs hq
+  proverUnpredictable_of_keys C₀ Rel pk hcov fuel algOf (codeKeysFrom_memo pk fuel hnR) hs hq
     fun _ x => card_Wset_le _ x
 
 /-- **`SimUnpredictable` of the per-mask simulator** at
 `B · 2 / |Digest| + (nF + 3) · H · L / |Salt|` for layouts with `MemoShape`, at most `nF` rounds
 and at most `N ≤ B` queries. -/
-theorem simUnpredictable_memo (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (rd : Fin n → Fin P → Prop) [DecidableRel rd] (claimsOf : WitBG n w P → ByteZk.Claims)
-    (εL : ℝ) (pk : ProvingKey) (fuel : ℕ) (dummy : HidingAlg) (toC : RunChal → Cf)
-    (dec : Cf → HChal C WR) {β : Type}
+theorem simUnpredictable_memo (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (NumOf : Cf → NumFam n w P) (rd : Fin n → Fin P → Prop) [DecidableRel rd]
+    (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
+    (hcov : ∀ st wt, Rel st wt → Cover (saltedMats pk.fixed pk.fixedSalt) st.2)
+    (fuel : ℕ) (dummy : HidingAlg) (toC : ByteZk.Claims → RunChal → Cf)
+    (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR) {β : Type}
     (V : (x : Cf) → Polynomial Fp3Model → (Fin R → Polynomial Fp3Model) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
     {h LS NN hF LSF NNF nR TS N : ℕ}
-    (hs : ∀ c v, MemoShape pk (lay c v) H L h LS NN hF LSF NNF nR TS) (hnR : nR ≤ nF)
+    (hs : ∀ cl c v, MemoShape pk (lay cl c v) H L h LS NN hF LSF NNF nR TS) (hnR : nR ≤ nF)
     (hq : ∀ st c v (σ : SaltRnd nF H L),
-      (codeK pk fuel st (lay c v) (saltsOf σ)).QueryBound N) (hNB : N ≤ B) :
-    SimUnpredictable (relK C claimsOf pk εL)
-      (wholeProofSimK C rd pk fuel dummy toC dec V lay nF H L B)
+      (codeK pk fuel st (lay st.1 c v) (saltsOf σ)).QueryBound N) (hNB : N ≤ B) :
+    SimUnpredictable Rel (wholeProofSim C₀ NumOf rd pk fuel dummy toC dec V lay nF H L B)
       (B * (((2 : ℕ) : ℝ) / Fintype.card Digest) +
         ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ))) :=
-  simUnpredictable_of_keys C rd claimsOf εL pk fuel dummy toC dec V lay
+  simUnpredictable_of_keys C₀ NumOf rd Rel pk hcov fuel dummy toC dec V lay
     (codeKeysFrom_memo pk fuel hnR) hs hq hNB fun _ x => card_Wset_le _ x
 
 end Unpred

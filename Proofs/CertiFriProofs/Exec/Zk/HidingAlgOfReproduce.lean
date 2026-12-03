@@ -55,8 +55,8 @@ theorem opened_viewVals (V : (x : Rec kOpen mw mo nR q lg) → Fp3Model[X] →
     (fin' : StarkChal → TensorSchedule Ext → Array Ext → Array Ext) :
     (honestVals C₀ numAt cl logMax hgt pre cls wt r fri fin).opened c.stark =
       (viewVals cl logMax hgt pre
-        (viewAtP C₀ (numOfRec numAt) (toRec kOpen mw mo nR q lg cls)
-          (decOf C₀ numAt L) V wt c r) fri' fin').opened c.stark := by
+        (viewAtP C₀ (numOfRec numAt) (toRec kOpen mw mo nR q lg)
+          (decOf C₀ numAt L) V cls wt c r) fri' fin').opened c.stark := by
   have hm : ∀ (c' : Fin n) i, i ∈ (cl c').main →
       xCols C₀ (wt 0 0).1 r.1 c' i = xCols C₀ (witAt wt c).1 r.1 c' i := by
     intro c' i hi
@@ -87,8 +87,8 @@ theorem accs_viewVals (V : (x : Rec kOpen mw mo nR q lg) → Fp3Model[X] →
     (fin' : StarkChal → TensorSchedule Ext → Array Ext → Array Ext) :
     (honestVals C₀ numAt cl logMax hgt pre cls wt r fri fin).accs c.stark.beta c.stark.gamma =
       (viewVals cl logMax hgt pre
-        (viewAtP C₀ (numOfRec numAt) (toRec kOpen mw mo nR q lg cls)
-          (decOf C₀ numAt L) V wt c r) fri' fin').accs c.stark.beta c.stark.gamma :=
+        (viewAtP C₀ (numOfRec numAt) (toRec kOpen mw mo nR q lg)
+          (decOf C₀ numAt L) V cls wt c r) fri' fin').accs c.stark.beta c.stark.gamma :=
   rfl
 
 end Reproduce

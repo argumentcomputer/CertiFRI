@@ -1,5 +1,5 @@
 import CertiFriProofs.Exec.Zk.HidingAlgOfLayout
-import CertiFriProofs.Exec.Zk.WholeProofZkMemoHybrid
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 
 /-!
 # The shape conditions of the memoized hybrid for algebraic parts on the layout

@@ -304,8 +304,9 @@ final theorem are then checked on the hiding fixtures of
 
 ## The loss as a function of the queries, and the salt length
 
-`wholeZkLoss` (`Exec/Zk/WholeProofZk.lean`) for a distinguisher making `Q₁`
-oracle queries before it sees the proof and `Q₂` after is
+The loss of the earlier whole-proof statement (unmemoized prover) for a
+distinguisher making `Q₁` oracle queries before it sees the proof and `Q₂` after
+is
 
 ```
 ε(Q₁, Q₂) = 2·Q₁·(LS/2¹²⁸ + (NN + nT + 1)/2²⁵⁶)        unpredictability, both sides
@@ -341,9 +342,9 @@ So at the maximum height `LS ≈ U ≈ 2^32.6`. That gives:
 - **per query:** `λ ≈ 94` bits, i.e. `2·LS/2¹²⁸ ≈ 2^-94.4`;
 - **query-free term:** `ε₀ ≈ 2^-60`, since `M ≈ 2·LS`.
 
-The preset theorem `nizk_hidingSingle_preset` assumes the coarser budgets
-`LS, U, NN ≤ 2³⁷`, which give `λ = 90`. At `Q₁, Q₂ ≤ 2⁶⁴` that is the stated
-`< 2⁻²⁴`. Both the per-query term and `ε₀` come from the 16-byte salts; the
+The earlier preset theorem assumed the coarser budgets `LS, U, NN ≤ 2³⁷`,
+which give `λ = 90`, and `< 2⁻²⁴` at `Q₁, Q₂ ≤ 2⁶⁴`. The salted terms of
+`nizk_hidingSingle` have the same dependence on `|Salt|`. Both the per-query term and `ε₀` come from the 16-byte salts; the
 algebraic and challenge terms are near `2⁻¹²⁶`.
 
 With an `s`-byte salt, `λ ≈ 8s − 33.6` and `ε₀ ≈ 2^(67.8 − 8s)` at the maximum
@@ -379,44 +380,44 @@ made here.
 
 ## The named Props of the whole-proof theorem
 
-**The first whole-proof statement is superseded and is not a headline.**
-`nizk_hidingSingle` and `nizk_hidingSingle_preset` (`Exec/Zk/WholeProofZk.lean`)
-remain in the tree, but several of their hypotheses are false for the model:
+The headline is `nizk_hidingSingle` (`Exec/Zk/WholeProofZk.lean`), with
+`nizk_hidingSingle_preset` at the three hiding presets and
+`nizk_hidingSingle_parts` taking every part as a named hypothesis. It is
+stated for:
 
-- `hP` and `hS` fail whenever the key has fixed traces
-  (`not_proverUnpredictable_preset`, `not_simUnpredictable_preset`);
-- `hcomp`, through `RealFresh`, `DummyFresh` and `LayoutFresh`, fails because
-  the unmemoized prover repeats queries (`not_progFresh_hidingSingleProofO`);
-- `hbad` fails for layers below the opening count
-  (`not_wholeBadBound_of_small`, `not_wholeBadBound_of_count`), and at the
-  Balanced and Fast presets for more than 16 distinct heights (the old mask
-  condition).
+- the memoized prover `wholeProve`, started from the key-generation log, with
+  fixed digests read from keygen's table (the keyed game `keyedA1`);
+- the per-mask simulator `wholeProofSim`, with a circuit per challenge record:
+  the record `toC cl c` reads the claims and the run challenges, so the
+  numerators may read `α`, `β`, `γ` and the lookup sum of the claims;
+- the relation `wholeRel`: a table covering the fixed tree and a witness honest
+  at all but a fraction `εL` of the stage-2 pairs `(β, γ)`.
 
-The replacement is stated in `Exec/Zk/WholeProofZkMemo.lean`, with:
+History: an earlier statement under the same name used the unmemoized prover,
+one circuit and a hybrid step `SaltedFsComposition`. Some of its hypotheses
+were false for the model: the unmemoized prover repeats queries
+(`not_progFresh_hidingSingleProofO`) and, with fixed traces, always logs a
+public key (`not_proverUnpredictable_hidingSingleProve`); one circuit cannot
+describe numerators that read the challenges. The present statement replaces
+it.
 
-- the memoized prover started from the key-generation log, with fixed digests
-  read from keygen's table;
-- the per-mask simulator;
-- the keyed unpredictability game.
-
-The table below records the named Props of the first statement and their
-status. The aim is a
+The table below records the named Props and their status. The aim is a
 headline with none of them as hypotheses: each is a property of the honest
 prover model or of the simulator, to be proved. The only modelling assumption
 is the random oracle itself: the keyed byte hash is modelled as a random oracle.
 
 | Lean name | meaning | status | kind |
 |---|---|---|---|
-| `StreamAlgLaw` | the challenges read from the real honest run on uniform oracle answers are within `δ` of uniform `(ζ, r₀, r₁, opening challenges, β₀)` | in progress: one draw proved (`expect_rejectM_le`, `expect_ext3M_le`, `baseDrawClose`, `ext3DrawClose`); composition along the run open | prover model |
-| `AlgRealizesRun` | the opened values, accumulators, rows, siblings and final polynomial of the honest proof are a public function of `realView` at the run's challenges | open: needs `HidingAlg` computed from the trace | prover model |
-| `LayOpens` | the honest code run on the simulator's layout `lay c v` opens exactly the view `v` at challenges `c` | open: needs the concrete `lay` | simulator |
-| `SameDims` | the dummy, the honest and the laid-out algebraic parts commit matrices of equal dimensions | open: needs the concrete maps | prover model / simulator |
-| `WholeQueryBound` | the honest prover makes at most `N` oracle queries | in progress | prover model |
-| `RealFresh`, `DummyFresh` | every query of the real (dummy) programmed run is fresh, except with probability `ε` | in progress; reduced to lazily sampled freshness (`realFresh_of_lazy`, `dummyFresh_of_lazy`) | prover model |
+| `StreamAlgLaw`, `StreamBGLaw` | the challenges read from the stream run on uniform oracle answers are within `δ` of uniform | proved for the memoized prover (`streamAlgLaw_memo`, `streamBGLaw_of_dims`) | prover model |
+| `WholeBadBound` | the record of the stream run is bad with probability `≤ ε` | discharged (`wholeBadBound_memo`) from `hgood` | prover model |
+| `AlgRealizesRun` | the algebraic part of the proof is a public function of the honest view at the run's challenges | reduced to the oracle-free `LayReproducesP` (`algRealizesRunP_of_reproduces`) | prover model |
+| `LayOpens` | the code run on the simulator's layout `lay cl c v` opens exactly the view `v` at challenges `c` | proved for the canonical `pub` (`layOpensP_algPartAt`) | simulator |
+| `ClaimShapeEq`, `SameDimsK` | the dummy, the honest and the laid-out algebraic parts open claims of one shape and commit matrices of equal dimensions | open: needs the concrete maps | prover model / simulator |
+| `RealFresh`, `DummyFresh` | every query of the real (dummy) programmed run is fresh, except with probability `ε` | proved at `epsMemo` (`realFresh_of_shape`, `dummyFresh_of_shape`) | prover model |
 | `LayoutFresh` | the same for the run on the simulator's layout | open | simulator |
-| `FreshAgree` | fresh runs with equal dimensions consume the same answers at the same positions: equal challenges, equal bytes, logs equal outside the unopened leaves | open | prover model |
+| `FreshAgree` | fresh runs with equal dimensions consume the same answers at the same positions: equal challenges, equal bytes, logs equal outside the unopened leaves | in progress (`freshAgreeK_holds` for one circuit) | prover model |
 | `HiddenUnhit` | a `Q₂`-query distinguisher hits an unopened leaf's key with probability `≤ ε` | in progress | prover model |
-| `ProverUnpredictable`, `SimUnpredictable` at `wholeProve`, `wholeProofSim` | a fixed query is one the prover (simulator) makes with probability `≤ δ` | open for the whole runs; proved for the ideal byte model (`unpredictable_heights`) | prover model / simulator |
+| `ProverUnpredictable`, `SimUnpredictable` | a fixed query is one the prover (simulator) makes with probability `≤ δ` | reduced to the key origin `CodeKeysFrom` (`proverUnpredictable_of_keys`, `simUnpredictable_of_keys`) | prover model / simulator |
 | `StarkChecksHonest` | the honest proof passes the shape, residual, accumulator, `ζ` and constraint checks | open | prover model (completeness) |
 | `FriQueriesHonest` | the honest proof passes the FRI query, PoW and commit checks | open | prover model (completeness) |
 | `PrunedComplete` | the pruned MMCS verifier accepts honest pruned openings | proved on `verified128/complete` (`prunedMmcs_verifyMultiBatch_tree`); to be imported | prover model (completeness) |
@@ -428,8 +429,8 @@ is the random oracle itself: the keyed byte hash is modelled as a random oracle.
 Some named Props were found to be unsatisfiable by the model. These negative
 results are proved and pinned in `Audit128.ZeroKnowledge`.
 
-- **Unpredictability with fixed traces** (`not_proverUnpredictable_preset`,
-  `not_simUnpredictable_preset`, `Exec/Zk/WholeProofSweep.lean`).
+- **Unpredictability with fixed traces** (`not_proverUnpredictable_hidingSingleProve`,
+  `Exec/Zk/WholeProofSweep.lean`).
   - With a preprocessed tree, every run of the prover and of the simulator queries
     a leaf key of the public fixed tree.
   - Restatement: the key carries keygen's node table, and the game starts from
@@ -447,9 +448,9 @@ results are proved and pinned in `Audit128.ZeroKnowledge`.
   - The per-layer count follows (`Exec/Zk/WholeProofFloor.lean`,
     `hGood_count_of_floor`), as do the FRI conditions (`friGood_hD_of_floor`,
     `friGood_hEdeg_of_floor`).
-- **Vacuous parts** (`freshAgree_of_not_progFresh`, `hiddenUnhit_false`).
-  - `FreshAgree` and `HiddenUnhit` hold vacuously as first stated.
-  - They become meaningful after the restatements above.
+- **Vacuous parts.** With the unmemoized prover, `FreshAgree` and `HiddenUnhit`
+  held vacuously; with the memoized prover, whose runs are fresh except with
+  probability `epsMemo`, they carry content.
 - **The mask count.** `HGood.mask_count` needs
   `finrank + |MPts| + 1 ≤ 2·N_lm`, where `MPts` collects the query points of
   every layer.
@@ -476,10 +477,8 @@ results are proved and pinned in `Audit128.ZeroKnowledge`.
     and generalises the old theorem (`HGood.toM`). Its count follows from
     `ZkKey.check` and the shape (`maskCountP_of_check_shape`,
     `Exec/Zk/WholeProofMaskFloor.lean`), with no limit on the number of heights.
-  - Until the whole-proof statement is switched to the per-mask simulator, the
-    Balanced and Fast preset theorem is vacuous for proofs with more than 16
-    distinct active heights. For those proofs the old condition `mask_count`
-    fails at every challenge record, so `WholeBadBound` cannot hold.
+  - The whole-proof statement uses the per-mask simulator, so the Balanced and
+    Fast preset theorem is not limited to 16 distinct active heights.
   - This matters for Ix. The outer system has 67 circuits with
     witness-dependent heights between `2⁹` and `2²⁶`, so 17 or 18 distinct heights
     are possible in principle.
@@ -543,28 +542,25 @@ bytes the verifier accepts, which is what ties the theorem to the Rust prover.
   verifier (`hidingSingleComplete_of`) from named obligations
   (`StarkChecksHonest`, `FriQueriesHonest`, `PrunedComplete`).
 - **The whole-proof theorem.** `Exec/Zk/WholeProofZk.lean`:
-  `nizk_hidingSingle` (via `hvzkRom_hidingSingle` and `nizk_of_hvzkRom`)
-  bounds the distinguishing advantage between the honest bytes
-  `encodeZkSingle p` and the bytes of `wholeProofSim`, which sees only the key,
-  the claims and a programmable oracle. The simulator runs the honest code on a
-  public dummy under the programmed answer stream to read the challenges, lays
-  out the simulated algebraic view (`assemble` on a uniform core) with dummy rows
-  at the unopened positions and fresh salts, and reruns the honest code on that
-  layout with the same answers. The loss is
-  `fsLoss + badLoss + 2·Q₁·unpredLoss`; at the hiding presets
-  (`ultraCompact400KBZk`, `compact400KBBalanced`, `compact400KBFast`) and query
-  budgets `Q₁, Q₂ ≤ 2⁶⁴` it is below `2⁻²⁴` (`nizk_hidingSingle_preset`). The
-  dominant terms come from the 16-byte salts: hidden leaves against later
-  queries, `2·Q₂·U/2¹²⁸`, and salted keys against earlier queries; the
-  algebraic term is about `2⁻¹²⁶`. The decidable hypotheses (opening count,
-  heights, `W_R ≥ 4`, query counts, query budgets) hold on the
-  `ultra_compact_400kb_zk` single fixture (`CertiFriTest/Stark/V6ZkWholeProofZk.lean`).
-  The theorem is conditional on named Props: the hybrid step
-  `SaltedFsComposition` (stream freshness, equal challenges from equal
-  answers, hidden unopened leaves, the algebraic gap at the run's record), the
-  challenge law `StreamAlgLaw` (word-level law of one draw proved in
-  `P3/ByteZkBad.lean`), `AlgRealizesRun`, `LayOpens`, `SameDims` for the
-  concrete maps, and prover/simulator unpredictability.
+  `nizk_hidingSingle` (via `hvzkRom_hidingSingle`, `nizk_hidingSingle_parts`
+  and `nizk_of_hvzkRom`) bounds the distinguishing advantage between the bytes
+  of the memoized prover `wholeProve`, run after key generation, and the bytes
+  of `wholeProofSim`, which sees only the key, the claims with keygen's table
+  and a programmable oracle. The simulator runs the code on a public dummy
+  under the programmed answer stream to read the challenges, lays out the
+  per-mask simulated view (`assembleM` on a uniform core, for the circuit of
+  the record `toC cl c`) and reruns the code on that layout with the same
+  answers. The hybrid step is `LayHybridClose` (`Exec/Zk/WholeProofHybrid.lean`),
+  from the freshness of the three stream runs, the agreement of fresh runs and
+  the hidden-key bound. The query bound, the real and dummy freshness, the
+  layout opening, the challenge laws, the bad-record bound and both
+  unpredictability bounds are discharged; the theorem is conditional on shape
+  conditions, the interface of the concrete maps (`LayReproducesP`,
+  `ClaimShapeEq`, `SameDimsK`), the key origin `CodeKeysFrom` and the residuals
+  `LayoutFresh`, `FreshAgree`, `HiddenUnhit`. The decidable shape conditions
+  hold on the `ultra_compact_400kb_zk` single fixture
+  (`CertiFriTest/Stark/V6ZkWholeProofZk.lean`,
+  `CertiFriTest/Stark/V6ZkWholeProofZkMemo.lean`).
 - **A modelling finding.** The ideal byte model of `P3/ByteZk*.lean` sends the
   whole view as the last message, while the real transcript interleaves it with
   the challenges (accumulators before `α`, opened values before the schedule,

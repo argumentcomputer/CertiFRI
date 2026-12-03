@@ -1,6 +1,6 @@
 import CertiFriProofs.P3.ByteZkStreamLaw
 import CertiFriProofs.P3.PinnedWalkStep
-import CertiFriProofs.Exec.Zk.WholeProofHybrid
+import CertiFriProofs.Exec.Zk.WholeProofBase
 import CertiFriProofs.P3.ByteZkStreamCompose
 
 /-!

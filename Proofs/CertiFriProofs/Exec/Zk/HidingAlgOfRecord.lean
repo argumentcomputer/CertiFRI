@@ -1,5 +1,5 @@
 import CertiFriProofs.Exec.Zk.HidingAlgOfEval
-import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecord
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Theory.Domain.Bits
 
 /-!

@@ -5,7 +5,7 @@ import CertiFriP3.ZkFreshChecks
 /-!
 # The shape conditions of keyed, memoized whole-proof zero knowledge on the hiding fixtures
 
-`Proofs/CertiFriProofs/Exec/Zk/WholeProofZkMemo.lean` (`nizk_hidingSingleMemo_shape`) takes shape
+`Proofs/CertiFriProofs/Exec/Zk/WholeProofZk.lean` (`nizk_hidingSingle`) takes shape
 conditions on the committed groups, the claims and the key. This file evaluates their runnable
 counterparts, over the executable definitions, on the single hiding fixture
 `v6-zk-single/ultra_compact_400kb_zk` (the `ultraCompact` fixture of `V6ZkSingle.lean`), and the
@@ -22,7 +22,8 @@ parameter arithmetic at `compact400KBBalanced` and `compact400KBFast`:
 * the per-mask count `3 + 3 q + 1 ≤ 2 · 2 ^ minLog` and the layer count `2 · 3 + 2 q ≤ 2 ^ k` at
   every active height;
 * the grinding fuel `2 ^ 32` of the loss table is below the Goldilocks order;
-* the salt-length arithmetic of the module docstring: with `LS ≤ 3 · 2 ^ 31 + 2 ^ 29` salted
+* the salt-length arithmetic of the salted loss terms (as in `docs/hiding-zero-knowledge.md`,
+  counting the grinding queries of the freshness bound): with `LS ≤ 3 · 2 ^ 31 + 2 ^ 29` salted
   inputs, `21` bytes give `≥ 128` bits per query and `20` do not; with the query-free term `ε₀`
   computed from the loss terms at `h = 30`, `hF = 27`, `nR = 6`, `TS = 16`, fuel `2 ^ 32`, `25`
   bytes give `ε₀ ≤ 2⁻¹²⁸` and `24` do not.

@@ -3,7 +3,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecordAgree
 /-!
 # The hidden keys are rarely hit: the counting half
 
-`HiddenUnhitP` bounds the probability that the distinguisher, run on the layout bytes from the
+`HiddenUnhit` bounds the probability that the distinguisher, run on the layout bytes from the
 middle log `M`, queries a hidden key of the real or of the layout run. The argument has two
 halves.
 
@@ -13,7 +13,7 @@ halves.
   good, the layout bytes and the middle log are the same, and every hidden key at `σ` is a leaf
   input carrying the salt of `σ` at a coordinate of `K` (`Leaf x k a`, the salt `a` determined by
   the key `x` and the coordinate `k`).
-* **Counting** (`hiddenUnhitP_of_saltIdeal`): resampling the coordinates of `K` is a measure-
+* **Counting** (`hiddenUnhit_of_saltIdeal`): resampling the coordinates of `K` is a measure-
   preserving involution of pairs of tables (`avg_mixOn`). After it, the bytes and the middle log
   are those of a table independent of the salts at `K`, and a fixed key carries a uniform salt at
   one of the coordinates of `K` with probability at most `|K| / |Salt|`
@@ -21,7 +21,7 @@ halves.
   `(Q2 + Mlog) · U / |Salt|`. The tables on which the resampled run is not good cost the
   probability of a bad run, once per side.
 
-`hiddenUnhitP_agree_of_saltIdeal`: for the middle log `agreeLogP`, the hidden keys `hidP₁`,
+`hiddenUnhit_agree_of_saltIdeal`: for the middle log `agreeLogP`, the hidden keys `hidP₁`,
 `hidP₂` and the good event `GoodP` (all three stream runs fresh), the loss is
 `hiddenLoss Q2 Mlog U + 2 · (εr + εd + εl)` with the freshness losses of the real, the dummy and
 the layout run, `Mlog` the query bound of the real code.
@@ -186,6 +186,15 @@ theorem ind_not_and3_le (p q t : Prop) :
   have h3 := DecodeZk.ind_or_le (¬ q) (¬ t)
   linarith
 
+/-- The hidden-leaf term: the `U` unopened salted leaves are hidden keys of the log for the `Q2`
+queries of the distinguisher and the `Mlog` entries of the log, on the real and the layout
+side. -/
+noncomputable def hiddenLoss (Q2 Mlog U : ℕ) : ℝ :=
+  2 * (((Q2 : ℝ) + Mlog) * ((U : ℝ) / Fintype.card Wire.Salt))
+
+theorem hiddenLoss_nonneg (Q2 Mlog U : ℕ) : 0 ≤ hiddenLoss Q2 Mlog U := by
+  unfold hiddenLoss; positivity
+
 end Avg
 
 /-! ## The structural half, named, and the counting half -/
@@ -195,26 +204,27 @@ section Count
 variable {n w S P R WR nF H L B : ℕ} {Cf : Type} {β : Type}
 variable (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R) (NumOf : Cf → NumFam n w P)
 
-/-- **The structural half of `HiddenUnhitP`.** At every randomness and stream there is a set `K`
+/-- **The structural half of `HiddenUnhit`.** At every randomness and stream there is a set `K`
 of at most `U` salt coordinates such that, on two tables `σ` and `mixOn K σ τ` both good, the
 layout bytes and the middle log agree, and every hidden key at `σ` carries the salt of `σ` at a
 coordinate of `K`. -/
 def SaltIdealP (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg) (toC : RunChal → Cf)
+    (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg)
+    (toC : ByteZk.Claims → RunChal → Cf)
     (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
     (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
+    (pub : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → AlgPart)
     (M : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) → Log ByteAns)
     (H₁ H₂ : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) →
       DomainSep.KeyedInput → Prop)
     (Good : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) → Prop)
     (U : ℕ) (Leaf : DomainSep.KeyedInput → SaltCoord nF H L → Wire.Salt → Prop) : Prop :=
-  ∀ s wt, CompPremisesP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt →
+  ∀ s wt, CompPremises C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt →
     ∀ r ω, ∃ K : Finset (SaltCoord nF H L), K.card ≤ U ∧ ∀ σ τ,
       Good s wt r σ ω → Good s wt r (mixOn K σ τ) ω →
-        (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1 =
-            (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r (mixOn K σ τ) ω).1 ∧
+        (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1 =
+            (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r (mixOn K σ τ) ω).1 ∧
           M s wt r σ ω = M s wt r (mixOn K σ τ) ω ∧
           ∀ x, H₁ s wt r σ ω x ∨ H₂ s wt r σ ω x → ∃ k ∈ K, Leaf x k (saltAt σ k)
 
@@ -298,14 +308,14 @@ theorem avg_prob_side_le {Q2 Mlog : ℕ} (K : Finset (SaltCoord nF H L))
         rw [avg_add]
         exact add_le_add le_rfl (avg_const_le (R := SaltRnd nF H L) (by positivity))
 
-/-- **`HiddenUnhitP` from its structural half**: the loss is `hiddenLoss Q2 Mlog U` plus twice
+/-- **`HiddenUnhit` from its structural half**: the loss is `hiddenLoss Q2 Mlog U` plus twice
 the probability `εG` of a bad run. -/
-theorem hiddenUnhitP_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
+theorem hiddenUnhit_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
     (fuel : ℕ) (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg)
-    (toC : RunChal → Cf) (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
+    (toC : ByteZk.Claims → RunChal → Cf) (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
     (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
+    (pub : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → AlgPart)
     (M : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) → Log ByteAns)
     (H₁ H₂ : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) →
       DomainSep.KeyedInput → Prop)
@@ -315,21 +325,21 @@ theorem hiddenUnhitP_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : P
     (hideal : SaltIdealP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub M H₁ H₂ Good U Leaf)
     (hG₁ : ∀ s wt r σ ω x, H₁ s wt r σ ω x → Good s wt r σ ω)
     (hG₂ : ∀ s wt r σ ω x, H₂ s wt r σ ω x → Good s wt r σ ω)
-    (hMl : ∀ s wt, CompPremisesP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt →
+    (hMl : ∀ s wt, CompPremises C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt →
       ∀ r σ ω, (M s wt r σ ω).length ≤ Mlog)
-    (hgood : ∀ s wt, CompPremisesP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt →
+    (hgood : ∀ s wt, CompPremises C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt →
       avg (fun σω : SaltRnd nF H L × (Fin B → Digest) => avg (fun r : Rand C₀ WR =>
         DecodeZk.ind (¬ Good s wt r σω.1 σω.2))) ≤ εG) :
-    HiddenUnhitP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub M H₁ H₂ Q2
+    HiddenUnhit C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub M H₁ H₂ Q2
       (hiddenLoss Q2 Mlog U + 2 * εG) := by
   intro s wt hprem D hD
   set δ : ℝ := (U : ℝ) / Fintype.card Wire.Salt with hδ
   have hpt : ∀ (ω : Fin B → Digest) (r : Rand C₀ WR),
       avg (fun σ : SaltRnd nF H L =>
         prob (fun _ L' => ∃ x ∈ L'.keys, H₁ s wt r σ ω x)
-            (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω) +
+            (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω) +
           prob (fun _ L' => ∃ x ∈ L'.keys, H₂ s wt r σ ω x)
-            (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω)) ≤
+            (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω)) ≤
         avg (fun σ : SaltRnd nF H L => 2 * DecodeZk.ind (¬ Good s wt r σ ω) +
           hiddenLoss Q2 Mlog U) := by
     intro ω r
@@ -342,7 +352,7 @@ theorem hiddenUnhitP_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : P
         (hGd : ∀ σ x, Hd σ x → Good s wt r σ ω)
         (hHd : ∀ σ x, Hd σ x → H₁ s wt r σ ω x ∨ H₂ s wt r σ ω x) =>
       avg_prob_side_le K Leaf huniq (fun σ => Good s wt r σ ω)
-        (fun σ => (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1)
+        (fun σ => (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1)
         (fun σ => M s wt r σ ω) Hd D hD (fun σ => hMl s wt hprem r σ ω) hGd
         (fun σ τ hg hg' => by
           obtain ⟨h1, h2, h3⟩ := hid σ τ hg hg'
@@ -361,22 +371,22 @@ theorem hiddenUnhitP_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : P
     linarith
   calc avg (fun σω : SaltRnd nF H L × (Fin B → Digest) => avg (fun r : Rand C₀ WR =>
         prob (fun _ L' => ∃ x ∈ L'.keys, H₁ s wt r σω.1 σω.2 x)
-            (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σω.1 σω.2).1)
+            (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σω.1 σω.2).1)
             (M s wt r σω.1 σω.2) +
           prob (fun _ L' => ∃ x ∈ L'.keys, H₂ s wt r σω.1 σω.2 x)
-            (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σω.1 σω.2).1)
+            (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σω.1 σω.2).1)
             (M s wt r σω.1 σω.2)))
       = avg (fun ω : Fin B → Digest => avg (fun r : Rand C₀ WR => avg (fun σ : SaltRnd nF H L =>
           prob (fun _ L' => ∃ x ∈ L'.keys, H₁ s wt r σ ω x)
-              (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω) +
+              (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω) +
             prob (fun _ L' => ∃ x ∈ L'.keys, H₂ s wt r σ ω x)
-              (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1)
+              (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1)
               (M s wt r σ ω)))) :=
         avg_salts_inner (fun σ ω r =>
           prob (fun _ L' => ∃ x ∈ L'.keys, H₁ s wt r σ ω x)
-              (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω) +
+              (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω) +
             prob (fun _ L' => ∃ x ∈ L'.keys, H₂ s wt r σ ω x)
-              (D (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω))
+              (D (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).1) (M s wt r σ ω))
     _ ≤ avg (fun ω : Fin B → Digest => avg (fun r : Rand C₀ WR => avg (fun σ : SaltRnd nF H L =>
           2 * DecodeZk.ind (¬ Good s wt r σ ω) + hiddenLoss Q2 Mlog U))) :=
         avg_mono fun ω => avg_mono fun r => hpt ω r
@@ -411,16 +421,18 @@ variable (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R) (NumOf : Cf → 
 
 /-- **All three stream runs are fresh** except with the sum of their freshness losses. -/
 theorem avg_not_goodP_le (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg) (toC : RunChal → Cf)
+    (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg)
+    (toC : ByteZk.Claims → RunChal → Cf)
     (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
     (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart) {εr εd εl : ℝ}
-    (hr : RealFreshK Rel C₀ pk fuel algOf nF H L B εr)
-    (hd : DummyFreshK Rel pk fuel dummy nF H L B εd)
-    (hl : LayoutFreshP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub nF H L B εl)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
+    (pub : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → AlgPart)
+    {εr εd εl : ℝ}
+    (hr : RealFresh Rel C₀ pk fuel algOf nF H L B εr)
+    (hd : DummyFresh Rel pk fuel dummy nF H L B εd)
+    (hl : LayoutFresh C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub nF H L B εl)
     (s : KStmt) (wt : WitBG n w P)
-    (hprem : CompPremisesP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt) :
+    (hprem : CompPremises C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub s wt) :
     avg (fun σω : SaltRnd nF H L × (Fin B → Digest) => avg (fun r : Rand C₀ WR =>
       DecodeZk.ind (¬ GoodP C₀ NumOf pk fuel algOf dummy toC dec V lay s wt r σω.1 σω.2))) ≤
       εr + εd + εl := by
@@ -435,15 +447,15 @@ theorem avg_not_goodP_le (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey
   simp only [avg_add]
   linarith
 
-/-- **`HiddenUnhitP` at the middle log `agreeLogP` and the hidden keys `hidP₁`, `hidP₂`**, from
+/-- **`HiddenUnhit` at the middle log `agreeLogP` and the hidden keys `hidP₁`, `hidP₂`**, from
 the structural half at the good event `GoodP`, with the loss
 `hiddenLoss Q2 Mlog U + 2 · (εr + εd + εl)`, `Mlog` a query bound of the real code. -/
-theorem hiddenUnhitP_agree_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
+theorem hiddenUnhit_agree_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (pk : ProvingKey)
     (fuel : ℕ) (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg)
-    (toC : RunChal → Cf) (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
+    (toC : ByteZk.Claims → RunChal → Cf) (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
     (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
+    (pub : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → AlgPart)
     {U Q2 Mlog : ℕ} {εr εd εl : ℝ}
     (Leaf : DomainSep.KeyedInput → SaltCoord nF H L → Wire.Salt → Prop)
     (huniq : ∀ x k a b, Leaf x k a → Leaf x k b → a = b)
@@ -454,22 +466,22 @@ theorem hiddenUnhitP_agree_of_saltIdeal (Rel : KStmt → WitBG n w P → Prop) (
       (GoodP C₀ NumOf pk fuel algOf dummy toC dec V lay) U Leaf)
     (hq : ∀ s wt r (σ : SaltRnd nF H L),
       (codeK pk fuel s (algOf wt r) (saltsOf σ)).QueryBound Mlog)
-    (hr : RealFreshK Rel C₀ pk fuel algOf nF H L B εr)
-    (hd : DummyFreshK Rel pk fuel dummy nF H L B εd)
-    (hl : LayoutFreshP C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub nF H L B εl) :
-    HiddenUnhitP (nF := nF) (H := H) (L := L) (B := B) C₀ NumOf Rel pk fuel algOf dummy toC dec
+    (hr : RealFresh Rel C₀ pk fuel algOf nF H L B εr)
+    (hd : DummyFresh Rel pk fuel dummy nF H L B εd)
+    (hl : LayoutFresh C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub nF H L B εl) :
+    HiddenUnhit (nF := nF) (H := H) (L := L) (B := B) C₀ NumOf Rel pk fuel algOf dummy toC dec
       V lay pub (agreeLogP C₀ NumOf pk fuel algOf dummy toC dec V lay)
       (hidP₁ C₀ NumOf pk fuel algOf dummy toC dec V lay)
       (hidP₂ C₀ NumOf pk fuel algOf dummy toC dec V lay) Q2
       (hiddenLoss Q2 Mlog U + 2 * (εr + εd + εl)) := by
-  refine hiddenUnhitP_of_saltIdeal C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub _ _ _
+  refine hiddenUnhit_of_saltIdeal C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub _ _ _
     (GoodP C₀ NumOf pk fuel algOf dummy toC dec V lay) Leaf huniq hideal
     (fun _ _ _ _ _ _ h => h.1) (fun _ _ _ _ _ _ h => h.1) ?_
     (fun s wt hprem => avg_not_goodP_le C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub
       hr hd hl s wt hprem)
   intro s wt _ r σ ω
-  have h1 := (agreeLog_sublist_left (realRunP C₀ pk fuel algOf s wt r σ ω).2
-    (layRunP C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).2).length_le
+  have h1 := (agreeLog_sublist_left (realRun C₀ pk fuel algOf s wt r σ ω).2
+    (layRun C₀ NumOf pk fuel dummy toC dec V lay s wt r σ ω).2).length_le
   have h2 := progRun_length_le (hq s wt r σ) [] (List.ofFn ω)
   simp only [List.length_nil, zero_add] at h2
   exact h1.trans h2

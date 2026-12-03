@@ -280,6 +280,8 @@ import CertiFriProofs.Exec.Zk.HidingCompletePruned
 import CertiFriProofs.Exec.Zk.HidingCompleteConcrete
 import CertiFriProofs.Exec.Zk.HidingCompleteBound
 import CertiFriProofs.Exec.Zk.HidingCompleteFinal
+import CertiFriProofs.Exec.Zk.HidingCompleteChain
+import CertiFriProofs.Exec.Zk.HidingCompleteQueryOk
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded

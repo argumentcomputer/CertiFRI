@@ -3025,8 +3025,11 @@ existing theorems are their instances at `quotientLog`, and
 `verifyBytesPinnedWeak_soundness_v6_569_final`, `…_keyed_checked`,
 `…_keyed_plain_field`, `…_keyed_plain_field_base_tight`, `…_noFixed`,
 `…_noFixed_plain_field`, `…_noFixed_plain_field_base_tight` and
-`…_imported_plain_field_base_tight_checked`. They have the bounds and
-conclusions of the shipped theorems. `Exec/Stark/PinnedWeak.lean` proves that
+`…_imported_plain_field_base_tight_checked`, and
+`P3/VerifyBytesPinnedWeakExtract.lean` states the knowledge-soundness forms
+(`verifyBytesPinnedWeak_knowledgeField_v6_569_keyed_checked_unique_plain_field_base`, the
+simultaneous `…_sim_checked_unique_plain_field_base_tight` and the two-key forms). They have the
+bounds and conclusions of the shipped theorems. `Exec/Stark/PinnedWeak.lean` proves that
 a smaller quotient-domain term accepts more (`shapeOkWith_mono`,
 `verifyBatchPinnedWith_mono`), so every batch the shipped verifier accepts is
 accepted by the weak one. The weak statements are therefore the stronger

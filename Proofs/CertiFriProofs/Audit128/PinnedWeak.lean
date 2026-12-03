@@ -1,9 +1,10 @@
-import CertiFriProofs.P3.VerifyBytesPinnedWeak
+import CertiFriProofs.P3.VerifyBytesPinnedWeakExtract
 
 /-!
 # Statement locks and axiom pins for the pinned verifier without the quotient-domain bound
 (`CertiFri/Stark/PinnedWeak.lean`, `CertiFriP3/VerifyBytesPinnedWeak.lean`,
-`Exec/Stark/PinnedWeak.lean`, `P3/VerifyBytesPinnedWeak.lean`)
+`Exec/Stark/PinnedWeak.lean`, `P3/VerifyBytesPinnedWeak.lean`,
+`P3/VerifyBytesPinnedWeakExtract.lean`)
 
 * The shape check with a quotient-domain bound `qlog` (`shapeOkWith`), the shape check without it
   (`shapeOkWeak`), and the pinned verifiers built on them; the shipped verifiers are the instances
@@ -12,6 +13,8 @@ import CertiFriProofs.P3.VerifyBytesPinnedWeak
   verifiers accept.
 * The pinned byte-level soundness theorems for every `qlog`, and their instances for the weak
   verifier, with the bounds and conclusions of the shipped theorems.
+* The pinned knowledge-soundness theorems (keyed, simultaneous, two-key) for every `qlog`, and
+  their instances for the weak verifier.
 -/
 
 namespace CertiFri.Audit128
@@ -1644,5 +1647,552 @@ info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak' dep
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak
+
+/--
+info: @P3.VerifyBytesPinnedExtractBase.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_baseWith : ∀
+  {qlog : Stark.Circuit P3.Goldilocks → ℕ} {P : Stark.Profile} {k₀ : P3.Wire.Key}
+  {sys : Stark.System P3.Goldilocks P3.Digest} {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              have c := P.bounds.shards + 11;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier
+                                    (P3.ByteLinkPinnedFixed.fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+                                  ∀ (A : Type) (adv : ByteArray → Oracle.OracleComp P3.ByteOracle.ByteAns A) (Q : ℕ),
+                                    (∀ (vk : ByteArray), (adv vk).QueryBound Q) →
+                                      ∀ (output : A → ByteArray × ByteArray × ByteArray),
+                                        Oracle.OracleComp.prob
+                                            (fun out l =>
+                                              (∃ G,
+                                                  (∀ (x : P3.DomainSep.KeyedInput) (y : P3.Digest),
+                                                      List.dlookup x l = some y → G x = y) ∧
+                                                    Stark.Profile.verifyBytesPinnedOfWith qlog P G
+                                                        (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ out.1.1))
+                                                        (output out.1.2).1 (output out.1.2).2.1 (output out.1.2).2.2 =
+                                                      true) ∧
+                                                ¬P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l out.1.1
+                                                    (P3.ByteLinkPinned.pinnedBatchOf (output out.1.2).2.2))
+                                            (P3.ByteLink.byteExperiment verifyM
+                                              (P3.ByteLinkPinnedFixed.keyedAdversary k₀ sys T adv) fun p =>
+                                              (p.1, P3.ByteLinkPinned.pinnedBatchOf (output p.2).2.2))
+                                            [] ≤
+                                          ↑(5 * (NT + Q + (NT + N)) + SQ) / 2 ^ 128 +
+                                                3 * ↑(c * (NT + Q + (NT + N)) + SQ + NT) ^ 2 / 2 ^ 257 +
+                                              (↑(NT + Q + (NT + N)) * (↑(NT + Q + (NT + N)) - 1) +
+                                                  ↑(NT + Q + (NT + N))) /
+                                                2 ^ 256 +
+                                            1 / 2 ^ 256 * ↑(c * (NT + Q + (NT + N))) *
+                                                (↑(c * (NT + Q + (NT + N))) + 1) /
+                                              2
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedExtractBase.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_baseWith
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedExtractBase.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_baseWith' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtractBase.verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_baseWith
+
+/--
+info: @P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tightWith : ∀
+  {qlog : Stark.Circuit P3.Goldilocks → ℕ} {P : Stark.Profile} {k₀ : P3.Wire.Key}
+  {sys : Stark.System P3.Goldilocks P3.Digest} {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier
+                                    (P3.ByteLinkPinnedFixed.fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+                                  ∀ (A : Type) (E : Oracle.OracleComp P3.ByteOracle.ByteAns A) (Q W : ℕ),
+                                    E.QueryBound Q →
+                                      Oracle.OracleComp.QueryCost
+                                          (P3.TranscriptSim.transcriptLoad P3.DomainSep.v6Batch (P.bounds.shards + 1)) E
+                                          W →
+                                        Oracle.OracleComp.prob
+                                            (fun x l =>
+                                              P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith qlog P k₀ verifyM
+                                                (fun l d pb =>
+                                                  P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l d pb)
+                                                l)
+                                            E [] ≤
+                                          ↑(5 * Q + SQ) / 2 ^ 128 + 3 * ↑(W + Q * 9 + SQ + NT) ^ 2 / 2 ^ 257 +
+                                            P3.ByteLinkHybrid.hybridLossCost (W + Q * 9) Q
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tightWith
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tightWith' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tightWith
+
+/--
+info: @P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_twoKey_checked_unique_plain_field_baseWith : ∀
+  {qlog : Stark.Circuit P3.Goldilocks → ℕ} {P : Stark.Profile} {k₀ : P3.Wire.Key}
+  {sys : Stark.System P3.Goldilocks P3.Digest} {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest) (sys' : Stark.System P3.Goldilocks P3.Digest)
+                              (T' : Exec.Stark.FixedTrace P3.Goldilocks),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have NT' := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys' T';
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              have c := P.bounds.shards + 11;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier
+                                    (P3.ByteLinkPinnedFixed.fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+                                  ∀ (A : Type) (adv : ByteArray → Oracle.OracleComp P3.ByteOracle.ByteAns A) (Q : ℕ),
+                                    (∀ (vk : ByteArray), (adv vk).QueryBound Q) →
+                                      ∀ (output : A → ByteArray × ByteArray × ByteArray),
+                                        Oracle.OracleComp.prob
+                                            (fun r l =>
+                                              (∃ G,
+                                                  (∀ (x : P3.DomainSep.KeyedInput) (y : P3.Digest),
+                                                      List.dlookup x l = some y → G x = y) ∧
+                                                    Stark.Profile.verifyBytesPinnedOfWith qlog P G
+                                                        (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ r.1.1.2))
+                                                        (output r.1.2).1 (output r.1.2).2.1 (output r.1.2).2.2 =
+                                                      true) ∧
+                                                ¬P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l r.1.1.2
+                                                    (P3.ByteLinkPinned.pinnedBatchOf (output r.1.2).2.2))
+                                            (P3.ByteLink.byteExperiment verifyM
+                                              (P3.SetupKeyed.afterSetup
+                                                (P3.SetupKeyed.pairSetup (P3.ByteLinkPinnedFixed.keygenRoot sys' T')
+                                                  (P3.ByteLinkPinnedFixed.keygenRoot sys T))
+                                                fun k =>
+                                                adv (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ k.2)))
+                                              fun p => (p.1.2, P3.ByteLinkPinned.pinnedBatchOf (output p.2).2.2))
+                                            [] ≤
+                                          ↑(5 * (NT + (NT' + Q) + (NT + N)) + SQ) / 2 ^ 128 +
+                                                3 * ↑(c * (NT + (NT' + Q) + (NT + N)) + SQ + NT) ^ 2 / 2 ^ 257 +
+                                              (↑(NT + (NT' + Q) + (NT + N)) * (↑(NT + (NT' + Q) + (NT + N)) - 1) +
+                                                  ↑(NT + (NT' + Q) + (NT + N))) /
+                                                2 ^ 256 +
+                                            1 / 2 ^ 256 * ↑(c * (NT + (NT' + Q) + (NT + N))) *
+                                                (↑(c * (NT + (NT' + Q) + (NT + N))) + 1) /
+                                              2
+-/
+#guard_msgs in
+#check @CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_twoKey_checked_unique_plain_field_baseWith
+
+/--
+info: 'CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_twoKey_checked_unique_plain_field_baseWith' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.SetupKeyed.verifyBytesPinned_knowledgeField_v6_569_twoKey_checked_unique_plain_field_baseWith
+
+/--
+info: @P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tightWith : ∀
+  {qlog : Stark.Circuit P3.Goldilocks → ℕ} {P : Stark.Profile} {k₀ : P3.Wire.Key}
+  {sys : Stark.System P3.Goldilocks P3.Digest} {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest) (sys' : Stark.System P3.Goldilocks P3.Digest)
+                              (T' : Exec.Stark.FixedTrace P3.Goldilocks),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have NT' := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys' T';
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier
+                                    (P3.ByteLinkPinnedFixed.fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+                                  ∀ (A : Type) (adv : P3.Digest × P3.Digest → Oracle.OracleComp P3.ByteOracle.ByteAns A)
+                                    (Q W : ℕ),
+                                    (∀ (k : P3.Digest × P3.Digest), (adv k).QueryBound Q) →
+                                      (∀ (k : P3.Digest × P3.Digest),
+                                          Oracle.OracleComp.QueryCost
+                                            (P3.TranscriptSim.transcriptLoad P3.DomainSep.v6Batch (P.bounds.shards + 1))
+                                            (adv k) W) →
+                                        Oracle.OracleComp.prob
+                                            (fun x l =>
+                                              P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith qlog P k₀ verifyM
+                                                (fun l d pb =>
+                                                  P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l d pb)
+                                                l)
+                                            (P3.SetupKeyed.afterSetup
+                                              (P3.SetupKeyed.pairSetup (P3.ByteLinkPinnedFixed.keygenRoot sys' T')
+                                                (P3.ByteLinkPinnedFixed.keygenRoot sys T))
+                                              adv)
+                                            [] ≤
+                                          ↑(5 * (NT' + NT + Q) + SQ) / 2 ^ 128 +
+                                              3 *
+                                                  ↑((NT' + NT) * (P.bounds.shards + 1) + W + (NT' + NT + Q) * 9 + SQ +
+                                                        NT) ^
+                                                    2 /
+                                                2 ^ 257 +
+                                            P3.ByteLinkHybrid.hybridLossCost
+                                              ((NT' + NT) * (P.bounds.shards + 1) + W + (NT' + NT + Q) * 9)
+                                              (NT' + NT + Q)
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tightWith
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tightWith' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tightWith
+
+/--
+info: def CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith : (Stark.Circuit P3.Goldilocks → ℕ) →
+  Stark.Profile →
+    P3.Wire.Key →
+      (P3.Digest × P3.Wire.PinnedBatch → Oracle.OracleComp P3.ByteOracle.ByteAns Bool) →
+        (Oracle.Log P3.ByteOracle.ByteAns → P3.Digest → P3.Wire.PinnedBatch → Prop) →
+          Oracle.Log P3.ByteOracle.ByteAns → Prop :=
+fun qlog P k₀ verifyM Valid l =>
+  ∃ d st,
+    (verifyM (d, P3.ByteLinkPinned.pinnedBatchOf st.2.2)).Outcome l true l ∧
+      (∃ G,
+          (∀ (x : P3.DomainSep.KeyedInput) (y : P3.ByteOracle.ByteAns x), List.dlookup x l = some y → G x = y) ∧
+            Stark.Profile.verifyBytesPinnedOfWith qlog P G (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ d))
+                st.1 st.2.1 st.2.2 =
+              true) ∧
+        ¬Valid l d (P3.ByteLinkPinned.pinnedBatchOf st.2.2)
+-/
+#guard_msgs in
+#print CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith' depends on axioms: [propext, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith
+
+/--
+info: P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with : ∀ (P : Stark.Profile) (k₀ : P3.Wire.Key)
+  (verifyM : P3.Digest × P3.Wire.PinnedBatch → Oracle.OracleComp P3.ByteOracle.ByteAns Bool)
+  (Valid : Oracle.Log P3.ByteOracle.ByteAns → P3.Digest → P3.Wire.PinnedBatch → Prop)
+  (l : Oracle.Log P3.ByteOracle.ByteAns),
+  P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted P k₀ verifyM Valid l =
+    P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith Stark.quotientLog P k₀ verifyM Valid l
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with' depends on axioms: [propext, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with
+
+/--
+info: @P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_keyed_checked_unique_plain_field_base : ∀
+  {P : Stark.Profile} {k₀ : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest}
+  {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              have c := P.bounds.shards + 11;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier (P3.VerifyBytesPinnedWeak.fixedCheckWeakOf P k₀ sys T)
+                                    (NT + N) verifyM ∧
+                                  ∀ (A : Type) (adv : ByteArray → Oracle.OracleComp P3.ByteOracle.ByteAns A) (Q : ℕ),
+                                    (∀ (vk : ByteArray), (adv vk).QueryBound Q) →
+                                      ∀ (output : A → ByteArray × ByteArray × ByteArray),
+                                        Oracle.OracleComp.prob
+                                            (fun out l =>
+                                              (∃ G,
+                                                  (∀ (x : P3.DomainSep.KeyedInput) (y : P3.Digest),
+                                                      List.dlookup x l = some y → G x = y) ∧
+                                                    P.verifyBytesPinnedWeakOf G
+                                                        (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ out.1.1))
+                                                        (output out.1.2).1 (output out.1.2).2.1 (output out.1.2).2.2 =
+                                                      true) ∧
+                                                ¬P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l out.1.1
+                                                    (P3.ByteLinkPinned.pinnedBatchOf (output out.1.2).2.2))
+                                            (P3.ByteLink.byteExperiment verifyM
+                                              (P3.ByteLinkPinnedFixed.keyedAdversary k₀ sys T adv) fun p =>
+                                              (p.1, P3.ByteLinkPinned.pinnedBatchOf (output p.2).2.2))
+                                            [] ≤
+                                          ↑(5 * (NT + Q + (NT + N)) + SQ) / 2 ^ 128 +
+                                                3 * ↑(c * (NT + Q + (NT + N)) + SQ + NT) ^ 2 / 2 ^ 257 +
+                                              (↑(NT + Q + (NT + N)) * (↑(NT + Q + (NT + N)) - 1) +
+                                                  ↑(NT + Q + (NT + N))) /
+                                                2 ^ 256 +
+                                            1 / 2 ^ 256 * ↑(c * (NT + Q + (NT + N))) *
+                                                (↑(c * (NT + Q + (NT + N))) + 1) /
+                                              2
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_keyed_checked_unique_plain_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_keyed_checked_unique_plain_field_base' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_keyed_checked_unique_plain_field_base
+
+/--
+info: @P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tight : ∀
+  {P : Stark.Profile} {k₀ : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest}
+  {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier (P3.VerifyBytesPinnedWeak.fixedCheckWeakOf P k₀ sys T)
+                                    (NT + N) verifyM ∧
+                                  ∀ (A : Type) (E : Oracle.OracleComp P3.ByteOracle.ByteAns A) (Q W : ℕ),
+                                    E.QueryBound Q →
+                                      Oracle.OracleComp.QueryCost
+                                          (P3.TranscriptSim.transcriptLoad P3.DomainSep.v6Batch (P.bounds.shards + 1)) E
+                                          W →
+                                        Oracle.OracleComp.prob
+                                            (fun x l =>
+                                              P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith (fun x => 0) P k₀
+                                                verifyM
+                                                (fun l d pb =>
+                                                  P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l d pb)
+                                                l)
+                                            E [] ≤
+                                          ↑(5 * Q + SQ) / 2 ^ 128 + 3 * ↑(W + Q * 9 + SQ + NT) ^ 2 / 2 ^ 257 +
+                                            P3.ByteLinkHybrid.hybridLossCost (W + Q * 9) Q
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tight
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tight' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tight
+
+/--
+info: @P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_twoKey_checked_unique_plain_field_base : ∀
+  {P : Stark.Profile} {k₀ : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest}
+  {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest) (sys' : Stark.System P3.Goldilocks P3.Digest)
+                              (T' : Exec.Stark.FixedTrace P3.Goldilocks),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have NT' := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys' T';
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              have c := P.bounds.shards + 11;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier (P3.VerifyBytesPinnedWeak.fixedCheckWeakOf P k₀ sys T)
+                                    (NT + N) verifyM ∧
+                                  ∀ (A : Type) (adv : ByteArray → Oracle.OracleComp P3.ByteOracle.ByteAns A) (Q : ℕ),
+                                    (∀ (vk : ByteArray), (adv vk).QueryBound Q) →
+                                      ∀ (output : A → ByteArray × ByteArray × ByteArray),
+                                        Oracle.OracleComp.prob
+                                            (fun r l =>
+                                              (∃ G,
+                                                  (∀ (x : P3.DomainSep.KeyedInput) (y : P3.Digest),
+                                                      List.dlookup x l = some y → G x = y) ∧
+                                                    P.verifyBytesPinnedWeakOf G
+                                                        (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ r.1.1.2))
+                                                        (output r.1.2).1 (output r.1.2).2.1 (output r.1.2).2.2 =
+                                                      true) ∧
+                                                ¬P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l r.1.1.2
+                                                    (P3.ByteLinkPinned.pinnedBatchOf (output r.1.2).2.2))
+                                            (P3.ByteLink.byteExperiment verifyM
+                                              (P3.SetupKeyed.afterSetup
+                                                (P3.SetupKeyed.pairSetup (P3.ByteLinkPinnedFixed.keygenRoot sys' T')
+                                                  (P3.ByteLinkPinnedFixed.keygenRoot sys T))
+                                                fun k =>
+                                                adv (P3.Wire.encodeKey (P3.ByteLinkPinnedFixed.keyWith k₀ k.2)))
+                                              fun p => (p.1.2, P3.ByteLinkPinned.pinnedBatchOf (output p.2).2.2))
+                                            [] ≤
+                                          ↑(5 * (NT + (NT' + Q) + (NT + N)) + SQ) / 2 ^ 128 +
+                                                3 * ↑(c * (NT + (NT' + Q) + (NT + N)) + SQ + NT) ^ 2 / 2 ^ 257 +
+                                              (↑(NT + (NT' + Q) + (NT + N)) * (↑(NT + (NT' + Q) + (NT + N)) - 1) +
+                                                  ↑(NT + (NT' + Q) + (NT + N))) /
+                                                2 ^ 256 +
+                                            1 / 2 ^ 256 * ↑(c * (NT + (NT' + Q) + (NT + N))) *
+                                                (↑(c * (NT + (NT' + Q) + (NT + N))) + 1) /
+                                              2
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_twoKey_checked_unique_plain_field_base
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_twoKey_checked_unique_plain_field_base' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_twoKey_checked_unique_plain_field_base
+
+/--
+info: @P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tight : ∀
+  {P : Stark.Profile} {k₀ : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest}
+  {T : Exec.Stark.FixedTrace P3.Goldilocks},
+  k₀.wireOk = true →
+    (P3.ByteLinkPinnedFixed.keyWith k₀ default).check = true →
+      (P3.ByteLinkPinnedFixed.keyWith k₀ default).toPinnedSystem = some sys →
+        Exec.Stark.fixedTraceOk sys T = true →
+          P.multiArity = false →
+            P.fri.logBlowup = 2 →
+              128 ≤ P.fri.numQueries →
+                P.fri.queryPowBits = 20 →
+                  P.fri.commitPowBits ≤ 64 →
+                    sys.admissible = true →
+                      Stark.Admissible.pinningOk P3.Goldilocks.order 3 5 P.bounds sys = true →
+                        Stark.Admissible.mainWidthOk sys = true →
+                          Stark.Admissible.constraintsPlainOk sys = true →
+                            ∀ (s₀ : P3.Digest) (sys' : Stark.System P3.Goldilocks P3.Digest)
+                              (T' : Exec.Stark.FixedTrace P3.Goldilocks),
+                              have N := P3.ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards;
+                              have NT := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys T;
+                              have NT' := Exec.Stark.fixedRootQueries P3.GoldilocksExt3.starkModel sys' T';
+                              have SQ := P.bounds.shards * Exec.Stark.shardQueriesPinnedSponge sys P.bounds.toBounds 32;
+                              ∃ verifyM,
+                                P3.ByteLink.ComputesByteVerifier (P3.VerifyBytesPinnedWeak.fixedCheckWeakOf P k₀ sys T)
+                                    (NT + N) verifyM ∧
+                                  ∀ (A : Type) (adv : P3.Digest × P3.Digest → Oracle.OracleComp P3.ByteOracle.ByteAns A)
+                                    (Q W : ℕ),
+                                    (∀ (k : P3.Digest × P3.Digest), (adv k).QueryBound Q) →
+                                      (∀ (k : P3.Digest × P3.Digest),
+                                          Oracle.OracleComp.QueryCost
+                                            (P3.TranscriptSim.transcriptLoad P3.DomainSep.v6Batch (P.bounds.shards + 1))
+                                            (adv k) W) →
+                                        Oracle.OracleComp.prob
+                                            (fun x l =>
+                                              P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith (fun x => 0) P k₀
+                                                verifyM
+                                                (fun l d pb =>
+                                                  P3.VerifyBytesPinnedExtractBase.ExtractedFieldPlainBaseValidBytes k₀
+                                                    sys T P.bounds (569 / 1024) l d pb)
+                                                l)
+                                            (P3.SetupKeyed.afterSetup
+                                              (P3.SetupKeyed.pairSetup (P3.ByteLinkPinnedFixed.keygenRoot sys' T')
+                                                (P3.ByteLinkPinnedFixed.keygenRoot sys T))
+                                              adv)
+                                            [] ≤
+                                          ↑(5 * (NT' + NT + Q) + SQ) / 2 ^ 128 +
+                                              3 *
+                                                  ↑((NT' + NT) * (P.bounds.shards + 1) + W + (NT' + NT + Q) * 9 + SQ +
+                                                        NT) ^
+                                                    2 /
+                                                2 ^ 257 +
+                                            P3.ByteLinkHybrid.hybridLossCost
+                                              ((NT' + NT) * (P.bounds.shards + 1) + W + (NT' + NT + Q) * 9)
+                                              (NT' + NT + Q)
+-/
+#guard_msgs in
+#check @CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tight
+
+/--
+info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tight' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedWeak_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tight
 
 end CertiFri.Audit128

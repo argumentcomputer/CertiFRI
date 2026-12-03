@@ -27,8 +27,8 @@ formats, batches and single proofs, at the three 8-ary hiding presets (see
   `verifyTensor{,MultiArity}Zk`, `shardOkTensor{,MultiArity}Zk`,
   `verifyBatchTensor{,MultiArity}Zk`.
 - `hidingMmcs inner` — the salted MMCS: `inner` over `T ⊕ S` opened on
-  `dims ++ saltDims` (one width-1 virtual matrix per height group), each
-  query's rows followed by its salts.
+  `dims ++ saltDims 1 dims` (one width-1 virtual matrix of salts per height
+  group), each query's rows followed by its salts.
 
 ## What is proved
 
@@ -111,13 +111,14 @@ Proved, for `verifyBatchTensorMultiArityZk` instantiated with the salted
 commitment scheme against the sponge oracle, for any number of circuits and
 of active circuits per shard. Axioms pinned in `Audit128/HidingBytes.lean`.
 
-**Salts.** A salt is a value `s : S` carried into the oracle field by a map
-`ι : S → K`: an input leaf hashes `rows.map embed ++ [ι s]`
-(`inputHasherZk`), a folding leaf the base coordinates of its extension
-entries then `ι s` (`friHasherZk`, Rust's `ExtensionMmcs` over the hiding
-scheme). A salted pruned opening is then a plain one at `dimsZk dims =
-dims ++ saltDims dims` (`Exec/Stark/HidingRun*.lean`), and the committed rows
-are read through `unsaltCom` (`Exec/Stark/HidingModel.lean`); the
+**Salts.** A salt is a value `s : S` carried into the oracle field as `sw`
+values by a map `ι : S → Vector K sw`: an input leaf hashes
+`rows.map embed ++ (ι s).toArray` (`inputHasherZk`), a folding leaf the base
+coordinates of its extension entries then the values of `ι s` (`friHasherZk`,
+Rust's `ExtensionMmcs` over the hiding scheme). A salted pruned opening is
+then a plain one at `dimsZk sw dims = dims ++ saltDims sw dims`, one salt
+matrix of width `sw` per height group (`Exec/Stark/HidingRun*.lean`), and the
+committed rows are read through `unsaltCom sw` (`Exec/Stark/HidingModel.lean`); the
 round-by-round theorems of the opening protocol apply unchanged to the
 unsalted readings. `unpruneZk` (`Exec/Stark/HidingUnpruneBatch.lean`)
 restores the Merkle paths of an accepted pruned hiding check and gives its run
@@ -172,9 +173,11 @@ for every hiding key.
 Proved (`P3/VerifyBytesZkSound.lean`, `P3/VerifyBytesZkSq.lean`,
 `P3/VerifyBytesZkSingleSound.lean`, `P3/VerifyBytesZkSingleSq.lean`, and the
 files listed below). A byte salt enters the ideal oracle as
-`saltEmbed : Salt16 → Fp3Model`, injective since `p³ > 2¹²⁸`; a salted byte
-leaf is `rowBytes row ++ salt` and maps to the ideal query
-`rows (row.map embed ++ [saltEmbed s])`. The theorems charge the squeeze
+`saltEmbed : Salt → Vector Fp3Model saltLen`, one base-field element per
+byte, injective for every salt length since `256 < p`; a salted byte leaf is
+`rowBytes row ++ salt` and maps to the ideal query
+`rows (row.map embed ++ (saltEmbed s).toArray)`. No soundness statement
+depends on the salt length. The theorems charge the squeeze
 queries only (`_sq`): for an adversary of `Q` byte-level queries the bound is
 
 `(5 (Q + N) + SQ) · (3/4)/2^128 + 3 (c (Q + N) + SQ)² / 2^257 + hybridLoss c N Q`,
@@ -415,9 +418,10 @@ simulator that programs the random oracle:
   that fixes the opened values (from the algebraic HVZK simulator) and samples
   the roots can program the challenger queries without knowing any salt;
 - the salts enter only the leaf hash queries. A simulated unopened leaf is a
-  hash of an unknown row and a fresh 128-bit salt, so a distinguisher that
-  queries the oracle on a guessed (row, salt) pair hits a programmed leaf with
-  probability at most (number of its queries) / 2^128 per leaf, as in
+  hash of an unknown row and a fresh salt of `8 · saltLen` bits, so a
+  distinguisher that queries the oracle on a guessed (row, salt) pair hits a
+  programmed leaf with probability at most (number of its queries) /
+  2^(8 · saltLen) per leaf, as in
   `v6Zk_hvzk` (`N_RO · L_unopened / |Salt|`);
 - opened leaves reveal their salts in the proof, so their hashes are
   consistent with the oracle by construction; the salts of opened leaves give
@@ -427,3 +431,48 @@ simulator that programs the random oracle:
 - the soundness proofs here do not use the salts at all: the ideal model maps a
   salt into the oracle field (`ι`, `saltEmbed`) only so that a salted leaf is
   an ordinary leaf of the ideal Merkle model.
+
+## The salt length
+
+A leaf salt is `saltLen = 25` bytes: `ZK_LEAF_SALT_BYTES` in
+`multi-stark/src/p3_adapter/zk.rs`, `DomainSep.saltLen` in
+`CertiFriP3/DomainSep.lean` (the CUDA leaf kernels carry a copy,
+`ZK_LEAF_SALT_BYTES` in `multi-stark/cuda/kernels.cu`, checked against the
+Rust constant whenever a hiding tree is built on the device). The length is
+absorbed into the `v6-zk` challenger seed (`build_v6_zk_challenger_seed`,
+`v6ZkSeed`), so proofs at different salt lengths have different transcripts.
+A salt is the first `saltLen` bytes of a keyed BLAKE3 output, so
+`saltLen ≤ 32`; it need not be a multiple of the 8-byte word: a salted leaf is
+the row bytes followed by exactly `saltLen` salt bytes.
+
+**Why 25 bytes.** The whole-proof zero-knowledge bound has two salt terms that
+both scale as `2^(−8 · saltLen)`: a per-query term (an adversary's query hits an
+unopened programmed leaf, as in `v6Zk_hvzk`) and an additive term. Each salt
+byte gains eight bits in both:
+
+| salt bytes | per-query term | additive term |
+|---|---|---|
+| 16 | ≈ 94 bits | ≈ 2^−57 |
+| 24 | ≈ 158 bits | ≈ 2^−121 |
+| 25 | ≈ 166 bits | ≈ 2^−129 |
+| 32 | ≈ 222 bits | ≈ 2^−185 |
+
+25 bytes is the shortest salt whose additive term is below `2^−128`.
+
+**Proof size.** Every salted leaf opening carries one salt: a hiding proof has
+one salt per height group per distinct opened leaf index, in each input
+commitment and each folding round. The salt count of a proof depends on how
+its query indices coincide; the counts and compact sizes below are those of
+the fixtures under `CertiFriTest/vectors/stark/v6-zk-compact` (the three
+hiding presets at the three-circuit fixture system), the sizes at the other
+lengths computed from the same salt counts.
+
+| preset | salts | compact at 16 B | at 24 B | at 25 B (fixture) | at 32 B | 25 B − 16 B |
+|---|---|---|---|---|---|---|
+| `compact400KBBalanced` | 512 | 138 016 | 142 112 | 142 624 | 146 208 | +4 608 (+3.3 %) |
+| `ultraCompact400KBZk` | 494 | 130 144 | 134 096 | 134 590 | 138 048 | +4 446 (+3.4 %) |
+| `compact400KBFast` | 558 | 147 584 | 152 048 | 152 606 | 156 512 | +5 022 (+3.4 %) |
+
+Each byte of salt length adds one byte per salt: 9 bytes per salted leaf
+opening from 16 to 25 bytes, 8 from 16 to 24, 16 from 16 to 32. The bincode
+proofs (`proof.bin`) grow by the same amounts.

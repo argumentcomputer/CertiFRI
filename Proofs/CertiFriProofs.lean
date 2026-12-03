@@ -282,6 +282,11 @@ import CertiFriProofs.Exec.Zk.HidingCompleteBound
 import CertiFriProofs.Exec.Zk.HidingCompleteFinal
 import CertiFriProofs.Exec.Zk.HidingCompleteChain
 import CertiFriProofs.Exec.Zk.HidingCompleteQueryOk
+import CertiFriProofs.Exec.Zk.HidingCompleteRounds
+import CertiFriProofs.Exec.Zk.HidingCompleteShapeMulti
+import CertiFriProofs.Exec.Zk.HidingCompleteInputShape
+import CertiFriProofs.Exec.Zk.HidingCompleteSizes
+import CertiFriProofs.Exec.Zk.HidingCompleteFaithful
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded

@@ -208,6 +208,7 @@ import CertiFriProofs.P3.VerifyBytesCovered
 import CertiFriProofs.P3.VerifyBytesPinnedCovered
 import CertiFriProofs.P3.WireRoundTrip
 import CertiFriProofs.Theory.Stark.BalanceWeight
+import CertiFriProofs.Theory.Stark.BalanceLiftUnique
 import CertiFriProofs.Theory.Stark.MultiplicityWeight
 import CertiFriProofs.Exec.Stark.StatePinnedMulti
 import CertiFriProofs.Exec.Stark.SoundnessPinnedSpongeMulti

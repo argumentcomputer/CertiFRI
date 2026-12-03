@@ -1082,6 +1082,15 @@ __device__ __forceinline__ Ext3 canonical_ext3_mul(Ext3 a, Ext3 b) {
             canonical_add(canonical_add(m01, m12), v2),
             canonical_add(canonical_add(m02, v1), v2)};
 }
+__device__ __noinline__ Ext3 canonical_ext3_mul_ni(Ext3 a, Ext3 b) {
+    return canonical_ext3_mul(a, b);
+}
+__device__ __forceinline__ Ext2 canonical_mul_ext_lookup(Ext2 a, Ext2 b, uint64_t ext_w) {
+    return canonical_ext2_mul(a, b, ext_w);
+}
+__device__ __forceinline__ Ext3 canonical_mul_ext_lookup(Ext3 a, Ext3 b, uint64_t) {
+    return canonical_ext3_mul_ni(a, b);
+}
 __device__ __forceinline__ Ext3 ext3_add(Ext3 a, Ext3 b) {
     return {goldilocks_add(a.c0, b.c0), goldilocks_add(a.c1, b.c1),
             goldilocks_add(a.c2, b.c2)};
@@ -2546,6 +2555,7 @@ void pack_quotient_nodes(
     out->packed = false;
     out->effective_slot_count = slot_count;
     if (node_count == 0 || slot_count == 0 || slot_count >= 0xffffU ||
+        node_count >= (size_t(1) << 31) || lookup_count >= (size_t(1) << 31) ||
         group_size == 0 || alpha == nullptr) {
         return;
     }
@@ -3090,6 +3100,24 @@ void pack_quotient_nodes(
         for (size_t k = 0; k < non_state_count; ++k) {
             new_slot[order[k]] = static_cast<uint16_t>(next_slot++);
         }
+        size_t state_slot_count = 0;
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (state_base[s]) {
+                state_slot_count += 2 * D;
+            }
+        }
+        // When a packed program uses memory slots (`effective_slot_count > PACKED_REG_SLOTS`),
+        // place all lookup state blocks at >= PACKED_REG_SLOTS so outlined lookup evaluation
+        // never mutates scalar register slots r0..r7.
+        if (state_slot_count > 0 &&
+            next_slot + state_slot_count > PACKED_REG_SLOTS &&
+            next_slot < PACKED_REG_SLOTS) {
+            next_slot = PACKED_REG_SLOTS;
+        }
+        if (next_slot + state_slot_count >= 0xffffU) {
+            cleanup_all();
+            return;
+        }
         for (size_t s = 0; s < slot_count; ++s) {
             if (state_base[s]) {
                 for (size_t k = 0; k < 2 * D; ++k) {
@@ -3101,7 +3129,11 @@ void pack_quotient_nodes(
     } else {
         size_t max_used = 0;
         bool any_used = false;
+        bool reg_state_slot = false;
         for (size_t s = 0; s < slot_count; ++s) {
+            if (state_base[s] && s < PACKED_REG_SLOTS) {
+                reg_state_slot = true;
+            }
             if (slot_freq[s] > 0 || is_state_slot[s]) {
                 new_slot[s] = static_cast<uint16_t>(s);
                 max_used = s;
@@ -3109,6 +3141,10 @@ void pack_quotient_nodes(
             }
         }
         next_slot = any_used ? max_used + 1 : 0;
+        if (next_slot > PACKED_REG_SLOTS && reg_state_slot) {
+            cleanup_all();
+            return;
+        }
     }
 
     // Remap all slot operands in packed_nodes, packed_lookups, packed_lookup_args.
@@ -3197,10 +3233,10 @@ __device__ __forceinline__ uint64_t load_packed_slot(
     uint32_t slot,
     uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
     uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
-    const uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    const uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
     if constexpr (HasMem) {
-        if (slot >= PACKED_REG_SLOTS) {
-            return values[static_cast<size_t>(slot - PACKED_REG_SLOTS) * tile + lane];
+        if (slot >= static_cast<uint32_t>(PACKED_REG_SLOTS)) {
+            return values[(slot - static_cast<uint32_t>(PACKED_REG_SLOTS)) * tile + lane];
         }
     }
     switch (slot) {
@@ -3220,10 +3256,10 @@ __device__ __forceinline__ void store_packed_slot(
     uint32_t slot, uint64_t v,
     uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
     uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
-    uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
     if constexpr (HasMem) {
-        if (slot >= PACKED_REG_SLOTS) {
-            values[static_cast<size_t>(slot - PACKED_REG_SLOTS) * tile + lane] = v;
+        if (slot >= static_cast<uint32_t>(PACKED_REG_SLOTS)) {
+            values[(slot - static_cast<uint32_t>(PACKED_REG_SLOTS)) * tile + lane] = v;
             return;
         }
     }
@@ -3244,7 +3280,7 @@ __device__ __forceinline__ Ext load_packed_ext_slot(
     uint32_t base_slot,
     uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
     uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
-    const uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    const uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
     const uint64_t c0 = load_packed_slot<HasMem>(
         base_slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
     const uint64_t c1 = load_packed_slot<HasMem>(
@@ -3263,7 +3299,7 @@ __device__ __forceinline__ void store_packed_ext_slot(
     uint32_t base_slot, Ext v,
     uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
     uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
-    uint64_t* __restrict__ values, size_t tile, size_t lane) {
+    uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
     store_packed_slot<HasMem>(
         base_slot, v.c0, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
     store_packed_slot<HasMem>(
@@ -3272,6 +3308,187 @@ __device__ __forceinline__ void store_packed_ext_slot(
         store_packed_slot<HasMem>(
             base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
     }
+}
+
+template <typename Ext>
+struct PackedLookupMemResult {
+    typename ExtOps<Ext>::Acc160Type acc;
+    uint32_t next_lookup;
+};
+
+template <typename Ext>
+__device__ __noinline__ PackedLookupMemResult<Ext> eval_packed_lookups_mem_t(
+    typename ExtOps<Ext>::Acc160Type acc,
+    uint32_t next_lookup,
+    uint32_t i,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    uint64_t* __restrict__ values, uint32_t tile, uint32_t lane,
+    const QuotientLookup* __restrict__ lookups, uint32_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, uint32_t groups,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ s2_cur_ptr,
+    const uint64_t* __restrict__ s2_next_ptr,
+    const uint64_t* __restrict__ delta,
+    uint64_t sel_last,
+    const uint64_t* __restrict__ lookup_alpha,
+    uint64_t ext_w) {
+    using Ops = ExtOps<Ext>;
+    const Ext beta = Ops::canonical_load(publics);
+    const Ext gamma = Ops::canonical_load(publics + Ops::D);
+    Ext reg_p = Ops::zero();
+    Ext reg_r = Ops::zero();
+    do {
+        const QuotientLookup l = lookups[next_lookup++];
+        Ext f = Ops::zero();
+        for (uint32_t k = l.arg_count; k > 0; --k) {
+            const uint32_t slot = __ldg(lookup_args + static_cast<size_t>(l.arg_start) + (k - 1));
+            const uint64_t arg_v = load_packed_slot<true>(
+                slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+            f = Ops::canonical_add_base(
+                canonical_mul_ext_lookup(f, gamma, ext_w), arg_v);
+        }
+        const Ext msg = Ops::canonical_add_ext(f, beta);
+        const uint64_t mult = load_packed_slot<true>(
+            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        Ext p;
+        Ext r;
+        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+            p = msg;
+            r = Ops::from_base(mult);
+        } else {
+            if (l.state_slot == QUOTIENT_NO_SLOT) {
+                p = reg_p;
+                r = reg_r;
+            } else {
+                // `pack_quotient_nodes` guarantees state_slot >= PACKED_REG_SLOTS for HasMem.
+                const size_t base = static_cast<size_t>(l.state_slot) - PACKED_REG_SLOTS;
+                p = Ops::load_slot(values, base, tile, lane);
+                r = Ops::load_slot(values, base + Ops::D, tile, lane);
+            }
+            r = Ops::canonical_fmadd_base(
+                canonical_mul_ext_lookup(r, msg, ext_w), p, mult);
+            p = canonical_mul_ext_lookup(p, msg, ext_w);
+        }
+        if (l.flags & QUOTIENT_LOOKUP_LAST) {
+            const uint32_t g = l.group;
+            const Ext source = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g) * Ops::D);
+            Ext target;
+            if (g + 1 < groups) {
+                target = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g + 1) * Ops::D);
+            } else {
+                const Ext injection = Ops::canonical_scale(
+                    Ops::canonical_load(delta), sel_last);
+                target = Ops::canonical_add_ext(
+                    Ops::canonical_load(s2_next_ptr), injection);
+            }
+            const Ext c = Ops::canonical_sub_ext(
+                canonical_mul_ext_lookup(
+                    p, Ops::canonical_sub_ext(target, source), ext_w),
+                r);
+            Ops::acc160_madd_ext_aos(
+                acc, c, lookup_alpha + static_cast<size_t>(g) * Ops::D * Ops::D);
+        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+            reg_p = p;
+            reg_r = r;
+        } else {
+            const size_t base = static_cast<size_t>(l.state_slot) - PACKED_REG_SLOTS;
+            Ops::store_slot(values, base, tile, lane, p);
+            Ops::store_slot(values, base + Ops::D, tile, lane, r);
+        }
+    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+    return {acc, next_lookup};
+}
+
+template <typename Ext>
+struct PackedLookupRegResult {
+    typename ExtOps<Ext>::Acc160Type acc;
+    uint64_t r0, r1, r2, r3, r4, r5, r6, r7;
+    uint32_t next_lookup;
+};
+
+template <typename Ext>
+__device__ __noinline__ PackedLookupRegResult<Ext> eval_packed_lookups_reg_t(
+    typename ExtOps<Ext>::Acc160Type acc,
+    uint32_t next_lookup,
+    uint32_t i,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    const QuotientLookup* __restrict__ lookups, uint32_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, uint32_t groups,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ s2_cur_ptr,
+    const uint64_t* __restrict__ s2_next_ptr,
+    const uint64_t* __restrict__ delta,
+    uint64_t sel_last,
+    const uint64_t* __restrict__ lookup_alpha,
+    uint64_t ext_w) {
+    using Ops = ExtOps<Ext>;
+    const Ext beta = Ops::canonical_load(publics);
+    const Ext gamma = Ops::canonical_load(publics + Ops::D);
+    Ext reg_p = Ops::zero();
+    Ext reg_r = Ops::zero();
+    do {
+        const QuotientLookup l = lookups[next_lookup++];
+        Ext f = Ops::zero();
+        for (uint32_t k = l.arg_count; k > 0; --k) {
+            const uint32_t slot = __ldg(lookup_args + static_cast<size_t>(l.arg_start) + (k - 1));
+            const uint64_t arg_v = load_packed_slot<false>(
+                slot, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+            f = Ops::canonical_add_base(
+                canonical_mul_ext_lookup(f, gamma, ext_w), arg_v);
+        }
+        const Ext msg = Ops::canonical_add_ext(f, beta);
+        const uint64_t mult = load_packed_slot<false>(
+            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+        Ext p;
+        Ext r;
+        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+            p = msg;
+            r = Ops::from_base(mult);
+        } else {
+            if (l.state_slot == QUOTIENT_NO_SLOT) {
+                p = reg_p;
+                r = reg_r;
+            } else {
+                p = load_packed_ext_slot<Ext, false>(
+                    l.state_slot, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+                r = load_packed_ext_slot<Ext, false>(
+                    l.state_slot + Ops::D, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+            }
+            r = Ops::canonical_fmadd_base(
+                canonical_mul_ext_lookup(r, msg, ext_w), p, mult);
+            p = canonical_mul_ext_lookup(p, msg, ext_w);
+        }
+        if (l.flags & QUOTIENT_LOOKUP_LAST) {
+            const uint32_t g = l.group;
+            const Ext source = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g) * Ops::D);
+            Ext target;
+            if (g + 1 < groups) {
+                target = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g + 1) * Ops::D);
+            } else {
+                const Ext injection = Ops::canonical_scale(
+                    Ops::canonical_load(delta), sel_last);
+                target = Ops::canonical_add_ext(
+                    Ops::canonical_load(s2_next_ptr), injection);
+            }
+            const Ext c = Ops::canonical_sub_ext(
+                canonical_mul_ext_lookup(
+                    p, Ops::canonical_sub_ext(target, source), ext_w),
+                r);
+            Ops::acc160_madd_ext_aos(
+                acc, c, lookup_alpha + static_cast<size_t>(g) * Ops::D * Ops::D);
+        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+            reg_p = p;
+            reg_r = r;
+        } else {
+            store_packed_ext_slot<Ext, false>(
+                l.state_slot, p, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+            store_packed_ext_slot<Ext, false>(
+                l.state_slot + Ops::D, r, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+        }
+    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+    return {acc, r0, r1, r2, r3, r4, r5, r6, r7, next_lookup};
 }
 
 template <typename Ext, bool UseGlobal, bool HasMem>
@@ -3292,7 +3509,7 @@ __global__ void evaluate_quotient_packed_t(
     bool storage_order) {
     using Ops = ExtOps<Ext>;
     extern __shared__ uint64_t shared_values[];
-    const size_t lane = threadIdx.x, tile = blockDim.x;
+    const uint32_t lane = threadIdx.x, tile = blockDim.x;
     uint64_t* __restrict__ values;
     if constexpr (!HasMem) {
         values = nullptr;
@@ -3302,7 +3519,10 @@ __global__ void evaluate_quotient_packed_t(
         values = shared_values;
     }
     const unsigned int log_size = static_cast<unsigned int>(__ffsll(quotient_size) - 1);
-    const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+    const uint32_t node_count_u32 = static_cast<uint32_t>(node_count);
+    const uint32_t lookup_count_u32 = static_cast<uint32_t>(lookup_count);
+    const uint32_t groups_u32 = static_cast<uint32_t>(
+        lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size);
 
     for (size_t work_row = static_cast<size_t>(blockIdx.x) * tile + lane;
          work_row < work_count; work_row += static_cast<size_t>(gridDim.x) * tile) {
@@ -3338,14 +3558,14 @@ __global__ void evaluate_quotient_packed_t(
         const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
 
         typename Ops::Acc160Type acc = Ops::acc160_zero();
-        size_t next_root = 0;
-        size_t next_lookup = 0;
+        uint32_t next_root = 0;
+        uint32_t next_lookup = 0;
         uint64_t prev1 = 0;
         uint64_t prev2 = 0;
         uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
         uint64_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;
 
-        for (size_t i = 0; i < node_count; ++i) {
+        for (uint32_t i = 0; i < node_count_u32; ++i) {
             const uint64_t word = __ldg(packed_nodes + i);
             const uint32_t op = static_cast<uint32_t>(word & PACKED_OP_MASK);
             const uint32_t arg_a = static_cast<uint32_t>((word >> PACKED_A_SHIFT) & 0xffffU);
@@ -3421,81 +3641,37 @@ __global__ void evaluate_quotient_packed_t(
             }
             if (word & (PACKED_HAS_ROOT | PACKED_HAS_LOOKUP)) {
                 if (word & PACKED_HAS_ROOT) {
-                    Ops::acc160_madd_base_aos(acc, v, root_alpha + next_root * Ops::D);
+                    Ops::acc160_madd_base_aos(
+                        acc, v, root_alpha + static_cast<size_t>(next_root) * Ops::D);
                     ++next_root;
                 }
                 if (word & PACKED_HAS_LOOKUP) {
-                    const Ext beta = Ops::canonical_load(publics);
-                    const Ext gamma = Ops::canonical_load(publics + Ops::D);
-                    Ext reg_p = Ops::zero();
-                    Ext reg_r = Ops::zero();
-                    do {
-                        const QuotientLookup l = lookups[next_lookup++];
-                        Ext f = Ops::zero();
-                        for (size_t k = l.arg_count; k > 0; --k) {
-                            const uint32_t slot = __ldg(lookup_args + l.arg_start + k - 1);
-                            const uint64_t arg_v = load_packed_slot<HasMem>(
-                                slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
-                            f = Ops::canonical_add_base(
-                                Ops::canonical_mul_ext(f, gamma, ext_w), arg_v);
-                        }
-                        const Ext msg = Ops::canonical_add_ext(f, beta);
-                        const uint64_t mult = load_packed_slot<HasMem>(
-                            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
-                        Ext p;
-                        Ext r;
-                        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
-                            p = msg;
-                            r = Ops::from_base(mult);
-                        } else {
-                            if (l.state_slot == QUOTIENT_NO_SLOT) {
-                                p = reg_p;
-                                r = reg_r;
-                            } else {
-                                p = load_packed_ext_slot<Ext, HasMem>(
-                                    l.state_slot, r0, r1, r2, r3, r4, r5, r6, r7,
-                                    values, tile, lane);
-                                r = load_packed_ext_slot<Ext, HasMem>(
-                                    l.state_slot + Ops::D, r0, r1, r2, r3, r4, r5, r6, r7,
-                                    values, tile, lane);
-                            }
-                            r = Ops::canonical_fmadd_base(
-                                Ops::canonical_mul_ext(r, msg, ext_w), p, mult);
-                            p = Ops::canonical_mul_ext(p, msg, ext_w);
-                        }
-                        if (l.flags & QUOTIENT_LOOKUP_LAST) {
-                            const size_t g = l.group;
-                            const Ext source = Ops::canonical_load(s2_cur_ptr + Ops::D * g);
-                            Ext target;
-                            if (g + 1 < groups) {
-                                target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
-                            } else {
-                                const Ext injection = Ops::canonical_scale(
-                                    Ops::canonical_load(delta), sel_last);
-                                target = Ops::canonical_add_ext(
-                                    Ops::canonical_load(s2_next_ptr), injection);
-                            }
-                            const Ext c = Ops::canonical_sub_ext(
-                                Ops::canonical_mul_ext(
-                                    p, Ops::canonical_sub_ext(target, source), ext_w),
-                                r);
-                            Ops::acc160_madd_ext_aos(acc, c, lookup_alpha + g * Ops::D * Ops::D);
-                        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
-                            reg_p = p;
-                            reg_r = r;
-                        } else {
-                            store_packed_ext_slot<Ext, HasMem>(
-                                l.state_slot, p, r0, r1, r2, r3, r4, r5, r6, r7,
-                                values, tile, lane);
-                            store_packed_ext_slot<Ext, HasMem>(
-                                l.state_slot + Ops::D, r, r0, r1, r2, r3, r4, r5, r6, r7,
-                                values, tile, lane);
-                        }
-                    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+                    if constexpr (HasMem) {
+                        const auto res = eval_packed_lookups_mem_t<Ext>(
+                            acc, next_lookup, i,
+                            r0, r1, r2, r3, r4, r5, r6, r7,
+                            values, tile, lane,
+                            lookups, lookup_count_u32, lookup_args, groups_u32,
+                            publics, s2_cur_ptr, s2_next_ptr, delta, sel_last,
+                            lookup_alpha, ext_w);
+                        acc = res.acc;
+                        next_lookup = res.next_lookup;
+                    } else {
+                        const auto res = eval_packed_lookups_reg_t<Ext>(
+                            acc, next_lookup, i,
+                            r0, r1, r2, r3, r4, r5, r6, r7,
+                            lookups, lookup_count_u32, lookup_args, groups_u32,
+                            publics, s2_cur_ptr, s2_next_ptr, delta, sel_last,
+                            lookup_alpha, ext_w);
+                        acc = res.acc;
+                        r0 = res.r0; r1 = res.r1; r2 = res.r2; r3 = res.r3;
+                        r4 = res.r4; r5 = res.r5; r6 = res.r6; r7 = res.r7;
+                        next_lookup = res.next_lookup;
+                    }
                 }
             }
         }
-        if (lookup_count == 0) {
+        if (lookup_count_u32 == 0) {
             const Ext injection = Ops::canonical_scale(
                 Ops::canonical_load(delta), sel_last);
             const Ext c = Ops::canonical_add_ext(
@@ -3628,7 +3804,7 @@ __global__ void evaluate_quotient_t(
                     const QuotientLookup l = lookups[next_lookup++];
                     Ext f = Ops::zero();
                     for (size_t k = l.arg_count; k > 0; --k) {
-                        const uint32_t slot = __ldg(lookup_args + l.arg_start + k - 1);
+                        const uint32_t slot = __ldg(lookup_args + static_cast<size_t>(l.arg_start) + (k - 1));
                         f = Ops::canonical_add_base(
                             Ops::canonical_mul_ext(f, gamma, ext_w),
                             values[static_cast<size_t>(slot) * tile + lane]);
@@ -3706,10 +3882,88 @@ struct QuotientLaunchConfig {
 };
 
 constexpr size_t GLOBAL_QUOTIENT_TILE = 128;
-constexpr size_t GLOBAL_QUOTIENT_MIN_BLOCKS = 256;
-constexpr size_t GLOBAL_QUOTIENT_MAX_BLOCKS = 512;
 constexpr size_t GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES = size_t(256) << 20;
+constexpr size_t GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES = size_t(224) << 20;
+constexpr size_t DEFAULT_QUOTIENT_MIN_SMEM_THREADS = 192;
 constexpr size_t SHARED_QUOTIENT_MAX_BLOCKS = 16384;
+
+inline size_t quotient_min_smem_threads() {
+    static const size_t value = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_MIN_SMEM_THREADS");
+        if (raw == nullptr || raw[0] == '\0') {
+            return DEFAULT_QUOTIENT_MIN_SMEM_THREADS;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw) {
+            return DEFAULT_QUOTIENT_MIN_SMEM_THREADS;
+        }
+        return static_cast<size_t>(parsed);
+    }();
+    return value;
+}
+
+inline size_t quotient_global_scratch_budget_bytes(size_t l2_bytes) {
+    static const size_t override_mb = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_GLOBAL_SCRATCH_MB");
+        if (raw == nullptr || raw[0] == '\0') {
+            return 0;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw || parsed == 0) {
+            return 0;
+        }
+        if (parsed < 16) return 16;
+        if (parsed > 1024) return 1024;
+        return static_cast<size_t>(parsed);
+    }();
+    if (override_mb != 0) {
+        return override_mb << 20;
+    }
+    const size_t l2_scaled = l2_bytes > 0 ? (l2_bytes * 2) : GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES;
+    size_t budget = l2_scaled > GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES
+        ? l2_scaled
+        : GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES;
+    if (budget > GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES) {
+        budget = GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES;
+    }
+    return budget;
+}
+
+struct QuotientDeviceProps {
+    size_t sm_count = 1;
+    size_t l2_bytes = 0;
+};
+
+inline cudaError_t get_quotient_device_props(int device_id, QuotientDeviceProps* out) {
+    static volatile int lock = 0;
+    static QuotientDeviceProps cached[64] = {};
+    static bool initialized[64] = {};
+    if (device_id < 0 || device_id >= 64) return cudaErrorInvalidDevice;
+    while (__sync_lock_test_and_set(&lock, 1)) {}
+    cudaError_t status = cudaSuccess;
+    if (!initialized[device_id]) {
+        int sm_count = 0;
+        int l2_bytes = 0;
+        status = cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device_id);
+        if (status == cudaSuccess) {
+            cudaError_t l2_status = cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, device_id);
+            if (l2_status != cudaSuccess) {
+                (void)cudaGetLastError();
+                l2_bytes = 0;
+            }
+            cached[device_id].sm_count = sm_count > 0 ? static_cast<size_t>(sm_count) : 1;
+            cached[device_id].l2_bytes = l2_bytes > 0 ? static_cast<size_t>(l2_bytes) : 0;
+            initialized[device_id] = true;
+        }
+    }
+    if (status == cudaSuccess) {
+        *out = cached[device_id];
+    }
+    __sync_lock_release(&lock);
+    return status;
+}
 
 template <typename Ext, bool Packed>
 cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) {
@@ -3760,20 +4014,31 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
                     budget = 48 * 1024;
                 }
             }
-            cudaError_t carve_status;
+            auto set_carveout = [](auto kernel, int carveout) {
+                if (cudaFuncSetAttribute(
+                        kernel,
+                        cudaFuncAttributePreferredSharedMemoryCarveout,
+                        carveout) != cudaSuccess) {
+                    (void)cudaGetLastError();
+                }
+            };
             if constexpr (Packed) {
-                carve_status = cudaFuncSetAttribute(
+                set_carveout(
                     evaluate_quotient_packed_t<Ext, false, true>,
-                    cudaFuncAttributePreferredSharedMemoryCarveout,
                     static_cast<int>(cudaSharedmemCarveoutMaxShared));
+                set_carveout(
+                    evaluate_quotient_packed_t<Ext, true, true>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxL1));
+                set_carveout(
+                    evaluate_quotient_packed_t<Ext, false, false>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxL1));
             } else {
-                carve_status = cudaFuncSetAttribute(
+                set_carveout(
                     evaluate_quotient_t<Ext, false>,
-                    cudaFuncAttributePreferredSharedMemoryCarveout,
                     static_cast<int>(cudaSharedmemCarveoutMaxShared));
-            }
-            if (carve_status != cudaSuccess) {
-                (void)cudaGetLastError();
+                set_carveout(
+                    evaluate_quotient_t<Ext, true>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxL1));
             }
             configured_budget[device_id] = budget;
             initialized[device_id] = true;
@@ -3787,6 +4052,74 @@ cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) 
 }
 
 template <typename Ext, bool Packed>
+cudaError_t choose_global_quotient_launch(
+    size_t mem_slots, const QuotientDeviceProps& props,
+    QuotientLaunchConfig* out, size_t* threads_per_sm_out) {
+    const size_t bytes_per_thread = mem_slots * sizeof(uint64_t);
+    const size_t scratch_budget = quotient_global_scratch_budget_bytes(props.l2_bytes);
+    const size_t sm_count = props.sm_count;
+
+    // Pick (tile, blocks_per_sm) with SM-aligned grid (`blocks = blocks_per_sm * sm_count`)
+    // to maximize active threads/SM within `scratch_budget` while avoiding wave-tail
+    // imbalance and never dropping below 4 warps/SM (128 threads/SM).
+    constexpr size_t GLOBAL_TILES[] = {128, 64};
+    size_t best_tile = 0;
+    size_t best_blk_per_sm = 0;
+    size_t best_threads_per_sm = 0;
+    for (size_t tile : GLOBAL_TILES) {
+        int max_blk_per_sm = 0;
+        cudaError_t status;
+        if constexpr (Packed) {
+            status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &max_blk_per_sm, evaluate_quotient_packed_t<Ext, true, true>,
+                static_cast<int>(tile), 0);
+        } else {
+            status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &max_blk_per_sm, evaluate_quotient_t<Ext, true>,
+                static_cast<int>(tile), 0);
+        }
+        if (status != cudaSuccess) return status;
+        if (max_blk_per_sm <= 0) continue;
+        const size_t bytes_per_wave = sm_count * tile * bytes_per_thread;
+        size_t fit_blk_per_sm = bytes_per_wave > 0 ? (scratch_budget / bytes_per_wave) : 0;
+        if (fit_blk_per_sm > static_cast<size_t>(max_blk_per_sm)) {
+            fit_blk_per_sm = static_cast<size_t>(max_blk_per_sm);
+        }
+        const size_t thr_per_sm = fit_blk_per_sm * tile;
+        if (thr_per_sm < GLOBAL_QUOTIENT_TILE) {
+            continue;
+        }
+        if (thr_per_sm > best_threads_per_sm ||
+            (thr_per_sm == best_threads_per_sm && tile == GLOBAL_QUOTIENT_TILE)) {
+            best_threads_per_sm = thr_per_sm;
+            best_tile = tile;
+            best_blk_per_sm = fit_blk_per_sm;
+        }
+    }
+
+    if (best_tile == 0) {
+        // Very wide circuit (e.g. Blake3::compress `mem_slots = 2360`): launch
+        // 1 block of 128 threads per SM (4 warps/SM, zero wave tail, strictly
+        // smaller scratch than the legacy 256-block floor on <=256-SM GPUs).
+        best_tile = GLOBAL_QUOTIENT_TILE;
+        best_blk_per_sm = 1;
+        best_threads_per_sm = GLOBAL_QUOTIENT_TILE;
+    }
+
+    size_t global_cap = best_blk_per_sm * sm_count;
+    if (global_cap > SHARED_QUOTIENT_MAX_BLOCKS) {
+        global_cap = SHARED_QUOTIENT_MAX_BLOCKS;
+    }
+    out->tile = best_tile;
+    out->block_cap = global_cap;
+    out->dynamic_shared = 0;
+    out->mem_slots = mem_slots;
+    out->global = true;
+    *threads_per_sm_out = best_threads_per_sm;
+    return cudaSuccess;
+}
+
+template <typename Ext, bool Packed>
 cudaError_t choose_quotient_launch_impl(
     int device_id, size_t slot_count, QuotientLaunchConfig* out) {
     if (out == nullptr || (!Packed && slot_count == 0)) return cudaErrorInvalidValue;
@@ -3797,6 +4130,8 @@ cudaError_t choose_quotient_launch_impl(
     // run register-only with zero dynamic shared memory.
     if constexpr (Packed) {
         if (slot_count <= PACKED_REG_SLOTS) {
+            size_t dummy_budget = 0;
+            (void)prepare_quotient_shared_memory_t<Ext, true>(device_id, &dummy_budget);
             size_t best_tile = 128;
             size_t best_threads_per_sm = 0;
             for (size_t tile : CANDIDATES) {
@@ -3829,20 +4164,16 @@ cudaError_t choose_quotient_launch_impl(
     size_t budget = 0;
     cudaError_t status = prepare_quotient_shared_memory_t<Ext, Packed>(device_id, &budget);
     if (status != cudaSuccess) return status;
+    QuotientDeviceProps props{};
+    status = get_quotient_device_props(device_id, &props);
+    if (status != cudaSuccess) return status;
 
     const size_t bytes_per_thread = mem_slots * sizeof(uint64_t);
     const size_t max_tile = budget / bytes_per_thread;
     if (max_tile < 28) {
-        const size_t per_block = GLOBAL_QUOTIENT_TILE * bytes_per_thread;
-        size_t global_cap = GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES / per_block;
-        if (global_cap < GLOBAL_QUOTIENT_MIN_BLOCKS) global_cap = GLOBAL_QUOTIENT_MIN_BLOCKS;
-        if (global_cap > GLOBAL_QUOTIENT_MAX_BLOCKS) global_cap = GLOBAL_QUOTIENT_MAX_BLOCKS;
-        out->tile = GLOBAL_QUOTIENT_TILE;
-        out->block_cap = global_cap;
-        out->dynamic_shared = 0;
-        out->mem_slots = mem_slots;
-        out->global = true;
-        return cudaSuccess;
+        size_t global_threads_per_sm = 0;
+        return choose_global_quotient_launch<Ext, Packed>(
+            mem_slots, props, out, &global_threads_per_sm);
     }
 
     size_t best_tile = 0;
@@ -3874,6 +4205,23 @@ cudaError_t choose_quotient_launch_impl(
     }
     if (best_tile == 0) {
         best_tile = max_tile < 32 ? max_tile : 32;
+        best_threads_per_sm = best_tile;
+    }
+
+    // Avoid severe SMEM occupancy cliffs (e.g. 1-2 warps/SM at tile=32/64 with
+    // >50 KB dynamic SMEM, which collapses IPC ~13x) by promoting to L2/L1-cached
+    // global scratch whenever global scratch yields strictly higher SM occupancy.
+    const size_t min_smem_threads = quotient_min_smem_threads();
+    if (best_threads_per_sm < min_smem_threads) {
+        QuotientLaunchConfig global_cfg{};
+        size_t global_threads_per_sm = 0;
+        status = choose_global_quotient_launch<Ext, Packed>(
+            mem_slots, props, &global_cfg, &global_threads_per_sm);
+        if (status != cudaSuccess) return status;
+        if (global_threads_per_sm > best_threads_per_sm) {
+            *out = global_cfg;
+            return cudaSuccess;
+        }
     }
 
     out->tile = best_tile;
@@ -6191,6 +6539,15 @@ int quotient_values_impl(
     if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
     size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
     if(blocks>launch.block_cap)blocks=launch.block_cap;
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] quotient single: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+            quotient_size, node_count, prog.packed ? 1 : 0, prog.packed_node_count,
+            slot_count, eff_slots, launch.mem_slots, launch.tile, blocks,
+            launch.global ? 1 : 0);
+    }
     uint64_t* scratch=nullptr;
     if(status==cudaSuccess&&launch.global)
         status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*launch.mem_slots*launch.tile*sizeof(uint64_t));
@@ -6341,6 +6698,15 @@ int quotient_lde_impl(
     if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
     size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
     if(blocks>launch.block_cap)blocks=launch.block_cap;
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] quotient single: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+            quotient_size, node_count, prog.packed ? 1 : 0, prog.packed_node_count,
+            slot_count, eff_slots, launch.mem_slots, launch.tile, blocks,
+            launch.global ? 1 : 0);
+    }
     uint64_t* scratch=nullptr;
     if(status==cudaSuccess&&launch.global)
         status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*launch.mem_slots*launch.tile*sizeof(uint64_t));

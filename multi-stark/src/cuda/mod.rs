@@ -2925,10 +2925,23 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     let global_blocks = quotient_size
         .div_ceil(GLOBAL_QUOTIENT_TILE)
         .min(global_block_cap);
-    let scratch_bytes = global_blocks
+    let raw_scratch_bytes = global_blocks
         .saturating_mul(slot_count)
         .saturating_mul(GLOBAL_QUOTIENT_TILE)
         .saturating_mul(size_of::<Goldilocks>());
+    // Circuits with >64 live slots can promote out of low-occupancy SMEM into
+    // L2-sized global scratch up to `GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES`.
+    let scratch_bytes = if slot_count > 64 {
+        raw_scratch_bytes.max(
+            GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES.min(
+                quotient_size
+                    .saturating_mul(slot_count)
+                    .saturating_mul(size_of::<Goldilocks>()),
+            ),
+        )
+    } else {
+        raw_scratch_bytes
+    };
     let trace_height = quotient_size / quotient_degree;
     let lde_height = trace_height
         .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))

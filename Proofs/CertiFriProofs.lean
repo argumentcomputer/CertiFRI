@@ -260,6 +260,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkKeyOkB
 import CertiFriProofs.Exec.Zk.WholeProofStreamDecode
 import CertiFriProofs.Exec.Zk.WholeProofStreamGood
 import CertiFriProofs.Exec.Zk.WholeProofStreamKey
+import CertiFriProofs.Exec.Zk.WholeProofStreamRounds
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf
 import CertiFriProofs.Exec.Zk.WholeProofZk

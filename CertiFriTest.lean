@@ -25,6 +25,8 @@ import CertiFriTest.Stark.V6ZkFloor
 import CertiFriTest.Stark.V6ZkMaskCount
 import CertiFriTest.Stark.V6ZkWholeProofZkMemo
 import CertiFriTest.Stark.V6ZkConcrete
+import CertiFriTest.Stark.V6ZkSlicesFit
+import CertiFriTest.Stark.V6ZkRounds
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.KeygenZk
 import CertiFriTest.Stark.KeygenZkFixtures

@@ -1,20 +1,17 @@
 import CertiFriProofs.Exec.Zk.WholeProofFreshTreeAvg
 
 /-!
-# Counted freshness of the STARK part
+# Tools for the counted freshness of the STARK part
 
-`starkPhaseFresh_of`: **`StarkPhaseFresh` at the loss**
-`3 · (LS · (M / 2 ^ 128) + NN · (M / 2 ^ 256)) + εβγ + εα + εζ`,
-`M = |l₀| + 3 · treeQ h + 4 · extQ`, for an algebraic part whose three committed groups fit the
-salt table, have height at most `h` and at most `LS` salted inputs and `NN` compressions
-(`StarkTreesOk`), and transcript samples fresh at `εβγ`, `εα`, `εζ` after the runs that reach
-them (hypotheses `hβγ`, `hα`, `hζ`, in the form `nfP (sample) l ≤ ε` at every outcome).
+* `avg_nfP_bind_mix_le`: a run cut in two over the salt table, the two parts reading disjoint
+  coordinates (`avg_expect_mixRnd_le`).
+* `saltsOf_stage1_eq`, `saltsOf_stage2_eq`, `saltsOf_quotient_eq`: a commitment of the STARK part
+  reads its own tape.
+* `TreeOk`, `StarkTreesOk`, `avg_nfP_tree_le`: one commitment at the common budget `M`, bounded by
+  `avg_nfP_saltedCommitTO_le`.
 
-The run is cut at every step (`avg_nfP_bind_mix_le`): the first step's freshness averaged over the
-salts, plus the rest's averaged freshness after every outcome of the first step, the two steps
-reading disjoint coordinates of the salt table (`avg_expect_mixRnd_le`). A commitment reads its own
-tape (`saltsOf_stage1_eq`, `saltsOf_stage2_eq`, `saltsOf_quotient_eq`) and is bounded by
-`avg_nfP_saltedCommitTO_le`; a transcript sample reads no salt.
+The bound of the STARK part is `starkPhaseFresh_of'` (`WholeProofFreshGuarded.lean`): a transcript
+sample is fresh only under an invariant of the state it starts from.
 -/
 
 namespace CertiFri.Zk.WholeProof
@@ -156,111 +153,5 @@ theorem avg_nfP_tree_le {nF H L : ℕ} {ms : List (Matrix Goldilocks)} {h LS NN 
   exact add_le_add (mul_le_mul_of_nonneg_right e1 hS) (mul_le_mul_of_nonneg_right e2 hD)
 
 end Trees
-
-/-! ## The STARK part -/
-
-section Stark
-
-variable {nF H L : ℕ}
-
-/-- **`StarkPhaseFresh` from the trees and the transcript samples.** -/
-theorem starkPhaseFresh_of (pk : ProvingKey) (alg : HidingAlg) (claims : Claims)
-    (l₀ : Log ByteAns) {h LS NN : ℕ} {εβγ εα εζ : ℝ} (hH : 0 < H) (hL : 0 < L)
-    (hT : StarkTreesOk alg H L h LS NN)
-    (hβγ : ∀ (σ0 : SaltRnd nF H L) p l₁,
-      Outcome (withCount (saltedCommitTO .v6ZkSingle saltedEntriesBytes alg.stage1
-        (saltsOf σ0).stage1)) l₀ p l₁ →
-      nfP (lookupChallengesO .v6ZkSingle
-        (obs3 (v6ZkSingleInit pk.pub.key) (firstMsg pk.pub p.1.1 claims))) l₁ ≤ εβγ)
-    (hα : ∀ (σ0 : SaltRnd nF H L) p l₁,
-      Outcome (withCount (saltedCommitTO .v6ZkSingle saltedEntriesBytes alg.stage1
-        (saltsOf σ0).stage1)) l₀ p l₁ →
-      ∀ q l₂, Outcome (withCount (lookupChallengesO .v6ZkSingle
-        (obs3 (v6ZkSingleInit pk.pub.key) (firstMsg pk.pub p.1.1 claims)))) l₁ q l₂ →
-      ∀ (σ1 : SaltRnd nF H L) r l₃,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedEntriesBytes
-          (alg.stage2 q.1.1 q.1.2.1) (saltsOf σ1).stage2)) l₂ r l₃ →
-      nfP (sampleExt3O .v6ZkSingle
-        (obs3 q.1.2.2 (.digest r.1.1 :: (alg.accs q.1.1 q.1.2.1).toList.map .ext))) l₃ ≤ εα)
-    (hζ : ∀ (σ0 : SaltRnd nF H L) p l₁,
-      Outcome (withCount (saltedCommitTO .v6ZkSingle saltedEntriesBytes alg.stage1
-        (saltsOf σ0).stage1)) l₀ p l₁ →
-      ∀ q l₂, Outcome (withCount (lookupChallengesO .v6ZkSingle
-        (obs3 (v6ZkSingleInit pk.pub.key) (firstMsg pk.pub p.1.1 claims)))) l₁ q l₂ →
-      ∀ (σ1 : SaltRnd nF H L) r l₃,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedEntriesBytes
-          (alg.stage2 q.1.1 q.1.2.1) (saltsOf σ1).stage2)) l₂ r l₃ →
-      ∀ a l₄, Outcome (withCount (sampleExt3O .v6ZkSingle
-        (obs3 q.1.2.2 (.digest r.1.1 :: (alg.accs q.1.1 q.1.2.1).toList.map .ext)))) l₃ a l₄ →
-      ∀ (σ2 : SaltRnd nF H L) s l₅,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedEntriesBytes
-          (alg.quotient q.1.1 q.1.2.1 a.1.1) (saltsOf σ2).quotient)) l₄ s l₅ →
-      nfP (sampleExt3O .v6ZkSingle (a.1.2.observe3 (.digest s.1.1))) l₅ ≤ εζ) :
-    StarkPhaseFresh (nF := nF) (H := H) (L := L) pk alg claims l₀
-      (3 * ((LS : ℝ) * (((l₀.length + (3 * treeQ h + 4 * extQ) : ℕ) : ℝ) /
-          Fintype.card Wire.Salt) +
-        (NN : ℝ) * (((l₀.length + (3 * treeQ h + 4 * extQ) : ℕ) : ℝ) / Fintype.card Digest)) +
-        εβγ + εα + εζ) := by
-  set M : ℕ := l₀.length + (3 * treeQ h + 4 * extQ) with hM
-  set T : ℝ := (LS : ℝ) * ((M : ℝ) / Fintype.card Wire.Salt) +
-    (NN : ℝ) * ((M : ℝ) / Fintype.card Digest) with hTdef
-  unfold StarkPhaseFresh starkRunMO
-  -- the stage-1 commitment
-  refine le_trans (avg_nfP_bind_mix_le (fun k _ _ => k.val != 0) _ _ l₀
-    (ε₁ := T) (ε₂ := εβγ + (T + (εα + (T + εζ)))) ?_ ?_ ?_ ?_) (le_of_eq (by rw [hTdef]; ring))
-  · intro σ σ' hag
-    simp only [saltsOf_stage1_eq fun a b => hag ⟨0, by omega⟩ a b rfl]
-  · intro σ σ' hag
-    funext c1
-    simp only [saltsOf_stage2_eq fun a b => hag ⟨1, by omega⟩ a b rfl,
-      saltsOf_quotient_eq fun a b => hag ⟨2, by omega⟩ a b rfl]
-  · exact avg_nfP_tree_le hT.stage1 ⟨0, by omega⟩ hH hL M l₀ (by omega)
-  intro σ0 p l₁ hp
-  have hl₁ := length_le_of_outcome_withCount
-    (qb_saltedCommitTO .v6ZkSingle saltedEntriesBytes alg.stage1 (saltsOf σ0).stage1
-      hT.stage1.height) hp
-  -- β, γ
-  refine avg_nfP_bind_mix_le (fun _ _ _ => true) _ _ l₁ (ε₁ := εβγ)
-    (ε₂ := T + (εα + (T + εζ))) (fun _ _ _ => rfl) ?_ ?_ ?_
-  · intro σ σ' hag
-    rw [eq_of_agree_all hag]
-  · exact avg_le_of_le fun _ => hβγ σ0 p l₁ hp
-  intro σq q l₂ hq
-  have hl₂ := length_le_of_outcome_withCount (qb_lookupChallengesO .v6ZkSingle _) hq
-  -- the stage-2 commitment
-  refine avg_nfP_bind_mix_le (fun k _ _ => k.val != 1) _ _ l₂ (ε₁ := T)
-    (ε₂ := εα + (T + εζ)) ?_ ?_ ?_ ?_
-  · intro σ σ' hag
-    simp only [saltsOf_stage2_eq fun a b => hag ⟨1, by omega⟩ a b rfl]
-  · intro σ σ' hag
-    funext c2
-    simp only [saltsOf_quotient_eq fun a b => hag ⟨2, by omega⟩ a b rfl]
-  · exact avg_nfP_tree_le (hT.stage2 _ _) ⟨1, by omega⟩ hH hL M l₂ (by
-      have : treeQ h ≤ treeQ h := le_rfl
-      omega)
-  intro σ1 r l₃ hr
-  have hl₃ := length_le_of_outcome_withCount
-    (qb_saltedCommitTO .v6ZkSingle saltedEntriesBytes _ (saltsOf σ1).stage2
-      (hT.stage2 q.1.1 q.1.2.1).height) hr
-  -- α
-  refine avg_nfP_bind_mix_le (fun _ _ _ => true) _ _ l₃ (ε₁ := εα) (ε₂ := T + εζ)
-    (fun _ _ _ => rfl) ?_ ?_ ?_
-  · intro σ σ' hag
-    rw [eq_of_agree_all hag]
-  · exact avg_le_of_le fun _ => hα σ0 p l₁ hp q l₂ hq σ1 r l₃ hr
-  intro σa a l₄ ha
-  have hl₄ := length_le_of_outcome_withCount (qb_sampleExt3O .v6ZkSingle _) ha
-  -- the quotient commitment
-  refine avg_nfP_bind_mix_le (fun k _ _ => k.val != 2) _ _ l₄ (ε₁ := T) (ε₂ := εζ)
-    ?_ (fun _ _ _ => rfl) ?_ ?_
-  · intro σ σ' hag
-    simp only [saltsOf_quotient_eq fun a b => hag ⟨2, by omega⟩ a b rfl]
-  · exact avg_nfP_tree_le (hT.quotient _ _ _) ⟨2, by omega⟩ hH hL M l₄ (by omega)
-  intro σ2 s l₅ hs
-  -- ζ
-  refine avg_le_of_le fun _ => (nfP_bind_pure_le _ _ l₅).trans ?_
-  exact hζ σ0 p l₁ hp q l₂ hq σ1 r l₃ hr a l₄ ha σ2 s l₅ hs
-
-end Stark
 
 end CertiFri.Zk.WholeProof

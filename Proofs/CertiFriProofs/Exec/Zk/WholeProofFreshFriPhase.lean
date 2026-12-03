@@ -2,21 +2,20 @@ import CertiFriProofs.Exec.Zk.WholeProofFreshStarkPhase
 import CertiFriProofs.Exec.Zk.WholeProofFreshPhases
 
 /-!
-# Counted freshness of the FRI part, and of the whole memoized prover
+# Tools for the counted freshness of the FRI part, and the whole memoized prover
 
 * `avg_nfP_saltedCommitTO_gen_le`: the averaged bound of one salted commitment
   (`avg_nfP_saltedCommitTO_le`) for rows of any type whose encoding appends the salt bytes last
   (`saltedEntriesBytes`, `saltedExt3EntriesBytes`, `saltedExt3EntriesBytes_snoc`).
-* `avg_nfP_friRunMO_le`: **the folding rounds**, by induction on the number of rounds: round `i`
-  reads tape `i + 3` of the salt table, the rounds before it the tapes before it
-  (`friRunMO_congr`, `saltsOf_fri_eq`); each round is its commitment, its proof of work and its
-  folding challenge.
-* `friPhaseFresh_of`: **`FriPhaseFresh`** from the rounds and the transcript samples of the FRI
-  part (the tensor schedule, the final proof of work and the query indices), the FRI part reading
-  only the folding tapes and the STARK part only the first three (`avg_expect_mixRnd_le`).
+* Query bounds of the folding phase (`qb_friStepMO`, `qb_friRunMO`, `qb_starkRunMO'`), the
+  folding tapes (`friRunMO_congr`, `saltsOf_fri_eq`: round `i` reads tape `i + 3` of the salt
+  table), and the pieces of the FRI part (`friClaims`, `friRounds`, `friSchedO`).
 * `avg_nfP_hidingSingleProveMOWith_total`: **the whole memoized prover**, averaged over the salts,
   repeats a query with probability at most the STARK and FRI losses (the opening phases make no
   query).
+
+The bounds of the folding rounds and of the FRI part are in `WholeProofFreshGuarded.lean`: a
+transcript sample is fresh only under an invariant of the state it starts from.
 -/
 
 namespace CertiFri.Zk.WholeProof
@@ -296,87 +295,6 @@ variable {nF H L : ℕ}
 def FriTreesOk (alg : HidingAlg) (H L h LS NN : ℕ) : Prop :=
   ∀ ch sched betas i, TreeOkG [alg.friRound ch sched betas i] H L h LS NN
 
-/-- **The folding rounds are fresh**, averaged over the salts: `n` rounds from a log `l`, each
-its commitment (bounded over its tape), its proof of work (`εpow`) and its folding challenge
-(`εβ`), at the common budget `M`. -/
-theorem avg_nfP_friRunMO_le (alg : HidingAlg) (ch : StarkChal) (sched : TensorSchedule Ext)
-    (bits fuel : ℕ) (s : ChallengerState) (l : Log ByteAns) {h LS NN n M : ℕ} {εpow εβ : ℝ}
-    (hH : 0 < H) (hL : 0 < L) (hn : n ≤ nF) (hT : FriTreesOk alg H L h LS NN)
-    (hM : l.length + n * stepQ h fuel ≤ M)
-    (hpow : ∀ i < n, ∀ (σ0 : SaltRnd nF H L) r l₁,
-      Outcome (withCount (friRunMO alg (saltsOf σ0) ch sched bits fuel s i)) l r l₁ →
-      ∀ (σ1 : SaltRnd nF H L) c l₂,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedExt3EntriesBytes
-          [alg.friRound ch sched r.1.1.betas i] ((saltsOf σ1).fri i))) l₁ c l₂ →
-      nfP (powCheckMO .v6ZkSingle bits fuel (r.1.1.state.observe3 (.digest c.1.1))) l₂ ≤ εpow)
-    (hβ : ∀ i < n, ∀ (σ0 : SaltRnd nF H L) r l₁,
-      Outcome (withCount (friRunMO alg (saltsOf σ0) ch sched bits fuel s i)) l r l₁ →
-      ∀ (σ1 : SaltRnd nF H L) c l₂,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedExt3EntriesBytes
-          [alg.friRound ch sched r.1.1.betas i] ((saltsOf σ1).fri i))) l₁ c l₂ →
-      ∀ w l₃, Outcome (withCount (powCheckMO .v6ZkSingle bits fuel
-          (r.1.1.state.observe3 (.digest c.1.1)))) l₂ w l₃ →
-      nfP (sampleExt3O .v6ZkSingle w.1.2.2) l₃ ≤ εβ) :
-    ∀ i ≤ n, avg (fun σ : SaltRnd nF H L =>
-      nfP (friRunMO alg (saltsOf σ) ch sched bits fuel s i) l) ≤
-        i * ((LS : ℝ) * ((M : ℝ) / Fintype.card Wire.Salt) +
-          (NN : ℝ) * ((M : ℝ) / Fintype.card Digest) + εpow + εβ)
-  | 0, _ => by
-    simp only [Nat.cast_zero, zero_mul]
-    refine avg_le_of_le fun σ => le_of_eq ?_
-    exact nfP_pure _ l
-  | i + 1, hi => by
-    have IH := avg_nfP_friRunMO_le alg ch sched bits fuel s l hH hL hn hT hM hpow hβ i (by omega)
-    have hfri : ∀ ch sched betas j,
-        Merkle.maxLogHeight (dimsOf [alg.friRound ch sched betas j]).toList ≤ h :=
-      fun ch sched betas j => (hT ch sched betas j).height
-    simp only [friRunMO]
-    refine le_trans (avg_nfP_bind_mix_le (tapeP (nF := nF) (H := H) (L := L) i) _ _ l
-      (ε₁ := i * ((LS : ℝ) * ((M : ℝ) / Fintype.card Wire.Salt) +
-          (NN : ℝ) * ((M : ℝ) / Fintype.card Digest) + εpow + εβ))
-      (ε₂ := (LS : ℝ) * ((M : ℝ) / Fintype.card Wire.Salt) +
-          (NN : ℝ) * ((M : ℝ) / Fintype.card Digest) + εpow + εβ) ?_ ?_ IH ?_)
-      (le_of_eq (by push_cast; ring))
-    · intro σ σ' hag
-      refine friRunMO_congr alg ch sched bits fuel s i fun j hj => saltsOf_fri_eq fun hjn a b =>
-        hag ⟨j + 3, by omega⟩ a b ?_
-      simp only [tapeP, beq_eq_false_iff_ne, ne_eq]
-      omega
-    · intro σ σ' hag
-      funext rl
-      simp only [friStepMO, saltsOf_fri_eq (i := i) fun hin a b =>
-        hag ⟨i + 3, by omega⟩ a b (by simp [tapeP])]
-    intro σ0 p l₁ hp
-    have hl₁ := length_le_of_outcome_withCount
-      (qb_friRunMO hfri (saltsOf σ0) ch sched bits fuel s i) hp
-    refine le_trans (avg_mono fun σ => nfP_bind_pure_le _ _ l₁) ?_
-    have hin : i < nF := by omega
-    -- the commitment of round `i`
-    refine avg_nfP_bind_mix_le (fun k _ _ => k.val != i + 3) _ _ l₁
-      (ε₁ := (LS : ℝ) * ((M : ℝ) / Fintype.card Wire.Salt) +
-        (NN : ℝ) * ((M : ℝ) / Fintype.card Digest)) (ε₂ := εpow + εβ) ?_ (fun _ _ _ => rfl) ?_ ?_
-      |>.trans (le_of_eq (by ring))
-    · intro σ σ' hag
-      simp only [saltsOf_fri_eq (i := i) fun hin a b => hag ⟨i + 3, by omega⟩ a b (by simp)]
-    · simp only [saltsOf_fri_of_lt _ hin]
-      refine avg_nfP_tree_gen_le .v6ZkSingle saltedExt3EntriesBytes saltedExt3EntriesBytes_snoc
-        (hT _ _ _ _) ⟨i + 3, by omega⟩ hH hL M l₁ ?_
-      have h1 : i * stepQ h fuel + stepQ h fuel ≤ n * stepQ h fuel := by
-        rw [← Nat.succ_mul]
-        exact Nat.mul_le_mul hi le_rfl
-      have h2 : treeQ h ≤ stepQ h fuel := by
-        unfold stepQ
-        omega
-      omega
-    intro σ1 c l₂ hc
-    -- the proof of work
-    refine avg_nfP_bind_mix_le (fun _ _ _ => true) _ _ l₂ (ε₁ := εpow) (ε₂ := εβ)
-      (fun _ _ _ => rfl) (fun _ _ _ => rfl) ?_ ?_
-    · exact avg_le_of_le fun _ => hpow i (by omega) σ0 p l₁ hp σ1 c l₂ hc
-    intro σw w l₃ hw
-    exact avg_le_of_le fun _ => (nfP_bind_pure_le _ _ l₃).trans
-      (hβ i (by omega) σ0 p l₁ hp σ1 c l₂ hc w l₃ hw)
-
 end Rounds
 
 /-! ## The FRI part -/
@@ -400,25 +318,6 @@ def friSchedO (pk : ProvingKey) (alg : HidingAlg) (st : StarkRun) :
   scheduleO .v6ZkSingle (obs3 st.state ((claimValues (friClaims pk alg st)).toList.map .ext))
     (maxWidth (claimShape (friClaims pk alg st)))
     (maxOpeningsPerHeight pk.pub.sys.fri.logBlowup (claimShape (friClaims pk alg st)))
-
-/-- The proof-of-work and folding-challenge samples of the folding rounds are fresh at `εpow`,
-`εβ` after every run reaching them from the log `l`. -/
-def RoundsFresh (alg : HidingAlg) (ch : StarkChal) (sched : TensorSchedule Ext) (bits fuel : ℕ)
-    (s : ChallengerState) (l : Log ByteAns) (n : ℕ) (εpow εβ : ℝ) : Prop :=
-  (∀ i < n, ∀ (σ0 : SaltRnd nF H L) r l₁,
-      Outcome (withCount (friRunMO alg (saltsOf σ0) ch sched bits fuel s i)) l r l₁ →
-      ∀ (σ1 : SaltRnd nF H L) c l₂,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedExt3EntriesBytes
-          [alg.friRound ch sched r.1.1.betas i] ((saltsOf σ1).fri i))) l₁ c l₂ →
-      nfP (powCheckMO .v6ZkSingle bits fuel (r.1.1.state.observe3 (.digest c.1.1))) l₂ ≤ εpow) ∧
-    (∀ i < n, ∀ (σ0 : SaltRnd nF H L) r l₁,
-      Outcome (withCount (friRunMO alg (saltsOf σ0) ch sched bits fuel s i)) l r l₁ →
-      ∀ (σ1 : SaltRnd nF H L) c l₂,
-        Outcome (withCount (saltedCommitTO .v6ZkSingle saltedExt3EntriesBytes
-          [alg.friRound ch sched r.1.1.betas i] ((saltsOf σ1).fri i))) l₁ c l₂ →
-      ∀ w l₃, Outcome (withCount (powCheckMO .v6ZkSingle bits fuel
-          (r.1.1.state.observe3 (.digest c.1.1)))) l₂ w l₃ →
-      nfP (sampleExt3O .v6ZkSingle w.1.2.2) l₃ ≤ εβ)
 
 theorem starkRunMO_congr (pk : ProvingKey) (alg : HidingAlg) {s₁ s₂ : HidingSalts}
     (claims : Claims) (h1 : s₁.stage1 = s₂.stage1) (h2 : s₁.stage2 = s₂.stage2)
@@ -447,119 +346,6 @@ theorem qb_starkRunMO' {pk : ProvingKey} {alg : HidingAlg} {H L h LS NN : ℕ}
   refine qb_bind_le (qb_saltedCommitTO .v6ZkSingle saltedEntriesBytes _ _
     (hT.quotient _ _ _).height) (m := extQ) (fun c3 => ?_) (by omega)
   exact qb_bind_le (qb_sampleExt3O .v6ZkSingle _) (fun _ => queryBound_pure _ 0) (by omega)
-
-/-- **`FriPhaseFresh` from the folding rounds and the transcript samples of the FRI part.** -/
-theorem friPhaseFresh_of (pk : ProvingKey) (alg : HidingAlg) (claims : Claims) (fuel : ℕ)
-    (l₀ : Log ByteAns) {h LS NN hF LSF NNF nR TS : ℕ} {εS εpow εβ εP εI : ℝ}
-    (hH : 0 < H) (hL : 0 < L) (hT : StarkTreesOk alg H L h LS NN)
-    (hTF : FriTreesOk alg H L hF LSF NNF) (hnR : nR ≤ nF)
-    (hshape : ∀ st : StarkRun, friRounds pk alg st ≤ nR ∧
-      tensorNumChallenges (maxWidth (claimShape (friClaims pk alg st))) +
-        tensorNumChallenges (maxOpeningsPerHeight pk.pub.sys.fri.logBlowup
-          (claimShape (friClaims pk alg st))) ≤ TS)
-    (hεpow : 0 ≤ εpow) (hεβ : 0 ≤ εβ)
-    (hsched : ∀ (σ0 : SaltRnd nF H L) a l₁,
-      Outcome (withCount (starkRunMO pk alg (saltsOf σ0) claims)) l₀ a l₁ →
-      nfP (friSchedO pk alg a.1.1) l₁ ≤ εS)
-    (hrounds : ∀ (σ0 : SaltRnd nF H L) a l₁,
-      Outcome (withCount (starkRunMO pk alg (saltsOf σ0) claims)) l₀ a l₁ →
-      ∀ sch l₂, Outcome (withCount (friSchedO pk alg a.1.1)) l₁ sch l₂ →
-      RoundsFresh (nF := nF) (H := H) (L := L) alg a.1.1.ch sch.1.1
-        pk.pub.sys.fri.commitPowBits fuel sch.1.2 l₂ (friRounds pk alg a.1.1) εpow εβ)
-    (hpowF : ∀ (σ0 : SaltRnd nF H L) a l₁,
-      Outcome (withCount (starkRunMO pk alg (saltsOf σ0) claims)) l₀ a l₁ →
-      ∀ sch l₂, Outcome (withCount (friSchedO pk alg a.1.1)) l₁ sch l₂ →
-      ∀ (σr : SaltRnd nF H L) rr l₃,
-        Outcome (withCount (friRunMO alg (saltsOf σr) a.1.1.ch sch.1.1
-          pk.pub.sys.fri.commitPowBits fuel sch.1.2 (friRounds pk alg a.1.1))) l₂ rr l₃ →
-      nfP (powCheckMO .v6ZkSingle pk.pub.sys.fri.queryPowBits fuel
-        (obs3 rr.1.1.state (finalMessageMulti
-          (scheduleOfShape pk.pub.sys.fri (claimShape (friClaims pk alg a.1.1)))
-          (alg.finalPoly a.1.1.ch sch.1.1 rr.1.1.betas)))) l₃ ≤ εP)
-    (hidx : ∀ (σ0 : SaltRnd nF H L) a l₁,
-      Outcome (withCount (starkRunMO pk alg (saltsOf σ0) claims)) l₀ a l₁ →
-      ∀ sch l₂, Outcome (withCount (friSchedO pk alg a.1.1)) l₁ sch l₂ →
-      ∀ (σr : SaltRnd nF H L) rr l₃,
-        Outcome (withCount (friRunMO alg (saltsOf σr) a.1.1.ch sch.1.1
-          pk.pub.sys.fri.commitPowBits fuel sch.1.2 (friRounds pk alg a.1.1))) l₂ rr l₃ →
-      ∀ pq l₄, Outcome (withCount (powCheckMO .v6ZkSingle pk.pub.sys.fri.queryPowBits fuel
-        (obs3 rr.1.1.state (finalMessageMulti
-          (scheduleOfShape pk.pub.sys.fri (claimShape (friClaims pk alg a.1.1)))
-          (alg.finalPoly a.1.1.ch sch.1.1 rr.1.1.betas))))) l₃ pq l₄ →
-      nfP (sampleIndicesO .v6ZkSingle
-        (logMaxHeight pk.pub.sys.fri.logBlowup (claimShape (friClaims pk alg a.1.1)))
-        pk.pub.sys.fri.numQueries pq.1.2.2) l₄ ≤ εI) :
-    FriPhaseFresh (nF := nF) (H := H) (L := L) pk alg claims fuel l₀
-      (εS + nR * ((LSF : ℝ) * (((l₀.length + (3 * treeQ h + 4 * extQ) + TS * extQ +
-          nR * stepQ hF fuel : ℕ) : ℝ) / Fintype.card Wire.Salt) +
-        (NNF : ℝ) * (((l₀.length + (3 * treeQ h + 4 * extQ) + TS * extQ +
-          nR * stepQ hF fuel : ℕ) : ℝ) / Fintype.card Digest) + εpow + εβ) + (εP + εI)) := by
-  set M : ℕ := l₀.length + (3 * treeQ h + 4 * extQ) + TS * extQ + nR * stepQ hF fuel with hM
-  set X : ℝ := (LSF : ℝ) * ((M : ℝ) / Fintype.card Wire.Salt) +
-    (NNF : ℝ) * ((M : ℝ) / Fintype.card Digest) + εpow + εβ with hX
-  have hX0 : 0 ≤ X := by
-    have hS : (0 : ℝ) ≤ (M : ℝ) / Fintype.card Wire.Salt :=
-      div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-    have hD : (0 : ℝ) ≤ (M : ℝ) / Fintype.card Digest :=
-      div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-    have := mul_nonneg (Nat.cast_nonneg (α := ℝ) LSF) hS
-    have := mul_nonneg (Nat.cast_nonneg (α := ℝ) NNF) hD
-    rw [hX]
-    linarith
-  have hfri : ∀ ch sched betas j,
-      Merkle.maxLogHeight (dimsOf [alg.friRound ch sched betas j]).toList ≤ hF :=
-    fun ch sched betas j => (hTF ch sched betas j).height
-  unfold FriPhaseFresh
-  refine avg_expect_mixRnd_le (fun k _ _ => decide (3 ≤ k.val))
-    (fun σ => withCount (starkRunMO pk alg (saltsOf σ) claims))
-    (fun σ p l₁ => nfP (phaseFri pk alg (saltsOf σ) fuel p.1) l₁) l₀ ?_ ?_ ?_
-  · intro σ σ' hag
-    show withCount (starkRunMO pk alg (saltsOf σ) claims) =
-      withCount (starkRunMO pk alg (saltsOf σ') claims)
-    rw [starkRunMO_congr pk alg claims
-      (saltsOf_stage1_eq fun a b => hag ⟨0, by omega⟩ a b rfl)
-      (saltsOf_stage2_eq fun a b => hag ⟨1, by omega⟩ a b rfl)
-      (saltsOf_quotient_eq fun a b => hag ⟨2, by omega⟩ a b rfl)]
-  · intro σ σ' hag
-    funext p l₁
-    have key : ∀ ch sched bits s n, friRunMO alg (saltsOf σ) ch sched bits fuel s n =
-        friRunMO alg (saltsOf σ') ch sched bits fuel s n :=
-      fun ch sched bits s n => friRunMO_congr alg ch sched bits fuel s n fun j _ =>
-        saltsOf_fri_eq fun hj a b => hag ⟨j + 3, by omega⟩ a b (by simp)
-    simp only [phaseFri, friOutMO, key]
-  intro σ0 a l₁ ha
-  have hl₁ := length_le_of_outcome_withCount (qb_starkRunMO' hT (saltsOf σ0) claims) ha
-  obtain ⟨hn, hts⟩ := hshape a.1.1
-  simp only [phaseFri, friOutMO]
-  -- the tensor schedule
-  refine le_trans (avg_nfP_bind_mix_le (fun _ _ _ => true) _ _ l₁ (ε₁ := εS)
-    (ε₂ := nR * X + (εP + εI)) (fun _ _ _ => rfl) (fun σ σ' hag => by rw [eq_of_agree_all hag])
-    (avg_le_of_le fun _ => hsched σ0 a l₁ ha) ?_) (le_of_eq (by ring))
-  intro σs sch l₂ hsch
-  have hl₂ := length_le_of_outcome_withCount (qb_scheduleO .v6ZkSingle _ _ _) hsch
-  obtain ⟨hpow, hβ⟩ := hrounds σ0 a l₁ ha sch l₂ hsch
-  -- the folding rounds
-  refine avg_nfP_bind_mix_le (fun _ _ _ => false) _ _ l₂ (ε₁ := nR * X) (ε₂ := εP + εI)
-    (fun σ σ' hag => by rw [eq_of_agree_none hag]) (fun _ _ _ => rfl) ?_ ?_
-  · refine (avg_nfP_friRunMO_le alg a.1.1.ch sch.1.1 pk.pub.sys.fri.commitPowBits fuel sch.1.2
-      l₂ (M := M) hH hL (hn.trans hnR) hTF ?_ hpow hβ _ le_rfl).trans ?_
-    · have e1 : friRounds pk alg a.1.1 * stepQ hF fuel ≤ nR * stepQ hF fuel :=
-        Nat.mul_le_mul hn le_rfl
-      have e2 : (tensorNumChallenges (maxWidth (claimShape (friClaims pk alg a.1.1))) +
-          tensorNumChallenges (maxOpeningsPerHeight pk.pub.sys.fri.logBlowup
-            (claimShape (friClaims pk alg a.1.1)))) * extQ ≤ TS * extQ :=
-        Nat.mul_le_mul hts le_rfl
-      simp only [friRounds, friClaims] at e1 e2 ⊢
-      omega
-    · exact mul_le_mul_of_nonneg_right (by exact_mod_cast hn) hX0
-  intro σr rr l₃ hrr
-  -- the final proof of work and the query indices
-  refine avg_nfP_bind_mix_le (fun _ _ _ => true) _ _ l₃ (ε₁ := εP) (ε₂ := εI)
-    (fun _ _ _ => rfl) (fun _ _ _ => rfl)
-    (avg_le_of_le fun _ => hpowF σ0 a l₁ ha sch l₂ hsch σr rr l₃ hrr) ?_
-  intro σp pq l₄ hpq
-  exact avg_le_of_le fun _ => (nfP_bind_pure_le _ _ l₄).trans
-    (hidx σ0 a l₁ ha sch l₂ hsch σr rr l₃ hrr pq l₄ hpq)
 
 end Phase
 

@@ -379,7 +379,28 @@ made here.
 
 ## The named Props of the whole-proof theorem
 
-The headline `nizk_hidingSingle` takes the hypotheses below. The aim is a
+**The first whole-proof statement is superseded and is not a headline.**
+`nizk_hidingSingle` and `nizk_hidingSingle_preset` (`Exec/Zk/WholeProofZk.lean`)
+remain in the tree, but several of their hypotheses are false for the model:
+
+- `hP` and `hS` fail whenever the key has fixed traces
+  (`not_proverUnpredictable_preset`, `not_simUnpredictable_preset`);
+- `hcomp`, through `RealFresh`, `DummyFresh` and `LayoutFresh`, fails because
+  the unmemoized prover repeats queries (`not_progFresh_hidingSingleProofO`);
+- `hbad` fails for layers below the opening count
+  (`not_wholeBadBound_of_small`, `not_wholeBadBound_of_count`), and at the
+  Balanced and Fast presets for more than 16 distinct heights (the old mask
+  condition).
+
+The replacement is stated in `Exec/Zk/WholeProofZkMemo.lean`, with:
+
+- the memoized prover started from the key-generation log, with fixed digests
+  read from keygen's table;
+- the per-mask simulator;
+- the keyed unpredictability game.
+
+The table below records the named Props of the first statement and their
+status. The aim is a
 headline with none of them as hypotheses: each is a property of the honest
 prover model or of the simulator, to be proved. The only modelling assumption
 is the random oracle itself: the keyed byte hash is modelled as a random oracle.

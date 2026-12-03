@@ -10,7 +10,7 @@ then the level polynomial of the columns of all four batches (`sum_eq_eval_lvlPo
 columns of batch `3` being the fixed polynomials `fp j` of the key (`colPolys3`).
 
 The key-level facts (`KeyOk3`): the key has a fixed commitment, `n` active circuits with the
-generators of their layers (as in `KeyOk`), its opened fixed traces hold the values of the
+generators of their layers (as in `KeyOkR`), its opened fixed traces hold the values of the
 fixed polynomials at opening points `ζ` or `g ζ`, `g ≠ 0` (`fixClaims`), and its fixed tree is
 the extension of the fixed polynomials on the layout of batch `3` at every row of each matrix
 (`fixLay`). The first three batches of the claims are those of the key without its fixed
@@ -92,7 +92,7 @@ structure KeyOk3 (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R) (pk : Pr
 
 theorem KeyOk3.noPre {C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R} {pk : ProvingKey}
     {pre : StarkChal → Array (Array (Array Ext))} {fp : ℕ → List GoldilocksField[X]}
-    (hk : KeyOk3 C₀ pk pre fp) : KeyOk C₀ (noPreKey pk) :=
+    (hk : KeyOk3 C₀ pk pre fp) : KeyOkR C₀ (noPreKey pk) :=
   ⟨rfl, hk.act, hk.gen, hk.gne⟩
 
 section Honest

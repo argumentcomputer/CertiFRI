@@ -20,7 +20,7 @@ at `g ζ`, `g` the generator of the trace domain of the circuit (`honestOpened`)
 `rollAt r` of the model (`LevelMatch`): the layout's weights and columns are those of the
 verifier's level.
 
-The key-level facts (`KeyOk`): the key has no fixed traces (the model has no fixed columns),
+The key-level facts (`KeyOkR`): the key has no fixed traces (the model has no fixed columns),
 its `n` active circuits are those of the model, the generator of the trace domain of each
 circuit is the generator `C₀.g` of its layer, and no layer generator vanishes. The run-level fact:
 `ζ` is not in the base field, so no opening point is a query point.
@@ -374,7 +374,7 @@ theorem pointHonest_claims (pk : ProvingKey) (pre : StarkChal → Array (Array (
 /-- The key-level facts the honest claims need: no fixed traces, `n` active circuits, the
 generator of the trace domain of each active circuit is that of its layer, and no layer
 generator vanishes. -/
-structure KeyOk (pk : ProvingKey) : Prop where
+structure KeyOkR (pk : ProvingKey) : Prop where
   pre : pk.pub.sys.preprocessedCommit = none
   act : (activeIndices pk.pub.active).length = n
   gen : ∀ cc : Fin n, Goldilocks.toZMod (TwoAdicOps.twoAdicGenerator (F := Goldilocks)
@@ -395,7 +395,7 @@ theorem toModel_getD_evalsAt (z : Fp3Model) (fs : List GoldilocksField[X]) {col 
 variable {C₀}
 
 /-- **The honest claims have uniform widths.** -/
-theorem widthsUniform_hcls {pk : ProvingKey} (hk : KeyOk C₀ pk)
+theorem widthsUniform_hcls {pk : ProvingKey} (hk : KeyOkR C₀ pk)
     (pre : StarkChal → Array (Array (Array Ext))) (c : RunChal) :
     widthsUniform (hcls C₀ numAt cl cls wt r pk pre c) = true := by
   rw [widthsUniform, Array.all_eq_true_iff_forall_mem]
@@ -420,7 +420,7 @@ theorem widthsUniform_hcls {pk : ProvingKey} (hk : KeyOk C₀ pk)
 
 /-- **The claimed values of the honest claims** are the values of the column polynomials at
 the opening points, which are `ζ` or `g ζ`. -/
-theorem claim_hcls {pk : ProvingKey} (hk : KeyOk C₀ pk)
+theorem claim_hcls {pk : ProvingKey} (hk : KeyOkR C₀ pk)
     (pre : StarkChal → Array (Array (Array Ext))) (c : RunChal) {o : OpeningRef}
     (ho : o ∈ openingRefs pk.pub.sys.fri.logBlowup
       (claimShape (hcls C₀ numAt cl cls wt r pk pre c))) {col : ℕ} (hcol : col < o.width) :
@@ -465,14 +465,14 @@ theorem exists_numPoints_of_mem_openingRefs {lb : ℕ} {shape : ClaimShape} {o :
   obtain ⟨rfl, rfl, h1, h2⟩ := he
   exact ⟨mats, m, hb, hm, h1, h2, hn⟩
 
-theorem size_hcls {pk : ProvingKey} (hk : KeyOk C₀ pk)
+theorem size_hcls {pk : ProvingKey} (hk : KeyOkR C₀ pk)
     (pre : StarkChal → Array (Array (Array Ext))) (c : RunChal) :
     (hcls C₀ numAt cl cls wt r pk pre c).size = 3 := by
   simp [hcls, claimsOfRun, openingClaimsZk, hk.pre]
 
 /-- **The opening groups of the honest claims**: an input batch `b < 3`, a matrix `j` of the
 batch, at the log height of the layout, with as many columns as honest column polynomials. -/
-theorem shape_hcls {pk : ProvingKey} (hk : KeyOk C₀ pk)
+theorem shape_hcls {pk : ProvingKey} (hk : KeyOkR C₀ pk)
     (pre : StarkChal → Array (Array (Array Ext))) (c : RunChal) {o : OpeningRef}
     (ho : o ∈ openingRefs pk.pub.sys.fri.logBlowup
       (claimShape (hcls C₀ numAt cl cls wt r pk pre c))) :
@@ -517,7 +517,7 @@ theorem getD_rowsAt_layBatch (pub : SinglePublic) (b : ℕ) (wd : ℕ → ℕ)
 
 /-- **The opened rows of the honest content**: matrix `j` of input batch `b` at query `t` holds
 the values of the honest column polynomials at the query point of its level. -/
-theorem openedRow_honest {pk : ProvingKey} (hk : KeyOk C₀ pk) (W : AlgWidths)
+theorem openedRow_honest {pk : ProvingKey} (hk : KeyOkR C₀ pk) (W : AlgWidths)
     (pre : StarkChal → Array (Array (Array Ext)))
     (fri : StarkChal → TensorSchedule Ext → Array Ext → ℕ → ℕ → Array Ext)
     (fin : StarkChal → TensorSchedule Ext → Array Ext → Array Ext) (c : RunChal) {t : ℕ}
@@ -596,10 +596,10 @@ def LevelMatch : Prop :=
         (topOf pk.pub C₀ numAt L wt r
           (toCRec (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR) pk (claimsOf wt) c)).1 j
 
-/-- **`RollInsAgree` for the shifted honest engine**: from the key-level facts (`KeyOk`), a
+/-- **`RollInsAgree` for the shifted honest engine**: from the key-level facts (`KeyOkR`), a
 schedule within the first domain, `ζ` off the base field, and the match of the layout with the
 verifier's levels. -/
-theorem rollInsAgree_honest2 (hk : KeyOk C₀ pk)
+theorem rollInsAgree_honest2 (hk : KeyOkR C₀ pk)
     (hsum : (pubSchedule pk.pub).sum ≤ pubLogMaxHeight pk.pub)
     (hζ : GoldilocksExt3.toModel c.stark.zeta ∉ (algebraMap GoldilocksField Fp3Model).range)
     (hm : LevelMatch (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR) pk C₀ numAt cl pre L
@@ -656,7 +656,7 @@ theorem rollInsAgree_honest2 (hk : KeyOk C₀ pk)
 /-- **The shifted honest engine is faithful to the verifier** at the run challenges `c`, from the
 key-level facts, the shape of the schedule, `ζ` off the base field, the match of the layout with
 the verifier's levels and the degree of the last layer. -/
-theorem friFaithful_honest2_of (hk : KeyOk C₀ pk) (hn : pubLogMaxHeight pk.pub ≤ 32)
+theorem friFaithful_honest2_of (hk : KeyOkR C₀ pk) (hn : pubLogMaxHeight pk.pub ≤ 32)
     (hsum : (pubSchedule pk.pub).sum ≤ pubLogMaxHeight pk.pub)
     (hpos : ∀ a ∈ pubSchedule pk.pub, 0 < a) (hnR : (pubSchedule pk.pub).length ≤ nR)
     (hζ : GoldilocksExt3.toModel c.stark.zeta ∉ (algebraMap GoldilocksField Fp3Model).range)

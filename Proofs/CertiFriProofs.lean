@@ -230,6 +230,7 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfConcrete3
 import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful3
 import CertiFriProofs.Exec.Zk.HidingAlgOfRollIns3
 import CertiFriProofs.Exec.Zk.HidingAlgOfFixSplit
+import CertiFriProofs.Exec.Zk.HidingAlgOfKeyOk3
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTight
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTightPer
 import CertiFriProofs.Exec.Zk.HidingAlgOfAccs

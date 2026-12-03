@@ -197,6 +197,7 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfMemo
 import CertiFriProofs.Exec.Zk.HidingKeyShape
 import CertiFriProofs.Exec.Zk.HidingAlgOfNum
 import CertiFriProofs.Exec.Zk.HidingAlgOfEval
+import CertiFriProofs.Exec.Zk.HidingAlgOfRecord
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
 import CertiFriProofs.Exec.Zk.WholeProofFreshTotal
@@ -217,6 +218,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoSkelProver
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoResidAgree
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecord
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecordAgree
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoSaltFree
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

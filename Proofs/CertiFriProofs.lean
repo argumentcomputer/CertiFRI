@@ -193,6 +193,8 @@ import CertiFriProofs.Exec.Zk.WholeProofFreshFriPhase
 import CertiFriProofs.Exec.Zk.HidingAlgOfShape
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
+import CertiFriProofs.Exec.Zk.WholeProofFreshTotal
+import CertiFriProofs.Exec.Zk.WholeProofFreshTotalAssembly
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

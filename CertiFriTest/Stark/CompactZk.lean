@@ -117,6 +117,55 @@ def decoderRejects (f : ZkCompactFixture) : Bool :=
 #guard !({ zkProfile balanced with fri := fastFri }).verifyCompactZkBytes balanced.system
   balanced.claims balanced.compact
 
+/-! ## A nonzero commit grinding witness
+
+The presets do not grind in the commit phase, so the challenger neither absorbs nor checks a
+commit witness and the STARK verifier accepts a proof whatever witness it carries there.
+`commit_pow.bin` and `commit_pow_compact.bin` are the fixture's proof with its first commit witness
+set to `1`, in bincode and in the compact format, written by
+`multi-stark/tests/v6_zk_single_fixtures.rs` (`nonzero_commit_pow_witness_is_rejected`), whose
+verifier rejects both. Lean writes the same bytes for the same change; the profile's size and
+statement checks and the STARK verifier accept the changed proof, its grinding witnesses are not
+canonical (`Profile.powWitnessCanonicalZk`), and the bincode and compact verifiers reject it. -/
+
+/-- The proof with its first commit grinding witness set to `1`. -/
+def withCommitPow (p : ZkShardProof) : ZkShardProof :=
+  { p with openingProof := { p.openingProof with
+      commitPowWitnesses := p.openingProof.commitPowWitnesses.modify 0 fun _ => 1 } }
+
+/-- The bytes multi-stark writes for the change at each preset: bincode, then compact. -/
+def commitPowBytes : List (ZkCompactFixture × ByteArray × ByteArray) :=
+  [(balanced, include_bytes "../vectors/stark/v6-zk-compact/balanced/commit_pow.bin",
+     include_bytes "../vectors/stark/v6-zk-compact/balanced/commit_pow_compact.bin"),
+   (ultra, include_bytes "../vectors/stark/v6-zk-compact/ultra/commit_pow.bin",
+     include_bytes "../vectors/stark/v6-zk-compact/ultra/commit_pow_compact.bin"),
+   (fast, include_bytes "../vectors/stark/v6-zk-compact/fast/commit_pow.bin",
+     include_bytes "../vectors/stark/v6-zk-compact/fast/commit_pow_compact.bin")]
+
+/-- The checks on the changed proof of a fixture, given multi-stark's bincode and compact bytes
+of it. -/
+def commitPowChecks (f : ZkCompactFixture) (bin cbin : ByteArray) : List (String × Bool) :=
+  let P := zkProfile f
+  let key := zkKey f
+  let sys := zkSys f
+  match decoded? f, decodeClaims f.claims with
+  | some p, some cs =>
+    let q := withCommitPow p
+    [("no commit grinding", P.fri.commitPowBits == 0),
+     ("a nonzero commit witness", q.openingProof.commitPowWitnesses.any (· != 0)),
+     ("bincode bytes", (encodeZkSingle q).data == bin.data),
+     ("compact bytes", (encodeCompactV6Zk q).data == cbin.data),
+     ("size bounds", Admissible.preambleCoveredOk P.bounds (zkSinglePreamble q cs)),
+     ("STARK verifier",
+       P.verifySingleZkOf keyedBlake3 key.hidingParams (v6ZkSingleInit key) sys cs q),
+     ("statement", P.statementAdmitted sys cs #[]),
+     ("not canonical", !P.powWitnessCanonicalZk q),
+     ("bincode rejected", !P.verifyBytesZkSingle f.system f.claims bin),
+     ("compact rejected", !P.verifyCompactZkBytes f.system f.claims cbin)]
+  | _, _ => [("decodes", false)]
+
+#guard commitPowBytes.all fun (f, bin, cbin) => (commitPowChecks f bin cbin).all (·.2)
+
 /-! ## The hypotheses of the theorems
 
 The checks of the hiding theorems (`ZkHypotheses.systemChecks`, written for

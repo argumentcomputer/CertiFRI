@@ -45,8 +45,8 @@ unindexed leaf hashing `RO(row || salt)` used in `multi-stark/v6-zk` (`zk.rs`).
      **`(N_RO * L_unopened + L_unopened * (L - 1)) / |Salt|`**.
 
 4. **Concrete Salt-Size Instantiations (`ConcreteSalts`):**
-   * **16-byte (`s = 128`-bit) classical salt** (`Fin (2 ^ 128)`, matching `v6-zk`
-     default `ZK_LEAF_SALT_BYTES = 16`): advantage `≤ N_RO * L_unopened / 2 ^ 128`.
+   * **16-byte (`s = 128`-bit) classical salt** (`Fin (2 ^ 128)`; the shipped `v6-zk`
+     salt of `DomainSep.saltLen` bytes is instantiated in `Exec/Zk/V6ZkHvzk.lean`): advantage `≤ N_RO * L_unopened / 2 ^ 128`.
    * **32-byte (`s = 256`-bit) post-quantum-margin salt** (`Fin (2 ^ 256)`):
      advantage `≤ N_RO * L_unopened / 2 ^ 256`.
    * Explicit classical and Grover cardinality-ratio tradeoff lemmas between
@@ -1514,8 +1514,8 @@ end UnindexedSaltedMerkle
 
 section ConcreteSalts
 
-/-- **16-Byte (`s = 128`-bit) Classical Salt Instantiation** (matching `multi-stark/v6-zk`'s
-shipped default `ZK_LEAF_SALT_BYTES = 16`):
+/-- **16-Byte (`s = 128`-bit) Classical Salt Instantiation** (a salt space of `2 ^ 128` values; the shipped
+`v6-zk` salt is instantiated in `Exec/Zk/V6ZkHvzk.lean`):
 unopened leaf distinguishing advantage in the classical ROM is at most
 `N_RO * L_unopened / 2 ^ 128`. -/
 theorem salted_leaf_rom_128bit {L N_RO : ℕ} {Row Digest : Type}

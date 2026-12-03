@@ -8,7 +8,7 @@ import CertiFriProofs.P3.ByteLinkPinnedSq
 oracle `G` (`Profile.verifyBytesZkOf`), for hiding profiles that fold with variable arity
 (`P.multiArity = true`, among them `Profile.ultraCompact400KBZk`), reduced to the ideal model of
 the hiding verifier (`Exec/Stark/HidingSponge.lean`) with the salt embedding
-`TranscriptSimZk.saltEmbed : Salt16 → Fp3Model` (injective).
+`TranscriptSimZk.saltEmbed : Salt → Vector Fp3Model saltLen` (injective).
 
 ## The reduction
 
@@ -22,7 +22,7 @@ the hiding verifier (`Exec/Stark/HidingSponge.lean`) with the salt embedding
     (`TranscriptSimZk.couplingFacts_of_reachZ`) and the walk of the hiding verifier
     (`UnpinnedWalkZk.zk_walk`) move acceptance from the log-strict to the ideal challenger;
   - a salted leaf `leafInput (rowBytes row ++ salt)` is answered by the ideal query
-    `.rows (row ++ [saltEmbed salt])` (`TranscriptSimZk.merkleQZ`); the byte-level salted schemes
+    `.rows (row ++ (saltEmbed salt).toArray)` (`TranscriptSimZk.merkleQZ`); the byte-level salted schemes
     of the merged oracle are the ideal salted schemes
     (`TranscriptSimZk.zkInputMmcsOf_mergedOracleZ`, `zkFriMmcsOf_mergedOracleZ`), since the salted
     scheme reads its hasher only on salted leaves (`HidingMmcsCongr.hidingMmcs_prunedMmcs_congr`).
@@ -68,8 +68,8 @@ theorem verifyBatchTensorMultiArityZk_congr {σ : Type} (hp : HidingParams)
 with any salted pruned schemes equal to them, on every decoded hiding batch. -/
 theorem verifyBatchTensorMultiArityZk_zkMmcsOf {σ : Type} (hp : HidingParams)
     {G : DomainSep.KeyedInput → Digest}
-    {H₁ : MerkleHasher (Goldilocks ⊕ DomainSep.Salt16) Digest}
-    {H₂ : MerkleHasher (GoldilocksExt3 ⊕ DomainSep.Salt16) Digest}
+    {H₁ : MerkleHasher (Goldilocks ⊕ DomainSep.Salt) Digest}
+    {H₂ : MerkleHasher (GoldilocksExt3 ⊕ DomainSep.Salt) Digest}
     (e₁ : zkInputMmcsOf .v6ZkBatch G = hidingMmcs (prunedMmcs H₁))
     (e₂ : zkFriMmcsOf .v6ZkBatch G = hidingMmcs (prunedMmcs H₂))
     (C : Challenger σ Goldilocks GoldilocksExt3 Digest) (init : σ)

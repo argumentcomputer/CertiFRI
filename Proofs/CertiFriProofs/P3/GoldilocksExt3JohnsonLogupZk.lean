@@ -135,7 +135,7 @@ most `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 |D|)`, `N = Q + B.shards · shardQue
 given the unpruning of accepted hiding checks against every oracle (`UnpruneZk`). -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
-    (prm : HidingParams) (ι : S → Fp3Model) (B : Bounds)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw) (B : Bounds)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -158,7 +158,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZ
             batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f (attempt out.1) =
               true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (37 / 128) l f
+            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (37 / 128) sw l f
               (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤

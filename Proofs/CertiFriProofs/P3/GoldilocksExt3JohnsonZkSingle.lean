@@ -38,7 +38,7 @@ ball satisfying their constraints with probability at most
 `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 |D|)`, `N = Q + shardQueriesPrunedSponge sys B 32`. -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_closed (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31) {N : ℕ}
     (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (10 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
@@ -55,7 +55,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCompact400KBZk_clos
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (37 / 128) l f
+            SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (37 / 128) sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -79,7 +79,7 @@ constraints of the hiding check with balanced lookup messages with probability a
 `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 |D|)`, `N = Q + shardQueriesPrunedSponge sys B 32`. -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -99,7 +99,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_clo
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (37 / 128) l f
+            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (37 / 128) sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤

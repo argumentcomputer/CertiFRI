@@ -280,7 +280,7 @@ bounds in the field (`htwo`), and `1 < θ · 2 ^ lb`. -/
 theorem oneShardStatementHoldsFieldLiftBaseZk_of_not_violates {F EF D K S : Type} [FieldOps F]
     [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K] [Inhabited D]
     [DecidableEq D] [DecidableEq F] [DecidableEq EF] {s₀ : D} {M : StarkModel F EF K}
-    {sys : System F D} {prm : HidingParams} {θ : ℝ} {fslots slots width : ℕ}
+    {sys : System F D} {prm : HidingParams} {θ : ℝ} {sw : ℕ} {fslots slots width : ℕ}
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x} {a : BAttemptPrunedZk F EF D S}
     {B : BatchBounds} {hdr : ShardHeader F D}
@@ -290,13 +290,13 @@ theorem oneShardStatementHoldsFieldLiftBaseZk_of_not_violates {F EF D K S : Type
     (hpre : PreOk sys B.toBounds a.preamble) (hheightOk : sys.HeightOk)
     (htwo : sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
     (hθ : 1 < θ * 2 ^ sys.fri.logBlowup)
-    (h : ¬ BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f a) :
+    (h : ¬ BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f a) :
     OneShardStatementHoldsFieldLiftBaseZk M sys B a.preamble := by
   have hh0 : a.preamble.headers[0]? = some hdr := by
     rw [hhdr]
     simp
   have hs : SingleShardSoundJZk M sys prm θ (tupleOkZk M sys prm θ)
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) a.preamble hdr proof
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) a.preamble hdr proof
       (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).1
       (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).2 := by
     by_contra hns
@@ -323,16 +323,16 @@ shape of a header within the bounds in the field, and `1 < θ · 2 ^ lb`. -/
 theorem oneShardStatementHoldsFieldLiftBaseZk_of_not_singleViolates {F EF D K S : Type}
     [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
     [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] {s₀ : D}
-    {M : StarkModel F EF K} {sys : System F D} {prm : HidingParams} {θ : ℝ}
+    {M : StarkModel F EF K} {sys : System F D} {prm : HidingParams} {θ : ℝ} {sw : ℕ}
     {fslots slots width : ℕ} {l : Log (STAnsSponge F EF D K fslots slots width)}
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x} {a : SAttemptPrunedZk F EF D S}
     {B : BatchBounds} (hpre : PreOk sys B.toBounds a.preamble) (hheightOk : sys.HeightOk)
     (htwo : sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
     (hθ : 1 < θ * 2 ^ sys.fri.logBlowup)
-    (h : ¬ SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f a) :
+    (h : ¬ SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f a) :
     OneShardStatementHoldsFieldLiftBaseZk M sys B a.preamble := by
   have hs : SingleShardSoundJZk M sys prm θ (tupleOkZk M sys prm θ)
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) a.preamble (singleHeaderZk a) a.proof
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) a.preamble (singleHeaderZk a) a.proof
       (singleLookupZk M sys (spongeToFS s₀ f) a).1
       (singleLookupZk M sys (spongeToFS s₀ f) a).2 := by
     by_contra hns

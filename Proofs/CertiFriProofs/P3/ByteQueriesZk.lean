@@ -109,8 +109,8 @@ theorem qc_hidingVerify {S : Type} (root : Digest) (dims : Array Dimensions) (in
     rcases o with _ | ext
     · exact ((QueryComputable.const false).congr fun G => by simp).mono (Nat.zero_le _)
     · have h := (QueryComputable.const pre).and
-        (qc_prunedVerifyB sep enc' root (dimsZk dims) indices ext.toArray proof.pruned)
-      rw [maxLogHeight_dimsZk] at h
+        (qc_prunedVerifyB sep enc' root (dimsZk 1 dims) indices ext.toArray proof.pruned)
+      rw [maxLogHeight_dimsZk 1] at h
       exact (h.congr fun G => rfl).mono (by omega)
   unfold hidingMmcs
   dsimp only

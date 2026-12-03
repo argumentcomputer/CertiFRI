@@ -4,19 +4,19 @@ import CertiFriProofs.Theory.MultiArity.CompiledTensor
 /-!
 # The compiled opening protocol over salted commitments
 
-A salted (hiding) Merkle tree over the matrices of `dims` is the plain tree over `dimsZk dims`:
-the matrices of `dims` followed by one virtual matrix of width one per height group
-(`saltDims`), whose row at a leaf is the salt of that leaf (`hidingMmcs`,
+A salted (hiding) Merkle tree over the matrices of `dims` is the plain tree over `dimsZk sw dims`:
+the matrices of `dims` followed by one virtual matrix per height group (`saltDims sw`), whose
+row at a leaf is the salt of that leaf, read as `sw` values (`hidingMmcs`,
 `hidingMmcs_prunedMmcs_opens`). This file states the compiled multi-arity tensor verifier of the
 opening protocol (`Compiled.MultiParams.verifyWithTensor`) over such trees, and reads its
 commitments back as commitments to the real matrices.
 
-The commitment reading `unsaltCom c` reads the row `i` of matrix `m` of a root committed with the
+The commitment reading `unsaltCom sw c` reads the row `i` of matrix `m` of a root committed with the
 dimensions `dims` as the row the reading `c` gives for the root committed with the dimensions
-`dimsZk dims`. Since `dims` is a prefix of `dimsZk dims`, the real matrices keep their positions,
+`dimsZk sw dims`. Since `dims` is a prefix of `dimsZk sw dims`, the real matrices keep their positions,
 and the salt rows are never read. Everything the round-by-round theorems of the opening protocol
 consume (`Compiled.MultiParams.read`, `PcsRbr.AcceptsTensorMulti`) is stated for an arbitrary
-reading; with `unsaltCom (committedRow l)` in place of `committedRow l` they apply unchanged.
+reading; with `unsaltCom sw (committedRow l)` in place of `committedRow l` they apply unchanged.
 
 ## Main definitions
 
@@ -34,15 +34,15 @@ reading; with `unsaltCom (committedRow l)` in place of `committedRow l` they app
 * `queryBound_verifyWithTensorZk`: it makes at most `P.verifierQueries` hash queries, the bound of
   the unsalted verifier: the salt matrices do not change the height of a tree.
 * `run_verifyWithTensorZk`: against an oracle `f` it computes
-  `modelChecksTensorMultiZk P … (hasherOf f) …`.
+  `modelChecksTensorMultiZk P sw … (hasherOf f) …`.
 * `unsaltCom_committedRow_of_opens`, `unsaltCom_committedRow_of_opens_single`: an opening at the
-  salted dimensions shows, through `unsaltCom (committedRow l)`, the rows of the real matrices.
+  salted dimensions shows, through `unsaltCom sw (committedRow l)`, the rows of the real matrices.
 * `acceptsTensorMulti_of_outcome_verifyWithTensorZk_view`,
   `acceptsTensorMulti_of_outcome_verifyWithTensorZk_view_com`: **an accepting run in a log
-  without a collision makes the transcript read through `unsaltCom (committedRow l')` accepted**
+  without a collision makes the transcript read through `unsaltCom sw (committedRow l')` accepted**
   (`PcsRbr.AcceptsTensorMulti`), the statements of
   `Compiled.MultiParams.acceptsTensorMulti_of_outcome_verifyWithTensor_view{,_com}` with
-  `committedRow l'` replaced by `unsaltCom (committedRow l')`.
+  `committedRow l'` replaced by `unsaltCom sw (committedRow l')`.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -56,27 +56,28 @@ open CertiFri.PcsRbr (TensorChal ChalTensorMulti tensorOfMulti betasOfTensorMult
 
 section Salted
 
-/-- The salt matrices of a salted tree over the matrices of `dims`: one matrix of width one per
-height group, tallest first (the `saltDims` of `hidingMmcs`). -/
-def saltDims (dims : Array Dimensions) : Array Dimensions :=
-  ((saltGroups dims.toList).map fun h => ({ width := 1, logHeight := h } : Dimensions)).toArray
+/-- The salt matrices of a salted tree over the matrices of `dims`, a salt read as `sw` values: one
+matrix of width `sw` per height group, tallest first. At `sw = 1` these are the salt matrices of
+`hidingMmcs`, whose entries are the salts themselves. -/
+def saltDims (sw : ℕ) (dims : Array Dimensions) : Array Dimensions :=
+  ((saltGroups dims.toList).map fun h => ({ width := sw, logHeight := h } : Dimensions)).toArray
 
-/-- The dimensions of the salted tree over the matrices of `dims`. -/
-def dimsZk (dims : Array Dimensions) : Array Dimensions :=
-  dims ++ saltDims dims
+/-- The dimensions of the salted tree over the matrices of `dims`, a salt read as `sw` values. -/
+def dimsZk (sw : ℕ) (dims : Array Dimensions) : Array Dimensions :=
+  dims ++ saltDims sw dims
 
 /-- The salt matrices do not change the height of the tree. -/
-theorem maxLogHeight_dimsZk (dims : Array Dimensions) :
-    Merkle.maxLogHeight (dimsZk dims).toList = Merkle.maxLogHeight dims.toList :=
-  maxLogHeight_append_saltDims dims
+theorem maxLogHeight_dimsZk (sw : ℕ) (dims : Array Dimensions) :
+    Merkle.maxLogHeight (dimsZk sw dims).toList = Merkle.maxLogHeight dims.toList :=
+  maxLogHeight_append_saltDims sw dims
 
 /-- The real matrices keep their positions in the salted tree. -/
-theorem getElem?_dimsZk {dims : Array Dimensions} {m : ℕ} (hm : m < dims.size) :
-    (dimsZk dims)[m]? = dims[m]? :=
+theorem getElem?_dimsZk {sw : ℕ} {dims : Array Dimensions} {m : ℕ} (hm : m < dims.size) :
+    (dimsZk sw dims)[m]? = dims[m]? :=
   Array.getElem?_append_left hm
 
 /-- One matrix of one height has one salt matrix, of that height. -/
-theorem saltDims_single (d : Dimensions) : saltDims #[d] = #[⟨1, d.logHeight⟩] := by
+theorem saltDims_single (sw : ℕ) (d : Dimensions) : saltDims sw #[d] = #[⟨sw, d.logHeight⟩] := by
   have hg : saltGroups [d] = [d.logHeight] := by
     unfold saltGroups
     simp only [Merkle.maxLogHeight, Nat.max_zero]
@@ -95,16 +96,18 @@ variable {K D : Type}
 
 /-- **The reading of salted commitments as commitments to the real matrices.** The row `i` of
 matrix `m` of a root committed with the dimensions `dims` is the row `c` gives for the root
-committed with the dimensions `dimsZk dims`. -/
-def unsaltCom (c : Compiled.Committed K D) : Compiled.Committed K D :=
-  fun root dims => c root (dimsZk dims)
+committed with the dimensions `dimsZk sw dims`. -/
+def unsaltCom (sw : ℕ) (c : Compiled.Committed K D) : Compiled.Committed K D :=
+  fun root dims => c root (dimsZk sw dims)
 
-@[simp] theorem unsaltCom_apply (c : Compiled.Committed K D) (root : D) (dims : Array Dimensions) :
-    unsaltCom c root dims = c root (dimsZk dims) := rfl
+@[simp] theorem unsaltCom_apply (sw : ℕ) (c : Compiled.Committed K D) (root : D)
+    (dims : Array Dimensions) :
+    unsaltCom sw c root dims = c root (dimsZk sw dims) := rfl
 
 /-- The reading depends on the reading of a root only through that root. -/
-theorem unsaltCom_congr {c c' : Compiled.Committed K D} {root : D} (h : c root = c' root) :
-    unsaltCom c root = unsaltCom c' root := by
+theorem unsaltCom_congr {sw : ℕ} {c c' : Compiled.Committed K D} {root : D}
+    (h : c root = c' root) :
+    unsaltCom sw c root = unsaltCom sw c' root := by
   funext dims; simp only [unsaltCom_apply, h]
 
 end Salted
@@ -114,30 +117,30 @@ end Salted
 section Openings
 
 variable {M' T D : Type} {C : ℕ → Type} [DecidableEq (FSQuery M' C (HashQuery T D))]
-  {l : Log (MerkleAnswer M' C T D)} {root : D}
+  {l : Log (MerkleAnswer M' C T D)} {root : D} {sw : ℕ}
 
 /-- **An opening of a salted tree shows the rows of the real matrices.** In a log without a
-collision, an opening of the tree of `dimsZk dims` whose rows are rows for the matrices of `dims`
-followed by salt rows shows, through `unsaltCom (committedRow l)`, the row of each matrix of
+collision, an opening of the tree of `dimsZk sw dims` whose rows are rows for the matrices of `dims`
+followed by salt rows shows, through `unsaltCom sw (committedRow l)`, the row of each matrix of
 `dims` at the row the index addresses. -/
 theorem unsaltCom_committedRow_of_opens (hl : ¬ LogCollision hashObs l) {dims : Array Dimensions}
     {index : ℕ} {rows salts : Array (Array T)}
-    (h : Opens l root (dimsZk dims) index (rows ++ salts)) (hsz : rows.size = dims.size)
+    (h : Opens l root (dimsZk sw dims) index (rows ++ salts)) (hsz : rows.size = dims.size)
     {m : ℕ} {d : Dimensions} (hd : dims[m]? = some d) :
-    unsaltCom (committedRow l) root dims m
+    unsaltCom sw (committedRow l) root dims m
         (index >>> (Merkle.maxLogHeight dims.toList - d.logHeight)) = rows[m]? := by
   have hm : m < dims.size := (Array.getElem?_eq_some_iff.mp hd).1
-  have hd' : (dimsZk dims)[m]? = some d := by rw [getElem?_dimsZk hm]; exact hd
+  have hd' : (dimsZk sw dims)[m]? = some d := by rw [getElem?_dimsZk hm]; exact hd
   have hrow := committedRow_of_opens hl h hd'
-  rw [maxLogHeight_dimsZk, Array.getElem?_append_left (hsz ▸ hm)] at hrow
+  rw [maxLogHeight_dimsZk sw, Array.getElem?_append_left (hsz ▸ hm)] at hrow
   exact hrow
 
 /-- In a log without a collision, a salted opening of a commitment to one matrix shows the
 committed row at its index. -/
 theorem unsaltCom_committedRow_of_opens_single (hl : ¬ LogCollision hashObs l) {d : Dimensions}
     {index : ℕ} {row : Array T} {salts : Array (Array T)}
-    (h : Opens l root (dimsZk #[d]) index (#[row] ++ salts)) :
-    unsaltCom (committedRow l) root #[d] 0 index = some row := by
+    (h : Opens l root (dimsZk sw #[d]) index (#[row] ++ salts)) :
+    unsaltCom sw (committedRow l) root #[d] 0 index = some row := by
   have hrow := unsaltCom_committedRow_of_opens hl h rfl (m := 0) (d := d) rfl
   simpa [Merkle.maxLogHeight] using hrow
 
@@ -157,13 +160,14 @@ structure MultiProofZk (F D : Type) (batches queries : ℕ) extends
 section Verifier
 
 variable {F D : Type} [Field F] [DecidableEq F] [DecidableEq D] (P : Compiled.MultiParams F)
+  (sw : ℕ)
 
 /-- The salted Merkle checks of the input batches. -/
 def inputChecksZk {M' : Type} {C : ℕ → Type} (pf : MultiProofZk F D P.batches P.queries)
     (msg₀ : Msg F D P.batches) (index : Fin P.queries → ℕ) :
     List (OracleComp (MerkleAnswer M' C F D) Bool) :=
   (List.finRange P.batches).map fun b =>
-    verifyOpeningsM (msg₀.inputRoots b) (dimsZk (P.dims b))
+    verifyOpeningsM (msg₀.inputRoots b) (dimsZk sw (P.dims b))
       (Array.ofFn fun t => index t >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
       (Array.ofFn fun t => pf.inputRows b t ++ pf.inputSalts b t) (Array.ofFn (pf.inputPaths b))
 
@@ -174,7 +178,7 @@ def commitChecksTensorZk {M' : Type} {C : ℕ → Type} (W M : ℕ)
     (r : TensorChal F W M) (β : ℕ → F) (index : Fin P.queries → ℕ) :
     List (OracleComp (MerkleAnswer M' C F D) Bool) :=
   (List.range P.rounds).map fun i =>
-    verifyOpeningsM (msg (i + 1)).commitRoot (dimsZk (P.commitDims i))
+    verifyOpeningsM (msg (i + 1)).commitRoot (dimsZk sw (P.commitDims i))
       (Array.ofFn fun t => index t >>> P.cum (i + 1))
       (Array.ofFn fun t =>
         #[P.encRow (P.commitRowTensor W M coord pf.toMultiProof (msg 0) r β (index t) t i)] ++
@@ -197,10 +201,10 @@ def verifyWithTensorZk {M' : Type} {C : ℕ → Type} (W M : ℕ)
     (pf : MultiProofZk F D P.batches P.queries) (msg : ℕ → Msg F D P.batches)
     (r : TensorChal F W M) (β : ℕ → F) (index : Fin P.queries → ℕ) :
     OracleComp (MerkleAnswer M' C F D) Bool :=
-  (allM (inputChecksZk P pf (msg 0) index)).bind fun ok =>
+  (allM (inputChecksZk P sw pf (msg 0) index)).bind fun ok =>
     if ok && decide (RowsSized P pf) &&
         decide (P.FinalCheckTensor W M coord pf.toMultiProof msg r β index) then
-      allM (commitChecksTensorZk P W M coord pf msg r β index)
+      allM (commitChecksTensorZk P sw W M coord pf msg r β index)
     else .pure false
 
 /-- **The salted verifier makes no more hash queries than the unsalted one**: at most
@@ -209,25 +213,25 @@ theorem queryBound_verifyWithTensorZk {M' : Type} {C : ℕ → Type} (W M : ℕ)
     (coord : ∀ j, Fin (P.numClaims j) → Fin M × Fin W)
     (pf : MultiProofZk F D P.batches P.queries) (msg : ℕ → Msg F D P.batches)
     (r : TensorChal F W M) (β : ℕ → F) (index : Fin P.queries → ℕ) :
-    (verifyWithTensorZk (M' := M') (C := C) P W M coord pf msg r β index).QueryBound
+    (verifyWithTensorZk (M' := M') (C := C) P sw W M coord pf msg r β index).QueryBound
       P.verifierQueries := by
-  have hin : (allM (inputChecksZk (M' := M') (C := C) P pf (msg 0) index)).QueryBound
+  have hin : (allM (inputChecksZk (M' := M') (C := C) P sw pf (msg 0) index)).QueryBound
       (P.batches * (P.queries * (3 * P.n + 1))) := by
     have h := queryBound_allM (n := P.queries * (3 * P.n + 1))
-      (inputChecksZk (M' := M') (C := C) P pf (msg 0) index) fun c hc => by
+      (inputChecksZk (M' := M') (C := C) P sw pf (msg 0) index) fun c hc => by
         obtain ⟨b, -, rfl⟩ := List.mem_map.mp hc
         refine (queryBound_verifyOpeningsM _ _ _ _ _).mono ?_
-        rw [Array.size_ofFn, maxLogHeight_dimsZk]
+        rw [Array.size_ofFn, maxLogHeight_dimsZk sw]
         exact Nat.mul_le_mul_left _ (by have := P.height_le b; omega)
     rwa [inputChecksZk, List.length_map, List.length_finRange] at h
   have hcommit :
-      (allM (commitChecksTensorZk (M' := M') (C := C) P W M coord pf msg r β index)).QueryBound
+      (allM (commitChecksTensorZk (M' := M') (C := C) P sw W M coord pf msg r β index)).QueryBound
         (P.rounds * (P.queries * (3 * P.n + 1))) := by
     have h := queryBound_allM (n := P.queries * (3 * P.n + 1))
-      (commitChecksTensorZk (M' := M') (C := C) P W M coord pf msg r β index) fun c hc => by
+      (commitChecksTensorZk (M' := M') (C := C) P sw W M coord pf msg r β index) fun c hc => by
         obtain ⟨i, -, rfl⟩ := List.mem_map.mp hc
         refine (queryBound_verifyOpeningsM _ _ _ _ _).mono ?_
-        rw [Array.size_ofFn, maxLogHeight_dimsZk]
+        rw [Array.size_ofFn, maxLogHeight_dimsZk sw]
         refine Nat.mul_le_mul_left _ ?_
         have : Merkle.maxLogHeight (P.commitDims i).toList ≤ P.n := by
           simp only [Compiled.MultiParams.commitDims, List.toList_toArray, Merkle.maxLogHeight]
@@ -246,14 +250,14 @@ def modelChecksTensorMultiZk (W M : ℕ) (coord : ∀ j, Fin (P.numClaims j) →
     (msg : ℕ → Msg F D P.batches) (r : TensorChal F W M) (β : ℕ → F)
     (index : Fin P.queries → ℕ) : Bool :=
   ((List.finRange P.batches).all fun b =>
-      Merkle.verifyOpenings H ((msg 0).inputRoots b) (dimsZk (P.dims b))
+      Merkle.verifyOpenings H ((msg 0).inputRoots b) (dimsZk sw (P.dims b))
         (Array.ofFn fun t => index t >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (Array.ofFn fun t => pf.inputRows b t ++ pf.inputSalts b t)
         (Array.ofFn (pf.inputPaths b))) &&
     decide (RowsSized P pf) &&
     decide (P.FinalCheckTensor W M coord pf.toMultiProof msg r β index) &&
     (List.range P.rounds).all fun i =>
-      Merkle.verifyOpenings H (msg (i + 1)).commitRoot (dimsZk (P.commitDims i))
+      Merkle.verifyOpenings H (msg (i + 1)).commitRoot (dimsZk sw (P.commitDims i))
         (Array.ofFn fun t => index t >>> P.cum (i + 1))
         (Array.ofFn fun t =>
           #[P.encRow (P.commitRowTensor W M coord pf.toMultiProof (msg 0) r β (index t) t i)] ++
@@ -266,8 +270,8 @@ theorem run_verifyWithTensorZk {M' : Type} {C : ℕ → Type} (W M : ℕ)
     (f : ∀ x : FSQuery M' C (HashQuery F D), MerkleAnswer M' C F D x)
     (pf : MultiProofZk F D P.batches P.queries) (msg : ℕ → Msg F D P.batches)
     (r : TensorChal F W M) (β : ℕ → F) (index : Fin P.queries → ℕ) :
-    (verifyWithTensorZk P W M coord pf msg r β index).run f =
-      modelChecksTensorMultiZk P W M coord (hasherOf f) pf msg r β index := by
+    (verifyWithTensorZk P sw W M coord pf msg r β index).run f =
+      modelChecksTensorMultiZk P sw W M coord (hasherOf f) pf msg r β index := by
   rw [verifyWithTensorZk, run_bind, run_allM, inputChecksZk, List.all_map]
   simp only [Function.comp_def, run_verifyOpeningsM]
   unfold modelChecksTensorMultiZk
@@ -286,6 +290,7 @@ end Verifier
 section Accepts
 
 variable {F D : Type} [Field F] [DecidableEq F] [DecidableEq D] (P : Compiled.MultiParams F)
+  {sw : ℕ}
   {M' : Type} {C : ℕ → Type} [DecidableEq (FSQuery M' C (HashQuery F D))]
   {W M : ℕ} {coord : ∀ j, Fin (P.numClaims j) → Fin M × Fin W}
   {pf : MultiProofZk F D P.batches P.queries} {msg : ℕ → Msg F D P.batches}
@@ -295,13 +300,13 @@ variable {F D : Type} [Field F] [DecidableEq F] [DecidableEq D] (P : Compiled.Mu
 /-- What an accepting run of the salted verifier shows: salted openings of every input batch and
 folding round, one row per real matrix in every input opening, and the final check. -/
 theorem outcome_verifyWithTensorZk
-    (h : Outcome (verifyWithTensorZk P W M coord pf msg r β index) l true l') :
-    (∀ b t, Opens l' ((msg 0).inputRoots b) (dimsZk (P.dims b))
+    (h : Outcome (verifyWithTensorZk P sw W M coord pf msg r β index) l true l') :
+    (∀ b t, Opens l' ((msg 0).inputRoots b) (dimsZk sw (P.dims b))
         (index t >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (pf.inputRows b t ++ pf.inputSalts b t)) ∧
       RowsSized P pf ∧
       P.FinalCheckTensor W M coord pf.toMultiProof msg r β index ∧
-      ∀ i < P.rounds, ∀ t, Opens l' (msg (i + 1)).commitRoot (dimsZk (P.commitDims i))
+      ∀ i < P.rounds, ∀ t, Opens l' (msg (i + 1)).commitRoot (dimsZk sw (P.commitDims i))
         (index t >>> P.cum (i + 1))
         (#[P.encRow (P.commitRowTensor W M coord pf.toMultiProof (msg 0) r β (index t) t i)] ++
           pf.commitSalts i t) := by
@@ -408,15 +413,15 @@ theorem round_of_row {i : ℕ} (hi : i < P.rounds) {idx : ℕ} (hidx : idx < 2 ^
     exact foldAtPow_eq_of_pow_eq hprim (Nat.two_pow_pos a) w β hx_ne hpow_eq
 
 /-- One query of an accepting run of the salted verifier passes the query check of the
-multi-arity low-degree test on the transcript read through `unsaltCom (committedRow l')`. -/
+multi-arity low-degree test on the transcript read through `unsaltCom sw (committedRow l')`. -/
 theorem queryAcceptsMulti_of_outcome_tensorZk
-    (hrun : Outcome (verifyWithTensorZk P W M coord pf msg r β index) l true l')
+    (hrun : Outcome (verifyWithTensorZk P sw W M coord pf msg r β index) l true l')
     (hl : ¬ LogCollision hashObs l') (t : Fin P.queries) (hindex : index t < 2 ^ P.n)
     (words : ℕ → F → F)
     (hwords : ∀ i ≤ P.rounds,
-      words i = (P.read (i + 1) (msg (i + 1)) (unsaltCom (committedRow l'))).word) :
+      words i = (P.read (i + 1) (msg (i + 1)) (unsaltCom sw (committedRow l'))).word) :
     QueryAcceptsMulti P.ldt
-      (pcsInputTensor P.shift coord (P.claims (msg 0) (unsaltCom (committedRow l'))) r)
+      (pcsInputTensor P.shift coord (P.claims (msg 0) (unsaltCom sw (committedRow l'))) r)
       words β (pointOfIndex P.ω P.n P.n (index t)) := by
   obtain ⟨hin, hsized, hfinal, hcommit⟩ := outcome_verifyWithTensorZk P hrun
   have hpow : ∀ j ≤ P.rounds,
@@ -425,7 +430,7 @@ theorem queryAcceptsMulti_of_outcome_tensorZk
     rw [P.ldt_cumLog hj]
     exact pointOfIndex_pow_two_pow P.prim le_rfl (P.cum_le_n j) (index t)
   have hro : ∀ j ≤ P.rounds,
-      pcsInputTensor P.shift coord (P.claims (msg 0) (unsaltCom (committedRow l'))) r j
+      pcsInputTensor P.shift coord (P.claims (msg 0) (unsaltCom sw (committedRow l'))) r j
           (pointOfIndex P.ω P.n P.n (index t) ^ 2 ^ P.ldt.cumLog j) =
         P.reducedTensor W M coord (msg 0) (P.opened pf.toMultiProof t) r (index t) j :=
     fun j hj => by
@@ -475,26 +480,26 @@ theorem queryAcceptsMulti_of_outcome_tensorZk
     rfl
 
 /-- **An accepting run of the salted verifier makes the transcript, read through
-`unsaltCom (committedRow l')`, accepted.** -/
+`unsaltCom sw (committedRow l')`, accepted.** -/
 theorem acceptsTensorMulti_of_outcome_verifyWithTensorZk_view {M'' : Type}
     (view : M'' → Msg F D P.batches)
     (t : Transcript M'' (ChalTensorMulti P.ldt W M P.queries) (P.rounds + 2))
-    (hrun : Outcome (verifyWithTensorZk (M' := M') (C := C) P W M coord pf
+    (hrun : Outcome (verifyWithTensorZk (M' := M') (C := C) P sw W M coord pf
       (fun j => view (msgAt t j)) (tensorOfMulti t) (betasOfTensorMulti t)
       fun k => P.indexOf (queriesOfTensorMulti t k)) l true l')
     (hl : ¬ LogCollision hashObs l') :
     AcceptsTensorMulti P.ldt P.shift coord
-      (t.mapIdx fun j m => P.read j (view m) (unsaltCom (committedRow l'))) := by
+      (t.mapIdx fun j m => P.read j (view m) (unsaltCom sw (committedRow l'))) := by
   have hwords : ∀ i ≤ P.rounds,
-      wordsOf (t.mapIdx fun j m => P.read j (view m) (unsaltCom (committedRow l'))) i =
-        (P.read (i + 1) (view (msgAt t (i + 1))) (unsaltCom (committedRow l'))).word :=
+      wordsOf (t.mapIdx fun j m => P.read j (view m) (unsaltCom sw (committedRow l'))) i =
+        (P.read (i + 1) (view (msgAt t (i + 1))) (unsaltCom sw (committedRow l'))).word :=
     fun i hi => PcsRbr.wordsOf_mapIdx _ t (getElem?_msgs t (by omega))
-  have hclaims : claimsOf (t.mapIdx fun j m => P.read j (view m) (unsaltCom (committedRow l'))) =
-      P.claims (view (msgAt t 0)) (unsaltCom (committedRow l')) :=
+  have hclaims : claimsOf (t.mapIdx fun j m => P.read j (view m) (unsaltCom sw (committedRow l'))) =
+      P.claims (view (msgAt t 0)) (unsaltCom sw (committedRow l')) :=
     PcsRbr.claimsOf_mapIdx _ t (getElem?_msgs t (Nat.zero_le _))
   refine ⟨?_, fun k => ?_⟩
   · have h := P.isCodeword_finalWord (view (msgAt t (P.rounds + 1))).finalCoeffs
-    rw [← P.read_word_last _ (unsaltCom (committedRow l')), ← hwords _ le_rfl] at h
+    rw [← P.read_word_last _ (unsaltCom sw (committedRow l')), ← hwords _ le_rfl] at h
     exact h
   · have hx : queriesOfTensorMulti t k ∈ twoAdicDomain P.ω P.n 0 :=
       Compiled.MultiParams.queriesOfTensorMulti_mem (S := P.ldt) t k
@@ -540,15 +545,15 @@ private theorem pcsInputTensor_congr_of_rowsZk (msg₀ : Msg F D P.batches)
   rfl
 
 /-- **An accepting run of the salted verifier makes the transcript accepted, with the claims read
-from a reading `c` that agrees with `unsaltCom (committedRow l')` on the queried rows of the input
+from a reading `c` that agrees with `unsaltCom sw (committedRow l')` on the queried rows of the input
 batches** (counterpart of
 `Compiled.MultiParams.acceptsTensorMulti_of_outcome_verifyWithTensor_view_com`; the STARK chain
-takes `c = M.baseRows (unsaltCom (committedRow l'))`, which agrees on the rows the executable
+takes `c = M.baseRows (unsaltCom sw (committedRow l'))`, which agrees on the rows the executable
 verifier opens). -/
 theorem acceptsTensorMulti_of_outcome_verifyWithTensorZk_view_com {M'' : Type}
     (view : M'' → Msg F D P.batches)
     (t : Transcript M'' (ChalTensorMulti P.ldt W M P.queries) (P.rounds + 2))
-    (hrun : Outcome (verifyWithTensorZk (M' := M') (C := C) P W M coord pf
+    (hrun : Outcome (verifyWithTensorZk (M' := M') (C := C) P sw W M coord pf
       (fun j => view (msgAt t j)) (tensorOfMulti t) (betasOfTensorMulti t)
       fun k => P.indexOf (queriesOfTensorMulti t k)) l true l')
     (hl : ¬ LogCollision hashObs l') (c : Committed F D)
@@ -556,29 +561,29 @@ theorem acceptsTensorMulti_of_outcome_verifyWithTensorZk_view_com {M'' : Type}
       (P.dims b)[mi]? = some d →
       c ((view (msgAt t 0)).inputRoots b) (P.dims b) mi
           (P.indexOf (queriesOfTensorMulti t k) >>> (P.n - d.logHeight)) =
-        unsaltCom (committedRow l') ((view (msgAt t 0)).inputRoots b) (P.dims b) mi
+        unsaltCom sw (committedRow l') ((view (msgAt t 0)).inputRoots b) (P.dims b) mi
           (P.indexOf (queriesOfTensorMulti t k) >>> (P.n - d.logHeight))) :
     AcceptsTensorMulti P.ldt P.shift coord
       (t.mapIdx fun j m =>
         if j = 0 then P.read 0 (view m) c
-        else P.read j (view m) (unsaltCom (committedRow l'))) := by
+        else P.read j (view m) (unsaltCom sw (committedRow l'))) := by
   have hwords : ∀ i ≤ P.rounds,
       wordsOf (t.mapIdx fun j m =>
           if j = 0 then P.read 0 (view m) c
-          else P.read j (view m) (unsaltCom (committedRow l'))) i =
-        (P.read (i + 1) (view (msgAt t (i + 1))) (unsaltCom (committedRow l'))).word :=
+          else P.read j (view m) (unsaltCom sw (committedRow l'))) i =
+        (P.read (i + 1) (view (msgAt t (i + 1))) (unsaltCom sw (committedRow l'))).word :=
     fun i hi => by
       rw [PcsRbr.wordsOf_mapIdx _ t (getElem?_msgs t (by omega)),
         ite_eq_right (Nat.succ_ne_zero i)]
   have hclaims : claimsOf (t.mapIdx fun j m =>
         if j = 0 then P.read 0 (view m) c
-        else P.read j (view m) (unsaltCom (committedRow l'))) =
+        else P.read j (view m) (unsaltCom sw (committedRow l'))) =
       P.claims (view (msgAt t 0)) c := by
     rw [PcsRbr.claimsOf_mapIdx _ t (getElem?_msgs t (Nat.zero_le _)), ite_eq_left rfl,
       P.read_claims_zero]
   refine ⟨?_, fun k => ?_⟩
   · have h := P.isCodeword_finalWord (view (msgAt t (P.rounds + 1))).finalCoeffs
-    rw [← P.read_word_last _ (unsaltCom (committedRow l')), ← hwords _ le_rfl] at h
+    rw [← P.read_word_last _ (unsaltCom sw (committedRow l')), ← hwords _ le_rfl] at h
     exact h
   · have hx : queriesOfTensorMulti t k ∈ twoAdicDomain P.ω P.n 0 :=
       Compiled.MultiParams.queriesOfTensorMulti_mem (S := P.ldt) t k

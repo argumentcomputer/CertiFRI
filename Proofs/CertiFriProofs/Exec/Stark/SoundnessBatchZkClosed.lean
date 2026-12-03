@@ -24,7 +24,7 @@ open CertiFri CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Oracle C
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF]
   {fslots slots width : ℕ}
-  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds)
 
 /-- **Ideal-model constraint soundness of the hiding batch verifier**, for any number of
@@ -58,7 +58,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed [Fintype K] 
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Q + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
@@ -99,7 +99,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed [Fintype K]
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Q + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +

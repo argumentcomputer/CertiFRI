@@ -22,8 +22,8 @@ variable {D S : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
 with base-field tuples, charging the squeeze queries.** The bound of
 `soundness_fixedZk_ultraCompact400KBZk_sq`. -/
 theorem soundness_fixedZkBase_ultraCompact400KBZk_sq (s₀ : D) (sys : System Goldilocks D)
-    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) (ι : S → Fp3Model)
-    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Fp3Model)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
+    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -64,8 +64,8 @@ theorem soundness_fixedZkBase_ultraCompact400KBZk_sq (s₀ : D) (sys : System Go
 with base-field tuples, charging the squeeze queries.** The bound of
 `soundness_fixedZkSingle_ultraCompact400KBZk_sq`. -/
 theorem soundness_fixedZkSingleBase_ultraCompact400KBZk_sq (s₀ : D) (sys : System Goldilocks D)
-    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) (ι : S → Fp3Model)
-    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Fp3Model)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
+    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)

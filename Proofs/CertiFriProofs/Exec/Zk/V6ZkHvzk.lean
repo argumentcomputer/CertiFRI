@@ -10,7 +10,7 @@ import CertiFriProofs.P3.DigestCard
 This module combines the algebraic blinding stack (`Theory/Zk/PolyBlinding.lean`) and
 the ROM salted-Merkle hiding theorem (`Theory/Zk/SaltedMerkle.lean`) to prove full
 Honest-Verifier Zero-Knowledge (HVZK) for Protocol `v6-zk`, and instantiates it
-concretely over `GoldilocksExt3` (`Fp3Model`), 16-byte (`DomainSep.Salt16`) and
+concretely over `GoldilocksExt3` (`Fp3Model`), `DomainSep.saltLen`-byte (`DomainSep.Salt`) and
 32-byte (`Salt32`) leaf salts, 32-byte `BLAKE3-256` (`Digest`) and 64-byte
 `BLAKE2b-512` (`Digest64`), and the compact 8-ary FRI profiles including
 `FriParams.ultraCompact400KBZk` and `FriParams.compact400KBBalanced`.
@@ -18,8 +18,9 @@ concretely over `GoldilocksExt3` (`Fp3Model`), 16-byte (`DomainSep.Salt16`) and
 ## Architecture
 
 1. **Concrete Salt Spaces & Goldilocks Coset Disjointness (`ConcretePrimitives`):**
-   * `Fintype DomainSep.Salt16` with `card_salt16 : Fintype.card DomainSep.Salt16 = 2 ^ 128`
-     (current shipped `v6-zk` 16-byte classical salt).
+   * `Fintype DomainSep.Salt` with
+     `card_salt : Fintype.card DomainSep.Salt = 2 ^ (8 * DomainSep.saltLen)` (the shipped `v6-zk`
+     salt).
    * `Salt32` with `card_salt32 : Fintype.card Salt32 = 2 ^ 256` (32-byte post-quantum-margin salt).
    * `goldilocks_coset_disjoint_from_trace` and `fp3_coset_disjoint_from_trace`:
      kernel-checked proof that `(7 : GoldilocksField) ^ (2 ^ 32) ≠ 1`, certifying that
@@ -53,7 +54,7 @@ concretely over `GoldilocksExt3` (`Fp3Model`), 16-byte (`DomainSep.Salt16`) and
      for unindexed `RO(row || salt)` leaves).
 
 4. **Concrete `GoldilocksExt3` & `ultraCompact400KBZk` HVZK Instantiations (`ConcreteGoldilocksExt3`):**
-   * `goldilocksExt3_v6Zk_hvzk`: concrete `Fp3Model` + `DomainSep.Salt16` (`128`-bit salt)
+   * `goldilocksExt3_v6Zk_hvzk`: concrete `Fp3Model` + `DomainSep.Salt` (`8 * saltLen`-bit salt)
      + `Digest` (`BLAKE3-256`) / `Digest64` (`BLAKE2b-512`).
    * `goldilocksExt3_v6Zk_hvzk_salt32`: concrete `Fp3Model` + `Salt32` (`256`-bit salt).
    * `goldilocksExt3_ultraCompact400KBZk_hvzk` & `_salt32`: concrete HVZK for
@@ -74,33 +75,33 @@ namespace CertiFri.P3.Exec
 open Polynomial CertiFri CertiFri.P3 CertiFri.Zk CertiFri.Oracle CertiFri.Oracle.OracleComp
 open scoped BigOperators
 
-/-! ## Section 1: Concrete `Salt16` / `Salt32` Cardinalities & Goldilocks Coset Disjointness -/
+/-! ## Section 1: Concrete `Salt` / `Salt32` Cardinalities & Goldilocks Coset Disjointness -/
 
 section ConcretePrimitives
 
-/-- Equivalence between `DomainSep.Salt16` (`4 × UInt32`) and `Fin 4 → UInt32`. -/
-def salt16EquivFun : DomainSep.Salt16 ≃ (Fin 4 → UInt32) where
-  toFun s i :=
-    match i.val with
-    | 0 => s.w0
-    | 1 => s.w1
-    | 2 => s.w2
-    | _ => s.w3
-  invFun f := ⟨f 0, f 1, f 2, f 3⟩
-  left_inv s := by cases s; rfl
+/-- Equivalence between `DomainSep.Salt` (`saltLen` bytes) and `Fin saltLen → Fin 256`. -/
+def saltEquivFun : DomainSep.Salt ≃ (Fin DomainSep.saltLen → Fin 256) where
+  toFun s i := s.bytes[i].toFin
+  invFun f := ⟨Vector.ofFn fun i => UInt8.ofFin (f i)⟩
+  left_inv s := by
+    rcases s with ⟨v⟩
+    simp only [DomainSep.Salt.mk.injEq]
+    ext i hi
+    simp
   right_inv f := by
     funext i
-    fin_cases i <;> rfl
+    simp
 
-noncomputable instance : Fintype DomainSep.Salt16 :=
-  Fintype.ofEquiv (Fin 4 → UInt32) salt16EquivFun.symm
+noncomputable instance : Fintype DomainSep.Salt :=
+  Fintype.ofEquiv (Fin DomainSep.saltLen → Fin 256) saltEquivFun.symm
 
-instance : Nonempty DomainSep.Salt16 := ⟨default⟩
+instance : Nonempty DomainSep.Salt := ⟨default⟩
 
-/-- Exact cardinality of 16-byte `v6-zk` leaf salts (`DomainSep.Salt16`): `2 ^ 128`. -/
-theorem card_salt16 : Fintype.card DomainSep.Salt16 = 2 ^ 128 := by
-  rw [Fintype.card_congr salt16EquivFun, Fintype.card_fun, Fintype.card_fin, card_uint32,
-    ← pow_mul]
+/-- Exact cardinality of `v6-zk` leaf salts (`DomainSep.Salt`): `2 ^ (8 * saltLen)`. -/
+theorem card_salt : Fintype.card DomainSep.Salt = 2 ^ (8 * DomainSep.saltLen) := by
+  rw [Fintype.card_congr saltEquivFun, Fintype.card_fun, Fintype.card_fin, Fintype.card_fin,
+    pow_mul]
+  norm_num
 
 /-- 32-byte (`256`-bit) post-quantum-margin per-leaf salt (`8 × UInt32`). -/
 structure Salt32 where
@@ -1224,12 +1225,12 @@ abbrev ultraCompact400KBZkV6Params (logTraceHeight : ℕ) (arities : List ℕ)
 
 /-- **Concrete `GoldilocksExt3` (`Fp3Model`) `v6-zk` HVZK Theorem (`goldilocksExt3_v6Zk_hvzk`):**
 for ANY `V6ZkParams` over `Fp3Model` satisfying `BlindingOk`, ANY digest type (`Digest` =
-32B `BLAKE3-256` or `Digest64` = 64B `BLAKE2b-512`), shipped 16-byte `DomainSep.Salt16`
-(`|Salt16| = 2 ^ 128`), ANY valid witness `w`, and ANY adaptive `N_RO`-query ROM
+32B `BLAKE3-256` or `Digest64` = 64B `BLAKE2b-512`), shipped `DomainSep.Salt`
+(`|Salt| = 2 ^ (8 * saltLen)`), ANY valid witness `w`, and ANY adaptive `N_RO`-query ROM
 distinguisher `D`:
 * Idealized algebraic layer: **exact zero** total-variation distance (`v6Zk_alg_perfect_hvzk`).
-* Full ROM with 16-byte `DomainSep.Salt16`:
-  distinguishing advantage **`≤ N_RO * L_unopened / 2 ^ 128`**. -/
+* Full ROM with the shipped `DomainSep.Salt`:
+  distinguishing advantage **`≤ N_RO * L_unopened / 2 ^ (8 * saltLen)`**. -/
 theorem goldilocksExt3_v6Zk_hvzk
     {P : V6ZkParams} {L_total N_RO : ℕ} {Row Digest : Type}
     [DecidableEq Row] [DecidableEq Digest] [Fintype Digest] [Nonempty Digest]
@@ -1240,14 +1241,14 @@ theorem goldilocksExt3_v6Zk_hvzk
     (openedRowsOf : V6ZkAlgView Fp3Model P ch → {i : Fin L_total // i ∈ opened} → Row)
     (hOpenedMatch : ∀ (rand : V6ZkProverRand Fp3Model P) (i : {i : Fin L_total // i ∈ opened}),
       leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
-    (D : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt16 Digest opened →
-      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest) Bool)
+    (D : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt Digest opened →
+      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest) Bool)
     (hD : ∀ v, (D v).QueryBound N_RO) :
     |v6ZkRealGame pub ch w depth opened leafRows D -
       v6ZkSimulator pub ch hB.1 depth opened openedRowsOf D| ≤
-      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 128 := by
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ (8 * DomainSep.saltLen) := by
   have h := v6Zk_hvzk pub ch hB hch w depth opened leafRows openedRowsOf hOpenedMatch D hD
-  simpa only [card_salt16, Nat.cast_pow, Nat.cast_ofNat] using h
+  simpa only [card_salt, Nat.cast_pow, Nat.cast_ofNat] using h
 
 /-- **Concrete `GoldilocksExt3` (`Fp3Model`) `v6-zk` HVZK Theorem with 32-Byte Post-Quantum-Margin Salt (`Salt32`):**
 full ROM distinguishing advantage **`≤ N_RO * L_unopened / 2 ^ 256`**. -/
@@ -1272,10 +1273,10 @@ theorem goldilocksExt3_v6Zk_hvzk_salt32
 
 /-- **Concrete `GoldilocksExt3` HVZK for `FriParams.ultraCompact400KBZk`** (`logBlowup = 4`,
 `maxLogArity = 3` → `maxArity = 8`, `logFinalPolyLen = 8` → `finalPolyLen = 256`,
-`numQueries = 55`, `queryPowBits = 30`) with 16-byte `DomainSep.Salt16` and 64-byte `Digest64`:
+`numQueries = 55`, `queryPowBits = 30`) with the shipped `DomainSep.Salt` and 64-byte `Digest64`:
 for ANY trace log-height `logTraceHeight ≥ 10` (`N ≥ 1024 ≥ 882 = 2 * 55 * 8 + 2`),
 automatically discharges `55 ≤ 256` and `traceEvalSet.card ≤ 2 ^ logTraceHeight`, proving
-distinguishing advantage **`≤ N_RO * L_unopened / 2 ^ 128`**. -/
+distinguishing advantage **`≤ N_RO * L_unopened / 2 ^ (8 * saltLen)`**. -/
 theorem goldilocksExt3_ultraCompact400KBZk_hvzk
     (logTraceHeight : ℕ) (hlogN : 10 ≤ logTraceHeight) (arities : List ℕ)
     (numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth : ℕ)
@@ -1304,12 +1305,12 @@ theorem goldilocksExt3_ultraCompact400KBZk_hvzk
       leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
     (D : V6ZkView Fp3Model (ultraCompact400KBZkV6Params logTraceHeight arities
       numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) ch
-      L_total Row DomainSep.Salt16 Digest64 opened →
-      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest64) Bool)
+      L_total Row DomainSep.Salt Digest64 opened →
+      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest64) Bool)
     (hD : ∀ v, (D v).QueryBound N_RO) :
     |v6ZkRealGame pub ch w depth opened leafRows D -
       v6ZkSimulator pub ch hq1 depth opened openedRowsOf D| ≤
-      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 128 := by
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ (8 * DomainSep.saltLen) := by
   have h1024 : 1024 ≤ 2 ^ logTraceHeight :=
     (by decide : 1024 ≤ 2 ^ 10).trans (Nat.pow_le_pow_right two_pos hlogN)
   have hqFin : (ultraCompact400KBZkV6Params logTraceHeight arities
@@ -1412,12 +1413,12 @@ theorem goldilocksExt3_ultraCompact400KBZk_hvzk_logN9
       leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
     (D : V6ZkView Fp3Model (ultraCompact400KBZkV6Params logTraceHeight arities
       numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) ch
-      L_total Row DomainSep.Salt16 Digest opened →
-      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest) Bool)
+      L_total Row DomainSep.Salt Digest opened →
+      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest) Bool)
     (hD : ∀ v, (D v).QueryBound N_RO) :
     |v6ZkRealGame pub ch w depth opened leafRows D -
       v6ZkSimulator pub ch hq1 depth opened openedRowsOf D| ≤
-      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 128 := by
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ (8 * DomainSep.saltLen) := by
   have h512 : 512 ≤ 2 ^ logTraceHeight :=
     (by decide : 512 ≤ 2 ^ 9).trans (Nat.pow_le_pow_right two_pos hlogN)
   have hqFin : (ultraCompact400KBZkV6Params logTraceHeight arities
@@ -1436,7 +1437,7 @@ theorem goldilocksExt3_ultraCompact400KBZk_hvzk_logN9
     hOpenedMatch D hD
 
 /-- **Combined `v6-zk` HVZK + `W_R = 4` Tensor Randomizer Span Theorem over `GoldilocksExt3`:**
-pairs the full ROM `v6-zk` HVZK bound (`≤ N_RO * L_unopened / 2 ^ 128` for 16-byte `Salt16`)
+pairs the full ROM `v6-zk` HVZK bound (`≤ N_RO * L_unopened / 2 ^ (8 * saltLen)` for the shipped `DomainSep.Salt`)
 with `fp3_tensor4_span_failure_prob_le` (`≤ 2 / Goldilocks.order ^ 2 < 1 / 2 ^ 126`) for
 the `W_R = 4` base-field tensor randomizer columns of `multi-stark/v6-zk`. -/
 theorem goldilocksExt3_v6Zk_hvzk_with_tensor4_span
@@ -1449,15 +1450,15 @@ theorem goldilocksExt3_v6Zk_hvzk_with_tensor4_span
     (openedRowsOf : V6ZkAlgView Fp3Model P ch → {i : Fin L_total // i ∈ opened} → Row)
     (hOpenedMatch : ∀ (rand : V6ZkProverRand Fp3Model P) (i : {i : Fin L_total // i ∈ opened}),
       leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
-    (D : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt16 Digest opened →
-      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest) Bool)
+    (D : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt Digest opened →
+      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest) Bool)
     (hD : ∀ v, (D v).QueryBound N_RO) :
     |v6ZkRealGame pub ch w depth opened leafRows D -
       v6ZkSimulator pub ch hB.1 depth opened openedRowsOf D| +
     (Nat.card {p : Fp3Model × Fp3Model //
         ¬ FpSpan3 (![1, p.1, p.2, p.1 * p.2] : Fin 4 → Fp3Model)} : ℝ) /
       (Nat.card (Fp3Model × Fp3Model) : ℝ) ≤
-      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 128 +
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ (8 * DomainSep.saltLen) +
         1 / (2 : ℝ) ^ 126 :=
   add_le_add
     (goldilocksExt3_v6Zk_hvzk pub ch hB hch w depth opened leafRows openedRowsOf

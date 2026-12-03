@@ -10,7 +10,7 @@ Hiding counterpart of the deterministic multi-arity shard lemmas of
 `shard_goodTensorMultiJ_of_doomedL`). A hiding shard is checked against the opening claims
 `openingClaimsZk` (shape `hidingShape`), and its commitments are salted: every Merkle tree of the
 opening protocol commits to the matrices of `dims` followed by one salt matrix per height group
-(`dimsZk dims`). A commitment is read through `unsaltCom (committedRow l)`, the rows of the real
+(`dimsZk sw dims`). A commitment is read through `unsaltCom sw (committedRow l)`, the rows of the real
 matrices of a salted tree. The opening protocol is checked by the compiled verifier over salted
 commitments, `verifyWithTensorZk` (`Exec/Stark/HidingModel.lean`).
 
@@ -31,7 +31,7 @@ for systems with one circuit is `goodOfDoomedZk_sdoomedTensorMultiJLZk`
 
 * `shard_pcsTTensorMulti_of_runZk`: an accepted hiding shard has a supported view, passes the
   executable hiding checks (`CheckZk`), and its opening protocol transcript passes the
-  proof-of-work checks and is accepted, read through `unsaltCom (committedRow l)`.
+  proof-of-work checks and is accepted, read through `unsaltCom sw (committedRow l)`.
 * `shard_goodTensorMultiJ_of_doomedLZk`: **in a doomed accepted hiding shard there is no shard
   failure**, for any plug point.
 -/
@@ -43,7 +43,7 @@ open CertiFri CertiFri.P3 CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri
 open CertiFri.Exec.Transcript (answer)
 
 variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
-  [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] {fslots slots width : ℕ}
+  [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] {fslots slots width : ℕ} {sw : ℕ}
 
 /-! ## Helpers -/
 
@@ -199,18 +199,18 @@ private theorem commitments_openingClaimsZ {InputProof CommitProof : Type} {sys 
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] in
 /-- **A salted opening shows base-field rows through `unsaltCom`.** In a log without a
 collision, a salted opening of base-field rows at a root whose reading is
-`unsaltCom (committedRow l)` shows, through `M.baseRows`, the rows of the real matrices, read in
+`unsaltCom sw (committedRow l)` shows, through `M.baseRows`, the rows of the real matrices, read in
 any prefix of the log that contains the opening. -/
 theorem baseRows_of_opensZk (M : StarkModel F EF K) {Mq : Type} {Cq : ℕ → Type}
     [DecidableEq (FSQuery Mq Cq (HashQuery K D))]
     {l l₁ : Log (MerkleAnswer Mq Cq K D)} (hl₁ : l₁ <+: l)
     (hl : ¬ LogCollision hashObs l) {com : Compiled.Committed K D} {root : D}
-    (hcom : com root = unsaltCom (committedRow l) root) {dims : Array Dimensions} {index : ℕ}
+    (hcom : com root = unsaltCom sw (committedRow l) root) {dims : Array Dimensions} {index : ℕ}
     {rows : Array (Array F)} {salts : Array (Array K)}
-    (h : Opens l₁ root (dimsZk dims) index (rows.map (·.map M.base.toModel) ++ salts))
+    (h : Opens l₁ root (dimsZk sw dims) index (rows.map (·.map M.base.toModel) ++ salts))
     (hsz : rows.size = dims.size) {m : ℕ} {d : Dimensions} (hd : dims[m]? = some d) :
     M.baseRows com root dims m (index >>> (Merkle.maxLogHeight dims.toList - d.logHeight)) =
-      unsaltCom (committedRow l₁) root dims m
+      unsaltCom sw (committedRow l₁) root dims m
         (index >>> (Merkle.maxLogHeight dims.toList - d.logHeight)) := by
   have hsz' : (rows.map (·.map M.base.toModel)).size = dims.size := by rw [Array.size_map, hsz]
   have h₁ := unsaltCom_committedRow_of_opens (fun hcol => hl (hcol.of_prefix hl₁)) h hsz' hd
@@ -278,7 +278,7 @@ private theorem accepts_pcsTTensorMultiZk {msgs : List (IMsg F EF D K)}
     (h0 : pm 0 = firstMessage (v.commitments sys)
       (shapePointsZk (F := F) (v.shapeZk M sys prm) (rep M v.ζ)) (valuesOf msgs))
     (hraw : ∀ k ≤ (hs.paramsMulti hcap).rounds, rawAt msgs (4 + (k + 1)) = pm (k + 1))
-    (hrun : Outcome (verifyWithTensorZk (M' := Mq) (C := Cq) (hs.paramsMulti hcap)
+    (hrun : Outcome (verifyWithTensorZk (M' := Mq) (C := Cq) (hs.paramsMulti hcap) sw
       (maxWidth (v.shapeZk M sys prm))
       (maxOpeningsPerHeight sys.fri.logBlowup (v.shapeZk M sys prm))
       (starkTensorCoordMultiZk M sys prm hs hcap) pf
@@ -299,7 +299,7 @@ private theorem accepts_pcsTTensorMultiZk {msgs : List (IMsg F EF D K)}
           ((ans (5 + (hs.paramsMulti hcap).rounds)).bits
             (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) (hs.paramsMulti hcap).n >>>
               ((hs.paramsMulti hcap).n - d.logHeight)) =
-        unsaltCom (committedRow l₁) ((viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm)
+        unsaltCom sw (committedRow l₁) ((viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm)
             (scheduleOfShape sys.fri (v.shapeZk M sys prm)) (pm 0)).inputRoots b)
           ((hs.paramsMulti hcap).dims b) mi
           ((ans (5 + (hs.paramsMulti hcap).rounds)).bits
@@ -309,7 +309,7 @@ private theorem accepts_pcsTTensorMultiZk {msgs : List (IMsg F EF D K)}
       comAt msgs (4 + (k + 1))
           (viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm)
             (scheduleOfShape sys.fri (v.shapeZk M sys prm)) (pm (k + 1))).commitRoot =
-        unsaltCom (committedRow l₁) (viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm)
+        unsaltCom sw (committedRow l₁) (viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm)
           (scheduleOfShape sys.fri (v.shapeZk M sys prm)) (pm (k + 1))).commitRoot) :
     AcceptsTensorMulti (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
       (starkTensorCoordMultiZk M sys prm hs hcap)
@@ -382,7 +382,7 @@ private theorem accepts_pcsTTensorMultiZk {msgs : List (IMsg F EF D K)}
   · show (P.read (k + 1) (viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm) arities
       (rawAt msgs (4 + (k + 1)))) (comAt msgs (4 + (k + 1)))).word =
       (P.read (k + 1) (viewMulti M.toFieldModel sys.fri (v.shapeZk M sys prm) arities
-        (pm (k + 1))) (unsaltCom (committedRow l₁))).word
+        (pm (k + 1))) (unsaltCom sw (committedRow l₁))).word
     rw [hraw k (Nat.le_of_lt_succ hk)]
     rcases Nat.lt_or_ge k P.rounds with hlt | hge
     · exact ((P.read_word_of_lt hlt _ _).trans
@@ -456,7 +456,7 @@ computes against the oracle (the tensor cap, `zetaOkZk`, `constraintsOkZk`, the 
 bits, and the model check `modelChecksTensorMultiZk` of the opening protocol, for model proof
 data `pf` whose input rows are base-field rows), and a run of the salted compiled verifier in a
 log without a collision: the view of the shard is supported, the executable hiding checks pass on
-it, its commitments are read through `unsaltCom (committedRow l_h)`, and the transcript of its
+it, its commitments are read through `unsaltCom sw (committedRow l_h)`, and the transcript of its
 opening protocol passes the proof-of-work checks and is accepted. -/
 theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D)
     (prm : HidingParams) (hcap : 0 < sys.fri.maxLogArity) (hheightOk : sys.HeightOk)
@@ -479,13 +479,13 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
     (hraw : ∀ j < msgs.length, rawAt msgs j = ms j)
     (hans : ∀ j < msgs.length, tAnsAt chals j = answer fFS ms j)
     (hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
-      comAt msgs 0 root = unsaltCom (committedRow l_h) root)
-    (hc2 : comAt msgs 2 proof.stage2Commit = unsaltCom (committedRow l_h) proof.stage2Commit)
+      comAt msgs 0 root = unsaltCom sw (committedRow l_h) root)
+    (hc2 : comAt msgs 2 proof.stage2Commit = unsaltCom sw (committedRow l_h) proof.stage2Commit)
     (hc3 : comAt msgs 3 proof.quotientCommit =
-      unsaltCom (committedRow l_h) proof.quotientCommit)
+      unsaltCom sw (committedRow l_h) proof.quotientCommit)
     (hcK : ∀ k < R,
       comAt msgs (4 + (k + 1)) (proof.openingProof.commitPhaseCommits.getD k default) =
-        unsaltCom (committedRow l_h₁) (proof.openingProof.commitPhaseCommits.getD k default))
+        unsaltCom sw (committedRow l_h₁) (proof.openingProof.commitPhaseCommits.getD k default))
     (hshape : shapeOkZk prm sys proof = true) (β γ acc : EF) {α ζ : EF}
     (hβ : β = Function.surjInv M.surj (answer fFS ms 0).field)
     (hγ : γ = Function.surjInv M.surj (answer fFS ms 1).field)
@@ -518,7 +518,7 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
       (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) (logMaxHeight sys.fri.logBlowup shape))
     (hmc : modelChecksTensorMultiZk (modelParamsMulti M.toFieldModel sys.fri shape
         (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
-        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)) sw
       (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
       (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape)) (hasherOf fFS) pf
       (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
@@ -534,7 +534,7 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
         (logMaxHeight sys.fri.logBlowup shape)) = true)
     (hrun : Outcome (verifyWithTensorZk (M' := Mq) (C := Cq) (modelParamsMulti M.toFieldModel
         sys.fri shape (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
-        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)) sw
       (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
       (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape)) pf
       (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
@@ -554,7 +554,7 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
           sys.preprocessedCommit = some root) →
         comOf sys (tViewOf M msgs chals
           ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) msgs root =
-          unsaltCom (committedRow l_h) root) ∧
+          unsaltCom sw (committedRow l_h) root) ∧
       (tViewOf M msgs chals ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩).CheckZk
         M sys prm (valuesOf msgs) ∧
       PowPasses (pcsTTensorMultiZk msgs chals hsj hcap ((hsj.paramsMulti hcap).rounds + 2)) ∧
@@ -572,7 +572,7 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
   obtain rfl : bF = _ := funext hbF
   obtain rfl : idx = _ := funext hidx
   obtain rfl : b = true := by
-    refine (hrun.run_eq hf_h).symm.trans ((run_verifyWithTensorZk _ _ _ _ f_h _ _ _ _ _).trans ?_)
+    refine (hrun.run_eq hf_h).symm.trans ((run_verifyWithTensorZk _ _ _ _ _ f_h _ _ _ _ _).trans ?_)
     rw [hhash_eq]; exact hmc
   have hf := shapeZkFacts_of_shapeOkZk hshape
   have hsj : SupportedZk M sys prm (tViewOf M msgs chals
@@ -589,15 +589,15 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
       claimValues (openingClaimsZk sys proof (rep M (tFieldAt chals 3))) := by
     rw [valuesOf, hraw 4 (by omega), h4, extsOf_map_extZ]
   have hc2' : comAt msgs 2 ((digestsIn (rawAt msgs 2)).getD 0 default) =
-      unsaltCom (committedRow l_h) ((digestsIn (rawAt msgs 2)).getD 0 default) := by
+      unsaltCom sw (committedRow l_h) ((digestsIn (rawAt msgs 2)).getD 0 default) := by
     rw [← hv2]; exact hc2
   have hc3' : comAt msgs 3 ((digestsIn (rawAt msgs 3)).getD 0 default) =
-      unsaltCom (committedRow l_h) ((digestsIn (rawAt msgs 3)).getD 0 default) := by
+      unsaltCom sw (committedRow l_h) ((digestsIn (rawAt msgs 3)).getD 0 default) := by
     rw [← hv3]; exact hc3
   have hcomOf : ∀ root, (root = proof.stage1Commit ∨ root = _ ∨ root = _ ∨
       sys.preprocessedCommit = some root) → comOf sys (tViewOf M msgs chals
         ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩) msgs root =
-        unsaltCom (committedRow l_h) root := fun root h => comOf_eqZ hc0 hc2' hc3' h
+        unsaltCom sw (committedRow l_h) root := fun root h => comOf_eqZ hc0 hc2' hc3' h
   obtain ⟨pm, hpm⟩ : ∃ pm : ℕ → RawMsg F EF D, pm = messagesMulti sys.fri
       (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
       ((openingClaimsZk sys proof (rep M (tFieldAt chals 3))).map (·.commitment))
@@ -658,7 +658,7 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
           (scheduleOfShape sys.fri
             (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
           (pm (k + 1))).commitRoot =
-        unsaltCom (committedRow l_h₁) (viewMulti M.toFieldModel sys.fri
+        unsaltCom sw (committedRow l_h₁) (viewMulti M.toFieldModel sys.fri
           (hidingShape sys M.extData.d prm proof.active proof.logDegrees)
           (scheduleOfShape sys.fri
             (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
@@ -692,7 +692,7 @@ theorem shard_pcsTTensorMulti_of_runZk (M : StarkModel F EF K) (sys : System F D
 /-- **Deterministic soundness of a hiding shard from a doomed logical transcript.** For any
 state function `P` and shard failure `Fail` with the plug point `GoodOfDoomedZk`: an accepted
 hiding shard (the run facts of `shard_pcsTTensorMulti_of_runZk`) whose logical transcript is in
-state `P` does not fail, read through `unsaltCom (committedRow l_h)`. The view of the shard has
+state `P` does not fail, read through `unsaltCom sw (committedRow l_h)`. The view of the shard has
 the commitments and accumulators of the proof. -/
 theorem shard_goodTensorMultiJ_of_doomedLZk (M : StarkModel F EF K) (sys : System F D)
     (prm : HidingParams) (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (B : Bounds)
@@ -723,13 +723,13 @@ theorem shard_goodTensorMultiJ_of_doomedLZk (M : StarkModel F EF K) (sys : Syste
     (hans : ∀ j < msgs.length, tAnsAt chals j = answer fFS ms j)
     (hdl : P msgs chals)
     (hc0 : ∀ root, root = proof.stage1Commit ∨ sys.preprocessedCommit = some root →
-      comAt msgs 0 root = unsaltCom (committedRow l_h) root)
-    (hc2 : comAt msgs 2 proof.stage2Commit = unsaltCom (committedRow l_h) proof.stage2Commit)
+      comAt msgs 0 root = unsaltCom sw (committedRow l_h) root)
+    (hc2 : comAt msgs 2 proof.stage2Commit = unsaltCom sw (committedRow l_h) proof.stage2Commit)
     (hc3 : comAt msgs 3 proof.quotientCommit =
-      unsaltCom (committedRow l_h) proof.quotientCommit)
+      unsaltCom sw (committedRow l_h) proof.quotientCommit)
     (hcK : ∀ k < R,
       comAt msgs (4 + (k + 1)) (proof.openingProof.commitPhaseCommits.getD k default) =
-        unsaltCom (committedRow l_h₁) (proof.openingProof.commitPhaseCommits.getD k default))
+        unsaltCom sw (committedRow l_h₁) (proof.openingProof.commitPhaseCommits.getD k default))
     (hshape : shapeOkZk prm sys proof = true) (β γ acc : EF) {α ζ : EF}
     (hβ : β = Function.surjInv M.surj (answer fFS ms 0).field)
     (hγ : γ = Function.surjInv M.surj (answer fFS ms 1).field)
@@ -762,7 +762,7 @@ theorem shard_goodTensorMultiJ_of_doomedLZk (M : StarkModel F EF K) (sys : Syste
       (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) (logMaxHeight sys.fri.logBlowup shape))
     (hmc : modelChecksTensorMultiZk (modelParamsMulti M.toFieldModel sys.fri shape
         (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
-        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)) sw
       (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
       (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape)) (hasherOf fFS) pf
       (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
@@ -778,7 +778,7 @@ theorem shard_goodTensorMultiJ_of_doomedLZk (M : StarkModel F EF K) (sys : Syste
         (logMaxHeight sys.fri.logBlowup shape)) = true)
     (hrun : Outcome (verifyWithTensorZk (M' := Mq) (C := Cq) (modelParamsMulti M.toFieldModel
         sys.fri shape (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
-        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)) sw
       (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
       (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape)) pf
       (fun j => viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
@@ -791,7 +791,7 @@ theorem shard_goodTensorMultiJ_of_doomedLZk (M : StarkModel F EF K) (sys : Syste
       proof.quotientCommit = (digestsIn (rawAt msgs 3)).getD 0 default ∧
       proof.intermediateAccumulators = ((extsOf (rawAt msgs 2)).drop 1).toArray ∧
       ¬ Fail (tViewOf M msgs chals ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩)
-        (M.baseRows (unsaltCom (committedRow l_h))) := by
+        (M.baseRows (unsaltCom sw (committedRow l_h))) := by
   obtain ⟨hsj, hv2, hv3, hva, hcomOf, hchk, hpow, haccP⟩ :=
     shard_pcsTTensorMulti_of_runZk M sys prm hcap hheightOk hl₁ hcol hf_h hhash_eq proof mid hmid
       hsh htwo hR hlen hraw hans hc0 hc2 hc3 hcK hshape β γ acc hβ hγ hα hζ h2 h3 h4 h5 hacc

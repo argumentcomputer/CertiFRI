@@ -152,7 +152,7 @@ the squeeze queries**: `soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_cl
 agreement, list bound and opening bound of the preset. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
     (pr : ZkPreset) (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = pr.fri)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -172,7 +172,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
             batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f (attempt out.1) =
               true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm pr.θ l f
+            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm pr.θ sw l f
               (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -194,7 +194,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
 squeeze queries.** -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq (pr : ZkPreset) (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = pr.fri)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -214,7 +214,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq (pr : 
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm pr.θ l f
+            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm pr.θ sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -235,8 +235,8 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq (pr : 
 /-- **The one-shard hiding batch verifier at a preset for a key generated from the fixed traces
 `T`, with base-field tuples, charging the squeeze queries.** -/
 theorem soundness_fixedZkBase_preset_sq (pr : ZkPreset) (s₀ : D) (sys : System Goldilocks D)
-    (hfri : sys.fri = pr.fri) (prm : HidingParams) (ι : S → Fp3Model)
-    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Fp3Model)
+    (hfri : sys.fri = pr.fri) (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
+    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -274,8 +274,8 @@ theorem soundness_fixedZkBase_preset_sq (pr : ZkPreset) (s₀ : D) (sys : System
 /-- **The hiding single-proof verifier at a preset for a key generated from the fixed traces `T`,
 with base-field tuples, charging the squeeze queries.** -/
 theorem soundness_fixedZkSingleBase_preset_sq (pr : ZkPreset) (s₀ : D) (sys : System Goldilocks D)
-    (hfri : sys.fri = pr.fri) (prm : HidingParams) (ι : S → Fp3Model)
-    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Fp3Model)
+    (hfri : sys.fri = pr.fri) (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
+    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)

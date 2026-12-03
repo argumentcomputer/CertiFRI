@@ -28,6 +28,7 @@ import CertiFriTest.Stark.V6ZkConcrete
 import CertiFriTest.Stark.V6ZkSlicesFit
 import CertiFriTest.Stark.V6ZkRounds
 import CertiFriTest.Stark.V6ZkRoundsT
+import CertiFriTest.Stark.V6ZkShapeOracle
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.KeygenZk
 import CertiFriTest.Stark.KeygenZkFixtures

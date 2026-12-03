@@ -191,15 +191,46 @@ theorem verifyClaims_of_checkAfterChallengesPinned {iM : Mmcs F D} {fM : Mmcs EF
   simp only [checkAfterChallengesPinned, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h
   exact h.1.2
 
+theorem checkAfterChallengesPinned_of_shardOkPinnedWith
+    {qlog : CertiFri.Stark.Circuit F → ℕ}
+    {multiArity : Bool} {iM : Mmcs F D}
+    {fM : Mmcs EF D} {chal : Challenger σ F EF D} {sys : System F D} {s : σ}
+    {beta gamma z0 : EF} {shard : ℕ} {header : ShardHeader F D} {pins : Array (Array EF)}
+    {proof : Proof F EF D iM.MultiProof fM.MultiProof}
+    (h : shardOkPinnedWith qlog multiArity iM fM chal sys s beta gamma z0 shard header pins proof = true) :
+    ∃ s' acc, checkAfterChallengesPinned multiArity iM fM chal sys proof s' beta gamma acc z0
+      pins = true := by
+  simp only [shardOkPinnedWith, Bool.and_eq_true] at h
+  exact ⟨_, _, h.2.2⟩
+
 theorem checkAfterChallengesPinned_of_shardOkPinned {multiArity : Bool} {iM : Mmcs F D}
     {fM : Mmcs EF D} {chal : Challenger σ F EF D} {sys : System F D} {s : σ}
     {beta gamma z0 : EF} {shard : ℕ} {header : ShardHeader F D} {pins : Array (Array EF)}
     {proof : Proof F EF D iM.MultiProof fM.MultiProof}
     (h : shardOkPinned multiArity iM fM chal sys s beta gamma z0 shard header pins proof = true) :
     ∃ s' acc, checkAfterChallengesPinned multiArity iM fM chal sys proof s' beta gamma acc z0
-      pins = true := by
-  simp only [shardOkPinned, Bool.and_eq_true] at h
-  exact ⟨_, _, h.2.2⟩
+      pins = true :=
+  checkAfterChallengesPinned_of_shardOkPinnedWith (qlog := Stark.quotientLog) (h := h) ..
+
+/-- `shardOkPinned_of_verifyBatchPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem shardOkPinned_of_verifyBatchPinnedWith {qlog : CertiFri.Stark.Circuit F → ℕ}
+    {multiArity : Bool} {iM : Mmcs F D}
+    {fM : Mmcs EF D} {chal : Challenger σ F EF D} {init : σ} {sys : System F D}
+    {pb : PinnedBatchProof F EF D iM.MultiProof fM.MultiProof}
+    (h : verifyBatchPinnedWith qlog multiArity iM fM chal init sys pb = true)
+    {k : ℕ} (hk : k < pb.batch.proofs.size) :
+    ∃ s beta gamma z0 header pins,
+      shardOkPinnedWith qlog multiArity iM fM chal sys s beta gamma z0 k header pins
+        pb.batch.proofs[k] = true := by
+  simp only [verifyBatchPinnedWith, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at h
+  obtain ⟨⟨⟨-, hsz⟩, -⟩, ⟨-, hall⟩, -⟩ := h
+  have hlen : k <
+    ((pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx).length := by
+    simp [hsz, hk]
+  have hx := hall _ (List.getElem_mem hlen)
+  simp only [List.getElem_zipIdx, List.getElem_zip, Array.getElem_toList, Nat.zero_add] at hx
+  exact ⟨_, _, _, _, _, _, hx⟩
 
 /-- An accepted pinned batch has an accepted shard at every proof. -/
 theorem shardOkPinned_of_verifyBatchPinned {multiArity : Bool} {iM : Mmcs F D}
@@ -209,14 +240,8 @@ theorem shardOkPinned_of_verifyBatchPinned {multiArity : Bool} {iM : Mmcs F D}
     {k : ℕ} (hk : k < pb.batch.proofs.size) :
     ∃ s beta gamma z0 header pins,
       shardOkPinned multiArity iM fM chal sys s beta gamma z0 k header pins
-        pb.batch.proofs[k] = true := by
-  simp only [verifyBatchPinned, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at h
-  obtain ⟨⟨⟨-, hsz⟩, -⟩, ⟨-, hall⟩, -⟩ := h
-  have hlen : k < ((pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx).length := by
-    simp [hsz, hk]
-  have hx := hall _ (List.getElem_mem hlen)
-  simp only [List.getElem_zipIdx, List.getElem_zip, Array.getElem_toList, Nat.zero_add] at hx
-  exact ⟨_, _, _, _, _, _, hx⟩
+        pb.batch.proofs[k] = true :=
+  shardOkPinned_of_verifyBatchPinnedWith (qlog := Stark.quotientLog) (h := h) (hk := hk) ..
 
 /-- **An accepting run of the binary pinned batch verifier hashes to every commitment it
 opens**: with at least one query, the stage-1, stage-2 and quotient commitments of every shard

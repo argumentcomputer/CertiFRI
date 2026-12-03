@@ -164,19 +164,54 @@ variable {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest} {T : FixedT
   {B : BatchBounds} {θ : ℝ} {l : Log ByteAns} {G : DomainSep.KeyedInput → Digest} {d : Digest}
   {claimsBytes messagesBytes proofBytes : ByteArray}
 
+/-- `fri_of_verifyBytesPinnedOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem fri_of_verifyBytesPinnedOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    sys.fri = P.fri := by
+  obtain ⟨-, -, key, sys', -, -, -, hk, hs, hf, -⟩ := Profile.verifyBytesPinnedOf_acceptsWith (qlog := qlog) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  exact hf
+
 /-- An accepted batch for a generated key has the FRI parameters of the profile. -/
 theorem fri_of_verifyBytesPinnedOf
     (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
     (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
     (hacc : P.verifyBytesPinnedOf G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
       proofBytes = true) :
-    sys.fri = P.fri := by
-  obtain ⟨-, -, key, sys', -, -, -, hk, hs, hf, -⟩ := Profile.verifyBytesPinnedOf_accepts hacc
+    sys.fri = P.fri :=
+  fri_of_verifyBytesPinnedOfWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys)
+    (hacc := hacc) ..
+
+/-- `twoAdicBlowup_of_verifyBytesPinnedOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem twoAdicBlowup_of_verifyBytesPinnedOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    (hfixed : sys.FixedOk)
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    ∀ q ∈ shardPairs (pinnedBatchOf proofBytes).batch.preamble,
+      q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤
+        TwoAdicOps.twoAdicity (F := Goldilocks) := by
+  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
+    Profile.verifyBytesPinnedOf_acceptsWith (qlog := qlog) hacc
   rw [hdec] at hk
   cases hk
   rw [hsys] at hs
   cases hs
-  exact hf
+  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
+  rw [hbo]
+  simp only [Profile.pinnedBatchCheckOfWith, Bool.and_eq_true] at hchk
+  exact twoAdic_of_verifyBatchPinnedWith (qlog := qlog) (sys := sys.withFixedCommit d) hfixed hchk.2
 
 /-- **An accepted batch for a generated key has every trace height, with the blowup, within the
 two-adic subgroup of Goldilocks.** -/
@@ -188,17 +223,27 @@ theorem twoAdicBlowup_of_verifyBytesPinnedOf
       proofBytes = true) :
     ∀ q ∈ shardPairs (pinnedBatchOf proofBytes).batch.preamble,
       q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤
-        TwoAdicOps.twoAdicity (F := Goldilocks) := by
-  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
-    Profile.verifyBytesPinnedOf_accepts hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
-  rw [hbo]
-  simp only [Profile.pinnedBatchCheckOf, Bool.and_eq_true] at hchk
-  exact twoAdic_of_verifyBatchPinned (sys := sys.withFixedCommit d) hfixed hchk.2
+        TwoAdicOps.twoAdicity (F := Goldilocks) :=
+  twoAdicBlowup_of_verifyBytesPinnedOfWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys)
+    (hfixed := hfixed) (hacc := hacc)
+
+/-- `tuplesBase_selBytes`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem tuplesBase_selBytesWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    (hfixed : sys.FixedOk) (hθ : 1 < θ * 2 ^ P.fri.logBlowup)
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    TuplesBase starkModel (pinnedBatchOf proofBytes).batch.preamble
+      (selBytes k₀ sys θ l d (pinnedBatchOf proofBytes)) := by
+  have hf := fri_of_verifyBytesPinnedOfWith (qlog := qlog) hdec hsys hacc
+  refine tuplesBase_pinnedSelect (sys := sys.withFixedCommit d) ?_
+    (twoAdicBlowup_of_verifyBytesPinnedOfWith (qlog := qlog) hdec hsys hfixed hacc)
+  show 1 < θ * 2 ^ sys.fri.logBlowup
+  rw [hf]
+  exact hθ
 
 /-- **On an accepted batch, the extracted family has Goldilocks coefficients**, for
 `1 < θ * 2 ^ lb`, `lb` the log blowup of the profile. -/
@@ -209,13 +254,9 @@ theorem tuplesBase_selBytes
     (hacc : P.verifyBytesPinnedOf G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
       proofBytes = true) :
     TuplesBase starkModel (pinnedBatchOf proofBytes).batch.preamble
-      (selBytes k₀ sys θ l d (pinnedBatchOf proofBytes)) := by
-  have hf := fri_of_verifyBytesPinnedOf hdec hsys hacc
-  refine tuplesBase_pinnedSelect (sys := sys.withFixedCommit d) ?_
-    (twoAdicBlowup_of_verifyBytesPinnedOf hdec hsys hfixed hacc)
-  show 1 < θ * 2 ^ sys.fri.logBlowup
-  rw [hf]
-  exact hθ
+      (selBytes k₀ sys θ l d (pinnedBatchOf proofBytes)) :=
+  tuplesBase_selBytesWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys)
+    (hfixed := hfixed) (hθ := hθ) (hacc := hacc)
 
 /-- **Event implication, integer balance**: on an accepted batch, for plain zeros, an extracted
 family that witnesses the statement (`StatementWitness`) satisfies `ExtractedPlainBaseBytes`. -/
@@ -234,6 +275,25 @@ theorem extractedPlainBaseBytes_of_statementWitness
     (heights_of_verifyBytesPinnedOf hdec hsys hacc)
     (twoAdic_of_verifyBytesPinnedOf hdec hsys hfixed hacc)
 
+/-- `extractedFieldPlainBaseBytes_of_fieldWitness`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem extractedFieldPlainBaseBytes_of_fieldWitnessWith
+  {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    (hfixed : sys.FixedOk) (hplainC : Admissible.constraintsPlainOk sys = true)
+    (hT : fixedTraceOk sys T = true) (hθ : 1 < θ * 2 ^ P.fri.logBlowup)
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true)
+    (h : FieldWitness starkModel sys T B (pinnedBatchOf proofBytes).batch.preamble
+      (selBytes k₀ sys θ l d (pinnedBatchOf proofBytes))) :
+    ExtractedFieldPlainBaseBytes k₀ sys T B θ l d (pinnedBatchOf proofBytes) :=
+  h.plainTables (φ := Fp3Model.embedHom) Fp3Model.embedHom_injective (fun _ => rfl)
+    (tuplesBase_selBytesWith (qlog := qlog) hdec hsys hfixed hθ hacc) hplainC hT
+    (heights_of_verifyBytesPinnedOfWith (qlog := qlog) hdec hsys hacc)
+    (twoAdic_of_verifyBytesPinnedOfWith (qlog := qlog) hdec hsys hfixed hacc)
+
 /-- **Event implication, balance in the field**: on an accepted batch, for plain zeros, an
 extracted family that is a `FieldWitness` satisfies `ExtractedFieldPlainBaseBytes`. -/
 theorem extractedFieldPlainBaseBytes_of_fieldWitness
@@ -246,10 +306,9 @@ theorem extractedFieldPlainBaseBytes_of_fieldWitness
     (h : FieldWitness starkModel sys T B (pinnedBatchOf proofBytes).batch.preamble
       (selBytes k₀ sys θ l d (pinnedBatchOf proofBytes))) :
     ExtractedFieldPlainBaseBytes k₀ sys T B θ l d (pinnedBatchOf proofBytes) :=
-  h.plainTables (φ := Fp3Model.embedHom) Fp3Model.embedHom_injective (fun _ => rfl)
-    (tuplesBase_selBytes hdec hsys hfixed hθ hacc) hplainC hT
-    (heights_of_verifyBytesPinnedOf hdec hsys hacc)
-    (twoAdic_of_verifyBytesPinnedOf hdec hsys hfixed hacc)
+  extractedFieldPlainBaseBytes_of_fieldWitnessWith (qlog := Stark.quotientLog) (hdec := hdec)
+    (hsys := hsys) (hfixed := hfixed) (hplainC := hplainC) (hT := hT) (hθ := hθ) (hacc := hacc)
+    (h := h) ..
 
 /-- **Event implication, integer balance, with uniqueness**: on an accepted batch, for plain
 zeros, `ExtractedValidBytes` implies `ExtractedPlainBaseValidBytes`. -/
@@ -264,6 +323,21 @@ theorem extractedPlainBaseValidBytes_of_valid
     ExtractedPlainBaseValidBytes k₀ sys T B θ l d (pinnedBatchOf proofBytes) :=
   ⟨extractedPlainBaseBytes_of_statementWitness hdec hsys hfixed hplainC hT hθ hacc h.1, h.2⟩
 
+/-- `extractedFieldPlainBaseValidBytes_of_valid`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem extractedFieldPlainBaseValidBytes_of_validWith
+  {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    (hfixed : sys.FixedOk) (hplainC : Admissible.constraintsPlainOk sys = true)
+    (hT : fixedTraceOk sys T = true) (hθ : 1 < θ * 2 ^ P.fri.logBlowup)
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true)
+    (h : ExtractedValidBytesField k₀ sys T B θ l d (pinnedBatchOf proofBytes)) :
+    ExtractedFieldPlainBaseValidBytes k₀ sys T B θ l d (pinnedBatchOf proofBytes) :=
+  ⟨(extractedFieldPlainBaseBytes_of_fieldWitnessWith (qlog := qlog)) hdec hsys hfixed hplainC hT hθ hacc h.1, h.2⟩
+
 /-- **Event implication, balance in the field, with uniqueness**: on an accepted batch, for plain
 zeros, `ExtractedValidBytesField` implies `ExtractedFieldPlainBaseValidBytes`. -/
 theorem extractedFieldPlainBaseValidBytes_of_valid
@@ -275,7 +349,9 @@ theorem extractedFieldPlainBaseValidBytes_of_valid
       proofBytes = true)
     (h : ExtractedValidBytesField k₀ sys T B θ l d (pinnedBatchOf proofBytes)) :
     ExtractedFieldPlainBaseValidBytes k₀ sys T B θ l d (pinnedBatchOf proofBytes) :=
-  ⟨extractedFieldPlainBaseBytes_of_fieldWitness hdec hsys hfixed hplainC hT hθ hacc h.1, h.2⟩
+  extractedFieldPlainBaseValidBytes_of_validWith (qlog := Stark.quotientLog) (hdec := hdec)
+    (hsys := hsys) (hfixed := hfixed) (hplainC := hplainC) (hT := hT) (hθ := hθ) (hacc := hacc)
+    (h := h) ..
 
 end Accept
 
@@ -401,6 +477,54 @@ theorem verifyBytesPinned_knowledge_v6_569_keyed_checked_plain_base {P : Profile
       extractedPlainBaseBytes_of_statementWitness hdec hsys hfixed hplainC hT hθ hG.2 hv')⟩)
       _ _).trans (h A adv Q hadv output)⟩
 
+/-- `verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_base`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_baseWith
+  {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toPinnedSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hma : P.multiArity = false) (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries)
+    (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ ExtractedFieldPlainBaseValidBytes k₀ sys T P.bounds (569 / 1024) l out.1.1
+                (pinnedBatchOf (output out.1.2).2.2))
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, pinnedBatchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  intro N NT SQ c
+  obtain ⟨verifyM, hv, h⟩ := verifyBytesPinned_knowledgeField_v6_569_keyed_checked_uniqueWith (qlog := qlog) hw hck
+    hks hT hma hbl hqn hqpow hcpow hadm hpinOk hmainOk s₀
+  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
+  have hsys := keyWith_toPinnedSystem hks
+  obtain ⟨hfixed, -, -⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hθ : 1 < (569 / 1024 : ℝ) * 2 ^ P.fri.logBlowup := by rw [hbl]; norm_num
+  exact ⟨verifyM, hv, fun A adv Q hadv output => (prob_mono (fun out l ⟨hacc, hnot⟩ =>
+    ⟨hacc, fun hv' => hnot (hacc.elim fun _ hG =>
+      extractedFieldPlainBaseValidBytes_of_validWith (qlog := qlog) hdec hsys hfixed hplainC hT hθ hG.2 hv')⟩)
+      _ _).trans (h A adv Q hadv output)⟩
+
 /-- **Knowledge soundness with balance in the field of the binary pinned byte-level verifier for
 keys generated from fixed traces, with base-field tables and unique stage-1 tuples**: the
 hypotheses of `verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique` (no `balanceKeyOk`,
@@ -444,18 +568,11 @@ theorem verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  intro N NT SQ c
-  obtain ⟨verifyM, hv, h⟩ := verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique hw hck
-    hks hT hma hbl hqn hqpow hcpow hadm hpinOk hmainOk s₀
-  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
-  have hsys := keyWith_toPinnedSystem hks
-  obtain ⟨hfixed, -, -⟩ := CertiFri.Stark.System.admissible_sound hadm
-  have hθ : 1 < (569 / 1024 : ℝ) * 2 ^ P.fri.logBlowup := by rw [hbl]; norm_num
-  exact ⟨verifyM, hv, fun A adv Q hadv output => (prob_mono (fun out l ⟨hacc, hnot⟩ =>
-    ⟨hacc, fun hv' => hnot (hacc.elim fun _ hG =>
-      extractedFieldPlainBaseValidBytes_of_valid hdec hsys hfixed hplainC hT hθ hG.2 hv')⟩)
-      _ _).trans (h A adv Q hadv output)⟩
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique_plain_field_baseWith (qlog := Stark.quotientLog)
+    (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hma := hma) (hbl := hbl) (hqn := hqn)
+    (hqpow := hqpow) (hcpow := hcpow) (hadm := hadm) (hpinOk := hpinOk) (hmainOk := hmainOk)
+    (hplainC := hplainC) (s₀ := s₀) ..
 
 /-- **Knowledge soundness with balance in the field of the binary pinned byte-level verifier for
 keys generated from fixed traces, with base-field tables**: the hypotheses of

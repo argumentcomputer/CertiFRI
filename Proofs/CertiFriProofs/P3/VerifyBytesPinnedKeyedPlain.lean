@@ -22,6 +22,31 @@ open CertiFri.Stark.Model (balanceKeyOk)
 open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkPinned CertiFri.P3.Wire GoldilocksExt3
   ByteLinkPinnedFixed
 
+/-- `heights_of_verifyBytesPinnedOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyBytesPinnedOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest}
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    ∀ q ∈ shardPairs (pinnedBatchOf proofBytes).batch.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
+    Profile.verifyBytesPinnedOf_acceptsWith (qlog := qlog) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
+  rw [hbo]
+  simp only [Profile.pinnedBatchCheckOfWith, Bool.and_eq_true] at hchk
+  exact heights_of_verifyBatchPinnedWith (qlog := qlog) (sys := sys.withFixedCommit d) hchk.2
+
 /-- **An accepted batch for a generated key has the heights of the fixed traces**: every active
 circuit with a fixed trace of every header of the decoded preamble has trace height
 `preprocessedHeight`, read off the shape check of the pinned verifier. -/
@@ -35,17 +60,9 @@ theorem heights_of_verifyBytesPinnedOf {P : Profile} {k₀ : Key} {sys : System 
     ∀ q ∈ shardPairs (pinnedBatchOf proofBytes).batch.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
-    Profile.verifyBytesPinnedOf_accepts hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
-  rw [hbo]
-  simp only [Profile.pinnedBatchCheckOf, Bool.and_eq_true] at hchk
-  exact heights_of_verifyBatchPinned (sys := sys.withFixedCommit d) hchk.2
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyBytesPinnedOfWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys)
+    (hacc := hacc)
 
 /-- **Random-oracle soundness of the pinned byte-level verifier for keys generated from fixed
 traces, with every constraint enforced on every row**, for a template key whose wire widths pass

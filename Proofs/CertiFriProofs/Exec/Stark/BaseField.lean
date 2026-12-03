@@ -241,22 +241,20 @@ theorem logMaxHeight_le_of_shapeOkMultiArity' {InputProof CommitProof : Type} {a
   exact h.1.1.1.1.1.1.1.1.1.1.1.2
 
 omit [DecidableEq K] [Field K] in
-/-- **Every trace of an accepted pinned batch lies, with its blowup, within the two-adic
-subgroup of the base field**, whatever the commitment schemes, the challenger and the arity:
-the opening proof of every shard passes the shape check of the opening protocol, which bounds the
-height of its first domain by the two-adicity, and the trace of every active circuit is a matrix
-of that domain. -/
-theorem twoAdic_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiArity : Bool}
+/-- `twoAdic_of_verifyBatchPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem twoAdic_of_verifyBatchPinnedWith {qlog : Circuit F → ℕ}
+    {σ : Type} [BEq D] [Inhabited D] {multiArity : Bool}
     {inputMmcs : Mmcs F D} {friMmcs : Mmcs EF D} {chal : Challenger σ F EF D} {init : σ}
     {sys : System F D} (hfixed : sys.FixedOk)
     {pb : PinnedBatchProof F EF D inputMmcs.MultiProof friMmcs.MultiProof}
-    (hacc : verifyBatchPinned multiArity inputMmcs friMmcs chal init sys pb = true) :
+    (hacc : verifyBatchPinnedWith qlog multiArity inputMmcs friMmcs chal init sys pb = true) :
     ∀ q ∈ shardPairs pb.batch.preamble,
       q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F) := by
   intro q hq
   obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
   obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
-  simp only [verifyBatchPinned, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc
+  simp only [verifyBatchPinnedWith, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc
   obtain ⟨⟨⟨-, hszb⟩, hpinsAll⟩, ⟨-, hall⟩, -⟩ := hacc
   have hsz : pb.batch.preamble.headers.size = pb.batch.proofs.size := beq_iff_eq.mp hszb
   have hi : i < pb.batch.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
@@ -274,7 +272,7 @@ theorem twoAdic_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiAri
     rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
       Array.getElem?_toList]
     exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
-  simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+  simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -, hcheck⟩ := h
   rw [hactive] at hp hpins
   rw [hlogs]
@@ -282,7 +280,7 @@ theorem twoAdic_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiAri
       pb.batch.proofs[i] ζ z0 (pb.pinned.getD i #[]))) =
       logMaxHeight sys.fri.logBlowup (starkShape sys (ExtensionOps.degree (F := F) (EF := EF))
         pb.batch.proofs[i].active pb.batch.proofs[i].logDegrees) := fun ζ z0 => by
-    rw [claimShape_openingClaimsPinned sys _ hshape hfixed _ _ _ hpins,
+    rw [(claimShape_openingClaimsPinnedWith (qlog := qlog)) sys _ hshape hfixed _ _ _ hpins,
       logMaxHeight_starkShapePinned]
   refine (height_le_logMaxHeight_of_mem (d := ExtensionOps.degree (F := F) (EF := EF)) hp).trans ?_
   simp only [checkAfterChallengesPinned, Bool.and_eq_true] at hcheck
@@ -296,6 +294,21 @@ theorem twoAdic_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiAri
       verifyFromTensorWithSchedule, Bool.and_eq_true] at hver
     rw [← hshape']
     exact logMaxHeight_le_of_shapeOkMultiArity' hver.2.1
+
+omit [DecidableEq K] [Field K] in
+/-- **Every trace of an accepted pinned batch lies, with its blowup, within the two-adic
+subgroup of the base field**, whatever the commitment schemes, the challenger and the arity:
+the opening proof of every shard passes the shape check of the opening protocol, which bounds the
+height of its first domain by the two-adicity, and the trace of every active circuit is a matrix
+of that domain. -/
+theorem twoAdic_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiArity : Bool}
+    {inputMmcs : Mmcs F D} {friMmcs : Mmcs EF D} {chal : Challenger σ F EF D} {init : σ}
+    {sys : System F D} (hfixed : sys.FixedOk)
+    {pb : PinnedBatchProof F EF D inputMmcs.MultiProof friMmcs.MultiProof}
+    (hacc : verifyBatchPinned multiArity inputMmcs friMmcs chal init sys pb = true) :
+    ∀ q ∈ shardPairs pb.batch.preamble,
+      q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F) :=
+  twoAdic_of_verifyBatchPinnedWith (qlog := Stark.quotientLog) (hfixed := hfixed) (hacc := hacc)
 
 end Heights
 

@@ -84,6 +84,46 @@ theorem verifyBytesPinned_soundness_imported_plain_field_base_checked {P : Profi
       hroot (Preset.friOk_ultraZk hfri) hadm hpin hmain hplainC default
   | fast => exact absurd hpre (by decide)
 
+/-- `verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_checked`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_checkedWith
+    {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksPinnedImported .binary vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toPinnedSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesPinnedOfWith qlog G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesPinnedOfWith qlog G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedCheckOfWith qlog P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch (P.bounds.shards + 1)) W) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ BatchStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (pinnedBatchOf (output out.1.2).2.2).batch.preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, pinnedBatchOf (output p.2).2.2)) [] ≤
+            tightBound P.bounds.shards NT N SQ Q W) := by
+  obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksPinnedImported_spec hchk
+  obtain ⟨-, hfri, hadm, hpin, hmain, -, hpl⟩ := pinnedSysOk_spec hsys
+  obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
+  exact ⟨k, sys, hdec, hks, (verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tightWith (qlog := qlog))
+    hdec hw hck hks hT hroot hma hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) default⟩
+
 /-- **The tight form of `verifyBytesPinned_soundness_imported_plain_field_base_checked` at the
 binary preset**: `verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight` over
 `Profile.keyChecksPinnedImported .binary vkBytes T false true`. -/
@@ -118,11 +158,9 @@ theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_check
             (byteExperiment verifyM (keyedAdversary k sys T adv)
               fun p => (p.1, pinnedBatchOf (output p.2).2.2)) [] ≤
             tightBound P.bounds.shards NT N SQ Q W) := by
-  obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksPinnedImported_spec hchk
-  obtain ⟨-, hfri, hadm, hpin, hmain, -, hpl⟩ := pinnedSysOk_spec hsys
-  obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
-  exact ⟨k, sys, hdec, hks, verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight
-    hdec hw hck hks hT hroot hma hbl hqn hqpow hcpow hadm hpin hmain (hpl rfl) default⟩
+  simp only [Profile.verifyBytesPinnedOf_eq_with, fixedCheckOf_eq_with]
+  exact verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_checkedWith (qlog := Stark.quotientLog)
+    (hchk := hchk) ..
 
 /-- **One-shard soundness for imported key bytes with balance in the field, over the key
 checks.** If `Profile.keyChecksOneShardImported pre vkBytes T false true` returns `true`, the bytes

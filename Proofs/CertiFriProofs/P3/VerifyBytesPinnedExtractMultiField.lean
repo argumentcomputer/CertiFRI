@@ -94,13 +94,11 @@ private theorem answer_of_isHashOutput {l : Log ByteAns} {r v : Digest} (hv : v 
     simp only [avoid, hlx, Option.getD_some] at hx
     rw [hx]
 
-/-- **The deterministic core, for either arity and any grammar of the simulator.** In a state the
-transcript simulator of a grammar `G` reaches, with a field-level log `L` that carries the
-coordinate log and holds no query without a coordinate there, a byte-level log on which the check
-accepts the attempt `(d, pb)`, and a final field-level log `L''` extending `L` that is
-`GoodValidField`: for every oracle `f` that agrees with `L''` and accepts, and whose challenges are
-those read off the byte-level log (`hch`), the byte-level extracted family is valid. -/
-theorem extractedValidBytesFieldM_of_goodValidField_of_chals (hqn : 0 < sys.fri.numQueries)
+/-- `extractedValidBytesFieldM_of_goodValidField_of_chals`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem extractedValidBytesFieldM_of_goodValidField_of_chalsWith
+  {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (hqn : 0 < sys.fri.numQueries)
     (s₀ : Digest)
     {G : Grammar} {θ : ℝ} {lb : Log ByteAns} {st : St 32 (sys.fri.numQueries + 1)}
     {l2 : CLog 32 (sys.fri.numQueries + 1)}
@@ -108,12 +106,12 @@ theorem extractedValidBytesFieldM_of_goodValidField_of_chals (hqn : 0 < sys.fri.
     {d : Digest} {pb : PinnedBatch}
     (hr : Reach DigestWords.digestWords .v6Batch G s₀ lb st l2)
     (hco : CoordsOf (idealCoords 32 (sys.fri.numQueries + 1) 64) L l2) (hkeys : KeysIn L l2)
-    (hpre : L <+: L'') (hacc : FixedAccepts P k₀ sys T lb (d, pb))
+    (hpre : L <+: L'') (hacc : FixedAcceptsWith qlog P k₀ sys T lb (d, pb))
     (f : ∀ x, ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x)
     (hf : ∀ x y, L''.dlookup x = some y → f x = y)
-    (hfacc : pinnedFixedAccepts s₀ starkModel sys T P.multiArity f (d, pb) = true)
+    (hfacc : pinnedFixedAcceptsWith qlog s₀ starkModel sys T P.multiArity f (d, pb) = true)
     (hch : byteChals k₀ sys lb d pb = pinnedChalsOf s₀ starkModel (sys.withFixedCommit d) f pb)
-    (hgood : GoodValidField s₀ starkModel sys T θ P.bounds P.multiArity L'' (d, pb)) :
+    (hgood : GoodValidFieldWith qlog s₀ starkModel sys T θ P.bounds P.multiArity L'' (d, pb)) :
     ExtractedValidBytesField k₀ sys T P.bounds θ lb d pb := by
   obtain ⟨hnoHit, hall⟩ := hgood
   obtain ⟨hsz, hst1, hcand, hvalid⟩ := hall f hf hfacc
@@ -143,7 +141,7 @@ theorem extractedValidBytesFieldM_of_goodValidField_of_chals (hqn : 0 < sys.fri.
       have hs := hacc.2 (avoid lb v) (avoid_agrees lb v)
       rw [Bool.and_eq_true] at hs
       have hq : 0 < (sys.withFixedCommit d).fri.numQueries := hqn
-      obtain ⟨h₁, h₂, -⟩ := commitOutputs_of_verifyBatchPinned_any (multiArity := P.multiArity)
+      obtain ⟨h₁, h₂, -⟩ := commitOutputs_of_verifyBatchPinned_anyWith (qlog := qlog) (multiArity := P.multiArity)
         (sys := sys.withFixedCommit d) hq hs.2 hk
       exact ⟨h₁, h₂⟩
     obtain ⟨v₁, hv₁⟩ := exists_ne_digest pb.batch.proofs[k].stage1Commit
@@ -207,6 +205,31 @@ theorem extractedValidBytesFieldM_of_goodValidField_of_chals (hqn : 0 < sys.fri.
   · intro i
     rw [← hch]
     exact hy i
+
+/-- **The deterministic core, for either arity and any grammar of the simulator.** In a state the
+transcript simulator of a grammar `G` reaches, with a field-level log `L` that carries the
+coordinate log and holds no query without a coordinate there, a byte-level log on which the check
+accepts the attempt `(d, pb)`, and a final field-level log `L''` extending `L` that is
+`GoodValidField`: for every oracle `f` that agrees with `L''` and accepts, and whose challenges are
+those read off the byte-level log (`hch`), the byte-level extracted family is valid. -/
+theorem extractedValidBytesFieldM_of_goodValidField_of_chals (hqn : 0 < sys.fri.numQueries)
+    (s₀ : Digest)
+    {G : Grammar} {θ : ℝ} {lb : Log ByteAns} {st : St 32 (sys.fri.numQueries + 1)}
+    {l2 : CLog 32 (sys.fri.numQueries + 1)}
+    {L L'' : Log (ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64)}
+    {d : Digest} {pb : PinnedBatch}
+    (hr : Reach DigestWords.digestWords .v6Batch G s₀ lb st l2)
+    (hco : CoordsOf (idealCoords 32 (sys.fri.numQueries + 1) 64) L l2) (hkeys : KeysIn L l2)
+    (hpre : L <+: L'') (hacc : FixedAccepts P k₀ sys T lb (d, pb))
+    (f : ∀ x, ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x)
+    (hf : ∀ x y, L''.dlookup x = some y → f x = y)
+    (hfacc : pinnedFixedAccepts s₀ starkModel sys T P.multiArity f (d, pb) = true)
+    (hch : byteChals k₀ sys lb d pb = pinnedChalsOf s₀ starkModel (sys.withFixedCommit d) f pb)
+    (hgood : GoodValidField s₀ starkModel sys T θ P.bounds P.multiArity L'' (d, pb)) :
+    ExtractedValidBytesField k₀ sys T P.bounds θ lb d pb :=
+  extractedValidBytesFieldM_of_goodValidField_of_chalsWith (qlog := Stark.quotientLog) (hqn := hqn)
+    (s₀ := s₀) (hr := hr) (hco := hco) (hkeys := hkeys) (hpre := hpre) (hacc := hacc) (f := f)
+    (hf := hf) (hfacc := hfacc) (hch := hch) (hgood := hgood) ..
 
 /-- **The deterministic core for the variable-arity family grammar.** In a state the transcript
 simulator of `pinnedGrammarFamM` reaches with no bad entry in either log, with a field-level log

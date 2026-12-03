@@ -330,15 +330,16 @@ theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
     exact Nat.zero_le _
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-/-- A proof that passes the shape check, with a header that agrees with it and claims within
-the bounds, has a header within the bounds. -/
-theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
+/-- `headerOk_of_shardOkS`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem headerOk_of_shardOkSWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type} (sys : System F D)
     (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
-    (hshape : Stark.shapeOk sys proof = true) {hdr : ShardHeader F D}
+    (hshape : Stark.shapeOkWith qlog sys proof = true) {hdr : ShardHeader F D}
     (hactive : hdr.active = proof.active) (hlogs : hdr.logDegrees = proof.logDegrees)
     (hclaims : hdr.claims.size ≤ B.claims) (hlen : ∀ c ∈ hdr.claims, c.size ≤ B.len) :
     HeaderOk sys B hdr := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
     decide_eq_true_eq] at hshape
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, -⟩, hlogs'⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hact⟩ := hshape
   refine ⟨by rw [hactive]; exact hsize, by rw [hlogs, hactive]; exact hlogs', fun pos => ?_,
@@ -351,6 +352,18 @@ theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
     exact (hact _ hmem).1.1.1.1.1.1
   · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega), Option.getD_none]
     exact Nat.zero_le _
+
+omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- A proof that passes the shape check, with a header that agrees with it and claims within
+the bounds, has a header within the bounds. -/
+theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
+    (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
+    (hshape : Stark.shapeOk sys proof = true) {hdr : ShardHeader F D}
+    (hactive : hdr.active = proof.active) (hlogs : hdr.logDegrees = proof.logDegrees)
+    (hclaims : hdr.claims.size ≤ B.claims) (hlen : ∀ c ∈ hdr.claims, c.size ≤ B.len) :
+    HeaderOk sys B hdr :=
+  headerOk_of_shardOkSWith (qlog := Stark.quotientLog) (sys := sys) (B := B) (hshape := hshape)
+    (hactive := hactive) (hlogs := hlogs) (hclaims := hclaims) (hlen := hlen) ..
 
 omit [FieldOps F] [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] in
 theorem length_starkShape_leS (sys : System F D) (d : ℕ) (active : Array Bool)

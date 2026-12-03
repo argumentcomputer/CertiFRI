@@ -208,6 +208,47 @@ theorem verifyBytesPinned_knowledgeField_v6_569_sim_keyed_checked_unique_plain_f
       (queryBound_afterSetup (queryBound_keygenRootComp .v6Batch sys T) hadv)
       (queryCost_afterSetup_load (queryBound_keygenRootComp .v6Batch sys T) hW)⟩
 
+/-- `verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tight`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tightWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+   
+    {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toPinnedSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hma : P.multiArity = false) (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries)
+    (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest)
+    (sys' : System Goldilocks Digest) (T' : FixedTrace Goldilocks) :
+    let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let NT' := fixedRootQueries starkModel sys' T'
+    let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : Digest × Digest → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ k, (adv k).QueryBound Q) →
+        (∀ k, (adv k).QueryCost (transcriptLoad .v6Batch (P.bounds.shards + 1)) W) →
+        prob (fun _ l => LogInvalidAcceptedWith qlog P k₀ verifyM
+            (fun l d pb =>
+              ExtractedFieldPlainBaseValidBytes k₀ sys T P.bounds (569 / 1024) l d pb) l)
+          (afterSetup (pairSetup (keygenRoot sys' T') (keygenRoot sys T)) adv) [] ≤
+          ((5 * ((NT' + NT) + Q) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+            3 * (((NT' + NT) * (P.bounds.shards + 1) + W + ((NT' + NT) + Q) * 9 + SQ + NT : ℕ) :
+              ℝ) ^ 2 / 2 ^ 257 +
+            hybridLossCost ((NT' + NT) * (P.bounds.shards + 1) + W + ((NT' + NT) + Q) * 9)
+              ((NT' + NT) + Q) := by
+  intro N NT NT' SQ
+  obtain ⟨verifyM, hv, h⟩ :=
+    verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tightWith (qlog := qlog) hw hck hks hT
+      hma hbl hqn hqpow hcpow hadm hpinOk hmainOk hplainC s₀
+  have hg := queryBound_pairSetup (queryBound_keygenRootComp .v6Batch sys' T')
+    (queryBound_keygenRootComp .v6Batch sys T)
+  exact ⟨verifyM, hv, fun A adv Q W hadv hW =>
+    h _ (afterSetup (pairSetup (keygenRoot sys' T') (keygenRoot sys T)) adv) ((NT' + NT) + Q) _
+      (queryBound_afterSetup hg hadv) (queryCost_afterSetup_load hg hW)⟩
+
 /-- **Simultaneous knowledge soundness with base-field tables for the second of two generated
 keys, at the tight bound**: as
 `verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base`, for an
@@ -240,16 +281,11 @@ theorem verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_
             3 * (((NT' + NT) * (P.bounds.shards + 1) + W + ((NT' + NT) + Q) * 9 + SQ + NT : ℕ) :
               ℝ) ^ 2 / 2 ^ 257 +
             hybridLossCost ((NT' + NT) * (P.bounds.shards + 1) + W + ((NT' + NT) + Q) * 9)
-              ((NT' + NT) + Q) := by
-  intro N NT NT' SQ
-  obtain ⟨verifyM, hv, h⟩ :=
-    verifyBytesPinned_knowledgeField_v6_569_sim_checked_unique_plain_field_base_tight hw hck hks hT
-      hma hbl hqn hqpow hcpow hadm hpinOk hmainOk hplainC s₀
-  have hg := queryBound_pairSetup (queryBound_keygenRootComp .v6Batch sys' T')
-    (queryBound_keygenRootComp .v6Batch sys T)
-  exact ⟨verifyM, hv, fun A adv Q W hadv hW =>
-    h _ (afterSetup (pairSetup (keygenRoot sys' T') (keygenRoot sys T)) adv) ((NT' + NT) + Q) _
-      (queryBound_afterSetup hg hadv) (queryCost_afterSetup_load hg hW)⟩
+              ((NT' + NT) + Q) :=
+  verifyBytesPinned_knowledgeField_v6_569_sim_twoKey_checked_unique_plain_field_base_tightWith (qlog := Stark.quotientLog)
+    (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hma := hma) (hbl := hbl) (hqn := hqn)
+    (hqpow := hqpow) (hcpow := hcpow) (hadm := hadm) (hpinOk := hpinOk) (hmainOk := hmainOk)
+    (hplainC := hplainC) (s₀ := s₀) (sys' := sys') (T' := T') ..
 
 /-! ## The per-output form -/
 

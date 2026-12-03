@@ -75,8 +75,8 @@ alone says nothing about a multi-circuit, multi-shard execution.
 
 - Quantum adversaries. All theorems stay classical.
 - Knowledge soundness with an efficient extractor.
-- Completeness of the compact codec and of the hiding verifiers (completeness
-  is proved for the non-hiding bincode verifiers only, see
+- Completeness of the hiding verifiers (completeness is proved for the
+  non-hiding bincode verifiers and for both compact verifiers, see
   [Completeness](#completeness)).
 - Refinement of the Rust `multi-stark` binary to the Lean verifier.
 
@@ -1412,15 +1412,26 @@ The converse of the keyed pinned statement: every honest proof of a true
 statement is accepted, except on explicit failure events. The prover is a
 mathematical (noncomputable) function; no prover program is certified.
 
-**Scope.** The theorems cover the non-hiding verifiers on the bincode batch
-encoding only: `Profile.verifyBytesPinnedOf` and `Profile.verifyBytesOf` with
-`P.zk = false`, on `encodeBatchPinned` / `encodeBatch`. There is no completeness
-theorem yet for the compact codec (`verifyCompact*Bytes`) or for the hiding
-verifiers (`verifyBytesZk`, `verifyBytesZkSingle`); in particular
-`verifyBytes_complete_final_ep1UltraZk` is about the `ultraCompact400KBZk`
-parameters with a non-hiding profile. The honest prover is a noncomputable
-model (Lagrange interpolation of the traces, a replayed transcript); it is
-never run, and nothing proves that multi-stark's prover computes the same
+**Scope.** The theorems cover:
+
+* the non-hiding verifiers on the bincode batch encoding: `Profile.verifyBytesPinnedOf` and
+  `Profile.verifyBytesOf` with `P.zk = false`, on `encodeBatchPinned` / `encodeBatch`; the
+  one-shard forms hold at every profile of one shard (`P.bounds.shards = 1`) with the profile's
+  own message bound, the class of profiles of the one-shard soundness theorems
+  (`P3/CompleteFinalOneShard.lean`);
+* the compact verifier read as a batch of one shard, `Profile.verifyCompactBytesOf`, on the
+  compact encoding (`encodeCompactV6`) of the honest shard proof, for batches without messages
+  (`P3/CompleteCompact.lean`);
+* the single-transcript compact verifier, `Profile.verifyCompactSingleBytesOf` (the protocol of
+  the proofs Ix ships), on the compact encoding of the honest single proof
+  (`P3/CompleteSingleFinal.lean`).
+
+There is no completeness theorem yet for the hiding verifiers (`verifyBytesZk`,
+`verifyBytesZkSingle`, `verifyCompactZkBytes`); in particular
+`verifyBytes_complete_final_ep1UltraZk` is about the `ultraCompact400KBZk` parameters with a
+non-hiding profile. What each is missing is in [What is not covered](#what-is-not-covered). The
+honest prover is a noncomputable model (Lagrange interpolation of the traces, a replayed
+transcript); it is never run, and nothing proves that multi-stark's prover computes the same
 bytes.
 
 **A satisfying witness.** `Audit128/CompleteWitness.lean` (in the `CertiFriProofsFixtures`
@@ -1429,10 +1440,14 @@ non-degenerate instance at `FriParams.v6Binary`: one pinned circuit with a fixed
 a main column `x = (7, 5)`, the zero `x − t_next` and a lookup of `x` into the table. It proves
 `ZerosHold` and `Balanced` and the key and witness checks, with the commitment hypothesis
 discharged for every Merkle oracle `GM` by generating the key under `GM`, and applies the final
-theorem to them (`CompleteWitness.complete`). This shows that the hypotheses can hold together on a
-non-degenerate instance, not a useful success probability: the instance searches `W = 1`
-candidate for each proof-of-work witness at `queryPowBits = 20`, so its bound on the probability
-of failure is close to `1`; and its profile is `v6PinnedProfile`, not the profile Ix uses.
+theorem to them for every number `1 ≤ W ≤ p` of candidates per search (`CompleteWitness.complete_of`).
+With `W = 2 ^ 30` candidates at `queryPowBits = 20`, `CompleteWitness.complete_budget` evaluates
+every term of the bound on the instance and concludes that the honest run fails with probability
+at most `2 ^ −128`, for every `GM`: the search fails with probability at most `2 ^ −1024`
+(`powFail_two_pow_le`, `P3/PowFailBound.lean`: `powFail (2 ^ (b + k)) b ≤ 2 ^ −(2 ^ k)`), the ideal
+term is at most `1000 / 2 ^ 189`, the rejection terms at most `3015 / 2 ^ 200` and the collision
+term at most `2 ^ 80 / 2 ^ 256`. The counts are evaluated by kernel reduction
+(`decide +kernel`). The instance's profile is `v6PinnedProfile`, not the profile Ix uses.
 
 ### What completeness is about
 
@@ -1568,8 +1583,53 @@ cost of the searches is the query search's:
 The one-shard theorems also conclude `bw.shards.size = 1`; all four have the
 statement checks on (`statementOk` is the hypothesis on the statement).
 
+**Every profile of one shard, with messages.** The profiles above are made by `Profile.oneShard`,
+which bounds the batch messages by `0`. The one-shard soundness theorems are stated for every
+profile `P` with `P.bounds.shards = 1`, whatever its message bound. The completeness theorems of
+`P3/CompleteFinalOneShard.lean` are stated for the same class: for `P` with
+`P.bounds.shards = 1`, `P.zk = false`, `P.stage1Pinning = false` and the preset's FRI parameters
+(`P.fri = …`), with `P.statementAdmitted` on the statement and `witnessPreambleChecks P` on the
+witness (so at most `P.bounds.messages` messages), the bound and the conclusion of the table:
+
+| Theorem | `P.fri` | ε |
+|---|---|---|
+| `verifyBytes_complete_final_oneShard_profile` | any, `1 < maxLogArity`, `commitPowBits = 0` | `idealUnpinned + (friSamples_0 · 3 rejE + powFail W P.fri.queryPowBits) + collisionBound (runQueries 1 + powQueriesU)` |
+| `verifyBytes_complete_final_ep1Balanced_profile` | `compact400KBBalanced` | same with `powFail W 28` |
+| `verifyBytes_complete_final_ep1UltraZk_profile` | `ultraCompact400KBZk` | same with `powFail W 30` |
+| `verifyBytes_complete_final_ep1Fast_profile` | `compact400KBFast` | same with `powFail W 24` |
+
+**The compact verifier read as a batch of one shard** (`P3/CompleteCompact.lean`).
+`Profile.verifyCompactBytesOf` decodes compact bytes for the key's layout (`decodeCompactV6` of
+`Key.compactShape`), forms the batch of one shard they describe with no messages
+(`oneShardBatch`) and checks its bincode encoding with `Profile.verifyBytesOf`; at `keyedDigest`
+it is `Profile.verifyCompactBytes` (`verifyCompactBytesOf_keyedDigest`). The honest compact proof
+`honestCompactU` is the proof of the single shard of the honest batch. Completeness follows from the
+bincode theorem and three facts:
+
+* `decodeCompactV6_encodeCompactV6` (`P3/CompactRoundTrip.lean`): the compact decoder reads back
+  the compact encoding of every proof with the lengths the layout fixes (`CompactFits`);
+* `compactFits_honestShardProofUnpinned` (`P3/HonestCompact.lean`): the honest shard proof without
+  pinning (variable-arity tensor-batched opening prover, pruned multi-proofs) has those lengths,
+  for every challenger, state and lookup challenges;
+* `honestBytesBatchU_eq_oneShardBatch`: the honest batch of one shard without messages is the
+  batch of one shard its proof and claims describe.
+
+The theorems `verifyCompactBytes_complete_final_{oneShard,ep1Balanced,ep1UltraZk,ep1Fast}_profile`
+take the hypotheses of the corresponding `verifyBytes_*_profile` theorem, have the same bound, and
+in addition:
+
+* the batch has no messages (`bw.messages.isEmpty`): the compact format carries none;
+* `allCompactOk sys bw`, a runnable check on every shard (`compactWitnessOk`): the Merkle
+  multi-proofs fit the `u32` count of the compact format (`(twoAdicity + 1) · numQueries < 2^32`),
+  and no inactive fixed trace is taller than the tallest active trace. The compact layout
+  computes the height of the first folding domain from the active traces only (as Rust's
+  `compute_layout`), while the opening proof folds from the tallest committed matrix, which can be
+  the fixed trace of an inactive circuit; for such a witness the compact decoder rejects the
+  honest proof's folding schedule.
+
 **The error in numbers.** With `(1 − x)^W ≤ e^{−xW}`, one search at difficulty
-`b` fails with probability at most `exp(−W / 2^b)`, that is `2^{−1.4427·W/2^b}`.
+`b` fails with probability at most `exp(−W / 2^b)`, that is `2^{−1.4427·W/2^b}`
+(`powFail_le_exp`; `powFail_two_pow_le`: `powFail (2 ^ (b + k)) b ≤ 2 ^ −(2 ^ k)`).
 Every production profile has commit proof of work `0`, so the proof-of-work
 term is one search per shard: one for each one-shard profile, `S` for the
 binary pinned one.
@@ -1611,11 +1671,15 @@ definition in `Proofs/CertiFriProofs/Audit128/CompleteFinalFixtures.lean` on
 the fixtures `pinned_three_shard` (binary pinned), `ep1_ultra_one_shard`
 (`ultraCompact400KBZk`), `ep1_balanced` (one circuit, one shard), and
 `unpinned_one_shard_balanced` and `unpinned_one_shard_fast` (two circuits with a fixed table of
-`512` rows, one shard, exactly `compact400KBBalanced` and `compact400KBFast`). On the last two
-every runnable check holds except `witnessPreambleChecks`: their batches carry two batch
-messages, and the one-shard profile of the completeness theorems (`Profile.oneShard`) bounds the
-messages by `0`; the checks hold on the same witness without its messages. The one-shard
-completeness theorems are therefore about batches without messages. The
+`512` rows, one shard, exactly `compact400KBBalanced` and `compact400KBFast`). At the profiles
+`ep1BalancedProfile` and `ep1FastProfile` of the theorems of the table above (made by
+`Profile.oneShard`, which bounds the messages by `0`) every runnable check holds on the last two
+except `witnessPreambleChecks`: their batches carry two batch messages. The `*_profile` theorems
+(`P3/CompleteFinalOneShard.lean`) take any profile of one shard with its own message bound, and at
+the profile of the one-shard soundness theorems (`OneShardPresetHypotheses.profile`: bounds
+`⟨1, 64, 1024, 64, 2^36, 2^40⟩`, statement checks on) every runnable hypothesis holds on
+`unpinned_one_shard_balanced`, `unpinned_one_shard_fast` and `unpinned_one_shard_ultra_keyed`,
+with their two messages (`balancedProfileChecks`, `fastProfileChecks`, `ultraProfileChecks`). The
 witness checks are evaluated on a witness with the shape (activation bitmaps,
 log heights, claims, messages) of the fixture's proof, which is all they read.
 
@@ -1636,7 +1700,64 @@ log heights, claims, messages) of the fixture's proof, which is all they read.
 | `1 ≤ W ≤ p` | parameter of the prover's search; `1 ≤ W` makes the search return `0` at difficulty zero (`grindList_zero`), as the canonical witnesses require |
 
 Axioms: `Audit128/CompleteFinal.lean` pins `[propext, Classical.choice,
-Quot.sound]` for each theorem above.
+Quot.sound]` for each theorem above; `Audit128/Complete2.lean` pins the same for the one-shard
+`*_profile` theorems, the compact theorems, the compact round trip, the fit of the honest proof
+to the compact layout, the proof-of-work bounds, `CompleteWitness.complete_budget` and the
+single-transcript theorems, and locks their statements.
+
+The compact theorems take two more runnable hypotheses than the bincode ones: `bw.messages.isEmpty`
+(the fixtures with messages are outside the compact format) and `allCompactOk`.
+`CompleteFinalFixtures` guards `allCompactOk` on the witnesses of `ep1_ultra_one_shard`,
+`unpinned_one_shard_balanced` and `unpinned_one_shard_fast`, and every runnable hypothesis of the
+compact theorem at `ultraCompact400KBZk` on `ep1_ultra_one_shard`, which has no messages.
+
+### The single-transcript compact verifier
+
+`Profile.verifyCompactSingleBytesOf` (`P3/CompactOracle.lean`) checks a compact proof under
+multi-stark's single-proof transcript (`.v6Single` keys, `v6SingleInit key`, `firstMessage`, no
+shard position). `verifyCompactSingleBytes_complete_final` (`P3/CompleteSingleFinal.lean`) is its
+completeness theorem, for a profile that is not hiding, not pinned, folds by more than two and has
+no commit proof of work, and a witness of one shard `w` (the batch `⟨#[w], #[]⟩` of the bincode
+theorems). The hypotheses are those of the one-shard bincode theorems on that batch together with
+`compactWitnessOk sys w`. For every Merkle oracle `GM` the honest single run `honestRunSingle`
+makes at most `runQueries 1 + powQueriesU` transcript queries, fails with probability at most
+
+    idealUnpinned + (friSamples · 3 · rejE + powFail W P.fri.queryPowBits) + collisionBound (…)
+
+and on every transcript oracle `GT` on which it succeeds `verifyCompactSingleBytesOf (mixS GM GT)`
+accepts the compact encoding of the honest single proof (`honestCompactSingle`) with the encoded
+claims of `w`. `mixS GM GT` answers the `.v6Single` transcript queries by `GT` and every other query
+by `GM`. The presets `_ep1Balanced`, `_ep1UltraZk`, `_ep1Fast` have `powFail W 28`, `30`, `24`.
+
+The proof reuses the batch development through three pieces:
+
+* `P3/OracleRename.lean`: `keySwap` exchanges the transcript keys of `.v6Batch` and `.v6Single`
+  and fixes the Merkle keys, which the two domains share. So `transcriptOf .v6Single G =
+  transcriptOf .v6Batch (G ∘ keySwap)`, and renaming the queries of an oracle computation by
+  `keySwap` keeps its query bound and its probability of failure (`prob_rename_keySwap`);
+* `P3/HonestRunSingle.lean`: the unpinned honest run with its proof of work from any start state,
+  each shard forked by a tag (`honestRunPowUCWith`); the batch run is the instance with the tag
+  `observeNat h` (`honestRunPowUC_eq_with`, `rfl`), the single run the instance with no tag from
+  the state after the single first message;
+* `Exec/Stark/CompletenessSingle.lean` and `P3/VerifyCompactSingleComplete.lean`: the
+  single-proof verifier (`verifyTensorMultiArity` from any state after the lookup challenges)
+  accepts the honest single proof unless the denominators of the claims vanish or the point `ζ`
+  is bad, with `residual = 0` from balance; at the byte level, the compact single verifier
+  accepts the compact encoding of the honest single proof (`verifyCompactSingleBytesOf_complete`),
+  which fits the layout (`compactFits_honestCompactSingle`).
+
+On `ep1_ultra_one_shard`, a batch of one shard without messages, every runnable hypothesis holds
+at `ultraP`: `ultraChecks` and `allCompactOk` are guarded in `CompleteFinalFixtures`.
+
+### What is not covered
+
+**The hiding verifiers** (`verifyBytesZk`, `verifyBytesZkSingle`, `verifyCompactZkBytes`). There
+is no model of the hiding honest prover on this branch: `Exec/Zk/V6ZkHvzk.lean` models the
+algebraic view of a `v6-zk` transcript for zero knowledge, not the bytes the verifiers check.
+Completeness needs (1) a hiding honest prover producing the salted commitments (`hidingMmcs`, one
+salt per leaf), the stage-2 mask and quotient randomizer matrices, the doubled quotient chunks and
+the opening proof over them; (2) the `Exec` completeness of the hiding verifier on it; (3) the
+oracle-level run, with the salts sampled by the prover as a second source of randomness.
 
 ### Upstream report: the transition selector's degree
 

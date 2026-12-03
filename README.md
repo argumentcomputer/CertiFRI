@@ -401,14 +401,19 @@ bound (`PcsSound.lean`); the refinement of the executable checks
   two messages that differ by trailing zeros are the same message.
 - Anything about proofs that are not covered: more shards, claims or messages
   than the bounds.
-- Completeness beyond the non-hiding bincode verifiers. Completeness is proved
-  for `Profile.verifyBytesPinned` and `Profile.verifyBytes` on the bincode batch
-  encoding with a non-hiding profile (`verifyBytesPinned_complete_final`,
-  `verifyBytes_complete_final`, [the design
-  document](docs/verified-128-bit-stark-design.md#completeness)), for a
-  noncomputable model of the honest prover; there is no completeness theorem
-  for the compact codec or the hiding verifiers, and acceptance of proofs made
-  by multi-stark is tested, not proved. Zero knowledge.
+- Completeness of the hiding verifiers. Completeness is proved for `Profile.verifyBytesPinned` and
+  `Profile.verifyBytes` on the bincode batch encoding with a non-hiding profile
+  (`verifyBytesPinned_complete_final`, `verifyBytes_complete_final`; the
+  one-shard forms at every profile of one shard with its own message bound,
+  `verifyBytes_complete_final_*_profile`), and for the compact verifier read as
+  a batch of one shard without messages, `Profile.verifyCompactBytes`
+  (`verifyCompactBytes_complete_final_*_profile`), and for the single-transcript
+  compact verifier Ix ships, `Profile.verifyCompactSingleBytes`
+  (`verifyCompactSingleBytes_complete_final`), see [the design
+  document](docs/verified-128-bit-stark-design.md#completeness), for a
+  noncomputable model of the honest prover. There is no completeness theorem
+  for the hiding verifiers, and acceptance of proofs made by multi-stark is
+  tested, not proved. Zero knowledge.
 - The exact degree: a decoded column has degree at most `2 ^ k`, one more than
   an honest column of a trace of `2 ^ k` rows.
 - The Plonky3 instantiation, as for the commitment scheme.

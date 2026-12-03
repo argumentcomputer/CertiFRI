@@ -4,6 +4,8 @@ import CertiFriProofs.Audit128.CompactCheckedFixtures
 import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.OneShardPresetHypotheses
 import CertiFriProofs.P3.CompleteFinalFast
+import CertiFriProofs.P3.CompleteFinalOneShard
+import CertiFriProofs.P3.CompleteCompact
 
 /-!
 # The runnable hypotheses of the final completeness theorems on real fixtures
@@ -208,18 +210,104 @@ def fastPresetChecks : List (String × Bool) :=
 def withoutMessages (f : CertiFriTest.Stark.V6Bytes.Fixture) : BatchWitness Goldilocks :=
   { witnessOf (((decodeBatch f.proof).map (·.preamble)).getD ⟨#[], #[]⟩) with messages := #[] }
 
--- Every key and witness check holds at both presets, `decide (sys.fri = P.fri)` included, except
--- the profile's preamble checks: the one-shard profile of the completeness theorems
--- (`Profile.oneShard`) bounds the batch messages by `0`, and these batches carry two.
+-- At the profiles `ep1BalancedProfile` and `ep1FastProfile` (made by `Profile.oneShard`, which
+-- bounds the batch messages by `0`) every key and witness check holds, `decide (sys.fri = P.fri)`
+-- included, except the profile's preamble checks: these batches carry two messages.
 #guard namesWith false balancedPresetChecks == ["witnessPreambleChecks P sys bw"]
 #guard namesWith false fastPresetChecks == ["witnessPreambleChecks P sys bw"]
 #guard (ep1BalancedProfile unpinnedOneShardBalanced.bounds false).bounds.messages == 0
--- Without the messages the preamble checks hold.
 #guard witnessPreambleChecks (ep1BalancedProfile unpinnedOneShardBalanced.bounds false)
   (((decodeKey unpinnedOneShardBalanced.system).bind Key.toSystem).getD noSys)
   (withoutMessages unpinnedOneShardBalanced)
 #guard witnessPreambleChecks (ep1FastProfile unpinnedOneShardFast.bounds false)
   (((decodeKey unpinnedOneShardFast.system).bind Key.toSystem).getD noSys)
   (withoutMessages unpinnedOneShardFast)
+
+/-! ## The same fixtures at the profiles of the one-shard soundness theorems
+
+`verifyBytes_complete_final_ep1Balanced_profile`, `_ep1Fast_profile` and `_ep1UltraZk_profile`
+(`P3/CompleteFinalOneShard.lean`) take any profile `P` of one shard at the preset's FRI
+parameters, with its own message bound. At the profile of the one-shard soundness theorems
+(`OneShardPresetHypotheses.profile`: bounds `⟨1, 64, 1024, 64, 2^36, 2^40⟩`, statement checks on)
+every runnable hypothesis holds on the fixtures, messages included. -/
+
+/-- Every runnable hypothesis of the `*_profile` completeness theorems at the FRI parameters
+`fri`, for the profile `P`, the key and fixed traces `T` of the fixture and the witness with the
+shape of its proof. -/
+def profileChecks (f : CertiFriTest.Stark.V6Bytes.Fixture) (fri : FriParams)
+    (T : FixedTrace Goldilocks) (P : Profile) : List (String × Bool) :=
+  let sys := ((decodeKey f.system).bind Key.toSystem).getD noSys
+  let bw := witnessOf (((decodeBatch f.proof).map (·.preamble)).getD ⟨#[], #[]⟩)
+  [ ("P.bounds.shards = 1", P.bounds.shards == 1),
+    ("P.fri = fri", decide (P.fri = fri)),
+    ("P.zk = false", P.zk == false),
+    ("P.stage1Pinning = false", P.stage1Pinning == false) ] ++
+    keyChecks sys fri T ++ witnessChecks P sys bw ++
+    [ ("allPcsShapeOkU sys bw", allPcsShapeOkU sys bw),
+      ("witnessPreambleChecks P sys bw", witnessPreambleChecks P sys bw) ]
+
+/-- The case of `OneShardPresetHypotheses.cases` with the given name. -/
+def caseNamed (name : String) : Case :=
+  ((CertiFriTest.Stark.OneShardPresetHypotheses.cases.find? (·.1 == name)).map
+    (·.2)).getD
+    ⟨unpinnedOneShardBalanced, FriParams.compact400KBBalanced, .balanced, tableN 512⟩
+
+def balancedProfileChecks : List (String × Bool) :=
+  let c := caseNamed "unpinned_one_shard_balanced"
+  profileChecks c.fixture FriParams.compact400KBBalanced c.T
+    (CertiFriTest.Stark.OneShardPresetHypotheses.profile c)
+
+def fastProfileChecks : List (String × Bool) :=
+  let c := caseNamed "unpinned_one_shard_fast"
+  profileChecks c.fixture FriParams.compact400KBFast c.T
+    (CertiFriTest.Stark.OneShardPresetHypotheses.profile c)
+
+def ultraProfileChecks : List (String × Bool) :=
+  let c := caseNamed "unpinned_one_shard_ultra_keyed"
+  profileChecks c.fixture FriParams.ultraCompact400KBZk c.T
+    (CertiFriTest.Stark.OneShardPresetHypotheses.profile c)
+
+#eval balancedProfileChecks
+#eval fastProfileChecks
+#eval ultraProfileChecks
+
+#guard (caseNamed "unpinned_one_shard_balanced").fixture.proof.data ==
+  unpinnedOneShardBalanced.proof.data
+#guard (caseNamed "unpinned_one_shard_fast").fixture.proof.data == unpinnedOneShardFast.proof.data
+#guard (caseNamed "unpinned_one_shard_ultra_keyed").fixture.proof.data ==
+  unpinnedOneShardUltraKeyed.proof.data
+#guard balancedProfileChecks.all (·.2)
+#guard fastProfileChecks.all (·.2)
+#guard ultraProfileChecks.all (·.2)
+-- The witnesses carry the fixtures' two batch messages.
+#guard (witnessOf (((decodeBatch unpinnedOneShardBalanced.proof).map (·.preamble)).getD
+  ⟨#[], #[]⟩)).messages.size == 2
+#guard (witnessOf (((decodeBatch unpinnedOneShardFast.proof).map (·.preamble)).getD
+  ⟨#[], #[]⟩)).messages.size == 2
+-- The witness's claims and messages are the fixture's statement.
+#guard witnessClaims (witnessOf (((decodeBatch unpinnedOneShardBalanced.proof).map
+  (·.preamble)).getD ⟨#[], #[]⟩)) == (decodeClaims unpinnedOneShardBalanced.claims).get!
+#guard (encodeMessages (witnessOf (((decodeBatch unpinnedOneShardBalanced.proof).map
+  (·.preamble)).getD ⟨#[], #[]⟩)).messages).data == (messagesOf unpinnedOneShardBalanced).data
+#guard witnessClaims (witnessOf (((decodeBatch unpinnedOneShardFast.proof).map
+  (·.preamble)).getD ⟨#[], #[]⟩)) == (decodeClaims unpinnedOneShardFast.claims).get!
+#guard (encodeMessages (witnessOf (((decodeBatch unpinnedOneShardFast.proof).map
+  (·.preamble)).getD ⟨#[], #[]⟩)).messages).data == (messagesOf unpinnedOneShardFast).data
+
+/-! ## The compact theorems
+
+`verifyCompactBytes_complete_final_*_profile` (`P3/CompleteCompact.lean`) take, besides the
+hypotheses of the bincode theorems, a batch without messages and `allCompactOk`. The compact check
+holds on the witnesses of the fixtures at the exact presets; `ep1_ultra_one_shard` has no batch
+messages, and every runnable hypothesis of the compact theorem at `ultraCompact400KBZk` holds on
+it at the profile `ultraP` (one shard, the fixture's bounds). -/
+
+#guard allCompactOk ultraSys' ultraWitness
+#guard ultraWitness.messages.isEmpty
+#guard (ultraChecks.map (·.2)).all id
+#guard allCompactOk (((decodeKey unpinnedOneShardBalanced.system).bind Key.toSystem).getD noSys)
+  (witnessOf (((decodeBatch unpinnedOneShardBalanced.proof).map (·.preamble)).getD ⟨#[], #[]⟩))
+#guard allCompactOk (((decodeKey unpinnedOneShardFast.system).bind Key.toSystem).getD noSys)
+  (witnessOf (((decodeBatch unpinnedOneShardFast.proof).map (·.preamble)).getD ⟨#[], #[]⟩))
 
 end CertiFri.Audit128.CompleteFinalFixtures

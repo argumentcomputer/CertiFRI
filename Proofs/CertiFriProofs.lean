@@ -191,6 +191,9 @@ import CertiFriProofs.Exec.Zk.WholeProofFreshTreeAvg
 import CertiFriProofs.Exec.Zk.WholeProofFreshStarkPhase
 import CertiFriProofs.Exec.Zk.WholeProofFreshFriPhase
 import CertiFriProofs.Exec.Zk.HidingAlgOfShape
+import CertiFriProofs.Exec.Zk.HidingAlgOfClaims
+import CertiFriProofs.Exec.Zk.HidingAlgOfLayout
+import CertiFriProofs.Exec.Zk.HidingAlgOfMemo
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
 import CertiFriProofs.Exec.Zk.WholeProofFreshTotal

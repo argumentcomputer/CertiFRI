@@ -4580,7 +4580,12 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     }
 
     // Step 4: Linear-scan register + memory-slot allocation with Var rematerialization.
+    // Large graphs (`comp_count > chunk_size`) split into independent `.visible .func`
+    // chunks so `ptxas` compiles O(N/chunk) small functions instead of one giant O(L^2.8) CFG.
     const size_t reg_slots = configured_jit_reg_slots();
+    const size_t chunk_size = configured_jit_chunk_nodes();
+    const bool chunked = (chunk_size > 0) && (comp_count > chunk_size);
+    const size_t num_chunks = chunked ? (comp_count + chunk_size - 1) / chunk_size : 1;
     std::vector<uint8_t> reg_free(reg_slots, 1);
     std::vector<uint8_t> mem_free;
     std::vector<int32_t> loc(comp_count, LOC_INLINE);
@@ -4610,6 +4615,8 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     bool uses_main_cur = false, uses_main_next = false;
     bool uses_s2_cur = (lookup_count == 0), uses_s2_next = (lookup_count == 0);
     bool uses_sel_first = false, uses_sel_last = (lookup_count == 0), uses_sel_trans = false;
+    bool uses_pub = (lookup_count > 0);
+    bool uses_delta = (lookup_count == 0);
 
     for (size_t ci = 0; ci < comp_count; ++ci) {
         const PackedIrNode& cur = comp[ci];
@@ -4623,6 +4630,8 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                     case 4: uses_s2_cur = true; break;
                     default: uses_s2_next = true; break;
                 }
+            } else if (cur.op == 2) {
+                uses_pub = true;
             } else if (cur.op == 3) {
                 uses_sel_first = true;
             } else if (cur.op == 4) {
@@ -4637,13 +4646,17 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                 (cur.op == 0) || (cur.op == 2) || (cur.op >= 3 && cur.op <= 5) ||
                 (cur.op == 1 && use_count[ci] <= 1);
             if (!always_inline && use_count[ci] > 0) {
+                // Keep hardware registers `%s0..%s<K-1>` strictly chunk-local when chunked.
+                const bool crosses_chunk = chunked && ((last_use[ci] / chunk_size) > (ci / chunk_size));
                 int32_t chosen_reg = -1;
-                for (size_t r = 0; r < reg_slots; ++r) {
-                    if (reg_free[r]) {
-                        chosen_reg = static_cast<int32_t>(r);
-                        reg_free[r] = 0;
-                        if (r + 1 > max_reg_used) max_reg_used = r + 1;
-                        break;
+                if (!crosses_chunk) {
+                    for (size_t r = 0; r < reg_slots; ++r) {
+                        if (reg_free[r]) {
+                            chosen_reg = static_cast<int32_t>(r);
+                            reg_free[r] = 0;
+                            if (r + 1 > max_reg_used) max_reg_used = r + 1;
+                            break;
+                        }
                     }
                 }
                 if (chosen_reg >= 0) {
@@ -4672,6 +4685,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                 if (lk.group + 1 >= groups) {
                     uses_s2_next = true;
                     uses_sel_last = true;
+                    uses_delta = true;
                 }
             }
             if (lk.state_slot != QUOTIENT_NO_SLOT) {
@@ -4700,7 +4714,9 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         }
     }
 
-    const size_t jit_mem_slots = mem_free.size();
+    // Reserve `3 * D` trailing scratch slots for cross-chunk `Acc160` state when chunked.
+    const size_t acc_mem_base = mem_free.size();
+    const size_t jit_mem_slots = chunked ? (acc_mem_base + 3 * D) : mem_free.size();
     size_t smem_budget = 0;
     if (prepare_quotient_shared_memory_t<Ext, true>(device_id, &smem_budget) != cudaSuccess) {
         return entry;
@@ -4733,180 +4749,6 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     if (!use_global && jit_mem_slots > 0) {
         ptx.line(".extern .shared .align 8 .b64 shared_values[];");
         ptx.line("");
-    }
-
-    ptx.line(".visible .entry quotient_jit_kernel(");
-    ptx.line("    .param .u64 p_output,");
-    ptx.line("    .param .u64 p_root_alpha,");
-    ptx.line("    .param .u64 p_lookup_alpha,");
-    ptx.line("    .param .u64 p_prep_vals,");
-    ptx.line("    .param .u64 p_prep_width,");
-    ptx.line("    .param .u64 p_main_vals,");
-    ptx.line("    .param .u64 p_main_width,");
-    ptx.line("    .param .u64 p_s2_vals,");
-    ptx.line("    .param .u64 p_s2_width,");
-    ptx.line("    .param .u64 p_publics,");
-    ptx.line("    .param .u64 p_selectors,");
-    ptx.line("    .param .u64 p_delta,");
-    ptx.line("    .param .u64 p_ext_w,");
-    ptx.line("    .param .u64 p_quotient_size,");
-    ptx.line("    .param .u64 p_next_step,");
-    ptx.line("    .param .u64 p_global_scratch,");
-    ptx.line("    .param .u64 p_work_start,");
-    ptx.line("    .param .u64 p_work_count");
-    ptx.line(") {");
-
-    ptx.line("  .reg .pred %p0, %p1, %p_zlog, %p_never;");
-    ptx.line("  .reg .u32 %utid, %uctaid, %unctaid, %ulog, %ursh;");
-    ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
-    ptx.line("  .reg .u64 %r_tid, %r_ctaid, %r_nctaid;");
-    ptx.line("  .reg .u64 %r_out, %r_ra, %r_la, %r_pub, %r_sel, %r_delta;");
-    ptx.line("  .reg .u64 %r_qsize, %r_qmask, %r_nstep, %r_wstart, %r_wcount, %r_wrow, %r_gstride;");
-    ptx.line("  .reg .u64 %r_sr, %r_row, %r_nr;");
-    if constexpr (D == 2) {
-        ptx.line("  .reg .u64 %r_ext_w;");
-        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
-        ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
-    } else {
-        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
-        ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
-    }
-    if (uses_prep_cur || uses_prep_next) {
-        ptx.line("  .reg .u64 %r_pvals, %r_pwidth;");
-        if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
-        if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
-    }
-    if (uses_main_cur || uses_main_next) {
-        ptx.line("  .reg .u64 %r_mvals, %r_mwidth;");
-        if (uses_main_cur) ptx.line("  .reg .u64 %r_mcur;");
-        if (uses_main_next) ptx.line("  .reg .u64 %r_mnext;");
-    }
-    if (uses_s2_cur || uses_s2_next) {
-        ptx.line("  .reg .u64 %r_s2vals, %r_s2width;");
-        if (uses_s2_cur) ptx.line("  .reg .u64 %r_s2cur;");
-        if (uses_s2_next) ptx.line("  .reg .u64 %r_s2next;");
-    }
-    if (uses_sel_first) ptx.line("  .reg .u64 %r_sfirst;");
-    if (uses_sel_last) ptx.line("  .reg .u64 %r_slast;");
-    if (uses_sel_trans) ptx.line("  .reg .u64 %r_strans;");
-    if (jit_mem_slots > 0) ptx.line("  .reg .u64 %r_mbase;");
-    if (max_reg_used > 0) {
-        ptx.fmt("  .reg .u64 %%s<%zu>;\n", max_reg_used);
-    }
-    if (lookup_count > 0) {
-        if constexpr (D == 2) {
-            ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
-        } else {
-            ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
-        }
-    } else {
-        if constexpr (D == 2) {
-            ptx.line("  .reg .u64 %ls0, %ls1, %lt0, %lt1;");
-        } else {
-            ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %lt0, %lt1, %lt2;");
-        }
-    }
-
-    // Load constants and kernel arguments once outside the row loop.
-    ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
-    ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
-    ptx.line("  mov.u32 %utid, %tid.x;");
-    ptx.line("  mov.u32 %uctaid, %ctaid.x;");
-    ptx.line("  mov.u32 %unctaid, %nctaid.x;");
-    ptx.line("  cvt.u64.u32 %r_tid, %utid;");
-    ptx.line("  cvt.u64.u32 %r_ctaid, %uctaid;");
-    ptx.line("  cvt.u64.u32 %r_nctaid, %unctaid;");
-    ptx.line("  ld.param.u64 %r_out, [p_output];");
-    ptx.line("  ld.param.u64 %r_ra, [p_root_alpha];");
-    ptx.line("  ld.param.u64 %r_la, [p_lookup_alpha];");
-    ptx.line("  ld.param.u64 %r_pub, [p_publics];");
-    ptx.line("  ld.param.u64 %r_sel, [p_selectors];");
-    ptx.line("  ld.param.u64 %r_delta, [p_delta];");
-    if constexpr (D == 2) {
-        ptx.line("  ld.param.u64 %r_ext_w, [p_ext_w];");
-    }
-    ptx.line("  ld.param.u64 %r_qsize, [p_quotient_size];");
-    ptx.line("  ld.param.u64 %r_nstep, [p_next_step];");
-    ptx.line("  ld.param.u64 %r_wstart, [p_work_start];");
-    ptx.line("  ld.param.u64 %r_wcount, [p_work_count];");
-    if (uses_prep_cur || uses_prep_next) {
-        ptx.line("  ld.param.u64 %r_pvals, [p_prep_vals];");
-        ptx.line("  ld.param.u64 %r_pwidth, [p_prep_width];");
-    }
-    if (uses_main_cur || uses_main_next) {
-        ptx.line("  ld.param.u64 %r_mvals, [p_main_vals];");
-        ptx.line("  ld.param.u64 %r_mwidth, [p_main_width];");
-    }
-    if (uses_s2_cur || uses_s2_next) {
-        ptx.line("  ld.param.u64 %r_s2vals, [p_s2_vals];");
-        ptx.line("  ld.param.u64 %r_s2width, [p_s2_width];");
-    }
-    if (jit_mem_slots > 0) {
-        if (use_global) {
-            ptx.line("  ld.param.u64 %r_mbase, [p_global_scratch];");
-            ptx.fmt("  mul.lo.u64 %%t0, %%r_ctaid, %zu;\n", jit_mem_slots * JIT_TILE);
-            ptx.line("  add.u64 %t0, %t0, %r_tid;");
-            ptx.line("  shl.b64 %t0, %t0, 3;");
-            ptx.line("  add.u64 %r_mbase, %r_mbase, %t0;");
-        } else {
-            ptx.line("  mov.u64 %r_mbase, shared_values;");
-            ptx.line("  mad.lo.u64 %r_mbase, %r_tid, 8, %r_mbase;");
-        }
-    }
-
-    ptx.line("  bfind.u64 %ulog, %r_qsize;");
-    ptx.line("  setp.eq.u32 %p_zlog, %ulog, 0;");
-    ptx.line("  setp.eq.u64 %p_never, %r_qsize, 0;");
-    ptx.line("  sub.u32 %ursh, 64, %ulog;");
-    ptx.line("  sub.u64 %r_qmask, %r_qsize, 1;");
-    ptx.fmt("  mad.lo.u64 %%r_wrow, %%r_ctaid, %zu, %%r_tid;\n", JIT_TILE);
-    ptx.fmt("  mul.lo.u64 %%r_gstride, %%r_nctaid, %zu;\n", JIT_TILE);
-    ptx.line("LOOP:");
-    ptx.line("  setp.ge.u64 %p0, %r_wrow, %r_wcount;");
-    ptx.line("  @%p0 bra DONE;");
-
-    // sr = work_start + work_row; row = rev(sr); nr = rev((row + next_step) & qmask)
-    ptx.line("  add.u64 %r_sr, %r_wstart, %r_wrow;");
-    ptx.line("  brev.b64 %t0, %r_sr;");
-    ptx.line("  shr.u64 %r_row, %t0, %ursh;");
-    ptx.line("  @%p_zlog mov.u64 %r_row, 0;");
-    ptx.line("  add.u64 %t0, %r_row, %r_nstep;");
-    ptx.line("  and.b64 %t0, %t0, %r_qmask;");
-    ptx.line("  brev.b64 %t0, %t0;");
-    ptx.line("  shr.u64 %r_nr, %t0, %ursh;");
-    ptx.line("  @%p_zlog mov.u64 %r_nr, 0;");
-
-    auto emit_row_ptr = [&](const char* dst, const char* vals, const char* width, const char* row_reg) {
-        ptx.fmt("  mul.lo.u64 %%t0, %s, %s;\n", row_reg, width);
-        ptx.line("  shl.b64 %t0, %t0, 3;");
-        ptx.fmt("  add.u64 %s, %s, %%t0;\n", dst, vals);
-    };
-    if (uses_prep_cur) emit_row_ptr("%r_pcur", "%r_pvals", "%r_pwidth", "%r_sr");
-    if (uses_prep_next) emit_row_ptr("%r_pnext", "%r_pvals", "%r_pwidth", "%r_nr");
-    if (uses_main_cur) emit_row_ptr("%r_mcur", "%r_mvals", "%r_mwidth", "%r_sr");
-    if (uses_main_next) emit_row_ptr("%r_mnext", "%r_mvals", "%r_mwidth", "%r_nr");
-    if (uses_s2_cur) emit_row_ptr("%r_s2cur", "%r_s2vals", "%r_s2width", "%r_sr");
-    if (uses_s2_next) emit_row_ptr("%r_s2next", "%r_s2vals", "%r_s2width", "%r_nr");
-
-    if (uses_sel_first || uses_sel_last || uses_sel_trans) {
-        ptx.line("  shl.b64 %t0, %r_sr, 3;");
-        ptx.line("  add.u64 %t1, %r_sel, %t0;");
-        if (uses_sel_first) ptx.line("  ld.global.nc.u64 %r_sfirst, [%t1];");
-        if (uses_sel_last || uses_sel_trans) {
-            ptx.line("  shl.b64 %t2, %r_qsize, 3;");
-            ptx.line("  add.u64 %t1, %t1, %t2;");
-            if (uses_sel_last) ptx.line("  ld.global.nc.u64 %r_slast, [%t1];");
-            if (uses_sel_trans) {
-                ptx.line("  add.u64 %t1, %t1, %t2;");
-                ptx.line("  ld.global.nc.u64 %r_strans, [%t1];");
-            }
-        }
-    }
-
-    for (size_t d = 0; d < D; ++d) {
-        ptx.fmt("  mov.u64 %%acc%zu_lo, 0;\n", d);
-        ptx.fmt("  mov.u64 %%acc%zu_hi, 0;\n", d);
-        ptx.fmt("  mov.u32 %%acc%zu_c, 0;\n", d);
     }
 
     auto emit_mem_load = [&](const char* dst, size_t m_slot) {
@@ -4959,8 +4801,6 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
             default: ptx.fmt("  mov.u64 %s, %%r_strans;\n", dst); break;
         }
     };
-    // Returns register name holding node `def_ci` (directly `%s<r>` or selector reg
-    // when available, else loads/materializes into `scratch_reg`).
     auto resolve_node_reg = [&](uint32_t def_ci, const char* scratch_reg, char* reg_buf, size_t reg_buf_sz) -> const char* {
         const int32_t dl = loc[def_ci];
         if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
@@ -4978,7 +4818,6 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         emit_materialize_leaf(leaf, scratch_reg);
         return scratch_reg;
     };
-
     auto emit_ext_mul_call = [&](const char* o0, const char* o1, const char* o2,
                                  const char* a0, const char* a1, const char* a2,
                                  const char* b0, const char* b1, const char* b2) {
@@ -5012,266 +4851,581 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         }
     };
 
-    // Emit straight-line body for all compacted nodes, inserting an opaque
-    // never-taken branch every 256 emitted nodes to break superlinear
-    // intra-BB scheduling in `ptxas` on 2K-17K-node circuits.
-    size_t next_root_idx = 0;
-    size_t emitted_nodes = 0;
-    for (size_t ci = 0; ci < comp_count; ++ci) {
-        const PackedIrNode& cur = comp[ci];
-        const int32_t dl = loc[ci];
-        const bool is_root = (cur.flags & 1U) != 0;
-        const bool must_emit_val = (dl >= 0) || is_root;
-        if (node_needed[ci] && must_emit_val) {
-            if (emitted_nodes > 0 && (emitted_nodes & 255U) == 0) {
-                ptx.line("  @%p_never bra DONE;");
-            }
-            ++emitted_nodes;
-            char dst_buf[32];
-            const char* dst = "%vv";
-            if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
-                snprintf(dst_buf, sizeof(dst_buf), "%%s%d", dl);
-                dst = dst_buf;
-            }
-            if (cur.op < 6) {
-                emit_materialize_leaf(cur, dst);
-            } else {
-                const bool a_is_c = ((cur.const_mask & 1U) != 0) ||
-                                    (a_def[ci] >= 0 && comp[a_def[ci]].op == 0);
-                const uint64_t a_cval = (cur.const_mask & 1U)
-                    ? pool[cur.a]
-                    : (a_is_c ? pool[comp[a_def[ci]].a] : 0ULL);
-                if (cur.op == 9) {
-                    if (a_is_c) {
-                        ptx.fmt("  mov.u64 %s, 0x%llxU;\n", dst,
-                                static_cast<unsigned long long>(goldilocks_neg_host(a_cval)));
-                    } else {
-                        char abuf[32];
-                        const char* ar = resolve_node_reg(
-                            static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
-                        emit_canonical_neg(ptx, dst, ar, "%kp");
-                    }
+    // Shared emitter for node slice `[ci_begin, ci_end)`. Returns false on invalid lookup state.
+    auto emit_node_range = [&](size_t ci_begin, size_t ci_end, size_t& next_root_idx,
+                               bool load_delta_from_param) -> bool {
+        for (size_t ci = ci_begin; ci < ci_end; ++ci) {
+            const PackedIrNode& cur = comp[ci];
+            const int32_t dl = loc[ci];
+            const bool is_root = (cur.flags & 1U) != 0;
+            const bool must_emit_val = (dl >= 0) || is_root;
+            if (node_needed[ci] && must_emit_val) {
+                char dst_buf[32];
+                const char* dst = "%vv";
+                if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+                    snprintf(dst_buf, sizeof(dst_buf), "%%s%d", dl);
+                    dst = dst_buf;
+                }
+                if (cur.op < 6) {
+                    emit_materialize_leaf(cur, dst);
                 } else {
-                    const bool b_is_c = ((cur.const_mask & 2U) != 0) ||
-                                        (b_def[ci] >= 0 && comp[b_def[ci]].op == 0);
-                    const uint64_t b_cval = (cur.const_mask & 2U)
-                        ? pool[cur.b]
-                        : (b_is_c ? pool[comp[b_def[ci]].a] : 0ULL);
-                    // Algebraic identities for common constants (0, 1, P-1): 100% bit-exact.
-                    bool handled = false;
-                    if (cur.op == 8) {
-                        if ((a_is_c && a_cval == 0) || (b_is_c && b_cval == 0)) {
-                            ptx.fmt("  mov.u64 %s, 0;\n", dst);
-                            handled = true;
-                        } else if (b_is_c && b_cval == 1 && !a_is_c) {
-                            char abuf[32];
-                            const char* ar = resolve_node_reg(
-                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
-                            if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
-                            handled = true;
-                        } else if (a_is_c && a_cval == 1 && !b_is_c) {
-                            char bbuf[32];
-                            const char* br = resolve_node_reg(
-                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
-                            if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
-                            handled = true;
-                        } else if (b_is_c && b_cval == GOLDILOCKS_P - 1 && !a_is_c) {
+                    const bool a_is_c = ((cur.const_mask & 1U) != 0) ||
+                                        (a_def[ci] >= 0 && comp[a_def[ci]].op == 0);
+                    const uint64_t a_cval = (cur.const_mask & 1U)
+                        ? pool[cur.a]
+                        : (a_is_c ? pool[comp[a_def[ci]].a] : 0ULL);
+                    if (cur.op == 9) {
+                        if (a_is_c) {
+                            ptx.fmt("  mov.u64 %s, 0x%llxU;\n", dst,
+                                    static_cast<unsigned long long>(goldilocks_neg_host(a_cval)));
+                        } else {
                             char abuf[32];
                             const char* ar = resolve_node_reg(
                                 static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
                             emit_canonical_neg(ptx, dst, ar, "%kp");
-                            handled = true;
-                        } else if (a_is_c && a_cval == GOLDILOCKS_P - 1 && !b_is_c) {
-                            char bbuf[32];
-                            const char* br = resolve_node_reg(
-                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
-                            emit_canonical_neg(ptx, dst, br, "%kp");
-                            handled = true;
                         }
-                    } else if (cur.op == 6) {
-                        if (b_is_c && b_cval == 0 && !a_is_c) {
-                            char abuf[32];
-                            const char* ar = resolve_node_reg(
-                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
-                            if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
-                            handled = true;
-                        } else if (a_is_c && a_cval == 0 && !b_is_c) {
-                            char bbuf[32];
-                            const char* br = resolve_node_reg(
-                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
-                            if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
-                            handled = true;
-                        }
-                    } else if (cur.op == 7) {
-                        if (b_is_c && b_cval == 0 && !a_is_c) {
-                            char abuf[32];
-                            const char* ar = resolve_node_reg(
-                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
-                            if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
-                            handled = true;
-                        } else if (a_is_c && a_cval == 0 && !b_is_c) {
-                            char bbuf[32];
-                            const char* br = resolve_node_reg(
-                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
-                            emit_canonical_neg(ptx, dst, br, "%kp");
-                            handled = true;
-                        }
-                    }
-                    if (!handled) {
-                        char abuf[32], bbuf[32];
-                        const char* ar = "%va";
-                        if (a_is_c) {
-                            ptx.fmt("  mov.u64 %%va, 0x%llxU;\n",
-                                    static_cast<unsigned long long>(a_cval));
-                        } else {
-                            ar = resolve_node_reg(
-                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
-                        }
-                        const char* br = "%vb";
-                        if (b_is_c) {
-                            ptx.fmt("  mov.u64 %%vb, 0x%llxU;\n",
-                                    static_cast<unsigned long long>(b_cval));
-                        } else {
-                            br = resolve_node_reg(
-                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
-                        }
+                    } else {
+                        const bool b_is_c = ((cur.const_mask & 2U) != 0) ||
+                                            (b_def[ci] >= 0 && comp[b_def[ci]].op == 0);
+                        const uint64_t b_cval = (cur.const_mask & 2U)
+                            ? pool[cur.b]
+                            : (b_is_c ? pool[comp[b_def[ci]].a] : 0ULL);
+                        bool handled = false;
                         if (cur.op == 8) {
-                            emit_canonical_mul(
-                                ptx, dst, ar, br, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            if ((a_is_c && a_cval == 0) || (b_is_c && b_cval == 0)) {
+                                ptx.fmt("  mov.u64 %s, 0;\n", dst);
+                                handled = true;
+                            } else if (b_is_c && b_cval == 1 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                                handled = true;
+                            } else if (a_is_c && a_cval == 1 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
+                                handled = true;
+                            } else if (b_is_c && b_cval == GOLDILOCKS_P - 1 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                emit_canonical_neg(ptx, dst, ar, "%kp");
+                                handled = true;
+                            } else if (a_is_c && a_cval == GOLDILOCKS_P - 1 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                emit_canonical_neg(ptx, dst, br, "%kp");
+                                handled = true;
+                            }
                         } else if (cur.op == 6) {
-                            emit_canonical_add(ptx, dst, ar, br, "%t0", "%kp", "%ke");
-                        } else {
-                            emit_canonical_sub(ptx, dst, ar, br, "%ke");
+                            if (b_is_c && b_cval == 0 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                                handled = true;
+                            } else if (a_is_c && a_cval == 0 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
+                                handled = true;
+                            }
+                        } else if (cur.op == 7) {
+                            if (b_is_c && b_cval == 0 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                                handled = true;
+                            } else if (a_is_c && a_cval == 0 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                emit_canonical_neg(ptx, dst, br, "%kp");
+                                handled = true;
+                            }
+                        }
+                        if (!handled) {
+                            char abuf[32], bbuf[32];
+                            const char* ar = "%va";
+                            if (a_is_c) {
+                                ptx.fmt("  mov.u64 %%va, 0x%llxU;\n",
+                                        static_cast<unsigned long long>(a_cval));
+                            } else {
+                                ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            }
+                            const char* br = "%vb";
+                            if (b_is_c) {
+                                ptx.fmt("  mov.u64 %%vb, 0x%llxU;\n",
+                                        static_cast<unsigned long long>(b_cval));
+                            } else {
+                                br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                            }
+                            if (cur.op == 8) {
+                                emit_canonical_mul(
+                                    ptx, dst, ar, br, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            } else if (cur.op == 6) {
+                                emit_canonical_add(ptx, dst, ar, br, "%t0", "%kp", "%ke");
+                            } else {
+                                emit_canonical_sub(ptx, dst, ar, br, "%ke");
+                            }
                         }
                     }
                 }
-            }
-            if (dl >= static_cast<int32_t>(reg_slots)) {
-                emit_mem_store(static_cast<size_t>(dl) - reg_slots, dst);
-            }
-            if (is_root) {
-                char addr[64];
-                for (size_t d = 0; d < D; ++d) {
-                    format_offset_addr(addr, sizeof(addr), "%r_ra", (next_root_idx * D + d) * 8);
-                    ptx.fmt("  ld.global.nc.u64 %%t2, %s;\n", addr);
-                    emit_acc160_madd(ptx, static_cast<int>(d), dst, "%t2");
+                if (dl >= static_cast<int32_t>(reg_slots)) {
+                    emit_mem_store(static_cast<size_t>(dl) - reg_slots, dst);
                 }
-                ++next_root_idx;
+                if (is_root) {
+                    char addr[64];
+                    for (size_t d = 0; d < D; ++d) {
+                        format_offset_addr(addr, sizeof(addr), "%r_ra", (next_root_idx * D + d) * 8);
+                        ptx.fmt("  ld.global.nc.u64 %%t2, %s;\n", addr);
+                        emit_acc160_madd(ptx, static_cast<int>(d), dst, "%t2");
+                    }
+                    ++next_root_idx;
+                }
             }
-        }
 
-        // Unrolled lookup emission block at `ci`.
-        const uint32_t beg = lk_start[ci];
-        const uint32_t end = beg + lk_len[ci];
-        if (beg < end) {
-            emit_canonical_load_ext("%lb0", "%lb1", "%lb2", "%r_pub", 0);
-            emit_canonical_load_ext("%lg0", "%lg1", "%lg2", "%r_pub", D * 8);
-            for (uint32_t l = beg; l < end; ++l) {
-                const QuotientLookup& lk = jit_lookups[l];
-                if (lk.arg_count == 0) {
-                    ptx.line("  mov.u64 %lf0, 0;");
-                    ptx.line("  mov.u64 %lf1, 0;");
-                    if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
-                } else {
-                    for (uint32_t k = lk.arg_count; k > 0; --k) {
-                        const uint32_t ad = static_cast<uint32_t>(
-                            lk_arg_def[static_cast<size_t>(lk.arg_start) + (k - 1)]);
-                        char abuf[32];
-                        const char* ar = resolve_node_reg(ad, "%lm0", abuf, sizeof(abuf));
-                        if (k == lk.arg_count) {
-                            ptx.fmt("  mov.u64 %%lf0, %s;\n", ar);
-                            ptx.line("  mov.u64 %lf1, 0;");
-                            if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
-                        } else {
-                            emit_ext_mul_call("%lf0", "%lf1", "%lf2",
-                                              "%lf0", "%lf1", "%lf2",
-                                              "%lg0", "%lg1", "%lg2");
-                            emit_canonical_add(ptx, "%lf0", "%lf0", ar, "%t0", "%kp", "%ke");
+            const uint32_t beg = lk_start[ci];
+            const uint32_t end = beg + lk_len[ci];
+            if (beg < end) {
+                emit_canonical_load_ext("%lb0", "%lb1", "%lb2", "%r_pub", 0);
+                emit_canonical_load_ext("%lg0", "%lg1", "%lg2", "%r_pub", D * 8);
+                for (uint32_t l = beg; l < end; ++l) {
+                    const QuotientLookup& lk = jit_lookups[l];
+                    if (lk.arg_count == 0) {
+                        ptx.line("  mov.u64 %lf0, 0;");
+                        ptx.line("  mov.u64 %lf1, 0;");
+                        if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                    } else {
+                        for (uint32_t k = lk.arg_count; k > 0; --k) {
+                            const uint32_t ad = static_cast<uint32_t>(
+                                lk_arg_def[static_cast<size_t>(lk.arg_start) + (k - 1)]);
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(ad, "%lm0", abuf, sizeof(abuf));
+                            if (k == lk.arg_count) {
+                                ptx.fmt("  mov.u64 %%lf0, %s;\n", ar);
+                                ptx.line("  mov.u64 %lf1, 0;");
+                                if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                            } else {
+                                emit_ext_mul_call("%lf0", "%lf1", "%lf2",
+                                                  "%lf0", "%lf1", "%lf2",
+                                                  "%lg0", "%lg1", "%lg2");
+                                emit_canonical_add(ptx, "%lf0", "%lf0", ar, "%t0", "%kp", "%ke");
+                            }
                         }
                     }
-                }
-                // msg = f + beta (stored in %lf0..D-1)
-                emit_canonical_add(ptx, "%lf0", "%lf0", "%lb0", "%t0", "%kp", "%ke");
-                emit_canonical_add(ptx, "%lf1", "%lf1", "%lb1", "%t0", "%kp", "%ke");
-                if constexpr (D == 3) {
-                    emit_canonical_add(ptx, "%lf2", "%lf2", "%lb2", "%t0", "%kp", "%ke");
-                }
-                char mbuf[32];
-                const char* mr = resolve_node_reg(
-                    static_cast<uint32_t>(lk_mult_def[l]), "%lm0", mbuf, sizeof(mbuf));
-                if (lk.flags & QUOTIENT_LOOKUP_FIRST) {
-                    ptx.line("  mov.u64 %lp0, %lf0;");
-                    ptx.line("  mov.u64 %lp1, %lf1;");
-                    if constexpr (D == 3) ptx.line("  mov.u64 %lp2, %lf2;");
-                    ptx.fmt("  mov.u64 %%lr0, %s;\n", mr);
-                    ptx.line("  mov.u64 %lr1, 0;");
-                    if constexpr (D == 3) ptx.line("  mov.u64 %lr2, 0;");
-                } else {
-                    if (lk.state_slot != QUOTIENT_NO_SLOT) {
-                        if (group_state_mem[lk.group] < 0) return entry;
+                    emit_canonical_add(ptx, "%lf0", "%lf0", "%lb0", "%t0", "%kp", "%ke");
+                    emit_canonical_add(ptx, "%lf1", "%lf1", "%lb1", "%t0", "%kp", "%ke");
+                    if constexpr (D == 3) {
+                        emit_canonical_add(ptx, "%lf2", "%lf2", "%lb2", "%t0", "%kp", "%ke");
+                    }
+                    char mbuf[32];
+                    const char* mr = resolve_node_reg(
+                        static_cast<uint32_t>(lk_mult_def[l]), "%lm0", mbuf, sizeof(mbuf));
+                    if (lk.flags & QUOTIENT_LOOKUP_FIRST) {
+                        ptx.line("  mov.u64 %lp0, %lf0;");
+                        ptx.line("  mov.u64 %lp1, %lf1;");
+                        if constexpr (D == 3) ptx.line("  mov.u64 %lp2, %lf2;");
+                        ptx.fmt("  mov.u64 %%lr0, %s;\n", mr);
+                        ptx.line("  mov.u64 %lr1, 0;");
+                        if constexpr (D == 3) ptx.line("  mov.u64 %lr2, 0;");
+                    } else {
+                        if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                            if (group_state_mem[lk.group] < 0) return false;
+                            const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
+                            const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                            const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                            for (size_t d = 0; d < D; ++d) emit_mem_load(pregs[d], sb + d);
+                            for (size_t d = 0; d < D; ++d) emit_mem_load(rregs[d], sb + D + d);
+                        }
+                        emit_ext_mul_call("%lt0", "%lt1", "%lt2",
+                                          "%lr0", "%lr1", "%lr2",
+                                          "%lf0", "%lf1", "%lf2");
+                        const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                        for (size_t d = 0; d < D; ++d) {
+                            emit_canonical_mul(
+                                ptx, sregs[d], pregs[d], mr, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            emit_canonical_add(ptx, rregs[d], tregs[d], sregs[d], "%t0", "%kp", "%ke");
+                        }
+                        emit_ext_mul_call("%lp0", "%lp1", "%lp2",
+                                          "%lp0", "%lp1", "%lp2",
+                                          "%lf0", "%lf1", "%lf2");
+                    }
+                    if (lk.flags & QUOTIENT_LOOKUP_LAST) {
+                        const size_t g = lk.group;
+                        emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", g * D * 8);
+                        if (g + 1 < groups) {
+                            emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2cur", (g + 1) * D * 8);
+                        } else {
+                            if (load_delta_from_param) {
+                                ptx.line("  ld.param.u64 %vb, [p_delta];");
+                            }
+                            const char* delta_base = load_delta_from_param ? "%vb" : "%r_delta";
+                            const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                            char addr[64];
+                            for (size_t d = 0; d < D; ++d) {
+                                format_offset_addr(addr, sizeof(addr), delta_base, d * 8);
+                                ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                                emit_canonicalize(ptx, "%va", "%kp");
+                                emit_canonical_mul(
+                                    ptx, tregs[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                                format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
+                                ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                                emit_canonicalize(ptx, "%va", "%kp");
+                                emit_canonical_add(ptx, tregs[d], "%va", tregs[d], "%t0", "%kp", "%ke");
+                            }
+                        }
+                        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                        for (size_t d = 0; d < D; ++d) {
+                            emit_canonical_sub(ptx, sregs[d], tregs[d], sregs[d], "%ke");
+                        }
+                        emit_ext_mul_call("%lt0", "%lt1", "%lt2",
+                                          "%lp0", "%lp1", "%lp2",
+                                          "%ls0", "%ls1", "%ls2");
+                        for (size_t d = 0; d < D; ++d) {
+                            emit_canonical_sub(ptx, tregs[d], tregs[d], rregs[d], "%ke");
+                        }
+                        emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", g);
+                    } else if (lk.state_slot != QUOTIENT_NO_SLOT) {
                         const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
                         const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
                         const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                        for (size_t d = 0; d < D; ++d) emit_mem_load(pregs[d], sb + d);
-                        for (size_t d = 0; d < D; ++d) emit_mem_load(rregs[d], sb + D + d);
+                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + d, pregs[d]);
+                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + D + d, rregs[d]);
                     }
-                    emit_ext_mul_call("%lt0", "%lt1", "%lt2",
-                                      "%lr0", "%lr1", "%lr2",
-                                      "%lf0", "%lf1", "%lf2");
-                    const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
-                    const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                    const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
-                    const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
-                    for (size_t d = 0; d < D; ++d) {
-                        emit_canonical_mul(
-                            ptx, sregs[d], pregs[d], mr, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-                        emit_canonical_add(ptx, rregs[d], tregs[d], sregs[d], "%t0", "%kp", "%ke");
-                    }
-                    emit_ext_mul_call("%lp0", "%lp1", "%lp2",
-                                      "%lp0", "%lp1", "%lp2",
-                                      "%lf0", "%lf1", "%lf2");
-                }
-                if (lk.flags & QUOTIENT_LOOKUP_LAST) {
-                    const size_t g = lk.group;
-                    emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", g * D * 8);
-                    if (g + 1 < groups) {
-                        emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2cur", (g + 1) * D * 8);
-                    } else {
-                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
-                        char addr[64];
-                        for (size_t d = 0; d < D; ++d) {
-                            format_offset_addr(addr, sizeof(addr), "%r_delta", d * 8);
-                            ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
-                            emit_canonicalize(ptx, "%va", "%kp");
-                            emit_canonical_mul(
-                                ptx, tregs[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-                            format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
-                            ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
-                            emit_canonicalize(ptx, "%va", "%kp");
-                            emit_canonical_add(ptx, tregs[d], "%va", tregs[d], "%t0", "%kp", "%ke");
-                        }
-                    }
-                    const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
-                    const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
-                    const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                    for (size_t d = 0; d < D; ++d) {
-                        emit_canonical_sub(ptx, sregs[d], tregs[d], sregs[d], "%ke");
-                    }
-                    emit_ext_mul_call("%lt0", "%lt1", "%lt2",
-                                      "%lp0", "%lp1", "%lp2",
-                                      "%ls0", "%ls1", "%ls2");
-                    for (size_t d = 0; d < D; ++d) {
-                        emit_canonical_sub(ptx, tregs[d], tregs[d], rregs[d], "%ke");
-                    }
-                    emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", g);
-                } else if (lk.state_slot != QUOTIENT_NO_SLOT) {
-                    const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
-                    const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
-                    const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                    for (size_t d = 0; d < D; ++d) emit_mem_store(sb + d, pregs[d]);
-                    for (size_t d = 0; d < D; ++d) emit_mem_store(sb + D + d, rregs[d]);
                 }
             }
+        }
+        return true;
+    };
+
+    // Build chunk `.visible .func` list when `chunked == true`.
+    struct ChunkParamDesc {
+        const char* param_name;
+        const char* reg_name;
+    };
+    std::vector<ChunkParamDesc> chunk_params;
+    std::vector<size_t> active_chunk_ids;
+    if (chunked) {
+        if (unique_root_count > 0) chunk_params.push_back({"cp_ra", "%r_ra"});
+        if (lookup_count > 0) chunk_params.push_back({"cp_la", "%r_la"});
+        if (uses_prep_cur) chunk_params.push_back({"cp_pcur", "%r_pcur"});
+        if (uses_prep_next) chunk_params.push_back({"cp_pnext", "%r_pnext"});
+        if (uses_main_cur) chunk_params.push_back({"cp_mcur", "%r_mcur"});
+        if (uses_main_next) chunk_params.push_back({"cp_mnext", "%r_mnext"});
+        if (uses_s2_cur) chunk_params.push_back({"cp_s2cur", "%r_s2cur"});
+        if (uses_s2_next) chunk_params.push_back({"cp_s2next", "%r_s2next"});
+        if (uses_pub) chunk_params.push_back({"cp_pub", "%r_pub"});
+        if (uses_delta && lookup_count > 0) chunk_params.push_back({"cp_delta", "%r_delta"});
+        if constexpr (D == 2) {
+            if (lookup_count > 0) chunk_params.push_back({"cp_ext_w", "%r_ext_w"});
+        }
+        if (uses_sel_first) chunk_params.push_back({"cp_sfirst", "%r_sfirst"});
+        if (uses_sel_last) chunk_params.push_back({"cp_slast", "%r_slast"});
+        if (uses_sel_trans) chunk_params.push_back({"cp_strans", "%r_strans"});
+        chunk_params.push_back({"cp_mbase", "%r_mbase"});
+
+        size_t chunk_root_cursor = 0;
+        for (size_t c = 0; c < num_chunks; ++c) {
+            const size_t c_begin = c * chunk_size;
+            const size_t c_end = std::min(comp_count, c_begin + chunk_size);
+            bool has_work = false;
+            bool has_lookups = false;
+            bool touches_acc = false;
+            size_t chunk_max_reg = 0;
+            for (size_t ci = c_begin; ci < c_end; ++ci) {
+                const int32_t dl = loc[ci];
+                const bool is_root = (comp[ci].flags & 1U) != 0;
+                if (node_needed[ci] && ((dl >= 0) || is_root)) {
+                    has_work = true;
+                    if (is_root) touches_acc = true;
+                    if (dl >= 0 && static_cast<size_t>(dl) < reg_slots &&
+                        static_cast<size_t>(dl) + 1 > chunk_max_reg) {
+                        chunk_max_reg = static_cast<size_t>(dl) + 1;
+                    }
+                }
+                if (lk_len[ci] > 0) {
+                    has_work = true;
+                    has_lookups = true;
+                    const uint32_t beg = lk_start[ci];
+                    const uint32_t end = beg + lk_len[ci];
+                    for (uint32_t l = beg; l < end; ++l) {
+                        if (jit_lookups[l].flags & QUOTIENT_LOOKUP_LAST) {
+                            touches_acc = true;
+                        }
+                    }
+                }
+            }
+            if (!has_work) continue;
+            active_chunk_ids.push_back(c);
+
+            ptx.fmt(".visible .func chunk_%zu(\n", c);
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("    .param .b64 %s%s\n", chunk_params[pi].param_name,
+                        (pi + 1 < chunk_params.size()) ? "," : "");
+            }
+            ptx.line(") {");
+            ptx.line("  .reg .pred %p0, %p1;");
+            ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
+            for (const auto& cp : chunk_params) {
+                ptx.fmt("  .reg .u64 %s;\n", cp.reg_name);
+            }
+            if (touches_acc) {
+                if constexpr (D == 2) {
+                    ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
+                    ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+                } else {
+                    ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
+                    ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+                }
+            }
+            if (chunk_max_reg > 0) {
+                ptx.fmt("  .reg .u64 %%s<%zu>;\n", chunk_max_reg);
+            }
+            if (has_lookups) {
+                if constexpr (D == 2) {
+                    ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
+                } else {
+                    ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+                }
+            }
+            ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
+            ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+            for (const auto& cp : chunk_params) {
+                ptx.fmt("  ld.param.u64 %s, [%s];\n", cp.reg_name, cp.param_name);
+            }
+            if (touches_acc) {
+                for (size_t d = 0; d < D; ++d) {
+                    char reg_lo[20], reg_hi[20];
+                    snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+                    snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+                    emit_mem_load(reg_lo, acc_mem_base + 3 * d + 0);
+                    emit_mem_load(reg_hi, acc_mem_base + 3 * d + 1);
+                    emit_mem_load("%t0", acc_mem_base + 3 * d + 2);
+                    ptx.fmt("  cvt.u32.u64 %%acc%zu_c, %%t0;\n", d);
+                }
+            }
+            if (!emit_node_range(c_begin, c_end, chunk_root_cursor, false)) {
+                return entry;
+            }
+            if (touches_acc) {
+                for (size_t d = 0; d < D; ++d) {
+                    char reg_lo[20], reg_hi[20];
+                    snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+                    snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+                    emit_mem_store(acc_mem_base + 3 * d + 0, reg_lo);
+                    emit_mem_store(acc_mem_base + 3 * d + 1, reg_hi);
+                    ptx.fmt("  cvt.u64.u32 %%t0, %%acc%zu_c;\n", d);
+                    emit_mem_store(acc_mem_base + 3 * d + 2, "%t0");
+                }
+            }
+            ptx.line("  ret;");
+            ptx.line("}");
+            ptx.line("");
+        }
+    }
+
+    ptx.line(".visible .entry quotient_jit_kernel(");
+    ptx.line("    .param .u64 p_output,");
+    ptx.line("    .param .u64 p_root_alpha,");
+    ptx.line("    .param .u64 p_lookup_alpha,");
+    ptx.line("    .param .u64 p_prep_vals,");
+    ptx.line("    .param .u64 p_prep_width,");
+    ptx.line("    .param .u64 p_main_vals,");
+    ptx.line("    .param .u64 p_main_width,");
+    ptx.line("    .param .u64 p_s2_vals,");
+    ptx.line("    .param .u64 p_s2_width,");
+    ptx.line("    .param .u64 p_publics,");
+    ptx.line("    .param .u64 p_selectors,");
+    ptx.line("    .param .u64 p_delta,");
+    ptx.line("    .param .u64 p_ext_w,");
+    ptx.line("    .param .u64 p_quotient_size,");
+    ptx.line("    .param .u64 p_next_step,");
+    ptx.line("    .param .u64 p_global_scratch,");
+    ptx.line("    .param .u64 p_work_start,");
+    ptx.line("    .param .u64 p_work_count");
+    ptx.line(") {");
+
+    ptx.line("  .reg .pred %p0, %p1, %p_zlog;");
+    ptx.line("  .reg .u32 %utid, %uctaid, %unctaid, %ulog, %ursh;");
+    ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
+    ptx.line("  .reg .u64 %r_wrow, %r_gstride, %r_sr, %r_row, %r_nr;");
+    if (unique_root_count > 0) ptx.line("  .reg .u64 %r_ra;");
+    ptx.line("  .reg .u64 %r_la;");
+    if (uses_pub) ptx.line("  .reg .u64 %r_pub;");
+    if (chunked && uses_delta && lookup_count > 0) ptx.line("  .reg .u64 %r_delta;");
+    if constexpr (D == 2) {
+        if (lookup_count > 0) ptx.line("  .reg .u64 %r_ext_w;");
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+    } else {
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+    }
+    if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
+    if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
+    if (uses_main_cur) ptx.line("  .reg .u64 %r_mcur;");
+    if (uses_main_next) ptx.line("  .reg .u64 %r_mnext;");
+    if (uses_s2_cur) ptx.line("  .reg .u64 %r_s2cur;");
+    if (uses_s2_next) ptx.line("  .reg .u64 %r_s2next;");
+    if (uses_sel_first) ptx.line("  .reg .u64 %r_sfirst;");
+    if (uses_sel_last) ptx.line("  .reg .u64 %r_slast;");
+    if (uses_sel_trans) ptx.line("  .reg .u64 %r_strans;");
+    if (jit_mem_slots > 0) ptx.line("  .reg .u64 %r_mbase;");
+    if (!chunked && max_reg_used > 0) {
+        ptx.fmt("  .reg .u64 %%s<%zu>;\n", max_reg_used);
+    }
+    if (!chunked && lookup_count > 0) {
+        if constexpr (D == 2) {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
+        } else {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+        }
+    } else if (lookup_count == 0) {
+        if constexpr (D == 2) {
+            ptx.line("  .reg .u64 %ls0, %ls1, %lt0, %lt1;");
+        } else {
+            ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %lt0, %lt1, %lt2;");
+        }
+    }
+
+    // Load only body-hot constants/pointers once; read cold loop-boundary `.param`s
+    // from constant cache inside LOOP to save ~36 registers and eliminate local spills.
+    ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
+    ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+    ptx.line("  mov.u32 %utid, %tid.x;");
+    ptx.line("  mov.u32 %uctaid, %ctaid.x;");
+    ptx.line("  mov.u32 %unctaid, %nctaid.x;");
+    ptx.line("  cvt.u64.u32 %va, %utid;");
+    ptx.line("  cvt.u64.u32 %vb, %uctaid;");
+    ptx.line("  cvt.u64.u32 %vv, %unctaid;");
+    if (unique_root_count > 0) ptx.line("  ld.param.u64 %r_ra, [p_root_alpha];");
+    ptx.line("  ld.param.u64 %r_la, [p_lookup_alpha];");
+    if (uses_pub) ptx.line("  ld.param.u64 %r_pub, [p_publics];");
+    if (chunked && uses_delta && lookup_count > 0) ptx.line("  ld.param.u64 %r_delta, [p_delta];");
+    if constexpr (D == 2) {
+        if (lookup_count > 0) ptx.line("  ld.param.u64 %r_ext_w, [p_ext_w];");
+    }
+    if (jit_mem_slots > 0) {
+        if (use_global) {
+            ptx.line("  ld.param.u64 %r_mbase, [p_global_scratch];");
+            ptx.fmt("  mul.lo.u64 %%t0, %%vb, %zu;\n", jit_mem_slots * JIT_TILE);
+            ptx.line("  add.u64 %t0, %t0, %va;");
+            ptx.line("  shl.b64 %t0, %t0, 3;");
+            ptx.line("  add.u64 %r_mbase, %r_mbase, %t0;");
+        } else {
+            ptx.line("  mov.u64 %r_mbase, shared_values;");
+            ptx.line("  mad.lo.u64 %r_mbase, %va, 8, %r_mbase;");
+        }
+    }
+
+    ptx.line("  ld.param.u64 %t0, [p_quotient_size];");
+    ptx.line("  bfind.u64 %ulog, %t0;");
+    ptx.line("  setp.eq.u32 %p_zlog, %ulog, 0;");
+    ptx.line("  sub.u32 %ursh, 64, %ulog;");
+    ptx.fmt("  mad.lo.u64 %%r_wrow, %%vb, %zu, %%va;\n", JIT_TILE);
+    ptx.fmt("  mul.lo.u64 %%r_gstride, %%vv, %zu;\n", JIT_TILE);
+    ptx.line("LOOP:");
+    ptx.line("  ld.param.u64 %t0, [p_work_count];");
+    ptx.line("  setp.ge.u64 %p0, %r_wrow, %t0;");
+    ptx.line("  @%p0 bra DONE;");
+
+    // sr = work_start + work_row; row = rev(sr); nr = rev((row + next_step) & (qsize - 1))
+    ptx.line("  ld.param.u64 %t0, [p_work_start];");
+    ptx.line("  add.u64 %r_sr, %t0, %r_wrow;");
+    ptx.line("  brev.b64 %t0, %r_sr;");
+    ptx.line("  shr.u64 %r_row, %t0, %ursh;");
+    ptx.line("  @%p_zlog mov.u64 %r_row, 0;");
+    ptx.line("  ld.param.u64 %t1, [p_next_step];");
+    ptx.line("  ld.param.u64 %t2, [p_quotient_size];");
+    ptx.line("  sub.u64 %t2, %t2, 1;");
+    ptx.line("  add.u64 %t0, %r_row, %t1;");
+    ptx.line("  and.b64 %t0, %t0, %t2;");
+    ptx.line("  brev.b64 %t0, %t0;");
+    ptx.line("  shr.u64 %r_nr, %t0, %ursh;");
+    ptx.line("  @%p_zlog mov.u64 %r_nr, 0;");
+
+    auto emit_row_ptr_from_param = [&](const char* dst, const char* vals_param, const char* width_param, const char* row_reg) {
+        ptx.fmt("  ld.param.u64 %%t1, [%s];\n", vals_param);
+        ptx.fmt("  ld.param.u64 %%t2, [%s];\n", width_param);
+        ptx.fmt("  mul.lo.u64 %%t0, %s, %%t2;\n", row_reg);
+        ptx.line("  shl.b64 %t0, %t0, 3;");
+        ptx.fmt("  add.u64 %s, %%t1, %%t0;\n", dst);
+    };
+    if (uses_prep_cur) emit_row_ptr_from_param("%r_pcur", "p_prep_vals", "p_prep_width", "%r_sr");
+    if (uses_prep_next) emit_row_ptr_from_param("%r_pnext", "p_prep_vals", "p_prep_width", "%r_nr");
+    if (uses_main_cur) emit_row_ptr_from_param("%r_mcur", "p_main_vals", "p_main_width", "%r_sr");
+    if (uses_main_next) emit_row_ptr_from_param("%r_mnext", "p_main_vals", "p_main_width", "%r_nr");
+    if (uses_s2_cur) emit_row_ptr_from_param("%r_s2cur", "p_s2_vals", "p_s2_width", "%r_sr");
+    if (uses_s2_next) emit_row_ptr_from_param("%r_s2next", "p_s2_vals", "p_s2_width", "%r_nr");
+
+    if (uses_sel_first || uses_sel_last || uses_sel_trans) {
+        ptx.line("  ld.param.u64 %t1, [p_selectors];");
+        ptx.line("  shl.b64 %t0, %r_sr, 3;");
+        ptx.line("  add.u64 %t1, %t1, %t0;");
+        if (uses_sel_first) ptx.line("  ld.global.nc.u64 %r_sfirst, [%t1];");
+        if (uses_sel_last || uses_sel_trans) {
+            ptx.line("  ld.param.u64 %t2, [p_quotient_size];");
+            ptx.line("  shl.b64 %t2, %t2, 3;");
+            ptx.line("  add.u64 %t1, %t1, %t2;");
+            if (uses_sel_last) ptx.line("  ld.global.nc.u64 %r_slast, [%t1];");
+            if (uses_sel_trans) {
+                ptx.line("  add.u64 %t1, %t1, %t2;");
+                ptx.line("  ld.global.nc.u64 %r_strans, [%t1];");
+            }
+        }
+    }
+
+    if (chunked) {
+        ptx.line("  mov.u64 %t0, 0;");
+        for (size_t k = 0; k < 3 * D; ++k) {
+            emit_mem_store(acc_mem_base + k, "%t0");
+        }
+        for (size_t c : active_chunk_ids) {
+            ptx.line("  {");
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("    .param .b64 ca%zu;\n", pi);
+            }
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("    st.param.u64 [ca%zu], %s;\n", pi, chunk_params[pi].reg_name);
+            }
+            ptx.fmt("    call.uni chunk_%zu, (", c);
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("ca%zu%s", pi, (pi + 1 < chunk_params.size()) ? ", " : "");
+            }
+            ptx.line(");");
+            ptx.line("  }");
+        }
+        for (size_t d = 0; d < D; ++d) {
+            char reg_lo[20], reg_hi[20];
+            snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+            snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+            emit_mem_load(reg_lo, acc_mem_base + 3 * d + 0);
+            emit_mem_load(reg_hi, acc_mem_base + 3 * d + 1);
+            emit_mem_load("%t0", acc_mem_base + 3 * d + 2);
+            ptx.fmt("  cvt.u32.u64 %%acc%zu_c, %%t0;\n", d);
+        }
+    } else {
+        for (size_t d = 0; d < D; ++d) {
+            ptx.fmt("  mov.u64 %%acc%zu_lo, 0;\n", d);
+            ptx.fmt("  mov.u64 %%acc%zu_hi, 0;\n", d);
+            ptx.fmt("  mov.u32 %%acc%zu_c, 0;\n", d);
+        }
+        size_t next_root_idx = 0;
+        if (!emit_node_range(0, comp_count, next_root_idx, true)) {
+            return entry;
         }
     }
 
@@ -5280,10 +5434,11 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
         emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", 0);
         emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2next", 0);
+        ptx.line("  ld.param.u64 %vv, [p_delta];");
         char addr[64];
         for (size_t d = 0; d < D; ++d) {
             emit_canonical_sub(ptx, tregs[d], tregs[d], sregs[d], "%ke");
-            format_offset_addr(addr, sizeof(addr), "%r_delta", d * 8);
+            format_offset_addr(addr, sizeof(addr), "%vv", d * 8);
             ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
             emit_canonicalize(ptx, "%va", "%kp");
             emit_canonical_mul(
@@ -5294,13 +5449,16 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     }
 
     // inv = selectors[3 * quotient_size + sr]; output[D * row + d] = reduce(acc[d]) * inv
-    ptx.line("  mad.lo.u64 %t0, %r_qsize, 3, %r_sr;");
+    ptx.line("  ld.param.u64 %t1, [p_quotient_size];");
+    ptx.line("  ld.param.u64 %t2, [p_selectors];");
+    ptx.line("  mad.lo.u64 %t0, %t1, 3, %r_sr;");
     ptx.line("  shl.b64 %t0, %t0, 3;");
-    ptx.line("  add.u64 %t0, %r_sel, %t0;");
+    ptx.line("  add.u64 %t0, %t2, %t0;");
     ptx.line("  ld.global.nc.u64 %vv, [%t0];");
+    ptx.line("  ld.param.u64 %t1, [p_output];");
     ptx.fmt("  mul.lo.u64 %%t0, %%r_row, %zu;\n", D);
     ptx.line("  shl.b64 %t0, %t0, 3;");
-    ptx.line("  add.u64 %va, %r_out, %t0;");
+    ptx.line("  add.u64 %va, %t1, %t0;");
     for (size_t d = 0; d < D; ++d) {
         char lo_reg[16], hi_reg[16], c_reg[16], addr[32];
         snprintf(lo_reg, sizeof(lo_reg), "%%acc%zu_lo", d);
@@ -5348,8 +5506,8 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
         if (cuda_memory_log_enabled()) {
             fprintf(stderr,
-                    "[multi-stark cuda] quotient jit compile FAILED (cr=%d nodes=%zu): %s\n",
-                    cr, node_count, err_log);
+                    "[multi-stark cuda] quotient jit compile FAILED (cr=%d nodes=%zu chunks=%zu): %s\n",
+                    cr, node_count, chunked ? active_chunk_ids.size() : size_t(1), err_log);
         }
         return entry;
     }
@@ -5396,8 +5554,9 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     if (cuda_memory_log_enabled()) {
         const double compile_ms = static_cast<double>(monotonic_ns() - t_start_ns) / 1e6;
         fprintf(stderr,
-                "[multi-stark cuda] quotient jit compile: ext=Ext%zu nodes=%zu comp=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=%zu global=%d max_blk_sm=%d compile_ms=%.1f\n",
-                D, node_count, comp_count, slot_count, max_reg_used, jit_mem_slots,
+                "[multi-stark cuda] quotient jit compile: ext=Ext%zu nodes=%zu comp=%zu chunks=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=%zu global=%d max_blk_sm=%d compile_ms=%.1f\n",
+                D, node_count, comp_count, chunked ? active_chunk_ids.size() : size_t(1),
+                slot_count, max_reg_used, jit_mem_slots,
                 num_regs, local_bytes, dyn_shared, use_global ? 1 : 0, max_blk, compile_ms);
     }
     return entry;
@@ -5412,7 +5571,11 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
     const uint32_t* lookup_args, size_t lookup_arg_count,
     size_t group_size, const PackedQuotientProgram& prog, size_t quotient_size) {
     using namespace multi_stark_quotient_jit;
-    if (!prog.packed || !jit_eligible(quotient_size, node_count)) {
+    if (!prog.packed || !jit_enabled() || node_count == 0) {
+        return nullptr;
+    }
+    const JitMode mode = configured_jit_mode();
+    if (mode != JitMode::Force && node_count < 32) {
         return nullptr;
     }
     constexpr uint32_t D = static_cast<uint32_t>(ExtOps<Ext>::D);
@@ -5463,8 +5626,30 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         }
     }
     const bool cache_full = cache.entries.size() >= JIT_MAX_CACHE_ENTRIES;
+    bool should_compile = (mode == JitMode::Force);
+    if (!should_compile && !cache_full && quotient_size >= configured_jit_min_rows()) {
+        const uint64_t work = static_cast<uint64_t>(quotient_size) * static_cast<uint64_t>(node_count);
+        const uint64_t threshold = configured_jit_cum_work();
+        uint64_t total_work = work;
+        bool found = false;
+        for (auto& ctr : cache.counters) {
+            if (ctr.device_id == device_id && ctr.ext_degree == D &&
+                ctr.group_size == static_cast<uint32_t>(group_size) &&
+                ctr.hash0 == h0 && ctr.hash1 == h1) {
+                ctr.cumulative_work = (ctr.cumulative_work > UINT64_MAX - work)
+                    ? UINT64_MAX : (ctr.cumulative_work + work);
+                total_work = ctr.cumulative_work;
+                found = true;
+                break;
+            }
+        }
+        if (!found && cache.counters.size() < 4096) {
+            cache.counters.push_back({device_id, D, static_cast<uint32_t>(group_size), h0, h1, work});
+        }
+        should_compile = (total_work >= threshold);
+    }
     pthread_mutex_unlock(&cache.lock);
-    if (cache_full) {
+    if (cache_full || !should_compile) {
         return nullptr;
     }
 

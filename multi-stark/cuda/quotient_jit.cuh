@@ -127,24 +127,38 @@ inline size_t configured_jit_min_rows() {
     static const size_t val = []() -> size_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MIN_ROWS");
         if (raw == nullptr || raw[0] == '\0') {
-            return 1048576ULL;
+            return 524288ULL;
         }
         char* end = nullptr;
         const unsigned long long parsed = strtoull(raw, &end, 10);
-        return end == raw ? 1048576ULL : static_cast<size_t>(parsed);
+        return end == raw ? 524288ULL : static_cast<size_t>(parsed);
     }();
     return val;
 }
 
-inline size_t configured_jit_min_work() {
-    static const size_t val = []() -> size_t {
-        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MIN_WORK");
+inline uint64_t configured_jit_cum_work() {
+    static const uint64_t val = []() -> uint64_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_CUM_WORK");
         if (raw == nullptr || raw[0] == '\0') {
-            return 256000000ULL;
+            return 4000000000ULL;
         }
         char* end = nullptr;
         const unsigned long long parsed = strtoull(raw, &end, 10);
-        return end == raw ? 256000000ULL : static_cast<size_t>(parsed);
+        return end == raw ? 4000000000ULL : static_cast<uint64_t>(parsed);
+    }();
+    return val;
+}
+
+inline size_t configured_jit_chunk_nodes() {
+    static const size_t val = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_CHUNK_NODES");
+        if (raw == nullptr || raw[0] == '\0') {
+            return 1024;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw) return 1024;
+        return static_cast<size_t>(parsed);
     }();
     return val;
 }
@@ -153,11 +167,11 @@ inline size_t configured_jit_reg_slots() {
     static const size_t val = []() -> size_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_REGS");
         if (raw == nullptr || raw[0] == '\0') {
-            return 20;
+            return 16;
         }
         char* end = nullptr;
         const unsigned long parsed = strtoul(raw, &end, 10);
-        if (end == raw) return 20;
+        if (end == raw) return 16;
         if (parsed < 8) return 8;
         if (parsed > 36) return 36;
         return static_cast<size_t>(parsed);
@@ -197,19 +211,8 @@ inline unsigned int configured_jit_max_regs() {
     return val;
 }
 
-inline bool jit_eligible(size_t quotient_size, size_t node_count) {
-    const JitMode mode = configured_jit_mode();
-    if (mode == JitMode::Off || !driver_api().ready) {
-        return false;
-    }
-    if (mode == JitMode::Force) {
-        return node_count > 0;
-    }
-    if (node_count < 32 || quotient_size < configured_jit_min_rows()) {
-        return false;
-    }
-    const size_t min_work = configured_jit_min_work();
-    return quotient_size >= (min_work + node_count - 1) / node_count;
+inline bool jit_enabled() {
+    return configured_jit_mode() != JitMode::Off && driver_api().ready;
 }
 
 inline uint64_t mix64(uint64_t x) {
@@ -508,9 +511,19 @@ struct JitCompiledKernel {
     bool failed = false;
 };
 
+struct JitWorkCounter {
+    int device_id = -1;
+    uint32_t ext_degree = 0;
+    uint32_t group_size = 0;
+    uint64_t hash0 = 0;
+    uint64_t hash1 = 0;
+    uint64_t cumulative_work = 0;
+};
+
 struct JitCacheState {
     pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     std::vector<JitCompiledKernel*> entries;
+    std::vector<JitWorkCounter> counters;
 };
 
 inline JitCacheState& jit_cache() {

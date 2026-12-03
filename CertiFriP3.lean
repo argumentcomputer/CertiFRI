@@ -24,6 +24,7 @@ import CertiFriP3.ZkConcreteChecks
 import CertiFriP3.ZkConcreteChecksTight
 import CertiFriP3.ZkShapeOracle
 import CertiFriP3.ZkShapeOraclePer
+import CertiFriP3.ZkShapeOraclePerRows
 import CertiFriP3.ZkFixedChecks
 import CertiFriP3.ZkFixedLevels
 import CertiFriP3.VerifyBytesZkSingle

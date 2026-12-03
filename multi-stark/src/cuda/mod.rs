@@ -39,6 +39,8 @@ use p3_util::log2_strict_usize;
 
 const _: () = assert!(size_of::<Goldilocks>() == size_of::<u64>());
 const _: () = assert!(align_of::<Goldilocks>() == align_of::<u64>());
+const _: () = assert!(size_of::<Option<NonNull<c_void>>>() == size_of::<*mut c_void>());
+const _: () = assert!(align_of::<Option<NonNull<c_void>>>() == align_of::<*mut c_void>());
 
 /// CUDA-backed batched DFT for the Goldilocks field.
 ///
@@ -324,13 +326,14 @@ impl CudaDft {
                 let inputs: Vec<*const u64> =
                     slice.iter().map(|m| m.values.as_ptr().cast()).collect();
                 let widths: Vec<usize> = slice.iter().map(|m| m.width()).collect();
-                let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
+                let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; slice.len()];
                 // SAFETY: every host matrix has validated dimensions and stays
-                // live across the synchronous batch call.
+                // live across the synchronous batch call; `Option<NonNull<c_void>>`
+                // has the exact layout of `*mut c_void` (checked by const asserts).
                 let status = unsafe {
                     multi_stark_cuda_coset_lde_create_batch(
                         self.device_id,
-                        handles.as_mut_ptr(),
+                        handles.as_mut_ptr().cast(),
                         inputs.as_ptr(),
                         widths.as_ptr(),
                         slice.len(),
@@ -344,7 +347,7 @@ impl CudaDft {
                 for (handle, matrix) in handles.into_iter().zip(slice.iter()) {
                     out.push(CudaLde {
                         device_id: self.device_id,
-                        handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+                        handle: handle.expect("CUDA returned a null LDE handle"),
                         height: extended_height,
                         width: matrix.width(),
                     });
@@ -1377,15 +1380,16 @@ impl CudaDft {
                     .map(|boxed| core::ptr::from_mut::<Generator>(boxed.as_mut()).cast())
                     .collect();
                 let widths: Vec<usize> = slice.iter().map(|generator| generator.width()).collect();
-                let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
+                let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; slice.len()];
                 // SAFETY: each `context_ptrs[i]` points to `contexts[i]` which stays
-                // pinned on the heap and live across the synchronous batch call.
+                // pinned on the heap and live across the synchronous batch call, and
+                // `Option<NonNull<c_void>>` has the exact layout of `*mut c_void`.
                 // C++ sets `trace_destroy` only when the entire batch returns `0`,
                 // so on error Rust drops `contexts` cleanly without double-free.
                 let status = unsafe {
                     multi_stark_cuda_coset_lde_generate_batch(
                         self.device_id,
-                        handles.as_mut_ptr(),
+                        handles.as_mut_ptr().cast(),
                         context_ptrs.as_ptr(),
                         widths.as_ptr(),
                         slice.len(),
@@ -1403,7 +1407,7 @@ impl CudaDft {
                 for (handle, generator) in handles.into_iter().zip(slice.iter()) {
                     out.push(CudaLde {
                         device_id: self.device_id,
-                        handle: NonNull::new(handle).expect("null generated LDE"),
+                        handle: handle.expect("null generated LDE"),
                         height: extended_height,
                         width: generator.width(),
                     });
@@ -3642,15 +3646,16 @@ pub(crate) fn quotient_eval_batch_resident(
             quotient_degree: item.quotient_degree,
         })
         .collect();
-    let mut handles = vec![core::ptr::null_mut(); items.len()];
+    let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; items.len()];
     // SAFETY: `plans`, `items`, `ffi_items`, and `handles` remain live across
-    // the synchronous FFI call; every handle references an active resident LDE
-    // on `dft.device_id`.
+    // the synchronous FFI call; `Option<NonNull<c_void>>` has the exact layout
+    // of `*mut c_void`, and every handle references an active resident LDE on
+    // `dft.device_id`.
     let status = match ext_degree {
         2 => unsafe {
             multi_stark_cuda_quotient_eval_batch_ext2(
                 dft.device_id,
-                handles.as_mut_ptr(),
+                handles.as_mut_ptr().cast(),
                 ffi_items.as_ptr(),
                 ffi_items.len(),
                 raw_u64(selectors.coset_shift),
@@ -3667,7 +3672,7 @@ pub(crate) fn quotient_eval_batch_resident(
         3 => unsafe {
             multi_stark_cuda_quotient_eval_batch_ext3(
                 dft.device_id,
-                handles.as_mut_ptr(),
+                handles.as_mut_ptr().cast(),
                 ffi_items.as_ptr(),
                 ffi_items.len(),
                 raw_u64(selectors.coset_shift),
@@ -3689,7 +3694,7 @@ pub(crate) fn quotient_eval_batch_resident(
         .zip(lde_heights)
         .map(|((handle, item), height)| CudaLde {
             device_id: dft.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null batched quotient LDE"),
+            handle: handle.expect("CUDA returned a null batched quotient LDE"),
             height,
             width: ext_degree * item.quotient_degree,
         })
@@ -7382,15 +7387,16 @@ impl CudaDft {
         let ptrs: Vec<*mut u64> = slice.iter().map(Device1xTrace::as_ptr).collect();
         let widths: Vec<usize> = slice.iter().map(Device1xTrace::width).collect();
         let keep_u8: Vec<u8> = keep_traces.iter().map(|&k| u8::from(k)).collect();
-        let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
-        // SAFETY: `ptrs` remain live across the call; on success C++ transfers
-        // ownership into `handles` (when `keep_u8[i] != 0`) or frees them, so
-        // we immediately `forget` each `Device1xTrace`. On failure C++ leaves
-        // `ptrs` untouched so `slice` drops them cleanly.
+        let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; slice.len()];
+        // SAFETY: `ptrs` remain live across the call, and `Option<NonNull<c_void>>`
+        // has the exact layout of `*mut c_void`. On success C++ transfers ownership
+        // into `handles` (when `keep_u8[i] != 0`) or frees them, so we immediately
+        // `forget` each `Device1xTrace`. On failure C++ leaves `ptrs` untouched so
+        // `slice` drops them cleanly.
         let status = unsafe {
             multi_stark_cuda_coset_lde_from_device_1x_batch(
                 self.device_id,
-                handles.as_mut_ptr(),
+                handles.as_mut_ptr().cast(),
                 ptrs.as_ptr(),
                 widths.as_ptr(),
                 keep_u8.as_ptr(),
@@ -7407,7 +7413,7 @@ impl CudaDft {
             core::mem::forget(trace);
             out.push(CudaLde {
                 device_id: self.device_id,
-                handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+                handle: handle.expect("CUDA returned a null LDE handle"),
                 height: extended_height,
                 width,
             });

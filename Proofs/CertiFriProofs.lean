@@ -251,6 +251,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkHiddenAssembly
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenOpened
 import CertiFriProofs.Exec.Zk.WholeProofZkFinal
 import CertiFriProofs.Exec.Zk.WholeProofZkFinalScaled
+import CertiFriProofs.Exec.Zk.WholeProofZkConcrete
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf
 import CertiFriProofs.Exec.Zk.WholeProofZk

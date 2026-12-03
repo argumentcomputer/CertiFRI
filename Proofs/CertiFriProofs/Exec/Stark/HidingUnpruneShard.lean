@@ -137,12 +137,41 @@ theorem checkAfterChallengesTensorMultiArityZk_ufreeTensor (M : StarkModel F EF 
 
 /-! ## Unpruning the check of a hiding shard -/
 
+/-- `restorePathsZk` is congruent in its proof data, messages and challenges. Stated over arbitrary
+parameters `P`, so that the coordinate map is matched once against `P.numClaims`. -/
+private theorem restorePathsZk_congr {Kf Dg : Type} [Field Kf] {H : MerkleHasher Kf Dg}
+    {P : Compiled.MultiParams Kf} {sw W Mo : ℕ} {coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W}
+    {pf pf' : MultiProofZk Kf Dg P.batches P.queries} {msg msg' : Compiled.Msg Kf Dg P.batches}
+    {r r' : PcsRbr.TensorChal Kf W Mo} {β β' : ℕ → Kf} {idx idx' : Fin P.queries → ℕ}
+    {inPr comPr : ℕ → PrunedPaths Dg}
+    {x : Option (Array (Array (List Dg)) × Array (Array (List Dg)))}
+    (hpf : pf = pf') (hmsg : msg = msg') (hr : r = r') (hβ : β = β') (hidx : idx = idx')
+    (h : restorePathsZk H P sw W Mo coord pf' msg' r' β' idx' inPr comPr = x) :
+    restorePathsZk H P sw W Mo coord pf msg r β idx inPr comPr = x := by
+  subst hpf hmsg hr hβ hidx
+  exact h
+
+/-- `modelChecksTensorMultiZk` reads its proof data up to equality. Stated over arbitrary
+parameters `P`, so that the coordinate map is matched once against `P.numClaims`. -/
+private theorem modelChecksTensorMultiZk_of_pf_eq {Kf Dg : Type} [Field Kf] [DecidableEq Kf]
+    [DecidableEq Dg] {P : Compiled.MultiParams Kf} {sw W Mo : ℕ}
+    {coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W} {H : MerkleHasher Kf Dg}
+    {pf pf' : MultiProofZk Kf Dg P.batches P.queries} {msg : ℕ → Compiled.Msg Kf Dg P.batches}
+    {r : PcsRbr.TensorChal Kf W Mo} {β : ℕ → Kf} {idx : Fin P.queries → ℕ} (hpf : pf' = pf)
+    (h : modelChecksTensorMultiZk P sw W Mo coord H pf' msg r β idx = true) :
+    modelChecksTensorMultiZk P sw W Mo coord H pf msg r β idx = true := by
+  subst hpf
+  exact h
+
 section Unprune
 
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D)
   (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
 
-set_option maxHeartbeats 1000000 in
+-- The claim counts `numClaims` of the FRI parameters are lengths of `levelClaims` lists. With
+-- `levelClaims` folded, the types indexed by them unify syntactically instead of by evaluating the
+-- claim list of a symbolic shape.
+attribute [local irreducible] levelClaims in
 /-- **Unpruning the hiding check of a shard.** A hiding proof with salted pruned openings that
 passes `shapeOkZk` and whose check after the lookup challenges passes, on the hiding chain of a
 shard at a challenger state reached by that chain, has the unpruning facts `UnpruneFactsZk`. -/
@@ -336,13 +365,11 @@ theorem unpruneFactsZk_of_check (f : ∀ x, STAnsSponge F EF D K fslots slots wi
   · rw [CertiFri.Sponge.run_mapHashToSponge]
     simp only [restoreShardPathsMultiHashMZk]
     refine (run_restorePathsZkM (CertiFri.Sponge.projHashFun f) _ _ _ _ _ _ _ _ _ _ _ _).trans ?_
-    rw [hζt, hrT, hβT, hidxT]
-    exact hrest
+    exact restorePathsZk_congr (by rw [hidxT]) (by rw [hζt]) hrT hβT hidxT hrest
   · refine ⟨hfinal, ?_, hz, hc, (hpow hpowOk).1, (hpow hpowOk).2, fun b t => ⟨_, rfl⟩, ?_⟩
     · simp only [tensorCapOk, Bool.and_eq_true, decide_eq_true_eq] at htcap
       exact htcap.2
-    · rw [hidxT']
-      exact hmodel
+    · exact modelChecksTensorMultiZk_of_pf_eq (by rw [hidxT']; rfl) hmodel
 
 end Unprune
 

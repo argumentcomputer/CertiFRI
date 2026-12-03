@@ -31,7 +31,6 @@ private theorem isNone_eq_false_of_ne_noneSZk {α : Type} {o : Option α} (h : o
   | none => exact absurd rfl h
   | some _ => rfl
 
-set_option maxHeartbeats 800000 in
 /-- **The shard-wide Johnson link for a hiding proof (`ShardZFailJZk → ClaimsFailJoint`).** -/
 theorem claimsFailJoint_of_shardZFailJZk [Inhabited D] {InputProof CommitProof : Type}
     {θ : ℝ} {com : Compiled.Committed K D} (hfixed : sys.FixedOk)

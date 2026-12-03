@@ -684,7 +684,6 @@ theorem circWord_quot_eq {sys : System F D} {com : Compiled.Committed K D}
 
 variable {M}
 
-set_option maxHeartbeats 400000 in
 /-- **The Johnson-regime link (no `StrictMargin`).** Let a proof pass the shape check and the
 executable constraint checks for `β, γ, acc0, α, ζ`, with `ζ` usable, the first domain existing
 in the field, no column shorter than the final height, `ζ` off the cosets of the proof, and the

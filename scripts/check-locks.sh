@@ -46,3 +46,7 @@ if [ -s "$work/elided" ]; then
   exit 1
 fi
 echo "no statement lock elides a hypothesis, a binder type or the conclusion"
+
+# No Lean source raises the heartbeat or instance-search budget, or uses `native_decide`, `sorry`
+# or `implemented_by`.
+"$root/scripts/check-options.sh"

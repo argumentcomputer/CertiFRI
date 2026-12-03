@@ -446,7 +446,6 @@ private theorem circWord_quot_eqJ {com : Compiled.Committed K D}
     omega
   simp only [circWord, h1, h2, h3, ↓reduceIte, Nat.add_sub_cancel_left]
 
-set_option maxHeartbeats 400000 in
 /-- **The shard-wide Johnson link (`ShardZFailJ → ClaimsFailJoint`).**
 If `ShardZFailJ` holds (every shard-wide `w12 + qw` tuple in the pullback Johnson ball fails the
 check at `ζ` for some active circuit), while `constraintsOk`, `zetaOk`, and `OffCosets` hold, then

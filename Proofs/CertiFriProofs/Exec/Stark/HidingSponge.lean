@@ -495,7 +495,10 @@ noncomputable def shardCompTensorMultiPrunedSpongeZk
                 idxM)
   else .pure false
 
-set_option maxHeartbeats 1000000 in
+-- The claim counts `numClaims` of the FRI parameters are lengths of `levelClaims` lists. With
+-- `levelClaims` folded, the types indexed by them unify syntactically instead of by evaluating the
+-- claim list of a symbolic shape.
+attribute [local irreducible] levelClaims in
 omit [DecidableEq F] [DecidableEq EF] in
 /-- **One hiding shard makes no more queries than a non-hiding one.** -/
 theorem queryBound_shardCompTensorMultiPrunedSpongeZk
@@ -504,9 +507,13 @@ theorem queryBound_shardCompTensorMultiPrunedSpongeZk
     (shardCompTensorMultiPrunedSpongeZk (fslots := fslots) (slots := slots) (width := width)
       s₀ M sys prm ι hcap B pproof m0 mid).QueryBound
       (shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F))) := by
-  unfold shardCompTensorMultiPrunedSpongeZk
-  split
-  · next h =>
+  by_cases h : logMaxHeight sys.fri.logBlowup
+      (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F)
+  swap
+  · rw [shardCompTensorMultiPrunedSpongeZk, dite_eq_right h]
+    exact queryBound_pure _ _
+  · rw [shardCompTensorMultiPrunedSpongeZk, dite_eq_left h]
     dsimp only
     let P := modelParamsMulti M.toFieldModel sys.fri
       (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees)
@@ -539,7 +546,6 @@ theorem queryBound_shardCompTensorMultiPrunedSpongeZk
         · apply queryBound_mapHashToSponge
           exact queryBound_verifyWithTensorZk _ _ _ _ _ _ _ _ _ _
     · exact Nat.add_le_add hsteps (by omega)
-  · exact queryBound_pure _ _
 
 /-- The soundness experiment of the single-shard hiding verifier on a sponge oracle. -/
 noncomputable def experimentTensorMultiStarkPrunedSpongeZk {A : Type}

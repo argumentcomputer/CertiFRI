@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The checks CI runs (.github/workflows/ci.yml), one step per argument, from any directory:
 #
-#   scripts/ci.sh lean-build    the verifier, the Plonky3 instantiation, the tests, then the
+#   scripts/ci.sh lean-build    that no Lean source sets maxHeartbeats or synthInstance.max* or
+#                               uses native_decide, sorry or implemented_by; the verifier, the
+#                               Plonky3 instantiation, the tests, then the
 #                               proofs, with warnings as errors (a `sorry` fails the build),
 #                               the fixture checks of the proofs (`CertiFriProofsFixtures`), and
 #                               that every axiom pin under Audit128/ has a statement lock
@@ -22,6 +24,7 @@ step() {
       cd "$root"
       # The proofs must be built with the verifier's toolchain.
       cmp lean-toolchain Proofs/lean-toolchain
+      "$root/scripts/check-options.sh"
       lake build --wfail
       cd "$root/Proofs"
       lake exe cache get

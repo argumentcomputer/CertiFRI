@@ -583,7 +583,6 @@ theorem batchDims_starkShapePinned (d lb : ℕ) (active : Array Bool) (logDegree
   cases h1 : (starkShapePinned sys d active logDegrees)[b]? <;>
     cases h2 : (starkShape sys d active logDegrees)[b]? <;> simp_all
 
-set_option maxHeartbeats 1600000 in
 /-- `claimsFail_of_zetaFailJPinned`, for the shape check with any quotient-domain bound
 `qlog` (`Stark.shapeOkWith`). -/
 theorem claimsFail_of_zetaFailJPinnedWith {qlog : Circuit F → ℕ}

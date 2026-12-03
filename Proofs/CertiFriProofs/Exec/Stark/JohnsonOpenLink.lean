@@ -260,7 +260,6 @@ section Exists
 
 variable {M : StarkModel F EF K} {sys : System F D}
 
-set_option maxHeartbeats 400000 in
 /-- **`¬ ClaimsFailJoint` selects a member of the shard ball by the openings.**
 If the opening claims of a proof at `ζ` do not fail jointly, the tuple decoded from the dense set
 of the first domain on which the claims hold lies in the shard ball with quotients and takes the

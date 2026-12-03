@@ -17,8 +17,8 @@ that the log does not grow by `N` is of no use. Here the run counts its own quer
 * `avg_not_progFresh_eq_count`: **the probability over `B` uniform answers that the programmed run
   repeats a query is the lazily sampled probability that the log does not grow by the count**,
   for a computation with at most `N ≤ B` queries.
-* `realFresh_of_lazyCount`, `dummyFresh_of_lazyCount`: `RealFresh` and `DummyFresh` from that
-  lazily sampled probability.
+* `RealFresh` and `DummyFresh` of the memoized whole prover follow from that lazily sampled
+  probability (`realFresh_of_shape`, `dummyFresh_of_shape` in `WholeProofHybrid.lean`).
 
 ## Two conditions of freshness, as runnable checks
 
@@ -143,53 +143,9 @@ theorem avg_not_progFresh_eq_count [Fintype Ans] {α : Type w}
 
 end Count
 
-/-! ## `RealFresh` and `DummyFresh` from counted lazy sampling -/
+/-! ## Counted lazily sampled freshness -/
 
 section Lazy
-
-variable {n w S P R WR nF H L B : ℕ} {Cf : Type} {β : Type}
-
-/-- **`RealFresh` from counted lazily sampled freshness.** If the whole prover makes at most
-`N ≤ B` queries and, under the premises, its lazily sampled run from the empty log ends with a log
-shorter than its number of queries with average probability at most `ε`, then `RealFresh … ε`. -/
-theorem realFresh_of_lazyCount (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : Wit n w P → ByteZk.Claims) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : Wit n w P → Rand C WR → HidingAlg) (dummy : HidingAlg) (toC : RunChal → Cf)
-    (dec : Cf → HChal C WR) (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart) {N : ℕ} {ε : ℝ}
-    (hq : WholeQueryBound C pk fuel algOf nF H L N) (hNB : N ≤ B)
-    (hlazy : ∀ cl wt, CompPremises C claimsOf pk fuel algOf dummy toC dec V lay pub cl wt →
-      avg (fun ρ : Rand C WR × SaltRnd nF H L =>
-        prob (fun r l' => l'.length ≠ r.2)
-          (withCount (wholeProve C pk fuel algOf nF H L cl wt ρ)) []) ≤ ε) :
-    RealFresh C claimsOf pk fuel algOf dummy toC dec V lay pub nF H L B ε := by
-  intro cl wt hprem
-  refine le_trans ?_ (hlazy cl wt hprem)
-  refine (avg_swap3 (fun (r : Rand C WR) (σ : SaltRnd nF H L) (ω : Fin B → Digest) =>
-    DecodeZk.ind (¬ ProgFresh (wholeProve C pk fuel algOf nF H L cl wt (r, σ)) []
-      (List.ofFn ω)))).symm.trans_le (avg_mono fun ρ => ?_)
-  obtain ⟨r, σ⟩ := ρ
-  have := avg_not_progFresh_eq_count (wholeProve C pk fuel algOf nF H L cl wt (r, σ))
-    (hq cl wt (r, σ)) hNB []
-  simp only [List.length_nil, zero_add] at this
-  exact this.le
-
-/-- **`DummyFresh` from counted lazily sampled freshness.** -/
-theorem dummyFresh_of_lazyCount (pk : ProvingKey) (fuel : ℕ) (dummy : HidingAlg) {N : ℕ} {ε : ℝ}
-    (hq : ∀ cl (σ : SaltRnd nF H L),
-      (hidingSingleProve pk dummy (saltsOf σ) cl fuel).QueryBound N) (hNB : N ≤ B)
-    (hlazy : ∀ cl, avg (fun σ : SaltRnd nF H L =>
-      prob (fun r l' => l'.length ≠ r.2)
-        (withCount (hidingSingleProve pk dummy (saltsOf σ) cl fuel)) []) ≤ ε) :
-    DummyFresh pk fuel dummy nF H L B ε := by
-  intro cl
-  refine le_trans ?_ (hlazy cl)
-  refine (avg_prod _).trans_le (avg_mono fun σ => ?_)
-  have := avg_not_progFresh_eq_count (hidingSingleProve pk dummy (saltsOf σ) cl fuel) (hq cl σ)
-    hNB []
-  simp only [List.length_nil, zero_add] at this
-  exact this.le
 
 /-- The expected freshness loss of a run with `LS` salted queries and `M` queries in all: a salted
 query hits a key already present with probability at most `M / 2 ^ 128` (its salt is uniform
@@ -202,7 +158,7 @@ noncomputable def freshLoss (LS M : ℕ) : ℝ :=
 sampled oracle, `c` ends with a log that did not grow by its number of queries (some query found
 its key) with probability at most `ε`. With `ε = freshLoss LS M` for the memoized prover on a
 generated key, under `DimsFit` of its trees in the salt table and `FixedSaltsDistinct` of the fixed
-tree, this is the hypothesis `hlazy` of `realFresh_of_lazyCount` and `dummyFresh_of_lazyCount`. -/
+tree, this bounds the stream freshness of that run (`avg_not_progFresh_eq_count`). -/
 def LazyCountFresh {α : Type} (c : OracleComp ByteAns α) (l : Log ByteAns) (ε : ℝ) : Prop :=
   prob (fun r l' => l'.length ≠ l.length + r.2) (withCount c) l ≤ ε
 

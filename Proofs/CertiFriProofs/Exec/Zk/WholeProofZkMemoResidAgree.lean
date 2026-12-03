@@ -139,7 +139,7 @@ def GoodK (C : HCircuit GoldilocksField Fp3Model 3 n w S P R) (pk : ProvingKey) 
     (dec : Cf → HChal C WR) (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
     (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg) (s : KStmt) (wt : WitBG n w P)
     (r : Rand C WR) (σ : SaltRnd nF H L) (ω : Fin B → Digest) : Prop :=
-  ProgFresh (wholeProveK C pk fuel algOf nF H L s wt (r, σ)) [] (List.ofFn ω) ∧
+  ProgFresh (wholeProve C pk fuel algOf nF H L s wt (r, σ)) [] (List.ofFn ω) ∧
     ProgFresh (codeK pk fuel s dummy (saltsOf σ)) [] (List.ofFn ω) ∧
     ProgFresh (codeK pk fuel s (layAlgK C pk fuel dummy toC dec V lay s wt r σ ω)
       (saltsOf σ)) [] (List.ofFn ω)

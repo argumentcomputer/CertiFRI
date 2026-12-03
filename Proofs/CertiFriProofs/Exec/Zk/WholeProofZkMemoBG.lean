@@ -1,9 +1,9 @@
-import CertiFriProofs.Exec.Zk.WholeProofZkMemo
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 
 /-!
 # The law of the stage-2 challenges `(β, γ)`
 
-`StreamBGLaw` (`WholeProofZkMemo.lean`) asks that `(β, γ)` of the stream run on `dummy` be close to
+`StreamBGLaw` (`WholeProofHybrid.lean`) asks that `(β, γ)` of the stream run on `dummy` be close to
 uniform in `Fp3Model × Fp3Model`. Along `lawZ`, the law of the `ζ` draw:
 
 * `lawDraw`: an extension draw from a state that hashes next with a fresh transcript query and is

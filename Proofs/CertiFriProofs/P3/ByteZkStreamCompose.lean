@@ -1,4 +1,4 @@
-import CertiFriProofs.Exec.Zk.WholeProofHybrid
+import CertiFriProofs.Exec.Zk.WholeProofBase
 
 /-!
 # The law of the stream run's challenges, reduced to the challenge prefix of the lazy run

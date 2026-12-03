@@ -5,8 +5,8 @@ import CertiFriTest.Stark.V6Bytes
 # The decidable hypotheses of whole-proof zero knowledge on a real hiding single proof
 
 `Proofs/CertiFriProofs/Exec/Zk/WholeProofZk.lean` (`nizk_hidingSingle_preset`) and the results it
-composes (`hiding_hvzk_heights_fri`, `DecodeZk.hGood_of_not_bad`) take hypotheses on the shape of
-the proof, the heights, the opening counts and the count budgets of the loss. This file evaluates
+composes (`hiding_hvzk_heights_fri_mask`, `DecodeZk.hGood_of_not_bad`) take hypotheses on the shape
+of the proof, the heights and the opening counts. This file evaluates
 the decidable ones on `v6-zk-single/ultra_compact_400kb_zk`, the single hiding fixture made by
 multi-stark at `FriParams.ultraCompact400KBZk`, over the executable definitions:
 
@@ -20,14 +20,14 @@ multi-stark at `FriParams.ultraCompact400KBZk`, over the executable definitions:
 * the number of opening challenges `kOpen ≤ 64`;
 * `numQueries` rows in every input opening and sibling values for `numQueries` queries in every
   folding round;
-* the count budgets of `wholeZkLoss_le`: at most `32` salted trees (input batches and folding
+* salted-tree and grinding counts: at most `32` salted trees (input batches and folding
   rounds) over a first domain of at most `2³¹` rows, so `LS, NN, U ≤ 2³⁷`; no commit-phase
   grinding and a query proof-of-work witness below `2³⁹`, so the grinding search of the run made
   fewer than `2³⁹` queries (`nT ≤ 2⁴⁰`).
 
 Heights are powers of two by construction (they are stored as logarithms). The hypotheses that
-are not decidable are the named propositions of `WholeProofZk.lean` (`SaltedFsComposition`,
-`AlgRealizesRun`, `LayOpens`, `SameDims`, `WholeBadBound`, the unpredictability bounds), which
+are not decidable are the named propositions of `WholeProofZk.lean` (`LayReproducesP`,
+`ClaimShapeEq`, `SameDimsK`, `LayoutFresh`, `FreshAgree`, `HiddenUnhit`, `CodeKeysFrom`), which
 quantify over oracles, challenges and the randomness, and `HShapeOk`, `HHonest`, statements about
 polynomials over `GoldilocksField` and the witness.
 

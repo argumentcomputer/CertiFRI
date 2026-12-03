@@ -1,40 +1,33 @@
-import CertiFriProofs.Exec.Zk.WholeProofResiduals
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 
 /-!
 # A sweep of the named hypotheses of whole-proof zero knowledge
 
-The hypotheses of `nizk_hidingSingle` and of its hybrid, checked against the honest prover and
-the simulator: refuted where the model cannot meet them with a small loss, shown trivially
-satisfiable where they carry no content.
+Hypotheses of `nizk_hidingSingle` and of its hybrid, checked against the model.
 
 ## Small layers: `WholeBadBound` fails
 
-`HGood.count` asks every layer `h` of the batch for `2 · [K : F] + |ptSetL h| ≤ N h` rows: the
+`HGoodM.count` asks every layer `h` of the batch for `2 · [K : F] + |ptSetL h| ≤ N h` rows: the
 column blindings of degree `< N h` must hide the values at `ζ`, `g ζ` and at the distinct query
 points of the layer and their successors. Over Goldilocks with the cubic extension,
-`[K : F] = 3`. `not_hGood_of_count`: a layer below that count makes every challenge record bad,
-so `WholeBadBound … ε` fails for every `ε < 1` (`not_wholeBadBound_of_count`), in particular at
-the preset loss `badLoss` (`not_wholeBadBound_preset_of_count`), and for every decoding when a
-layer has fewer than `6` rows (`not_wholeBadBound_of_small`).
+`[K : F] = 3`. A layer below that count makes every challenge record bad (`not_hGood_of_count`
+for `HGood`), so `WholeBadBound … (FriGoodAt …) ε` fails for every `ε < 1`
+(`not_wholeBadBound_of_count`), and for every decoding when a layer has fewer than `6` rows
+(`not_wholeBadBound_of_small`). The record circuits share the heights of the base circuit, so
+the condition is one on the shape.
 
-## Fresh-run agreement and hidden keys are trivial
+## Public keys: the unmemoized prover is predictable
 
-`freshAgree_of_not_progFresh`: while the programmed honest run repeats a query
-(`not_progFresh_hidingSingleProve`), `FreshAgree` holds for every middle log and every hidden
-set, its premise being false. `hiddenUnhit_false`: `HiddenUnhit` holds with loss `0` for empty
-hidden sets. The content of `LayHybridClose` from parts is then all in the freshness bounds.
-
-## Public keys: `ProverUnpredictable` and `SimUnpredictable` fail
-
-When the system has preprocessed traces, the honest prover opens the fixed tree of the proving
-key (`inputBatches`), whose rows and salts are public. Its pruned opening recomputes at least one
-sibling node when the fixed tree has more than `numQueries` leaves (`siblingPositions_ne_nil`),
-and the first query of a node is the hash of a fixed leaf. So every outcome of the honest prover,
-on every algebraic part and salts, logs one of the `2 ^ t` leaf hashes of the fixed tree
-(`fixedKey_logged`), and one of them is logged with probability at least `2 ^ (-t)`
-(`not_proverUnpredictable_of_cover`, `not_simUnpredictable_of_cover`). At the preset budgets
-(`t ≤ 31`) this is far above `unpredLoss`: `not_proverUnpredictable_preset`,
-`not_simUnpredictable_preset`.
+When the system has preprocessed traces, the unmemoized prover `hidingSingleProve` opens the
+fixed tree of the proving key (`inputBatches`), whose rows and salts are public. Its pruned
+opening recomputes at least one sibling node when the fixed tree has more than `numQueries`
+leaves (`siblingPositions_ne_nil`), and the first query of a node is the hash of a fixed leaf.
+So every outcome of the unmemoized prover, on every algebraic part and salts, logs one of the
+`2 ^ t` leaf hashes of the fixed tree (`fixedKey_logged`), and one of them is logged with
+probability at least `2 ^ (-t)` (`not_proverUnpredictable_of_cover`,
+`not_proverUnpredictable_hidingSingleProve`; `not_simUnpredictable_of_cover` for a simulator
+that runs the same code). The memoized prover `wholeProve` reads the fixed tree from the key's
+table and makes no query for it, so this does not apply to it.
 -/
 
 namespace CertiFri.Zk.WholeProof
@@ -59,22 +52,25 @@ theorem not_hGood_of_count {F K : Type} [Field F] [Field K] [Algebra F K] [Decid
 
 variable {n w S P R WR nF H L B : ℕ} {Cf : Type}
 
-/-- **`WholeBadBound` fails below the row count.** If at every record some layer has fewer than
-`6` rows plus its point set, every record is bad and the bound needs `ε ≥ 1`. -/
-theorem not_wholeBadBound_of_count (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (dec : Cf → HChal C WR) (rs : Cf → List (ℕ × Fp3Model)) (Q : Cf → ℕ → Set Fp3Model)
-    (Pq : Cf → ℕ → Finset Fp3Model) (s : Cf → Fin R → Fp3Model) (pk : ProvingKey) (fuel : ℕ)
-    (dummy : HidingAlg) (toC : RunChal → Cf)
-    (hcount : ∀ x, ∃ h, C.N h < 6 + (ptSetL (dec x) h).card) {ε : ℝ} (hε : ε < 1) :
-    ¬ WholeBadBound pk fuel dummy toC (FriGoodAt C dec rs Q Pq s) nF H L B ε := by
+/-- **`WholeBadBound` fails below the row count.** If at every record some layer of the base
+circuit has fewer than `6` rows plus its point set, every record is bad and the bound needs
+`ε ≥ 1`. -/
+theorem not_wholeBadBound_of_count (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (NumOf : Cf → NumFam n w P) (rd : Fin n → Fin P → Prop) [DecidableRel rd]
+    (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR) (rs : Cf → List (ℕ × Fp3Model))
+    (Q : Cf → ℕ → Set Fp3Model) (Pq : Cf → ℕ → Finset Fp3Model) (s : Cf → Fin R → Fp3Model)
+    (pk : ProvingKey) (fuel : ℕ) (dummy : HidingAlg) (toC : ByteZk.Claims → RunChal → Cf)
+    (hcount : ∀ x, ∃ h, C₀.N h < 6 + (ptSetL (dec x) h).card) {ε : ℝ} (hε : ε < 1) :
+    ¬ WholeBadBound pk fuel dummy toC (FriGoodAt C₀ NumOf rd dec rs Q Pq s) nF H L B ε := by
   intro hb
-  have hbad : ∀ x, ¬ FriGoodAt C dec rs Q Pq s x := fun x hx => by
+  have hbad : ∀ x, ¬ FriGoodAt C₀ NumOf rd dec rs Q Pq s x := fun x hx => by
     obtain ⟨h, hN⟩ := hcount x
-    refine not_hGood_of_count h ?_ hx.1
-    rw [finrank_fp3Model]
-    omega
+    have hc := hx.1.count h
+    rw [finrank_fp3Model] at hc
+    exact absurd hc (by show ¬ _ ≤ C₀.N h; omega)
   have e : (fun σω : SaltRnd nF H L × (Fin B → Digest) =>
-      DecodeZk.ind (¬ FriGoodAt C dec rs Q Pq s (toC (streamChal pk fuel dummy #[] σω.1 σω.2)))) =
+      DecodeZk.ind (¬ FriGoodAt C₀ NumOf rd dec rs Q Pq s
+        (toC #[] (streamChal pk fuel dummy #[] σω.1 σω.2)))) =
       fun _ => 1 := funext fun σω => by
     unfold DecodeZk.ind
     simp [hbad]
@@ -83,80 +79,17 @@ theorem not_wholeBadBound_of_count (C : HCircuit GoldilocksField Fp3Model 3 n w 
   linarith
 
 /-- With fewer than `6` rows on some layer, every decoding gives bad records. -/
-theorem not_wholeBadBound_of_small (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (dec : Cf → HChal C WR) (rs : Cf → List (ℕ × Fp3Model)) (Q : Cf → ℕ → Set Fp3Model)
-    (Pq : Cf → ℕ → Finset Fp3Model) (s : Cf → Fin R → Fp3Model) (pk : ProvingKey) (fuel : ℕ)
-    (dummy : HidingAlg) (toC : RunChal → Cf) (h : Fin (R + 1)) (hN : C.N h < 6) {ε : ℝ}
-    (hε : ε < 1) : ¬ WholeBadBound pk fuel dummy toC (FriGoodAt C dec rs Q Pq s) nF H L B ε :=
-  not_wholeBadBound_of_count C dec rs Q Pq s pk fuel dummy toC (fun _ => ⟨h, by omega⟩) hε
-
-/-- The bad-challenge loss of the presets is below `1`. -/
-theorem badLoss_lt_one {kOpen nBase nT : ℕ} (hk : kOpen ≤ 64) (hb : nBase ≤ 2 ^ 40)
-    (hnT : nT ≤ 2 ^ 40) : badLoss kOpen nBase nT < 1 := by
-  have h := wholeZkLoss_le (Q1 := 0) (Q2 := 0) (LS := 0) (NN := 0) (U := 0) (by norm_num)
-    (by norm_num) hk hb (by norm_num) (by norm_num) (by norm_num) hnT
-  have h0 := fsLoss_nonneg 0 0 0 0 nT
-  unfold wholeZkLoss at h
-  rw [Nat.cast_zero, zero_mul, add_zero] at h
-  have : (1 : ℝ) / 2 ^ 24 < 1 := by norm_num
-  linarith
-
-/-- **The preset hypothesis `hbad` fails below the row count**: `nizk_hidingSingle_preset` is
-vacuous for a batch with a layer that, at every record, has fewer than `6` rows plus its point
-set (for instance fewer than `6` rows). -/
-theorem not_wholeBadBound_preset_of_count (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (dec : Cf → HChal C WR) (rs : Cf → List (ℕ × Fp3Model)) (Q : Cf → ℕ → Set Fp3Model)
-    (Pq : Cf → ℕ → Finset Fp3Model) (s : Cf → Fin R → Fp3Model) (pk : ProvingKey) (fuel : ℕ)
-    (dummy : HidingAlg) (toC : RunChal → Cf)
-    (hcount : ∀ x, ∃ h, C.N h < 6 + (ptSetL (dec x) h).card) {kOpen nBase nT : ℕ}
-    (hk : kOpen ≤ 64) (hb : nBase ≤ 2 ^ 40) (hnT : nT ≤ 2 ^ 40) :
-    ¬ WholeBadBound pk fuel dummy toC (FriGoodAt C dec rs Q Pq s) nF H L B
-      (badLoss kOpen nBase nT) :=
-  not_wholeBadBound_of_count C dec rs Q Pq s pk fuel dummy toC hcount (badLoss_lt_one hk hb hnT)
+theorem not_wholeBadBound_of_small (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (NumOf : Cf → NumFam n w P) (rd : Fin n → Fin P → Prop) [DecidableRel rd]
+    (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR) (rs : Cf → List (ℕ × Fp3Model))
+    (Q : Cf → ℕ → Set Fp3Model) (Pq : Cf → ℕ → Finset Fp3Model) (s : Cf → Fin R → Fp3Model)
+    (pk : ProvingKey) (fuel : ℕ) (dummy : HidingAlg) (toC : ByteZk.Claims → RunChal → Cf)
+    (h : Fin (R + 1)) (hN : C₀.N h < 6) {ε : ℝ} (hε : ε < 1) :
+    ¬ WholeBadBound pk fuel dummy toC (FriGoodAt C₀ NumOf rd dec rs Q Pq s) nF H L B ε :=
+  not_wholeBadBound_of_count C₀ NumOf rd dec rs Q Pq s pk fuel dummy toC
+    (fun _ => ⟨h, by omega⟩) hε
 
 end Small
-
-/-! ## Fresh-run agreement and hidden keys -/
-
-section Trivial
-
-variable {n w S P R WR nF H L B : ℕ} {Cf : Type} {β : Type}
-
-/-- **`FreshAgree` is vacuous** while the programmed run of the whole prover is never fresh. -/
-theorem freshAgree_of_not_progFresh (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : Wit n w P → ByteZk.Claims) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : Wit n w P → Rand C WR → HidingAlg) (dummy : HidingAlg) (toC : RunChal → Cf)
-    (dec : Cf → HChal C WR) (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart)
-    (hnf : ∀ cl wt r (σ : SaltRnd nF H L) (ω : Fin B → Digest),
-      ¬ ProgFresh (wholeProve C pk fuel algOf nF H L cl wt (r, σ)) [] (List.ofFn ω))
-    (M : ByteZk.Claims → Wit n w P → Rand C WR → SaltRnd nF H L → (Fin B → Digest) →
-      Log ByteAns)
-    (H₁ H₂ : ByteZk.Claims → Wit n w P → Rand C WR → SaltRnd nF H L → (Fin B → Digest) →
-      DomainSep.KeyedInput → Prop) :
-    FreshAgree C claimsOf pk fuel algOf dummy toC dec V lay pub M H₁ H₂ :=
-  fun cl wt _ r σ ω h => absurd h (hnf cl wt r σ ω)
-
-/-- **`HiddenUnhit` with empty hidden sets** holds with loss `0`. -/
-theorem hiddenUnhit_false (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : Wit n w P → ByteZk.Claims) (pk : ProvingKey) (fuel : ℕ)
-    (algOf : Wit n w P → Rand C WR → HidingAlg) (dummy : HidingAlg) (toC : RunChal → Cf)
-    (dec : Cf → HChal C WR) (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg)
-    (pub : (c : RunChal) → HView (dec (toC c)) β → AlgPart)
-    (M : ByteZk.Claims → Wit n w P → Rand C WR → SaltRnd nF H L → (Fin B → Digest) →
-      Log ByteAns) (Q2 : ℕ) :
-    HiddenUnhit C claimsOf pk fuel algOf dummy toC dec V lay pub M (fun _ _ _ _ _ _ => False)
-      (fun _ _ _ _ _ _ => False) Q2 0 := by
-  intro cl wt _ D _
-  have e : ∀ (c : OracleComp ByteAns Bool) (l : Log ByteAns),
-      prob (fun _ L' => ∃ x ∈ L'.keys, False) c l = 0 := fun c l =>
-    le_antisymm (le_of_le_of_eq (prob_mono (E' := fun _ _ => False)
-      (fun _ _ h => by obtain ⟨_, _, h⟩ := h; exact h) c l) (prob_false c l)) (prob_nonneg _ c l)
-  simp only [e, add_zero, avg_const, le_refl]
-
-end Trivial
 
 /-! ## Unpredictability from a finite cover -/
 
@@ -556,11 +489,9 @@ theorem fixedKey_logged (pk : ProvingKey) (hpre : pk.pub.sys.preprocessedCommit.
 
 end Fixed
 
-/-! ## The unpredictability hypotheses fail -/
+/-! ## The unmemoized prover is predictable -/
 
 section Unpred
-
-variable {n w S P R WR nF H L B : ℕ}
 
 theorem card_mul_lt_one (pk : ProvingKey) {δ : ℝ}
     (hδ : (2 : ℝ) ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList * δ < 1) :
@@ -573,88 +504,20 @@ theorem card_mul_lt_one (pk : ProvingKey) {δ : ℝ}
       mul_nonpos_of_nonneg_of_nonpos (Nat.cast_nonneg _) hd.le
     linarith
 
-/-- **`ProverUnpredictable` fails at the whole prover** with preprocessed traces: some leaf hash
-of the fixed tree of height `t` is logged with probability at least `2 ^ (-t)`. -/
-theorem not_proverUnpredictable_wholeProve (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : Wit n w P → ByteZk.Claims) (pk : ProvingKey)
-    (hpre : pk.pub.sys.preprocessedCommit.isSome) (hq0 : 0 < pk.pub.sys.fri.numQueries)
+/-- **`ProverUnpredictable` fails at every prover that runs the unmemoized code** with
+preprocessed traces: some leaf hash of the fixed tree of height `t` is logged with probability
+at least `2 ^ (-t)`, whatever the algebraic part and the salts. -/
+theorem not_proverUnpredictable_hidingSingleProve {St Wt Rn : Type} [Fintype Rn] [Nonempty Rn]
+    (Rel : St → Wt → Prop) (pk : ProvingKey) (hpre : pk.pub.sys.preprocessedCommit.isSome)
+    (hq0 : 0 < pk.pub.sys.fri.numQueries)
     (hqt : pk.pub.sys.fri.numQueries < 2 ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList)
-    (fuel : ℕ) (algOf : Wit n w P → Rand C WR → HidingAlg) {cl : ByteZk.Claims} {wt : Wit n w P}
-    (hR : wholeRel C claimsOf cl wt) {δ : ℝ}
+    (fuel : ℕ) (alg : St → Wt → Rn → HidingAlg) (salts : St → Wt → Rn → HidingSalts)
+    (cl : St → ByteZk.Claims) {s : St} {wt : Wt} (hR : Rel s wt) {δ : ℝ}
     (hδ : (2 : ℝ) ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList * δ < 1) :
-    ¬ ProverUnpredictable (wholeRel C claimsOf) (wholeProve C pk fuel algOf nF H L) δ :=
+    ¬ ProverUnpredictable Rel
+      (fun s wt ρ => hidingSingleProve pk (alg s wt ρ) (salts s wt ρ) (cl s) fuel) δ :=
   not_proverUnpredictable_of_cover _ _ hR (fixedKeys pk)
     (fun _ _ _ h => fixedKey_logged pk hpre hq0 hqt _ _ _ _ h) (card_mul_lt_one pk hδ)
-
-/-- **`SimUnpredictable` fails at the whole simulator** with preprocessed traces: its programmed
-log holds a leaf hash of the fixed tree on every randomness. -/
-theorem not_simUnpredictable_wholeProofSim {Cf : Type} [Fintype Cf] [DecidableEq Cf] {β : Type}
-    (C : HCircuit GoldilocksField Fp3Model 3 n w S P R) (claimsOf : Wit n w P → ByteZk.Claims)
-    (pk : ProvingKey) (hpre : pk.pub.sys.preprocessedCommit.isSome)
-    (hq0 : 0 < pk.pub.sys.fri.numQueries)
-    (hqt : pk.pub.sys.fri.numQueries < 2 ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList)
-    (fuel : ℕ) (dummy : HidingAlg) (toC : RunChal → Cf) (dec : Cf → HChal C WR)
-    (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg) {cl : ByteZk.Claims}
-    {wt : Wit n w P} (hR : wholeRel C claimsOf cl wt) {δ : ℝ}
-    (hδ : (2 : ℝ) ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList * δ < 1) :
-    ¬ SimUnpredictable (wholeRel C claimsOf)
-      (wholeProofSim C pk fuel dummy toC dec V lay nF H L B) δ :=
-  not_simUnpredictable_of_cover _ _ hR (fixedKeys pk)
-    (fun _ => fixedKey_logged pk hpre hq0 hqt _ _ _ _ (outcome_progRun _ [] _))
-    (card_mul_lt_one pk hδ)
-
-/-- At the preset budgets the unpredictability loss is far below `2 ^ (-31)`. -/
-theorem two_pow_mul_unpredLoss_lt {t LS NN nT : ℕ} (ht : t ≤ 31) (hLS : LS ≤ 2 ^ 37)
-    (hNN : NN ≤ 2 ^ 37) (hnT : nT ≤ 2 ^ 40) : (2 : ℝ) ^ t * unpredLoss LS NN nT < 1 := by
-  have ls : (LS : ℝ) ≤ 2 ^ 37 := by exact_mod_cast hLS
-  have nn : (NN : ℝ) ≤ 2 ^ 37 := by exact_mod_cast hNN
-  have tt : (nT : ℝ) ≤ 2 ^ 40 := by exact_mod_cast hnT
-  have h2 : (2 : ℝ) ^ t ≤ 2 ^ 31 := pow_le_pow_right₀ (by norm_num) ht
-  have hu : unpredLoss LS NN nT ≤ 2 ^ 37 / 2 ^ 128 + (2 ^ 41 + 1) / 2 ^ 256 := by
-    unfold unpredLoss
-    have e1 : (LS : ℝ) / 2 ^ 128 ≤ 2 ^ 37 / 2 ^ 128 :=
-      div_le_div_of_nonneg_right ls (by positivity)
-    have e2 : ((NN : ℝ) + nT + 1) / 2 ^ 256 ≤ (2 ^ 41 + 1) / 2 ^ 256 :=
-      div_le_div_of_nonneg_right (by linarith) (by positivity)
-    linarith
-  have hu0 := unpredLoss_nonneg LS NN nT
-  calc (2 : ℝ) ^ t * unpredLoss LS NN nT
-      ≤ 2 ^ 31 * (2 ^ 37 / 2 ^ 128 + (2 ^ 41 + 1) / 2 ^ 256) :=
-        mul_le_mul h2 hu hu0 (by positivity)
-    _ < 1 := by norm_num
-
-/-- **The preset hypothesis `hP` fails** for a key with preprocessed traces whose fixed tree has
-log height at most `31` and more leaves than queries. -/
-theorem not_proverUnpredictable_preset (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
-    (claimsOf : Wit n w P → ByteZk.Claims) (pk : ProvingKey)
-    (hpre : pk.pub.sys.preprocessedCommit.isSome) (hq0 : 0 < pk.pub.sys.fri.numQueries)
-    (hqt : pk.pub.sys.fri.numQueries < 2 ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList)
-    (ht : Merkle.maxLogHeight (dimsOf pk.fixed).toList ≤ 31)
-    (fuel : ℕ) (algOf : Wit n w P → Rand C WR → HidingAlg) {cl : ByteZk.Claims} {wt : Wit n w P}
-    (hR : wholeRel C claimsOf cl wt) {LS NN nT : ℕ} (hLS : LS ≤ 2 ^ 37) (hNN : NN ≤ 2 ^ 37)
-    (hnT : nT ≤ 2 ^ 40) :
-    ¬ ProverUnpredictable (wholeRel C claimsOf) (wholeProve C pk fuel algOf nF H L)
-      (unpredLoss LS NN nT) :=
-  not_proverUnpredictable_wholeProve C claimsOf pk hpre hq0 hqt fuel algOf hR
-    (two_pow_mul_unpredLoss_lt ht hLS hNN hnT)
-
-/-- **The preset hypothesis `hS` fails** under the same conditions. -/
-theorem not_simUnpredictable_preset {Cf : Type} [Fintype Cf] [DecidableEq Cf] {β : Type}
-    (C : HCircuit GoldilocksField Fp3Model 3 n w S P R) (claimsOf : Wit n w P → ByteZk.Claims)
-    (pk : ProvingKey) (hpre : pk.pub.sys.preprocessedCommit.isSome)
-    (hq0 : 0 < pk.pub.sys.fri.numQueries)
-    (hqt : pk.pub.sys.fri.numQueries < 2 ^ Merkle.maxLogHeight (dimsOf pk.fixed).toList)
-    (ht : Merkle.maxLogHeight (dimsOf pk.fixed).toList ≤ 31)
-    (fuel : ℕ) (dummy : HidingAlg) (toC : RunChal → Cf) (dec : Cf → HChal C WR)
-    (V : (x : Cf) → Fp3Model[X] → (Fin R → Fp3Model[X]) → β)
-    (lay : (c : RunChal) → HView (dec (toC c)) β → HidingAlg) {cl : ByteZk.Claims}
-    {wt : Wit n w P} (hR : wholeRel C claimsOf cl wt) {LS NN nT : ℕ} (hLS : LS ≤ 2 ^ 37)
-    (hNN : NN ≤ 2 ^ 37) (hnT : nT ≤ 2 ^ 40) :
-    ¬ SimUnpredictable (wholeRel C claimsOf)
-      (wholeProofSim C pk fuel dummy toC dec V lay nF H L B) (unpredLoss LS NN nT) :=
-  not_simUnpredictable_wholeProofSim C claimsOf pk hpre hq0 hqt fuel dummy toC dec V lay hR
-    (two_pow_mul_unpredLoss_lt ht hLS hNN hnT)
 
 end Unpred
 

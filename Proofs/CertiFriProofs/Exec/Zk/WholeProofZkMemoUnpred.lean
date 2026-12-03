@@ -1,4 +1,4 @@
-import CertiFriProofs.Exec.Zk.WholeProofZkMemo
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 
 /-!
 # Unpredictability of the keyed prover at non-transcript keys, from counted freshness
@@ -9,7 +9,7 @@ from the log `[⟨x, y⟩]` instead, the same run repeats a query at that point,
 * `length_le_of_outcome_withCount_count`: a counted run grows its log by at most its count;
 * `prob_mem_keys_le_nfP`: `Pr[x ∈ keys]` from `[]` is at most `nfP c [⟨x, y⟩]`, for every
   answer `y`;
-* `avg_prob_mem_keys_wholeProveK_le`: for a key `x` that is not a single-proof transcript input
+* `avg_prob_mem_keys_wholeProve_le`: for a key `x` that is not a single-proof transcript input
   (`NonT`), the keyed prover logs `x` with probability at most `epsMemoAt 1 …`, the counted
   freshness loss of the memoized code from a log of one entry
   (`avg_nfP_hidingSingleProveMOWith_total`, whose start log must have no transcript query);
@@ -148,16 +148,20 @@ variable {n w S P R WR nF H L : ℕ}
 noncomputable def epsMemoAt (m q fuel h LS NN hF LSF NNF nR TS : ℕ) : ℝ :=
   epsStark m h LS NN + epsFri m h LSF NNF hF nR TS fuel q
 
+theorem epsMemoAt_nonneg (m q fuel h LS NN hF LSF NNF nR TS : ℕ) :
+    0 ≤ epsMemoAt m q fuel h LS NN hF LSF NNF nR TS :=
+  add_nonneg (epsStark_nonneg _ _ _ _) (epsFri_nonneg _ _ _ _ _ _ _ _ _)
+
 /-- **The keyed prover logs a non-transcript key** with probability at most `epsMemoAt 1 …`,
 averaged over its randomness, for a statement whose table covers the fixed tree. -/
-theorem avg_prob_mem_keys_wholeProveK_le (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+theorem avg_prob_mem_keys_wholeProve_le (C : HCircuit GoldilocksField Fp3Model 3 n w S P R)
     (pk : ProvingKey) (fuel : ℕ) (algOf : WitBG n w P → Rand C WR → HidingAlg)
     {h LS NN hF LSF NNF nR TS : ℕ} (hfuel : fuel < Goldilocks.order) (hH : 0 < H) (hL : 0 < L)
     (hs : ∀ wt r, MemoShape pk (algOf wt r) H L h LS NN hF LSF NNF nR TS) (hnR : nR ≤ nF)
     (st : KStmt) (wt : WitBG n w P) (hcov : Cover (saltedMats pk.fixed pk.fixedSalt) st.2)
     (x : DomainSep.KeyedInput) (hx : NonT .v6ZkSingle x) :
     avg (fun ρ : Rand C WR × SaltRnd nF H L =>
-      prob (fun _ P => x ∈ P.keys) (wholeProveK C pk fuel algOf nF H L st wt ρ) []) ≤
+      prob (fun _ P => x ∈ P.keys) (wholeProve C pk fuel algOf nF H L st wt ρ) []) ≤
       epsMemoAt 1 pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS := by
   have hl₀ : NoTranscript [⟨x, (default : Digest)⟩] := by
     intro e he
@@ -190,12 +194,12 @@ theorem proverUnpredictable_of_nonT (C : HCircuit GoldilocksField Fp3Model 3 n w
     (algOf : WitBG n w P → Rand C WR → HidingAlg) {h LS NN hF LSF NNF nR TS : ℕ} {δT : ℝ}
     (hfuel : fuel < Goldilocks.order) (hH : 0 < H) (hL : 0 < L)
     (hs : ∀ wt r, MemoShape pk (algOf wt r) H L h LS NN hF LSF NNF nR TS) (hnR : nR ≤ nF)
-    (hT : ProverUnpredictableT C (relK C claimsOf pk εL) (wholeProveK C pk fuel algOf nF H L) δT) :
-    ProverUnpredictable (relK C claimsOf pk εL) (wholeProveK C pk fuel algOf nF H L)
+    (hT : ProverUnpredictableT C (relK C claimsOf pk εL) (wholeProve C pk fuel algOf nF H L) δT) :
+    ProverUnpredictable (relK C claimsOf pk εL) (wholeProve C pk fuel algOf nF H L)
       (max (epsMemoAt 1 pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS) δT) := by
   intro st wt hR x
   by_cases hx : NonT .v6ZkSingle x
-  · exact (avg_prob_mem_keys_wholeProveK_le C pk fuel algOf hfuel hH hL hs hnR st wt hR.2.1 x
+  · exact (avg_prob_mem_keys_wholeProve_le C pk fuel algOf hfuel hH hL hs hnR st wt hR.2.1 x
       hx).trans (le_max_left _ _)
   · exact (hT st wt hR x hx).trans (le_max_right _ _)
 

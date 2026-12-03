@@ -1,4 +1,4 @@
-import CertiFriProofs.Exec.Zk.WholeProofZkMemoHybrid
+import CertiFriProofs.Exec.Zk.WholeProofHybrid
 
 /-!
 # Skeletons of programmed runs

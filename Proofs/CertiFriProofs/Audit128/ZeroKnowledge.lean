@@ -242,6 +242,10 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.hvzkRom_hidingSingle
 
+/-- info: 'CertiFri.Zk.WholeProof.nizk_hidingSingle_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.nizk_hidingSingle_parts
+
 /-- info: 'CertiFri.Zk.WholeProof.nizk_hidingSingle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.nizk_hidingSingle
@@ -251,38 +255,23 @@ namespace CertiFri.Audit128
 #print axioms CertiFri.Zk.WholeProof.nizk_hidingSingle_preset
 
 
-/-! Negative results about the first whole-proof statement and the unmemoized prover model:
-with fixed traces the prover and simulator always query a public key; a layer below the opening
-count makes every record bad; the unmemoized prover repeats queries, so its runs are never fresh;
-with no fresh run the agreement and hidden-key parts hold vacuously. -/
+/-! Negative results: with fixed traces the unmemoized prover always queries a public key; a
+layer below the opening count makes every record bad; the unmemoized prover repeats queries, so
+its runs are never fresh. -/
 
-/-- info: 'CertiFri.Zk.WholeProof.not_proverUnpredictable_preset' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'CertiFri.Zk.WholeProof.not_proverUnpredictable_hidingSingleProve' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs in
-#print axioms CertiFri.Zk.WholeProof.not_proverUnpredictable_preset
-
-/-- info: 'CertiFri.Zk.WholeProof.not_simUnpredictable_preset' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Zk.WholeProof.not_simUnpredictable_preset
+#print axioms CertiFri.Zk.WholeProof.not_proverUnpredictable_hidingSingleProve
 
 /-- info: 'CertiFri.Zk.WholeProof.not_wholeBadBound_of_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.not_wholeBadBound_of_count
 
-/-- info: 'CertiFri.Zk.WholeProof.not_wholeBadBound_preset_of_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Zk.WholeProof.not_wholeBadBound_preset_of_count
-
 /-- info: 'CertiFri.Zk.WholeProof.not_wholeBadBound_of_small' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.not_wholeBadBound_of_small
-
-/-- info: 'CertiFri.Zk.WholeProof.freshAgree_of_not_progFresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Zk.WholeProof.freshAgree_of_not_progFresh
-
-/-- info: 'CertiFri.Zk.WholeProof.hiddenUnhit_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Zk.WholeProof.hiddenUnhit_false
 
 /-- info: 'CertiFri.Zk.WholeProof.not_progFresh_hidingSingleProofO' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -291,10 +280,6 @@ with no fresh run the agreement and hidden-key parts hold vacuously. -/
 /-- info: 'CertiFri.Zk.HidingProver.run_hidingSingleProveMO' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.HidingProver.run_hidingSingleProveMO
-
-/-- info: 'CertiFri.Zk.WholeProof.wholeQueryBound_of_dims' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms CertiFri.Zk.WholeProof.wholeQueryBound_of_dims
 
 
 /-- info: 'CertiFri.Zk.WholeProof.avg_nfP_hidingSingleProveMOWith_total_keygen' depends on axioms: [propext,

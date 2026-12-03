@@ -98,5 +98,77 @@ noncomputable def layFin (b : FriRead) : StarkChal → TensorSchedule Ext → Ar
   fun _ _ _ => ((List.range D).map fun k => eOf (b.2.coeff k)).toArray
 
 end Defs
+/-! ## The layers of the run and of the view -/
+
+section Layers
+
+variable (pub : SinglePublic) (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+  (numAt : Fp3Model → Fp3Model → Fp3Model → Fp3Model → NumFam n w P)
+  (cls : ByteZk.Claims) (L : DecodeZk.Layout n w S P R) (sc : Fin R → Fp3Model) (D : ℕ)
+
+theorem length_recRs (x : Rec kOpen mw mo nR q (pubLogMaxHeight pub)) :
+    (recRs pub x).length = (pubSchedule pub).length := by
+  simp [recRs]
+
+theorem recRs_getD (x : Rec kOpen mw mo nR q (pubLogMaxHeight pub)) (j : ℕ) :
+    (recRs pub x).getD j (1, 0) =
+      if j < (pubSchedule pub).length then (2 ^ (pubSchedule pub).getD j 1, recBeta x j)
+      else (1, 0) := by
+  split
+  · next hj =>
+    rw [List.getD_eq_getElem _ _ (by rw [length_recRs]; exact hj)]
+    simp [recRs, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
+  · next hj =>
+    rw [List.getD_eq_default]
+    rw [length_recRs]
+    omega
+
+/-- The top polynomial and the rolled-in openings read only `ζ`, the weights and `(β, γ, α)` of
+the record, which a record of the run challenges and one with fewer folding challenges or no
+queries share. -/
+theorem topOf_recAt (wt : WitBG n w P) (r : Rand C₀ WR) (c : RunChal) (betas : Array Ext) :
+    topOf (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR) (q := q) pub C₀ numAt L wt r
+        (recAt pub cls c.stark c.sched betas) =
+      topOf pub C₀ numAt L wt r (toRec kOpen mw mo nR q (pubLogMaxHeight pub) cls c) := by
+  have hW := fun k => realW_congr
+    (C := circOf C₀ (numOfRec numAt) (toRec kOpen mw mo nR q (pubLogMaxHeight pub) cls c))
+    (decOf (WR := WR) C₀ numAt L (recAt (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR)
+      (q := q) pub cls c.stark c.sched betas))
+    (decOf (WR := WR) C₀ numAt L (toRec kOpen mw mo nR q (pubLogMaxHeight pub) cls c))
+    rfl rfl rfl rfl rfl (witAt wt c).1 (witAt wt c).2 r.1 k
+  refine Prod.ext ?_ (funext fun k => hW k.succ)
+  exact congrArg (· + _) (hW 0)
+
+/-- **Layer `i` at the folding challenges before round `i` is layer `i` at the run.** -/
+theorem layerOf_betasBefore (wt : WitBG n w P) (r : Rand C₀ WR) (c : RunChal) (i : ℕ) :
+    layerOf (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR) (q := q) pub C₀ numAt L sc wt r
+        (recAt pub cls c.stark c.sched (betasBefore c.betas i)) i =
+      layerOf pub C₀ numAt L sc wt r (toRec kOpen mw mo nR q (pubLogMaxHeight pub) cls c) i := by
+  unfold layerOf
+  rw [topOf_recAt]
+  refine mrLayer_congr_prefix _ _ _ _ _ _ i fun j hj => ?_
+  have hb : recBeta (recAt (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR) (q := q) pub cls
+      c.stark c.sched (betasBefore c.betas i)) j =
+      recBeta (toRec kOpen mw mo nR q (pubLogMaxHeight pub) cls c) j := by
+    unfold recBeta
+    split
+    · show GoldilocksExt3.toModel ((betasBefore c.betas i).getD j 0) =
+        GoldilocksExt3.toModel (c.betas.getD j 0)
+      rw [getD_betasBefore _ hj]
+    · rfl
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [Zk.mrArity, recRs_getD, hb]
+  · simp only [Zk.mrChal, recRs_getD, hb]
+  · simp only [recCw, hb]
+
+/-- The value at a listed point of a function on a set. -/
+theorem readQ_mem {Q : Set Fp3Model} (f : Q → Fp3Model) {p : Fp3Model} (hp : p ∈ Q) :
+    readQ f p = f ⟨p, hp⟩ := by
+  unfold readQ
+  split
+  · rfl
+  · next h => exact absurd hp h
+
+end Layers
 
 end CertiFri.Zk.WholeProof

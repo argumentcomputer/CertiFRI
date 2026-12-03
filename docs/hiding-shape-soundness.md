@@ -374,6 +374,11 @@ the largest) take about a minute.
      of the same proof (malleability, not soundness).
    - Rust accepts any per-round arity schedule with the right sum; Lean
      requires the canonical one (completeness only).
+6. Items 1–3 for zero knowledge are addressed by `Exec/Zk/HidingHvzk.lean`
+   (`docs/hiding-zero-knowledge.md`): base-field blinding, one input row per
+   query, `W_R` base-field randomizer columns of degree below `2 N` opened at
+   `ζ` and at the query rows, the batched FRI polynomial resampled from its
+   residue; the floor `log N ≥ 9` suffices. One active circuit (one height).
 
 ## The height cap in Rust and in Ix
 

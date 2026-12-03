@@ -414,9 +414,30 @@ the generators of the two-adic subgroups are primitive roots.
   KZG, PLONK or Groth16 over BN254. None of those verifiers is modelled.
 - [ ] **The verifier written in Aiur** is a third copy of the multi-stark
   verifier. It is out of scope by decision.
-- **Zero knowledge** (hiding) is not proved here; the soundness of the
-  v6-zk verifier is (entry above). Separately, the `…_v6Zk_soundness_…` theorems of
-  `Exec/SoundnessZk.lean` are the soundness theorems of the unsalted,
+- [ ] **Zero knowledge of the hiding (`v6-zk`) STARK**
+  ([docs/hiding-zero-knowledge.md](docs/hiding-zero-knowledge.md)). Proved:
+  exact honest-verifier zero knowledge of the algebraic view of one active
+  circuit in the base-field model the Rust prover implements
+  (`Exec/Zk/HidingHvzk.lean`, `hiding_hvzk`; Goldilocks/`Fp3Model` at 55
+  queries and `log N ≥ 9`: `hiding_hvzk_goldilocks`), for every challenge
+  outside a bad set (`ζ` in the base field: `1/p²`; randomizer weights not
+  spanning `Fp3Model`); and the random-oracle step: HVZK with programming
+  implies NIZK against `Q`-query adversaries (`Theory/Oracle/Program.lean`,
+  `nizk_of_hvzkRom`; chained Fiat–Shamir: `Theory/Oracle/FiatShamirZk.lean`,
+  `nizk_fiatShamir`). The opening count shows the verifier's floor
+  `log N ≥ 9` suffices (one input row per query, `2d + 2Q ≤ N`); the older
+  `V6ZkHvzk.lean` model over-counts. Also: several active circuits of one
+  height with the boundary mask (`hiding_hvzk_multi`) and the NIZK theorem with
+  ideal hiding commitments (`Exec/Zk/HidingNizk.lean`, `hiding_nizk`);
+  different heights with FRI roll-ins (`hiding_hvzk_heights_fri`, averaged
+  over `(ζ, β₀)`: `hiding_hvzk_heights_fri_avg_fp3`); the shipped challenge
+  decoding (`P3/DecodeZk.lean`); salted mixed-height MMCS commitments with the
+  same oracle (`Theory/Oracle/SaltedMmcsZk.lean`, `hvzkRom_hidingMmcs`, from
+  `OpenedRowsLaw`); proof-of-work simulation (`powSimulation`). Open: the
+  byte challenger's law (`ShippedBadBound`); the honest single prover and the
+  whole-proof theorem (see the progress section of the notes).
+- The `…_v6Zk_soundness_…` theorems of `Exec/SoundnessZk.lean` are the soundness
+  theorems of the unsalted,
   Horner-batched `Fri.verify`.
 - [ ] **Hiding (`v6-zk`) soundness** (`docs/hiding-shape-soundness.md`).
   Proved in the ideal model for the hiding batch verifier with salted

@@ -198,6 +198,9 @@ import CertiFriProofs.Exec.Zk.HidingKeyShape
 import CertiFriProofs.Exec.Zk.HidingAlgOfNum
 import CertiFriProofs.Exec.Zk.HidingAlgOfEval
 import CertiFriProofs.Exec.Zk.HidingAlgOfRecord
+import CertiFriProofs.Exec.Zk.HidingAlgOfValues
+import CertiFriProofs.Exec.Zk.HidingAlgOfReproduce
+import CertiFriProofs.Exec.Zk.HidingAlgOfInputs
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
 import CertiFriProofs.Exec.Zk.WholeProofFreshTotal

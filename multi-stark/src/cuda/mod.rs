@@ -1862,6 +1862,7 @@ struct CudaConstraintNode {
     op: u32,
     aux: u32,
     out: u32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -2375,6 +2376,7 @@ fn encode_constraint_node_slice(nodes: &[Node<Goldilocks>]) -> Vec<CudaConstrain
                 op: 0,
                 aux: 0,
                 out: checked_u32(index, "constraint node index"),
+                _pad: 0,
             };
             match *node {
                 Node::Const(value) => out.value = raw_u64(value),

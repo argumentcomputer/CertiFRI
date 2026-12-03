@@ -969,7 +969,9 @@ struct ConstraintNode {
     uint32_t op;
     uint32_t aux;
     uint32_t out;
+    uint32_t _pad;
 };
+static_assert(sizeof(ConstraintNode) == 32, "ConstraintNode ABI size");
 
 struct ConstraintLookup {
     uint32_t multiplicity;
@@ -4344,7 +4346,11 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     entry->hash1 = hash1;
     entry->nodes_bytes.resize(node_count * sizeof(ConstraintNode));
     if (node_count > 0) {
-        memcpy(entry->nodes_bytes.data(), nodes, node_count * sizeof(ConstraintNode));
+        auto* dst_nodes = reinterpret_cast<ConstraintNode*>(entry->nodes_bytes.data());
+        for (size_t i = 0; i < node_count; ++i) {
+            dst_nodes[i] = nodes[i];
+            dst_nodes[i]._pad = 0;
+        }
     }
     entry->root_nodes = root_nodes_key;
     entry->lookups_bytes.resize(lookup_count * sizeof(QuotientLookup));
@@ -5646,7 +5652,11 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
     uint64_t h0 = mix64(static_cast<uint64_t>(device_id) ^ (static_cast<uint64_t>(D) << 16) ^
                         (static_cast<uint64_t>(group_size) << 32));
     uint64_t h1 = mix64(node_count ^ (root_nodes_key.size() << 24) ^ (lookup_count << 40));
-    hash_bytes(h0, h1, nodes, node_count * sizeof(ConstraintNode));
+    for (size_t i = 0; i < node_count; ++i) {
+        ConstraintNode clean = nodes[i];
+        clean._pad = 0;
+        hash_bytes(h0, h1, &clean, sizeof(ConstraintNode));
+    }
     if (!root_nodes_key.empty()) {
         hash_bytes(h0, h1, root_nodes_key.data(), root_nodes_key.size() * sizeof(uint32_t));
     }
@@ -5657,16 +5667,28 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         hash_bytes(h0, h1, lookup_args, lookup_arg_count * sizeof(uint32_t));
     }
 
+    auto nodes_equal = [&](const JitCompiledKernel* e) -> bool {
+        if (e->nodes_bytes.size() != node_count * sizeof(ConstraintNode)) return false;
+        const auto* stored = reinterpret_cast<const ConstraintNode*>(e->nodes_bytes.data());
+        for (size_t i = 0; i < node_count; ++i) {
+            if (stored[i].value != nodes[i].value || stored[i].a != nodes[i].a ||
+                stored[i].b != nodes[i].b || stored[i].op != nodes[i].op ||
+                stored[i].aux != nodes[i].aux || stored[i].out != nodes[i].out) {
+                return false;
+            }
+        }
+        return true;
+    };
+
     auto matches = [&](const JitCompiledKernel* e) -> bool {
         return e->device_id == device_id &&
                e->ext_degree == D &&
                e->group_size == static_cast<uint32_t>(group_size) &&
                e->hash0 == h0 && e->hash1 == h1 &&
-               e->nodes_bytes.size() == node_count * sizeof(ConstraintNode) &&
                e->root_nodes == root_nodes_key &&
                e->lookups_bytes.size() == lookup_count * sizeof(QuotientLookup) &&
                e->lookup_args.size() == lookup_arg_count &&
-               (node_count == 0 || memcmp(e->nodes_bytes.data(), nodes, e->nodes_bytes.size()) == 0) &&
+               nodes_equal(e) &&
                (lookup_count == 0 || memcmp(e->lookups_bytes.data(), lookups, e->lookups_bytes.size()) == 0) &&
                (lookup_arg_count == 0 || memcmp(e->lookup_args.data(), lookup_args, lookup_arg_count * sizeof(uint32_t)) == 0);
     };

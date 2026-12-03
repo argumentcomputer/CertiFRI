@@ -670,7 +670,7 @@ inline std::string jit_disk_cache_path(const JitCompiledKernel* e,
     if (dir.empty()) return std::string();
     char buf[256];
     snprintf(buf, sizeof(buf),
-             "%s/qjit_v5_sm%d%d_e%u_o%u_r%u_c%zu_%016llx_%016llx.cubin",
+             "%s/qjit_v6_sm%d%d_e%u_o%u_r%u_c%zu_%016llx_%016llx.cubin",
              dir.c_str(), e->sm_major, e->sm_minor, e->ext_degree,
              opt_level, max_regs, configured_jit_chunk_nodes(),
              static_cast<unsigned long long>(e->hash0),

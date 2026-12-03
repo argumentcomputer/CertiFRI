@@ -273,9 +273,7 @@ impl Blake3AirProgram {
     pub fn add_call(&mut self, domain: Blake3Domain, input_len: usize) -> usize {
         let call_id = self.num_calls;
         self.num_calls += 1;
-        self.max_byte_offset = self
-            .max_byte_offset
-            .max(input_len.saturating_add(32));
+        self.max_byte_offset = self.max_byte_offset.max(input_len.saturating_add(32));
         self.emit_subtree(
             call_id,
             0,
@@ -367,11 +365,7 @@ impl Blake3AirProgram {
                 counter,
                 block_len: u32::try_from(block_len).expect("block_len <= 64"),
                 flags,
-                dest: if is_last {
-                    dest
-                } else {
-                    OutputDest::ChainNext
-                },
+                dest: if is_last { dest } else { OutputDest::ChainNext },
             });
         }
     }
@@ -570,10 +564,7 @@ impl Blake3AirProgram {
         let mut lookups = Vec::with_capacity(115);
 
         // 1. Mandatory activation claim.
-        lookups.push(Lookup::pull(
-            p(P_ACT),
-            vec![ns.clone(), c(4), c(3), c(0)],
-        ));
+        lookups.push(Lookup::pull(p(P_ACT), vec![ns.clone(), c(4), c(3), c(0)]));
 
         // 2. Four parallel G-function lanes.
         for k in 0..4 {
@@ -597,8 +588,9 @@ impl Blake3AirProgram {
             let d0: [Expr<F>; 4] = std::array::from_fn(|i| x0[(i + 2) % 4].clone());
             let d0_w = word4(d0.clone());
             let c0_w = word4(c0.clone());
-            let b0: [Expr<F>; 4] =
-                std::array::from_fn(|i| hi1[(i + 1) % 4].clone() + c(16) * lo1[(i + 2) % 4].clone());
+            let b0: [Expr<F>; 4] = std::array::from_fn(|i| {
+                hi1[(i + 1) % 4].clone() + c(16) * lo1[(i + 2) % 4].clone()
+            });
             let b0_w = word4(b0.clone());
 
             let a1_word_idx = k;
@@ -617,17 +609,15 @@ impl Blake3AirProgram {
             // Word-level carry range checks (eliminating 16 carry witness columns):
             // 3-input adds have carry ∈ {0, 1, 2} (deg 4); 2-input adds have carry ∈ {0, 1} (deg 3).
             let carry0 = (a_w + b_w + mx - a0_w.clone()) * inv_2_32.clone();
-            constraints.push(
-                is_half.clone() * carry0.clone() * (carry0.clone() - c(1)) * (carry0 - c(2)),
-            );
+            constraints
+                .push(is_half.clone() * carry0.clone() * (carry0.clone() - c(1)) * (carry0 - c(2)));
 
             let carry1 = (c_w + d0_w - c0_w.clone()) * inv_2_32.clone();
             constraints.push(is_half.clone() * carry1.clone() * (carry1 - c(1)));
 
             let carry2 = (a0_w + b0_w + my - a1_w) * inv_2_32.clone();
-            constraints.push(
-                is_half.clone() * carry2.clone() * (carry2.clone() - c(1)) * (carry2 - c(2)),
-            );
+            constraints
+                .push(is_half.clone() * carry2.clone() * (carry2.clone() - c(1)) * (carry2 - c(2)));
 
             let carry3 = (c0_w + d_out_w.clone() - c1_w) * inv_2_32.clone();
             constraints.push(is_half.clone() * carry3.clone() * (carry3 - c(1)));
@@ -694,7 +684,8 @@ impl Blake3AirProgram {
             constraints.push(p_init_cv.clone() * (s_word(w) - p(P_CV + w)));
         }
         for (k, &iv_word) in IV[..4].iter().enumerate() {
-            constraints.push(p_init.clone() * (s_word(8 + k) - Expr::constant(F::from_u32(iv_word))));
+            constraints
+                .push(p_init.clone() * (s_word(8 + k) - Expr::constant(F::from_u32(iv_word))));
         }
         constraints.push(p_init.clone() * (s_word(12) - p(P_TLO)));
         constraints.push(p_init.clone() * (s_word(13) - p(P_THI)));
@@ -1018,7 +1009,10 @@ impl Blake3AirProgram {
             for w in 1..8 {
                 let row_idx = n * ROWS_PER_COMPRESSION + (w - 1);
                 let row = &mut values[row_idx * MAIN_WIDTH..(row_idx + 1) * MAIN_WIDTH];
-                for (dst, &word) in row[COL_OBUF..COL_OBUF + (8 - w)].iter_mut().zip(&last_out[w..8]) {
+                for (dst, &word) in row[COL_OBUF..COL_OBUF + (8 - w)]
+                    .iter_mut()
+                    .zip(&last_out[w..8])
+                {
                     *dst = F::from_u32(word);
                 }
                 if last_is_bridge {
@@ -1033,12 +1027,7 @@ impl Blake3AirProgram {
     }
 }
 
-fn init_state_words(
-    init_cv: [u32; 8],
-    counter: u64,
-    block_len: u32,
-    flags: u32,
-) -> [u32; 16] {
+fn init_state_words(init_cv: [u32; 8], counter: u64, block_len: u32, flags: u32) -> [u32; 16] {
     let tlo = u32::try_from(counter & 0xffff_ffff).expect("masked u32");
     let thi = u32::try_from(counter >> 32).expect("shifted u32");
     [
@@ -1082,7 +1071,8 @@ fn compress_u32(
         .into_iter()
         .enumerate()
         {
-            (s[a], s[b], s[c_i], s[d]) = g_step(s[a], s[b], s[c_i], s[d], msg[2 * k], msg[2 * k + 1]);
+            (s[a], s[b], s[c_i], s[d]) =
+                g_step(s[a], s[b], s[c_i], s[d], msg[2 * k], msg[2 * k + 1]);
         }
         msg = PERM.map(|i| msg[i]);
     }
@@ -1320,7 +1310,10 @@ fn fill_compression_rows<F: Field>(
     if let Some((prev_out, prev_is_bridge)) = prev_drain {
         for w in 1..8 {
             let row = &mut out_slice[(w - 1) * MAIN_WIDTH..w * MAIN_WIDTH];
-            for (dst, &word) in row[COL_OBUF..COL_OBUF + (8 - w)].iter_mut().zip(&prev_out[w..8]) {
+            for (dst, &word) in row[COL_OBUF..COL_OBUF + (8 - w)]
+                .iter_mut()
+                .zip(&prev_out[w..8])
+            {
                 *dst = F::from_u32(word);
             }
             if prev_is_bridge {
@@ -1576,11 +1569,8 @@ mod tests {
         let traces = compiled.traces(&assignment).unwrap();
         let claims = compiled.claims(&expected.map(Val::from_u8)).unwrap();
         let refs: Vec<_> = claims.iter().map(Vec::as_slice).collect();
-        let proof = system.prove_multiple_claims(
-            &key,
-            &refs,
-            SystemWitness::from_stage_1(traces, &system),
-        );
+        let proof =
+            system.prove_multiple_claims(&key, &refs, SystemWitness::from_stage_1(traces, &system));
         system.verify_multiple_claims(&refs, &proof).unwrap();
     }
 }

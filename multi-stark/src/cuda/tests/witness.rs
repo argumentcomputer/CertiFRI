@@ -581,7 +581,10 @@ fn batched_generated_coset_lde_matches_single_and_cleans_up_on_error() {
         let batched = gpu.generate_coset_lde_many(&generators, added_bits, shift, cap);
         assert_eq!(batched.len(), expected.len());
         for (idx, (actual, want)) in batched.iter().zip(&expected).enumerate() {
-            assert!(actual.has_device_trace(), "matrix {idx} missing device trace");
+            assert!(
+                actual.has_device_trace(),
+                "matrix {idx} missing device trace"
+            );
             assert!(actual.has_generator(), "matrix {idx} missing generator");
             assert_eq!(
                 actual.to_row_major_matrix(),

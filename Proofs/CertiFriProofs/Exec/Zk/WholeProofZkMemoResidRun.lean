@@ -21,9 +21,43 @@ def patchAlg (x : HidingAlg) (A : Ext → Ext → Array Ext) (O : StarkChal → 
     (F : StarkChal → TensorSchedule Ext → Array Ext → Array Ext) : HidingAlg :=
   { x with accs := A, opened := O, finalPoly := F }
 
-/-- Two programmed runs with the same result, log and unused answers. -/
+/-- Two programmed runs with the same result, log and unused answers, fresh together. -/
 def ProgEq {α : Type} (c c' : OracleComp ByteAns α) (l : Log ByteAns) (ω : List Digest) : Prop :=
-  progRun c l ω = progRun c' l ω ∧ progRest c l ω = progRest c' l ω
+  progRun c l ω = progRun c' l ω ∧ progRest c l ω = progRest c' l ω ∧
+    (ProgFresh c l ω ↔ ProgFresh c' l ω)
+
+theorem progFresh_pure {α : Type} (a : α) (l : Log ByteAns) (ω : List Digest) :
+    ProgFresh (OracleComp.pure a : OracleComp ByteAns α) l ω ↔ True :=
+  Iff.rfl
+
+/-- A programmed run of `c.bind g` is fresh when that of `c` is and that of `g` from its log and
+unused answers is. -/
+theorem progFresh_bind_iff {α β : Type} (c : OracleComp ByteAns α)
+    (g : α → OracleComp ByteAns β) : ∀ (l : Log ByteAns) (ω : List Digest),
+      ProgFresh (c.bind g) l ω ↔ ProgFresh c l ω ∧
+        ProgFresh (g (progRun c l ω).1) (progRun c l ω).2 (progRest c l ω) := by
+  induction c with
+  | pure a => exact fun _ _ => ⟨fun h => ⟨trivial, h⟩, fun h => h.2⟩
+  | queryBind x k ih =>
+    intro l ω
+    rw [OracleComp.queryBind_bind]
+    cases hx : l.dlookup x with
+    | some y =>
+      have h1 : ¬ ProgFresh (OracleComp.queryBind x fun y => (k y).bind g) l ω :=
+        fun h => by rw [h.1] at hx; cases hx
+      have h2 : ¬ ProgFresh (OracleComp.queryBind x k) l ω :=
+        fun h => by rw [h.1] at hx; cases hx
+      exact ⟨fun h => absurd h h1, fun h => absurd h.1 h2⟩
+    | none =>
+      rw [progRun_queryBind_fresh' hx, progRest_queryBind_fresh hx]
+      have e1 : ProgFresh (OracleComp.queryBind x fun y => (k y).bind g) l ω ↔
+          ProgFresh ((k (ω.headD default)).bind g) (l ++ [⟨x, ω.headD default⟩]) ω.tail :=
+        ⟨fun h => h.2, fun h => ⟨hx, h⟩⟩
+      have e2 : ProgFresh (OracleComp.queryBind x k) l ω ↔
+          ProgFresh (k (ω.headD default)) (l ++ [⟨x, ω.headD default⟩]) ω.tail :=
+        ⟨fun h => h.2, fun h => ⟨hx, h⟩⟩
+      rw [e1, e2]
+      exact ih _ _ _
 
 section Patch
 
@@ -57,9 +91,9 @@ theorem progRun_starkRunMO_patch (cl : ByteZk.Claims) (l : Log ByteAns) (ω : Li
     ProgEq (starkRunMO pk (patchAlg x A O F) salts cl) (starkRunMO pk x salts cl) l ω := by
   unfold ProgEq
   simp only [starkRunMO, patchAlg, progRun_bind₂, progRest_bind₂, progRun_pure,
-    progRest_pure] at hA ⊢
+    progRest_pure, progFresh_bind_iff, progFresh_pure] at hA ⊢
   rw [hA]
-  exact ⟨rfl, rfl⟩
+  exact ⟨rfl, rfl, Iff.rfl⟩
 
 /-- **The FRI part** reads `finalPoly` only at the run's challenges, schedule and folding
 challenges. -/
@@ -74,9 +108,10 @@ theorem progRun_friOutMO_patch (params : FriParams) (ch : StarkChal) (fuel : ℕ
       (friOutMO params x salts ch fuel cl s) l ω := by
   unfold ProgEq
   simp only [friOutMO, friRunMO_patch] at hF ⊢
-  simp only [patchAlg, progRun_bind₂, progRest_bind₂, progRun_pure, progRest_pure] at hF ⊢
+  simp only [patchAlg, progRun_bind₂, progRest_bind₂, progRun_pure, progRest_pure,
+    progFresh_bind_iff, progFresh_pure] at hF ⊢
   rw [hF]
-  exact ⟨rfl, rfl⟩
+  exact ⟨rfl, rfl, Iff.rfl⟩
 
 theorem patchAlg_opened : (patchAlg x A O F).opened = O := rfl
 
@@ -100,14 +135,14 @@ theorem progRun_proofMO_patch (cl : ByteZk.Claims) (fuel : ℕ) (fx : NodeTable)
       F st.1.ch fo.1.sched fo.1.rounds.betas = x.finalPoly st.1.ch fo.1.sched fo.1.rounds.betas) :
     ProgEq (hidingSingleProofMOWith pk (patchAlg x A O F) salts cl fuel fx)
       (hidingSingleProofMOWith pk x salts cl fuel fx) l ω := by
-  obtain ⟨e1, e2⟩ := progRun_starkRunMO_patch pk x A O F salts cl l ω hA
+  obtain ⟨e1, e2, e1f⟩ := progRun_starkRunMO_patch pk x A O F salts cl l ω hA
   unfold ProgEq
   simp only [hidingSingleProofMOWith, progRun_bind₂, progRest_bind₂, progRun_pure,
-    progRest_pure]
-  rw [e1, e2, patchAlg_opened, hO]
-  obtain ⟨e3, e4⟩ := progRun_friOutMO_patch x A O F salts pk.pub.sys.fri _ fuel _ _ _ _ hF
-  rw [e3, e4, inputPairs_patch, patchAlg_friRound]
-  exact ⟨rfl, rfl⟩
+    progRest_pure, progFresh_bind_iff, progFresh_pure]
+  rw [e1, e2, e1f, patchAlg_opened, hO]
+  obtain ⟨e3, e4, e3f⟩ := progRun_friOutMO_patch x A O F salts pk.pub.sys.fri _ fuel _ _ _ _ hF
+  rw [e3, e4, e3f, inputPairs_patch, patchAlg_friRound]
+  exact ⟨rfl, rfl, Iff.rfl⟩
 
 
 end Patch

@@ -21,6 +21,7 @@
 #include <cstring>
 #include <new>
 #include "ntt.cuh"
+#include "quotient_jit.cuh"
 
 namespace multi_stark_cuda {
 
@@ -3884,6 +3885,8 @@ struct QuotientLaunchConfig {
 constexpr size_t GLOBAL_QUOTIENT_TILE = 128;
 constexpr size_t GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES = size_t(256) << 20;
 constexpr size_t GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES = size_t(224) << 20;
+constexpr size_t GLOBAL_QUOTIENT_HEADROOM_SCRATCH_BUDGET_BYTES = size_t(512) << 20;
+constexpr size_t GLOBAL_QUOTIENT_HEADROOM_MIN_FREE_BYTES = size_t(6) << 30;
 constexpr size_t DEFAULT_QUOTIENT_MIN_SMEM_THREADS = 192;
 constexpr size_t SHARED_QUOTIENT_MAX_BLOCKS = 16384;
 
@@ -3915,12 +3918,19 @@ inline size_t quotient_global_scratch_budget_bytes(size_t l2_bytes) {
             return 0;
         }
         if (parsed < 16) return 16;
-        if (parsed > 1024) return 1024;
+        if (parsed > 2048) return 2048;
         return static_cast<size_t>(parsed);
     }();
     if (override_mb != 0) {
         return override_mb << 20;
     }
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess &&
+        free_bytes >= GLOBAL_QUOTIENT_HEADROOM_MIN_FREE_BYTES) {
+        return GLOBAL_QUOTIENT_HEADROOM_SCRATCH_BUDGET_BYTES;
+    }
+    (void)cudaGetLastError();
     const size_t l2_scaled = l2_bytes > 0 ? (l2_bytes * 2) : GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES;
     size_t budget = l2_scaled > GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES
         ? l2_scaled
@@ -4297,6 +4307,1244 @@ cudaError_t launch_quotient_eval(
             work_count, storage_order);
     }
     return cudaGetLastError();
+}
+
+template <typename Ext>
+multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
+    int device_id,
+    const ConstraintNode* nodes, size_t node_count, size_t slot_count,
+    const QuotientRoot* roots, size_t root_count,
+    const QuotientLookup* lookups, size_t lookup_count,
+    const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, size_t expected_unique_roots,
+    uint64_t hash0, uint64_t hash1,
+    const std::vector<uint32_t>& root_nodes_key) {
+    using namespace multi_stark_quotient_jit;
+    constexpr size_t D = ExtOps<Ext>::D;
+    const auto& api = driver_api();
+    if (!api.ready) return nullptr;
+
+    auto* entry = new (std::nothrow) JitCompiledKernel();
+    if (!entry) return nullptr;
+    entry->device_id = device_id;
+    entry->ext_degree = static_cast<uint32_t>(D);
+    entry->group_size = static_cast<uint32_t>(group_size);
+    entry->hash0 = hash0;
+    entry->hash1 = hash1;
+    entry->nodes_bytes.resize(node_count * sizeof(ConstraintNode));
+    if (node_count > 0) {
+        memcpy(entry->nodes_bytes.data(), nodes, node_count * sizeof(ConstraintNode));
+    }
+    entry->root_nodes = root_nodes_key;
+    entry->lookups_bytes.resize(lookup_count * sizeof(QuotientLookup));
+    if (lookup_count > 0) {
+        memcpy(entry->lookups_bytes.data(), lookups, lookup_count * sizeof(QuotientLookup));
+    }
+    entry->lookup_args.assign(lookup_args, lookup_args + lookup_arg_count);
+    entry->failed = true;
+
+    const uint64_t t_start_ns = monotonic_ns();
+    const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+
+    // Step 1: Identical Pass 1 (const propagation/folding) & Pass 2 (dead-Const elision)
+    // to `pack_quotient_nodes` so unique root order matches `prog.root_alpha` 1-to-1.
+    size_t ht_cap = 16;
+    while (ht_cap < node_count * 2 && ht_cap < (size_t(1) << 18)) {
+        ht_cap <<= 1;
+    }
+    constexpr uint16_t NO_CONST = 0xffffU;
+    std::vector<uint64_t> ht_key(ht_cap, 0);
+    std::vector<uint16_t> ht_val(ht_cap, NO_CONST);
+    std::vector<uint64_t> pool;
+    pool.reserve(std::min<size_t>(node_count, 4096));
+    std::vector<uint16_t> slot_const(slot_count, NO_CONST);
+    std::vector<uint8_t> node_flags(node_count, 0);
+    std::vector<PackedIrNode> ir(node_count);
+    std::vector<uint8_t> live(slot_count, 0);
+    std::vector<uint8_t> keep(node_count, 0);
+    std::vector<uint32_t> old_to_new(node_count, QUOTIENT_NO_SLOT);
+
+    for (size_t r = 0; r < root_count; ++r) {
+        node_flags[roots[r].node] |= 1U;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        node_flags[lookups[l].emit_after] |= 2U;
+    }
+
+    const size_t ht_mask = ht_cap - 1;
+    auto intern_const = [&](uint64_t c, uint16_t* out_id) -> bool {
+        size_t pos = static_cast<size_t>((c ^ (c >> 32)) * 0x9e3779b97f4a7c15ULL) & ht_mask;
+        for (size_t probe = 0; probe < ht_cap; ++probe) {
+            const uint16_t cur = ht_val[pos];
+            if (cur == NO_CONST) {
+                if (pool.size() >= NO_CONST || pool.size() >= node_count) return false;
+                const uint16_t id = static_cast<uint16_t>(pool.size());
+                ht_key[pos] = c;
+                ht_val[pos] = id;
+                pool.push_back(c);
+                *out_id = id;
+                return true;
+            }
+            if (ht_key[pos] == c) {
+                *out_id = cur;
+                return true;
+            }
+            pos = (pos + 1) & ht_mask;
+        }
+        return false;
+    };
+
+    size_t l_fwd = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        const ConstraintNode& n = nodes[i];
+        PackedIrNode& dst = ir[i];
+        dst.op = static_cast<uint8_t>(n.op);
+        dst.aux = static_cast<uint8_t>(n.aux);
+        dst.flags = node_flags[i];
+        dst.const_mask = 0;
+        dst.a = n.a;
+        dst.b = n.b;
+        dst.out = n.out;
+        if (n.op == 0) {
+            uint16_t cid = NO_CONST;
+            if (!intern_const(canonicalize_host(n.value), &cid)) return entry;
+            dst.a = cid;
+            dst.b = 0;
+            if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = cid;
+        } else if (n.op == 1 || n.op == 2) {
+            if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = NO_CONST;
+        } else if (n.op >= 6) {
+            const uint16_t ca = slot_const[n.a];
+            const uint16_t cb = (n.op != 9) ? slot_const[n.b] : NO_CONST;
+            const bool a_is_c = (ca != NO_CONST);
+            const bool b_is_c = (n.op != 9) && (cb != NO_CONST);
+            if ((n.op == 9 && a_is_c) || (n.op != 9 && a_is_c && b_is_c)) {
+                uint64_t folded = 0;
+                if (n.op == 9) folded = goldilocks_neg_host(pool[ca]);
+                else if (n.op == 6) folded = goldilocks_add_host(pool[ca], pool[cb]);
+                else if (n.op == 7) folded = goldilocks_sub_host(pool[ca], pool[cb]);
+                else folded = goldilocks_mul_host(pool[ca], pool[cb]);
+                uint16_t cid = NO_CONST;
+                if (!intern_const(folded, &cid)) return entry;
+                dst.op = 0;
+                dst.aux = 0;
+                dst.const_mask = 0;
+                dst.a = cid;
+                dst.b = 0;
+                if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = cid;
+            } else {
+                if (a_is_c) { dst.const_mask |= 1U; dst.a = ca; }
+                if (b_is_c) { dst.const_mask |= 2U; dst.b = cb; }
+                if (n.op == 9) dst.b = 0;
+                if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = NO_CONST;
+            }
+        } else {
+            if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = NO_CONST;
+        }
+        while (l_fwd < lookup_count && lookups[l_fwd].emit_after == i) {
+            const QuotientLookup& lk = lookups[l_fwd++];
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                for (size_t k = 0; k < 2 * D; ++k) slot_const[lk.state_slot + k] = NO_CONST;
+            }
+        }
+    }
+
+    size_t l_idx = lookup_count;
+    size_t comp_count = 0;
+    for (size_t ii = node_count; ii > 0; --ii) {
+        const size_t i = ii - 1;
+        while (l_idx > 0 && lookups[l_idx - 1].emit_after >= i) {
+            const QuotientLookup& lk = lookups[--l_idx];
+            live[lk.multiplicity] = 1;
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                live[lookup_args[lk.arg_start + k]] = 1;
+            }
+        }
+        const PackedIrNode& cur = ir[i];
+        bool need_store = false;
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            need_store = live[cur.out] != 0;
+            live[cur.out] = 0;
+        }
+        const bool keep_node = (cur.op != 0) || need_store || (cur.flags != 0);
+        keep[i] = keep_node ? 1 : 0;
+        if (keep_node) {
+            ++comp_count;
+            if (cur.op >= 6) {
+                if ((cur.const_mask & 1U) == 0) live[cur.a] = 1;
+                if (cur.op != 9 && (cur.const_mask & 2U) == 0) live[cur.b] = 1;
+            }
+        }
+    }
+    if (comp_count == 0) return entry;
+
+    std::vector<PackedIrNode> comp(comp_count);
+    size_t unique_root_count = 0;
+    size_t ci_write = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        if (keep[i]) {
+            old_to_new[i] = static_cast<uint32_t>(ci_write);
+            comp[ci_write] = ir[i];
+            if (ir[i].flags & 1U) ++unique_root_count;
+            ++ci_write;
+        }
+    }
+    if (unique_root_count != expected_unique_roots) return entry;
+
+    std::vector<QuotientLookup> jit_lookups(lookup_count);
+    std::vector<uint32_t> lk_start(comp_count, 0);
+    std::vector<uint32_t> lk_len(comp_count, 0);
+    for (size_t l = 0; l < lookup_count; ++l) {
+        jit_lookups[l] = lookups[l];
+        const uint32_t mapped = old_to_new[lookups[l].emit_after];
+        if (mapped == QUOTIENT_NO_SLOT) return entry;
+        jit_lookups[l].emit_after = mapped;
+        if (lk_len[mapped] == 0) lk_start[mapped] = static_cast<uint32_t>(l);
+        ++lk_len[mapped];
+    }
+
+    // Step 2: SSA def-use linking over `comp[0..comp_count-1]`.
+    std::vector<int32_t> slot_def(slot_count, -1);
+    std::vector<int32_t> a_def(comp_count, -1);
+    std::vector<int32_t> b_def(comp_count, -1);
+    std::vector<int32_t> lk_mult_def(lookup_count, -1);
+    std::vector<int32_t> lk_arg_def(lookup_arg_count, -1);
+
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        const PackedIrNode& cur = comp[ci];
+        if (cur.op >= 6) {
+            if ((cur.const_mask & 1U) == 0) {
+                a_def[ci] = slot_def[cur.a];
+                if (a_def[ci] < 0) return entry;
+            }
+            if (cur.op != 9 && (cur.const_mask & 2U) == 0) {
+                b_def[ci] = slot_def[cur.b];
+                if (b_def[ci] < 0) return entry;
+            }
+        }
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            slot_def[cur.out] = static_cast<int32_t>(ci);
+        }
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            lk_mult_def[l] = slot_def[lk.multiplicity];
+            if (lk_mult_def[l] < 0) return entry;
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const size_t idx = static_cast<size_t>(lk.arg_start) + k;
+                lk_arg_def[idx] = slot_def[lookup_args[idx]];
+                if (lk_arg_def[idx] < 0) return entry;
+            }
+            if (!(lk.flags & QUOTIENT_LOOKUP_LAST) && lk.state_slot != QUOTIENT_NO_SLOT) {
+                for (size_t k = 0; k < 2 * D; ++k) slot_def[lk.state_slot + k] = -1;
+            }
+        }
+    }
+
+    // Step 3: Backward liveness, use counting, and dead-node elimination.
+    std::vector<uint32_t> use_count(comp_count, 0);
+    std::vector<uint32_t> last_use(comp_count, 0);
+    std::vector<uint8_t> node_needed(comp_count, 0);
+
+    for (size_t ii = comp_count; ii > 0; --ii) {
+        const size_t ci = ii - 1;
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            const uint32_t md = static_cast<uint32_t>(lk_mult_def[l]);
+            ++use_count[md];
+            if (ci > last_use[md]) last_use[md] = static_cast<uint32_t>(ci);
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const uint32_t ad = static_cast<uint32_t>(lk_arg_def[static_cast<size_t>(lk.arg_start) + k]);
+                ++use_count[ad];
+                if (ci > last_use[ad]) last_use[ad] = static_cast<uint32_t>(ci);
+            }
+        }
+        const PackedIrNode& cur = comp[ci];
+        const bool needed = ((cur.flags & 1U) != 0) || (use_count[ci] > 0);
+        node_needed[ci] = needed ? 1 : 0;
+        if (needed && cur.op >= 6) {
+            if ((cur.const_mask & 1U) == 0) {
+                const uint32_t ad = static_cast<uint32_t>(a_def[ci]);
+                ++use_count[ad];
+                if (ci > last_use[ad]) last_use[ad] = static_cast<uint32_t>(ci);
+            }
+            if (cur.op != 9 && (cur.const_mask & 2U) == 0) {
+                const uint32_t bd = static_cast<uint32_t>(b_def[ci]);
+                ++use_count[bd];
+                if (ci > last_use[bd]) last_use[bd] = static_cast<uint32_t>(ci);
+            }
+        }
+    }
+
+    // Step 4: Linear-scan register + memory-slot allocation with Var rematerialization.
+    const size_t reg_slots = configured_jit_reg_slots();
+    std::vector<uint8_t> reg_free(reg_slots, 1);
+    std::vector<uint8_t> mem_free;
+    std::vector<int32_t> loc(comp_count, LOC_INLINE);
+    std::vector<std::vector<uint32_t>> expire_at(comp_count);
+    std::vector<int32_t> group_state_mem(groups, -1);
+    size_t max_reg_used = 0;
+
+    auto alloc_mem_block = [&](size_t width) -> size_t {
+        size_t run = 0;
+        for (size_t m = 0; m < mem_free.size(); ++m) {
+            if (mem_free[m]) {
+                if (++run == width) {
+                    const size_t start = m + 1 - width;
+                    for (size_t k = 0; k < width; ++k) mem_free[start + k] = 0;
+                    return start;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        const size_t start = mem_free.size();
+        mem_free.resize(start + width, 0);
+        return start;
+    };
+
+    bool uses_prep_cur = false, uses_prep_next = false;
+    bool uses_main_cur = false, uses_main_next = false;
+    bool uses_s2_cur = (lookup_count == 0), uses_s2_next = (lookup_count == 0);
+    bool uses_sel_first = false, uses_sel_last = (lookup_count == 0), uses_sel_trans = false;
+
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        const PackedIrNode& cur = comp[ci];
+        if (node_needed[ci]) {
+            if (cur.op == 1) {
+                switch (cur.aux) {
+                    case 0: uses_prep_cur = true; break;
+                    case 1: uses_prep_next = true; break;
+                    case 2: uses_main_cur = true; break;
+                    case 3: uses_main_next = true; break;
+                    case 4: uses_s2_cur = true; break;
+                    default: uses_s2_next = true; break;
+                }
+            } else if (cur.op == 3) {
+                uses_sel_first = true;
+            } else if (cur.op == 4) {
+                uses_sel_last = true;
+            } else if (cur.op == 5) {
+                uses_sel_trans = true;
+            }
+
+            // Constants, Publics, Selectors, and single-use Vars are always inlined
+            // directly at use sites with zero register or scratch-slot pressure.
+            const bool always_inline =
+                (cur.op == 0) || (cur.op == 2) || (cur.op >= 3 && cur.op <= 5) ||
+                (cur.op == 1 && use_count[ci] <= 1);
+            if (!always_inline && use_count[ci] > 0) {
+                int32_t chosen_reg = -1;
+                for (size_t r = 0; r < reg_slots; ++r) {
+                    if (reg_free[r]) {
+                        chosen_reg = static_cast<int32_t>(r);
+                        reg_free[r] = 0;
+                        if (r + 1 > max_reg_used) max_reg_used = r + 1;
+                        break;
+                    }
+                }
+                if (chosen_reg >= 0) {
+                    loc[ci] = chosen_reg;
+                    expire_at[last_use[ci]].push_back(static_cast<uint32_t>(ci));
+                } else if (cur.op == 1 && use_count[ci] <= 4) {
+                    // Rematerialize low-fanout Vars from L1/L2 rather than spilling to scratch.
+                    loc[ci] = LOC_INLINE;
+                } else {
+                    const size_t m = alloc_mem_block(1);
+                    loc[ci] = static_cast<int32_t>(reg_slots + m);
+                    expire_at[last_use[ci]].push_back(static_cast<uint32_t>(ci));
+                }
+            }
+        }
+
+        // Lookup state_slot lifetimes for cross-node LogUp groups.
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            if (lk.flags & QUOTIENT_LOOKUP_LAST) {
+                uses_s2_cur = true;
+                if (lk.group + 1 >= groups) {
+                    uses_s2_next = true;
+                    uses_sel_last = true;
+                }
+            }
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                if ((lk.flags & QUOTIENT_LOOKUP_FIRST) && !(lk.flags & QUOTIENT_LOOKUP_LAST)) {
+                    group_state_mem[lk.group] = static_cast<int32_t>(alloc_mem_block(2 * D));
+                }
+            }
+        }
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            if (lk.state_slot != QUOTIENT_NO_SLOT && (lk.flags & QUOTIENT_LOOKUP_LAST) &&
+                !(lk.flags & QUOTIENT_LOOKUP_FIRST) && group_state_mem[lk.group] >= 0) {
+                const size_t base = static_cast<size_t>(group_state_mem[lk.group]);
+                for (size_t k = 0; k < 2 * D; ++k) mem_free[base + k] = 1;
+            }
+        }
+
+        // Expire operands whose last use was at `ci`.
+        for (uint32_t d : expire_at[ci]) {
+            const int32_t dl = loc[d];
+            if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+                reg_free[dl] = 1;
+            } else if (dl >= static_cast<int32_t>(reg_slots)) {
+                mem_free[static_cast<size_t>(dl) - reg_slots] = 1;
+            }
+        }
+    }
+
+    const size_t jit_mem_slots = mem_free.size();
+    size_t smem_budget = 0;
+    if (prepare_quotient_shared_memory_t<Ext, true>(device_id, &smem_budget) != cudaSuccess) {
+        return entry;
+    }
+    const size_t min_smem_thr = quotient_min_smem_threads();
+    const size_t smem_bytes_needed = jit_mem_slots * JIT_TILE * sizeof(uint64_t);
+    // Keep SMEM only when at least 2 blocks of 128 (256 thr/SM = 8 warps/SM) fit
+    // (or `smem_bytes_needed <= smem_budget` if user explicitly disabled min_smem_thr).
+    const size_t smem_limit = (min_smem_thr == 0) ? smem_budget : (smem_budget / 2);
+    const bool use_global = (jit_mem_slots > 0) && (smem_bytes_needed > smem_limit);
+    const size_t dyn_shared = (!use_global && jit_mem_slots > 0) ? smem_bytes_needed : 0;
+
+    // Step 5: Emit PTX (`sm_70+`, forward-compiled to native SASS by `libcuda.so.1`).
+    PtxBuf ptx;
+    ptx.reserve(comp_count * 260 + 8192);
+    ptx.line(".version 7.0");
+    ptx.line(".target sm_70");
+    ptx.line(".address_size 64");
+    ptx.line("");
+
+    if (!use_global && jit_mem_slots > 0) {
+        ptx.line(".extern .shared .align 8 .b64 shared_values[];");
+        ptx.line("");
+    }
+
+    ptx.line(".visible .entry quotient_jit_kernel(");
+    ptx.line("    .param .u64 p_output,");
+    ptx.line("    .param .u64 p_root_alpha,");
+    ptx.line("    .param .u64 p_lookup_alpha,");
+    ptx.line("    .param .u64 p_prep_vals,");
+    ptx.line("    .param .u64 p_prep_width,");
+    ptx.line("    .param .u64 p_main_vals,");
+    ptx.line("    .param .u64 p_main_width,");
+    ptx.line("    .param .u64 p_s2_vals,");
+    ptx.line("    .param .u64 p_s2_width,");
+    ptx.line("    .param .u64 p_publics,");
+    ptx.line("    .param .u64 p_selectors,");
+    ptx.line("    .param .u64 p_delta,");
+    ptx.line("    .param .u64 p_ext_w,");
+    ptx.line("    .param .u64 p_quotient_size,");
+    ptx.line("    .param .u64 p_next_step,");
+    ptx.line("    .param .u64 p_global_scratch,");
+    ptx.line("    .param .u64 p_work_start,");
+    ptx.line("    .param .u64 p_work_count");
+    ptx.line(") {");
+
+    ptx.line("  .reg .pred %p0, %p1, %p_zlog;");
+    ptx.line("  .reg .u32 %tid, %ctaid, %nctaid, %ulog, %ursh;");
+    ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
+    ptx.line("  .reg .u64 %r_tid, %r_ctaid, %r_nctaid;");
+    ptx.line("  .reg .u64 %r_out, %r_ra, %r_la, %r_pub, %r_sel, %r_delta;");
+    ptx.line("  .reg .u64 %r_qsize, %r_qmask, %r_nstep, %r_wstart, %r_wcount, %r_wrow, %r_gstride;");
+    ptx.line("  .reg .u64 %r_sr, %r_row, %r_nr;");
+    if constexpr (D == 2) {
+        ptx.line("  .reg .u64 %r_ext_w;");
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+    } else {
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+    }
+    if (uses_prep_cur || uses_prep_next) {
+        ptx.line("  .reg .u64 %r_pvals, %r_pwidth;");
+        if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
+        if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
+    }
+    if (uses_main_cur || uses_main_next) {
+        ptx.line("  .reg .u64 %r_mvals, %r_mwidth;");
+        if (uses_main_cur) ptx.line("  .reg .u64 %r_mcur;");
+        if (uses_main_next) ptx.line("  .reg .u64 %r_mnext;");
+    }
+    if (uses_s2_cur || uses_s2_next) {
+        ptx.line("  .reg .u64 %r_s2vals, %r_s2width;");
+        if (uses_s2_cur) ptx.line("  .reg .u64 %r_s2cur;");
+        if (uses_s2_next) ptx.line("  .reg .u64 %r_s2next;");
+    }
+    if (uses_sel_first) ptx.line("  .reg .u64 %r_sfirst;");
+    if (uses_sel_last) ptx.line("  .reg .u64 %r_slast;");
+    if (uses_sel_trans) ptx.line("  .reg .u64 %r_strans;");
+    if (jit_mem_slots > 0) ptx.line("  .reg .u64 %r_mbase;");
+    if (max_reg_used > 0) {
+        ptx.fmt("  .reg .u64 %%s<%zu>;\n", max_reg_used);
+    }
+    if (lookup_count > 0) {
+        if constexpr (D == 2) {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
+            ptx.line("  .reg .u64 %ev0, %ev1, %em0, %em1, %em2;");
+        } else {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+            ptx.line("  .reg .u64 %ev0, %ev1, %ev2, %em0, %em1, %em2;");
+        }
+    } else {
+        if constexpr (D == 2) {
+            ptx.line("  .reg .u64 %ls0, %ls1, %lt0, %lt1;");
+        } else {
+            ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %lt0, %lt1, %lt2;");
+        }
+    }
+
+    // Load constants and kernel arguments once outside the row loop.
+    ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
+    ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+    ptx.line("  mov.u32 %tid, %tid.x;");
+    ptx.line("  mov.u32 %ctaid, %ctaid.x;");
+    ptx.line("  mov.u32 %nctaid, %nctaid.x;");
+    ptx.line("  cvt.u64.u32 %r_tid, %tid;");
+    ptx.line("  cvt.u64.u32 %r_ctaid, %ctaid;");
+    ptx.line("  cvt.u64.u32 %r_nctaid, %nctaid;");
+    ptx.line("  ld.param.u64 %r_out, [p_output];");
+    ptx.line("  ld.param.u64 %r_ra, [p_root_alpha];");
+    ptx.line("  ld.param.u64 %r_la, [p_lookup_alpha];");
+    ptx.line("  ld.param.u64 %r_pub, [p_publics];");
+    ptx.line("  ld.param.u64 %r_sel, [p_selectors];");
+    ptx.line("  ld.param.u64 %r_delta, [p_delta];");
+    if constexpr (D == 2) {
+        ptx.line("  ld.param.u64 %r_ext_w, [p_ext_w];");
+    }
+    ptx.line("  ld.param.u64 %r_qsize, [p_quotient_size];");
+    ptx.line("  ld.param.u64 %r_nstep, [p_next_step];");
+    ptx.line("  ld.param.u64 %r_wstart, [p_work_start];");
+    ptx.line("  ld.param.u64 %r_wcount, [p_work_count];");
+    if (uses_prep_cur || uses_prep_next) {
+        ptx.line("  ld.param.u64 %r_pvals, [p_prep_vals];");
+        ptx.line("  ld.param.u64 %r_pwidth, [p_prep_width];");
+    }
+    if (uses_main_cur || uses_main_next) {
+        ptx.line("  ld.param.u64 %r_mvals, [p_main_vals];");
+        ptx.line("  ld.param.u64 %r_mwidth, [p_main_width];");
+    }
+    if (uses_s2_cur || uses_s2_next) {
+        ptx.line("  ld.param.u64 %r_s2vals, [p_s2_vals];");
+        ptx.line("  ld.param.u64 %r_s2width, [p_s2_width];");
+    }
+    if (jit_mem_slots > 0) {
+        if (use_global) {
+            ptx.line("  ld.param.u64 %r_mbase, [p_global_scratch];");
+            ptx.fmt("  mul.lo.u64 %%t0, %%r_ctaid, %zu;\n", jit_mem_slots * JIT_TILE);
+            ptx.line("  add.u64 %t0, %t0, %r_tid;");
+            ptx.line("  shl.b64 %t0, %t0, 3;");
+            ptx.line("  add.u64 %r_mbase, %r_mbase, %t0;");
+        } else {
+            ptx.line("  mov.u64 %r_mbase, shared_values;");
+            ptx.line("  mad.lo.u64 %r_mbase, %r_tid, 8, %r_mbase;");
+        }
+    }
+
+    ptx.line("  bfind.u64 %ulog, %r_qsize;");
+    ptx.line("  setp.eq.u32 %p_zlog, %ulog, 0;");
+    ptx.line("  sub.u32 %ursh, 64, %ulog;");
+    ptx.line("  sub.u64 %r_qmask, %r_qsize, 1;");
+    ptx.fmt("  mad.lo.u64 %%r_wrow, %%r_ctaid, %zu, %%r_tid;\n", JIT_TILE);
+    ptx.fmt("  mul.lo.u64 %%r_gstride, %%r_nctaid, %zu;\n", JIT_TILE);
+    ptx.line("LOOP:");
+    ptx.line("  setp.ge.u64 %p0, %r_wrow, %r_wcount;");
+    ptx.line("  @%p0 bra DONE;");
+
+    // sr = work_start + work_row; row = rev(sr); nr = rev((row + next_step) & qmask)
+    ptx.line("  add.u64 %r_sr, %r_wstart, %r_wrow;");
+    ptx.line("  brev.b64 %t0, %r_sr;");
+    ptx.line("  shr.u64 %r_row, %t0, %ursh;");
+    ptx.line("  @%p_zlog mov.u64 %r_row, 0;");
+    ptx.line("  add.u64 %t0, %r_row, %r_nstep;");
+    ptx.line("  and.b64 %t0, %t0, %r_qmask;");
+    ptx.line("  brev.b64 %t0, %t0;");
+    ptx.line("  shr.u64 %r_nr, %t0, %ursh;");
+    ptx.line("  @%p_zlog mov.u64 %r_nr, 0;");
+
+    auto emit_row_ptr = [&](const char* dst, const char* vals, const char* width, const char* row_reg) {
+        ptx.fmt("  mul.lo.u64 %%t0, %s, %s;\n", row_reg, width);
+        ptx.line("  shl.b64 %t0, %t0, 3;");
+        ptx.fmt("  add.u64 %s, %s, %%t0;\n", dst, vals);
+    };
+    if (uses_prep_cur) emit_row_ptr("%r_pcur", "%r_pvals", "%r_pwidth", "%r_sr");
+    if (uses_prep_next) emit_row_ptr("%r_pnext", "%r_pvals", "%r_pwidth", "%r_nr");
+    if (uses_main_cur) emit_row_ptr("%r_mcur", "%r_mvals", "%r_mwidth", "%r_sr");
+    if (uses_main_next) emit_row_ptr("%r_mnext", "%r_mvals", "%r_mwidth", "%r_nr");
+    if (uses_s2_cur) emit_row_ptr("%r_s2cur", "%r_s2vals", "%r_s2width", "%r_sr");
+    if (uses_s2_next) emit_row_ptr("%r_s2next", "%r_s2vals", "%r_s2width", "%r_nr");
+
+    if (uses_sel_first || uses_sel_last || uses_sel_trans) {
+        ptx.line("  shl.b64 %t0, %r_sr, 3;");
+        ptx.line("  add.u64 %t1, %r_sel, %t0;");
+        if (uses_sel_first) ptx.line("  ld.global.nc.u64 %r_sfirst, [%t1];");
+        if (uses_sel_last || uses_sel_trans) {
+            ptx.line("  shl.b64 %t2, %r_qsize, 3;");
+            ptx.line("  add.u64 %t1, %t1, %t2;");
+            if (uses_sel_last) ptx.line("  ld.global.nc.u64 %r_slast, [%t1];");
+            if (uses_sel_trans) {
+                ptx.line("  add.u64 %t1, %t1, %t2;");
+                ptx.line("  ld.global.nc.u64 %r_strans, [%t1];");
+            }
+        }
+    }
+
+    for (size_t d = 0; d < D; ++d) {
+        ptx.fmt("  mov.u64 %%acc%zu_lo, 0;\n", d);
+        ptx.fmt("  mov.u64 %%acc%zu_hi, 0;\n", d);
+        ptx.fmt("  mov.u32 %%acc%zu_c, 0;\n", d);
+    }
+
+    auto emit_mem_load = [&](const char* dst, size_t m_slot) {
+        char addr[64];
+        format_offset_addr(addr, sizeof(addr), "%r_mbase", m_slot * JIT_TILE * sizeof(uint64_t));
+        if (use_global) {
+            ptx.fmt("  ld.global.u64 %s, %s;\n", dst, addr);
+        } else {
+            ptx.fmt("  ld.shared.u64 %s, %s;\n", dst, addr);
+        }
+    };
+    auto emit_mem_store = [&](size_t m_slot, const char* src) {
+        char addr[64];
+        format_offset_addr(addr, sizeof(addr), "%r_mbase", m_slot * JIT_TILE * sizeof(uint64_t));
+        if (use_global) {
+            ptx.fmt("  st.global.u64 %s, %s;\n", addr, src);
+        } else {
+            ptx.fmt("  st.shared.u64 %s, %s;\n", addr, src);
+        }
+    };
+    auto emit_materialize_leaf = [&](const PackedIrNode& leaf, const char* dst) {
+        char addr[64];
+        switch (leaf.op) {
+            case 0:
+                ptx.fmt("  mov.u64 %s, 0x%llxU;\n", dst,
+                        static_cast<unsigned long long>(pool[leaf.a]));
+                break;
+            case 1: {
+                const char* base = "%r_mcur";
+                switch (leaf.aux) {
+                    case 0: base = "%r_pcur"; break;
+                    case 1: base = "%r_pnext"; break;
+                    case 2: base = "%r_mcur"; break;
+                    case 3: base = "%r_mnext"; break;
+                    case 4: base = "%r_s2cur"; break;
+                    default: base = "%r_s2next"; break;
+                }
+                format_offset_addr(addr, sizeof(addr), base, static_cast<size_t>(leaf.a) * 8);
+                ptx.fmt("  ld.global.nc.u64 %s, %s;\n", dst, addr);
+                emit_canonicalize(ptx, dst, "%kp");
+                break;
+            }
+            case 2:
+                format_offset_addr(addr, sizeof(addr), "%r_pub", static_cast<size_t>(leaf.a) * 8);
+                ptx.fmt("  ld.global.nc.u64 %s, %s;\n", dst, addr);
+                emit_canonicalize(ptx, dst, "%kp");
+                break;
+            case 3: ptx.fmt("  mov.u64 %s, %%r_sfirst;\n", dst); break;
+            case 4: ptx.fmt("  mov.u64 %s, %%r_slast;\n", dst); break;
+            default: ptx.fmt("  mov.u64 %s, %%r_strans;\n", dst); break;
+        }
+    };
+    // Returns register name holding node `def_ci` (directly `%s<r>` or selector reg
+    // when available, else loads/materializes into `scratch_reg`).
+    auto resolve_node_reg = [&](uint32_t def_ci, const char* scratch_reg, char* reg_buf, size_t reg_buf_sz) -> const char* {
+        const int32_t dl = loc[def_ci];
+        if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+            snprintf(reg_buf, reg_buf_sz, "%%s%d", dl);
+            return reg_buf;
+        }
+        if (dl >= static_cast<int32_t>(reg_slots)) {
+            emit_mem_load(scratch_reg, static_cast<size_t>(dl) - reg_slots);
+            return scratch_reg;
+        }
+        const PackedIrNode& leaf = comp[def_ci];
+        if (leaf.op == 3) return "%r_sfirst";
+        if (leaf.op == 4) return "%r_slast";
+        if (leaf.op == 5) return "%r_strans";
+        emit_materialize_leaf(leaf, scratch_reg);
+        return scratch_reg;
+    };
+
+    auto emit_ext_mul_call = [&](const char* o0, const char* o1, const char* o2,
+                                 const char* a0, const char* a1, const char* a2,
+                                 const char* b0, const char* b1, const char* b2) {
+        if constexpr (D == 2) {
+            (void)o2; (void)a2; (void)b2;
+            emit_ext2_mul_inline(ptx, o0, o1, a0, a1, b0, b1, "%r_ext_w");
+        } else {
+            emit_ext3_mul_inline(ptx, o0, o1, o2, a0, a1, a2, b0, b1, b2);
+        }
+    };
+    auto emit_canonical_load_ext = [&](const char* r0, const char* r1, const char* r2,
+                                       const char* base, size_t byte_off) {
+        const char* regs[3] = {r0, r1, r2};
+        char addr[64];
+        for (size_t d = 0; d < D; ++d) {
+            format_offset_addr(addr, sizeof(addr), base, byte_off + d * 8);
+            ptx.fmt("  ld.global.nc.u64 %s, %s;\n", regs[d], addr);
+            emit_canonicalize(ptx, regs[d], "%kp");
+        }
+    };
+    auto emit_acc160_madd_ext = [&](const char* c0, const char* c1, const char* c2, size_t group) {
+        const char* cs[3] = {c0, c1, c2};
+        char addr[64];
+        for (size_t d_out = 0; d_out < D; ++d_out) {
+            for (size_t d_in = 0; d_in < D; ++d_in) {
+                const size_t la_off = ((group * D + d_out) * D + d_in) * 8;
+                format_offset_addr(addr, sizeof(addr), "%r_la", la_off);
+                ptx.fmt("  ld.global.nc.u64 %%t2, %s;\n", addr);
+                emit_acc160_madd(ptx, static_cast<int>(d_out), cs[d_in], "%t2");
+            }
+        }
+    };
+
+    // Emit straight-line body for all compacted nodes.
+    size_t next_root_idx = 0;
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        const PackedIrNode& cur = comp[ci];
+        const int32_t dl = loc[ci];
+        const bool is_root = (cur.flags & 1U) != 0;
+        const bool must_emit_val = (dl >= 0) || is_root;
+        if (node_needed[ci] && must_emit_val) {
+            char dst_buf[32];
+            const char* dst = "%vv";
+            if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+                snprintf(dst_buf, sizeof(dst_buf), "%%s%d", dl);
+                dst = dst_buf;
+            }
+            if (cur.op < 6) {
+                emit_materialize_leaf(cur, dst);
+            } else {
+                const bool a_is_c = ((cur.const_mask & 1U) != 0) ||
+                                    (a_def[ci] >= 0 && comp[a_def[ci]].op == 0);
+                const uint64_t a_cval = (cur.const_mask & 1U)
+                    ? pool[cur.a]
+                    : (a_is_c ? pool[comp[a_def[ci]].a] : 0ULL);
+                if (cur.op == 9) {
+                    if (a_is_c) {
+                        ptx.fmt("  mov.u64 %s, 0x%llxU;\n", dst,
+                                static_cast<unsigned long long>(goldilocks_neg_host(a_cval)));
+                    } else {
+                        char abuf[32];
+                        const char* ar = resolve_node_reg(
+                            static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                        emit_canonical_neg(ptx, dst, ar, "%kp");
+                    }
+                } else {
+                    const bool b_is_c = ((cur.const_mask & 2U) != 0) ||
+                                        (b_def[ci] >= 0 && comp[b_def[ci]].op == 0);
+                    const uint64_t b_cval = (cur.const_mask & 2U)
+                        ? pool[cur.b]
+                        : (b_is_c ? pool[comp[b_def[ci]].a] : 0ULL);
+                    // Algebraic identities for common constants (0, 1, P-1): 100% bit-exact.
+                    bool handled = false;
+                    if (cur.op == 8) {
+                        if ((a_is_c && a_cval == 0) || (b_is_c && b_cval == 0)) {
+                            ptx.fmt("  mov.u64 %s, 0;\n", dst);
+                            handled = true;
+                        } else if (b_is_c && b_cval == 1 && !a_is_c) {
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(
+                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                            handled = true;
+                        } else if (a_is_c && a_cval == 1 && !b_is_c) {
+                            char bbuf[32];
+                            const char* br = resolve_node_reg(
+                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                            if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
+                            handled = true;
+                        } else if (b_is_c && b_cval == GOLDILOCKS_P - 1 && !a_is_c) {
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(
+                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            emit_canonical_neg(ptx, dst, ar, "%kp");
+                            handled = true;
+                        } else if (a_is_c && a_cval == GOLDILOCKS_P - 1 && !b_is_c) {
+                            char bbuf[32];
+                            const char* br = resolve_node_reg(
+                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                            emit_canonical_neg(ptx, dst, br, "%kp");
+                            handled = true;
+                        }
+                    } else if (cur.op == 6) {
+                        if (b_is_c && b_cval == 0 && !a_is_c) {
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(
+                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                            handled = true;
+                        } else if (a_is_c && a_cval == 0 && !b_is_c) {
+                            char bbuf[32];
+                            const char* br = resolve_node_reg(
+                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                            if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
+                            handled = true;
+                        }
+                    } else if (cur.op == 7) {
+                        if (b_is_c && b_cval == 0 && !a_is_c) {
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(
+                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                            handled = true;
+                        } else if (a_is_c && a_cval == 0 && !b_is_c) {
+                            char bbuf[32];
+                            const char* br = resolve_node_reg(
+                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                            emit_canonical_neg(ptx, dst, br, "%kp");
+                            handled = true;
+                        }
+                    }
+                    if (!handled) {
+                        char abuf[32], bbuf[32];
+                        const char* ar = "%va";
+                        if (a_is_c) {
+                            ptx.fmt("  mov.u64 %%va, 0x%llxU;\n",
+                                    static_cast<unsigned long long>(a_cval));
+                        } else {
+                            ar = resolve_node_reg(
+                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                        }
+                        const char* br = "%vb";
+                        if (b_is_c) {
+                            ptx.fmt("  mov.u64 %%vb, 0x%llxU;\n",
+                                    static_cast<unsigned long long>(b_cval));
+                        } else {
+                            br = resolve_node_reg(
+                                static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                        }
+                        if (cur.op == 8) {
+                            emit_canonical_mul(
+                                ptx, dst, ar, br, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                        } else if (cur.op == 6) {
+                            emit_canonical_add(ptx, dst, ar, br, "%t0", "%kp", "%ke");
+                        } else {
+                            emit_canonical_sub(ptx, dst, ar, br, "%ke");
+                        }
+                    }
+                }
+            }
+            if (dl >= static_cast<int32_t>(reg_slots)) {
+                emit_mem_store(static_cast<size_t>(dl) - reg_slots, dst);
+            }
+            if (is_root) {
+                char addr[64];
+                for (size_t d = 0; d < D; ++d) {
+                    format_offset_addr(addr, sizeof(addr), "%r_ra", (next_root_idx * D + d) * 8);
+                    ptx.fmt("  ld.global.nc.u64 %%t2, %s;\n", addr);
+                    emit_acc160_madd(ptx, static_cast<int>(d), dst, "%t2");
+                }
+                ++next_root_idx;
+            }
+        }
+
+        // Unrolled lookup emission block at `ci`.
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        if (beg < end) {
+            emit_canonical_load_ext("%lb0", "%lb1", "%lb2", "%r_pub", 0);
+            emit_canonical_load_ext("%lg0", "%lg1", "%lg2", "%r_pub", D * 8);
+            for (uint32_t l = beg; l < end; ++l) {
+                const QuotientLookup& lk = jit_lookups[l];
+                if (lk.arg_count == 0) {
+                    ptx.line("  mov.u64 %lf0, 0;");
+                    ptx.line("  mov.u64 %lf1, 0;");
+                    if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                } else {
+                    for (uint32_t k = lk.arg_count; k > 0; --k) {
+                        const uint32_t ad = static_cast<uint32_t>(
+                            lk_arg_def[static_cast<size_t>(lk.arg_start) + (k - 1)]);
+                        char abuf[32];
+                        const char* ar = resolve_node_reg(ad, "%lm0", abuf, sizeof(abuf));
+                        if (k == lk.arg_count) {
+                            ptx.fmt("  mov.u64 %%lf0, %s;\n", ar);
+                            ptx.line("  mov.u64 %lf1, 0;");
+                            if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                        } else {
+                            emit_ext_mul_call("%lf0", "%lf1", "%lf2",
+                                              "%lf0", "%lf1", "%lf2",
+                                              "%lg0", "%lg1", "%lg2");
+                            emit_canonical_add(ptx, "%lf0", "%lf0", ar, "%t0", "%kp", "%ke");
+                        }
+                    }
+                }
+                // msg = f + beta (stored in %lf0..D-1)
+                emit_canonical_add(ptx, "%lf0", "%lf0", "%lb0", "%t0", "%kp", "%ke");
+                emit_canonical_add(ptx, "%lf1", "%lf1", "%lb1", "%t0", "%kp", "%ke");
+                if constexpr (D == 3) {
+                    emit_canonical_add(ptx, "%lf2", "%lf2", "%lb2", "%t0", "%kp", "%ke");
+                }
+                char mbuf[32];
+                const char* mr = resolve_node_reg(
+                    static_cast<uint32_t>(lk_mult_def[l]), "%lm0", mbuf, sizeof(mbuf));
+                if (lk.flags & QUOTIENT_LOOKUP_FIRST) {
+                    ptx.line("  mov.u64 %lp0, %lf0;");
+                    ptx.line("  mov.u64 %lp1, %lf1;");
+                    if constexpr (D == 3) ptx.line("  mov.u64 %lp2, %lf2;");
+                    ptx.fmt("  mov.u64 %%lr0, %s;\n", mr);
+                    ptx.line("  mov.u64 %lr1, 0;");
+                    if constexpr (D == 3) ptx.line("  mov.u64 %lr2, 0;");
+                } else {
+                    if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                        if (group_state_mem[lk.group] < 0) return entry;
+                        const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
+                        const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                        for (size_t d = 0; d < D; ++d) emit_mem_load(pregs[d], sb + d);
+                        for (size_t d = 0; d < D; ++d) emit_mem_load(rregs[d], sb + D + d);
+                    }
+                    emit_ext_mul_call("%lt0", "%lt1", "%lt2",
+                                      "%lr0", "%lr1", "%lr2",
+                                      "%lf0", "%lf1", "%lf2");
+                    const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                    const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                    const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+                    const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                    for (size_t d = 0; d < D; ++d) {
+                        emit_canonical_mul(
+                            ptx, sregs[d], pregs[d], mr, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                        emit_canonical_add(ptx, rregs[d], tregs[d], sregs[d], "%t0", "%kp", "%ke");
+                    }
+                    emit_ext_mul_call("%lp0", "%lp1", "%lp2",
+                                      "%lp0", "%lp1", "%lp2",
+                                      "%lf0", "%lf1", "%lf2");
+                }
+                if (lk.flags & QUOTIENT_LOOKUP_LAST) {
+                    const size_t g = lk.group;
+                    emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", g * D * 8);
+                    if (g + 1 < groups) {
+                        emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2cur", (g + 1) * D * 8);
+                    } else {
+                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                        char addr[64];
+                        for (size_t d = 0; d < D; ++d) {
+                            format_offset_addr(addr, sizeof(addr), "%r_delta", d * 8);
+                            ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                            emit_canonicalize(ptx, "%va", "%kp");
+                            emit_canonical_mul(
+                                ptx, tregs[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
+                            ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                            emit_canonicalize(ptx, "%va", "%kp");
+                            emit_canonical_add(ptx, tregs[d], "%va", tregs[d], "%t0", "%kp", "%ke");
+                        }
+                    }
+                    const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+                    const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                    const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                    for (size_t d = 0; d < D; ++d) {
+                        emit_canonical_sub(ptx, sregs[d], tregs[d], sregs[d], "%ke");
+                    }
+                    emit_ext_mul_call("%lt0", "%lt1", "%lt2",
+                                      "%lp0", "%lp1", "%lp2",
+                                      "%ls0", "%ls1", "%ls2");
+                    for (size_t d = 0; d < D; ++d) {
+                        emit_canonical_sub(ptx, tregs[d], tregs[d], rregs[d], "%ke");
+                    }
+                    emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", g);
+                } else if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                    const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
+                    const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                    const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                    for (size_t d = 0; d < D; ++d) emit_mem_store(sb + d, pregs[d]);
+                    for (size_t d = 0; d < D; ++d) emit_mem_store(sb + D + d, rregs[d]);
+                }
+            }
+        }
+    }
+
+    if (lookup_count == 0) {
+        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+        emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", 0);
+        emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2next", 0);
+        char addr[64];
+        for (size_t d = 0; d < D; ++d) {
+            emit_canonical_sub(ptx, tregs[d], tregs[d], sregs[d], "%ke");
+            format_offset_addr(addr, sizeof(addr), "%r_delta", d * 8);
+            ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+            emit_canonicalize(ptx, "%va", "%kp");
+            emit_canonical_mul(
+                ptx, "%vb", "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+            emit_canonical_add(ptx, tregs[d], tregs[d], "%vb", "%t0", "%kp", "%ke");
+        }
+        emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", 0);
+    }
+
+    // inv = selectors[3 * quotient_size + sr]; output[D * row + d] = reduce(acc[d]) * inv
+    ptx.line("  mad.lo.u64 %t0, %r_qsize, 3, %r_sr;");
+    ptx.line("  shl.b64 %t0, %t0, 3;");
+    ptx.line("  add.u64 %t0, %r_sel, %t0;");
+    ptx.line("  ld.global.nc.u64 %vv, [%t0];");
+    ptx.fmt("  mul.lo.u64 %%t0, %%r_row, %zu;\n", D);
+    ptx.line("  shl.b64 %t0, %t0, 3;");
+    ptx.line("  add.u64 %va, %r_out, %t0;");
+    for (size_t d = 0; d < D; ++d) {
+        char lo_reg[16], hi_reg[16], c_reg[16], addr[32];
+        snprintf(lo_reg, sizeof(lo_reg), "%%acc%zu_lo", d);
+        snprintf(hi_reg, sizeof(hi_reg), "%%acc%zu_hi", d);
+        snprintf(c_reg, sizeof(c_reg), "%%acc%zu_c", d);
+        emit_reduce128(ptx, "%vb", lo_reg, hi_reg, "%t0", "%t1", "%t2", "%kp", "%ke");
+        ptx.fmt("  cvt.u64.u32 %%t0, %s;\n", c_reg);
+        ptx.line("  shl.b64 %t0, %t0, 32;");
+        emit_canonical_sub(ptx, "%vb", "%vb", "%t0", "%ke");
+        emit_canonical_mul(
+            ptx, "%vb", "%vb", "%vv", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+        format_offset_addr(addr, sizeof(addr), "%va", d * 8);
+        ptx.fmt("  st.global.u64 %s, %%vb;\n", addr);
+    }
+
+    ptx.line("  add.u64 %r_wrow, %r_wrow, %r_gstride;");
+    ptx.line("  bra LOOP;");
+    ptx.line("DONE:");
+    ptx.line("  ret;");
+    ptx.line("}");
+
+    // Step 6: JIT-compile PTX via `libcuda.so.1` `cuModuleLoadDataEx`.
+    char err_log[4096] = {};
+    int opts[3] = {
+        CU_JIT_OPTIMIZATION_LEVEL,
+        CU_JIT_ERROR_LOG_BUFFER,
+        CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
+    };
+    void* opt_vals[3] = {
+        reinterpret_cast<void*>(static_cast<uintptr_t>(3)),
+        static_cast<void*>(err_log),
+        reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log))),
+    };
+    CUmodule mod = nullptr;
+    CUresult cr = api.module_load_data_ex(&mod, ptx.s.c_str(), 3, opts, opt_vals);
+    if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
+        if (cuda_memory_log_enabled()) {
+            fprintf(stderr,
+                    "[multi-stark cuda] quotient jit compile FAILED (cr=%d nodes=%zu): %s\n",
+                    cr, node_count, err_log);
+        }
+        return entry;
+    }
+    CUfunction fn = nullptr;
+    cr = api.module_get_function(&fn, mod, "quotient_jit_kernel");
+    if (cr != CUDA_DRV_SUCCESS || fn == nullptr) {
+        api.module_unload(mod);
+        return entry;
+    }
+
+    int num_regs = 0;
+    int local_bytes = 0;
+    (void)api.func_get_attribute(&num_regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fn);
+    (void)api.func_get_attribute(&local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fn);
+    if (!use_global && jit_mem_slots > 0) {
+        if (dyn_shared > 48 * 1024) {
+            (void)api.func_set_attribute(
+                fn, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                static_cast<int>(smem_budget));
+        }
+        (void)api.func_set_attribute(
+            fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
+    } else {
+        (void)api.func_set_attribute(
+            fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 0);
+    }
+    int max_blk = 1;
+    if (api.occ_max_active_blocks(&max_blk, fn, static_cast<int>(JIT_TILE), dyn_shared) != CUDA_DRV_SUCCESS ||
+        max_blk <= 0) {
+        max_blk = 1;
+    }
+
+    entry->module = mod;
+    entry->func = fn;
+    entry->mem_slots = jit_mem_slots;
+    entry->dynamic_shared = dyn_shared;
+    entry->tile = JIT_TILE;
+    entry->global = use_global;
+    entry->max_active_blocks_per_sm = max_blk;
+    entry->num_regs = num_regs;
+    entry->local_bytes = local_bytes;
+    entry->failed = false;
+
+    if (cuda_memory_log_enabled()) {
+        const double compile_ms = static_cast<double>(monotonic_ns() - t_start_ns) / 1e6;
+        fprintf(stderr,
+                "[multi-stark cuda] quotient jit compile: ext=Ext%zu nodes=%zu comp=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=%zu global=%d max_blk_sm=%d compile_ms=%.1f\n",
+                D, node_count, comp_count, slot_count, max_reg_used, jit_mem_slots,
+                num_regs, local_bytes, dyn_shared, use_global ? 1 : 0, max_blk, compile_ms);
+    }
+    return entry;
+}
+
+template <typename Ext>
+const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_jit(
+    int device_id,
+    const ConstraintNode* nodes, size_t node_count, size_t slot_count,
+    const QuotientRoot* roots, size_t root_count,
+    const QuotientLookup* lookups, size_t lookup_count,
+    const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, const PackedQuotientProgram& prog, size_t quotient_size) {
+    using namespace multi_stark_quotient_jit;
+    if (!prog.packed || !jit_eligible(quotient_size, node_count)) {
+        return nullptr;
+    }
+    constexpr uint32_t D = static_cast<uint32_t>(ExtOps<Ext>::D);
+
+    // Deduplicated sorted root node indices (matches `root_alpha` structure, independent of alpha).
+    std::vector<uint32_t> root_nodes_key;
+    root_nodes_key.reserve(prog.unique_root_count);
+    for (size_t r = 0; r < root_count; ++r) {
+        if (r == 0 || roots[r].node != roots[r - 1].node) {
+            root_nodes_key.push_back(roots[r].node);
+        }
+    }
+
+    uint64_t h0 = mix64(static_cast<uint64_t>(device_id) ^ (static_cast<uint64_t>(D) << 16) ^
+                        (static_cast<uint64_t>(group_size) << 32));
+    uint64_t h1 = mix64(node_count ^ (root_nodes_key.size() << 24) ^ (lookup_count << 40));
+    hash_bytes(h0, h1, nodes, node_count * sizeof(ConstraintNode));
+    if (!root_nodes_key.empty()) {
+        hash_bytes(h0, h1, root_nodes_key.data(), root_nodes_key.size() * sizeof(uint32_t));
+    }
+    if (lookup_count > 0) {
+        hash_bytes(h0, h1, lookups, lookup_count * sizeof(QuotientLookup));
+    }
+    if (lookup_arg_count > 0) {
+        hash_bytes(h0, h1, lookup_args, lookup_arg_count * sizeof(uint32_t));
+    }
+
+    auto matches = [&](const JitCompiledKernel* e) -> bool {
+        return e->device_id == device_id &&
+               e->ext_degree == D &&
+               e->group_size == static_cast<uint32_t>(group_size) &&
+               e->hash0 == h0 && e->hash1 == h1 &&
+               e->nodes_bytes.size() == node_count * sizeof(ConstraintNode) &&
+               e->root_nodes == root_nodes_key &&
+               e->lookups_bytes.size() == lookup_count * sizeof(QuotientLookup) &&
+               e->lookup_args.size() == lookup_arg_count &&
+               (node_count == 0 || memcmp(e->nodes_bytes.data(), nodes, e->nodes_bytes.size()) == 0) &&
+               (lookup_count == 0 || memcmp(e->lookups_bytes.data(), lookups, e->lookups_bytes.size()) == 0) &&
+               (lookup_arg_count == 0 || memcmp(e->lookup_args.data(), lookup_args, lookup_arg_count * sizeof(uint32_t)) == 0);
+    };
+
+    auto& cache = jit_cache();
+    pthread_mutex_lock(&cache.lock);
+    for (const auto* e : cache.entries) {
+        if (matches(e)) {
+            pthread_mutex_unlock(&cache.lock);
+            return e->failed ? nullptr : e;
+        }
+    }
+    const bool cache_full = cache.entries.size() >= JIT_MAX_CACHE_ENTRIES;
+    pthread_mutex_unlock(&cache.lock);
+    if (cache_full) {
+        return nullptr;
+    }
+
+    JitCompiledKernel* compiled = compile_quotient_jit_t<Ext>(
+        device_id, nodes, node_count, slot_count, roots, root_count,
+        lookups, lookup_count, lookup_args, lookup_arg_count,
+        group_size, prog.unique_root_count, h0, h1, root_nodes_key);
+    if (!compiled) {
+        return nullptr;
+    }
+
+    pthread_mutex_lock(&cache.lock);
+    for (const auto* e : cache.entries) {
+        if (matches(e)) {
+            pthread_mutex_unlock(&cache.lock);
+            if (compiled->module != nullptr) driver_api().module_unload(compiled->module);
+            delete compiled;
+            return e->failed ? nullptr : e;
+        }
+    }
+    if (cache.entries.size() < JIT_MAX_CACHE_ENTRIES) {
+        cache.entries.push_back(compiled);
+        pthread_mutex_unlock(&cache.lock);
+        return compiled->failed ? nullptr : compiled;
+    }
+    pthread_mutex_unlock(&cache.lock);
+    if (compiled->module != nullptr) driver_api().module_unload(compiled->module);
+    delete compiled;
+    return nullptr;
+}
+
+inline cudaError_t compute_jit_launch(
+    int device_id,
+    const multi_stark_quotient_jit::JitCompiledKernel* jit,
+    size_t quotient_size,
+    size_t* blocks_out,
+    size_t* scratch_bytes_out) {
+    QuotientDeviceProps props{};
+    cudaError_t status = get_quotient_device_props(device_id, &props);
+    if (status != cudaSuccess) return status;
+
+    const size_t raw_blocks = (quotient_size + jit->tile - 1) / jit->tile;
+    if (!jit->global) {
+        *blocks_out = raw_blocks > SHARED_QUOTIENT_MAX_BLOCKS ? SHARED_QUOTIENT_MAX_BLOCKS : raw_blocks;
+        *scratch_bytes_out = 0;
+        return cudaSuccess;
+    }
+
+    const size_t scratch_budget = quotient_global_scratch_budget_bytes(props.l2_bytes);
+    const size_t bytes_per_wave = props.sm_count * jit->tile * jit->mem_slots * sizeof(uint64_t);
+    size_t fit_blk_per_sm = bytes_per_wave > 0 ? (scratch_budget / bytes_per_wave) : 1;
+    if (fit_blk_per_sm < 1) fit_blk_per_sm = 1;
+    if (fit_blk_per_sm > static_cast<size_t>(jit->max_active_blocks_per_sm)) {
+        fit_blk_per_sm = static_cast<size_t>(jit->max_active_blocks_per_sm);
+    }
+    size_t cap = fit_blk_per_sm * props.sm_count;
+    if (cap > SHARED_QUOTIENT_MAX_BLOCKS) cap = SHARED_QUOTIENT_MAX_BLOCKS;
+    const size_t blocks = raw_blocks > cap ? cap : raw_blocks;
+    *blocks_out = blocks;
+    *scratch_bytes_out = blocks * jit->mem_slots * jit->tile * sizeof(uint64_t);
+    return cudaSuccess;
+}
+
+inline cudaError_t launch_quotient_jit(
+    const multi_stark_quotient_jit::JitCompiledKernel* jit,
+    size_t blocks, cudaStream_t stream,
+    uint64_t* output,
+    const uint64_t* root_alpha, const uint64_t* lookup_alpha,
+    QuotientMatrix prep, QuotientMatrix main, QuotientMatrix stage2,
+    const uint64_t* publics, const uint64_t* selectors,
+    const uint64_t* delta, uint64_t ext_w,
+    size_t quotient_size, size_t next_step,
+    uint64_t* global_scratch, size_t work_start, size_t work_count) {
+    uint64_t p0 = reinterpret_cast<uint64_t>(output);
+    uint64_t p1 = reinterpret_cast<uint64_t>(root_alpha);
+    uint64_t p2 = reinterpret_cast<uint64_t>(lookup_alpha);
+    uint64_t p3 = reinterpret_cast<uint64_t>(prep.values);
+    uint64_t p4 = static_cast<uint64_t>(prep.width);
+    uint64_t p5 = reinterpret_cast<uint64_t>(main.values);
+    uint64_t p6 = static_cast<uint64_t>(main.width);
+    uint64_t p7 = reinterpret_cast<uint64_t>(stage2.values);
+    uint64_t p8 = static_cast<uint64_t>(stage2.width);
+    uint64_t p9 = reinterpret_cast<uint64_t>(publics);
+    uint64_t p10 = reinterpret_cast<uint64_t>(selectors);
+    uint64_t p11 = reinterpret_cast<uint64_t>(delta);
+    uint64_t p12 = ext_w;
+    uint64_t p13 = static_cast<uint64_t>(quotient_size);
+    uint64_t p14 = static_cast<uint64_t>(next_step);
+    uint64_t p15 = reinterpret_cast<uint64_t>(global_scratch);
+    uint64_t p16 = static_cast<uint64_t>(work_start);
+    uint64_t p17 = static_cast<uint64_t>(work_count);
+    void* params[18] = {
+        &p0, &p1, &p2, &p3, &p4, &p5, &p6, &p7, &p8,
+        &p9, &p10, &p11, &p12, &p13, &p14, &p15, &p16, &p17,
+    };
+    const auto cr = multi_stark_quotient_jit::driver_api().launch_kernel(
+        jit->func,
+        static_cast<unsigned int>(blocks), 1, 1,
+        static_cast<unsigned int>(jit->tile), 1, 1,
+        static_cast<unsigned int>(jit->dynamic_shared),
+        reinterpret_cast<void*>(stream),
+        params,
+        nullptr);
+    return cr == multi_stark_quotient_jit::CUDA_DRV_SUCCESS
+        ? cudaSuccess
+        : cudaErrorLaunchFailure;
 }
 
 __global__ void canonicalize_goldilocks(uint64_t* values, size_t count) {
@@ -6535,36 +7783,70 @@ int quotient_values_impl(
     auto* dout=reinterpret_cast<uint64_t*>(allocation+oo);
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
         coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
+    const multi_stark_quotient_jit::JitCompiledKernel* jit = nullptr;
+    if (status == cudaSuccess) {
+        jit = lookup_or_compile_quotient_jit<Ext>(
+            device_id, static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+            static_cast<const QuotientRoot*>(roots), root_count,
+            static_cast<const QuotientLookup*>(lookups), lookup_count,
+            lookup_args, lookup_arg_count, group_size, prog, quotient_size);
+    }
     QuotientLaunchConfig launch{};
-    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
-    size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
-    if(blocks>launch.block_cap)blocks=launch.block_cap;
+    size_t blocks = 0;
+    size_t scratch_bytes = 0;
+    if (status == cudaSuccess) {
+        if (jit != nullptr) {
+            status = compute_jit_launch(device_id, jit, quotient_size, &blocks, &scratch_bytes);
+        } else {
+            status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+            if (status == cudaSuccess) {
+                blocks = (quotient_size + launch.tile - 1) / launch.tile;
+                if (blocks > launch.block_cap) blocks = launch.block_cap;
+                if (launch.global) {
+                    scratch_bytes = blocks * launch.mem_slots * launch.tile * sizeof(uint64_t);
+                }
+            }
+        }
+    }
     if (status == cudaSuccess && cuda_memory_log_enabled() &&
-        (slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        (jit != nullptr || slot_count >= 64 || eff_slots >= 64 || launch.global)) {
         fprintf(
             stderr,
-            "[multi-stark cuda] quotient single: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
-            quotient_size, node_count, prog.packed ? 1 : 0, prog.packed_node_count,
-            slot_count, eff_slots, launch.mem_slots, launch.tile, blocks,
-            launch.global ? 1 : 0);
+            "[multi-stark cuda] quotient values: rows=%zu nodes=%zu jit=%d packed=%d plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+            quotient_size, node_count, jit != nullptr ? 1 : 0, prog.packed ? 1 : 0,
+            slot_count, eff_slots, jit != nullptr ? jit->mem_slots : launch.mem_slots,
+            jit != nullptr ? jit->tile : launch.tile, blocks,
+            (jit != nullptr ? jit->global : launch.global) ? 1 : 0);
     }
-    uint64_t* scratch=nullptr;
-    if(status==cudaSuccess&&launch.global)
-        status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*launch.mem_slots*launch.tile*sizeof(uint64_t));
-    if(status==cudaSuccess) {
+    uint64_t* scratch = nullptr;
+    if (status == cudaSuccess && scratch_bytes > 0) {
+        status = cudaMalloc(reinterpret_cast<void**>(&scratch), scratch_bytes);
+    }
+    if (status == cudaSuccess) {
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
-        status = launch_quotient_eval<Ext>(
-            launch, blocks, cudaStreamPerThread, prog.packed, dout,
-            dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
-            dn_raw, eff_nodes, eff_slots,
-            dr, root_count, dl, lookup_count, da, group_size,
-            {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
-            {main->values, main->width, false, false},
-            {stage2->values, stage2->width, false, false},
-            dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
-            quotient_size, true);
+        if (jit != nullptr) {
+            status = launch_quotient_jit(
+                jit, blocks, cudaStreamPerThread, dout,
+                d_root_alpha, d_lookup_alpha,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dd, ext_w, quotient_size, next_step,
+                jit->global ? scratch : nullptr, 0, quotient_size);
+        } else {
+            status = launch_quotient_eval<Ext>(
+                launch, blocks, cudaStreamPerThread, prog.packed, dout,
+                dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
+                dr, root_count, dl, lookup_count, da, group_size,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
+                quotient_size, true);
+        }
     }
     if(status==cudaSuccess) status=cudaMemcpy(output,dout,D*quotient_size*sizeof(uint64_t),cudaMemcpyDeviceToHost);
     else (void)cudaStreamSynchronize(cudaStreamPerThread);
@@ -6694,36 +7976,70 @@ int quotient_lde_impl(
     const uint64_t* device_weights=nullptr;
     if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
 
+    const multi_stark_quotient_jit::JitCompiledKernel* jit = nullptr;
+    if (status == cudaSuccess) {
+        jit = lookup_or_compile_quotient_jit<Ext>(
+            device_id, static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+            static_cast<const QuotientRoot*>(roots), root_count,
+            static_cast<const QuotientLookup*>(lookups), lookup_count,
+            lookup_args, lookup_arg_count, group_size, prog, quotient_size);
+    }
     QuotientLaunchConfig launch{};
-    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
-    size_t blocks=(quotient_size+launch.tile-1)/launch.tile;
-    if(blocks>launch.block_cap)blocks=launch.block_cap;
+    size_t blocks = 0;
+    size_t scratch_bytes = 0;
+    if (status == cudaSuccess) {
+        if (jit != nullptr) {
+            status = compute_jit_launch(device_id, jit, quotient_size, &blocks, &scratch_bytes);
+        } else {
+            status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+            if (status == cudaSuccess) {
+                blocks = (quotient_size + launch.tile - 1) / launch.tile;
+                if (blocks > launch.block_cap) blocks = launch.block_cap;
+                if (launch.global) {
+                    scratch_bytes = blocks * launch.mem_slots * launch.tile * sizeof(uint64_t);
+                }
+            }
+        }
+    }
     if (status == cudaSuccess && cuda_memory_log_enabled() &&
-        (slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        (jit != nullptr || slot_count >= 64 || eff_slots >= 64 || launch.global)) {
         fprintf(
             stderr,
-            "[multi-stark cuda] quotient single: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
-            quotient_size, node_count, prog.packed ? 1 : 0, prog.packed_node_count,
-            slot_count, eff_slots, launch.mem_slots, launch.tile, blocks,
-            launch.global ? 1 : 0);
+            "[multi-stark cuda] quotient single: rows=%zu nodes=%zu jit=%d packed=%d plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+            quotient_size, node_count, jit != nullptr ? 1 : 0, prog.packed ? 1 : 0,
+            slot_count, eff_slots, jit != nullptr ? jit->mem_slots : launch.mem_slots,
+            jit != nullptr ? jit->tile : launch.tile, blocks,
+            (jit != nullptr ? jit->global : launch.global) ? 1 : 0);
     }
-    uint64_t* scratch=nullptr;
-    if(status==cudaSuccess&&launch.global)
-        status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*launch.mem_slots*launch.tile*sizeof(uint64_t));
-    if(status==cudaSuccess) {
+    uint64_t* scratch = nullptr;
+    if (status == cudaSuccess && scratch_bytes > 0) {
+        status = cudaMalloc(reinterpret_cast<void**>(&scratch), scratch_bytes);
+    }
+    if (status == cudaSuccess) {
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
-        status = launch_quotient_eval<Ext>(
-            launch, blocks, cudaStreamPerThread, prog.packed, quotient,
-            dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
-            dn_raw, eff_nodes, eff_slots,
-            dr, root_count, dl, lookup_count, da, group_size,
-            {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
-            {main->values, main->width, false, false},
-            {stage2->values, stage2->width, false, false},
-            dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
-            quotient_size, true);
+        if (jit != nullptr) {
+            status = launch_quotient_jit(
+                jit, blocks, cudaStreamPerThread, quotient,
+                d_root_alpha, d_lookup_alpha,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dd, ext_w, quotient_size, next_step,
+                jit->global ? scratch : nullptr, 0, quotient_size);
+        } else {
+            status = launch_quotient_eval<Ext>(
+                launch, blocks, cudaStreamPerThread, prog.packed, quotient,
+                dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
+                dr, root_count, dl, lookup_count, da, group_size,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
+                quotient_size, true);
+        }
     }
     if (!deferred_ntt) {
         if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
@@ -7474,27 +8790,61 @@ int quotient_eval_batch_impl(
             coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step, true);
     }
 
+    auto* jits = new (std::nothrow) const multi_stark_quotient_jit::JitCompiledKernel*[count]();
+    if (!jits) {
+        cudaFree(allocation);
+        delete[] meta_host;
+        delete[] ldes;
+        delete[] blocks_arr;
+        delete[] launches;
+        delete[] offsets;
+        delete[] progs;
+        return static_cast<int>(cudaErrorMemoryAllocation);
+    }
+
     size_t max_scratch_bytes = 0;
     const bool log_launch = cuda_memory_log_enabled();
     for (size_t idx = 0; status == cudaSuccess && idx < count; ++idx) {
+        const auto& it = items[idx];
         const size_t eff_slots = progs[idx].effective_slot_count;
-        status = choose_quotient_launch<Ext>(device_id, eff_slots, progs[idx].packed, &launches[idx]);
-        if (status == cudaSuccess) {
-            size_t blocks = (quotient_size + launches[idx].tile - 1) / launches[idx].tile;
-            if (blocks > launches[idx].block_cap) blocks = launches[idx].block_cap;
-            blocks_arr[idx] = blocks;
-            if (launches[idx].global) {
-                const size_t sb = blocks * launches[idx].mem_slots * launches[idx].tile * sizeof(uint64_t);
-                if (sb > max_scratch_bytes) max_scratch_bytes = sb;
+        jits[idx] = lookup_or_compile_quotient_jit<Ext>(
+            device_id, static_cast<const ConstraintNode*>(it.nodes), it.node_count, it.slot_count,
+            static_cast<const QuotientRoot*>(it.roots), it.root_count,
+            static_cast<const QuotientLookup*>(it.lookups), it.lookup_count,
+            it.lookup_args, it.lookup_arg_count, it.group_size, progs[idx], quotient_size);
+        if (jits[idx] != nullptr) {
+            size_t sb = 0;
+            status = compute_jit_launch(device_id, jits[idx], quotient_size, &blocks_arr[idx], &sb);
+            if (status == cudaSuccess && sb > max_scratch_bytes) {
+                max_scratch_bytes = sb;
             }
-            if (log_launch && (items[idx].slot_count >= 64 || eff_slots >= 64 || launches[idx].global)) {
+            if (status == cudaSuccess && log_launch) {
                 fprintf(
                     stderr,
-                    "[multi-stark cuda] quotient batch %zu/%zu: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
-                    idx + 1, count, quotient_size, items[idx].node_count,
-                    progs[idx].packed ? 1 : 0, progs[idx].packed_node_count,
-                    items[idx].slot_count, eff_slots, launches[idx].mem_slots,
-                    launches[idx].tile, blocks, launches[idx].global ? 1 : 0);
+                    "[multi-stark cuda] quotient batch %zu/%zu: rows=%zu nodes=%zu jit=1 plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+                    idx + 1, count, quotient_size, it.node_count,
+                    it.slot_count, eff_slots, jits[idx]->mem_slots,
+                    jits[idx]->tile, blocks_arr[idx], jits[idx]->global ? 1 : 0);
+            }
+        } else {
+            status = choose_quotient_launch<Ext>(device_id, eff_slots, progs[idx].packed, &launches[idx]);
+            if (status == cudaSuccess) {
+                size_t blocks = (quotient_size + launches[idx].tile - 1) / launches[idx].tile;
+                if (blocks > launches[idx].block_cap) blocks = launches[idx].block_cap;
+                blocks_arr[idx] = blocks;
+                if (launches[idx].global) {
+                    const size_t sb = blocks * launches[idx].mem_slots * launches[idx].tile * sizeof(uint64_t);
+                    if (sb > max_scratch_bytes) max_scratch_bytes = sb;
+                }
+                if (log_launch && (it.slot_count >= 64 || eff_slots >= 64 || launches[idx].global)) {
+                    fprintf(
+                        stderr,
+                        "[multi-stark cuda] quotient batch %zu/%zu: rows=%zu nodes=%zu jit=0 packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+                        idx + 1, count, quotient_size, it.node_count,
+                        progs[idx].packed ? 1 : 0, progs[idx].packed_node_count,
+                        it.slot_count, eff_slots, launches[idx].mem_slots,
+                        launches[idx].tile, blocks, launches[idx].global ? 1 : 0);
+                }
             }
         }
     }
@@ -7537,21 +8887,35 @@ int quotient_eval_batch_impl(
                 ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + off.oroot);
             const uint64_t* dal = progs[idx].packed
                 ? nullptr : reinterpret_cast<const uint64_t*>(allocation + off.oalpha);
-            status = launch_quotient_eval<Ext>(
-                launches[idx], blocks_arr[idx], cudaStreamPerThread, progs[idx].packed,
-                quotient, dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
-                dn_raw, eff_nodes, eff_slots,
-                dr, it.root_count,
-                reinterpret_cast<const QuotientLookup*>(allocation + off.ol), it.lookup_count,
-                reinterpret_cast<const uint32_t*>(allocation + off.oa), it.group_size,
-                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
-                {main->values, main->width, false, false},
-                {stage2->values, stage2->width, false, false},
-                reinterpret_cast<const uint64_t*>(allocation + off.op),
-                ds, dal,
-                reinterpret_cast<const uint64_t*>(allocation + off.od),
-                ext_w, quotient_size, next_step,
-                launches[idx].global ? scratch : nullptr, 0, quotient_size, true);
+            if (jits[idx] != nullptr) {
+                status = launch_quotient_jit(
+                    jits[idx], blocks_arr[idx], cudaStreamPerThread, quotient,
+                    d_root_alpha, d_lookup_alpha,
+                    {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                    {main->values, main->width, false, false},
+                    {stage2->values, stage2->width, false, false},
+                    reinterpret_cast<const uint64_t*>(allocation + off.op),
+                    ds,
+                    reinterpret_cast<const uint64_t*>(allocation + off.od),
+                    ext_w, quotient_size, next_step,
+                    jits[idx]->global ? scratch : nullptr, 0, quotient_size);
+            } else {
+                status = launch_quotient_eval<Ext>(
+                    launches[idx], blocks_arr[idx], cudaStreamPerThread, progs[idx].packed,
+                    quotient, dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                    dn_raw, eff_nodes, eff_slots,
+                    dr, it.root_count,
+                    reinterpret_cast<const QuotientLookup*>(allocation + off.ol), it.lookup_count,
+                    reinterpret_cast<const uint32_t*>(allocation + off.oa), it.group_size,
+                    {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                    {main->values, main->width, false, false},
+                    {stage2->values, stage2->width, false, false},
+                    reinterpret_cast<const uint64_t*>(allocation + off.op),
+                    ds, dal,
+                    reinterpret_cast<const uint64_t*>(allocation + off.od),
+                    ext_w, quotient_size, next_step,
+                    launches[idx].global ? scratch : nullptr, 0, quotient_size, true);
+            }
         }
     }
 
@@ -7571,6 +8935,7 @@ int quotient_eval_batch_impl(
     }
     cudaFree(scratch);
     cudaFree(allocation);
+    delete[] jits;
     delete[] meta_host;
     delete[] ldes;
     delete[] blocks_arr;

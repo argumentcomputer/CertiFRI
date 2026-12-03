@@ -209,6 +209,8 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfLay
 import CertiFriProofs.Exec.Zk.HidingAlgOfRoundRows
 import CertiFriProofs.Exec.Zk.HidingAlgOfLevels
 import CertiFriProofs.Exec.Zk.HidingAlgOfObs
+import CertiFriProofs.Exec.Zk.HidingAlgOfGen
+import CertiFriProofs.Exec.Zk.HidingAlgOfDummy
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
 import CertiFriProofs.Exec.Zk.WholeProofFreshTotal

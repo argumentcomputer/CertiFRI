@@ -217,6 +217,12 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfHonest
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestTriv
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDeg
 import CertiFriProofs.Exec.Zk.HidingAlgOfFri2
+import CertiFriProofs.Exec.Zk.HidingAlgOfFriVals2
+import CertiFriProofs.Exec.Zk.HidingAlgOfLay2
+import CertiFriProofs.Exec.Zk.HidingAlgOfConcrete2
+import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful
+import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful2
+import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded
 import CertiFriProofs.Exec.Zk.WholeProofFreshTotal

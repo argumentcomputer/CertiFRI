@@ -302,6 +302,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkConcreteMainD
 import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFreshPerD
 import CertiFriProofs.Exec.Zk.WholeProofZkSubPerD
 import CertiFriProofs.Exec.Zk.WholeProofZkConcreteMainPerD
+import CertiFriProofs.Exec.Zk.WholeProofZkHeadlinePerN
 import CertiFriProofs.Exec.Zk.HidingCompletePruned
 import CertiFriProofs.Exec.Zk.HidingCompleteConcrete
 import CertiFriProofs.Exec.Zk.HidingCompleteBound

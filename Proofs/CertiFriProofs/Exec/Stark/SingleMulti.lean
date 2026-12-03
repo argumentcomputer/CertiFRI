@@ -1,4 +1,5 @@
 import CertiFriProofs.Exec.Stark.OneShardFieldMulti
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # Ideal-model soundness of the variable-arity single-proof verifier, charging the squeeze queries
@@ -126,6 +127,61 @@ theorem queryBoundOn_experimentTensorMultiStarkPrunedSponge
     (queryBound_shardCompTensorMultiPrunedSponge s₀ M sys hcap B _ _ _).queryBoundOn.bind
       fun _ => queryBoundOn_pure _ 0
 
+/-- `soundness_verifyTensorMultiArityPrunedSpongeJ1_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_sqWith {qlog : Stark.Circuit F → ℕ} [Fintype K] [Fintype D] [Nonempty D]
+    (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (htwo : sys.maxLogDegree + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
+    (hshards : 1 ≤ B.shards) {N : ℕ} (hN : BoundsLE sys B N)
+    (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
+    (hlb : 1 ≤ sys.fri.logBlowup) (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : fslotsBound sys M.extData.d ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : ∀ (v : ShardView F EF D K) (hs : SupportedJ M sys v),
+      RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape M sys)))
+          (PcsRbr.doomedTensorMultiJoint (hs.sup.paramsMulti hcap).ldt
+            (hs.sup.paramsMulti hcap).shift (starkTensorCoordMulti M sys hs.sup hcap) θ
+            (hs.sup.paramsMulti hcap).queries))
+        fun _ => εpcs)
+    (hε : ∀ i, roundErrJ1 M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax) {A : Type}
+    {adv : OracleComp (STAnsSponge F EF D K fslots slots width) A} {Q Qs : ℕ}
+    (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → SAttemptPruned F EF D) :
+    prob (fun out l => ∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
+        (∀ x y, l.dlookup x = some y → f x = y) ∧
+          verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ M sys f (attempt out.1) = true ∧
+          CoveredPruned B (attempt out.1) ∧
+          ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ M sys θ l f (attempt out.1))
+      (experimentTensorMultiStarkPrunedSponge s₀ M sys hcap B adv attempt) [] ≤
+      (Qs + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
+        3 * ((Q + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) := by
+  have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
+    hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
+  refine (prob_mono_of_outcome ?_).trans
+    (prob_not_goodLogSponge_le_sq (s₀ := s₀)
+      (doomedL := sdoomedTensorMultiJ1LWith (qlog := qlog) M sys hcap (singleVariant sys B) θ B)
+      (r := starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) h0
+      (fun msgs _ hlen hd m =>
+        ((fractionLE_sdoomedTensorMultiJ1LWith (qlog := qlog)) hheightOk htwo hεpcs hθ0 hθ1 hgap hL hfslots hslots
+          hcommit hquery hwidth hpcs hlen m hd).mono_right (hε msgs.length))
+      (queryBound_experimentTensorMultiStarkPrunedSponge s₀ M sys hcap B hadv attempt)
+      (queryBoundOn_experimentTensorMultiStarkPrunedSponge s₀ M sys hcap B IsSqueezeQ hadvS
+        attempt))
+  rintro out l hout ⟨f, hf, hacc, hcov, hviol⟩ hgood
+  obtain ⟨a, l₀, -, hout⟩ := outcome_bind.mp hout
+  obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
+  obtain ⟨rfl, rfl⟩ := hpure
+  exact (verifyTensorMultiArityPrunedSpongeJ1_goodWith (qlog := qlog)) s₀ M sys hcap θ B hplain h2 hfixed hheightOk
+    ((Nat.le_add_right _ _).trans htwo) hshards hN hcast hlb hθρ hgood hf (attempt a) hcomp hacc
+    hcov hviol
+
 /-- **`soundness_verifyTensorMultiArityPrunedSpongeJ1`, charging the squeeze queries.** For an
 adversary with at most `Q` queries, at most `Qs` of them squeeze queries, the probability that
 the variable-arity single-proof verifier accepts a proof within the bounds for which no tuple of
@@ -164,26 +220,8 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_sq [Fintype K] [Fintype D
       (experimentTensorMultiStarkPrunedSponge s₀ M sys hcap B adv attempt) [] ≤
       (Qs + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) : ℝ) ^ 2 /
-          (2 * Fintype.card D) := by
-  have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
-    hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
-  refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogSponge_le_sq (s₀ := s₀)
-      (doomedL := sdoomedTensorMultiJ1L M sys hcap (singleVariant sys B) θ B)
-      (r := starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) h0
-      (fun msgs _ hlen hd m =>
-        (fractionLE_sdoomedTensorMultiJ1L hheightOk htwo hεpcs hθ0 hθ1 hgap hL hfslots hslots
-          hcommit hquery hwidth hpcs hlen m hd).mono_right (hε msgs.length))
-      (queryBound_experimentTensorMultiStarkPrunedSponge s₀ M sys hcap B hadv attempt)
-      (queryBoundOn_experimentTensorMultiStarkPrunedSponge s₀ M sys hcap B IsSqueezeQ hadvS
-        attempt))
-  rintro out l hout ⟨f, hf, hacc, hcov, hviol⟩ hgood
-  obtain ⟨a, l₀, -, hout⟩ := outcome_bind.mp hout
-  obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
-  obtain ⟨rfl, rfl⟩ := hpure
-  exact verifyTensorMultiArityPrunedSpongeJ1_good s₀ M sys hcap θ B hplain h2 hfixed hheightOk
-    ((Nat.le_add_right _ _).trans htwo) hshards hN hcast hlb hθρ hgood hf (attempt a) hcomp hacc
-    hcov hviol
+          (2 * Fintype.card D) :=
+  soundness_verifyTensorMultiArityPrunedSpongeJ1_sqWith (qlog := Stark.quotientLog) (hplain := hplain) (h2 := h2) (hfixed := hfixed) (hheightOk := hheightOk) (htwo := htwo) (hshards := hshards) (hN := hN) (hcast := hcast) (hlb := hlb) (hθ0 := hθ0) (hθ1 := hθ1) (hgap := hgap) (hL := hL) (hεpcs := hεpcs) (hfslots := hfslots) (hslots := hslots) (hcommit := hcommit) (hquery := hquery) (hwidth := hwidth) (hpcs := hpcs) (hε := hε) (h0 := h0) (hadv := hadv) (hadvS := hadvS) (attempt := attempt) (s₀ := s₀) (M := M) (sys := sys) (hcap := hcap) (θ := θ) (B := B)
 
 end FixedSystem
 
@@ -201,6 +239,20 @@ def sdoomedTensorMultiJ1FamS (d : D) (msgs : List (IMsg F EF D K))
   sdoomedTensorMultiJ1L M (sys.withFixedCommit d) hcap (singleVariant (sys.withFixedCommit d) B)
     θ B msgs chals
 
+/-- `sdoomedTensorMultiJ1FamS` with the shape check `shapeOkWith qlog`. -/
+def sdoomedTensorMultiJ1FamSWith (qlog : Stark.Circuit F → ℕ) (d : D) (msgs : List (IMsg F EF D K))
+    (chals : List (UTensorAns K fslots slots width)) : Prop :=
+  sdoomedTensorMultiJ1LWith (qlog := qlog) M (sys.withFixedCommit d) hcap (singleVariant (sys.withFixedCommit d) B)
+    θ B msgs chals
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- `keyedFamily_sdoomedTensorMultiJ1FamS`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem keyedFamily_sdoomedTensorMultiJ1FamSWith {qlog : Stark.Circuit F → ℕ} :
+    KeyedFamily (sdoomedTensorMultiJ1FamSWith (qlog := qlog) (fslots := fslots) (slots := slots) (width := width)
+      M sys hcap θ B) (fixedKeyOfSingle (EF := EF) sys) where
+  nil := fixedKeyOfSingle_nil sys
+  vacuous _ _ _ hk := fun _ hdec _ => absurd (fixedKeyOfSingle_of_dec0 sys B hdec) hk
+
 omit [DecidableEq F] [DecidableEq EF] in
 /-- **The single-proof state functions of a family of fixed-trace commitments are keyed by
 `fixedKeyOfSingle`.** Each member constrains only transcripts whose first message decodes under
@@ -208,8 +260,43 @@ its system. -/
 theorem keyedFamily_sdoomedTensorMultiJ1FamS :
     KeyedFamily (sdoomedTensorMultiJ1FamS (fslots := fslots) (slots := slots) (width := width)
       M sys hcap θ B) (fixedKeyOfSingle (EF := EF) sys) where
-  nil := fixedKeyOfSingle_nil sys
-  vacuous _ _ _ hk := fun _ hdec _ => absurd (fixedKeyOfSingle_of_dec0 sys B hdec) hk
+  nil :=
+  keyedFamily_sdoomedTensorMultiJ1FamSWith (qlog := Stark.quotientLog) (M := M) (sys := sys) (hcap := hcap) (θ := θ) (B := B)
+
+/-- `prob_not_goodLogTensorMultiJ1FamS_le_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem prob_not_goodLogTensorMultiJ1FamS_le_sqWith {qlog : Stark.Circuit F → ℕ} [Fintype K] [Fintype D] [Nonempty D] (s₀ : D)
+    (r : ℕ) (hheightOk : sys.HeightOk)
+    (htwo : sys.maxLogDegree + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F))
+    {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs) (hθ0 : 0 < θ) (hθ1 : θ ≤ 1)
+    (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1)
+    (hfslots : fslotsBound sys M.extData.d ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : ∀ (d : D) (v : ShardView F EF D K) (hs : SupportedJ M (sys.withFixedCommit d) v),
+      RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+        (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri
+            (v.shape M (sys.withFixedCommit d))))
+          (PcsRbr.doomedTensorMultiJoint (hs.sup.paramsMulti hcap).ldt
+            (hs.sup.paramsMulti hcap).shift
+            (starkTensorCoordMulti M (sys.withFixedCommit d) hs.sup hcap) θ
+            (hs.sup.paramsMulti hcap).queries))
+        fun _ => εpcs)
+    (hε : ∀ i, roundErrJ1 M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {Nq Ns : ℕ}
+    (hc : c.QueryBound Nq) (hcs : c.QueryBoundOn IsSqueezeQ Ns) :
+    prob (fun _ l => ¬ GoodLogSponge (doomedAll (sdoomedTensorMultiJ1FamSWith (qlog := qlog) M sys hcap θ B)) s₀ r l)
+      c [] ≤
+      Ns * εmax + 3 * (Nq : ℝ) ^ 2 / (2 * Fintype.card D) :=
+  prob_not_goodLogSponge_le_sq h0
+    (hstep_doomedAll ((keyedFamily_sdoomedTensorMultiJ1FamSWith (qlog := qlog)) M sys hcap θ B) h0
+      fun d msgs _ hlen hd m =>
+        ((fractionLE_sdoomedTensorMultiJ1LWith (qlog := qlog)) (sys := sys.withFixedCommit d) (hcap := hcap) hheightOk
+          htwo hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit hquery hwidth (hpcs d) hlen m
+          hd).mono_right (hε msgs.length))
+    hc hcs
 
 /-- **Bad logs of the single-proof family, charging the squeeze queries.** With the hypotheses of
 `fractionLE_sdoomedTensorMultiJ1L` for every system `sys.withFixedCommit d`, a computation with at
@@ -241,13 +328,7 @@ theorem prob_not_goodLogTensorMultiJ1FamS_le_sq [Fintype K] [Fintype D] [Nonempt
     prob (fun _ l => ¬ GoodLogSponge (doomedAll (sdoomedTensorMultiJ1FamS M sys hcap θ B)) s₀ r l)
       c [] ≤
       Ns * εmax + 3 * (Nq : ℝ) ^ 2 / (2 * Fintype.card D) :=
-  prob_not_goodLogSponge_le_sq h0
-    (hstep_doomedAll (keyedFamily_sdoomedTensorMultiJ1FamS M sys hcap θ B) h0
-      fun d msgs _ hlen hd m =>
-        (fractionLE_sdoomedTensorMultiJ1L (sys := sys.withFixedCommit d) (hcap := hcap) hheightOk
-          htwo hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit hquery hwidth (hpcs d) hlen m
-          hd).mono_right (hε msgs.length))
-    hc hcs
+  prob_not_goodLogTensorMultiJ1FamS_le_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (r := r) (hheightOk := hheightOk) (htwo := htwo) (hεpcs := hεpcs) (hθ0 := hθ0) (hθ1 := hθ1) (hgap := hgap) (hL := hL) (hfslots := hfslots) (hslots := hslots) (hcommit := hcommit) (hquery := hquery) (hwidth := hwidth) (hpcs := hpcs) (hε := hε) (h0 := h0) (hc := hc) (hcs := hcs) (M := M) (sys := sys) (hcap := hcap) (θ := θ) (B := B)
 
 end Family
 
@@ -268,6 +349,13 @@ noncomputable def singleTensorFixedMultiAccepts
   (Merkle.root (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f))) (fixedMatsF M sys T)
       == a.1) &&
     verifyTensorMultiArityPrunedSpongeAccepts s₀ M (sys.withFixedCommit a.1) f a.2
+
+/-- `singleTensorFixedMultiAccepts` with the shape check `shapeOkWith qlog`. -/
+noncomputable def singleTensorFixedMultiAcceptsWith (qlog : Stark.Circuit F → ℕ)
+    (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : D × SAttemptPruned F EF D) : Bool :=
+  (Merkle.root (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f))) (fixedMatsF M sys T)
+      == a.1) &&
+    verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ M (sys.withFixedCommit a.1) f a.2
 
 /-- **The experiment of the variable-arity single-proof verifier for a key generated from `T`**:
 the adversary, whose attempt names a digest `d`, claims and a proof; the computation of the root
@@ -345,19 +433,68 @@ variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (hcap : 0 < sys.f
   (θ : ℝ) (B : Bounds)
 
 omit [DecidableEq F] [DecidableEq EF] [DecidableEq K] in
+/-- `preOk_of_verifyTensorMultiArityPrunedSpongeAccepts`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem preOk_of_verifyTensorMultiArityPrunedSpongeAcceptsWith {qlog : Stark.Circuit F → ℕ}
+    {f : ∀ x, STAnsSponge F EF D K fslots slots width x} {a : SAttemptPruned F EF D}
+    (hacc : verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ M sys f a = true)
+    (hcov : CoveredPruned B a) (hshards : 1 ≤ B.shards) : PreOk sys B a.preamble := by
+  have hshape : Stark.shapeOkWith qlog sys a.proof = true := by
+    simp only [verifyTensorMultiArityPrunedSpongeAcceptsWith, verifyTensorMultiArityPrunedAcceptsWith,
+      Stark.verifyTensorMultiArityWith, Bool.and_eq_true] at hacc
+    exact hacc.1.1
+  have hhdr := (headerOk_of_shapeOkSWith (qlog := qlog)) sys B hshape hcov.claims hcov.claim_len
+  exact ⟨hshards, fun h hh => by rwa [List.mem_singleton.mp (Array.mem_toList_iff.mpr hh)],
+    Nat.zero_le _, fun m hm => absurd hm (Array.not_mem_empty m)⟩
+
+omit [DecidableEq F] [DecidableEq EF] [DecidableEq K] in
 /-- **The preamble of an accepted single proof is within the bounds**: its one header passes the
 header check, by the shape check of the verifier, when one shard is allowed. -/
 theorem preOk_of_verifyTensorMultiArityPrunedSpongeAccepts
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x} {a : SAttemptPruned F EF D}
     (hacc : verifyTensorMultiArityPrunedSpongeAccepts s₀ M sys f a = true)
-    (hcov : CoveredPruned B a) (hshards : 1 ≤ B.shards) : PreOk sys B a.preamble := by
-  have hshape : Stark.shapeOk sys a.proof = true := by
-    simp only [verifyTensorMultiArityPrunedSpongeAccepts, verifyTensorMultiArityPrunedAccepts,
-      Stark.verifyTensorMultiArity, Bool.and_eq_true] at hacc
-    exact hacc.1.1
-  have hhdr := headerOk_of_shapeOkS sys B hshape hcov.claims hcov.claim_len
-  exact ⟨hshards, fun h hh => by rwa [List.mem_singleton.mp (Array.mem_toList_iff.mpr hh)],
-    Nat.zero_le _, fun m hm => absurd hm (Array.not_mem_empty m)⟩
+    (hcov : CoveredPruned B a) (hshards : 1 ≤ B.shards) : PreOk sys B a.preamble :=
+  preOk_of_verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := Stark.quotientLog) (hacc := hacc) (hcov := hcov) (hshards := hshards) (s₀ := s₀) (M := M) (sys := sys) (B := B)
+
+/-- `exists_witness_of_acceptsMultiSingle`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem exists_witness_of_acceptsMultiSingleWith {qlog : Stark.Circuit F → ℕ} (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain)
+    (h2 : (2 : K) ≠ 0) (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := F))
+    (hshards : 1 ≤ B.shards) {N : ℕ} (hN : BoundsLE sys B N)
+    (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
+    (hlb : 1 ≤ sys.fri.logBlowup) (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) {d : D}
+    {l : Log (STAnsSponge F EF D K fslots slots width)}
+    (hgood : GoodLogSponge (sdoomedTensorMultiJ1FamSWith (qlog := qlog) M sys hcap θ B d) s₀
+      (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
+    {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y)
+    (a : SAttemptPruned F EF D) {l₀ : Log (STAnsSponge F EF D K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardCompTensorMultiPrunedSponge s₀ M (sys.withFixedCommit d) hcap B a.proof
+      (firstMessage (sys.withFixedCommit d) a.proof a.claims) []) l₀ b l)
+    (hacc : verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ M (sys.withFixedCommit d) f a = true)
+    (hcov : CoveredPruned B a) :
+    PreOk (sys.withFixedCommit d) B a.preamble ∧
+      Stark.shapeOkWith qlog (sys.withFixedCommit d) a.proof = true ∧
+      ∃ β γ acc0 : K, ∃ accs : Array K,
+        SingleShardSoundJ M (sys.withFixedCommit d) θ (M.baseRows (spongeCommittedRow l))
+          a.preamble ⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩
+          a.proof.stage2Commit a.proof.quotientCommit β γ acc0 accs := by
+  have hj := (verifyTensorMultiArityPrunedSpongeJ1_goodWith (qlog := qlog)) s₀ M (sys.withFixedCommit d) hcap θ B
+    hplain h2 hfixed hheightOk htwo hshards
+    ⟨hN.circuits, hN.logDegree, hN.shards, hN.claims, hN.messages, hN.len⟩ hcast hlb hθρ hgood hf
+    a hout hacc hcov
+  have hshape : Stark.shapeOkWith qlog (sys.withFixedCommit d) a.proof = true := by
+    have h := hacc
+    simp only [verifyTensorMultiArityPrunedSpongeAcceptsWith, verifyTensorMultiArityPrunedAcceptsWith,
+      Stark.verifyTensorMultiArityWith, Bool.and_eq_true] at h
+    exact h.1.1
+  have hhdr := (headerOk_of_shapeOkSWith (qlog := qlog)) (sys.withFixedCommit d) B hshape hcov.claims hcov.claim_len
+  set lu := lookupOfTensorPruned M (sys.withFixedCommit d) (spongeToFS s₀ f) a
+  refine ⟨⟨hshards, fun h hh => by rwa [List.mem_singleton.mp (Array.mem_toList_iff.mpr hh)],
+      Nat.zero_le _, fun m hm => absurd hm (Array.not_mem_empty m)⟩, hshape,
+    M.ext.toModel lu.1, M.ext.toModel lu.2, M.ext.toModel (claimsAccumulator lu.1 lu.2 a.claims).2,
+    a.proof.intermediateAccumulators.map M.ext.toModel, ?_⟩
+  by_contra hn
+  exact hj hn
 
 /-- **The witness of an accepted single proof in a good log, variable arity.** Let the log be
 good for the member of the family at the digest `d`, and let the variable-arity single-proof
@@ -387,24 +524,8 @@ theorem exists_witness_of_acceptsMultiSingle (hplain : ∀ c ∈ sys.circuits, c
       ∃ β γ acc0 : K, ∃ accs : Array K,
         SingleShardSoundJ M (sys.withFixedCommit d) θ (M.baseRows (spongeCommittedRow l))
           a.preamble ⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩
-          a.proof.stage2Commit a.proof.quotientCommit β γ acc0 accs := by
-  have hj := verifyTensorMultiArityPrunedSpongeJ1_good s₀ M (sys.withFixedCommit d) hcap θ B
-    hplain h2 hfixed hheightOk htwo hshards
-    ⟨hN.circuits, hN.logDegree, hN.shards, hN.claims, hN.messages, hN.len⟩ hcast hlb hθρ hgood hf
-    a hout hacc hcov
-  have hshape : Stark.shapeOk (sys.withFixedCommit d) a.proof = true := by
-    have h := hacc
-    simp only [verifyTensorMultiArityPrunedSpongeAccepts, verifyTensorMultiArityPrunedAccepts,
-      Stark.verifyTensorMultiArity, Bool.and_eq_true] at h
-    exact h.1.1
-  have hhdr := headerOk_of_shapeOkS (sys.withFixedCommit d) B hshape hcov.claims hcov.claim_len
-  set lu := lookupOfTensorPruned M (sys.withFixedCommit d) (spongeToFS s₀ f) a
-  refine ⟨⟨hshards, fun h hh => by rwa [List.mem_singleton.mp (Array.mem_toList_iff.mpr hh)],
-      Nat.zero_le _, fun m hm => absurd hm (Array.not_mem_empty m)⟩, hshape,
-    M.ext.toModel lu.1, M.ext.toModel lu.2, M.ext.toModel (claimsAccumulator lu.1 lu.2 a.claims).2,
-    a.proof.intermediateAccumulators.map M.ext.toModel, ?_⟩
-  by_contra hn
-  exact hj hn
+          a.proof.stage2Commit a.proof.quotientCommit β γ acc0 accs :=
+  exists_witness_of_acceptsMultiSingleWith (qlog := Stark.quotientLog) (hplain := hplain) (h2 := h2) (hfixed := hfixed) (hheightOk := hheightOk) (htwo := htwo) (hshards := hshards) (hN := hN) (hcast := hcast) (hlb := hlb) (hθρ := hθρ) (hgood := hgood) (hf := hf) (a := a) (hout := hout) (hacc := hacc) (hcov := hcov) (s₀ := s₀) (M := M) (sys := sys) (hcap := hcap) (θ := θ) (B := B)
 
 end Witness
 

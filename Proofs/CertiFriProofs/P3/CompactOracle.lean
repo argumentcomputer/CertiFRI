@@ -1,5 +1,6 @@
 import CertiFriP3.Compact
 import CertiFriProofs.P3.ByteLinkSoundness
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # The compact verifiers against a byte-level oracle
@@ -147,12 +148,30 @@ def Profile.verifySingleOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
     verifyTensor (prunedMmcs (baseHasherOf .v6Single G)) (prunedMmcs (ext3HasherOf .v6Single G))
       (challengerOf .v6Single G) init sys claims p
 
+/-- `verifySingleOf` with the shape check `shapeOkWith qlog`. -/
+def Profile.verifySingleOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (P : Profile) (G : DomainSep.KeyedInput → Digest)
+    (init : ChallengerState) (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks))
+    (p : ShardProof) : Bool :=
+  if P.multiArity then
+    verifyTensorMultiArityWith qlog (prunedMmcs (baseHasherOf .v6Single G))
+      (prunedMmcs (ext3HasherOf .v6Single G)) (challengerOf .v6Single G) init sys claims p
+  else
+    verifyTensorWith qlog (prunedMmcs (baseHasherOf .v6Single G)) (prunedMmcs (ext3HasherOf .v6Single G))
+      (challengerOf .v6Single G) init sys claims p
+
 /-- `Profile.singleCheck` with keyed BLAKE3 answered by `G`. -/
 def Profile.singleCheckOf (P : Profile) (G : DomainSep.KeyedInput → Digest) (key : Key)
     (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks)) (p : ShardProof) :
     Bool :=
   P.preambleChecks sys (oneShardBatch claims p) &&
     P.verifySingleOf G (v6SingleInit key) sys claims p
+
+/-- `singleCheckOf` with the shape check `shapeOkWith qlog`. -/
+def Profile.singleCheckOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (P : Profile) (G : DomainSep.KeyedInput → Digest) (key : Key)
+    (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks)) (p : ShardProof) :
+    Bool :=
+  P.preambleChecks sys (oneShardBatch claims p) &&
+    P.verifySingleOfWith (qlog := qlog) G (v6SingleInit key) sys claims p
 
 /-- `Profile.verifyCompactSingleBytes` with keyed BLAKE3 answered by `G`. -/
 def Profile.verifyCompactSingleBytesOf (P : Profile) (G : DomainSep.KeyedInput → Digest)
@@ -170,6 +189,24 @@ def Profile.verifyCompactSingleBytesOf (P : Profile) (G : DomainSep.KeyedInput �
           match decodeClaims claimsBytes, decodeCompactV6 key.compactShape compactBytes with
           | some claims, some p =>
             P.singleCheckOf G key sys claims p && P.statementAdmitted sys claims #[]
+          | _, _ => false
+
+/-- `verifyCompactSingleBytesOf` with the shape check `shapeOkWith qlog`. -/
+def Profile.verifyCompactSingleBytesOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (P : Profile) (G : DomainSep.KeyedInput → Digest)
+    (vkBytes claimsBytes compactBytes : ByteArray) : Bool :=
+  if P.zk || P.stage1Pinning then false
+  else
+    match decodeKey vkBytes with
+    | none => false
+    | some key =>
+      match key.toSystem with
+      | none => false
+      | some sys =>
+        if sys.fri ≠ P.fri then false
+        else
+          match decodeClaims claimsBytes, decodeCompactV6 key.compactShape compactBytes with
+          | some claims, some p =>
+            P.singleCheckOfWith (qlog := qlog) G key sys claims p && P.statementAdmitted sys claims #[]
           | _, _ => false
 
 /-- The single-proof Merkle hashers are those of the batch domain: the two domains share their
@@ -200,17 +237,17 @@ theorem Profile.verifyCompactSingleBytesOf_keyedDigest (P : Profile)
   rw [hc]
   rfl
 
-/-- **What acceptance by `verifyCompactSingleBytesOf P G` means**, unfolded. -/
-theorem Profile.verifyCompactSingleBytesOf_eq_true {P : Profile}
+/-- `verifyCompactSingleBytesOf_eq_true`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem Profile.verifyCompactSingleBytesOf_eq_trueWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile}
     {G : DomainSep.KeyedInput → Digest} {vkBytes claimsBytes compactBytes : ByteArray}
-    (h : P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes = true) :
+    (h : P.verifyCompactSingleBytesOfWith (qlog := qlog) G vkBytes claimsBytes compactBytes = true) :
     P.zk = false ∧ P.stage1Pinning = false ∧ ∃ key sys claims p,
       decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
         ∧ decodeClaims claimsBytes = some claims
         ∧ decodeCompactV6 key.compactShape compactBytes = some p
-        ∧ P.singleCheckOf G key sys claims p = true
+        ∧ P.singleCheckOfWith (qlog := qlog) G key sys claims p = true
         ∧ P.statementAdmitted sys claims #[] = true := by
-  unfold Profile.verifyCompactSingleBytesOf at h
+  unfold Profile.verifyCompactSingleBytesOfWith at h
   cases hzk : P.zk <;> cases hp : P.stage1Pinning <;>
     simp only [hzk, hp, Bool.or_false, Bool.or_true, Bool.false_eq_true, ↓reduceIte] at h
   refine ⟨rfl, rfl, ?_⟩
@@ -232,6 +269,39 @@ theorem Profile.verifyCompactSingleBytesOf_eq_true {P : Profile}
       · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
         exact absurd h Bool.false_ne_true
 
+/-- **What acceptance by `verifyCompactSingleBytesOf P G` means**, unfolded. -/
+theorem Profile.verifyCompactSingleBytesOf_eq_true {P : Profile}
+    {G : DomainSep.KeyedInput → Digest} {vkBytes claimsBytes compactBytes : ByteArray}
+    (h : P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes = true) :
+    P.zk = false ∧ P.stage1Pinning = false ∧ ∃ key sys claims p,
+      decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
+        ∧ decodeClaims claimsBytes = some claims
+        ∧ decodeCompactV6 key.compactShape compactBytes = some p
+        ∧ P.singleCheckOf G key sys claims p = true
+        ∧ P.statementAdmitted sys claims #[] = true :=
+  Profile.verifyCompactSingleBytesOf_eq_trueWith (qlog := Stark.quotientLog) (h := h)
+
+/-- `verifyCompactSingleBytesOf_singleCheck`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyCompactSingleBytesOf_singleCheckWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {G : DomainSep.KeyedInput → Digest}
+    {vkBytes claimsBytes compactBytes : ByteArray} {key : Key} {sys : System Goldilocks Digest}
+    (hk : decodeKey vkBytes = some key) (hs : key.toSystem = some sys)
+    (h : P.verifyCompactSingleBytesOfWith (qlog := qlog) G vkBytes claimsBytes compactBytes = true) :
+    sys.fri = P.fri ∧
+      P.singleCheckOfWith (qlog := qlog) G key sys (compactSingleOf key.compactShape claimsBytes compactBytes).claims
+        (compactSingleOf key.compactShape claimsBytes compactBytes).proof = true ∧
+      P.statementAdmitted sys (compactSingleOf key.compactShape claimsBytes compactBytes).claims
+        #[] = true := by
+  obtain ⟨-, -, key', sys', claims, p, hk', hs', hf, hc, hp, hchk, hst⟩ :=
+    (Profile.verifyCompactSingleBytesOf_eq_trueWith (qlog := qlog)) h
+  rw [hk] at hk'
+  cases hk'
+  rw [hs] at hs'
+  cases hs'
+  have ho : compactSingleOf key.compactShape claimsBytes compactBytes = ⟨claims, p⟩ := by
+    simp only [compactSingleOf, hc, hp]
+  rw [ho]
+  exact ⟨hf, hchk, hst⟩
+
 /-- What acceptance by `verifyCompactSingleBytesOf P G` gives for the decoded attempt. -/
 theorem verifyCompactSingleBytesOf_singleCheck {P : Profile} {G : DomainSep.KeyedInput → Digest}
     {vkBytes claimsBytes compactBytes : ByteArray} {key : Key} {sys : System Goldilocks Digest}
@@ -241,17 +311,8 @@ theorem verifyCompactSingleBytesOf_singleCheck {P : Profile} {G : DomainSep.Keye
       P.singleCheckOf G key sys (compactSingleOf key.compactShape claimsBytes compactBytes).claims
         (compactSingleOf key.compactShape claimsBytes compactBytes).proof = true ∧
       P.statementAdmitted sys (compactSingleOf key.compactShape claimsBytes compactBytes).claims
-        #[] = true := by
-  obtain ⟨-, -, key', sys', claims, p, hk', hs', hf, hc, hp, hchk, hst⟩ :=
-    Profile.verifyCompactSingleBytesOf_eq_true h
-  rw [hk] at hk'
-  cases hk'
-  rw [hs] at hs'
-  cases hs'
-  have ho : compactSingleOf key.compactShape claimsBytes compactBytes = ⟨claims, p⟩ := by
-    simp only [compactSingleOf, hc, hp]
-  rw [ho]
-  exact ⟨hf, hchk, hst⟩
+        #[] = true :=
+  verifyCompactSingleBytesOf_singleCheckWith (qlog := Stark.quotientLog) (hk := hk) (hs := hs) (h := h)
 
 /-- The single check's preamble is the preamble of the decoded attempt. -/
 theorem oneShardBatch_preamble (claims : Array (Array Goldilocks)) (p : ShardProof) :

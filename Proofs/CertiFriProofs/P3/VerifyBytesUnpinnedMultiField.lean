@@ -1,6 +1,7 @@
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiKeyed
 import CertiFriProofs.P3.VerifyBytesUnpinnedNoFixed
 import CertiFriProofs.P3.GoldilocksExt3OneShardFieldMulti
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # One-shard byte-level soundness of the variable-arity verifier, with balance in the field
@@ -38,6 +39,37 @@ open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkSoundness CertiFri.P3.W
 
 /-! ## Heights of an accepted batch -/
 
+/-- `heights_of_verifyBatchTensorMultiArity`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyBatchTensorMultiArityWith {qlog : Stark.Circuit Goldilocks → ℕ} {σ : Type} {inputMmcs : Mmcs Goldilocks Digest}
+    {friMmcs : Mmcs GoldilocksExt3 Digest}
+    {chal : Challenger σ Goldilocks GoldilocksExt3 Digest} {init : σ}
+    {sys : System Goldilocks Digest}
+    {b : BatchProof Goldilocks GoldilocksExt3 Digest inputMmcs.MultiProof friMmcs.MultiProof}
+    (hacc : verifyBatchTensorMultiArityWith qlog inputMmcs friMmcs chal init sys b = true) :
+    ∀ q ∈ shardPairs b.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  intro q hq
+  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
+  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
+  simp only [verifyBatchTensorMultiArityWith, Bool.and_eq_true, List.all_eq_true, bne_iff_ne,
+    ne_eq] at hacc
+  obtain ⟨⟨-, hszb⟩, ⟨-, hall⟩, -⟩ := hacc
+  have hsz : b.preamble.headers.size = b.proofs.size := beq_iff_eq.mp hszb
+  have hi : i < b.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
+  have h := hall ((q.2.1, b.proofs[i]), i) (by
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
+  simp only [shardOkTensorMultiArityWith, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
+  rw [hactive] at hp
+  rw [hlogs]
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+    decide_eq_true_eq, Bool.or_eq_true] at hshape
+  exact (hshape.2 _ hp).1.1.1.1.2
+
 /-- **Every active circuit of every header of a batch accepted by the variable-arity verifier has
 the height of its fixed trace**, if it has one (`shapeOk`). -/
 theorem heights_of_verifyBatchTensorMultiArity {σ : Type} {inputMmcs : Mmcs Goldilocks Digest}
@@ -49,26 +81,20 @@ theorem heights_of_verifyBatchTensorMultiArity {σ : Type} {inputMmcs : Mmcs Gol
     ∀ q ∈ shardPairs b.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyBatchTensorMultiArityWith (qlog := Stark.quotientLog) (hacc := hacc)
+
+/-- `heights_of_batchCheckOfM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_batchCheckOfMWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    (hma : P.multiArity = true) {G : DomainSep.KeyedInput → Digest} {b : Batch}
+    (hchk : P.batchCheckOfWith (qlog := qlog) key sys G b = true) :
+    ∀ q ∈ shardPairs b.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
           (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  intro q hq
-  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
-  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
-  simp only [verifyBatchTensorMultiArity, Bool.and_eq_true, List.all_eq_true, bne_iff_ne,
-    ne_eq] at hacc
-  obtain ⟨⟨-, hszb⟩, ⟨-, hall⟩, -⟩ := hacc
-  have hsz : b.preamble.headers.size = b.proofs.size := beq_iff_eq.mp hszb
-  have hi : i < b.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
-  have h := hall ((q.2.1, b.proofs[i]), i) (by
-    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
-      Array.getElem?_toList]
-    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
-  simp only [shardOkTensorMultiArity, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
-  rw [hactive] at hp
-  rw [hlogs]
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq, Bool.or_eq_true] at hshape
-  exact (hshape.2 _ hp).1.1.1.1.2
+  simp only [Profile.batchCheckOfWith, hma, ↓reduceIte, Bool.and_eq_true,
+    verifyBatchMultiArityOfWith] at hchk
+  exact (heights_of_verifyBatchTensorMultiArityWith (qlog := qlog)) hchk.2
 
 /-- **The batch check of a variable-arity profile accepts only batches with the heights of the
 fixed traces.** -/
@@ -78,10 +104,31 @@ theorem heights_of_batchCheckOfM {P : Profile} {key : Key} {sys : System Goldilo
     ∀ q ∈ shardPairs b.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_batchCheckOfMWith (qlog := Stark.quotientLog) (hma := hma) (hchk := hchk)
+
+/-- `heights_of_verifyBytesOfM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyBytesOfMWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest}
+    (hma : P.multiArity = true)
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    ∀ q ∈ shardPairs (batchOf proofBytes).preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
           (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  simp only [Profile.batchCheckOf, hma, ↓reduceIte, Bool.and_eq_true,
-    verifyBatchMultiArityOf] at hchk
-  exact heights_of_verifyBatchTensorMultiArity hchk.2
+  obtain ⟨-, key, sys', expected, msgs, b, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
+    (Profile.verifyBytesOf_batchCheckWith (qlog := qlog)) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
+  rw [hbo]
+  exact (heights_of_batchCheckOfMWith (qlog := qlog)) (sys := sys.withFixedCommit d) hma hchk
 
 /-- **An accepted batch for a generated key has the heights of the fixed traces**, variable
 arity. -/
@@ -96,16 +143,8 @@ theorem heights_of_verifyBytesOfM {P : Profile} {k₀ : Key} {sys : System Goldi
     ∀ q ∈ shardPairs (batchOf proofBytes).preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  obtain ⟨-, key, sys', expected, msgs, b, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
-    Profile.verifyBytesOf_batchCheck hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
-  rw [hbo]
-  exact heights_of_batchCheckOfM (sys := sys.withFixedCommit d) hma hchk
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyBytesOfMWith (qlog := Stark.quotientLog) (hma := hma) (hdec := hdec) (hsys := hsys) (hacc := hacc)
 
 /-! ## Generated keys -/
 
@@ -293,18 +332,17 @@ theorem prob_byteExperiment_batchJ1_le_sqM {P : Profile} {key : Key}
   simp only [hma, ↓reduceIte] at hacc
   exact ⟨f, hfl, hacc, hcov, hbad l f⟩
 
-/-- **A batch accepted by the batch check of a one-shard variable-arity profile** has one header
-and one proof, and its preamble is within the size bounds. -/
-theorem single_of_batchCheckOfM {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+/-- `single_of_batchCheckOfM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem single_of_batchCheckOfMWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
     {G : DomainSep.KeyedInput → Digest} {b : Batch} (hshards1 : P.bounds.shards = 1)
-    (hma : P.multiArity = true) (hchk : P.batchCheckOf key sys G b = true) :
+    (hma : P.multiArity = true) (hchk : P.batchCheckOfWith (qlog := qlog) key sys G b = true) :
     ∃ hdr proof, b.preamble.headers = #[hdr] ∧ b.proofs[0]? = some proof ∧
       PreOk sys P.bounds.toBounds b.preamble := by
-  have hcov := Profile.batchCovered_of_batchCheckOf hchk
-  simp only [Profile.batchCheckOf, hma, ↓reduceIte, Bool.and_eq_true,
-    verifyBatchMultiArityOf] at hchk
+  have hcov := (Profile.batchCovered_of_batchCheckOfWith (qlog := qlog)) hchk
+  simp only [Profile.batchCheckOfWith, hma, ↓reduceIte, Bool.and_eq_true,
+    verifyBatchMultiArityOfWith] at hchk
   have hv := hchk.2
-  simp only [verifyBatchTensorMultiArity, Bool.and_eq_true, List.all_eq_true, bne_iff_ne,
+  simp only [verifyBatchTensorMultiArityWith, Bool.and_eq_true, List.all_eq_true, bne_iff_ne,
     ne_eq] at hv
   obtain ⟨⟨hne, hszb⟩, ⟨-, hall⟩, -⟩ := hv
   have hsz : b.preamble.headers.size = b.proofs.size := beq_iff_eq.mp hszb
@@ -323,9 +361,18 @@ theorem single_of_batchCheckOfM {P : Profile} {key : Key} {sys : System Goldiloc
     rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
       Array.getElem?_toList]
     exact ⟨hi, Array.getElem?_eq_getElem hlt⟩)
-  simp only [shardOkTensorMultiArity, Bool.and_eq_true, beq_iff_eq] at hs
-  exact headerOk_of_shardOkS sys _ hs.1.1.1.1 hs.1.1.1.2 hs.1.2 (hcov.claims hdr hh).1
+  simp only [shardOkTensorMultiArityWith, Bool.and_eq_true, beq_iff_eq] at hs
+  exact (headerOk_of_shardOkSWith (qlog := qlog)) sys _ hs.1.1.1.1 hs.1.1.1.2 hs.1.2 (hcov.claims hdr hh).1
     (hcov.claims hdr hh).2
+
+/-- **A batch accepted by the batch check of a one-shard variable-arity profile** has one header
+and one proof, and its preamble is within the size bounds. -/
+theorem single_of_batchCheckOfM {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    {G : DomainSep.KeyedInput → Digest} {b : Batch} (hshards1 : P.bounds.shards = 1)
+    (hma : P.multiArity = true) (hchk : P.batchCheckOf key sys G b = true) :
+    ∃ hdr proof, b.preamble.headers = #[hdr] ∧ b.proofs[0]? = some proof ∧
+      PreOk sys P.bounds.toBounds b.preamble :=
+  single_of_batchCheckOfMWith (qlog := Stark.quotientLog) (hshards1 := hshards1) (hma := hma) (hchk := hchk)
 
 /-- **One-shard byte-level soundness of the variable-arity verifier for a key fixed in advance,
 constraints and balance in the field, from the ideal-model bound** for the fixed system: the

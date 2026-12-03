@@ -1,6 +1,7 @@
 import CertiFriProofs.P3.UnpinnedWalkSingle
 import CertiFriProofs.P3.ByteFaithfulSingle
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # Random-oracle soundness of the compact single-proof verifier, keys given to the adversary
@@ -46,6 +47,41 @@ open TranscriptSim ByteFaithful ChainCoupling UnpinnedWalkSingle VerifyBytesPinn
 
 /-! ## The transcript simulator -/
 
+/-- `singleTranscriptSimulationSq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem singleTranscriptSimulationSqWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    (hma : P.multiArity = true) (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    {fslots slots : ℕ} [NeZero fslots] [NeZero slots] (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop)
+      (z₀ : Digest),
+      ComputesByteVerifier (fun G a => P.singleCheckOfWith (qlog := qlog) G key sys a.claims a.proof)
+        (ByteQueries.byteBatchQueries sys.fri.numQueries 1) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f a) Accepts 12,
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
+  obtain ⟨h₁, h₂, h₃⟩ := singleGrammar_props P key sys
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_faithfulSingleWith (qlog := qlog)) hma key sys
+  refine ⟨verifyM, StrictAcceptsSingleWith (qlog := qlog) P key sys,
+    prefixDigest (singleGrammar P key sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Single (singleGrammar P key sys) s₀
+      (prefixDigest (singleGrammar P key sys).initBytes) _ _ ?_,
+    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x⟩
+  intro l st l' L a hr hco hb hb' hacc f hf
+  have hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f :=
+    SimCoupling.couplingFacts_of_reach .v6Single (singleGrammar P key sys) s₀ h₁ h₂ h₃ hr hco
+      hb hb' hf
+  have hs := hacc (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
+  obtain ⟨e₁, e₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
+  rw [e₁, e₂, Bool.and_eq_true] at hs
+  unfold verifyTensorMultiArityPrunedSpongeAcceptsWith verifyTensorMultiArityPrunedAcceptsWith
+  exact (single_walkWith (qlog := qlog)) hNp hfslots hslots s₀ hc
+    (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
+    (prunedMmcs (friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
+    a.claims a.proof
+    (preambleCoveredOk_of_preambleChecks hs.1) hs.2
+
 /-- **The transcript simulator of the single check of a variable-arity profile**: a computation of
 `Profile.singleCheckOf` with at most `byteBatchQueries q 1` queries, and a simulator for the ideal
 single-proof verifier with at most `12` coordinate queries, at most `5` of them coordinates of
@@ -62,29 +98,54 @@ theorem singleTranscriptSimulationSq {P : Profile} {key : Key} {sys : System Gol
       (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
       ∃ S : IdealSimulator fslots slots 64 s₀ z₀
         (fun f a => verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a) Accepts 12,
-        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
-  obtain ⟨h₁, h₂, h₃⟩ := singleGrammar_props P key sys
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_faithfulSingle hma key sys
-  refine ⟨verifyM, StrictAcceptsSingle P key sys,
-    prefixDigest (singleGrammar P key sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Single (singleGrammar P key sys) s₀
-      (prefixDigest (singleGrammar P key sys).initBytes) _ _ ?_,
-    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x⟩
-  intro l st l' L a hr hco hb hb' hacc f hf
-  have hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f :=
-    SimCoupling.couplingFacts_of_reach .v6Single (singleGrammar P key sys) s₀ h₁ h₂ h₃ hr hco
-      hb hb' hf
-  have hs := hacc (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
-  obtain ⟨e₁, e₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
-  rw [e₁, e₂, Bool.and_eq_true] at hs
-  unfold verifyTensorMultiArityPrunedSpongeAccepts verifyTensorMultiArityPrunedAccepts
-  exact single_walk hNp hfslots hslots s₀ hc
-    (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
-    (prunedMmcs (friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
-    a.claims a.proof
-    (preambleCoveredOk_of_preambleChecks hs.1) hs.2
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 :=
+  singleTranscriptSimulationSqWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀)
 
 /-! ## The byte-level experiment -/
+
+/-- `prob_byteExperimentSingle_le`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem prob_byteExperimentSingle_leWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key}
+    {sys : System Goldilocks Digest} {s₀ z₀ : Digest} {fslots slots N c csq : ℕ}
+    (hcap : 0 < sys.fri.maxLogArity)
+    {verifyM : SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool}
+    {Accepts : Log ByteAns → SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop}
+    (hv : ComputesByteVerifier (fun G a => P.singleCheckOfWith (qlog := qlog) G key sys a.claims a.proof) N
+      verifyM)
+    (hfaith : ∀ a l, Outcome (verifyM a) l true l → Accepts l a)
+    (S : IdealSimulator fslots slots 64 s₀ z₀
+      (fun f a => verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f a) Accepts c)
+    (hsq : ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) csq)
+    (E : SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop) (ε : ℕ → ℕ → ℝ)
+    (hideal : ∀ {A : Type} {adv : OracleComp (IdealAns fslots slots 64) A} {Q Qs : ℕ},
+      adv.QueryBound Q → adv.QueryBoundOn IsSqueezeQ Qs →
+      ∀ attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 Digest,
+        prob (fun out l => ∃ f : ∀ x, IdealAns fslots slots 64 x,
+            (∀ x y, l.dlookup x = some y → f x = y) ∧
+              verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f (attempt out.1) =
+                true ∧
+              CoveredPruned P.bounds.toBounds (attempt out.1) ∧ E (attempt out.1))
+          (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap P.bounds.toBounds adv
+            attempt) [] ≤ ε Q Qs)
+    {A : Type} (adv : OracleComp ByteAns A) {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    prob (fun out _ => out.2 = true ∧ E (attempt out.1))
+      (byteExperiment verifyM adv attempt) [] ≤
+      ε (c * (Q + N)) (csq * (Q + N)) + hybridLoss c N Q := by
+  have hlink := prob_byteExperiment_le_hybridLoss S hv hfaith adv hadv attempt E
+      (fun a => CoveredPruned P.bounds.toBounds a ∧ E a)
+      (fun _ _ hacc hbad => ⟨(singleCovered_of_singleCheckOfWith (qlog := qlog)) hacc, hbad⟩)
+      (fun a => experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap P.bounds.toBounds
+        (.pure a) attempt)
+      (fun a l out l'' h => by
+        obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
+        obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
+        exact outcome_bind_pure_fst h₂)
+  have hid := hideal (S.queryBound_adversary hv.queryBound hadv attempt)
+    (S.queryBoundOn_adversary hsq hv.queryBound hadv attempt) attempt
+  refine hlink.trans (add_le_add (le_trans (prob_mono ?_ _ _) hid) le_rfl)
+  intro out l hE
+  obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
+  exact ⟨f, hfl, hacc, hcov, hbad⟩
 
 /-- **The byte-level experiment against the single check, from an ideal bound.** For an event `E`
 on decoded single proofs with an ideal bound `ε Q Qs` for the ideal single-proof verifier (`Q`
@@ -117,24 +178,34 @@ theorem prob_byteExperimentSingle_le {P : Profile} {key : Key}
     (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 Digest) :
     prob (fun out _ => out.2 = true ∧ E (attempt out.1))
       (byteExperiment verifyM adv attempt) [] ≤
-      ε (c * (Q + N)) (csq * (Q + N)) + hybridLoss c N Q := by
-  have hlink := prob_byteExperiment_le_hybridLoss S hv hfaith adv hadv attempt E
-      (fun a => CoveredPruned P.bounds.toBounds a ∧ E a)
-      (fun _ _ hacc hbad => ⟨singleCovered_of_singleCheckOf hacc, hbad⟩)
-      (fun a => experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap P.bounds.toBounds
-        (.pure a) attempt)
-      (fun a l out l'' h => by
-        obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
-        obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
-        exact outcome_bind_pure_fst h₂)
-  have hid := hideal (S.queryBound_adversary hv.queryBound hadv attempt)
-    (S.queryBoundOn_adversary hsq hv.queryBound hadv attempt) attempt
-  refine hlink.trans (add_le_add (le_trans (prob_mono ?_ _ _) hid) le_rfl)
-  intro out l hE
-  obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
-  exact ⟨f, hfl, hacc, hcov, hbad⟩
+      ε (c * (Q + N)) (csq * (Q + N)) + hybridLoss c N Q :=
+  prob_byteExperimentSingle_leWith (qlog := Stark.quotientLog) (hcap := hcap) (hv := hv) (hfaith := hfaith) (S := S) (hsq := hsq) (E := E) (ε := ε) (hideal := hideal) (adv := adv) (hadv := hadv) (attempt := attempt)
 
 /-! ## Heights of an accepted single proof -/
+
+/-- `heights_of_singleCheckOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_singleCheckOfWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} (hma : P.multiArity = true)
+    {G : DomainSep.KeyedInput → Digest} {key : Key} {sys : System Goldilocks Digest}
+    {a : SAttemptPruned Goldilocks GoldilocksExt3 Digest}
+    (h : P.singleCheckOfWith (qlog := qlog) G key sys a.claims a.proof = true) :
+    ∀ q ∈ shardPairs a.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  intro q hq
+  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
+  have hx : q.2.1 = ⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩ := by
+    simpa [SAttemptPruned.preamble] using hhdr
+  simp only [Profile.singleCheckOfWith, Profile.verifySingleOfWith, hma, ↓reduceIte,
+    Bool.and_eq_true] at h
+  have hshape : shapeOkWith qlog sys a.proof = true := by
+    have h2 := h.2
+    simp only [Stark.verifyTensorMultiArityWith, Bool.and_eq_true] at h2
+    exact h2.1.1
+  rw [hx] at hp ⊢
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+    decide_eq_true_eq, Bool.or_eq_true] at hshape
+  exact (hshape.2 _ hp).1.1.1.1.2
 
 /-- **Every active circuit of a single proof accepted by the single check of a variable-arity
 profile has the height of its fixed trace**, if it has one (`shapeOk`). -/
@@ -145,21 +216,8 @@ theorem heights_of_singleCheckOf {P : Profile} (hma : P.multiArity = true)
     ∀ q ∈ shardPairs a.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  intro q hq
-  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
-  have hx : q.2.1 = ⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩ := by
-    simpa [SAttemptPruned.preamble] using hhdr
-  simp only [Profile.singleCheckOf, Profile.verifySingleOf, hma, ↓reduceIte,
-    Bool.and_eq_true] at h
-  have hshape : shapeOk sys a.proof = true := by
-    have h2 := h.2
-    simp only [Stark.verifyTensorMultiArity, Bool.and_eq_true] at h2
-    exact h2.1.1
-  rw [hx] at hp ⊢
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq, Bool.or_eq_true] at hshape
-  exact (hshape.2 _ hp).1.1.1.1.2
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_singleCheckOfWith (qlog := Stark.quotientLog) (hma := hma) (h := h)
 
 /-! ## Keys without fixed traces -/
 

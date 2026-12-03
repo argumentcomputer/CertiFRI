@@ -73,6 +73,12 @@ noncomputable def fixedSingleCheckOf (G : DomainSep.KeyedInput → Digest)
   (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) == a.1) &&
     P.singleCheckOf G (keyWith k₀ a.1) (sys.withFixedCommit a.1) a.2.claims a.2.proof
 
+/-- `fixedSingleCheckOf` with the shape check `shapeOkWith qlog`. -/
+noncomputable def fixedSingleCheckOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (G : DomainSep.KeyedInput → Digest)
+    (a : Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest) : Bool :=
+  (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) == a.1) &&
+    P.singleCheckOfWith (qlog := qlog) G (keyWith k₀ a.1) (sys.withFixedCommit a.1) a.2.claims a.2.proof
+
 /-- What an accepting run of the check from the log `l`, with no new query, gives: the root of the
 fixed traces under every oracle agreeing with `l` is `d`, and the single check accepts with the
 log-strict challenger. -/
@@ -82,22 +88,27 @@ def FixedAcceptsSingle (l : Log ByteAns)
       Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1) ∧
     StrictAcceptsSingle P (keyWith k₀ a.1) (sys.withFixedCommit a.1) l a.2
 
-/-- **A computation of the byte-level check of a generated key on a single proof**, with at most
-`fixedRootQueries + byteBatchQueries q 1` queries, whose accepting runs from a log without new
-queries satisfy `FixedAcceptsSingle`. -/
-theorem exists_fixedFaithfulSingle (hma : P.multiArity = true) :
+/-- `FixedAcceptsSingle` with the shape check `shapeOkWith qlog`. -/
+def FixedAcceptsSingleWith (qlog : Stark.Circuit Goldilocks → ℕ) (l : Log ByteAns)
+    (a : Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest) : Prop :=
+  (∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
+      Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1) ∧
+    StrictAcceptsSingleWith (qlog := qlog) P (keyWith k₀ a.1) (sys.withFixedCommit a.1) l a.2
+
+/-- `exists_fixedFaithfulSingle`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem exists_fixedFaithfulSingleWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.multiArity = true) :
     ∃ verifyM : Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool,
-      ComputesByteVerifier (fixedSingleCheckOf P k₀ sys T)
+      ComputesByteVerifier (fixedSingleCheckOfWith (qlog := qlog) P k₀ sys T)
         (fixedRootQueries starkModel sys T +
           ByteQueries.byteBatchQueries sys.fri.numQueries 1) verifyM ∧
-      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsSingle P k₀ sys T l a := by
+      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsSingleWith (qlog := qlog) P k₀ sys T l a := by
   choose vM hv hf using fun d =>
-    exists_faithfulSingle hma (keyWith k₀ d) (sys.withFixedCommit d)
+    (exists_faithfulSingleWith (qlog := qlog)) hma (keyWith k₀ d) (sys.withFixedCommit d)
   refine ⟨fun a => (merkleRootComp (byteIface .v6Batch) (fixedMatsF starkModel sys T)).bind
     fun r => if r = a.1 then vM a.1 a.2 else .pure false, ⟨fun a G => ?_, fun a => ?_⟩,
     fun a l h => ?_⟩
   · rw [run_bind, run_merkleRootComp, funHasher_byteIface]
-    unfold fixedSingleCheckOf
+    unfold fixedSingleCheckOfWith
     by_cases hr : Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hr), (hv a.1).run_eq, hr, beq_self_eq_true,
         Bool.true_and]
@@ -117,6 +128,17 @@ theorem exists_fixedFaithfulSingle (hma : P.multiArity = true) :
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hr)] at h₂
       exact absurd (outcome_pure.mp h₂).1 (by decide)
 
+/-- **A computation of the byte-level check of a generated key on a single proof**, with at most
+`fixedRootQueries + byteBatchQueries q 1` queries, whose accepting runs from a log without new
+queries satisfy `FixedAcceptsSingle`. -/
+theorem exists_fixedFaithfulSingle (hma : P.multiArity = true) :
+    ∃ verifyM : Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool,
+      ComputesByteVerifier (fixedSingleCheckOf P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries 1) verifyM ∧
+      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsSingle P k₀ sys T l a :=
+  exists_fixedFaithfulSingleWith (qlog := Stark.quotientLog) (hma := hma) (P := P) (k₀ := k₀) (sys := sys) (T := T)
+
 end Check
 
 /-! ## The transcript simulator -/
@@ -125,6 +147,38 @@ section Simulation
 
 variable (P : Profile) (k₀ : Key) (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks)
   {fslots slots : ℕ} [NeZero fslots] [NeZero slots]
+
+/-- `fixedSingleSoundM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedSingleSoundMWith {qlog : Stark.Circuit Goldilocks → ℕ} (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∀ l st l' L a, Reach DigestWords.digestWords .v6Single (singleGrammarFam P k₀ sys) s₀ l st l' →
+      CoordsOf (idealCoords fslots slots 64) L l' →
+      ¬ HybridBad (prefixDigest (singleGrammarFam P k₀ sys).initBytes) l →
+      ¬ SpongeBad s₀ L →
+      FixedAcceptsSingleWith (qlog := qlog) P k₀ sys T l a →
+      ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
+        (∀ x y, L.dlookup x = some y → f x = y) →
+        singleTensorFixedMultiAcceptsWith (qlog := qlog) s₀ starkModel sys T f a = true := by
+  intro l st l' L a hr hco hb hb' hacc f hf
+  obtain ⟨hroot, hs⟩ := hacc
+  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
+  have hR := hroot (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
+  rw [← baseHasherOf_v6Single, h₁] at hR
+  have hs' := hs (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
+  rw [h₁, h₂, Bool.and_eq_true] at hs'
+  obtain ⟨p₁, p₂, p₃⟩ := singleGrammarFam_props P k₀ sys
+  have hc : CouplingFacts .v6Single l (singleGrammarFam P k₀ sys) s₀ f :=
+    SimCoupling.couplingFacts_of_reach .v6Single (singleGrammarFam P k₀ sys) s₀ p₁ p₂ p₃ hr hco
+      hb hb' hf
+  unfold singleTensorFixedMultiAcceptsWith
+  rw [hR, beq_self_eq_true, Bool.true_and]
+  unfold verifyTensorMultiArityPrunedSpongeAcceptsWith verifyTensorMultiArityPrunedAcceptsWith
+  exact (singleGrammarFam_walkWith (qlog := qlog)) (key := k₀) (key' := keyWith k₀ a.1)
+    (by rw [v6SingleInit_keyWith]) hNp hfslots hslots s₀
+    a.1 hc
+    (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
+    (prunedMmcs (friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
+    a.2.claims a.2.proof (preambleCoveredOk_of_preambleChecks hs'.1) hs'.2
 
 /-- **The transcript simulator of the family grammar is sound for a generated key on a single
 proof.** -/
@@ -137,27 +191,29 @@ theorem fixedSingleSoundM (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.
       FixedAcceptsSingle P k₀ sys T l a →
       ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
         (∀ x y, L.dlookup x = some y → f x = y) →
-        singleTensorFixedMultiAccepts s₀ starkModel sys T f a = true := by
-  intro l st l' L a hr hco hb hb' hacc f hf
-  obtain ⟨hroot, hs⟩ := hacc
-  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
-  have hR := hroot (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
-  rw [← baseHasherOf_v6Single, h₁] at hR
-  have hs' := hs (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
-  rw [h₁, h₂, Bool.and_eq_true] at hs'
-  obtain ⟨p₁, p₂, p₃⟩ := singleGrammarFam_props P k₀ sys
-  have hc : CouplingFacts .v6Single l (singleGrammarFam P k₀ sys) s₀ f :=
-    SimCoupling.couplingFacts_of_reach .v6Single (singleGrammarFam P k₀ sys) s₀ p₁ p₂ p₃ hr hco
-      hb hb' hf
-  unfold singleTensorFixedMultiAccepts
-  rw [hR, beq_self_eq_true, Bool.true_and]
-  unfold verifyTensorMultiArityPrunedSpongeAccepts verifyTensorMultiArityPrunedAccepts
-  exact singleGrammarFam_walk (key := k₀) (key' := keyWith k₀ a.1)
-    (by rw [v6SingleInit_keyWith]) hNp hfslots hslots s₀
-    a.1 hc
-    (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
-    (prunedMmcs (friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
-    a.2.claims a.2.proof (preambleCoveredOk_of_preambleChecks hs'.1) hs'.2
+        singleTensorFixedMultiAccepts s₀ starkModel sys T f a = true :=
+  fixedSingleSoundMWith (qlog := Stark.quotientLog) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (P := P) (k₀ := k₀) (sys := sys) (T := T)
+
+/-- `fixedSingleTranscriptSimulationSqM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedSingleTranscriptSimulationSqMWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.multiArity = true)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop)
+      (z₀ : Digest),
+      ComputesByteVerifier (fixedSingleCheckOfWith (qlog := qlog) P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries 1) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => singleTensorFixedMultiAcceptsWith (qlog := qlog) s₀ starkModel sys T f a) Accepts 12,
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_fixedFaithfulSingleWith (qlog := qlog)) P k₀ sys T hma
+  exact ⟨verifyM, FixedAcceptsSingleWith (qlog := qlog) P k₀ sys T,
+    prefixDigest (singleGrammarFam P k₀ sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Single (singleGrammarFam P k₀ sys) s₀ _ _ _
+      ((fixedSingleSoundMWith (qlog := qlog)) P k₀ sys T hNp hfslots hslots s₀),
+    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x⟩
 
 /-- **The transcript simulator of the byte-level check of a generated key on a single proof**: a
 computation of `fixedSingleCheckOf` with at most `fixedRootQueries + byteBatchQueries q 1`
@@ -175,17 +231,35 @@ theorem fixedSingleTranscriptSimulationSqM (hma : P.multiArity = true)
       (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
       ∃ S : IdealSimulator fslots slots 64 s₀ z₀
         (fun f a => singleTensorFixedMultiAccepts s₀ starkModel sys T f a) Accepts 12,
-        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulSingle P k₀ sys T hma
-  exact ⟨verifyM, FixedAcceptsSingle P k₀ sys T,
-    prefixDigest (singleGrammarFam P k₀ sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Single (singleGrammarFam P k₀ sys) s₀ _ _ _
-      (fixedSingleSoundM P k₀ sys T hNp hfslots hslots s₀),
-    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x⟩
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 :=
+  fixedSingleTranscriptSimulationSqMWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (P := P) (k₀ := k₀) (sys := sys) (T := T)
 
 end Simulation
 
 /-! ## The executable verifier on a generated key -/
+
+/-- `fixedSingleCheckOf_of_verifyCompactSingleBytesOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedSingleCheckOf_of_verifyCompactSingleBytesOfWith {qlog : Stark.Circuit Goldilocks → ℕ} (P : Profile) (k₀ : Key)
+    (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks)
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    (hroot : Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = d)
+    {claimsBytes compactBytes : ByteArray}
+    (hacc : P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ d)) claimsBytes
+      compactBytes = true) :
+    fixedSingleCheckOfWith (qlog := qlog) P k₀ sys T G
+        (d, compactSingleOf (keyWith k₀ default).compactShape claimsBytes compactBytes) = true ∧
+      sys.fri = P.fri ∧
+      P.statementAdmitted (sys.withFixedCommit d)
+        (compactSingleOf (keyWith k₀ default).compactShape claimsBytes compactBytes).claims
+        #[] = true := by
+  obtain ⟨hf, hchk, hst⟩ := (verifyCompactSingleBytesOf_singleCheckWith (qlog := qlog)) (hdec d) (hsys d) hacc
+  rw [compactShape_keyWith] at hchk hst
+  refine ⟨?_, hf, hst⟩
+  unfold fixedSingleCheckOfWith
+  rw [hroot, beq_self_eq_true, Bool.true_and]
+  exact hchk
 
 /-- **Acceptance by the compact single-proof verifier on the bytes of a generated key** is
 acceptance by `fixedSingleCheckOf` against an oracle that hashes the fixed traces to its root, with
@@ -205,13 +279,8 @@ theorem fixedSingleCheckOf_of_verifyCompactSingleBytesOf (P : Profile) (k₀ : K
       sys.fri = P.fri ∧
       P.statementAdmitted (sys.withFixedCommit d)
         (compactSingleOf (keyWith k₀ default).compactShape claimsBytes compactBytes).claims
-        #[] = true := by
-  obtain ⟨hf, hchk, hst⟩ := verifyCompactSingleBytesOf_singleCheck (hdec d) (hsys d) hacc
-  rw [compactShape_keyWith] at hchk hst
-  refine ⟨?_, hf, hst⟩
-  unfold fixedSingleCheckOf
-  rw [hroot, beq_self_eq_true, Bool.true_and]
-  exact hchk
+        #[] = true :=
+  fixedSingleCheckOf_of_verifyCompactSingleBytesOfWith (qlog := Stark.quotientLog) (P := P) (k₀ := k₀) (sys := sys) (T := T) (hdec := hdec) (hsys := hsys) (hroot := hroot) (hacc := hacc)
 
 /-! ## The byte-level theorems -/
 
@@ -493,6 +562,23 @@ theorem verifyCompactSingleBytes_keyed_field_of_ideal {P : Profile} {k₀ : Key}
     rw [mul_div_assoc', div_le_div_iff_of_pos_right (by positivity)]
     linarith
 
+/-- `heights_of_verifyCompactSingleBytesOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyCompactSingleBytesOfWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} (hma : P.multiArity = true)
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest} {claimsBytes compactBytes : ByteArray}
+    (hacc : P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ d)) claimsBytes
+      compactBytes = true) :
+    ∀ q ∈ shardPairs
+        (compactSingleOf (keyWith k₀ default).compactShape claimsBytes compactBytes).preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  obtain ⟨-, hchk, -⟩ := (verifyCompactSingleBytesOf_singleCheckWith (qlog := qlog)) (hdec d) (hsys d) hacc
+  rw [compactShape_keyWith] at hchk
+  exact (heights_of_singleCheckOfWith (qlog := qlog)) (sys := sys.withFixedCommit d) hma hchk
+
 /-- **An accepted compact single proof for a generated key has the heights of the fixed
 traces.** -/
 theorem heights_of_verifyCompactSingleBytesOf {P : Profile} {k₀ : Key}
@@ -506,9 +592,7 @@ theorem heights_of_verifyCompactSingleBytesOf {P : Profile} {k₀ : Key}
         (compactSingleOf (keyWith k₀ default).compactShape claimsBytes compactBytes).preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  obtain ⟨-, hchk, -⟩ := verifyCompactSingleBytesOf_singleCheck (hdec d) (hsys d) hacc
-  rw [compactShape_keyWith] at hchk
-  exact heights_of_singleCheckOf (sys := sys.withFixedCommit d) hma hchk
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyCompactSingleBytesOfWith (qlog := Stark.quotientLog) (hma := hma) (hdec := hdec) (hsys := hsys) (hacc := hacc)
 
 end CertiFri.P3.VerifyBytesCompactSingle

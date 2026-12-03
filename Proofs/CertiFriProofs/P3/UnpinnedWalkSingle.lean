@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.UnpinnedWalkMulti
 import CertiFriProofs.P3.CompactOracle
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # The transparent single-proof verifier under the log-strict and the ideal challenger
@@ -463,10 +464,8 @@ theorem finalPoly_ne_of_checkAfterChallengesTensorMultiArity {σ : Type}
     verifyFromTensorWithSchedule] at h
   exact finalPoly_ne_of_shapeOkMultiArity h.1.2.2.1
 
-/-- **The check of a single proof**: from the states related after `γ`, the check after the
-lookup challenges that accepts with the log-strict challenger accepts with the ideal
-challenger. -/
-theorem singleS_joint (hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f)
+/-- `singleS_joint`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem singleS_jointWith {qlog : Stark.Circuit Goldilocks → ℕ} (hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f)
     (hN : BoundsLE sys P.bounds.toBounds (Admissible.boundsMax sys P.bounds))
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
     (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
@@ -475,7 +474,7 @@ theorem singleS_joint (hc : CouplingFacts .v6Single l (singleGrammar P key sys) 
     (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
     (hhdr : HeaderOk sys P.bounds.toBounds ⟨proof.active, proof.stage1Commit, proof.logDegrees,
       claims⟩)
-    (hshape : shapeOk sys proof = true)
+    (hshape : shapeOkWith qlog sys proof = true)
     {β γ acc : GoldilocksExt3}
     {ms0 : ℕ → RawMsg} (h0 : ms0 0 = firstMessage sys proof claims) (h1 : ms0 1 = [.ext β])
     {s : ChallengerState} {t : UStateTensor Goldilocks GoldilocksExt3 Digest}
@@ -498,9 +497,9 @@ theorem singleS_joint (hc : CouplingFacts .v6Single l (singleGrammar P key sys) 
   have hshapeC : claimShape oclaims = starkShape sys
       (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) proof.active
         proof.logDegrees := by
-    rw [hclaims, claimShape_openingClaims sys proof hshape ζ]
+    rw [hclaims, claimShape_openingClaimsWith sys proof hshape ζ]
   have hok := roundOKS_chain key hN hNp proof hhdr (β := β) (γ := γ) hshapeC
-    (claimValues_openingClaims_ne_nil' sys proof hshape ζ) hfne
+    ((claimValues_openingClaims_ne_nil'With (qlog := qlog)) sys proof hshape ζ) hfne
   have hsch := schedS_chain key hN hNp hhdr (ms := ms) rfl hshapeC
   have hA' : RA .v6Single l (singleGrammar P key sys) ms 2 [.ext γ] s t := by
     refine hA.congr fun j hj => ?_
@@ -520,13 +519,13 @@ theorem singleS_joint (hc : CouplingFacts .v6Single l (singleGrammar P key sys) 
   simp only [tensorCapOk, defaultTensorChallengeCap, Bool.and_eq_true, decide_eq_true_eq] at htc'
   have hact_ne : ¬ (activeIndices proof.active).isEmpty := by
     have h := hshape
-    simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp only [Stark.shapeOkWith, Bool.and_eq_true, Bool.not_eq_true'] at h
     exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
   have hR : ∀ r, 3 + 1 + r + 1 = r + 5 := fun r => by omega
   refine verifyClaimsFromTensorMultiArity_joint s₀ f hc hf0 hs0 _ _ sys.fri oclaims
     proof.openingProof (j := 3) (by rw [hsch 3]; exact hS4)
     (by rw [hsch 3]; exact List.cons_ne_nil _ _)
-    rfl (claimValues_openingClaims_ne_nil' sys proof hshape ζ)
+    rfl ((claimValues_openingClaims_ne_nil'With (qlog := qlog)) sys proof hshape ζ)
     (hsch 4) (hok 4 (by omega)) ((ByteQueries.tensor_le_of_tensorCapOk htc).trans hfslots)
     (by
       rw [hshapeC]
@@ -545,6 +544,28 @@ theorem singleS_joint (hc : CouplingFacts .v6Single l (singleGrammar P key sys) 
   · rw [hR]
     exact hok _ le_rfl
 
+/-- **The check of a single proof**: from the states related after `γ`, the check after the
+lookup challenges that accepts with the log-strict challenger accepts with the ideal
+challenger. -/
+theorem singleS_joint (hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f)
+    (hN : BoundsLE sys P.bounds.toBounds (Admissible.boundsMax sys P.bounds))
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (iM : Mmcs Goldilocks Digest) (fM : Mmcs GoldilocksExt3 Digest)
+    {claims : Array (Array Goldilocks)}
+    (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hhdr : HeaderOk sys P.bounds.toBounds ⟨proof.active, proof.stage1Commit, proof.logDegrees,
+      claims⟩)
+    (hshape : shapeOk sys proof = true)
+    {β γ acc : GoldilocksExt3}
+    {ms0 : ℕ → RawMsg} (h0 : ms0 0 = firstMessage sys proof claims) (h1 : ms0 1 = [.ext β])
+    {s : ChallengerState} {t : UStateTensor Goldilocks GoldilocksExt3 Digest}
+    (hA : RA .v6Single l (singleGrammar P key sys) ms0 2 [.ext γ] s t)
+    (h : checkAfterChallengesTensorMultiArity iM fM (strictLog .v6Single l) sys proof
+      (some s) β γ acc = true) :
+    checkAfterChallengesTensorMultiArity iM fM (idealChal s₀ f) sys proof t β γ acc = true :=
+  singleS_jointWith (qlog := Stark.quotientLog) (hc := hc) (hN := hN) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (iM := iM) (fM := fM) (proof := proof) (hhdr := hhdr) (hshape := hshape) (h0 := h0) (h1 := h1) (hA := hA) (h := h)
+
 end Single
 
 /-! ## The verdict -/
@@ -560,6 +581,22 @@ def lcOfS (C : Challenger σ Goldilocks GoldilocksExt3 Digest) (init : σ)
     GoldilocksExt3 × GoldilocksExt3 × σ :=
   lookupChallenges C (C.observeAll init (firstMessage sys proof claims))
 
+/-- `verifyTensorMultiArity_eq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyTensorMultiArity_eqWith {qlog : Stark.Circuit Goldilocks → ℕ} (iM : Mmcs Goldilocks Digest)
+    (fM : Mmcs GoldilocksExt3 Digest) (C : Challenger σ Goldilocks GoldilocksExt3 Digest)
+    (init : σ) (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks))
+    (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof) :
+    verifyTensorMultiArityWith qlog iM fM C init sys claims proof =
+      ((shapeOkWith qlog sys proof && residual proof == 0) &&
+        ((claimsAccumulator (lcOfS C init sys claims proof).1
+            (lcOfS C init sys claims proof).2.1 claims).1 &&
+          checkAfterChallengesTensorMultiArity iM fM C sys proof
+            (lcOfS C init sys claims proof).2.2 (lcOfS C init sys claims proof).1
+            (lcOfS C init sys claims proof).2.1
+            (claimsAccumulator (lcOfS C init sys claims proof).1
+              (lcOfS C init sys claims proof).2.1 claims).2)) :=
+  rfl
+
 /-- The single-proof verifier, as its parts. -/
 theorem verifyTensorMultiArity_eq (iM : Mmcs Goldilocks Digest)
     (fM : Mmcs GoldilocksExt3 Digest) (C : Challenger σ Goldilocks GoldilocksExt3 Digest)
@@ -574,7 +611,34 @@ theorem verifyTensorMultiArity_eq (iM : Mmcs Goldilocks Digest)
             (lcOfS C init sys claims proof).2.1
             (claimsAccumulator (lcOfS C init sys claims proof).1
               (lcOfS C init sys claims proof).2.1 claims).2)) :=
-  rfl
+  verifyTensorMultiArity_eqWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (C := C) (init := init) (sys := sys) (claims := claims) (proof := proof)
+
+/-- `verifyTensorMultiArity_of_joint`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyTensorMultiArity_of_jointWith {qlog : Stark.Circuit Goldilocks → ℕ} (iM : Mmcs Goldilocks Digest)
+    (fM : Mmcs GoldilocksExt3 Digest)
+    (C : Challenger σ Goldilocks GoldilocksExt3 Digest)
+    (C' : Challenger σ' Goldilocks GoldilocksExt3 Digest) (init : σ) (init' : σ')
+    (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks))
+    (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hb : (lcOfS C' init' sys claims proof).1 = (lcOfS C init sys claims proof).1)
+    (hg : (lcOfS C' init' sys claims proof).2.1 = (lcOfS C init sys claims proof).2.1)
+    (hsh : checkAfterChallengesTensorMultiArity iM fM C sys proof
+        (lcOfS C init sys claims proof).2.2 (lcOfS C init sys claims proof).1
+        (lcOfS C init sys claims proof).2.1
+        (claimsAccumulator (lcOfS C init sys claims proof).1
+          (lcOfS C init sys claims proof).2.1 claims).2 = true →
+      checkAfterChallengesTensorMultiArity iM fM C' sys proof
+        (lcOfS C' init' sys claims proof).2.2 (lcOfS C init sys claims proof).1
+        (lcOfS C init sys claims proof).2.1
+        (claimsAccumulator (lcOfS C init sys claims proof).1
+          (lcOfS C init sys claims proof).2.1 claims).2 = true)
+    (h : verifyTensorMultiArityWith qlog iM fM C init sys claims proof = true) :
+    verifyTensorMultiArityWith qlog iM fM C' init' sys claims proof = true := by
+  rw [verifyTensorMultiArity_eqWith] at h ⊢
+  rw [hb, hg]
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨hpre, hacc, hcheck⟩ := h
+  exact ⟨hpre, hacc, hsh hcheck⟩
 
 /-- **The verdict of the single-proof verifier reads the challenger through `β`, `γ` and the
 check after them.** -/
@@ -597,12 +661,21 @@ theorem verifyTensorMultiArity_of_joint (iM : Mmcs Goldilocks Digest)
         (claimsAccumulator (lcOfS C init sys claims proof).1
           (lcOfS C init sys claims proof).2.1 claims).2 = true)
     (h : verifyTensorMultiArity iM fM C init sys claims proof = true) :
-    verifyTensorMultiArity iM fM C' init' sys claims proof = true := by
-  rw [verifyTensorMultiArity_eq] at h ⊢
-  rw [hb, hg]
-  simp only [Bool.and_eq_true] at h ⊢
-  obtain ⟨hpre, hacc, hcheck⟩ := h
-  exact ⟨hpre, hacc, hsh hcheck⟩
+    verifyTensorMultiArity iM fM C' init' sys claims proof = true :=
+  verifyTensorMultiArity_of_jointWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (C := C) (C' := C') (init := init) (init' := init') (sys := sys) (claims := claims) (proof := proof) (hb := hb) (hg := hg) (hsh := hsh) (h := h)
+
+/-- `verifyTensorMultiArity_of_lookup_none`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyTensorMultiArity_of_lookup_noneWith {qlog : Stark.Circuit Goldilocks → ℕ} {C : Challenger (Option σ) Goldilocks
+    GoldilocksExt3 Digest} (hC : NoneAbsorbing C)
+    (iM : Mmcs Goldilocks Digest) (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ)
+    (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks))
+    (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hfail : (lcOfS C init sys claims proof).2.2 = none) :
+    verifyTensorMultiArityWith qlog iM fM C init sys claims proof = false := by
+  rw [verifyTensorMultiArity_eqWith, hfail,
+    hC.checkAfterChallengesTensorMultiArity_of_none iM fM sys proof none _ _ _
+      (hC.mainChallenges_none proof)]
+  simp
 
 /-- A `none` after the lookup challenges makes the single-proof verifier reject. -/
 theorem verifyTensorMultiArity_of_lookup_none {C : Challenger (Option σ) Goldilocks
@@ -611,17 +684,83 @@ theorem verifyTensorMultiArity_of_lookup_none {C : Challenger (Option σ) Goldil
     (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks))
     (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
     (hfail : (lcOfS C init sys claims proof).2.2 = none) :
-    verifyTensorMultiArity iM fM C init sys claims proof = false := by
-  rw [verifyTensorMultiArity_eq, hfail,
-    hC.checkAfterChallengesTensorMultiArity_of_none iM fM sys proof none _ _ _
-      (hC.mainChallenges_none proof)]
-  simp
+    verifyTensorMultiArity iM fM C init sys claims proof = false :=
+  verifyTensorMultiArity_of_lookup_noneWith (qlog := Stark.quotientLog) (hC := hC) (iM := iM) (fM := fM) (init := init) (sys := sys) (claims := claims) (proof := proof) (hfail := hfail)
 
 end Verdict
 
 /-! ## The walk -/
 
 section Walk
+
+/-- `single_walk`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem single_walkWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (s₀ : Digest) {l : Log ByteAns} {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
+    (hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f)
+    (iM : Mmcs Goldilocks Digest) (fM : Mmcs GoldilocksExt3 Digest)
+    (claims : Array (Array Goldilocks))
+    (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hcov : Admissible.preambleCoveredOk P.bounds
+      ⟨#[⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩], #[]⟩ = true)
+    (hstrict : verifyTensorMultiArityWith qlog iM fM (strictLog .v6Single l) (some (v6SingleInit key)) sys
+      claims proof = true) :
+    verifyTensorMultiArityWith qlog iM fM
+      (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
+      UStateTensor.init sys claims proof = true := by
+  have hNA := noneAbsorbing_strictLog .v6Single l
+  have hN := boundsLE_boundsMax sys P.bounds
+  obtain ⟨-, hhdrs, -, -⟩ := Admissible.preambleCoveredOk_spec hcov
+  have hcl := hhdrs ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩
+    (Array.mem_toList_iff.mp (List.mem_singleton.mpr rfl))
+  set m0 : RawMsg := firstMessage sys proof claims
+  rcases hlc : lookupChallenges (strictLog .v6Single l)
+      ((strictLog .v6Single l).observeAll (some (v6SingleInit key)) m0) with
+    ⟨β, γ, _ | sγ⟩
+  · exfalso
+    have hlc0 : lcOfS (strictLog .v6Single l) (some (v6SingleInit key)) sys claims proof =
+        (β, γ, none) := hlc
+    have := (verifyTensorMultiArity_of_lookup_noneWith (qlog := qlog)) hNA iM fM
+      (some (v6SingleInit key)) sys claims proof (by rw [hlc0])
+    rw [this] at hstrict
+    exact Bool.false_ne_true hstrict
+  have hlc0 : lcOfS (strictLog .v6Single l) (some (v6SingleInit key)) sys claims proof =
+      (β, γ, some sγ) := hlc
+  have hs := hstrict
+  rw [verifyTensorMultiArity_eqWith, hlc0] at hs
+  simp only [Bool.and_eq_true] at hs
+  obtain ⟨⟨hshape, -⟩, -, hchk⟩ := hs
+  have hhdr : HeaderOk sys P.bounds.toBounds
+      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩ :=
+    (headerOk_ofWith (qlog := qlog)) hshape rfl rfl hcl.1 hcl.2
+  have hinit := v6SingleInit_eq_absorbing key
+  rw [hinit] at hlc
+  set oclaims0 := openingClaims sys proof 0
+  have hshape0 : claimShape oclaims0 = starkShape sys
+      (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) proof.active
+        proof.logDegrees :=
+    (claimShape_openingClaimsWith (qlog := qlog)) sys proof hshape 0
+  have hfne : proof.openingProof.finalPoly.size ≠ 0 :=
+    finalPoly_ne_of_checkAfterChallengesTensorMultiArity hchk
+  have hok0 := roundOKS_chain key hN hNp proof hhdr (β := β) (γ := γ) hshape0
+    ((claimValues_openingClaims_ne_nil'With (qlog := qlog)) sys proof hshape 0) hfne
+  have hsch0 := schedS_chain key hN hNp hhdr
+    (ms := shardChainS m0 β γ proof oclaims0 sys.fri) rfl hshape0
+  obtain ⟨hβI, hγI, hA⟩ := prefixU_joint (G := singleGrammar P key sys)
+    (ms := shardChainS m0 β γ proof oclaims0 sys.fri) s₀ f hc (by omega)
+    (hok0 0 (by omega)) (hok0 1 (by omega)) (hsch0 0) (hsch0 1) hlc rfl
+  have hβI' : (lcOfS (idealChal s₀ f) UStateTensor.init sys claims proof).1 = β := hβI
+  have hγI' : (lcOfS (idealChal s₀ f) UStateTensor.init sys claims proof).2.1 = γ := hγI
+  have hA' : RA .v6Single l (singleGrammar P key sys)
+      (shardChainS m0 β γ proof oclaims0 sys.fri)
+      2 [.ext γ] sγ (lcOfS (idealChal s₀ f) UStateTensor.init sys claims proof).2.2 := hA
+  refine (verifyTensorMultiArity_of_jointWith (qlog := qlog)) iM fM
+    (strictLog .v6Single l) (idealChal s₀ f) (some (v6SingleInit key)) UStateTensor.init sys
+    claims proof (by rw [hlc0, hβI']) (by rw [hlc0, hγI']) ?_ hstrict
+  intro hsx
+  rw [hlc0] at hsx ⊢
+  exact (singleS_jointWith (qlog := qlog)) hc hN hNp hfslots hslots iM fM proof hhdr hshape rfl rfl hA' hsx
 
 /-- **The walk of the single-proof verifier.** The single-proof verifier that accepts, with the
 log-strict challenger of a log whose rounds carry the challenges of `f`, a proof and claims within
@@ -641,59 +780,8 @@ theorem single_walk {P : Profile} {key : Key} {sys : System Goldilocks Digest}
       claims proof = true) :
     verifyTensorMultiArity iM fM
       (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
-      UStateTensor.init sys claims proof = true := by
-  have hNA := noneAbsorbing_strictLog .v6Single l
-  have hN := boundsLE_boundsMax sys P.bounds
-  obtain ⟨-, hhdrs, -, -⟩ := Admissible.preambleCoveredOk_spec hcov
-  have hcl := hhdrs ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩
-    (Array.mem_toList_iff.mp (List.mem_singleton.mpr rfl))
-  set m0 : RawMsg := firstMessage sys proof claims
-  rcases hlc : lookupChallenges (strictLog .v6Single l)
-      ((strictLog .v6Single l).observeAll (some (v6SingleInit key)) m0) with
-    ⟨β, γ, _ | sγ⟩
-  · exfalso
-    have hlc0 : lcOfS (strictLog .v6Single l) (some (v6SingleInit key)) sys claims proof =
-        (β, γ, none) := hlc
-    have := verifyTensorMultiArity_of_lookup_none hNA iM fM
-      (some (v6SingleInit key)) sys claims proof (by rw [hlc0])
-    rw [this] at hstrict
-    exact Bool.false_ne_true hstrict
-  have hlc0 : lcOfS (strictLog .v6Single l) (some (v6SingleInit key)) sys claims proof =
-      (β, γ, some sγ) := hlc
-  have hs := hstrict
-  rw [verifyTensorMultiArity_eq, hlc0] at hs
-  simp only [Bool.and_eq_true] at hs
-  obtain ⟨⟨hshape, -⟩, -, hchk⟩ := hs
-  have hhdr : HeaderOk sys P.bounds.toBounds
-      ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩ :=
-    headerOk_of hshape rfl rfl hcl.1 hcl.2
-  have hinit := v6SingleInit_eq_absorbing key
-  rw [hinit] at hlc
-  set oclaims0 := openingClaims sys proof 0
-  have hshape0 : claimShape oclaims0 = starkShape sys
-      (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) proof.active
-        proof.logDegrees :=
-    claimShape_openingClaims sys proof hshape 0
-  have hfne : proof.openingProof.finalPoly.size ≠ 0 :=
-    finalPoly_ne_of_checkAfterChallengesTensorMultiArity hchk
-  have hok0 := roundOKS_chain key hN hNp proof hhdr (β := β) (γ := γ) hshape0
-    (claimValues_openingClaims_ne_nil' sys proof hshape 0) hfne
-  have hsch0 := schedS_chain key hN hNp hhdr
-    (ms := shardChainS m0 β γ proof oclaims0 sys.fri) rfl hshape0
-  obtain ⟨hβI, hγI, hA⟩ := prefixU_joint (G := singleGrammar P key sys)
-    (ms := shardChainS m0 β γ proof oclaims0 sys.fri) s₀ f hc (by omega)
-    (hok0 0 (by omega)) (hok0 1 (by omega)) (hsch0 0) (hsch0 1) hlc rfl
-  have hβI' : (lcOfS (idealChal s₀ f) UStateTensor.init sys claims proof).1 = β := hβI
-  have hγI' : (lcOfS (idealChal s₀ f) UStateTensor.init sys claims proof).2.1 = γ := hγI
-  have hA' : RA .v6Single l (singleGrammar P key sys)
-      (shardChainS m0 β γ proof oclaims0 sys.fri)
-      2 [.ext γ] sγ (lcOfS (idealChal s₀ f) UStateTensor.init sys claims proof).2.2 := hA
-  refine verifyTensorMultiArity_of_joint iM fM
-    (strictLog .v6Single l) (idealChal s₀ f) (some (v6SingleInit key)) UStateTensor.init sys
-    claims proof (by rw [hlc0, hβI']) (by rw [hlc0, hγI']) ?_ hstrict
-  intro hsx
-  rw [hlc0] at hsx ⊢
-  exact singleS_joint hc hN hNp hfslots hslots iM fM proof hhdr hshape rfl rfl hA' hsx
+      UStateTensor.init sys claims proof = true :=
+  single_walkWith (qlog := Stark.quotientLog) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (hc := hc) (iM := iM) (fM := fM) (claims := claims) (proof := proof) (hcov := hcov) (hstrict := hstrict)
 
 end Walk
 
@@ -882,6 +970,28 @@ theorem singleGrammarFam_agrees {N : ℕ} (hN : BoundsLE sys P.bounds.toBounds N
       rw [e]
       exact h₁
 
+/-- `singleGrammarFam_walk`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem singleGrammarFam_walkWith {qlog : Stark.Circuit Goldilocks → ℕ} {key' : Key}
+    (hkey : (v6SingleInit key').input = (v6SingleInit key).input)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (s₀ d : Digest) {l : Log ByteAns} {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
+    (hc : CouplingFacts .v6Single l (singleGrammarFam P key sys) s₀ f)
+    (iM : Mmcs Goldilocks Digest) (fM : Mmcs GoldilocksExt3 Digest)
+    (claims : Array (Array Goldilocks))
+    (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hcov : Admissible.preambleCoveredOk P.bounds
+      ⟨#[⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩], #[]⟩ = true)
+    (hstrict : verifyTensorMultiArityWith qlog iM fM (strictLog .v6Single l) (some (v6SingleInit key'))
+      (sys.withFixedCommit d) claims proof = true) :
+    verifyTensorMultiArityWith qlog iM fM
+      (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
+      UStateTensor.init (sys.withFixedCommit d) claims proof = true :=
+  (single_walkWith (qlog := qlog)) (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
+    (couplingFacts_of_agrees .v6Single l
+      (singleGrammarFam_agrees (boundsLE_boundsMax sys P.bounds) hNp hkey d) hc)
+    iM fM claims proof hcov hstrict
+
 /-- **The walk of the single-proof verifier for the family grammar and every member of the
 family**: the single-proof verifier of the member `sys.withFixedCommit d`, from the initial state
 of a key with the initial buffer of the family, that accepts with the log-strict challenger of a
@@ -903,10 +1013,7 @@ theorem singleGrammarFam_walk {key' : Key}
     verifyTensorMultiArity iM fM
       (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
       UStateTensor.init (sys.withFixedCommit d) claims proof = true :=
-  single_walk (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
-    (couplingFacts_of_agrees .v6Single l
-      (singleGrammarFam_agrees (boundsLE_boundsMax sys P.bounds) hNp hkey d) hc)
-    iM fM claims proof hcov hstrict
+  singleGrammarFam_walkWith (qlog := Stark.quotientLog) (hkey := hkey) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (d := d) (hc := hc) (iM := iM) (fM := fM) (claims := claims) (proof := proof) (hcov := hcov) (hstrict := hstrict)
 
 variable (P key sys)
 

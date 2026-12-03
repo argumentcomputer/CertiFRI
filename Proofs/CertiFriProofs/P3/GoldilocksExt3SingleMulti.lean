@@ -157,6 +157,42 @@ theorem soundness_singleTensorFixedMultiField_compact400KBBalanced_checked_sq (s
       hcap v hs)
     (roundErrJ1_le_128 sys B.toBounds 8 hB hG hC hZ) (by positivity) hT hadv hadvS attempt
 
+/-- `soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sqWith {qlog : Stark.Circuit Goldilocks → ℕ} (s₀ : D)
+    (sys : System Goldilocks D) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced) (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true) (hshards1 : B.shards = 1)
+    (htwo : sys.maxLogDegree + 4 ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f (attempt out.1) = true ∧
+            CoveredPruned B.toBounds (attempt out.1) ∧
+            ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (77 / 256) l f
+              (attempt out.1))
+      (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv attempt) [] ≤
+      (Qs + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) := by
+  intro hcap
+  obtain ⟨hC, hZ, hB, hG, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact (soundness_verifyTensorMultiArityPrunedSpongeJ1_sqWith (qlog := qlog)) s₀ starkModel sys hcap (77 / 256)
+    B.toBounds hplain Fp3Model.two_ne_zero hfixed hheightOk (by rw [hlb]; exact htwo)
+    hshards1.ge hN (Fp3Model.natCast_inj_le hNp) (by omega) (by norm_num) (by norm_num)
+    (by rw [hlb]; norm_num) (L := 8) (by rw [hlb]; norm_num) (by positivity) hfslots hslots
+    (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
+    (fun v hs => rbrSound_pcsTensorMultiJointJ_compact400KBBalanced sys hfri hcap v hs)
+    (roundErrJ1_le_128 sys B.toBounds 8 hB hG hC hZ) (by positivity) hadv hadvS attempt
+
 /-- **The variable-arity single-proof verifier at `FriParams.compact400KBBalanced` over
 `GoldilocksExt3`, for a fixed system, with constraints and lookup balance in the field, charging
 the squeeze queries.** The bound is
@@ -171,30 +207,8 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_chec
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
     {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
     (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
-    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
-    prob (fun out l =>
-        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
-          (∀ x y, l.dlookup x = some y → f x = y) ∧
-            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
-            CoveredPruned B.toBounds (attempt out.1) ∧
-            ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (77 / 256) l f
-              (attempt out.1))
-      (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv attempt) [] ≤
-      (Qs + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
-        3 * ((Q + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
-          (2 * Fintype.card D) := by
-  intro hcap
-  obtain ⟨hC, hZ, hB, hG, hN, hNp⟩ := Admissible.numericOk_sound hnum
-  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
-  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
-  exact soundness_verifyTensorMultiArityPrunedSpongeJ1_sq s₀ starkModel sys hcap (77 / 256)
-    B.toBounds hplain Fp3Model.two_ne_zero hfixed hheightOk (by rw [hlb]; exact htwo)
-    hshards1.ge hN (Fp3Model.natCast_inj_le hNp) (by omega) (by norm_num) (by norm_num)
-    (by rw [hlb]; norm_num) (L := 8) (by rw [hlb]; norm_num) (by positivity) hfslots hslots
-    (by rw [hfri]; exact Nat.zero_le _)
-    (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
-    (fun v hs => rbrSound_pcsTensorMultiJointJ_compact400KBBalanced sys hfri hcap v hs)
-    (roundErrJ1_le_128 sys B.toBounds 8 hB hG hC hZ) (by positivity) hadv hadvS attempt
+    have hcap : 0 < sys.fri.maxLogArity :=
+  soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (sys := sys) (B := B) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hshards1 := hshards1) (htwo := htwo) (hfslots := hfslots) (hslots := hslots) (hwidth := hwidth) (hadv := hadv) (hadvS := hadvS) (attempt := attempt)
 
 /-! ## `FriParams.ultraCompact400KBZk` -/
 
@@ -284,10 +298,8 @@ theorem soundness_singleTensorFixedMultiField_ultraCompact400KBZk_checked_sq (s�
       hcap htwo v hs)
     (roundErrJ1_le_128 sys B.toBounds 10 hB hG hC hZ) (by positivity) hT hadv hadvS attempt
 
-/-- **The variable-arity single-proof verifier at `FriParams.ultraCompact400KBZk` over
-`GoldilocksExt3`, for a fixed system, with constraints and lookup balance in the field, charging
-the squeeze queries.** -/
-theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sq (s₀ : D)
+/-- `soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sqWith {qlog : Stark.Circuit Goldilocks → ℕ} (s₀ : D)
     (sys : System Goldilocks D) (B : BatchBounds)
     (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true) (hshards1 : B.shards = 1)
@@ -301,7 +313,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_check
     prob (fun out l =>
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
-            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f (attempt out.1) = true ∧
             CoveredPruned B.toBounds (attempt out.1) ∧
             ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (37 / 128) l f
               (attempt out.1))
@@ -313,7 +325,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_check
   obtain ⟨hC, hZ, hB, hG, hN, hNp⟩ := Admissible.numericOk_sound hnum
   obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
   have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
-  exact soundness_verifyTensorMultiArityPrunedSpongeJ1_sq s₀ starkModel sys hcap (37 / 128)
+  exact (soundness_verifyTensorMultiArityPrunedSpongeJ1_sqWith (qlog := qlog)) s₀ starkModel sys hcap (37 / 128)
     B.toBounds hplain Fp3Model.two_ne_zero hfixed hheightOk
     (by rw [hlb]; exact htwo.trans (by decide)) hshards1.ge hN (Fp3Model.natCast_inj_le hNp)
     (by omega) (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 10)
@@ -322,6 +334,22 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_check
     (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
     (fun v hs => rbrSound_pcsTensorMultiJointJ_ultraCompact400KBZk sys hfri hcap htwo v hs)
     (roundErrJ1_le_128 sys B.toBounds 10 hB hG hC hZ) (by positivity) hadv hadvS attempt
+
+/-- **The variable-arity single-proof verifier at `FriParams.ultraCompact400KBZk` over
+`GoldilocksExt3`, for a fixed system, with constraints and lookup balance in the field, charging
+the squeeze queries.** -/
+theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sq (s₀ : D)
+    (sys : System Goldilocks D) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 10 B sys = true) (hshards1 : B.shards = 1)
+    (htwo : sys.maxLogDegree + 4 ≤ 31)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
+    have hcap : 0 < sys.fri.maxLogArity :=
+  soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (sys := sys) (B := B) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hshards1 := hshards1) (htwo := htwo) (hfslots := hfslots) (hslots := hslots) (hwidth := hwidth) (hadv := hadv) (hadvS := hadvS) (attempt := attempt)
 
 /-! ## `FriParams.compact400KBFast` -/
 
@@ -411,10 +439,8 @@ theorem soundness_singleTensorFixedMultiField_compact400KBFast_checked_sq (s₀ 
       hcap v hs)
     (roundErrJ1_le_128 sys B.toBounds 8 hB hG hC hZ) (by positivity) hT hadv hadvS attempt
 
-/-- **The variable-arity single-proof verifier at `FriParams.compact400KBFast` over
-`GoldilocksExt3`, for a fixed system, with constraints and lookup balance in the field, charging
-the squeeze queries.** -/
-theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sq (s₀ : D)
+/-- `soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sqWith {qlog : Stark.Circuit Goldilocks → ℕ} (s₀ : D)
     (sys : System Goldilocks D) (B : BatchBounds)
     (hfri : sys.fri = FriParams.compact400KBFast) (hadm : sys.admissible = true)
     (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true) (hshards1 : B.shards = 1)
@@ -428,7 +454,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_
     prob (fun out l =>
         ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
           (∀ x y, l.dlookup x = some y → f x = y) ∧
-            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f (attempt out.1) = true ∧
             CoveredPruned B.toBounds (attempt out.1) ∧
             ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (79 / 256) l f
               (attempt out.1))
@@ -440,7 +466,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_
   obtain ⟨hC, hZ, hB, hG, hN, hNp⟩ := Admissible.numericOk_sound hnum
   obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
   have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
-  exact soundness_verifyTensorMultiArityPrunedSpongeJ1_sq s₀ starkModel sys hcap (79 / 256)
+  exact (soundness_verifyTensorMultiArityPrunedSpongeJ1_sqWith (qlog := qlog)) s₀ starkModel sys hcap (79 / 256)
     B.toBounds hplain Fp3Model.two_ne_zero hfixed hheightOk (by rw [hlb]; exact htwo)
     hshards1.ge hN (Fp3Model.natCast_inj_le hNp) (by omega) (by norm_num) (by norm_num)
     (by rw [hlb]; norm_num) (L := 8) (by rw [hlb]; norm_num) (by positivity) hfslots hslots
@@ -448,6 +474,22 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_
     (by rw [hfri]; dsimp only [FriParams.compact400KBFast]; omega) hwidth
     (fun v hs => rbrSound_pcsTensorMultiJointJ_compact400KBFast sys hfri hcap v hs)
     (roundErrJ1_le_128 sys B.toBounds 8 hB hG hC hZ) (by positivity) hadv hadvS attempt
+
+/-- **The variable-arity single-proof verifier at `FriParams.compact400KBFast` over
+`GoldilocksExt3`, for a fixed system, with constraints and lookup balance in the field, charging
+the squeeze queries.** -/
+theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sq (s₀ : D)
+    (sys : System Goldilocks D) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBFast) (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 B sys = true) (hshards1 : B.shards = 1)
+    (htwo : sys.maxLogDegree + 4 ≤ 32)
+    (hfslots : fslotsBound sys 3 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
+    have hcap : 0 < sys.fri.maxLogArity :=
+  soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (sys := sys) (B := B) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hshards1 := hshards1) (htwo := htwo) (hfslots := hfslots) (hslots := hslots) (hwidth := hwidth) (hadv := hadv) (hadvS := hadvS) (attempt := attempt)
 
 /-! ## Systems without preprocessed indices, at the three presets -/
 

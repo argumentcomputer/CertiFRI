@@ -162,6 +162,62 @@ theorem verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_check
   exact verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_checkedWith (qlog := Stark.quotientLog)
     (hchk := hchk) ..
 
+/-- `verifyBytes_oneShard_soundness_imported_plain_field_base_checked`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_imported_plain_field_base_checkedWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile}
+    {pre : Preset} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported pre vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesOfWith (qlog := qlog) G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesOfWith (qlog := qlog) G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2) := by
+  obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksOneShardImported_spec hchk
+  obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
+  have hplainC := hpl rfl
+  refine ⟨k, sys, hdec, hks, ?_⟩
+  cases pre with
+  | binary =>
+    obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
+    exact (verifyBytes_oneShard_soundness_v6_569_imported_plain_field_baseWith (qlog := qlog)) hdec hw hck hks hT hroot
+      hs1 hma hbl hqn hqpow hcpow hadm hnum hplainC default
+  | balanced =>
+    exact (verifyBytes_oneShard_soundness_ep1Balanced_imported_plain_field_baseWith (qlog := qlog)) hdec hw hck hks hT
+      hroot hs1 (Preset.friOk_balanced hfri) hadm hnum hplainC default
+  | ultraZk =>
+    exact (verifyBytes_oneShard_soundness_ep1UltraZk_imported_plain_field_baseWith (qlog := qlog)) hdec hw hck hks hT
+      hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
+  | fast =>
+    exact (verifyBytes_oneShard_soundness_ep1Fast_imported_plain_field_baseWith (qlog := qlog)) hdec hw hck hks hT
+      hroot hs1 (Preset.friOk_fast hfri) hadm hnum hplainC default
+
 /-- **One-shard soundness for imported key bytes with balance in the field, over the key
 checks.** If `Profile.keyChecksOneShardImported pre vkBytes T false true` returns `true`, the bytes
 decode to a key `k` with system `sys` without pinning, and the statement of
@@ -203,24 +259,7 @@ theorem verifyBytes_oneShard_soundness_imported_plain_field_base_checked {P : Pr
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2) := by
-  obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksOneShardImported_spec hchk
-  obtain ⟨hfri, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
-  have hplainC := hpl rfl
-  refine ⟨k, sys, hdec, hks, ?_⟩
-  cases pre with
-  | binary =>
-    obtain ⟨hma, hbl, hqn, hqpow, hcpow⟩ := Preset.friOk_binary hfri
-    exact verifyBytes_oneShard_soundness_v6_569_imported_plain_field_base hdec hw hck hks hT hroot
-      hs1 hma hbl hqn hqpow hcpow hadm hnum hplainC default
-  | balanced =>
-    exact verifyBytes_oneShard_soundness_ep1Balanced_imported_plain_field_base hdec hw hck hks hT
-      hroot hs1 (Preset.friOk_balanced hfri) hadm hnum hplainC default
-  | ultraZk =>
-    exact verifyBytes_oneShard_soundness_ep1UltraZk_imported_plain_field_base hdec hw hck hks hT
-      hroot hs1 (Preset.friOk_ultraZk hfri) hadm hnum hplainC default
-  | fast =>
-    exact verifyBytes_oneShard_soundness_ep1Fast_imported_plain_field_base hdec hw hck hks hT
-      hroot hs1 (Preset.friOk_fast hfri) hadm hnum hplainC default
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2) :=
+  verifyBytes_oneShard_soundness_imported_plain_field_base_checkedWith (qlog := Stark.quotientLog) (hchk := hchk)
 
 end CertiFri.P3.KeyChecked

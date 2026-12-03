@@ -61,6 +61,32 @@ theorem singleGrammarFam_parsesBytes (P : Profile) (key : Key) (sys : System Gol
 
 variable {fslots slots : ℕ} [NeZero fslots] [NeZero slots]
 
+/-- `singleSound`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem singleSoundWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∀ l st l' L a, Reach DigestWords.digestWords .v6Single (singleGrammar P key sys) s₀ l st l' →
+      CoordsOf (idealCoords fslots slots 64) L l' →
+      ¬ HybridBad (prefixDigest (singleGrammar P key sys).initBytes) l →
+      ¬ SpongeBad s₀ L →
+      StrictAcceptsSingleWith (qlog := qlog) P key sys l a →
+      ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
+        (∀ x y, L.dlookup x = some y → f x = y) →
+        verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f a = true := by
+  obtain ⟨h₁, h₂, h₃⟩ := singleGrammar_props P key sys
+  intro l st l' L a hr hco hb hb' hacc f hf
+  have hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f :=
+    SimCoupling.couplingFacts_of_reach .v6Single (singleGrammar P key sys) s₀ h₁ h₂ h₃ hr hco
+      hb hb' hf
+  have hs := hacc (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
+  obtain ⟨e₁, e₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
+  rw [e₁, e₂, Bool.and_eq_true] at hs
+  unfold verifyTensorMultiArityPrunedSpongeAcceptsWith verifyTensorMultiArityPrunedAcceptsWith
+  exact (single_walkWith (qlog := qlog)) hNp hfslots hslots s₀ hc
+    (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
+    (prunedMmcs (friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
+    a.claims a.proof (preambleCoveredOk_of_preambleChecks hs.1) hs.2
+
 /-- **The transcript simulator of the single-proof grammar is sound** for the single check and the
 ideal single-proof verifier. -/
 theorem singleSound {P : Profile} {key : Key} {sys : System Goldilocks Digest}
@@ -73,20 +99,32 @@ theorem singleSound {P : Profile} {key : Key} {sys : System Goldilocks Digest}
       StrictAcceptsSingle P key sys l a →
       ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
         (∀ x y, L.dlookup x = some y → f x = y) →
-        verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a = true := by
-  obtain ⟨h₁, h₂, h₃⟩ := singleGrammar_props P key sys
-  intro l st l' L a hr hco hb hb' hacc f hf
-  have hc : CouplingFacts .v6Single l (singleGrammar P key sys) s₀ f :=
-    SimCoupling.couplingFacts_of_reach .v6Single (singleGrammar P key sys) s₀ h₁ h₂ h₃ hr hco
-      hb hb' hf
-  have hs := hacc (mergedOracle (sep := .v6Single) l f) (mergedOracle_agrees l f)
-  obtain ⟨e₁, e₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
-  rw [e₁, e₂, Bool.and_eq_true] at hs
-  unfold verifyTensorMultiArityPrunedSpongeAccepts verifyTensorMultiArityPrunedAccepts
-  exact single_walk hNp hfslots hslots s₀ hc
-    (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
-    (prunedMmcs (friHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
-    a.claims a.proof (preambleCoveredOk_of_preambleChecks hs.1) hs.2
+        verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a = true :=
+  singleSoundWith (qlog := Stark.quotientLog) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀)
+
+/-- `singleTranscriptSimulationCost`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem singleTranscriptSimulationCostWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    (hma : P.multiArity = true) (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop)
+      (z₀ : Digest),
+      ComputesByteVerifier (fun G a => P.singleCheckOfWith (qlog := qlog) G key sys a.claims a.proof)
+        (ByteQueries.byteBatchQueries sys.fri.numQueries 1) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f a) Accepts 12,
+        (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
+        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Single 2 x + 9) := by
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_faithfulSingleWith (qlog := qlog)) hma key sys
+  exact ⟨verifyM, StrictAcceptsSingleWith (qlog := qlog) P key sys,
+    prefixDigest (singleGrammar P key sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Single (singleGrammar P key sys) s₀
+      (prefixDigest (singleGrammar P key sys).initBytes) _ _
+      ((singleSoundWith (qlog := qlog)) hNp hfslots hslots s₀),
+    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x,
+    fun s _ x => queryBound_simStep_load DigestWords.digestWords .v6Single _
+      (singleGrammar_parsesBytes P key sys) s₀ s x⟩
 
 /-- **The transcript simulator of the single check, with a weighted count**: the simulator of
 `singleTranscriptSimulationSq`, with at most `transcriptLoad .v6Single 2 x + 9` coordinate queries
@@ -103,16 +141,33 @@ theorem singleTranscriptSimulationCost {P : Profile} {key : Key} {sys : System G
       ∃ S : IdealSimulator fslots slots 64 s₀ z₀
         (fun f a => verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f a) Accepts 12,
         (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
+        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Single 2 x + 9) :=
+  singleTranscriptSimulationCostWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀)
+
+/-- `fixedSingleTranscriptSimulationCostM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedSingleTranscriptSimulationCostMWith {qlog : Stark.Circuit Goldilocks → ℕ} (P : Profile) (k₀ : Key)
+    (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks) (hma : P.multiArity = true)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → Digest × SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop)
+      (z₀ : Digest),
+      ComputesByteVerifier (fixedSingleCheckOfWith (qlog := qlog) P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries 1) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => singleTensorFixedMultiAcceptsWith (qlog := qlog) s₀ starkModel sys T f a) Accepts 12,
+        (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
         ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Single 2 x + 9) := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_faithfulSingle hma key sys
-  exact ⟨verifyM, StrictAcceptsSingle P key sys,
-    prefixDigest (singleGrammar P key sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Single (singleGrammar P key sys) s₀
-      (prefixDigest (singleGrammar P key sys).initBytes) _ _
-      (singleSound hNp hfslots hslots s₀),
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_fixedFaithfulSingleWith (qlog := qlog)) P k₀ sys T hma
+  exact ⟨verifyM, FixedAcceptsSingleWith (qlog := qlog) P k₀ sys T,
+    prefixDigest (singleGrammarFam P k₀ sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Single (singleGrammarFam P k₀ sys) s₀ _ _ _
+      ((fixedSingleSoundMWith (qlog := qlog)) P k₀ sys T hNp hfslots hslots s₀),
     fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x,
     fun s _ x => queryBound_simStep_load DigestWords.digestWords .v6Single _
-      (singleGrammar_parsesBytes P key sys) s₀ s x⟩
+      (singleGrammarFam_parsesBytes P k₀ sys) s₀ s x⟩
 
 /-- **The transcript simulator of the byte-level check of a generated key on a single proof,
 with a weighted count**: the simulator of `fixedSingleTranscriptSimulationSqM`, with at most
@@ -131,15 +186,8 @@ theorem fixedSingleTranscriptSimulationCostM (P : Profile) (k₀ : Key)
       ∃ S : IdealSimulator fslots slots 64 s₀ z₀
         (fun f a => singleTensorFixedMultiAccepts s₀ starkModel sys T f a) Accepts 12,
         (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
-        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Single 2 x + 9) := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulSingle P k₀ sys T hma
-  exact ⟨verifyM, FixedAcceptsSingle P k₀ sys T,
-    prefixDigest (singleGrammarFam P k₀ sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Single (singleGrammarFam P k₀ sys) s₀ _ _ _
-      (fixedSingleSoundM P k₀ sys T hNp hfslots hslots s₀),
-    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Single _ s₀ s x,
-    fun s _ x => queryBound_simStep_load DigestWords.digestWords .v6Single _
-      (singleGrammarFam_parsesBytes P k₀ sys) s₀ s x⟩
+        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Single 2 x + 9) :=
+  fixedSingleTranscriptSimulationCostMWith (qlog := Stark.quotientLog) (P := P) (k₀ := k₀) (sys := sys) (T := T) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀)
 
 /-- **The weighted cost of key generation and the adversary, in the single-proof domain**: eleven
 per query of key generation, nine per query of the adversary, and its transcript load. -/
@@ -157,6 +205,53 @@ theorem queryCost_keyedAdversaryS (k₀ : Key) (sys : System Goldilocks Digest)
 end Cost
 
 /-! ## The byte-level experiment with a weighted count -/
+
+/-- `prob_byteExperimentSingle_le_cost`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem prob_byteExperimentSingle_le_costWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key}
+    {sys : System Goldilocks Digest} {s₀ z₀ : Digest} {fslots slots N c csq : ℕ}
+    (hcap : 0 < sys.fri.maxLogArity)
+    {verifyM : SAttemptPruned Goldilocks GoldilocksExt3 Digest → OracleComp ByteAns Bool}
+    {Accepts : Log ByteAns → SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop}
+    (hv : ComputesByteVerifier (fun G a => P.singleCheckOfWith (qlog := qlog) G key sys a.claims a.proof) N
+      verifyM)
+    (hfaith : ∀ a l, Outcome (verifyM a) l true l → Accepts l a)
+    (S : IdealSimulator fslots slots 64 s₀ z₀
+      (fun f a => verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f a) Accepts c)
+    (hsq : ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) csq)
+    {κ : DomainSep.KeyedInput → ℕ} (hcost : ∀ s l x, (S.step s l x).QueryBound (κ x))
+    (E : SAttemptPruned Goldilocks GoldilocksExt3 Digest → Prop) (ε : ℕ → ℕ → ℝ)
+    (hideal : ∀ {A : Type} {adv : OracleComp (ByteLinkHybrid.IdealAns fslots slots 64) A}
+      {Q Qs : ℕ},
+      adv.QueryBound Q → adv.QueryBoundOn IsSqueezeQ Qs →
+      ∀ attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 Digest,
+        prob (fun out l => ∃ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
+            (∀ x y, l.dlookup x = some y → f x = y) ∧
+              verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog := qlog) s₀ starkModel sys f (attempt out.1) =
+                true ∧
+              CoveredPruned P.bounds.toBounds (attempt out.1) ∧ E (attempt out.1))
+          (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap P.bounds.toBounds adv
+            attempt) [] ≤ ε Q Qs)
+    {A : Type} (adv : OracleComp ByteAns A) {Q : ℕ} (hadv : adv.QueryBound Q)
+    (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 Digest) {M : ℕ}
+    (hM : (byteExperiment verifyM adv attempt).QueryCost κ M) :
+    prob (fun out _ => out.2 = true ∧ E (attempt out.1))
+      (byteExperiment verifyM adv attempt) [] ≤
+      ε M (csq * (Q + N)) + hybridLossCost M (Q + N) := by
+  have hlink := prob_byteExperiment_le_hybridLossCost S hcost hv hfaith adv hadv attempt hM E
+      (fun a => CoveredPruned P.bounds.toBounds a ∧ E a)
+      (fun _ _ hacc hbad => ⟨(singleCovered_of_singleCheckOfWith (qlog := qlog)) hacc, hbad⟩)
+      (fun a => experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap P.bounds.toBounds
+        (.pure a) attempt)
+      (fun a l out l'' h => by
+        obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
+        obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
+        exact outcome_bind_pure_fst h₂)
+  have hid := hideal (S.queryBound_adversary_of_cost hcost attempt hM)
+    (S.queryBoundOn_adversary hsq hv.queryBound hadv attempt) attempt
+  refine hlink.trans (add_le_add (le_trans (prob_mono ?_ _ _) hid) le_rfl)
+  intro out l hE
+  obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
+  exact ⟨f, hfl, hacc, hcov, hbad⟩
 
 /-- **The byte-level experiment against the single check, from an ideal bound, with a weighted
 count**: `prob_byteExperimentSingle_le` with the ideal bound taken at the `κ`-cost `M` of the
@@ -190,22 +285,8 @@ theorem prob_byteExperimentSingle_le_cost {P : Profile} {key : Key}
     (hM : (byteExperiment verifyM adv attempt).QueryCost κ M) :
     prob (fun out _ => out.2 = true ∧ E (attempt out.1))
       (byteExperiment verifyM adv attempt) [] ≤
-      ε M (csq * (Q + N)) + hybridLossCost M (Q + N) := by
-  have hlink := prob_byteExperiment_le_hybridLossCost S hcost hv hfaith adv hadv attempt hM E
-      (fun a => CoveredPruned P.bounds.toBounds a ∧ E a)
-      (fun _ _ hacc hbad => ⟨singleCovered_of_singleCheckOf hacc, hbad⟩)
-      (fun a => experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap P.bounds.toBounds
-        (.pure a) attempt)
-      (fun a l out l'' h => by
-        obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
-        obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
-        exact outcome_bind_pure_fst h₂)
-  have hid := hideal (S.queryBound_adversary_of_cost hcost attempt hM)
-    (S.queryBoundOn_adversary hsq hv.queryBound hadv attempt) attempt
-  refine hlink.trans (add_le_add (le_trans (prob_mono ?_ _ _) hid) le_rfl)
-  intro out l hE
-  obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
-  exact ⟨f, hfl, hacc, hcov, hbad⟩
+      ε M (csq * (Q + N)) + hybridLossCost M (Q + N) :=
+  prob_byteExperimentSingle_le_costWith (qlog := Stark.quotientLog) (hcap := hcap) (hv := hv) (hfaith := hfaith) (S := S) (hsq := hsq) (hcost := hcost) (E := E) (ε := ε) (hideal := hideal) (adv := adv) (hadv := hadv) (attempt := attempt) (hM := hM)
 
 /-! ## From the ideal-model bounds -/
 

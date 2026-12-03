@@ -14,6 +14,9 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include <algorithm>
 #include <cstring>
 #include <new>
@@ -728,7 +731,30 @@ cudaError_t staged_transfer(void* destination, const void* source, size_t bytes,
     return status;
 }
 
+#ifdef __linux__
+// Advises transparent huge pages on large pageable source buffers before
+// parallel memcpy reads unfaulted zero-padding rows, reducing 4 KiB minor
+// page-fault traps by up to 512x with zero extra RSS. Disable with
+// `MULTI_STARK_MADV_HUGEPAGE=0`.
+inline void hint_hugepage_read(const void* ptr, size_t bytes) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("MULTI_STARK_MADV_HUGEPAGE");
+        return v == nullptr || (v[0] != '0' && v[0] != 'n' && v[0] != 'f');
+    }();
+    if (!enabled || bytes < (size_t(4) << 20)) return;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+    const uintptr_t aligned_start = (start + 4095u) & ~uintptr_t(4095u);
+    const uintptr_t end = start + bytes;
+    if (end <= aligned_start + (size_t(2) << 20)) return;
+    const size_t aligned_len = (end - aligned_start) & ~size_t(4095u);
+    (void)madvise(reinterpret_cast<void*>(aligned_start), aligned_len, MADV_HUGEPAGE);
+}
+#else
+inline void hint_hugepage_read(const void*, size_t) {}
+#endif
+
 cudaError_t staged_upload(void* device, const void* host, size_t bytes) {
+    hint_hugepage_read(host, bytes);
     return staged_transfer(device, host, bytes, true);
 }
 
@@ -739,6 +765,9 @@ cudaError_t staged_upload_batch(
     void* const* destinations, const void* const* sources,
     const size_t* bytes_list, size_t count) {
     if (count == 0) return cudaSuccess;
+    for (size_t m = 0; m < count; ++m) {
+        hint_hugepage_read(sources[m], bytes_list[m]);
+    }
     const int device_index = current_device_index();
     cudaError_t status = cudaSuccess;
     uint64_t** slots = upload_staging[device_index];

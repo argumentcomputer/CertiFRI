@@ -313,7 +313,9 @@ fn blake3_air_all_block_and_tree_boundaries_match_native_and_sharded() {
     b.enable_blake3_air();
     let bytes = ByteGadgets::new(&mut b);
     let mut inputs = vec![];
-    for len in [0, 1, 3, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 4096, 5000] {
+    for len in [
+        0, 1, 3, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 4096, 5000,
+    ] {
         let input: Vec<_> = (0..len)
             .map(|i| bytes.input(&mut b, &format!("air/{len}/{i}")))
             .collect();

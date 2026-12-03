@@ -44,7 +44,7 @@ const gpu_t& device_gpu(int device) {
     return select_gpu(found->id());
 }
 
-constexpr size_t HOST_COPY_GRAIN = size_t(4) << 20;
+constexpr size_t HOST_COPY_GRAIN = size_t(2) << 20;
 
 struct HostCopyState {
     unsigned char* destination;

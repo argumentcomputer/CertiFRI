@@ -23,9 +23,7 @@ const COLUMN_STRIDE_PAD_MIN_ROWS: usize = 2048;
 const COLUMN_STRIDE_PAD_ELEMS: usize = 80;
 
 pub(crate) const fn padded_column_stride(rows: usize) -> usize {
-    if rows >= COLUMN_STRIDE_PAD_MIN_ROWS
-        && rows <= (u32::MAX as usize) - COLUMN_STRIDE_PAD_ELEMS
-    {
+    if rows >= COLUMN_STRIDE_PAD_MIN_ROWS && rows <= (u32::MAX as usize) - COLUMN_STRIDE_PAD_ELEMS {
         rows + COLUMN_STRIDE_PAD_ELEMS
     } else {
         rows
@@ -624,7 +622,8 @@ mod tests {
         resident_matches_cpu(&dft, &m11_b, 2, Goldilocks::GENERATOR);
 
         let refs = [&m11_a, &m11_b];
-        let ldes = dft.coset_lde_batch_resident_many(&refs, 2, Goldilocks::GENERATOR, true, 64 << 20);
+        let ldes =
+            dft.coset_lde_batch_resident_many(&refs, 2, Goldilocks::GENERATOR, true, 64 << 20);
         assert_eq!(ldes.len(), 2);
         let mut before_fwd = Vec::with_capacity(2);
         for (lde, src) in ldes.iter().zip(refs) {

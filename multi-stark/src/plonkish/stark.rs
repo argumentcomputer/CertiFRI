@@ -715,11 +715,8 @@ impl<F: Field> MultiStarkCircuit<F> {
         let main = |i| Expr::main(u32::try_from(i).expect("checked column"));
         let prep = |i| Expr::preprocessed(u32::try_from(i).expect("checked column"));
         let constant = Expr::constant;
-        let (relation, lookups) = computation_relations(
-            self.namespace,
-            self.width,
-            self.hash_bridge_stride(),
-        );
+        let (relation, lookups) =
+            computation_relations(self.namespace, self.width, self.hash_bridge_stride());
         let mut inputs = Vec::new();
         for index in 0..self.main_heights.len() {
             if selected.is_some_and(|i| i != index) {

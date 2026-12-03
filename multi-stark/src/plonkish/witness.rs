@@ -56,7 +56,10 @@ impl<F: Field> Assignment<F> {
         Ok(&self.values)
     }
 
-    pub(super) fn prepared_hash(&self, circuit: &Circuit<F>) -> Result<&PreparedHash, WitnessError> {
+    pub(super) fn prepared_hash(
+        &self,
+        circuit: &Circuit<F>,
+    ) -> Result<&PreparedHash, WitnessError> {
         if self.owner != circuit.owner {
             return Err(WitnessError::ForeignAssignment);
         }

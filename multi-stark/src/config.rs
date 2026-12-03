@@ -80,6 +80,58 @@ impl RetainedStage1Tree {
     }
 }
 
+/// Opaque backend-owned 1× device traces retained across a multi-shard batch
+/// barrier so round two can rebuild stage-1 LDEs directly on the accelerator
+/// without re-uploading host traces or re-running trace generators.
+///
+/// Dropping this handle immediately frees all device memory it holds.
+pub struct RetainedStage1Traces {
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    inner: Box<dyn core::any::Any + Send>,
+    device_bytes: usize,
+    count: usize,
+}
+
+impl RetainedStage1Traces {
+    #[cfg(feature = "cuda")]
+    pub(crate) fn new<T: 'static + Send>(value: T, device_bytes: usize, count: usize) -> Self {
+        Self {
+            inner: Box::new(value),
+            device_bytes,
+            count,
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn downcast<T: 'static>(self) -> Result<T, Self> {
+        let Self {
+            inner,
+            device_bytes,
+            count,
+        } = self;
+        match inner.downcast::<T>() {
+            Ok(boxed) => Ok(*boxed),
+            Err(raw) => Err(Self {
+                inner: raw,
+                device_bytes,
+                count,
+            }),
+        }
+    }
+
+    /// Device memory held by these retained 1× traces, in bytes.
+    #[must_use]
+    pub const fn device_bytes(&self) -> usize {
+        self.device_bytes
+    }
+
+    /// Number of active matrices carrying a retained 1× device trace.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+}
+
 /// Reference to the committed cross-circuit LogUp accumulator boundary mask
 /// matrix `U` (matrix `#num_active` inside `stage_2_trace`) for multi-circuit
 /// `v6-zk` proofs (`num_active > 1`).
@@ -438,6 +490,59 @@ pub trait ProofConfig {
         Self: Sized,
     {
         Err(evaluations)
+    }
+
+    /// Detaches retained 1× device traces from a Round-1 stage-1 commitment
+    /// before its 4× LDEs and Merkle tree are dropped. Returns `None` by
+    /// default on non-CUDA backends or when no eligible 1× traces are resident.
+    fn take_stage_1_device_traces(
+        &self,
+        _data: &mut PcsData<Self>,
+        _keep_all: bool,
+        _keep_host: bool,
+    ) -> Option<RetainedStage1Traces>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Moves any retained host-side 1× matrices out of `data` (in active matrix
+    /// order) so callers can reuse them in Round 2 without re-populating them.
+    fn take_stage_1_host_traces(
+        &self,
+        _data: &mut PcsData<Self>,
+    ) -> Vec<Option<p3_matrix::dense::RowMajorMatrix<Val<Self>>>>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// Commits stage-1 traces in Round 2 while reusing a compact Merkle tree
+    /// and/or 1× device traces retained from Round 1.
+    fn commit_main_with_retained(
+        &self,
+        evaluations: Vec<MainTraceEvaluation<Self>>,
+        retained_tree: Option<RetainedStage1Tree>,
+        _retained_traces: Option<RetainedStage1Traces>,
+    ) -> MainCommitResult<Self>
+    where
+        Self: Sized,
+    {
+        if let Some(tree) = retained_tree {
+            self.commit_main_with_retained_tree(evaluations, tree)
+        } else {
+            Err(evaluations)
+        }
+    }
+
+    /// Current free accelerator memory in bytes, if backed by a GPU.
+    fn device_memory_free_bytes(&self) -> Option<usize>
+    where
+        Self: Sized,
+    {
+        None
     }
 
     /// Normalize any backend-dependent field representatives before proof

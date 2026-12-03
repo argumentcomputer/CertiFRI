@@ -1511,6 +1511,27 @@ impl CudaLde {
         check_cuda(status, "resident trace release");
     }
 
+    /// Detaches ownership of this LDE's 1× device trace buffer (if resident)
+    /// without freeing or copying it.
+    ///
+    /// # Safety
+    ///
+    /// The caller must serialize this transition with all CUDA operations that
+    /// can read the attached trace.
+    pub(crate) unsafe fn take_device_trace(&self, trace_height: usize) -> Option<Device1xTrace> {
+        let mut ptr: *mut u64 = core::ptr::null_mut();
+        let status = unsafe {
+            multi_stark_cuda_lde_take_trace(self.device_id, self.handle.as_ptr(), &mut ptr)
+        };
+        check_cuda(status, "resident trace detach");
+        NonNull::new(ptr).map(|ptr| Device1xTrace {
+            device_id: self.device_id,
+            ptr,
+            height: trace_height,
+            width: self.width,
+        })
+    }
+
     /// Releases the device values after they have been materialized on the
     /// host. The handle remains valid for dimensions and eventual destruction.
     ///
@@ -1841,6 +1862,7 @@ struct CudaConstraintNode {
     op: u32,
     aux: u32,
     out: u32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -1904,7 +1926,47 @@ struct EncodedLookupGraph {
 }
 
 const DEFAULT_QUOTIENT_REMAT_TARGET: usize = 192;
+/// Maximum live-slot count that still fits in opt-in shared memory on modern
+/// GPUs (`99 KiB / 28 threads / 8B + 16 reg slots = 468` for packed quotient;
+/// `99 KiB / 32 threads / 8B = 396` for lookup graph). Rematerialization is
+/// only accepted if it promotes a global-scratch circuit into shared memory
+/// (or boosts occupancy within shared memory without excessive node bloat),
+/// avoiding 3× instruction inflation on circuits that remain in global scratch.
+const QUOTIENT_SMEM_SLOT_CEILING: usize = 450;
+const LOOKUP_SMEM_SLOT_CEILING: usize = 384;
 const PLAN_CACHE_MAX_ENTRIES: usize = 2048;
+
+#[allow(clippy::too_many_arguments)]
+fn remat_improves_plan(
+    baseline_slots: usize,
+    baseline_nodes: usize,
+    best_slots: usize,
+    best_nodes: usize,
+    trial_slots: usize,
+    trial_nodes: usize,
+    target: usize,
+    smem_ceiling: usize,
+) -> bool {
+    let smem_cap = smem_ceiling.max(target);
+    // Never accept a rematerialized plan that still spills to global scratch:
+    // duplicating nodes without leaving the global tier only adds instructions.
+    if trial_slots > smem_cap {
+        return false;
+    }
+    // If the baseline already fit in shared memory, only accept remat when it
+    // reaches the higher-occupancy target without excessive instruction bloat
+    // (or enters the 16-slot register-only tier).
+    if baseline_slots <= smem_cap
+        && (trial_slots > target
+            || (trial_slots > 16 && trial_nodes > baseline_nodes.saturating_mul(3) / 2))
+    {
+        return false;
+    }
+    if best_slots > smem_cap {
+        return true;
+    }
+    (trial_slots > target, trial_slots, trial_nodes) < (best_slots > target, best_slots, best_nodes)
+}
 
 /// Sweep order of `(max_tree_size, reuse_window)` pairs for rematerialization.
 ///
@@ -1917,25 +1979,31 @@ const REMAT_CANDIDATES: &[(usize, usize)] =
 
 /// Target live-slot ceiling for quotient/lookup graph rematerialization.
 ///
-/// Defaults to `192` so wide circuits fit in shared memory (`tile = 64` on
-/// 99 KiB smem, `tile = 32` on 48 KiB smem) without spilling to global scratch.
-/// Set `MULTI_STARK_QUOTIENT_REMAT_TARGET=off` (or `0`) to disable.
+/// Defaults to `None` (`off`) because on large-L2 GPUs (e.g. 96 MB L2
+/// Blackwell), wide verifier/BLAKE3 circuits run faster in high-occupancy
+/// L2-cached global scratch (`128–256` threads/block, `1×` nodes) than in
+/// 1-warp/SM rematerialized shared memory (`tile = 32`, `~3×` nodes).
+/// Set `MULTI_STARK_QUOTIENT_REMAT_TARGET=on` (uses `192`) or `<N>` to opt in
+/// on smaller-L2 GPUs, or `off`/`0` to disable explicitly.
 fn configured_remat_target() -> Option<usize> {
     match std::env::var("MULTI_STARK_QUOTIENT_REMAT_TARGET") {
         Ok(value) => {
             let trimmed = value.trim();
-            if trimmed.eq_ignore_ascii_case("off")
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
                 || trimmed.eq_ignore_ascii_case("none")
                 || trimmed == "0"
             {
                 None
+            } else if trimmed.eq_ignore_ascii_case("on") || trimmed.eq_ignore_ascii_case("auto") {
+                Some(DEFAULT_QUOTIENT_REMAT_TARGET)
             } else {
                 Some(trimmed.parse::<usize>().expect(
-                    "MULTI_STARK_QUOTIENT_REMAT_TARGET must be a positive integer or 'off'",
+                    "MULTI_STARK_QUOTIENT_REMAT_TARGET must be a positive integer, 'on', or 'off'",
                 ))
             }
         }
-        Err(_) => Some(DEFAULT_QUOTIENT_REMAT_TARGET),
+        Err(_) => None,
     }
 }
 
@@ -2308,6 +2376,7 @@ fn encode_constraint_node_slice(nodes: &[Node<Goldilocks>]) -> Vec<CudaConstrain
                 op: 0,
                 aux: 0,
                 out: checked_u32(index, "constraint node index"),
+                _pad: 0,
             };
             match *node {
                 Node::Const(value) => out.value = raw_u64(value),
@@ -2715,6 +2784,8 @@ fn encode_quotient_plan_with_target(
         group_size,
         ext_degree,
     );
+    let baseline_slots = best.slot_count;
+    let baseline_nodes = best.nodes.len();
     if let Some(target) = remat_target
         && best.slot_count > target
     {
@@ -2736,7 +2807,16 @@ fn encode_quotient_plan_with_target(
                 group_size,
                 ext_degree,
             );
-            if (trial.slot_count, trial.nodes.len()) < (best.slot_count, best.nodes.len()) {
+            if remat_improves_plan(
+                baseline_slots,
+                baseline_nodes,
+                best.slot_count,
+                best.nodes.len(),
+                trial.slot_count,
+                trial.nodes.len(),
+                target,
+                QUOTIENT_SMEM_SLOT_CEILING,
+            ) {
                 best = trial;
             }
             if best.slot_count <= target {
@@ -2847,10 +2927,23 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     let global_blocks = quotient_size
         .div_ceil(GLOBAL_QUOTIENT_TILE)
         .min(global_block_cap);
-    let scratch_bytes = global_blocks
+    let raw_scratch_bytes = global_blocks
         .saturating_mul(slot_count)
         .saturating_mul(GLOBAL_QUOTIENT_TILE)
         .saturating_mul(size_of::<Goldilocks>());
+    // Circuits with >64 live slots can promote out of low-occupancy SMEM into
+    // L2-sized global scratch up to `GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES`.
+    let scratch_bytes = if slot_count > 64 {
+        raw_scratch_bytes.max(
+            GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES.min(
+                quotient_size
+                    .saturating_mul(slot_count)
+                    .saturating_mul(size_of::<Goldilocks>()),
+            ),
+        )
+    } else {
+        raw_scratch_bytes
+    };
     let trace_height = quotient_size / quotient_degree;
     let lde_height = trace_height
         .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))
@@ -3024,6 +3117,8 @@ fn encode_lookup_nodes_with_target(
     }
 
     let mut best = encode_lookup_nodes_direct(prefix, &graph.lookups)?;
+    let baseline_slots = best.slot_count;
+    let baseline_nodes = best.nodes.len();
     if let Some(target) = remat_target
         && best.slot_count > target
     {
@@ -3036,7 +3131,16 @@ fn encode_lookup_nodes_with_target(
             let Some(trial) = encode_lookup_nodes_direct(&remat_nodes, &remat_lookups) else {
                 continue;
             };
-            if (trial.slot_count, trial.nodes.len()) < (best.slot_count, best.nodes.len()) {
+            if remat_improves_plan(
+                baseline_slots,
+                baseline_nodes,
+                best.slot_count,
+                best.nodes.len(),
+                trial.slot_count,
+                trial.nodes.len(),
+                target,
+                LOOKUP_SMEM_SLOT_CEILING,
+            ) {
                 best = trial;
             }
             if best.slot_count <= target {
@@ -7095,10 +7199,229 @@ impl CudaMixedMerkleTree {
     }
 }
 
-/// Default per-shard host RAM cap (64 MiB) for retaining truncated stage-1
+pub(crate) fn s1_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("MULTI_STARK_S1_PROFILE").is_some())
+}
+
+/// Drains thread-safe nanosecond counters `[alloc, upload, write, ntt, sync, calls]`
+/// accumulated by CUDA coset-LDE entry points when `MULTI_STARK_S1_PROFILE` is set.
+pub(crate) fn take_s1_profile() -> [u64; 6] {
+    let mut out = [0u64; 6];
+    // SAFETY: `out` points to six writable `u64` words.
+    unsafe { multi_stark_cuda_s1_profile_take(out.as_mut_ptr()) };
+    out
+}
+
+/// Owned 1× row-major trace buffer in CUDA device memory, detached from a
+/// Round-1 [`CudaLde`] so Round 2 can rebuild the 4× LDE directly on the GPU
+/// without re-uploading host rows or re-running trace generators.
+pub(crate) struct Device1xTrace {
+    device_id: i32,
+    ptr: NonNull<u64>,
+    height: usize,
+    width: usize,
+}
+
+// SAFETY: `ptr` uniquely owns an immutable CUDA device allocation on `device_id`.
+unsafe impl Send for Device1xTrace {}
+
+impl Device1xTrace {
+    #[inline]
+    pub(crate) const fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    #[inline]
+    pub(crate) const fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    pub(crate) const fn width(&self) -> usize {
+        self.width
+    }
+
+    #[inline]
+    pub(crate) const fn byte_len(&self) -> usize {
+        self.height
+            .saturating_mul(self.width)
+            .saturating_mul(size_of::<Goldilocks>())
+    }
+
+    #[inline]
+    pub(crate) const fn as_ptr(&self) -> *mut u64 {
+        self.ptr.as_ptr()
+    }
+}
+
+impl Drop for Device1xTrace {
+    fn drop(&mut self) {
+        // SAFETY: uniquely owns `self.ptr` on `self.device_id`.
+        unsafe {
+            let _ = multi_stark_cuda_free_device_ptr(self.device_id, self.ptr.as_ptr());
+        }
+    }
+}
+
+/// Detached 1× device traces for one shard, aligned to active matrix order.
+pub(crate) struct RetainedDevice1xBatch {
+    pub(crate) device_id: i32,
+    pub(crate) traces: Vec<Option<Device1xTrace>>,
+}
+
+impl CudaDft {
+    /// Computes resident bit-reversed coset LDEs directly from already-resident
+    /// 1× device traces sharing `(height, added_bits, shift)` without any H2D
+    /// upload or trace generator launch.
+    #[must_use]
+    pub(crate) fn coset_lde_from_device_1x_many(
+        &self,
+        mut traces: Vec<Device1xTrace>,
+        keep_traces: &[bool],
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        assert_eq!(traces.len(), keep_traces.len());
+        if traces.is_empty() {
+            return Vec::new();
+        }
+        let height = traces[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(traces.len());
+        let mut cursor = 0usize;
+        let mut drain = traces.drain(..);
+        let mut buffered: Vec<Device1xTrace> = Vec::new();
+        while cursor < keep_traces.len() {
+            buffered.clear();
+            let first = drain.next().expect("cursor in range");
+            let mut total_width = first.width();
+            buffered.push(first);
+            let mut end = cursor + 1;
+            while end < keep_traces.len() {
+                let next_trace = drain.next().expect("end in range");
+                let next_width = total_width.saturating_add(next_trace.width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    // Run current sub-batch, then carry `next_trace` into next.
+                    let sub_keep = &keep_traces[cursor..end];
+                    out.extend(self.run_device_1x_sub_batch(
+                        &mut buffered,
+                        sub_keep,
+                        height,
+                        extended_height,
+                        total_width,
+                        added_bits,
+                        shift,
+                    ));
+                    cursor = end;
+                    buffered.clear();
+                    total_width = next_trace.width();
+                    buffered.push(next_trace);
+                    end = cursor + 1;
+                    continue;
+                }
+                total_width = next_width;
+                buffered.push(next_trace);
+                end += 1;
+            }
+            if !buffered.is_empty() {
+                let sub_keep = &keep_traces[cursor..end];
+                out.extend(self.run_device_1x_sub_batch(
+                    &mut buffered,
+                    sub_keep,
+                    height,
+                    extended_height,
+                    total_width,
+                    added_bits,
+                    shift,
+                ));
+            }
+            cursor = end;
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_device_1x_sub_batch(
+        &self,
+        slice: &mut Vec<Device1xTrace>,
+        keep_traces: &[bool],
+        height: usize,
+        extended_height: usize,
+        total_width: usize,
+        added_bits: usize,
+        shift: Goldilocks,
+    ) -> Vec<CudaLde> {
+        let _span = tracing::info_span!(
+            "cuda/lde_from_device_1x_batch",
+            device = self.device_id,
+            count = slice.len(),
+            height,
+            total_width,
+            added_bits
+        )
+        .entered();
+        for trace in slice.iter() {
+            assert_eq!(trace.device_id(), self.device_id);
+            assert_eq!(trace.height(), height);
+            assert!(trace.width() > 0);
+            Self::validate_dimensions(height, trace.width());
+            Self::validate_dimensions(extended_height, trace.width());
+        }
+        Self::validate_dimensions(extended_height, total_width);
+        let plan = self.lde_plan(height, total_width, added_bits, shift);
+        let ptrs: Vec<*mut u64> = slice.iter().map(Device1xTrace::as_ptr).collect();
+        let widths: Vec<usize> = slice.iter().map(Device1xTrace::width).collect();
+        let keep_u8: Vec<u8> = keep_traces.iter().map(|&k| u8::from(k)).collect();
+        let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
+        // SAFETY: `ptrs` remain live across the call; on success C++ transfers
+        // ownership into `handles` (when `keep_u8[i] != 0`) or frees them, so
+        // we immediately `forget` each `Device1xTrace`. On failure C++ leaves
+        // `ptrs` untouched so `slice` drops them cleanly.
+        let status = unsafe {
+            multi_stark_cuda_coset_lde_from_device_1x_batch(
+                self.device_id,
+                handles.as_mut_ptr(),
+                ptrs.as_ptr(),
+                widths.as_ptr(),
+                keep_u8.as_ptr(),
+                slice.len(),
+                height,
+                added_bits,
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "batched coset LDE from retained 1x device traces");
+        let mut out = Vec::with_capacity(slice.len());
+        for (handle, trace) in handles.into_iter().zip(slice.drain(..)) {
+            let width = trace.width();
+            core::mem::forget(trace);
+            out.push(CudaLde {
+                device_id: self.device_id,
+                handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+                height: extended_height,
+                width,
+            });
+        }
+        out
+    }
+}
+
+/// Default per-shard host RAM cap (512 MiB) for retaining truncated stage-1
 /// Merkle trees across a multi-shard batch barrier under
-/// [`crate::batch::Retention::Regenerate`].
-pub(crate) const DEFAULT_STAGE1_TREE_CAP_BYTES: usize = 64usize << 20;
+/// [`crate::batch::Retention::Regenerate`]. Keeps `drop_levels <= 1..2` on
+/// 2^24..2^25-row LDEs (`<= 2..4` leaves rebuilt per FRI query), eliminating
+/// subtree-hashing overhead while staying ~3–4 GiB across an 8–10 shard leaf.
+pub(crate) const DEFAULT_STAGE1_TREE_CAP_BYTES: usize = 512usize << 20;
 
 /// Per-shard host RAM cap for truncated stage-1 Merkle retention.
 ///
@@ -7922,6 +8245,8 @@ unsafe extern "C" {
         plan: *const RawPlan,
     ) -> i32;
 
+    fn multi_stark_cuda_s1_profile_take(out: *mut u64);
+
     fn multi_stark_cuda_coset_lde_create_batch(
         device_id: i32,
         handles: *mut *mut c_void,
@@ -7933,6 +8258,26 @@ unsafe extern "C" {
         plan: *const RawPlan,
         release_traces: bool,
     ) -> i32;
+
+    fn multi_stark_cuda_coset_lde_from_device_1x_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        traces: *const *mut u64,
+        widths: *const usize,
+        keep_traces: *const u8,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_lde_take_trace(
+        device_id: i32,
+        handle: *mut c_void,
+        trace_out: *mut *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_free_device_ptr(device_id: i32, ptr: *mut u64) -> i32;
 
     fn multi_stark_cuda_coset_lde_in_place_batch(
         device_id: i32,

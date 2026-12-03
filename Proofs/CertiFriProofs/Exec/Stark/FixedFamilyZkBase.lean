@@ -128,8 +128,8 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
 
 section Sound
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
-  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → K) (θ : ℝ) (B : Bounds)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
+  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → Vector K sw) (θ : ℝ) (B : Bounds)
 
 /-- **Soundness of the one-shard hiding batch verifier for a key generated from fixed traces, with
 base-field tuples.** The hypotheses and the bound of `soundness_fixedZk_sq`; the event is that
@@ -179,9 +179,9 @@ theorem soundness_fixedZkBase_sq [Fintype K] [Fintype D] [Nonempty D]
     have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
     nlinarith
   have hkeyed := keyedFamily_sdoomedZkFam (fslots := fslots) (slots := slots)
-    (width := width) (EF := EF) M sys prm hcap θ B N
+    (width := width) (EF := EF) M sys prm hcap sw θ B N
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogZkFam_le_sq M sys prm hcap θ B N s₀
+    (prob_not_goodLogZkFam_le_sq M sys prm hcap sw θ B N s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hfixed hheightOk htwo hεpcs hθ0
       hθ1 hgap hL hfslots hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_batchExperimentFixedZk s₀ M sys prm ι hcap T σ B hadv attempt)
@@ -204,7 +204,7 @@ theorem soundness_fixedZkBase_sq [Fintype K] [Fintype D] [Nonempty D]
   have hknown : TreeKnown l d (fixedTreeZk M sys' T σ) := hrd ▸ hknown₁.mono hcomp.prefix
   have hl : ¬ LogCollision spongeHashObs l := not_logCollision_sponge_of_not_jointHit hgood.2
   -- The deterministic theorem of the member `d`.
-  have hgood' : GoodLogSponge (sdoomedZkFam M sys prm hcap θ B N d) s₀
+  have hgood' : GoodLogSponge (sdoomedZkFam M sys prm hcap sw θ B N d) s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l :=
     goodLogSponge_of_doomedAll hkeyed hgood d
   have hE := JEventsZk.goodOn_hidingZk (M := M) (sys := sys') (prm := prm) hfixed hθ0 hθ1 hgap hL
@@ -235,7 +235,7 @@ theorem soundness_fixedZkBase_sq [Fintype K] [Fintype D] [Nonempty D]
   have hhdr1 : pa.preamble.headers = #[hdr] := array_eq_singleton_of_size_one_zk hsz1 hhdr
   obtain ⟨hshape, hactive, -, hlogs, -⟩ := hall 0 hdr proof hhdr hproof
   have hss : SingleShardSoundJZk M sys' prm θ (tupleOkZk M sys' prm θ)
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) pa.preamble hdr proof
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) pa.preamble hdr proof
       (batchLookupZk M sys' (spongeToFS s₀ f) pa.preamble).1
       (batchLookupZk M sys' (spongeToFS s₀ f) pa.preamble).2 := by
     by_contra hns
@@ -313,9 +313,9 @@ theorem soundness_fixedZkSingleBase_sq [Fintype K] [Fintype D] [Nonempty D]
     have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
     nlinarith
   have hkeyed := keyedFamily_sdoomedZkFamS (fslots := fslots) (slots := slots)
-    (width := width) (EF := EF) M sys prm hcap θ B
+    (width := width) (EF := EF) M sys prm hcap sw θ B
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogZkFamS_le_sq M sys prm hcap θ B s₀
+    (prob_not_goodLogZkFamS_le_sq M sys prm hcap sw θ B s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hfixed hheightOk htwo hεpcs hθ0
       hθ1 hgap hL hfslots hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_experimentFixedZkSingle s₀ M sys prm ι hcap T σ B hadv attempt)
@@ -338,7 +338,7 @@ theorem soundness_fixedZkSingleBase_sq [Fintype K] [Fintype D] [Nonempty D]
   have hknown : TreeKnown l d (fixedTreeZk M sys' T σ) := hrd ▸ hknown₁.mono hcomp.prefix
   have hl : ¬ LogCollision spongeHashObs l := not_logCollision_sponge_of_not_jointHit hgood.2
   -- The deterministic theorem of the member `d`.
-  have hgood' : GoodLogSponge (sdoomedZkFamS M sys prm hcap θ B d) s₀
+  have hgood' : GoodLogSponge (sdoomedZkFamS M sys prm hcap sw θ B d) s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l :=
     goodLogSponge_of_doomedAll hkeyed hgood d
   have hE := JEventsZk.goodOn_hidingZk (M := M) (sys := sys') (prm := prm) hfixed hθ0 hθ1 hgap hL
@@ -350,7 +350,7 @@ theorem soundness_fixedZkSingleBase_sq [Fintype K] [Fintype D] [Nonempty D]
   have hnv := verifyTensorMultiArityPrunedSpongeJ1Zk_good s₀ M sys' prm ι hcap θ B hheightOk hN'
     hcast hE hR hgood' hf (unpruneZk s₀ M sys' prm ι hcap f) sa hcomp hacc hcov
   have hss : SingleShardSoundJZk M sys' prm θ (tupleOkZk M sys' prm θ)
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) sa.preamble (singleHeaderZk sa) sa.proof
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) sa.preamble (singleHeaderZk sa) sa.proof
       (singleLookupZk M sys' (spongeToFS s₀ f) sa).1
       (singleLookupZk M sys' (spongeToFS s₀ f) sa).2 := by
     by_contra hns

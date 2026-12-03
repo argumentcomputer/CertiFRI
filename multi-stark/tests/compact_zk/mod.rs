@@ -313,7 +313,7 @@ impl<'a> Cursor<'a> {
 
     fn read_salt(&mut self) -> Result<[u8; ZK_LEAF_SALT_BYTES], String> {
         let b = self.take(ZK_LEAF_SALT_BYTES)?;
-        Ok(b.try_into().expect("16 bytes"))
+        Ok(b.try_into().expect("ZK_LEAF_SALT_BYTES bytes"))
     }
 
     fn read_cap(&mut self, expected_roots: usize) -> Result<Commitment, String> {

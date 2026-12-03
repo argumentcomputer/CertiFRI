@@ -26,7 +26,8 @@ re-encoded in bincode (`encodeZkSingle`), and checked by `Profile.verifyBytesZkS
   (`quotientRandomizer`).
 
 The hiding multi-proof (`compactHiding`) is a `u16` number of salt groups (at most `64`), each a
-`u32` count of 16-byte salts, then the transparent multi-proof (`prunedHashes`).
+`u32` count of salts of `DomainSep.saltLen` bytes, then the transparent multi-proof
+(`prunedHashes`).
 -/
 
 namespace CertiFri.P3.Wire
@@ -55,13 +56,13 @@ def compactHiding : Decoder HidingPaths := do
   ensure (decide (groups ≤ maxSaltGroups))
   let salts ← many (do
     let n ← u32
-    many salt16 n) groups
+    many salt n) groups
   let pruned ← prunedHashes
   pure { salts, pruned }
 
 /-- The hiding Merkle multi-proof in the compact format. -/
 def encCompactHiding (h : HidingPaths) : List UInt8 :=
-  encU16 h.salts.size ++ encMany (fun g => encU32 g.size ++ encMany encSalt16 g) h.salts
+  encU16 h.salts.size ++ encMany (fun g => encU32 g.size ++ encMany encSalt g) h.salts
     ++ encPrunedHashes h.pruned
 
 /-- **Decode a hiding compact proof** (`decode_v6_zk`, with the re-encoding check of Ix's

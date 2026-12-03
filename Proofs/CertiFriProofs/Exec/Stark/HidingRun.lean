@@ -4,9 +4,10 @@ import CertiFriProofs.Exec.Stark.HidingSponge
 # Salted openings as plain openings over `K`
 
 An opening that the salted pruned scheme `hidingMmcs (prunedMmcs H₁)` accepts, for the ideal salted
-hashers of `HidingSponge.lean`, is a plain opening over `K` of the tree of `dimsZk dims` whose rows
+hashers of `HidingSponge.lean`, is a plain opening over `K` of the tree of `dimsZk sw dims` whose rows
 are the opened rows, read in `K`, followed by the salt rows `saltsK ι …`; its paths are restored
-by `restorePaths` for the hasher `H` of the oracle at those dimensions.
+by `restorePaths` for the hasher `H` of the oracle at those dimensions (a salt
+read as `sw` values).
 
 ## Main results
 
@@ -15,12 +16,12 @@ by `restorePaths` for the hasher `H` of the oracle at those dimensions.
 * `extRows_of_hidingMmcs`: the rows the salted scheme checks are the opened rows followed by the
   salt rows of `saltValsAt`.
 * `hidingMmcs_prunedMmcs_map`: **an input opening the salted pruned scheme accepts for the hasher
-  `⟨fun xs => H.hashRows (xs.map (Sum.elim g ι)), H.compress⟩`** (`inputHasherZk` for
-  `g = m.base.toModel`) restores, for `H` at `dimsZk dims`, paths under which the plain Merkle
-  check of `extRowsMap g ι …` passes.
+  `⟨fun xs => H.hashRows (xs.flatMap (Sum.elim (fun a => #[g a]) (ι · |>.toArray))), H.compress⟩`**
+  (`inputHasherZk` for `g = m.base.toModel`) restores, for `H` at `dimsZk sw dims`, paths under
+  which the plain Merkle check of `extRowsMap g ι …` passes.
 * `hidingMmcs_prunedMmcs_flatMap`: the same for the hasher of the folding rounds
-  (`friHasherZk`, every value hashed as `w` coordinates), at `dimsZk (dims.map (scaleWidth w))`
-  with the rows `extRowsFlat g ι …`.
+  (`friHasherZk`, every value hashed as `w` coordinates), at `dimsZk sw (dims.map (scaleWidth w))`
+  with the rows `extRowsFlat g ι …`; the input case is its instance at `w = 1`.
 -/
 
 namespace CertiFri.Exec.Stark
@@ -164,8 +165,8 @@ theorem rowTransport_flatMap (G : T → Array U) (H : MerkleHasher U D)
   compress := rfl
 
 /-- Scaling the widths keeps the salt matrices. -/
-theorem saltDims_map_scaleWidth (w : ℕ) (dims : Array Dimensions) :
-    saltDims (dims.map (scaleWidth w)) = saltDims dims := by
+theorem saltDims_map_scaleWidth (sw w : ℕ) (dims : Array Dimensions) :
+    saltDims sw (dims.map (scaleWidth w)) = saltDims sw dims := by
   have hh : Merkle.hasHeight (dims.toList.map (scaleWidth w)) = Merkle.hasHeight dims.toList :=
     funext fun h => Exec.Checks.hasHeight_scaleWidth _ h
   simp only [saltDims, saltGroups, Array.toList_map, Exec.Checks.maxLogHeight_scaleWidth, hh]
@@ -233,27 +234,28 @@ theorem extRows_of_hidingMmcs {dims : Array Dimensions} {salts : Array (Array S)
 
 /-- The rows of a salted input opening, in `U`: the opened rows mapped by `g`, followed by the salt
 rows. -/
-def extRowsMap (g : T → U) (ι : S → U) (dims : Array Dimensions) (salts : Array (Array S))
-    (indices : Array ℕ) (rows : Array (Array (Array T))) : Array (Array (Array U)) :=
+def extRowsMap (g : T → U) {sw : ℕ} (ι : S → Vector U sw) (dims : Array Dimensions)
+    (salts : Array (Array S)) (indices : Array ℕ) (rows : Array (Array (Array T))) :
+    Array (Array (Array U)) :=
   rows.mapIdx fun q r => r.map (·.map g) ++ saltsK ι dims salts indices (indices.getD q 0)
 
 /-- The rows of a salted opening of a folding round, in `U`: every entry of the opened rows
 expanded by `g`, followed by the salt rows. -/
-def extRowsFlat (g : T → Array U) (ι : S → U) (dims : Array Dimensions)
+def extRowsFlat (g : T → Array U) {sw : ℕ} (ι : S → Vector U sw) (dims : Array Dimensions)
     (salts : Array (Array S)) (indices : Array ℕ) (rows : Array (Array (Array T))) :
     Array (Array (Array U)) :=
   rows.mapIdx fun q r => r.map (·.flatMap g) ++ saltsK ι dims salts indices (indices.getD q 0)
 
 /-- The image of the extended rows under a map of rows that sends an opened row to `χ` of it and
-a salt row `#[Sum.inr s]` to `#[ι s]`. -/
+a salt row `#[Sum.inr s]` to the values `ι s`. -/
 theorem image_extRows {dims : Array Dimensions} {salts : Array (Array S)}
     {indices : Array ℕ} {rows : Array (Array (Array T))} (hsz : rows.size = indices.size)
     {ext : List (Array (Array (T ⊕ S)))}
     (h : (indices.toList.zip rows.toList).mapM (fun (index, rows) =>
           (saltRowsAt dims.toList salts indices index).map fun ss =>
             (rows.map (·.map Sum.inl)) ++ ss.toArray) = some ext)
-    (ψ : Array (T ⊕ S) → Array U) (χ : Array T → Array U) (ι : S → U)
-    (hχ : ∀ r, ψ (r.map Sum.inl) = χ r) (hι : ∀ s, ψ #[Sum.inr s] = #[ι s]) :
+    (ψ : Array (T ⊕ S) → Array U) (χ : Array T → Array U) {sw : ℕ} (ι : S → Vector U sw)
+    (hχ : ∀ r, ψ (r.map Sum.inl) = χ r) (hι : ∀ s, ψ #[Sum.inr s] = (ι s).toArray) :
     ext.toArray.map (fun r => r.map ψ) =
       rows.mapIdx fun q r => r.map χ ++ saltsK ι dims salts indices (indices.getD q 0) := by
   obtain ⟨hlen, hget⟩ := extRows_of_hidingMmcs hsz h
@@ -278,73 +280,70 @@ section Pruned
 
 variable {T S U D : Type} [DecidableEq D]
 
-/-- **An input opening the salted pruned scheme accepts, for the hasher that hashes the image of a
-row under `Sum.elim g ι`**, has one row per matrix at every query, and its pruned paths restore,
-for `H` at the salted dimensions, to paths under which the plain Merkle check of the opened rows
-mapped by `g`, followed by the salt rows, passes. -/
-theorem hidingMmcs_prunedMmcs_map (g : T → U) (ι : S → U) (H : MerkleHasher U D) {root : D}
-    {dims : Array Dimensions} {indices : Array ℕ} {rows : Array (Array (Array T))}
-    {proof : HidingMultiProof S (PrunedPaths D)}
-    (h : (hidingMmcs (prunedMmcs ⟨fun xs => H.hashRows (xs.map (Sum.elim g ι)), H.compress⟩)
-      ).verifyMultiBatch root dims indices rows proof = true) :
-    rows.size = indices.size ∧ (∀ r ∈ rows, r.size = dims.size) ∧ ∃ paths,
-      restorePaths H (dimsZk dims) indices (extRowsMap g ι dims proof.salts indices rows)
-          proof.pruned = some paths ∧
-        Merkle.verifyOpenings H root (dimsZk dims) indices
-          (extRowsMap g ι dims proof.salts indices rows) paths = true := by
-  obtain ⟨hsz, hrows, ext, hmap, hinner⟩ := hidingMmcs_accepts h
-  obtain ⟨paths, hrest, hver⟩ := prunedMmcs_accepts hinner
-  have himg := image_extRows hsz hmap (fun r => r.map (Sum.elim g ι)) (fun r => r.map g) ι
-    (fun r => by simp [Array.map_map, Function.comp_def]) (fun s => by simp)
-  refine ⟨hsz, hrows, paths, ?_, ?_⟩
-  · rw [restorePaths_map] at hrest
-    unfold extRowsMap
-    rw [← himg]
-    exact hrest
-  · rw [Exec.verifyOpenings_map] at hver
-    unfold extRowsMap
-    rw [← himg]
-    exact hver
+/-- Rows of the widths of the matrices, as many as the matrices. -/
+theorem widthsMatch_of_const {w : ℕ} :
+    ∀ (l : List Dimensions) (rs : List (Array U)), (∀ d ∈ l, d.width = w) →
+      (∀ r ∈ rs, r.size = w) → l.length = rs.length → Merkle.widthsMatch l rs = true
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, _, _, h => absurd h (by simp)
+  | _ :: _, [], _, _, h => absurd h (by simp)
+  | d :: l, r :: rs, hl, hr, h => by
+    simp only [Merkle.widthsMatch, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨(hr r List.mem_cons_self).trans (hl d List.mem_cons_self).symm,
+      widthsMatch_of_const l rs (fun d' hd' => hl d' (List.mem_cons_of_mem _ hd'))
+        (fun r' hr' => hr r' (List.mem_cons_of_mem _ hr')) (by simpa using h)⟩
 
-/-- **An opening of a folding round the salted pruned scheme accepts, for the hasher that hashes
-every value of a row as `w > 0` entries and a salt `s` as `ι s`**, has one row per matrix at
-every query, and its pruned paths restore, for `H` at the salted dimensions with the widths
-multiplied by `w`, to paths under which the plain Merkle check of the expanded rows, followed by
-the salt rows, passes. -/
+/-- Rows whose widths match the matrices are as many as the matrices. -/
+theorem length_eq_of_widthsMatch {T : Type} :
+    ∀ {l : List Dimensions} {rs : List (Array T)}, Merkle.widthsMatch l rs = true →
+      l.length = rs.length
+  | [], [], _ => rfl
+  | [], _ :: _, h => absurd h (by simp [Merkle.widthsMatch])
+  | _ :: _, [], h => absurd h (by simp [Merkle.widthsMatch])
+  | _ :: _, _ :: _, h => by
+    simp only [Merkle.widthsMatch, Bool.and_eq_true] at h
+    simp [length_eq_of_widthsMatch h.2]
+
+/-- **An opening of a salted pruned scheme whose hasher hashes every value of a row as `w > 0`
+entries and a salt `s` as the `sw` values `ι s`** has one row per matrix at every query, and its
+pruned paths restore, for `H` at the salted dimensions with the widths multiplied by `w`, to paths
+under which the plain Merkle check of the expanded rows, followed by the salt rows, passes. -/
 theorem hidingMmcs_prunedMmcs_flatMap {w : ℕ} (g : T → Array U) (hg : ∀ x, (g x).size = w)
-    (hw : 0 < w) (ι : S → U) (H : MerkleHasher U D) {root : D}
+    (hw : 0 < w) {sw : ℕ} (ι : S → Vector U sw) (H : MerkleHasher U D) {root : D}
     {dims : Array Dimensions} {indices : Array ℕ} {rows : Array (Array (Array T))}
     {proof : HidingMultiProof S (PrunedPaths D)}
     (h : (hidingMmcs (prunedMmcs
-      ⟨fun xs => H.hashRows (xs.flatMap (Sum.elim g fun s => #[ι s])), H.compress⟩)
+      ⟨fun xs => H.hashRows (xs.flatMap (Sum.elim g fun s => (ι s).toArray)), H.compress⟩)
       ).verifyMultiBatch root dims indices rows proof = true) :
     rows.size = indices.size ∧ (∀ r ∈ rows, r.size = dims.size) ∧ ∃ paths,
-      restorePaths H (dimsZk (dims.map (scaleWidth w))) indices
+      restorePaths H (dimsZk sw (dims.map (scaleWidth w))) indices
           (extRowsFlat g ι dims proof.salts indices rows) proof.pruned = some paths ∧
-        Merkle.verifyOpenings H root (dimsZk (dims.map (scaleWidth w))) indices
+        Merkle.verifyOpenings H root (dimsZk sw (dims.map (scaleWidth w))) indices
           (extRowsFlat g ι dims proof.salts indices rows) paths = true := by
   obtain ⟨hsz, hrows, ext, hmap, hinner⟩ := hidingMmcs_accepts h
   obtain ⟨paths, hrest, hver⟩ := prunedMmcs_accepts hinner
-  change restorePaths _ (dims ++ saltDims dims) _ _ _ = _ at hrest
-  change Merkle.verifyOpenings _ _ (dims ++ saltDims dims) _ _ _ = _ at hver
-  have himg := image_extRows hsz hmap (fun r => r.flatMap (Sum.elim g fun s => #[ι s])) (fun r => r.flatMap g) ι
+  change restorePaths _ (dims ++ saltDims 1 dims) _ _ _ = _ at hrest
+  change Merkle.verifyOpenings _ _ (dims ++ saltDims 1 dims) _ _ _ = _ at hver
+  have himg := image_extRows hsz hmap (fun r => r.flatMap (Sum.elim g fun s => (ι s).toArray))
+    (fun r => r.flatMap g) ι
     (fun r => by
       apply Array.toList_inj.mp
       simp [List.flatMap_map])
     (fun s => by
       apply Array.toList_inj.mp
       simp)
-  have hdz : dimsZk (dims.map (scaleWidth w)) = dims.map (scaleWidth w) ++ saltDims dims := by
+  have hdz : dimsZk sw (dims.map (scaleWidth w)) = dims.map (scaleWidth w) ++ saltDims sw dims := by
     rw [dimsZk, saltDims_map_scaleWidth]
-  have hheights : (dimsZk (dims.map (scaleWidth w))).toList.map (·.logHeight) =
-      (dims ++ saltDims dims).toList.map (·.logHeight) := by
-    rw [hdz]; simp [Function.comp_def, scaleWidth]
-  have ht := rowTransport_flatMap (Sum.elim g fun s => #[ι s]) H hheights
-  have hsize : (dimsZk (dims.map (scaleWidth w))).size = (dims ++ saltDims dims).size := by
-    rw [hdz]; simp
-  have hmax : Merkle.maxLogHeight (dimsZk (dims.map (scaleWidth w))).toList =
-      Merkle.maxLogHeight (dims ++ saltDims dims).toList := maxLogHeight_of_heights hheights
-  have hempty : (dimsZk (dims.map (scaleWidth w))).isEmpty = (dims ++ saltDims dims).isEmpty := by
+  have hheights : (dimsZk sw (dims.map (scaleWidth w))).toList.map (·.logHeight) =
+      (dims ++ saltDims 1 dims).toList.map (·.logHeight) := by
+    rw [hdz]; simp [Function.comp_def, scaleWidth, saltDims]
+  have ht := rowTransport_flatMap (Sum.elim g fun s => (ι s).toArray) H hheights
+  have hsize : (dimsZk sw (dims.map (scaleWidth w))).size = (dims ++ saltDims 1 dims).size := by
+    rw [hdz]; simp [saltDims]
+  have hmax : Merkle.maxLogHeight (dimsZk sw (dims.map (scaleWidth w))).toList =
+      Merkle.maxLogHeight (dims ++ saltDims 1 dims).toList := maxLogHeight_of_heights hheights
+  have hempty : (dimsZk sw (dims.map (scaleWidth w))).isEmpty =
+      (dims ++ saltDims 1 dims).isEmpty := by
     simp only [Array.isEmpty, hsize]
   refine ⟨hsz, hrows, paths, ?_, ?_⟩
   · rw [restorePaths_transport ht hempty hmax] at hrest
@@ -359,8 +358,9 @@ theorem hidingMmcs_prunedMmcs_flatMap {w : ℕ} (g : T → Array U) (hg : ∀ x,
       obtain ⟨vs, -, hq'⟩ := hget q hq
       rw [List.getElem?_toArray, hq'] at hr
       try obtain rfl := Option.some.inj hr
-      have hwo : Merkle.widthsMatch (dims ++ saltDims dims).toList
-          (rows[q].map (fun x => x.map (@Sum.inl T S)) ++ (vs.map fun s => #[(Sum.inr s : T ⊕ S)]).toArray).toList = true := by
+      have hwo : Merkle.widthsMatch (dims ++ saltDims 1 dims).toList
+          (rows[q].map (fun x => x.map (@Sum.inl T S)) ++
+            (vs.map fun s => #[(Sum.inr s : T ⊕ S)]).toArray).toList = true := by
         have hq'' := hver
         simp only [Merkle.verifyOpenings, Bool.and_eq_true, List.all_eq_true,
           List.mem_range] at hq''
@@ -372,7 +372,8 @@ theorem hidingMmcs_prunedMmcs_flatMap {w : ℕ} (g : T → Array U) (hg : ∀ x,
         | some p =>
           simp only [hp] at hx
           exact (Merkle.verifyOpening_eq_true hx).1
-      have hrs : (rows[q].map (fun x => x.map (@Sum.inl T S))).toList.length = dims.toList.length := by
+      have hrs : (rows[q].map (fun x => x.map (@Sum.inl T S))).toList.length =
+          dims.toList.length := by
         simp [hrows _ (Array.getElem_mem hq)]
       rw [hdz, Array.toList_append, Array.toList_append, List.map_append,
         widthsMatch_append _ _ (by simpa using hrs.symm)]
@@ -380,7 +381,8 @@ theorem hidingMmcs_prunedMmcs_flatMap {w : ℕ} (g : T → Array U) (hg : ∀ x,
         widthsMatch_append _ _ hrs.symm] at hwo
       simp only [Bool.and_eq_true] at hwo ⊢
       refine ⟨?_, ?_⟩
-      · have e1 : (rows[q].map (fun x => x.map (@Sum.inl T S))).toList.map (fun r => r.flatMap (Sum.elim g fun s => #[ι s])) =
+      · have e1 : (rows[q].map (fun x => x.map (@Sum.inl T S))).toList.map
+              (fun r => r.flatMap (Sum.elim g fun s => (ι s).toArray)) =
             rows[q].toList.map fun r => r.flatMap g := by
           simp only [Array.toList_map, List.map_map]
           refine List.map_congr_left fun r _ => ?_
@@ -389,14 +391,58 @@ theorem hidingMmcs_prunedMmcs_flatMap {w : ℕ} (g : T → Array U) (hg : ∀ x,
         rw [e1, Array.toList_map, Exec.Checks.widthsMatch_flatMap hg hw]
         have := hwo.1
         rwa [Array.toList_map, Exec.Checks.widthsMatch_map] at this
-      · rw [widthsMatch_map_of_size _ _ fun r hr => by
-          simp only [List.mem_map] at hr
+      · have hl := length_eq_of_widthsMatch hwo.2
+        refine widthsMatch_of_const (w := sw) _ _ ?_ ?_ ?_
+        · intro d hd
+          simp only [saltDims, List.toList_toArray, List.mem_map] at hd
+          obtain ⟨_, -, rfl⟩ := hd
+          rfl
+        · intro r hr
+          simp only [List.map_map, List.mem_map] at hr
           obtain ⟨s, -, rfl⟩ := hr
-          simp]
-        exact hwo.2)
+          simp
+        · simpa [saltDims] using hl)
     unfold extRowsFlat
     rw [← himg]
     exact hv
+
+/-- No entry is expanded: the dimensions at width scale one. -/
+theorem map_scaleWidth_one (dims : Array Dimensions) : dims.map (scaleWidth 1) = dims := by
+  apply Array.ext (by simp) fun i h1 h2 => ?_
+  simp [scaleWidth]
+
+/-- **An input opening the salted pruned scheme accepts, for the hasher that hashes a row as the
+images of its values under `g` followed by the `sw` values `ι s` of its salt**, has one row per
+matrix at every query, and its pruned paths restore, for `H` at the salted dimensions, to paths
+under which the plain Merkle check of the opened rows mapped by `g`, followed by the salt rows,
+passes. -/
+theorem hidingMmcs_prunedMmcs_map (g : T → U) {sw : ℕ} (ι : S → Vector U sw)
+    (H : MerkleHasher U D) {root : D}
+    {dims : Array Dimensions} {indices : Array ℕ} {rows : Array (Array (Array T))}
+    {proof : HidingMultiProof S (PrunedPaths D)}
+    (h : (hidingMmcs (prunedMmcs
+      ⟨fun xs => H.hashRows (xs.flatMap (Sum.elim (fun a => #[g a]) fun s => (ι s).toArray)),
+        H.compress⟩)).verifyMultiBatch root dims indices rows proof = true) :
+    rows.size = indices.size ∧ (∀ r ∈ rows, r.size = dims.size) ∧ ∃ paths,
+      restorePaths H (dimsZk sw dims) indices (extRowsMap g ι dims proof.salts indices rows)
+          proof.pruned = some paths ∧
+        Merkle.verifyOpenings H root (dimsZk sw dims) indices
+          (extRowsMap g ι dims proof.salts indices rows) paths = true := by
+  have hflat := hidingMmcs_prunedMmcs_flatMap (w := 1) (fun a => #[g a]) (fun _ => rfl)
+    Nat.one_pos ι H h
+  have hrows : extRowsFlat (fun a => #[g a]) ι dims proof.salts indices rows =
+      extRowsMap g ι dims proof.salts indices rows := by
+    unfold extRowsFlat extRowsMap
+    congr 1
+    funext q r
+    congr 1
+    refine Array.ext (by simp) fun i h1 h2 => ?_
+    apply Array.toList_inj.mp
+    have key : ∀ l : List T, l.flatMap (fun a => [g a]) = l.map g := fun l => by
+      induction l <;> simp_all
+    simp [key]
+  rw [map_scaleWidth_one, hrows] at hflat
+  exact hflat
 
 end Pruned
 

@@ -153,7 +153,8 @@ def acceptsKeyChanged (f : Fixture) (g : ZkKey → ZkKey) : Bool :=
 
 /-! ### Changes to a decoded proof -/
 
-def flipSalt (s : Salt) : Salt := { s with w0 := s.w0 ^^^ 1 }
+def flipSalt (s : Salt) : Salt :=
+  ⟨Vector.ofFn fun i => if i.val = 0 then s.bytes[i] ^^^ 1 else s.bytes[i]⟩
 
 def flipDigest (d : Digest) : Digest := { d with w0 := d.w0 ^^^ 1 }
 

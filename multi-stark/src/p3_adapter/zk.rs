@@ -19,9 +19,16 @@ use super::cap::verify_merkle_cap_len;
 use super::domain_blake3::Blake3Domain;
 use crate::types::Val;
 
-/// Per-leaf salt length in bytes (128 bits = 16 bytes) for `v6-zk` hiding
-/// Merkle commitments.
-pub const ZK_LEAF_SALT_BYTES: usize = 16;
+/// Per-leaf salt length in bytes for `v6-zk` hiding Merkle commitments.
+///
+/// A salt is the first `ZK_LEAF_SALT_BYTES` bytes of a keyed BLAKE3 output, so
+/// the length is at most 32. It need not be a multiple of the 8-byte
+/// Goldilocks word: a salted leaf message is the row bytes followed by exactly
+/// this many salt bytes. The CUDA leaf kernels carry their own copy of this
+/// constant (`cuda/kernels.cu`), checked against this one at run time.
+pub const ZK_LEAF_SALT_BYTES: usize = 25;
+
+const _: () = assert!(ZK_LEAF_SALT_BYTES >= 1 && ZK_LEAF_SALT_BYTES <= blake3::OUT_LEN);
 
 /// Minimum and default number of base-field (`Goldilocks`) columns in the
 /// randomizer polynomial `R(X)` committed inside the quotient MMCS.
@@ -57,14 +64,14 @@ pub fn preprocessed_salt_seed() -> [u8; 32] {
     blake3::derive_key(PREPROCESSED_SALT_CONTEXT, b"preprocessed")
 }
 
-/// Deterministically derives the 128-bit leaf salt for `(height, row_index)`
+/// Deterministically derives the `ZK_LEAF_SALT_BYTES`-byte leaf salt for `(height, row_index)`
 /// on the fly from `salt_seed` via single-block keyed BLAKE3:
 ///
 /// ```text
-/// salt = BLAKE3_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..16]
+/// salt = BLAKE3_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..ZK_LEAF_SALT_BYTES]
 /// ```
 ///
-/// Because this is a single 16-byte keyed BLAKE3 compression, both CPU and
+/// Because this is a single keyed BLAKE3 compression of a 16-byte message, both CPU and
 /// CUDA compute leaf salts on the fly during hashing and opening with **zero**
 /// salt storage in RAM, VRAM, or disk.
 #[inline]
@@ -312,7 +319,7 @@ where
     RowMajorMatrix::new(values, width)
 }
 
-/// Single-query hiding Merkle opening proof carrying one 128-bit leaf salt per
+/// Single-query hiding Merkle opening proof carrying one leaf salt per
 /// height group encountered along the authentication path plus the sibling
 /// hashes up to the Merkle cap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -883,10 +890,11 @@ mod tests {
             st = g(st, 2, 7, 8, 13, msg[sched[12]], msg[sched[13]]);
             st = g(st, 3, 4, 9, 14, msg[sched[14]], msg[sched[15]]);
         }
-        let mut expected = [0u8; 16];
-        for i in 0..4 {
-            expected[4 * i..4 * i + 4].copy_from_slice(&(st[i] ^ st[i + 8]).to_le_bytes());
+        let mut output = [0u8; 32];
+        for i in 0..8 {
+            output[4 * i..4 * i + 4].copy_from_slice(&(st[i] ^ st[i + 8]).to_le_bytes());
         }
+        let expected: [u8; ZK_LEAF_SALT_BYTES] = output[..ZK_LEAF_SALT_BYTES].try_into().unwrap();
         assert_eq!(
             derive_leaf_salt(
                 &seed,
@@ -895,6 +903,71 @@ mod tests {
             ),
             expected
         );
+    }
+
+    /// The leaf preimage the CUDA leaf kernel (`blake3_chunk_lde` in
+    /// `cuda/kernels.cu`) hashes: the row as `u64` words followed by
+    /// `ZK_LEAF_SALT_BYTES.div_ceil(8)` little-endian salt words whose bytes past
+    /// the salt are zero, with the message length cut at the salt's last byte.
+    /// That preimage must be exactly the row bytes followed by the salt bytes,
+    /// and hash to the CPU leaf digest.
+    #[test]
+    fn word_layout_leaf_preimage_is_row_bytes_then_salt() {
+        let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 29 + 3) & 0xff).unwrap());
+        let salt_words = ZK_LEAF_SALT_BYTES.div_ceil(8);
+        for width in [
+            0usize,
+            1,
+            5,
+            8,
+            120 - salt_words + 1,
+            128 - salt_words + 1,
+            300,
+        ] {
+            let height = 64usize;
+            let row_index = 37usize;
+            let row: Vec<Val> = (0..width)
+                .map(|c| Val::from_u64(u64::try_from(c * 1_000_003 + 11).unwrap()))
+                .collect();
+            let salt = derive_leaf_salt(&seed, height, row_index);
+
+            let mut salt_bytes_padded = vec![0u8; 8 * salt_words];
+            salt_bytes_padded[..ZK_LEAF_SALT_BYTES].copy_from_slice(&salt);
+            let words: Vec<u64> = row
+                .iter()
+                .map(PrimeField64::as_canonical_u64)
+                .chain(
+                    salt_bytes_padded
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|w| u64::from_le_bytes(*w)),
+                )
+                .collect();
+            let mut kernel_message: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let pad = 8 * salt_words - ZK_LEAF_SALT_BYTES;
+            assert!(
+                kernel_message[kernel_message.len() - pad..]
+                    .iter()
+                    .all(|&b| b == 0)
+            );
+            kernel_message.truncate(kernel_message.len() - pad);
+
+            let mut expected_message = Vec::new();
+            for v in &row {
+                expected_message.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
+            }
+            expected_message.extend_from_slice(&salt);
+            assert_eq!(kernel_message, expected_message, "width={width}");
+            assert_eq!(kernel_message.len(), 8 * width + ZK_LEAF_SALT_BYTES);
+
+            let rows = [row];
+            assert_eq!(
+                Blake3Domain::ZkMerkleLeaf.hash_bytes(&kernel_message),
+                hash_leaf_rows_with_salt(Blake3Domain::ZkMerkleLeaf, &rows, &[0], &salt),
+                "width={width}"
+            );
+        }
     }
 
     #[test]

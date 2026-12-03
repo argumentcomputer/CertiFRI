@@ -53,7 +53,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_sq {P : Profile} {vkBytes : ByteArray
                 P.verifyBytesZkSingleOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
                   l' f (zkSingleOf (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => zkSingleOf (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -63,7 +63,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_sq {P : Profile} {vkBytes : ByteArray
   have htwo := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
   exact verifyBytesZkSingle_soundness_of_ideal hk hs hma hcap hNp s₀
     (fun l f a => SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams
-      (37 / 128) l f a)
+      (37 / 128) DomainSep.saltLen l f a)
     (fun Q Qs => ((Qs + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
       3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun a b => idealBound128_nonneg SQ a b)
     (fun hf {A} {adv} {Q} {Qs} hadv hadvS attempt => by
@@ -106,7 +106,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_lookups_sq {P : Profile} {vkBytes : B
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (37 / 128) l' f (zkSingleOf (output out.1).1 (output out.1).2))
+                  key.hidingParams (37 / 128) DomainSep.saltLen l' f (zkSingleOf (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => zkSingleOf (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -115,7 +115,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_lookups_sq {P : Profile} {vkBytes : B
   have htwo := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
   exact verifyBytesZkSingle_soundness_of_ideal hk hs hma hcap hNp s₀
     (fun l f a => SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-      key.hidingParams (37 / 128) l f a)
+      key.hidingParams (37 / 128) DomainSep.saltLen l f a)
     (fun Q Qs => ((Qs + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
       3 * ((Q + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257) (fun a b => idealBound128_nonneg SQ a b)
     (fun hf {A} {adv} {Q} {Qs} hadv hadvS attempt => by

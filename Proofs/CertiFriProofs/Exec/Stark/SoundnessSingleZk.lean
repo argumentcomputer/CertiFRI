@@ -69,7 +69,7 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
 
 section SingleZk
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds)
 
 /-- The header a hiding single proof and its claims describe: the bitmap, the stage-1 commitment
@@ -126,8 +126,8 @@ theorem single_checks_of_acceptsZk {f : ∀ x, STAns F EF D K fslots slots width
 /-- **The hiding single proof violates its constraints**: with its lookup challenges, its
 commitments and its accumulators, it fails `CFailJMZk`: its active circuits have no member of
 their joint Johnson ball satisfying their constraints (the masked check when more than one
-circuit is active), read through `unsaltCom (spongeCommittedRow l)`. -/
-def SingleViolatesTensorPrunedSpongeJZk (l : Log (STAnsSponge F EF D K fslots slots width))
+circuit is active), read through `unsaltCom sw (spongeCommittedRow l)`. -/
+def SingleViolatesTensorPrunedSpongeJZk (sw : ℕ) (l : Log (STAnsSponge F EF D K fslots slots width))
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : SAttemptPrunedZk F EF D S) :
     Prop :=
   (ShardView.mk (singleHeaderZk a) a.proof.stage2Commit a.proof.quotientCommit
@@ -136,11 +136,11 @@ def SingleViolatesTensorPrunedSpongeJZk (l : Log (STAnsSponge F EF D K fslots sl
     a.proof.intermediateAccumulators
     (M.ext.toModel (singleLookupZk M sys (spongeToFS s₀ f) a).1)
     (M.ext.toModel (singleLookupZk M sys (spongeToFS s₀ f) a).2) 0 0).CFailJMZk
-    M sys prm θ (M.baseRows (unsaltCom (spongeCommittedRow l)))
+    M sys prm θ (M.baseRows (unsaltCom sw (spongeCommittedRow l)))
 
 /-- **Deterministic soundness of an accepted hiding single proof in a good log**, for any plug
 point: the shard of the proof, with its commitments, accumulators and lookup challenges, does not
-fail (for some values of the challenges `α, ζ`), read through `unsaltCom (spongeCommittedRow l)`;
+fail (for some values of the challenges `α, ζ`), read through `unsaltCom sw (spongeCommittedRow l)`;
 its trace domains exist in the field, and its logical transcript is in the state `P` of the good
 log. The single-proof counterpart of `verifyBatchTensorMultiArityPrunedSpongeJZk_good`: the
 first message is `firstMessage`, read by `singleVariant`, and nothing is absorbed after `γ`. -/
@@ -152,7 +152,7 @@ theorem verifyTensorMultiArityPrunedSpongeJZk_good {N : ℕ} (hN : BoundsLE sys 
     (hFail : FailCongrZk sys Fail) (hheightOk : sys.HeightOk)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
-    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs msgs) chals)
+    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs sw msgs) chals)
     (hnil : P [] [])
     (hgood : GoodLogSponge P s₀ (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
@@ -170,7 +170,7 @@ theorem verifyTensorMultiArityPrunedSpongeJZk_good {N : ℕ} (hN : BoundsLE sys 
         a.proof.intermediateAccumulators,
         M.ext.toModel (singleLookupZk M sys (spongeToFS s₀ f) a).1,
         M.ext.toModel (singleLookupZk M sys (spongeToFS s₀ f) a).2, α, ζ⟩
-      (M.baseRows (unsaltCom (spongeCommittedRow l)))) ∧
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l)))) ∧
       logMaxHeight sys.fri.logBlowup
           (hidingShape sys M.extData.d prm a.proof.active a.proof.logDegrees) ≤
         TwoAdicOps.twoAdicity (F := F) ∧
@@ -255,7 +255,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintype D] 
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           SingleCoveredZk B (attempt out.1) ∧
-          SingleViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          SingleViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Q + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B
@@ -263,7 +263,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintype D] 
   have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
     hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJMZkU_le s₀ M sys prm hcap θ B (singleVariant sys B)
+    (prob_not_goodLogTensorMultiSpongeJMZkU_le s₀ M sys prm hcap θ B sw (singleVariant sys B)
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hεpcs hθ0 hθ1 hgap hL hfslots
       hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B hadv attempt))
@@ -274,7 +274,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk [Fintype K] [Fintype D] 
   obtain ⟨⟨α, ζ, hno⟩, -, -⟩ := verifyTensorMultiArityPrunedSpongeJZk_good s₀ M sys prm ι
     hcap B hN hcast (goodOfDoomedZk_sdoomedTensorMultiJMZk hfixed hθρ)
     failCongrZk_cFailJMZk hheightOk (fun _ _ h => h)
-    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B _) hgood hf (hunp f) (attempt a) hcomp
+    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B sw _) hgood hf (hunp f) (attempt a) hcomp
     hacc hcov
   exact hno hfail
 
@@ -304,7 +304,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_closed [Fintype K] [Fint
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           SingleCoveredZk B (attempt out.1) ∧
-          SingleViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          SingleViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Q + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B
@@ -317,16 +317,16 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_closed [Fintype K] [Fint
 
 /-- **The hiding single proof violates its constraints or its lookups are unbalanced**: its
 header satisfies `G` and no tuple of its hiding ball, read through
-`unsaltCom (spongeCommittedRow l)` at its lookup challenges, satisfies `Ok` with balanced lookup
+`unsaltCom sw (spongeCommittedRow l)` at its lookup challenges, satisfies `Ok` with balanced lookup
 messages (those of the proof and of the claims; there are no messages). -/
-def SingleViolatesOrUnbalancedJ1Zk
+def SingleViolatesOrUnbalancedJ1Zk (sw : ℕ)
     (Ok : (v : ShardView F EF D K) → Compiled.Committed K D → ShardTuple sys v.hdr.active w12 K →
       Prop)
     (G : ShardHeader F D → Prop) (l : Log (STAnsSponge F EF D K fslots slots width))
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : SAttemptPrunedZk F EF D S) :
     Prop :=
   G (singleHeaderZk a) ∧
-    ¬ SingleShardSoundJZk M sys prm θ Ok (M.baseRows (unsaltCom (spongeCommittedRow l)))
+    ¬ SingleShardSoundJZk M sys prm θ Ok (M.baseRows (unsaltCom sw (spongeCommittedRow l)))
         a.preamble (singleHeaderZk a) a.proof (singleLookupZk M sys (spongeToFS s₀ f) a).1
         (singleLookupZk M sys (spongeToFS s₀ f) a).2
 
@@ -343,7 +343,7 @@ theorem verifyTensorMultiArityPrunedSpongeJ1Zk_good [Fintype K]
     {Ok : (v : ShardView F EF D K) → Compiled.Committed K D → ShardTuple sys v.hdr.active w12 K →
       Prop} {G : ShardHeader F D → Prop} (hR : E.ResidualOn M sys prm Ok G θ)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorMultiJ1LZkU M sys prm hcap (singleVariant sys B) θ B E)
+    (hgood : GoodLogSponge (sdoomedTensorMultiJ1LZkU M sys prm hcap sw (singleVariant sys B) θ B E)
       s₀ (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -354,15 +354,15 @@ theorem verifyTensorMultiArityPrunedSpongeJ1Zk_good [Fintype K]
       (firstMessage sys a.proof a.claims) []) l₀ b l)
     (hacc : verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f a = true)
     (hcov : SingleCoveredZk B a) :
-    ¬ SingleViolatesOrUnbalancedJ1Zk s₀ M sys prm θ Ok G l f a := by
+    ¬ SingleViolatesOrUnbalancedJ1Zk s₀ M sys prm θ sw Ok G l f a := by
   rintro ⟨hG, hviol⟩
   set β := (singleLookupZk M sys (spongeToFS s₀ f) a).1
   set γ := (singleLookupZk M sys (spongeToFS s₀ f) a).2
-  set com := M.baseRows (unsaltCom (spongeCommittedRow l))
+  set com := M.baseRows (unsaltCom sw (spongeCommittedRow l))
   obtain ⟨⟨α, ζ, hno⟩, -, hT⟩ := verifyTensorMultiArityPrunedSpongeJZk_good s₀ M sys prm ι
     hcap B hN hcast (goodOfDoomedZk_sdoomedTensorMultiJ1LZk hE) (failCongrZk_of_goodOn hE)
-    hheightOk (P := sdoomedTensorMultiJ1LZkU M sys prm hcap (singleVariant sys B) θ B E)
-    (fun _ _ h => h) (sdoomedTensorMultiJ1LZkU_nil M sys prm hcap _ θ B E) hgood hf hunp a hout
+    hheightOk (P := sdoomedTensorMultiJ1LZkU M sys prm hcap sw (singleVariant sys B) θ B E)
+    (fun _ _ h => h) (sdoomedTensorMultiJ1LZkU_nil M sys prm hcap sw _ θ B E) hgood hf hunp a hout
     hacc hcov
   obtain ⟨hshape, hzero, hclaims, -⟩ :=
     single_checks_of_acceptsZk M sys prm ι (f := spongeToFS s₀ f) hacc
@@ -381,21 +381,21 @@ theorem verifyTensorMultiArityPrunedSpongeJ1Zk_good [Fintype K]
   have hhdr1 : a.preamble.headers = #[singleHeaderZk a] := rfl
   -- The lookup clauses of the logical transcript of the shard.
   obtain ⟨msgs, chals, hP, hlen2, hraw0, hcom0, hβc, hγc⟩ := hT
-  have hdecU : (singleVariant (EF := EF) sys B).dec0 (rawAt (unsaltMsgs msgs) 0) =
+  have hdecU : (singleVariant (EF := EF) sys B).dec0 (rawAt (unsaltMsgs sw msgs) 0) =
       some a.preamble := by
     rw [rawAt_unsaltMsgs, hraw0]; exact hdec
   have hbal := ((hP a.preamble hdecU hpre).1 (singleHeaderZk a) hhdr1).2
     (by rw [length_unsaltMsgs]; exact hlen2)
   rw [hβc, hγc] at hbal
   have hc1 : com (singleHeaderZk a).stage1Commit =
-      M.baseRows (comAt (unsaltMsgs msgs) 0) (singleHeaderZk a).stage1Commit := by
+      M.baseRows (comAt (unsaltMsgs sw msgs) 0) (singleHeaderZk a).stage1Commit := by
     refine baseRows_congrZk M ?_
     rw [comAt_unsaltMsgs, hcom0]
     refine unsaltCom_congr (ite_eq_left ?_).symm
     rw [hdigs]
     exact List.mem_append_right _ List.mem_cons_self
   have hc3 : ∀ root, sys.preprocessedCommit = some root →
-      com root = M.baseRows (comAt (unsaltMsgs msgs) 0) root := by
+      com root = M.baseRows (comAt (unsaltMsgs sw msgs) 0) root := by
     intro root hroot
     refine baseRows_congrZk M ?_
     rw [comAt_unsaltMsgs, hcom0]
@@ -412,7 +412,7 @@ theorem verifyTensorMultiArityPrunedSpongeJ1Zk_good [Fintype K]
     hclaims hCF
   refine hviol ⟨V, hV, hok, ?_⟩
   by_contra hnb
-  have hU : InShardBallZk M sys prm (M.baseRows (comAt (unsaltMsgs msgs) 0))
+  have hU : InShardBallZk M sys prm (M.baseRows (comAt (unsaltMsgs sw msgs) 0))
       (singleHeaderZk a).active (singleHeaderZk a).logDegrees (singleHeaderZk a).stage1Commit
       default default θ w01 (projShard01 sys V) :=
     (inShardBallZk01_congr hc1 hc3).mp
@@ -477,13 +477,13 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_of_events [Fintype K] [
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           SingleCoveredZk B (attempt out.1) ∧
-          SingleViolatesOrUnbalancedJ1Zk s₀ M sys prm θ Ok G l f (attempt out.1))
+          SingleViolatesOrUnbalancedJ1Zk s₀ M sys prm θ sw Ok G l f (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Q + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B
           (TwoAdicOps.twoAdicity (F := F)) : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJ1ZkU_le M sys prm hcap s₀ (singleVariant sys B) θ B E
+    (prob_not_goodLogTensorMultiSpongeJ1ZkU_le M sys prm hcap sw s₀ (singleVariant sys B) θ B E
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hheightOk htwo hE hεpcs hθ0 hθ1
       hgap hL hfslots hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B hadv attempt))
@@ -497,11 +497,11 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_of_events [Fintype K] [
 /-- **The hiding single proof violates its constraints or its lookups are unbalanced**: no tuple
 of its hiding ball satisfies the constraints of the hiding check (`tupleOkZk`: the masked check
 with more than one active circuit) with balanced lookup messages. -/
-def SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
+def SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk (sw : ℕ)
     (l : Log (STAnsSponge F EF D K fslots slots width))
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : SAttemptPrunedZk F EF D S) :
     Prop :=
-  SingleViolatesOrUnbalancedJ1Zk s₀ M sys prm θ (tupleOkZk M sys prm θ) (fun _ => True) l f a
+  SingleViolatesOrUnbalancedJ1Zk s₀ M sys prm θ sw (tupleOkZk M sys prm θ) (fun _ => True) l f a
 
 /-- **Ideal-model soundness of the hiding single-proof verifier with lookup balance**, any number
 of circuits and of active circuits, beyond the unique-decoding radius (`2 ^ (-lb) < θ ^ 2`),
@@ -539,7 +539,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed [Fintype K] [Fin
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           SingleCoveredZk B (attempt out.1) ∧
-          SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+          SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Q + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B

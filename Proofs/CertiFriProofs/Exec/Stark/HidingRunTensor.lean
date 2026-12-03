@@ -26,7 +26,7 @@ verifier `verifyWithTensorZk` computes `true` on the restored proof
   shape-checked proof whose run agrees with the compiled messages and challenges
   (`AgreesTensorMulti`), then `ch.powOk`, the restoration `restorePathsZk H …` at the salted
   dimensions gives paths `(inPaths, comPaths)`, and
-  `modelChecksTensorMultiZk P … H (modelProofMultiZk … (proof.withPathsZk inPaths comPaths) …) …
+  `modelChecksTensorMultiZk P sw … H (modelProofMultiZk … (proof.withPathsZk inPaths comPaths) …) …
   = true`.
 
 Together with `run_restorePathsZkM` and `run_verifyWithTensorZk`, the computation
@@ -144,19 +144,19 @@ section Restore
 variable {K D : Type} [Field K]
 
 /-- What `restorePathsZkM` computes against the hasher `H`. -/
-def restorePathsZk (H : MerkleHasher K D) (P : Compiled.MultiParams K) (W Mo : ℕ)
+def restorePathsZk (H : MerkleHasher K D) (P : Compiled.MultiParams K) (sw W Mo : ℕ)
     (coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W)
     (pf0 : MultiProofZk K D P.batches P.queries) (msg0 : Compiled.Msg K D P.batches)
     (rT : PcsRbr.TensorChal K W Mo) (βM : ℕ → K) (idxM : Fin P.queries → ℕ)
     (inPr comPr : ℕ → PrunedPaths D) : Option (Array (Array (List D)) × Array (Array (List D))) :=
   match ((List.finRange P.batches).map fun b : Fin P.batches =>
-      restorePaths H (dimsZk (P.dims b))
+      restorePaths H (dimsZk sw (P.dims b))
         (Array.ofFn fun k : Fin P.queries =>
           idxM k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k)
         (inPr b.val)).mapM id,
     ((List.range P.rounds).map fun i =>
-      restorePaths H (dimsZk (P.commitDims i))
+      restorePaths H (dimsZk sw (P.commitDims i))
         (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
         (Array.ofFn fun k : Fin P.queries =>
           #[P.encRow (P.commitRowTensor W Mo coord pf0.toMultiProof msg0 rT βM (idxM k) k i)] ++
@@ -168,12 +168,12 @@ def restorePathsZk (H : MerkleHasher K D) (P : Compiled.MultiParams K) (W Mo : �
 /-- **The restoration against an oracle** is the restoration against the hasher of the
 oracle. -/
 theorem run_restorePathsZkM (f : ∀ x, HashOnlyAnswer K D x) (P : Compiled.MultiParams K)
-    (W Mo : ℕ) (coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W)
+    (sw W Mo : ℕ) (coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W)
     (pf0 : MultiProofZk K D P.batches P.queries) (msg0 : Compiled.Msg K D P.batches)
     (rT : PcsRbr.TensorChal K W Mo) (βM : ℕ → K) (idxM : Fin P.queries → ℕ)
     (inPr comPr : ℕ → PrunedPaths D) :
-    (restorePathsZkM P W Mo coord pf0 msg0 rT βM idxM inPr comPr).run f =
-      restorePathsZk (hasherOf f) P W Mo coord pf0 msg0 rT βM idxM inPr comPr := by
+    (restorePathsZkM P sw W Mo coord pf0 msg0 rT βM idxM inPr comPr).run f =
+      restorePathsZk (hasherOf f) P sw W Mo coord pf0 msg0 rT βM idxM inPr comPr := by
   unfold restorePathsZkM restorePathsZk
   simp only [run_bind, run_mapM_oc, run_restorePathsM]
   generalize List.mapM (m := Option) id (List.map _ (List.finRange _)) = x
@@ -223,7 +223,7 @@ end Congr
 section ModelData
 
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [ExtensionOps F EF]
-  [Field K] (m : FieldModel F EF K) (ι : S → K) (params : FriParams) (shape : ClaimShape)
+  [Field K] (m : FieldModel F EF K) {sw : ℕ} (ι : S → Vector K sw) (params : FriParams) (shape : ClaimShape)
   (arities : List ℕ) {IP CP : Type}
   (proof : FriProof F EF D (HidingMultiProof S IP) (HidingMultiProof S CP))
   (index : Fin params.numQueries → ℕ)
@@ -280,7 +280,7 @@ section Run
 
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D]
-  (m : FieldModel F EF K) (ι : S → K) (params : FriParams) (shape : ClaimShape)
+  (m : FieldModel F EF K) {sw : ℕ} (ι : S → Vector K sw) (params : FriParams) (shape : ClaimShape)
   (arities : List ℕ) (wf : WellFormed m params shape)
   (hpos : ∀ a ∈ arities, 0 < a) (hsum : arities.sum ≤ logMaxHeight params.logBlowup shape)
 
@@ -381,12 +381,12 @@ theorem inputOpenZk_of_inputChecks (H : MerkleHasher K D) {coms : Array D}
       (paths : Array (List D)),
       coms[b.val]? = some root ∧ proof.inputOpenings[b.val]? = some o ∧
       (∀ t, (pf0.inputRows b t).size = (P.dims b).size) ∧
-      restorePaths H (dimsZk (P.dims b))
+      restorePaths H (dimsZk sw (P.dims b))
           (Array.ofFn fun k : Fin P.queries =>
             index k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
           (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k)
           o.openingProof.pruned = some paths ∧
-      Merkle.verifyOpenings H root (dimsZk (P.dims b))
+      Merkle.verifyOpenings H root (dimsZk sw (P.dims b))
           (Array.ofFn fun k : Fin P.queries =>
             index k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
           (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k) paths = true := by
@@ -451,14 +451,14 @@ theorem commitOpenZk_of_commitChecks (H : MerkleHasher K D) {coms : Array D}
     ∃ (root : D) (o : CommitPhaseStep EF (HidingMultiProof S (PrunedPaths D)))
       (paths : Array (List D)),
       proof.commitPhaseCommits[i]? = some root ∧ proof.commitPhaseOpenings[i]? = some o ∧
-      restorePaths H (dimsZk (P.commitDims i))
+      restorePaths H (dimsZk sw (P.commitDims i))
           (Array.ofFn fun k : Fin P.queries => index k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
             #[P.encRow (P.commitRowTensor (maxWidth shape)
                 (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
                 pf0.toMultiProof (msg 0) r β (index k) k i)] ++ pf0.commitSalts i k)
           o.openingProof.pruned = some paths ∧
-      Merkle.verifyOpenings H root (dimsZk (P.commitDims i))
+      Merkle.verifyOpenings H root (dimsZk sw (P.commitDims i))
           (Array.ofFn fun k : Fin P.queries => index k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
             #[P.encRow (P.commitRowTensor (maxWidth shape)

@@ -113,7 +113,7 @@ charging the squeeze queries**, for any number of circuits, active circuits and 
 `(Qs + S · shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + S · shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_compact400KBBalanced_closed_sq
     (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32) {N : ℕ}
     (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
@@ -130,7 +130,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_compact400KBBalance
             batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (77 / 256) l f
+            BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (77 / 256) sw l f
               (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv
         attempt) [] ≤
@@ -152,7 +152,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_compact400KBBalance
 circuits: at most `(Qs + S · shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + S · shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_compact400KBBalanced_closed_sq
     (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -172,7 +172,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_compact400KBBalanc
             batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f (attempt out.1) =
               true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (77 / 256) l f
+            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (77 / 256) sw l f
               (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -194,7 +194,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_compact400KBBalanc
 at most `(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_compact400KBBalanced_closed_sq (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32) {N : ℕ}
     (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
@@ -211,7 +211,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_compact400KBBalanced_clo
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (77 / 256) l f
+            SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (77 / 256) sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -233,7 +233,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_compact400KBBalanced_clo
 at most `(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compact400KBBalanced_closed_sq (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBBalanced)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -253,7 +253,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compact400KBBalanced_cl
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (77 / 256) l f
+            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (77 / 256) sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -282,7 +282,7 @@ charging the squeeze queries**, for any number of circuits, active circuits and 
 `(Qs + S · shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + S · shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_compact400KBFast_closed_sq
     (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBFast)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32) {N : ℕ}
     (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
@@ -299,7 +299,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_compact400KBFast_cl
             batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (79 / 256) l f
+            BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (79 / 256) sw l f
               (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv
         attempt) [] ≤
@@ -321,7 +321,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_compact400KBFast_cl
 circuits: at most `(Qs + S · shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + S · shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_compact400KBFast_closed_sq
     (s₀ : D) (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBFast)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -341,7 +341,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_compact400KBFast_c
             batchTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f (attempt out.1) =
               true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (79 / 256) l f
+            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (79 / 256) sw l f
               (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -363,7 +363,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_compact400KBFast_c
 at most `(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_compact400KBFast_closed_sq (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBFast)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32) {N : ℕ}
     (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (8 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
@@ -380,7 +380,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_compact400KBFast_closed_
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (79 / 256) l f
+            SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (79 / 256) sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤
@@ -402,7 +402,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_compact400KBFast_closed_
 at most `(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ) ^ 2 / (2 |D|)`. -/
 theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compact400KBFast_closed_sq (s₀ : D)
     (sys : System Goldilocks D) (hfri : sys.fri = FriParams.compact400KBFast)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 32)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -422,7 +422,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compact400KBFast_closed
             verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f
               (attempt out.1) = true ∧
             SingleCoveredZk B (attempt out.1) ∧
-            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (79 / 256) l f
+            SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (79 / 256) sw l f
               (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ starkModel sys prm ι hcap B adv attempt)
         [] ≤

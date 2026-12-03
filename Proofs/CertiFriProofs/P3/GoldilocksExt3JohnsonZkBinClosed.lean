@@ -533,7 +533,7 @@ member of their joint Johnson ball satisfying their constraints with probability
 theorem soundness_verifyBatchTensorPrunedSpongeJZkBin_v6_569_closed (s₀ : D)
     (sys : System Goldilocks D) (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
     (hqpow : sys.fri.queryPowBits = 20) (hbin : sys.fri.maxLogArity = 1)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 3 ≤ 31) {N : ℕ}
     (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
     (hC : 4 * 2 ^ 128 * (5 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
@@ -549,7 +549,7 @@ theorem soundness_verifyBatchTensorPrunedSpongeJZkBin_v6_569_closed (s₀ : D)
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchTensorPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f (attempt out.1) = true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (569 / 1024) l f
+            BatchViolatesTensorPrunedSpongeJZk s₀ starkModel sys prm (569 / 1024) sw l f
               (attempt out.1))
       (batchExperimentTensorStarkPrunedSpongeZkBin s₀ starkModel sys prm ι B hbin adv attempt)
         [] ≤
@@ -570,7 +570,7 @@ balance, `v6` parameters** (`logBlowup = 2`, at least 128 queries, query proof o
 theorem soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_closed (s₀ : D)
     (sys : System Goldilocks D) (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
     (hqpow : sys.fri.queryPowBits = 20) (hbin : sys.fri.maxLogArity = 1)
-    (prm : HidingParams) (ι : S → Fp3Model)
+    (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 3 ≤ 31)
     (hshards1 : B.shards = 1) {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
@@ -589,7 +589,7 @@ theorem soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_closed (s₀ : D)
           (∀ x y, l.dlookup x = some y → f x = y) ∧
             batchTensorPrunedSpongeAcceptsZk s₀ starkModel sys prm ι f (attempt out.1) = true ∧
             BatchCoveredZk B (attempt out.1) ∧
-            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (569 / 1024) l f
+            BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys prm (569 / 1024) sw l f
               (attempt out.1))
       (batchExperimentTensorStarkPrunedSpongeZkBin s₀ starkModel sys prm ι B hbin adv attempt)
         [] ≤

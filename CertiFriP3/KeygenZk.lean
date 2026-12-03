@@ -21,14 +21,13 @@ root from the fixed traces, as multi-stark's `commit_preprocessed_streaming` doe
   column is the low-degree extension of an interpolant of degree below `2 ^ k`.
 * **Salts.** The salted tree of `hidingMmcs` opens one virtual matrix of width one per height group,
   after the real matrices: a leaf of the group of `2 ^ h` rows hashes the rows of the real
-  matrices of that height, in batch order, followed by one 16-byte salt. For the fixed traces the
+  matrices of that height, in batch order, followed by one salt of `DomainSep.saltLen` bytes. For the fixed traces the
   salt of row `j` of the group of `2 ^ h` rows is
   `derive_leaf_salt(preprocessed_salt_seed(), 2 ^ h, j)`, with
   `preprocessed_salt_seed() = blake3::derive_key("multi-stark/v6-zk/preprocessed-salt",
-  b"preprocessed")` and `derive_leaf_salt(seed, height, row)` the first sixteen bytes of
+  b"preprocessed")` and `derive_leaf_salt(seed, height, row)` the first `saltLen` bytes of
   `blake3::keyed_hash(seed, height_u64_le ‖ row_u64_le)`. These are computed here exactly
-  (`Blake3.deriveKey`, `Blake3.keyedHash`): the first sixteen bytes of a digest are its words
-  `w0 … w3`, least significant byte first, which is the byte layout of `DomainSep.Salt16`.
+  (`Blake3.deriveKey`, `Blake3.keyedHash`, `Digest.toBytes`).
 * **Hashes.** The leaf of a row with its salt is hashed as `saltedEntriesBytes` in the leaf domain
   of the batch separation `.v6ZkBatch` (`zkBaseHasherOf`), two digests in its compression domain,
   with the tree layout of `FixedKeygen.root` (cap height `0`).
@@ -64,15 +63,15 @@ def preprocessedSaltSeed : Digest :=
 /-- The eight bytes of `n` modulo `2 ^ 64`, least significant first (`u64::to_le_bytes`). -/
 def u64Bytes (n : Nat) : ByteArray := ⟨(encU64 n).toArray⟩
 
-/-- **The salt of a leaf** (`derive_leaf_salt`): the first sixteen bytes of the keyed BLAKE3 hash
+/-- **The salt of a leaf** (`derive_leaf_salt`): the first `saltLen` bytes of the keyed BLAKE3 hash
 under `seed` of the height of the group (its number of rows) and the index of the row, each as a
 little-endian `u64`. -/
-def deriveLeafSalt (seed : Digest) (height row : Nat) : DomainSep.Salt16 :=
-  let d := Blake3.keyedHash seed (u64Bytes height ++ u64Bytes row)
-  ⟨d.w0, d.w1, d.w2, d.w3⟩
+def deriveLeafSalt (seed : Digest) (height row : Nat) : DomainSep.Salt :=
+  let d := (Blake3.keyedHash seed (u64Bytes height ++ u64Bytes row)).toBytes
+  ⟨Vector.ofFn fun i => LittleEndian.byteOrZero d i⟩
 
 /-- **The salt of row `j` of the height group of `2 ^ h` rows** of a fixed-trace commitment. -/
-def preprocessedSalt (h j : Nat) : DomainSep.Salt16 :=
+def preprocessedSalt (h j : Nat) : DomainSep.Salt :=
   deriveLeafSalt preprocessedSaltSeed (2 ^ h) j
 
 /-! ## The salted tree of the fixed traces -/
@@ -81,7 +80,7 @@ def preprocessedSalt (h j : Nat) : DomainSep.Salt16 :=
 of `2 ^ lb` and `width` columns, entries as the real entries of a salted row: the rows of
 `FixedKeygen.fixedMatrix` at blowup `2 ^ (lb + 1)` (the radix-2 coset transform). -/
 def fixedMatrixZk (lb : Nat) (T : FixedTrace Goldilocks) (ci width : Nat) :
-    RowsMatrix (Goldilocks ⊕ DomainSep.Salt16) :=
+    RowsMatrix (Goldilocks ⊕ DomainSep.Salt) :=
   let m := fixedMatrix (lb + 1) T ci width
   { logHeight := fixedLog T ci + 1 + lb
     width := width
@@ -90,7 +89,7 @@ def fixedMatrixZk (lb : Nat) (T : FixedTrace Goldilocks) (ci width : Nat) :
 /-- The real matrices of the fixed batch, in the order of the circuits that have a position under
 the commitment. -/
 def fixedMatsZk {D : Type} (sys : System Goldilocks D) (T : FixedTrace Goldilocks) :
-    List (RowsMatrix (Goldilocks ⊕ DomainSep.Salt16)) :=
+    List (RowsMatrix (Goldilocks ⊕ DomainSep.Salt)) :=
   (List.range sys.circuits.size).filterMap fun ci =>
     if (sys.preprocessedIndices.getD ci none).isNone then none
     else
@@ -99,14 +98,14 @@ def fixedMatsZk {D : Type} (sys : System Goldilocks D) (T : FixedTrace Goldilock
 /-- The salt matrices of the salted tree over matrices of dimensions `dims`: one matrix of width one
 per height group, tallest first, whose row `j` in the group of `2 ^ h` rows is
 `preprocessedSalt h j`. -/
-def saltMatsZk (dims : List Dimensions) : List (RowsMatrix (Goldilocks ⊕ DomainSep.Salt16)) :=
+def saltMatsZk (dims : List Dimensions) : List (RowsMatrix (Goldilocks ⊕ DomainSep.Salt)) :=
   (saltGroups dims).map fun h =>
     { logHeight := h, width := 1, row := fun j => #[.inr (preprocessedSalt h j)] }
 
 /-- **The matrices of the salted tree of the fixed traces**: the real matrices, then the salt
 matrices of their height groups. -/
 def fixedTreeZk {D : Type} (sys : System Goldilocks D) (T : FixedTrace Goldilocks) :
-    List (RowsMatrix (Goldilocks ⊕ DomainSep.Salt16)) :=
+    List (RowsMatrix (Goldilocks ⊕ DomainSep.Salt)) :=
   fixedMatsZk sys T ++ saltMatsZk (FixedKeygen.dims (fixedMatsZk sys T))
 
 /-- **The root of the salted tree of the fixed traces `T` of `sys`**, every keyed BLAKE3

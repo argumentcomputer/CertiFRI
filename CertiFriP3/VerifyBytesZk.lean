@@ -26,14 +26,14 @@ below is stated for any `G` (`…Of`) so that a random-oracle argument can
 replace it.
 
 * Merkle leaves are salted: a leaf of a height group hashes the rows of the
-  matrices of that height, in batch order, followed by one 16-byte salt
+  matrices of that height, in batch order, followed by one salt of `DomainSep.saltLen` bytes
   (`hash_leaf_rows_with_salt`). The hiding commitment scheme `hidingMmcs` opens
   the salts as one width-one matrix per height group after the real matrices,
   so a leaf is a row of `T ⊕ Salt`, the salt last, and the leaf hasher
   (`zkBaseHasherOf`, `zkExt3HasherOf`) hashes the bytes of the row
   (`saltedEntriesBytes`, `saltedExt3EntriesBytes`): eight bytes per base
   element, twenty-four per extension element (its coordinates `c0, c1, c2`),
-  sixteen per salt, in the domain `multi-stark/v6-zk/merkle/leaf`. Two digests
+  `saltLen` per salt, in the domain `multi-stark/v6-zk/merkle/leaf`. Two digests
   are compressed in the domain `multi-stark/v6-zk/merkle/compress`.
 * The input commitments (`zkInputMmcsOf`) are `hidingMmcs (prunedMmcs …)` over
   Goldilocks. The folding rounds are committed by multi-stark with
@@ -75,7 +75,7 @@ def keyedBlake3 (k : DomainSep.KeyedInput) : Digest :=
 /-! ## Salted leaves -/
 
 /-- The bytes of a salted base row: eight bytes per element (its canonical
-word, least significant byte first), sixteen per salt. A leaf of the hiding
+word, least significant byte first), `saltLen` per salt. A leaf of the hiding
 input commitment is the rows of its height group followed by one salt, so its
 bytes are `DomainSep.saltedRowBytes` of the rows and the salt. -/
 def saltedEntriesBytes (row : Array (Goldilocks ⊕ Salt)) : ByteArray :=
@@ -85,7 +85,7 @@ def saltedEntriesBytes (row : Array (Goldilocks ⊕ Salt)) : ByteArray :=
     | .inr s => bytes ++ s.toBytes) ByteArray.empty
 
 /-- The bytes of a salted extension row: twenty-four bytes per element (its
-coordinates `c0, c1, c2`), sixteen per salt. A leaf of a folding round is one
+coordinates `c0, c1, c2`), `saltLen` per salt. A leaf of a folding round is one
 row of the folded codeword followed by one salt, so its bytes are
 `DomainSep.saltedExt3RowBytes` of the row and the salt, which are the bytes of
 the row flattened to base coordinates followed by the salt (`ExtensionMmcs`
@@ -142,13 +142,13 @@ theorem zkChallengerOf_keyedBlake3 :
 /-- The bytes multi-stark's `v6-zk` challenger starts from
 (`build_v6_zk_challenger_seed`): the tag `multi-stark/v6-zk`, then as `u64`s
 the extension degree `3`, the modulus tag `2` (cubic trinomial) and its
-parameter `0`, the FRI batching tag `1` (tensor), the salt length `16`, the
+parameter `0`, the FRI batching tag `1` (tensor), the salt length `DomainSep.saltLen`, the
 randomizer width, the least log trace height, and the seven commitment and FRI
 parameters of the key. -/
 def v6ZkSeed (k : ZkKey) : ByteArray :=
   let p := k.key.params
   "multi-stark/v6-zk".toUTF8 ++
-    ⟨(encU64 3 ++ encU64 2 ++ encU64 0 ++ encU64 1 ++ encU64 16 ++ encU64 k.randomizerWidth
+    ⟨(encU64 3 ++ encU64 2 ++ encU64 0 ++ encU64 1 ++ encU64 DomainSep.saltLen ++ encU64 k.randomizerWidth
       ++ encU64 k.minLogDegree ++ encU64 p.logBlowup ++ encU64 p.capHeight
       ++ encU64 p.logFinalPolyLen ++ encU64 p.maxLogArity ++ encU64 p.numQueries
       ++ encU64 p.commitPowBits ++ encU64 p.queryPowBits).toArray⟩

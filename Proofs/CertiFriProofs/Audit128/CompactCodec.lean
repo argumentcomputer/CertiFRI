@@ -5514,7 +5514,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk : ∀ {P : St
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5578,7 +5579,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups : ∀
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.CompactZkTransfer.compactZkSingleOf key.compactShape
                                                       (output out.1).1 (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5633,7 +5635,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_sq : ∀ {P :
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5697,7 +5700,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups_sq : 
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.CompactZkTransfer.compactZkSingleOf key.compactShape
                                                       (output out.1).1 (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5744,7 +5748,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_sq_checked : 
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (37 / 128) l' f
+                                        key.hidingParams (37 / 128) P3.DomainSep.saltLen l' f
                                         (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                           (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5789,7 +5793,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups_sq_ch
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                        P3.DomainSep.saltLen l' f
                                         (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                           (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5834,7 +5839,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_balanced_sq_c
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (77 / 256) l' f
+                                        key.hidingParams (77 / 256) P3.DomainSep.saltLen l' f
                                         (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                           (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5879,7 +5884,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups_balan
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                        P3.DomainSep.saltLen l' f
                                         (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                           (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5924,7 +5930,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_fast_sq_check
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (79 / 256) l' f
+                                        key.hidingParams (79 / 256) P3.DomainSep.saltLen l' f
                                         (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                           (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -5969,7 +5975,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups_fast_
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                        P3.DomainSep.saltLen l' f
                                         (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                           (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -6022,7 +6029,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_balanced_sq :
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -6085,7 +6093,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups_balan
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.CompactZkTransfer.compactZkSingleOf key.compactShape
                                                       (output out.1).1 (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -6140,7 +6149,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_fast_sq : ∀
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.CompactZkTransfer.compactZkSingleOf key.compactShape (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -6203,7 +6213,8 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_lookups_fast_
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.CompactZkTransfer.compactZkSingleOf key.compactShape
                                                       (output out.1).1 (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>

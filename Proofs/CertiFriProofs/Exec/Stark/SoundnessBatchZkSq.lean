@@ -44,7 +44,7 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
 
 section Comp
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (B : Bounds)
 
 omit [DecidableEq F] [DecidableEq EF] in
@@ -87,7 +87,7 @@ end Comp
 section BadLog
 
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams)
-  (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds)
+  (hcap : 0 < sys.fri.maxLogArity) (sw : ℕ) (θ : ℝ) (B : Bounds)
 
 /-- **`prob_not_goodLogTensorMultiSpongeJMZkU_le`, charging the squeeze queries**: at most
 `Ns * εmax + 3 N ^ 2 / (2 |D|)` for a computation with at most `N` queries, at most `Ns` of them
@@ -111,13 +111,13 @@ theorem prob_not_goodLogTensorMultiSpongeJMZkU_le_sq [Fintype K] [Fintype D] [No
     (hε : ∀ i, roundErrJMZk M sys L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
     {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {N Ns : ℕ}
     (hc : c.QueryBound N) (hcs : c.QueryBoundOn IsSqueezeQ Ns) :
-    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJMZkU M sys prm hcap θ B V) s₀ r l) c []
+    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJMZkU M sys prm hcap θ B sw V) s₀ r l) c []
       ≤ Ns * εmax + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card D) :=
   prob_not_goodLogSponge_le_sq h0
     (fun msgs _ hlen hd m => by
       have h := (fractionLE_sdoomedTensorMultiJMZk hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit
-        hquery hwidth hpcs (msgs := unsaltMsgs msgs) (by rw [length_unsaltMsgs]; exact hlen)
-        (m.1, unsaltCom m.2) hd).mono_right (hε (unsaltMsgs msgs).length)
+        hquery hwidth hpcs (msgs := unsaltMsgs sw msgs) (by rw [length_unsaltMsgs]; exact hlen)
+        (m.1, unsaltCom sw m.2) hd).mono_right (hε (unsaltMsgs sw msgs).length)
       unfold sdoomedTensorMultiJMZkU
       simpa only [unsaltMsgs_append] using h)
     hc hcs
@@ -147,14 +147,14 @@ theorem prob_not_goodLogTensorMultiSpongeJ1ZkU_le_sq [Fintype K] [Fintype D] [No
     (hε : ∀ i, roundErrJ1Zk M sys B L zb εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
     {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {N Ns : ℕ}
     (hc : c.QueryBound N) (hcs : c.QueryBoundOn IsSqueezeQ Ns) :
-    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJ1LZkU M sys prm hcap V θ B E) s₀ r l)
+    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJ1LZkU M sys prm hcap sw V θ B E) s₀ r l)
       c [] ≤ Ns * εmax + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card D) :=
   prob_not_goodLogSponge_le_sq h0
     (fun msgs _ hlen hd m => by
       have h := (fractionLE_sdoomedTensorMultiJ1LZk hheightOk htwo hE hεpcs hθ0 hθ1 hgap hL
-        hfslots hslots hcommit hquery hwidth hpcs (msgs := unsaltMsgs msgs)
-        (by rw [length_unsaltMsgs]; exact hlen) (m.1, unsaltCom m.2) hd).mono_right
-        (hε (unsaltMsgs msgs).length)
+        hfslots hslots hcommit hquery hwidth hpcs (msgs := unsaltMsgs sw msgs)
+        (by rw [length_unsaltMsgs]; exact hlen) (m.1, unsaltCom sw m.2) hd).mono_right
+        (hε (unsaltMsgs sw msgs).length)
       unfold sdoomedTensorMultiJ1LZkU
       simpa only [unsaltMsgs_append] using h)
     hc hcs
@@ -165,7 +165,7 @@ end BadLog
 
 section Sound
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds)
 
 /-- **`soundness_verifyBatchTensorMultiArityPrunedSpongeJZk`, charging the squeeze queries.** For
@@ -200,7 +200,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_sq [Fintype K] [Fin
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
@@ -209,7 +209,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_sq [Fintype K] [Fin
   have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
     hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJMZkU_le_sq s₀ M sys prm hcap θ B (batchVariant sys B N)
+    (prob_not_goodLogTensorMultiSpongeJMZkU_le_sq s₀ M sys prm hcap sw θ B (batchVariant sys B N)
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hεpcs hθ0 hθ1 hgap hL hfslots
       hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B hadv
@@ -223,7 +223,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_sq [Fintype K] [Fin
   obtain ⟨⟨α, ζ, hno⟩, -, -⟩ := verifyBatchTensorMultiArityPrunedSpongeJZk_good s₀ M sys prm ι
     hcap B hN hcast (goodOfDoomedZk_sdoomedTensorMultiJMZk hfixed hθρ)
     failCongrZk_cFailJMZk hheightOk (fun _ _ h => h)
-    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B _) hgood hf (hunp f) (attempt a) hcomp
+    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B sw _) hgood hf (hunp f) (attempt a) hcomp
     hacc hcov hhdr hproof
   exact hno hfail
 
@@ -266,14 +266,14 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_of_events_sq [Fint
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesOrUnbalancedJ1Zk s₀ M sys prm θ Ok G l f (attempt out.1))
+          BatchViolatesOrUnbalancedJ1Zk s₀ M sys prm θ sw Ok G l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
         3 * ((Q + B.shards * shardQueriesPrunedSponge sys B
           (TwoAdicOps.twoAdicity (F := F)) : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJ1ZkU_le_sq s₀ M sys prm hcap θ B (batchVariant sys B N) E
+    (prob_not_goodLogTensorMultiSpongeJ1ZkU_le_sq s₀ M sys prm hcap sw θ B (batchVariant sys B N) E
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hheightOk htwo hE hεpcs hθ0 hθ1
       hgap hL hfslots hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B hadv
@@ -319,7 +319,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_sq [Fintype K] [Fi
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
@@ -359,7 +359,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed_sq [Fintype 
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
@@ -399,7 +399,7 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed_sq [Fintype
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +

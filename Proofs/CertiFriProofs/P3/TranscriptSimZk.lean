@@ -10,15 +10,17 @@ import CertiFriProofs.Exec.Stark.HidingSponge
 
 The transcript simulator of `P3/TranscriptSim.lean` answers a Merkle hash with the coordinate of
 the field-level Merkle query of the same row. The hiding verifier hashes salted leaves: the rows
-of a height group followed by one 16-byte salt (`DomainSep.saltedRowBytes`, for the folding rounds
+of a height group followed by one salt (`DomainSep.saltedRowBytes`, for the folding rounds
 the rows flattened to base coordinates). In the ideal model a salted leaf is the row of its values
-in `Fp3Model` followed by the salt injected into `Fp3Model` (`HidingSponge.inputHasherZk`,
+in `Fp3Model` followed by the salt read as `DomainSep.saltLen` values of `Fp3Model`
+(`HidingSponge.inputHasherZk`,
 `friHasherZk`). This file fixes that injection and gives the simulator of the hiding verifier:
 
-* `saltEmbed`: a salt as an element of `Fp3Model`, its four 32-bit words spread over the three
-  coordinates; it is injective (`saltEmbed_injective`), since `p ^ 3 > 2 ^ 128`;
+* `saltEmbed`: a salt as `DomainSep.saltLen` values of `Fp3Model`, a byte to the base-field
+  element of its value; it is injective (`saltEmbed_injective`), since `256 < p`, for every salt
+  length;
 * `merkleQZ`: the field-level Merkle query of a byte-level salted leaf
-  `sep.leafInput (saltedRowBytes row salt)` is `.rows (row ++ [saltEmbed salt])`, of a node the
+  `sep.leafInput (saltedRowBytes row salt)` is `.rows (row ++ (saltEmbed salt).toArray)`, of a node the
   node; distinct byte-level Merkle hashes have distinct queries (`merkleQZ_injective`);
 * `simStepZ`, `ReachZ`, `simulatorZ`: the simulator with `merkleQZ` in place of `merkleQ`; the
   transcript hashes are answered as before (`simStepZ_tInput`), so the coupling of the rounds of
@@ -38,12 +40,10 @@ open Encoding ByteOracle IdealCoords TranscriptSim ByteTranscript ChainCoupling 
 
 /-! ## The salt in the field model -/
 
-/-- A salt as an element of `Fp3Model`: the words `w0`, `w1`, `w2` in the three coordinates, the
-low and high halves of `w3` above `w0` and `w1`. Every coordinate is below `2 ^ 48 < p`. -/
-def saltEmbed (s : DomainSep.Salt16) : Fp3Model :=
-  ⟨((s.w0.toNat + 2 ^ 32 * (s.w3.toNat % 2 ^ 16) : ℕ) : GoldilocksField),
-    ((s.w1.toNat + 2 ^ 32 * (s.w3.toNat / 2 ^ 16) : ℕ) : GoldilocksField),
-    ((s.w2.toNat : ℕ) : GoldilocksField)⟩
+/-- A salt as `DomainSep.saltLen` values of `Fp3Model`: byte `i` as the base-field element of its
+value, in order. -/
+def saltEmbed (s : DomainSep.Salt) : Vector Fp3Model DomainSep.saltLen :=
+  s.bytes.map fun b => ⟨((b.toNat : ℕ) : GoldilocksField), 0, 0⟩
 
 theorem natCast_inj_of_lt {a b : ℕ} (ha : a < 2 ^ 48) (hb : b < 2 ^ 48)
     (h : (a : GoldilocksField) = (b : GoldilocksField)) : a = b := by
@@ -51,26 +51,24 @@ theorem natCast_inj_of_lt {a b : ℕ} (ha : a < 2 ^ 48) (hb : b < 2 ^ 48)
   rw [ZMod.natCast_eq_natCast_iff'] at h
   rwa [Nat.mod_eq_of_lt (ha.trans hp), Nat.mod_eq_of_lt (hb.trans hp)] at h
 
-/-- **The salt embedding is injective.** -/
+/-- **The salt embedding is injective**: distinct bytes are distinct elements, as `256 < p`. -/
 theorem saltEmbed_injective : Function.Injective saltEmbed := by
-  rintro ⟨a0, a1, a2, a3⟩ ⟨b0, b1, b2, b3⟩ h
-  simp only [saltEmbed, Fp3Model.mk.injEq] at h
-  obtain ⟨h0, h1, h2⟩ := h
-  have ha0 := a0.toNat_lt; have ha1 := a1.toNat_lt; have ha2 := a2.toNat_lt
-  have ha3 := a3.toNat_lt; have hb0 := b0.toNat_lt; have hb1 := b1.toNat_lt
-  have hb2 := b2.toNat_lt; have hb3 := b3.toNat_lt
-  have e0 := natCast_inj_of_lt (by omega) (by omega) h0
-  have e1 := natCast_inj_of_lt (by omega) (by omega) h1
-  have e2 := natCast_inj_of_lt (by omega) (by omega) h2
-  have f0 : a0.toNat = b0.toNat := by omega
-  have f1 : a1.toNat = b1.toNat := by omega
-  have f3 : a3.toNat = b3.toNat := by omega
-  rw [UInt32.toNat_inj.mp f0, UInt32.toNat_inj.mp f1, UInt32.toNat_inj.mp e2,
-    UInt32.toNat_inj.mp f3]
+  have hb : Function.Injective fun b : UInt8 =>
+      (⟨((b.toNat : ℕ) : GoldilocksField), 0, 0⟩ : Fp3Model) := by
+    intro a b h
+    simp only [Fp3Model.mk.injEq, and_true] at h
+    have ha := a.toNat_lt
+    have hb := b.toNat_lt
+    exact UInt8.toNat_inj.mp (natCast_inj_of_lt (by omega) (by omega) h)
+  rintro ⟨a⟩ ⟨b⟩ h
+  have hl := congrArg Vector.toList h
+  simp only [saltEmbed, Vector.toList_map] at hl
+  simp only [DomainSep.Salt.mk.injEq]
+  exact Vector.toList_inj.mp ((List.map_injective_iff.mpr hb) hl)
 
 /-! ## The bytes of salted leaves -/
 
-theorem saltedEntriesBytes_salted (xs : List Goldilocks) (s : DomainSep.Salt16) :
+theorem saltedEntriesBytes_salted (xs : List Goldilocks) (s : DomainSep.Salt) :
     saltedEntriesBytes (xs.map Sum.inl ++ [Sum.inr s]).toArray =
       DomainSep.saltedRowBytes xs.toArray s := by
   apply ByteArray.ext
@@ -90,7 +88,7 @@ theorem saltedEntriesBytes_salted (xs : List Goldilocks) (s : DomainSep.Salt16) 
   rw [this]
   simp
 
-theorem saltedExt3EntriesBytes_salted (xs : List GoldilocksExt3) (s : DomainSep.Salt16) :
+theorem saltedExt3EntriesBytes_salted (xs : List GoldilocksExt3) (s : DomainSep.Salt) :
     saltedExt3EntriesBytes (xs.map Sum.inl ++ [Sum.inr s]).toArray =
       DomainSep.saltedRowBytes (flatten3 xs.toArray) s := by
   apply ByteArray.ext
@@ -106,16 +104,15 @@ theorem saltedExt3EntriesBytes_salted (xs : List GoldilocksExt3) (s : DomainSep.
 /-! ## The field-level Merkle query of a byte-level Merkle hash -/
 
 /-- The field-level row of a salted leaf. -/
-def saltedRow (r : Array Goldilocks) (s : DomainSep.Salt16) : Array Fp3Model :=
-  r.map GoldilocksExt3.starkModel.toFieldModel.base.toModel ++ #[saltEmbed s]
+def saltedRow (r : Array Goldilocks) (s : DomainSep.Salt) : Array Fp3Model :=
+  r.map GoldilocksExt3.starkModel.toFieldModel.base.toModel ++ (saltEmbed s).toArray
 
-theorem saltedRow_injective {r r' : Array Goldilocks} {s s' : DomainSep.Salt16}
+theorem saltedRow_injective {r r' : Array Goldilocks} {s s' : DomainSep.Salt}
     (h : saltedRow r s = saltedRow r' s') : r = r' ∧ s = s' := by
   have hl := congrArg Array.toList h
   simp only [saltedRow, Array.toList_append, Array.toList_map] at hl
-  obtain ⟨h₁, h₂⟩ := List.append_inj' hl rfl
-  simp only [List.cons.injEq, and_true] at h₂
-  refine ⟨?_, saltEmbed_injective h₂⟩
+  obtain ⟨h₁, h₂⟩ := List.append_inj' hl (by simp)
+  refine ⟨?_, saltEmbed_injective (by simpa using h₂)⟩
   have := List.map_injective_iff.mpr base_toModel_injective h₁
   exact Array.toList_inj.mp this
 
@@ -123,7 +120,7 @@ open Classical in
 /-- The field-level Merkle query of a byte-level salted leaf or node, if `x` is one. -/
 noncomputable def merkleQZ (sep : DomainSep) (x : DomainSep.KeyedInput) :
     Option (HashQuery Fp3Model Digest) :=
-  if h : ∃ p : Array Goldilocks × DomainSep.Salt16,
+  if h : ∃ p : Array Goldilocks × DomainSep.Salt,
       x = sep.leafInput (DomainSep.saltedRowBytes p.1 p.2) then
     some (.rows (saltedRow (Classical.choose h).1 (Classical.choose h).2))
   else if h : ∃ p : Digest × Digest, x = (HashCall.node p.1 p.2).input sep then
@@ -135,7 +132,7 @@ theorem merkleQZ_eq_some {sep : DomainSep} {x : DomainSep.KeyedInput}
     (∃ r s, x = sep.leafInput (DomainSep.saltedRowBytes r s) ∧ q = .rows (saltedRow r s)) ∨
     (∃ a b, x = (HashCall.node a b).input sep ∧ q = .node a b) := by
   unfold merkleQZ at h
-  by_cases h₁ : ∃ p : Array Goldilocks × DomainSep.Salt16,
+  by_cases h₁ : ∃ p : Array Goldilocks × DomainSep.Salt,
       x = sep.leafInput (DomainSep.saltedRowBytes p.1 p.2)
   · rw [dite_eq_left_of_eq_true (eq_true h₁)] at h
     cases h
@@ -148,13 +145,13 @@ theorem merkleQZ_eq_some {sep : DomainSep} {x : DomainSep.KeyedInput}
     · rw [dite_eq_right_of_eq_false (eq_false h₂)] at h
       cases h
 
-theorem merkleQZ_salted (sep : DomainSep) (r : Array Goldilocks) (s : DomainSep.Salt16) :
+theorem merkleQZ_salted (sep : DomainSep) (r : Array Goldilocks) (s : DomainSep.Salt) :
     merkleQZ sep (sep.leafInput (DomainSep.saltedRowBytes r s)) =
       some (.rows (saltedRow r s)) := by
-  have h : ∃ p : Array Goldilocks × DomainSep.Salt16,
+  have h : ∃ p : Array Goldilocks × DomainSep.Salt,
       sep.leafInput (DomainSep.saltedRowBytes r s) =
         sep.leafInput (DomainSep.saltedRowBytes p.1 p.2) := ⟨(r, s), rfl⟩
-  have hc : ∀ hp : ∃ p : Array Goldilocks × DomainSep.Salt16,
+  have hc : ∀ hp : ∃ p : Array Goldilocks × DomainSep.Salt,
       sep.leafInput (DomainSep.saltedRowBytes r s) =
         sep.leafInput (DomainSep.saltedRowBytes p.1 p.2), Classical.choose hp = (r, s) :=
     fun hp => by
@@ -165,7 +162,7 @@ theorem merkleQZ_salted (sep : DomainSep) (r : Array Goldilocks) (s : DomainSep.
 
 theorem merkleQZ_node (sep : DomainSep) (a b : Digest) :
     merkleQZ sep ((HashCall.node a b).input sep) = some (.node a b) := by
-  have hl : ¬ ∃ p : Array Goldilocks × DomainSep.Salt16,
+  have hl : ¬ ∃ p : Array Goldilocks × DomainSep.Salt,
       (HashCall.node a b).input sep = sep.leafInput (DomainSep.saltedRowBytes p.1 p.2) := by
     rintro ⟨p, hp⟩
     exact sep.leafInput_ne_nodeInput _ a b hp.symm
@@ -504,17 +501,24 @@ theorem mergedOracleZ_merkle {l : Log ByteAns} {st : St fslots slots} {l' : CLog
     rfl
 
 omit [NeZero fslots] [NeZero slots] in
-theorem saltedRow_eq_map (xs : List Goldilocks) (s : DomainSep.Salt16) :
-    saltedRow xs.toArray s = (xs.map Sum.inl ++ [Sum.inr s]).toArray.map
-      (Sum.elim GoldilocksExt3.starkModel.toFieldModel.base.toModel saltEmbed) := by
+theorem saltedRow_eq_map (xs : List Goldilocks) (s : DomainSep.Salt) :
+    saltedRow xs.toArray s = (xs.map Sum.inl ++ [Sum.inr s]).toArray.flatMap
+      (Sum.elim (fun a => #[GoldilocksExt3.starkModel.toFieldModel.base.toModel a])
+        fun s => (saltEmbed s).toArray) := by
   apply Array.toList_inj.mp
-  simp [saltedRow]
+  have key : ∀ (f : Goldilocks → Fp3Model) (l : List Goldilocks),
+      l.map f = l.flatMap fun a => [f a] := fun f l => by
+    induction l <;> simp_all
+  simp only [saltedRow, Array.toList_append, Array.toList_map, Array.toList_flatMap,
+    List.flatMap_append, List.flatMap_map]
+  simp
+  exact key _ _
 
 omit [NeZero fslots] [NeZero slots] in
-theorem saltedRow_eq_flatMap (xs : List GoldilocksExt3) (s : DomainSep.Salt16) :
+theorem saltedRow_eq_flatMap (xs : List GoldilocksExt3) (s : DomainSep.Salt) :
     saltedRow (flatten3 xs.toArray) s = (xs.map Sum.inl ++ [Sum.inr s]).toArray.flatMap
       (Sum.elim (fun e => (ExtensionOps.toBasis (F := Goldilocks) e).map
-        GoldilocksExt3.starkModel.toFieldModel.base.toModel) fun s => #[saltEmbed s]) := by
+        GoldilocksExt3.starkModel.toFieldModel.base.toModel) fun s => (saltEmbed s).toArray) := by
   apply Array.toList_inj.mp
   simp only [saltedRow, Array.toList_append, Array.toList_map, flatten3_toList,
     Array.toList_flatMap, List.flatMap_append, List.flatMap_map]

@@ -254,7 +254,7 @@ info: @Exec.Stark.good_of_sdoomedTensorMultiJMZk : ∀ {F EF D K : Type} [inst :
 info: @Exec.Stark.unpruneZk : ∀ {F EF D K S : Type} [inst : FieldOps F] [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F]
   [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K] [inst_6 : Inhabited D]
   [inst_7 : DecidableEq D] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D)
-  (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity)
+  (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
   (f :
     (x : Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D (Oracle.HashQuery K D)) →
       Exec.Stark.STAnsSponge F EF D K fslots slots width x),
@@ -268,8 +268,8 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed : 
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
-  (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
   sys.FixedOk →
     sys.HeightOk →
       ∀ {N : ℕ},
@@ -319,7 +319,7 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_closed : 
                                                               true ∧
                                                             Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                               Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm
-                                                                θ l f (attempt out.1))
+                                                                θ sw l f (attempt out.1))
                                                     (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀ M sys
                                                       prm ι hcap B adv attempt)
                                                     [] ≤
@@ -344,8 +344,8 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed :
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
-  (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     2 ≠ 0 →
       sys.FixedOk →
@@ -408,7 +408,7 @@ info: @Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed :
                                                                       true ∧
                                                                     Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                                       Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                                        s₀ M sys prm θ l f (attempt out.1))
+                                                                        s₀ M sys prm θ sw l f (attempt out.1))
                                                             (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                                               M sys prm ι hcap B adv attempt)
                                                             [] ≤
@@ -441,7 +441,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_ul
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 31 →
@@ -480,7 +480,8 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_ul
                                                 true ∧
                                               Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                 Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                                  P3.GoldilocksExt3.starkModel sys prm (37 / 128) l f (attempt out.1))
+                                                  P3.GoldilocksExt3.starkModel sys prm (37 / 128) sw l f
+                                                  (attempt out.1))
                                       (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                         P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                       [] ≤
@@ -495,7 +496,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_ul
 info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed : ∀ {D S : Type}
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
-  (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+  (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     sys.FixedOk →
       sys.HeightOk →
@@ -540,7 +541,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_u
                                                     true ∧
                                                   Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                     Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                      P3.GoldilocksExt3.starkModel sys prm (37 / 128) l f
+                                                      P3.GoldilocksExt3.starkModel sys prm (37 / 128) sw l f
                                                       (attempt out.1))
                                           (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                             P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -601,7 +602,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk : ∀ {P : Stark.Profi
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                         P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -665,7 +667,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard : ∀ {P : St
                                                             P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                         P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                     Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                                      P3.DomainSep.saltLen l' f
                                                       (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                               (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                                 P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -719,7 +722,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_sq : ∀ {P : Stark.Pr
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                         P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -783,7 +787,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_sq : ∀ {P :
                                                             P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                         P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                     Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                                      P3.DomainSep.saltLen l' f
                                                       (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                               (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                                 P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -1054,8 +1059,8 @@ info: @P3.GoldilocksExt3.soundness_fixedZk_ultraCompact400KBZk_sq : ∀ {D S : T
   [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ} (B : Exec.Stark.Bounds) (s₀ : D)
   (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model) (T : Exec.Stark.FixedTrace P3.Goldilocks)
-      (σ : ℕ → ℕ → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw) (T : Exec.Stark.FixedTrace P3.Goldilocks)
+      (σ : ℕ → ℕ → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -1127,8 +1132,8 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed : ∀ {
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
-  (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
   sys.FixedOk →
     sys.HeightOk →
       ∀ {N : ℕ},
@@ -1178,7 +1183,7 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed : ∀ {
                                                               true ∧
                                                             Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                               Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ M sys
-                                                                prm θ l f (attempt out.1))
+                                                                prm θ sw l f (attempt out.1))
                                                     (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι
                                                       hcap B adv attempt)
                                                     [] ≤
@@ -1201,8 +1206,8 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed : ∀ 
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
-  (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     2 ≠ 0 →
       sys.FixedOk →
@@ -1264,7 +1269,7 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed : ∀ 
                                                                     true ∧
                                                                   Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                                     Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                                      s₀ M sys prm θ l f (attempt out.1))
+                                                                      s₀ M sys prm θ sw l f (attempt out.1))
                                                           (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M sys
                                                             prm ι hcap B adv attempt)
                                                           [] ≤
@@ -1287,7 +1292,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCo
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 31 →
@@ -1326,7 +1331,8 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCo
                                                 true ∧
                                               Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                 Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                                  P3.GoldilocksExt3.starkModel sys prm (37 / 128) l f (attempt out.1))
+                                                  P3.GoldilocksExt3.starkModel sys prm (37 / 128) sw l f
+                                                  (attempt out.1))
                                       (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                         P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                       [] ≤
@@ -1341,7 +1347,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCo
 info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed : ∀ {D S : Type}
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D) (hfri : sys.fri = FriParams.ultraCompact400KBZk)
-  (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+  (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     sys.FixedOk →
       sys.HeightOk →
@@ -1385,7 +1391,8 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraC
                                                   true ∧
                                                 Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys prm (37 / 128) l f (attempt out.1))
+                                                    P3.GoldilocksExt3.starkModel sys prm (37 / 128) sw l f
+                                                    (attempt out.1))
                                         (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                           P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                         [] ≤
@@ -1437,7 +1444,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk : ∀ {P :
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -1500,7 +1508,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups : 
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                       (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -1518,8 +1527,8 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJZkBin_closed : ∀ {F 
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K]
-  [inst_11 : Fintype D] [Nonempty D] (hbin : sys.fri.maxLogArity = 1),
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (θ : ℝ) (B : Exec.Stark.Bounds)
+  [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D] (hbin : sys.fri.maxLogArity = 1),
   fieldOfNat 1 = 1 →
     sys.FixedOk →
       sys.HeightOk →
@@ -1573,7 +1582,7 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJZkBin_closed : ∀ {F 
                                                                 true ∧
                                                               Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                                 Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ M sys
-                                                                  prm θ l f (attempt out.1))
+                                                                  prm θ sw l f (attempt out.1))
                                                       (Exec.Stark.batchExperimentTensorStarkPrunedSpongeZkBin s₀ M sys
                                                         prm ι B hbin adv attempt)
                                                       [] ≤
@@ -1598,8 +1607,8 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed : ∀ {F
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K]
-  [inst_11 : Fintype D] [Nonempty D] (hbin : sys.fri.maxLogArity = 1),
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (θ : ℝ) (B : Exec.Stark.Bounds)
+  [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D] (hbin : sys.fri.maxLogArity = 1),
   fieldOfNat 1 = 1 →
     (∀ c ∈ sys.circuits, c.LookupsPlain) →
       2 ≠ 0 →
@@ -1663,7 +1672,7 @@ info: @Exec.Stark.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed : ∀ {F
                                                                         true ∧
                                                                       Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                                         Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                                          s₀ M sys prm θ l f (attempt out.1))
+                                                                          s₀ M sys prm θ sw l f (attempt out.1))
                                                               (Exec.Stark.batchExperimentTensorStarkPrunedSpongeZkBin s₀
                                                                 M sys prm ι B hbin adv attempt)
                                                               [] ≤
@@ -1690,7 +1699,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJZkBin_v6_569_cl
   sys.fri.logBlowup = 2 →
     128 ≤ sys.fri.numQueries →
       sys.fri.queryPowBits = 20 →
-        ∀ (hbin : sys.fri.maxLogArity = 1) (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+        ∀ (hbin : sys.fri.maxLogArity = 1) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
           sys.FixedOk →
             sys.HeightOk →
               sys.maxLogDegree + 3 ≤ 31 →
@@ -1730,7 +1739,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJZkBin_v6_569_cl
                                                       true ∧
                                                     Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                       Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                                        P3.GoldilocksExt3.starkModel sys prm (569 / 1024) l f
+                                                        P3.GoldilocksExt3.starkModel sys prm (569 / 1024) sw l f
                                                         (attempt out.1))
                                             (Exec.Stark.batchExperimentTensorStarkPrunedSpongeZkBin s₀
                                               P3.GoldilocksExt3.starkModel sys prm ι B hbin adv attempt)
@@ -1750,7 +1759,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_c
   sys.fri.logBlowup = 2 →
     128 ≤ sys.fri.numQueries →
       sys.fri.queryPowBits = 20 →
-        ∀ (hbin : sys.fri.maxLogArity = 1) (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+        ∀ (hbin : sys.fri.maxLogArity = 1) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
           (∀ c ∈ sys.circuits, c.LookupsPlain) →
             sys.FixedOk →
               sys.HeightOk →
@@ -1799,8 +1808,8 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_c
                                                               true ∧
                                                             Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                               Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                                s₀ P3.GoldilocksExt3.starkModel sys prm (569 / 1024) l f
-                                                                (attempt out.1))
+                                                                s₀ P3.GoldilocksExt3.starkModel sys prm (569 / 1024) sw
+                                                                l f (attempt out.1))
                                                     (Exec.Stark.batchExperimentTensorStarkPrunedSpongeZkBin s₀
                                                       P3.GoldilocksExt3.starkModel sys prm ι B hbin adv attempt)
                                                     [] ≤
@@ -1826,8 +1835,8 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq : �
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
-  (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
   sys.FixedOk →
     sys.HeightOk →
       ∀ {N : ℕ},
@@ -1879,7 +1888,7 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq : �
                                                                 true ∧
                                                               Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                                 Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ M sys
-                                                                  prm θ l f (attempt out.1))
+                                                                  prm θ sw l f (attempt out.1))
                                                       (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm
                                                         ι hcap B adv attempt)
                                                       [] ≤
@@ -1902,8 +1911,8 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq : �
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K)
-  (sys : Stark.System F D) (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ)
-  (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (sys : Stark.System F D) (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     2 ≠ 0 →
       sys.FixedOk →
@@ -1966,7 +1975,7 @@ info: @Exec.Stark.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq : �
                                                                       true ∧
                                                                     Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                                        s₀ M sys prm θ l f (attempt out.1))
+                                                                        s₀ M sys prm θ sw l f (attempt out.1))
                                                             (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀ M
                                                               sys prm ι hcap B adv attempt)
                                                             [] ≤
@@ -1989,7 +1998,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCo
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 31 →
@@ -2029,7 +2038,8 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_ultraCo
                                                   true ∧
                                                 Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                   Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                                    P3.GoldilocksExt3.starkModel sys prm (37 / 128) l f (attempt out.1))
+                                                    P3.GoldilocksExt3.starkModel sys prm (37 / 128) sw l f
+                                                    (attempt out.1))
                                         (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                           P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                         [] ≤
@@ -2045,7 +2055,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraC
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -2091,7 +2101,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraC
                                                         true ∧
                                                       Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                         Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                          P3.GoldilocksExt3.starkModel sys prm (37 / 128) l f
+                                                          P3.GoldilocksExt3.starkModel sys prm (37 / 128) sw l f
                                                           (attempt out.1))
                                               (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                                 P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -2144,7 +2154,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_sq : ∀ {
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -2207,7 +2218,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_sq
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                       (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -2270,7 +2282,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_co
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBBalanced →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 32 →
@@ -2310,7 +2322,8 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_co
                                                   true ∧
                                                 Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                   Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                                    P3.GoldilocksExt3.starkModel sys prm (77 / 256) l f (attempt out.1))
+                                                    P3.GoldilocksExt3.starkModel sys prm (77 / 256) sw l f
+                                                    (attempt out.1))
                                         (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                           P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                         [] ≤
@@ -2327,7 +2340,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_c
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBBalanced →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -2375,7 +2388,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_c
                                                           true ∧
                                                         Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                           Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                            P3.GoldilocksExt3.starkModel sys prm (77 / 256) l f
+                                                            P3.GoldilocksExt3.starkModel sys prm (77 / 256) sw l f
                                                             (attempt out.1))
                                                 (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                                   P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -2393,7 +2406,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_compact
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBBalanced →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 32 →
@@ -2433,7 +2446,8 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_compact
                                                   true ∧
                                                 Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                   Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                                    P3.GoldilocksExt3.starkModel sys prm (77 / 256) l f (attempt out.1))
+                                                    P3.GoldilocksExt3.starkModel sys prm (77 / 256) sw l f
+                                                    (attempt out.1))
                                         (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                           P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                         [] ≤
@@ -2449,7 +2463,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compac
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBBalanced →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -2495,7 +2509,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compac
                                                         true ∧
                                                       Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                         Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                          P3.GoldilocksExt3.starkModel sys prm (77 / 256) l f
+                                                          P3.GoldilocksExt3.starkModel sys prm (77 / 256) sw l f
                                                           (attempt out.1))
                                               (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                                 P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -2531,7 +2545,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_co
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBFast →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 32 →
@@ -2571,7 +2585,8 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJZk_co
                                                   true ∧
                                                 Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                   Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                                    P3.GoldilocksExt3.starkModel sys prm (79 / 256) l f (attempt out.1))
+                                                    P3.GoldilocksExt3.starkModel sys prm (79 / 256) sw l f
+                                                    (attempt out.1))
                                         (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                           P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                         [] ≤
@@ -2588,7 +2603,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_c
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBFast →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -2636,7 +2651,7 @@ info: @P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_c
                                                           true ∧
                                                         Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                           Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                            P3.GoldilocksExt3.starkModel sys prm (79 / 256) l f
+                                                            P3.GoldilocksExt3.starkModel sys prm (79 / 256) sw l f
                                                             (attempt out.1))
                                                 (Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                                   P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -2654,7 +2669,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_compact
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBFast →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       sys.FixedOk →
         sys.HeightOk →
           sys.maxLogDegree + 5 ≤ 32 →
@@ -2694,7 +2709,8 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJZk_compact
                                                   true ∧
                                                 Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                   Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                                    P3.GoldilocksExt3.starkModel sys prm (79 / 256) l f (attempt out.1))
+                                                    P3.GoldilocksExt3.starkModel sys prm (79 / 256) sw l f
+                                                    (attempt out.1))
                                         (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                           P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
                                         [] ≤
@@ -2710,7 +2726,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compac
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : Exec.Stark.Bounds) (s₀ : D) (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.compact400KBFast →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -2756,7 +2772,7 @@ info: @P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_compac
                                                         true ∧
                                                       Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                         Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                          P3.GoldilocksExt3.starkModel sys prm (79 / 256) l f
+                                                          P3.GoldilocksExt3.starkModel sys prm (79 / 256) sw l f
                                                           (attempt out.1))
                                               (Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                                 P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -2810,7 +2826,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_balanced_sq : ∀ {P :
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                         P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -2874,7 +2891,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_balanced_sq :
                                                             P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                         P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                     Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                                      P3.DomainSep.saltLen l' f
                                                       (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                               (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                                 P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -2927,7 +2945,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_balanced_s
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -2989,7 +3008,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_ba
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                       (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -3044,7 +3064,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_fast_sq : ∀ {P : Sta
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                         P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3108,7 +3129,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_fast_sq : ∀
                                                             P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                         P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                     Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                                      P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                                      P3.DomainSep.saltLen l' f
                                                       (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                               (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                                 P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3161,7 +3183,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_fast_sq : 
                                                     P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                 P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                             Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀
-                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                              P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                              P3.DomainSep.saltLen l' f
                                               (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                 (output out.1).2))
                                       (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -3223,7 +3246,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_fa
                                                           P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                                       P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                                   Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                                    P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                                    P3.DomainSep.saltLen l' f
                                                     (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                       (output out.1).2))
                                             (P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -3271,7 +3295,7 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_sq_checked : ∀ {P : 
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (37 / 128) l' f
+                                        key.hidingParams (37 / 128) P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3318,7 +3342,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_sq_checked : 
                                                 P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                             P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                         Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                          P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                          P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                          P3.DomainSep.saltLen l' f
                                           (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                   (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                     P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3362,7 +3387,7 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_sq_checked
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (37 / 128) l' f
+                                        key.hidingParams (37 / 128) P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1 (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSingleSound.zkSingleOf (output a).1 (output a).2)
@@ -3406,7 +3431,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_sq
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128) l' f
+                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (37 / 128)
+                                        P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1 (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSingleSound.zkSingleOf (output a).1 (output a).2)
@@ -3452,7 +3478,7 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_balanced_sq_checked : 
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (77 / 256) l' f
+                                        key.hidingParams (77 / 256) P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3499,7 +3525,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_balanced_sq_c
                                                 P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                             P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                         Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                          P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                          P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                          P3.DomainSep.saltLen l' f
                                           (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                   (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                     P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3543,7 +3570,7 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_balanced_s
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (77 / 256) l' f
+                                        key.hidingParams (77 / 256) P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1 (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSingleSound.zkSingleOf (output a).1 (output a).2)
@@ -3587,7 +3614,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_ba
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256) l' f
+                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (77 / 256)
+                                        P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1 (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSingleSound.zkSingleOf (output a).1 (output a).2)
@@ -3633,7 +3661,7 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_fast_sq_checked : ∀ 
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.BatchViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (79 / 256) l' f
+                                        key.hidingParams (79 / 256) P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3680,7 +3708,8 @@ info: @P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_fast_sq_check
                                                 P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                             P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                         Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                          P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                          P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                          P3.DomainSep.saltLen l' f
                                           (P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                   (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                     P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
@@ -3724,7 +3753,7 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_fast_sq_ch
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesTensorPrunedSpongeJZk s₀ P3.GoldilocksExt3.starkModel sys
-                                        key.hidingParams (79 / 256) l' f
+                                        key.hidingParams (79 / 256) P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1 (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSingleSound.zkSingleOf (output a).1 (output a).2)
@@ -3768,7 +3797,8 @@ info: @P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_fa
                                               P3.Digest (Oracle.HashQuery P3.Fp3Model P3.Digest)) →
                                           P3.ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                                       Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀
-                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256) l' f
+                                        P3.GoldilocksExt3.starkModel sys key.hidingParams (79 / 256)
+                                        P3.DomainSep.saltLen l' f
                                         (P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1 (output out.1).2))
                                 (P3.ByteLink.byteExperiment verifyM adv fun a =>
                                   P3.VerifyBytesZkSingleSound.zkSingleOf (output a).1 (output a).2)
@@ -3784,8 +3814,9 @@ info: @Exec.Stark.soundness_fixedZkSingle_sq : ∀ {F EF D K S : Type} [inst : F
   [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
   [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F] [inst_9 : DecidableEq EF]
   {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D)
-  (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (T : Exec.Stark.FixedTrace F) (σ : ℕ → ℕ → K)
-  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (T : Exec.Stark.FixedTrace F) (σ : ℕ → ℕ → Vector K sw) (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K]
+  [inst_11 : Fintype D] [Nonempty D],
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     2 ≠ 0 →
       sys.FixedOk →
@@ -3874,8 +3905,8 @@ info: @P3.GoldilocksExt3.soundness_fixedZkSingle_ultraCompact400KBZk_sq : ∀ {D
   [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ} (B : Exec.Stark.Bounds) (s₀ : D)
   (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model) (T : Exec.Stark.FixedTrace P3.Goldilocks)
-      (σ : ℕ → ℕ → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw) (T : Exec.Stark.FixedTrace P3.Goldilocks)
+      (σ : ℕ → ℕ → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -4333,7 +4364,7 @@ info: @Exec.Stark.oneShardStatementHoldsFieldLiftBaseZk_of_not_violates : ∀ {F
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {s₀ : D} {M : Exec.Stark.StarkModel F EF K} {sys : Stark.System F D}
-  {prm : Stark.HidingParams} {θ : ℝ} {fslots slots width : ℕ}
+  {prm : Stark.HidingParams} {θ : ℝ} {sw fslots slots width : ℕ}
   {l : Oracle.Log (Exec.Stark.STAnsSponge F EF D K fslots slots width)}
   {f :
     (x : Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D (Oracle.HashQuery K D)) →
@@ -4347,7 +4378,7 @@ info: @Exec.Stark.oneShardStatementHoldsFieldLiftBaseZk_of_not_violates : ∀ {F
         sys.HeightOk →
           sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity F →
             1 < θ * 2 ^ sys.fri.logBlowup →
-              ¬Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f a →
+              ¬Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f a →
                 Exec.Stark.OneShardStatementHoldsFieldLiftBaseZk M sys B a.preamble
 -/
 #guard_msgs in
@@ -4358,7 +4389,7 @@ info: @Exec.Stark.oneShardStatementHoldsFieldLiftBaseZk_of_not_singleViolates : 
   [inst_1 : FieldOps EF] [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K]
   [inst_5 : DecidableEq K] [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F]
   [inst_9 : DecidableEq EF] {s₀ : D} {M : Exec.Stark.StarkModel F EF K} {sys : Stark.System F D}
-  {prm : Stark.HidingParams} {θ : ℝ} {fslots slots width : ℕ}
+  {prm : Stark.HidingParams} {θ : ℝ} {sw fslots slots width : ℕ}
   {l : Oracle.Log (Exec.Stark.STAnsSponge F EF D K fslots slots width)}
   {f :
     (x : Oracle.SpongeQuery (Exec.Stark.SpongeStarkMsg F EF D) D (Oracle.HashQuery K D)) →
@@ -4368,7 +4399,7 @@ info: @Exec.Stark.oneShardStatementHoldsFieldLiftBaseZk_of_not_singleViolates : 
     sys.HeightOk →
       sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity F →
         1 < θ * 2 ^ sys.fri.logBlowup →
-          ¬Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f a →
+          ¬Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f a →
             Exec.Stark.OneShardStatementHoldsFieldLiftBaseZk M sys B a.preamble
 -/
 #guard_msgs in
@@ -5224,8 +5255,9 @@ info: @Exec.Stark.soundness_fixedZkBase_sq : ∀ {F EF D K S : Type} [inst : Fie
   [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
   [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F] [inst_9 : DecidableEq EF]
   {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D)
-  (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (T : Exec.Stark.FixedTrace F) (σ : ℕ → ℕ → K)
-  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (T : Exec.Stark.FixedTrace F) (σ : ℕ → ℕ → Vector K sw) (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K]
+  [inst_11 : Fintype D] [Nonempty D],
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     2 ≠ 0 →
       sys.FixedOk →
@@ -5317,8 +5349,9 @@ info: @Exec.Stark.soundness_fixedZkSingleBase_sq : ∀ {F EF D K S : Type} [inst
   [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
   [inst_6 : Inhabited D] [inst_7 : DecidableEq D] [inst_8 : DecidableEq F] [inst_9 : DecidableEq EF]
   {fslots slots width : ℕ} (s₀ : D) (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D)
-  (prm : Stark.HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity) (T : Exec.Stark.FixedTrace F) (σ : ℕ → ℕ → K)
-  (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K] [inst_11 : Fintype D] [Nonempty D],
+  (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
+  (T : Exec.Stark.FixedTrace F) (σ : ℕ → ℕ → Vector K sw) (θ : ℝ) (B : Exec.Stark.Bounds) [inst_10 : Fintype K]
+  [inst_11 : Fintype D] [Nonempty D],
   (∀ c ∈ sys.circuits, c.LookupsPlain) →
     2 ≠ 0 →
       sys.FixedOk →
@@ -5407,8 +5440,8 @@ info: @P3.GoldilocksExt3.soundness_fixedZkBase_ultraCompact400KBZk_sq : ∀ {D S
   [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ} (B : Exec.Stark.Bounds) (s₀ : D)
   (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model) (T : Exec.Stark.FixedTrace P3.Goldilocks)
-      (σ : ℕ → ℕ → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw) (T : Exec.Stark.FixedTrace P3.Goldilocks)
+      (σ : ℕ → ℕ → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -5480,8 +5513,8 @@ info: @P3.GoldilocksExt3.soundness_fixedZkSingleBase_ultraCompact400KBZk_sq : �
   [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ} (B : Exec.Stark.Bounds) (s₀ : D)
   (sys : Stark.System P3.Goldilocks D),
   sys.fri = FriParams.ultraCompact400KBZk →
-    ∀ (prm : Stark.HidingParams) (ι : S → P3.Fp3Model) (T : Exec.Stark.FixedTrace P3.Goldilocks)
-      (σ : ℕ → ℕ → P3.Fp3Model),
+    ∀ (prm : Stark.HidingParams) {sw : ℕ} (ι : S → Vector P3.Fp3Model sw) (T : Exec.Stark.FixedTrace P3.Goldilocks)
+      (σ : ℕ → ℕ → Vector P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →

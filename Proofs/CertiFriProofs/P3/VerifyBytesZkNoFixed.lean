@@ -236,20 +236,20 @@ accumulators of the proof. -/
 theorem oneShardStatementHoldsFieldZk_of_not_violates {F EF D K S : Type} [FieldOps F]
     [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K] [Inhabited D]
     [DecidableEq D] [DecidableEq F] [DecidableEq EF] {s₀ : D} {M : StarkModel F EF K}
-    {sys : System F D} {prm : HidingParams} {θ : ℝ} {fslots slots width : ℕ}
+    {sys : System F D} {prm : HidingParams} {θ : ℝ} {sw : ℕ} {fslots slots width : ℕ}
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x} {a : BAttemptPrunedZk F EF D S}
     {hdr : ShardHeader F D}
     {proof : Proof F EF D (HidingMultiProof S (PrunedPaths D))
       (HidingMultiProof S (PrunedPaths D))}
     (hhdr : a.preamble.headers = #[hdr]) (hproof : a.proofs[0]? = some proof)
-    (h : ¬ BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f a) :
+    (h : ¬ BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f a) :
     OneShardStatementHoldsFieldZk M sys a.preamble := by
   have hh0 : a.preamble.headers[0]? = some hdr := by
     rw [hhdr]
     simp
   have hs : SingleShardSoundJZk M sys prm θ (tupleOkZk M sys prm θ)
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) a.preamble hdr proof
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) a.preamble hdr proof
       (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).1
       (batchLookupZk M sys (spongeToFS s₀ f) a.preamble).2 := by
     by_contra hns

@@ -8,19 +8,20 @@ The hiding verifiers of `CertiFri/Stark/VerifierZk.lean` are generic in the two 
 schemes. Their executable instantiation salts every Merkle leaf (`hidingMmcs (prunedMmcs H)`,
 both for the input batches and for the folding rounds, as `multi-stark`'s `v6-zk` configuration
 does). In the ideal model the leaves are hashed by the oracle on rows of `K`: a salt of type `S` is
-injected into `K` by a map `ι : S → K`, and a salted leaf is hashed as the row of its values in
-`K` followed by `ι salt`.
+read in `K` as `sw` values by a map `ι : S → Vector K sw`, and a salted leaf is hashed as the
+row of its values in `K` followed by the values of its salt.
 
 * For an input batch, a leaf holds base-field rows: `inputHasherZk m ι H` hashes
-  `xs.map (Sum.elim m.base.toModel ι)`.
+  `xs.flatMap (Sum.elim (fun a => #[m.base.toModel a]) (fun s => (ι s).toArray))`.
 * For a folding round, a leaf holds one row of extension-field values. As in `friHasher`, every
   value is hashed as its base coordinates (the `ExtensionMmcs` flattening) and the salt follows:
-  `friHasherZk m ι H` hashes `xs.flatMap (Sum.elim (coords in K) (fun s => #[ι s]))`. At the byte
+  `friHasherZk m ι H` hashes `xs.flatMap (Sum.elim (coords in K) (fun s => (ι s).toArray))`. At the byte
   level this is the leaf `ext3RowBytes row ++ salt` (`DomainSep.saltedExt3RowBytes`), as the
   base-field leaf is `rowBytes row ++ salt` (`DomainSep.saltedRowBytes`).
 
 So the oracle type and the leaves of the oracle (`Array K`) are those of the non-hiding chain; a
-salted opening is a plain opening over `K` at the dimensions `dimsZk dims` (`HidingModel.lean`).
+salted opening is a plain opening over `K` at the dimensions `dimsZk sw dims`
+(`HidingModel.lean`).
 
 ## Main definitions
 
@@ -70,19 +71,20 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
   [Field K]
 
 /-- The ideal hasher of the salted input commitments: a leaf of base-field values and salts is
-hashed as the row of their values in `K`, a salt `s` read as `ι s`. -/
-def inputHasherZk (m : FieldModel F EF K) (ι : S → K) (H : MerkleHasher K D) :
+hashed as the row of their values in `K`, a salt `s` read as the values `ι s`. -/
+def inputHasherZk (m : FieldModel F EF K) {sw : ℕ} (ι : S → Vector K sw) (H : MerkleHasher K D) :
     MerkleHasher (F ⊕ S) D where
-  hashRows xs := H.hashRows (xs.map (Sum.elim m.base.toModel ι))
+  hashRows xs := H.hashRows (xs.flatMap (Sum.elim (fun a => #[m.base.toModel a])
+    fun s => (ι s).toArray))
   compress := H.compress
 
 /-- The ideal hasher of the salted commitments of the folding rounds: every extension-field value
 of a leaf is hashed as its base coordinates in `K`, in order (the flattening of
-`ExtensionMmcs`), and a salt `s` as `ι s`. -/
-def friHasherZk (m : FieldModel F EF K) (ι : S → K) (H : MerkleHasher K D) :
+`ExtensionMmcs`), and a salt `s` as the values `ι s`. -/
+def friHasherZk (m : FieldModel F EF K) {sw : ℕ} (ι : S → Vector K sw) (H : MerkleHasher K D) :
     MerkleHasher (EF ⊕ S) D where
   hashRows xs := H.hashRows (xs.flatMap (Sum.elim
-    (fun e => (ExtensionOps.toBasis (F := F) e).map m.base.toModel) (fun s => #[ι s])))
+    (fun e => (ExtensionOps.toBasis (F := F) e).map m.base.toModel) (fun s => (ι s).toArray)))
   compress := H.compress
 
 end Hashers
@@ -126,11 +128,11 @@ theorem saltRowsAt_eq {T : Type} (dims : List Dimensions) (salts : Array (Array 
   | some pos =>
     cases hs : (salts[g]?).bind (·[pos]?) <;> simp [hs]
 
-/-- The salt rows a query appends, in `K`: one row `#[ι s]` per salt; none if a salt is
+/-- The salt rows a query appends, in `K`: one row `(ι s).toArray` per salt; none if a salt is
 missing. -/
-def saltsK (ι : S → K) (dims : Array Dimensions) (salts : Array (Array S)) (indices : Array ℕ)
+def saltsK {sw : ℕ} (ι : S → Vector K sw) (dims : Array Dimensions) (salts : Array (Array S)) (indices : Array ℕ)
     (index : ℕ) : Array (Array K) :=
-  ((saltValsAt dims.toList salts indices index).getD []).toArray.map fun s => #[ι s]
+  ((saltValsAt dims.toList salts indices index).getD []).toArray.map fun s => (ι s).toArray
 
 end Salts
 
@@ -163,7 +165,7 @@ def commitDimsExec (params : FriParams) (shape : ClaimShape) (arities : List ℕ
 `index`: the opened rows and the sibling values in `K` (as `modelProofMulti`), the paths given by
 `ip` and `cp` from the inner opening proofs, and the salt rows in `K` that the salted openings
 append to every opening. -/
-def modelProofMultiZk (m : FieldModel F EF K) (ι : S → K) (params : FriParams)
+def modelProofMultiZk (m : FieldModel F EF K) {sw : ℕ} (ι : S → Vector K sw) (params : FriParams)
     (shape : ClaimShape) (arities : List ℕ) {IP CP : Type} (ip : IP → Array (List D))
     (cp : CP → Array (List D))
     (proof : FriProof F EF D (HidingMultiProof S IP) (HidingMultiProof S CP))
@@ -251,7 +253,7 @@ section Accepts
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF]
   {fslots slots width : ℕ}
-  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
 
 /-- **`Stark.verifyTensorMultiArityZk` with salted pruned openings against an oracle `f`.** -/
 noncomputable def verifyTensorMultiArityPrunedAcceptsZk
@@ -317,7 +319,7 @@ section Chain
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF]
   {fslots slots width : ℕ}
-  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (B : Bounds)
 
 /-- **Raw message of round `i` of the chain of a hiding shard**: that of
@@ -351,9 +353,9 @@ def prunedCommitZk {IP CP : Type} (proof : FriProof F EF D IP (HidingMultiProof 
   | none => dflt
 
 /-- **The restoration of pruned salted paths against compiled parameters**, as hash queries: for
-every input batch and every folding round, `restorePathsM` at the salted dimensions `dimsZk`, on
+every input batch and every folding round, `restorePathsM` at the salted dimensions `dimsZk sw`, on
 the opened rows followed by their salt rows. -/
-noncomputable def restorePathsZkM (P : Compiled.MultiParams K) (W Mo : ℕ)
+noncomputable def restorePathsZkM (P : Compiled.MultiParams K) (sw W Mo : ℕ)
     (coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W)
     (pf0 : MultiProofZk K D P.batches P.queries) (msg0 : Compiled.Msg K D P.batches)
     (rT : TensorChal K W Mo) (βM : ℕ → K) (idxM : Fin P.queries → ℕ)
@@ -361,7 +363,7 @@ noncomputable def restorePathsZkM (P : Compiled.MultiParams K) (W Mo : ℕ)
     OracleComp (HashOnlyAnswer K D) (Option (Array (Array (List D)) × Array (Array (List D)))) :=
   (mapM_oc (fun b : Fin P.batches =>
       restorePathsM (Msg := Empty) (Chal := fun _ => PUnit)
-        (dimsZk (P.dims b))
+        (dimsZk sw (P.dims b))
         (Array.ofFn fun k : Fin P.queries =>
           idxM k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k)
@@ -369,7 +371,7 @@ noncomputable def restorePathsZkM (P : Compiled.MultiParams K) (W Mo : ℕ)
     (List.finRange P.batches)).bind fun inOpts =>
     (mapM_oc (fun i : ℕ =>
         restorePathsM (Msg := Empty) (Chal := fun _ => PUnit)
-          (dimsZk (P.commitDims i))
+          (dimsZk sw (P.commitDims i))
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
             #[P.encRow (P.commitRowTensor W Mo coord pf0.toMultiProof msg0 rT βM (idxM k) k i)] ++
@@ -382,12 +384,12 @@ noncomputable def restorePathsZkM (P : Compiled.MultiParams K) (W Mo : ℕ)
 
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] in
 /-- The restoration makes at most `P.verifierQueries` hash queries. -/
-theorem queryBound_restorePathsZkM (P : Compiled.MultiParams K) (W Mo : ℕ)
+theorem queryBound_restorePathsZkM (P : Compiled.MultiParams K) (sw W Mo : ℕ)
     (coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W)
     (pf0 : MultiProofZk K D P.batches P.queries) (msg0 : Compiled.Msg K D P.batches)
     (rT : TensorChal K W Mo) (βM : ℕ → K) (idxM : Fin P.queries → ℕ)
     (inPr comPr : ℕ → PrunedPaths D) :
-    (restorePathsZkM P W Mo coord pf0 msg0 rT βM idxM inPr comPr).QueryBound
+    (restorePathsZkM P sw W Mo coord pf0 msg0 rT βM idxM inPr comPr).QueryBound
       P.verifierQueries := by
   unfold restorePathsZkM
   refine (QueryBound.bind
@@ -398,13 +400,13 @@ theorem queryBound_restorePathsZkM (P : Compiled.MultiParams K) (W Mo : ℕ)
         ?_ fun _ => ?_).mono ?_
   · refine (queryBound_mapM_oc (q := P.queries * (3 * P.n + 1)) (fun b => by
       refine (queryBound_restorePathsM _ _ _ _).mono ?_
-      rw [Array.size_ofFn, maxLogHeight_dimsZk]
+      rw [Array.size_ofFn, maxLogHeight_dimsZk sw]
       have hle := P.height_le b
       exact Nat.mul_le_mul_left _ (by omega)) (List.finRange _)).mono ?_
     rw [List.length_finRange]
   · refine (queryBound_mapM_oc (q := P.queries * (3 * P.n + 1)) (fun i => by
       refine (queryBound_restorePathsM _ _ _ _).mono ?_
-      rw [Array.size_ofFn, maxLogHeight_dimsZk]
+      rw [Array.size_ofFn, maxLogHeight_dimsZk sw]
       have hdim : Merkle.maxLogHeight (P.commitDims i).toList ≤ P.n := by
         simp only [Compiled.MultiParams.commitDims, List.toList_toArray, Merkle.maxLogHeight]
         omega
@@ -437,7 +439,7 @@ noncomputable def restoreShardPathsMultiHashMZk
   let ζ := rep M (tFieldAt (chalsOf t) 3)
   let idxM : Fin P.queries → ℕ := fun k => (tAnsAt (chalsOf t) (5 + P.rounds)).bits
     (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) P.n
-  restorePathsZkM P W Mopen (tensorCoordMulti sys.fri shape arities)
+  restorePathsZkM P sw W Mopen (tensorCoordMulti sys.fri shape arities)
     (modelProofMultiZk M.toFieldModel ι sys.fri shape arities (fun _ => #[]) (fun _ => #[])
       pproof.openingProof idxM)
     (viewMulti M.toFieldModel sys.fri shape arities
@@ -478,7 +480,7 @@ noncomputable def shardCompTensorMultiPrunedSpongeZk
             let idxM : Fin P.queries → ℕ := fun k => (tAnsAt (chalsOf t) (5 + P.rounds)).bits
               (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) P.n
             mapHashToSponge
-              (verifyWithTensorZk (M' := Empty) (C := fun _ => PUnit) P W Mopen
+              (verifyWithTensorZk (M' := Empty) (C := fun _ => PUnit) P sw W Mopen
                 (tensorCoordMulti sys.fri shape arities)
                 (modelProofMultiZk M.toFieldModel ι sys.fri shape arities id id
                   proof.openingProof idxM)
@@ -530,12 +532,12 @@ theorem queryBound_shardCompTensorMultiPrunedSpongeZk
     · rcases optD with _ | ⟨_, t⟩
       · exact queryBound_pure _ _
       · refine (queryBound_mapHashToSponge
-          (queryBound_restorePathsZkM _ _ _ _ _ _ _ _ _ _ _)).bind
+          (queryBound_restorePathsZkM _ _ _ _ _ _ _ _ _ _ _ _)).bind
           (m := P.verifierQueries) fun optR => ?_
         rcases optR with _ | ⟨inPaths, comPaths⟩
         · exact queryBound_pure _ P.verifierQueries
         · apply queryBound_mapHashToSponge
-          exact queryBound_verifyWithTensorZk _ _ _ _ _ _ _ _ _
+          exact queryBound_verifyWithTensorZk _ _ _ _ _ _ _ _ _ _
     · exact Nat.add_le_add hsteps (by omega)
   · exact queryBound_pure _ _
 

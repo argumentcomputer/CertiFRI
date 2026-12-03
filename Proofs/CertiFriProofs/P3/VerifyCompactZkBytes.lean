@@ -68,7 +68,7 @@ theorem verifyCompactZkBytes_soundness_v6zk {P : Profile} {vkBytes : ByteArray} 
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((12 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -80,7 +80,7 @@ theorem verifyCompactZkBytes_soundness_v6zk {P : Profile} {vkBytes : ByteArray} 
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -121,7 +121,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups {P : Profile} {vkBytes : Byt
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (37 / 128) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (37 / 128) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((12 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -133,7 +133,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups {P : Profile} {vkBytes : Byt
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (37 / 128) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (37 / 128) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 
@@ -167,7 +167,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_sq {P : Profile} {vkBytes : ByteArra
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -179,7 +179,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_sq {P : Profile} {vkBytes : ByteArra
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -220,7 +220,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_sq {P : Profile} {vkBytes : 
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (37 / 128) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (37 / 128) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -232,7 +232,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_sq {P : Profile} {vkBytes : 
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (37 / 128) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (37 / 128) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 
@@ -264,7 +264,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_sq_checked {P : Profile} {vkBytes : 
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -276,7 +276,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_sq_checked {P : Profile} {vkBytes : 
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (37 / 128) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -310,7 +310,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_sq_checked {P : Profile} {vk
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (37 / 128) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (37 / 128) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -322,7 +322,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_sq_checked {P : Profile} {vk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (37 / 128) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (37 / 128) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 
@@ -354,7 +354,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_balanced_sq_checked {P : Profile} {v
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -366,7 +366,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_balanced_sq_checked {P : Profile} {v
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -401,7 +401,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_balanced_sq_checked {P : Pro
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (77 / 256) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (77 / 256) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -413,7 +413,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_balanced_sq_checked {P : Pro
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (77 / 256) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (77 / 256) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 
@@ -445,7 +445,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_fast_sq_checked {P : Profile} {vkByt
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -457,7 +457,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_fast_sq_checked {P : Profile} {vkByt
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -492,7 +492,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_fast_sq_checked {P : Profile
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (79 / 256) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (79 / 256) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -504,7 +504,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_fast_sq_checked {P : Profile
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (79 / 256) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (79 / 256) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 
@@ -538,7 +538,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_balanced_sq {P : Profile} {vkBytes :
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -550,7 +550,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_balanced_sq {P : Profile} {vkBytes :
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (77 / 256) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -591,7 +591,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_balanced_sq {P : Profile} {v
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (77 / 256) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (77 / 256) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -603,7 +603,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_balanced_sq {P : Profile} {v
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (77 / 256) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (77 / 256) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 
@@ -637,7 +637,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_fast_sq {P : Profile} {vkBytes : Byt
                 P.verifyCompactZkBytesOf G vkBytes (output out.1).1 (output out.1).2 = true) ∧
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256)
+                SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256) DomainSep.saltLen
                   l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
@@ -649,7 +649,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_fast_sq {P : Profile} {vkBytes : Byt
     compactZk_transfer hk
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
-        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256)
+        SingleViolatesTensorPrunedSpongeJZk s₀ starkModel sys key.hidingParams (79 / 256) DomainSep.saltLen
         l' f a) (hb A adv Q hadv) output⟩
 
 end
@@ -690,7 +690,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_fast_sq {P : Profile} {vkByt
               ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
                 (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
                 SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-                  key.hidingParams (79 / 256) l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
+                  key.hidingParams (79 / 256) DomainSep.saltLen l' f (compactZkSingleOf key.compactShape (output out.1).1 (output out.1).2))
             (byteExperiment verifyM adv fun a => compactZkSingleOf key.compactShape (output a).1 (output a).2) [] ≤
             ((5 * (Q + N) + SQ : ℕ) : ℝ) * ((3 / 4 : ℝ) / 2 ^ 128) +
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
@@ -702,7 +702,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_lookups_fast_sq {P : Profile} {vkByt
       (fun a => ∀ (l' : Log (IdealAns 32 (sys.fri.numQueries + 1) 64))
         (f : ∀ x, IdealAns 32 (sys.fri.numQueries + 1) 64 x),
         SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
-        key.hidingParams (79 / 256) l' f a) (hb A adv Q hadv) output⟩
+        key.hidingParams (79 / 256) DomainSep.saltLen l' f a) (hb A adv Q hadv) output⟩
 
 end
 

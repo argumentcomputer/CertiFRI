@@ -232,6 +232,8 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfRollIns3
 import CertiFriProofs.Exec.Zk.HidingAlgOfFixSplit
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTight
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestDegTightPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfAccs
+import CertiFriProofs.Exec.Zk.HidingAlgOfWidthsPer
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsPer
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsPerFri
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsPerMask

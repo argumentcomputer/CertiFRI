@@ -309,6 +309,24 @@ on tags `1` and `2` with many arities (tag `1` with arities from 3 to 163, tag
 `2` from 6 to 37; 32 channels with repeated tags, so `chansOk` fails), and 415
 of its lookups do not have a constant first argument.
 
+What the field statements give a consumer of these keys
+(`FieldWitnessZk`, inside `OneShardStatementHolds{Field,FieldPlainBase}…Zk`): the lookup
+messages of the shard, its claims and the batch messages are `Balanced` in `Fp3`, that is, for
+every fingerprint polynomial `Σ m_i X^i` their multiplicities with that polynomial add up to zero
+in the cubic extension, and a polynomial identifies a message only up to trailing zeros; and,
+when every batch message has multiplicity `±1`, the senders' multiplicities have an integer lift
+of total absolute value at most `balanceWeight (oneShardBounds sys B) sys` (`IntLift`: some lift
+exists; it is unique when twice the weight is below `p`, `intLift_eq_of_two_mul_lt`; the
+hypothesis `oneShardBalanceKeyOk'` of `FieldWitnessZk.tableBalanceFp` gives only weight `< p`,
+and `2 · 1.2 · 10 ^ 12 < p` for these keys is an evaluation, not a hypothesis of a theorem). They
+do not give integer cancellation of each original variable-length message (the conclusion of
+the `int` statements, which need `oneShardBalanceKeyOk`): because tags are reused at several
+arities and 415 lookups have no constant tag, messages of different lengths that agree
+up to trailing zeros are counted together, and table receivers' multiplicities are known only as
+field sums. Message-level cancellation for these keys needs, on the consumer's side, an
+injectivity argument about Ix's message encoding (two messages its circuits can produce that
+agree up to trailing zeros are equal), which is not proved here.
+
 The commitment is computed by the radix-2 coset transform of the key generator,
 compiled: the three tables at the doubled blowup (`2 ^ 21` committed rows for
 the largest) take about a minute.

@@ -347,16 +347,22 @@ coset; the `cosetBound` term pays for the points `ζ` where that can happen.
   an accepted proof are balanced (`soundness_verify_lookups_ud`,
   `soundness_verifyBatch_lookups_ud`, with the same bound): the public claims,
   what every circuit sends on every row of its trace, and the messages of a
-  batch are such that, for every message, its multiplicities add up to zero in
-  the field. multi-stark compiles the lookups of a circuit first and without
-  the lookup trace, so its systems meet the condition once public values are
-  kept out of lookups.
+  batch are such that, for every fingerprint polynomial `Σ m_i X^i` (a message
+  up to trailing zeros), the multiplicities of the messages with that
+  polynomial add up to zero in the field. multi-stark compiles the lookups of a
+  circuit first and without the lookup trace, so its systems meet the condition
+  once public values are kept out of lookups.
 - Balanced in the field is balanced over the integers when the multiplicities
   are integers whose absolute values add up to less than the characteristic
   (`balanced_int_of_balanced`); for multiplicities `1` and `-1`, the multiset
-  of sent messages is then the multiset of received ones
-  (`map_fpPoly_eq_of_balanced`). That the multiplicities of a circuit are such
-  integers is not proved here.
+  of the fingerprint polynomials of the sent messages is then that of the
+  received ones (`map_fpPoly_eq_of_balanced`), which is the multiset of
+  messages up to trailing zeros. That the multiplicities of a circuit are such
+  integers is not proved here. Exact cancellation of messages of different
+  lengths that agree up to trailing zeros needs an injectivity argument about
+  the message encoding (for instance, a fixed arity per channel), which a
+  consumer supplies for its own system; Ix's Aiur keys do not have fixed-arity
+  channels.
 
 **On the way.** The state function of the protocol and its round-by-round
 soundness (`rbrSound_sdoomed` in `State.lean`); the injectivity of the

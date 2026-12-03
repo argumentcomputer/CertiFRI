@@ -817,8 +817,9 @@ and needs no change to the hash. `N` here is the number of *field-level*
 queries. For the byte-level pinned verifier it is `(S + 11) M₀` byte-level
 queries (or `tightQueries` with the transcript load). So the byte-level form
 holds only below the thresholds of "Security level" (`M₀ ≤ 2^94.9` at
-`S = 2^16` with the query count alone, `T ≤ 2^120.6` for every `S` with the
-transcript load). Deliver it as a corollary per profile,
+`S ≤ 2^16` with the query count alone, `TightBound.cBound_le_six_of_le_94_9`;
+`T ≤ 2^120.6` for `S ≤ 2^24` with the transcript load,
+`TightBound.tightBound_le_six_of_le_120_6`). Deliver it as a corollary per profile,
 alongside the unrestricted bound. The `_digest64` corollaries remain the ones
 without the side condition.
 
@@ -945,10 +946,43 @@ tuple of polynomials per (shard, active circuit) of degree at most the trace
 height, whose fixed columns are the interpolants of `T`, on which every
 constraint value of the circuit vanishes on every row (at some lookup
 challenges and accumulators), and whose lookup messages, with the claims of
-the headers and the batch messages, have integer multiplicities (the senders'
-unique lifts of weight at most `balanceWeight`, the receivers' counts per
-message congruent to their field sums) with equal multisets of messages sent
-and received. Two parts of this reading are weaker than they sound: the
+the headers and the batch messages, have integer multiplicities (for the
+senders, *some* integer lift of total absolute value at most `balanceWeight`;
+for the receivers, counts per message congruent to their field sums) with equal
+multisets of messages sent and received.
+
+The statement asserts that such a lift exists, not that it is unique. The
+only weight hypotheses of the balance theorems are `balanceKeyOk p B sys`
+(integer statements), `balanceKeyOk' p B sys` (`FieldWitness.tableBalanceFp`,
+`.intBalancedTrim`, `.tableBalanceExact`) and their one-shard forms
+`oneShardBalanceKeyOk`, `oneShardBalanceKeyOk'` (the same checks at
+`oneShardBounds sys B`); each is the decision of
+`balanceWeight B sys < p` (`shards · claims + lookupRows · keyWeight +
+messages < p`), and `balanced_int_of_balanced` and
+`intBalancedBy_of_fieldBalancedBy` need no more. Under that bound alone a
+residue can have two representatives within the weight: in Goldilocks,
+`(p − 1)/2` and `−(p + 1)/2` with `W = (p + 1)/2 < p`
+(`intLift_not_unique_goldilocks`, `intLift_not_unique_of_odd`,
+`Theory/Stark/BalanceLiftUnique.lean`). The lift is unique when
+`2 · balanceWeight B sys < p` (`intLift_eq_of_two_mul_lt`; two lifts whose
+weights add up to less than `p` are equal, `intLift_eq_of_map_eq`). No theorem
+in this document has `2 · balanceWeight B sys < p` as a hypothesis or proves
+it from its hypotheses; a consumer that needs the senders' integer
+multiplicities to be determined by the field values checks it separately, by
+evaluating `2 · balanceWeight B sys < p` on its key and bounds. It holds on
+the three real keys (`ixvm-6cf1a6`, `stark-export-c71394`,
+`stark-export-bfb46e`, through `Key.toPinnedSystem`; `keyWeight` `18`, `15`
+and `42`) at every bound set used in this document (evaluated, not
+machine-checked): at the "Real keys" bounds `⟨2^16, 64, 1024, 64, 2^36, 2^40⟩`,
+`balanceWeight` is about `2.0e13`, `1.6e13` and `4.6e13` against
+`p ≈ 1.8e19`; at the row budgets of `scripts/KeyBalanceChecks.lean`
+(`lookupRows ≈ 4.2e16`) it is about `7.6e17`, `6.4e17` and `1.8e18`, so
+`2 · balanceWeight < p` with a margin of a factor of at least `5` (the
+aggregation key); for the hiding outer keys at one shard
+(`docs/hiding-shape-soundness.md`: `keyWeight 15`, `2^26 · 1214` lookup rows)
+it is about `1.2e12`.
+
+Two parts of this reading are weaker than they sound: the
 constraints hold only at *some* challenges, which matters for constraints that
 read the lookup trace or public values, and the multiset equality is real
 counting only on channels without table receivers. "Reading the keyed
@@ -1182,15 +1216,18 @@ main traces satisfy every constraint of their circuit on every row. Axiom pins:
 
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
-Worked rows at `q = 128`:
+Worked rows at `q = 128`. These are evaluations of the polynomial above at one
+`Q` each (exact rational arithmetic, not machine-checked): the bits are rounded
+down and the exponents of `t₂` up, so each figure errs on the side of the larger
+bound; the sizes `N`, `N_T`, `SQ`, `M₀` are rounded to two decimals.
 
 | `S` | fixed rows `2^n` | `Q` | `N` | `N_T` | `SQ` | `M₀` | `t₂` | bits | `128 − log₂(5 Q)` |
 |---|---|---|---|---|---|---|---|---|---|
-| `1` | `2^20` | `2^20` | `2^19.85` | `2^24.00` | `2^19.77` | `2^25.08` | `2^-198.0` | 100.6 | 105.7 |
-| `2^16` | `2^24` | `2^40` | `2^35.85` | `2^28.00` | `2^35.87` | `2^40.08` | `2^-143.3` | 85.6 | 85.7 |
-| `2^16` | `2^24` | `2^80` | `2^35.85` | `2^28.00` | `2^35.87` | `2^80.00` | `2^-63.4` | 45.7 | 45.7 |
-| `2^24` | `2^24` | `2^80` | `2^43.85` | `2^28.00` | `2^48.07` | `2^80.00` | `2^-47.4` | 45.2 | 45.7 |
-| `2^32` | `2^24` | `2^60` | `2^51.85` | `2^28.00` | `2^64.00` | `2^60.01` | `2^-71.4` | 63.6 | 65.7 |
+| `1` | `2^20` | `2^20` | `2^19.85` | `2^24.00` | `2^19.77` | `2^25.08` | `2^-197.9` | 100.5 | 105.6 |
+| `2^16` | `2^24` | `2^40` | `2^35.85` | `2^28.00` | `2^35.87` | `2^40.08` | `2^-143.2` | 85.5 | 85.6 |
+| `2^16` | `2^24` | `2^80` | `2^35.85` | `2^28.00` | `2^35.87` | `2^80.00` | `2^-63.4` | 45.6 | 45.6 |
+| `2^24` | `2^24` | `2^80` | `2^43.85` | `2^28.00` | `2^48.07` | `2^80.00` | `2^-47.4` | 45.1 | 45.6 |
+| `2^32` | `2^24` | `2^60` | `2^51.85` | `2^28.00` | `2^64.00` | `2^60.01` | `2^-71.4` | 63.5 | 65.6 |
 
 The verifier and key-generation counts matter only when `Q` is small against
 them (first row: `N_T = 2^24` against `Q = 2^20` costs 5 bits). `SQ` grows as
@@ -1208,7 +1245,7 @@ below `2^-17 t₁`.
 
 `verifyBytesPinned_soundness_v6_569_final`, before the squeeze charging, had
 the leading term `(S + 11)(Q + N)/2^128`: `log₂ S` bits fewer for large `S`
-(`32.0` bits at `S = 2^16`, `Q = 2^80`).
+(31.9 bits at `S = 2^16`, `Q = 2^80`, rounded down).
 
 **Bits for every adversary at once.** The rows above are the bound at one
 `Q`. `128 − log₂ 5 ≈ 125.7` is the leading term alone; it is *not* a statement
@@ -1217,14 +1254,26 @@ byte-level queries of key generation, adversary and verifier), the bound gives
 only `λ = −log₂ sup_{M₀} min(1, ε)/M₀`. The collision terms
 `t₂ + t₄ ≈ 4 c² M₀² / 2^257` bring `ε` to `1` at `M₀ ≈ 2^127.5 / c`, so
 `λ ≈ 127.5 − log₂ c`. Equivalently, `ε ≤ (6 M₀ + SQ)/2^128` holds only while
-`M₀ ≤ 2^k`. Both figures at `q = 128` and `N_T = 2^28`:
+`M₀ ≤ 2^k`. Both figures are theorems about the bound `TightBound.cBoundE`
+(`P3/TightBoundBits.lean`; at `ε₁ = 1/2^128` it is the bound above,
+`TightBound.cBound_eq`), for every shard bound up to `S`, under
+`2 N_T + N ≤ 2^48` and `SQ ≤ r (2 N_T + N)` with `r = 2` (`λ`, `S ≤ 2^16`) or
+`r = 40` (otherwise). These hold at `q = 128` (`SQ ≤ 1.02 (2 N_T + N)` for
+`S ≤ 2^16`, `≤ 18.71 (2 N_T + N)` at `S = 2^24`), and at the EP1 presets
+(`≤ 1.04` and `≤ 39.5`). The `λ` theorems hold for every per-round error
+`ε₁ ≤ 1/2^128`, so for the knowledge bounds as well:
 
-| `S` | `λ` for every `Q` | `k` |
-|---|---|---|
-| `1` | 123.7 | 119.8 |
-| `2^10` | 117.5 | 106.9 |
-| `2^16` | 111.5 | 94.9 |
-| `2^24` | 103.5 | 78.9 |
+| `S` | `λ` for every `Q` | theorem | `k` | theorem |
+|---|---|---|---|---|
+| `1` | 123.7 | `cBound_bits_123_7` | 119.8 | `cBound_le_six_of_le_119_8` |
+| `2^10` | 117.4 | `cBound_bits_117_4` | 106.9 | `cBound_le_six_of_le_106_9` |
+| `2^16` | 111.4 | `cBound_bits_111_4` | 94.9 | `cBound_le_six_of_le_94_9` |
+| `2^24` | 103.4 | `cBound_bits_103_4` | 78.9 | `cBound_le_six_of_le_78_9` |
+
+The exact values at `q = 128` (rational arithmetic, `N_T = 2^28 − 3` or `0`)
+are `λ = 123.70, 117.48, 111.4997, 103.49999` and
+`k = 119.83, 106.97, 94.9995, 78.99999`: near `M₀ ≈ 2^λ` the quadratic terms
+leave no room for the next decimal.
 
 #### Where `c = S + 11` comes from, and what removes it
 
@@ -1281,22 +1330,31 @@ if `x = M + SQ + N_T ≤ 2^121`, then `ε ≤ (5 M₀ + SQ + x / 32) / 2^128`.
 
 With the work `T = M₀ + W` (byte-level queries plus 32-byte words hashed in
 transcript hashes, about twice the BLAKE3 compressions they cost), the bound
-satisfies `ε ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ)/2^128` for
-`T ≤ 2^k`, with:
+satisfies `min(1, ε) ≤ T / 2^λ` for every adversary (every `Q` and `W`), and
+`ε ≤ (6 T + SQ)/2^128` for `T ≤ 2^k`. Both are theorems
+(`P3/TightBoundBits.lean`), for every shard bound up to `S`, under
+`2 N_T + N ≤ 2^48` and a bound `SQ ≤ r (2 N_T + N)`:
 
-| `S` | `λ` for every adversary, in `T` | `k` |
-|---|---|---|
-| `1` | 124.1 | 120.6 |
-| `2^10` | 124.1 | 120.6 |
-| `2^16` | 124.1 | 120.6 |
-| `2^24` | 123.4 | 120.6 |
+| `S` | `λ` for every adversary, in `T` | theorem (`r`) | `k` | theorem (`r`) |
+|---|---|---|---|---|
+| `1`, `2^10`, `2^16` | 124.0 | `TightBound.tightBound_bits_124` (`2`) | 120.6 | `TightBound.tightBound_le_six_of_le_120_6` (`40`) |
+| `2^24`, binary (`q ≥ 128`) | 123.4 | `TightBound.tightBound_bits_123_4` (`75/4`) | 120.6 | as above |
+| `2^24`, EP1 (`q = 58`, `55`) | 122.5 | `TightBound.tightBound_bits_122_5` (`40`) | 120.6 | as above |
 
-At `S = 2^24`, `λ` is limited by `SQ ≈ 18.7 N` in the leading term, which is
-linear in the shard bound. The gap from `125.7` to `124.1` is the constant
-`9` per byte-level query: eight coordinate queries for the four words of a
-digest (each a spare word and at most one field coordinate) and one for the
-next state. With the query count alone (`W = (S + 1) Q`), the first table
-still applies.
+`SQ / (2 N_T + N)` is at most `1.04` for `S ≤ 2^16` (binary and EP1), `18.71`
+at `S = 2^24` for the binary verifier and `39.5` for EP1. Below `S = 2^24`, `λ`
+is set by the collision terms: with `x = T / 2^128` the bound is at most
+`5 x + 163 x²` plus terms below `2^-30 x`, where `163 = (3 · 9² + 2 + 9²)/2`
+comes from the `9` field-level queries per byte-level query (eight coordinate
+queries for the four words of a digest, each a spare word and at most one field
+coordinate, and one for the next state). It reaches `1` at `x ≈ 2^-3.955`, so
+the exact `λ` is `124.04` (at `S ≤ 2^16`, `q = 128`, `N_T = 2^28 − 3` or `0`,
+reached at `W = 0`, `Q ≈ 2^124.04`); `124.1` does not hold (at `Q = 2^124`,
+`W = 0`, `S = 1`: `ε = 0.949`, `T / 2^124.1 = 0.933`). At `S = 2^24`, `λ` is
+set by `SQ` in the leading term at the smallest work `T = 2 N_T + N`, where
+`ε / T ≈ (5 + SQ / (2 N_T + N)) / 2^128`: exactly `123.43` (binary) and `122.58`,
+`122.52` (EP1 Balanced, UltraZk). `k` is where `163 x ≤ 1`: exactly `120.65`.
+With the query count alone (`W = (S + 1) Q`), the first table still applies.
 
 The generic lemmas for the other byte-level links (8-ary, unpinned,
 extractor) are `OracleComp.QueryCost` with `queryBound_simulate_of_cost` and
@@ -1353,27 +1411,40 @@ The theorem families:
 | pinned binary | `P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedKeyedTight.lean` | `P3/VerifyBytesPinnedExtractTight.lean` |
 | pinned EP1 | `P3/VerifyBytesPinnedMultiTight.lean` | `P3/VerifyBytesPinnedExtractMultiTight.lean` |
 
-Bits, in the format of the table above (`q = 128`, `T = M₀ + W`;
-`ε ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ) ε₁` for `T ≤ 2^k`).
-Here `ε₁` is `(3/4)/2^128 + 1/2^150` for unpinned knowledge and `1/2^128`
-otherwise:
+Bits, in the format of the table above (`T = M₀ + W`;
+`min(1, ε) ≤ T / 2^λ` for every adversary, and `ε ≤ (6 T + SQ) ε₁` for
+`T ≤ 2^k`). Here `ε₁` is `(3/4)/2^128 + 1/2^150` for unpinned knowledge and
+`1/2^128` otherwise. Every figure is the conclusion of a theorem of
+`P3/TightBoundBits.lean` (namespace `TightBound`), whose hypotheses
+(`S`, `2 N_T + N ≤ 2^48`, `SQ ≤ r (2 N_T + N)`) hold at `q = 128` for the binary
+verifiers and at the EP1 presets:
 
 | family | `S` | `N_T` | soundness `λ` | soundness `k` | knowledge `λ` | knowledge `k` |
 |---|---|---|---|---|---|---|
-| unpinned one-shard (binary and EP1), keyed | `1` | `2^28` | 124.1 | 120.6 | 124.1 | 120.2 |
-| unpinned one-shard (binary and EP1), no fixed traces | `1` | `0` | 124.1 | 120.6 | 124.1 | 120.2 |
-| pinned binary and EP1 | `1` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
-| pinned binary and EP1 | `2^10` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
-| pinned binary and EP1 | `2^16` | `2^28` | 124.1 | 120.6 | 124.1 | 120.6 |
-| pinned binary and EP1 | `2^24` | `2^28` | 123.4 | 120.6 | 123.4 | 120.6 |
+| unpinned one-shard (binary and EP1), keyed | `1` | `2^28` | 124.0 | 120.6 | 124.1 | 120.2 |
+| unpinned one-shard (binary and EP1), no fixed traces | `1` | `0` | 124.0 | 120.6 | 124.1 | 120.2 |
+| pinned binary and EP1 | `1` | `2^28` | 124.0 | 120.6 | 124.0 | 120.6 |
+| pinned binary and EP1 | `2^10` | `2^28` | 124.0 | 120.6 | 124.0 | 120.6 |
+| pinned binary and EP1 | `2^16` | `2^28` | 124.0 | 120.6 | 124.0 | 120.6 |
+| pinned binary | `2^24` | `2^28` | 123.4 | 120.6 | 123.4 | 120.6 |
+| pinned EP1 | `2^24` | `2^28` | 122.5 | 120.6 | 122.5 | 120.6 |
+
+The theorems: `124.0` is `tightBound_bits_124`, `123.4` is
+`tightBound_bits_123_4`, `122.5` is `tightBound_bits_122_5`, `124.1` is
+`tightBoundE_bits_124_1`; `k = 120.6` is `tightBound_le_six_of_le_120_6`, and
+`k = 120.2` is `tightBoundE_le_six_of_le_120_2`. The `N_T` column does not
+enter them (`N_T` is bounded only through `2 N_T + N ≤ 2^48`).
 
 The earlier bounds, at `c · M₀`, are `λ = 123.7` for the unpinned one-shard
-theorems (`c = 12`), and the `S` column of the earlier table for the pinned
-ones. The arity changes only `N` and `SQ`, which do not move `λ` or `k` at
-these sizes. Pinned knowledge has the soundness bound. Unpinned knowledge
-has a smaller leading term, which leaves `λ` unchanged at `S = 1`, where `λ`
-is set by the collision terms. `k` is lower for it because the target
-`(6 T + SQ) ε₁` is `3/4` as large.
+theorems (`c = 12`, soundness and knowledge, `cBound_bits_123_7`), and the
+`S` column of the earlier table for the pinned ones. At `S ≤ 2^16` the arity
+changes only `N` and `SQ`, which do not move `λ` or `k`; at `S = 2^24` the EP1
+presets have fewer queries `q`, so `N` is about half and `SQ / N` twice that of
+the binary verifier, and `λ`, set by `SQ` there, is `0.9` bit lower. Pinned
+knowledge has the soundness bound. Unpinned knowledge has a smaller leading
+term, which raises `λ` slightly at `S = 1`, where `λ` is set by the collision
+terms (exactly `124.11` against `124.04`). `k` is lower for it because the
+target `(6 T + SQ) ε₁` is `3/4` as large (exactly `120.24`).
 
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
@@ -1407,15 +1478,17 @@ theorem, the load hypothesis of the family, and the bound of the family's
 | pinned binary, no fixed traces | `P3/VerifyBytesPinnedTight.lean`, `P3/VerifyBytesPinnedExtractNoFixedBaseTight.lean` | `tightBound S 0 N SQ Q W` | as pinned | as pinned |
 | pinned EP1 (Balanced, UltraZk), keyed and imported | `P3/VerifyBytesPinnedMultiBaseTight.lean`, `P3/VerifyBytesPinnedExtractMultiBaseTight.lean` | `tightBound S N_T N SQ Q W` | as pinned | as pinned |
 | pinned EP1, no fixed traces | `P3/VerifyBytesPinnedExtractNoFixedBaseTight.lean` | `tightBound S 0 N SQ Q W` | as pinned | as pinned |
-| unpinned one-shard, binary, keyed, no fixed traces and imported | `P3/VerifyBytesUnpinnedBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.1 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
-| unpinned one-shard, EP1 (Balanced, UltraZk, Fast) | `P3/VerifyBytesUnpinnedMultiBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | as above | 124.1 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
-| compact single proof, EP1 (Balanced, UltraZk, Fast), keyed, no fixed traces and imported | `P3/VerifyBytesCompactSingleBaseTight.lean` (load `transcriptLoad .v6Single 2`) | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.1 / 120.6 | — |
-| compact one-shard batch, EP1 (Balanced, UltraZk, Fast), keyed and no fixed traces | `P3/VerifyCompactBytesBaseTight.lean` | as unpinned one-shard | 124.1 / 120.6 | — |
+| unpinned one-shard, binary, keyed, no fixed traces and imported | `P3/VerifyBytesUnpinnedBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.0 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
+| unpinned one-shard, EP1 (Balanced, UltraZk, Fast) | `P3/VerifyBytesUnpinnedMultiBaseTight.lean`, `P3/VerifyBytesUnpinnedExtractBaseTight.lean` | as above | 124.0 / 120.6 | 124.1 / 120.2 (`tightBoundE ε₁`) |
+| compact single proof, EP1 (Balanced, UltraZk, Fast), keyed, no fixed traces and imported | `P3/VerifyBytesCompactSingleBaseTight.lean` (load `transcriptLoad .v6Single 2`) | `tightBound 1 N_T N SQ Q W` (`N_T = 0` without fixed traces) | 124.0 / 120.6 | — |
+| compact one-shard batch, EP1 (Balanced, UltraZk, Fast), keyed and no fixed traces | `P3/VerifyCompactBytesBaseTight.lean` | as unpinned one-shard | 124.0 / 120.6 | — |
 | imported keys, balance in the field: unpinned one-shard (binary and EP1), pinned EP1 (Balanced, UltraZk) | `P3/VerifyBytesImportedFieldBaseTight.lean` | as the keyed theorem of the family | as the family | — |
 
-"As pinned" is the row of the table above for the shard bound `S`: `λ = 124.1`
-and `k = 120.6` up to `S = 2^16`, `λ = 123.4` at `S = 2^24`. Every theorem is
-pinned and locked in `Audit128/BaseTight.lean`.
+"As pinned" is the row of the table above for the shard bound `S`: `λ = 124.0`
+and `k = 120.6` up to `S = 2^16`; at `S = 2^24`, `k = 120.6` and `λ = 123.4`
+(binary) or `122.5` (EP1). Every theorem is pinned and locked in
+`Audit128/BaseTight.lean`; the bits are the theorems of
+`P3/TightBoundBits.lean`, locked in `Audit128/BoundCorollaries.lean`.
 
 ## Completeness
 
@@ -2261,14 +2334,15 @@ across shards needs the pinned verifier.
 
 ### Security level
 
-Bits `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` and the collision terms
+Bits `−log₂` of the bound (evaluated exactly at `q = 128` and rounded down; not
+machine-checked), with `N`, `N_T`, `SQ ≪ Q` and the collision terms
 negligible (`≤ 2^-63` at `Q = 2^80`, `S = 2^16`): `128 − log₂ Q − log₂ 5`,
 independent of `S`, for both statements.
 
 | Statement | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
-| any `S`, constraints (`verifyBytes_soundness_v6_569_sq`) | 65.7 | 45.7 |
-| one shard, constraints + integer balance, generated key | 65.7 | 45.7 |
+| any `S`, constraints (`verifyBytes_soundness_v6_569_sq`) | 65.6 | 45.6 |
+| one shard, constraints + integer balance, generated key | 65.6 | 45.6 |
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
@@ -2325,14 +2399,15 @@ are `soundness_pinnedFixed_sq` with `multiArity = true` and the multi-arity John
 `rbrSound_pcsTensorPMulti_*` for every member `sys.withFixedCommit d`, per-round error
 `(3/4)/2^128`.
 
-Security level (bits, `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` and the collision terms
+Security level (bits, `−log₂` of the bound evaluated exactly and rounded down, not machine-checked,
+with `N`, `N_T`, `SQ ≪ Q` and the collision terms
 negligible, as for the binary statement): the leading term is `5 Q / 2^128` for both presets and
 every shard bound `S`.
 
 | Preset | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
-| `compact400KBBalanced` | 65.7 | 45.7 |
-| `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
+| `compact400KBBalanced` | 65.6 | 45.6 |
+| `ultraCompact400KBZk` (non-hiding) | 65.6 | 45.6 |
 
 ## Reading the keyed statement
 
@@ -2781,6 +2856,34 @@ of the imported theorems with balance in the field,
 `verifyBytesPinned_soundness_imported_plain_field_base_checked`), which are about their key bytes
 directly, and of the keyed field forms (`verifyBytesPinned_knowledgeField_keyed_unique_checked`).
 
+**What the field statement gives a consumer of these keys.** The keys fail the fixed-arity channel
+check for two reasons: the same tag is sent at different arities, and the grouped lookups take their tag from columns
+(`Σ s_i · t_i`), so their channel is not a constant of the key. The field statements
+(`BatchStatementHoldsFieldPlainBase`, through `FieldWitnessPlain`) then give, for the extracted
+tables:
+
+* `Balanced` in `Fp3Model`: for every fingerprint polynomial `Σ m_i X^i`, the multiplicities of
+  the lookup messages, claims and batch messages with that polynomial add up to zero in the cubic
+  extension. A polynomial determines a message only up to trailing zeros (`Exec/Stark/TrailingZeros.lean`),
+  so messages of different lengths that agree up to trailing zeros are counted together;
+* when the batch messages have multiplicity `±1` (`messagesUnitOk`), an integer lift of the
+  senders' multiplicities (claims, batch messages and the lookups the weight analysis bounds) of
+  total absolute value at most `balanceWeight B sys` (`IntLift`; existence, not uniqueness, see
+  above). With `balanceKeyOk'`, `FieldWitness.tableBalanceFp` and `FieldWitness.intBalancedTrim`
+  turn these into integer counts per fingerprint polynomial, that is, per message up to trailing
+  zeros, with the table receivers' multiplicities known only as field sums.
+
+They do not give exact cancellation of the original variable-length messages: no theorem
+concludes, for these keys, that every message sent with an integer multiplicity is received the
+same number of times *as the same message of the same length*. `exactKeyOk` and `systemArityOk`
+are the checks under which the statements do conclude that, and both fail here. A consumer that
+needs message-level cancellation (for example, that each call of a function of arity `n` is
+answered by a return of the same function with the same `n` arguments) has to supply an
+injectivity argument about its own message encoding: that two messages its circuits can send or
+receive that agree up to trailing zeros are equal (for instance, because the tag determines the
+length, or because the last argument is never zero). That argument is about the program, not the
+verifier, and is not proved here.
+
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
 `CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_checked`
@@ -2837,14 +2940,15 @@ are `soundness_pinnedFixed_sq` with `multiArity = true` and the multi-arity John
 `rbrSound_pcsTensorPMulti_*` for every member `sys.withFixedCommit d`, per-round error
 `(3/4)/2^128`.
 
-Security level (bits, `−log₂` of the bound, with `N`, `N_T`, `SQ ≪ Q` and the collision terms
+Security level (bits, `−log₂` of the bound evaluated exactly and rounded down, not machine-checked,
+with `N`, `N_T`, `SQ ≪ Q` and the collision terms
 negligible, as for the binary statement): the leading term is `5 Q / 2^128` for both presets and
 every shard bound `S`.
 
 | Preset | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
-| `compact400KBBalanced` | 65.7 | 45.7 |
-| `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
+| `compact400KBBalanced` | 65.6 | 45.6 |
+| `ultraCompact400KBZk` (non-hiding) | 65.6 | 45.6 |
 
 
 ## The unpinned byte-level statements with variable arity (Endpoint 1)
@@ -2942,16 +3046,17 @@ by its bytes, and no grammar parses round `0`. It is not proved and not needed: 
 the check `Profile.verifyBytes` makes (`Profile.batchCheckOf`, size bounds before hashing) is
 `batchTranscriptSimulationM`.
 
-Security level (bits, `−log₂` of the bound, `N`, `N_T`, `SQ ≪ Q`, collision terms negligible):
+Security level (bits, `−log₂` of the bound evaluated exactly and rounded down, not machine-checked;
+`N`, `N_T`, `SQ ≪ Q`, collision terms negligible):
 `128 − log₂ Q − log₂ 5` for every statement and preset.
 
 | Statement | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
-| one shard, keyed, `compact400KBBalanced` | 65.7 | 45.7 |
-| one shard, keyed, `ultraCompact400KBZk` (non-hiding) | 65.7 | 45.7 |
-| one shard, keyed, `compact400KBFast` | 65.7 | 45.7 |
-| one shard, field forms (keyed, no fixed traces, plain), all three presets | 65.7 | 45.7 |
-| any `S`, constraints, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.7 | 45.7 |
+| one shard, keyed, `compact400KBBalanced` | 65.6 | 45.6 |
+| one shard, keyed, `ultraCompact400KBZk` (non-hiding) | 65.6 | 45.6 |
+| one shard, keyed, `compact400KBFast` | 65.6 | 45.6 |
+| one shard, field forms (keyed, no fixed traces, plain), all three presets | 65.6 | 45.6 |
+| any `S`, constraints, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.6 | 45.6 |
 
 ## The trace-height caps
 
@@ -3072,7 +3177,36 @@ proofs (the nodes of a recursion or aggregation tree) composes them by a union
 bound over node positions and loses `log₂ n` bits for `n` nodes. The
 simultaneous theorems (`P3/VerifyBytesPinnedExtractSim.lean`,
 `P3/SetupKeyedSim.lean`) bound one event of the final log instead, which covers
-every node at once.
+at once every node verified under the same profile and key.
+
+**Scope.** Each simultaneous theorem fixes:
+
+* one profile `P`, at the binary pinned preset of its hypotheses
+  (`P.multiArity = false`, `logBlowup 2`, at least `128` queries, query proof
+  of work `20`), with its bounds `P.bounds`;
+* one key template `k₀`, its system `sys` and one fixed trace `T`. The
+  attempts may name any digest `d`, but the logged check `fixedCheckOf P k₀
+  sys T` accepts only when `d` is the root of the fixed matrices of `T` under
+  the oracle, so every attempt the event counts is a verification under the
+  one key `keyWith k₀ d` generated from `T`. The `_twoKey_` forms add the key
+  generation for a second `(sys', T')` to the setup only; their event is still
+  about `(k₀, sys, T)`.
+
+Claims, messages and proofs vary freely between attempts. A verification
+counts only when its whole oracle transcript is in the final log: the
+check must run from `l` without a query that `l` does not answer. A
+verification whose queries the computation under study did not make, in full,
+is outside the event, whatever its outcome. A tree whose nodes are verified
+under different keys or profiles (IxVM proofs, the recursive verifier,
+aggregation, an outer layer) is covered only per (profile, key, fixed trace):
+each is a separate instance of the theorem, and a bound for the whole tree
+needs a separate composition argument over those instances (for example a
+union bound over the distinct instances), which is not proved here. The
+extracted witness (`extractBytes` through `pinnedSelect`) and the selected
+attempt (`pickAttempt`) are classical selections (`Classical.choose`,
+noncomputable definitions); no implementation of the extractor, polynomial-time
+or otherwise, is proved to compute them (see "What is not provided" in
+`Exec/Stark/ExtractPinned.lean`).
 
 **Logged verification.** For the computation `verifyM` of `fixedCheckOf P k₀
 sys T` that the theorems provide, `LogInvalidAccepted P k₀ verifyM Valid l`
@@ -3131,13 +3265,16 @@ derives the keyed theorem this way.
 **Bits for a tree.** The table assumes `q = 128`, fixed traces of `2^24` rows
 and `S = 1` or `S = 2^16`; the bits are the same in both cases. A tree of `n`
 nodes under the per-output bound costs `n · κ`. Under the simultaneous bound it
-costs `κ` once, with `Q` counting every query of the whole prover. `t₁`
-dominates.
+costs `κ` once, with `Q` counting every query of the whole prover, when all
+`n` nodes are verifications under the one profile and key of the theorem
+("Scope" above). `t₁` dominates. The bits are `−log₂` of the bound evaluated
+exactly and rounded down (`128 − log₂(5 Q) = 65.68` and `45.68`); they are not
+machine-checked.
 
 | `Q` | one output | `n = 2^10`: per-output / simultaneous | `n = 2^20` | `n = 2^30` |
 |---|---|---|---|---|
-| `2^60` | 65.7 | 55.7 / 65.7 | 45.7 / 65.7 | 35.7 / 65.7 |
-| `2^80` | 45.7 | 35.7 / 45.7 | 25.7 / 45.7 | 15.7 / 45.7 |
+| `2^60` | 65.6 | 55.6 / 65.6 | 45.6 / 65.6 | 35.6 / 65.6 |
+| `2^80` | 45.6 | 35.6 / 45.6 | 25.6 / 45.6 | 15.6 / 45.6 |
 
 ## Milestones
 

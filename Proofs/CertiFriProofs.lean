@@ -219,6 +219,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoResidAgree
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecord
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecordAgree
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoSaltFree
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeyOrigin
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

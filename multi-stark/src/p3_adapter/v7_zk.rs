@@ -1386,6 +1386,26 @@ where
         v7_csprng_field_vec(count)
     }
 
+    fn commit_preprocessed(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (crate::config::Domain<Self>, RowMajorMatrix<Val>, bool),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        let items: Vec<_> = evaluations.map(|(d, m, _)| (d, m)).collect();
+        if items.is_empty() {
+            return None;
+        }
+        Some(
+            <DomainMappedPcs<
+                V7HidingTensorTwoAdicFriPcs<Radix2DitParallel<Val>, V7HidingChallengeMmcs<EF>>,
+            > as Pcs<EF, Blake2b512V7Challenger<EF>>>::commit_preprocessing(
+                self.pcs.inner(),
+                items,
+            ),
+        )
+    }
+
     fn commit_quotient_zk(
         &self,
         quotients: Vec<(crate::config::Domain<Self>, RowMajorMatrix<Val>, usize)>,

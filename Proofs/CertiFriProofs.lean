@@ -377,6 +377,8 @@ import CertiFriProofs.P3.PowFailBound
 import CertiFriProofs.P3.CompactRoundTrip
 import CertiFriProofs.P3.HonestCompact
 import CertiFriProofs.P3.CompleteCompact
+import CertiFriProofs.Exec.Stark.CompletenessSingle
+import CertiFriProofs.P3.VerifyCompactSingleComplete
 import CertiFriProofs.P3.HonestRunSingle
 import CertiFriProofs.P3.OracleRename
 import CertiFriProofs.Audit128.CompleteFinal

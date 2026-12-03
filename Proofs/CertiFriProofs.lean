@@ -295,6 +295,13 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfFixDeepPer
 import CertiFriProofs.Exec.Zk.HidingAlgOfFixWithinPer
 import CertiFriProofs.Exec.Zk.WholeProofZkSizeChecksPer
 import CertiFriProofs.Exec.Zk.WholeProofZkHeadlinePerC
+import CertiFriProofs.Exec.Zk.WholeProofZkQueryD
+import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFreshD
+import CertiFriProofs.Exec.Zk.WholeProofZkSubD
+import CertiFriProofs.Exec.Zk.WholeProofZkConcreteMainD
+import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFreshPerD
+import CertiFriProofs.Exec.Zk.WholeProofZkSubPerD
+import CertiFriProofs.Exec.Zk.WholeProofZkConcreteMainPerD
 import CertiFriProofs.Exec.Zk.HidingCompletePruned
 import CertiFriProofs.Exec.Zk.HidingCompleteConcrete
 import CertiFriProofs.Exec.Zk.HidingCompleteBound

@@ -1045,6 +1045,93 @@ impl CudaMmcs {
             CudaMmcsData::Cpu(_) => None,
         }
     }
+    /// Detaches 1× device traces from a Round-1 commitment before its 4× LDEs
+    /// and Merkle tree are dropped. Returns `(batch, total_bytes, count)` when
+    /// at least one eligible trace was detached.
+    pub(crate) fn take_stage_1_device_traces(
+        &self,
+        data: &mut CudaMmcsData<RowMajorMatrix<Goldilocks>>,
+        log_blowup: usize,
+        keep_all: bool,
+        keep_host: bool,
+    ) -> Option<(super::RetainedDevice1xBatch, usize, usize)> {
+        if !keep_all && !keep_host {
+            return None;
+        }
+        let blowup_u32 = u32::try_from(log_blowup).ok()?;
+        let mut total_bytes = 0usize;
+        let mut count = 0usize;
+        let traces: Vec<Option<super::Device1xTrace>> = match data {
+            CudaMmcsData::Hybrid {
+                resident,
+                dimensions,
+                retained_traces,
+                ..
+            } => resident
+                .iter()
+                .enumerate()
+                .map(|(idx, slot)| {
+                    let lde = slot.as_ref()?;
+                    let is_host = retained_traces[idx].is_some() && !lde.has_generator();
+                    if !(keep_all || (keep_host && is_host)) {
+                        return None;
+                    }
+                    let trace_height = dimensions[idx].height >> blowup_u32;
+                    // SAFETY: called between batch rounds after Round 1 has
+                    // finished synchronously and before `Stage1` is dropped.
+                    let detached = unsafe { lde.take_device_trace(trace_height) }?;
+                    total_bytes = total_bytes.saturating_add(detached.byte_len());
+                    count += 1;
+                    Some(detached)
+                })
+                .collect(),
+            CudaMmcsData::Cuda { resident, .. } => resident
+                .iter()
+                .map(|lde| {
+                    let is_host = !lde.has_generator();
+                    if !(keep_all || (keep_host && is_host)) {
+                        return None;
+                    }
+                    let trace_height = lde.height() >> blowup_u32;
+                    // SAFETY: called between batch rounds after Round 1 has
+                    // finished synchronously and before `Stage1` is dropped.
+                    let detached = unsafe { lde.take_device_trace(trace_height) }?;
+                    total_bytes = total_bytes.saturating_add(detached.byte_len());
+                    count += 1;
+                    Some(detached)
+                })
+                .collect(),
+            CudaMmcsData::Cpu(_) => return None,
+        };
+        (count > 0).then_some((
+            super::RetainedDevice1xBatch {
+                device_id: self.device_id,
+                traces,
+            },
+            total_bytes,
+            count,
+        ))
+    }
+
+    /// Moves any retained host 1× matrices out of `data` (in active order) so
+    /// Round 2 can reuse them without re-populating them on CPU.
+    pub(crate) fn take_stage_1_host_traces(
+        &self,
+        data: &mut CudaMmcsData<RowMajorMatrix<Goldilocks>>,
+    ) -> Vec<Option<RowMajorMatrix<Goldilocks>>> {
+        match data {
+            CudaMmcsData::Hybrid {
+                retained_traces, ..
+            } => retained_traces.iter_mut().map(Option::take).collect(),
+            CudaMmcsData::Cuda {
+                retained_traces, ..
+            } => retained_traces
+                .take()
+                .map(|v| v.into_iter().map(Some).collect())
+                .unwrap_or_default(),
+            CudaMmcsData::Cpu(_) => Vec::new(),
+        }
+    }
 }
 
 pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
@@ -2907,5 +2994,135 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn cuda_retained_1x_and_truncated_tree_match_full_commit() {
+        use crate::config::ProofConfig;
+        use crate::types::{
+            Challenger, CommitmentParameters, ExtVal, FriParameters, GoldilocksBlake3Config,
+        };
+        use crate::witness::TraceSource;
+        use p3_field::coset::TwoAdicMultiplicativeCoset;
+        use p3_util::log2_strict_usize;
+
+        let config = GoldilocksBlake3Config::with_device(
+            CommitmentParameters {
+                log_blowup: 2,
+                cap_height: 0,
+            },
+            FriParameters {
+                log_final_poly_len: 0,
+                max_log_arity: 1,
+                num_queries: 8,
+                commit_proof_of_work_bits: 0,
+                query_proof_of_work_bits: 0,
+            },
+            Some(0),
+        );
+        let pcs: &crate::types::InnerPcs = config.pcs();
+        let shapes = [(128, 7), (64, 5), (128, 13), (32, 4), (128, 2)];
+        let matrices: Vec<RowMajorMatrix<Goldilocks>> = shapes
+            .iter()
+            .enumerate()
+            .map(|(seed, &(h, w))| matrix(h, w, (u64::try_from(seed).unwrap() + 1) * 131))
+            .collect();
+        let make_evals = || {
+            matrices
+                .iter()
+                .map(|m| {
+                    let domain = TwoAdicMultiplicativeCoset::new(
+                        Goldilocks::ONE,
+                        log2_strict_usize(m.height()),
+                    )
+                    .unwrap();
+                    (domain, TraceSource::Host(m.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let r2_retain = [true, false, true, false, true];
+        let (expected_commit, expected_data) = crate::cuda::witness::commit_streaming::<
+            ExtVal,
+            Challenger,
+        >(pcs, make_evals(), &r2_retain);
+
+        // Round 1: retain all 1x device traces, extract compact tree + 1x device + 1x host traces,
+        // then drop Round-1 `Stage1` data before Round 2.
+        let r1_retain = vec![true; matrices.len()];
+        let (r1_commit, mut r1_data) = crate::cuda::witness::commit_streaming::<ExtVal, Challenger>(
+            pcs,
+            make_evals(),
+            &r1_retain,
+        );
+        assert_eq!(r1_commit, expected_commit);
+
+        let truncated = pcs
+            .mmcs
+            .extract_truncated_tree(&r1_data, 2048)
+            .expect("truncated tree extraction");
+        let (dev_1x, dev_bytes, dev_count) = pcs
+            .mmcs
+            .take_stage_1_device_traces(&mut r1_data, 2, true, true)
+            .expect("device 1x trace detachment");
+        let expected_bytes: usize = shapes
+            .iter()
+            .map(|&(h, w)| h * w * size_of::<Goldilocks>())
+            .sum();
+        assert_eq!(dev_count, matrices.len());
+        assert_eq!(dev_bytes, expected_bytes);
+
+        let host_1x = pcs.mmcs.take_stage_1_host_traces(&mut r1_data);
+        assert_eq!(host_1x.len(), matrices.len());
+        for (recovered, orig) in host_1x.iter().zip(&matrices) {
+            assert_eq!(recovered.as_ref().expect("recovered host matrix"), orig);
+        }
+        // Drop Round-1 4x LDEs and Merkle tree completely before Round 2.
+        drop(r1_data);
+
+        // Round 2: commit directly from detached 1x device traces + truncated Merkle tree.
+        let (r2_commit, r2_data) =
+            crate::cuda::witness::commit_with_retained::<ExtVal, Challenger>(
+                pcs,
+                make_evals(),
+                &r2_retain,
+                Some(truncated),
+                Some(dev_1x),
+            )
+            .expect("retained 1x + truncated tree commit must succeed");
+        assert_eq!(r2_commit, expected_commit);
+
+        for (idx, &expect_kept) in r2_retain.iter().enumerate() {
+            let lde = r2_data.resident(idx).expect("resident LDE");
+            assert_eq!(
+                lde.has_device_trace(),
+                expect_kept,
+                "matrix {idx} device 1x trace retention mismatch"
+            );
+        }
+
+        let dims = pcs.mmcs.matrix_dimensions(&expected_data);
+        let queries = [0usize, 1, 13, 63, 128, 255, 400, 511];
+        for &idx in &queries {
+            let exp = pcs.mmcs.open_batch(idx, &expected_data);
+            let act = pcs.mmcs.open_batch(idx, &r2_data);
+            assert_eq!(act.opened_values, exp.opened_values);
+            assert_eq!(act.opening_proof, exp.opening_proof);
+            pcs.mmcs
+                .verify_batch(
+                    &expected_commit,
+                    &dims,
+                    idx,
+                    BatchOpeningRef::new(&act.opened_values, &act.opening_proof),
+                )
+                .unwrap();
+        }
+        let (exp_vals, exp_proof) = pcs.mmcs.open_multi_batch(&queries, &expected_data);
+        let (act_vals, act_proof) = pcs.mmcs.open_multi_batch(&queries, &r2_data);
+        assert_eq!(act_vals, exp_vals);
+        assert_eq!(act_proof.sibling_hashes, exp_proof.sibling_hashes);
+        pcs.mmcs
+            .verify_multi_batch(&expected_commit, &dims, &queries, &act_vals, &act_proof)
+            .unwrap();
     }
 }

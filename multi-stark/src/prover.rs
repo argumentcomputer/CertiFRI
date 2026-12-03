@@ -615,7 +615,7 @@ where
         &self,
         witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
     ) -> Stage1<SC> {
-        self.prove_stage_1_inner(witness.into(), false, None)
+        self.prove_stage_1_inner(witness.into(), false, false, false, None, None)
     }
 
     /// Commits stage-1 traces in Round 1 when the resulting [`Stage1`] will
@@ -627,7 +627,21 @@ where
         &self,
         witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
     ) -> Stage1<SC> {
-        self.prove_stage_1_inner(witness.into(), true, None)
+        self.prove_stage_1_inner(witness.into(), true, false, false, None, None)
+    }
+
+    /// Commits stage-1 traces in Round 1 for header + tree extraction while
+    /// preserving 1× device traces (`keep_all_1x`: all matrices;
+    /// `keep_host_1x`: host-populated matrices only) so they can be detached
+    /// via [`Self::take_stage_1_device_traces`] before the 4× LDE is dropped.
+    #[tracing::instrument(level = "info", skip_all, name = "stark/stage1_commit_header_retain1x")]
+    pub fn prove_stage_1_header_only_retain_1x(
+        &self,
+        witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
+        keep_all_1x: bool,
+        keep_host_1x: bool,
+    ) -> Stage1<SC> {
+        self.prove_stage_1_inner(witness.into(), true, keep_all_1x, keep_host_1x, None, None)
     }
 
     /// Extracts a compact backend-owned representation of `stage_1`'s Merkle
@@ -640,6 +654,49 @@ where
             .extract_stage_1_tree(&stage_1.stage_1_trace_data)
     }
 
+    /// Detaches 1× device traces from a Round-1 [`Stage1`] commitment before
+    /// its 4× LDEs and Merkle tree are dropped, returning an evictable handle
+    /// for [`Self::prove_stage_1_with_retained`].
+    #[must_use]
+    pub fn take_stage_1_device_traces(
+        &self,
+        stage_1: &mut Stage1<SC>,
+        keep_all: bool,
+        keep_host: bool,
+    ) -> Option<crate::config::RetainedStage1Traces> {
+        self.config
+            .take_stage_1_device_traces(&mut stage_1.stage_1_trace_data, keep_all, keep_host)
+    }
+
+    /// Moves any retained host-side 1× matrices out of `stage_1`, mapped to
+    /// full system circuit indices (`0..self.circuits.len()`).
+    #[must_use]
+    pub fn take_stage_1_host_traces(
+        &self,
+        stage_1: &mut Stage1<SC>,
+    ) -> Vec<Option<p3_matrix::dense::RowMajorMatrix<Val<SC>>>> {
+        let raw = self
+            .config
+            .take_stage_1_host_traces(&mut stage_1.stage_1_trace_data);
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let mut by_circuit: Vec<Option<p3_matrix::dense::RowMajorMatrix<Val<SC>>>> =
+            (0..self.circuits.len()).map(|_| None).collect();
+        for (&ci, mat) in stage_1.active_indices.iter().zip(raw) {
+            if let Some(m) = mat {
+                by_circuit[ci] = Some(m);
+            }
+        }
+        by_circuit
+    }
+
+    /// Current free accelerator memory in bytes, if backed by a GPU.
+    #[must_use]
+    pub fn device_memory_free_bytes(&self) -> Option<usize> {
+        self.config.device_memory_free_bytes()
+    }
+
     /// Recommits stage-1 traces in Round 2 while attempting to reuse a compact
     /// Merkle tree extracted in Round 1, falling back transparently to full
     /// Merkle hashing whenever shapes or values disagree.
@@ -649,14 +706,36 @@ where
         witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
         retained_tree: Option<RetainedStage1Tree>,
     ) -> Stage1<SC> {
-        self.prove_stage_1_inner(witness.into(), false, retained_tree)
+        self.prove_stage_1_inner(witness.into(), false, false, false, retained_tree, None)
+    }
+
+    /// Recommits stage-1 traces in Round 2 while reusing a compact Merkle tree
+    /// and/or 1× device traces retained from Round 1.
+    #[tracing::instrument(level = "info", skip_all, name = "stark/stage1_commit_retained")]
+    pub fn prove_stage_1_with_retained(
+        &self,
+        witness: impl Into<crate::witness::PreparedWitness<Val<SC>>>,
+        retained_tree: Option<RetainedStage1Tree>,
+        retained_traces: Option<crate::config::RetainedStage1Traces>,
+    ) -> Stage1<SC> {
+        self.prove_stage_1_inner(
+            witness.into(),
+            false,
+            false,
+            false,
+            retained_tree,
+            retained_traces,
+        )
     }
 
     fn prove_stage_1_inner(
         &self,
         witness: crate::witness::PreparedWitness<Val<SC>>,
         header_only: bool,
+        keep_all_1x: bool,
+        keep_host_1x: bool,
         retained_tree: Option<RetainedStage1Tree>,
+        retained_traces: Option<crate::config::RetainedStage1Traces>,
     ) -> Stage1<SC> {
         let timer = phase_timers_enabled().then(std::time::Instant::now);
         let pcs = self.config.pcs();
@@ -722,16 +801,24 @@ where
                 }
                 let trace_domain = pcs.natural_domain_for_degree(degree);
                 log_degrees.push(log_degree);
-                let retain_1x =
-                    !header_only && !lookup.is_materialized() && self.circuits[ci].num_lookups > 0;
+                let retain_1x = if header_only {
+                    keep_all_1x
+                        || (keep_host_1x && matches!(trace, crate::witness::TraceSource::Host(_)))
+                } else {
+                    !lookup.is_materialized() && self.circuits[ci].num_lookups > 0
+                };
                 (trace_domain, trace, retain_1x)
             });
-        let ((stage_1_trace_commit, stage_1_trace_data), reused_tree) = if let Some(tree) =
-            retained_tree
+        let ((stage_1_trace_commit, stage_1_trace_data), reused_tree) = if retained_tree.is_some()
+            || retained_traces.is_some()
         {
+            let had_tree = retained_tree.is_some();
             let collected: Vec<_> = evaluations.collect();
-            match self.config.commit_main_with_retained_tree(collected, tree) {
-                Ok(committed) => (committed, true),
+            match self
+                .config
+                .commit_main_with_retained(collected, retained_tree, retained_traces)
+            {
+                Ok(committed) => (committed, had_tree),
                 Err(fallback_evals) => (
                     self.config
                         .commit_main_streaming(&mut fallback_evals.into_iter())

@@ -618,7 +618,7 @@ struct ResidentMixedMerkleTree {
 // A slot is a ring of chunks, each with the event of its last transfer, so
 // the host copy of one chunk overlaps the DMA of the chunks before it.
 constexpr size_t UPLOAD_STAGING_SLOTS = 4;
-constexpr size_t UPLOAD_STAGING_BYTES = size_t(64) << 20;
+constexpr size_t UPLOAD_STAGING_BYTES = size_t(128) << 20;
 constexpr size_t UPLOAD_STAGING_RING = 4;
 constexpr size_t UPLOAD_STAGING_CHUNK = UPLOAD_STAGING_BYTES / UPLOAD_STAGING_RING;
 uint64_t* upload_staging[MAX_CUDA_DEVICES][UPLOAD_STAGING_SLOTS] = {{nullptr}};
@@ -730,6 +730,115 @@ cudaError_t staged_transfer(void* destination, const void* source, size_t bytes,
 
 cudaError_t staged_upload(void* device, const void* host, size_t bytes) {
     return staged_transfer(device, host, bytes, true);
+}
+
+// Streams an entire batch of host matrices (small and large) continuously
+// through one leased 4-chunk pinned staging ring without inter-matrix event
+// drains or pageable driver stalls.
+cudaError_t staged_upload_batch(
+    void* const* destinations, const void* const* sources,
+    const size_t* bytes_list, size_t count) {
+    if (count == 0) return cudaSuccess;
+    const int device_index = current_device_index();
+    cudaError_t status = cudaSuccess;
+    uint64_t** slots = upload_staging[device_index];
+    bool* in_use = upload_staging_in_use[device_index];
+    pthread_mutex_lock(&upload_staging_mutex);
+    size_t slot = UPLOAD_STAGING_SLOTS;
+    while (slot == UPLOAD_STAGING_SLOTS) {
+        for (size_t i = 0; i < UPLOAD_STAGING_SLOTS; ++i) {
+            if (!in_use[i]) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot == UPLOAD_STAGING_SLOTS) {
+            pthread_cond_wait(&upload_staging_cond, &upload_staging_mutex);
+        }
+    }
+    in_use[slot] = true;
+    cudaEvent_t* events = upload_staging_events[device_index][slot];
+    if (slots[slot] == nullptr) {
+        status = cudaMallocHost(reinterpret_cast<void**>(&slots[slot]),
+                                UPLOAD_STAGING_BYTES);
+        for (size_t i = 0; status == cudaSuccess && i < UPLOAD_STAGING_RING; ++i) {
+            status = cudaEventCreateWithFlags(&events[i], cudaEventDisableTiming);
+        }
+        if (status != cudaSuccess) {
+            for (size_t i = 0; i < UPLOAD_STAGING_RING; ++i) {
+                if (events[i]) cudaEventDestroy(events[i]);
+                events[i] = nullptr;
+            }
+            if (slots[slot]) cudaFreeHost(slots[slot]);
+            slots[slot] = nullptr;
+        }
+    }
+    pthread_mutex_unlock(&upload_staging_mutex);
+
+    auto* staging = reinterpret_cast<unsigned char*>(slots[slot]);
+    size_t ring_idx = 0;
+    size_t chunk_used = 0;
+    bool any_event = false;
+    size_t last_event_ring = 0;
+
+    auto flush_chunk = [&]() -> cudaError_t {
+        if (chunk_used == 0) return cudaSuccess;
+        const size_t r = ring_idx % UPLOAD_STAGING_RING;
+        const cudaError_t ev = cudaEventRecord(events[r], cudaStreamPerThread);
+        if (ev != cudaSuccess) return ev;
+        any_event = true;
+        last_event_ring = r;
+        ++ring_idx;
+        chunk_used = 0;
+        return cudaSuccess;
+    };
+
+    for (size_t m = 0; m < count && status == cudaSuccess; ++m) {
+        const auto* src = static_cast<const unsigned char*>(sources[m]);
+        auto* dst = static_cast<unsigned char*>(destinations[m]);
+        size_t remaining = bytes_list[m];
+        size_t src_off = 0;
+        while (remaining > 0 && status == cudaSuccess) {
+            if (chunk_used == 0 && ring_idx >= UPLOAD_STAGING_RING) {
+                status = cudaEventSynchronize(events[ring_idx % UPLOAD_STAGING_RING]);
+                if (status != cudaSuccess) break;
+            }
+            const size_t avail = UPLOAD_STAGING_CHUNK - chunk_used;
+            const size_t take = std::min(remaining, avail);
+            const size_t r = ring_idx % UPLOAD_STAGING_RING;
+            unsigned char* buf = staging + r * UPLOAD_STAGING_CHUNK + chunk_used;
+            if (take <= (size_t(2) << 20)) {
+                std::memcpy(buf, src + src_off, take);
+            } else {
+                status = static_cast<cudaError_t>(
+                    multi_stark_sppark_parallel_memcpy(device_index, buf, src + src_off, take));
+            }
+            if (status == cudaSuccess) {
+                status = cudaMemcpyAsync(dst + src_off, buf, take,
+                                         cudaMemcpyHostToDevice, cudaStreamPerThread);
+            }
+            chunk_used += take;
+            src_off += take;
+            remaining -= take;
+            if (status == cudaSuccess && chunk_used == UPLOAD_STAGING_CHUNK) {
+                status = flush_chunk();
+            }
+        }
+    }
+    if (status == cudaSuccess) {
+        status = flush_chunk();
+    }
+    if (status != cudaSuccess) {
+        (void)cudaStreamSynchronize(cudaStreamPerThread);
+    } else if (any_event) {
+        status = cudaEventSynchronize(events[last_event_ring]);
+    }
+
+    pthread_mutex_lock(&upload_staging_mutex);
+    in_use[slot] = false;
+    pthread_cond_broadcast(&upload_staging_cond);
+    pthread_mutex_unlock(&upload_staging_mutex);
+    return status;
 }
 
 cudaError_t staged_download(void* host, const void* device, size_t bytes) {
@@ -4918,7 +5027,7 @@ static int coset_lde_create(
         if (writer) {
             status = static_cast<cudaError_t>(
                 writer(context, device_id, lde->trace_values, 0, height));
-        } else if (input_bytes >= (size_t(8) << 20)) {
+        } else if (input_bytes >= (size_t(256) << 10)) {
             status = staged_upload(lde->trace_values, input, input_bytes);
         } else {
             status = cudaMemcpyAsync(lde->trace_values, input,
@@ -5004,20 +5113,39 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
     constexpr size_t STACK_BATCH = 64;
     ResidentLde* inline_ldes[STACK_BATCH];
     MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    void* inline_dsts[STACK_BATCH];
+    const void* inline_srcs[STACK_BATCH];
+    size_t inline_bytes[STACK_BATCH];
     ResidentLde** heap_ldes = nullptr;
     MultiStarkLdeGroupItem* heap_items = nullptr;
+    void** heap_dsts = nullptr;
+    const void** heap_srcs = nullptr;
+    size_t* heap_bytes = nullptr;
     ResidentLde** ldes = inline_ldes;
     MultiStarkLdeGroupItem* items = inline_items;
+    void** upload_dsts = inline_dsts;
+    const void** upload_srcs = inline_srcs;
+    size_t* upload_bytes = inline_bytes;
     if (count > STACK_BATCH) {
         heap_ldes = new (std::nothrow) ResidentLde*[count]();
         heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
-        if (heap_ldes == nullptr || heap_items == nullptr) {
+        heap_dsts = new (std::nothrow) void*[count];
+        heap_srcs = new (std::nothrow) const void*[count];
+        heap_bytes = new (std::nothrow) size_t[count];
+        if (heap_ldes == nullptr || heap_items == nullptr || heap_dsts == nullptr ||
+            heap_srcs == nullptr || heap_bytes == nullptr) {
             delete[] heap_ldes;
             delete[] heap_items;
+            delete[] heap_dsts;
+            delete[] heap_srcs;
+            delete[] heap_bytes;
             return static_cast<int>(cudaErrorMemoryAllocation);
         }
         ldes = heap_ldes;
         items = heap_items;
+        upload_dsts = heap_dsts;
+        upload_srcs = heap_srcs;
+        upload_bytes = heap_bytes;
     } else {
         for (size_t i = 0; i < count; ++i) {
             ldes[i] = nullptr;
@@ -5033,13 +5161,11 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
         status = cudaMalloc(reinterpret_cast<void**>(&temp_traces),
                             height * total_width * sizeof(uint64_t));
     }
-    if (prof) alloc_ns += monotonic_ns() - temp_t0;
 
     size_t trace_offset = 0;
     uint32_t col_prefix = 0;
     for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
         const size_t width = widths[i];
-        const uint64_t ta = prof ? monotonic_ns() : 0;
         status = create_resident_lde(&ldes[i]);
         if (status != cudaSuccess) {
             break;
@@ -5066,24 +5192,21 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
                 }
             }
         }
-        const uint64_t tu = prof ? monotonic_ns() : 0;
-        if (prof) alloc_ns += tu - ta;
         if (status == cudaSuccess) {
-            if (input_bytes >= (size_t(8) << 20)) {
-                status = staged_upload(dst_trace, inputs[i], input_bytes);
-            } else {
-                status = cudaMemcpyAsync(dst_trace, inputs[i], input_bytes,
-                                         cudaMemcpyHostToDevice,
-                                         cudaStreamPerThread);
-            }
-        }
-        if (prof) upload_ns += monotonic_ns() - tu;
-        if (status == cudaSuccess) {
+            upload_dsts[i] = dst_trace;
+            upload_srcs[i] = inputs[i];
+            upload_bytes[i] = input_bytes;
             items[i] = {dst_trace, ldes[i]->values, static_cast<uint32_t>(width),
                         col_prefix};
             col_prefix += static_cast<uint32_t>(width);
         }
     }
+    const uint64_t tu = prof ? monotonic_ns() : 0;
+    if (prof) alloc_ns += tu - temp_t0;
+    if (status == cudaSuccess) {
+        status = staged_upload_batch(upload_dsts, upload_srcs, upload_bytes, count);
+    }
+    if (prof) upload_ns += monotonic_ns() - tu;
 
     const uint64_t tn = prof ? monotonic_ns() : 0;
     if (status == cudaSuccess) {
@@ -5118,6 +5241,134 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
         }
     } else {
         for (size_t i = 0; i < count; ++i) {
+            handles[i] = ldes[i];
+        }
+    }
+    delete[] heap_ldes;
+    delete[] heap_items;
+    delete[] heap_dsts;
+    delete[] heap_srcs;
+    delete[] heap_bytes;
+    return static_cast<int>(status);
+}
+
+// Computes resident coset LDEs directly from already-resident 1x device traces,
+// skipping host upload and GPU trace generation completely. On success, for
+// each matrix `i`, ownership of `traces[i]` transfers into `handles[i]` if
+// `keep_traces[i]` is non-zero, otherwise `traces[i]` is freed after sync.
+// On error, `traces[i]` remain owned by the caller (no double-free).
+extern "C" int multi_stark_cuda_coset_lde_from_device_1x_batch(
+    int device_id, void** handles, uint64_t* const* traces,
+    const size_t* widths, const uint8_t* keep_traces,
+    size_t count, size_t height, size_t added_bits,
+    const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || traces == nullptr || widths == nullptr ||
+        keep_traces == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers == nullptr || !is_power_of_two(height) ||
+        added_bits >= sizeof(size_t) * 8 || height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        handles[i] = nullptr;
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (traces[i] == nullptr || widths[i] == 0 || widths[i] > UINT32_MAX ||
+            widths[i] > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += widths[i];
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    ResidentLde* inline_ldes[STACK_BATCH];
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    ResidentLde** heap_ldes = nullptr;
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    ResidentLde** ldes = inline_ldes;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_ldes = new (std::nothrow) ResidentLde*[count]();
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_ldes == nullptr || heap_items == nullptr) {
+            delete[] heap_ldes;
+            delete[] heap_items;
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        ldes = heap_ldes;
+        items = heap_items;
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i] = nullptr;
+        }
+    }
+
+    const bool prof = s1_profile_enabled();
+    const uint64_t ta = prof ? monotonic_ns() : 0;
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const size_t width = widths[i];
+        status = create_resident_lde(&ldes[i]);
+        if (status != cudaSuccess) {
+            break;
+        }
+        ldes[i]->height = extended_height;
+        ldes[i]->width = width;
+        const size_t output_elements = extended_height * width;
+        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
+                            output_elements * sizeof(uint64_t));
+        if (status == cudaSuccess) {
+            items[i] = {traces[i], ldes[i]->values, static_cast<uint32_t>(width),
+                        col_prefix};
+            col_prefix += static_cast<uint32_t>(width);
+        }
+    }
+    const uint64_t tn = prof ? monotonic_ns() : 0;
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+            device_id, items, count, plan, powers));
+    }
+    const uint64_t ts = prof ? monotonic_ns() : 0;
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    if (prof) {
+        s1_prof_add(0, tn - ta);
+        s1_prof_add(3, ts - tn);
+        s1_prof_add(4, monotonic_ns() - ts);
+        s1_prof_add(5, 1);
+    }
+
+    if (status != cudaSuccess) {
+        for (size_t i = 0; i < count; ++i) {
+            if (ldes[i] != nullptr) {
+                destroy_resident_lde(ldes[i]);
+            }
+            handles[i] = nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            if (keep_traces[i]) {
+                ldes[i]->trace_values = traces[i];
+                ldes[i]->trace_height = height;
+            } else {
+                (void)cudaFree(traces[i]);
+            }
             handles[i] = ldes[i];
         }
     }
@@ -8727,6 +8978,27 @@ extern "C" int multi_stark_cuda_lde_release_trace(int device_id,void* handle){
     if(status==cudaSuccess&&lde->host_trace_registered){status=cudaHostUnregister(const_cast<uint64_t*>(lde->host_trace_values));lde->host_trace_registered=false;}
     if(status==cudaSuccess){lde->host_trace_values=nullptr;if(!lde->trace_writer)lde->trace_height=0;}
     return static_cast<int>(status);
+}
+
+// Detaches ownership of `lde->trace_values` without freeing or copying it.
+extern "C" int multi_stark_cuda_lde_take_trace(int device_id, void* handle, uint64_t** trace_out) {
+    if (trace_out == nullptr) return static_cast<int>(cudaErrorInvalidValue);
+    *trace_out = nullptr;
+    if (handle == nullptr) return static_cast<int>(cudaSuccess);
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* lde = static_cast<ResidentLde*>(handle);
+    *trace_out = lde->trace_values;
+    lde->trace_values = nullptr;
+    if (!lde->trace_writer) lde->trace_height = 0;
+    return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_free_device_ptr(int device_id, uint64_t* ptr) {
+    if (ptr == nullptr) return static_cast<int>(cudaSuccess);
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    return static_cast<int>(cudaFree(ptr));
 }
 
 extern "C" int multi_stark_cuda_lde_release_values(int device_id, void* handle) {

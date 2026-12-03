@@ -1511,6 +1511,27 @@ impl CudaLde {
         check_cuda(status, "resident trace release");
     }
 
+    /// Detaches ownership of this LDE's 1× device trace buffer (if resident)
+    /// without freeing or copying it.
+    ///
+    /// # Safety
+    ///
+    /// The caller must serialize this transition with all CUDA operations that
+    /// can read the attached trace.
+    pub(crate) unsafe fn take_device_trace(&self, trace_height: usize) -> Option<Device1xTrace> {
+        let mut ptr: *mut u64 = core::ptr::null_mut();
+        let status = unsafe {
+            multi_stark_cuda_lde_take_trace(self.device_id, self.handle.as_ptr(), &mut ptr)
+        };
+        check_cuda(status, "resident trace detach");
+        NonNull::new(ptr).map(|ptr| Device1xTrace {
+            device_id: self.device_id,
+            ptr,
+            height: trace_height,
+            width: self.width,
+        })
+    }
+
     /// Releases the device values after they have been materialized on the
     /// host. The handle remains valid for dimensions and eventual destruction.
     ///
@@ -7177,6 +7198,209 @@ pub(crate) fn take_s1_profile() -> [u64; 6] {
     out
 }
 
+/// Owned 1× row-major trace buffer in CUDA device memory, detached from a
+/// Round-1 [`CudaLde`] so Round 2 can rebuild the 4× LDE directly on the GPU
+/// without re-uploading host rows or re-running trace generators.
+pub(crate) struct Device1xTrace {
+    device_id: i32,
+    ptr: NonNull<u64>,
+    height: usize,
+    width: usize,
+}
+
+// SAFETY: `ptr` uniquely owns an immutable CUDA device allocation on `device_id`.
+unsafe impl Send for Device1xTrace {}
+
+impl Device1xTrace {
+    #[inline]
+    pub(crate) const fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    #[inline]
+    pub(crate) const fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    pub(crate) const fn width(&self) -> usize {
+        self.width
+    }
+
+    #[inline]
+    pub(crate) const fn byte_len(&self) -> usize {
+        self.height
+            .saturating_mul(self.width)
+            .saturating_mul(size_of::<Goldilocks>())
+    }
+
+    #[inline]
+    pub(crate) const fn as_ptr(&self) -> *mut u64 {
+        self.ptr.as_ptr()
+    }
+}
+
+impl Drop for Device1xTrace {
+    fn drop(&mut self) {
+        // SAFETY: uniquely owns `self.ptr` on `self.device_id`.
+        unsafe {
+            let _ = multi_stark_cuda_free_device_ptr(self.device_id, self.ptr.as_ptr());
+        }
+    }
+}
+
+/// Detached 1× device traces for one shard, aligned to active matrix order.
+pub(crate) struct RetainedDevice1xBatch {
+    pub(crate) device_id: i32,
+    pub(crate) traces: Vec<Option<Device1xTrace>>,
+}
+
+impl CudaDft {
+    /// Computes resident bit-reversed coset LDEs directly from already-resident
+    /// 1× device traces sharing `(height, added_bits, shift)` without any H2D
+    /// upload or trace generator launch.
+    #[must_use]
+    pub(crate) fn coset_lde_from_device_1x_many(
+        &self,
+        mut traces: Vec<Device1xTrace>,
+        keep_traces: &[bool],
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        assert_eq!(traces.len(), keep_traces.len());
+        if traces.is_empty() {
+            return Vec::new();
+        }
+        let height = traces[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(traces.len());
+        let mut cursor = 0usize;
+        let mut drain = traces.drain(..);
+        let mut buffered: Vec<Device1xTrace> = Vec::new();
+        while cursor < keep_traces.len() {
+            buffered.clear();
+            let first = drain.next().expect("cursor in range");
+            let mut total_width = first.width();
+            buffered.push(first);
+            let mut end = cursor + 1;
+            while end < keep_traces.len() {
+                let next_trace = drain.next().expect("end in range");
+                let next_width = total_width.saturating_add(next_trace.width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    // Run current sub-batch, then carry `next_trace` into next.
+                    let sub_keep = &keep_traces[cursor..end];
+                    out.extend(self.run_device_1x_sub_batch(
+                        &mut buffered,
+                        sub_keep,
+                        height,
+                        extended_height,
+                        total_width,
+                        added_bits,
+                        shift,
+                    ));
+                    cursor = end;
+                    buffered.clear();
+                    total_width = next_trace.width();
+                    buffered.push(next_trace);
+                    end = cursor + 1;
+                    continue;
+                }
+                total_width = next_width;
+                buffered.push(next_trace);
+                end += 1;
+            }
+            if !buffered.is_empty() {
+                let sub_keep = &keep_traces[cursor..end];
+                out.extend(self.run_device_1x_sub_batch(
+                    &mut buffered,
+                    sub_keep,
+                    height,
+                    extended_height,
+                    total_width,
+                    added_bits,
+                    shift,
+                ));
+            }
+            cursor = end;
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_device_1x_sub_batch(
+        &self,
+        slice: &mut Vec<Device1xTrace>,
+        keep_traces: &[bool],
+        height: usize,
+        extended_height: usize,
+        total_width: usize,
+        added_bits: usize,
+        shift: Goldilocks,
+    ) -> Vec<CudaLde> {
+        let _span = tracing::info_span!(
+            "cuda/lde_from_device_1x_batch",
+            device = self.device_id,
+            count = slice.len(),
+            height,
+            total_width,
+            added_bits
+        )
+        .entered();
+        for trace in slice.iter() {
+            assert_eq!(trace.device_id(), self.device_id);
+            assert_eq!(trace.height(), height);
+            assert!(trace.width() > 0);
+            Self::validate_dimensions(height, trace.width());
+            Self::validate_dimensions(extended_height, trace.width());
+        }
+        Self::validate_dimensions(extended_height, total_width);
+        let plan = self.lde_plan(height, total_width, added_bits, shift);
+        let ptrs: Vec<*mut u64> = slice.iter().map(Device1xTrace::as_ptr).collect();
+        let widths: Vec<usize> = slice.iter().map(Device1xTrace::width).collect();
+        let keep_u8: Vec<u8> = keep_traces.iter().map(|&k| u8::from(k)).collect();
+        let mut handles: Vec<*mut c_void> = vec![core::ptr::null_mut(); slice.len()];
+        // SAFETY: `ptrs` remain live across the call; on success C++ transfers
+        // ownership into `handles` (when `keep_u8[i] != 0`) or frees them, so
+        // we immediately `forget` each `Device1xTrace`. On failure C++ leaves
+        // `ptrs` untouched so `slice` drops them cleanly.
+        let status = unsafe {
+            multi_stark_cuda_coset_lde_from_device_1x_batch(
+                self.device_id,
+                handles.as_mut_ptr(),
+                ptrs.as_ptr(),
+                widths.as_ptr(),
+                keep_u8.as_ptr(),
+                slice.len(),
+                height,
+                added_bits,
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "batched coset LDE from retained 1x device traces");
+        let mut out = Vec::with_capacity(slice.len());
+        for (handle, trace) in handles.into_iter().zip(slice.drain(..)) {
+            let width = trace.width();
+            core::mem::forget(trace);
+            out.push(CudaLde {
+                device_id: self.device_id,
+                handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+                height: extended_height,
+                width,
+            });
+        }
+        out
+    }
+}
+
 /// Default per-shard host RAM cap (512 MiB) for retaining truncated stage-1
 /// Merkle trees across a multi-shard batch barrier under
 /// [`crate::batch::Retention::Regenerate`]. Keeps `drop_levels <= 1..2` on
@@ -8019,6 +8243,26 @@ unsafe extern "C" {
         plan: *const RawPlan,
         release_traces: bool,
     ) -> i32;
+
+    fn multi_stark_cuda_coset_lde_from_device_1x_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        traces: *const *mut u64,
+        widths: *const usize,
+        keep_traces: *const u8,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_lde_take_trace(
+        device_id: i32,
+        handle: *mut c_void,
+        trace_out: *mut *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_free_device_ptr(device_id: i32, ptr: *mut u64) -> i32;
 
     fn multi_stark_cuda_coset_lde_in_place_batch(
         device_id: i32,

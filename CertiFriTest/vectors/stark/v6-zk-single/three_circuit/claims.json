@@ -14,9 +14,9 @@
   "min_log_degree": 5,
   "num_circuits": 3,
   "system_bytes_len": 339,
-  "proof_bytes_len": 24626,
+  "proof_bytes_len": 26791,
   "claims_bytes_len": 40,
-  "system_digest": "c47b8ad9465b49af0cf62feff45cd6607e100ef05e0e0b16331b4e4992e1f197",
+  "system_digest": "4ae60669282f98c80a2e2243565c5ec89b5edcce2ea85c969e8ccb5563837c2a",
   "claims_digest": "c2ee0262d5602c28c5a761f5bda6c11600496ef78b4dfa60448f4f90efb9b5c3",
-  "proof_digest": "636a2d5998867818087697e219627cbf97b8887c01f8399e0e18fa1c0428ff73"
+  "proof_digest": "083e08efe158b8d6fe1c3dc152aac72298fac3d00a832a25d5f0a64c9c028bea"
 }

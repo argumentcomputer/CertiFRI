@@ -284,6 +284,17 @@ import CertiFriProofs.Exec.Zk.WholeProofStreamGoodPer
 import CertiFriProofs.Exec.Zk.WholeProofStreamPqPer
 import CertiFriProofs.Exec.Zk.WholeProofStreamKeyTPer
 import CertiFriProofs.Exec.Zk.WholeProofZkHeadlinePer
+import CertiFriProofs.Exec.Zk.HidingAlgOfTags
+import CertiFriProofs.Exec.Zk.HidingAlgOfCoverMax
+import CertiFriProofs.Exec.Zk.HidingAlgOfRollInsPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful3Per
+import CertiFriProofs.Exec.Zk.HidingAlgOfRollIns3Per
+import CertiFriProofs.Exec.Zk.HidingAlgOfFixSplitPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfKeyOk3KeyPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfFixDeepPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfFixWithinPer
+import CertiFriProofs.Exec.Zk.WholeProofZkSizeChecksPer
+import CertiFriProofs.Exec.Zk.WholeProofZkHeadlinePerC
 import CertiFriProofs.Exec.Zk.HidingCompletePruned
 import CertiFriProofs.Exec.Zk.HidingCompleteConcrete
 import CertiFriProofs.Exec.Zk.HidingCompleteBound

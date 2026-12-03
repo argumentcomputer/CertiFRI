@@ -39,6 +39,7 @@ import CertiFriTest.Stark.V6ZkFixedLevels
 import CertiFriTest.Stark.V6ZkInputLevels
 import CertiFriTest.Stark.V6ZkStreamKey
 import CertiFriTest.Stark.V6ZkCompleteChecks
+import CertiFriTest.Stark.V6ZkSizeChecksPer
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.KeygenZk
 import CertiFriTest.Stark.KeygenZkFixtures

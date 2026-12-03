@@ -35,6 +35,15 @@ use crate::cuda::CudaDft;
 use crate::cuda::pcs::CudaPcsDft;
 pub use crate::p3_adapter::challenger::DomainChallenger;
 pub use crate::p3_adapter::domain::{CosetDomain, DomainMappedPcs};
+pub use crate::p3_adapter::domain_blake2b::{
+    Blake2b512Compression, Blake2b512V7Challenger, Blake2bDomain, Commitment64, Digest64,
+    DomainBlake2b512, GoldilocksBlake2b512V7Config, GoldilocksV7Config, V7_EP1_COMMIT_PARAMS,
+    V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
+};
+pub use crate::p3_adapter::v7_zk::{
+    GoldilocksBlake2b512V7ZkConfig, GoldilocksV7ZkConfig, V7_ZK_LEAF_SALT_BYTES,
+    V7_ZK_RANDOMIZER_WIDTH,
+};
 pub use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
 pub use crate::p3_adapter::fri_batching::FriBatching;
 use crate::traits::ExtensionModulus;
@@ -44,8 +53,10 @@ pub type PackedVal = <Val as Field>::Packing;
 pub type ExtVal = BinomialExtensionField<Val, 2>;
 pub type ExtVal2 = BinomialExtensionField<Val, 2>;
 pub type ExtVal3 = CubicTrinomialExtensionField<Val>;
+pub type ExtVal5 = BinomialExtensionField<Val, 5>;
 pub type PackedExtVal = <ExtVal as ExtensionField<Val>>::ExtensionPacking;
 pub type PackedExtVal3 = <ExtVal3 as ExtensionField<Val>>::ExtensionPacking;
+pub type PackedExtVal5 = <ExtVal5 as ExtensionField<Val>>::ExtensionPacking;
 pub type Challenger = Blake3Challenger;
 
 /// Forwarding challenger wrapper that makes proof-of-work grinding

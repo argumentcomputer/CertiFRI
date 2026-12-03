@@ -208,10 +208,11 @@ where
             (point * SC::Challenge::from(domain.first_point().inverse())).exp_power_of_2(log_size)
                 != one
         };
+        let zk_extra = usize::from(self.config.is_zk());
         !point.is_zero()
             && log_degrees.into_iter().all(|log_degree| {
                 let trace_domain = pcs.natural_domain_for_degree(1 << log_degree);
-                let lde_log = log_degree + log_blowup;
+                let lde_log = log_degree + zk_extra + log_blowup;
                 off(trace_domain, log_degree)
                     && off(trace_domain.create_disjoint_domain(1 << lde_log), lde_log)
             })
@@ -282,9 +283,14 @@ where
             .enumerate()
             .map(|(pos, (&ci, &log_degree))| {
                 let degree = 1 << log_degree;
+                let poly_degree = if self.config.is_zk() {
+                    degree << 1
+                } else {
+                    degree
+                };
                 let coset = pcs
                     .natural_domain_for_degree(degree)
-                    .create_disjoint_domain(degree);
+                    .create_disjoint_domain(poly_degree);
                 let evals = pcs.get_evaluations_on_domain(&stage_1.stage_1_trace_data, pos, coset);
                 let mut row = fixed[ci].clone().unwrap_or_default();
                 row.extend(evaluate_columns(&evals, coset.first_point(), point));

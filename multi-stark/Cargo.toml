@@ -13,6 +13,7 @@ links = "multi_stark_cuda"
 [workspace]
 
 [dependencies]
+blake2b_simd = "1"
 blake3 = "1"
 getrandom = "0.4"
 tracing = "0.1"

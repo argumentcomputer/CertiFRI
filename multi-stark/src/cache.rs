@@ -426,6 +426,7 @@ impl ProverKeyCache {
                     preprocessed_commit: commit,
                     preprocessed_indices,
                     vk_digest,
+                    vk_digest_64: [0u8; 64],
                 };
                 return (
                     system,
@@ -587,6 +588,7 @@ impl ProverKeyCache {
                     preprocessed_commit: commit,
                     preprocessed_indices,
                     vk_digest,
+                    vk_digest_64: [0u8; 64],
                 };
                 return (
                     system,
@@ -1488,6 +1490,8 @@ where
         ProtocolVersion::V5 => 5,
         ProtocolVersion::V6 => 6,
         ProtocolVersion::V6Zk => 7,
+        ProtocolVersion::V7 => 8,
+        ProtocolVersion::V7Zk => 9,
     };
     h.update(&[version_tag]);
     hash_u64(&mut h, <SC::Challenge as ExtensionOf<Val>>::D);

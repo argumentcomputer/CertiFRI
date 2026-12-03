@@ -372,6 +372,12 @@ impl_cubic_trinomial_extension_via_p3!(
     p3_goldilocks::Goldilocks,
     p3_field::extension::CubicTrinomialExtensionField<p3_goldilocks::Goldilocks>
 );
+impl_field_via_p3!(p3_field::extension::BinomialExtensionField<p3_goldilocks::Goldilocks, 5>);
+impl_extension_via_p3!(
+    p3_goldilocks::Goldilocks,
+    p3_field::extension::BinomialExtensionField<p3_goldilocks::Goldilocks, 5>,
+    5
+);
 
 impl crate::traits::PrimeField for p3_goldilocks::Goldilocks {
     fn canonical_u64(self) -> Option<u64> {

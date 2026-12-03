@@ -271,6 +271,7 @@ fn witness_circuit_order_and_lookup_totals() {
         preprocessed_commit: None,
         preprocessed_indices: vec![None; 3],
         vk_digest,
+        vk_digest_64: [0u8; 64],
     };
     let expected: Vec<_> = traces
         .iter()

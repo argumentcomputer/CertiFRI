@@ -239,6 +239,28 @@ impl<F: Field> ConstraintGraph<F> {
         (acc0, acc1, acc2)
     }
 
+    /// Folds the user-constraint roots (`self.zeros`) with interleaved degree-5
+    /// alpha-power 5-tuples `[c0, c1, c2, c3, c4]` directly off the sweep
+    /// buffer (Protocol `v7` / `Goldilocks^5` fast path).
+    #[inline]
+    pub fn fold_constraints_d5<W: Algebra<F>>(
+        &self,
+        buf: &[W],
+        alpha_quints: &[[F; 5]],
+    ) -> [W; 5] {
+        debug_assert!(alpha_quints.len() >= self.zeros.len());
+        let mut acc = [W::ZERO; 5];
+        for (z, p) in self.zeros.iter().zip(&alpha_quints[..self.zeros.len()]) {
+            let v = buf[z.index()];
+            acc[0] += v * p[0];
+            acc[1] += v * p[1];
+            acc[2] += v * p[2];
+            acc[3] += v * p[3];
+            acc[4] += v * p[4];
+        }
+        acc
+    }
+
     /// Folds the user-constraint roots (`self.zeros`) with decomposed alpha
     /// powers into `acc` (one accumulator per basis coordinate), avoiding any
     /// intermediate `constraint_values` allocation.

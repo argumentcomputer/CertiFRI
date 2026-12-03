@@ -1,6 +1,8 @@
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoLayOpens
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoBG
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeys
+import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFresh
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecordAgree
 
 /-!
 # Zero knowledge of the whole hiding single proof
@@ -51,6 +53,9 @@ queries.
   interface of the concrete maps (`LayReproducesP`, `ClaimShapeEq`, `SameDimsK`, `ReadsOnly`,
   `HShapeOk`), the deterministic key origin `CodeKeysFrom`, and the layout-hybrid residuals
   `LayoutFresh`, `FreshAgree`, `HiddenUnhit`.
+* `nizk_hidingSingle_disch`: `nizk_hidingSingle` with the key origin (`codeKeysFrom_memo`,
+  `|Wset| ≤ 2`), the layout freshness (`layoutFresh_wholeRel`) and the agreement of fresh runs
+  (`freshAgree_holds`, at `agreeLogP`, `hidP₁`, `hidP₂`) discharged; `HiddenUnhit` remains.
 * `nizk_hidingSingle_preset`: `nizk_hidingSingle` at a key whose FRI parameters are one of
   `hidingPresets`.
 
@@ -351,6 +356,106 @@ theorem nizk_hidingSingle (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
     (proverUnpredictable_of_keys C₀ _ pk hcov fuel algOf hK hok hq hw)
     (simUnpredictable_of_keys C₀ NumOf rd _ pk hcov fuel dummy toC dec _ lay hK hokL hqL hB hw)
     (by linarith) (hu _) (hu _) hh A1 A2 hA1 hA2
+
+open Classical in
+/-- **Zero knowledge of the whole hiding single proof, with the key origin, the layout freshness
+and the agreement of fresh runs discharged.** The keys of the memoized code carry an answer in a
+set of at most two digests or a salt of the table (`codeKeysFrom_memo`); the layout run is fresh
+outside collisions of the salt table or the stream and non-canonical answers
+(`layoutFresh_wholeRel`); fresh runs agree outside the unopened salted leaves
+(`freshAgree_holds`), for layouts whose opened claims and final polynomials are empty exactly when
+those of the honest part and of the dummy are (`ObsEmptyEq`). The remaining layout-hybrid
+residual is `HiddenUnhit` at `agreeLogP`, `hidP₁`, `hidP₂`. -/
+theorem nizk_hidingSingle_disch (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
+    (NumOf : Cf → NumFam n w P) (hC : HShapeOk C₀) (hR : 0 < R) (rd : Fin n → Fin P → Prop)
+    [DecidableRel rd] (hread : ∀ x, ReadsOnly (circOf C₀ NumOf x) rd)
+    (claimsOf : WitBG n w P → ByteZk.Claims) {εL : ℝ} (hεL : 0 ≤ εL) (pk : ProvingKey)
+    (fuel : ℕ) (algOf : WitBG n w P → Rand C₀ WR → HidingAlg) (dummy : HidingAlg)
+    (toC : ByteZk.Claims → RunChal → Cf) (dec : (x : Cf) → HChal (circOf C₀ NumOf x) WR)
+    (rs : Cf → List (ℕ × Fp3Model)) (cw : Cf → ℕ → Fp3Model) (Q : Cf → ℕ → Set Fp3Model)
+    (Pq : Cf → ℕ → Finset Fp3Model) (sc : Cf → Fin R → Fp3Model) {β : Type}
+    (er : (x : Cf) → FriPart (rs x) (Q x) (Pq x) → β)
+    (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+    {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF : ℕ} {εh : ℝ} (hεh : 0 ≤ εh)
+    {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → DecodeZk.AlgSample kOpen)
+    (Mz MS MP C1 Qc : ℕ)
+    (hdl : ∀ wt r, DimsLe pk (algOf wt r) hD nR TS) (hdlD : DimsLe pk dummy hD nR TS)
+    (hdlL : ∀ cl c v, DimsLe pk (lay cl c v) hD nR TS)
+    (hB : memoQ pk.pub.sys.fri.numQueries fuel hD nR TS ≤ B)
+    (hBD : proverQ pk.pub.sys.fri.numQueries fuel hD nR TS ≤ B)
+    (hfuel : fuel < Goldilocks.order) (hH : 0 < H) (hL : 0 < L) (hnR : nR ≤ nF)
+    (hms : ∀ wt r, MemoShape pk (algOf wt r) H L h LS NN hF LSF NNF nR TS)
+    (hmsD : MemoShape pk dummy H L h LS NN hF LSF NNF nR TS)
+    (hmsL : ∀ cl c v, MemoShape pk (lay cl c v) H L h LS NN hF LSF NNF nR TS)
+    (hgood : ∀ x, ¬ (DecodeZk.AlgBad oR (toAlg x) ∨ DecodeZk.BetaBad (toAlg x)) →
+      FriGoodAt C₀ NumOf rd dec rs Q Pq sc x)
+    (htoAlg : ∀ cl c, toAlg (toC cl c) = algSampleRC kOpen c)
+    (hM : ∀ salts cl, (preZO pk dummy salts cl).QueryBound Mz) (hMS : Mz + extQ ≤ MS)
+    (hMP : MS + (C1 + kOpen) * extQ + Qc ≤ MP)
+    (hshD : ∀ x z, 2 ≤ Fri.tensorNumChallenges (mwOf pk dummy x z) ∧
+      Fri.tensorNumChallenges (mwOf pk dummy x z) ≤ C1 ∧
+      Fri.tensorNumChallenges (moOf pk dummy x z) = kOpen ∧
+      (Fri.claimValues (clOf pk dummy x z)).toList ≠ [])
+    (hround : ∀ x z,
+      1 ≤ (Fri.scheduleOfShape pk.pub.sys.fri (Fri.claimShape (clOf pk dummy x z))).length)
+    (hQc : ∀ (salts : HidingSalts) x z (t : Fri.TensorSchedule Ext),
+      (saltedCommitO .v6ZkSingle saltedExt3EntriesBytes
+        [dummy.friRound (mkSR dummy x z).ch t #[] 0] (salts.fri 0)).QueryBound Qc)
+    (hrep : ∀ st wt, wholeRel C₀ NumOf claimsOf pk toC εL st wt →
+      LayReproducesP C₀ NumOf pk algOf toC dec (friV rs cw Q Pq sc er) lay st.1 wt)
+    (hdimR : ∀ wt r cl c v,
+      ClaimShapeEq pk (algOf wt r) (lay cl c v) ∧ SameDimsK pk (algOf wt r) (lay cl c v))
+    (hdimD : ∀ cl c v, ClaimShapeEq pk dummy (lay cl c v) ∧ SameDimsK pk dummy (lay cl c v))
+    (hobsR : ∀ wt r cl c v, ObsEmptyEq pk (algOf wt r) (lay cl c v))
+    (hobsD : ∀ cl c v, ObsEmptyEq pk dummy (lay cl c v))
+    (hhid : HiddenUnhit C₀ NumOf (wholeRel C₀ NumOf claimsOf pk toC εL) pk fuel algOf dummy toC
+      dec (friV rs cw Q Pq sc er) lay (fun cl c v => algPartAt pk (lay cl c v) c)
+      (agreeLogP (nF := nF) (H := H) (L := L) (B := B) C₀ NumOf pk fuel algOf dummy toC dec
+        (friV rs cw Q Pq sc er) lay)
+      (hidP₁ (nF := nF) (H := H) (L := L) (B := B) C₀ NumOf pk fuel algOf dummy toC dec
+        (friV rs cw Q Pq sc er) lay)
+      (hidP₂ (nF := nF) (H := H) (L := L) (B := B) C₀ NumOf pk fuel algOf dummy toC dec
+        (friV rs cw Q Pq sc er) lay) Q2 εh)
+    (hh : Merkle.maxLogHeight (dimsOf ms).toList ≤ hfix) {St : Type}
+    (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG n w P × St))
+    (A2 : St → ByteArray → OracleComp ByteAns Bool) (hA1 : ∀ d, (A1 d).QueryBound Q1)
+    (hA2 : ∀ st π, (A2 st π).QueryBound Q2) :
+    |realGame (wholeRel C₀ NumOf claimsOf pk toC εL) (keyedA1 ms A1) A2
+        (wholeProve C₀ pk fuel algOf nF H L) -
+      simGame (wholeRel C₀ NumOf claimsOf pk toC εL) (keyedA1 ms A1) A2
+        (wholeProofSim C₀ NumOf rd pk fuel dummy toC dec (friV rs cw Q Pq sc er) lay nF H L B)|
+      ≤ ((epsMemo pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS +
+            epsMemo pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS +
+            ((((nF + 3) * H * L) * ((nF + 3) * H * L) : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ)) +
+              ((B * B : ℕ) : ℝ) * (1 / Fintype.card Digest) +
+              B * (((1 + (2 ^ 32 - 1) ^ 4 : ℕ) : ℝ) / Fintype.card Digest)) + εh) +
+          ((ByteZk.algBad kOpen + 2 / (Goldilocks.order : ℝ) ^ 3 +
+              lawLoss fuel kOpen Mz MS MP C1) +
+            (εL + (deltaZ (treeQ hD) + deltaZ (treeQ hD + extQ) + epsD (treeQ hD))))) +
+        (treeQ hfix + Q1 : ℕ) *
+          ((memoQ pk.pub.sys.fri.numQueries fuel hD nR TS *
+                (((2 : ℕ) : ℝ) / Fintype.card Digest) +
+              ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ))) +
+            (B * (((2 : ℕ) : ℝ) / Fintype.card Digest) +
+              ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ)))) := by
+  have hqL : ∀ st c v (σ : SaltRnd nF H L),
+      (codeK pk fuel st (lay st.1 c v) (saltsOf σ)).QueryBound
+        (memoQ pk.pub.sys.fri.numQueries fuel hD nR TS) := fun st c v σ =>
+    qb_hidingSingleProveMOWith (hdlL st.1 c v) (saltsOf σ) st.1 fuel st.2
+  have hfl := layoutFresh_wholeRel C₀ NumOf claimsOf εL pk fuel hfuel algOf dummy toC dec
+    (friV rs cw Q Pq sc er) lay (fun cl c v => algPartAt pk (lay cl c v) c) hmsL hnR hqL hB
+  have hag := freshAgree_holds (nF := nF) (H := H) (L := L) (B := B)
+    (wholeRel C₀ NumOf claimsOf pk toC εL) C₀ NumOf pk fuel algOf dummy toC dec
+    (friV rs cw Q Pq sc er) lay (fun cl c v => algPartAt pk (lay cl c v) c)
+    fun s wt _ => ⟨fun r c v => hobsR wt r s.1 c v, fun c v => hobsD s.1 c v⟩
+  have hεl : (0 : ℝ) ≤ (((nF + 3) * H * L) * ((nF + 3) * H * L) : ℕ) *
+      (1 / (Fintype.card Wire.Salt : ℝ)) + ((B * B : ℕ) : ℝ) * (1 / Fintype.card Digest) +
+      B * (((1 + (2 ^ 32 - 1) ^ 4 : ℕ) : ℝ) / Fintype.card Digest) := by positivity
+  exact nizk_hidingSingle C₀ NumOf hC hR rd hread claimsOf hεL pk fuel algOf dummy toC dec rs cw
+    Q Pq sc er lay _ _ _ ms hεl hεh oR toAlg Mz MS MP C1 Qc hdl hdlD hdlL hB hBD hfuel hH hL hnR
+    hms hmsD hgood htoAlg hM hMS hMP hshD hround hQc hrep hdimR hdimD hfl hag hhid
+    (codeKeysFrom_memo pk fuel hnR) hms hmsL (fun _ x => card_Wset_le _ x) hh A1 A2 hA1 hA2
 
 end Main
 

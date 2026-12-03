@@ -320,4 +320,21 @@ its runs are never fresh. -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.Floor.floor_of_check_shape
 
+
+/-- info: 'CertiFri.Zk.WholeProof.nizk_hidingSingle_disch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.nizk_hidingSingle_disch
+
+/-- info: 'CertiFri.Zk.WholeProof.layoutFresh_wholeRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.layoutFresh_wholeRel
+
+/-- info: 'CertiFri.Zk.WholeProof.freshAgree_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.freshAgree_holds
+
+/-- info: 'CertiFri.Zk.WholeProof.codeKeysFrom_memo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CertiFri.Zk.WholeProof.codeKeysFrom_memo
+
 end CertiFri.Audit128

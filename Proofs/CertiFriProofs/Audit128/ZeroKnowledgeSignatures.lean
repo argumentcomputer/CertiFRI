@@ -2837,4 +2837,296 @@ fun pk fuel W Ok nF H L =>
 #guard_msgs in
 #print CertiFri.Zk.WholeProof.CodeKeysFrom
 
+/--
+info: @Zk.WholeProof.nizk_hidingSingle_disch : ∀ {n w S P R WR nF H L B : ℕ} {Cf : Type} [inst : Fintype Cf]
+  [inst_1 : DecidableEq Cf] (C₀ : Zk.HidingHeights.HCircuit P3.GoldilocksField P3.Fp3Model 3 n w S P R)
+  (NumOf : Cf → Zk.WholeProof.NumFam n w P),
+  Zk.HidingHeights.HShapeOk C₀ →
+    0 < R →
+      ∀ (rd : Fin n → Fin P → Prop) [inst_2 : DecidableRel rd],
+        (∀ (x : Cf), Zk.HidingHeightsMask.ReadsOnly (Zk.WholeProof.circOf C₀ NumOf x) rd) →
+          ∀ (claimsOf : Zk.WholeProof.WitBG n w P → P3.ByteZk.Claims) {εL : ℝ},
+            0 ≤ εL →
+              ∀ (pk : Zk.HidingProver.ProvingKey) (fuel : ℕ)
+                (algOf : Zk.WholeProof.WitBG n w P → Zk.HidingHeights.Rand C₀ WR → Zk.HidingProver.HidingAlg)
+                (dummy : Zk.HidingProver.HidingAlg) (toC : P3.ByteZk.Claims → Zk.HidingProver.RunChal → Cf)
+                (dec : (x : Cf) → Zk.HidingHeights.HChal (Zk.WholeProof.circOf C₀ NumOf x) WR)
+                (rs : Cf → List (ℕ × P3.Fp3Model)) (cw : Cf → ℕ → P3.Fp3Model) (Q : Cf → ℕ → Set P3.Fp3Model)
+                (Pq : Cf → ℕ → Finset P3.Fp3Model) (sc : Cf → Fin R → P3.Fp3Model) {β : Type}
+                (er : (x : Cf) → Zk.HidingHeights.FriPart (rs x) (Q x) (Pq x) → β)
+                (lay :
+                  (cl : P3.ByteZk.Claims) →
+                    (c : Zk.HidingProver.RunChal) →
+                      Zk.HidingHeights.HView (dec (toC cl c)) β → Zk.HidingProver.HidingAlg)
+                (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)))
+                {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF : ℕ} {εh : ℝ},
+                0 ≤ εh →
+                  ∀ {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → P3.DecodeZk.AlgSample kOpen) (Mz MS MP C1 Qc : ℕ),
+                    (∀ (wt : Zk.WholeProof.WitBG n w P) (r : Zk.HidingHeights.Rand C₀ WR),
+                        Zk.WholeProof.DimsLe pk (algOf wt r) hD nR TS) →
+                      Zk.WholeProof.DimsLe pk dummy hD nR TS →
+                        (∀ (cl : P3.ByteZk.Claims) (c : Zk.HidingProver.RunChal)
+                            (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+                            Zk.WholeProof.DimsLe pk (lay cl c v) hD nR TS) →
+                          Zk.WholeProof.memoQ pk.pub.sys.fri.numQueries fuel hD nR TS ≤ B →
+                            Zk.WholeProof.proverQ pk.pub.sys.fri.numQueries fuel hD nR TS ≤ B →
+                              fuel < P3.Goldilocks.order →
+                                0 < H →
+                                  0 < L →
+                                    nR ≤ nF →
+                                      (∀ (wt : Zk.WholeProof.WitBG n w P) (r : Zk.HidingHeights.Rand C₀ WR),
+                                          Zk.WholeProof.MemoShape pk (algOf wt r) H L h LS NN hF LSF NNF nR TS) →
+                                        Zk.WholeProof.MemoShape pk dummy H L h LS NN hF LSF NNF nR TS →
+                                          (∀ (cl : P3.ByteZk.Claims) (c : Zk.HidingProver.RunChal)
+                                              (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+                                              Zk.WholeProof.MemoShape pk (lay cl c v) H L h LS NN hF LSF NNF nR TS) →
+                                            (∀ (x : Cf),
+                                                ¬(P3.DecodeZk.AlgBad oR (toAlg x) ∨ P3.DecodeZk.BetaBad (toAlg x)) →
+                                                  Zk.WholeProof.FriGoodAt C₀ NumOf rd dec rs Q Pq sc x) →
+                                              (∀ (cl : P3.ByteZk.Claims) (c : Zk.HidingProver.RunChal),
+                                                  toAlg (toC cl c) = Zk.WholeProof.algSampleRC kOpen c) →
+                                                (∀ (salts : Zk.HidingProver.HidingSalts) (cl : P3.ByteZk.Claims),
+                                                    (Zk.WholeProof.preZO pk dummy salts cl).QueryBound Mz) →
+                                                  Mz + Zk.WholeProof.extQ ≤ MS →
+                                                    MS + (C1 + kOpen) * Zk.WholeProof.extQ + Qc ≤ MP →
+                                                      (∀ (x : Zk.WholeProof.PreZ)
+                                                          (z : Zk.HidingProver.Ext × P3.ChallengerState),
+                                                          2 ≤
+                                                              Fri.tensorNumChallenges
+                                                                (Zk.WholeProof.mwOf pk dummy x z) ∧
+                                                            Fri.tensorNumChallenges (Zk.WholeProof.mwOf pk dummy x z) ≤
+                                                                C1 ∧
+                                                              Fri.tensorNumChallenges
+                                                                    (Zk.WholeProof.moOf pk dummy x z) =
+                                                                  kOpen ∧
+                                                                (Fri.claimValues
+                                                                      (Zk.WholeProof.clOf pk dummy x z)).toList ≠
+                                                                  []) →
+                                                        (∀ (x : Zk.WholeProof.PreZ)
+                                                            (z : Zk.HidingProver.Ext × P3.ChallengerState),
+                                                            1 ≤
+                                                              (Fri.scheduleOfShape pk.pub.sys.fri
+                                                                  (Fri.claimShape
+                                                                    (Zk.WholeProof.clOf pk dummy x z))).length) →
+                                                          (∀ (salts : Zk.HidingProver.HidingSalts)
+                                                              (x : Zk.WholeProof.PreZ)
+                                                              (z : Zk.HidingProver.Ext × P3.ChallengerState)
+                                                              (t : Fri.TensorSchedule Zk.HidingProver.Ext),
+                                                              (Zk.HidingProver.saltedCommitO P3.DomainSep.v6ZkSingle
+                                                                    P3.saltedExt3EntriesBytes
+                                                                    [dummy.friRound (Zk.WholeProof.mkSR dummy x z).ch t
+                                                                        #[] 0]
+                                                                    (salts.fri 0)).QueryBound
+                                                                Qc) →
+                                                            (∀ (st : Zk.WholeProof.KStmt)
+                                                                (wt : Zk.WholeProof.WitBG n w P),
+                                                                Zk.WholeProof.wholeRel C₀ NumOf claimsOf pk toC εL st
+                                                                    wt →
+                                                                  Zk.WholeProof.LayReproducesP C₀ NumOf pk algOf toC dec
+                                                                    (Zk.WholeProof.friV rs cw Q Pq sc er) lay st.1 wt) →
+                                                              (∀ (wt : Zk.WholeProof.WitBG n w P)
+                                                                  (r : Zk.HidingHeights.Rand C₀ WR)
+                                                                  (cl : P3.ByteZk.Claims) (c : Zk.HidingProver.RunChal)
+                                                                  (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+                                                                  Zk.WholeProof.ClaimShapeEq pk (algOf wt r)
+                                                                      (lay cl c v) ∧
+                                                                    Zk.WholeProof.SameDimsK pk (algOf wt r)
+                                                                      (lay cl c v)) →
+                                                                (∀ (cl : P3.ByteZk.Claims) (c : Zk.HidingProver.RunChal)
+                                                                    (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+                                                                    Zk.WholeProof.ClaimShapeEq pk dummy (lay cl c v) ∧
+                                                                      Zk.WholeProof.SameDimsK pk dummy (lay cl c v)) →
+                                                                  (∀ (wt : Zk.WholeProof.WitBG n w P)
+                                                                      (r : Zk.HidingHeights.Rand C₀ WR)
+                                                                      (cl : P3.ByteZk.Claims)
+                                                                      (c : Zk.HidingProver.RunChal)
+                                                                      (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+                                                                      Zk.WholeProof.ObsEmptyEq pk (algOf wt r)
+                                                                        (lay cl c v)) →
+                                                                    (∀ (cl : P3.ByteZk.Claims)
+                                                                        (c : Zk.HidingProver.RunChal)
+                                                                        (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+                                                                        Zk.WholeProof.ObsEmptyEq pk dummy
+                                                                          (lay cl c v)) →
+                                                                      Zk.WholeProof.HiddenUnhit C₀ NumOf
+                                                                          (Zk.WholeProof.wholeRel C₀ NumOf claimsOf pk
+                                                                            toC εL)
+                                                                          pk fuel algOf dummy toC dec
+                                                                          (Zk.WholeProof.friV rs cw Q Pq sc er) lay
+                                                                          (fun cl c v =>
+                                                                            Zk.WholeProof.algPartAt pk (lay cl c v) c)
+                                                                          (Zk.WholeProof.agreeLogP C₀ NumOf pk fuel
+                                                                            algOf dummy toC dec
+                                                                            (Zk.WholeProof.friV rs cw Q Pq sc er) lay)
+                                                                          (Zk.WholeProof.hidP₁ C₀ NumOf pk fuel algOf
+                                                                            dummy toC dec
+                                                                            (Zk.WholeProof.friV rs cw Q Pq sc er) lay)
+                                                                          (Zk.WholeProof.hidP₂ C₀ NumOf pk fuel algOf
+                                                                            dummy toC dec
+                                                                            (Zk.WholeProof.friV rs cw Q Pq sc er) lay)
+                                                                          Q2 εh →
+                                                                        Merkle.maxLogHeight (Merkle.dimsOf ms).toList ≤
+                                                                            hfix →
+                                                                          ∀ {St : Type}
+                                                                            (A1 :
+                                                                              P3.Digest →
+                                                                                Oracle.OracleComp P3.ByteOracle.ByteAns
+                                                                                  (P3.ByteZk.Claims ×
+                                                                                    Zk.WholeProof.WitBG n w P × St))
+                                                                            (A2 :
+                                                                              St →
+                                                                                ByteArray →
+                                                                                  Oracle.OracleComp
+                                                                                    P3.ByteOracle.ByteAns Bool),
+                                                                            (∀ (d : P3.Digest), (A1 d).QueryBound Q1) →
+                                                                              (∀ (st : St) (π : ByteArray),
+                                                                                  (A2 st π).QueryBound Q2) →
+                                                                                |Oracle.Program.realGame
+                                                                                        (Zk.WholeProof.wholeRel C₀ NumOf
+                                                                                          claimsOf pk toC εL)
+                                                                                        (Zk.WholeProof.keyedA1 ms A1) A2
+                                                                                        (Zk.WholeProof.wholeProve C₀ pk
+                                                                                          fuel algOf nF H L) -
+                                                                                      Oracle.Program.simGame
+                                                                                        (Zk.WholeProof.wholeRel C₀ NumOf
+                                                                                          claimsOf pk toC εL)
+                                                                                        (Zk.WholeProof.keyedA1 ms A1) A2
+                                                                                        (Zk.WholeProof.wholeProofSim C₀
+                                                                                          NumOf rd pk fuel dummy toC dec
+                                                                                          (Zk.WholeProof.friV rs cw Q Pq
+                                                                                            sc er)
+                                                                                          lay nF H L B)| ≤
+                                                                                  Zk.WholeProof.epsMemo
+                                                                                              pk.pub.sys.fri.numQueries
+                                                                                              fuel h LS NN hF LSF NNF nR
+                                                                                              TS +
+                                                                                            Zk.WholeProof.epsMemo
+                                                                                              pk.pub.sys.fri.numQueries
+                                                                                              fuel h LS NN hF LSF NNF nR
+                                                                                              TS +
+                                                                                          (↑((nF + 3) * H * L *
+                                                                                                    ((nF + 3) * H *
+                                                                                                      L)) *
+                                                                                                (1 /
+                                                                                                  ↑(Fintype.card
+                                                                                                      P3.Wire.Salt)) +
+                                                                                              ↑(B * B) *
+                                                                                                (1 /
+                                                                                                  ↑(Fintype.card
+                                                                                                      P3.Digest)) +
+                                                                                            ↑B *
+                                                                                              (↑(1 + (2 ^ 32 - 1) ^ 4) /
+                                                                                                ↑(Fintype.card
+                                                                                                    P3.Digest))) +
+                                                                                        εh +
+                                                                                      (P3.ByteZk.algBad kOpen +
+                                                                                            2 /
+                                                                                              ↑P3.Goldilocks.order ^ 3 +
+                                                                                          Zk.WholeProof.lawLoss fuel
+                                                                                            kOpen Mz MS MP C1 +
+                                                                                        (εL +
+                                                                                          (Zk.WholeProof.deltaZ
+                                                                                                (Zk.WholeProof.treeQ
+                                                                                                  hD) +
+                                                                                              Zk.WholeProof.deltaZ
+                                                                                                (Zk.WholeProof.treeQ
+                                                                                                    hD +
+                                                                                                  Zk.WholeProof.extQ) +
+                                                                                            Zk.WholeProof.epsD
+                                                                                              (Zk.WholeProof.treeQ
+                                                                                                hD)))) +
+                                                                                    ↑(Zk.WholeProof.treeQ hfix + Q1) *
+                                                                                      (↑(Zk.WholeProof.memoQ
+                                                                                                pk.pub.sys.fri.numQueries
+                                                                                                fuel hD nR TS) *
+                                                                                            (↑2 /
+                                                                                              ↑(Fintype.card
+                                                                                                  P3.Digest)) +
+                                                                                          ↑((nF + 3) * H * L) *
+                                                                                            (1 /
+                                                                                              ↑(Fintype.card
+                                                                                                  P3.Wire.Salt)) +
+                                                                                        (↑B *
+                                                                                            (↑2 /
+                                                                                              ↑(Fintype.card
+                                                                                                  P3.Digest)) +
+                                                                                          ↑((nF + 3) * H * L) *
+                                                                                            (1 /
+                                                                                              ↑(Fintype.card
+                                                                                                  P3.Wire.Salt))))
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.nizk_hidingSingle_disch
+
+/--
+info: @Zk.WholeProof.layoutFresh_wholeRel : ∀ {n w S P R WR nF H L B : ℕ} {Cf β : Type}
+  (C₀ : Zk.HidingHeights.HCircuit P3.GoldilocksField P3.Fp3Model 3 n w S P R) (NumOf : Cf → Zk.WholeProof.NumFam n w P)
+  (claimsOf : Zk.WholeProof.WitBG n w P → P3.ByteZk.Claims) (εL : ℝ) (pk : Zk.HidingProver.ProvingKey),
+  ∀ fuel < P3.Goldilocks.order,
+    ∀ (algOf : Zk.WholeProof.WitBG n w P → Zk.HidingHeights.Rand C₀ WR → Zk.HidingProver.HidingAlg)
+      (dummy : Zk.HidingProver.HidingAlg) (toC : P3.ByteZk.Claims → Zk.HidingProver.RunChal → Cf)
+      (dec : (x : Cf) → Zk.HidingHeights.HChal (Zk.WholeProof.circOf C₀ NumOf x) WR)
+      (V : Cf → Polynomial P3.Fp3Model → (Fin R → Polynomial P3.Fp3Model) → β)
+      (lay :
+        (cl : P3.ByteZk.Claims) →
+          (c : Zk.HidingProver.RunChal) → Zk.HidingHeights.HView (dec (toC cl c)) β → Zk.HidingProver.HidingAlg)
+      (pub :
+        (cl : P3.ByteZk.Claims) →
+          (c : Zk.HidingProver.RunChal) → Zk.HidingHeights.HView (dec (toC cl c)) β → Zk.HidingProver.AlgPart)
+      {h LS NN hF LSF NNF nR TS N : ℕ},
+      (∀ (cl : P3.ByteZk.Claims) (c : Zk.HidingProver.RunChal) (v : Zk.HidingHeights.HView (dec (toC cl c)) β),
+          Zk.WholeProof.MemoShape pk (lay cl c v) H L h LS NN hF LSF NNF nR TS) →
+        nR ≤ nF →
+          (∀ (st : Zk.WholeProof.KStmt) (c : Zk.HidingProver.RunChal) (v : Zk.HidingHeights.HView (dec (toC st.1 c)) β)
+              (σ : Zk.WholeProof.SaltRnd nF H L),
+              (Zk.WholeProof.codeK pk fuel st (lay st.1 c v) (Zk.WholeProof.saltsOf σ)).QueryBound N) →
+            N ≤ B →
+              Zk.WholeProof.LayoutFresh C₀ NumOf (Zk.WholeProof.wholeRel C₀ NumOf claimsOf pk toC εL) pk fuel algOf
+                dummy toC dec V lay pub nF H L B
+                (↑((nF + 3) * H * L * ((nF + 3) * H * L)) * (1 / ↑(Fintype.card P3.Wire.Salt)) +
+                    ↑(B * B) * (1 / ↑(Fintype.card P3.Digest)) +
+                  ↑B * (↑(1 + (2 ^ 32 - 1) ^ 4) / ↑(Fintype.card P3.Digest)))
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.layoutFresh_wholeRel
+
+/--
+info: @Zk.WholeProof.freshAgree_holds : ∀ {n w S P R WR nF H L B : ℕ} {Cf β : Type}
+  (Rel : Zk.WholeProof.KStmt → Zk.WholeProof.WitBG n w P → Prop)
+  (C₀ : Zk.HidingHeights.HCircuit P3.GoldilocksField P3.Fp3Model 3 n w S P R) (NumOf : Cf → Zk.WholeProof.NumFam n w P)
+  (pk : Zk.HidingProver.ProvingKey) (fuel : ℕ)
+  (algOf : Zk.WholeProof.WitBG n w P → Zk.HidingHeights.Rand C₀ WR → Zk.HidingProver.HidingAlg)
+  (dummy : Zk.HidingProver.HidingAlg) (toC : P3.ByteZk.Claims → Zk.HidingProver.RunChal → Cf)
+  (dec : (x : Cf) → Zk.HidingHeights.HChal (Zk.WholeProof.circOf C₀ NumOf x) WR)
+  (V : Cf → Polynomial P3.Fp3Model → (Fin R → Polynomial P3.Fp3Model) → β)
+  (lay :
+    (cl : P3.ByteZk.Claims) →
+      (c : Zk.HidingProver.RunChal) → Zk.HidingHeights.HView (dec (toC cl c)) β → Zk.HidingProver.HidingAlg)
+  (pub :
+    (cl : P3.ByteZk.Claims) →
+      (c : Zk.HidingProver.RunChal) → Zk.HidingHeights.HView (dec (toC cl c)) β → Zk.HidingProver.AlgPart),
+  (∀ (s : Zk.WholeProof.KStmt) (wt : Zk.WholeProof.WitBG n w P),
+      Rel s wt →
+        (∀ (r : Zk.HidingHeights.Rand C₀ WR) (c : Zk.HidingProver.RunChal)
+            (v : Zk.HidingHeights.HView (dec (toC s.1 c)) β), Zk.WholeProof.ObsEmptyEq pk (algOf wt r) (lay s.1 c v)) ∧
+          ∀ (c : Zk.HidingProver.RunChal) (v : Zk.HidingHeights.HView (dec (toC s.1 c)) β),
+            Zk.WholeProof.ObsEmptyEq pk dummy (lay s.1 c v)) →
+    Zk.WholeProof.FreshAgree C₀ NumOf Rel pk fuel algOf dummy toC dec V lay pub
+      (Zk.WholeProof.agreeLogP C₀ NumOf pk fuel algOf dummy toC dec V lay)
+      (Zk.WholeProof.hidP₁ C₀ NumOf pk fuel algOf dummy toC dec V lay)
+      (Zk.WholeProof.hidP₂ C₀ NumOf pk fuel algOf dummy toC dec V lay)
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.freshAgree_holds
+
+/--
+info: @Zk.WholeProof.codeKeysFrom_memo : ∀ {nF H L : ℕ} (pk : Zk.HidingProver.ProvingKey) (fuel : ℕ)
+  {h LS NN hF LSF NNF nR TS : ℕ},
+  nR ≤ nF →
+    Zk.WholeProof.CodeKeysFrom pk fuel (fun x => Zk.WholeProof.Wset (Zk.WholeProof.oOf pk))
+      (fun alg => Zk.WholeProof.MemoShape pk alg H L h LS NN hF LSF NNF nR TS) nF H L
+-/
+#guard_msgs in
+#check @CertiFri.Zk.WholeProof.codeKeysFrom_memo
+
 end CertiFri.Audit128

@@ -674,14 +674,14 @@ where
     pub fn take_stage_1_host_traces(
         &self,
         stage_1: &mut Stage1<SC>,
-    ) -> Vec<Option<p3_matrix::dense::RowMajorMatrix<Val<SC>>>> {
+    ) -> Vec<Option<RowMajorMatrix<Val<SC>>>> {
         let raw = self
             .config
             .take_stage_1_host_traces(&mut stage_1.stage_1_trace_data);
         if raw.is_empty() {
             return Vec::new();
         }
-        let mut by_circuit: Vec<Option<p3_matrix::dense::RowMajorMatrix<Val<SC>>>> =
+        let mut by_circuit: Vec<Option<RowMajorMatrix<Val<SC>>>> =
             (0..self.circuits.len()).map(|_| None).collect();
         for (&ci, mat) in stage_1.active_indices.iter().zip(raw) {
             if let Some(m) = mat {

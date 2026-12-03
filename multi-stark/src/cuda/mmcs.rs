@@ -3025,7 +3025,7 @@ mod tests {
         let matrices: Vec<RowMajorMatrix<Goldilocks>> = shapes
             .iter()
             .enumerate()
-            .map(|(seed, &(h, w))| matrix(h, w, (u64::try_from(seed).unwrap() + 1) * 131))
+            .map(|(seed, &(h, w))| matrix(h, w, (seed + 1) * 131))
             .collect();
         let make_evals = || {
             matrices
@@ -3089,7 +3089,7 @@ mod tests {
                 Some(truncated),
                 Some(dev_1x),
             )
-            .expect("retained 1x + truncated tree commit must succeed");
+            .unwrap_or_else(|_| panic!("retained 1x + truncated tree commit must succeed"));
         assert_eq!(r2_commit, expected_commit);
 
         for (idx, &expect_kept) in r2_retain.iter().enumerate() {

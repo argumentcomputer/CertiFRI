@@ -732,29 +732,18 @@ fn construct_resident<EF: ExtensionField<Val>>(
             shift: Val,
             indices: Vec<usize>,
             traces: std::sync::Mutex<Vec<Device1xTrace>>,
-            cells: usize,
         },
         Host {
             shift: Val,
             indices: Vec<usize>,
-            cells: usize,
         },
         Generated {
             shift: Val,
             indices: Vec<usize>,
-            cells: usize,
         },
     }
 
     impl ShapeGroup {
-        fn cells(&self) -> usize {
-            match self {
-                Self::Device1x { cells, .. }
-                | Self::Host { cells, .. }
-                | Self::Generated { cells, .. } => *cells,
-            }
-        }
-
         fn first_index(&self) -> usize {
             match self {
                 Self::Device1x { indices, .. }
@@ -775,81 +764,67 @@ fn construct_resident<EF: ExtensionField<Val>>(
     }
     let parallel = source_bytes >= 10_000_000 * size_of::<Val>();
 
-    type Device1xGroup = (Val, Vec<usize>, Vec<Device1xTrace>, usize);
+    type Device1xGroup = (Val, Vec<usize>, Vec<Device1xTrace>);
     let mut dev1x_groups: std::collections::BTreeMap<(usize, u64), Device1xGroup> =
         std::collections::BTreeMap::new();
-    let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>, usize)> =
+    let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
         std::collections::BTreeMap::new();
-    let mut generated_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>, usize)> =
+    let mut generated_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
         std::collections::BTreeMap::new();
     for (index, (domain, source)) in evaluations.iter().enumerate() {
         let shift = Val::GENERATOR / domain.shift();
         let key = (source.height(), shift.as_canonical_u64());
-        let cells = source.height().saturating_mul(source.width());
         if let Some(trace) = retained_1x
             .as_mut()
             .and_then(|batch| batch.traces[index].take())
         {
             let entry = dev1x_groups
                 .entry(key)
-                .or_insert_with(|| (shift, Vec::new(), Vec::new(), 0));
+                .or_insert_with(|| (shift, Vec::new(), Vec::new()));
             entry.1.push(index);
             entry.2.push(trace);
-            entry.3 = entry.3.saturating_add(cells);
             continue;
         }
         match source {
             TraceSource::Host(_) => {
-                let entry = host_groups
+                host_groups
                     .entry(key)
-                    .or_insert_with(|| (shift, Vec::new(), 0));
-                entry.1.push(index);
-                entry.2 = entry.2.saturating_add(cells);
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
             }
             TraceSource::Generated(_) => {
-                let entry = generated_groups
+                generated_groups
                     .entry(key)
-                    .or_insert_with(|| (shift, Vec::new(), 0));
-                entry.1.push(index);
-                entry.2 = entry.2.saturating_add(cells);
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
             }
         }
     }
 
     let mut groups: Vec<ShapeGroup> = dev1x_groups
         .into_values()
-        .map(|(shift, indices, traces, cells)| ShapeGroup::Device1x {
+        .map(|(shift, indices, traces)| ShapeGroup::Device1x {
             shift,
             indices,
             traces: std::sync::Mutex::new(traces),
-            cells,
         })
         .chain(
             host_groups
                 .into_values()
-                .map(|(shift, indices, cells)| ShapeGroup::Host {
-                    shift,
-                    indices,
-                    cells,
-                }),
+                .map(|(shift, indices)| ShapeGroup::Host { shift, indices }),
         )
         .chain(
             generated_groups
                 .into_values()
-                .map(|(shift, indices, cells)| ShapeGroup::Generated {
-                    shift,
-                    indices,
-                    cells,
-                }),
+                .map(|(shift, indices)| ShapeGroup::Generated { shift, indices }),
         )
         .collect();
-    // Schedule largest shape groups first (LPT) so tall/wide waves start
-    // immediately and smaller groups backfill the tail without stragglers.
-    groups.sort_unstable_by(|a, b| {
-        b.cells()
-            .cmp(&a.cells())
-            .then_with(|| a.first_index().cmp(&b.first_index()))
-    });
+    // Preserve minimum-index order so leading sources start first without
+    // clustering the four largest shape groups into the same concurrent wave
+    // (which inflates per-stream CUDA scratch pool high-water marks).
+    groups.sort_unstable_by_key(ShapeGroup::first_index);
 
     let effective_waves =
         (parallel && wave_size > 1 && groups.len() > 1).then(|| wave_size.min(4).min(groups.len()));
@@ -861,7 +836,6 @@ fn construct_resident<EF: ExtensionField<Val>>(
             shift,
             indices,
             traces,
-            ..
         } => {
             let traces =
                 std::mem::take(&mut *traces.lock().expect("device 1x shape group lock poisoned"));
@@ -875,7 +849,7 @@ fn construct_resident<EF: ExtensionField<Val>>(
             );
             indices.iter().copied().zip(ldes).collect::<Vec<_>>()
         }
-        ShapeGroup::Host { shift, indices, .. } => {
+        ShapeGroup::Host { shift, indices } => {
             let mats: Vec<&RowMajorMatrix<Val>> = indices
                 .iter()
                 .map(|&idx| match &evaluations[idx].1 {
@@ -902,7 +876,7 @@ fn construct_resident<EF: ExtensionField<Val>>(
             }
             indices.iter().copied().zip(ldes).collect::<Vec<_>>()
         }
-        ShapeGroup::Generated { shift, indices, .. } => {
+        ShapeGroup::Generated { shift, indices } => {
             let generators: Vec<std::sync::Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
                 .iter()
                 .map(|&idx| match &evaluations[idx].1 {

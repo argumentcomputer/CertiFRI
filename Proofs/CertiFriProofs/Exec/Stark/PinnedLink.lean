@@ -959,7 +959,6 @@ theorem claimsFail_of_zetaFailJPinnedWith {qlog : Circuit F → ℕ}
   rw [hpub] at hz
   exact hz key
 
-set_option maxHeartbeats 1600000 in
 /-- **The pinned link (Johnson regime).** Let a proof pass the shape check and the executable
 constraint checks for `β, γ, acc0, α, ζ`, with `ζ` usable, `z0` accepted by `pinningPointOk`, the
 pinned values `pins` of the layout of its bitmap, the first domain existing in the field, no column

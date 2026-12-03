@@ -364,7 +364,7 @@ theorem shapeBounded_of (lb N : ℕ) (shape : ClaimShape)
 wire bounds, the STARK shape, the input shapes and `FaithfulQueries`, from the runnable key
 check on the zero opened values of the layout, the honest widths, fixed sizes of the opened
 fixed traces and fixed traces of the claimed dimensions. -/
-theorem engineRest_engN (Pf : Profile) {N : ℕ} (hpre : PreFixed pre)
+theorem engineRest_engN (Pf : Profile) (hfri : pk.pub.sys.fri = Pf.fri) {N : ℕ} (hpre : PreFixed pre)
     (hW : HonestWidths cl S P WR W)
     (hkey : completeKeyB pk.pub.sys pk.pub.active pk.pub.logDegrees Pf (claimsOf wt)
       pk.pub.key.hidingParams W.stage1 W.stage2 W.quotient W.round P Dg N
@@ -389,7 +389,7 @@ theorem engineRest_engN (Pf : Profile) {N : ℕ} (hpre : PreFixed pre)
   have hin : InputShapeOk G pk a salts (claimsOf wt) fuel :=
     inputShapeOk_engN G pk C₀ numAt cl pre L W Dg fx claimsOf wt r salts fuel hpre hW
       (widthsOk_of _ _ _ hwd) (batchesNonempty_of _ hne) hfix
-  refine ⟨singleChecksZk_honest_of Pf G pk a salts _ fuel hsc,
+  refine ⟨singleChecksZk_honest_of Pf G pk a salts _ fuel hfri hsc,
     zkSingleWireOk_of_shape G pk a salts _ fuel hwire hin ?_
       (algBoundedR_engN pk C₀ numAt cl pre L W Dg fx claimsOf wt r hpre hacc hlm hD hq hpp h1
         h2), hss, hin, ?_⟩
@@ -403,7 +403,7 @@ theorem engineRest_engN (Pf : Profile) {N : ℕ} (hpre : PreFixed pre)
         betas).trans hp.finLen)
 
 /-- **`EngineComponents` for the honest engine**, given the constraints at good `ζ`. -/
-theorem engineComponents_engN (Pf : Profile) (den : Ext → Ext → Prop) {N : ℕ}
+theorem engineComponents_engN (Pf : Profile) (den : Ext → Ext → Prop) (hfri : pk.pub.sys.fri = Pf.fri) {N : ℕ}
     (hpre : PreFixed pre) (hW : HonestWidths cl S P WR W)
     (hkey : completeKeyB pk.pub.sys pk.pub.active pk.pub.logDegrees Pf (claimsOf wt)
       pk.pub.key.hidingParams W.stage1 W.stage2 W.quotient W.round P Dg N
@@ -417,7 +417,7 @@ theorem engineComponents_engN (Pf : Profile) (den : Ext → Ext → Prop) {N : �
     EngineComponents Pf den G pk (engN pk C₀ numAt cl pre L W Dg fx claimsOf wt r) salts
       (claimsOf wt) fuel := by
   obtain ⟨h1, h2, h3, h4, h5⟩ :=
-    engineRest_engN G pk C₀ numAt cl pre L W Dg fx claimsOf wt r salts fuel Pf hpre hW hkey hfix
+    engineRest_engN G pk C₀ numAt cl pre L W Dg fx claimsOf wt r salts fuel Pf hfri hpre hW hkey hfix
   exact ⟨h1, h2, h3, hcons, h4, h5⟩
 
 end Engine

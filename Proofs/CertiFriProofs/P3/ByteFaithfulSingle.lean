@@ -72,7 +72,7 @@ theorem fqc_verifyTensorMultiArityWith {qlog : Stark.Circuit Goldilocks → ℕ}
           checkAfterChallengesTensorMultiArity (prunedMmcs (baseHasherOf sep G))
             (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys proof (toStrict lc.2.2) lc.1
             lc.2.1 (claimsAccumulator lc.1 lc.2.1 claims).2)) = v)
-    (fun lc => ?_) (fun G => by unfold (Stark.verifyTensorMultiArityWith qlog); rfl) le_rfl ?_
+    (fun lc => ?_) (fun G => by unfold Stark.verifyTensorMultiArityWith; rfl) le_rfl ?_
   · refine FQC.imp (((fqc_checkAfterChallengesTensorMultiArity sep sys proof lc.2.2 lc.1 lc.2.1
       (claimsAccumulator lc.1 lc.2.1 claims).2).map fun v =>
         (shapeOkWith qlog sys proof && residual proof == 0) &&

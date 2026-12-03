@@ -152,7 +152,7 @@ theorem soundness_tensorFixedFieldBase_sqWith {qlog : Stark.Circuit F → ℕ} [
       rw [← mul_pow]; norm_num
     have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
     nlinarith
-  have hkeyed := (keyedFamily_sdoomedTensorJ1LWith (qlog := qlog)) (fslots := fslots) (slots := slots)
+  have hkeyed := keyedFamily_sdoomedTensorJ1LWith (qlog := qlog) (fslots := fslots) (slots := slots)
     (width := width) (EF := EF) M sys θ B.toBounds N
   refine (prob_mono_of_outcome ?_).trans
     ((prob_not_goodLogTensorJ1Fam_le_sqWith (qlog := qlog)) M sys θ B.toBounds N s₀
@@ -301,7 +301,7 @@ theorem soundness_tensorFixedMultiFieldBase_sqWith {qlog : Stark.Circuit F → �
       rw [← mul_pow]; norm_num
     have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
     nlinarith
-  have hkeyed := (keyedFamily_sdoomedTensorMultiJ1LWith (qlog := qlog)) (fslots := fslots) (slots := slots)
+  have hkeyed := keyedFamily_sdoomedTensorMultiJ1LWith (qlog := qlog) (fslots := fslots) (slots := slots)
     (width := width) (EF := EF) M sys hcap θ B.toBounds N
   refine (prob_mono_of_outcome ?_).trans
     ((prob_not_goodLogTensorMultiJ1Fam_le_sqWith (qlog := qlog)) M sys hcap θ B.toBounds N s₀

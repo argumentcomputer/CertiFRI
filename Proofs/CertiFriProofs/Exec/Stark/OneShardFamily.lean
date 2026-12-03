@@ -72,8 +72,7 @@ omit [DecidableEq F] [DecidableEq EF] in
 system, and such a message carries its digest. -/
 theorem keyedFamily_sdoomedTensorJ1L :
     KeyedFamily (sdoomedTensorJ1Fam (fslots := fslots) (slots := slots) (width := width)
-      M sys θ B N) (fixedKeyOf (EF := EF) sys) where
-  nil :=
+      M sys θ B N) (fixedKeyOf (EF := EF) sys) :=
   keyedFamily_sdoomedTensorJ1LWith (qlog := Stark.quotientLog) (M := M) (sys := sys) (θ := θ) (B := B) (N := N)
 
 /-- `prob_not_goodLogTensorJ1Fam_le_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
@@ -102,7 +101,7 @@ theorem prob_not_goodLogTensorJ1Fam_le_sqWith {qlog : Stark.Circuit F → ℕ} [
   prob_not_goodLogSponge_le_sq h0
     (hstep_doomedAll ((keyedFamily_sdoomedTensorJ1LWith (qlog := qlog)) M sys θ B N) h0
       fun d msgs _ hlen hd m =>
-        ((fractionLE_sdoomedTensorJ1LWith (qlog := qlog)) (sys := sys.withFixedCommit d) hheightOk htwo hεpcs hθ0 hθ1
+        (fractionLE_sdoomedTensorJ1LWith (qlog := qlog) (sys := sys.withFixedCommit d) hheightOk htwo hεpcs hθ0 hθ1
           hgap hL hfslots hslots hcommit hquery hwidth (hpcs d) hlen m hd).mono_right
           (hε msgs.length))
     hc hcs
@@ -265,6 +264,8 @@ theorem heights_of_shapeOkWith {qlog : Stark.Circuit F → ℕ} {InputProof Comm
     decide_eq_true_eq, Bool.or_eq_true] at hshape
   exact (hshape.2 _ hq).1.1.1.1.2
 
+omit [TwoAdicOps F] [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F]
+  [DecidableEq EF] in
 /-- A proof that passes the shape check gives every active circuit with a fixed trace the height
 of its fixed trace. -/
 theorem heights_of_shapeOk {InputProof CommitProof : Type}

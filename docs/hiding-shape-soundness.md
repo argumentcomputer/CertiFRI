@@ -282,6 +282,15 @@ every hypothesis (`zkKeyChecksSingleImported_sound`).
 
 ### Ix's outer hiding keys
 
+The 67-circuit results below are for the earlier `stark-export-c71394be` package.
+For the `stark-export-9819a39f` package, the Balanced, Compact and Fast hiding
+exports use 32-byte Merkle salts, 85 circuits and 1,306 lookups. At their matching
+profiles, `zkKeyChecksSingleImported` returns `true` for `balance = false` and
+`plain = true`, including the recomputation of the fixed-table root. The gate
+rejects a transparent profile, a pinned profile and a different query count.
+The exact-message check still fails on these keys. Tags 1 and 2 occur at
+multiple arities and 403 lookups lack a constant first argument.
+
 The three outer hiding keys of Ix (`stark-128-zk-{compact,balanced,fast}`: 67
 circuits, 1214 lookups, `W_R = 4`, `min_log_degree = 9`, three fixed tables in
 circuits 52, 53, 54 of `512 × 12`, `65536 × 15`, `1024 × 3`) were evaluated

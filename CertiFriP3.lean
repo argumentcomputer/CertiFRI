@@ -33,6 +33,7 @@ import CertiFriP3.ZkInputLevels
 import CertiFriP3.ZkStreamChecks
 import CertiFriP3.ZkCompleteChecks
 import CertiFriP3.ZkSizeChecksPer
+import CertiFriP3.ZkLossChecks
 import CertiFriP3.VerifyBytesZkSingle
 import CertiFriP3.KeygenZk
 import CertiFriP3.ZkKeyChecks

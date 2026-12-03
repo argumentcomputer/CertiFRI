@@ -333,7 +333,7 @@ theorem fqc_verifyBatchTensorWith {qlog : Stark.Circuit Goldilocks → ℕ} (ini
             (messagesAccumulator lc.1 lc.2.1
               (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
         = v)
-    (fun lc => ?_) (fun G => by unfold (verifyBatchTensorWith qlog); rfl) le_rfl ?_
+    (fun lc => ?_) (fun G => by unfold verifyBatchTensorWith; rfl) le_rfl ?_
   · have hl := FQC.listAll (m := byteShardQueries sys.fri.numQueries)
       (fun G (x : (ShardHeader Goldilocks Digest × PProof) × ℕ) =>
         shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
@@ -408,7 +408,7 @@ theorem fqc_verifyBatchTensorMultiArityWith {qlog : Stark.Circuit Goldilocks →
             (messagesAccumulator lc.1 lc.2.1
               (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
         = v)
-    (fun lc => ?_) (fun G => by unfold (verifyBatchTensorMultiArityWith qlog); rfl) le_rfl ?_
+    (fun lc => ?_) (fun G => by unfold verifyBatchTensorMultiArityWith; rfl) le_rfl ?_
   · have hl := FQC.listAll (m := byteShardQueries sys.fri.numQueries)
       (fun G (x : (ShardHeader Goldilocks Digest × PProof) × ℕ) =>
         shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
@@ -620,7 +620,7 @@ theorem verifyBatchTensor_of_lookup_none (iM : Mmcs Goldilocks Digest)
     (hfail : (lookupChallenges C (C.observeAll init (batchFirstMessage sys b.preamble))).2.2 =
       none) :
     verifyBatchTensor iM fM C init sys b = false :=
-  verifyBatchTensor_of_lookup_noneWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (init := init) (sys := sys) (b := b) (hfail := hfail)
+  verifyBatchTensor_of_lookup_noneWith (qlog := Stark.quotientLog) hC (iM := iM) (fM := fM) (init := init) (sys := sys) (b := b) (hfail := hfail)
 
 /-- `verifyBatchTensorMultiArity_of_lookup_none`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
 theorem verifyBatchTensorMultiArity_of_lookup_noneWith {qlog : Stark.Circuit Goldilocks → ℕ} (iM : Mmcs Goldilocks Digest)
@@ -664,7 +664,7 @@ theorem verifyBatchTensorMultiArity_of_lookup_none (iM : Mmcs Goldilocks Digest)
     (hfail : (lookupChallenges C (C.observeAll init (batchFirstMessage sys b.preamble))).2.2 =
       none) :
     verifyBatchTensorMultiArity iM fM C init sys b = false :=
-  verifyBatchTensorMultiArity_of_lookup_noneWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (init := init) (sys := sys) (b := b) (hfail := hfail)
+  verifyBatchTensorMultiArity_of_lookup_noneWith (qlog := Stark.quotientLog) hC (iM := iM) (fM := fM) (init := init) (sys := sys) (b := b) (hfail := hfail)
 
 end NoneAbsorbing
 

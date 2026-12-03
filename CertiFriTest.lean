@@ -18,6 +18,7 @@ import CertiFriTest.Stark.Arith
 import CertiFriTest.Stark.MultiStark
 import CertiFriTest.Stark.V6Bytes
 import CertiFriTest.Stark.PinnedWeakBytes
+import CertiFriTest.Stark.WeakBytes
 import CertiFriTest.Stark.V6ZkBytes
 import CertiFriTest.Stark.V6ZkSingle
 import CertiFriTest.Stark.V6ZkWholeProofZk
@@ -40,6 +41,7 @@ import CertiFriTest.Stark.V6ZkInputLevels
 import CertiFriTest.Stark.V6ZkStreamKey
 import CertiFriTest.Stark.V6ZkCompleteChecks
 import CertiFriTest.Stark.V6ZkSizeChecksPer
+import CertiFriTest.Stark.ZkLossChecks
 import CertiFriTest.Stark.V6ZkShapeOracleAccsN
 import CertiFriTest.Stark.FixedKeygen
 import CertiFriTest.Stark.KeygenZk

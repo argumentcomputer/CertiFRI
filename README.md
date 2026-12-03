@@ -407,19 +407,13 @@ bound (`PcsSound.lean`); the refinement of the executable checks
   two messages that differ by trailing zeros are the same message.
 - Anything about proofs that are not covered: more shards, claims or messages
   than the bounds.
-- Completeness of the hiding verifiers. Completeness is proved for `Profile.verifyBytesPinned` and
-  `Profile.verifyBytes` on the bincode batch encoding with a non-hiding profile
-  (`verifyBytesPinned_complete_final`, `verifyBytes_complete_final`; the
-  one-shard forms at every profile of one shard with its own message bound,
-  `verifyBytes_complete_final_*_profile`), and for the compact verifier read as
-  a batch of one shard without messages, `Profile.verifyCompactBytes`
-  (`verifyCompactBytes_complete_final_*_profile`), and for the single-transcript
-  compact verifier Ix ships, `Profile.verifyCompactSingleBytes`
-  (`verifyCompactSingleBytes_complete_final`), see [the design
-  document](docs/verified-128-bit-stark-design.md#completeness), for a
-  noncomputable model of the honest prover. There is no completeness theorem
-  for the hiding verifiers, and acceptance of proofs made by multi-stark is
-  tested, not proved. Zero knowledge.
+- End-to-end completeness of the shipped hiding prover. The modeled transparent
+  prover has completeness theorems for bincode batches and both compact
+  readings. The modeled hiding bincode single prover has a conditional bound
+  on rejection. Its grinding term is bounded for each salt table. Its
+  per-circuit layout and AIR/quotient obligations remain open for the shipped
+  hiding compact proof. See [the completeness results](docs/verified-128-bit-stark-design.md#completeness).
+  Equivalence to Rust prover output remains a separate obligation.
 - The exact degree: a decoded column has degree at most `2 ^ k`, one more than
   an honest column of a trace of `2 ^ k` rows.
 - The Plonky3 instantiation, as for the commitment scheme.

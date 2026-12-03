@@ -61,7 +61,7 @@ theorem fixedBatchSoundMWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.
   unfold tensorFixedMultiAcceptsWith
   rw [hR, beq_self_eq_true, Bool.true_and]
   unfold batchTensorMultiArityPrunedSpongeAcceptsWith batchTensorMultiArityPrunedAcceptsWith
-  exact (unpinnedGrammarFamM_walkWith (qlog := qlog)) (key := k₀) (key' := keyWith k₀ a.1) rfl hNp hfslots hslots s₀
+  exact unpinnedGrammarFamM_walkWith (qlog := qlog) (key := k₀) (key' := keyWith k₀ a.1) rfl hNp hfslots hslots s₀
     a.1 hc a.2 hs'.1 _ _ hs'.2
 
 /-- **The transcript simulator of the variable-arity family grammar is sound for a generated

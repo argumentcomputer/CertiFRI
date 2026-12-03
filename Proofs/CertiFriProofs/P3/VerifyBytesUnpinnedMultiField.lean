@@ -128,7 +128,7 @@ theorem heights_of_verifyBytesOfMWith {qlog : Stark.Circuit Goldilocks → ℕ} 
   cases hs
   have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
   rw [hbo]
-  exact (heights_of_batchCheckOfMWith (qlog := qlog)) (sys := sys.withFixedCommit d) hma hchk
+  exact heights_of_batchCheckOfMWith (qlog := qlog) (sys := sys.withFixedCommit d) hma hchk
 
 /-- **An accepted batch for a generated key has the heights of the fixed traces**, variable
 arity. -/

@@ -101,7 +101,7 @@ theorem verifyCompactSingleBytes_keyed_good_of_ideal_tightWith {qlog : Stark.Cir
   have hNp := (Admissible.numericOk_sound hnum).2.2.2.2.2
   have : NeZero (max 32 (fslotsBound sys 3)) := ⟨by omega⟩
   obtain ⟨verifyM, Accepts, z₀, hv, hfaith, S, hsq, hcost⟩ :=
-    (fixedSingleTranscriptSimulationCostMWith (qlog := qlog)) (fslots := max 32 (fslotsBound sys 3))
+    fixedSingleTranscriptSimulationCostMWith (qlog := qlog) (fslots := max 32 (fslotsBound sys 3))
       (slots := sys.fri.numQueries + 1) P k₀ sys T hma hNp (le_max_left _ _) le_rfl s₀
   have hdec := decodeKey_keyWith hw hck
   have hsys := keyWith_toSystem hks
@@ -272,7 +272,7 @@ theorem verifyCompactSingleBytes_noFixed_good_of_ideal_tightWith {qlog : Stark.C
   have hdec : decodeKey (encodeKey k) = some k := decodeKey_encodeKey k (Key.wireOk_spec hw) hck
   have : NeZero (max 32 (fslotsBound sys 3)) := ⟨by omega⟩
   obtain ⟨verifyM, Accepts, z₀, hv, hfaith, S, hsq, hcost⟩ :=
-    (singleTranscriptSimulationCostWith (qlog := qlog)) (key := k) (fslots := max 32 (fslotsBound sys 3))
+    singleTranscriptSimulationCostWith (qlog := qlog) (key := k) (fslots := max 32 (fslotsBound sys 3))
       (slots := sys.fri.numQueries + 1) hma hNp (le_max_left _ _) le_rfl s₀
   refine ⟨verifyM, hv, fun A adv Q W hadv hload output => ?_⟩
   by_cases hf : sys.fri = P.fri

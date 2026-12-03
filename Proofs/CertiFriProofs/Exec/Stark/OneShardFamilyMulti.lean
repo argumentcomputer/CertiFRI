@@ -67,8 +67,7 @@ omit [DecidableEq F] [DecidableEq EF] in
 keyed by `fixedKeyOf`.** -/
 theorem keyedFamily_sdoomedTensorMultiJ1L :
     KeyedFamily (sdoomedTensorMultiJ1Fam (fslots := fslots) (slots := slots) (width := width)
-      M sys hcap θ B N) (fixedKeyOf (EF := EF) sys) where
-  nil :=
+      M sys hcap θ B N) (fixedKeyOf (EF := EF) sys) :=
   keyedFamily_sdoomedTensorMultiJ1LWith (qlog := Stark.quotientLog) (M := M) (sys := sys) (hcap := hcap) (θ := θ) (B := B) (N := N)
 
 /-- `prob_not_goodLogTensorMultiJ1Fam_le_sq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
@@ -101,7 +100,7 @@ theorem prob_not_goodLogTensorMultiJ1Fam_le_sqWith {qlog : Stark.Circuit F → �
   prob_not_goodLogSponge_le_sq h0
     (hstep_doomedAll ((keyedFamily_sdoomedTensorMultiJ1LWith (qlog := qlog)) M sys hcap θ B N) h0
       fun d msgs _ hlen hd m =>
-        ((fractionLE_sdoomedTensorMultiJ1LWith (qlog := qlog)) (sys := sys.withFixedCommit d) (hcap := hcap) hheightOk
+        (fractionLE_sdoomedTensorMultiJ1LWith (qlog := qlog) (sys := sys.withFixedCommit d) (hcap := hcap) hheightOk
           htwo hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit hquery hwidth (hpcs d) hlen m
           hd).mono_right (hε msgs.length))
     hc hcs

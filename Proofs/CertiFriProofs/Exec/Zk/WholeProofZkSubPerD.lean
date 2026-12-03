@@ -1,6 +1,4 @@
-import CertiFriProofs.Exec.Zk.WholeProofZkSubPer
-import CertiFriProofs.Exec.Zk.WholeProofZkSubD
-import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFreshPerD
+import CertiFriProofs.Exec.Zk.WholeProofZkLocalPerD
 
 /-!
 # Whole-proof zero knowledge for a sub-relation at the tightened loss, per-circuit widths
@@ -117,100 +115,11 @@ theorem nizk_hidingSingle_subD (C₀ : HCircuitPer GoldilocksField Fp3Model 3 n 
               ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ))) +
             (B * (((2 : ℕ) : ℝ) / Fintype.card Digest) +
               ((nF + 3) * H * L : ℕ) * (1 / (Fintype.card Wire.Salt : ℝ)))) := by
-  have hq : ∀ st wt ρ, (wholeProve C₀ pk fuel algOf nF H L st wt ρ).QueryBound
-      (memoQD pk.pub.sys.fri.numQueries fuel pk.pub.sys.fri.commitPowBits hD nR TS) :=
-    fun st wt ρ => qb_hidingSingleProveMOWithD (hdl wt ρ.1) (saltsOf ρ.2) st.1 fuel st.2
-  have hqD : ∀ st (σ : SaltRnd nF H L), (codeK pk fuel st dummy (saltsOf σ)).QueryBound
-      (memoQD pk.pub.sys.fri.numQueries fuel pk.pub.sys.fri.commitPowBits hD nR TS) :=
-    fun st σ => qb_hidingSingleProveMOWithD hdlD (saltsOf σ) st.1 fuel st.2
-  have hqL : ∀ st c v (σ : SaltRnd nF H L),
-      (codeK pk fuel st (lay st.1 c v) (saltsOf σ)).QueryBound
-        (memoQD pk.pub.sys.fri.numQueries fuel pk.pub.sys.fri.commitPowBits hD nR TS) :=
-    fun st c v σ => qb_hidingSingleProveMOWithD (hdlL st.1 c v) (saltsOf σ) st.1 fuel st.2
-  have hcov : ∀ st wt, Rel st wt → Cover (saltedMats pk.fixed pk.fixedSalt) st.2 :=
-    fun _ _ h => (hsub _ _ h).2.1
-  have hbadG := wholeBadBound_memo_scaled (nF := nF) (H := H) (L := L) (B := B) oR pk fuel dummy
-    toC toAlg (fun x => ∀ (cl : ByteZk.Claims) (σω : SaltRnd nF H L × (Fin B → Digest)),
-      x = toC cl (streamChal pk fuel dummy cl σω.1 σω.2) → FriGoodAt C₀ NumOf rd dec rs Q Pq sc x)
-    (fun x hx cl σω he => by subst he; exact hgoodS cl σω.1 σω.2 hx)
-    Mz MS MP C1 Qc hfuel hu htoAlg
-    (fun cl σ => qb_hidingSingleProofOD hdlD (saltsOf σ) cl fuel) hBD hM hMS hMP hshD hround hQc
-  have hbad : WholeBadBound pk fuel dummy toC (FriGoodAt C₀ NumOf rd dec rs Q Pq sc) nF H L B
-      (ByteZk.algBad kOpen + 2 / (Goldilocks.order : ℝ) ^ 3 +
-        lawLoss fuel kOpen Mz MS MP C1) := fun cl =>
-    (avg_mono fun σω => DecodeZk.ind_mono fun hn hG => hn (hG cl σω rfl)).trans (hbadG cl)
-  have hBG := streamBGLaw_of (nF := nF) (H := H) (L := L) pk fuel dummy
-    (fun cl σ => qb_hidingSingleProofOD hdlD (saltsOf σ) cl fuel) hBD
-    (fun salts => qb_saltedCommitO .v6ZkSingle saltedEntriesBytes dummy.stage1 salts.stage1
-      hdlD.stage1)
-  have hfr := realFresh_of_shape Rel C₀ pk fuel algOf hq hB hfuel hH hL hms hnR hcov
-  have hfd := dummyFresh_of_shape Rel pk fuel dummy hqD hB hfuel hH hL hmsD hnR hcov
-  have hfl : LayoutFresh C₀ NumOf Rel pk fuel algOf dummy toC dec (friV rs cw Q Pq sc er) lay
-      (fun cl c v => algPartAt pk (lay cl c v) c) nF H L B (epsLayD nF H L B) :=
-    layoutFresh_memoD C₀ NumOf Rel pk fuel hfuel algOf dummy toC dec (friV rs cw Q Pq sc er) lay
-      (fun cl c v => algPartAt pk (lay cl c v) c) hmsL hnR hcov hqL hB
-  have hag := freshAgree_holds (nF := nF) (H := H) (L := L) (B := B) Rel C₀ NumOf pk fuel algOf
-    dummy toC dec (friV rs cw Q Pq sc er) lay (fun cl c v => algPartAt pk (lay cl c v) c)
-    fun s wt _ => ⟨fun r c v => hobsR wt r s.1 c v, fun c v => hobsD s.1 c v⟩
-  have hhid := hiddenUnhit_agree (B := B) C₀ NumOf Rel pk fuel algOf dummy toC dec
-    (friV rs cw Q Pq sc er) lay (fun cl c v => algPartAt pk (lay cl c v) c) (Q2 := Q2) hrep
-    hobsR hobsD hgen
-    (fun st wt hrel r c => openedAgree_of_rows pk _ _ c (hgen st wt hrel r c)
-      (hrep st wt hrel c r) (hrows st wt hrel r c))
-    (fun st wt r σ => hq st wt (r, σ)) hfr hfd hfl
-  have hhyb := layHybridClose_of_parts C₀ NumOf Rel pk fuel algOf dummy toC dec
-    (friV rs cw Q Pq sc er) lay (fun cl c v => algPartAt pk (lay cl c v) c) _ _ _ hfr hfd hfl
-    hag hhid
-  have hvzk : HvzkRom Rel (wholeProve C₀ pk fuel algOf nF H L)
-      (wholeProofSim C₀ NumOf rd pk fuel dummy toC dec (friV rs cw Q Pq sc er) lay nF H L B) Q2
-      ((epsMemo pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS +
-            epsMemo pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS +
-            epsLayD nF H L B +
-            epsHidD Q2 (memoQD pk.pub.sys.fri.numQueries fuel pk.pub.sys.fri.commitPowBits hD
-              nR TS) nF H L B
-              (epsMemo pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS)) +
-          ((ByteZk.algBad kOpen + 2 / (Goldilocks.order : ℝ) ^ 3 +
-              lawLoss fuel kOpen Mz MS MP C1) +
-            (εL + (deltaZ (treeQ hD) + deltaZ (treeQ hD + extQ) + epsD (treeQ hD))))) := by
-    intro st wt hRel D hD
-    have hprem : CompPremises C₀ NumOf Rel pk fuel algOf dummy toC dec (friV rs cw Q Pq sc er)
-        lay (fun cl c v => algPartAt pk (lay cl c v) c) st wt :=
-      ⟨hRel, algRealizesRunP_of_reproduces C₀ NumOf pk fuel algOf st toC dec _ lay wt
-          (hrep st wt hRel),
-        layOpensP_algPartAt C₀ NumOf pk fuel st toC dec lay, fun r => hdimR wt r st.1,
-        hdimD st.1⟩
-    refine (hvzk_of_layHybrid C₀ NumOf Rel hC hR rd hread pk fuel algOf dummy toC dec rs cw Q Pq
-      sc er lay _ hq hB hhyb st wt hprem D hD).trans ?_
-    exact add_le_add le_rfl
-      (avg_badAtP_le C₀ NumOf claimsOf pk fuel dummy rd toC dec rs Q Pq sc hbad hBG st wt
-        (hsub st wt hRel))
-  have hP := proverUnpredictable_of_keys C₀ Rel pk hcov fuel algOf
-    (codeKeysFrom_memo pk fuel hnR) hms hq (fun _ x => card_Wset_le _ x)
-  have hS := simUnpredictable_of_keys C₀ NumOf rd Rel pk hcov fuel dummy toC dec
-    (friV rs cw Q Pq sc er) lay (codeKeysFrom_memo pk fuel hnR) hmsL hqL hB
-    (fun _ x => card_Wset_le _ x)
-  have hε0 := epsMemo_nonneg pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS
-  have hb0 : 0 ≤ ByteZk.algBad kOpen + 2 / (Goldilocks.order : ℝ) ^ 3 +
-      lawLoss fuel kOpen Mz MS MP C1 := by
-    have h1 : 0 ≤ ByteZk.algBad kOpen := by unfold ByteZk.algBad; positivity
-    have h2 : (0 : ℝ) ≤ 2 / (Goldilocks.order : ℝ) ^ 3 := by positivity
-    have := lawLoss_nonneg fuel kOpen Mz MS MP C1
-    linarith
-  have hδBG : 0 ≤ deltaZ (treeQ hD) + deltaZ (treeQ hD + extQ) + epsD (treeQ hD) := by
-    have := hBG #[] (fun _ => 0) (fun _ => le_rfl) (fun _ => zero_le_one)
-    simpa only [avg_const, zero_add] using this
-  have hεh : 0 ≤ epsHidD Q2
-      (memoQD pk.pub.sys.fri.numQueries fuel pk.pub.sys.fri.commitPowBits hD nR TS) nF H L B
-      (epsMemo pk.pub.sys.fri.numQueries fuel h LS NN hF LSF NNF nR TS) := by
-    unfold epsHidD
-    have := hiddenLoss_nonneg Q2
-      (memoQD pk.pub.sys.fri.numQueries fuel pk.pub.sys.fri.commitPowBits hD nR TS)
-      ((nF + 3) * H * L)
-    have := epsLayD_nonneg nF H L B
-    positivity
-  have hεl := epsLayD_nonneg nF H L B
-  exact nizk_of_hvzkRom _ (keyedA1 ms A1) A2 _ _ (qb_keyedA1 ms A1 hh hA1) hA2 hvzk hP hS
-    (by linarith) (by positivity) (by positivity)
+  exact (privacyAfter_hidingSingle_subD (Q1 := Q1) (Q2 := Q2) (hfix := hfix)
+    C₀ NumOf hC hR rd hread claimsOf hεL pk Rel fuel algOf dummy toC dec hsub rs cw Q Pq sc er
+    lay oR toAlg Mz MS MP C1 Qc hdl hdlD hdlL hB hBD hfuel hH hL hnR hms hmsD hmsL hgoodS hu
+    htoAlg hM hMS hMP hshD hround hQc hrep hdimR hdimD hobsR hobsD hgen hrows
+    ).games (keyedA1 ms A1) A2 (qb_keyedA1 ms A1 hh hA1) hA2
 
 end Main
 

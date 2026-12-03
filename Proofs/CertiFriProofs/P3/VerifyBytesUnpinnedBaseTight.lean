@@ -90,7 +90,7 @@ theorem verifyBytesUnpinned_keyed_of_ideal_tightWith {qlog : Stark.Circuit Goldi
   have hNp := (Admissible.numericOk_sound hnum).2.2.2.2.2
   have : NeZero (max 32 (fslotsBound sys 3)) := ⟨by omega⟩
   obtain ⟨verifyM, Accepts, z₀, hv, hfaith, S, hsq, hcost₀⟩ :=
-    (fixedBatchTranscriptSimulationCostWith (qlog := qlog)) (fslots := max 32 (fslotsBound sys 3))
+    fixedBatchTranscriptSimulationCostWith (qlog := qlog) (fslots := max 32 (fslotsBound sys 3))
       (slots := sys.fri.numQueries + 1) P k₀ sys T hma hNp (le_max_left _ _) le_rfl s₀
   have hcost : ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Batch 2 x + 9) :=
     fun s l x => (hcost₀ s l x).mono (le_of_eq (by rw [hshards1]))

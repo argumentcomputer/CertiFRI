@@ -155,7 +155,7 @@ private theorem singleShardSoundJ_of_good_and_balWith {qlog : Stark.Circuit F �
     (inShardBall01_congr rfl (fun _ _ => rfl)).mp hUball0
   by_contra hnb
   obtain ⟨hne, hsum⟩ := of_eval_balPoly_ne_zero (hbal U hUball hnb)
-  have hres := (toModel_residual_of_shardTupleWith (qlog := qlog)) (M := M) (sys := sys)
+  have hres := toModel_residual_of_shardTupleWith (qlog := qlog) (M := M) (sys := sys)
     (hdr := ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩)
     hplain h2 hshape rfl rfl htwo hclaims V hVok
     (fun it hit => hne it (by

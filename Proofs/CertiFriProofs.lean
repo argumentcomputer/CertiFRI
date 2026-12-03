@@ -303,6 +303,11 @@ import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFreshPerD
 import CertiFriProofs.Exec.Zk.WholeProofZkSubPerD
 import CertiFriProofs.Exec.Zk.WholeProofZkConcreteMainPerD
 import CertiFriProofs.Exec.Zk.WholeProofZkHeadlinePerN
+import CertiFriProofs.Exec.Zk.HidingCompletePowAvg
+import CertiFriProofs.Exec.Zk.HidingAlgOfLevelWPer
+import CertiFriProofs.Exec.Zk.WholeProofZkNumbers
+import CertiFriProofs.Exec.Zk.WholeProofZkQueryLoss
+import CertiFriProofs.Exec.Zk.WholeProofZkLossBound
 import CertiFriProofs.Exec.Zk.HidingCompletePruned
 import CertiFriProofs.Exec.Zk.HidingCompleteConcrete
 import CertiFriProofs.Exec.Zk.HidingCompleteBound
@@ -370,11 +375,17 @@ import CertiFriProofs.Exec.Zk.HidingHvzkHeightsMask
 import CertiFriProofs.Exec.Zk.WholeProofMaskFloor
 import CertiFriProofs.Audit128.ZeroKnowledge
 import CertiFriProofs.Audit128.ZeroKnowledgeSignatures
+import CertiFriProofs.Audit128.ZeroKnowledgeFaithful
+import CertiFriProofs.Audit128.ZeroKnowledgeGenerated
+import CertiFriProofs.Exec.Zk.HidingGeneratedLossChecks
+import CertiFriProofs.Audit128.GeneratedFixedOpenings
+import CertiFriProofs.Audit128.HidingCompletenessComponents
 import CertiFriProofs.Audit128
 import CertiFriProofs.Audit128.ByteLink
 import CertiFriProofs.Audit128.Checkers
 import CertiFriProofs.Audit128.HidingShape
 import CertiFriProofs.Audit128.IntBalance
+import CertiFriProofs.Audit128.BalanceUnique
 import CertiFriProofs.Audit128.FieldBalance
 import CertiFriProofs.Audit128.BaseField
 import CertiFriProofs.Audit128.BaseField2
@@ -655,6 +666,7 @@ import CertiFriProofs.P3.VerifyBytesPinnedMultiTight
 import CertiFriProofs.P3.VerifyBytesPinnedExtractMultiTight
 import CertiFriProofs.P3.VerifyBytesPinnedExtractTight
 import CertiFriProofs.Audit128.TightBound
+import CertiFriProofs.Audit128.BoundCorollaries
 import CertiFriProofs.Audit128.TightSignatures
 import CertiFriProofs.P3.VerifyBytesPinnedMultiBaseTight
 import CertiFriProofs.P3.VerifyBytesPinnedExtractBaseTight
@@ -748,6 +760,7 @@ import CertiFriProofs.P3.VerifyBytesZkKeyedBase
 import CertiFriProofs.Exec.Stark.PlainBaseZk
 import CertiFriProofs.P3.VerifyBytesZkPlainBase
 import CertiFriProofs.Audit128.HidingBytes
+import CertiFriProofs.Audit128.HidingCanonical
 import CertiFriProofs.Audit128.HidingSignatures
 import CertiFriProofs.Audit128.HidingPresets
 import CertiFriProofs.Audit128.HidingImported
@@ -767,6 +780,7 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.Audit128.UnpinnedMultiBytes
 import CertiFriProofs.Audit128.Signatures
 import CertiFriProofs.Audit128.KeyChecks
+import CertiFriProofs.Audit128.KeyChecksProfile
 import CertiFriProofs.Audit128.CompactChecked
 import CertiFriProofs.Audit128.ZkCompactChecked
 import CertiFriProofs.P3.CompactOracle
@@ -823,3 +837,6 @@ import CertiFriProofs.P3.SetupKeyedSim
 import CertiFriProofs.P3.VerifyBytesPinnedWeakExtract
 import CertiFriProofs.Audit128.Simultaneous
 import CertiFriProofs.Audit128.PinnedWeak
+import CertiFriProofs.Audit128.UnpinnedWeak
+import CertiFriProofs.P3.VerifyBytesWeak
+import CertiFriProofs.P3.CompactWeak

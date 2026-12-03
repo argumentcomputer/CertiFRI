@@ -207,7 +207,18 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_chec
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
     {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
     (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
-    have hcap : 0 < sys.fri.maxLogArity :=
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            CoveredPruned B.toBounds (attempt out.1) ∧
+            ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (77 / 256) l f
+              (attempt out.1))
+      (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv attempt) [] ≤
+      (Qs + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) :=
   soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBBalanced_checked_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (sys := sys) (B := B) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hshards1 := hshards1) (htwo := htwo) (hfslots := hfslots) (hslots := hslots) (hwidth := hwidth) (hadv := hadv) (hadvS := hadvS) (attempt := attempt)
 
 /-! ## `FriParams.ultraCompact400KBZk` -/
@@ -348,7 +359,18 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_check
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
     {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
     (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
-    have hcap : 0 < sys.fri.maxLogArity :=
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            CoveredPruned B.toBounds (attempt out.1) ∧
+            ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (37 / 128) l f
+              (attempt out.1))
+      (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv attempt) [] ≤
+      (Qs + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) :=
   soundness_verifyTensorMultiArityPrunedSpongeJ1_ultraCompact400KBZk_checked_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (sys := sys) (B := B) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hshards1 := hshards1) (htwo := htwo) (hfslots := hfslots) (hslots := hslots) (hwidth := hwidth) (hadv := hadv) (hadvS := hadvS) (attempt := attempt)
 
 /-! ## `FriParams.compact400KBFast` -/
@@ -488,7 +510,18 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_
     {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
     {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
     (attempt : A → SAttemptPruned Goldilocks GoldilocksExt3 D) :
-    have hcap : 0 < sys.fri.maxLogArity :=
+    have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            verifyTensorMultiArityPrunedSpongeAccepts s₀ starkModel sys f (attempt out.1) = true ∧
+            CoveredPruned B.toBounds (attempt out.1) ∧
+            ViolatesOrUnbalancedTensorPrunedSpongeJ1 s₀ starkModel sys (79 / 256) l f
+              (attempt out.1))
+      (experimentTensorMultiStarkPrunedSponge s₀ starkModel sys hcap B.toBounds adv attempt) [] ≤
+      (Qs + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + shardQueriesPrunedSponge sys B.toBounds 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) :=
   soundness_verifyTensorMultiArityPrunedSpongeJ1_compact400KBFast_checked_sqWith (qlog := Stark.quotientLog) (s₀ := s₀) (sys := sys) (B := B) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hshards1 := hshards1) (htwo := htwo) (hfslots := hfslots) (hslots := hslots) (hwidth := hwidth) (hadv := hadv) (hadvS := hadvS) (attempt := attempt)
 
 /-! ## Systems without preprocessed indices, at the three presets -/

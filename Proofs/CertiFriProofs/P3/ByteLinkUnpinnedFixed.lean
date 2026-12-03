@@ -150,7 +150,7 @@ theorem fixedBatchSoundWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.m
   unfold tensorFixedAcceptsWith
   rw [hR, beq_self_eq_true, Bool.true_and]
   unfold batchTensorPrunedSpongeAcceptsWith batchTensorPrunedAcceptsWith
-  exact (unpinnedGrammarFam_walkWith (qlog := qlog)) k₀ (key' := keyWith k₀ a.1) rfl hNp hfslots hslots s₀ a.1 hc a.2
+  exact unpinnedGrammarFam_walkWith (qlog := qlog) k₀ (key' := keyWith k₀ a.1) rfl hNp hfslots hslots s₀ a.1 hc a.2
     hs'.1 _ _ hs'.2
 
 /-- **The transcript simulator of the family grammar is sound for a generated key.** -/

@@ -7,9 +7,9 @@ Two named components of `EngineComponents` for the honest proof
 `p := hidingSingleProofOf G pk a salts claims fuel`, for any algebraic part `a` and any oracle
 `G`.
 
-* **Size checks.** `Profile.singleChecksZk` reads only the activation bitmap of the proof and
-  the claims (`singleChecksZk_eq`). The bitmap of the honest proof is `pk.pub.active`, so the
-  check is the key-level Boolean `singleChecksKey Pf pk.pub claims`
+* **Size checks.** `Profile.singleChecksZk` checks the activation bitmap, claims and grinding
+  witnesses (`singleChecksZk_eq`). Under the key's FRI parameters the honest witnesses are
+  canonical and its bitmap is `pk.pub.active`, so the check is the key-level Boolean `singleChecksKey Pf pk.pub claims`
   (`singleChecksZk_honest`), independent of `G`, `a`, the salts and the fuel.
 * **Wire bounds.** Every length of the honest proof is bounded by quantities of the key, the FRI
   parameters and the algebraic part: the number of queries, the folding schedule `pubSchedule`,
@@ -46,26 +46,59 @@ def singleChecksActive (Pf : Profile) (sys : System Goldilocks Digest) (active :
 def singleChecksKey (Pf : Profile) (pub : SinglePublic) (claims : Claims) : Bool :=
   singleChecksActive Pf pub.sys pub.active claims
 
-/-- The size checks read only the activation bitmap of the proof and the claims. -/
+/-- The profile checks both the batch sizes and the canonical grinding witnesses. -/
 theorem singleChecksZk_eq (Pf : Profile) (sys : System Goldilocks Digest) (claims : Claims)
     (p : ZkShardProof) :
-    Pf.singleChecksZk sys claims p = singleChecksActive Pf sys p.active claims := by
+    Pf.singleChecksZk sys claims p =
+      (singleChecksActive Pf sys p.active claims && Pf.powWitnessCanonicalZk p) := by
   simp [Profile.singleChecksZk, Admissible.preambleCoveredOk, Admissible.fixedActiveOk,
     zkSinglePreamble, singleChecksActive, Bool.and_assoc]
 
-/-- **The size checks of the honest proof are those of the key.** -/
+private theorem friRun_zero_witnesses (G : DomainSep.KeyedInput → Digest) (a : HidingAlg)
+    (salts : HidingSalts) (ch : StarkChal) (sched : TensorSchedule Ext) (fuel : ℕ)
+    (s : ChallengerState) (n : ℕ) :
+    ∀ w ∈ (friRun G a salts ch sched 0 fuel s n).witnesses, w = 0 := by
+  induction n with
+  | zero => simp [friRun]
+  | succ n ih =>
+    intro w hw
+    simp only [friRun, friStep, Array.mem_push] at hw
+    rcases hw with hw | rfl
+    · exact ih w hw
+    · rfl
+
+/-- At zero difficulty the honest hiding prover writes the canonical zero witness. -/
+theorem powWitnessCanonicalZk_honest (Pf : Profile) (G : DomainSep.KeyedInput → Digest)
+    (pk : ProvingKey) (a : HidingAlg) (salts : HidingSalts) (claims : Claims) (fuel : ℕ)
+    (hfri : pk.pub.sys.fri = Pf.fri) :
+    Pf.powWitnessCanonicalZk (hidingSingleProofOf G pk a salts claims fuel) = true := by
+  apply Profile.powWitnessCanonicalZk_iff.mpr
+  rw [← hfri]
+  constructor
+  · intro h0 w hw
+    change w ∈ (friRun G a salts _ _ pk.pub.sys.fri.commitPowBits fuel _ _).witnesses at hw
+    rw [h0] at hw
+    exact friRun_zero_witnesses G a salts _ _ fuel _ _ w hw
+  · intro h0
+    change grindOf G fuel _ pk.pub.sys.fri.queryPowBits = 0
+    rw [h0]
+    rfl
+
+/-- The size checks suffice for an honest proof under the key's FRI parameters. -/
 theorem singleChecksZk_honest (Pf : Profile) (G : DomainSep.KeyedInput → Digest)
-    (pk : ProvingKey) (a : HidingAlg) (salts : HidingSalts) (claims : Claims) (fuel : ℕ) :
+    (pk : ProvingKey) (a : HidingAlg) (salts : HidingSalts) (claims : Claims) (fuel : ℕ)
+    (hfri : pk.pub.sys.fri = Pf.fri) :
     Pf.singleChecksZk pk.pub.sys claims (hidingSingleProofOf G pk a salts claims fuel) =
       singleChecksKey Pf pk.pub claims := by
-  rw [singleChecksZk_eq, active_honest]
+  rw [singleChecksZk_eq, active_honest, powWitnessCanonicalZk_honest Pf G pk a salts claims fuel hfri,
+    Bool.and_true]
   rfl
 
 theorem singleChecksZk_honest_of (Pf : Profile) (G : DomainSep.KeyedInput → Digest)
     (pk : ProvingKey) (a : HidingAlg) (salts : HidingSalts) (claims : Claims) (fuel : ℕ)
-    (h : singleChecksKey Pf pk.pub claims = true) :
+    (hfri : pk.pub.sys.fri = Pf.fri) (h : singleChecksKey Pf pk.pub claims = true) :
     Pf.singleChecksZk pk.pub.sys claims (hidingSingleProofOf G pk a salts claims fuel) = true :=
-  (singleChecksZk_honest Pf G pk a salts claims fuel).trans h
+  (singleChecksZk_honest Pf G pk a salts claims fuel hfri).trans h
 
 /-! ## Lengths of the salted multi-proofs -/
 

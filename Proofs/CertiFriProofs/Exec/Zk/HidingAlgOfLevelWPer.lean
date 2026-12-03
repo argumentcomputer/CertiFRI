@@ -236,6 +236,14 @@ variable (pk : ProvingKey) (C₀ : HCircuitPer GoldilocksField Fp3Model 3 n w S 
   (L : DecodeZkPer.Layout n w S P R) (fp : ℕ → List GoldilocksField[X])
   (claimsOf : WitBG n w P → ByteZk.Claims) (wt : WitBG n w P) (r : Rand C₀ WR) (c : RunChal)
 
+private theorem lvlPolyIf_ne3_sum (Pc : ℕ → ℕ → ℕ → GoldilocksField[X]) (sched : TensorSchedule Ext)
+    (pts : Array Ext) (ops : List OpeningRef) :
+    lvlPolyIf (· ≠ 3) Pc sched pts ops = ∑ x ∈ vT ops,
+      C (DecodeZk.decWeight (tcOf sched) x.1 x.2) *
+        deepQuot (Pc (ops.getD x.1 noRef).batch (ops.getD x.1 noRef).matrix x.2)
+          (GoldilocksExt3.toModel (pts.getD (ops.getD x.1 noRef).pointIdx 0)) :=
+  WholeProof.lvlPolyIf_ne3_eq Pc sched pts ops
+
 /-- **The match of layer `h`**: the part of the first three batches of the level polynomial of
 round `h`, at the reference groups and points, is level `h` of the model. -/
 theorem levelW_layer (hmain : MainFixed cl wt)
@@ -258,10 +266,14 @@ theorem levelW_layer (hmain : MainFixed cl wt)
   rw [rollAt_topOf]
   unfold realW
   rw [rDeep_eq_sum, witW_add_eq (Rp := fun i => polyOfFin (r.2 i)),
-    lvlPolyIf_ne3_eq]
+    lvlPolyIf_ne3_sum]
   symm
   refine sum_reindex _ _ _ (tmAddr L) (fun t => tmOn C₀ h t)
-    (fun t ht => by unfold tmVal; rw [if_neg ht])
+    (fun t ht => by
+      unfold tmVal
+      split_ifs with hon
+      · exact False.elim (ht hon)
+      · rfl)
     (fun t ht => hlay.mem t ht) (fun t t' ht ht' => hlay.inj t t' ht ht') hlay.surj ?_
   rintro t hon
   have hT := hlay.mem t hon
@@ -273,7 +285,9 @@ theorem levelW_layer (hmain : MainFixed cl wt)
       DecodeZk.decWeight (tcOf c.sched) (tmAddr (WR := WR) L t).1 (tmAddr (WR := WR) L t).2 :=
     weight_toRec' _ _ hmo' (lt_of_lt_of_le hcol hmw')
   unfold tmVal
-  rw [if_pos hon]
+  split_ifs with hon'
+  swap
+  · exact False.elim (hon' hon)
   rcases t with ⟨⟨cc, i⟩, b⟩ | ⟨cc, sk⟩ | pj | i
   · obtain ⟨hmat, hbat, hpt⟩ := hlay.col cc i b hon
     simp only [opAt, ptAt] at hmat hbat hpt
@@ -413,7 +427,7 @@ theorem levelW_of (hpre : PreFixed pre) (hmain : MainFixed cl wt)
   by_cases hjR : j ≤ R
   · exact levelW_layer pk C₀ numAt cl pre L fp claimsOf wt r c hmain hmw hmo ⟨j, by omega⟩ hj
       (hlay _)
-  · rw [lvlPolyIf_ne3_eq, Finset.sum_eq_zero fun y hy =>
+  · rw [lvlPolyIf_ne3_sum, Finset.sum_eq_zero fun y hy =>
       (noInputPast pk cl pre hB hin hr hpos hj (by omega) hy).elim]
     unfold rollAt
     rw [ite_eq_right (show j ≠ 0 by omega), dite_eq_right (show ¬ j - 1 < R by omega)]

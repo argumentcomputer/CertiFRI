@@ -27,6 +27,20 @@ open IdealCoords TranscriptSim ByteFaithful ChainCoupling UnpinnedWalkSingle Byt
   VerifyBytesPinnedNoFixed VerifyBytesUnpinnedBase
   TightBound
 
+theorem verifyCompactSingleBytesOf_eq_with (P : Profile) (G : DomainSep.KeyedInput → Digest)
+    (vkBytes claimsBytes proofBytes : ByteArray) :
+    P.verifyCompactSingleBytesOf G vkBytes claimsBytes proofBytes =
+      P.verifyCompactSingleBytesOfWith quotientLog G vkBytes claimsBytes proofBytes := rfl
+
+theorem fixedSingleCheckOf_eq_with (P : Profile) (key : Key) (sys : System Goldilocks Digest)
+    (T : FixedTrace Goldilocks) :
+    fixedSingleCheckOf P key sys T =
+      fixedSingleCheckOfWith (qlog := quotientLog) P key sys T := rfl
+
+theorem singleCheckOf_eq_with (P : Profile) (G : DomainSep.KeyedInput → Digest)
+    (key : Key) (sys : System Goldilocks Digest) (claims : Array (Array Goldilocks)) (p : ShardProof) :
+    P.singleCheckOf G key sys claims p = P.singleCheckOfWith quotientLog G key sys claims p := rfl
+
 /-- `verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
 theorem verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile}
     {vkBytes : ByteArray} {k : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
@@ -81,7 +95,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base
     (verifyCompactSingleBytesOf_congr_keyWith (qlog := qlog)) (hdec.trans hdec'.symm) c p, ?_⟩
   · rw [FixedKeygenEq.run_keygenBytes, hkd]
   · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact (verifyCompactSingleBytes_soundness_ep1Balanced_keyed_plain_field_baseWith (qlog := qlog))
+  · exact verifyCompactSingleBytes_soundness_ep1Balanced_keyed_plain_field_baseWith (qlog := qlog)
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT hshards1 hfri hadm hnum
       hplainC s₀
 
@@ -134,8 +148,9 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
-  verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_baseWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_baseWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 /-- `verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base_tight`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
 theorem verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base_tightWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile}
@@ -186,7 +201,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base
     (verifyCompactSingleBytesOf_congr_keyWith (qlog := qlog)) (hdec.trans hdec'.symm) c p, ?_⟩
   · rw [FixedKeygenEq.run_keygenBytes, hkd]
   · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact (verifyCompactSingleBytes_soundness_ep1Balanced_keyed_plain_field_base_tightWith (qlog := qlog))
+  · exact verifyCompactSingleBytes_soundness_ep1Balanced_keyed_plain_field_base_tightWith (qlog := qlog)
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT hshards1 hfri hadm hnum
       hplainC s₀
 
@@ -232,8 +247,9 @@ theorem verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base
             (byteExperiment verifyM (keyedAdversary k sys T adv)
               fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
                 (output p.2).2)) [] ≤
-            tightBound 1 NT N SQ Q W :=
-  verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base_tightWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
+            tightBound 1 NT N SQ Q W := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1Balanced_imported_plain_field_base_tightWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 
 /-- `verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
@@ -290,7 +306,7 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_baseW
     (verifyCompactSingleBytesOf_congr_keyWith (qlog := qlog)) (hdec.trans hdec'.symm) c p, ?_⟩
   · rw [FixedKeygenEq.run_keygenBytes, hkd]
   · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact (verifyCompactSingleBytes_soundness_ep1UltraZk_keyed_plain_field_baseWith (qlog := qlog))
+  · exact verifyCompactSingleBytes_soundness_ep1UltraZk_keyed_plain_field_baseWith (qlog := qlog)
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT hshards1 hfri hadm hnum
       hplainC s₀
 
@@ -343,8 +359,9 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base 
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
-  verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_baseWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_baseWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 /-- `verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_tight`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
 theorem verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_tightWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile}
@@ -395,7 +412,7 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_
     (verifyCompactSingleBytesOf_congr_keyWith (qlog := qlog)) (hdec.trans hdec'.symm) c p, ?_⟩
   · rw [FixedKeygenEq.run_keygenBytes, hkd]
   · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact (verifyCompactSingleBytes_soundness_ep1UltraZk_keyed_plain_field_base_tightWith (qlog := qlog))
+  · exact verifyCompactSingleBytes_soundness_ep1UltraZk_keyed_plain_field_base_tightWith (qlog := qlog)
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT hshards1 hfri hadm hnum
       hplainC s₀
 
@@ -441,8 +458,9 @@ theorem verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_
             (byteExperiment verifyM (keyedAdversary k sys T adv)
               fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
                 (output p.2).2)) [] ≤
-            tightBound 1 NT N SQ Q W :=
-  verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_tightWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
+            tightBound 1 NT N SQ Q W := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1UltraZk_imported_plain_field_base_tightWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 
 /-- `verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
@@ -499,7 +517,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_baseWith
     (verifyCompactSingleBytesOf_congr_keyWith (qlog := qlog)) (hdec.trans hdec'.symm) c p, ?_⟩
   · rw [FixedKeygenEq.run_keygenBytes, hkd]
   · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact (verifyCompactSingleBytes_soundness_ep1Fast_keyed_plain_field_baseWith (qlog := qlog))
+  · exact verifyCompactSingleBytes_soundness_ep1Fast_keyed_plain_field_baseWith (qlog := qlog)
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT hshards1 hfri hadm hnum
       hplainC s₀
 
@@ -552,8 +570,9 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base {P 
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
-  verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_baseWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_baseWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 /-- `verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tight`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
 theorem verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tightWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile}
@@ -604,7 +623,7 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tig
     (verifyCompactSingleBytesOf_congr_keyWith (qlog := qlog)) (hdec.trans hdec'.symm) c p, ?_⟩
   · rw [FixedKeygenEq.run_keygenBytes, hkd]
   · rw [FixedKeygenEq.keyedExperiment_root_eq_fixedRoot k sys T hout hG, hkd]
-  · exact (verifyCompactSingleBytes_soundness_ep1Fast_keyed_plain_field_base_tightWith (qlog := qlog))
+  · exact verifyCompactSingleBytes_soundness_ep1Fast_keyed_plain_field_base_tightWith (qlog := qlog)
       (sys := sys.withFixedCommit default) hw hck' (hsys default) hT hshards1 hfri hadm hnum
       hplainC s₀
 
@@ -650,7 +669,8 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tig
             (byteExperiment verifyM (keyedAdversary k sys T adv)
               fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
                 (output p.2).2)) [] ≤
-            tightBound 1 NT N SQ Q W :=
-  verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tightWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
+            tightBound 1 NT N SQ Q W := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1Fast_imported_plain_field_base_tightWith (qlog := Stark.quotientLog) (hdec := hdec) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hroot := hroot) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 end CertiFri.P3.VerifyBytesCompactSingle

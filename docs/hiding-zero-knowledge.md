@@ -1,12 +1,16 @@
 # Zero knowledge of the hiding (`v6-zk`) STARK
 
-Status: honest-verifier zero knowledge of the algebraic view of one active
-circuit is proved exactly (distance `0`) in the base-field model the Rust
-prover implements, for every challenge outside a bad set of probability at most
-`|F| / |K|` plus the randomizer-span failure. The Fiat–Shamir step (HVZK of a
-public-coin protocol ⇒ NIZK against `Q`-query adversaries in the random-oracle
-model, with oracle programming) is proved generically. What remains is listed
-at the end. Axiom pins: `Proofs/CertiFriProofs/Audit128/ZeroKnowledge.lean`.
+The whole-proof theorem `WholeProofPer.Generated.privacy` bounds the distinguishing
+advantage for single-proof bincode bytes after generating the fixed-trace key in
+the shared programmable random oracle. The adversary receives the serialized key
+before choosing its witness. The prover and simulator use its commitment and node
+table. This specializes the local privacy bound for the concrete prover with a
+fixed public shape and the checks in `WholeProofZkHeadlinePerN.lean`.
+The algebraic view has exact honest-verifier zero knowledge outside the
+bad-challenge set. See the [loss and scope](#whole-proof-loss-and-scope) below
+for the query bound and the remaining production assumptions. The full
+generated-key theorem statement and its axioms are locked in `Audit128/ZeroKnowledgeGenerated.lean`.
+The fixed-key theorem and numerical bounds are locked in `Audit128/ZeroKnowledgeFaithful.lean`.
 
 ## What the verifier sees, and the opening count
 
@@ -205,9 +209,10 @@ third extension point `z₀`, raising the column count to `3d + |xs ∪ g·xs| �
 
 All files below build (`lake build --wfail` of each module).
 
-1. **Circuits of different heights — proved, built.** Every Aiur
-   zero-knowledge proof commits circuits of several heights
-   (`ZkBackend::prove`).
+1. **Circuits of different heights.** The multi-height results cover executions
+   with the indicated activation bitmap and trace heights. The concrete whole-proof
+   check requires two distinct active heights. Applying it to an Aiur execution
+   requires checking the heights of that execution.
    - `Exec/Zk/HidingHvzkHeights.lean`, `hiding_hvzk_heights`: `n` circuits on
      several trace heights, each blinded, sliced and opened at its own height
      (`ζ`, `g_h ζ`, its own query points), the mask on its own height, the FRI
@@ -270,8 +275,7 @@ All files below build (`lake build --wfail` of each module).
 
 ## Design: the whole-proof theorem
 
-Target: for the shipped hiding preset (`ultraCompact400KBZk`, the only hiding
-`FriParams` in `CertiFri/MultiArity.lean`), the bytes `encodeZkSingle p` of the
+For the `ultraCompact400KBZk` hiding preset, the target is that the bytes `encodeZkSingle p` of the
 honest single proof `p` are statistically close to bytes a simulator produces
 from the statement (key, claims) and a programmable oracle, against adversaries
 with `Q1`/`Q2` queries, with an explicit loss.
@@ -291,96 +295,86 @@ parts, each a function of pieces already treated:
 | proof-of-work witness | the transcript state and the oracle | `powSimulation` |
 | challenges | the byte transcript | `ByteZk`, `DecodeZk` (in progress) |
 
-The remaining modelling step is an oracle-level honest prover that produces
-exactly this object: it commits every matrix group of a height with the salted
-mixed-height MMCS (`hidingMmcs` over `prunedMmcs`), derives the challenges with
-the single-proof challenger (`v6ZkSingleInit`, `firstMessage`), folds the FRI
-input with the shipped arity schedule, grinds, and opens. Its correctness is the
-statement that the Lean single-proof verifier accepts its output (completeness,
-the counterpart of `Exec/Stark/CompletenessPinned.lean` for the hiding shape),
-which ties the model to the bytes the Rust prover writes; the hypotheses of the
-final theorem are then checked on the hiding fixtures of
-`CertiFriTest/Stark/V6ZkSingle.lean`.
+## Whole-proof loss and scope
 
-## The loss as a function of the queries, and the salt length
-
-The loss of the earlier whole-proof statement (unmemoized prover) for a
-distinguisher making `Q₁` oracle queries before it sees the proof and `Q₂` after
-is
+The Rust hiding prover and Lean wire format use **32-byte Merkle salts**.
+For the prover and simulator in `nizk_hidingSingle_concreteN`,
+`zkLossD_split_queries` gives the exact contribution of the adversary's
+oracle queries. Let `Q₁` count queries before the proof and `Q₂` those after it.
+Write `U = (nF + 3)(lg + 1)2^lg`, `M = memoQD q fuel cb lg nRd TS` and
+`B = max M (proverQD q fuel cb lg nRd TS)`. Here `lg` is the maximum domain
+log height, `q` the FRI query count, `cb` the commit-grinding difficulty,
+`nRd` the schedule length, `TS` the tensor size and `nF` the bound on the
+number of FRI trees. At fixed parameters and lookup loss,
 
 ```
-ε(Q₁, Q₂) = 2·Q₁·(LS/2¹²⁸ + (NN + nT + 1)/2²⁵⁶)        unpredictability, both sides
-          + 2·(Q₂ + M)·U/2¹²⁸                           hidden unopened leaves
-          + LS·M/2¹²⁸ + (NN + nT)·M/2²⁵⁶                freshness of the honest run
-          + 3/p² + kOpen/p³ + 2/p³ + rejBad + nT²/2²⁵⁶   bad challenges
+zkLossD(Q₁,Q₂) − zkLossD(0,0)
+  = 2 U (Q₁ + Q₂) / 2^256 + 2 (M + B) Q₁ / 2^256.
 ```
 
-where `LS` is the number of salted hash inputs of the proof (one per leaf row
-and per injected shorter-height row, over every salted tree), `U ≤ LS` the
-unopened ones, `NN` the compressions, `nT` the transcript queries and
-`M = LS + NN + nT`. Collecting the terms linear in the queries:
+The first term counts salt guesses. The second counts digest queries in
+the phase before the proof. With `cb = 0`, `q ≤ 62`, `lg ≤ 31`,
+`nRd ≤ 19`, `nF ≤ 19`, `TS ≤ 64` and `fuel ≤ 2^64`,
+`zkLossD_compact_query_bound` bounds their sum by `(Q₁ + Q₂)/2^185`.
+Both lemmas are in `Exec/Zk/WholeProofZkQueryLoss.lean`.
 
-```
-ε(Q₁, Q₂) ≤ (Q₁ + Q₂) · 2·LS / 2¹²⁸  +  3·LS·M / 2¹²⁸  +  2⁻¹²⁶
-          = (Q₁ + Q₂) · 2^-λ  +  ε₀ ,   λ = 127 − log₂ LS
-```
+For `C1 ≤ 64`, `kOpen ≤ 64` and fixed-tree log height `hfix ≤ 31`,
+`Exec/Zk/WholeProofZkLossBound.lean` also bounds the whole expression.
 
-Per preset. The three hiding presets (`ultraCompact400KBZk`,
-`compact400KBBalanced`, `compact400KBFast`) all have `logBlowup = 4`, and the
-hiding system caps traces at `2^(32−2−4) = 2²⁶` rows, so the largest LDE has
-`2³⁰` rows at every preset; the query count does not enter the salt terms.
+| Grinding fuel | Bound on the distinguishing advantage |
+| --- | --- |
+| Up to `2^64` | `2^-109 + εL + (Q₁ + Q₂)/2^185` |
+| Up to `2^37` | `2^-126 + εL + (Q₁ + Q₂)/2^185` |
 
-- A mixed-height input tree of height `2³⁰` has fewer than `2³¹` salted inputs:
-  `2³⁰` leaves plus at most one injected input per node of each shorter height.
-- The three salted input trees (stage 1, stage 2, quotient) therefore have
-  `< 3·2³¹` salted inputs between them.
-- The FRI round trees add fewer than `2²⁷·8/7`: rows of `2³⁰/8` cosets, shrinking
-  by the arity each round.
+`Generated.loss_le_of_compactLossShapeB` applies these estimates to the exact
+generated-key game loss when `compactLossShapeB` accepts. On the serialized
+`threeCircuit8ary` and `ultraCompact` fixtures, `compactLossShapeBytes` accepts
+with `nF = 19` and `hfix = 31`. It rejects the binary three-circuit fixture with
+nonzero commit grinding. These tests cover the dimensional assumptions. The prover's
+layout and witness relation require the checks in the privacy theorem itself.
 
-So at the maximum height `LS ≈ U ≈ 2^32.6`. That gives:
+These are bounds for the finite-fuel games in the theorem. The additive
+`εL` is the key-dependent lookup failure term. The query-free
+bound includes the lookup failure probability, setup and prover terms, and
+the algebraic summand `3/p² ≈ 2^-126.42` for the Goldilocks order `p`.
+Consequently this estimate alone cannot certify 128 bits of whole-proof
+hiding, even for an adversary that asks zero queries.
 
-- **per query:** `λ ≈ 94` bits, i.e. `2·LS/2¹²⁸ ≈ 2^-94.4`;
-- **query-free term:** `ε₀ ≈ 2^-60`, since `M ≈ 2·LS`.
+The relation fixes the public activation bitmap and the heights of the active
+circuits. The current executable shape checks require at least two distinct
+active trace heights and a nonempty FRI schedule. In `Exec/Zk/HidingGeneratedPrivacy.lean`, the public fixed-column maps, Merkle
+matrices, and preprocessed salt come from the same fixed traces `T`. Setup installs
+the sampled root in both the serialized key and the prover's transcript and shares
+the oracle prefix with the adversary. The loss depends only on the checked
+template dimensions. The original `nizk_hidingSingle_concreteN` still applies to
+its fixed-key game. `HidingRootSetup.generatedKey_toSystem` and
+`decode_generatedKey` give the separate imported-key consistency and wire checks.
+Using the theorem for a serialized production key requires showing that the
+template key decodes to its stated system and satisfies those checks.
+The privacy theorem checks the maximum committed fixed-matrix height with
+`fixedHB`. For honest opening or verifier acceptance, the committed LDE rows
+must also match the polynomial evaluated for each fixed slot. For example, the
+32-row active table in `V6ZkFixedChecks` can be supplied only 16 rows and
+still meet the height cap. Setup interpolates the supplied 16 values, while
+opening the active column on 32 rows pads the missing values with zero.
+The `fixLayB` regression accepts the 32-row table and rejects the
+16-row substitution. `RootSetup.generatedKey_fixedRows` proves that the accepted
+layout identifies every committed row with its opening polynomials.
+`RootSetup.generatedKey_keyOk3` packages this result with the shape and slot checks.
+These setup checks apply to every sampled root. The row check evaluates the
+Lagrange formula on every fixed LDE row and can be expensive for large fixed tables.
+A caller also supplies the witness relation's AIR numerators, layout, widths,
+final degree and claims projection.
 
-The earlier preset theorem assumed the coarser budgets `LS, U, NN ≤ 2³⁷`,
-which give `λ = 90`, and `< 2⁻²⁴` at `Q₁, Q₂ ≤ 2⁶⁴`. The salted terms of
-`nizk_hidingSingle` have the same dependence on `|Salt|`. Both the per-query term and `ε₀` come from the 16-byte salts; the
-algebraic and challenge terms are near `2⁻¹²⁶`.
-
-With an `s`-byte salt, `λ ≈ 8s − 33.6` and `ε₀ ≈ 2^(67.8 − 8s)` at the maximum
-height:
-
-| salt bytes | λ per query | ε₀ | extra proof bytes per opened salted input |
-|---|---|---|---|
-| 16 (shipped) | 94 | 2⁻⁶⁰ | 0 |
-| 20 | 126 | 2⁻⁹² | 4 |
-| 21 | 134 | 2⁻¹⁰⁰ | 5 |
-| 24 | 158 | 2⁻¹²⁴ | 8 |
-| 25 | 166 | 2⁻¹³² | 9 |
-| 32 | 222 | 2⁻¹⁸⁸ | 16 |
-
-So 21 bytes is the shortest salt with at least 128 bits per query, and 25 bytes
-also brings `ε₀` below `2⁻¹²⁸`.
-
-What a longer salt costs:
-
-- A proof opens one salt per query, per height group of each input tree, and per
-  FRI round.
-- The extra bytes are `(s − 16)·Q·(Σ_trees g_t + R)`, where `Q` is the number of
-  queries, `g_t` the number of height groups of tree `t` and `R` the number of
-  FRI rounds.
-- Worked example: `ultraCompact400KBZk` (`Q = 55`) at the maximum height, with one
-  height group per input tree and six rounds (arity 8, from `2³⁰` down to `2¹²`).
-  That is 495 opened salts: `+2.0 KB` at 20 bytes, `+2.5 KB` at 21, `+4.0 KB` at
-  24, `+7.9 KB` at 32.
-- Each further height group adds `Q·(s − 16)` bytes.
-
-This would be a protocol change, in the Rust prover and `Wire.Salt`. It is not
-made here.
+The byte output is `encodeZkSingle`. A production privacy result also needs
+a refinement for the Rust prover's seed-derived salts and masks, the Rust
+grinding search versus the model's finite fuel, and any outer encoding whose
+bytes are observed. Honest verification of the output is a separate
+completeness claim.
 
 ## The named Props of the whole-proof theorem
 
-The headline is `nizk_hidingSingle` (`Exec/Zk/WholeProofZk.lean`), with
+The earlier modular theorem is `nizk_hidingSingle` (`Exec/Zk/WholeProofZk.lean`), with
 `nizk_hidingSingle_preset` at the three hiding presets and
 `nizk_hidingSingle_parts` taking every part as a named hypothesis. It is
 stated for:

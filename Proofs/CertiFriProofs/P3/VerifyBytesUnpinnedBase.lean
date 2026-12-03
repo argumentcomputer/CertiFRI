@@ -238,7 +238,7 @@ theorem verifyBytesUnpinned_keyed_of_idealWith {qlog : Stark.Circuit Goldilocks 
   have hNp := (Admissible.numericOk_sound hnum).2.2.2.2.2
   have : NeZero (max 32 (fslotsBound sys 3)) := ⟨by omega⟩
   obtain ⟨verifyM, Accepts, z₀, hv, hfaith, S, hsq⟩ :=
-    (fixedBatchTranscriptSimulationSqWith (qlog := qlog)) (fslots := max 32 (fslotsBound sys 3))
+    fixedBatchTranscriptSimulationSqWith (qlog := qlog) (fslots := max 32 (fslotsBound sys 3))
       (slots := sys.fri.numQueries + 1) P k₀ sys T hma hNp (le_max_left _ _) le_rfl s₀
   have hdec := decodeKey_keyWith hw hck
   have hsys := keyWith_toSystem hks

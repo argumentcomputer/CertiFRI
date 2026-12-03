@@ -111,6 +111,5 @@ def balancedProfile : Profile := { singleProfile with fri := FriParams.compact40
 #guard !balancedProfile.zkKeyChecksSingleImported .balanced V6ZkSingle.ultraCompact.system
   (tableTrace 512) false false
 #guard !V6ZkSingle.accepts balancedProfile V6ZkSingle.ultraCompact
-  V6ZkSingle.ultraCompact
 
 end CertiFriTest.Stark.ZkKeyChecks

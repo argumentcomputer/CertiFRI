@@ -259,7 +259,8 @@ theorem verifyBytes_oneShard_soundness_imported_plain_field_base_checked {P : Pr
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2) :=
-  verifyBytes_oneShard_soundness_imported_plain_field_base_checkedWith (qlog := Stark.quotientLog) (hchk := hchk)
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2) := by
+  simp only [verifyBytesOf_eq_with, fixedBatchCheckOf_eq_with]
+  exact verifyBytes_oneShard_soundness_imported_plain_field_base_checkedWith (qlog := Stark.quotientLog) (hchk := hchk)
 
 end CertiFri.P3.KeyChecked

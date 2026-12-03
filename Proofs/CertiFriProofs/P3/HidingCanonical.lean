@@ -10,8 +10,8 @@ witness (`Challenger.checkWitness`), so the STARK verifier accepts a proof
 whatever witness it carries there. Every hiding byte-level verifier rejects a
 proof that carries a nonzero witness in a phase the profile does not grind, as
 multi-stark's verifier does (`pow_witnesses_admissible`) and as the transparent
-byte-level verifier does (`Profile.powWitnessesCanonical`): the bytes of a proof
-are then fixed by the proof, and Lean and Rust accept the same encodings.
+byte-level verifier does (`Profile.powWitnessesCanonical`). Each disabled
+grinding phase therefore has a unique accepted witness.
 
 * `verifyBytesZkSingleOf_rejects_nonzero_pow`: the hiding single-proof
   verifier, against every `G`;

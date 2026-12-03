@@ -1,10 +1,18 @@
 # Design: a formally verified 128-bit statement for the shipped STARKs
 
-Status: implemented. The theorems this document names as proved are pinned (axioms) and
-locked (full statements) under `Proofs/CertiFriProofs/Audit128/`, which are authoritative
-where a name or statement here differs. The early sections record the design as proposed
-against `remediation/t4-certifri` at `4f563b7` (PR #8); where they describe a gap as open, a
-later section says whether and where it was closed.
+The implemented Johnson-bound theorems cover native byte verification in the classical
+random-oracle model. Their error depends on the profile, shard count, fixed-key setup
+and adversary's work. For example, under the binary pinned profile and setup bounds in
+`TightBound.tightBound_bits_124`, one shard satisfies `min(1, ε) ≤ T / 2^124`,
+where `T` counts byte-oracle queries and transcript hashing work. The original 128-bit
+design target is stated below. A recursive Aiur circuit evaluates concrete BLAKE3 for
+its child, so applying these bounds across that check requires a separate composition
+argument. Whole-proof hiding has its own theorem and bounds in
+[hiding-zero-knowledge.md](hiding-zero-knowledge.md).
+
+The full statements and axioms are locked in `Proofs/CertiFriProofs/Audit128/`.
+The early sections record the proposal for `remediation/t4-certifri` at `4f563b7`
+(PR #8). Later sections give the implemented statements and remaining conditions.
 
 ## Problem
 
@@ -75,9 +83,8 @@ alone says nothing about a multi-circuit, multi-shard execution.
 
 - Quantum adversaries. All theorems stay classical.
 - Knowledge soundness with an efficient extractor.
-- Completeness of the hiding verifiers (completeness is proved for the
-  non-hiding bincode verifiers and for both compact verifiers, see
-  [Completeness](#completeness)).
+- End-to-end completeness of the shipped hiding prover. The hiding single-proof
+  completeness result has the conditions described in [Completeness](#completeness).
 - Refinement of the Rust `multi-stark` binary to the Lean verifier.
 
 ## G1: lookup balance beyond unique decoding
@@ -1269,10 +1276,10 @@ only `λ = −log₂ sup_{M₀} min(1, ε)/M₀`. The collision terms
 | `2^16` | 111.4 | `cBound_bits_111_4` | 94.9 | `cBound_le_six_of_le_94_9` |
 | `2^24` | 103.4 | `cBound_bits_103_4` | 78.9 | `cBound_le_six_of_le_78_9` |
 
-The exact values at `q = 128` (rational arithmetic, `N_T = 2^28 − 3` or `0`)
-are `λ = 123.70, 117.48, 111.4997, 103.49999` and
-`k = 119.83, 106.97, 94.9995, 78.99999`: near `M₀ ≈ 2^λ` the quadratic terms
-leave no room for the next decimal.
+At `q = 128` and `N_T = 2^28 − 3` or `0`, numerical estimates give
+`λ ≈ 123.70, 117.48, 111.4997, 103.49999` and
+`k ≈ 119.83, 106.97, 94.9995, 78.99999`. Near `M₀ ≈ 2^λ`, the quadratic
+terms leave no room for the next decimal.
 
 #### Where `c = S + 11` comes from, and what removes it
 
@@ -1341,18 +1348,18 @@ satisfies `min(1, ε) ≤ T / 2^λ` for every adversary (every `Q` and `W`), and
 | `2^24`, EP1 (`q = 58`, `55`) | 122.5 | `TightBound.tightBound_bits_122_5` (`40`) | 120.6 | as above |
 
 `SQ / (2 N_T + N)` is at most `1.04` for `S ≤ 2^16` (binary and EP1), `18.71`
-at `S = 2^24` for the binary verifier and `39.5` for EP1. Below `S = 2^24`, `λ`
-is set by the collision terms: with `x = T / 2^128` the bound is at most
-`5 x + 163 x²` plus terms below `2^-30 x`, where `163 = (3 · 9² + 2 + 9²)/2`
-comes from the `9` field-level queries per byte-level query (eight coordinate
-queries for the four words of a digest, each a spare word and at most one field
-coordinate, and one for the next state). It reaches `1` at `x ≈ 2^-3.955`, so
-the exact `λ` is `124.04` (at `S ≤ 2^16`, `q = 128`, `N_T = 2^28 − 3` or `0`,
-reached at `W = 0`, `Q ≈ 2^124.04`); `124.1` does not hold (at `Q = 2^124`,
-`W = 0`, `S = 1`: `ε = 0.949`, `T / 2^124.1 = 0.933`). At `S = 2^24`, `λ` is
-set by `SQ` in the leading term at the smallest work `T = 2 N_T + N`, where
-`ε / T ≈ (5 + SQ / (2 N_T + N)) / 2^128`: exactly `123.43` (binary) and `122.58`,
-`122.52` (EP1 Balanced, UltraZk). `k` is where `163 x ≤ 1`: exactly `120.65`.
+at `S = 2^24` for the binary verifier and `39.5` for EP1. For `S ≤ 2^16`,
+`W = 0` and `Q` near the threshold where the bound reaches one, set
+`x = T / 2^128`. The leading terms are `5 x + 163 x²`. The coefficient
+`163 = (3 · 9² + 2 + 9²)/2` comes from the nine field-level queries per
+byte-level query. At smaller work the `SQ` contribution also matters.
+At `q = 128` and `N_T = 2^28 − 3` or `0`, the threshold is approximately
+`Q = 2^124.04`. For example, at `Q = 2^124`, `W = 0` and `S = 1`, the
+polynomial is about `0.949`, above `T / 2^124.1 ≈ 0.933`. At `S = 2^24`
+the smallest work `T = 2 N_T + N` sets the quoted levels through the
+leading term `(5 + SQ / (2 N_T + N)) / 2^128`. The estimates are 123.43
+bits for binary and 122.58 and 122.52 for Balanced and UltraZk. The
+linear-regime threshold corresponds approximately to `163 x = 1`, or `k ≈ 120.65`.
 With the query count alone (`W = (S + 1) Q`), the first table still applies.
 
 The generic lemmas for the other byte-level links (8-ary, unpinned,
@@ -1442,8 +1449,8 @@ presets have fewer queries `q`, so `N` is about half and `SQ / N` twice that of
 the binary verifier, and `λ`, set by `SQ` there, is `0.9` bit lower. Pinned
 knowledge has the soundness bound. Unpinned knowledge has a smaller leading
 term, which raises `λ` slightly at `S = 1`, where `λ` is set by the collision
-terms (exactly `124.11` against `124.04`). `k` is lower for it because the
-target `(6 T + SQ) ε₁` is `3/4` as large (exactly `120.24`).
+terms (approximately `124.11` against `124.04`). `k` is lower for it because the
+target `(6 T + SQ) ε₁` is approximately `3/4` as large (`k ≈ 120.24`).
 
 Every bound above is about the key generated from `T` in the experiment; it is
 quoted for an imported key only with the key condition of the previous section.
@@ -1509,13 +1516,11 @@ mathematical (noncomputable) function; no prover program is certified.
   the proofs Ix ships), on the compact encoding of the honest single proof
   (`P3/CompleteSingleFinal.lean`).
 
-There is no completeness theorem yet for the hiding verifiers (`verifyBytesZk`,
-`verifyBytesZkSingle`, `verifyCompactZkBytes`); in particular
-`verifyBytes_complete_final_ep1UltraZk` is about the `ultraCompact400KBZk` parameters with a
-non-hiding profile. What each is missing is in [What is not covered](#what-is-not-covered). The
-honest prover is a noncomputable model (Lagrange interpolation of the traces, a replayed
-transcript); it is never run, and nothing proves that multi-stark's prover computes the same
-bytes.
+The hiding bincode single proof has a conditional completeness bound, described
+[below](#what-is-not-covered). The transparent completion theorem
+`verifyBytes_complete_final_ep1UltraZk` uses the `ultraCompact400KBZk` FRI
+parameters with a non-hiding profile. These probabilities concern Lean's modeled honest
+provers. Equivalence to the bytes produced by the Rust prover remains open.
 
 **A satisfying witness.** `Audit128/CompleteWitness.lean` (in the `CertiFriProofsFixtures`
 library) proves every hypothesis of `verifyBytesPinned_complete_final` at once for one
@@ -1834,13 +1839,24 @@ at `ultraP`: `ultraChecks` and `allCompactOk` are guarded in `CompleteFinalFixtu
 
 ### What is not covered
 
-**The hiding verifiers** (`verifyBytesZk`, `verifyBytesZkSingle`, `verifyCompactZkBytes`). There
-is no model of the hiding honest prover on this branch: `Exec/Zk/V6ZkHvzk.lean` models the
-algebraic view of a `v6-zk` transcript for zero knowledge, not the bytes the verifiers check.
-Completeness needs (1) a hiding honest prover producing the salted commitments (`hidingMmcs`, one
-salt per leaf), the stage-2 mask and quotient randomizer matrices, the doubled quotient chunks and
-the opening proof over them; (2) the `Exec` completeness of the hiding verifier on it; (3) the
-oracle-level run, with the salts sampled by the prover as a second source of randomness.
+**Hiding proofs.** `HidingComplete.hidingSingle_complete_concrete`
+(`Exec/Zk/HidingCompleteFinal.lean`) bounds rejection of the modeled hiding
+bincode single proof. Key generation computes the fixed-table root through the
+same random oracle and supplies it to the prover and verifier. The bound adds
+the probabilities of failed grinding, a bad out-of-domain point and failure of
+the chosen lookup-denominator condition. `prob_not_powOk_completeExp` and
+`avg_prob_not_powOk_completeExp` in `Exec/Zk/HidingCompletePowAvg.lean`
+bound the grinding term for each salt table and after averaging over salts.
+`powWitnessCanonicalZk_honest` establishes the canonical witnesses at zero
+difficulty for the matching FRI parameters.
+
+The concrete theorem assumes that the algebraic engine satisfies the AIR and
+quotient identity at good challenges. For the per-circuit engine,
+`WholeProofPer.levelMatch3_fixDeep` proves the FRI level identity from, among
+other conditions, a `LayMatch` mapping each term to its actual opening group
+and column. Instantiating that mapping for the concrete layout, connecting
+the per-circuit engine to completeness, and proving completeness for the
+shipped hiding compact bytes and the Rust prover remain open.
 
 ### Upstream report: the transition selector's degree
 
@@ -2333,14 +2349,14 @@ across shards needs the pinned verifier.
 
 ### Security level
 
-Bits `−log₂` of the bound (evaluated exactly at `q = 128` and rounded down; not
-machine-checked), with `N`, `N_T`, `SQ ≪ Q` and the collision terms
-negligible (`≤ 2^-63` at `Q = 2^80`, `S = 2^16`): `128 − log₂ Q − log₂ 5`,
-independent of `S`, for both statements.
+The table evaluates the byte-level bound at `q = 128`, with `S = 2^16` for
+the constraint-only example and `S = 1` for the joint statement. Taking
+`N_T = 0` or `2^28` gives the same `−log₂` values rounded down to a tenth.
+The numbers are evaluations of the polynomial, not separate Lean theorems.
 
 | Statement | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
-| any `S`, constraints (`verifyBytes_soundness_v6_569_sq`) | 65.6 | 45.6 |
+| constraints at `S = 2^16` (`verifyBytes_soundness_v6_569_sq`) | 65.6 | 45.6 |
 | one shard, constraints + integer balance, generated key | 65.6 | 45.6 |
 ## The keyed pinned statement with variable arity (Endpoint 1)
 
@@ -2398,10 +2414,10 @@ are `soundness_pinnedFixed_sq` with `multiArity = true` and the multi-arity John
 `rbrSound_pcsTensorPMulti_*` for every member `sys.withFixedCommit d`, per-round error
 `(3/4)/2^128`.
 
-Security level (bits, `−log₂` of the bound evaluated exactly and rounded down, not machine-checked,
-with `N`, `N_T`, `SQ ≪ Q` and the collision terms
-negligible, as for the binary statement): the leading term is `5 Q / 2^128` for both presets and
-every shard bound `S`.
+The table evaluates the keyed byte-level bound above at `S = 1` and `S = 2^16`
+and at `N_T = 0` and `N_T = 2^28`. In all four cases the leading contribution
+is `5 Q / 2^128`, and the full polynomial gives the displayed `−log₂`
+values rounded down to a tenth. At larger shard counts the values can be lower.
 
 | Preset | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
@@ -2855,6 +2871,24 @@ of the imported theorems with balance in the field,
 `verifyBytesPinned_soundness_imported_plain_field_base_checked`), which are about their key bytes
 directly, and of the keyed field forms (`verifyBytesPinned_knowledgeField_keyed_unique_checked`).
 
+**December 3 key exports.** The imported-key checks for plain constraints and
+balance in the field also return `true` on the 247-circuit IxVM, 85-circuit
+verifier and 97-circuit aggregation keys at the binary pinned preset. The
+Rust and Lean key producers give identical bytes for each program. With
+`S = 2^16`, one claim per shard, at most `2 S` messages, and the row budgets
+of `scripts/KeyBalanceChecks.lean`, the bounds on total absolute sender
+weight are respectively 763898910490929954, 636582425409141063 and
+1782430791145241082. Twice each weight is below the Goldilocks
+characteristic, the extra hypothesis of `intLift_eq_of_two_mul_lt`.
+
+For the `stark-export-9819a39f` outer system the imported-key checks also
+pass at Balanced, Compact and Fast, in both transparent and 32-byte hiding
+modes, with one shard and one claim. Each check used the matching preset,
+verified the key root against its fixed tables and had `balance = false`,
+`plain = true`. The profile gates reject a changed query count, hiding mode
+or pinning flag. All six keys have 85 circuits and 1,306 lookups, with 403
+lookups lacking constant tags. The field result applies to these keys. Exact counting of original messages needs an additional encoding argument.
+
 **What the field statement gives a consumer of these keys.** The keys fail the fixed-arity channel
 check for two reasons: the same tag is sent at different arities, and the grouped lookups take their tag from columns
 (`Σ s_i · t_i`), so their channel is not a constant of the key. The field statements
@@ -2939,10 +2973,10 @@ are `soundness_pinnedFixed_sq` with `multiArity = true` and the multi-arity John
 `rbrSound_pcsTensorPMulti_*` for every member `sys.withFixedCommit d`, per-round error
 `(3/4)/2^128`.
 
-Security level (bits, `−log₂` of the bound evaluated exactly and rounded down, not machine-checked,
-with `N`, `N_T`, `SQ ≪ Q` and the collision terms
-negligible, as for the binary statement): the leading term is `5 Q / 2^128` for both presets and
-every shard bound `S`.
+The table evaluates the keyed byte-level bound above at `S = 1` and `S = 2^16`
+and at `N_T = 0` and `N_T = 2^28`. In all four cases the leading contribution
+is `5 Q / 2^128`, and the full polynomial gives the displayed `−log₂`
+values rounded down to a tenth. At larger shard counts the values can be lower.
 
 | Preset | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
@@ -3045,9 +3079,9 @@ by its bytes, and no grammar parses round `0`. It is not proved and not needed: 
 the check `Profile.verifyBytes` makes (`Profile.batchCheckOf`, size bounds before hashing) is
 `batchTranscriptSimulationM`.
 
-Security level (bits, `−log₂` of the bound evaluated exactly and rounded down, not machine-checked;
-`N`, `N_T`, `SQ ≪ Q`, collision terms negligible):
-`128 − log₂ Q − log₂ 5` for every statement and preset.
+The table evaluates the byte-level bound above at `S = 1` for the one-shard
+forms and `S = 2^16` for the constraint-only example. For `N_T = 0`
+or `2^28`, the full bound has the same `−log₂` values rounded down to a tenth.
 
 | Statement | `Q = 2^60` | `Q = 2^80` |
 |---|---|---|
@@ -3055,7 +3089,7 @@ Security level (bits, `−log₂` of the bound evaluated exactly and rounded dow
 | one shard, keyed, `ultraCompact400KBZk` (non-hiding) | 65.6 | 45.6 |
 | one shard, keyed, `compact400KBFast` | 65.6 | 45.6 |
 | one shard, field forms (keyed, no fixed traces, plain), all three presets | 65.6 | 45.6 |
-| any `S`, constraints, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.6 | 45.6 |
+| constraints at `S = 2^16`, `compact400KBBalanced` / `ultraCompact400KBZk` | 65.6 | 45.6 |
 
 ## The trace-height caps
 
@@ -3157,6 +3191,50 @@ verifier. It also accepts headers, for example `k = 29` or `30` with
 `quotientDegree ≥ 2` at `logBlowup = 2`, that the shipped prover does not
 produce, because their quotient domain would exceed `maxLogDegree`.
 Completeness is unaffected, since every honest proof passes both checks.
+
+#### Unpinned one-shard batches and compact single proofs
+
+`Profile.verifyBytesWeak` accepts bincode batches. Its checked soundness theorem
+covers one shard at the binary, balanced, ultra-compact and fast presets.
+`Profile.verifyCompactSingleBytesWeak` accepts compact single proofs at the
+three EP1 presets, with a separate theorem for keys without fixed traces.
+Both entry points use the transparent proof shape, including when the FRI
+parameters are `ultraCompact400KBZk`. The hiding verifier uses its own
+quotient-domain condition for the doubled domains.
+
+For an imported key with fixed traces, the checked batch theorem takes
+`P.keyChecksOneShardImported pre vkBytes T false true = true`. It checks the
+unpinned one-shard profile, the system and numeric bounds for the preset,
+plain constraints, and the commitment recomputed from the supplied fixed
+traces `T`. The compact no-fixed theorem requires the key to decode and pass
+`keyChecksOneShardNoFixed`. The witness has Goldilocks tables that satisfy
+the constraints on every row, agree with the specified fixed columns, and
+have field-balanced lookup messages by fingerprint. Exact-length integer
+message balance needs the separate channel and multiplicity hypotheses.
+
+The probability statement is in the classical keyed-byte random-oracle
+experiment. The imported-key experiment generates its commitment by querying
+that oracle. Evaluating the oracle-backed verifier at keyed BLAKE3 gives the
+executable verdict. For one shard the usual bound is
+`(5 M₀ + SQ) / 2^128 + 3 (12 M₀ + SQ + N_T)^2 / 2^257 + hybridLossCost (12 M₀) M₀`,
+where `M₀ = Q + N + 2 N_T`, `N` bounds verifier queries, `N_T` bounds the
+fixed-root computation, and `SQ` bounds the field-level verifier queries.
+The tight forms use `tightBound 1 N_T N SQ Q W` under the same query and
+transcript-load budgets as the shipped verifiers. Substituting the weak
+shape check adds no error term. The 17 statements and their axioms are
+locked in `Audit128/UnpinnedWeak.lean`.
+
+`CertiFriTest/Stark/WeakBytes.lean` checks acceptance on all four unpinned
+batch presets and six compact proofs, with and without fixed columns. It
+also checks malformed inputs and the height boundary on the binary fixture.
+The two circuits each have four trace rows. At `maxLogDegree = 2`, the weak
+STARK verifier accepts and the shipped verifier rejects because one circuit
+has two quotient chunks. At `3` both accept, and at `1` both reject.
+These fixtures exercise the Lean verifier on Rust prover output. Applying the
+bounds to another key requires its profile, its fixed traces where applicable,
+and the corresponding key checks. A deployment with stage-1 pinning uses
+the pinned theorems. A claim about a Rust or in-circuit verifier also requires
+a link from its acceptance to the Lean entry point.
 
 **The rule.** Every hypothesis of a headline theorem is either enforced by
 the verifier (a check that fails closed on the bytes it reads) or evaluated

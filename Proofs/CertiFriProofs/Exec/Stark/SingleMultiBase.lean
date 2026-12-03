@@ -78,7 +78,7 @@ theorem soundness_singleTensorFixedMultiFieldBase_sqWith {qlog : Stark.Circuit F
       rw [← mul_pow]; norm_num
     have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
     nlinarith
-  have hkeyed := (keyedFamily_sdoomedTensorMultiJ1FamSWith (qlog := qlog)) (fslots := fslots) (slots := slots)
+  have hkeyed := keyedFamily_sdoomedTensorMultiJ1FamSWith (qlog := qlog) (fslots := fslots) (slots := slots)
     (width := width) (EF := EF) M sys hcap θ B.toBounds
   refine (prob_mono_of_outcome ?_).trans
     ((prob_not_goodLogTensorMultiJ1FamS_le_sqWith (qlog := qlog)) M sys hcap θ B.toBounds s₀

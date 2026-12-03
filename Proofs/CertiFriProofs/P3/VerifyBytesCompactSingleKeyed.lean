@@ -173,7 +173,7 @@ theorem fixedSingleSoundMWith {qlog : Stark.Circuit Goldilocks → ℕ} (hNp : A
   unfold singleTensorFixedMultiAcceptsWith
   rw [hR, beq_self_eq_true, Bool.true_and]
   unfold verifyTensorMultiArityPrunedSpongeAcceptsWith verifyTensorMultiArityPrunedAcceptsWith
-  exact (singleGrammarFam_walkWith (qlog := qlog)) (key := k₀) (key' := keyWith k₀ a.1)
+  exact singleGrammarFam_walkWith (qlog := qlog) (key := k₀) (key' := keyWith k₀ a.1)
     (by rw [v6SingleInit_keyWith]) hNp hfslots hslots s₀
     a.1 hc
     (prunedMmcs (inputHasher GoldilocksExt3.starkModel.toFieldModel (hasherOf (spongeToFS s₀ f))))
@@ -577,7 +577,7 @@ theorem heights_of_verifyCompactSingleBytesOfWith {qlog : Stark.Circuit Goldiloc
           (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
   obtain ⟨-, hchk, -⟩ := (verifyCompactSingleBytesOf_singleCheckWith (qlog := qlog)) (hdec d) (hsys d) hacc
   rw [compactShape_keyWith] at hchk
-  exact (heights_of_singleCheckOfWith (qlog := qlog)) (sys := sys.withFixedCommit d) hma hchk
+  exact heights_of_singleCheckOfWith (qlog := qlog) (sys := sys.withFixedCommit d) hma hchk
 
 /-- **An accepted compact single proof for a generated key has the heights of the fixed
 traces.** -/

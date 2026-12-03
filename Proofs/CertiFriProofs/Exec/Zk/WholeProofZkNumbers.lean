@@ -130,7 +130,6 @@ theorem epsFri_mono {m m' h h' LSF LSF' NNF NNF' hF hF' nR nR' TS TS' fuel fuel'
   have : (0 : ℝ) ≤ LSF * (F / (Fintype.card Wire.Salt : ℝ)) + NNF * (F / Fintype.card Digest) :=
     by positivity
   gcongr
-  linarith
 
 theorem epsMemo_mono {q q' fuel fuel' h h' LS LS' NN NN' hF hF' LSF LSF' NNF NNF' nR nR' TS
       TS' : ℕ} (hq : q ≤ q') (hf : fuel ≤ fuel') (hh : h ≤ h') (hL : LS ≤ LS') (hN : NN ≤ NN')
@@ -228,7 +227,7 @@ theorem card_wireSalt : (Fintype.card Wire.Salt : ℝ) = 2 ^ (8 * DomainSep.salt
 
 /-- The evaluation of `zkLoss` at a corner: the rejection probabilities are below `2^-200`, the
 salt size stays a variable `S`, and the rest is rational arithmetic. -/
-macro "zk_corner" : tactic => `(tactic| (
+macro "zk_corner" q1:ident q2:ident : tactic => `(tactic| (
   obtain ⟨hr1, hr2⟩ := rejectProbs_le
   have hr1' := rejectProb_nonneg ChallengerState.rejectionFuel
   have hr2' := rejectProb_nonneg (ChallengerState.rejectionFuel - 3)
@@ -243,9 +242,9 @@ macro "zk_corner" : tactic => `(tactic| (
     extQ, ChallengerState.rejectionFuel, N3, Goldilocks.order, max_def]
   norm_num
   have ht : 0 ≤ S⁻¹ := inv_nonneg.mpr hS.le
-  have h1 : 0 ≤ (Q1 : ℝ) * S⁻¹ := mul_nonneg (Nat.cast_nonneg _) ht
-  have h2 : 0 ≤ (Q2 : ℝ) * S⁻¹ := mul_nonneg (Nat.cast_nonneg _) ht
-  have h3 : 0 ≤ (Q1 : ℝ) := Nat.cast_nonneg _
+  have h1 : 0 ≤ ($q1 : ℝ) * S⁻¹ := mul_nonneg (Nat.cast_nonneg _) ht
+  have h2 : 0 ≤ ($q2 : ℝ) * S⁻¹ := mul_nonneg (Nat.cast_nonneg _) ht
+  have h3 : 0 ≤ ($q1 : ℝ) := Nat.cast_nonneg _
   simp only [div_eq_mul_inv] at *
   linarith))
 
@@ -258,7 +257,7 @@ theorem corner_ultra_30 (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 30 6 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 30 55 6 64 (2 ^ 37) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 200 + 81 / 2 ^ 86 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `ultraCompact400KBZk`, fuel `2^37`, first domain `2^31`, 19 rounds. -/
 theorem corner_ultra_31 (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -266,7 +265,7 @@ theorem corner_ultra_31 (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 31 19 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 31 55 19 64 (2 ^ 37) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 200 + 65 / 2 ^ 83 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBBalanced` (58 queries, 28-bit query proof of work), fuel `2^35`, first domain
 `2^30`, 6 rounds. -/
@@ -275,7 +274,7 @@ theorem corner_balanced_30 (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 30 6 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 30 58 6 64 (2 ^ 35) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 200 + 119 / 2 ^ 87 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBBalanced`, fuel `2^35`, first domain `2^31`, 19 rounds. -/
 theorem corner_balanced_31 (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -283,7 +282,7 @@ theorem corner_balanced_31 (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 31 19 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 31 58 19 64 (2 ^ 35) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 200 + 79 / 2 ^ 84 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBFast` (62 queries, 24-bit query proof of work), fuel `2^31`, first domain
 `2^30`, 6 rounds. -/
@@ -292,7 +291,7 @@ theorem corner_fast_30 (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 30 6 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 30 62 6 64 (2 ^ 31) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 200 + 111 / 2 ^ 87 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBFast`, fuel `2^31`, first domain `2^31`, 19 rounds. -/
 theorem corner_fast_31 (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -300,7 +299,7 @@ theorem corner_fast_31 (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 31 19 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 31 62 19 64 (2 ^ 31) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 200 + 67 / 2 ^ 84 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-! ### The shipped search, any fuel below the order (`FU = 2^64`) -/
 
@@ -310,7 +309,7 @@ theorem corner_ultra_30_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 30 6 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 30 55 6 64 (2 ^ 64) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 180 + 65 / 2 ^ 60 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `ultraCompact400KBZk`, any fuel, first domain `2^31`, 19 rounds. -/
 theorem corner_ultra_31_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -318,7 +317,7 @@ theorem corner_ultra_31_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 31 19 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 31 55 19 64 (2 ^ 64) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 178 + 72 / 2 ^ 57 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBBalanced`, any fuel, first domain `2^30`, 6 rounds. -/
 theorem corner_balanced_30_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -326,7 +325,7 @@ theorem corner_balanced_30_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 30 6 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 30 58 6 64 (2 ^ 64) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 180 + 65 / 2 ^ 60 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBBalanced`, any fuel, first domain `2^31`, 19 rounds. -/
 theorem corner_balanced_31_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -334,7 +333,7 @@ theorem corner_balanced_31_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 31 19 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 31 58 19 64 (2 ^ 64) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 178 + 72 / 2 ^ 57 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBFast`, any fuel, first domain `2^30`, 6 rounds. -/
 theorem corner_fast_30_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -342,7 +341,7 @@ theorem corner_fast_30_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 30 6 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 30 62 6 64 (2 ^ 64) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 180 + 65 / 2 ^ 60 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-- `compact400KBFast`, any fuel, first domain `2^31`, 19 rounds. -/
 theorem corner_fast_31_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
@@ -350,7 +349,7 @@ theorem corner_fast_31_anyFuel (Q1 Q2 : ℕ) (εL : ℝ) :
       saltQN 31 19 * ((Q1 : ℝ) + Q2) / 2 ^ (8 * DomainSep.saltLen) +
         saltKN 31 62 19 64 (2 ^ 64) / 2 ^ (8 * DomainSep.saltLen) + Q1 / 2 ^ 178 + 72 / 2 ^ 57 +
         εL := by
-  zk_corner
+  zk_corner Q1 Q2
 
 /-! ## The presets at the shipped fuel -/
 

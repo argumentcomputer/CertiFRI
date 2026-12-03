@@ -194,4 +194,225 @@ theorem Profile.verifyBytesWeakOf_of_verifyBytesOf {P : Profile}
 
 end CertiFri.Stark
 
--- HEADLINES
+
+namespace CertiFri.P3.KeyChecked
+
+open CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark
+open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkPinned ByteLinkSoundness CertiFri.P3.Wire
+  GoldilocksExt3 ByteLinkPinnedFixed ByteLinkUnpinnedFixed VerifyBytesPinnedKeyed TranscriptSim
+  TightBound VerifyBytesPinnedImported VerifyBytesUnpinnedBase
+
+/-- One-shard soundness with imported keys without the quotient-domain bound. -/
+theorem verifyBytesWeak_oneShard_soundness_imported_plain_field_base_checked {P : Profile}
+    {pre : Preset} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported pre vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesWeakOf G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesWeakOf G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := fun _ => 0) P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesWeakOf G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2) :=
+  verifyBytes_oneShard_soundness_imported_plain_field_base_checkedWith (qlog := fun _ => 0) hchk
+
+end CertiFri.P3.KeyChecked
+
+namespace CertiFri.P3.VerifyBytesUnpinnedBase
+
+open CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark
+open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkSoundness CertiFri.P3.Wire GoldilocksExt3
+  ByteLinkPinnedFixed ByteLinkUnpinnedFixed VerifyBytesPinnedKeyed VerifyBytesPinnedNoFixed
+  UnpinnedWalk VerifyBytesUnpinnedNoFixed VerifyBytesUnpinnedMultiKeyed TranscriptSim TightBound
+
+/-- Tight one-shard soundness with imported keys without the quotient-domain bound. -/
+theorem verifyBytesWeak_oneShard_soundness_v6_569_imported_plain_field_base_tight {P : Profile}
+    {vkBytes : ByteArray} {k : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hdec : decodeKey vkBytes = some k) (hw : k.wireOk = true) (hck : k.check = true)
+    (hks : k.toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hroot : k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
+    (hshards1 : P.bounds.shards = 1)
+    (hma : P.multiArity = false) (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries)
+    (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesWeakOf G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesWeakOf G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := fun _ => 0) P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch 2) W) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesWeakOf G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            tightBound 1 NT N SQ Q W :=
+  verifyBytes_oneShard_soundness_v6_569_imported_plain_field_base_tightWith (qlog := fun _ => 0)
+    hdec hw hck hks hT hroot hshards1 hma hbl hqn hqpow hcpow hadm hnum hplainC s₀
+
+/-- Tight one-shard soundness for the balanced EP1 preset with imported keys without the quotient-domain bound. -/
+theorem verifyBytesWeak_oneShard_soundness_ep1Balanced_imported_plain_field_base_tight {P : Profile}
+    {vkBytes : ByteArray} {k : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hdec : decodeKey vkBytes = some k) (hw : k.wireOk = true) (hck : k.check = true)
+    (hks : k.toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hroot : k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
+    (hshards1 : P.bounds.shards = 1)
+    (hfri : P.fri = FriParams.compact400KBBalanced)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesWeakOf G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesWeakOf G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := fun _ => 0) P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch 2) W) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesWeakOf G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            tightBound 1 NT N SQ Q W :=
+  verifyBytes_oneShard_soundness_ep1Balanced_imported_plain_field_base_tightWith (qlog := fun _ => 0)
+    hdec hw hck hks hT hroot hshards1 hfri hadm hnum hplainC s₀
+
+/-- Tight one-shard soundness for the ultra-compact EP1 preset with imported keys without the quotient-domain bound. -/
+theorem verifyBytesWeak_oneShard_soundness_ep1UltraZk_imported_plain_field_base_tight {P : Profile}
+    {vkBytes : ByteArray} {k : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hdec : decodeKey vkBytes = some k) (hw : k.wireOk = true) (hck : k.check = true)
+    (hks : k.toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hroot : k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
+    (hshards1 : P.bounds.shards = 1)
+    (hfri : P.fri = FriParams.ultraCompact400KBZk)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesWeakOf G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesWeakOf G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := fun _ => 0) P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch 2) W) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesWeakOf G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            tightBound 1 NT N SQ Q W :=
+  verifyBytes_oneShard_soundness_ep1UltraZk_imported_plain_field_base_tightWith (qlog := fun _ => 0)
+    hdec hw hck hks hT hroot hshards1 hfri hadm hnum hplainC s₀
+
+/-- Tight one-shard soundness for the fast EP1 preset with imported keys without the quotient-domain bound. -/
+theorem verifyBytesWeak_oneShard_soundness_ep1Fast_imported_plain_field_base_tight {P : Profile}
+    {vkBytes : ByteArray} {k : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hdec : decodeKey vkBytes = some k) (hw : k.wireOk = true) (hck : k.check = true)
+    (hks : k.toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hroot : k.preprocessedCommit = some #[FixedKeygen.fixedRoot sys T])
+    (hshards1 : P.bounds.shards = 1)
+    (hfri : P.fri = FriParams.compact400KBFast)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes messagesBytes proofBytes : ByteArray),
+      P.verifyBytesWeakOf G vkBytes claimsBytes messagesBytes proofBytes =
+        P.verifyBytesWeakOf G (encodeKey k) claimsBytes messagesBytes proofBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := fun _ => 0) P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Batch 2) W) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesWeakOf G (encodeKey (keyWith k out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            tightBound 1 NT N SQ Q W :=
+  verifyBytes_oneShard_soundness_ep1Fast_imported_plain_field_base_tightWith (qlog := fun _ => 0)
+    hdec hw hck hks hT hroot hshards1 hfri hadm hnum hplainC s₀
+
+end CertiFri.P3.VerifyBytesUnpinnedBase

@@ -189,7 +189,7 @@ theorem prob_not_powOk_phaseFri (pk : ProvingKey) (alg : HidingAlg) (σ : SaltRn
       RoundsGuarded (nF := nF) (H := H) (L := L) alg st.1.ch sch.1.1
         pk.pub.sys.fri.commitPowBits fuel sch.1.2 l₂ (friRounds pk alg st.1) GoodS
         εpow βp εβ ββ) :
-    prob (fun fo l' => ¬ FriPowOk fo.1.1) (withCount (phaseFri pk alg (saltsOf σ) fuel st)) l₁ ≤
+    prob (fun fo _ => ¬ FriPowOk fo.1.1) (withCount (phaseFri pk alg (saltsOf σ) fuel st)) l₁ ≤
       βsch + (friRounds pk alg st.1 * ((qc + βp) + ββ) + qq) := by
   have hX : 0 ≤ (friRounds pk alg st.1 : ℝ) * ((qc + βp) + ββ) :=
     mul_nonneg (Nat.cast_nonneg _) (by linarith)
@@ -210,7 +210,7 @@ theorem prob_not_powOk_phaseFri (pk : ProvingKey) (alg : HidingAlg) (σ : SaltRn
     (fun (fo : FriRun ×
         List (Exec.HonestProver.Run ChallengerState Goldilocks Ext Digest × NodeTable)) _ =>
       FriPowOk fo.1) (b := qq) hqq ?_).trans
-    (add_le_add (prob_not_runOk_friRunMO alg σ st.1.ch sch.1.1.1 _ fuel sch.1.1.2 l₂
+    (add_le_add (prob_not_runOk_friRunMO alg σ st.1.ch sch.1.1 _ fuel sch.1.2 l₂
       (friRounds pk alg st.1) hqc hβp hββ hIs hfc hR _ le_rfl) le_rfl)
   intro rr l₃ _ hIr
   refine (prob_not_bind_le_inv _ _ l₃
@@ -219,7 +219,10 @@ theorem prob_not_powOk_phaseFri (pk : ProvingKey) (alg : HidingAlg) (σ : SaltRn
         List (Exec.HonestProver.Run ChallengerState Goldilocks Ext Digest × NodeTable)) _ =>
       FriPowOk fo.1) (b := 0) le_rfl ?_).trans ?_
   · intro pq l₄ _ hIq
-    refine prob_not_bind_le _ _ l₄ _ le_rfl fun idx l₅ _ => le_of_eq ?_
+    refine prob_not_bind_le _ _ l₄
+      (fun (fo : FriRun ×
+          List (Exec.HonestProver.Run ChallengerState Goldilocks Ext Digest × NodeTable)) _ =>
+        FriPowOk fo.1) le_rfl fun _ l₅ _ => le_of_eq ?_
     exact prob_not_withCount_pure
       (fun (fo : FriRun ×
           List (Exec.HonestProver.Run ChallengerState Goldilocks Ext Digest × NodeTable)) _ =>
@@ -259,7 +262,7 @@ theorem prob_not_powOk_prove_le (pk : ProvingKey) (alg : HidingAlg) (salts : Hid
   have hf1 : friOut (logOracle l₃) pk.pub.sys.fri alg salts st.1.ch fuel
       (claimsOfRun pk.pub st.1 (alg.opened st.1.ch)) st.1.state = fo.1 := by
     rw [← (run_friOutMO (logOracle l₃) pk.pub.sys.fri alg salts st.1.ch fuel _ _).1, hfo']
-  simp only [HidingComplete.PowOk, honestFri, honestClaims]
+  simp only [HidingComplete.PowOk, HidingProver.honestFri, HidingProver.honestClaims]
   rw [hs1, hf1]
   exact hfl
 
@@ -414,10 +417,9 @@ theorem prob_not_powOk_prove_total (pk : ProvingKey) (alg : HidingAlg) (claims :
     unfold powLoss
     ring
 
-/-- **Averaged over the salts, the completeness experiment fails a proof of work** with
-probability at most `(nR + 1) (1 - 2 ^ -b) ^ fuel + powLoss (treeQ hfix) …`, on keys whose
-difficulties are at most `b ≤ 64`, `hfix` a bound on the height of the fixed tree. -/
-theorem avg_prob_not_powOk_completeExp (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
+section Experiment
+
+variable (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     (pkOf : Digest → ProvingKey) (algOf : Digest → HidingAlg) (claims : Claims) (fuel : ℕ)
     {hfix h LS NN hF LSF NNF nR TS b : ℕ} (hfuel : fuel < Goldilocks.order) (hb : b ≤ 64)
     (hbc : ∀ d, (pkOf d).pub.sys.fri.commitPowBits ≤ b)
@@ -431,13 +433,18 @@ theorem avg_prob_not_powOk_completeExp (ms : List (Matrix (Goldilocks ⊕ Domain
           (claimShape (friClaims (pkOf d) (algOf d) st))) ≤ TS)
     (hsh : ∀ d, ∀ st : StarkRun,
       2 ≤ tensorNumChallenges (maxWidth (claimShape (friClaims (pkOf d) (algOf d) st))) ∧
-        (claimValues (friClaims (pkOf d) (algOf d) st)).toList ≠ []) :
-    avg (fun σ : SaltRnd nF H L =>
-      prob (fun x l => ¬ HidingComplete.AtLog (fun G d =>
+        (claimValues (friClaims (pkOf d) (algOf d) st)).toList ≠ [])
+
+include hfuel hb hbc hbq hh hT hTF hshape hsh
+
+/-- For each salt table, the generated-key experiment fails a grinding check with probability
+at most the search failure term plus `powLoss`. For the honest engine `engOf`, this bounds
+the `PowFailBound` term of hiding single-proof completeness. -/
+theorem prob_not_powOk_completeExp (σ : SaltRnd nF H L) :
+    prob (fun x l => ¬ HidingComplete.AtLog (fun G d =>
           HidingComplete.PowOk G (pkOf d) (algOf d) (saltsOf σ) claims fuel) x l)
-        (HidingComplete.completeExp ms pkOf algOf (saltsOf σ) claims fuel) []) ≤
+        (HidingComplete.completeExp ms pkOf algOf (saltsOf σ) claims fuel) [] ≤
       (nR + 1) * (1 - 1 / 2 ^ b : ℝ) ^ fuel + powLoss (treeQ hfix) h hF nR TS fuel := by
-  refine avg_le_of_le fun σ => ?_
   refine prob_completeExp_le ms pkOf algOf (saltsOf σ) claims fuel
     (fun G d => ¬ HidingComplete.PowOk G (pkOf d) (algOf d) (saltsOf σ) claims fuel)
     fun dt l₀ hdt => ?_
@@ -455,6 +462,20 @@ theorem avg_prob_not_powOk_completeExp (ms : List (Matrix (Goldilocks ⊕ Domain
   have e5 : ((nR : ℝ) + 1) * (1 - 1 / 2 ^ b : ℝ) ^ fuel =
       nR * (1 - 1 / 2 ^ b : ℝ) ^ fuel + (1 - 1 / 2 ^ b : ℝ) ^ fuel := by ring
   linarith
+
+/-- **Averaged over the salts, the completeness experiment fails a proof of work** with
+probability at most `(nR + 1) (1 - 2 ^ -b) ^ fuel + powLoss (treeQ hfix) …`, on keys whose
+difficulties are at most `b ≤ 64`, `hfix` a bound on the height of the fixed tree. -/
+theorem avg_prob_not_powOk_completeExp :
+    avg (fun σ : SaltRnd nF H L =>
+      prob (fun x l => ¬ HidingComplete.AtLog (fun G d =>
+          HidingComplete.PowOk G (pkOf d) (algOf d) (saltsOf σ) claims fuel) x l)
+        (HidingComplete.completeExp ms pkOf algOf (saltsOf σ) claims fuel) []) ≤
+      (nR + 1) * (1 - 1 / 2 ^ b : ℝ) ^ fuel + powLoss (treeQ hfix) h hF nR TS fuel :=
+  avg_le_of_le fun σ =>
+    prob_not_powOk_completeExp ms pkOf algOf claims fuel hfuel hb hbc hbq hh hT hTF hshape hsh σ
+
+end Experiment
 
 end Bound
 

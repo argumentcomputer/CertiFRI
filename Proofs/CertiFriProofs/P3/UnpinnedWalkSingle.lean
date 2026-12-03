@@ -987,7 +987,7 @@ theorem singleGrammarFam_walkWith {qlog : Stark.Circuit Goldilocks → ℕ} {key
     verifyTensorMultiArityWith qlog iM fM
       (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
       UStateTensor.init (sys.withFixedCommit d) claims proof = true :=
-  (single_walkWith (qlog := qlog)) (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
+  single_walkWith (qlog := qlog) (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
     (couplingFacts_of_agrees .v6Single l
       (singleGrammarFam_agrees (boundsLE_boundsMax sys P.bounds) hNp hkey d) hc)
     iM fM claims proof hcov hstrict

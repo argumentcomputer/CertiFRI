@@ -104,7 +104,7 @@ theorem heights_of_verifyBytesOfWith {qlog : Stark.Circuit Goldilocks → ℕ} {
   rw [hbo]
   simp only [Profile.batchCheckOfWith, hma, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
     verifyBatchOfWith] at hchk
-  exact (heights_of_verifyBatchTensorWith (qlog := qlog)) (sys := sys.withFixedCommit d) hchk.2
+  exact heights_of_verifyBatchTensorWith (qlog := qlog) (sys := sys.withFixedCommit d) hchk.2
 
 /-- **An accepted batch for a generated key has the heights of the fixed traces**: every active
 circuit with a fixed trace of every header of the decoded preamble has trace height

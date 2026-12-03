@@ -523,7 +523,7 @@ theorem unpinnedGrammarFamM_walkWith {qlog : Stark.Circuit Goldilocks → ℕ} {
     verifyBatchTensorMultiArityWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
       (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
       UStateTensor.init (sys.withFixedCommit d) b = true :=
-  (unpinnedM_walkWith (qlog := qlog)) (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
+  unpinnedM_walkWith (qlog := qlog) (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
     (couplingFacts_of_agrees .v6Batch l
       (unpinnedGrammarFam_agrees key (boundsLE_boundsMax sys P.bounds) hNp hkey d) hc)
     b hpreOk H₁ H₂ hstrict

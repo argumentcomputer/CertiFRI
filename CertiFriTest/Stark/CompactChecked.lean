@@ -42,7 +42,7 @@ def presets : List (Preset × FriParams × CompactFixture × CompactFixture) :=
 -- A key checked for another preset, under a profile with that preset's parameters, fails the
 -- checker, as the verifier rejects the key's proof under that profile; so does a key under a
 -- hiding or a pinned profile.
-#guard presets.all fun (pre, fri, _, f) =>
+#guard presets.all fun (pre, _, _, f) =>
   presets.all fun (pre', fri', _, _) =>
     pre' == pre ||
       (!(profile fri' false).keyChecksOneShardImported pre' f.system fixedT false true

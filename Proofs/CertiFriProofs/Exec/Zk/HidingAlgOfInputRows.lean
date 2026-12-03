@@ -39,7 +39,8 @@ structure LevelsOk (pub : SinglePublic) (C₀ : HCircuit GoldilocksField Fp3Mode
     (L : DecodeZk.Layout n w S P R) : Prop where
   stage1 : ∀ c : Fin n, L.lvl (C₀.lay c) = pubLogMaxHeight pub - hgtOf pub 0 c
   stage2 : ∀ c : Fin n, L.lvl (C₀.lay c) = pubLogMaxHeight pub - hgtOf pub 1 c
-  mask : L.lvl C₀.lm = pubLogMaxHeight pub - hgtOf pub 1 n
+  mask : n < ((pubLogDegrees pub).getD 1 []).length →
+    L.lvl C₀.lm = pubLogMaxHeight pub - hgtOf pub 1 n
   quotient : ∀ c : Fin n, L.lvl (C₀.lay c) = pubLogMaxHeight pub - hgtOf pub 2 c
   rand : L.lvl 0 = pubLogMaxHeight pub - hgtOf pub 2 n
 
@@ -105,7 +106,8 @@ theorem stage1_rows (hmain : MainFixed cl wt) (j : ℕ) (t : Fin pub.sys.fri.num
   · simp [honestVals, viewVals, hj, ldeRow]
 
 include hL in
-theorem stage2_rows (j : ℕ) (t : Fin pub.sys.fri.numQueries) :
+theorem stage2_rows (j : ℕ) (hjl : j < ((pubLogDegrees pub).getD 1 []).length)
+    (t : Fin pub.sys.fri.numQueries) :
     (honestVals C₀ numAt cl (pubLogMaxHeight pub) (hgtOf pub) pre cls wt r fri fin).stage2
         c.stark.beta c.stark.gamma j
         (c.indices.getD t.val 0 >>> (pubLogMaxHeight pub - hgtOf pub 1 j)) =
@@ -124,7 +126,7 @@ theorem stage2_rows (j : ℕ) (t : Fin pub.sys.fri.numQueries) :
       exact (readRow_flat3 (pubLogMaxHeight pub) C₀.lm (hgtOf pub 1 n) _
         (fun p k => xMasks (C := C₀) r.1 p k)
         (exists_xs_point (WR := WR) (kOpen := kOpen) (mw := mw) (mo := mo) (nR := nR) pub C₀
-          numAt cls L c _ 1 n hL.mask t)).symm
+          numAt cls L c _ 1 n (hL.mask (hn ▸ hjl)) t)).symm
     · simp [honestVals, viewVals, hj, hn, ldeRow]
 
 include hL in
@@ -191,8 +193,8 @@ theorem inputRows_reproduce (hmain : MainFixed cl wt) :
   · exact inputRows_layBatch_congr pk.pub 0 _ _ _ _ _ _ hLs fun j _ t =>
       stage1_rows pk.pub C₀ numAt cl pre cls L hL V wt c r fri fri' fin fin' hmain j t
   · congr 1
-    · exact inputRows_layBatch_congr pk.pub 1 _ _ _ _ _ _ hLs fun j _ t =>
-        stage2_rows pk.pub C₀ numAt cl pre cls L hL V wt c r fri fri' fin fin' j t
+    · exact inputRows_layBatch_congr pk.pub 1 _ _ _ _ _ _ hLs fun j hjl t =>
+        stage2_rows pk.pub C₀ numAt cl pre cls L hL V wt c r fri fri' fin fin' j hjl t
     · congr 1
       exact inputRows_layBatch_congr pk.pub 2 _ _ _ _ _ _ hLs fun j _ t =>
         quotient_rows pk.pub C₀ numAt cl pre cls L hL V wt c r fri fri' fin fin' j t

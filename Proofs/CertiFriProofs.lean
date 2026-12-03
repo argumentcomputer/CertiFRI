@@ -238,6 +238,17 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfWidthsPer
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsPer
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsPerFri
 import CertiFriProofs.Exec.Zk.HidingHvzkHeightsPerMask
+import CertiFriProofs.Exec.Zk.HidingHeightsAveragedPer
+import CertiFriProofs.Exec.Zk.WholeProofHybridPer
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoPerRecordAgreePer
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenPer
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeysPer
+import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFreshPer
+import CertiFriProofs.Exec.Zk.WholeProofZkPer
+import CertiFriProofs.Exec.Zk.WholeProofZkHiddenAssemblyPer
+import CertiFriProofs.Exec.Zk.WholeProofZkFinalPer
+import CertiFriProofs.Exec.Zk.WholeProofZkFinalScaledPer
+import CertiFriProofs.Exec.Zk.WholeProofZkSubPer
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded

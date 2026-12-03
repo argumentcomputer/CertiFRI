@@ -4,6 +4,7 @@ import CertiFriTest.Stark.UnpinnedOneShardHypotheses
 import CertiFriTest.Stark.OneShardPresetHypotheses
 import CertiFriProofs.P3.CompleteFinalFast
 import CertiFriProofs.P3.CompleteFinalOneShard
+import CertiFriProofs.P3.CompleteCompact
 
 /-!
 # The runnable hypotheses of the final completeness theorems on real fixtures
@@ -291,5 +292,21 @@ def ultraProfileChecks : List (String × Bool) :=
   (·.preamble)).getD ⟨#[], #[]⟩)) == (decodeClaims unpinnedOneShardFast.claims).get!
 #guard (encodeMessages (witnessOf (((decodeBatch unpinnedOneShardFast.proof).map
   (·.preamble)).getD ⟨#[], #[]⟩)).messages).data == (messagesOf unpinnedOneShardFast).data
+
+/-! ## The compact theorems
+
+`verifyCompactBytes_complete_final_*_profile` (`P3/CompleteCompact.lean`) take, besides the
+hypotheses of the bincode theorems, a batch without messages and `allCompactOk`. The compact check
+holds on the witnesses of the fixtures at the exact presets; `ep1_ultra_one_shard` has no batch
+messages, and every runnable hypothesis of the compact theorem at `ultraCompact400KBZk` holds on
+it at the profile `ultraP` (one shard, the fixture's bounds). -/
+
+#guard allCompactOk ultraSys' ultraWitness
+#guard ultraWitness.messages.isEmpty
+#guard (ultraChecks.map (·.2)).all id
+#guard allCompactOk (((decodeKey unpinnedOneShardBalanced.system).bind Key.toSystem).getD noSys)
+  (witnessOf (((decodeBatch unpinnedOneShardBalanced.proof).map (·.preamble)).getD ⟨#[], #[]⟩))
+#guard allCompactOk (((decodeKey unpinnedOneShardFast.system).bind Key.toSystem).getD noSys)
+  (witnessOf (((decodeBatch unpinnedOneShardFast.proof).map (·.preamble)).getD ⟨#[], #[]⟩))
 
 end CertiFri.Audit128.CompleteFinalFixtures

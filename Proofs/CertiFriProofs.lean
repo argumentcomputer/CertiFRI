@@ -378,6 +378,7 @@ import CertiFriProofs.P3.CompactRoundTrip
 import CertiFriProofs.P3.HonestCompact
 import CertiFriProofs.P3.CompleteCompact
 import CertiFriProofs.Audit128.CompleteFinal
+import CertiFriProofs.Audit128.Complete2
 import CertiFriProofs.Audit128.CompletenessSignatures
 import CertiFriProofs.P3.VerifyBytesCompletePow
 import CertiFriProofs.Exec.Stark.BaseField

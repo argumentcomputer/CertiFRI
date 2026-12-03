@@ -226,9 +226,9 @@ def SaltHit (σ : SaltRnd nF H L) (x : DomainSep.KeyedInput) : Prop :=
 theorem salt_eq_of_suffix {s₁ s₂ : Wire.Salt} {p : List UInt8}
     (h₁ : s₁.toBytes.data.toList <:+ p) (h₂ : s₂.toBytes.data.toList <:+ p) : s₁ = s₂ := by
   have hl : s₁.toBytes.data.toList.length = s₂.toBytes.data.toList.length := by
-    rw [DomainSep.salt16_toBytes_length, DomainSep.salt16_toBytes_length]
+    rw [DomainSep.salt_toBytes_length, DomainSep.salt_toBytes_length]
   have hs := (List.suffix_of_suffix_length_le h₁ h₂ hl.le).eq_of_length hl
-  refine DomainSep.salt16_toBytes_injective ?_
+  refine DomainSep.salt_toBytes_injective ?_
   cases h1 : s₁.toBytes
   cases h2 : s₂.toBytes
   rw [h1, h2] at hs

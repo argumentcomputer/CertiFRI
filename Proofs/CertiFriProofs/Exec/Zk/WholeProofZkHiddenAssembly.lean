@@ -52,9 +52,9 @@ theorem saltLeafKey_inj (e : ByteArray) (s : Wire.Salt) (e' : ByteArray) (s' : W
   have hp := congrArg (fun x : DomainSep.KeyedInput => x.payload.data.toList) h
   simp only [saltLeafKey, DomainSep.leafInput, ByteArray.data_append, Array.toList_append] at hp
   obtain ⟨h1, h2⟩ := List.append_inj' hp
-    (by rw [DomainSep.salt16_toBytes_length, DomainSep.salt16_toBytes_length])
+    (by rw [DomainSep.salt_toBytes_length, DomainSep.salt_toBytes_length])
   exact ⟨Encoding.bytes_eq_of_toList h1,
-    DomainSep.salt16_toBytes_injective (Encoding.bytes_eq_of_toList h2)⟩
+    DomainSep.salt_toBytes_injective (Encoding.bytes_eq_of_toList h2)⟩
 
 theorem saltLeaf_saltLeafKey (e : ByteArray) (k : SaltCoord nF H L) (a : Wire.Salt) :
     SaltLeaf (saltLeafKey e a) k a := by

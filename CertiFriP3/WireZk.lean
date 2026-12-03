@@ -52,12 +52,11 @@ multi-stark's `BatchProof` under `GoldilocksBlake3V6ZkConfig`: the format of
 the folding rounds, a `HidingMultiProof`:
 
 ```text
-Vec<Vec<[u8; 16]>>   salts, by height group, tallest first
+Vec<Vec<[u8; S]>>    salts, by height group, tallest first (S = saltLen)
 Vec<[u8; 32]>        the sibling digests of the pruned Merkle proof
 ```
 
-A salt is 16 bytes with no length, read as four little-endian 32-bit words
-(`DomainSep.Salt16`). The opened values of a hiding proof include the
+A salt is `DomainSep.saltLen` bytes with no length (`DomainSep.Salt`). The opened values of a hiding proof include the
 randomizer (the last quotient matrix) and, with more than one active circuit,
 the boundary mask (the last lookup matrix); their shape is the verifier's
 concern (`shapeOkZk`), not the decoder's.
@@ -70,22 +69,20 @@ open CertiFri CertiFri.Stark Decoder
 /-! ## Salts and hiding multi-proofs -/
 
 /-- A Merkle leaf salt of `v6-zk`. -/
-abbrev Salt : Type := DomainSep.Salt16
+abbrev Salt : Type := DomainSep.Salt
 
 /-- The hiding multi-proof of the pruned BLAKE3 Merkle trees of `v6-zk`. -/
 abbrev HidingPaths : Type := HidingMultiProof Salt (PrunedPaths Digest)
 
-/-- A 16-byte salt, as four 32-bit words, least significant byte first. -/
-def salt16 : Decoder Salt := do
-  let w0 ← u32
-  let w1 ← u32
-  let w2 ← u32
-  let w3 ← u32
-  pure ⟨UInt32.ofNat w0, UInt32.ofNat w1, UInt32.ofNat w2, UInt32.ofNat w3⟩
+/-- A salt: its `DomainSep.saltLen` bytes, in order. -/
+def salt : Decoder Salt := fun bs =>
+  if h : DomainSep.saltLen ≤ bs.length then
+    some (⟨⟨(bs.take DomainSep.saltLen).toArray, by simp [h]⟩⟩, bs.drop DomainSep.saltLen)
+  else none
 
-/-- A 16-byte salt (`Salt16.toBytes`). -/
-def encSalt16 (s : Salt) : List UInt8 :=
-  encU32 s.w0.toNat ++ encU32 s.w1.toNat ++ encU32 s.w2.toNat ++ encU32 s.w3.toNat
+/-- A salt (`Salt.toBytes`). -/
+def encSalt (s : Salt) : List UInt8 :=
+  s.bytes.toList
 
 /-- A pruned Merkle multi-proof, `PrunedMerklePaths`. -/
 def encPrunedPaths (p : PrunedPaths Digest) : List UInt8 := encVec encDigest p.siblingHashes
@@ -93,13 +90,13 @@ def encPrunedPaths (p : PrunedPaths Digest) : List UInt8 := encVec encDigest p.s
 /-- A hiding multi-proof (`HidingMultiProof`): the salts by height group, then
 the pruned Merkle proof. -/
 def hidingPaths : Decoder HidingPaths := do
-  let salts ← vec (vec salt16)
+  let salts ← vec (vec salt)
   let pruned ← prunedPaths
   pure { salts, pruned }
 
 /-- A hiding multi-proof. -/
 def encHidingPaths (h : HidingPaths) : List UInt8 :=
-  encVec (encVec encSalt16) h.salts ++ encPrunedPaths h.pruned
+  encVec (encVec encSalt) h.salts ++ encPrunedPaths h.pruned
 
 /-! ## Batch proofs over any multi-proof
 

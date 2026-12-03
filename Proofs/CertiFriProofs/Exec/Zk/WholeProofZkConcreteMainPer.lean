@@ -184,7 +184,7 @@ theorem nizk_hidingSingle_concrete (pk : ProvingKey) {w S : Fin (nOf pk) → ℕ
     (oR : Fin (2 ^ kOpen))
     (hgood : HGoodStream (S := S) (WR := WR) (mw := mw) (mo := mo) (nR := nR) pk D pre L W Dfin
       Pq fuel nF B oR)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {hfix Q1 Q2 : ℕ}
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {hfix Q1 Q2 : ℕ}
     (hh : Merkle.maxLogHeight (dimsOf ms).toList ≤ hfix) {St : Type}
     (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG (nOf pk) w P × St))
     (A2 : St → ByteArray → OracleComp ByteAns Bool) (hA1 : ∀ d, (A1 d).QueryBound Q1)

@@ -56,8 +56,8 @@ theorem leafKeyG_injective (sep : DomainSep) {T : Type} {enc : Array (T ⊕ Wire
     congrArg (fun k : DomainSep.KeyedInput => k.payload.data.toList) heq
   simp only [ByteArray.data_append, Array.toList_append] at hp
   have hsuf := (List.append_inj' hp (by
-    rw [DomainSep.salt16_toBytes_length, DomainSep.salt16_toBytes_length])).2
-  exact DomainSep.salt16_toBytes_injective (ByteArray.ext (Array.toList_inj.mp hsuf))
+    rw [DomainSep.salt_toBytes_length, DomainSep.salt_toBytes_length])).2
+  exact DomainSep.salt_toBytes_injective (ByteArray.ext (Array.toList_inj.mp hsuf))
 
 /-- **Counted freshness of a salted commitment over the uniform salt table**, for rows of any type
 whose encoding appends the salt bytes last. -/

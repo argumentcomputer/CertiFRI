@@ -38,7 +38,7 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
 
 section Comp
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (B : Bounds)
 
 omit [DecidableEq F] [DecidableEq EF] in
@@ -60,7 +60,7 @@ end Comp
 
 section Sound
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds)
 
 /-- **`soundness_verifyTensorMultiArityPrunedSpongeJZk_closed`, charging the squeeze queries.**
@@ -94,7 +94,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq [Fintype K] [F
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           SingleCoveredZk B (attempt out.1) ∧
-          SingleViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          SingleViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B
@@ -102,7 +102,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq [Fintype K] [F
   have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
     hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJMZkU_le_sq s₀ M sys prm hcap θ B (singleVariant sys B)
+    (prob_not_goodLogTensorMultiSpongeJMZkU_le_sq s₀ M sys prm hcap sw θ B (singleVariant sys B)
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hεpcs hθ0 hθ1 hgap hL hfslots
       hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B hadv attempt)
@@ -115,7 +115,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJZk_closed_sq [Fintype K] [F
   obtain ⟨⟨α, ζ, hno⟩, -, -⟩ := verifyTensorMultiArityPrunedSpongeJZk_good s₀ M sys prm ι
     hcap B hN hcast (goodOfDoomedZk_sdoomedTensorMultiJMZk hfixed hθρ)
     failCongrZk_cFailJMZk hheightOk (fun _ _ h => h)
-    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B _) hgood hf
+    (sdoomedTensorMultiJMZkU_nil M sys prm hcap θ B sw _) hgood hf
     (unpruneZk s₀ M sys prm ι hcap f) (attempt a) hcomp hacc hcov
   exact hno hfail
 
@@ -154,7 +154,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq [Fintype K] [
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           verifyTensorMultiArityPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           SingleCoveredZk B (attempt out.1) ∧
-          SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+          SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f (attempt out.1))
       (experimentTensorMultiStarkPrunedSpongeZk s₀ M sys prm ι hcap B adv attempt) [] ≤
       (Qs + shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) * εmax +
         3 * ((Q + shardQueriesPrunedSponge sys B
@@ -162,7 +162,7 @@ theorem soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_closed_sq [Fintype K] [
   have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
     hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogTensorMultiSpongeJ1ZkU_le_sq s₀ M sys prm hcap θ B (singleVariant sys B)
+    (prob_not_goodLogTensorMultiSpongeJ1ZkU_le_sq s₀ M sys prm hcap sw θ B (singleVariant sys B)
       (JEventsZk.hidingZk M sys prm θ) (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
       hheightOk htwo (JEventsZk.goodOn_hidingZk hfixed hθ0 hθ1 hgap hL hθρ) hεpcs hθ0 hθ1
       hgap hL hfslots hslots hcommit hquery hwidth hpcs hε h0

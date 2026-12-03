@@ -103,19 +103,19 @@ theorem NoTranscript.of_onlyKeys {α : Type} {c : OracleComp ByteAns α} {l l' :
   · exact ht e he
 
 /-- **Key generation keeping the nodes adds no single-proof transcript query.** -/
-theorem keygenTableOf_nonT (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+theorem keygenTableOf_nonT (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {l l₀ : Log ByteAns} {dt : Digest × NodeTable} (hl : NoTranscript l)
     (ho : Outcome (keygenTableOf ms) l dt l₀) : NoTranscript l₀ :=
   hl.of_onlyKeys (onlyKeys_nodeFromTO_of .v6ZkBatch .v6ZkSingle saltedEntriesBytes ms
     batch_leafKey_ne batch_compressKey_ne _ 0 0) ho
 
-theorem keygenTableOf_nonT_nil (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+theorem keygenTableOf_nonT_nil (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {l₀ : Log ByteAns} {dt : Digest × NodeTable} (ho : Outcome (keygenTableOf ms) [] dt l₀) :
     NoTranscript l₀ :=
   keygenTableOf_nonT ms noTranscript_nil ho
 
 /-- **Key generation adds no single-proof transcript query.** -/
-theorem merkleRootComp_nonT (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+theorem merkleRootComp_nonT (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {l l₀ : Log ByteAns} {d : Digest} (hl : NoTranscript l)
     (ho : Outcome (merkleRootComp (byteIfaceS .v6ZkBatch) ms) l d l₀) : NoTranscript l₀ :=
   hl.of_onlyKeys (onlyKeys_nodeFromComp (byteIfaceS .v6ZkBatch)

@@ -50,7 +50,7 @@ def EngineComponents (Pf : Profile) (den : Ext → Ext → Prop) (G : DomainSep.
 section Final
 
 variable {n w S P R WR kOpen mw mo nR : ℕ}
-  (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) (pkOf : Digest → ProvingKey)
+  (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) (pkOf : Digest → ProvingKey)
   (C₀ : HCircuit GoldilocksField Fp3Model 3 n w S P R)
   (numAt : Fp3Model → Fp3Model → Fp3Model → Fp3Model → NumFam n w P)
   (cl : Fin n → ColLayout w) (pre : Digest → StarkChal → Array (Array (Array Ext)))

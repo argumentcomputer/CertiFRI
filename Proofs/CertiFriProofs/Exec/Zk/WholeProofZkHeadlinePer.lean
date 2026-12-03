@@ -59,7 +59,7 @@ theorem nizk_hidingSingle_concreteB (pk : ProvingKey)
     (hcO : L.oR < maxOpeningsPerHeight pk.pub.sys.fri.logBlowup
       (shapeOf (S := fun c => Sn c.val) (P := P) (WR := WR) pk (keyClPer pk) (keyPre pk fv)))
     (hfixedH : Merkle.maxLogHeight (dimsOf pk.fixed).toList ≤ pubLogMaxHeight pk.pub)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {hfix Q1 Q2 : ℕ}
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {hfix Q1 Q2 : ℕ}
     (hh : Merkle.maxLogHeight (dimsOf ms).toList ≤ hfix) {St : Type}
     (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG (nOf pk) (keyWPer pk) P × St))
     (A2 : St → ByteArray → OracleComp ByteAns Bool) (hA1 : ∀ d, (A1 d).QueryBound Q1)

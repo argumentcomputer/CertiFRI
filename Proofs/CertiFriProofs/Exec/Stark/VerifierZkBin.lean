@@ -469,7 +469,7 @@ open CertiFri CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Oracle
 theorem verifyTensorPrunedSpongeAcceptsZk_eq_multiArity {F EF D K S : Type} [FieldOps F]
     [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K] [Inhabited D]
     [DecidableEq D] [DecidableEq F] [DecidableEq EF] {fslots slots width : ℕ}
-    (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+    (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
     (hbin : sys.fri.maxLogArity = 1) (hone : (fieldOfNat 1 : F) = 1)
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : SAttemptPrunedZk F EF D S) :
     verifyTensorPrunedSpongeAcceptsZk s₀ M sys prm ι f a =
@@ -483,7 +483,7 @@ theorem verifyTensorPrunedSpongeAcceptsZk_eq_multiArity {F EF D K S : Type} [Fie
 theorem batchTensorPrunedSpongeAcceptsZk_eq_multiArity {F EF D K S : Type} [FieldOps F]
     [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K] [Inhabited D]
     [DecidableEq D] [DecidableEq F] [DecidableEq EF] {fslots slots width : ℕ}
-    (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+    (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
     (hbin : sys.fri.maxLogArity = 1) (hone : (fieldOfNat 1 : F) = 1)
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPrunedZk F EF D S) :
     batchTensorPrunedSpongeAcceptsZk s₀ M sys prm ι f a =

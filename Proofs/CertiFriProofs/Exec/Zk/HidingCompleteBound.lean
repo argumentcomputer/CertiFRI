@@ -59,7 +59,7 @@ end Bytes
 
 section Exp
 
-variable (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) (pkOf : Digest → ProvingKey)
+variable (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) (pkOf : Digest → ProvingKey)
   (algOf : Digest → HidingAlg) (salts : HidingSalts) (claims : Claims) (fuel : ℕ)
 
 /-- The root of the salted fixed tree over `ms` against `G`. -/

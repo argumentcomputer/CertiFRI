@@ -99,7 +99,7 @@ theorem zkKeyWith_toSystem {k₀ : ZkKey} {sys : System Goldilocks Digest}
 /-- The byte-level queries of a salted tree over Goldilocks rows: a row with its salt is a leaf
 input of its bytes (`saltedEntriesBytes`), two digests a node input. -/
 def byteIfaceZ (sep : DomainSep) :
-    HashIface DomainSep.KeyedInput ByteAns (Goldilocks ⊕ DomainSep.Salt16) Digest where
+    HashIface DomainSep.KeyedInput ByteAns (Goldilocks ⊕ DomainSep.Salt) Digest where
   rowsQ xs := sep.leafInput (saltedEntriesBytes xs)
   nodeQ a b := sep.nodeInput a b
   ofRows _ y := y
@@ -114,11 +114,11 @@ theorem funHasher_byteIfaceZ (sep : DomainSep) (G : DomainSep.KeyedInput → Dig
 low-degree extensions at twice the height of the traces, then the salt matrices with the public
 salts of `v6-zk`. -/
 noncomputable def fixedTreeZkB (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks) :
-    List (Merkle.Matrix (Goldilocks ⊕ DomainSep.Salt16)) :=
+    List (Merkle.Matrix (Goldilocks ⊕ DomainSep.Salt)) :=
   fixedTreeZkS starkModel sys T KeygenZk.preprocessedSalt
 
 /-- The public salts of the fixed-trace commitments, in the ideal oracle field. -/
-def fixedSaltsZk (h j : ℕ) : Fp3Model :=
+def fixedSaltsZk (h j : ℕ) : Vector Fp3Model DomainSep.saltLen :=
   saltEmbed (KeygenZk.preprocessedSalt h j)
 
 /-- **The residual of the executable key generation**: the executable root of the salted tree of
@@ -165,7 +165,7 @@ theorem hashRows_salted_mergedOracleZ [NeZero fslots] [NeZero slots] {sep : Doma
     (hr : ReachZ DigestWords.digestWords sep G s₀ l st l')
     (hco : CoordsOf (idealCoords fslots slots 64) L l')
     (hf : ∀ x y, L.dlookup x = some y → f x = y) (s₁ : Digest) (xs : List Goldilocks)
-    (s : DomainSep.Salt16) :
+    (s : DomainSep.Salt) :
     (zkBaseHasherOf sep (mergedOracleZ sep l f)).hashRows (xs.map Sum.inl ++ [Sum.inr s]).toArray =
       (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
         (hasherOf (spongeToFS s₁ f))).hashRows (xs.map Sum.inl ++ [Sum.inr s]).toArray := by
@@ -200,15 +200,11 @@ theorem root_mergedOracleZ_fixedTreeZkB [NeZero fslots] [NeZero slots] {sep : Do
           (fun h j hany => by
             rw [fixedTreeZkB, groupAt_fixedTreeZkS j hany]
             exact hashRows_salted_mergedOracleZ hr hco hf s₁ _ _)
-    _ = Merkle.root (funHasher spongeIface f) ((fixedTreeZkB sys T).map
-          (matrixMap (Sum.elim GoldilocksExt3.starkModel.toFieldModel.base.toModel saltEmbed))) :=
-        root_mapHasher (Sum.elim GoldilocksExt3.starkModel.toFieldModel.base.toModel saltEmbed)
-          (funHasher spongeIface f)
+    _ = Merkle.root (funHasher spongeIface f) (fixedTreeZk starkModel sys T fixedSaltsZk) :=
+        root_flatMapHasher _ (funHasher spongeIface f)
           (inputHasherZk GoldilocksExt3.starkModel.toFieldModel saltEmbed
-            (hasherOf (spongeToFS s₁ f))) (fun _ => rfl) (fun _ _ => rfl) (fixedTreeZkB sys T)
-    _ = Merkle.root (funHasher spongeIface f) (fixedTreeZk starkModel sys T fixedSaltsZk) := by
-        rw [fixedTreeZkB, map_fixedTreeZkS]
-        rfl
+            (hasherOf (spongeToFS s₁ f))) (fun _ => rfl) (fun _ _ => rfl)
+          (flatRel_fixedTreeZkS starkModel sys T saltEmbed KeygenZk.preprocessedSalt)
 
 end Merged
 
@@ -237,7 +233,7 @@ def FixedAcceptsBatchZk (l : Log ByteAns) (a : Digest × ZkBatch) : Prop :=
 
 /-- The computation of the root of the salted tree makes at most `fixedRootQueriesZk` queries. -/
 theorem queryBound_fixedRootZkB {X : Type} {Y : X → Type} {D' : Type}
-    (I : HashIface X Y (Goldilocks ⊕ DomainSep.Salt16) D') :
+    (I : HashIface X Y (Goldilocks ⊕ DomainSep.Salt) D') :
     (merkleRootComp I (fixedTreeZkB sys T)).QueryBound (fixedRootQueriesZk starkModel sys T) :=
   queryBound_merkleRootComp_fixedZk starkModel sys T I (fixedTreeZkB sys T)
     (maxLogHeight_fixedTreeZkS starkModel sys T _)

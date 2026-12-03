@@ -2660,21 +2660,70 @@ impl ProofConfig for GoldilocksBlake3Config {
         evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
         retained_tree: crate::config::RetainedStage1Tree,
     ) -> crate::config::MainCommitResult<Self> {
+        self.commit_main_with_retained(evaluations, Some(retained_tree), None)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn take_stage_1_device_traces(
+        &self,
+        data: &mut crate::config::PcsData<Self>,
+        keep_all: bool,
+        keep_host: bool,
+    ) -> Option<crate::config::RetainedStage1Traces> {
+        if self.spill_dir().is_some() {
+            return None;
+        }
+        self.pcs
+            .mmcs
+            .take_stage_1_device_traces(data, self.log_blowup, keep_all, keep_host)
+            .map(|(batch, bytes, count)| {
+                crate::config::RetainedStage1Traces::new(batch, bytes, count)
+            })
+    }
+
+    #[cfg(feature = "cuda")]
+    fn take_stage_1_host_traces(
+        &self,
+        data: &mut crate::config::PcsData<Self>,
+    ) -> Vec<Option<RowMajorMatrix<Val>>> {
+        if self.spill_dir().is_some() {
+            return Vec::new();
+        }
+        self.pcs.mmcs.take_stage_1_host_traces(data)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_main_with_retained(
+        &self,
+        evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
+        retained_tree: Option<crate::config::RetainedStage1Tree>,
+        retained_traces: Option<crate::config::RetainedStage1Traces>,
+    ) -> crate::config::MainCommitResult<Self> {
         if self.spill_dir().is_some() {
             return Err(evaluations);
         }
-        let Ok(tree) = retained_tree.downcast::<crate::cuda::TruncatedMerkleTree>() else {
-            return Err(evaluations);
+        let tree = match retained_tree {
+            Some(tree) => match tree.downcast::<crate::cuda::TruncatedMerkleTree>() {
+                Ok(tree) => Some(tree),
+                Err(_) => return Err(evaluations),
+            },
+            None => None,
         };
+        let traces = retained_traces
+            .and_then(|traces| traces.downcast::<crate::cuda::RetainedDevice1xBatch>().ok());
+        if tree.is_none() && traces.is_none() {
+            return Err(evaluations);
+        }
         let (evals, retain_flags): (Vec<_>, Vec<bool>) = evaluations
             .into_iter()
             .map(|(domain, trace, retain_1x)| ((domain, trace), retain_1x))
             .unzip();
-        match crate::cuda::witness::commit_with_retained_tree::<ExtVal, Challenger>(
+        match crate::cuda::witness::commit_with_retained::<ExtVal, Challenger>(
             &self.pcs,
             evals,
             &retain_flags,
             tree,
+            traces,
         ) {
             Ok(committed) => Ok(committed),
             Err(evals) => Err(evals
@@ -2683,6 +2732,11 @@ impl ProofConfig for GoldilocksBlake3Config {
                 .map(|((domain, trace), retain_1x)| (domain, trace, retain_1x))
                 .collect()),
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn device_memory_free_bytes(&self) -> Option<usize> {
+        Some(crate::cuda::device_memory_info(self.pcs.dft.device_id()).0)
     }
 
     #[cfg(not(feature = "cuda"))]
@@ -4087,12 +4141,61 @@ where
         evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
         retained_tree: crate::config::RetainedStage1Tree,
     ) -> crate::config::MainCommitResult<Self> {
+        self.commit_main_with_retained(evaluations, Some(retained_tree), None)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn take_stage_1_device_traces(
+        &self,
+        data: &mut crate::config::PcsData<Self>,
+        keep_all: bool,
+        keep_host: bool,
+    ) -> Option<crate::config::RetainedStage1Traces> {
+        if self.spill_dir().is_some() {
+            return None;
+        }
+        self.pcs
+            .inner()
+            .mmcs
+            .take_stage_1_device_traces(data, self.log_blowup, keep_all, keep_host)
+            .map(|(batch, bytes, count)| {
+                crate::config::RetainedStage1Traces::new(batch, bytes, count)
+            })
+    }
+
+    #[cfg(feature = "cuda")]
+    fn take_stage_1_host_traces(
+        &self,
+        data: &mut crate::config::PcsData<Self>,
+    ) -> Vec<Option<RowMajorMatrix<Val>>> {
+        if self.spill_dir().is_some() {
+            return Vec::new();
+        }
+        self.pcs.inner().mmcs.take_stage_1_host_traces(data)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_main_with_retained(
+        &self,
+        evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
+        retained_tree: Option<crate::config::RetainedStage1Tree>,
+        retained_traces: Option<crate::config::RetainedStage1Traces>,
+    ) -> crate::config::MainCommitResult<Self> {
         if self.spill_dir().is_some() {
             return Err(evaluations);
         }
-        let Ok(tree) = retained_tree.downcast::<crate::cuda::TruncatedMerkleTree>() else {
-            return Err(evaluations);
+        let tree = match retained_tree {
+            Some(tree) => match tree.downcast::<crate::cuda::TruncatedMerkleTree>() {
+                Ok(tree) => Some(tree),
+                Err(_) => return Err(evaluations),
+            },
+            None => None,
         };
+        let traces = retained_traces
+            .and_then(|traces| traces.downcast::<crate::cuda::RetainedDevice1xBatch>().ok());
+        if tree.is_none() && traces.is_none() {
+            return Err(evaluations);
+        }
         let mut orig_domains = Vec::with_capacity(evaluations.len());
         let mut inner_evals = Vec::with_capacity(evaluations.len());
         let mut retain_flags = Vec::with_capacity(evaluations.len());
@@ -4101,11 +4204,12 @@ where
             inner_evals.push((domain.into_inner(), trace));
             retain_flags.push(retain_1x);
         }
-        match crate::cuda::witness::commit_with_retained_tree::<EF, DomainChallenger<EF>>(
+        match crate::cuda::witness::commit_with_retained::<EF, DomainChallenger<EF>>(
             self.pcs.inner(),
             inner_evals,
             &retain_flags,
             tree,
+            traces,
         ) {
             Ok(committed) => Ok(committed),
             Err(inner_evals) => Err(orig_domains
@@ -4115,6 +4219,11 @@ where
                 .map(|((domain, (_, trace)), retain_1x)| (domain, trace, retain_1x))
                 .collect()),
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn device_memory_free_bytes(&self) -> Option<usize> {
+        Some(crate::cuda::device_memory_info(self.pcs.inner().dft.device_id()).0)
     }
 
     #[cfg(feature = "cuda")]

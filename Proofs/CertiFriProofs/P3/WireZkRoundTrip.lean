@@ -93,13 +93,18 @@ theorem preprocessedRound_inverts : Inverts preprocessedRound encPreprocessedRou
 
 /-! ## Salts and hiding multi-proofs -/
 
-theorem salt16_inverts : Inverts salt16 encSalt16 AnyOk := by
+theorem salt_inverts : Inverts salt encSalt AnyOk := by
   intro s _ rest
-  simp only [salt16, encSalt16, List.append_assoc,
-    bind_enc u32_inverts (UInt32.toNat_lt s.w0), bind_enc u32_inverts (UInt32.toNat_lt s.w1),
-    bind_enc u32_inverts (UInt32.toNat_lt s.w2), bind_enc u32_inverts (UInt32.toNat_lt s.w3),
-    UInt32.ofNat_toNat]
-  rfl
+  have hlen : s.bytes.toList.length = DomainSep.saltLen := Vector.length_toList
+  unfold salt encSalt
+  split
+  case isFalse h => exact absurd (by simp [hlen]) h
+  simp only [List.take_left' hlen, List.drop_left' hlen, Option.some.injEq, Prod.mk.injEq,
+    and_true]
+  rcases s with ⟨v⟩
+  simp only [DomainSep.Salt.mk.injEq]
+  ext i hi
+  simp
 
 /-- A pruned Merkle proof fits the wire format: its number of digests fits a
 `u64`. -/
@@ -118,7 +123,7 @@ def HidingPathsWireOk (h : HidingPaths) : Prop :=
 theorem hidingPaths_inverts : Inverts hidingPaths encHidingPaths HidingPathsWireOk := by
   intro h hw rest
   simp only [hidingPaths, encHidingPaths, List.append_assoc,
-    bind_enc (vec_inverts' (vec_inverts' salt16_inverts)) hw.1,
+    bind_enc (vec_inverts' (vec_inverts' salt_inverts)) hw.1,
     bind_enc prunedPaths_inverts hw.2]
   rfl
 

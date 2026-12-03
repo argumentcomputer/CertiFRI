@@ -33,7 +33,7 @@ masks `μ_p` added to the published intermediate lookup sums; the lookup
 constraint of a circuit then injects the difference of its sums on the first
 row instead of the last, corrected by the mask (`use_zk_acc_mask`).
 
-Every Merkle leaf is hashed with a 128-bit salt (`hidingMmcs`); the salts are
+Every Merkle leaf is hashed with a salt (`hidingMmcs`); the salts are
 part of the opening proof and are not absorbed.
 
 ## Differences from multi-stark

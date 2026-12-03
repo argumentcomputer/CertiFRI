@@ -11,9 +11,9 @@ compiled verifier of its opening protocol (`verifyWithTensorZk`) run on the hash
 oracle.
 
 The good logs of the sponge oracle read every commitment of a chain message through
-`spongeCommittedRow l`. A salted commitment is read through `unsaltCom (spongeCommittedRow l)`, so
+`spongeCommittedRow l`. A salted commitment is read through `unsaltCom sw (spongeCommittedRow l)`, so
 the hiding state functions are applied to the chain with unsalted readings (`unsaltMsgs`):
-`sdoomedTensorMultiJLZkU` is `sdoomedTensorMultiJLZk` on `unsaltMsgs msgs`, and has the same
+`sdoomedTensorMultiJLZkU` is `sdoomedTensorMultiJLZk` on `unsaltMsgs sw msgs`, and has the same
 round errors (`prob_not_goodLogTensorMultiSpongeJZkU_le`).
 
 ## Main definitions
@@ -49,33 +49,35 @@ variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionO
 
 section Unsalt
 
+variable (sw : ℕ)
+
 /-- A chain with the commitments of every message read through `unsaltCom`. -/
 def unsaltMsgs (msgs : List (IMsg F EF D K)) : List (IMsg F EF D K) :=
-  msgs.map fun m => (m.1, unsaltCom m.2)
+  msgs.map fun m => (m.1, unsaltCom sw m.2)
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
 @[simp] theorem length_unsaltMsgs (msgs : List (IMsg F EF D K)) :
-    (unsaltMsgs msgs).length = msgs.length :=
+    (unsaltMsgs sw msgs).length = msgs.length :=
   List.length_map _
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
 theorem unsaltMsgs_append (msgs : List (IMsg F EF D K)) (m : IMsg F EF D K) :
-    unsaltMsgs (msgs ++ [m]) = unsaltMsgs msgs ++ [(m.1, unsaltCom m.2)] := by
+    unsaltMsgs sw (msgs ++ [m]) = unsaltMsgs sw msgs ++ [(m.1, unsaltCom sw m.2)] := by
   simp [unsaltMsgs]
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
 theorem rawAt_unsaltMsgs (msgs : List (IMsg F EF D K)) (j : ℕ) :
-    rawAt (unsaltMsgs msgs) j = rawAt msgs j := by
+    rawAt (unsaltMsgs sw msgs) j = rawAt msgs j := by
   simp only [rawAt, unsaltMsgs, List.getElem?_map]
   cases msgs[j]? <;> rfl
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
   [Inhabited D] [DecidableEq D] in
 theorem comAt_unsaltMsgs (msgs : List (IMsg F EF D K)) (j : ℕ) :
-    comAt (unsaltMsgs msgs) j = unsaltCom (comAt msgs j) := by
+    comAt (unsaltMsgs sw msgs) j = unsaltCom sw (comAt msgs j) := by
   simp only [comAt, unsaltMsgs, List.getElem?_map]
   cases msgs[j]? <;> rfl
 
@@ -86,19 +88,19 @@ end Unsalt
 section StateU
 
 variable [DecidableEq F] [DecidableEq EF] (M : StarkModel F EF K) (sys : System F D)
-  (prm : HidingParams) (hcap : 0 < sys.fri.maxLogArity)
+  (prm : HidingParams) (hcap : 0 < sys.fri.maxLogArity) (sw : ℕ)
 
 /-- **The hiding state function on a chain read through the sponge**: `sdoomedTensorMultiJLZk`
 on the chain with unsalted readings. -/
 def sdoomedTensorMultiJLZkU (V : Variant F EF D) (θ : ℝ) (B : Bounds)
     (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width)) : Prop :=
-  sdoomedTensorMultiJLZk M sys prm hcap V θ B (unsaltMsgs msgs) chals
+  sdoomedTensorMultiJLZk M sys prm hcap V θ B (unsaltMsgs sw msgs) chals
 
 omit [DecidableEq F] [DecidableEq EF] in
 /-- The empty transcript is in the hiding state. -/
 theorem sdoomedTensorMultiJLZkU_nil (V : Variant F EF D) (θ : ℝ) (B : Bounds) :
     sdoomedTensorMultiJLZkU (fslots := fslots) (slots := slots) (width := width)
-      M sys prm hcap V θ B [] [] :=
+      M sys prm hcap sw V θ B [] [] :=
   sdoomedTensorMultiJLZk_nil
 
 /-- **The probability of a bad log for the hiding state function on unsalted readings**: at most
@@ -122,13 +124,13 @@ theorem prob_not_goodLogTensorMultiSpongeJZkU_le [Fintype K] [Fintype D] [Nonemp
     (hε : ∀ i, roundErrJZk M sys L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
     {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {N : ℕ}
     (hc : c.QueryBound N) :
-    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJLZkU M sys prm hcap V θ B) s₀ r l) c []
+    prob (fun _ l => ¬ GoodLogSponge (sdoomedTensorMultiJLZkU M sys prm hcap sw V θ B) s₀ r l) c []
       ≤ N * εmax + 3 * (N : ℝ) ^ 2 / (2 * Fintype.card D) :=
   prob_not_goodLogSponge_le h0
     (fun msgs _ hlen hd m => by
       have h := (fractionLE_sdoomedTensorMultiJLZk hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit
-        hquery hwidth hpcs (msgs := unsaltMsgs msgs) (by rw [length_unsaltMsgs]; exact hlen)
-        (m.1, unsaltCom m.2) hd).mono_right (hε (unsaltMsgs msgs).length)
+        hquery hwidth hpcs (msgs := unsaltMsgs sw msgs) (by rw [length_unsaltMsgs]; exact hlen)
+        (m.1, unsaltCom sw m.2) hd).mono_right (hε (unsaltMsgs sw msgs).length)
       unfold sdoomedTensorMultiJLZkU
       simpa only [unsaltMsgs_append] using h)
     hc
@@ -140,7 +142,7 @@ end StateU
 section ShardSpongeZk
 
 variable [DecidableEq F] [DecidableEq EF] (s₀ : D) (M : StarkModel F EF K) (sys : System F D)
-  (prm : HidingParams) (hcap : 0 < sys.fri.maxLogArity)
+  (prm : HidingParams) (hcap : 0 < sys.fri.maxLogArity) (sw : ℕ)
 
 /-- The messages of the Fiat–Shamir chain of a hiding shard against the oracle `fFS`. -/
 noncomputable def chainMsgsZk (fFS : ∀ x, STAns F EF D K fslots slots width x)
@@ -191,7 +193,7 @@ structure RunFactsZk (fFS : ∀ x, STAns F EF D K fslots slots width x)
   model : modelChecksTensorMultiZk (modelParamsMulti M.toFieldModel sys.fri
       (hidingShape sys M.extData.d prm proof.active proof.logDegrees)
       (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
-      (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+      (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)) sw
     (maxWidth (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
     (maxOpeningsPerHeight sys.fri.logBlowup
       (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
@@ -225,7 +227,7 @@ function `P` whose unsalted readings are in a state `Q` that rules out the shard
 (`GoodOfDoomedZk`), a `deriveSpongeA` outcome of the hiding chain, a later run of the salted
 compiled verifier on the hash queries of the oracle, and the run facts of the hiding check at the
 chain: the shard, with the commitments, accumulators and challenges of the proof, does not fail,
-read through `unsaltCom (spongeCommittedRow l)`, and the logical transcript of the shard is in
+read through `unsaltCom sw (spongeCommittedRow l)`, and the logical transcript of the shard is in
 state `P` (`ShardTranscript`). -/
 theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B : Bounds)
     {Q : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
@@ -234,7 +236,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
     (hheightOk : sys.HeightOk)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
-    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs msgs) chals)
+    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs sw msgs) chals)
     (hnil : P [] [])
     (hgood : GoodLogSponge P s₀ (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
@@ -261,7 +263,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
         (modelParamsMulti M.toFieldModel sys.fri
           (hidingShape sys M.extData.d prm proof.active proof.logDegrees)
           (scheduleOfShape sys.fri (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
-          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap))
+          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)) sw
         (maxWidth (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
         (maxOpeningsPerHeight sys.fri.logBlowup
           (hidingShape sys M.extData.d prm proof.active proof.logDegrees))
@@ -310,7 +312,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
         (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
         1).field)
     (hacc : acc = (claimsAccumulator β γ hdr.claims).2)
-    (hrf : RunFactsZk M sys prm hcap (spongeToFS s₀ f) proof
+    (hrf : RunFactsZk M sys prm hcap sw (spongeToFS s₀ f) proof
       (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
         (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
       β γ acc htwo pf) :
@@ -322,7 +324,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
         (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm proof m0 mid j
           (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm proof m0 mid) j))
           3).field⟩
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) ∧
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) ∧
       ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
   obtain ⟨act, stage1, logs, claims⟩ := hdr
   dsimp only at hactive hstage1 hlogs hacc
@@ -383,7 +385,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
   have hpres := outcome_deriveSpongeA_merklePresent hder hr_le
   have e3 : rep M (tFieldAt (chalsOf t) 3) = Function.surjInv M.surj (answer fFS ms 3).field :=
     congrArg (rep M) (hfield 3 (by omega))
-  have hulen : (unsaltMsgs msgs).length = 4 + (arities.length + 2) := by
+  have hulen : (unsaltMsgs sw msgs).length = 4 + (arities.length + 2) := by
     rw [length_unsaltMsgs]; exact hlen
   have hres := shard_goodTensorMultiJ_of_doomedLZk M sys prm hcap V B hgoodQ hFail hheightOk
     (projHashLog_prefix hl₁) hcol_h (projHashFun_of_dlookup hl₁ hf)
@@ -455,7 +457,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verifyZk (V : Variant F EF D) (B 
     rw [hfield 0 (by omega), hβ]; exact (Function.surjInv_eq M.surj _).symm
   have e1 : tFieldAt (chalsOf t) 1 = M.ext.toModel γ := by
     rw [hfield 1 (by omega), hγ]; exact (Function.surjInv_eq M.surj _).symm
-  have hview : tViewOf M (unsaltMsgs msgs) (chalsOf t)
+  have hview : tViewOf M (unsaltMsgs sw msgs) (chalsOf t)
       ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩ =
       ⟨⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩, proof.stage2Commit,
         proof.quotientCommit, acc, proof.intermediateAccumulators, M.ext.toModel β,
@@ -474,7 +476,7 @@ end ShardSpongeZk
 section PrunedZk
 
 variable [DecidableEq F] [DecidableEq EF] {S : Type} (s₀ : D) (M : StarkModel F EF K)
-  (sys : System F D) (prm : HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity)
+  (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
 
 omit [DecidableEq K] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- The messages of a hiding chain carry no more commitments than the digest caps of the sponge
@@ -529,7 +531,7 @@ def UnpruneFactsZk (f : ∀ x, STAnsSponge F EF D K fslots slots width x)
           (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
           (scheduleOfShape_sum_le hcap)).rounds + 2))))).run f =
         some (inPaths, comPaths) ∧
-    RunFactsZk M sys prm hcap (spongeToFS s₀ f) (pproof.withPathsZk inPaths comPaths)
+    RunFactsZk M sys prm hcap sw (spongeToFS s₀ f) (pproof.withPathsZk inPaths comPaths)
       (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
         (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
       β γ acc htwo
@@ -566,7 +568,7 @@ theorem shard_goodTensorMultiPrunedSpongeJZk (V : Variant F EF D) (B : Bounds)
     (hheightOk : sys.HeightOk)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
-    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs msgs) chals)
+    (hP : ∀ msgs chals, P msgs chals → Q (unsaltMsgs sw msgs) chals)
     (hnil : P [] [])
     (hgood : GoodLogSponge P s₀ (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
@@ -607,7 +609,7 @@ theorem shard_goodTensorMultiPrunedSpongeJZk (V : Variant F EF D) (B : Bounds)
         (answer (spongeToFS s₀ f) (fun j => nextMsgTensorMultiZk M sys prm pproof m0 mid j
           (fsTranscriptA (spongeToFS s₀ f) (nextMsgTensorMultiZk M sys prm pproof m0 mid) j))
           3).field⟩
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) ∧
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) ∧
       logMaxHeight sys.fri.logBlowup
           (hidingShape sys M.extData.d prm pproof.active pproof.logDegrees) ≤
         TwoAdicOps.twoAdicity (F := F) ∧
@@ -650,7 +652,7 @@ theorem shard_goodTensorMultiPrunedSpongeJZk (V : Variant F EF D) (B : Bounds)
       (hrestOut.run_eq hfl'').symm.trans hrestRun
     subst hoptEq
     rw [← hnextEq] at hder hhdr hβ hγ
-    have hres := shard_goodTensorMultiSpongeJ_of_derive_verifyZk s₀ M sys prm hcap V B hgoodQ
+    have hres := shard_goodTensorMultiSpongeJ_of_derive_verifyZk s₀ M sys prm hcap sw V B hgoodQ
       hFail hheightOk hP hnil hgood hf (pproof.withPathsZk inPaths comPaths) m0 mid hmid htwo
       hder hrestOut.prefix _ hver hl₁ hdec hpre hhdr hactive hstage1 hlogs hdig hdigFixed
       hshape β γ acc hβ hγ hacc (by rw [hnextEq]; exact hrf)

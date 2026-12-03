@@ -48,7 +48,7 @@ private theorem mapM_id_eq_some_of_forallZ {α : Type*} (l : List (Option α)) (
 
 section Generic
 
-variable {K D : Type} [Field K] [DecidableEq K] [DecidableEq D]
+variable {K D : Type} [Field K] [DecidableEq K] [DecidableEq D] {sw : ℕ}
 
 omit [DecidableEq K] [DecidableEq D] in
 /-- **The restoration succeeds when every input batch and every folding round restores.** -/
@@ -57,34 +57,34 @@ theorem restorePathsZk_eq_some (H : MerkleHasher K D) (P : Compiled.MultiParams 
     (pf0 : MultiProofZk K D P.batches P.queries) (msg0 : Compiled.Msg K D P.batches)
     (rT : PcsRbr.TensorChal K W Mo) (βM : ℕ → K) (idxM : Fin P.queries → ℕ)
     (inPr comPr : ℕ → PrunedPaths D)
-    (hin : ∀ b : Fin P.batches, ∃ p, restorePaths H (dimsZk (P.dims b))
+    (hin : ∀ b : Fin P.batches, ∃ p, restorePaths H (dimsZk sw (P.dims b))
         (Array.ofFn fun k : Fin P.queries =>
           idxM k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k)
         (inPr b.val) = some p)
-    (hcom : ∀ i < P.rounds, ∃ p, restorePaths H (dimsZk (P.commitDims i))
+    (hcom : ∀ i < P.rounds, ∃ p, restorePaths H (dimsZk sw (P.commitDims i))
         (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
         (Array.ofFn fun k : Fin P.queries =>
           #[P.encRow (P.commitRowTensor W Mo coord pf0.toMultiProof msg0 rT βM (idxM k) k i)] ++
             pf0.commitSalts i k)
         (comPr i) = some p) :
     ∃ inPaths comPaths : Array (Array (List D)),
-      restorePathsZk H P W Mo coord pf0 msg0 rT βM idxM inPr comPr = some (inPaths, comPaths) ∧
-      (∀ b : Fin P.batches, restorePaths H (dimsZk (P.dims b))
+      restorePathsZk H P sw W Mo coord pf0 msg0 rT βM idxM inPr comPr = some (inPaths, comPaths) ∧
+      (∀ b : Fin P.batches, restorePaths H (dimsZk sw (P.dims b))
         (Array.ofFn fun k : Fin P.queries =>
           idxM k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k)
         (inPr b.val) = some (inPaths.getD b.val #[])) ∧
-      (∀ i < P.rounds, restorePaths H (dimsZk (P.commitDims i))
+      (∀ i < P.rounds, restorePaths H (dimsZk sw (P.commitDims i))
         (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
         (Array.ofFn fun k : Fin P.queries =>
           #[P.encRow (P.commitRowTensor W Mo coord pf0.toMultiProof msg0 rT βM (idxM k) k i)] ++
             pf0.commitSalts i k)
         (comPr i) = some (comPaths.getD i #[])) := by
-  let inOpt (b : Fin P.batches) := restorePaths H (dimsZk (P.dims b))
+  let inOpt (b : Fin P.batches) := restorePaths H (dimsZk sw (P.dims b))
     (Array.ofFn fun k : Fin P.queries => idxM k >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
     (Array.ofFn fun k => pf0.inputRows b k ++ pf0.inputSalts b k) (inPr b.val)
-  let comOpt (i : ℕ) := restorePaths H (dimsZk (P.commitDims i))
+  let comOpt (i : ℕ) := restorePaths H (dimsZk sw (P.commitDims i))
     (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
     (Array.ofFn fun k : Fin P.queries =>
       #[P.encRow (P.commitRowTensor W Mo coord pf0.toMultiProof msg0 rT βM (idxM k) k i)] ++
@@ -122,20 +122,20 @@ theorem modelChecksTensorMultiZk_of (P : Compiled.MultiParams K) (W Mo : ℕ)
     (coord : ∀ j, Fin (P.numClaims j) → Fin Mo × Fin W) (H : MerkleHasher K D)
     (pf : MultiProofZk K D P.batches P.queries) (msg : ℕ → Compiled.Msg K D P.batches)
     (r : PcsRbr.TensorChal K W Mo) (β : ℕ → K) (index : Fin P.queries → ℕ)
-    (hin : ∀ b : Fin P.batches, Merkle.verifyOpenings H ((msg 0).inputRoots b) (dimsZk (P.dims b))
+    (hin : ∀ b : Fin P.batches, Merkle.verifyOpenings H ((msg 0).inputRoots b) (dimsZk sw (P.dims b))
         (Array.ofFn fun t => index t >>> (P.n - Merkle.maxLogHeight (P.dims b).toList))
         (Array.ofFn fun t => pf.inputRows b t ++ pf.inputSalts b t)
         (Array.ofFn (pf.inputPaths b)) = true)
     (rows : Fin P.batches → Fin P.queries → Array (Array K)) (hR : pf.inputRows = rows)
     (hs : ∀ b t, (rows b t).size = (P.dims b).size) (hf : P.FinalCheckTensor W Mo coord pf.toMultiProof msg r β index)
     (hc : ∀ i < P.rounds, Merkle.verifyOpenings H (msg (i + 1)).commitRoot
-        (dimsZk (P.commitDims i))
+        (dimsZk sw (P.commitDims i))
         (Array.ofFn fun t => index t >>> P.cum (i + 1))
         (Array.ofFn fun t =>
           #[P.encRow (P.commitRowTensor W Mo coord pf.toMultiProof (msg 0) r β (index t) t i)] ++
             pf.commitSalts i t)
         (Array.ofFn (pf.commitPaths i)) = true) :
-    modelChecksTensorMultiZk P W Mo coord H pf msg r β index = true := by
+    modelChecksTensorMultiZk P sw W Mo coord H pf msg r β index = true := by
   unfold modelChecksTensorMultiZk
   simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range,
     List.mem_finRange, true_implies]
@@ -148,7 +148,7 @@ section Run
 
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D]
-  (m : FieldModel F EF K) (ι : S → K) (params : FriParams) (shape : ClaimShape)
+  (m : FieldModel F EF K) {sw : ℕ} (ι : S → Vector K sw) (params : FriParams) (shape : ClaimShape)
   (arities : List ℕ) (wf : WellFormed m params shape)
   (hpos : ∀ a ∈ arities, 0 < a) (hsum : arities.sum ≤ logMaxHeight params.logBlowup shape)
 
@@ -167,12 +167,12 @@ theorem restoreVerifyZk_of_verifyWithTensorMulti_pruned (H : MerkleHasher K D) {
       (hidingMmcs (prunedMmcs (friHasherZk m ι H))) params shape arities coms pts vals proof ch =
         true) :
     ch.powOk = true ∧ ∃ inPaths comPaths : Array (Array (List D)),
-      restorePathsZk H (modelParamsMulti m params shape arities wf hpos hsum) (maxWidth shape)
+      restorePathsZk H (modelParamsMulti m params shape arities wf hpos hsum) sw (maxWidth shape)
           (maxOpeningsPerHeight params.logBlowup shape) (tensorCoordMulti params shape arities)
           (modelProofMultiZk m ι params shape arities (fun _ => #[]) (fun _ => #[]) proof index)
           (msg 0) r β index (prunedInputZk proof ⟨#[]⟩) (prunedCommitZk proof ⟨#[]⟩) =
         some (inPaths, comPaths) ∧
-      modelChecksTensorMultiZk (modelParamsMulti m params shape arities wf hpos hsum)
+      modelChecksTensorMultiZk (modelParamsMulti m params shape arities wf hpos hsum) sw
           (maxWidth shape) (maxOpeningsPerHeight params.logBlowup shape)
           (tensorCoordMulti params shape arities) H
           (modelProofMultiZk m ι params shape arities id id (proof.withPathsZk inPaths comPaths)

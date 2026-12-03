@@ -87,7 +87,8 @@ def circNoSlices (r : ShapeRec) : List (Bool × Nat × Nat × Nat × Nat) :=
   [some (8, [1, 1, 1, 1, 1, 1], 1), some (10, [1, 1, 1, 1, 1, 1, 1, 1], 1),
     some (12, [1, 1, 3, 3], 4), some (15, [1, 2], 256)]
 #guard fixtures.map (fun f => (real f).map fun r => (r.randW, r.masks, r.saltLen)) ==
-  [some (4, 0, 16), some (4, 2, 16), some (4, 2, 16), some (4, 2, 16)]
+  [some (4, 0, DomainSep.saltLen), some (4, 2, DomainSep.saltLen),
+    some (4, 2, DomainSep.saltLen), some (4, 2, DomainSep.saltLen)]
 #guard fixtures.map (fun f => (real f).map fun r => (r.powBits, r.numQueries, r.tensor.2)) ==
   [some ((2, 4), 8, 3), some ((2, 4), 8, 3), some ((0, 4), 8, 3), some ((0, 30), 55, 4)]
 #guard fixtures.map (fun f => (real f).map (·.rollIns.map (·.1))) ==

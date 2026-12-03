@@ -230,7 +230,7 @@ variable {n : ℕ} {w : Fin n → ℕ} {P : ℕ}
 /-- **The first phase of the keyed game**: key generation keeping the node table of the fixed
 tree over `ms`, then the adversary on the generated root; the statement is the adversary's
 claims with the table. -/
-def keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {St : Type}
+def keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {St : Type}
     (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG n w P × St)) :
     OracleComp ByteAns (KStmt × WitBG n w P × St) :=
   (HidingProverKeyed.keygenTableOf ms).bind fun dt =>
@@ -238,7 +238,7 @@ def keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {St : Type}
 
 /-- Key generation makes at most `treeQ hfix` queries, `hfix` a bound on the fixed tree's height. -/
 
-theorem qb_keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {St : Type}
+theorem qb_keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {St : Type}
     (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG n w P × St)) {hfix Q1 : ℕ}
     (hh : Merkle.maxLogHeight (dimsOf ms).toList ≤ hfix) (hA1 : ∀ d, (A1 d).QueryBound Q1) :
     (keyedA1 ms A1).QueryBound (treeQ hfix + Q1) :=

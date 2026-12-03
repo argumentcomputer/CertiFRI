@@ -147,16 +147,9 @@ end Count
 
 section Lazy
 
-/-- The expected freshness loss of a run with `LS` salted queries and `M` queries in all: a salted
-query hits a key already present with probability at most `M / 2 ^ 128` (its salt is uniform
-and unseen), any other query starts with an answer digest not seen before it, which a later key
-repeats with probability at most `M / 2 ^ 256`. -/
-noncomputable def freshLoss (LS M : ℕ) : ℝ :=
-  (LS : ℝ) * ((M : ℝ) / 2 ^ 128) + (M : ℝ) ^ 2 / 2 ^ 256
-
 /-- **Counted lazily sampled freshness at the loss `ε`**: run from the log `l` against a lazily
 sampled oracle, `c` ends with a log that did not grow by its number of queries (some query found
-its key) with probability at most `ε`. With `ε = freshLoss LS M` for the memoized prover on a
+its key) with probability at most `ε`. For the memoized prover on a
 generated key, under `DimsFit` of its trees in the salt table and `FixedSaltsDistinct` of the fixed
 tree, this bounds the stream freshness of that run (`avg_not_progFresh_eq_count`). -/
 def LazyCountFresh {α : Type} (c : OracleComp ByteAns α) (l : Log ByteAns) (ε : ℝ) : Prop :=

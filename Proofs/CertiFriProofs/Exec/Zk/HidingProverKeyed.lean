@@ -44,7 +44,7 @@ section Keygen
 /-- The byte-level queries of a salted tree over Goldilocks rows: a row with its salt is a leaf
 input of its bytes, two digests a node input. -/
 def byteIfaceS (sep : DomainSep) :
-    HashIface DomainSep.KeyedInput ByteAns (Goldilocks ⊕ DomainSep.Salt16) Digest where
+    HashIface DomainSep.KeyedInput ByteAns (Goldilocks ⊕ DomainSep.Salt) Digest where
   rowsQ xs := sep.leafInput (saltedEntriesBytes xs)
   nodeQ a b := sep.nodeInput a b
   ofRows _ y := y
@@ -53,7 +53,7 @@ def byteIfaceS (sep : DomainSep) :
 /-- The digests of `nodeFromTO`, without the table, are the computation `nodeFromComp` of the
 byte-level interface: the same queries in the same order. -/
 theorem bind_fst_nodeFromTO (sep : DomainSep)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) : ∀ dist h j,
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) : ∀ dist h j,
     (nodeFromTO sep saltedEntriesBytes ms dist h j).bind (fun p => .pure p.1) =
       nodeFromComp (byteIfaceS sep) ms dist h j
   | 0, _, _ => rfl
@@ -63,7 +63,7 @@ theorem bind_fst_nodeFromTO (sep : DomainSep)
     simp only [nodeFromTO, OracleComp.bind_assoc, OracleComp.pure_bind, OracleComp.bind_pure]
     try rfl
 
-variable (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+variable (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
 
 /-- **Key generation keeping the nodes**: the root of the salted tree over `ms` with the digest of
 every node, computed by byte-level queries. -/
@@ -110,7 +110,7 @@ salted tree of key generation, the programmed run of the prover from the log `l�
 `(d, fx)` of key generation, with the table `fx`, outputs the bytes of the honest single proof
 against the oracle of its own final log. -/
 theorem progRun_hidingSingleProveMOWith_keyed
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) (pk : ProvingKey)
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) (pk : ProvingKey)
     (hmats : saltedMats pk.fixed pk.fixedSalt = ms)
     {l l₀ : Log ByteAns} {dt : Digest × NodeTable} (hout : Outcome (keygenTableOf ms) l dt l₀)
     (alg : HidingAlg) (salts : HidingSalts) (claims : Claims) (fuel : ℕ) (ω : List Digest) :

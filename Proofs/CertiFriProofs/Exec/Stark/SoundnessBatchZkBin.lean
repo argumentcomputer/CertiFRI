@@ -44,7 +44,7 @@ theorem hcap_of_maxLogArity_eq_one {F D : Type} {sys : System F D}
 variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K] [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF]
   {fslots slots width : ℕ}
-  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
+  (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
   (θ : ℝ) (B : Bounds)
 
 /-- **The soundness experiment of the binary hiding batch verifier on a sponge oracle**: the
@@ -103,7 +103,7 @@ theorem soundness_verifyBatchTensorPrunedSpongeJZkBin_closed [Fintype K] [Fintyp
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesTensorPrunedSpongeJZk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorStarkPrunedSpongeZkBin s₀ M sys prm ι B hbin adv attempt) [] ≤
       (Q + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
@@ -148,7 +148,7 @@ theorem soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_closed [Fintype K] [Finty
         (∀ x y, l.dlookup x = some y → f x = y) ∧
           batchTensorPrunedSpongeAcceptsZk s₀ M sys prm ι f (attempt out.1) = true ∧
           BatchCoveredZk B (attempt out.1) ∧
-          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ l f (attempt out.1))
+          BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ M sys prm θ sw l f (attempt out.1))
       (batchExperimentTensorStarkPrunedSpongeZkBin s₀ M sys prm ι B hbin adv attempt) [] ≤
       (Q + B.shards * shardQueriesPrunedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +

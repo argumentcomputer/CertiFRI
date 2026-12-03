@@ -575,20 +575,20 @@ variable {n w P : ℕ}
 /-- **The first phase of the keyed game**: key generation keeping the node table of the fixed
 tree over `ms`, then the adversary on the generated root; the statement is the adversary's
 claims with the table. -/
-def keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {St : Type}
+def keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {St : Type}
     (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG n w P × St)) :
     OracleComp ByteAns (KStmt × WitBG n w P × St) :=
   (HidingProverKeyed.keygenTableOf ms).bind fun dt =>
     (A1 dt.1).bind fun z => .pure ((z.1, dt.2), z.2.1, z.2.2)
 
 /-- Key generation makes at most `treeQ hfix` queries, `hfix` a bound on the fixed tree's height. -/
-theorem qb_keygenTableOf (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {hfix : ℕ}
+theorem qb_keygenTableOf (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {hfix : ℕ}
     (hh : Merkle.maxLogHeight (dimsOf ms).toList ≤ hfix) :
     (HidingProverKeyed.keygenTableOf ms).QueryBound (treeQ hfix) :=
   (qb_nodeFromTO .v6ZkBatch saltedEntriesBytes ms _ 0 0).mono (nodeQ_le_treeQ hh)
 
 /-- The keyed first phase makes at most `treeQ hfix + Q1` queries. -/
-theorem qb_keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {St : Type}
+theorem qb_keyedA1 (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {St : Type}
     (A1 : Digest → OracleComp ByteAns (ByteZk.Claims × WitBG n w P × St)) {hfix Q1 : ℕ}
     (hh : Merkle.maxLogHeight (dimsOf ms).toList ≤ hfix) (hA1 : ∀ d, (A1 d).QueryBound Q1) :
     (keyedA1 ms A1).QueryBound (treeQ hfix + Q1) :=
@@ -664,8 +664,6 @@ noncomputable def unpredLossK (LS NN nT : ℕ) : ℝ :=
 
 theorem unpredLossK_nonneg (LS NN nT : ℕ) : 0 ≤ unpredLossK LS NN nT := by
   unfold unpredLossK; positivity
-
-theorem card_wire_salt : Fintype.card Wire.Salt = 2 ^ 128 := Exec.card_salt16
 
 end Loss
 

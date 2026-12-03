@@ -162,13 +162,13 @@ variable {F EF D K S : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [Extensio
 section Family
 
 variable (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams)
-  (hcap : 0 < sys.fri.maxLogArity) (θ : ℝ) (B : Bounds) (N : ℕ)
+  (hcap : 0 < sys.fri.maxLogArity) (sw : ℕ) (θ : ℝ) (B : Bounds) (N : ℕ)
 
 /-- **The one-shard hiding state functions of the systems `sys.withFixedCommit d`**, on unsalted
 readings, with the events of the hiding check of each system. -/
 def sdoomedZkFam (d : D) (msgs : List (IMsg F EF D K))
     (chals : List (UTensorAns K fslots slots width)) : Prop :=
-  sdoomedTensorMultiJ1LZkU M (sys.withFixedCommit d) prm hcap
+  sdoomedTensorMultiJ1LZkU M (sys.withFixedCommit d) prm hcap sw
     (batchVariant (sys.withFixedCommit d) B N) θ B
     (JEventsZk.hidingZk M (sys.withFixedCommit d) prm θ) msgs chals
 
@@ -178,7 +178,7 @@ omit [DecidableEq F] [DecidableEq EF] in
 system, and the unsalted reading keeps the first message. -/
 theorem keyedFamily_sdoomedZkFam :
     KeyedFamily (sdoomedZkFam (fslots := fslots) (slots := slots) (width := width)
-      M sys prm hcap θ B N) (fixedKeyOf (EF := EF) sys) where
+      M sys prm hcap sw θ B N) (fixedKeyOf (EF := EF) sys) where
   nil := fixedKeyOf_nil sys
   vacuous _ msgs _ hk := fun _ hdec _ =>
     absurd (fixedKeyOf_of_dec0 sys B N (by rw [rawAt_unsaltMsgs] at hdec; exact hdec)) hk
@@ -210,12 +210,12 @@ theorem prob_not_goodLogZkFam_le_sq [Fintype K] [Fintype D] [Nonempty D] (s₀ :
     (hε : ∀ i, roundErrJ1Zk M sys B L (zetaBoundZkMasked sys) εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
     {α : Type} {c : OracleComp (STAnsSponge F EF D K fslots slots width) α} {Nq Ns : ℕ}
     (hc : c.QueryBound Nq) (hcs : c.QueryBoundOn IsSqueezeQ Ns) :
-    prob (fun _ l => ¬ GoodLogSponge (doomedAll (sdoomedZkFam M sys prm hcap θ B N)) s₀ r l) c []
+    prob (fun _ l => ¬ GoodLogSponge (doomedAll (sdoomedZkFam M sys prm hcap sw θ B N)) s₀ r l) c []
       ≤ Ns * εmax + 3 * (Nq : ℝ) ^ 2 / (2 * Fintype.card D) := by
   have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
     hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
   exact prob_not_goodLogSponge_le_sq h0
-    (hstep_doomedAll (keyedFamily_sdoomedZkFam M sys prm hcap θ B N) h0
+    (hstep_doomedAll (keyedFamily_sdoomedZkFam M sys prm hcap sw θ B N) h0
       fun d msgs _ hlen hd m => by
         have h := (fractionLE_sdoomedTensorMultiJ1LZk (M := M) (sys := sys.withFixedCommit d)
           (prm := prm) (hcap := hcap) (V := batchVariant (sys.withFixedCommit d) B N) (θ := θ)
@@ -223,8 +223,8 @@ theorem prob_not_goodLogZkFam_le_sq [Fintype K] [Fintype D] [Nonempty D] (s₀ :
           (JEventsZk.goodOn_hidingZk (M := M) (sys := sys.withFixedCommit d) (prm := prm) hfixed
             hθ0 hθ1 hgap hL hθρ)
           hεpcs hθ0 hθ1 hgap hL hfslots hslots hcommit hquery hwidth (hpcs d)
-          (msgs := unsaltMsgs msgs) (by rw [length_unsaltMsgs]; exact hlen) (m.1, unsaltCom m.2)
-          hd).mono_right (hε (unsaltMsgs msgs).length)
+          (msgs := unsaltMsgs sw msgs) (by rw [length_unsaltMsgs]; exact hlen) (m.1, unsaltCom sw m.2)
+          hd).mono_right (hε (unsaltMsgs sw msgs).length)
         unfold sdoomedZkFam sdoomedTensorMultiJ1LZkU
         simpa only [unsaltMsgs_append] using h)
     hc hcs
@@ -235,8 +235,8 @@ end Family
 
 section Defs
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
-  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → K)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
+  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → Vector K sw)
 
 /-- **The hiding batch verifier for a key generated from the fixed traces `T`**, against an
 incremental sponge oracle `f`, with the salts `σ` of the fixed-trace tree: an attempt `(d, a)` is
@@ -274,8 +274,8 @@ section Queries
 
 universe u
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
-  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → K) (B : Bounds)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
+  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → Vector K sw) (B : Bounds)
 
 omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- **The computation of the root of a tree of the depth of the salted tree of the fixed traces
@@ -335,8 +335,8 @@ end Queries
 
 section Sound
 
-variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) (ι : S → K)
-  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → K) (θ : ℝ) (B : Bounds)
+variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw)
+  (hcap : 0 < sys.fri.maxLogArity) (T : FixedTrace F) (σ : ℕ → ℕ → Vector K sw) (θ : ℝ) (B : Bounds)
 
 /-- **Soundness of the one-shard hiding batch verifier for a key generated from fixed traces,
 charging the squeeze queries.** Let the key be generated from the fixed traces `T`, which pass the
@@ -393,9 +393,9 @@ theorem soundness_fixedZk_sq [Fintype K] [Fintype D] [Nonempty D]
     have h2pos : (0 : ℝ) < 2 ^ sys.fri.logBlowup := by positivity
     nlinarith
   have hkeyed := keyedFamily_sdoomedZkFam (fslots := fslots) (slots := slots)
-    (width := width) (EF := EF) M sys prm hcap θ B N
+    (width := width) (EF := EF) M sys prm hcap sw θ B N
   refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogZkFam_le_sq M sys prm hcap θ B N s₀
+    (prob_not_goodLogZkFam_le_sq M sys prm hcap sw θ B N s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) hfixed hheightOk htwo hεpcs hθ0
       hθ1 hgap hL hfslots hslots hcommit hquery hwidth hpcs hε h0
       (queryBound_batchExperimentFixedZk s₀ M sys prm ι hcap T σ B hadv attempt)
@@ -418,7 +418,7 @@ theorem soundness_fixedZk_sq [Fintype K] [Fintype D] [Nonempty D]
   have hknown : TreeKnown l d (fixedTreeZk M sys' T σ) := hrd ▸ hknown₁.mono hcomp.prefix
   have hl : ¬ LogCollision spongeHashObs l := not_logCollision_sponge_of_not_jointHit hgood.2
   -- The deterministic theorem of the member `d`.
-  have hgood' : GoodLogSponge (sdoomedZkFam M sys prm hcap θ B N d) s₀
+  have hgood' : GoodLogSponge (sdoomedZkFam M sys prm hcap sw θ B N d) s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l :=
     goodLogSponge_of_doomedAll hkeyed hgood d
   have hE := JEventsZk.goodOn_hidingZk (M := M) (sys := sys') (prm := prm) hfixed hθ0 hθ1 hgap hL
@@ -449,7 +449,7 @@ theorem soundness_fixedZk_sq [Fintype K] [Fintype D] [Nonempty D]
   have hhdr1 : pa.preamble.headers = #[hdr] := array_eq_singleton_of_size_one_zk hsz1 hhdr
   obtain ⟨hshape, hactive, -, hlogs, -⟩ := hall 0 hdr proof hhdr hproof
   have hss : SingleShardSoundJZk M sys' prm θ (tupleOkZk M sys' prm θ)
-      (M.baseRows (unsaltCom (spongeCommittedRow l))) pa.preamble hdr proof
+      (M.baseRows (unsaltCom sw (spongeCommittedRow l))) pa.preamble hdr proof
       (batchLookupZk M sys' (spongeToFS s₀ f) pa.preamble).1
       (batchLookupZk M sys' (spongeToFS s₀ f) pa.preamble).2 := by
     by_contra hns

@@ -1040,7 +1040,7 @@ theorem maxLogHeight_saltedMs (ms : List (Merkle.Matrix T)) (tape : ℕ → ℕ 
     Merkle.maxLogHeight (Merkle.dimsOf (saltedMs ms tape)).toList =
       Merkle.maxLogHeight (Merkle.dimsOf ms).toList := by
   rw [dimsOf_saltedMs]
-  exact Exec.Stark.maxLogHeight_append_saltDims (Merkle.dimsOf ms)
+  exact Exec.Stark.maxLogHeight_append_saltDims 1 (Merkle.dimsOf ms)
 
 theorem any_saltedMs (ms : List (Merkle.Matrix T)) (tape : ℕ → ℕ → S) (h : ℕ) :
     ((saltedMs ms tape).any fun M => M.logHeight = h) = ms.any fun M => M.logHeight = h := by

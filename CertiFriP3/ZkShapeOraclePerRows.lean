@@ -108,7 +108,7 @@ def modelRecRowsOf (sl : Nat → Nat) (fix : Bool) (WR D : Nat) (cs : Array (Arr
     roundSalts := (List.range ar.length).map fun i =>
       saltsOf [(lm - cumLogArity ar (i + 1), 2 ^ ar.getD i 1)]
         (idx.map fun t => t >>> cumLogArity ar (i + 1))
-    saltLen := 16
+    saltLen := DomainSep.saltLen
     powBits := (sys.fri.commitPowBits, sys.fri.queryPowBits)
     numQueries := sys.fri.numQueries
     tensor := (tensorNumChallenges (maxWidth sh), tensorNumChallenges (maxOpeningsPerHeight lb sh))

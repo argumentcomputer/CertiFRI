@@ -589,7 +589,7 @@ fn v6_zk_randomization_and_witness_indistinguishability() {
                 p2.opening_proof.input_openings[round].opened_values,
                 "opened blinded leaves in round {round} must differ across proofs"
             );
-            // Every leaf salt is exactly 16 bytes (128 bits).
+            // Every leaf salt is exactly `ZK_LEAF_SALT_BYTES` bytes.
             for group_salts in &p1.opening_proof.input_openings[round].opening_proof.salts {
                 assert!(!group_salts.is_empty());
                 for salt in group_salts {

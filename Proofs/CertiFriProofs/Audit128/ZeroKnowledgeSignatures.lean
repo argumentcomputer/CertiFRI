@@ -1153,7 +1153,7 @@ info: @Zk.WholeProof.nizk_hidingSingle : ∀ {n w S P R WR nF H L B : ℕ} {Cf :
                     Zk.WholeProof.WitBG n w P →
                       Zk.HidingHeights.Rand C₀ WR →
                         Zk.WholeProof.SaltRnd nF H L → (Fin B → P3.Digest) → P3.DomainSep.KeyedInput → Prop)
-                (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)))
+                (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt)))
                 {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF wd : ℕ} {εl εh : ℝ},
                 0 ≤ εl →
                   0 ≤ εh →
@@ -1409,7 +1409,7 @@ info: @Zk.WholeProof.nizk_hidingSingle_preset : ∀ {n w S P R WR nF H L B : ℕ
                         Zk.WholeProof.WitBG n w P →
                           Zk.HidingHeights.Rand C₀ WR →
                             Zk.WholeProof.SaltRnd nF H L → (Fin B → P3.Digest) → P3.DomainSep.KeyedInput → Prop)
-                    (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)))
+                    (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt)))
                     {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF wd : ℕ} {εl εh : ℝ},
                     0 ≤ εl →
                       0 ≤ εh →
@@ -1812,7 +1812,7 @@ info: @Zk.WholeProof.wholeProofSim : {n w S P R WR : ℕ} →
 /--
 info: @Zk.WholeProof.avg_nfP_hidingSingleProveMOWith_total_keygen : ∀ {nF H L : ℕ} (pk : Zk.HidingProver.ProvingKey)
   (alg : Zk.HidingProver.HidingAlg) (claims : P3.ByteZk.Claims) (fuel : ℕ)
-  (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16))) {dt : P3.Digest × Zk.HidingProver.NodeTable}
+  (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt))) {dt : P3.Digest × Zk.HidingProver.NodeTable}
   {l₀ : Oracle.Log P3.ByteOracle.ByteAns},
   (Zk.HidingProverKeyed.keygenTableOf ms).Outcome [] dt l₀ →
     ∀ (fx : Zk.HidingProver.NodeTable) {h LS NN hF LSF NNF nR TS : ℕ},
@@ -2286,7 +2286,7 @@ info: @Zk.WholeProof.MaskFloor.maskCountP_of_check_shape : ∀ {F K : Type} [ins
 #check @CertiFri.Zk.WholeProof.MaskFloor.maskCountP_of_check_shape
 
 /--
-info: Zk.WholeProof.keygenTableOf_nonT_nil : ∀ (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)))
+info: Zk.WholeProof.keygenTableOf_nonT_nil : ∀ (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt)))
   {l₀ : Oracle.Log P3.ByteOracle.ByteAns} {dt : P3.Digest × Zk.HidingProver.NodeTable},
   (Zk.HidingProverKeyed.keygenTableOf ms).Outcome [] dt l₀ → Zk.WholeProof.NoTranscript l₀
 -/
@@ -2336,7 +2336,7 @@ info: @Zk.WholeProof.nizk_hidingSingle_parts : ∀ {n w S P R WR nF H L B : ℕ}
                 Zk.WholeProof.WitBG n w P →
                   Zk.HidingHeights.Rand C₀ WR →
                     Zk.WholeProof.SaltRnd nF H L → (Fin B → P3.Digest) → P3.DomainSep.KeyedInput → Prop)
-            (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16))) {N Q1 Q2 hfix : ℕ}
+            (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt))) {N Q1 Q2 hfix : ℕ}
             {εr εd εl εh εbad δBG δP δS : ℝ},
             (∀ (st : Zk.WholeProof.KStmt) (wt : Zk.WholeProof.WitBG n w P)
                 (ρ : Zk.HidingHeights.Rand C₀ WR × Zk.WholeProof.SaltRnd nF H L),
@@ -2472,7 +2472,7 @@ info: @Zk.WholeProof.circOf : {n w S P R : ℕ} →
 
 /--
 info: @Zk.WholeProof.keyedA1 : {n w P : ℕ} →
-  List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)) →
+  List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt)) →
     {St : Type} →
       (P3.Digest → Oracle.OracleComp P3.ByteOracle.ByteAns (P3.ByteZk.Claims × Zk.WholeProof.WitBG n w P × St)) →
         Oracle.OracleComp P3.ByteOracle.ByteAns (Zk.WholeProof.KStmt × Zk.WholeProof.WitBG n w P × St)
@@ -2858,7 +2858,7 @@ info: @Zk.WholeProof.nizk_hidingSingle_disch : ∀ {n w S P R WR nF H L B : ℕ}
                   (cl : P3.ByteZk.Claims) →
                     (c : Zk.HidingProver.RunChal) →
                       Zk.HidingHeights.HView (dec (toC cl c)) β → Zk.HidingProver.HidingAlg)
-                (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt16)))
+                (ms : List (Merkle.Matrix (P3.Goldilocks ⊕ P3.DomainSep.Salt)))
                 {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF : ℕ} {εh : ℝ},
                 0 ≤ εh →
                   ∀ {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → P3.DecodeZk.AlgSample kOpen) (Mz MS MP C1 Qc : ℕ),

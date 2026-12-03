@@ -104,7 +104,7 @@ theorem cover_saltedCommitTO (sep : DomainSep) (G : DomainSep.KeyedInput → Dig
   cover_root sep G enc (saltedMats ms salt)
 
 /-- An outcome of key generation records every position of the fixed tree. -/
-theorem cover_of_outcome_keygenTableOf (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+theorem cover_of_outcome_keygenTableOf (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {l l₀ : Log ByteAns} {dt : Digest × NodeTable} (h : Outcome (keygenTableOf ms) l dt l₀) :
     Cover ms dt.2 := by
   have hr := h.run_toFun (fun _ => default)

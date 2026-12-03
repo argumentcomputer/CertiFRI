@@ -68,12 +68,13 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.ZkPreset.heights
 
-/-- info: @CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq : ∀ {D S : Type}
+/--
+info: @CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq : ∀ {D S : Type}
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : CertiFri.Exec.Stark.Bounds) (pr : CertiFri.P3.GoldilocksExt3.ZkPreset) (s₀ : D)
   (sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D),
   sys.fri = pr.fri →
-    ∀ (prm : CertiFri.Stark.HidingParams) (ι : S → CertiFri.P3.Fp3Model),
+    ∀ (prm : CertiFri.Stark.HidingParams) {sw : ℕ} (ι : S → Vector CertiFri.P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -130,7 +131,7 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                           true ∧
                                                         CertiFri.Exec.Stark.BatchCoveredZk B (attempt out.1) ∧
                                                           CertiFri.Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                            s₀ CertiFri.P3.GoldilocksExt3.starkModel sys prm pr.θ l f
+                                                            s₀ CertiFri.P3.GoldilocksExt3.starkModel sys prm pr.θ sw l f
                                                             (attempt out.1))
                                                 (CertiFri.Exec.Stark.batchExperimentTensorMultiStarkPrunedSpongeZk s₀
                                                   CertiFri.P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -142,7 +143,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                           B.shards *
                                                             CertiFri.Exec.Stark.shardQueriesPrunedSponge sys B 32) ^
                                                       2 /
-                                                  (2 * ↑(Fintype.card D)) -/
+                                                  (2 * ↑(Fintype.card D))
+-/
 #guard_msgs in
 #check @CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
 
@@ -152,12 +154,13 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
 
-/-- info: @CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq : ∀ {D S : Type}
+/--
+info: @CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq : ∀ {D S : Type}
   [inst : Inhabited D] [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ}
   (B : CertiFri.Exec.Stark.Bounds) (pr : CertiFri.P3.GoldilocksExt3.ZkPreset) (s₀ : D)
   (sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D),
   sys.fri = pr.fri →
-    ∀ (prm : CertiFri.Stark.HidingParams) (ι : S → CertiFri.P3.Fp3Model),
+    ∀ (prm : CertiFri.Stark.HidingParams) {sw : ℕ} (ι : S → Vector CertiFri.P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -213,7 +216,7 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                         true ∧
                                                       CertiFri.Exec.Stark.SingleCoveredZk B (attempt out.1) ∧
                                                         CertiFri.Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
-                                                          s₀ CertiFri.P3.GoldilocksExt3.starkModel sys prm pr.θ l f
+                                                          s₀ CertiFri.P3.GoldilocksExt3.starkModel sys prm pr.θ sw l f
                                                           (attempt out.1))
                                               (CertiFri.Exec.Stark.experimentTensorMultiStarkPrunedSpongeZk s₀
                                                 CertiFri.P3.GoldilocksExt3.starkModel sys prm ι hcap B adv attempt)
@@ -221,7 +224,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                             ↑(Qs + CertiFri.Exec.Stark.shardQueriesPrunedSponge sys B 32) *
                                                 (3 / 4 / 2 ^ 128) +
                                               3 * ↑(Q + CertiFri.Exec.Stark.shardQueriesPrunedSponge sys B 32) ^ 2 /
-                                                (2 * ↑(Fintype.card D)) -/
+                                                (2 * ↑(Fintype.card D))
+-/
 #guard_msgs in
 #check @CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
 
@@ -231,12 +235,13 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_preset_closed_sq
 
-/-- info: @CertiFri.P3.GoldilocksExt3.soundness_fixedZkBase_preset_sq : ∀ {D S : Type} [inst : Inhabited D]
+/--
+info: @CertiFri.P3.GoldilocksExt3.soundness_fixedZkBase_preset_sq : ∀ {D S : Type} [inst : Inhabited D]
   [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ} (B : CertiFri.Exec.Stark.Bounds)
   (pr : CertiFri.P3.GoldilocksExt3.ZkPreset) (s₀ : D) (sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D),
   sys.fri = pr.fri →
-    ∀ (prm : CertiFri.Stark.HidingParams) (ι : S → CertiFri.P3.Fp3Model)
-      (T : CertiFri.Exec.Stark.FixedTrace CertiFri.P3.Goldilocks) (σ : ℕ → ℕ → CertiFri.P3.Fp3Model),
+    ∀ (prm : CertiFri.Stark.HidingParams) {sw : ℕ} (ι : S → Vector CertiFri.P3.Fp3Model sw)
+      (T : CertiFri.Exec.Stark.FixedTrace CertiFri.P3.Goldilocks) (σ : ℕ → ℕ → Vector CertiFri.P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -313,7 +318,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                             CertiFri.Exec.Stark.fixedRootQueriesZk
                                                               CertiFri.P3.GoldilocksExt3.starkModel sys T) ^
                                                         2 /
-                                                    (2 * ↑(Fintype.card D)) -/
+                                                    (2 * ↑(Fintype.card D))
+-/
 #guard_msgs in
 #check @CertiFri.P3.GoldilocksExt3.soundness_fixedZkBase_preset_sq
 
@@ -321,12 +327,13 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_fixedZkBase_preset_sq
 
-/-- info: @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq : ∀ {D S : Type} [inst : Inhabited D]
+/--
+info: @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq : ∀ {D S : Type} [inst : Inhabited D]
   [inst_1 : DecidableEq D] [inst_2 : Fintype D] [Nonempty D] {fslots slots width : ℕ} (B : CertiFri.Exec.Stark.Bounds)
   (pr : CertiFri.P3.GoldilocksExt3.ZkPreset) (s₀ : D) (sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D),
   sys.fri = pr.fri →
-    ∀ (prm : CertiFri.Stark.HidingParams) (ι : S → CertiFri.P3.Fp3Model)
-      (T : CertiFri.Exec.Stark.FixedTrace CertiFri.P3.Goldilocks) (σ : ℕ → ℕ → CertiFri.P3.Fp3Model),
+    ∀ (prm : CertiFri.Stark.HidingParams) {sw : ℕ} (ι : S → Vector CertiFri.P3.Fp3Model sw)
+      (T : CertiFri.Exec.Stark.FixedTrace CertiFri.P3.Goldilocks) (σ : ℕ → ℕ → Vector CertiFri.P3.Fp3Model sw),
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
@@ -397,7 +404,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                           CertiFri.Exec.Stark.fixedRootQueriesZk
                                                             CertiFri.P3.GoldilocksExt3.starkModel sys T) ^
                                                       2 /
-                                                  (2 * ↑(Fintype.card D)) -/
+                                                  (2 * ↑(Fintype.card D))
+-/
 #guard_msgs in
 #check @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 
@@ -407,7 +415,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 
-/-- info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_preset_sq : ∀ {P : CertiFri.Stark.Profile}
+/--
+info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_preset_sq : ∀ {P : CertiFri.Stark.Profile}
   {vkBytes : ByteArray} {key : CertiFri.P3.Wire.ZkKey}
   {sys : CertiFri.Stark.System CertiFri.P3.Goldilocks CertiFri.P3.Digest},
   CertiFri.P3.Wire.decodeZkKey vkBytes = some key →
@@ -473,14 +482,15 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                             (sys.fri.numQueries + 1) 64 x),
                                                       CertiFri.Exec.Stark.BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
                                                         s₀ CertiFri.P3.GoldilocksExt3.starkModel sys key.hidingParams
-                                                        pr.θ l' f
+                                                        pr.θ CertiFri.P3.DomainSep.saltLen l' f
                                                         (CertiFri.P3.VerifyBytesZkSound.zkBatchOf (output out.1).2.2))
                                                 (CertiFri.P3.ByteLink.byteExperiment verifyM adv fun a =>
                                                   CertiFri.P3.VerifyBytesZkSound.zkBatchOf (output a).2.2)
                                                 [] ≤
                                               ↑(5 * (Q + N) + SQ) * (3 / 4 / 2 ^ 128) +
                                                   3 * ↑(c * (Q + N) + SQ) ^ 2 / 2 ^ 257 +
-                                                CertiFri.P3.ByteLinkHybrid.hybridLoss c N Q -/
+                                                CertiFri.P3.ByteLinkHybrid.hybridLoss c N Q
+-/
 #guard_msgs in
 #check @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_preset_sq
 
@@ -1054,7 +1064,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 #guard_msgs in
 #print axioms CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_oneShard_soundness_v6zk_plain_int_base_preset_sq
 
-/-- info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_preset_sq : ∀
+/--
+info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_preset_sq : ∀
   {P : CertiFri.Stark.Profile} {vkBytes : ByteArray} {key : CertiFri.P3.Wire.ZkKey}
   {sys : CertiFri.Stark.System CertiFri.P3.Goldilocks CertiFri.P3.Digest},
   CertiFri.P3.Wire.decodeZkKey vkBytes = some key →
@@ -1115,7 +1126,7 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                                           64 x),
                                                     CertiFri.Exec.Stark.SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk
                                                       s₀ CertiFri.P3.GoldilocksExt3.starkModel sys key.hidingParams pr.θ
-                                                      l' f
+                                                      CertiFri.P3.DomainSep.saltLen l' f
                                                       (CertiFri.P3.VerifyBytesZkSingleSound.zkSingleOf (output out.1).1
                                                         (output out.1).2))
                                               (CertiFri.P3.ByteLink.byteExperiment verifyM adv fun a =>
@@ -1124,7 +1135,8 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
                                               [] ≤
                                             ↑(5 * (Q + N) + SQ) * (3 / 4 / 2 ^ 128) +
                                                 3 * ↑(12 * (Q + N) + SQ) ^ 2 / 2 ^ 257 +
-                                              CertiFri.P3.ByteLinkHybrid.hybridLoss 12 N Q -/
+                                              CertiFri.P3.ByteLinkHybrid.hybridLoss 12 N Q
+-/
 #guard_msgs in
 #check @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_lookups_preset_sq
 

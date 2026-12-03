@@ -748,7 +748,7 @@ theorem friPhaseFresh_total {h LS NN hF LSF NNF nR TS : ℕ} (hfuel : fuel < Gol
 its run from the key-generation log `l₀` is fresh except with probability
 `epsStark |l₀| h LS NN + epsFri |l₀| …`, under the shape hypotheses of the honest run. -/
 theorem avg_nfP_hidingSingleProveMOWith_total_keygen
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {dt : Digest × NodeTable}
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {dt : Digest × NodeTable}
     {l₀ : Log ByteAns} (hkey : Outcome (HidingProverKeyed.keygenTableOf ms) [] dt l₀)
     (fx : NodeTable) {h LS NN hF LSF NNF nR TS : ℕ} (hfuel : fuel < Goldilocks.order)
     (hH : 0 < H) (hL : 0 < L) (hT : StarkTreesOk alg H L h LS NN)

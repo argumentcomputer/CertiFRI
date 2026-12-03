@@ -140,7 +140,7 @@ theorem checkAfterChallengesTensorMultiArityZk_ufreeTensor (M : StarkModel F EF 
 section Unprune
 
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D)
-  (prm : HidingParams) (ι : S → K) (hcap : 0 < sys.fri.maxLogArity)
+  (prm : HidingParams) {sw : ℕ} (ι : S → Vector K sw) (hcap : 0 < sys.fri.maxLogArity)
 
 set_option maxHeartbeats 1000000 in
 /-- **Unpruning the hiding check of a shard.** A hiding proof with salted pruned openings that
@@ -335,7 +335,7 @@ theorem unpruneFactsZk_of_check (f : ∀ x, STAnsSponge F EF D K fslots slots wi
   refine ⟨htwo, inPaths, comPaths, ?_, ?_⟩
   · rw [CertiFri.Sponge.run_mapHashToSponge]
     simp only [restoreShardPathsMultiHashMZk]
-    refine (run_restorePathsZkM (CertiFri.Sponge.projHashFun f) _ _ _ _ _ _ _ _ _ _ _).trans ?_
+    refine (run_restorePathsZkM (CertiFri.Sponge.projHashFun f) _ _ _ _ _ _ _ _ _ _ _ _).trans ?_
     rw [hζt, hrT, hβT, hidxT]
     exact hrest
   · refine ⟨hfinal, ?_, hz, hc, (hpow hpowOk).1, (hpow hpowOk).2, fun b t => ⟨_, rfl⟩, ?_⟩

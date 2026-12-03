@@ -568,7 +568,10 @@ impl Compact {
     }
 }
 
-fn extract_messages<F: Field>(calls: &[HashCall], values: &[F]) -> Result<Vec<Vec<u8>>, WitnessError> {
+fn extract_messages<F: Field>(
+    calls: &[HashCall],
+    values: &[F],
+) -> Result<Vec<Vec<u8>>, WitnessError> {
     let bytes: HashMap<_, _> = (0..=255u8).map(|x| (F::from_u8(x), x)).collect();
     calls
         .iter()

@@ -304,8 +304,8 @@ theorem leafInput_saltedMats_ne (sep : DomainSep) (ms : List (Matrix Goldilocks)
     congrArg (fun k : DomainSep.KeyedInput => k.payload.data.toList) heq
   simp only [ByteArray.data_append, Array.toList_append] at hp
   have hsuf := (List.append_inj' hp (by
-    rw [DomainSep.salt16_toBytes_length, DomainSep.salt16_toBytes_length])).2
-  exact hs (DomainSep.salt16_toBytes_injective (ByteArray.ext (Array.toList_inj.mp hsuf)))
+    rw [DomainSep.salt_toBytes_length, DomainSep.salt_toBytes_length])).2
+  exact hs (DomainSep.salt_toBytes_injective (ByteArray.ext (Array.toList_inj.mp hsuf)))
 
 /-- **Distinct fixed leaves have distinct leaf inputs** when the public salts are pairwise
 distinct over the leaves of the height groups `hs`. -/

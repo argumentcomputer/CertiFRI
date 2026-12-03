@@ -229,7 +229,10 @@ impl<F: Field> Circuit<F> {
     pub fn stats(&self) -> CircuitStats {
         CircuitStats {
             hash_calls: self.hashes.as_ref().map_or(0, |h| h.calls().len()),
-            hash_compressions: self.hashes.as_ref().map_or(0, super::hash::HashStore::compressions),
+            hash_compressions: self
+                .hashes
+                .as_ref()
+                .map_or(0, super::hash::HashStore::compressions),
             values: self.recipes.len(),
             inputs: self.input_names.len(),
             gates: self.gates.len(),

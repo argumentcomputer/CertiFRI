@@ -33,8 +33,8 @@ variable {D S : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
 traces `T`, charging the squeeze queries**: at most
 `(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ + fixedRootQueriesZk) ^ 2 / (2 |D|)`. -/
 theorem soundness_fixedZkSingle_ultraCompact400KBZk_sq (s₀ : D) (sys : System Goldilocks D)
-    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) (ι : S → Fp3Model)
-    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Fp3Model)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
+    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Vector Fp3Model sw)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
     {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)

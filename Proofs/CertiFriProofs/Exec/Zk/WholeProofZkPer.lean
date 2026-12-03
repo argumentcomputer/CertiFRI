@@ -150,7 +150,7 @@ theorem nizk_hidingSingle_parts (C₀ : HCircuitPer GoldilocksField Fp3Model 3 n
     (M : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) → Log ByteAns)
     (H₁ H₂ : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) →
       DomainSep.KeyedInput → Prop)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16))) {N Q1 Q2 hfix : ℕ}
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt))) {N Q1 Q2 hfix : ℕ}
     {εr εd εl εh εbad δBG δP δS : ℝ}
     (hq : ∀ st wt ρ, (wholeProve C₀ pk fuel algOf nF H L st wt ρ).QueryBound N) (hNB : N ≤ B)
     (hreal : ∀ st wt, wholeRel C₀ NumOf claimsOf pk toC εL st wt →
@@ -214,7 +214,7 @@ theorem nizk_hidingSingle (C₀ : HCircuitPer GoldilocksField Fp3Model 3 n w S P
     (M : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) → Log ByteAns)
     (H₁ H₂ : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) →
       DomainSep.KeyedInput → Prop)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF wd : ℕ} {εl εh : ℝ} (hεl : 0 ≤ εl) (hεh : 0 ≤ εh)
     {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → DecodeZk.AlgSample kOpen)
     (Mz MS MP C1 Qc : ℕ)
@@ -331,7 +331,7 @@ theorem nizk_hidingSingle_disch (C₀ : HCircuitPer GoldilocksField Fp3Model 3 n
     (Pq : Cf → ℕ → Finset Fp3Model) (sc : Cf → Fin R → Fp3Model) {β : Type}
     (er : (x : Cf) → FriPart (rs x) (Q x) (Pq x) → β)
     (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF : ℕ} {εh : ℝ} (hεh : 0 ≤ εh)
     {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → DecodeZk.AlgSample kOpen)
     (Mz MS MP C1 Qc : ℕ)
@@ -439,7 +439,7 @@ theorem nizk_hidingSingle_preset (C₀ : HCircuitPer GoldilocksField Fp3Model 3 
     (M : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) → Log ByteAns)
     (H₁ H₂ : KStmt → WitBG n w P → Rand C₀ WR → SaltRnd nF H L → (Fin B → Digest) →
       DomainSep.KeyedInput → Prop)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF wd : ℕ} {εl εh : ℝ} (hεl : 0 ≤ εl) (hεh : 0 ≤ εh)
     {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → DecodeZk.AlgSample kOpen)
     (Mz MS MP C1 Qc : ℕ)

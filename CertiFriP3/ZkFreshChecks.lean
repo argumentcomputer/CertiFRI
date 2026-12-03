@@ -30,12 +30,12 @@ def saltPositions (hs : List Nat) : List (Nat × Nat) :=
   hs.flatMap fun h => (List.range (2 ^ h)).map fun j => (h, j)
 
 /-- The public salts of the fixed tree at the leaves of the height groups `hs`. -/
-def fixedSalts (hs : List Nat) : List DomainSep.Salt16 :=
+def fixedSalts (hs : List Nat) : List DomainSep.Salt :=
   (saltPositions hs).map fun p => KeygenZk.preprocessedSalt p.1 p.2
 
-/-- A salt read as a number. -/
-def saltKey (s : DomainSep.Salt16) : Nat :=
-  s.w0.toNat + 2 ^ 32 * (s.w1.toNat + 2 ^ 32 * (s.w2.toNat + 2 ^ 32 * s.w3.toNat))
+/-- A salt read as a number: its bytes in base `256`, least significant first. -/
+def saltKey (s : DomainSep.Salt) : Nat :=
+  s.bytes.toList.foldr (fun b acc => b.toNat + 256 * acc) 0
 
 /-- A list strictly increasing. -/
 def strictAsc : List Nat → Bool

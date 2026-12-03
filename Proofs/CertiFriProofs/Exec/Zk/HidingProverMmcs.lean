@@ -91,7 +91,7 @@ theorem maxLogHeight_saltedMats (ms : List (Matrix T)) (salt : SaltTape) :
     Merkle.maxLogHeight (dimsOf (saltedMats ms salt)).toList =
       Merkle.maxLogHeight (dimsOf ms).toList := by
   rw [dimsOf_saltedMats]
-  exact maxLogHeight_append_saltDims (dimsOf ms)
+  exact maxLogHeight_append_saltDims 1 (dimsOf ms)
 
 /-- The rows of a salted tree have the widths of their matrices when those of `ms` do. -/
 theorem width_saltedMats {ms : List (Matrix T)} {salt : SaltTape}

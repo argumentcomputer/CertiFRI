@@ -14,7 +14,7 @@ and every height group of the tree has one virtual salt matrix of width one afte
 matrices, whose rows are public salts. In the ideal model a salt enters the oracle field through
 a map, so a salted tree is a plain tree over `K` whose matrices are the real ones followed by the
 salt matrices (`dimsZk`, `Exec/Stark/HidingModel.lean`), and the rows the verifier reads under a
-salted root are those of `unsaltCom (spongeCommittedRow l)`.
+salted root are those of `unsaltCom sw (spongeCommittedRow l)`.
 
 This file proves the tie of the hiding ball to the fixed traces: when the salted tree of the fixed
 traces `T` is known to the sponge log with the root of the key and the log has no collision, every
@@ -29,11 +29,13 @@ than `2 ^ (k + 1)` points of the coset as soon as `1 < θ * 2 ^ lb`, and are equ
   `fixedTraceOk` with the height of the doubled coset).
 * `fixedMatrixZk`, `fixedMatsZk M sys T`: the real matrices of the salted tree, over `K`;
   `fixedMatsZkF`: the same over the base field.
+* `FlatRel`, `root_flatMapHasher`: a hasher that hashes a row as the expansion of its entries
+  computes the root of the hasher of the expanded rows.
 * `saltMatsZk σ dims`, `fixedTreeZk M sys T σ`: the salt matrices, row `j` of the group of
-  `2 ^ h` rows being `σ h j`, and the salted tree. `dimsOf_fixedTreeZk`: its dimensions are
-  `dimsZk` of those of the real matrices.
+  `2 ^ h` rows being the `sw` values `σ h j`, and the salted tree. `dimsOf_fixedTreeZk`: its
+  dimensions are `dimsZk sw` of those of the real matrices.
 * `saltMatsS`, `fixedTreeZkS`: the salted tree over `F ⊕ S`, the salts given by a function to
-  `S`; `map_fixedTreeZkS`: through `Sum.elim M.base.toModel ι` it is `fixedTreeZk` with
+  `S`; `flatRel_fixedTreeZkS`: its entries expanded through `ι` it is `fixedTreeZk` with
   `σ h j = ι (salt h j)`. `groupAt_fixedTreeZkS`: every group row of it is a row of real entries
   followed by one salt.
 * `root_congr_of_groupAt`: two hashers that compress alike and hash every group row of a nonempty
@@ -297,6 +299,81 @@ theorem batchDims_zkFixedShapes (M : StarkModel F EF K) {sys : System F D} {T : 
 
 end Matrices
 
+/-! ## Rows hashed through an expansion of their entries -/
+
+section FlatRel
+
+variable {α β D : Type}
+
+/-- Two matrices of the same height, every row of the second the expansion through `G` of the row
+of the first. -/
+def FlatRel (G : α → Array β) (a : Merkle.Matrix α) (b : Merkle.Matrix β) : Prop :=
+  a.logHeight = b.logHeight ∧ ∀ i, (a.row i).flatMap G = b.row i
+
+theorem maxLogHeight_of_flatRel {G : α → Array β} :
+    ∀ {ms : List (Merkle.Matrix α)} {ms' : List (Merkle.Matrix β)},
+      List.Forall₂ (FlatRel G) ms ms' →
+        maxLogHeight (dimsOf ms).toList = maxLogHeight (dimsOf ms').toList
+  | [], [], .nil => rfl
+  | _ :: ms, _ :: ms', .cons h hs => by
+    have ih := maxLogHeight_of_flatRel hs
+    rw [toList_dimsOf, toList_dimsOf] at ih ⊢
+    simp only [List.map_cons, maxLogHeight, h.1, ih]
+
+theorem any_of_flatRel {G : α → Array β} (h : ℕ) :
+    ∀ {ms : List (Merkle.Matrix α)} {ms' : List (Merkle.Matrix β)},
+      List.Forall₂ (FlatRel G) ms ms' →
+        (ms'.any fun M => decide (M.logHeight = h)) = ms.any fun M => decide (M.logHeight = h)
+  | [], [], .nil => rfl
+  | _ :: _, _ :: _, .cons hr hs => by
+    simp only [List.any_cons, hr.1, any_of_flatRel h hs]
+
+theorem groupAt_of_flatRel {G : α → Array β} (h j : ℕ) :
+    ∀ {ms : List (Merkle.Matrix α)} {ms' : List (Merkle.Matrix β)},
+      List.Forall₂ (FlatRel G) ms ms' →
+        Tree.groupAt ms' h j = (Tree.groupAt ms h j).flatMap fun x => (G x).toList
+  | [], [], .nil => rfl
+  | a :: _, b :: _, .cons hr hs => by
+    have ih := groupAt_of_flatRel h j hs
+    unfold Tree.groupAt at ih ⊢
+    rw [List.filter_cons, List.filter_cons, hr.1]
+    split
+    · rw [List.flatMap_cons, List.flatMap_cons, ih, List.flatMap_append, ← hr.2 j,
+        Array.toList_flatMap]
+    · exact ih
+
+/-- **A hasher that hashes a row as the concatenation of the expansions `G x` of its entries
+computes, on matrices, the root of the hasher of the expanded rows** over matrices of the same
+heights whose rows are the expanded rows. -/
+theorem root_flatMapHasher (G : α → Array β) (H : MerkleHasher β D) (H' : MerkleHasher α D)
+    (hrows : ∀ xs, H'.hashRows xs = H.hashRows (xs.flatMap G))
+    (hcomp : ∀ a b, H'.compress a b = H.compress a b) {ms : List (Merkle.Matrix α)}
+    {ms' : List (Merkle.Matrix β)} (hrel : List.Forall₂ (FlatRel G) ms ms') :
+    Merkle.root H' ms = Merkle.root H ms' := by
+  have hrow : ∀ h j, H'.hashRows (Tree.groupAt ms h j).toArray =
+      H.hashRows (Tree.groupAt ms' h j).toArray := fun h j => by
+    rw [hrows, groupAt_of_flatRel h j hrel]
+    congr 1
+    apply Array.toList_inj.mp
+    simp
+  have key : ∀ dist h j, Tree.nodeFrom H' ms dist h j = Tree.nodeFrom H ms' dist h j := by
+    intro dist
+    induction dist with
+    | zero => intro h j; rw [Tree.nodeFrom, Tree.nodeFrom, hrow]
+    | succ dist ih =>
+      intro h j
+      rw [Tree.nodeFrom, Tree.nodeFrom, ih, ih, hcomp]
+      unfold Tree.injectAt
+      rw [any_of_flatRel h hrel]
+      split_ifs
+      · rw [hcomp, hrow]
+      · rfl
+  unfold Merkle.root node
+  rw [maxLogHeight_of_flatRel hrel]
+  exact key _ 0 0
+
+end FlatRel
+
 /-! ## The salted tree -/
 
 section Tree
@@ -304,41 +381,43 @@ section Tree
 variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K]
 
-/-- **The salt matrices of a salted tree over `K`**: one matrix of width one per height group of
-`dims`, tallest first (`saltGroups`), whose row `j` in the group of `2 ^ h` rows is `σ h j`. -/
-def saltMatsZk (σ : ℕ → ℕ → K) (dims : Array Dimensions) : List (Merkle.Matrix K) :=
+/-- **The salt matrices of a salted tree over `K`**: one matrix of width `sw` per height group of
+`dims`, tallest first (`saltGroups`), whose row `j` in the group of `2 ^ h` rows is the values of
+`σ h j`. -/
+def saltMatsZk {sw : ℕ} (σ : ℕ → ℕ → Vector K sw) (dims : Array Dimensions) :
+    List (Merkle.Matrix K) :=
   (saltGroups dims.toList).map fun h =>
-    ({ logHeight := h, width := 1, row := fun j => #[σ h j] } : Merkle.Matrix K)
+    ({ logHeight := h, width := sw, row := fun j => (σ h j).toArray } : Merkle.Matrix K)
 
 /-- **The salted tree of the fixed traces over `K`**: the real matrices, then the salt matrices of
 their height groups. -/
 noncomputable def fixedTreeZk (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
-    (σ : ℕ → ℕ → K) : List (Merkle.Matrix K) :=
+    {sw : ℕ} (σ : ℕ → ℕ → Vector K sw) : List (Merkle.Matrix K) :=
   fixedMatsZk M sys T ++ saltMatsZk σ (dimsOf (fixedMatsZk M sys T))
 
 omit [Field K] in
-theorem dimsOf_saltMatsZk (σ : ℕ → ℕ → K) (dims : Array Dimensions) :
-    dimsOf (saltMatsZk σ dims) = saltDims dims := by
+theorem dimsOf_saltMatsZk {sw : ℕ} (σ : ℕ → ℕ → Vector K sw) (dims : Array Dimensions) :
+    dimsOf (saltMatsZk σ dims) = saltDims sw dims := by
   unfold dimsOf saltMatsZk saltDims
   rw [List.map_map]
   rfl
 
 /-- **The salted tree has the salted dimensions of the real matrices.** -/
 theorem dimsOf_fixedTreeZk (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
-    (σ : ℕ → ℕ → K) :
-    dimsOf (fixedTreeZk M sys T σ) = dimsZk (dimsOf (fixedMatsZk M sys T)) := by
+    {sw : ℕ} (σ : ℕ → ℕ → Vector K sw) :
+    dimsOf (fixedTreeZk M sys T σ) = dimsZk sw (dimsOf (fixedMatsZk M sys T)) := by
   rw [fixedTreeZk, dimsOf_append, dimsOf_saltMatsZk, dimsZk]
 
 /-- The salt matrices do not change the depth of the tree. -/
 theorem maxLogHeight_fixedTreeZk (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
-    (σ : ℕ → ℕ → K) :
+    {sw : ℕ} (σ : ℕ → ℕ → Vector K sw) :
     maxLogHeight (dimsOf (fixedTreeZk M sys T σ)).toList =
       maxLogHeight (dimsOf (fixedMatsZk M sys T)).toList := by
-  rw [dimsOf_fixedTreeZk, maxLogHeight_dimsZk]
+  rw [dimsOf_fixedTreeZk, maxLogHeight_dimsZk sw]
 
 /-- Every row of a matrix of the salted tree has the width of the matrix. -/
 theorem size_row_fixedTreeZk {M : StarkModel F EF K} {sys : System F D} {T : FixedTrace F}
-    {σ : ℕ → ℕ → K} :
+    {sw : ℕ} {σ : ℕ → ℕ → Vector K sw} :
     ∀ mat ∈ fixedTreeZk M sys T σ, ∀ i < 2 ^ mat.logHeight, (mat.row i).size = mat.width := by
   intro mat hmat i _
   unfold fixedTreeZk at hmat
@@ -347,11 +426,11 @@ theorem size_row_fixedTreeZk {M : StarkModel F EF K} {sys : System F D} {T : Fix
     simp only [fixedMatrixZk, Array.size_ofFn]
   · unfold saltMatsZk at h
     obtain ⟨g, -, rfl⟩ := List.mem_map.mp h
-    rfl
+    simp
 
 /-- The real matrix of a circuit with a fixed trace sits at its rank in the salted tree. -/
 theorem getElem?_fixedTreeZk {M : StarkModel F EF K} {sys : System F D} {T : FixedTrace F}
-    {σ : ℕ → ℕ → K} {ci : ℕ} (hci : ci < sys.circuits.size)
+    {sw : ℕ} {σ : ℕ → ℕ → Vector K sw} {ci : ℕ} (hci : ci < sys.circuits.size)
     (hfix : (sys.preprocessedIndices.getD ci none).isSome) :
     (fixedTreeZk M sys T σ)[fixedRank sys ci]? =
       some (fixedMatrixZk M sys.fri.logBlowup T ci
@@ -376,33 +455,37 @@ noncomputable def fixedTreeZkS (M : StarkModel F EF K) (sys : System F D) (T : F
     (salt : ℕ → ℕ → S) : List (Merkle.Matrix (F ⊕ S)) :=
   (fixedMatsZkF M sys T).map (matrixMap Sum.inl) ++ saltMatsS salt (dimsOf (fixedMatsZkF M sys T))
 
-/-- **The salted tree over `F ⊕ S`, read through `Sum.elim M.base.toModel ι`, is the salted tree
-over `K` with the salts `ι (salt h j)`.** -/
-theorem map_fixedTreeZkS (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
-    (ι : S → K) (salt : ℕ → ℕ → S) :
-    (fixedTreeZkS M sys T salt).map (matrixMap (Sum.elim M.base.toModel ι)) =
-      fixedTreeZk M sys T (fun h j => ι (salt h j)) := by
+/-- **The salted tree over `F ⊕ S`, every entry expanded in `K` (a base-field value to itself, a
+salt to its `sw` values `ι s`), is the salted tree over `K` with the salts `ι (salt h j)`**: the
+matrices have the same heights, and every row of the second is the expansion of the row of the
+first. -/
+theorem flatRel_fixedTreeZkS (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
+    {sw : ℕ} (ι : S → Vector K sw) (salt : ℕ → ℕ → S) :
+    List.Forall₂ (FlatRel (Sum.elim (fun x => #[M.base.toModel x]) fun s => (ι s).toArray))
+      (fixedTreeZkS M sys T salt) (fixedTreeZk M sys T (fun h j => ι (salt h j))) := by
   unfold fixedTreeZkS fixedTreeZk
-  rw [List.map_append, List.map_map, dimsOf_fixedMatsZkF]
-  congr 1
+  rw [dimsOf_fixedMatsZkF]
+  refine List.rel_append ?_ ?_
   · conv_rhs => rw [← map_fixedMatsZkF M sys T]
-    refine List.map_congr_left fun m _ => ?_
-    simp only [Function.comp_apply, matrixMap, Array.map_map, Sum.elim_comp_inl]
+    rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff, List.forall₂_same]
+    intro m _
+    refine ⟨rfl, fun i => ?_⟩
+    apply Array.toList_inj.mp
+    have key : ∀ l : List F, l.flatMap (fun a => [M.base.toModel a]) = l.map M.base.toModel :=
+      fun l => by induction l <;> simp_all
+    simp [matrixMap, List.flatMap_map, key]
   · unfold saltMatsS saltMatsZk
-    rw [List.map_map]
-    refine List.map_congr_left fun h _ => ?_
-    simp [matrixMap]
+    rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff, List.forall₂_same]
+    intro h _
+    exact ⟨rfl, fun i => by simp⟩
 
 /-- The salted tree over `F ⊕ S` has the dimensions of the salted tree over `K`. -/
 theorem maxLogHeight_fixedTreeZkS (M : StarkModel F EF K) (sys : System F D) (T : FixedTrace F)
     (salt : ℕ → ℕ → S) :
     maxLogHeight (dimsOf (fixedTreeZkS M sys T salt)).toList =
       maxLogHeight (dimsOf (fixedMatsZk M sys T)).toList := by
-  have h : dimsOf (fixedTreeZkS M sys T salt) =
-      dimsOf ((fixedTreeZkS M sys T salt).map (matrixMap (Sum.elim M.base.toModel
-        (fun _ => (0 : K))))) :=
-    (dimsOf_map_matrixMap _ _).symm
-  rw [h, map_fixedTreeZkS, maxLogHeight_fixedTreeZk]
+  rw [maxLogHeight_of_flatRel (flatRel_fixedTreeZkS M sys T (sw := 0) (fun _ => #v[]) salt),
+    maxLogHeight_fixedTreeZk]
 
 /-- The group row of a list of matrices of pairwise distinct heights `mk g`, `g ∈ gs`, at a height
 `h ∈ gs` is the row of `mk h`. -/
@@ -575,7 +658,7 @@ fixed trace, read through `unsaltCom`, takes at every point of the coset of twic
 value of the interpolant of column `col`. -/
 theorem circWordZk_fixed_eq_eval_fixedInterp {Msg : Type u} {Chal : ℕ → Type}
     [DecidableEq (SpongeQuery Msg D (HashQuery K D))] [Inhabited D] {M : StarkModel F EF K}
-    {sys : System F D} {prm : HidingParams} {T : FixedTrace F} {σ : ℕ → ℕ → K}
+    {sys : System F D} {prm : HidingParams} {T : FixedTrace F} {sw : ℕ} {σ : ℕ → ℕ → Vector K sw}
     {l : Log (SpongeMerkleAnswer Msg Chal K D)} {d : D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D}
     (hcommit : sys.preprocessedCommit = some d) (hT : fixedTraceOkZk sys T = true)
@@ -587,7 +670,7 @@ theorem circWordZk_fixed_eq_eval_fixedInterp {Msg : Type u} {Chal : ℕ → Type
     (hfix : (sys.preprocessedIndices.getD p.1 none).isSome) {col : ℕ}
     (hi : col < (sys.circuits.getD p.1 default).preprocessedWidth) :
     ∀ x ∈ M.coset (logDegrees.getD p.2 0 + 1 + sys.fri.logBlowup),
-      circWordZk M sys prm (M.baseRows (unsaltCom (spongeCommittedRow l))) active logDegrees
+      circWordZk M sys prm (M.baseRows (unsaltCom sw (spongeCommittedRow l))) active logDegrees
         stage1 stage2 quot p col x = (fixedInterp M T p.1 col).eval x := by
   obtain ⟨hci, -, htwo, hrows⟩ := fixedTraceOkZk_spec hT hfix
   set k := logDegrees.getD p.2 0 with hkdef
@@ -605,7 +688,7 @@ theorem circWordZk_fixed_eq_eval_fixedInterp {Msg : Type u} {Chal : ℕ → Type
   have hgetE : (fixedTreeZk M sys T σ)[fixedRank sys p.1] = mat :=
     Option.some.inj ((List.getElem?_eq_getElem hlt).symm.trans hget)
   have hrow : ∀ j < 2 ^ (k + 1 + lb),
-      M.baseRows (unsaltCom (spongeCommittedRow l)) d (dimsOf (fixedMatsZk M sys T))
+      M.baseRows (unsaltCom sw (spongeCommittedRow l)) d (dimsOf (fixedMatsZk M sys T))
         (fixedRank sys p.1) j = some (mat.row j) := by
     intro j hj
     have hj' : j < 2 ^ (fixedTreeZk M sys T σ)[fixedRank sys p.1].logHeight := by
@@ -647,7 +730,7 @@ of every active circuit `i` with a fixed trace the interpolant of column `j` of 
 that circuit, for every `j` below the width of the fixed trace. -/
 theorem inShardBallZk_fixed_eq_fixedInterp {Msg : Type u} {Chal : ℕ → Type}
     [DecidableEq (SpongeQuery Msg D (HashQuery K D))] [Inhabited D] {M : StarkModel F EF K}
-    {sys : System F D} {prm : HidingParams} {T : FixedTrace F} {σ : ℕ → ℕ → K}
+    {sys : System F D} {prm : HidingParams} {T : FixedTrace F} {sw : ℕ} {σ : ℕ → ℕ → Vector K sw}
     {l : Log (SpongeMerkleAnswer Msg Chal K D)} {d : D}
     {active : Array Bool} {logDegrees : Array ℕ} {stage1 stage2 quot : D} {θ : ℝ}
     {W : Circuit F → ℕ}
@@ -659,7 +742,7 @@ theorem inShardBallZk_fixed_eq_fixedInterp {Msg : Type u} {Chal : ℕ → Type}
     (htwo : logMaxHeight sys.fri.logBlowup (hidingShape sys M.extData.d prm active logDegrees) ≤
       TwoAdicOps.twoAdicity (F := F))
     (hθ : 1 < θ * 2 ^ sys.fri.logBlowup) {U : ShardTuple sys active W K}
-    (hU : InShardBallZk M sys prm (M.baseRows (unsaltCom (spongeCommittedRow l))) active
+    (hU : InShardBallZk M sys prm (M.baseRows (unsaltCom sw (spongeCommittedRow l))) active
       logDegrees stage1 stage2 quot θ W U)
     (i : Fin (activeIndices active).length)
     (hfix : (sys.preprocessedIndices.getD (activeIndices active)[i] none).isSome)
@@ -708,7 +791,7 @@ theorem inShardBallZk_fixed_eq_fixedInterp {Msg : Type u} {Chal : ℕ → Type}
       _ ≤ (A.card : WithBot ℕ) := by rw [hsum]; exact_mod_cast hAcard
   · have hx : M.shift * a ^ 2 ^ gap ∈ M.coset (k + 1 + lb) :=
       shift_mul_pow_mem_cosetZk M htwo hkH (hAsub ha)
-    have h : circWordZk M sys prm (M.baseRows (unsaltCom (spongeCommittedRow l))) active
+    have h : circWordZk M sys prm (M.baseRows (unsaltCom sw (spongeCommittedRow l))) active
         logDegrees stage1 stage2 quot ((activeIndices active)[i], i.val) j
         (M.shift * a ^ 2 ^ gap) = (U i j).eval (M.shift * a ^ 2 ^ gap) := hagree a ha i j
     rw [eval_comp, eval_comp, eval_mul, eval_C, eval_pow, eval_X, ← h,

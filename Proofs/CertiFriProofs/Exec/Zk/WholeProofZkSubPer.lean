@@ -51,7 +51,7 @@ theorem nizk_hidingSingle_sub (C₀ : HCircuitPer GoldilocksField Fp3Model 3 n w
     (Pq : Cf → ℕ → Finset Fp3Model) (sc : Cf → Fin R → Fp3Model) {β : Type}
     (er : (x : Cf) → FriPart (rs x) (Q x) (Pq x) → β)
     (lay : (cl : ByteZk.Claims) → (c : RunChal) → HView (dec (toC cl c)) β → HidingAlg)
-    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt16)))
+    (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
     {Q1 Q2 hfix hD nR TS h LS NN hF LSF NNF : ℕ}
     {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (toAlg : Cf → DecodeZk.AlgSample kOpen)
     (Mz MS MP C1 Qc : ℕ)

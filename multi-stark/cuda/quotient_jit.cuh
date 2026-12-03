@@ -15,17 +15,26 @@
 // or when `MULTI_STARK_QUOTIENT_JIT=0`.
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <string>
 #include <vector>
+
+extern char** environ;
 
 namespace multi_stark_quotient_jit {
 
@@ -153,14 +162,93 @@ inline size_t configured_jit_chunk_nodes() {
     static const size_t val = []() -> size_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_CHUNK_NODES");
         if (raw == nullptr || raw[0] == '\0') {
-            return 1024;
+            return 512;
         }
         char* end = nullptr;
         const unsigned long parsed = strtoul(raw, &end, 10);
-        if (end == raw) return 1024;
+        if (end == raw) return 512;
         return static_cast<size_t>(parsed);
     }();
     return val;
+}
+
+inline bool configured_jit_sync() {
+    static const bool val = []() -> bool {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_SYNC");
+        if (raw == nullptr || raw[0] == '\0') return false;
+        return strcmp(raw, "1") == 0 || strcmp(raw, "true") == 0;
+    }();
+    return val;
+}
+
+inline size_t configured_jit_workers() {
+    static const size_t val = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_WORKERS");
+        if (raw != nullptr && raw[0] != '\0') {
+            char* end = nullptr;
+            const unsigned long parsed = strtoul(raw, &end, 10);
+            if (end != raw && parsed >= 1) {
+                return parsed > 16 ? 16 : static_cast<size_t>(parsed);
+            }
+        }
+        const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        if (cpus <= 4) return 2;
+        size_t w = static_cast<size_t>(cpus) / 4;
+        if (w < 2) w = 2;
+        if (w > 6) w = 6;
+        return w;
+    }();
+    return val;
+}
+
+inline const std::string& configured_jit_cache_dir() {
+    static const std::string* dir = []() {
+        auto* s = new std::string();
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_CACHE_DIR");
+        if (raw != nullptr && raw[0] != '\0') {
+            *s = raw;
+            (void)mkdir(s->c_str(), 0755);
+        }
+        return s;
+    }();
+    return *dir;
+}
+
+inline const std::string& find_ptxas_path() {
+    static const std::string* path = []() {
+        auto* s = new std::string();
+        auto try_path = [&](const std::string& cand) -> bool {
+            if (!cand.empty() && access(cand.c_str(), X_OK) == 0) {
+                *s = cand;
+                return true;
+            }
+            return false;
+        };
+        if (const char* env_p = getenv("MULTI_STARK_QUOTIENT_PTXAS")) {
+            if (try_path(env_p)) return s;
+        }
+        if (const char* cuda_home = getenv("CUDA_HOME")) {
+            if (try_path(std::string(cuda_home) + "/bin/ptxas")) return s;
+        }
+        if (const char* cuda_path = getenv("CUDA_PATH")) {
+            if (try_path(std::string(cuda_path) + "/bin/ptxas")) return s;
+        }
+        if (try_path("/usr/local/cuda/bin/ptxas")) return s;
+        if (const char* path_env = getenv("PATH")) {
+            const char* cur = path_env;
+            while (*cur != '\0') {
+                const char* sep = strchr(cur, ':');
+                const size_t len = sep ? static_cast<size_t>(sep - cur) : strlen(cur);
+                if (len > 0) {
+                    if (try_path(std::string(cur, len) + "/ptxas")) return s;
+                }
+                if (!sep) break;
+                cur = sep + 1;
+            }
+        }
+        return s;
+    }();
+    return *path;
 }
 
 inline size_t configured_jit_reg_slots() {
@@ -487,8 +575,17 @@ inline void format_offset_addr(char* out, size_t out_sz, const char* base, size_
     }
 }
 
+enum class JitState : int {
+    Pending = 0,
+    CubinReady = 1,
+    Loaded = 2,
+    Failed = 3,
+};
+
 struct JitCompiledKernel {
     int device_id = -1;
+    int sm_major = 0;
+    int sm_minor = 0;
     uint32_t ext_degree = 0;
     uint32_t group_size = 0;
     uint64_t hash0 = 0;
@@ -499,6 +596,18 @@ struct JitCompiledKernel {
     std::vector<uint8_t> lookups_bytes;
     std::vector<uint32_t> lookup_args;
 
+    // Compilation payload (cleared once compiled / loaded):
+    std::string ptx_source;
+    std::vector<uint8_t> cubin_bytes;
+    uint64_t priority_work = 0;
+    size_t node_count = 0;
+    size_t comp_count = 0;
+    size_t chunk_count = 1;
+    size_t plan_slots = 0;
+    size_t max_reg_used = 0;
+    size_t smem_budget = 0;
+    double compile_ms = 0.0;
+
     CUmodule module = nullptr;
     CUfunction func = nullptr;
     size_t mem_slots = 0;
@@ -508,7 +617,7 @@ struct JitCompiledKernel {
     int max_active_blocks_per_sm = 1;
     int num_regs = 0;
     int local_bytes = 0;
-    bool failed = false;
+    JitState state = JitState::Pending;
 };
 
 struct JitWorkCounter {
@@ -520,15 +629,218 @@ struct JitWorkCounter {
     uint64_t cumulative_work = 0;
 };
 
+inline uint64_t jit_monotonic_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+inline bool jit_read_file(const char* path, std::vector<uint8_t>* out) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return false;
+    }
+    const long sz = ftell(f);
+    if (sz <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+    out->resize(static_cast<size_t>(sz));
+    const size_t n = fread(out->data(), 1, out->size(), f);
+    fclose(f);
+    if (n != out->size()) {
+        out->clear();
+        return false;
+    }
+    return true;
+}
+
+inline bool jit_write_file(const char* path, const void* data, size_t len) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    const size_t n = fwrite(data, 1, len, f);
+    const int rc = fclose(f);
+    return n == len && rc == 0;
+}
+
+inline std::string jit_disk_cache_path(const JitCompiledKernel* e,
+                                       unsigned int opt_level, unsigned int max_regs) {
+    const std::string& dir = configured_jit_cache_dir();
+    if (dir.empty()) return std::string();
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "%s/qjit_v5_sm%d%d_e%u_o%u_r%u_c%zu_%016llx_%016llx.cubin",
+             dir.c_str(), e->sm_major, e->sm_minor, e->ext_degree,
+             opt_level, max_regs, configured_jit_chunk_nodes(),
+             static_cast<unsigned long long>(e->hash0),
+             static_cast<unsigned long long>(e->hash1));
+    return std::string(buf);
+}
+
+// Lock-free out-of-process PTX -> CUBIN compilation via `posix_spawn(ptxas)`.
+// Never touches CUDA driver locks or `fork()` page tables, so GPU execution
+// proceeds at 100% utilization while multiple background threads compile in parallel.
+inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
+    const std::string& ptxas = find_ptxas_path();
+    if (ptxas.empty() || e->sm_major <= 0) {
+        return false;
+    }
+    const unsigned int opt_level = configured_jit_opt_level();
+    const unsigned int max_regs = configured_jit_max_regs();
+    const uint64_t t0 = jit_monotonic_ns();
+
+    const std::string cache_path = jit_disk_cache_path(e, opt_level, max_regs);
+    if (!cache_path.empty() && jit_read_file(cache_path.c_str(), &e->cubin_bytes)) {
+        e->compile_ms = static_cast<double>(jit_monotonic_ns() - t0) / 1e6;
+        std::string().swap(e->ptx_source);
+        return true;
+    }
+
+    static uint64_t tmp_seq = 0;
+    const uint64_t seq = __atomic_add_fetch(&tmp_seq, 1, __ATOMIC_RELAXED);
+    const unsigned long pid_ul = static_cast<unsigned long>(getpid());
+    char ptx_path[128], cubin_path[128], err_path[128];
+    snprintf(ptx_path, sizeof(ptx_path), "/tmp/ms_qjit_%lu_%llu.ptx",
+             pid_ul, static_cast<unsigned long long>(seq));
+    snprintf(cubin_path, sizeof(cubin_path), "/tmp/ms_qjit_%lu_%llu.cubin",
+             pid_ul, static_cast<unsigned long long>(seq));
+    snprintf(err_path, sizeof(err_path), "/tmp/ms_qjit_%lu_%llu.err",
+             pid_ul, static_cast<unsigned long long>(seq));
+
+    if (!jit_write_file(ptx_path, e->ptx_source.data(), e->ptx_source.size())) {
+        unlink(ptx_path);
+        return false;
+    }
+    std::string().swap(e->ptx_source);
+
+    char arch_val[32], opt_arg[16], maxr_val[16];
+    snprintf(arch_val, sizeof(arch_val), "sm_%d%d", e->sm_major, e->sm_minor);
+    snprintf(opt_arg, sizeof(opt_arg), "-O%u", opt_level);
+    snprintf(maxr_val, sizeof(maxr_val), "%u", max_regs);
+
+    char* argv[12] = {};
+    int argc = 0;
+    argv[argc++] = const_cast<char*>(ptxas.c_str());
+    argv[argc++] = const_cast<char*>("-arch");
+    argv[argc++] = arch_val;
+    argv[argc++] = opt_arg;
+    if (max_regs > 0) {
+        argv[argc++] = const_cast<char*>("-maxrregcount");
+        argv[argc++] = maxr_val;
+    }
+    argv[argc++] = const_cast<char*>("-o");
+    argv[argc++] = cubin_path;
+    argv[argc++] = ptx_path;
+    argv[argc] = nullptr;
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    const char* err_target = log_errors ? err_path : "/dev/null";
+    posix_spawn_file_actions_addopen(
+        &actions, STDERR_FILENO, err_target, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+
+    pid_t child = -1;
+    const int sp_rc = posix_spawn(&child, ptxas.c_str(), &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+
+    bool ok = false;
+    if (sp_rc == 0 && child > 0) {
+        int wstatus = 0;
+        while (waitpid(child, &wstatus, 0) < 0 && errno == EINTR) {}
+        if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) {
+            ok = jit_read_file(cubin_path, &e->cubin_bytes);
+            if (ok && !cache_path.empty()) {
+                std::string tmp_cache = cache_path + ".tmp." + std::to_string(seq);
+                if (jit_write_file(tmp_cache.c_str(), e->cubin_bytes.data(), e->cubin_bytes.size())) {
+                    if (rename(tmp_cache.c_str(), cache_path.c_str()) != 0) {
+                        unlink(tmp_cache.c_str());
+                    }
+                } else {
+                    unlink(tmp_cache.c_str());
+                }
+            }
+        } else if (log_errors) {
+            std::vector<uint8_t> err_bytes;
+            if (jit_read_file(err_path, &err_bytes)) {
+                err_bytes.push_back(0);
+                fprintf(stderr,
+                        "[multi-stark cuda] quotient jit ptxas FAILED (rc=%d nodes=%zu chunks=%zu): %s\n",
+                        WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1,
+                        e->node_count, e->chunk_count,
+                        reinterpret_cast<const char*>(err_bytes.data()));
+            }
+        }
+    }
+    unlink(ptx_path);
+    unlink(cubin_path);
+    if (log_errors) unlink(err_path);
+    e->compile_ms = static_cast<double>(jit_monotonic_ns() - t0) / 1e6;
+    return ok;
+}
+
 struct JitCacheState {
     pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t queue_cv = PTHREAD_COND_INITIALIZER;
     std::vector<JitCompiledKernel*> entries;
     std::vector<JitWorkCounter> counters;
+    std::vector<JitCompiledKernel*> pending_queue;
+    bool workers_started = false;
+    bool log_errors = false;
 };
 
+// Immortal heap singleton so detached background `ptxas` workers never race with
+// C++ static destructors at process exit.
 inline JitCacheState& jit_cache() {
-    static JitCacheState state;
-    return state;
+    static JitCacheState* state = new JitCacheState();
+    return *state;
+}
+
+inline void* jit_worker_thread_main(void* arg) {
+    auto* state = static_cast<JitCacheState*>(arg);
+    for (;;) {
+        pthread_mutex_lock(&state->lock);
+        while (state->pending_queue.empty()) {
+            pthread_cond_wait(&state->queue_cv, &state->lock);
+        }
+        // Pop highest priority_work circuit first so mega-circuits start immediately
+        // alongside medium circuits across the worker pool.
+        size_t best_idx = 0;
+        for (size_t i = 1; i < state->pending_queue.size(); ++i) {
+            if (state->pending_queue[i]->priority_work > state->pending_queue[best_idx]->priority_work) {
+                best_idx = i;
+            }
+        }
+        JitCompiledKernel* job = state->pending_queue[best_idx];
+        state->pending_queue[best_idx] = state->pending_queue.back();
+        state->pending_queue.pop_back();
+        const bool log_err = state->log_errors;
+        pthread_mutex_unlock(&state->lock);
+
+        const bool ok = compile_ptx_via_ptxas(job, log_err);
+
+        pthread_mutex_lock(&state->lock);
+        job->state = ok ? JitState::CubinReady : JitState::Failed;
+        pthread_mutex_unlock(&state->lock);
+    }
+    return nullptr;
+}
+
+inline void ensure_jit_workers_locked(JitCacheState& state, bool log_errors) {
+    state.log_errors = log_errors;
+    if (state.workers_started) return;
+    state.workers_started = true;
+    const size_t n = configured_jit_workers();
+    for (size_t i = 0; i < n; ++i) {
+        pthread_t tid;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        (void)pthread_create(&tid, &attr, jit_worker_thread_main, &state);
+        pthread_attr_destroy(&attr);
+    }
 }
 
 } // namespace multi_stark_quotient_jit

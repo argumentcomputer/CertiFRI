@@ -3944,6 +3944,8 @@ inline size_t quotient_global_scratch_budget_bytes(size_t l2_bytes) {
 struct QuotientDeviceProps {
     size_t sm_count = 1;
     size_t l2_bytes = 0;
+    int sm_major = 0;
+    int sm_minor = 0;
 };
 
 inline cudaError_t get_quotient_device_props(int device_id, QuotientDeviceProps* out) {
@@ -3956,15 +3958,24 @@ inline cudaError_t get_quotient_device_props(int device_id, QuotientDeviceProps*
     if (!initialized[device_id]) {
         int sm_count = 0;
         int l2_bytes = 0;
+        int sm_major = 0;
+        int sm_minor = 0;
         status = cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device_id);
         if (status == cudaSuccess) {
-            cudaError_t l2_status = cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, device_id);
-            if (l2_status != cudaSuccess) {
+            if (cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, device_id) != cudaSuccess) {
                 (void)cudaGetLastError();
                 l2_bytes = 0;
             }
+            if (cudaDeviceGetAttribute(&sm_major, cudaDevAttrComputeCapabilityMajor, device_id) != cudaSuccess ||
+                cudaDeviceGetAttribute(&sm_minor, cudaDevAttrComputeCapabilityMinor, device_id) != cudaSuccess) {
+                (void)cudaGetLastError();
+                sm_major = 0;
+                sm_minor = 0;
+            }
             cached[device_id].sm_count = sm_count > 0 ? static_cast<size_t>(sm_count) : 1;
             cached[device_id].l2_bytes = l2_bytes > 0 ? static_cast<size_t>(l2_bytes) : 0;
+            cached[device_id].sm_major = sm_major;
+            cached[device_id].sm_minor = sm_minor;
             initialized[device_id] = true;
         }
     }
@@ -4341,9 +4352,13 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         memcpy(entry->lookups_bytes.data(), lookups, lookup_count * sizeof(QuotientLookup));
     }
     entry->lookup_args.assign(lookup_args, lookup_args + lookup_arg_count);
-    entry->failed = true;
+    entry->state = JitState::Failed;
+    QuotientDeviceProps dev_props{};
+    if (get_quotient_device_props(device_id, &dev_props) == cudaSuccess) {
+        entry->sm_major = dev_props.sm_major;
+        entry->sm_minor = dev_props.sm_minor;
+    }
 
-    const uint64_t t_start_ns = monotonic_ns();
     const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
 
     // Step 1: Identical Pass 1 (const propagation/folding) & Pass 2 (dead-Const elision)
@@ -5480,53 +5495,96 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     ptx.line("  ret;");
     ptx.line("}");
 
-    // Step 6: JIT-compile PTX via `libcuda.so.1` `cuModuleLoadDataEx`.
-    char err_log[4096] = {};
-    const unsigned int opt_level = configured_jit_opt_level();
-    const unsigned int max_regs = configured_jit_max_regs();
-    int opts[4] = {};
-    void* opt_vals[4] = {};
-    unsigned int num_opts = 0;
-    opts[num_opts] = CU_JIT_OPTIMIZATION_LEVEL;
-    opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(opt_level));
-    ++num_opts;
-    if (max_regs > 0) {
-        opts[num_opts] = CU_JIT_MAX_REGISTERS;
-        opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(max_regs));
-        ++num_opts;
-    }
-    opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER;
-    opt_vals[num_opts] = static_cast<void*>(err_log);
-    ++num_opts;
-    opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
-    opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log)));
-    ++num_opts;
+    entry->ptx_source = std::move(ptx.s);
+    entry->node_count = node_count;
+    entry->comp_count = comp_count;
+    entry->chunk_count = chunked ? active_chunk_ids.size() : size_t(1);
+    entry->plan_slots = slot_count;
+    entry->max_reg_used = max_reg_used;
+    entry->smem_budget = smem_budget;
+    entry->mem_slots = jit_mem_slots;
+    entry->dynamic_shared = dyn_shared;
+    entry->tile = JIT_TILE;
+    entry->global = use_global;
+    entry->state = JitState::Pending;
+    return entry;
+}
+
+// Loads either a precompiled CUBIN (`from_cubin == true`, <0.5 ms) or raw PTX
+// (`from_cubin == false`, fallback when `ptxas` binary is unavailable) into
+// the calling GPU thread's active CUDA context.
+inline bool load_jit_module_on_gpu_thread(
+    multi_stark_quotient_jit::JitCompiledKernel* entry, bool from_cubin) {
+    using namespace multi_stark_quotient_jit;
+    const auto& api = driver_api();
+    if (!api.ready || !entry) return false;
+
+    const uint64_t t_load_ns = monotonic_ns();
     CUmodule mod = nullptr;
-    CUresult cr = api.module_load_data_ex(&mod, ptx.s.c_str(), num_opts, opts, opt_vals);
-    if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
-        if (cuda_memory_log_enabled()) {
-            fprintf(stderr,
-                    "[multi-stark cuda] quotient jit compile FAILED (cr=%d nodes=%zu chunks=%zu): %s\n",
-                    cr, node_count, chunked ? active_chunk_ids.size() : size_t(1), err_log);
+    CUresult cr = CUDA_DRV_SUCCESS;
+    if (from_cubin) {
+        if (entry->cubin_bytes.empty()) return false;
+        cr = api.module_load_data_ex(&mod, entry->cubin_bytes.data(), 0, nullptr, nullptr);
+        std::vector<uint8_t>().swap(entry->cubin_bytes);
+        if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
+            if (cuda_memory_log_enabled()) {
+                fprintf(stderr,
+                        "[multi-stark cuda] quotient jit cubin load FAILED (cr=%d nodes=%zu chunks=%zu)\n",
+                        cr, entry->node_count, entry->chunk_count);
+            }
+            return false;
         }
-        return entry;
+    } else {
+        if (entry->ptx_source.empty()) return false;
+        char err_log[4096] = {};
+        const unsigned int opt_level = configured_jit_opt_level();
+        const unsigned int max_regs = configured_jit_max_regs();
+        int opts[4] = {};
+        void* opt_vals[4] = {};
+        unsigned int num_opts = 0;
+        opts[num_opts] = CU_JIT_OPTIMIZATION_LEVEL;
+        opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(opt_level));
+        ++num_opts;
+        if (max_regs > 0) {
+            opts[num_opts] = CU_JIT_MAX_REGISTERS;
+            opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(max_regs));
+            ++num_opts;
+        }
+        opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER;
+        opt_vals[num_opts] = static_cast<void*>(err_log);
+        ++num_opts;
+        opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
+        opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log)));
+        ++num_opts;
+        cr = api.module_load_data_ex(&mod, entry->ptx_source.c_str(), num_opts, opts, opt_vals);
+        std::string().swap(entry->ptx_source);
+        entry->compile_ms = static_cast<double>(monotonic_ns() - t_load_ns) / 1e6;
+        if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
+            if (cuda_memory_log_enabled()) {
+                fprintf(stderr,
+                        "[multi-stark cuda] quotient jit compile FAILED (cr=%d nodes=%zu chunks=%zu): %s\n",
+                        cr, entry->node_count, entry->chunk_count, err_log);
+            }
+            return false;
+        }
     }
+
     CUfunction fn = nullptr;
     cr = api.module_get_function(&fn, mod, "quotient_jit_kernel");
     if (cr != CUDA_DRV_SUCCESS || fn == nullptr) {
         api.module_unload(mod);
-        return entry;
+        return false;
     }
 
     int num_regs = 0;
     int local_bytes = 0;
     (void)api.func_get_attribute(&num_regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fn);
     (void)api.func_get_attribute(&local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fn);
-    if (!use_global && jit_mem_slots > 0) {
-        if (dyn_shared > 48 * 1024) {
+    if (!entry->global && entry->mem_slots > 0) {
+        if (entry->dynamic_shared > 48 * 1024) {
             (void)api.func_set_attribute(
                 fn, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                static_cast<int>(smem_budget));
+                static_cast<int>(entry->smem_budget));
         }
         (void)api.func_set_attribute(
             fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
@@ -5535,31 +5593,27 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
             fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 0);
     }
     int max_blk = 1;
-    if (api.occ_max_active_blocks(&max_blk, fn, static_cast<int>(JIT_TILE), dyn_shared) != CUDA_DRV_SUCCESS ||
+    if (api.occ_max_active_blocks(&max_blk, fn, static_cast<int>(JIT_TILE), entry->dynamic_shared) != CUDA_DRV_SUCCESS ||
         max_blk <= 0) {
         max_blk = 1;
     }
 
     entry->module = mod;
     entry->func = fn;
-    entry->mem_slots = jit_mem_slots;
-    entry->dynamic_shared = dyn_shared;
-    entry->tile = JIT_TILE;
-    entry->global = use_global;
     entry->max_active_blocks_per_sm = max_blk;
     entry->num_regs = num_regs;
     entry->local_bytes = local_bytes;
-    entry->failed = false;
 
     if (cuda_memory_log_enabled()) {
-        const double compile_ms = static_cast<double>(monotonic_ns() - t_start_ns) / 1e6;
+        const double load_ms = static_cast<double>(monotonic_ns() - t_load_ns) / 1e6;
         fprintf(stderr,
-                "[multi-stark cuda] quotient jit compile: ext=Ext%zu nodes=%zu comp=%zu chunks=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=%zu global=%d max_blk_sm=%d compile_ms=%.1f\n",
-                D, node_count, comp_count, chunked ? active_chunk_ids.size() : size_t(1),
-                slot_count, max_reg_used, jit_mem_slots,
-                num_regs, local_bytes, dyn_shared, use_global ? 1 : 0, max_blk, compile_ms);
+                "[multi-stark cuda] quotient jit compile: ext=Ext%u nodes=%zu comp=%zu chunks=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=%zu global=%d max_blk_sm=%d compile_ms=%.1f load_ms=%.2f\n",
+                entry->ext_degree, entry->node_count, entry->comp_count, entry->chunk_count,
+                entry->plan_slots, entry->max_reg_used, entry->mem_slots,
+                num_regs, local_bytes, entry->dynamic_shared, entry->global ? 1 : 0, max_blk,
+                entry->compile_ms, from_cubin ? load_ms : 0.0);
     }
-    return entry;
+    return true;
 }
 
 template <typename Ext>
@@ -5617,20 +5671,34 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
                (lookup_arg_count == 0 || memcmp(e->lookup_args.data(), lookup_args, lookup_arg_count * sizeof(uint32_t)) == 0);
     };
 
+    const uint64_t work = static_cast<uint64_t>(quotient_size) * static_cast<uint64_t>(node_count);
     auto& cache = jit_cache();
     pthread_mutex_lock(&cache.lock);
-    for (const auto* e : cache.entries) {
+    for (auto* e : cache.entries) {
         if (matches(e)) {
+            if (e->state == JitState::Loaded) {
+                pthread_mutex_unlock(&cache.lock);
+                return e;
+            }
+            if (e->state == JitState::CubinReady) {
+                // Claim one-shot fast (<0.5 ms) cuModuleLoadData on this GPU thread.
+                e->state = JitState::Pending;
+                pthread_mutex_unlock(&cache.lock);
+                const bool loaded = load_jit_module_on_gpu_thread(e, true);
+                pthread_mutex_lock(&cache.lock);
+                e->state = loaded ? JitState::Loaded : JitState::Failed;
+                pthread_mutex_unlock(&cache.lock);
+                return loaded ? e : nullptr;
+            }
             pthread_mutex_unlock(&cache.lock);
-            return e->failed ? nullptr : e;
+            return nullptr;
         }
     }
     const bool cache_full = cache.entries.size() >= JIT_MAX_CACHE_ENTRIES;
     bool should_compile = (mode == JitMode::Force);
+    uint64_t total_work = work;
     if (!should_compile && !cache_full && quotient_size >= configured_jit_min_rows()) {
-        const uint64_t work = static_cast<uint64_t>(quotient_size) * static_cast<uint64_t>(node_count);
         const uint64_t threshold = configured_jit_cum_work();
-        uint64_t total_work = work;
         bool found = false;
         for (auto& ctr : cache.counters) {
             if (ctr.device_id == device_id && ctr.ext_degree == D &&
@@ -5653,31 +5721,86 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         return nullptr;
     }
 
-    JitCompiledKernel* compiled = compile_quotient_jit_t<Ext>(
+    JitCompiledKernel* prepared = compile_quotient_jit_t<Ext>(
         device_id, nodes, node_count, slot_count, roots, root_count,
         lookups, lookup_count, lookup_args, lookup_arg_count,
         group_size, prog.unique_root_count, h0, h1, root_nodes_key);
-    if (!compiled) {
+    if (!prepared) {
         return nullptr;
+    }
+    prepared->priority_work = total_work;
+
+    const bool want_sync = (mode == JitMode::Force) || configured_jit_sync();
+    const bool has_ptxas = !find_ptxas_path().empty() && prepared->sm_major > 0;
+
+    if (prepared->state == JitState::Pending) {
+        // Check opt-in on-disk CUBIN cache first: instant (<0.5 ms) load even in async mode.
+        bool disk_hit = false;
+        if (has_ptxas) {
+            const std::string cpath = jit_disk_cache_path(
+                prepared, configured_jit_opt_level(), configured_jit_max_regs());
+            if (!cpath.empty() && jit_read_file(cpath.c_str(), &prepared->cubin_bytes)) {
+                std::string().swap(prepared->ptx_source);
+                disk_hit = true;
+            }
+        }
+        if (disk_hit) {
+            prepared->state = load_jit_module_on_gpu_thread(prepared, true)
+                ? JitState::Loaded : JitState::Failed;
+        } else if (!want_sync && has_ptxas) {
+            // Non-blocking HotSpot tier-up: enqueue out-of-process `ptxas` onto
+            // background worker pool and return nullptr immediately (0 ms GPU stall!).
+            pthread_mutex_lock(&cache.lock);
+            for (const auto* e : cache.entries) {
+                if (matches(e)) {
+                    pthread_mutex_unlock(&cache.lock);
+                    delete prepared;
+                    return e->state == JitState::Loaded ? e : nullptr;
+                }
+            }
+            if (cache.entries.size() < JIT_MAX_CACHE_ENTRIES) {
+                cache.entries.push_back(prepared);
+                ensure_jit_workers_locked(cache, cuda_memory_log_enabled());
+                cache.pending_queue.push_back(prepared);
+                pthread_cond_signal(&cache.queue_cv);
+                pthread_mutex_unlock(&cache.lock);
+                return nullptr;
+            }
+            pthread_mutex_unlock(&cache.lock);
+            delete prepared;
+            return nullptr;
+        } else if (has_ptxas) {
+            // Synchronous compilation via out-of-process `ptxas` (`JIT=force` or `JIT_SYNC=1`).
+            const bool ok = compile_ptx_via_ptxas(prepared, cuda_memory_log_enabled());
+            prepared->state = (ok && load_jit_module_on_gpu_thread(prepared, true))
+                ? JitState::Loaded : JitState::Failed;
+        } else if (mode == JitMode::Force || prepared->comp_count <= 2048) {
+            // Fallback when `ptxas` binary is absent: compile PTX via CUDA driver API.
+            prepared->state = load_jit_module_on_gpu_thread(prepared, false)
+                ? JitState::Loaded : JitState::Failed;
+        } else {
+            std::string().swap(prepared->ptx_source);
+            prepared->state = JitState::Failed;
+        }
     }
 
     pthread_mutex_lock(&cache.lock);
     for (const auto* e : cache.entries) {
         if (matches(e)) {
             pthread_mutex_unlock(&cache.lock);
-            if (compiled->module != nullptr) driver_api().module_unload(compiled->module);
-            delete compiled;
-            return e->failed ? nullptr : e;
+            if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+            delete prepared;
+            return e->state == JitState::Loaded ? e : nullptr;
         }
     }
     if (cache.entries.size() < JIT_MAX_CACHE_ENTRIES) {
-        cache.entries.push_back(compiled);
+        cache.entries.push_back(prepared);
         pthread_mutex_unlock(&cache.lock);
-        return compiled->failed ? nullptr : compiled;
+        return prepared->state == JitState::Loaded ? prepared : nullptr;
     }
     pthread_mutex_unlock(&cache.lock);
-    if (compiled->module != nullptr) driver_api().module_unload(compiled->module);
-    delete compiled;
+    if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+    delete prepared;
     return nullptr;
 }
 

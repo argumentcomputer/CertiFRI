@@ -129,7 +129,7 @@ theorem keyChecksPinned_spec {P : Profile} {pre : Preset} {k₀ : Key} {T : Fixe
   · exact absurd h Bool.false_ne_true
   · rename_i sys hsys
     simp only [Bool.and_eq_true] at h
-    exact ⟨sys, hsys, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+    exact ⟨sys, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
 
 /-- What `Profile.keyChecksPinnedImported` says. -/
 theorem keyChecksPinnedImported_spec {P : Profile} {pre : Preset} {vkBytes : ByteArray}
@@ -147,7 +147,7 @@ theorem keyChecksPinnedImported_spec {P : Profile} {pre : Preset} {vkBytes : Byt
     · exact absurd h Bool.false_ne_true
     · rename_i sys hsys
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      exact ⟨k, sys, hk, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+      exact ⟨k, sys, hk, hsys, h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2⟩
 
 /-- What `Profile.keyChecksPinnedNoFixed` says. -/
 theorem keyChecksPinnedNoFixed_spec {P : Profile} {pre : Preset} {k : Key} {balance plain : Bool}
@@ -160,7 +160,7 @@ theorem keyChecksPinnedNoFixed_spec {P : Profile} {pre : Preset} {k : Key} {bala
   · exact absurd h Bool.false_ne_true
   · rename_i sys hsys
     simp only [Bool.and_eq_true] at h
-    exact ⟨sys, hsys, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+    exact ⟨sys, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
 
 /-- What `Profile.keyChecksOneShard` says. -/
 theorem keyChecksOneShard_spec {P : Profile} {pre : Preset} {k₀ : Key}
@@ -174,7 +174,7 @@ theorem keyChecksOneShard_spec {P : Profile} {pre : Preset} {k₀ : Key}
   · exact absurd h Bool.false_ne_true
   · rename_i sys hsys
     simp only [Bool.and_eq_true] at h
-    exact ⟨sys, hsys, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+    exact ⟨sys, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
 
 /-- What `Profile.keyChecksOneShardImported` says. -/
 theorem keyChecksOneShardImported_spec {P : Profile} {pre : Preset} {vkBytes : ByteArray}
@@ -192,7 +192,7 @@ theorem keyChecksOneShardImported_spec {P : Profile} {pre : Preset} {vkBytes : B
     · exact absurd h Bool.false_ne_true
     · rename_i sys hsys
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      exact ⟨k, sys, hk, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+      exact ⟨k, sys, hk, hsys, h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2⟩
 
 /-- What `Profile.keyChecksOneShardNoFixed` says. -/
 theorem keyChecksOneShardNoFixed_spec {P : Profile} {pre : Preset} {k : Key} {plain : Bool}
@@ -205,6 +205,6 @@ theorem keyChecksOneShardNoFixed_spec {P : Profile} {pre : Preset} {k : Key} {pl
   · exact absurd h Bool.false_ne_true
   · rename_i sys hsys
     simp only [Bool.and_eq_true] at h
-    exact ⟨sys, hsys, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+    exact ⟨sys, hsys, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
 
 end CertiFri.P3.KeyChecked

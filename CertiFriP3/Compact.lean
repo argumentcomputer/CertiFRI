@@ -65,7 +65,7 @@ The layout is generic over what the hiding (`v6-zk`) format adds (`CompactShape`
 shift `ldeShift` (`1`), the mask matrix of stage 2 when more than one circuit is active
 (`stage2Mask`), the randomizer matrix of the quotient round (`quotientRandomizer`), the point
 counts, and the Merkle multi-proof codec (`compactProof` takes it as an argument; the hiding one is
-a `u16` group count, each group a `u32` count of 16-byte salts, then the transparent
+a `u16` group count, each group a `u32` count of `saltLen`-byte salts, then the transparent
 multi-proof).
 -/
 

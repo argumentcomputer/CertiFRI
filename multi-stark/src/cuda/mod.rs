@@ -6026,6 +6026,19 @@ pub(crate) fn memory_diagnostics_enabled() -> bool {
     std::env::var_os("MULTI_STARK_CUDA_MEMORY_LOG").is_some()
 }
 
+/// Asserts that the leaf salt length compiled into the CUDA kernels equals
+/// [`crate::p3_adapter::zk::ZK_LEAF_SALT_BYTES`]; the two are separate
+/// constants because the kernels are compiled by `nvcc`.
+fn assert_device_zk_leaf_salt_bytes() {
+    // SAFETY: the function takes no arguments and only returns a constant.
+    let device = unsafe { multi_stark_cuda_zk_leaf_salt_bytes() };
+    assert_eq!(
+        device,
+        crate::p3_adapter::zk::ZK_LEAF_SALT_BYTES,
+        "CUDA kernels were compiled with a different v6-zk leaf salt length"
+    );
+}
+
 fn check_cuda(status: i32, operation: &str) {
     if status == 0 {
         return;
@@ -6637,6 +6650,7 @@ impl CudaMixedMerkleTree {
         salt_seed: &[u8; 32],
     ) -> Vec<[u8; 32]> {
         assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert_device_zk_leaf_salt_bytes();
         assert_eq!(ldes.len(), host_matrices.len());
         assert!(!ldes.is_empty(), "hybrid height group is empty");
         assert!(
@@ -6696,6 +6710,7 @@ impl CudaMixedMerkleTree {
     #[must_use]
     pub(crate) fn from_ldes_v6zk(device_id: i32, ldes: &[CudaLde], salt_seed: &[u8; 32]) -> Self {
         assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert_device_zk_leaf_salt_bytes();
         assert!(!ldes.is_empty(), "mixed Merkle tree has no resident LDEs");
         assert!(
             ldes.iter().all(|lde| lde.device_id == device_id),
@@ -6748,6 +6763,7 @@ impl CudaMixedMerkleTree {
         salt_seed: &[u8; 32],
     ) -> Self {
         assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert_device_zk_leaf_salt_bytes();
         assert_eq!(ldes.len(), host_matrices.len());
         assert_eq!(ldes.len(), deferred_dimensions.len());
         assert!(!ldes.is_empty(), "mixed Merkle tree has no LDE groups");
@@ -6883,6 +6899,7 @@ impl CudaMixedMerkleTree {
         arity: usize,
         salt_seed: &[u8; 32],
     ) -> Self {
+        assert_device_zk_leaf_salt_bytes();
         assert!(codeword.width == 2 || codeword.width == 3);
         assert!(arity.is_power_of_two());
         assert_eq!(codeword.height % arity, 0);
@@ -8501,6 +8518,7 @@ unsafe extern "C" {
         codeword: *const c_void,
         arity: usize,
     ) -> i32;
+    fn multi_stark_cuda_zk_leaf_salt_bytes() -> usize;
     fn multi_stark_cuda_mixed_merkle_create_from_ldes_v6zk(
         device_id: i32,
         handle: *mut *mut c_void,
@@ -9400,7 +9418,7 @@ mod tests {
     #[test]
     fn direct_read_lde_leaf_hashing_matches_cpu_wide_and_salted() {
         use crate::p3_adapter::domain_blake3::DomainBlake3;
-        use crate::p3_adapter::zk::derive_leaf_salt;
+        use crate::p3_adapter::zk::{ZK_LEAF_SALT_BYTES, derive_leaf_salt};
         use p3_symmetric::SerializingHasher;
 
         let device = configured_device();
@@ -9417,8 +9435,10 @@ mod tests {
         };
 
         // Cover 1 col .. >5,000 cols (>32 KiB), sub-warp sizes 1/2/4/8/16/32,
-        // salt straddling a 1024-byte chunk boundary (127, 128 cols),
+        // salt straddling a 1024-byte chunk boundary (127, 128 cols), the
+        // salt's last (partial) word opening a new block or a new chunk,
         // hybrid resident+host matrices, and >64 matrices (async ring path).
+        let salt_words = ZK_LEAF_SALT_BYTES.div_ceil(8);
         let cases: &[(&str, usize, Vec<usize>, bool)] = &[
             ("single_1col", 64, vec![1], false),
             ("subwarp2_split", 64, vec![3, 129, 7], false),
@@ -9426,6 +9446,19 @@ mod tests {
             ("subwarp8_hybrid", 32, vec![300, 400, 250], true),
             ("salt_boundary_127", 32, vec![127], false),
             ("salt_boundary_128", 32, vec![128], false),
+            (
+                "salt_tail_new_block",
+                32,
+                vec![8 * 15 - salt_words + 1],
+                false,
+            ),
+            ("salt_tail_new_chunk", 32, vec![128 - salt_words + 1], false),
+            (
+                "salt_tail_new_chunk_2",
+                16,
+                vec![256 - salt_words + 1],
+                false,
+            ),
             ("wide_over_32kib_5120cols", 16, vec![2000, 3120], false),
             ("wide_hybrid_6000cols", 8, vec![2500, 3500], true),
             ("many_matrices_80_ring", 16, vec![5; 80], false),
@@ -9490,8 +9523,9 @@ mod tests {
             let zk_domain = Blake3Domain::ZkMerkleLeaf;
             for (row, got) in actual_zk.iter().enumerate() {
                 let salt = derive_leaf_salt(&salt_seed, *height, row);
-                let mut bytes =
-                    Vec::with_capacity(widths.iter().sum::<usize>() * size_of::<Goldilocks>() + 16);
+                let mut bytes = Vec::with_capacity(
+                    widths.iter().sum::<usize>() * size_of::<Goldilocks>() + ZK_LEAF_SALT_BYTES,
+                );
                 for mat in &matrices {
                     for val in mat.row(row).unwrap() {
                         bytes.extend_from_slice(&val.as_canonical_u64().to_le_bytes());

@@ -3,7 +3,7 @@
 //!
 //! - Leaf salting uses zero salt-matrix storage: each commitment draws a single
 //!   256-bit OS CSPRNG `salt_seed` (or the deterministic public seed for
-//!   preprocessed setup commitments) and derives 128-bit leaf salts on the fly
+//!   preprocessed setup commitments) and derives `ZK_LEAF_SALT_BYTES`-byte leaf salts on the fly
 //!   via BLAKE3-CTR (`derive_leaf_salt(salt_seed, height, row_index)`) during
 //!   both leaf hashing and query opening.
 //! - Witness commits interleave uniform CSPRNG rows on the odd coset (`2×`
@@ -732,7 +732,7 @@ impl HidingSpillableMmcsData<RowMajorMatrix<Val>> {
 
 /// CPU hiding MMCS for Protocol `v6-zk` using domain-separated BLAKE3
 /// (`ZkMerkleLeaf`, `ZkMerkleCompress`) and zero-storage on-the-fly BLAKE3-CTR
-/// 128-bit leaf salts.
+/// leaf salts.
 #[derive(Clone, Debug)]
 pub struct HidingSpillableMmcs {
     cap_height: usize,

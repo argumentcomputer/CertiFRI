@@ -55,7 +55,7 @@ extra message bytes.
   `DomainSep.rowBytes_injective`, `DomainSep.extRowBytes_injective`,
   `DomainSep.ext3RowBytes_injective`, `DomainSep.saltedRowBytes_injective`,
   `DomainSep.saltedExt3RowBytes_injective`: canonical byte encodings (including
-  16-byte salted `v6-zk` Merkle leaves) are injective.
+  `saltLen`-byte salted `v6-zk` Merkle leaves) are injective.
 -/
 
 namespace CertiFri.P3
@@ -1071,52 +1071,50 @@ theorem ext3RowBytes_injective {r₁ r₂ : Array GoldilocksExt3}
   rw [goldilocksBytes_injective h01.1, goldilocksBytes_injective h01.2,
     goldilocksBytes_injective h12.2]
 
-/-! ## `v6-zk` 16-byte salted Merkle leaf encodings and injectivity -/
+/-! ## `v6-zk` salted Merkle leaf encodings and injectivity -/
 
-/-- A 16-byte (128-bit) Merkle leaf salt (`ZK_LEAF_SALT_BYTES = 16` in
-`multi-stark/v6-zk`), stored canonically as four little-endian 32-bit words. -/
-structure Salt16 where
-  w0 : UInt32
-  w1 : UInt32
-  w2 : UInt32
-  w3 : UInt32
-  deriving DecidableEq, Repr, Inhabited
+/-- **The byte length of a `v6-zk` Merkle leaf salt** (`ZK_LEAF_SALT_BYTES` in
+`multi-stark`). A salt is a prefix of a 32-byte BLAKE3 output (`saltLen_le`). -/
+def saltLen : Nat := 25
 
-/-- Canonical 16-byte little-endian encoding of a `Salt16`. -/
-def Salt16.toBytes (s : Salt16) : ByteArray :=
-  [s.w0, s.w1, s.w2, s.w3].foldl LittleEndian.pushWord32 (ByteArray.emptyWithCapacity 16)
+theorem saltLen_le : saltLen ≤ 32 := by decide
 
-private theorem salt16_toBytes_toList (s : Salt16) :
-    s.toBytes.data.toList = [s.w0, s.w1, s.w2, s.w3].flatMap word32Bytes := by
-  unfold Salt16.toBytes
-  rw [foldl_pushWord32_toList]
-  rfl
+theorem saltLen_pos : 0 < saltLen := by decide
 
-/-- Every `Salt16` encodes to exactly 16 bytes. -/
-theorem salt16_toBytes_length (s : Salt16) : s.toBytes.data.toList.length = 16 := by
-  rw [salt16_toBytes_toList]
-  simp [word32Bytes]
+/-- A `v6-zk` Merkle leaf salt: `saltLen` bytes, appended to the leaf in this order. -/
+structure Salt where
+  /-- The bytes of the salt. -/
+  bytes : Vector UInt8 saltLen
+  deriving DecidableEq, Repr
 
-/-- `Salt16.toBytes` is injective. -/
-theorem salt16_toBytes_injective {s₁ s₂ : Salt16} (h : s₁.toBytes = s₂.toBytes) : s₁ = s₂ := by
-  have hlist : s₁.toBytes.data.toList = s₂.toBytes.data.toList :=
-    congrArg (fun b => b.data.toList) h
-  rw [salt16_toBytes_toList, salt16_toBytes_toList] at hlist
-  have hws := flatMap_fixed_pos_injective (k := 4) (by decide)
-    (fun _ => rfl) (fun _ _ => word32Bytes_injective) hlist
+instance : Inhabited Salt := ⟨⟨Vector.replicate saltLen 0⟩⟩
+
+/-- The bytes of a salt. -/
+def Salt.toBytes (s : Salt) : ByteArray :=
+  ⟨s.bytes.toArray⟩
+
+theorem salt_toBytes_toList (s : Salt) : s.toBytes.data.toList = s.bytes.toList := rfl
+
+/-- Every salt encodes to exactly `saltLen` bytes. -/
+theorem salt_toBytes_length (s : Salt) : s.toBytes.data.toList.length = saltLen := by
+  rw [salt_toBytes_toList, Vector.length_toList]
+
+/-- `Salt.toBytes` is injective. -/
+theorem salt_toBytes_injective {s₁ s₂ : Salt} (h : s₁.toBytes = s₂.toBytes) : s₁ = s₂ := by
+  have hlist : s₁.bytes.toList = s₂.bytes.toList := by
+    rw [← salt_toBytes_toList, ← salt_toBytes_toList, h]
   cases s₁; cases s₂
-  simp only [List.cons.injEq, and_true] at hws
-  obtain ⟨rfl, rfl, rfl, rfl⟩ := hws
-  rfl
+  simp only [Salt.mk.injEq]
+  exact Vector.toList_inj.mp hlist
 
 /-- `v6-zk` salted base-field Merkle leaf byte encoding:
 `rowBytes row ++ salt.toBytes` (matching `multi-stark/v6-zk` `zk.rs`). -/
-def saltedRowBytes (row : Array Goldilocks) (salt : Salt16) : ByteArray :=
+def saltedRowBytes (row : Array Goldilocks) (salt : Salt) : ByteArray :=
   Hashers.rowBytes row ++ salt.toBytes
 
 /-- `v6-zk` salted cubic-extension Merkle leaf byte encoding:
 `ext3RowBytes row ++ salt.toBytes`. -/
-def saltedExt3RowBytes (row : Array GoldilocksExt3) (salt : Salt16) : ByteArray :=
+def saltedExt3RowBytes (row : Array GoldilocksExt3) (salt : Salt) : ByteArray :=
   Hashers.ext3RowBytes row ++ salt.toBytes
 
 private theorem list_append_eq_of_suffix_length {α : Type} {a₁ a₂ b₁ b₂ : List α}
@@ -1128,16 +1126,16 @@ private theorem list_append_eq_of_suffix_length {α : Type} {a₁ a₂ b₁ b₂
   exact List.append_inj h hlen
 
 /-- **`v6-zk` salted base-field leaf encoding is jointly injective in `(row, salt)`:**
-appending a fixed-length 16-byte salt never creates ambiguity between distinct
+appending a fixed-length salt never creates ambiguity between distinct
 rows or distinct salts. -/
-theorem saltedRowBytes_injective {r₁ r₂ : Array Goldilocks} {s₁ s₂ : Salt16}
+theorem saltedRowBytes_injective {r₁ r₂ : Array Goldilocks} {s₁ s₂ : Salt}
     (h : saltedRowBytes r₁ s₁ = saltedRowBytes r₂ s₂) : r₁ = r₂ ∧ s₁ = s₂ := by
   have hlist : (saltedRowBytes r₁ s₁).data.toList = (saltedRowBytes r₂ s₂).data.toList :=
     congrArg (fun b => b.data.toList) h
   simp only [saltedRowBytes, ByteArray.data_append, Array.toList_append] at hlist
   have hpair := list_append_eq_of_suffix_length hlist
-    (by rw [salt16_toBytes_length, salt16_toBytes_length])
-  refine ⟨rowBytes_injective ?_, salt16_toBytes_injective ?_⟩
+    (by rw [salt_toBytes_length, salt_toBytes_length])
+  refine ⟨rowBytes_injective ?_, salt_toBytes_injective ?_⟩
   · cases h1 : Hashers.rowBytes r₁; cases h2 : Hashers.rowBytes r₂
     rw [h1, h2] at hpair
     exact congrArg ByteArray.mk (Array.toList_inj.mp hpair.1)
@@ -1146,14 +1144,14 @@ theorem saltedRowBytes_injective {r₁ r₂ : Array Goldilocks} {s₁ s₂ : Sal
     exact congrArg ByteArray.mk (Array.toList_inj.mp hpair.2)
 
 /-- **`v6-zk` salted cubic-extension leaf encoding is jointly injective in `(row, salt)`.** -/
-theorem saltedExt3RowBytes_injective {r₁ r₂ : Array GoldilocksExt3} {s₁ s₂ : Salt16}
+theorem saltedExt3RowBytes_injective {r₁ r₂ : Array GoldilocksExt3} {s₁ s₂ : Salt}
     (h : saltedExt3RowBytes r₁ s₁ = saltedExt3RowBytes r₂ s₂) : r₁ = r₂ ∧ s₁ = s₂ := by
   have hlist : (saltedExt3RowBytes r₁ s₁).data.toList = (saltedExt3RowBytes r₂ s₂).data.toList :=
     congrArg (fun b => b.data.toList) h
   simp only [saltedExt3RowBytes, ByteArray.data_append, Array.toList_append] at hlist
   have hpair := list_append_eq_of_suffix_length hlist
-    (by rw [salt16_toBytes_length, salt16_toBytes_length])
-  refine ⟨ext3RowBytes_injective ?_, salt16_toBytes_injective ?_⟩
+    (by rw [salt_toBytes_length, salt_toBytes_length])
+  refine ⟨ext3RowBytes_injective ?_, salt_toBytes_injective ?_⟩
   · cases h1 : Hashers.ext3RowBytes r₁; cases h2 : Hashers.ext3RowBytes r₂
     rw [h1, h2] at hpair
     exact congrArg ByteArray.mk (Array.toList_inj.mp hpair.1)
@@ -1162,16 +1160,16 @@ theorem saltedExt3RowBytes_injective {r₁ r₂ : Array GoldilocksExt3} {s₁ s�
     exact congrArg ByteArray.mk (Array.toList_inj.mp hpair.2)
 
 /-- Domain-separated `v6-zk` salted base-field Merkle leaf invocation input. -/
-def saltedLeafInput (sep : DomainSep) (row : Array Goldilocks) (salt : Salt16) : KeyedInput :=
+def saltedLeafInput (sep : DomainSep) (row : Array Goldilocks) (salt : Salt) : KeyedInput :=
   sep.leafInput (saltedRowBytes row salt)
 
 /-- Domain-separated `v6-zk` salted cubic-extension Merkle leaf invocation input. -/
-def saltedExt3LeafInput (sep : DomainSep) (row : Array GoldilocksExt3) (salt : Salt16) :
+def saltedExt3LeafInput (sep : DomainSep) (row : Array GoldilocksExt3) (salt : Salt) :
     KeyedInput :=
   sep.leafInput (saltedExt3RowBytes row salt)
 
 /-- `saltedLeafInput` is jointly injective in `(row, salt)` under any `DomainSep`. -/
-theorem saltedLeafInput_injective (sep : DomainSep) {r₁ r₂ : Array Goldilocks} {s₁ s₂ : Salt16}
+theorem saltedLeafInput_injective (sep : DomainSep) {r₁ r₂ : Array Goldilocks} {s₁ s₂ : Salt}
     (h : sep.saltedLeafInput r₁ s₁ = sep.saltedLeafInput r₂ s₂) : r₁ = r₂ ∧ s₁ = s₂ := by
   have hp : saltedRowBytes r₁ s₁ = saltedRowBytes r₂ s₂ := by
     simpa [saltedLeafInput, leafInput] using congrArg KeyedInput.payload h
@@ -1179,27 +1177,27 @@ theorem saltedLeafInput_injective (sep : DomainSep) {r₁ r₂ : Array Goldilock
 
 /-- `saltedExt3LeafInput` is jointly injective in `(row, salt)` under any `DomainSep`. -/
 theorem saltedExt3LeafInput_injective (sep : DomainSep) {r₁ r₂ : Array GoldilocksExt3}
-    {s₁ s₂ : Salt16}
+    {s₁ s₂ : Salt}
     (h : sep.saltedExt3LeafInput r₁ s₁ = sep.saltedExt3LeafInput r₂ s₂) : r₁ = r₂ ∧ s₁ = s₂ := by
   have hp : saltedExt3RowBytes r₁ s₁ = saltedExt3RowBytes r₂ s₂ := by
     simpa [saltedExt3LeafInput, leafInput] using congrArg KeyedInput.payload h
   exact saltedExt3RowBytes_injective hp
 
 /-- A salted leaf invocation never collides with an internal Merkle node invocation. -/
-theorem saltedLeafInput_ne_nodeInput (sep : DomainSep) (row : Array Goldilocks) (salt : Salt16)
+theorem saltedLeafInput_ne_nodeInput (sep : DomainSep) (row : Array Goldilocks) (salt : Salt)
     (left right : Digest) :
     sep.saltedLeafInput row salt ≠ sep.nodeInput left right :=
   sep.leafInput_ne_nodeInput (saltedRowBytes row salt) left right
 
 /-- A salted leaf invocation never collides with a 48B internal Merkle node invocation. -/
-theorem saltedLeafInput_ne_node48Input (sep : DomainSep) (row : Array Goldilocks) (salt : Salt16)
+theorem saltedLeafInput_ne_node48Input (sep : DomainSep) (row : Array Goldilocks) (salt : Salt)
     (left right : Digest48) :
     sep.saltedLeafInput row salt ≠ sep.node48Input left right :=
   sep.leafInput_ne_node48Input (saltedRowBytes row salt) left right
 
 /-- A salted leaf invocation never collides with a Fiat–Shamir transcript invocation. -/
 theorem saltedLeafInput_ne_transcriptInput (sep : DomainSep) (row : Array Goldilocks)
-    (salt : Salt16) (input : ByteArray) :
+    (salt : Salt) (input : ByteArray) :
     sep.saltedLeafInput row salt ≠ sep.transcriptInput input :=
   sep.leafInput_ne_transcriptInput (saltedRowBytes row salt) input
 
@@ -1311,13 +1309,13 @@ def challenger3Xof48 (sep : DomainSep := .standard) :
   ok s := !s.exhausted
 
 /-- `v6-zk` salted Merkle leaf hash (32-byte digest) under `ZkMerkleLeaf`. -/
-def hashSaltedRow (row : Array Goldilocks) (salt : DomainSep.Salt16) : Digest :=
+def hashSaltedRow (row : Array Goldilocks) (salt : DomainSep.Salt) : Digest :=
   Blake3Domain.zkMerkleLeaf.hash (DomainSep.saltedRowBytes row salt)
 
 /-- Legacy 48-byte XOF `v6-zk` salted Merkle leaf hash under `ZkMerkleLeaf`.
 **Retired for concrete 128-bit PQ** (256-bit internal `cv` cap); use
 `hashSaltedRowBlake2b512` instead. -/
-def hashSaltedRowXof48 (row : Array Goldilocks) (salt : DomainSep.Salt16) : Digest48 :=
+def hashSaltedRowXof48 (row : Array Goldilocks) (salt : DomainSep.Salt) : Digest48 :=
   Blake3Domain.zkMerkleLeaf.hashXof48 (DomainSep.saltedRowBytes row salt)
 
 /-- `multi-stark` `v6-zk` single-proof challenger over `Goldilocks` / `GoldilocksExt3`. -/
@@ -1578,12 +1576,12 @@ def transcriptInput (sep : DomainSepBlake2b512) (input : ByteArray) : KeyedInput
 
 /-- Domain-separated `v6-zk` `BLAKE2b-512` salted base-field Merkle leaf input. -/
 def saltedLeafInput (sep : DomainSepBlake2b512) (row : Array Goldilocks)
-    (salt : DomainSep.Salt16) : KeyedInput64 :=
+    (salt : DomainSep.Salt) : KeyedInput64 :=
   sep.leafInput (DomainSep.saltedRowBytes row salt)
 
 /-- Domain-separated `v6-zk` `BLAKE2b-512` salted cubic-extension Merkle leaf input. -/
 def saltedExt3LeafInput (sep : DomainSepBlake2b512) (row : Array GoldilocksExt3)
-    (salt : DomainSep.Salt16) : KeyedInput64 :=
+    (salt : DomainSep.Salt) : KeyedInput64 :=
   sep.leafInput (DomainSep.saltedExt3RowBytes row salt)
 
 /-- Concatenating two 64-byte digests is injective in both children. -/
@@ -1641,7 +1639,7 @@ theorem transcriptInput_ne_plainInput (sep : DomainSepBlake2b512) (p₁ p₂ : B
 
 /-- `saltedLeafInput` is jointly injective in `(row, salt)` under any `DomainSepBlake2b512`. -/
 theorem saltedLeafInput_injective (sep : DomainSepBlake2b512) {r₁ r₂ : Array Goldilocks}
-    {s₁ s₂ : DomainSep.Salt16}
+    {s₁ s₂ : DomainSep.Salt}
     (h : sep.saltedLeafInput r₁ s₁ = sep.saltedLeafInput r₂ s₂) : r₁ = r₂ ∧ s₁ = s₂ := by
   have hp : DomainSep.saltedRowBytes r₁ s₁ = DomainSep.saltedRowBytes r₂ s₂ := by
     simpa [saltedLeafInput, leafInput] using congrArg KeyedInput64.payload h
@@ -1649,7 +1647,7 @@ theorem saltedLeafInput_injective (sep : DomainSepBlake2b512) {r₁ r₂ : Array
 
 /-- `saltedExt3LeafInput` is jointly injective in `(row, salt)` under any `DomainSepBlake2b512`. -/
 theorem saltedExt3LeafInput_injective (sep : DomainSepBlake2b512) {r₁ r₂ : Array GoldilocksExt3}
-    {s₁ s₂ : DomainSep.Salt16}
+    {s₁ s₂ : DomainSep.Salt}
     (h : sep.saltedExt3LeafInput r₁ s₁ = sep.saltedExt3LeafInput r₂ s₂) : r₁ = r₂ ∧ s₁ = s₂ := by
   have hp : DomainSep.saltedExt3RowBytes r₁ s₁ = DomainSep.saltedExt3RowBytes r₂ s₂ := by
     simpa [saltedExt3LeafInput, leafInput] using congrArg KeyedInput64.payload h
@@ -1657,13 +1655,13 @@ theorem saltedExt3LeafInput_injective (sep : DomainSepBlake2b512) {r₁ r₂ : A
 
 /-- A `v6-zk` salted leaf invocation never collides with a 64B internal Merkle node. -/
 theorem saltedLeafInput_ne_node64Input (sep : DomainSepBlake2b512) (row : Array Goldilocks)
-    (salt : DomainSep.Salt16) (left right : Digest64) :
+    (salt : DomainSep.Salt) (left right : Digest64) :
     sep.saltedLeafInput row salt ≠ sep.node64Input left right :=
   sep.leafInput_ne_node64Input (DomainSep.saltedRowBytes row salt) left right
 
 /-- A `v6-zk` salted leaf invocation never collides with a transcript invocation. -/
 theorem saltedLeafInput_ne_transcriptInput (sep : DomainSepBlake2b512) (row : Array Goldilocks)
-    (salt : DomainSep.Salt16) (input : ByteArray) :
+    (salt : DomainSep.Salt) (input : ByteArray) :
     sep.saltedLeafInput row salt ≠ sep.transcriptInput input :=
   sep.leafInput_ne_transcriptInput (DomainSep.saltedRowBytes row salt) input
 
@@ -1778,7 +1776,7 @@ def challenger3Blake2b512 (sep : DomainSepBlake2b512 := .standard) :
   ok s := !s.exhausted
 
 /-- `v6-zk` salted Merkle leaf hash (64-byte `BLAKE2b-512` digest) under `zkMerkleLeaf`. -/
-def hashSaltedRowBlake2b512 (row : Array Goldilocks) (salt : DomainSep.Salt16) : Digest64 :=
+def hashSaltedRowBlake2b512 (row : Array Goldilocks) (salt : DomainSep.Salt) : Digest64 :=
   Blake2b512Domain.zkMerkleLeaf.hash (DomainSep.saltedRowBytes row salt)
 
 /-- Certified 128-bit PQ `v6-zk` single-proof `BLAKE2b-512` challenger over

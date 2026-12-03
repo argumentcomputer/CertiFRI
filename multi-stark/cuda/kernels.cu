@@ -346,13 +346,25 @@ __device__ __forceinline__ void blake3_hash_digest_pair(
     }
 }
 
+// Byte length of a v6-zk Merkle leaf salt (`ZK_LEAF_SALT_BYTES` in
+// `crate::p3_adapter::zk`). The leaf kernels move message data in `u64` words:
+// a salt occupies `ZK_LEAF_SALT_WORDS` words, the last of which carries only its
+// low `8 - ZK_LEAF_SALT_PAD_BYTES` bytes, and a salted leaf message ends at the
+// salt's last byte.
+constexpr size_t ZK_LEAF_SALT_BYTES = 25;
+constexpr size_t ZK_LEAF_SALT_WORDS = (ZK_LEAF_SALT_BYTES + 7) / 8;
+constexpr size_t ZK_LEAF_SALT_PAD_BYTES = ZK_LEAF_SALT_WORDS * 8 - ZK_LEAF_SALT_BYTES;
+static_assert(ZK_LEAF_SALT_BYTES >= 1 && ZK_LEAF_SALT_BYTES <= 32,
+              "a leaf salt is a truncated BLAKE3 output");
+
 // On-the-fly single-block keyed BLAKE3-CTR leaf salt derivation for Protocol
-// v6-zk: `BLAKE3_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..16]`.
-// Matches `crate::p3_adapter::zk::derive_leaf_salt` byte-for-byte with zero
-// persistent VRAM salt storage.
+// v6-zk: `BLAKE3_keyed(salt_seed, height_u64_le || row_index_u64_le)` truncated
+// to `ZK_LEAF_SALT_BYTES` bytes, as little-endian words whose bytes past the
+// salt are zero. Matches `crate::p3_adapter::zk::derive_leaf_salt`
+// byte-for-byte with zero persistent VRAM salt storage.
 __device__ __forceinline__ void blake3_derive_leaf_salt(
     const uint32_t seed_words[8], uint64_t height, uint64_t row_index,
-    uint64_t out_salt[2]) {
+    uint64_t out_salt[ZK_LEAF_SALT_WORDS]) {
     uint32_t block[16];
     block[0] = static_cast<uint32_t>(height);
     block[1] = static_cast<uint32_t>(height >> 32);
@@ -366,10 +378,12 @@ __device__ __forceinline__ void blake3_derive_leaf_salt(
     const uint32_t flags = BLAKE3_KEYED_HASH | BLAKE3_CHUNK_START |
                            BLAKE3_CHUNK_END | BLAKE3_ROOT;
     blake3_compress(seed_words, block, 0, 16, flags, compressed);
-    out_salt[0] = static_cast<uint64_t>(compressed[0]) |
-                  (static_cast<uint64_t>(compressed[1]) << 32);
-    out_salt[1] = static_cast<uint64_t>(compressed[2]) |
-                  (static_cast<uint64_t>(compressed[3]) << 32);
+#pragma unroll
+    for (unsigned int i = 0; i < ZK_LEAF_SALT_WORDS; ++i) {
+        out_salt[i] = static_cast<uint64_t>(compressed[2 * i]) |
+                      (static_cast<uint64_t>(compressed[2 * i + 1]) << 32);
+    }
+    out_salt[ZK_LEAF_SALT_WORDS - 1] &= ~uint64_t{0} >> (8 * ZK_LEAF_SALT_PAD_BYTES);
 }
 
 unsigned int blocks_for(size_t work_items) {
@@ -4220,7 +4234,7 @@ __device__ __forceinline__ void blake3_chunk_lde(
         local_col = static_cast<uint32_t>(w_start - descs[m].col_prefix);
     }
 
-    uint64_t salt[2] = {0, 0};
+    uint64_t salt[ZK_LEAF_SALT_WORDS] = {};
     if (salted && w_end > total_width) {
         blake3_derive_leaf_salt(seed.words, static_cast<uint64_t>(height),
                                 static_cast<uint64_t>(row), salt);
@@ -4287,10 +4301,14 @@ __device__ __forceinline__ void blake3_chunk_lde(
                 flags |= BLAKE3_ROOT;
             }
         }
+        // A salted leaf message ends `ZK_LEAF_SALT_PAD_BYTES` before the end of
+        // its last word; the zeroed bytes past it are block padding.
+        const bool ends_message = salted && w_base + block_words == output_stride;
+        const size_t block_bytes = block_words * sizeof(uint64_t) -
+                                   (ends_message ? ZK_LEAF_SALT_PAD_BYTES : 0);
         uint32_t compressed[16];
         blake3_compress(chaining_value, block, static_cast<uint64_t>(chunk_idx),
-                        static_cast<uint32_t>(block_words * sizeof(uint64_t)),
-                        flags, compressed);
+                        static_cast<uint32_t>(block_bytes), flags, compressed);
         if (last) {
 #pragma unroll
             for (unsigned int i = 0; i < 8; ++i) {
@@ -4574,7 +4592,7 @@ cudaError_t hash_resident_lde_group(
     size_t height, Blake3DomainMode domain = Blake3DomainMode::Plain,
     const uint8_t* salt_seed = nullptr) {
     const bool salted = salt_seed != nullptr;
-    const size_t salt_words = salted ? 2 : 0;
+    const size_t salt_words = salted ? ZK_LEAF_SALT_WORDS : 0;
     const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
     size_t total_width = 0;
     size_t matrix_count = 0;
@@ -4654,7 +4672,7 @@ cudaError_t hash_partitioned_lde_group(
                                        domain, salt_seed);
     }
     const bool salted = salt_seed != nullptr;
-    const size_t salt_words = salted ? 2 : 0;
+    const size_t salt_words = salted ? ZK_LEAF_SALT_WORDS : 0;
     const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
     if (!has_resident || total_width == 0 || total_width > max_words ||
         active_matrices == 0) {
@@ -9486,6 +9504,10 @@ extern "C" int multi_stark_cuda_mixed_merkle_create_hybrid_v6(
         device_id, handle, root, lde_handles, host_values, widths, heights,
         matrix_count, host_digest_groups, host_digest_heights,
         host_digest_group_count, Blake3DomainMode::V6);
+}
+
+extern "C" size_t multi_stark_cuda_zk_leaf_salt_bytes() {
+    return ZK_LEAF_SALT_BYTES;
 }
 
 extern "C" int multi_stark_cuda_mixed_merkle_create_hybrid_v6zk(

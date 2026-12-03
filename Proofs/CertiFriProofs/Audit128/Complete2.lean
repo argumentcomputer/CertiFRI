@@ -2,6 +2,9 @@ import CertiFriProofs.P3.CompleteFinalOneShard
 import CertiFriProofs.P3.CompleteCompact
 import CertiFriProofs.P3.PowFailBound
 import CertiFriProofs.Audit128.CompleteWitness
+import CertiFriProofs.Exec.Stark.CompletenessSingle
+import CertiFriProofs.P3.VerifyCompactSingleComplete
+import CertiFriProofs.P3.CompleteSingleFinal
 
 /-!
 # Axiom pins and statement locks of the completeness extensions
@@ -17,6 +20,15 @@ import CertiFriProofs.Audit128.CompleteWitness
   (`P3/CompactRoundTrip.lean`, `decodeCompactV6_encodeCompactV6`, `CompactFits`, `RoundFits`), the
   layout of a key in terms of its system and the fit of the honest shard proof
   (`P3/HonestCompact.lean`).
+* Completeness of compact single proofs under multi-stark's single-proof transcript, the protocol
+  of the proofs Ix ships (`Profile.verifyCompactSingleBytes`): the single-proof verifier accepts
+  the honest single proof (`Exec/Stark/CompletenessSingle.lean`, `verifyTensorOf_honest`,
+  `verifyTensorOf_complete`); the byte-level verifier under an oracle accepts its compact encoding
+  given the failure events (`P3/VerifyCompactSingleComplete.lean`,
+  `verifyCompactSingleBytesOf_complete`, `verifyCompactSingleBytes_complete`, `_except`); end to
+  end, with the proof-of-work search and the honest single run renamed into the single domain
+  (`P3/CompleteSingleFinal.lean`,
+  `verifyCompactSingleBytes_complete_final{,_ep1Balanced,_ep1UltraZk,_ep1Fast}`).
 * The failure probability of a proof-of-work search (`P3/PowFailBound.lean`).
 * The witness of `Audit128/CompleteWitness.lean` with any number of candidates and with `2 ^ 30`
   candidates, failure probability at most `2 ^ -128` (`complete_of`, `complete_budget`).
@@ -1160,5 +1172,1119 @@ info: 'CertiFri.Audit128.CompleteWitness.complete_budget' depends on axioms: [pr
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Audit128.CompleteWitness.complete_budget
+
+/--
+info: @Exec.Stark.verifyTensorOf_honest : ∀ {σ F EF D K : Type} [inst : FieldOps F] [inst_1 : FieldOps EF]
+  [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
+  (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D) (T : Exec.Stark.FixedTrace F) [inst_6 : Inhabited D]
+  (multiArity : Bool) (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D) (chal : Challenger σ F EF D)
+  (commitIn : List (Merkle.Matrix F) → D)
+  (prover : Exec.Stark.PcsProver M commitIn (Exec.Stark.pinnedPcsCheck multiArity inputMmcs friMmcs chal)),
+  sys.FixedOk →
+    Exec.Stark.rankOk sys = true →
+      Exec.Stark.fixedTraceOk sys T = true →
+        (sys.preprocessedCommit =
+            if Exec.Stark.fixedCircuits sys = [] then none else some (commitIn (Exec.Stark.fixedMatsF M sys T))) →
+          ∀ (w : Exec.Stark.ShardWitness F) (P : Exec.Stark.ShardPolys K) (init : σ),
+            Exec.Stark.shardWitnessOk sys w = true →
+              Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree F EF) w = true →
+                (Stark.claimsAccumulator (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).1
+                        (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.1 w.claims).1 =
+                    true →
+                  Exec.Stark.ShardPolys.Honest M sys T w P
+                      (M.ext.toModel (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).1)
+                      (M.ext.toModel (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.1)
+                      (M.ext.toModel
+                        (Stark.claimsAccumulator (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).1
+                            (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.1 w.claims).2) →
+                    Exec.Stark.ShardPointsGoodU M sys w
+                        (M.ext.toModel (Exec.Stark.honestSingleZeta M sys T commitIn chal prover.prove w P init)) →
+                      P.accOut (M.ext.toModel (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).1)
+                            (M.ext.toModel (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.1)
+                            (M.ext.toModel
+                              (Stark.claimsAccumulator (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).1
+                                  (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.1 w.claims).2)
+                            ((Stark.activeIndices w.active).length - 1) =
+                          0 →
+                        autoParam
+                            (Exec.Stark.ShardPreAt M sys T commitIn chal prover w P
+                              (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.2
+                              (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).1
+                              (Exec.Stark.honestSingleLookup M sys commitIn chal w P init).2.1)
+                            Exec.Stark.verifyTensorOf_honest._auto_1 →
+                          Exec.Stark.verifyTensorOf multiArity inputMmcs friMmcs chal init sys w.claims
+                              (Exec.Stark.honestSingleProof M sys T commitIn chal prover.prove w P init) =
+                            true
+-/
+#guard_msgs in
+#check @CertiFri.Exec.Stark.verifyTensorOf_honest
+
+/--
+info: 'CertiFri.Exec.Stark.verifyTensorOf_honest' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.verifyTensorOf_honest
+
+/--
+info: @Exec.Stark.verifyTensorOf_complete : ∀ {σ F EF D K : Type} [inst : FieldOps F] [inst_1 : FieldOps EF]
+  [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
+  (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D) (T : Exec.Stark.FixedTrace F) [inst_6 : Inhabited D]
+  (multiArity : Bool) (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D) (chal : Challenger σ F EF D)
+  (commitIn : List (Merkle.Matrix F) → D)
+  (prover : Exec.Stark.PcsProver M commitIn (Exec.Stark.pinnedPcsCheck multiArity inputMmcs friMmcs chal)),
+  M.extData.IndepOver (Exec.Stark.baseField M) →
+    sys.FixedOk →
+      Exec.Stark.rankOk sys = true →
+        Exec.Stark.fixedTraceOk sys T = true →
+          (sys.preprocessedCommit =
+              if Exec.Stark.fixedCircuits sys = [] then none else some (commitIn (Exec.Stark.fixedMatsF M sys T))) →
+            sys.maxLogDegree ≤ TwoAdicOps.twoAdicity F →
+              (∀ c ∈ sys.circuits.toList, c.LookupsPlain ∧ c.ZerosPlain) →
+                (∀ c ∈ sys.circuits.toList,
+                    c.stage2Width = Stark.lookupGroups c.graph.lookups.size c.lookupGroupSize * M.extData.d) →
+                  ∀ (w : Exec.Stark.ShardWitness F) (init : σ),
+                    Exec.Stark.shardWitnessOk sys w = true →
+                      Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree F EF) w = true →
+                        (∀ p ∈ (Stark.activeIndices w.active).zipIdx,
+                            (sys.circuits.getD p.1 default).quotientFitsOk (w.logDegrees.getD p.2 0) = true) →
+                          Exec.Stark.ZerosHold M sys T w →
+                            Stark.Model.Balanced
+                                (Exec.Stark.honestBatchItems M sys T { shards := #[w], messages := #[] }) →
+                              Exec.Stark.BatchDenominatorsOk M sys T { shards := #[w], messages := #[] }
+                                  (M.ext.toModel
+                                    (Exec.Stark.honestSingleLookup M sys commitIn chal w
+                                        (Exec.Stark.honestShardPolys M sys T w) init).1)
+                                  (M.ext.toModel
+                                    (Exec.Stark.honestSingleLookup M sys commitIn chal w
+                                          (Exec.Stark.honestShardPolys M sys T w) init).2.1) →
+                                Exec.Stark.ShardPointsGoodU M sys w
+                                    (M.ext.toModel
+                                      (Exec.Stark.honestSingleZeta M sys T commitIn chal prover.prove w
+                                        (Exec.Stark.honestShardPolys M sys T w) init)) →
+                                  autoParam
+                                      (Exec.Stark.ShardPreAt M sys T commitIn chal prover w
+                                        (Exec.Stark.honestShardPolys M sys T w)
+                                        (Exec.Stark.honestSingleLookup M sys commitIn chal w
+                                              (Exec.Stark.honestShardPolys M sys T w) init).2.2
+                                        (Exec.Stark.honestSingleLookup M sys commitIn chal w
+                                            (Exec.Stark.honestShardPolys M sys T w) init).1
+                                        (Exec.Stark.honestSingleLookup M sys commitIn chal w
+                                              (Exec.Stark.honestShardPolys M sys T w) init).2.1)
+                                      Exec.Stark.verifyTensorOf_complete._auto_1 →
+                                    Exec.Stark.verifyTensorOf multiArity inputMmcs friMmcs chal init sys w.claims
+                                        (Exec.Stark.honestSingleProof M sys T commitIn chal prover.prove w
+                                          (Exec.Stark.honestShardPolys M sys T w) init) =
+                                      true
+-/
+#guard_msgs in
+#check @CertiFri.Exec.Stark.verifyTensorOf_complete
+
+/--
+info: 'CertiFri.Exec.Stark.verifyTensorOf_complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.verifyTensorOf_complete
+
+/--
+info: @Exec.Stark.checkAfterChallengesTensorOf_honest : ∀ {σ F EF D K : Type} [inst : FieldOps F] [inst_1 : FieldOps EF]
+  [inst_2 : TwoAdicOps F] [inst_3 : ExtensionOps F EF] [inst_4 : Field K] [inst_5 : DecidableEq K]
+  (M : Exec.Stark.StarkModel F EF K) (sys : Stark.System F D) (T : Exec.Stark.FixedTrace F) [inst_6 : Inhabited D]
+  (multiArity : Bool) (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D) (chal : Challenger σ F EF D)
+  (commitIn : List (Merkle.Matrix F) → D)
+  (prover : Exec.Stark.PcsProver M commitIn (Exec.Stark.pinnedPcsCheck multiArity inputMmcs friMmcs chal)),
+  sys.FixedOk →
+    Exec.Stark.rankOk sys = true →
+      Exec.Stark.fixedTraceOk sys T = true →
+        (sys.preprocessedCommit =
+            if Exec.Stark.fixedCircuits sys = [] then none else some (commitIn (Exec.Stark.fixedMatsF M sys T))) →
+          ∀ (w : Exec.Stark.ShardWitness F) (P : Exec.Stark.ShardPolys K),
+            Exec.Stark.shardWitnessOk sys w = true →
+              Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree F EF) w = true →
+                ∀ (s : σ) (β γ : EF),
+                  Exec.Stark.ShardPolys.Honest M sys T w P (M.ext.toModel β) (M.ext.toModel γ)
+                      (M.ext.toModel (Stark.claimsAccumulator β γ w.claims).2) →
+                    Exec.Stark.ShardPointsGoodU M sys w
+                        (M.ext.toModel
+                          (Stark.mainChallenges chal s
+                              (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β
+                                γ)).zeta) →
+                      autoParam (Exec.Stark.ShardPreAt M sys T commitIn chal prover w P s β γ)
+                          Exec.Stark.checkAfterChallengesTensorOf_honest._auto_1 →
+                        Stark.shapeOk sys
+                              (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β γ) =
+                            true ∧
+                          Exec.Stark.checkAfterChallengesTensorOf multiArity inputMmcs friMmcs chal sys
+                              (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β γ) s β γ
+                              (Stark.claimsAccumulator β γ w.claims).2 =
+                            true
+-/
+#guard_msgs in
+#check @CertiFri.Exec.Stark.checkAfterChallengesTensorOf_honest
+
+/--
+info: 'CertiFri.Exec.Stark.checkAfterChallengesTensorOf_honest' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.checkAfterChallengesTensorOf_honest
+
+/--
+info: def CertiFri.Exec.Stark.ShardPreAt : {σ F EF D K : Type} →
+  [inst : FieldOps F] →
+    [inst_1 : FieldOps EF] →
+      [inst_2 : TwoAdicOps F] →
+        [inst_3 : ExtensionOps F EF] →
+          [inst_4 : Field K] →
+            (M : Exec.Stark.StarkModel F EF K) →
+              Stark.System F D →
+                Exec.Stark.FixedTrace F →
+                  {IP CP : Type} →
+                    {check : σ → FriParams → Array (CommitmentOpening EF D) → FriProof F EF D IP CP → Bool} →
+                      (commitIn : List (Merkle.Matrix F) → D) →
+                        Challenger σ F EF D →
+                          Exec.Stark.PcsProver M commitIn check →
+                            Exec.Stark.ShardWitness F → Exec.Stark.ShardPolys K → σ → EF → EF → Prop :=
+fun {σ F EF D K} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] M sys T {IP CP} {check}
+    commitIn chal prover w P s β γ =>
+  prover.pre
+    (Stark.mainChallenges chal s
+        (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β γ)).state
+    sys.fri
+    (Exec.Stark.shardCommitted M sys T w P (M.ext.toModel β) (M.ext.toModel γ)
+      (M.ext.toModel (Stark.claimsAccumulator β γ w.claims).2)
+      (M.ext.toModel
+        (Stark.mainChallenges chal s
+            (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β γ)).alpha))
+    (Stark.openingClaims sys (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β γ)
+      (Stark.mainChallenges chal s
+          (Exec.Stark.honestShardProofUnpinned M sys T commitIn chal prover.prove w P s β γ)).zeta)
+-/
+#guard_msgs in
+#print CertiFri.Exec.Stark.ShardPreAt
+
+/--
+info: 'CertiFri.Exec.Stark.ShardPreAt' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.ShardPreAt
+
+/--
+info: @Exec.Stark.honestSingleProof : {σ F EF D K : Type} →
+  [inst : FieldOps F] →
+    [inst_1 : FieldOps EF] →
+      [inst_2 : TwoAdicOps F] →
+        [inst_3 : ExtensionOps F EF] →
+          [inst_4 : Field K] →
+            Exec.Stark.StarkModel F EF K →
+              Stark.System F D →
+                Exec.Stark.FixedTrace F →
+                  (List (Merkle.Matrix F) → D) →
+                    Challenger σ F EF D →
+                      {IP CP : Type} →
+                        (σ → FriParams → Exec.Committed F K → Array (CommitmentOpening EF D) → FriProof F EF D IP CP) →
+                          Exec.Stark.ShardWitness F → Exec.Stark.ShardPolys K → σ → Stark.Proof F EF D IP CP
+-/
+#guard_msgs in
+#check @CertiFri.Exec.Stark.honestSingleProof
+
+/--
+info: 'CertiFri.Exec.Stark.honestSingleProof' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.Exec.Stark.honestSingleProof
+
+/--
+info: P3.CompleteSingle.honestCompactSingle : Stark.Profile →
+  (P3.DomainSep.KeyedInput → P3.Digest) →
+    P3.Wire.Key →
+      Stark.System P3.Goldilocks P3.Digest →
+        Exec.Stark.FixedTrace P3.Goldilocks →
+          Exec.Stark.ShardWitness P3.Goldilocks → (P3.ChallengerState → ℕ → P3.Goldilocks) → P3.Wire.ShardProof
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.honestCompactSingle
+
+/--
+info: 'CertiFri.P3.CompleteSingle.honestCompactSingle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.honestCompactSingle
+
+/--
+info: P3.CompleteSingle.compactFits_honestCompactSingle : ∀ (P : Stark.Profile),
+  P.multiArity = true →
+    ∀ (G : P3.DomainSep.KeyedInput → P3.Digest) {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+      key.toSystem = some sys →
+        Exec.Stark.rankOk sys = true →
+          ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks),
+            Exec.Stark.fixedTraceOk sys T = true →
+              (sys.preprocessedCommit.isNone = true ↔ Exec.Stark.fixedCircuits sys = []) →
+                ∀ (w : Exec.Stark.ShardWitness P3.Goldilocks),
+                  Exec.Stark.shardWitnessOk sys w = true →
+                    Exec.Stark.pcsShapeOkU sys 3 w = true →
+                      P3.HonestCompact.compactWitnessOk sys w = true →
+                        P3.HonestWire.shardWitnessWireOk w = true →
+                          ∀ (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+                            P3.Wire.CompactFits key.compactShape
+                              (P3.CompleteSingle.honestCompactSingle P G key sys T w grind)
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.compactFits_honestCompactSingle
+
+/--
+info: 'CertiFri.P3.CompleteSingle.compactFits_honestCompactSingle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.compactFits_honestCompactSingle
+
+/--
+info: P3.CompleteSingle.decodeCompactV6_honestCompactSingle : ∀ (P : Stark.Profile),
+  P.multiArity = true →
+    ∀ (G : P3.DomainSep.KeyedInput → P3.Digest) {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+      key.toSystem = some sys →
+        Exec.Stark.rankOk sys = true →
+          ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks),
+            Exec.Stark.fixedTraceOk sys T = true →
+              (sys.preprocessedCommit.isNone = true ↔ Exec.Stark.fixedCircuits sys = []) →
+                ∀ (w : Exec.Stark.ShardWitness P3.Goldilocks),
+                  Exec.Stark.shardWitnessOk sys w = true →
+                    Exec.Stark.pcsShapeOkU sys 3 w = true →
+                      P3.HonestCompact.compactWitnessOk sys w = true →
+                        P3.HonestWire.shardWitnessWireOk w = true →
+                          ∀ (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+                            P3.Wire.decodeCompactV6 key.compactShape
+                                (P3.Wire.encodeCompactV6
+                                  (P3.CompleteSingle.honestCompactSingle P G key sys T w grind)) =
+                              some (P3.CompleteSingle.honestCompactSingle P G key sys T w grind)
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.decodeCompactV6_honestCompactSingle
+
+/--
+info: 'CertiFri.P3.CompleteSingle.decodeCompactV6_honestCompactSingle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.decodeCompactV6_honestCompactSingle
+
+/--
+info: P3.CompleteSingle.verifyCompactSingleBytesOf_complete : ∀ (P : Stark.Profile) (G : P3.DomainSep.KeyedInput → P3.Digest)
+  {vkBytes : ByteArray} {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+  P3.Wire.decodeKey vkBytes = some key →
+    key.toSystem = some sys →
+      sys.fri = P.fri →
+        P.zk = false →
+          P.stage1Pinning = false →
+            P.multiArity = true →
+              ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks) (w : Exec.Stark.ShardWitness P3.Goldilocks)
+                (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+                sys.FixedOk →
+                  Exec.Stark.rankOk sys = true →
+                    Exec.Stark.fixedTraceOk sys T = true →
+                      (sys.preprocessedCommit =
+                          if Exec.Stark.fixedCircuits sys = [] then none
+                          else
+                            some
+                              (Merkle.root (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Single G)
+                                (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel sys T))) →
+                        sys.maxLogDegree ≤ TwoAdicOps.twoAdicity P3.Goldilocks →
+                          (∀ c ∈ sys.circuits.toList, c.LookupsPlain ∧ c.ZerosPlain) →
+                            (∀ c ∈ sys.circuits.toList,
+                                c.stage2Width =
+                                  Stark.lookupGroups c.graph.lookups.size c.lookupGroupSize *
+                                    P3.GoldilocksExt3.starkModel.extData.d) →
+                              Exec.Stark.shardWitnessOk sys w = true →
+                                Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree P3.Goldilocks P3.GoldilocksExt3) w =
+                                    true →
+                                  (∀ p ∈ (Stark.activeIndices w.active).zipIdx,
+                                      (sys.circuits.getD p.1 default).quotientFitsOk (w.logDegrees.getD p.2 0) = true) →
+                                    Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                      Stark.Model.Balanced
+                                          (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                            { shards := #[w], messages := #[] }) →
+                                        P3.HonestCompact.compactWitnessOk sys w = true →
+                                          P3.HonestWire.shardWitnessWireOk w = true →
+                                            P3.HonestChecks.claimsWireOkB w.claims = true →
+                                              P3.HonestChecks.witnessPreambleChecks P sys
+                                                    { shards := #[w], messages := #[] } =
+                                                  true →
+                                                (∀ (s : P3.ChallengerState), grind s 0 = 0) →
+                                                  P.statementAdmitted sys w.claims #[] = true →
+                                                    Exec.Stark.BatchDenominatorsOk P3.GoldilocksExt3.starkModel sys T
+                                                        { shards := #[w], messages := #[] }
+                                                        (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                          (P3.CompleteSingle.honestSingleLookupG G key sys T w).1)
+                                                        (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                          (P3.CompleteSingle.honestSingleLookupG G key sys T w).2.1) →
+                                                      Exec.Stark.ShardPointsGoodU P3.GoldilocksExt3.starkModel sys w
+                                                          (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                            (P3.CompleteSingle.honestSingleZetaG P G key sys T w
+                                                              grind)) →
+                                                        (∀ (s : P3.ChallengerState) (bits : ℕ),
+                                                            ((P3.ByteOracle.challengerOf P3.DomainSep.v6Single
+                                                                      G).checkWitness
+                                                                  s bits (grind s bits)).1 =
+                                                              true) →
+                                                          P.verifyCompactSingleBytesOf G vkBytes
+                                                              (P3.Wire.encodeClaims w.claims)
+                                                              (P3.Wire.encodeCompactV6
+                                                                (P3.CompleteSingle.honestCompactSingle P G key sys T w
+                                                                  grind)) =
+                                                            true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete
+
+/--
+info: P3.CompleteSingle.verifyCompactSingleBytes_complete : ∀ (P : Stark.Profile) {vkBytes : ByteArray} {key : P3.Wire.Key}
+  {sys : Stark.System P3.Goldilocks P3.Digest},
+  P3.Wire.decodeKey vkBytes = some key →
+    key.toSystem = some sys →
+      sys.fri = P.fri →
+        P.zk = false →
+          P.stage1Pinning = false →
+            P.multiArity = true →
+              ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks) (w : Exec.Stark.ShardWitness P3.Goldilocks)
+                (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+                sys.FixedOk →
+                  Exec.Stark.rankOk sys = true →
+                    Exec.Stark.fixedTraceOk sys T = true →
+                      (sys.preprocessedCommit =
+                          if Exec.Stark.fixedCircuits sys = [] then none
+                          else
+                            some
+                              (Merkle.root (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Single P3.Encoding.keyedDigest)
+                                (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel sys T))) →
+                        sys.maxLogDegree ≤ TwoAdicOps.twoAdicity P3.Goldilocks →
+                          (∀ c ∈ sys.circuits.toList, c.LookupsPlain ∧ c.ZerosPlain) →
+                            (∀ c ∈ sys.circuits.toList,
+                                c.stage2Width =
+                                  Stark.lookupGroups c.graph.lookups.size c.lookupGroupSize *
+                                    P3.GoldilocksExt3.starkModel.extData.d) →
+                              Exec.Stark.shardWitnessOk sys w = true →
+                                Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree P3.Goldilocks P3.GoldilocksExt3) w =
+                                    true →
+                                  (∀ p ∈ (Stark.activeIndices w.active).zipIdx,
+                                      (sys.circuits.getD p.1 default).quotientFitsOk (w.logDegrees.getD p.2 0) = true) →
+                                    Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                      Stark.Model.Balanced
+                                          (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                            { shards := #[w], messages := #[] }) →
+                                        P3.HonestCompact.compactWitnessOk sys w = true →
+                                          P3.HonestWire.shardWitnessWireOk w = true →
+                                            P3.HonestChecks.claimsWireOkB w.claims = true →
+                                              P3.HonestChecks.witnessPreambleChecks P sys
+                                                    { shards := #[w], messages := #[] } =
+                                                  true →
+                                                (∀ (s : P3.ChallengerState), grind s 0 = 0) →
+                                                  P.statementAdmitted sys w.claims #[] = true →
+                                                    Exec.Stark.BatchDenominatorsOk P3.GoldilocksExt3.starkModel sys T
+                                                        { shards := #[w], messages := #[] }
+                                                        (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                          (P3.CompleteSingle.honestSingleLookupG P3.Encoding.keyedDigest
+                                                              key sys T w).1)
+                                                        (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                          (P3.CompleteSingle.honestSingleLookupG P3.Encoding.keyedDigest
+                                                                key sys T w).2.1) →
+                                                      Exec.Stark.ShardPointsGoodU P3.GoldilocksExt3.starkModel sys w
+                                                          (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                            (P3.CompleteSingle.honestSingleZetaG P
+                                                              P3.Encoding.keyedDigest key sys T w grind)) →
+                                                        (∀ (s : P3.ChallengerState) (bits : ℕ),
+                                                            ((P3.ByteOracle.challengerOf P3.DomainSep.v6Single
+                                                                      P3.Encoding.keyedDigest).checkWitness
+                                                                  s bits (grind s bits)).1 =
+                                                              true) →
+                                                          P.verifyCompactSingleBytes vkBytes
+                                                              (P3.Wire.encodeClaims w.claims)
+                                                              (P3.Wire.encodeCompactV6
+                                                                (P3.CompleteSingle.honestCompactSingle P
+                                                                  P3.Encoding.keyedDigest key sys T w grind)) =
+                                                            true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete
+
+/--
+info: P3.CompleteSingle.verifyCompactSingleBytesOf_complete_except : ∀ (P : Stark.Profile) {vkBytes : ByteArray}
+  {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+  P3.Wire.decodeKey vkBytes = some key →
+    key.toSystem = some sys →
+      sys.fri = P.fri →
+        P.zk = false →
+          P.stage1Pinning = false →
+            P.multiArity = true →
+              ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks) (w : Exec.Stark.ShardWitness P3.Goldilocks)
+                (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+                sys.FixedOk →
+                  Exec.Stark.rankOk sys = true →
+                    Exec.Stark.fixedTraceOk sys T = true →
+                      sys.maxLogDegree ≤ TwoAdicOps.twoAdicity P3.Goldilocks →
+                        (∀ c ∈ sys.circuits.toList, c.LookupsPlain ∧ c.ZerosPlain) →
+                          (∀ c ∈ sys.circuits.toList,
+                              c.stage2Width =
+                                Stark.lookupGroups c.graph.lookups.size c.lookupGroupSize *
+                                  P3.GoldilocksExt3.starkModel.extData.d) →
+                            Exec.Stark.shardWitnessOk sys w = true →
+                              Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree P3.Goldilocks P3.GoldilocksExt3) w =
+                                  true →
+                                (∀ p ∈ (Stark.activeIndices w.active).zipIdx,
+                                    (sys.circuits.getD p.1 default).quotientFitsOk (w.logDegrees.getD p.2 0) = true) →
+                                  Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                    Stark.Model.Balanced
+                                        (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                          { shards := #[w], messages := #[] }) →
+                                      P3.HonestCompact.compactWitnessOk sys w = true →
+                                        P3.HonestWire.shardWitnessWireOk w = true →
+                                          P3.HonestChecks.claimsWireOkB w.claims = true →
+                                            P3.HonestChecks.witnessPreambleChecks P sys
+                                                  { shards := #[w], messages := #[] } =
+                                                true →
+                                              (∀ (s : P3.ChallengerState), grind s 0 = 0) →
+                                                P.statementAdmitted sys w.claims #[] = true →
+                                                  (∀ (G : P3.DomainSep.KeyedInput → P3.Digest),
+                                                      (sys.preprocessedCommit =
+                                                          if Exec.Stark.fixedCircuits sys = [] then none
+                                                          else
+                                                            some
+                                                              (Merkle.root
+                                                                (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Single G)
+                                                                (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel sys
+                                                                  T))) →
+                                                        (∀ (s : P3.ChallengerState) (bits : ℕ),
+                                                            ((P3.ByteOracle.challengerOf P3.DomainSep.v6Single
+                                                                      G).checkWitness
+                                                                  s bits (grind s bits)).1 =
+                                                              true) →
+                                                          Exec.Stark.ChallengesGoodU P3.GoldilocksExt3.starkModel sys T
+                                                              { shards := #[w], messages := #[] }
+                                                              (P3.CompleteSingle.honestChallengeTupleSingle P G key sys
+                                                                T w grind) →
+                                                            P.verifyCompactSingleBytesOf G vkBytes
+                                                                (P3.Wire.encodeClaims w.claims)
+                                                                (P3.Wire.encodeCompactV6
+                                                                  (P3.CompleteSingle.honestCompactSingle P G key sys T w
+                                                                    grind)) =
+                                                              true) ∧
+                                                    Oracle.FractionLE
+                                                      (fun c =>
+                                                        ¬Exec.Stark.ChallengesGoodU P3.GoldilocksExt3.starkModel sys T
+                                                            { shards := #[w], messages := #[] } c)
+                                                      (↑((List.map Prod.snd
+                                                                (Exec.Stark.honestBatchItems
+                                                                  P3.GoldilocksExt3.starkModel sys T
+                                                                  { shards := #[w], messages := #[] })).length +
+                                                            ∑ h,
+                                                              Stark.Model.pointBadCount sys.fri.logBlowup
+                                                                (Exec.Stark.shardKsU sys
+                                                                  ({ shards := #[w], messages := #[] }.shardAt ↑h)
+                                                                  P3.GoldilocksExt3.starkModel.extData.d)) /
+                                                        ↑(Fintype.card P3.Fp3Model))
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete_except
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete_except' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete_except
+
+/--
+info: P3.CompleteSingle.verifyCompactSingleBytesOf_complete_pow : ∀ (P : Stark.Profile)
+  {G Gb : P3.DomainSep.KeyedInput → P3.Digest},
+  P3.ByteOracle.baseHasherOf P3.DomainSep.v6Single G = P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch Gb →
+    P3.ByteOracle.ext3HasherOf P3.DomainSep.v6Single G = P3.ByteOracle.ext3HasherOf P3.DomainSep.v6Batch Gb →
+      P3.ByteOracle.challengerOf P3.DomainSep.v6Single G = P3.ByteOracle.challengerOf P3.DomainSep.v6Batch Gb →
+        ∀ {vkBytes : ByteArray} {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+          P3.Wire.decodeKey vkBytes = some key →
+            key.toSystem = some sys →
+              sys.fri = P.fri →
+                P.zk = false →
+                  P.stage1Pinning = false →
+                    P.multiArity = true →
+                      ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks) (w : Exec.Stark.ShardWitness P3.Goldilocks)
+                        (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+                        sys.FixedOk →
+                          Exec.Stark.rankOk sys = true →
+                            Exec.Stark.fixedTraceOk sys T = true →
+                              (sys.preprocessedCommit =
+                                  if Exec.Stark.fixedCircuits sys = [] then none
+                                  else
+                                    some
+                                      (Merkle.root (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch Gb)
+                                        (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel sys T))) →
+                                sys.maxLogDegree ≤ TwoAdicOps.twoAdicity P3.Goldilocks →
+                                  (∀ c ∈ sys.circuits.toList, c.LookupsPlain ∧ c.ZerosPlain) →
+                                    (∀ c ∈ sys.circuits.toList,
+                                        c.stage2Width =
+                                          Stark.lookupGroups c.graph.lookups.size c.lookupGroupSize *
+                                            P3.GoldilocksExt3.starkModel.extData.d) →
+                                      Exec.Stark.shardWitnessOk sys w = true →
+                                        Exec.Stark.pcsShapeOkU sys (ExtensionOps.degree P3.Goldilocks P3.GoldilocksExt3)
+                                              w =
+                                            true →
+                                          (∀ p ∈ (Stark.activeIndices w.active).zipIdx,
+                                              (sys.circuits.getD p.1 default).quotientFitsOk (w.logDegrees.getD p.2 0) =
+                                                true) →
+                                            Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                              Stark.Model.Balanced
+                                                  (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                                    { shards := #[w], messages := #[] }) →
+                                                P3.HonestCompact.compactWitnessOk sys w = true →
+                                                  P3.HonestWire.shardWitnessWireOk w = true →
+                                                    P3.HonestChecks.claimsWireOkB w.claims = true →
+                                                      P3.HonestChecks.witnessPreambleChecks P sys
+                                                            { shards := #[w], messages := #[] } =
+                                                          true →
+                                                        (∀ (s : P3.ChallengerState), grind s 0 = 0) →
+                                                          P.statementAdmitted sys w.claims #[] = true →
+                                                            Exec.Stark.BatchDenominatorsOk P3.GoldilocksExt3.starkModel
+                                                                sys T { shards := #[w], messages := #[] }
+                                                                (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                                  (Exec.Stark.honestSingleLookup
+                                                                      P3.GoldilocksExt3.starkModel sys
+                                                                      (Merkle.root
+                                                                        (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch
+                                                                          Gb))
+                                                                      (P3.ByteOracle.challengerOf P3.DomainSep.v6Batch
+                                                                        Gb)
+                                                                      w
+                                                                      (Exec.Stark.honestShardPolys
+                                                                        P3.GoldilocksExt3.starkModel sys T w)
+                                                                      (P3.v6SingleInit key)).1)
+                                                                (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                                  (Exec.Stark.honestSingleLookup
+                                                                        P3.GoldilocksExt3.starkModel sys
+                                                                        (Merkle.root
+                                                                          (P3.ByteOracle.baseHasherOf
+                                                                            P3.DomainSep.v6Batch Gb))
+                                                                        (P3.ByteOracle.challengerOf P3.DomainSep.v6Batch
+                                                                          Gb)
+                                                                        w
+                                                                        (Exec.Stark.honestShardPolys
+                                                                          P3.GoldilocksExt3.starkModel sys T w)
+                                                                        (P3.v6SingleInit key)).2.1) →
+                                                              Exec.Stark.ShardPointsGoodU P3.GoldilocksExt3.starkModel
+                                                                  sys w
+                                                                  (P3.GoldilocksExt3.starkModel.ext.toModel
+                                                                    (Exec.Stark.honestSingleZeta
+                                                                      P3.GoldilocksExt3.starkModel sys T
+                                                                      (Merkle.root
+                                                                        (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch
+                                                                          Gb))
+                                                                      (P3.ByteOracle.challengerOf P3.DomainSep.v6Batch
+                                                                        Gb)
+                                                                      (Exec.Stark.tensorPcsProve
+                                                                        P3.GoldilocksExt3.starkModel P.multiArity
+                                                                        (Exec.HonestMmcs.pruned
+                                                                          (P3.ByteOracle.baseHasherOf
+                                                                            P3.DomainSep.v6Batch Gb))
+                                                                        (Exec.HonestMmcs.pruned
+                                                                          (P3.ByteOracle.ext3HasherOf
+                                                                            P3.DomainSep.v6Batch Gb))
+                                                                        (P3.ByteOracle.challengerOf P3.DomainSep.v6Batch
+                                                                          Gb)
+                                                                        grind)
+                                                                      w
+                                                                      (Exec.Stark.honestShardPolys
+                                                                        P3.GoldilocksExt3.starkModel sys T w)
+                                                                      (P3.v6SingleInit key))) →
+                                                                Exec.Stark.ShardPreAt P3.GoldilocksExt3.starkModel sys T
+                                                                    (Exec.HonestMmcs.pruned
+                                                                        (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch
+                                                                          Gb)).commit
+                                                                    (P3.ByteOracle.challengerOf P3.DomainSep.v6Batch Gb)
+                                                                    (P3.Complete.powProver P Gb grind) w
+                                                                    (Exec.Stark.honestShardPolys
+                                                                      P3.GoldilocksExt3.starkModel sys T w)
+                                                                    (Exec.Stark.honestSingleLookup
+                                                                          P3.GoldilocksExt3.starkModel sys
+                                                                          (Merkle.root
+                                                                            (P3.ByteOracle.baseHasherOf
+                                                                              P3.DomainSep.v6Batch Gb))
+                                                                          (P3.ByteOracle.challengerOf
+                                                                            P3.DomainSep.v6Batch Gb)
+                                                                          w
+                                                                          (Exec.Stark.honestShardPolys
+                                                                            P3.GoldilocksExt3.starkModel sys T w)
+                                                                          (P3.v6SingleInit key)).2.2
+                                                                    (Exec.Stark.honestSingleLookup
+                                                                        P3.GoldilocksExt3.starkModel sys
+                                                                        (Merkle.root
+                                                                          (P3.ByteOracle.baseHasherOf
+                                                                            P3.DomainSep.v6Batch Gb))
+                                                                        (P3.ByteOracle.challengerOf P3.DomainSep.v6Batch
+                                                                          Gb)
+                                                                        w
+                                                                        (Exec.Stark.honestShardPolys
+                                                                          P3.GoldilocksExt3.starkModel sys T w)
+                                                                        (P3.v6SingleInit key)).1
+                                                                    (Exec.Stark.honestSingleLookup
+                                                                          P3.GoldilocksExt3.starkModel sys
+                                                                          (Merkle.root
+                                                                            (P3.ByteOracle.baseHasherOf
+                                                                              P3.DomainSep.v6Batch Gb))
+                                                                          (P3.ByteOracle.challengerOf
+                                                                            P3.DomainSep.v6Batch Gb)
+                                                                          w
+                                                                          (Exec.Stark.honestShardPolys
+                                                                            P3.GoldilocksExt3.starkModel sys T w)
+                                                                          (P3.v6SingleInit key)).2.1 →
+                                                                  P.verifyCompactSingleBytesOf G vkBytes
+                                                                      (P3.Wire.encodeClaims w.claims)
+                                                                      (P3.Wire.encodeCompactV6
+                                                                        (P3.CompleteSingle.honestSingleBatch P Gb key
+                                                                          sys T w grind)) =
+                                                                    true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete_pow
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytesOf_complete_pow
+
+/--
+info: P3.CompleteSingle.honestCompactSingle_eq_batch : ∀ (P : Stark.Profile) {G Gb : P3.DomainSep.KeyedInput → P3.Digest},
+  P3.ByteOracle.baseHasherOf P3.DomainSep.v6Single G = P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch Gb →
+    P3.ByteOracle.ext3HasherOf P3.DomainSep.v6Single G = P3.ByteOracle.ext3HasherOf P3.DomainSep.v6Batch Gb →
+      P3.ByteOracle.challengerOf P3.DomainSep.v6Single G = P3.ByteOracle.challengerOf P3.DomainSep.v6Batch Gb →
+        ∀ (key : P3.Wire.Key) (sys : Stark.System P3.Goldilocks P3.Digest) (T : Exec.Stark.FixedTrace P3.Goldilocks)
+          (w : Exec.Stark.ShardWitness P3.Goldilocks) (grind : P3.ChallengerState → ℕ → P3.Goldilocks),
+          P3.CompleteSingle.honestCompactSingle P G key sys T w grind =
+            P3.CompleteSingle.honestSingleBatch P Gb key sys T w grind
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.honestCompactSingle_eq_batch
+
+/--
+info: 'CertiFri.P3.CompleteSingle.honestCompactSingle_eq_batch' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.honestCompactSingle_eq_batch
+
+/--
+info: P3.CompleteSingle.singleStartState : Stark.System P3.Goldilocks P3.Digest →
+  Exec.Stark.FixedTrace P3.Goldilocks →
+    P3.Wire.Key → Exec.Stark.ShardWitness P3.Goldilocks → (P3.DomainSep.KeyedInput → P3.Digest) → P3.ChallengerState
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.singleStartState
+
+/--
+info: 'CertiFri.P3.CompleteSingle.singleStartState' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.singleStartState
+
+/--
+info: P3.CompleteSingle.honestRunSingle : Stark.System P3.Goldilocks P3.Digest →
+  Exec.Stark.FixedTrace P3.Goldilocks →
+    P3.Wire.Key →
+      Exec.Stark.ShardWitness P3.Goldilocks →
+        Stark.Profile → ℕ → (P3.DomainSep.KeyedInput → P3.Digest) → Oracle.OracleComp P3.ByteOracle.ByteAns Bool
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.honestRunSingle
+
+/--
+info: 'CertiFri.P3.CompleteSingle.honestRunSingle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.honestRunSingle
+
+/--
+info: @P3.CompleteSingle.verifyCompactSingleBytes_complete_final : ∀ {P : Stark.Profile},
+  P.zk = false →
+    P.stage1Pinning = false →
+      1 < P.fri.maxLogArity →
+        P.fri.commitPowBits = 0 →
+          ∀ {vkBytes : ByteArray} {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+            P3.Wire.decodeKey vkBytes = some key →
+              key.toSystem = some sys →
+                decide (sys.fri = P.fri) = true →
+                  Stark.Admissible.fixedOk sys = true →
+                    Exec.Stark.rankOk sys = true →
+                      Stark.Admissible.lookupsPlainOk sys = true →
+                        Stark.Admissible.constraintsPlainOk sys = true →
+                          Exec.Stark.stage2WidthOk 3 sys = true →
+                            ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks),
+                              Exec.Stark.fixedTraceOk sys T = true →
+                                ∀ (w : Exec.Stark.ShardWitness P3.Goldilocks),
+                                  Exec.Stark.shardWitnessOk sys w = true →
+                                    Exec.Stark.pcsShapeOkU sys 3 w = true →
+                                      P3.HonestCompact.compactWitnessOk sys w = true →
+                                        P3.HonestChecks.witnessPreambleChecks P sys
+                                              { shards := #[w], messages := #[] } =
+                                            true →
+                                          P.statementAdmitted sys w.claims #[] = true →
+                                            P3.HonestWire.shardWitnessWireOk w = true →
+                                              P3.HonestChecks.claimsWireOkB w.claims = true →
+                                                Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                                  Stark.Model.Balanced
+                                                      (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                                        { shards := #[w], messages := #[] }) →
+                                                    ∀ (W : ℕ),
+                                                      1 ≤ W →
+                                                        W ≤ P3.Goldilocks.order →
+                                                          ∀ (GM : P3.DomainSep.KeyedInput → P3.Digest),
+                                                            (sys.preprocessedCommit =
+                                                                if Exec.Stark.fixedCircuits sys = [] then none
+                                                                else
+                                                                  some
+                                                                    (Merkle.root
+                                                                      (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch
+                                                                        GM)
+                                                                      (Exec.Stark.fixedMatsF
+                                                                        P3.GoldilocksExt3.starkModel sys T))) →
+                                                              (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                      GM).QueryBound
+                                                                  (P3.HonestRunBound.runQueries 1 +
+                                                                    P3.HonestRunPow.powQueriesU sys
+                                                                      { shards := #[w], messages := #[] } W true) ∧
+                                                                Oracle.OracleComp.prob (fun b x => b = false)
+                                                                      (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                        GM)
+                                                                      [] ≤
+                                                                    P3.HonestRunBound.idealUnpinned sys T
+                                                                          { shards := #[w], messages := #[] } +
+                                                                        (↑(P3.PowProgram.friSamples true P.fri
+                                                                                (Exec.Stark.starkShape sys 3 w.active
+                                                                                  w.logDegrees)) *
+                                                                            (3 * P3.HonestRunIdeal.rejE) +
+                                                                          P3.PowProgram.powFail W P.fri.queryPowBits) +
+                                                                      P3.HonestRunBound.collisionBound
+                                                                        (P3.HonestRunBound.runQueries 1 +
+                                                                          P3.HonestRunPow.powQueriesU sys
+                                                                            { shards := #[w], messages := #[] } W
+                                                                            true) ∧
+                                                                  ∀ (GT : P3.DomainSep.KeyedInput → P3.Digest),
+                                                                    Oracle.OracleComp.run (P3.OracleRename.mixS GM GT)
+                                                                          (P3.CompleteSingle.honestRunSingle sys T key w
+                                                                            P W GM) =
+                                                                        true →
+                                                                      P.verifyCompactSingleBytesOf
+                                                                          (P3.OracleRename.mixS GM GT) vkBytes
+                                                                          (P3.Wire.encodeClaims w.claims)
+                                                                          (P3.Wire.encodeCompactV6
+                                                                            (P3.CompleteSingle.honestCompactSingle P
+                                                                              (P3.OracleRename.mixS GM GT) key sys T w
+                                                                              fun s b =>
+                                                                              P3.PowSearch.grindList
+                                                                                (P3.ByteOracle.challengerOf
+                                                                                  P3.DomainSep.v6Single
+                                                                                  (P3.OracleRename.mixS GM GT))
+                                                                                (P3.HonestRunPow.candsOf W) 0 s b)) =
+                                                                        true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final
+
+/--
+info: @P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Balanced : ∀ {P : Stark.Profile},
+  P.fri = FriParams.compact400KBBalanced →
+    P.zk = false →
+      P.stage1Pinning = false →
+        ∀ {vkBytes : ByteArray} {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+          P3.Wire.decodeKey vkBytes = some key →
+            key.toSystem = some sys →
+              decide (sys.fri = FriParams.compact400KBBalanced) = true →
+                Stark.Admissible.fixedOk sys = true →
+                  Exec.Stark.rankOk sys = true →
+                    Stark.Admissible.lookupsPlainOk sys = true →
+                      Stark.Admissible.constraintsPlainOk sys = true →
+                        Exec.Stark.stage2WidthOk 3 sys = true →
+                          ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks),
+                            Exec.Stark.fixedTraceOk sys T = true →
+                              ∀ (w : Exec.Stark.ShardWitness P3.Goldilocks),
+                                Exec.Stark.shardWitnessOk sys w = true →
+                                  Exec.Stark.pcsShapeOkU sys 3 w = true →
+                                    P3.HonestCompact.compactWitnessOk sys w = true →
+                                      P3.HonestChecks.witnessPreambleChecks P sys { shards := #[w], messages := #[] } =
+                                          true →
+                                        P.statementAdmitted sys w.claims #[] = true →
+                                          P3.HonestWire.shardWitnessWireOk w = true →
+                                            P3.HonestChecks.claimsWireOkB w.claims = true →
+                                              Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                                Stark.Model.Balanced
+                                                    (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                                      { shards := #[w], messages := #[] }) →
+                                                  ∀ (W : ℕ),
+                                                    1 ≤ W →
+                                                      W ≤ P3.Goldilocks.order →
+                                                        ∀ (GM : P3.DomainSep.KeyedInput → P3.Digest),
+                                                          (sys.preprocessedCommit =
+                                                              if Exec.Stark.fixedCircuits sys = [] then none
+                                                              else
+                                                                some
+                                                                  (Merkle.root
+                                                                    (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch GM)
+                                                                    (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel
+                                                                      sys T))) →
+                                                            (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                    GM).QueryBound
+                                                                (P3.HonestRunBound.runQueries 1 +
+                                                                  P3.HonestRunPow.powQueriesU sys
+                                                                    { shards := #[w], messages := #[] } W true) ∧
+                                                              Oracle.OracleComp.prob (fun b x => b = false)
+                                                                    (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                      GM)
+                                                                    [] ≤
+                                                                  P3.HonestRunBound.idealUnpinned sys T
+                                                                        { shards := #[w], messages := #[] } +
+                                                                      (↑(P3.PowProgram.friSamples true
+                                                                              FriParams.compact400KBBalanced
+                                                                              (Exec.Stark.starkShape sys 3 w.active
+                                                                                w.logDegrees)) *
+                                                                          (3 * P3.HonestRunIdeal.rejE) +
+                                                                        P3.PowProgram.powFail W 28) +
+                                                                    P3.HonestRunBound.collisionBound
+                                                                      (P3.HonestRunBound.runQueries 1 +
+                                                                        P3.HonestRunPow.powQueriesU sys
+                                                                          { shards := #[w], messages := #[] } W true) ∧
+                                                                ∀ (GT : P3.DomainSep.KeyedInput → P3.Digest),
+                                                                  Oracle.OracleComp.run (P3.OracleRename.mixS GM GT)
+                                                                        (P3.CompleteSingle.honestRunSingle sys T key w P
+                                                                          W GM) =
+                                                                      true →
+                                                                    P.verifyCompactSingleBytesOf
+                                                                        (P3.OracleRename.mixS GM GT) vkBytes
+                                                                        (P3.Wire.encodeClaims w.claims)
+                                                                        (P3.Wire.encodeCompactV6
+                                                                          (P3.CompleteSingle.honestCompactSingle P
+                                                                            (P3.OracleRename.mixS GM GT) key sys T w
+                                                                            fun s b =>
+                                                                            P3.PowSearch.grindList
+                                                                              (P3.ByteOracle.challengerOf
+                                                                                P3.DomainSep.v6Single
+                                                                                (P3.OracleRename.mixS GM GT))
+                                                                              (P3.HonestRunPow.candsOf W) 0 s b)) =
+                                                                      true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Balanced
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Balanced' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Balanced
+
+/--
+info: @P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1UltraZk : ∀ {P : Stark.Profile},
+  P.fri = FriParams.ultraCompact400KBZk →
+    P.zk = false →
+      P.stage1Pinning = false →
+        ∀ {vkBytes : ByteArray} {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+          P3.Wire.decodeKey vkBytes = some key →
+            key.toSystem = some sys →
+              decide (sys.fri = FriParams.ultraCompact400KBZk) = true →
+                Stark.Admissible.fixedOk sys = true →
+                  Exec.Stark.rankOk sys = true →
+                    Stark.Admissible.lookupsPlainOk sys = true →
+                      Stark.Admissible.constraintsPlainOk sys = true →
+                        Exec.Stark.stage2WidthOk 3 sys = true →
+                          ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks),
+                            Exec.Stark.fixedTraceOk sys T = true →
+                              ∀ (w : Exec.Stark.ShardWitness P3.Goldilocks),
+                                Exec.Stark.shardWitnessOk sys w = true →
+                                  Exec.Stark.pcsShapeOkU sys 3 w = true →
+                                    P3.HonestCompact.compactWitnessOk sys w = true →
+                                      P3.HonestChecks.witnessPreambleChecks P sys { shards := #[w], messages := #[] } =
+                                          true →
+                                        P.statementAdmitted sys w.claims #[] = true →
+                                          P3.HonestWire.shardWitnessWireOk w = true →
+                                            P3.HonestChecks.claimsWireOkB w.claims = true →
+                                              Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                                Stark.Model.Balanced
+                                                    (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                                      { shards := #[w], messages := #[] }) →
+                                                  ∀ (W : ℕ),
+                                                    1 ≤ W →
+                                                      W ≤ P3.Goldilocks.order →
+                                                        ∀ (GM : P3.DomainSep.KeyedInput → P3.Digest),
+                                                          (sys.preprocessedCommit =
+                                                              if Exec.Stark.fixedCircuits sys = [] then none
+                                                              else
+                                                                some
+                                                                  (Merkle.root
+                                                                    (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch GM)
+                                                                    (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel
+                                                                      sys T))) →
+                                                            (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                    GM).QueryBound
+                                                                (P3.HonestRunBound.runQueries 1 +
+                                                                  P3.HonestRunPow.powQueriesU sys
+                                                                    { shards := #[w], messages := #[] } W true) ∧
+                                                              Oracle.OracleComp.prob (fun b x => b = false)
+                                                                    (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                      GM)
+                                                                    [] ≤
+                                                                  P3.HonestRunBound.idealUnpinned sys T
+                                                                        { shards := #[w], messages := #[] } +
+                                                                      (↑(P3.PowProgram.friSamples true
+                                                                              FriParams.ultraCompact400KBZk
+                                                                              (Exec.Stark.starkShape sys 3 w.active
+                                                                                w.logDegrees)) *
+                                                                          (3 * P3.HonestRunIdeal.rejE) +
+                                                                        P3.PowProgram.powFail W 30) +
+                                                                    P3.HonestRunBound.collisionBound
+                                                                      (P3.HonestRunBound.runQueries 1 +
+                                                                        P3.HonestRunPow.powQueriesU sys
+                                                                          { shards := #[w], messages := #[] } W true) ∧
+                                                                ∀ (GT : P3.DomainSep.KeyedInput → P3.Digest),
+                                                                  Oracle.OracleComp.run (P3.OracleRename.mixS GM GT)
+                                                                        (P3.CompleteSingle.honestRunSingle sys T key w P
+                                                                          W GM) =
+                                                                      true →
+                                                                    P.verifyCompactSingleBytesOf
+                                                                        (P3.OracleRename.mixS GM GT) vkBytes
+                                                                        (P3.Wire.encodeClaims w.claims)
+                                                                        (P3.Wire.encodeCompactV6
+                                                                          (P3.CompleteSingle.honestCompactSingle P
+                                                                            (P3.OracleRename.mixS GM GT) key sys T w
+                                                                            fun s b =>
+                                                                            P3.PowSearch.grindList
+                                                                              (P3.ByteOracle.challengerOf
+                                                                                P3.DomainSep.v6Single
+                                                                                (P3.OracleRename.mixS GM GT))
+                                                                              (P3.HonestRunPow.candsOf W) 0 s b)) =
+                                                                      true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1UltraZk
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1UltraZk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1UltraZk
+
+/--
+info: @P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Fast : ∀ {P : Stark.Profile},
+  P.fri = FriParams.compact400KBFast →
+    P.zk = false →
+      P.stage1Pinning = false →
+        ∀ {vkBytes : ByteArray} {key : P3.Wire.Key} {sys : Stark.System P3.Goldilocks P3.Digest},
+          P3.Wire.decodeKey vkBytes = some key →
+            key.toSystem = some sys →
+              decide (sys.fri = FriParams.compact400KBFast) = true →
+                Stark.Admissible.fixedOk sys = true →
+                  Exec.Stark.rankOk sys = true →
+                    Stark.Admissible.lookupsPlainOk sys = true →
+                      Stark.Admissible.constraintsPlainOk sys = true →
+                        Exec.Stark.stage2WidthOk 3 sys = true →
+                          ∀ (T : Exec.Stark.FixedTrace P3.Goldilocks),
+                            Exec.Stark.fixedTraceOk sys T = true →
+                              ∀ (w : Exec.Stark.ShardWitness P3.Goldilocks),
+                                Exec.Stark.shardWitnessOk sys w = true →
+                                  Exec.Stark.pcsShapeOkU sys 3 w = true →
+                                    P3.HonestCompact.compactWitnessOk sys w = true →
+                                      P3.HonestChecks.witnessPreambleChecks P sys { shards := #[w], messages := #[] } =
+                                          true →
+                                        P.statementAdmitted sys w.claims #[] = true →
+                                          P3.HonestWire.shardWitnessWireOk w = true →
+                                            P3.HonestChecks.claimsWireOkB w.claims = true →
+                                              Exec.Stark.ZerosHold P3.GoldilocksExt3.starkModel sys T w →
+                                                Stark.Model.Balanced
+                                                    (Exec.Stark.honestBatchItems P3.GoldilocksExt3.starkModel sys T
+                                                      { shards := #[w], messages := #[] }) →
+                                                  ∀ (W : ℕ),
+                                                    1 ≤ W →
+                                                      W ≤ P3.Goldilocks.order →
+                                                        ∀ (GM : P3.DomainSep.KeyedInput → P3.Digest),
+                                                          (sys.preprocessedCommit =
+                                                              if Exec.Stark.fixedCircuits sys = [] then none
+                                                              else
+                                                                some
+                                                                  (Merkle.root
+                                                                    (P3.ByteOracle.baseHasherOf P3.DomainSep.v6Batch GM)
+                                                                    (Exec.Stark.fixedMatsF P3.GoldilocksExt3.starkModel
+                                                                      sys T))) →
+                                                            (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                    GM).QueryBound
+                                                                (P3.HonestRunBound.runQueries 1 +
+                                                                  P3.HonestRunPow.powQueriesU sys
+                                                                    { shards := #[w], messages := #[] } W true) ∧
+                                                              Oracle.OracleComp.prob (fun b x => b = false)
+                                                                    (P3.CompleteSingle.honestRunSingle sys T key w P W
+                                                                      GM)
+                                                                    [] ≤
+                                                                  P3.HonestRunBound.idealUnpinned sys T
+                                                                        { shards := #[w], messages := #[] } +
+                                                                      (↑(P3.PowProgram.friSamples true
+                                                                              FriParams.compact400KBFast
+                                                                              (Exec.Stark.starkShape sys 3 w.active
+                                                                                w.logDegrees)) *
+                                                                          (3 * P3.HonestRunIdeal.rejE) +
+                                                                        P3.PowProgram.powFail W 24) +
+                                                                    P3.HonestRunBound.collisionBound
+                                                                      (P3.HonestRunBound.runQueries 1 +
+                                                                        P3.HonestRunPow.powQueriesU sys
+                                                                          { shards := #[w], messages := #[] } W true) ∧
+                                                                ∀ (GT : P3.DomainSep.KeyedInput → P3.Digest),
+                                                                  Oracle.OracleComp.run (P3.OracleRename.mixS GM GT)
+                                                                        (P3.CompleteSingle.honestRunSingle sys T key w P
+                                                                          W GM) =
+                                                                      true →
+                                                                    P.verifyCompactSingleBytesOf
+                                                                        (P3.OracleRename.mixS GM GT) vkBytes
+                                                                        (P3.Wire.encodeClaims w.claims)
+                                                                        (P3.Wire.encodeCompactV6
+                                                                          (P3.CompleteSingle.honestCompactSingle P
+                                                                            (P3.OracleRename.mixS GM GT) key sys T w
+                                                                            fun s b =>
+                                                                            P3.PowSearch.grindList
+                                                                              (P3.ByteOracle.challengerOf
+                                                                                P3.DomainSep.v6Single
+                                                                                (P3.OracleRename.mixS GM GT))
+                                                                              (P3.HonestRunPow.candsOf W) 0 s b)) =
+                                                                      true
+-/
+#guard_msgs in
+#check @CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Fast
+
+/--
+info: 'CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Fast' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms CertiFri.P3.CompleteSingle.verifyCompactSingleBytes_complete_final_ep1Fast
 
 end CertiFri.Audit128

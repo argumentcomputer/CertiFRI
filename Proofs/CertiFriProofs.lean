@@ -209,6 +209,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoUnpred
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoBG
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoAssembled
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoResidRun
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeys
 import CertiFriProofs.Exec.Zk.WholeProofZk
 import CertiFriProofs.Exec.Zk.WholeProofHybrid
 import CertiFriProofs.Exec.Zk.WholeProofResiduals

@@ -222,6 +222,7 @@ import CertiFriProofs.Exec.Zk.HidingAlgOfLay2
 import CertiFriProofs.Exec.Zk.HidingAlgOfConcrete2
 import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful
 import CertiFriProofs.Exec.Zk.HidingAlgOfFaithful2
+import CertiFriProofs.Exec.Zk.HidingAlgOfRollIns
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded

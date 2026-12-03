@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.VerifyBytesUnpinnedKeyed
 import CertiFriProofs.P3.GoldilocksExt3OneShardField
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # One-shard byte-level soundness for generated keys, with balance in the field
@@ -36,6 +37,36 @@ open CertiFri.Oracle CertiFri.Oracle.OracleComp CertiFri.Exec CertiFri.Exec.Star
 open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkSoundness CertiFri.P3.Wire GoldilocksExt3
   ByteLinkPinnedFixed ByteLinkUnpinnedFixed VerifyBytesPinnedKeyed
 
+/-- `heights_of_verifyBatchTensor`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyBatchTensorWith {qlog : Stark.Circuit Goldilocks → ℕ} {σ : Type} {inputMmcs : Mmcs Goldilocks Digest}
+    {friMmcs : Mmcs GoldilocksExt3 Digest}
+    {chal : Challenger σ Goldilocks GoldilocksExt3 Digest} {init : σ}
+    {sys : System Goldilocks Digest}
+    {b : BatchProof Goldilocks GoldilocksExt3 Digest inputMmcs.MultiProof friMmcs.MultiProof}
+    (hacc : verifyBatchTensorWith qlog inputMmcs friMmcs chal init sys b = true) :
+    ∀ q ∈ shardPairs b.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  intro q hq
+  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
+  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
+  simp only [verifyBatchTensorWith, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc
+  obtain ⟨⟨-, hszb⟩, ⟨-, hall⟩, -⟩ := hacc
+  have hsz : b.preamble.headers.size = b.proofs.size := beq_iff_eq.mp hszb
+  have hi : i < b.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
+  have h := hall ((q.2.1, b.proofs[i]), i) (by
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
+  simp only [shardOkTensorWith, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
+  rw [hactive] at hp
+  rw [hlogs]
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+    decide_eq_true_eq, Bool.or_eq_true] at hshape
+  exact (hshape.2 _ hp).1.1.1.1.2
+
 /-- **Every active circuit of every header of an accepted batch has the height of its fixed
 trace**, if it has one (`shapeOk`), whatever the commitment schemes and the challenger. -/
 theorem heights_of_verifyBatchTensor {σ : Type} {inputMmcs : Mmcs Goldilocks Digest}
@@ -47,25 +78,33 @@ theorem heights_of_verifyBatchTensor {σ : Type} {inputMmcs : Mmcs Goldilocks Di
     ∀ q ∈ shardPairs b.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyBatchTensorWith (qlog := Stark.quotientLog) (hacc := hacc)
+
+/-- `heights_of_verifyBytesOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyBytesOfWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key} {sys : System Goldilocks Digest}
+    (hma : P.multiArity = false)
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    ∀ q ∈ shardPairs (batchOf proofBytes).preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
           (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  intro q hq
-  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
-  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
-  simp only [verifyBatchTensor, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc
-  obtain ⟨⟨-, hszb⟩, ⟨-, hall⟩, -⟩ := hacc
-  have hsz : b.preamble.headers.size = b.proofs.size := beq_iff_eq.mp hszb
-  have hi : i < b.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
-  have h := hall ((q.2.1, b.proofs[i]), i) (by
-    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
-      Array.getElem?_toList]
-    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
-  simp only [shardOkTensor, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
-  rw [hactive] at hp
-  rw [hlogs]
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq, Bool.or_eq_true] at hshape
-  exact (hshape.2 _ hp).1.1.1.1.2
+  obtain ⟨-, key, sys', expected, msgs, b, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
+    (Profile.verifyBytesOf_batchCheckWith (qlog := qlog)) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
+  rw [hbo]
+  simp only [Profile.batchCheckOfWith, hma, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+    verifyBatchOfWith] at hchk
+  exact (heights_of_verifyBatchTensorWith (qlog := qlog)) (sys := sys.withFixedCommit d) hchk.2
 
 /-- **An accepted batch for a generated key has the heights of the fixed traces**: every active
 circuit with a fixed trace of every header of the decoded preamble has trace height
@@ -81,18 +120,8 @@ theorem heights_of_verifyBytesOf {P : Profile} {k₀ : Key} {sys : System Goldil
     ∀ q ∈ shardPairs (batchOf proofBytes).preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
         2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-          (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  obtain ⟨-, key, sys', expected, msgs, b, hk, hs, -, -, -, hb, -, hchk, -, -, -⟩ :=
-    Profile.verifyBytesOf_batchCheck hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
-  rw [hbo]
-  simp only [Profile.batchCheckOf, hma, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
-    verifyBatchOf] at hchk
-  exact heights_of_verifyBatchTensor (sys := sys.withFixedCommit d) hchk.2
+          (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyBytesOfWith (qlog := Stark.quotientLog) (hma := hma) (hdec := hdec) (hsys := hsys) (hacc := hacc)
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with lookup balance in the field.** The hypotheses of

@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.VerifyBytesUnpinnedKeyedField
 import CertiFriProofs.P3.PinnedKeyCoverage
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # One-shard byte-level soundness for keys without fixed traces
@@ -218,18 +219,17 @@ theorem array_eq_singleton {α : Type} {arr : Array α} (hsz : arr.size = 1) (h0
     subst this
     rfl
 
-/-- **A batch accepted by the binary batch check of a one-shard profile** has one header and one
-proof, and its preamble is within the size bounds. -/
-theorem single_of_batchCheckOf {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+/-- `single_of_batchCheckOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem single_of_batchCheckOfWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key} {sys : System Goldilocks Digest}
     {G : DomainSep.KeyedInput → Digest} {b : Batch} (hshards1 : P.bounds.shards = 1)
-    (hma : P.multiArity = false) (hchk : P.batchCheckOf key sys G b = true) :
+    (hma : P.multiArity = false) (hchk : P.batchCheckOfWith (qlog := qlog) key sys G b = true) :
     ∃ hdr proof, b.preamble.headers = #[hdr] ∧ b.proofs[0]? = some proof ∧
       PreOk sys P.bounds.toBounds b.preamble := by
-  have hcov := Profile.batchCovered_of_batchCheckOf hchk
-  simp only [Profile.batchCheckOf, hma, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
-    verifyBatchOf] at hchk
+  have hcov := (Profile.batchCovered_of_batchCheckOfWith (qlog := qlog)) hchk
+  simp only [Profile.batchCheckOfWith, hma, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+    verifyBatchOfWith] at hchk
   have hv := hchk.2
-  simp only [verifyBatchTensor, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hv
+  simp only [verifyBatchTensorWith, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hv
   obtain ⟨⟨hne, hszb⟩, ⟨-, hall⟩, -⟩ := hv
   have hsz : b.preamble.headers.size = b.proofs.size := beq_iff_eq.mp hszb
   have hs1 : b.preamble.headers.size = 1 := by
@@ -247,9 +247,18 @@ theorem single_of_batchCheckOf {P : Profile} {key : Key} {sys : System Goldilock
     rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
       Array.getElem?_toList]
     exact ⟨hi, Array.getElem?_eq_getElem hlt⟩)
-  simp only [shardOkTensor, Bool.and_eq_true, beq_iff_eq] at hs
-  exact headerOk_of_shardOkS sys _ hs.1.1.1.1 hs.1.1.1.2 hs.1.2 (hcov.claims hdr hh).1
+  simp only [shardOkTensorWith, Bool.and_eq_true, beq_iff_eq] at hs
+  exact (headerOk_of_shardOkSWith (qlog := qlog)) sys _ hs.1.1.1.1 hs.1.1.1.2 hs.1.2 (hcov.claims hdr hh).1
     (hcov.claims hdr hh).2
+
+/-- **A batch accepted by the binary batch check of a one-shard profile** has one header and one
+proof, and its preamble is within the size bounds. -/
+theorem single_of_batchCheckOf {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    {G : DomainSep.KeyedInput → Digest} {b : Batch} (hshards1 : P.bounds.shards = 1)
+    (hma : P.multiArity = false) (hchk : P.batchCheckOf key sys G b = true) :
+    ∃ hdr proof, b.preamble.headers = #[hdr] ∧ b.proofs[0]? = some proof ∧
+      PreOk sys P.bounds.toBounds b.preamble :=
+  single_of_batchCheckOfWith (qlog := Stark.quotientLog) (hshards1 := hshards1) (hma := hma) (hchk := hchk)
 
 /-- **Outside the one-shard violation event, the field statement holds**, for a system without
 preprocessed indices: a tuple of the Johnson ball of the shard satisfying the constraints and

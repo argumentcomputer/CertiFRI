@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.UnpinnedWalkChain
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # The binary batch verifier under the log-strict and the ideal challenger
@@ -52,13 +53,12 @@ theorem exists_value_matrixOpening' (k : ℕ) (ζ : GoldilocksExt3)
     have hr : r.size = w := hall r (Array.mem_toList_iff.mp List.mem_cons_self)
     exact ⟨⟨ζ, r⟩, List.mem_cons_self, r[0]'(by omega), Array.getElem_mem_toList _⟩
 
-/-- The opened values of a proof that passes the shape check are not empty: the quotient of its
-first active circuit is opened in a row of `quotientDegree · 3` values. -/
-theorem claimValues_openingClaims_ne_nil' {IP CP : Type} (sys : System Goldilocks Digest)
+/-- `claimValues_openingClaims_ne_nil'`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem claimValues_openingClaims_ne_nil'With {qlog : Stark.Circuit Goldilocks → ℕ} {IP CP : Type} (sys : System Goldilocks Digest)
     (proof : Proof Goldilocks GoldilocksExt3 Digest IP CP)
-    (hshape : Stark.shapeOk sys proof = true) (ζ : GoldilocksExt3) :
+    (hshape : Stark.shapeOkWith qlog sys proof = true) (ζ : GoldilocksExt3) :
     (claimValues (openingClaims sys proof ζ)).toList ≠ [] := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true] at hshape
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true] at hshape
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hne⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hall⟩ := hshape
   cases hact : activeIndices proof.active with
   | nil =>
@@ -81,19 +81,37 @@ theorem claimValues_openingClaims_ne_nil' {IP CP : Type} (sys : System Goldilock
         (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))
     · exact List.mem_map.mpr ⟨(ci, 0), hp, rfl⟩
 
+/-- The opened values of a proof that passes the shape check are not empty: the quotient of its
+first active circuit is opened in a row of `quotientDegree · 3` values. -/
+theorem claimValues_openingClaims_ne_nil' {IP CP : Type} (sys : System Goldilocks Digest)
+    (proof : Proof Goldilocks GoldilocksExt3 Digest IP CP)
+    (hshape : Stark.shapeOk sys proof = true) (ζ : GoldilocksExt3) :
+    (claimValues (openingClaims sys proof ζ)).toList ≠ [] :=
+  claimValues_openingClaims_ne_nil'With (qlog := Stark.quotientLog) (sys := sys) (proof := proof) (hshape := hshape) (ζ := ζ)
+
+/-- `finalPoly_ne_of_shardOkTensor`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem finalPoly_ne_of_shardOkTensorWith {qlog : Stark.Circuit Goldilocks → ℕ} {σ : Type} {iM : Mmcs Goldilocks Digest}
+    {fM : Mmcs GoldilocksExt3 Digest} {C : Challenger σ Goldilocks GoldilocksExt3 Digest}
+    {sys : System Goldilocks Digest} {s : σ} {β γ : GoldilocksExt3} {k : ℕ}
+    {hdr : ShardHeader Goldilocks Digest}
+    {proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof}
+    (h : shardOkTensorWith qlog iM fM C sys s β γ k hdr proof = true) :
+    proof.openingProof.finalPoly.size ≠ 0 := by
+  unfold shardOkTensorWith checkAfterChallengesTensor at h
+  simp only [Bool.and_eq_true, verifyClaimsFromTensor, verifyFromTensor] at h
+  have hsh := h.2.2.1.2.2.1
+  simp only [Fri.shapeOk, Bool.and_eq_true, beq_iff_eq] at hsh
+  rw [hsh.1.1.2]
+  exact (Nat.two_pow_pos _).ne'
+
 theorem finalPoly_ne_of_shardOkTensor {σ : Type} {iM : Mmcs Goldilocks Digest}
     {fM : Mmcs GoldilocksExt3 Digest} {C : Challenger σ Goldilocks GoldilocksExt3 Digest}
     {sys : System Goldilocks Digest} {s : σ} {β γ : GoldilocksExt3} {k : ℕ}
     {hdr : ShardHeader Goldilocks Digest}
     {proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof}
     (h : shardOkTensor iM fM C sys s β γ k hdr proof = true) :
-    proof.openingProof.finalPoly.size ≠ 0 := by
-  unfold shardOkTensor checkAfterChallengesTensor at h
-  simp only [Bool.and_eq_true, verifyClaimsFromTensor, verifyFromTensor] at h
-  have hsh := h.2.2.1.2.2.1
-  simp only [Fri.shapeOk, Bool.and_eq_true, beq_iff_eq] at hsh
-  rw [hsh.1.1.2]
-  exact (Nat.two_pow_pos _).ne'
+    proof.openingProof.finalPoly.size ≠ 0 :=
+  finalPoly_ne_of_shardOkTensorWith (qlog := Stark.quotientLog) (h := h)
 
 end Facts
 
@@ -178,9 +196,8 @@ section Shard
 variable {P : Profile} {key : Wire.Key} {sys : System Goldilocks Digest} {l : Log ByteAns}
   {fslots slots : ℕ} {s₀ : Digest} {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
 
-/-- **A shard**: from the states related after `γ`, the check of the shard that accepts with the
-log-strict challenger accepts with the ideal challenger. -/
-theorem shardU_joint (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) s₀ f)
+/-- `shardU_joint`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem shardU_jointWith {qlog : Stark.Circuit Goldilocks → ℕ} (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) s₀ f)
     (hN : BoundsLE sys P.bounds.toBounds (Admissible.boundsMax sys P.bounds))
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
     (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
@@ -194,15 +211,15 @@ theorem shardU_joint (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) 
     {ms0 : ℕ → RawMsg} (h0 : ms0 0 = batchFirstMessage sys pre) (h1 : ms0 1 = [.ext β])
     {s : ChallengerState} {t : UStateTensor Goldilocks GoldilocksExt3 Digest}
     (hA : RA .v6Batch l (unpinnedGrammar P key sys) ms0 2 [.ext γ] s t)
-    (h : shardOkTensor (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l) sys (some s)
+    (h : shardOkTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l) sys (some s)
       β γ k hdr proof = true) :
-    shardOkTensor (prunedMmcs H₁) (prunedMmcs H₂) (idealChal s₀ f) sys t β γ k hdr proof =
+    shardOkTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂) (idealChal s₀ f) sys t β γ k hdr proof =
       true := by
   have hNA := noneAbsorbing_strictLog .v6Batch l
   have hf0 : 0 < fslots := by omega
   have hs0 : 0 < slots := by omega
-  have hfne := finalPoly_ne_of_shardOkTensor h
-  unfold shardOkTensor at h ⊢
+  have hfne := (finalPoly_ne_of_shardOkTensorWith (qlog := qlog)) h
+  unfold shardOkTensorWith at h ⊢
   simp only [Bool.and_eq_true] at h ⊢
   obtain ⟨⟨⟨⟨hshape, hact⟩, hs1⟩, hlog⟩, hacc, hcheck⟩ := h
   refine ⟨⟨⟨⟨hshape, hact⟩, hs1⟩, hlog⟩, hacc, ?_⟩
@@ -223,9 +240,9 @@ theorem shardU_joint (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) 
   set ms := shardChainU (batchFirstMessage sys pre) β γ k proof claims sys.fri with hms
   have hshapeC : claimShape claims = starkShape sys
       (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) hdr.active hdr.logDegrees := by
-    rw [hclaims, claimShape_openingClaims sys proof hshape ζ, hact', hlog']
+    rw [hclaims, claimShape_openingClaimsWith sys proof hshape ζ, hact', hlog']
   have hok := roundOKU_chain hN hNp key hpre (β := β) (γ := γ) hk proof hh hshapeC
-    (claimValues_openingClaims_ne_nil' sys proof hshape ζ) hfne
+    ((claimValues_openingClaims_ne_nil'With (qlog := qlog)) sys proof hshape ζ) hfne
   have hsch := schedU_chain (T := binaryTail) hN hNp key hpre (ms := ms) rfl hk rfl hh hshapeC
   have hA' : RA .v6Batch l (unpinnedGrammar P key sys) ms 2 [.ext γ] s t := by
     refine hA.congr fun j hj => ?_
@@ -246,12 +263,12 @@ theorem shardU_joint (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) 
   simp only [tensorCapOk, defaultTensorChallengeCap, Bool.and_eq_true, decide_eq_true_eq] at htc'
   have hact_ne : ¬ (activeIndices proof.active).isEmpty := by
     have h := hshape
-    simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp only [Stark.shapeOkWith, Bool.and_eq_true, Bool.not_eq_true'] at h
     exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
   have hR : ∀ r, 3 + 1 + r + 1 = r + 5 := fun r => by omega
   refine verifyClaimsFromTensor_joint s₀ f hc hf0 hs0 _ _ sys.fri claims proof.openingProof
     (j := 3) (by rw [hsch 3]; exact hS4) (by rw [hsch 3]; exact List.cons_ne_nil _ _) rfl
-    (claimValues_openingClaims_ne_nil' sys proof hshape ζ)
+    ((claimValues_openingClaims_ne_nil'With (qlog := qlog)) sys proof hshape ζ)
     (hsch 4) (hok 4 (by omega)) ((ByteQueries.tensor_le_of_tensorCapOk htc).trans hfslots)
     (by
       rw [hshapeC, hact', hlog']
@@ -270,6 +287,28 @@ theorem shardU_joint (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) 
   · rw [hR]
     exact hok _ le_rfl
 
+/-- **A shard**: from the states related after `γ`, the check of the shard that accepts with the
+log-strict challenger accepts with the ideal challenger. -/
+theorem shardU_joint (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) s₀ f)
+    (hN : BoundsLE sys P.bounds.toBounds (Admissible.boundsMax sys P.bounds))
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    {pre : BatchPreamble Goldilocks Digest} (hpre : PreOk sys P.bounds.toBounds pre)
+    {β γ : GoldilocksExt3} {k : ℕ}
+    (hk : k ≤ Admissible.boundsMax sys P.bounds) {hdr : ShardHeader Goldilocks Digest}
+    (hh : pre.headers[k]? = some hdr) (H₁ : MerkleHasher Goldilocks Digest)
+    (H₂ : MerkleHasher GoldilocksExt3 Digest)
+    (proof : Proof Goldilocks GoldilocksExt3 Digest (prunedMmcs H₁).MultiProof
+      (prunedMmcs H₂).MultiProof)
+    {ms0 : ℕ → RawMsg} (h0 : ms0 0 = batchFirstMessage sys pre) (h1 : ms0 1 = [.ext β])
+    {s : ChallengerState} {t : UStateTensor Goldilocks GoldilocksExt3 Digest}
+    (hA : RA .v6Batch l (unpinnedGrammar P key sys) ms0 2 [.ext γ] s t)
+    (h : shardOkTensor (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l) sys (some s)
+      β γ k hdr proof = true) :
+    shardOkTensor (prunedMmcs H₁) (prunedMmcs H₂) (idealChal s₀ f) sys t β γ k hdr proof =
+      true :=
+  shardU_jointWith (qlog := Stark.quotientLog) (hc := hc) (hN := hN) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (hpre := hpre) (hk := hk) (hh := hh) (H₁ := H₁) (H₂ := H₂) (proof := proof) (h0 := h0) (h1 := h1) (hA := hA) (h := h)
+
 end Shard
 
 /-! ## The verdict -/
@@ -283,6 +322,42 @@ def lcOfU (C : Challenger σ Goldilocks GoldilocksExt3 Digest) (init : σ)
     (sys : System Goldilocks Digest) (pre : BatchPreamble Goldilocks Digest) :
     GoldilocksExt3 × GoldilocksExt3 × σ :=
   lookupChallenges C (C.observeAll init (batchFirstMessage sys pre))
+
+/-- `verifyBatchTensor_of_joint`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBatchTensor_of_jointWith {qlog : Stark.Circuit Goldilocks → ℕ} (iM : Mmcs Goldilocks Digest) (fM : Mmcs GoldilocksExt3 Digest)
+    (C : Challenger σ Goldilocks GoldilocksExt3 Digest)
+    (C' : Challenger σ' Goldilocks GoldilocksExt3 Digest) (init : σ) (init' : σ')
+    (sys : System Goldilocks Digest)
+    (b : BatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hb : (lcOfU C' init' sys b.preamble).1 = (lcOfU C init sys b.preamble).1)
+    (hg : (lcOfU C' init' sys b.preamble).2.1 = (lcOfU C init sys b.preamble).2.1)
+    (hsh : ∀ x ∈ (b.preamble.headers.toList.zip b.proofs.toList).zipIdx,
+      shardOkTensorWith qlog iM fM C sys (lcOfU C init sys b.preamble).2.2
+          (lcOfU C init sys b.preamble).1 (lcOfU C init sys b.preamble).2.1
+          x.2 x.1.1 x.1.2 = true →
+        shardOkTensorWith qlog iM fM C' sys (lcOfU C' init' sys b.preamble).2.2
+          (lcOfU C init sys b.preamble).1 (lcOfU C init sys b.preamble).2.1
+          x.2 x.1.1 x.1.2 = true)
+    (h : verifyBatchTensorWith qlog iM fM C init sys b = true) :
+    verifyBatchTensorWith qlog iM fM C' init' sys b = true := by
+  have e : ∀ {τ : Type} (D : Challenger τ Goldilocks GoldilocksExt3 Digest) (i : τ),
+      verifyBatchTensorWith qlog iM fM D i sys b =
+        ((b.preamble.headers.size != 0 && b.preamble.headers.size == b.proofs.size)
+          && ((messagesAccumulator (lcOfU D i sys b.preamble).1 (lcOfU D i sys b.preamble).2.1
+                (b.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
+            && (b.preamble.headers.toList.zip b.proofs.toList).zipIdx.all
+              (fun x => shardOkTensorWith qlog iM fM D sys (lcOfU D i sys b.preamble).2.2
+                (lcOfU D i sys b.preamble).1 (lcOfU D i sys b.preamble).2.1 x.2 x.1.1 x.1.2)
+            && b.proofs.foldl (fun total proof => total + residual proof)
+              (messagesAccumulator (lcOfU D i sys b.preamble).1 (lcOfU D i sys b.preamble).2.1
+                (b.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2
+              == 0)) := fun _ _ => rfl
+  rw [e] at h ⊢
+  rw [hb, hg]
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨hpre, ⟨hm, hall⟩, hsum⟩ := h
+  exact ⟨hpre, ⟨hm, List.all_eq_true.mpr fun x hx => hsh x hx (List.all_eq_true.mp hall x hx)⟩,
+    hsum⟩
 
 /-- **The verdict reads the challenger through `β`, `γ` and the shards.** -/
 theorem verifyBatchTensor_of_joint (iM : Mmcs Goldilocks Digest) (fM : Mmcs GoldilocksExt3 Digest)
@@ -300,25 +375,8 @@ theorem verifyBatchTensor_of_joint (iM : Mmcs Goldilocks Digest) (fM : Mmcs Gold
           (lcOfU C init sys b.preamble).1 (lcOfU C init sys b.preamble).2.1
           x.2 x.1.1 x.1.2 = true)
     (h : verifyBatchTensor iM fM C init sys b = true) :
-    verifyBatchTensor iM fM C' init' sys b = true := by
-  have e : ∀ {τ : Type} (D : Challenger τ Goldilocks GoldilocksExt3 Digest) (i : τ),
-      verifyBatchTensor iM fM D i sys b =
-        ((b.preamble.headers.size != 0 && b.preamble.headers.size == b.proofs.size)
-          && ((messagesAccumulator (lcOfU D i sys b.preamble).1 (lcOfU D i sys b.preamble).2.1
-                (b.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
-            && (b.preamble.headers.toList.zip b.proofs.toList).zipIdx.all
-              (fun x => shardOkTensor iM fM D sys (lcOfU D i sys b.preamble).2.2
-                (lcOfU D i sys b.preamble).1 (lcOfU D i sys b.preamble).2.1 x.2 x.1.1 x.1.2)
-            && b.proofs.foldl (fun total proof => total + residual proof)
-              (messagesAccumulator (lcOfU D i sys b.preamble).1 (lcOfU D i sys b.preamble).2.1
-                (b.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2
-              == 0)) := fun _ _ => rfl
-  rw [e] at h ⊢
-  rw [hb, hg]
-  simp only [Bool.and_eq_true] at h ⊢
-  obtain ⟨hpre, ⟨hm, hall⟩, hsum⟩ := h
-  exact ⟨hpre, ⟨hm, List.all_eq_true.mpr fun x hx => hsh x hx (List.all_eq_true.mp hall x hx)⟩,
-    hsum⟩
+    verifyBatchTensor iM fM C' init' sys b = true :=
+  verifyBatchTensor_of_jointWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (C := C) (C' := C') (init := init) (init' := init') (sys := sys) (b := b) (hb := hb) (hg := hg) (hsh := hsh) (h := h)
 
 end Verdict
 
@@ -330,6 +388,123 @@ theorem boundsLE_boundsMax (sys : System Goldilocks Digest) (B : BatchBounds) :
     BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := by
   obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
   exact ⟨hc, hl, hs, hcl, hm, hlen⟩
+
+/-- `unpinned_walk`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem unpinned_walkWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Wire.Key} {sys : System Goldilocks Digest}
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (s₀ : Digest) {l : Log ByteAns} {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
+    (hc : CouplingFacts .v6Batch l (unpinnedGrammar P key sys) s₀ f)
+    (b : Wire.Batch) (hpreOk : P.preambleOk sys b = true)
+    (H₁ : MerkleHasher Goldilocks Digest) (H₂ : MerkleHasher GoldilocksExt3 Digest)
+    (hstrict : verifyBatchTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
+      (strictLog .v6Batch l) (some (v6BatchInit key)) sys b = true) :
+    verifyBatchTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
+      (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
+      UStateTensor.init sys b = true := by
+  have hNA := noneAbsorbing_strictLog .v6Batch l
+  have hN := boundsLE_boundsMax sys P.bounds
+  obtain ⟨hshards, hhdr, hmsgs, hmlen⟩ :=
+    Admissible.batchCoveredOk_spec (Profile.preambleOk_spec hpreOk).1
+  set pre := b.preamble with hpre_def
+  set m0 : RawMsg := batchFirstMessage sys pre
+  rcases hlc : lookupChallenges (strictLog .v6Batch l)
+      ((strictLog .v6Batch l).observeAll (some (v6BatchInit key)) m0) with ⟨β, γ, _ | sγ⟩
+  · exfalso
+    have := hNA.verifyBatchTensor_of_lookup_noneWith (qlog := qlog) (prunedMmcs H₁) (prunedMmcs H₂)
+      (some (v6BatchInit key)) sys b (by rw [hlc])
+    rw [this] at hstrict
+    exact Bool.false_ne_true hstrict
+  have hlc0 : lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre = (β, γ, some sγ) :=
+    hlc
+  have hs := hstrict
+  have e : verifyBatchTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
+      (some (v6BatchInit key)) sys b =
+        ((pre.headers.size != 0 && pre.headers.size == b.proofs.size)
+          && ((messagesAccumulator β γ
+                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1
+            && (pre.headers.toList.zip b.proofs.toList).zipIdx.all
+              (fun x => shardOkTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
+                (strictLog .v6Batch l) sys (some sγ) β γ x.2 x.1.1 x.1.2)
+            && b.proofs.foldl (fun total proof => total + residual proof)
+              (messagesAccumulator β γ
+                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0)) := by
+    show ((pre.headers.size != 0 && pre.headers.size == b.proofs.size)
+          && ((messagesAccumulator
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).1
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.1
+                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1
+            && (pre.headers.toList.zip b.proofs.toList).zipIdx.all
+              (fun x => shardOkTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
+                (strictLog .v6Batch l) sys
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.2
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).1
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.1
+                x.2 x.1.1 x.1.2)
+            && b.proofs.foldl (fun total proof => total + residual proof)
+              (messagesAccumulator
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).1
+                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.1
+                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0)) = _
+    rw [hlc0]
+  rw [e] at hs
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hs
+  obtain ⟨⟨hH, hHP⟩, ⟨-, hall⟩, -⟩ := hs
+  have hshard : ∀ k (hk : k < pre.headers.size), shardOkTensorWith qlog (prunedMmcs H₁)
+      (prunedMmcs H₂) (strictLog .v6Batch l) sys (some sγ) β γ k pre.headers[k]
+      (b.proofs[k]'(by omega)) = true := fun k hk =>
+    List.all_eq_true.mp hall ((pre.headers[k], b.proofs[k]'(by omega)), k)
+      (mem_zip_zipIdx_of (Array.getElem?_eq_getElem hk)
+      (Array.getElem?_eq_getElem (by omega)))
+  have hshardFacts : ∀ k (hk : k < pre.headers.size),
+      shapeOkWith qlog sys (b.proofs[k]'(by omega)) = true ∧
+        pre.headers[k].active = (b.proofs[k]'(by omega)).active ∧
+        pre.headers[k].logDegrees = (b.proofs[k]'(by omega)).logDegrees := by
+    intro k hk
+    have h := hshard k hk
+    unfold shardOkTensorWith at h
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨hsh, ha⟩, -⟩, hl⟩, -⟩ := h
+    exact ⟨hsh, beq_iff_eq.mp ha, beq_iff_eq.mp hl⟩
+  have hPre : PreOk sys P.bounds.toBounds pre := by
+    refine ⟨hshards, fun h hm => ?_, hmsgs, hmlen⟩
+    obtain ⟨k, hk, rfl⟩ := Array.getElem_of_mem hm
+    obtain ⟨hsh, ha, hl⟩ := hshardFacts k hk
+    exact (headerOk_ofWith (qlog := qlog)) hsh ha hl (hhdr _ hm).1 (hhdr _ hm).2
+  have h0 : 0 < pre.headers.size := Nat.pos_of_ne_zero hH
+  -- the shared rounds, read along the chain of shard `0`
+  obtain ⟨hsh0, ha0, hl0⟩ := hshardFacts 0 h0
+  set proof0 := b.proofs[0]'(by omega)
+  set claims0 := openingClaims sys proof0 0
+  have hshape0 : claimShape claims0 = starkShape sys
+      (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) pre.headers[0].active
+      pre.headers[0].logDegrees := by
+    rw [claimShape_openingClaimsWith sys proof0 hsh0 0, ha0, hl0]
+  have hok0 := roundOKU_chain hN hNp key hPre (β := β) (γ := γ) (Nat.zero_le _) proof0
+    (Array.getElem?_eq_getElem h0) hshape0
+    ((claimValues_openingClaims_ne_nil'With (qlog := qlog)) sys proof0 hsh0 0)
+    ((finalPoly_ne_of_shardOkTensorWith (qlog := qlog)) (hshard 0 h0))
+  have hsch0 := schedU_chain (T := binaryTail) hN hNp key hPre
+    (ms := shardChainU m0 β γ 0 proof0 claims0 sys.fri) rfl (Nat.zero_le _) rfl
+    (Array.getElem?_eq_getElem h0) hshape0
+  have hinit := v6BatchInit_eq_absorbing key
+  rw [hinit] at hlc
+  obtain ⟨hβI, hγI, hA⟩ := prefixU_joint (G := unpinnedGrammar P key sys)
+    (ms := shardChainU m0 β γ 0 proof0 claims0 sys.fri) s₀ f hc (by omega)
+    (hok0 0 (by omega)) (hok0 1 (by omega)) (hsch0 0) (hsch0 1) hlc rfl
+  have hβI' : (lcOfU (idealChal s₀ f) UStateTensor.init sys pre).1 = β := hβI
+  have hγI' : (lcOfU (idealChal s₀ f) UStateTensor.init sys pre).2.1 = γ := hγI
+  have hA' : RA .v6Batch l (unpinnedGrammar P key sys) (shardChainU m0 β γ 0 proof0 claims0 sys.fri)
+      2 [.ext γ] sγ (lcOfU (idealChal s₀ f) UStateTensor.init sys pre).2.2 := hA
+  refine (verifyBatchTensor_of_jointWith (qlog := qlog)) (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
+    (idealChal s₀ f) (some (v6BatchInit key)) UStateTensor.init sys b
+    (by rw [hlc0, hβI']) (by rw [hlc0, hγI']) ?_ hstrict
+  intro x hx hsx
+  rw [hlc0] at hsx ⊢
+  obtain ⟨hxh, -⟩ := mem_zip_zipIdx hx
+  have hk : x.2 < pre.headers.size := (Array.getElem?_eq_some_iff.mp hxh).1
+  exact (shardU_jointWith (qlog := qlog)) hc hN hNp hfslots hslots hPre
+    ((Nat.le_of_lt hk).trans (hshards.trans hN.shards)) hxh H₁ H₂ x.1.2 rfl rfl hA' hsx
 
 /-- **The walk.** The binary batch verifier that accepts, with the log-strict challenger of a log
 whose rounds carry the challenges of `f`, a batch passing the profile's preamble checks accepts
@@ -345,110 +520,8 @@ theorem unpinned_walk {P : Profile} {key : Wire.Key} {sys : System Goldilocks Di
       (strictLog .v6Batch l) (some (v6BatchInit key)) sys b = true) :
     verifyBatchTensor (prunedMmcs H₁) (prunedMmcs H₂)
       (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
-      UStateTensor.init sys b = true := by
-  have hNA := noneAbsorbing_strictLog .v6Batch l
-  have hN := boundsLE_boundsMax sys P.bounds
-  obtain ⟨hshards, hhdr, hmsgs, hmlen⟩ :=
-    Admissible.batchCoveredOk_spec (Profile.preambleOk_spec hpreOk).1
-  set pre := b.preamble with hpre_def
-  set m0 : RawMsg := batchFirstMessage sys pre
-  rcases hlc : lookupChallenges (strictLog .v6Batch l)
-      ((strictLog .v6Batch l).observeAll (some (v6BatchInit key)) m0) with ⟨β, γ, _ | sγ⟩
-  · exfalso
-    have := hNA.verifyBatchTensor_of_lookup_none (prunedMmcs H₁) (prunedMmcs H₂)
-      (some (v6BatchInit key)) sys b (by rw [hlc])
-    rw [this] at hstrict
-    exact Bool.false_ne_true hstrict
-  have hlc0 : lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre = (β, γ, some sγ) :=
-    hlc
-  have hs := hstrict
-  have e : verifyBatchTensor (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
-      (some (v6BatchInit key)) sys b =
-        ((pre.headers.size != 0 && pre.headers.size == b.proofs.size)
-          && ((messagesAccumulator β γ
-                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1
-            && (pre.headers.toList.zip b.proofs.toList).zipIdx.all
-              (fun x => shardOkTensor (prunedMmcs H₁) (prunedMmcs H₂)
-                (strictLog .v6Batch l) sys (some sγ) β γ x.2 x.1.1 x.1.2)
-            && b.proofs.foldl (fun total proof => total + residual proof)
-              (messagesAccumulator β γ
-                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0)) := by
-    show ((pre.headers.size != 0 && pre.headers.size == b.proofs.size)
-          && ((messagesAccumulator
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).1
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.1
-                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1
-            && (pre.headers.toList.zip b.proofs.toList).zipIdx.all
-              (fun x => shardOkTensor (prunedMmcs H₁) (prunedMmcs H₂)
-                (strictLog .v6Batch l) sys
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.2
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).1
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.1
-                x.2 x.1.1 x.1.2)
-            && b.proofs.foldl (fun total proof => total + residual proof)
-              (messagesAccumulator
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).1
-                (lcOfU (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre).2.1
-                (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0)) = _
-    rw [hlc0]
-  rw [e] at hs
-  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hs
-  obtain ⟨⟨hH, hHP⟩, ⟨-, hall⟩, -⟩ := hs
-  have hshard : ∀ k (hk : k < pre.headers.size), shardOkTensor (prunedMmcs H₁)
-      (prunedMmcs H₂) (strictLog .v6Batch l) sys (some sγ) β γ k pre.headers[k]
-      (b.proofs[k]'(by omega)) = true := fun k hk =>
-    List.all_eq_true.mp hall ((pre.headers[k], b.proofs[k]'(by omega)), k)
-      (mem_zip_zipIdx_of (Array.getElem?_eq_getElem hk)
-      (Array.getElem?_eq_getElem (by omega)))
-  have hshardFacts : ∀ k (hk : k < pre.headers.size),
-      shapeOk sys (b.proofs[k]'(by omega)) = true ∧
-        pre.headers[k].active = (b.proofs[k]'(by omega)).active ∧
-        pre.headers[k].logDegrees = (b.proofs[k]'(by omega)).logDegrees := by
-    intro k hk
-    have h := hshard k hk
-    unfold shardOkTensor at h
-    simp only [Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨hsh, ha⟩, -⟩, hl⟩, -⟩ := h
-    exact ⟨hsh, beq_iff_eq.mp ha, beq_iff_eq.mp hl⟩
-  have hPre : PreOk sys P.bounds.toBounds pre := by
-    refine ⟨hshards, fun h hm => ?_, hmsgs, hmlen⟩
-    obtain ⟨k, hk, rfl⟩ := Array.getElem_of_mem hm
-    obtain ⟨hsh, ha, hl⟩ := hshardFacts k hk
-    exact headerOk_of hsh ha hl (hhdr _ hm).1 (hhdr _ hm).2
-  have h0 : 0 < pre.headers.size := Nat.pos_of_ne_zero hH
-  -- the shared rounds, read along the chain of shard `0`
-  obtain ⟨hsh0, ha0, hl0⟩ := hshardFacts 0 h0
-  set proof0 := b.proofs[0]'(by omega)
-  set claims0 := openingClaims sys proof0 0
-  have hshape0 : claimShape claims0 = starkShape sys
-      (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) pre.headers[0].active
-      pre.headers[0].logDegrees := by
-    rw [claimShape_openingClaims sys proof0 hsh0 0, ha0, hl0]
-  have hok0 := roundOKU_chain hN hNp key hPre (β := β) (γ := γ) (Nat.zero_le _) proof0
-    (Array.getElem?_eq_getElem h0) hshape0
-    (claimValues_openingClaims_ne_nil' sys proof0 hsh0 0)
-    (finalPoly_ne_of_shardOkTensor (hshard 0 h0))
-  have hsch0 := schedU_chain (T := binaryTail) hN hNp key hPre
-    (ms := shardChainU m0 β γ 0 proof0 claims0 sys.fri) rfl (Nat.zero_le _) rfl
-    (Array.getElem?_eq_getElem h0) hshape0
-  have hinit := v6BatchInit_eq_absorbing key
-  rw [hinit] at hlc
-  obtain ⟨hβI, hγI, hA⟩ := prefixU_joint (G := unpinnedGrammar P key sys)
-    (ms := shardChainU m0 β γ 0 proof0 claims0 sys.fri) s₀ f hc (by omega)
-    (hok0 0 (by omega)) (hok0 1 (by omega)) (hsch0 0) (hsch0 1) hlc rfl
-  have hβI' : (lcOfU (idealChal s₀ f) UStateTensor.init sys pre).1 = β := hβI
-  have hγI' : (lcOfU (idealChal s₀ f) UStateTensor.init sys pre).2.1 = γ := hγI
-  have hA' : RA .v6Batch l (unpinnedGrammar P key sys) (shardChainU m0 β γ 0 proof0 claims0 sys.fri)
-      2 [.ext γ] sγ (lcOfU (idealChal s₀ f) UStateTensor.init sys pre).2.2 := hA
-  refine verifyBatchTensor_of_joint (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
-    (idealChal s₀ f) (some (v6BatchInit key)) UStateTensor.init sys b
-    (by rw [hlc0, hβI']) (by rw [hlc0, hγI']) ?_ hstrict
-  intro x hx hsx
-  rw [hlc0] at hsx ⊢
-  obtain ⟨hxh, -⟩ := mem_zip_zipIdx hx
-  have hk : x.2 < pre.headers.size := (Array.getElem?_eq_some_iff.mp hxh).1
-  exact shardU_joint hc hN hNp hfslots hslots hPre
-    ((Nat.le_of_lt hk).trans (hshards.trans hN.shards)) hxh H₁ H₂ x.1.2 rfl rfl hA' hsx
+      UStateTensor.init sys b = true :=
+  unpinned_walkWith (qlog := Stark.quotientLog) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (hc := hc) (b := b) (hpreOk := hpreOk) (H₁ := H₁) (H₂ := H₂) (hstrict := hstrict)
 
 end Walk
 

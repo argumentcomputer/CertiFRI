@@ -20,6 +20,7 @@ import CertiFri.Stark.System
 import CertiFri.Stark.Verifier
 import CertiFri.Stark.Pinned
 import CertiFri.Stark.PinnedWeak
+import CertiFri.Stark.VerifierWeak
 import CertiFri.Stark.Admissible
 import CertiFri.Stark.AdmissibleZk
 import CertiFri.Stark.QuotientFits

@@ -54,6 +54,12 @@ noncomputable def fixedBatchCheckOf (G : DomainSep.KeyedInput → Digest) (a : D
   (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) == a.1) &&
     P.batchCheckOf (keyWith k₀ a.1) (sys.withFixedCommit a.1) G a.2
 
+/-- `fixedBatchCheckOf` with the shape check `shapeOkWith qlog`. -/
+noncomputable def fixedBatchCheckOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (G : DomainSep.KeyedInput → Digest) (a : Digest × Batch) :
+    Bool :=
+  (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) == a.1) &&
+    P.batchCheckOfWith (qlog := qlog) (keyWith k₀ a.1) (sys.withFixedCommit a.1) G a.2
+
 /-- What an accepting run of the check from the log `l`, with no new query, gives: the root of the
 fixed traces under every oracle agreeing with `l` is `d`, and the batch check accepts with the
 log-strict challenger. -/
@@ -62,21 +68,25 @@ def FixedAcceptsBatch (l : Log ByteAns) (a : Digest × Batch) : Prop :=
       Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1) ∧
     StrictAcceptsBatch P (keyWith k₀ a.1) (sys.withFixedCommit a.1) l a.2
 
-/-- **A computation of the byte-level check of a generated key**, with at most
-`fixedRootQueries + byteBatchQueries q S` queries, whose accepting runs from a log without new
-queries satisfy `FixedAcceptsBatch`. -/
-theorem exists_fixedFaithfulBatch :
+/-- `FixedAcceptsBatch` with the shape check `shapeOkWith qlog`. -/
+def FixedAcceptsBatchWith (qlog : Stark.Circuit Goldilocks → ℕ) (l : Log ByteAns) (a : Digest × Batch) : Prop :=
+  (∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
+      Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1) ∧
+    StrictAcceptsBatchWith (qlog := qlog) P (keyWith k₀ a.1) (sys.withFixedCommit a.1) l a.2
+
+/-- `exists_fixedFaithfulBatch`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem exists_fixedFaithfulBatchWith {qlog : Stark.Circuit Goldilocks → ℕ} :
     ∃ verifyM : Digest × Batch → OracleComp ByteAns Bool,
-      ComputesByteVerifier (fixedBatchCheckOf P k₀ sys T)
+      ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T)
         (fixedRootQueries starkModel sys T +
           ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
-      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsBatch P k₀ sys T l a := by
-  choose vM hv hf using fun d => exists_faithfulBatch P (keyWith k₀ d) (sys.withFixedCommit d)
+      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsBatchWith (qlog := qlog) P k₀ sys T l a := by
+  choose vM hv hf using fun d => (exists_faithfulBatchWith (qlog := qlog)) P (keyWith k₀ d) (sys.withFixedCommit d)
   refine ⟨fun a => (merkleRootComp (byteIface .v6Batch) (fixedMatsF starkModel sys T)).bind
     fun r => if r = a.1 then vM a.1 a.2 else .pure false, ⟨fun a G => ?_, fun a => ?_⟩,
     fun a l h => ?_⟩
   · rw [run_bind, run_merkleRootComp, funHasher_byteIface]
-    unfold fixedBatchCheckOf
+    unfold fixedBatchCheckOfWith
     by_cases hr : Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hr), (hv a.1).run_eq, hr, beq_self_eq_true,
         Bool.true_and]
@@ -96,11 +106,52 @@ theorem exists_fixedFaithfulBatch :
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hr)] at h₂
       exact absurd (outcome_pure.mp h₂).1 (by decide)
 
+/-- **A computation of the byte-level check of a generated key**, with at most
+`fixedRootQueries + byteBatchQueries q S` queries, whose accepting runs from a log without new
+queries satisfy `FixedAcceptsBatch`. -/
+theorem exists_fixedFaithfulBatch :
+    ∃ verifyM : Digest × Batch → OracleComp ByteAns Bool,
+      ComputesByteVerifier (fixedBatchCheckOf P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsBatch P k₀ sys T l a :=
+  exists_fixedFaithfulBatchWith (qlog := Stark.quotientLog) (P := P) (k₀ := k₀) (sys := sys) (T := T)
+
 /-! ## The transcript simulator -/
 
 section Simulation
 
 variable {fslots slots : ℕ} [NeZero fslots] [NeZero slots]
+
+/-- `fixedBatchSound`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedBatchSoundWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.multiArity = false)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∀ l st l' L a, Reach DigestWords.digestWords .v6Batch
+        (unpinnedGrammarFam binaryTail P k₀ sys) s₀ l st l' →
+      CoordsOf (idealCoords fslots slots 64) L l' →
+      ¬ HybridBad (prefixDigest (unpinnedGrammarFam binaryTail P k₀ sys).initBytes) l →
+      ¬ SpongeBad s₀ L →
+      FixedAcceptsBatchWith (qlog := qlog) P k₀ sys T l a →
+      ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
+        (∀ x y, L.dlookup x = some y → f x = y) →
+        tensorFixedAcceptsWith (qlog := qlog) s₀ starkModel sys T f a = true := by
+  intro l st l' L a hr hco hb hb' hacc f hf
+  obtain ⟨hroot, hs⟩ := hacc
+  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
+  have hR := hroot (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
+  rw [h₁] at hR
+  have hs' := hs (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
+  rw [h₁, h₂, hma, Bool.and_eq_true] at hs'
+  simp only [Bool.false_eq_true, ↓reduceIte] at hs'
+  obtain ⟨p₁, p₂, p₃⟩ := unpinnedGrammarFam_props binaryTail P k₀ sys
+  have hc := PinnedSim.coupling_of (s₀ := s₀) (fslots := fslots) (slots := slots) p₁ p₂ p₃
+    l st l' L f hr hco hb hb' hf
+  unfold tensorFixedAcceptsWith
+  rw [hR, beq_self_eq_true, Bool.true_and]
+  unfold batchTensorPrunedSpongeAcceptsWith batchTensorPrunedAcceptsWith
+  exact (unpinnedGrammarFam_walkWith (qlog := qlog)) k₀ (key' := keyWith k₀ a.1) rfl hNp hfslots hslots s₀ a.1 hc a.2
+    hs'.1 _ _ hs'.2
 
 /-- **The transcript simulator of the family grammar is sound for a generated key.** -/
 theorem fixedBatchSound (hma : P.multiArity = false)
@@ -114,23 +165,29 @@ theorem fixedBatchSound (hma : P.multiArity = false)
       FixedAcceptsBatch P k₀ sys T l a →
       ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
         (∀ x y, L.dlookup x = some y → f x = y) →
-        tensorFixedAccepts s₀ starkModel sys T f a = true := by
-  intro l st l' L a hr hco hb hb' hacc f hf
-  obtain ⟨hroot, hs⟩ := hacc
-  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
-  have hR := hroot (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
-  rw [h₁] at hR
-  have hs' := hs (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
-  rw [h₁, h₂, hma, Bool.and_eq_true] at hs'
-  simp only [Bool.false_eq_true, ↓reduceIte] at hs'
-  obtain ⟨p₁, p₂, p₃⟩ := unpinnedGrammarFam_props binaryTail P k₀ sys
-  have hc := PinnedSim.coupling_of (s₀ := s₀) (fslots := fslots) (slots := slots) p₁ p₂ p₃
-    l st l' L f hr hco hb hb' hf
-  unfold tensorFixedAccepts
-  rw [hR, beq_self_eq_true, Bool.true_and]
-  unfold batchTensorPrunedSpongeAccepts batchTensorPrunedAccepts
-  exact unpinnedGrammarFam_walk k₀ (key' := keyWith k₀ a.1) rfl hNp hfslots hslots s₀ a.1 hc a.2
-    hs'.1 _ _ hs'.2
+        tensorFixedAccepts s₀ starkModel sys T f a = true :=
+  fixedBatchSoundWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (P := P) (k₀ := k₀) (sys := sys) (T := T)
+
+/-- `fixedBatchTranscriptSimulationSq`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedBatchTranscriptSimulationSqWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.multiArity = false)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : Digest × Batch → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → Digest × Batch → Prop) (z₀ : Digest),
+      ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => tensorFixedAcceptsWith (qlog := qlog) s₀ starkModel sys T f a) Accepts
+        (P.bounds.shards + 11),
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_fixedFaithfulBatchWith (qlog := qlog)) P k₀ sys T
+  exact ⟨verifyM, FixedAcceptsBatchWith (qlog := qlog) P k₀ sys T,
+    prefixDigest (unpinnedGrammarFam binaryTail P k₀ sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Batch (unpinnedGrammarFam binaryTail P k₀ sys) s₀ _ _ _
+      ((fixedBatchSoundWith (qlog := qlog)) P k₀ sys T hma hNp hfslots hslots s₀),
+    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x⟩
 
 /-- **The transcript simulator of the byte-level check of a generated key**: a computation of
 `fixedBatchCheckOf` with at most `fixedRootQueries + byteBatchQueries q S` queries, and a simulator
@@ -148,17 +205,40 @@ theorem fixedBatchTranscriptSimulationSq (hma : P.multiArity = false)
       ∃ S : IdealSimulator fslots slots 64 s₀ z₀
         (fun f a => tensorFixedAccepts s₀ starkModel sys T f a) Accepts
         (P.bounds.shards + 11),
-        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulBatch P k₀ sys T
-  exact ⟨verifyM, FixedAcceptsBatch P k₀ sys T,
-    prefixDigest (unpinnedGrammarFam binaryTail P k₀ sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Batch (unpinnedGrammarFam binaryTail P k₀ sys) s₀ _ _ _
-      (fixedBatchSound P k₀ sys T hma hNp hfslots hslots s₀),
-    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x⟩
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 :=
+  fixedBatchTranscriptSimulationSqWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (P := P) (k₀ := k₀) (sys := sys) (T := T)
 
 end Simulation
 
 /-! ## The executable verifier on a generated key -/
+
+/-- `fixedBatchCheckOf_of_verifyBytesOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedBatchCheckOf_of_verifyBytesOfWith {qlog : Stark.Circuit Goldilocks → ℕ}
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    (hroot : Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = d)
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T G (d, batchOf proofBytes) = true ∧
+      sys.fri = P.fri ∧ ∃ expected msgs,
+        decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs ∧
+        batchClaims (batchOf proofBytes) = expected ∧
+        (batchOf proofBytes).preamble.messages = msgs ∧
+        P.statementAdmitted (sys.withFixedCommit d) expected msgs = true := by
+  obtain ⟨-, key, sys', expected, msgs, b, hk, hs, hf, hc, hm, hb, -, hchk, hcl, hml, hadm⟩ :=
+    (Profile.verifyBytesOf_batchCheckWith (qlog := qlog)) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
+  rw [hbo]
+  refine ⟨?_, hf, expected, msgs, hc, hm, hcl, hml, hadm⟩
+  unfold fixedBatchCheckOfWith
+  rw [hroot, beq_self_eq_true, Bool.true_and]
+  exact hchk
 
 /-- **Acceptance by the byte-level verifier on the bytes of a generated key** is acceptance by
 `fixedBatchCheckOf` against an oracle that hashes the fixed traces to its root, with the decoded
@@ -176,18 +256,7 @@ theorem fixedBatchCheckOf_of_verifyBytesOf
         decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs ∧
         batchClaims (batchOf proofBytes) = expected ∧
         (batchOf proofBytes).preamble.messages = msgs ∧
-        P.statementAdmitted (sys.withFixedCommit d) expected msgs = true := by
-  obtain ⟨-, key, sys', expected, msgs, b, hk, hs, hf, hc, hm, hb, -, hchk, hcl, hml, hadm⟩ :=
-    Profile.verifyBytesOf_batchCheck hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
-  rw [hbo]
-  refine ⟨?_, hf, expected, msgs, hc, hm, hcl, hml, hadm⟩
-  unfold fixedBatchCheckOf
-  rw [hroot, beq_self_eq_true, Bool.true_and]
-  exact hchk
+        P.statementAdmitted (sys.withFixedCommit d) expected msgs = true :=
+  fixedBatchCheckOf_of_verifyBytesOfWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys) (hroot := hroot) (hacc := hacc) (P := P) (k₀ := k₀) (sys := sys) (T := T)
 
 end CertiFri.P3.ByteLinkUnpinnedFixed

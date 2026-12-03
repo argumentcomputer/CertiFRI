@@ -1,6 +1,7 @@
 import CertiFriP3.Pruned
 import CertiFriProofs.Exec.CompletenessChecks
 import CertiFriProofs.Exec.Stark.SoundnessTensor
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # Soundness of tensor-batched STARKs with Plonky3's pruned MMCS (`CertiFri.P3.prunedMmcs`)
@@ -1315,15 +1316,11 @@ theorem unprune_verifyWithTensor_pruned
     exact ⟨⟨⟨⟨⟨hpowB, hidxSzB⟩, hidxLtB⟩, hinUnpruned⟩, hqOk'⟩, hcomUnpruned⟩
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-/-- **Core pruned-to-unpruned bridge for one tensor STARK shard:**
-If `checkAfterChallengesTensor` with `prunedMmcs` accepts `pproof` against oracle `f`,
-then `restoreShardPathsM` succeeds against `f` with restored path arrays `(inPaths, comPaths)`
-such that `checkAfterChallengesTensor` with unpruned `merkleMmcs` accepts
-`pproof.withPaths inPaths comPaths` against `f`. -/
-theorem unprune_of_checkAfterChallengesTensor_pruned
+/-- `unprune_of_checkAfterChallengesTensor_pruned`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem unprune_of_checkAfterChallengesTensor_prunedWith {qlog : Stark.Circuit F → ℕ}
     (f : ∀ x, STAns F EF D K fslots slots width x)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D)) (m0 mid : RawMsg F EF D)
-    (hshape : Stark.shapeOk sys pproof = true) (β γ acc : EF) (s : UStateTensor F EF D)
+    (hshape : Stark.shapeOkWith qlog sys pproof = true) (β γ acc : EF) (s : UStateTensor F EF D)
     (hγ : γ = Function.surjInv M.surj
       (answer f (fun j => nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid j
         (fsTranscriptA f (nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid) j)) 1).field)
@@ -1360,7 +1357,7 @@ theorem unprune_of_checkAfterChallengesTensor_pruned
       (CommitProof := (prunedMmcs (friHasher M.toFieldModel (hasherOf f))).MultiProof)
       sys pproof ζ) = shape := by
     change claimShape (openingClaims sys pproof ζ) = shape
-    rw [claimShape_openingClaims sys pproof hshape ζ, ← M.degree_eq]
+    rw [claimShape_openingClaimsWith sys pproof hshape ζ, ← M.degree_eq]
   have h2 : ms 2 = (.ext γ :: mid) ++ secondMessage pproof := by
     show Observation.ext (rep M (tLastField (fsTranscriptA f next 2))) ::
       (mid ++ secondMessage pproof) = _
@@ -1387,7 +1384,7 @@ theorem unprune_of_checkAfterChallengesTensor_pruned
     rw [messages, ite_eq_right (Nat.succ_ne_zero _), ite_eq_right (Nat.not_succ_le_self _)]
     rfl
   obtain ⟨hz, hc, hu, hfs, ch, hch, hw, hcol, hopen, hcolW, hopenW, hβ, hpow, hidx⟩ :=
-    checkAfterChallengesTensor_ufreeTensor M f
+    (checkAfterChallengesTensor_ufreeTensorWith (qlog := qlog)) M f
       (prunedMmcs (inputHasher M.toFieldModel (hasherOf f)))
       (prunedMmcs (friHasher M.toFieldModel (hasherOf f)))
       sys pproof hshape β γ acc hs h2 rfl h4 (by rw [hsh]; exact hC) (by rw [hsh]; exact hF)
@@ -1586,6 +1583,40 @@ theorem unprune_of_checkAfterChallengesTensor_pruned
       rintro sh rfl
       rw [hch_eq]
       exact hwithUnpruned
+
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+/-- **Core pruned-to-unpruned bridge for one tensor STARK shard:**
+If `checkAfterChallengesTensor` with `prunedMmcs` accepts `pproof` against oracle `f`,
+then `restoreShardPathsM` succeeds against `f` with restored path arrays `(inPaths, comPaths)`
+such that `checkAfterChallengesTensor` with unpruned `merkleMmcs` accepts
+`pproof.withPaths inPaths comPaths` against `f`. -/
+theorem unprune_of_checkAfterChallengesTensor_pruned
+    (f : ∀ x, STAns F EF D K fslots slots width x)
+    (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D)) (m0 mid : RawMsg F EF D)
+    (hshape : Stark.shapeOk sys pproof = true) (β γ acc : EF) (s : UStateTensor F EF D)
+    (hγ : γ = Function.surjInv M.surj
+      (answer f (fun j => nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid j
+        (fsTranscriptA f (nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid) j)) 1).field)
+    (hs : UAtTensor (fun j => nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid j
+      (fsTranscriptA f (nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid) j)) s 2
+      (.ext γ :: mid) false 0 0)
+    (hcheck : checkAfterChallengesTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf f)))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf f))) (uChallengerTensor f M.toFieldModel) sys
+      pproof s β γ acc = true) :
+    ∃ (htwo : logMaxHeight sys.fri.logBlowup
+        (starkShape sys M.extData.d pproof.active pproof.logDegrees) ≤
+          TwoAdicOps.twoAdicity (F := F))
+      (inPaths comPaths : Array (Array (List D))),
+      (restoreShardPathsM M sys pproof htwo
+        (fsTranscriptA f (nextMsgTensor M sys (pproof.withPaths #[] #[]) m0 mid)
+          (4 + ((modelParams M.toFieldModel sys.fri
+            (starkShape sys M.extData.d pproof.active pproof.logDegrees)
+            (M.wellFormed sys.fri _ htwo)).rounds + 2)))).run f =
+          some (inPaths, comPaths) ∧
+      checkAfterChallengesTensor (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
+        (merkleMmcs (friHasher M.toFieldModel (hasherOf f))) (uChallengerTensor f M.toFieldModel)
+        sys (pproof.withPaths inPaths comPaths) s β γ acc = true :=
+  unprune_of_checkAfterChallengesTensor_prunedWith (qlog := Stark.quotientLog) (f := f) (pproof := pproof) (m0 := m0) (mid := mid) (hshape := hshape) (β := β) (γ := γ) (acc := acc) (s := s) (hγ := hγ) (hs := hs) (hcheck := hcheck) (M := M) (sys := sys)
 
 /-- **Deterministic pruned-shard soundness in a good log.** -/
 theorem shard_goodTensorPruned (V : Variant F EF D) (θ : ℝ) (B : Bounds) (r : ℕ)
@@ -1896,6 +1927,13 @@ noncomputable def batchTensorPrunedAccepts (f : ∀ x, STAns F EF D K fslots slo
     (prunedMmcs (friHasher M.toFieldModel (hasherOf f))) (uChallengerTensor f M.toFieldModel)
     UStateTensor.init sys a
 
+/-- `batchTensorPrunedAccepts` with the shape check `shapeOkWith qlog`. -/
+noncomputable def batchTensorPrunedAcceptsWith (qlog : Stark.Circuit F → ℕ) (f : ∀ x, STAns F EF D K fslots slots width x)
+    (a : BAttemptPruned F EF D) : Bool :=
+  Stark.verifyBatchTensorWith qlog (prunedMmcs (inputHasher M.toFieldModel (hasherOf f)))
+    (prunedMmcs (friHasher M.toFieldModel (hasherOf f))) (uChallengerTensor f M.toFieldModel)
+    UStateTensor.init sys a
+
 /-- Shared lookup challenges of a pruned batch tensor STARK run against `f`. -/
 noncomputable def batchLookupOfTensorPruned (f : ∀ x, STAns F EF D K fslots slots width x)
     (a : BAttemptPruned F EF D) : EF × EF :=
@@ -2017,6 +2055,49 @@ private theorem headerOk_of_shardOkP {InputProof CommitProof : Type}
     exact Nat.zero_le _
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+/-- `shardOkTensor_of_batchTensorPrunedAccepts`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem shardOkTensor_of_batchTensorPrunedAcceptsWith {qlog : Stark.Circuit F → ℕ} {f : ∀ x, STAns F EF D K fslots slots width x}
+    {a : BAttemptPruned F EF D} (hacc : batchTensorPrunedAcceptsWith (qlog := qlog) M sys f a = true) :
+    a.preamble.headers.size = a.proofs.size ∧
+      ∀ (i : ℕ) (hdr : ShardHeader F D)
+        (proof : Proof F EF D (PrunedPaths D) (PrunedPaths D)),
+        a.preamble.headers[i]? = some hdr → a.proofs[i]? = some proof →
+        Stark.shapeOkWith qlog sys proof = true ∧ hdr.active = proof.active ∧
+          hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees ∧
+          checkAfterChallengesTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf f)))
+            (prunedMmcs (friHasher M.toFieldModel (hasherOf f)))
+            (uChallengerTensor f M.toFieldModel) sys proof
+            ((uChallengerTensor f M.toFieldModel).observe
+              (lookupChallenges (uChallengerTensor f M.toFieldModel)
+                ((uChallengerTensor f M.toFieldModel).observeAll UStateTensor.init
+                  (batchFirstMessage sys a.preamble))).2.2 (observeNat i))
+            (lookupChallenges (uChallengerTensor f M.toFieldModel)
+              ((uChallengerTensor f M.toFieldModel).observeAll UStateTensor.init
+                (batchFirstMessage sys a.preamble))).1
+            (lookupChallenges (uChallengerTensor f M.toFieldModel)
+              ((uChallengerTensor f M.toFieldModel).observeAll UStateTensor.init
+                (batchFirstMessage sys a.preamble))).2.1
+            (claimsAccumulator
+              (lookupChallenges (uChallengerTensor f M.toFieldModel)
+                ((uChallengerTensor f M.toFieldModel).observeAll UStateTensor.init
+                  (batchFirstMessage sys a.preamble))).1
+              (lookupChallenges (uChallengerTensor f M.toFieldModel)
+                ((uChallengerTensor f M.toFieldModel).observeAll UStateTensor.init
+                  (batchFirstMessage sys a.preamble))).2.1 hdr.claims).2 = true := by
+  simp only [batchTensorPrunedAcceptsWith, Stark.verifyBatchTensorWith, Bool.and_eq_true, beq_iff_eq,
+    List.all_eq_true] at hacc
+  obtain ⟨⟨-, hsz⟩, ⟨-, hall⟩, -⟩ := hacc
+  refine ⟨hsz, fun i hdr proof hhdr hproof => ?_⟩
+  have hmem : ((hdr, proof), i) ∈ (a.preamble.headers.toList.zip a.proofs.toList).zipIdx := by
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hhdr, hproof⟩
+  have h := hall _ hmem
+  simp only [Stark.shardOkTensorWith, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨hshape, hactive⟩, hstage1⟩, hlogs⟩, -, hcheck⟩ := h
+  exact ⟨hshape, hactive, hstage1, hlogs, hcheck⟩
+
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
 theorem shardOkTensor_of_batchTensorPrunedAccepts {f : ∀ x, STAns F EF D K fslots slots width x}
     {a : BAttemptPruned F EF D} (hacc : batchTensorPrunedAccepts M sys f a = true) :
     a.preamble.headers.size = a.proofs.size ∧
@@ -2044,19 +2125,8 @@ theorem shardOkTensor_of_batchTensorPrunedAccepts {f : ∀ x, STAns F EF D K fsl
                   (batchFirstMessage sys a.preamble))).1
               (lookupChallenges (uChallengerTensor f M.toFieldModel)
                 ((uChallengerTensor f M.toFieldModel).observeAll UStateTensor.init
-                  (batchFirstMessage sys a.preamble))).2.1 hdr.claims).2 = true := by
-  simp only [batchTensorPrunedAccepts, Stark.verifyBatchTensor, Bool.and_eq_true, beq_iff_eq,
-    List.all_eq_true] at hacc
-  obtain ⟨⟨-, hsz⟩, ⟨-, hall⟩, -⟩ := hacc
-  refine ⟨hsz, fun i hdr proof hhdr hproof => ?_⟩
-  have hmem : ((hdr, proof), i) ∈ (a.preamble.headers.toList.zip a.proofs.toList).zipIdx := by
-    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
-      Array.getElem?_toList]
-    exact ⟨hhdr, hproof⟩
-  have h := hall _ hmem
-  simp only [Stark.shardOkTensor, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨hshape, hactive⟩, hstage1⟩, hlogs⟩, -, hcheck⟩ := h
-  exact ⟨hshape, hactive, hstage1, hlogs, hcheck⟩
+                  (batchFirstMessage sys a.preamble))).2.1 hdr.claims).2 = true :=
+  shardOkTensor_of_batchTensorPrunedAcceptsWith (qlog := Stark.quotientLog) (hacc := hacc) (M := M) (sys := sys)
 
 theorem verifyBatchTensorPruned_good (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ}
     (hN : BoundsLE sys B N)

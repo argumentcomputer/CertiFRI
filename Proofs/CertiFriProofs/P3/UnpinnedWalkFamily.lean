@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.UnpinnedWalk
 import CertiFriProofs.P3.PinnedWalkFamily
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # The grammar of the batch verifier for a family of fixed-trace commitments
@@ -138,6 +139,25 @@ theorem unpinnedGrammarFam_agrees {N : ℕ} (hN : BoundsLE sys P.bounds.toBounds
       rw [e]
       exact h₁
 
+/-- `unpinnedGrammarFam_walk`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem unpinnedGrammarFam_walkWith {qlog : Stark.Circuit Goldilocks → ℕ} {key' : Wire.Key}
+    (hkey : (v6BatchInit key').input = (v6BatchInit key).input)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (s₀ d : Digest) {l : Log ByteAns} {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
+    (hc : CouplingFacts .v6Batch l (unpinnedGrammarFam binaryTail P key sys) s₀ f)
+    (b : Wire.Batch) (hpreOk : P.preambleOk (sys.withFixedCommit d) b = true)
+    (H₁ : MerkleHasher Goldilocks Digest) (H₂ : MerkleHasher GoldilocksExt3 Digest)
+    (hstrict : verifyBatchTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
+      (strictLog .v6Batch l) (some (v6BatchInit key')) (sys.withFixedCommit d) b = true) :
+    verifyBatchTensorWith qlog (prunedMmcs H₁) (prunedMmcs H₂)
+      (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
+      UStateTensor.init (sys.withFixedCommit d) b = true :=
+  (unpinned_walkWith (qlog := qlog)) (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
+    (couplingFacts_of_agrees .v6Batch l
+      (unpinnedGrammarFam_agrees key (boundsLE_boundsMax sys P.bounds) hNp hkey d) hc)
+    b hpreOk H₁ H₂ hstrict
+
 /-- **The walk for the family grammar and every member of the family**: the binary batch verifier
 of the member `sys.withFixedCommit d` that accepts with the log-strict challenger of a log whose
 rounds carry the challenges of `f` for the family grammar accepts with the ideal challenger. -/
@@ -154,10 +174,7 @@ theorem unpinnedGrammarFam_walk {key' : Wire.Key}
     verifyBatchTensor (prunedMmcs H₁) (prunedMmcs H₂)
       (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
       UStateTensor.init (sys.withFixedCommit d) b = true :=
-  unpinned_walk (sys := sys.withFixedCommit d) hNp hfslots hslots s₀
-    (couplingFacts_of_agrees .v6Batch l
-      (unpinnedGrammarFam_agrees key (boundsLE_boundsMax sys P.bounds) hNp hkey d) hc)
-    b hpreOk H₁ H₂ hstrict
+  unpinnedGrammarFam_walkWith (qlog := Stark.quotientLog) (hkey := hkey) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (d := d) (hc := hc) (b := b) (hpreOk := hpreOk) (H₁ := H₁) (H₂ := H₂) (hstrict := hstrict) (key := key)
 
 variable (T P sys)
 

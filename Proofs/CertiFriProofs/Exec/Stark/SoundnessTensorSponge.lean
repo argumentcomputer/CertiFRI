@@ -311,12 +311,13 @@ theorem digestsIn_nextMsgTensorMulti_le (M : StarkModel F EF K) (sys : System F 
   | k + 5 => exact digestsIn_messagesMulti_le_one sys.fri _ #[] #[] #[] proof.openingProof k
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
+/-- `headerOk_of_shapeOkS`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem headerOk_of_shapeOkSWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type} (sys : System F D)
     (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
-    (hshape : Stark.shapeOk sys proof = true) {claims : Array (Array F)}
+    (hshape : Stark.shapeOkWith qlog sys proof = true) {claims : Array (Array F)}
     (hclaims : claims.size ≤ B.claims) (hlen : ∀ c ∈ claims, c.size ≤ B.len) :
     HeaderOk sys B ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩ := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
     decide_eq_true_eq] at hshape
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, -⟩, hlogs⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hact⟩ := hshape
   refine ⟨hsize, hlogs, fun pos => ?_, hclaims, hlen⟩
@@ -328,6 +329,14 @@ theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
     exact (hact _ hmem).1.1.1.1.1.1
   · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega), Option.getD_none]
     exact Nat.zero_le _
+
+omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
+    (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
+    (hshape : Stark.shapeOk sys proof = true) {claims : Array (Array F)}
+    (hclaims : claims.size ≤ B.claims) (hlen : ∀ c ∈ claims, c.size ≤ B.len) :
+    HeaderOk sys B ⟨proof.active, proof.stage1Commit, proof.logDegrees, claims⟩ :=
+  headerOk_of_shapeOkSWith (qlog := Stark.quotientLog) (sys := sys) (B := B) (hshape := hshape) (hclaims := hclaims) (hlen := hlen)
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- `headerOk_of_shardOkS`, for the shape check with any quotient-domain bound
@@ -1816,6 +1825,11 @@ noncomputable def batchTensorPrunedSpongeAccepts
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPruned F EF D) : Bool :=
   batchTensorPrunedAccepts M sys (spongeToFS s₀ f) a
 
+/-- `batchTensorPrunedSpongeAccepts` with the shape check `shapeOkWith qlog`. -/
+noncomputable def batchTensorPrunedSpongeAcceptsWith (qlog : Stark.Circuit F → ℕ)
+    (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPruned F EF D) : Bool :=
+  batchTensorPrunedAcceptsWith (qlog := qlog) M sys (spongeToFS s₀ f) a
+
 def BatchViolatesTensorPrunedSponge (l : Log (STAnsSponge F EF D K fslots slots width))
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPruned F EF D) : Prop :=
   ∃ (i : ℕ) (hdr : ShardHeader F D) (proof : Proof F EF D (PrunedPaths D) (PrunedPaths D)),
@@ -2898,10 +2912,20 @@ noncomputable def batchTensorMultiArityPrunedSpongeAccepts
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPruned F EF D) : Bool :=
   batchTensorMultiArityPrunedAccepts M sys (spongeToFS s₀ f) a
 
+/-- `batchTensorMultiArityPrunedSpongeAccepts` with the shape check `shapeOkWith qlog`. -/
+noncomputable def batchTensorMultiArityPrunedSpongeAcceptsWith (qlog : Stark.Circuit F → ℕ)
+    (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : BAttemptPruned F EF D) : Bool :=
+  batchTensorMultiArityPrunedAcceptsWith (qlog := qlog) M sys (spongeToFS s₀ f) a
+
 /-- **`Stark.verifyTensorMultiArity` with `prunedMmcs` against an incremental sponge `f`.** -/
 noncomputable def verifyTensorMultiArityPrunedSpongeAccepts
     (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : SAttemptPruned F EF D) : Bool :=
   verifyTensorMultiArityPrunedAccepts M sys (spongeToFS s₀ f) a
+
+/-- `verifyTensorMultiArityPrunedSpongeAccepts` with the shape check `shapeOkWith qlog`. -/
+noncomputable def verifyTensorMultiArityPrunedSpongeAcceptsWith (qlog : Stark.Circuit F → ℕ)
+    (f : ∀ x, STAnsSponge F EF D K fslots slots width x) (a : SAttemptPruned F EF D) : Bool :=
+  verifyTensorMultiArityPrunedAcceptsWith (qlog := qlog) M sys (spongeToFS s₀ f) a
 
 noncomputable def experimentTensorMultiStarkPrunedSponge {A : Type}
     (adv : OracleComp (STAnsSponge F EF D K fslots slots width) A)

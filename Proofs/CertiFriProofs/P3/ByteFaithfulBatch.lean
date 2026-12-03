@@ -1,5 +1,6 @@
 import CertiFriProofs.P3.ByteFaithful
 import CertiFriProofs.P3.ByteLinkSoundness
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # Accepting runs of the byte-level batch check are answered by their log
@@ -37,21 +38,26 @@ def Profile.batchCheckOf (P : Profile) (key : Key) (sys : System Goldilocks Dige
     && (if P.multiArity then verifyBatchMultiArityOf .v6Batch G (v6BatchInit key) sys b
       else verifyBatchOf .v6Batch G (v6BatchInit key) sys b)
 
-/-- **What acceptance by `verifyBytesOf P G` means**, through the batch check: the inputs decode,
-the key describes a system with the profile's FRI parameters, the batch is within the size bounds,
-the batch check accepts it against `G`, and it carries the expected claims and messages. -/
-theorem Profile.verifyBytesOf_batchCheck {P : Profile} {G : DomainSep.KeyedInput → Digest}
+/-- `batchCheckOf` with the shape check `shapeOkWith qlog`. -/
+def Profile.batchCheckOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (P : Profile) (key : Key) (sys : System Goldilocks Digest)
+    (G : DomainSep.KeyedInput → Digest) (b : Batch) : Bool :=
+  P.preambleOk sys b
+    && (if P.multiArity then verifyBatchMultiArityOfWith (qlog := qlog) .v6Batch G (v6BatchInit key) sys b
+      else verifyBatchOfWith (qlog := qlog) .v6Batch G (v6BatchInit key) sys b)
+
+/-- `verifyBytesOf_batchCheck`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem Profile.verifyBytesOf_batchCheckWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {G : DomainSep.KeyedInput → Digest}
     {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
-    (h : P.verifyBytesOf G vkBytes claimsBytes messagesBytes proofBytes = true) :
+    (h : P.verifyBytesOfWith (qlog := qlog) G vkBytes claimsBytes messagesBytes proofBytes = true) :
     P.zk = false ∧ ∃ key sys expected msgs b,
       decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
         ∧ decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs
         ∧ decodeBatch proofBytes = some b
         ∧ BatchCoveredPruned P.bounds.toBounds b
-        ∧ P.batchCheckOf key sys G b = true
+        ∧ P.batchCheckOfWith (qlog := qlog) key sys G b = true
         ∧ batchClaims b = expected ∧ b.preamble.messages = msgs
         ∧ P.statementAdmitted sys expected msgs = true := by
-  unfold Profile.verifyBytesOf at h
+  unfold Profile.verifyBytesOfWith at h
   cases hzk : P.zk
   · simp only [hzk, Bool.false_eq_true, ↓reduceIte] at h
     refine ⟨rfl, ?_⟩
@@ -80,18 +86,40 @@ theorem Profile.verifyBytesOf_batchCheck {P : Profile} {G : DomainSep.KeyedInput
               refine ⟨key, sys, expected, msgs, b, rfl, hs, hf, rfl, rfl, rfl,
                 Admissible.batchCoveredOk_sound (Profile.preambleOk_spec hpre).1, ?_, hcl, hml,
                 hadm⟩
-              simp only [Profile.batchCheckOf, hpre, hv, Bool.and_self]
+              simp only [Profile.batchCheckOfWith, hpre, hv, Bool.and_self]
         · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte] at h
           exact absurd h Bool.false_ne_true
   · simp only [hzk, ↓reduceIte] at h
     exact absurd h Bool.false_ne_true
 
+/-- **What acceptance by `verifyBytesOf P G` means**, through the batch check: the inputs decode,
+the key describes a system with the profile's FRI parameters, the batch is within the size bounds,
+the batch check accepts it against `G`, and it carries the expected claims and messages. -/
+theorem Profile.verifyBytesOf_batchCheck {P : Profile} {G : DomainSep.KeyedInput → Digest}
+    {vkBytes claimsBytes messagesBytes proofBytes : ByteArray}
+    (h : P.verifyBytesOf G vkBytes claimsBytes messagesBytes proofBytes = true) :
+    P.zk = false ∧ ∃ key sys expected msgs b,
+      decodeKey vkBytes = some key ∧ key.toSystem = some sys ∧ sys.fri = P.fri
+        ∧ decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs
+        ∧ decodeBatch proofBytes = some b
+        ∧ BatchCoveredPruned P.bounds.toBounds b
+        ∧ P.batchCheckOf key sys G b = true
+        ∧ batchClaims b = expected ∧ b.preamble.messages = msgs
+        ∧ P.statementAdmitted sys expected msgs = true :=
+  Profile.verifyBytesOf_batchCheckWith (qlog := Stark.quotientLog) (h := h)
+
+/-- `batchCovered_of_batchCheckOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem Profile.batchCovered_of_batchCheckOfWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {key : Key}
+    {sys : System Goldilocks Digest} {G : DomainSep.KeyedInput → Digest} {b : Batch}
+    (h : P.batchCheckOfWith (qlog := qlog) key sys G b = true) : BatchCoveredPruned P.bounds.toBounds b := by
+  simp only [Profile.batchCheckOfWith, Bool.and_eq_true] at h
+  exact Admissible.batchCoveredOk_sound (Profile.preambleOk_spec h.1).1
+
 /-- Acceptance by the batch check gives the size bounds. -/
 theorem Profile.batchCovered_of_batchCheckOf {P : Profile} {key : Key}
     {sys : System Goldilocks Digest} {G : DomainSep.KeyedInput → Digest} {b : Batch}
-    (h : P.batchCheckOf key sys G b = true) : BatchCoveredPruned P.bounds.toBounds b := by
-  simp only [Profile.batchCheckOf, Bool.and_eq_true] at h
-  exact Admissible.batchCoveredOk_sound (Profile.preambleOk_spec h.1).1
+    (h : P.batchCheckOf key sys G b = true) : BatchCoveredPruned P.bounds.toBounds b :=
+  Profile.batchCovered_of_batchCheckOfWith (qlog := Stark.quotientLog) (h := h)
 
 end CertiFri.Stark
 
@@ -208,6 +236,27 @@ theorem fqc_checkAfterChallengesTensorMultiArity (sys : System Goldilocks Digest
     erw [hch]
     exact h G hG
 
+/-- `fqc_shardOkTensor`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fqc_shardOkTensorWith {qlog : Stark.Circuit Goldilocks → ℕ} (sys : System Goldilocks Digest) (s : ChallengerState)
+    (beta gamma : GoldilocksExt3) (shard : ℕ) (header : ShardHeader Goldilocks Digest)
+    (proof : PProof) :
+    FQC (fun G => shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) sys s beta gamma shard header proof)
+      (byteShardQueries sys.fri.numQueries)
+      (fun l v => ∀ G, Agrees l G → shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict s) beta gamma shard
+        header proof = v) :=
+  ((fqc_checkAfterChallengesTensor sep sys proof
+    (s.observe3 (observeNat shard)) beta gamma
+    (claimsAccumulator beta gamma header.claims).2).map fun v =>
+      shapeOkWith qlog sys proof && header.active == proof.active
+        && header.stage1Commit == proof.stage1Commit && header.logDegrees == proof.logDegrees
+        && ((claimsAccumulator beta gamma header.claims).1 && v)).congr (fun _ => rfl)
+    |>.imp fun l v h G hG => by
+      obtain ⟨b, hb, rfl⟩ := h
+      simp only [shardOkTensorWith, strictLog_observe_toStrict, hb G hG]
+      rfl
+
 theorem fqc_shardOkTensor (sys : System Goldilocks Digest) (s : ChallengerState)
     (beta gamma : GoldilocksExt3) (shard : ℕ) (header : ShardHeader Goldilocks Digest)
     (proof : PProof) :
@@ -217,15 +266,27 @@ theorem fqc_shardOkTensor (sys : System Goldilocks Digest) (s : ChallengerState)
       (fun l v => ∀ G, Agrees l G → shardOkTensor (prunedMmcs (baseHasherOf sep G))
         (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict s) beta gamma shard
         header proof = v) :=
-  ((fqc_checkAfterChallengesTensor sep sys proof
+  fqc_shardOkTensorWith (qlog := Stark.quotientLog) (sys := sys) (s := s) (beta := beta) (gamma := gamma) (shard := shard) (header := header) (proof := proof) (sep := sep)
+
+/-- `fqc_shardOkTensorMultiArity`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fqc_shardOkTensorMultiArityWith {qlog : Stark.Circuit Goldilocks → ℕ} (sys : System Goldilocks Digest) (s : ChallengerState)
+    (beta gamma : GoldilocksExt3) (shard : ℕ) (header : ShardHeader Goldilocks Digest)
+    (proof : PProof) :
+    FQC (fun G => shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) sys s beta gamma shard header proof)
+      (byteShardQueries sys.fri.numQueries)
+      (fun l v => ∀ G, Agrees l G → shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict s) beta gamma shard
+        header proof = v) :=
+  ((fqc_checkAfterChallengesTensorMultiArity sep sys proof
     (s.observe3 (observeNat shard)) beta gamma
     (claimsAccumulator beta gamma header.claims).2).map fun v =>
-      shapeOk sys proof && header.active == proof.active
+      shapeOkWith qlog sys proof && header.active == proof.active
         && header.stage1Commit == proof.stage1Commit && header.logDegrees == proof.logDegrees
         && ((claimsAccumulator beta gamma header.claims).1 && v)).congr (fun _ => rfl)
     |>.imp fun l v h G hG => by
       obtain ⟨b, hb, rfl⟩ := h
-      simp only [shardOkTensor, strictLog_observe_toStrict, hb G hG]
+      simp only [shardOkTensorMultiArityWith, strictLog_observe_toStrict, hb G hG]
       rfl
 
 theorem fqc_shardOkTensorMultiArity (sys : System Goldilocks Digest) (s : ChallengerState)
@@ -237,16 +298,67 @@ theorem fqc_shardOkTensorMultiArity (sys : System Goldilocks Digest) (s : Challe
       (fun l v => ∀ G, Agrees l G → shardOkTensorMultiArity (prunedMmcs (baseHasherOf sep G))
         (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict s) beta gamma shard
         header proof = v) :=
-  ((fqc_checkAfterChallengesTensorMultiArity sep sys proof
-    (s.observe3 (observeNat shard)) beta gamma
-    (claimsAccumulator beta gamma header.claims).2).map fun v =>
-      shapeOk sys proof && header.active == proof.active
-        && header.stage1Commit == proof.stage1Commit && header.logDegrees == proof.logDegrees
-        && ((claimsAccumulator beta gamma header.claims).1 && v)).congr (fun _ => rfl)
-    |>.imp fun l v h G hG => by
-      obtain ⟨b, hb, rfl⟩ := h
-      simp only [shardOkTensorMultiArity, strictLog_observe_toStrict, hb G hG]
-      rfl
+  fqc_shardOkTensorMultiArityWith (qlog := Stark.quotientLog) (sys := sys) (s := s) (beta := beta) (gamma := gamma) (shard := shard) (header := header) (proof := proof) (sep := sep)
+
+/-- `fqc_verifyBatchTensor`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fqc_verifyBatchTensorWith {qlog : Stark.Circuit Goldilocks → ℕ} (init : ChallengerState) (sys : System Goldilocks Digest)
+    (batch : PBatch) :
+    FQC (fun G => verifyBatchTensorWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys batch)
+      (2 * extSampleQueries +
+        batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
+      (fun l v => ∀ G, Agrees l G → verifyBatchTensorWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys batch = v) := by
+  refine FQC.bindQ (fqc_lookupChallenges sep
+      ((batchFirstMessage sys batch.preamble).foldl ChallengerState.observe3 init))
+    (m := batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
+    (W := fun lc G =>
+      (batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
+        ((messagesAccumulator lc.1 lc.2.1
+            (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
+          && (batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx.all (fun x =>
+            shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+              (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
+          && batch.proofs.foldl (fun total proof => total + residual proof)
+            (messagesAccumulator lc.1 lc.2.1
+              (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
+    (PW := fun lc l v => ∀ G, Agrees l G →
+      ((batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
+        ((messagesAccumulator lc.1 lc.2.1
+            (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
+          && (batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx.all (fun x =>
+            shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+              (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1 x.2 x.1.1 x.1.2)
+          && batch.proofs.foldl (fun total proof => total + residual proof)
+            (messagesAccumulator lc.1 lc.2.1
+              (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
+        = v)
+    (fun lc => ?_) (fun G => by unfold (verifyBatchTensorWith qlog); rfl) le_rfl ?_
+  · have hl := FQC.listAll (m := byteShardQueries sys.fri.numQueries)
+      (fun G (x : (ShardHeader Goldilocks Digest × PProof) × ℕ) =>
+        shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+          (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
+      (fun l G x =>
+        shardOkTensorWith qlog (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+          (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1 x.2 x.1.1 x.1.2)
+      ((batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx)
+      (fun x _ => (fqc_shardOkTensorWith (qlog := qlog)) sep sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
+    refine FQC.imp (((hl.map fun v =>
+        (batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
+          ((messagesAccumulator lc.1 lc.2.1
+              (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1 && v
+            && batch.proofs.foldl (fun total proof => total + residual proof)
+              (messagesAccumulator lc.1 lc.2.1
+                (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2
+              == 0)).congr fun _ => rfl).mono ?_) fun l v h G hG => ?_
+    · rw [List.length_zipIdx, List.length_zip, Array.length_toList, Array.length_toList]
+      exact Nat.mul_le_mul_right _ (min_le_left _ _)
+    · obtain ⟨b, hb, rfl⟩ := h
+      rw [hb G hG]
+  · intro l lc v hlc h G hG
+    rw [← h G hG]
+    simp only [verifyBatchTensorWith, strictLog_observeAll_toStrict, hlc]
+    rfl
 
 /-- **The tensor-batched batch verifier, query by query**: every run from a log back to itself
 gives the verdict of the verifier with the log-strict challenger, from the state `toStrict init`,
@@ -258,6 +370,17 @@ theorem fqc_verifyBatchTensor (init : ChallengerState) (sys : System Goldilocks 
       (2 * extSampleQueries +
         batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
       (fun l v => ∀ G, Agrees l G → verifyBatchTensor (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys batch = v) :=
+  fqc_verifyBatchTensorWith (qlog := Stark.quotientLog) (init := init) (sys := sys) (batch := batch) (sep := sep)
+
+/-- `fqc_verifyBatchTensorMultiArity`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fqc_verifyBatchTensorMultiArityWith {qlog : Stark.Circuit Goldilocks → ℕ} (init : ChallengerState) (sys : System Goldilocks Digest)
+    (batch : PBatch) :
+    FQC (fun G => verifyBatchTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys batch)
+      (2 * extSampleQueries +
+        batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
+      (fun l v => ∀ G, Agrees l G → verifyBatchTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
         (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys batch = v) := by
   refine FQC.bindQ (fqc_lookupChallenges sep
       ((batchFirstMessage sys batch.preamble).foldl ChallengerState.observe3 init))
@@ -267,7 +390,8 @@ theorem fqc_verifyBatchTensor (init : ChallengerState) (sys : System Goldilocks 
         ((messagesAccumulator lc.1 lc.2.1
             (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
           && (batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx.all (fun x =>
-            shardOkTensor (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+            shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+              (prunedMmcs (ext3HasherOf sep G))
               (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
           && batch.proofs.foldl (fun total proof => total + residual proof)
             (messagesAccumulator lc.1 lc.2.1
@@ -277,22 +401,25 @@ theorem fqc_verifyBatchTensor (init : ChallengerState) (sys : System Goldilocks 
         ((messagesAccumulator lc.1 lc.2.1
             (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
           && (batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx.all (fun x =>
-            shardOkTensor (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+            shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+              (prunedMmcs (ext3HasherOf sep G))
               (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1 x.2 x.1.1 x.1.2)
           && batch.proofs.foldl (fun total proof => total + residual proof)
             (messagesAccumulator lc.1 lc.2.1
               (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
         = v)
-    (fun lc => ?_) (fun G => by unfold verifyBatchTensor; rfl) le_rfl ?_
+    (fun lc => ?_) (fun G => by unfold (verifyBatchTensorMultiArityWith qlog); rfl) le_rfl ?_
   · have hl := FQC.listAll (m := byteShardQueries sys.fri.numQueries)
       (fun G (x : (ShardHeader Goldilocks Digest × PProof) × ℕ) =>
-        shardOkTensor (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+        shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+          (prunedMmcs (ext3HasherOf sep G))
           (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
       (fun l G x =>
-        shardOkTensor (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+        shardOkTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
+          (prunedMmcs (ext3HasherOf sep G))
           (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1 x.2 x.1.1 x.1.2)
       ((batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx)
-      (fun x _ => fqc_shardOkTensor sep sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
+      (fun x _ => (fqc_shardOkTensorMultiArityWith (qlog := qlog)) sep sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
     refine FQC.imp (((hl.map fun v =>
         (batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
           ((messagesAccumulator lc.1 lc.2.1
@@ -307,7 +434,7 @@ theorem fqc_verifyBatchTensor (init : ChallengerState) (sys : System Goldilocks 
       rw [hb G hG]
   · intro l lc v hlc h G hG
     rw [← h G hG]
-    simp only [verifyBatchTensor, strictLog_observeAll_toStrict, hlc]
+    simp only [verifyBatchTensorMultiArityWith, strictLog_observeAll_toStrict, hlc]
     rfl
 
 /-- **The multi-arity batch verifier, query by query.** -/
@@ -318,61 +445,8 @@ theorem fqc_verifyBatchTensorMultiArity (init : ChallengerState) (sys : System G
       (2 * extSampleQueries +
         batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
       (fun l v => ∀ G, Agrees l G → verifyBatchTensorMultiArity (prunedMmcs (baseHasherOf sep G))
-        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys batch = v) := by
-  refine FQC.bindQ (fqc_lookupChallenges sep
-      ((batchFirstMessage sys batch.preamble).foldl ChallengerState.observe3 init))
-    (m := batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
-    (W := fun lc G =>
-      (batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
-        ((messagesAccumulator lc.1 lc.2.1
-            (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
-          && (batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx.all (fun x =>
-            shardOkTensorMultiArity (prunedMmcs (baseHasherOf sep G))
-              (prunedMmcs (ext3HasherOf sep G))
-              (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
-          && batch.proofs.foldl (fun total proof => total + residual proof)
-            (messagesAccumulator lc.1 lc.2.1
-              (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
-    (PW := fun lc l v => ∀ G, Agrees l G →
-      ((batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
-        ((messagesAccumulator lc.1 lc.2.1
-            (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
-          && (batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx.all (fun x =>
-            shardOkTensorMultiArity (prunedMmcs (baseHasherOf sep G))
-              (prunedMmcs (ext3HasherOf sep G))
-              (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1 x.2 x.1.1 x.1.2)
-          && batch.proofs.foldl (fun total proof => total + residual proof)
-            (messagesAccumulator lc.1 lc.2.1
-              (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0))
-        = v)
-    (fun lc => ?_) (fun G => by unfold verifyBatchTensorMultiArity; rfl) le_rfl ?_
-  · have hl := FQC.listAll (m := byteShardQueries sys.fri.numQueries)
-      (fun G (x : (ShardHeader Goldilocks Digest × PProof) × ℕ) =>
-        shardOkTensorMultiArity (prunedMmcs (baseHasherOf sep G))
-          (prunedMmcs (ext3HasherOf sep G))
-          (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
-      (fun l G x =>
-        shardOkTensorMultiArity (prunedMmcs (baseHasherOf sep G))
-          (prunedMmcs (ext3HasherOf sep G))
-          (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1 x.2 x.1.1 x.1.2)
-      ((batch.preamble.headers.toList.zip batch.proofs.toList).zipIdx)
-      (fun x _ => fqc_shardOkTensorMultiArity sep sys lc.2.2 lc.1 lc.2.1 x.2 x.1.1 x.1.2)
-    refine FQC.imp (((hl.map fun v =>
-        (batch.preamble.headers.size != 0 && batch.preamble.headers.size == batch.proofs.size) &&
-          ((messagesAccumulator lc.1 lc.2.1
-              (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1 && v
-            && batch.proofs.foldl (fun total proof => total + residual proof)
-              (messagesAccumulator lc.1 lc.2.1
-                (batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2
-              == 0)).congr fun _ => rfl).mono ?_) fun l v h G hG => ?_
-    · rw [List.length_zipIdx, List.length_zip, Array.length_toList, Array.length_toList]
-      exact Nat.mul_le_mul_right _ (min_le_left _ _)
-    · obtain ⟨b, hb, rfl⟩ := h
-      rw [hb G hG]
-  · intro l lc v hlc h G hG
-    rw [← h G hG]
-    simp only [verifyBatchTensorMultiArity, strictLog_observeAll_toStrict, hlc]
-    rfl
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys batch = v) :=
+  fqc_verifyBatchTensorMultiArityWith (qlog := Stark.quotientLog) (init := init) (sys := sys) (batch := batch) (sep := sep)
 
 end Verifier
 
@@ -395,27 +469,42 @@ def StrictAcceptsBatch (P : Stark.Profile) (key : Wire.Key) (sys : Stark.System 
           (prunedMmcs (ext3HasherOf .v6Batch G)) (strictLog .v6Batch l) (some (v6BatchInit key))
           sys b)) = true
 
-theorem fqc_batchCheckOf (P : Profile) (key : Key) (sys : System Goldilocks Digest) (b : Batch) :
-    FQC (fun G => P.batchCheckOf key sys G b)
+/-- `StrictAcceptsBatch` with the shape check `shapeOkWith qlog`. -/
+def StrictAcceptsBatchWith (qlog : Stark.Circuit Goldilocks → ℕ) (P : Stark.Profile) (key : Wire.Key) (sys : Stark.System Goldilocks Digest)
+    (l : Log ByteAns) (b : Wire.Batch) : Prop :=
+  ∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
+    (P.preambleOk sys b &&
+      (if P.multiArity then
+        Stark.verifyBatchTensorMultiArityWith qlog (prunedMmcs (baseHasherOf .v6Batch G))
+          (prunedMmcs (ext3HasherOf .v6Batch G)) (strictLog .v6Batch l) (some (v6BatchInit key))
+          sys b
+      else
+        Stark.verifyBatchTensorWith qlog (prunedMmcs (baseHasherOf .v6Batch G))
+          (prunedMmcs (ext3HasherOf .v6Batch G)) (strictLog .v6Batch l) (some (v6BatchInit key))
+          sys b)) = true
+
+/-- `fqc_batchCheckOf`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fqc_batchCheckOfWith {qlog : Stark.Circuit Goldilocks → ℕ} (P : Profile) (key : Key) (sys : System Goldilocks Digest) (b : Batch) :
+    FQC (fun G => P.batchCheckOfWith (qlog := qlog) key sys G b)
       (byteBatchQueries sys.fri.numQueries P.bounds.shards)
-      (fun l v => v = true → StrictAcceptsBatch P key sys l b) := by
+      (fun l v => v = true → StrictAcceptsBatchWith (qlog := qlog) P key sys l b) := by
   by_cases h : P.preambleOk sys b = true
   · have hS : b.preamble.headers.size ≤ P.bounds.shards :=
       (Admissible.batchCoveredOk_sound (Profile.preambleOk_spec h).1).shards
     have hinit := toStrict_of_not_exhausted (v6BatchInit_exhausted key)
     cases hma : P.multiArity
-    · refine ((((fqc_verifyBatchTensor .v6Batch (v6BatchInit key) sys b).map
+    · refine (((((fqc_verifyBatchTensorWith (qlog := qlog)) .v6Batch (v6BatchInit key) sys b).map
         fun v => P.preambleOk sys b && v).congr fun G => ?_).imp ?_).mono ?_
-      · simp only [Profile.batchCheckOf, hma, Bool.false_eq_true, ↓reduceIte, verifyBatchOf]
+      · simp only [Profile.batchCheckOfWith, hma, Bool.false_eq_true, ↓reduceIte, verifyBatchOfWith]
       · rintro l v ⟨w, hw, rfl⟩ hv G hG
         rw [hinit] at hw
         simp only [hma, Bool.false_eq_true, ↓reduceIte, hw G hG]
         exact hv
       · unfold byteBatchQueries
         gcongr
-    · refine ((((fqc_verifyBatchTensorMultiArity .v6Batch (v6BatchInit key) sys b).map
+    · refine (((((fqc_verifyBatchTensorMultiArityWith (qlog := qlog)) .v6Batch (v6BatchInit key) sys b).map
         fun v => P.preambleOk sys b && v).congr fun G => ?_).imp ?_).mono ?_
-      · simp only [Profile.batchCheckOf, hma, ↓reduceIte, verifyBatchMultiArityOf]
+      · simp only [Profile.batchCheckOfWith, hma, ↓reduceIte, verifyBatchMultiArityOfWith]
       · rintro l v ⟨w, hw, rfl⟩ hv G hG
         rw [hinit] at hw
         simp only [hma, ↓reduceIte, hw G hG]
@@ -423,9 +512,24 @@ theorem fqc_batchCheckOf (P : Profile) (key : Key) (sys : System Goldilocks Dige
       · unfold byteBatchQueries
         gcongr
   · refine (((FQC.const false).congr fun G => ?_).imp fun l v hv hv' => ?_).mono (Nat.zero_le _)
-    · simp [Profile.batchCheckOf, h]
+    · simp [Profile.batchCheckOfWith, h]
     · subst hv
       cases hv'
+
+theorem fqc_batchCheckOf (P : Profile) (key : Key) (sys : System Goldilocks Digest) (b : Batch) :
+    FQC (fun G => P.batchCheckOf key sys G b)
+      (byteBatchQueries sys.fri.numQueries P.bounds.shards)
+      (fun l v => v = true → StrictAcceptsBatch P key sys l b) :=
+  fqc_batchCheckOfWith (qlog := Stark.quotientLog) (P := P) (key := key) (sys := sys) (b := b)
+
+/-- `exists_faithfulBatch`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem exists_faithfulBatchWith {qlog : Stark.Circuit Goldilocks → ℕ} (P : Profile) (key : Key) (sys : System Goldilocks Digest) :
+    ∃ verifyM : Batch → OracleComp ByteAns Bool,
+      ByteLink.ComputesByteVerifier (fun G b => P.batchCheckOfWith (qlog := qlog) key sys G b)
+        (byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      ∀ b l, Outcome (verifyM b) l true l → StrictAcceptsBatchWith (qlog := qlog) P key sys l b := by
+  choose c hc hrun hpost using fun b => (fqc_batchCheckOfWith (qlog := qlog)) P key sys b
+  exact ⟨c, ⟨fun b G => hrun b G, hc⟩, fun b l h => hpost b l true h rfl⟩
 
 /-- **The faithful computation of the batch check.** A computation of `Profile.batchCheckOf` with
 at most `byteBatchQueries q S` queries, every accepting run of which from a log `l` back to `l`
@@ -435,9 +539,8 @@ theorem exists_faithfulBatch (P : Profile) (key : Key) (sys : System Goldilocks 
     ∃ verifyM : Batch → OracleComp ByteAns Bool,
       ByteLink.ComputesByteVerifier (fun G b => P.batchCheckOf key sys G b)
         (byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
-      ∀ b l, Outcome (verifyM b) l true l → StrictAcceptsBatch P key sys l b := by
-  choose c hc hrun hpost using fun b => fqc_batchCheckOf P key sys b
-  exact ⟨c, ⟨fun b G => hrun b G, hc⟩, fun b l h => hpost b l true h rfl⟩
+      ∀ b l, Outcome (verifyM b) l true l → StrictAcceptsBatch P key sys l b :=
+  exists_faithfulBatchWith (qlog := Stark.quotientLog) (P := P) (key := key) (sys := sys)
 
 end Check
 
@@ -475,24 +578,68 @@ theorem checkAfterChallengesTensorMultiArity_of_none (iM : Mmcs Goldilocks Diges
   rw [hfail]
   simp [verifyClaimsFromTensorMultiArity, hC.verifyFromTensorMultiArity_none]
 
+/-- `verifyBatchTensor_of_lookup_none`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBatchTensor_of_lookup_noneWith {qlog : Stark.Circuit Goldilocks → ℕ} (iM : Mmcs Goldilocks Digest)
+    (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
+    (b : BatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hfail : (lookupChallenges C (C.observeAll init (batchFirstMessage sys b.preamble))).2.2 =
+      none) :
+    verifyBatchTensorWith qlog iM fM C init sys b = false := by
+  have hshard : ∀ (beta gamma : GoldilocksExt3) (shard : ℕ)
+      (header : ShardHeader Goldilocks Digest)
+      (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof),
+      shardOkTensorWith qlog iM fM C sys none beta gamma shard header proof = false := by
+    intro beta gamma shard header proof
+    unfold shardOkTensorWith
+    dsimp only
+    rw [hC.observe_none, hC.checkAfterChallengesTensor_of_none iM fM sys proof _ _ _ _
+      (hC.mainChallenges_none proof)]
+    simp
+  unfold verifyBatchTensorWith
+  dsimp only
+  rw [hfail]
+  simp only [hshard]
+  cases hh : b.preamble.headers.size with
+  | zero => simp
+  | succ n =>
+    cases hp : b.proofs.size with
+    | zero => simp
+    | succ k =>
+      have hl : (b.preamble.headers.toList.zip b.proofs.toList).zipIdx ≠ [] := by
+        rw [Ne, ← List.length_eq_zero_iff, List.length_zipIdx, List.length_zip,
+          Array.length_toList, Array.length_toList, hh, hp]
+        omega
+      obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil hl
+      rw [hx]
+      simp
+
 /-- **A `none` after the lookup challenges makes the batch verifier reject.** -/
 theorem verifyBatchTensor_of_lookup_none (iM : Mmcs Goldilocks Digest)
     (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
     (b : BatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
     (hfail : (lookupChallenges C (C.observeAll init (batchFirstMessage sys b.preamble))).2.2 =
       none) :
-    verifyBatchTensor iM fM C init sys b = false := by
+    verifyBatchTensor iM fM C init sys b = false :=
+  verifyBatchTensor_of_lookup_noneWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (init := init) (sys := sys) (b := b) (hfail := hfail)
+
+/-- `verifyBatchTensorMultiArity_of_lookup_none`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBatchTensorMultiArity_of_lookup_noneWith {qlog : Stark.Circuit Goldilocks → ℕ} (iM : Mmcs Goldilocks Digest)
+    (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
+    (b : BatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hfail : (lookupChallenges C (C.observeAll init (batchFirstMessage sys b.preamble))).2.2 =
+      none) :
+    verifyBatchTensorMultiArityWith qlog iM fM C init sys b = false := by
   have hshard : ∀ (beta gamma : GoldilocksExt3) (shard : ℕ)
       (header : ShardHeader Goldilocks Digest)
       (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof),
-      shardOkTensor iM fM C sys none beta gamma shard header proof = false := by
+      shardOkTensorMultiArityWith qlog iM fM C sys none beta gamma shard header proof = false := by
     intro beta gamma shard header proof
-    unfold shardOkTensor
+    unfold shardOkTensorMultiArityWith
     dsimp only
-    rw [hC.observe_none, hC.checkAfterChallengesTensor_of_none iM fM sys proof _ _ _ _
+    rw [hC.observe_none, hC.checkAfterChallengesTensorMultiArity_of_none iM fM sys proof _ _ _ _
       (hC.mainChallenges_none proof)]
     simp
-  unfold verifyBatchTensor
+  unfold verifyBatchTensorMultiArityWith
   dsimp only
   rw [hfail]
   simp only [hshard]
@@ -516,34 +663,8 @@ theorem verifyBatchTensorMultiArity_of_lookup_none (iM : Mmcs Goldilocks Digest)
     (b : BatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
     (hfail : (lookupChallenges C (C.observeAll init (batchFirstMessage sys b.preamble))).2.2 =
       none) :
-    verifyBatchTensorMultiArity iM fM C init sys b = false := by
-  have hshard : ∀ (beta gamma : GoldilocksExt3) (shard : ℕ)
-      (header : ShardHeader Goldilocks Digest)
-      (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof),
-      shardOkTensorMultiArity iM fM C sys none beta gamma shard header proof = false := by
-    intro beta gamma shard header proof
-    unfold shardOkTensorMultiArity
-    dsimp only
-    rw [hC.observe_none, hC.checkAfterChallengesTensorMultiArity_of_none iM fM sys proof _ _ _ _
-      (hC.mainChallenges_none proof)]
-    simp
-  unfold verifyBatchTensorMultiArity
-  dsimp only
-  rw [hfail]
-  simp only [hshard]
-  cases hh : b.preamble.headers.size with
-  | zero => simp
-  | succ n =>
-    cases hp : b.proofs.size with
-    | zero => simp
-    | succ k =>
-      have hl : (b.preamble.headers.toList.zip b.proofs.toList).zipIdx ≠ [] := by
-        rw [Ne, ← List.length_eq_zero_iff, List.length_zipIdx, List.length_zip,
-          Array.length_toList, Array.length_toList, hh, hp]
-        omega
-      obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil hl
-      rw [hx]
-      simp
+    verifyBatchTensorMultiArity iM fM C init sys b = false :=
+  verifyBatchTensorMultiArity_of_lookup_noneWith (qlog := Stark.quotientLog) (iM := iM) (fM := fM) (init := init) (sys := sys) (b := b) (hfail := hfail)
 
 end NoneAbsorbing
 

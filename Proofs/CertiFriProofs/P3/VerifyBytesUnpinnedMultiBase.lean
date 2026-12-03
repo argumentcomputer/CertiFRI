@@ -42,6 +42,31 @@ open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkSoundness CertiFri.P3.W
 
 /-! ## What acceptance gives -/
 
+/-- `single_of_verifyBytesOfM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem single_of_verifyBytesOfMWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {vkBytes : ByteArray} {key : Key}
+    {sys : System Goldilocks Digest} (hshards1 : P.bounds.shards = 1)
+    (hma : P.multiArity = true) (hk : decodeKey vkBytes = some key)
+    (hs : key.toSystem = some sys) {G : DomainSep.KeyedInput → Digest}
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesOfWith (qlog := qlog) G vkBytes claimsBytes messagesBytes proofBytes = true) :
+    sys.fri = P.fri ∧ ∃ hdr proof, (batchOf proofBytes).preamble.headers = #[hdr] ∧
+      (batchOf proofBytes).proofs[0]? = some proof ∧
+      PreOk sys P.bounds.toBounds (batchOf proofBytes).preamble ∧
+      ∀ q ∈ shardPairs (batchOf proofBytes).preamble,
+        (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+          2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+            (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  obtain ⟨-, key', sys', -, -, b, hk', hs', hf, -, -, hb, -, hchk, -⟩ :=
+    (Profile.verifyBytesOf_batchCheckWith (qlog := qlog)) hacc
+  rw [hk] at hk'
+  cases hk'
+  rw [hs] at hs'
+  cases hs'
+  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
+  rw [hbo]
+  obtain ⟨hdr, proof, hhdr, hp, hpre⟩ := (single_of_batchCheckOfMWith (qlog := qlog)) hshards1 hma hchk
+  exact ⟨hf, hdr, proof, hhdr, hp, hpre, (heights_of_batchCheckOfMWith (qlog := qlog)) hma hchk⟩
+
 /-- **An accepted batch of a variable-arity one-shard profile for a key `key` with system `sys`**
 has a preamble with a single header, within the bounds. -/
 theorem single_of_verifyBytesOfM {P : Profile} {vkBytes : ByteArray} {key : Key}
@@ -56,19 +81,29 @@ theorem single_of_verifyBytesOfM {P : Profile} {vkBytes : ByteArray} {key : Key}
       ∀ q ∈ shardPairs (batchOf proofBytes).preamble,
         (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
           2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
-            (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  obtain ⟨-, key', sys', -, -, b, hk', hs', hf, -, -, hb, -, hchk, -⟩ :=
-    Profile.verifyBytesOf_batchCheck hacc
-  rw [hk] at hk'
-  cases hk'
-  rw [hs] at hs'
-  cases hs'
-  have hbo : batchOf proofBytes = b := by simp [batchOf, hb]
-  rw [hbo]
-  obtain ⟨hdr, proof, hhdr, hp, hpre⟩ := single_of_batchCheckOfM hshards1 hma hchk
-  exact ⟨hf, hdr, proof, hhdr, hp, hpre, heights_of_batchCheckOfM hma hchk⟩
+            (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  single_of_verifyBytesOfMWith (qlog := Stark.quotientLog) (hshards1 := hshards1) (hma := hma) (hk := hk) (hs := hs) (hacc := hacc)
 
 /-! ## The plain statements from the field statement, on an accepted batch -/
+
+/-- `oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfMWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hshards1 : P.bounds.shards = 1) (hma : P.multiArity = true)
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toSystem = some (sys.withFixedCommit d))
+    (hT : fixedTraceOk sys T = true) (hplainC : Admissible.constraintsPlainOk sys = true)
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true)
+    (h : OneShardStatementHoldsFieldBase starkModel sys T P.bounds (batchOf proofBytes).preamble) :
+    OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+      (batchOf proofBytes).preamble := by
+  obtain ⟨-, -, -, -, -, hpre, -⟩ := (single_of_verifyBytesOfMWith (qlog := qlog)) hshards1 hma (hdec d) (hsys d) hacc
+  exact BatchStatementHoldsFieldBase.plainBase (φ := Fp3Model.embedHom)
+    Fp3Model.embedHom_injective (fun _ => rfl) h hplainC hT
+    ((heights_of_verifyBytesOfMWith (qlog := qlog)) hma hdec hsys hacc) (twoAdic_of_toSystem_preOk (hsys d) hpre)
 
 /-- **On an accepted batch for a generated key, the base-field statement gives the plain
 base-field statement**, variable arity: for a key whose constraints pass
@@ -86,11 +121,8 @@ theorem oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfM {P : Profile} {k�
       proofBytes = true)
     (h : OneShardStatementHoldsFieldBase starkModel sys T P.bounds (batchOf proofBytes).preamble) :
     OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
-      (batchOf proofBytes).preamble := by
-  obtain ⟨-, -, -, -, -, hpre, -⟩ := single_of_verifyBytesOfM hshards1 hma (hdec d) (hsys d) hacc
-  exact BatchStatementHoldsFieldBase.plainBase (φ := Fp3Model.embedHom)
-    Fp3Model.embedHom_injective (fun _ => rfl) h hplainC hT
-    (heights_of_verifyBytesOfM hma hdec hsys hacc) (twoAdic_of_toSystem_preOk (hsys d) hpre)
+      (batchOf proofBytes).preamble :=
+  oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfMWith (qlog := Stark.quotientLog) (hshards1 := hshards1) (hma := hma) (hdec := hdec) (hsys := hsys) (hT := hT) (hplainC := hplainC) (hacc := hacc) (h := h)
 
 /-- **On an accepted batch for a generated key, with the integer-balance check of one shard and
 the statement checks of the profile, the base-field statement gives the plain base-field
@@ -192,6 +224,121 @@ theorem oneShardStatementHoldsPlainBase_of_verifyBytesOfM_key {P : Profile} {k :
 
 /-! ## The generic forms -/
 
+/-- `verifyBytesUnpinnedMulti_keyed_good_of_ideal`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesUnpinnedMulti_keyed_good_of_idealWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks} {L : ℕ}
+    (Good : BatchPreamble Goldilocks Digest → Prop)
+    (hw : k₀.WireOk) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys)
+    (hma : P.multiArity = true) (hcapP : 0 < P.fri.maxLogArity)
+    (hnum : Admissible.numericOk Goldilocks.order 3 L P.bounds sys = true) (s₀ : Digest)
+    (hideal : ∀ (hf : sys.fri = P.fri) {A : Type}
+      {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model
+        (max 32 (fslotsBound sys 3)) (sys.fri.numQueries + 1) 64) A} {Q Qs : ℕ},
+      adv.QueryBound Q → adv.QueryBoundOn IsSqueezeQ Qs →
+      ∀ attempt : A → Digest × Batch,
+        prob (fun out l =>
+            ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model
+                (max 32 (fslotsBound sys 3)) (sys.fri.numQueries + 1) 64 x,
+              (∀ x y, l.dlookup x = some y → f x = y) ∧
+                tensorFixedMultiAcceptsWith (qlog := qlog) s₀ starkModel sys T f (attempt out.1) = true ∧
+                BatchCoveredPruned P.bounds.toBounds (attempt out.1).2 ∧
+                ¬ Good (attempt out.1).2.preamble)
+          (batchExperimentTensorMultiFixed s₀ starkModel sys T (hf ▸ hcapP) P.bounds.toBounds adv
+            attempt) [] ≤
+          (Qs + P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32 : ℕ) *
+              ((3 / 4 : ℝ) / 2 ^ 128) +
+            3 * ((Q + P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32 +
+              fixedRootQueries starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card Digest)) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ Good (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  intro N NT SQ c
+  have hNp := (Admissible.numericOk_sound hnum).2.2.2.2.2
+  have : NeZero (max 32 (fslotsBound sys 3)) := ⟨by omega⟩
+  obtain ⟨verifyM, Accepts, z₀, hv, hfaith, S, hsq⟩ :=
+    (fixedBatchTranscriptSimulationSqMWith (qlog := qlog)) (fslots := max 32 (fslotsBound sys 3))
+      (slots := sys.fri.numQueries + 1) P k₀ sys T hma hNp (le_max_left _ _) le_rfl s₀
+  have hdec := decodeKey_keyWith hw hck
+  have hsys := keyWith_toSystem hks
+  refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
+  have hadvK := queryBound_keyedAdversary k₀ sys T hadv
+  let attempt : Digest × A → Digest × Batch := fun p => (p.1, batchOf (output p.2).2.2)
+  let E : Digest × Batch → Prop := fun a => ¬ Good a.2.preamble
+  have hred : ∀ out l, Outcome (byteExperiment verifyM (keyedAdversary k₀ sys T adv) attempt)
+      [] out l →
+      ((∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+        P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+          (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+        ¬ Good (batchOf (output out.1.2).2.2).preamble) →
+      sys.fri = P.fri ∧ out.2 = true ∧ E (attempt out.1) := by
+    intro out l hout ⟨⟨G, hG, hacc⟩, hbad⟩
+    have hroot := root_of_keyedExperiment k₀ sys T hout G hG
+    obtain ⟨hchk, hf, -⟩ :=
+      (fixedBatchCheckOf_of_verifyBytesOfWith (qlog := qlog)) P k₀ sys T hdec hsys hroot hacc
+    refine ⟨hf, ?_, hbad⟩
+    rw [byteExperiment_accepts hv _ _ hout G hG]
+    exact hchk
+  by_cases hf : sys.fri = P.fri
+  swap
+  · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l hout hE =>
+      hf (hred out l hout hE).1).trans ?_
+    rw [prob_false]
+    rw [add_assoc]
+    exact add_nonneg (add_nonneg (by positivity) (by positivity))
+      (hybridLoss_nonneg c (NT + N) (NT + Q))
+  let cont : Digest × A → OracleComp (IdealAns (max 32 (fslotsBound sys 3))
+      (sys.fri.numQueries + 1) 64) ((Digest × A) × Bool) := fun a =>
+    batchExperimentTensorMultiFixed s₀ starkModel sys T (hf ▸ hcapP) P.bounds.toBounds (.pure a)
+      attempt
+  have hcont : ∀ a l out l'', Outcome (cont a) l out l'' → out.1 = a := by
+    intro a l out l'' h
+    obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
+    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
+    obtain ⟨_, l₂, -, h₃⟩ := outcome_bind.mp h₂
+    exact outcome_bind_pure_fst h₃
+  have hmain := prob_byteExperiment_le_hybridLoss S hv hfaith (keyedAdversary k₀ sys T adv)
+    hadvK attempt E (fun a => BatchCoveredPruned P.bounds.toBounds a.2 ∧ E a)
+    (fun G a h hE => by
+      simp only [fixedBatchCheckOfWith, Bool.and_eq_true] at h
+      exact ⟨(Profile.batchCovered_of_batchCheckOfWith (qlog := qlog)) h.2, hE⟩) cont hcont
+  have hideal' := hideal hf (S.queryBound_adversary hv.queryBound hadvK attempt)
+    (S.queryBoundOn_adversary hsq hv.queryBound hadvK attempt) attempt
+  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
+    show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hideal'
+  have hexp : (S.adversary verifyM (keyedAdversary k₀ sys T adv) attempt).bind cont =
+      batchExperimentTensorMultiFixed s₀ starkModel sys T (hf ▸ hcapP) P.bounds.toBounds
+        (S.adversary verifyM (keyedAdversary k₀ sys T adv) attempt) attempt := rfl
+  rw [hexp] at hmain
+  refine (prob_mono_of_outcome fun out l hout hE => (hred out l hout hE).2).trans
+    (hmain.trans ?_)
+  refine (add_le_add ((prob_mono (fun out l hE => ?_) _ _).trans (hideal'.trans ?_))
+    le_rfl).trans (le_of_eq (add_assoc _ _ _).symm)
+  · obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
+    exact ⟨f, hfl, hacc, hcov, hbad⟩
+  · refine add_le_add ?_ le_rfl
+    have hx : (0 : ℝ) ≤ ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) := Nat.cast_nonneg _
+    rw [mul_div_assoc', div_le_div_iff_of_pos_right (by positivity)]
+    linarith
+
 /-- **One-shard byte-level soundness of the variable-arity verifier for generated keys, from the
 ideal-model bound**, for any statement `Good` of the preamble: the bound of the event that
 `verifyBytesOf` accepts the generated key with the adversary's output while the decoded preamble
@@ -242,74 +389,8 @@ theorem verifyBytesUnpinnedMulti_keyed_good_of_ideal {P : Profile} {k₀ : Key}
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  intro N NT SQ c
-  have hNp := (Admissible.numericOk_sound hnum).2.2.2.2.2
-  have : NeZero (max 32 (fslotsBound sys 3)) := ⟨by omega⟩
-  obtain ⟨verifyM, Accepts, z₀, hv, hfaith, S, hsq⟩ :=
-    fixedBatchTranscriptSimulationSqM (fslots := max 32 (fslotsBound sys 3))
-      (slots := sys.fri.numQueries + 1) P k₀ sys T hma hNp (le_max_left _ _) le_rfl s₀
-  have hdec := decodeKey_keyWith hw hck
-  have hsys := keyWith_toSystem hks
-  refine ⟨verifyM, hv, fun A adv Q hadv output => ?_⟩
-  have hadvK := queryBound_keyedAdversary k₀ sys T hadv
-  let attempt : Digest × A → Digest × Batch := fun p => (p.1, batchOf (output p.2).2.2)
-  let E : Digest × Batch → Prop := fun a => ¬ Good a.2.preamble
-  have hred : ∀ out l, Outcome (byteExperiment verifyM (keyedAdversary k₀ sys T adv) attempt)
-      [] out l →
-      ((∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
-        P.verifyBytesOf G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
-          (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
-        ¬ Good (batchOf (output out.1.2).2.2).preamble) →
-      sys.fri = P.fri ∧ out.2 = true ∧ E (attempt out.1) := by
-    intro out l hout ⟨⟨G, hG, hacc⟩, hbad⟩
-    have hroot := root_of_keyedExperiment k₀ sys T hout G hG
-    obtain ⟨hchk, hf, -⟩ :=
-      fixedBatchCheckOf_of_verifyBytesOf P k₀ sys T hdec hsys hroot hacc
-    refine ⟨hf, ?_, hbad⟩
-    rw [byteExperiment_accepts hv _ _ hout G hG]
-    exact hchk
-  by_cases hf : sys.fri = P.fri
-  swap
-  · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l hout hE =>
-      hf (hred out l hout hE).1).trans ?_
-    rw [prob_false]
-    rw [add_assoc]
-    exact add_nonneg (add_nonneg (by positivity) (by positivity))
-      (hybridLoss_nonneg c (NT + N) (NT + Q))
-  let cont : Digest × A → OracleComp (IdealAns (max 32 (fslotsBound sys 3))
-      (sys.fri.numQueries + 1) 64) ((Digest × A) × Bool) := fun a =>
-    batchExperimentTensorMultiFixed s₀ starkModel sys T (hf ▸ hcapP) P.bounds.toBounds (.pure a)
-      attempt
-  have hcont : ∀ a l out l'', Outcome (cont a) l out l'' → out.1 = a := by
-    intro a l out l'' h
-    obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
-    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
-    obtain ⟨_, l₂, -, h₃⟩ := outcome_bind.mp h₂
-    exact outcome_bind_pure_fst h₃
-  have hmain := prob_byteExperiment_le_hybridLoss S hv hfaith (keyedAdversary k₀ sys T adv)
-    hadvK attempt E (fun a => BatchCoveredPruned P.bounds.toBounds a.2 ∧ E a)
-    (fun G a h hE => by
-      simp only [fixedBatchCheckOf, Bool.and_eq_true] at h
-      exact ⟨Profile.batchCovered_of_batchCheckOf h.2, hE⟩) cont hcont
-  have hideal' := hideal hf (S.queryBound_adversary hv.queryBound hadvK attempt)
-    (S.queryBoundOn_adversary hsq hv.queryBound hadvK attempt) attempt
-  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
-    show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hideal'
-  have hexp : (S.adversary verifyM (keyedAdversary k₀ sys T adv) attempt).bind cont =
-      batchExperimentTensorMultiFixed s₀ starkModel sys T (hf ▸ hcapP) P.bounds.toBounds
-        (S.adversary verifyM (keyedAdversary k₀ sys T adv) attempt) attempt := rfl
-  rw [hexp] at hmain
-  refine (prob_mono_of_outcome fun out l hout hE => (hred out l hout hE).2).trans
-    (hmain.trans ?_)
-  refine (add_le_add ((prob_mono (fun out l hE => ?_) _ _).trans (hideal'.trans ?_))
-    le_rfl).trans (le_of_eq (add_assoc _ _ _).symm)
-  · obtain ⟨⟨f, hfl, hacc⟩, hcov, hbad⟩ := hE
-    exact ⟨f, hfl, hacc, hcov, hbad⟩
-  · refine add_le_add ?_ le_rfl
-    have hx : (0 : ℝ) ≤ ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) := Nat.cast_nonneg _
-    rw [mul_div_assoc', div_le_div_iff_of_pos_right (by positivity)]
-    linarith
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytesUnpinnedMulti_keyed_good_of_idealWith (qlog := Stark.quotientLog) (Good := Good) (hw := hw) (hck := hck) (hks := hks) (hma := hma) (hcapP := hcapP) (hnum := hnum) (s₀ := s₀) (hideal := hideal)
 
 /-- **One-shard byte-level soundness of the variable-arity verifier for a key without fixed
 traces, with base-field tuples, from the ideal-model bound** for the fixed system: the
@@ -374,6 +455,48 @@ theorem verifyBytesUnpinnedMulti_noFixed_fieldBase_of_ideal {P : Profile} {k : K
 
 /-! ## `FriParams.compact400KBBalanced` -/
 
+/-- `verifyBytes_oneShard_soundness_ep1Balanced_keyed_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBBalanced)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
+    (s₀ : Digest) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldBase starkModel sys T P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  (verifyBytesUnpinnedMulti_keyed_good_of_idealWith (qlog := qlog))
+    (fun pre => OneShardStatementHoldsFieldBase starkModel sys T P.bounds pre)
+    (Key.wireOk_spec hw) hck hks (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide)
+    hnum s₀
+    fun hf _ _ _ _ hadv hadvS attempt =>
+      (soundness_tensorFixedMultiFieldBase_compact400KBBalanced_checked_sqWith (qlog := qlog)) s₀ sys T P.bounds
+        (hf.trans hfri)
+        hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
+
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with lookup balance in the field and base-field tuples, at `FriParams.compact400KBBalanced`**
 (`logBlowup 4, 58 queries, query proof of work 28`). The hypotheses and the bound of
@@ -415,16 +538,49 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_field_base {P : Profile
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
-  verifyBytesUnpinnedMulti_keyed_good_of_ideal
-    (fun pre => OneShardStatementHoldsFieldBase starkModel sys T P.bounds pre)
-    (Key.wireOk_spec hw) hck hks (multiArity_of_compact400KBBalanced hfri) (by rw [hfri]; decide)
-    hnum s₀
-    fun hf _ _ _ _ hadv hadvS attempt =>
-      soundness_tensorFixedMultiFieldBase_compact400KBBalanced_checked_sq s₀ sys T P.bounds
-        (hf.trans hfri)
-        hadm hnum hT hshards1
-        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
-        le_rfl (by norm_num) hadv hadvS attempt
+  verifyBytes_oneShard_soundness_ep1Balanced_keyed_field_baseWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (s₀ := s₀)
+
+/-- `verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBBalanced)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  obtain ⟨verifyM, hcomp, hbound⟩ :=
+    (verifyBytes_oneShard_soundness_ep1Balanced_keyed_field_baseWith (qlog := qlog)) hw hck
+    hks hT hshards1 hfri hadm hnum s₀
+  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
+  have hsys := keyWith_toSystem hks
+  exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
+    (prob_mono (fun _ _ hE => ⟨hE.1, fun hS => hE.2 (hE.1.elim fun _ hG =>
+      (oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfMWith (qlog := qlog)) hshards1
+        (multiArity_of_compact400KBBalanced hfri) hdec hsys hT hplainC hG.2 hS)⟩)
+      _ _).trans (hbound A adv Q hadv output)⟩
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row of base-field tables and lookup balance in
@@ -463,17 +619,8 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field_base {P : P
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ :=
-    verifyBytes_oneShard_soundness_ep1Balanced_keyed_field_base hw hck
-    hks hT hshards1 hfri hadm hnum s₀
-  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
-  have hsys := keyWith_toSystem hks
-  exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
-    (prob_mono (fun _ _ hE => ⟨hE.1, fun hS => hE.2 (hE.1.elim fun _ hG =>
-      oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfM hshards1
-        (multiArity_of_compact400KBBalanced hfri) hdec hsys hT hplainC hG.2 hS)⟩)
-      _ _).trans (hbound A adv Q hadv output)⟩
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytes_oneShard_soundness_ep1Balanced_keyed_plain_field_baseWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row of base-field tables and integer lookup
@@ -731,6 +878,48 @@ theorem verifyBytes_oneShard_soundness_ep1Balanced_imported_plain_base {P : Prof
 
 /-! ## `FriParams.ultraCompact400KBZk` -/
 
+/-- `verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.ultraCompact400KBZk)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
+    (s₀ : Digest) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldBase starkModel sys T P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  (verifyBytesUnpinnedMulti_keyed_good_of_idealWith (qlog := qlog))
+    (fun pre => OneShardStatementHoldsFieldBase starkModel sys T P.bounds pre)
+    (Key.wireOk_spec hw) hck hks (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide)
+    hnum s₀
+    fun hf _ _ _ _ hadv hadvS attempt =>
+      (soundness_tensorFixedMultiFieldBase_ultraCompact400KBZk_checked_sqWith (qlog := qlog)) s₀ sys T P.bounds
+        (hf.trans hfri)
+        hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
+
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with lookup balance in the field and base-field tuples, at `FriParams.ultraCompact400KBZk`**
 (`logBlowup 4, 55 queries, query proof of work 30, non-hiding`). The hypotheses and the bound of
@@ -772,16 +961,49 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field_base {P : Profile}
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
-  verifyBytesUnpinnedMulti_keyed_good_of_ideal
-    (fun pre => OneShardStatementHoldsFieldBase starkModel sys T P.bounds pre)
-    (Key.wireOk_spec hw) hck hks (multiArity_of_ultraCompact400KBZk hfri) (by rw [hfri]; decide)
-    hnum s₀
-    fun hf _ _ _ _ hadv hadvS attempt =>
-      soundness_tensorFixedMultiFieldBase_ultraCompact400KBZk_checked_sq s₀ sys T P.bounds
-        (hf.trans hfri)
-        hadm hnum hT hshards1
-        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
-        le_rfl (by norm_num) hadv hadvS attempt
+  verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field_baseWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (s₀ := s₀)
+
+/-- `verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.ultraCompact400KBZk)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 10 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  obtain ⟨verifyM, hcomp, hbound⟩ :=
+    (verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field_baseWith (qlog := qlog)) hw hck
+    hks hT hshards1 hfri hadm hnum s₀
+  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
+  have hsys := keyWith_toSystem hks
+  exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
+    (prob_mono (fun _ _ hE => ⟨hE.1, fun hS => hE.2 (hE.1.elim fun _ hG =>
+      (oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfMWith (qlog := qlog)) hshards1
+        (multiArity_of_ultraCompact400KBZk hfri) hdec hsys hT hplainC hG.2 hS)⟩)
+      _ _).trans (hbound A adv Q hadv output)⟩
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row of base-field tables and lookup balance in
@@ -820,17 +1042,8 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field_base {P : Pr
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ :=
-    verifyBytes_oneShard_soundness_ep1UltraZk_keyed_field_base hw hck
-    hks hT hshards1 hfri hadm hnum s₀
-  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
-  have hsys := keyWith_toSystem hks
-  exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
-    (prob_mono (fun _ _ hE => ⟨hE.1, fun hS => hE.2 (hE.1.elim fun _ hG =>
-      oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfM hshards1
-        (multiArity_of_ultraCompact400KBZk hfri) hdec hsys hT hplainC hG.2 hS)⟩)
-      _ _).trans (hbound A adv Q hadv output)⟩
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytes_oneShard_soundness_ep1UltraZk_keyed_plain_field_baseWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row of base-field tables and integer lookup
@@ -1088,6 +1301,48 @@ theorem verifyBytes_oneShard_soundness_ep1UltraZk_imported_plain_base {P : Profi
 
 /-! ## `FriParams.compact400KBFast` -/
 
+/-- `verifyBytes_oneShard_soundness_ep1Fast_keyed_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBFast)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
+    (s₀ : Digest) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldBase starkModel sys T P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  (verifyBytesUnpinnedMulti_keyed_good_of_idealWith (qlog := qlog))
+    (fun pre => OneShardStatementHoldsFieldBase starkModel sys T P.bounds pre)
+    (Key.wireOk_spec hw) hck hks (multiArity_of_compact400KBFast hfri) (by rw [hfri]; decide)
+    hnum s₀
+    fun hf _ _ _ _ hadv hadvS attempt =>
+      (soundness_tensorFixedMultiFieldBase_compact400KBFast_checked_sqWith (qlog := qlog)) s₀ sys T P.bounds
+        (hf.trans hfri)
+        hadm hnum hT hshards1
+        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
+        le_rfl (by norm_num) hadv hadvS attempt
+
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with lookup balance in the field and base-field tuples, at `FriParams.compact400KBFast`**
 (`logBlowup 4, 62 queries, query proof of work 24`). The hypotheses and the bound of
@@ -1129,16 +1384,49 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_field_base {P : Profile} {k
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
                   (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
-  verifyBytesUnpinnedMulti_keyed_good_of_ideal
-    (fun pre => OneShardStatementHoldsFieldBase starkModel sys T P.bounds pre)
-    (Key.wireOk_spec hw) hck hks (multiArity_of_compact400KBFast hfri) (by rw [hfri]; decide)
-    hnum s₀
-    fun hf _ _ _ _ hadv hadvS attempt =>
-      soundness_tensorFixedMultiFieldBase_compact400KBFast_checked_sq s₀ sys T P.bounds
-        (hf.trans hfri)
-        hadm hnum hT hshards1
-        (by rw [Key.toSystem_maxLogDegree hks, hf.trans hfri]; decide) (le_max_right _ _)
-        le_rfl (by norm_num) hadv hadvS attempt
+  verifyBytes_oneShard_soundness_ep1Fast_keyed_field_baseWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (s₀ := s₀)
+
+/-- `verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field_base`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field_baseWith {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {k₀ : Key}
+    {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hshards1 : P.bounds.shards = 1) (hfri : P.fri = FriParams.compact400KBFast)
+    (hadm : sys.admissible = true)
+    (hnum : Admissible.numericOk Goldilocks.order 3 8 P.bounds sys = true)
+    (hplainC : Admissible.constraintsPlainOk sys = true) (s₀ : Digest) :
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPrunedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        ∀ output : A → ByteArray × ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyBytesOfWith (qlog := qlog) G (encodeKey (keyWith k₀ out.1.1)) (output out.1.2).1
+                  (output out.1.2).2.1 (output out.1.2).2.2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (batchOf (output out.1.2).2.2).preamble)
+            (byteExperiment verifyM (keyedAdversary k₀ sys T adv)
+              fun p => (p.1, batchOf (output p.2).2.2)) [] ≤
+            ((5 * ((NT + Q) + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+              3 * ((c * ((NT + Q) + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+              ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
+                  ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
+                1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  obtain ⟨verifyM, hcomp, hbound⟩ :=
+    (verifyBytes_oneShard_soundness_ep1Fast_keyed_field_baseWith (qlog := qlog)) hw hck
+    hks hT hshards1 hfri hadm hnum s₀
+  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
+  have hsys := keyWith_toSystem hks
+  exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
+    (prob_mono (fun _ _ hE => ⟨hE.1, fun hS => hE.2 (hE.1.elim fun _ hG =>
+      (oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfMWith (qlog := qlog)) hshards1
+        (multiArity_of_compact400KBFast hfri) hdec hsys hT hplainC hG.2 hS)⟩)
+      _ _).trans (hbound A adv Q hadv output)⟩
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row of base-field tables and lookup balance in
@@ -1177,17 +1465,8 @@ theorem verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field_base {P : Profi
               ((((NT + Q) + (NT + N) : ℕ) : ℝ) * (((NT + Q) + (NT + N) : ℕ) - 1) +
                   ((NT + Q) + (NT + N) : ℕ)) / 2 ^ 256 +
                 1 / 2 ^ 256 * ((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) *
-                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  obtain ⟨verifyM, hcomp, hbound⟩ :=
-    verifyBytes_oneShard_soundness_ep1Fast_keyed_field_base hw hck
-    hks hT hshards1 hfri hadm hnum s₀
-  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
-  have hsys := keyWith_toSystem hks
-  exact ⟨verifyM, hcomp, fun A adv Q hadv output =>
-    (prob_mono (fun _ _ hE => ⟨hE.1, fun hS => hE.2 (hE.1.elim fun _ hG =>
-      oneShardStatementHoldsFieldPlainBase_of_verifyBytesOfM hshards1
-        (multiArity_of_compact400KBFast hfri) hdec hsys hT hplainC hG.2 hS)⟩)
-      _ _).trans (hbound A adv Q hadv output)⟩
+                  (((c * ((NT + Q) + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field_baseWith (qlog := Stark.quotientLog) (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hshards1 := hshards1) (hfri := hfri) (hadm := hadm) (hnum := hnum) (hplainC := hplainC) (s₀ := s₀)
 
 /-- **Random-oracle soundness of `Profile.verifyBytes` for one shard and keys generated from fixed
 traces, with every constraint enforced on every row of base-field tables and integer lookup

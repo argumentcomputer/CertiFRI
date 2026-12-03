@@ -10,8 +10,10 @@ import CertiFriP3.BabyBear
 import CertiFriP3.Bn254
 import CertiFriP3.VerifyBytes
 import CertiFriP3.VerifyBytesPinnedWeak
+import CertiFriP3.VerifyBytesWeak
 import CertiFriP3.Wire
 import CertiFriP3.Compact
+import CertiFriP3.CompactWeak
 import CertiFriP3.CompactZk
 import CertiFriP3.WireZk
 import CertiFriP3.WireBatch

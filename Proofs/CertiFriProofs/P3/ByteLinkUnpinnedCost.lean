@@ -184,6 +184,30 @@ open Encoding ByteOracle ByteLink ByteLinkHybrid ByteLinkSoundness IdealCoords T
 variable (P : Profile) (k₀ : Key) (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks)
   {fslots slots : ℕ} [NeZero fslots] [NeZero slots]
 
+/-- `fixedBatchTranscriptSimulationCost`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedBatchTranscriptSimulationCostWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.multiArity = false)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : Digest × Batch → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → Digest × Batch → Prop) (z₀ : Digest),
+      ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => tensorFixedAcceptsWith (qlog := qlog) s₀ starkModel sys T f a) Accepts
+        (P.bounds.shards + 11),
+        (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
+        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Batch (P.bounds.shards + 1) x + 9) := by
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_fixedFaithfulBatchWith (qlog := qlog)) P k₀ sys T
+  exact ⟨verifyM, FixedAcceptsBatchWith (qlog := qlog) P k₀ sys T,
+    prefixDigest (unpinnedGrammarFam binaryTail P k₀ sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Batch (unpinnedGrammarFam binaryTail P k₀ sys) s₀ _ _ _
+      ((fixedBatchSoundWith (qlog := qlog)) P k₀ sys T hma hNp hfslots hslots s₀),
+    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x,
+    fun s _ x => queryBound_simStep_load DigestWords.digestWords .v6Batch _
+      (unpinnedGrammarFam_parsesBytes binaryTail P k₀ sys) s₀ s x⟩
+
 /-- **The transcript simulator of the byte-level check of a generated key, with a weighted
 count**: `fixedBatchTranscriptSimulationSq`, with at most `transcriptLoad .v6Batch (S + 1) x + 9`
 coordinate queries on the byte-level query `x`. -/
@@ -200,15 +224,32 @@ theorem fixedBatchTranscriptSimulationCost (hma : P.multiArity = false)
         (fun f a => tensorFixedAccepts s₀ starkModel sys T f a) Accepts
         (P.bounds.shards + 11),
         (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
+        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Batch (P.bounds.shards + 1) x + 9) :=
+  fixedBatchTranscriptSimulationCostWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (P := P) (k₀ := k₀) (sys := sys) (T := T)
+
+/-- `fixedBatchTranscriptSimulationCostM`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem fixedBatchTranscriptSimulationCostMWith {qlog : Stark.Circuit Goldilocks → ℕ} (hma : P.multiArity = true)
+    (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : Digest × Batch → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → Digest × Batch → Prop) (z₀ : Digest),
+      ComputesByteVerifier (fixedBatchCheckOfWith (qlog := qlog) P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => tensorFixedMultiAcceptsWith (qlog := qlog) s₀ starkModel sys T f a) Accepts
+        (P.bounds.shards + 11),
+        (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
         ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Batch (P.bounds.shards + 1) x + 9) := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulBatch P k₀ sys T
-  exact ⟨verifyM, FixedAcceptsBatch P k₀ sys T,
-    prefixDigest (unpinnedGrammarFam binaryTail P k₀ sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Batch (unpinnedGrammarFam binaryTail P k₀ sys) s₀ _ _ _
-      (fixedBatchSound P k₀ sys T hma hNp hfslots hslots s₀),
+  obtain ⟨verifyM, hv, hfaith⟩ := (exists_fixedFaithfulBatchWith (qlog := qlog)) P k₀ sys T
+  exact ⟨verifyM, FixedAcceptsBatchWith (qlog := qlog) P k₀ sys T,
+    prefixDigest (unpinnedGrammarFam multiTail P k₀ sys).initBytes, hv, hfaith,
+    simulator DigestWords.digestWords .v6Batch (unpinnedGrammarFam multiTail P k₀ sys) s₀ _ _ _
+      ((fixedBatchSoundMWith (qlog := qlog)) P k₀ sys T hma hNp hfslots hslots s₀),
     fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x,
     fun s _ x => queryBound_simStep_load DigestWords.digestWords .v6Batch _
-      (unpinnedGrammarFam_parsesBytes binaryTail P k₀ sys) s₀ s x⟩
+      (unpinnedGrammarFam_parsesBytes multiTail P k₀ sys) s₀ s x⟩
 
 /-- **The transcript simulator of the byte-level check of a generated key, variable arity, with a
 weighted count**: `fixedBatchTranscriptSimulationSqM`, with at most
@@ -226,14 +267,7 @@ theorem fixedBatchTranscriptSimulationCostM (hma : P.multiArity = true)
         (fun f a => tensorFixedMultiAccepts s₀ starkModel sys T f a) Accepts
         (P.bounds.shards + 11),
         (∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5) ∧
-        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Batch (P.bounds.shards + 1) x + 9) := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulBatch P k₀ sys T
-  exact ⟨verifyM, FixedAcceptsBatch P k₀ sys T,
-    prefixDigest (unpinnedGrammarFam multiTail P k₀ sys).initBytes, hv, hfaith,
-    simulator DigestWords.digestWords .v6Batch (unpinnedGrammarFam multiTail P k₀ sys) s₀ _ _ _
-      (fixedBatchSoundM P k₀ sys T hma hNp hfslots hslots s₀),
-    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x,
-    fun s _ x => queryBound_simStep_load DigestWords.digestWords .v6Batch _
-      (unpinnedGrammarFam_parsesBytes multiTail P k₀ sys) s₀ s x⟩
+        ∀ s l x, (S.step s l x).QueryBound (transcriptLoad .v6Batch (P.bounds.shards + 1) x + 9) :=
+  fixedBatchTranscriptSimulationCostMWith (qlog := Stark.quotientLog) (hma := hma) (hNp := hNp) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) (P := P) (k₀ := k₀) (sys := sys) (T := T)
 
 end CertiFri.P3.ByteLinkUnpinnedFixed

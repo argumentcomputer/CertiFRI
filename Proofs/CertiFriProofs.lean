@@ -224,6 +224,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeyOriginTree
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeyOriginFresh
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenFour
 import CertiFriProofs.Exec.Zk.WholeProofZkHiddenFreeze
+import CertiFriProofs.Exec.Zk.WholeProofZkHiddenGen
 import CertiFriProofs.Exec.Zk.WholeProofZkLayoutFresh
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf

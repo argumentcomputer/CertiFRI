@@ -168,6 +168,7 @@ import CertiFriProofs.Theory.Zk.FoldLift
 import CertiFriProofs.P3.ByteZk
 import CertiFriProofs.P3.ByteZkSingle
 import CertiFriProofs.P3.DecodeZk
+import CertiFriProofs.P3.DecodeZkPer
 import CertiFriProofs.P3.ByteZkObligations
 import CertiFriProofs.P3.ByteZkBad
 import CertiFriProofs.P3.ByteZkStreamLaw
@@ -251,6 +252,14 @@ import CertiFriProofs.Exec.Zk.WholeProofZkHiddenAssemblyPer
 import CertiFriProofs.Exec.Zk.WholeProofZkFinalPer
 import CertiFriProofs.Exec.Zk.WholeProofZkFinalScaledPer
 import CertiFriProofs.Exec.Zk.WholeProofZkSubPer
+import CertiFriProofs.Exec.Zk.HidingKeyShapePer
+import CertiFriProofs.Exec.Zk.WholeProofMaskFloorPer
+import CertiFriProofs.Exec.Zk.WholeProofZkMemoGoodPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfValuesPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfNumPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfRecordPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfHonestPer
+import CertiFriProofs.Exec.Zk.HidingAlgOfReproducePer
 import CertiFriProofs.Exec.Zk.HidingAlgOfHonestLogup
 import CertiFriProofs.Exec.Zk.WholeProofFreshTranscript
 import CertiFriProofs.Exec.Zk.WholeProofFreshGuarded

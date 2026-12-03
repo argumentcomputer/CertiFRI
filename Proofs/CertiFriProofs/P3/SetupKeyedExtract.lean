@@ -202,6 +202,120 @@ theorem verifyBytesPinned_knowledge_v6_569_keyedFamily_checked {P : Profile} {k�
 
 /-! ## Balance in the field -/
 
+/-- `verifyBytesPinned_knowledgeField_v6_569_keyedFamily_checked_unique`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBytesPinned_knowledgeField_v6_569_keyedFamily_checked_uniqueWith
+  {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile}
+    {k₀ : Key} {sys : System Goldilocks Digest} {T : FixedTrace Goldilocks}
+    (hw : k₀.wireOk = true) (hck : (keyWith k₀ default).check = true)
+    (hks : (keyWith k₀ default).toPinnedSystem = some sys) (hT : fixedTraceOk sys T = true)
+    (hma : P.multiArity = false) (hbl : P.fri.logBlowup = 2) (hqn : 128 ≤ P.fri.numQueries)
+    (hqpow : P.fri.queryPowBits = 20) (hcpow : P.fri.commitPowBits ≤ 64)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (s₀ : Digest) :
+    let N := ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    let SQ := P.bounds.shards * shardQueriesPinnedSponge sys P.bounds.toBounds 32
+    let c := P.bounds.shards + 11
+    ∃ verifyM, ComputesByteVerifier (fixedCheckOfWith qlog P k₀ sys T) (NT + N) verifyM ∧
+      KeyedFamilyBound sys T verifyM
+        (fun d (st : ByteArray × ByteArray × ByteArray) => (d, pinnedBatchOf st.2.2))
+        (fun d st l =>
+          (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+            P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) st.1 st.2.1 st.2.2 = true) ∧
+          ¬ ExtractedValidBytesField k₀ sys T P.bounds (569 / 1024) l d (pinnedBatchOf st.2.2))
+        fun M =>
+          ((5 * (M + (NT + N)) + SQ : ℕ) : ℝ) / 2 ^ 128 +
+            3 * ((c * (M + (NT + N)) + SQ + NT : ℕ) : ℝ) ^ 2 / 2 ^ 257 +
+            (((M + (NT + N) : ℕ) : ℝ) * ((M + (NT + N) : ℕ) - 1) + (M + (NT + N) : ℕ)) /
+                2 ^ 256 +
+              1 / 2 ^ 256 * ((c * (M + (NT + N)) : ℕ) : ℝ) *
+                (((c * (M + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
+  intro N NT SQ c
+  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulWith (qlog := qlog) P k₀ sys T
+  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
+  have hsys := keyWith_toPinnedSystem hks
+  refine ⟨verifyM, hv, ?_⟩
+  intro K A key B M hadvK hroot output
+  beta_reduce
+  by_cases hf : sys.fri = P.fri
+  swap
+  · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l hout hE => hf ?_).trans ?_
+    · obtain ⟨⟨G, hG, hacc⟩, -⟩ := hE
+      exact (fixedCheckOf_of_verifyBytesPinnedOfWith (qlog := qlog) P k₀ sys T hdec hsys
+        (rootIs_of_byteExperiment hroot hout G hG) hacc).2.1
+    rw [prob_false]
+    rw [add_assoc]
+    exact add_nonneg (add_nonneg (by positivity) (by positivity))
+      (hybridLoss_nonneg c (NT + N) M)
+  have hbl' : sys.fri.logBlowup = 2 := hf ▸ hbl
+  have hqn' : 128 ≤ sys.fri.numQueries := hf ▸ hqn
+  have hqpow' : sys.fri.queryPowBits = 20 := hf ▸ hqpow
+  have hcpow' : sys.fri.commitPowBits ≤ 64 := hf ▸ hcpow
+  have hqn0 : 0 < sys.fri.numQueries := by omega
+  let attempt : K × A → Digest × PinnedBatch := fun p => (key p.1, pinnedBatchOf (output p.2).2.2)
+  let S := simulator (fslots := 32) (slots := sys.fri.numQueries + 1) DigestWords.digestWords
+    .v6Batch (pinnedGrammarFam P k₀ sys) s₀ (prefixDigest (pinnedGrammarFam P k₀ sys).initBytes)
+    (fun f a => pinnedFixedAcceptsWith qlog s₀ starkModel sys T P.multiArity f a)
+    (FixedAcceptsWith qlog P k₀ sys T)
+      (fixedSoundWith (qlog := qlog) P k₀ sys T hma hadm hpinOk hmainOk le_rfl le_rfl s₀)
+  let E : Log ByteAns → Digest × PinnedBatch → Prop := fun l a =>
+    ¬ ExtractedValidBytesField k₀ sys T P.bounds (569 / 1024) l a.1 a.2
+  let attemptL : (K × A) × Log ByteAns → Digest × PinnedBatch := fun p => attempt p.1
+  let cont : (K × A) × Log ByteAns →
+      OracleComp (ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64)
+        (((K × A) × Log ByteAns) × Bool) := fun a =>
+    batchExperimentPinnedFixed s₀ starkModel sys T P.bounds.toBounds false (.pure a) attemptL
+  have hcont : ∀ a l out l'', Outcome (cont a) l out l'' → out.1 = a := by
+    intro a l out l'' h
+    obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
+    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
+    obtain ⟨_, l₂, -, h₃⟩ := outcome_bind.mp h₂
+    exact outcome_bind_pure_fst h₃
+  have hmain := prob_byteExperiment_le_hybridLoss_log S hv hfaith B hadvK attempt E cont hcont
+  have hQ := S.queryBound_adversaryLog hv.queryBound hadvK attempt
+  have hQs := S.queryBoundOn_adversaryLog (P := IsSqueezeQ)
+    (fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch
+      (pinnedGrammarFam P k₀ sys) s₀ s x) hv.queryBound hadvK attempt
+  have hideal := knowledge_pinnedFixedField_v6_569_all_sqWith (qlog := qlog) s₀ sys T P.bounds hbl' hqn' hqpow' hadm
+    hpinOk hmainOk hT le_rfl le_rfl hcpow' (by rw [hqpow']; norm_num) (by norm_num) hQ hQs
+    attemptL
+  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
+    show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hideal
+  have hexp : (S.adversaryLog verifyM B attempt).bind cont =
+      batchExperimentPinnedFixed s₀ starkModel sys T P.bounds.toBounds false
+        (S.adversaryLog verifyM B attempt) attemptL :=
+    bind_batchExperimentPinnedFixed s₀ sys T _ _ attemptL
+  rw [hexp] at hmain
+  refine (prob_mono_of_outcome fun out l hout hE => ?_).trans (hmain.trans ?_)
+  · obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
+    obtain ⟨hchk, -⟩ := fixedCheckOf_of_verifyBytesPinnedOfWith (qlog := qlog) P k₀ sys T hdec hsys
+      (rootIs_of_byteExperiment hroot hout G hG) hacc
+    refine ⟨?_, hbad⟩
+    rw [byteExperiment_accepts hv _ _ hout G hG]
+    exact hchk
+  refine (add_le_add ((prob_mono (fun out L'' hE => ?_) _ _).trans (hideal.trans ?_))
+    le_rfl).trans (le_of_eq (add_assoc _ _ _).symm)
+  · obtain ⟨⟨f, hf', hfacc⟩, s, l2, L, hr, hco, hkeys, hb, hb', hpre, hAcc, hV, hnot⟩ := hE
+    have hfacc' := hfacc
+    rw [hma] at hfacc'
+    have hcov : BatchCoveredPinned (sys.withFixedCommit (attemptL out.1).1) P.bounds.toBounds
+        (attemptL out.1).2 := by
+      obtain ⟨G0, hG0⟩ := exists_agrees out.1.2
+      have h := hV G0 hG0
+      simp only [fixedCheckOfWith, Bool.and_eq_true] at h
+      exact batchCoveredPinned_of_pinnedBatchCheckOfWith (qlog := qlog) h.2
+    refine ⟨⟨f, hf', hfacc'⟩, hcov, fun hg => hnot ?_⟩
+    rw [← hma] at hg
+    exact extractedValidBytesField_of_goodValidFieldWith (qlog := qlog) hma hadm hpinOk hmainOk hqn0 s₀ hr hco hkeys
+      hb hb' hpre hAcc f hf' hfacc hg
+  · refine add_le_add ?_ le_rfl
+    have hx : (0 : ℝ) ≤ ((5 * (M + (NT + N)) + SQ : ℕ) : ℝ) := Nat.cast_nonneg _
+    rw [mul_div_assoc', div_le_div_iff_of_pos_right (by positivity)]
+    linarith
+
 /-- **Knowledge soundness with balance in the field of the binary pinned byte-level verifier for
 every adversary that determines the commitment of its key**, under the hypotheses of
 `verifyBytesPinned_knowledgeField_v6_569_keyed_checked_unique`: the probability that
@@ -234,88 +348,11 @@ theorem verifyBytesPinned_knowledgeField_v6_569_keyedFamily_checked_unique {P : 
             (((M + (NT + N) : ℕ) : ℝ) * ((M + (NT + N) : ℕ) - 1) + (M + (NT + N) : ℕ)) /
                 2 ^ 256 +
               1 / 2 ^ 256 * ((c * (M + (NT + N)) : ℕ) : ℝ) *
-                (((c * (M + (NT + N)) : ℕ) : ℝ) + 1) / 2 := by
-  intro N NT SQ c
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithful P k₀ sys T
-  have hdec := decodeKey_keyWith (Key.wireOk_spec hw) hck
-  have hsys := keyWith_toPinnedSystem hks
-  refine ⟨verifyM, hv, ?_⟩
-  intro K A key B M hadvK hroot output
-  beta_reduce
-  by_cases hf : sys.fri = P.fri
-  swap
-  · refine (prob_mono_of_outcome (E' := fun _ _ => False) fun out l hout hE => hf ?_).trans ?_
-    · obtain ⟨⟨G, hG, hacc⟩, -⟩ := hE
-      exact (fixedCheckOf_of_verifyBytesPinnedOf P k₀ sys T hdec hsys
-        (rootIs_of_byteExperiment hroot hout G hG) hacc).2.1
-    rw [prob_false]
-    rw [add_assoc]
-    exact add_nonneg (add_nonneg (by positivity) (by positivity))
-      (hybridLoss_nonneg c (NT + N) M)
-  have hbl' : sys.fri.logBlowup = 2 := hf ▸ hbl
-  have hqn' : 128 ≤ sys.fri.numQueries := hf ▸ hqn
-  have hqpow' : sys.fri.queryPowBits = 20 := hf ▸ hqpow
-  have hcpow' : sys.fri.commitPowBits ≤ 64 := hf ▸ hcpow
-  have hqn0 : 0 < sys.fri.numQueries := by omega
-  let attempt : K × A → Digest × PinnedBatch := fun p => (key p.1, pinnedBatchOf (output p.2).2.2)
-  let S := simulator (fslots := 32) (slots := sys.fri.numQueries + 1) DigestWords.digestWords
-    .v6Batch (pinnedGrammarFam P k₀ sys) s₀ (prefixDigest (pinnedGrammarFam P k₀ sys).initBytes)
-    (fun f a => pinnedFixedAccepts s₀ starkModel sys T P.multiArity f a)
-    (FixedAccepts P k₀ sys T) (fixedSound P k₀ sys T hma hadm hpinOk hmainOk le_rfl le_rfl s₀)
-  let E : Log ByteAns → Digest × PinnedBatch → Prop := fun l a =>
-    ¬ ExtractedValidBytesField k₀ sys T P.bounds (569 / 1024) l a.1 a.2
-  let attemptL : (K × A) × Log ByteAns → Digest × PinnedBatch := fun p => attempt p.1
-  let cont : (K × A) × Log ByteAns →
-      OracleComp (ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64)
-        (((K × A) × Log ByteAns) × Bool) := fun a =>
-    batchExperimentPinnedFixed s₀ starkModel sys T P.bounds.toBounds false (.pure a) attemptL
-  have hcont : ∀ a l out l'', Outcome (cont a) l out l'' → out.1 = a := by
-    intro a l out l'' h
-    obtain ⟨a', l₁, h₁, h₂⟩ := outcome_bind.mp h
-    obtain ⟨rfl, rfl⟩ := outcome_pure.mp h₁
-    obtain ⟨_, l₂, -, h₃⟩ := outcome_bind.mp h₂
-    exact outcome_bind_pure_fst h₃
-  have hmain := prob_byteExperiment_le_hybridLoss_log S hv hfaith B hadvK attempt E cont hcont
-  have hQ := S.queryBound_adversaryLog hv.queryBound hadvK attempt
-  have hQs := S.queryBoundOn_adversaryLog (P := IsSqueezeQ)
-    (fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch
-      (pinnedGrammarFam P k₀ sys) s₀ s x) hv.queryBound hadvK attempt
-  have hideal := knowledge_pinnedFixedField_v6_569_all_sq s₀ sys T P.bounds hbl' hqn' hqpow' hadm
-    hpinOk hmainOk hT le_rfl le_rfl hcpow' (by rw [hqpow']; norm_num) (by norm_num) hQ hQs
-    attemptL
-  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat,
-    show (2 : ℝ) * 2 ^ 256 = 2 ^ 257 from (mul_comm _ _).trans (pow_succ 2 256).symm] at hideal
-  have hexp : (S.adversaryLog verifyM B attempt).bind cont =
-      batchExperimentPinnedFixed s₀ starkModel sys T P.bounds.toBounds false
-        (S.adversaryLog verifyM B attempt) attemptL :=
-    bind_batchExperimentPinnedFixed s₀ sys T _ _ attemptL
-  rw [hexp] at hmain
-  refine (prob_mono_of_outcome fun out l hout hE => ?_).trans (hmain.trans ?_)
-  · obtain ⟨⟨G, hG, hacc⟩, hbad⟩ := hE
-    obtain ⟨hchk, -⟩ := fixedCheckOf_of_verifyBytesPinnedOf P k₀ sys T hdec hsys
-      (rootIs_of_byteExperiment hroot hout G hG) hacc
-    refine ⟨?_, hbad⟩
-    rw [byteExperiment_accepts hv _ _ hout G hG]
-    exact hchk
-  refine (add_le_add ((prob_mono (fun out L'' hE => ?_) _ _).trans (hideal.trans ?_))
-    le_rfl).trans (le_of_eq (add_assoc _ _ _).symm)
-  · obtain ⟨⟨f, hf', hfacc⟩, s, l2, L, hr, hco, hkeys, hb, hb', hpre, hAcc, hV, hnot⟩ := hE
-    have hfacc' := hfacc
-    rw [hma] at hfacc'
-    have hcov : BatchCoveredPinned (sys.withFixedCommit (attemptL out.1).1) P.bounds.toBounds
-        (attemptL out.1).2 := by
-      obtain ⟨G0, hG0⟩ := exists_agrees out.1.2
-      have h := hV G0 hG0
-      simp only [fixedCheckOf, Bool.and_eq_true] at h
-      exact batchCoveredPinned_of_pinnedBatchCheckOf h.2
-    refine ⟨⟨f, hf', hfacc'⟩, hcov, fun hg => hnot ?_⟩
-    rw [← hma] at hg
-    exact extractedValidBytesField_of_goodValidField hma hadm hpinOk hmainOk hqn0 s₀ hr hco hkeys
-      hb hb' hpre hAcc f hf' hfacc hg
-  · refine add_le_add ?_ le_rfl
-    have hx : (0 : ℝ) ≤ ((5 * (M + (NT + N)) + SQ : ℕ) : ℝ) := Nat.cast_nonneg _
-    rw [mul_div_assoc', div_le_div_iff_of_pos_right (by positivity)]
-    linarith
+                (((c * (M + (NT + N)) : ℕ) : ℝ) + 1) / 2 :=
+  verifyBytesPinned_knowledgeField_v6_569_keyedFamily_checked_uniqueWith (qlog := Stark.quotientLog)
+    (hw := hw) (hck := hck) (hks := hks) (hT := hT) (hma := hma) (hbl := hbl) (hqn := hqn)
+    (hqpow := hqpow) (hcpow := hcpow) (hadm := hadm) (hpinOk := hpinOk) (hmainOk := hmainOk)
+    (s₀ := s₀) ..
 
 /-- **Knowledge soundness with balance in the field of the binary pinned byte-level verifier for
 every adversary that determines the commitment of its key**, with the witness predicate

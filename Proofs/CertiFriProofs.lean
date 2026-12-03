@@ -222,6 +222,7 @@ import CertiFriProofs.Exec.Zk.WholeProofZkMemoSaltFree
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeyOrigin
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeyOriginTree
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoKeyOriginFresh
+import CertiFriProofs.Exec.Zk.WholeProofZkHiddenFour
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHidden
 import CertiFriProofs.Exec.Zk.WholeProofZkMemoHiddenLeaf
 import CertiFriProofs.Exec.Zk.WholeProofZk

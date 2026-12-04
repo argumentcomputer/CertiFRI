@@ -840,3 +840,12 @@ import CertiFriProofs.Audit128.PinnedWeak
 import CertiFriProofs.Audit128.UnpinnedWeak
 import CertiFriProofs.P3.VerifyBytesWeak
 import CertiFriProofs.P3.CompactWeak
+import CertiFriProofs.P3.BitsDischarge
+import CertiFriProofs.P3.VerifyBytesPinnedBits
+import CertiFriProofs.P3.VerifyBytesOneShardCompactBits
+import CertiFriProofs.P3.VerifyCompactBytesExtract
+import CertiFriProofs.Exec.Stark.ExtractOneShardWeakSingle
+import CertiFriProofs.P3.VerifyBytesWeakExtract
+import CertiFriProofs.P3.VerifyBytesCompactSingleExtract
+import CertiFriProofs.Audit128.BitsCorollaries
+import CertiFriProofs.Audit128.CompactWeakExtract

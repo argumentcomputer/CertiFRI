@@ -264,3 +264,11 @@ import CertiFriProofs.P3.PinnedWalkChals
 import CertiFriProofs.P3.CommitOutputs
 import CertiFriProofs.P3.ExtractWords
 import CertiFriProofs.P3.VerifyBytesPinnedExtractKeyed
+import CertiFriProofs.Qrom.BcsLiftInterface
+import CertiFriProofs.Qrom.CompressedOracle
+import CertiFriProofs.Qrom.StdEquiv
+import CertiFriProofs.Qrom.StarkPinnedQrom
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned133
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti133
+import CertiFriProofs.P3.GoldilocksExt3Qrom64
+import CertiFriProofs.Audit05Qrom64

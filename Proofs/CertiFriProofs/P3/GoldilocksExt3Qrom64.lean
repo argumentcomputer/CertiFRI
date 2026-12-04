@@ -1,5 +1,7 @@
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned133
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti133
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiFast133
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiCompact133
 import CertiFriProofs.Qrom.StarkPinnedQrom
 import CertiFriProofs.Qrom.StdEquiv
 
@@ -525,5 +527,1991 @@ theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1
       (mkCOAlg hV (isUnitary_combinedSteps Q hAdvU hVerU) hψ0) (fun _ => rfl) hQ attempt)
 
 end Ep1MultiQrom64
+
+/-! ## 3. Decoded Production Keys (`sys.maxLogDegree` Arbitrary) & Unconditional Standard-QRO
+(Zero Assumed `hAcc`) for All Four Shipped Release `0.5` Profiles
+
+Closes both remaining Release `0.5` QROM soundness gaps across all four shipped transparent
+Protocol `v6` profiles:
+
+1. **Zero assumed `hAcc` (`stdQro64_*_uncond`):** eliminates the open `Accept s.1 → ForgePinned s`
+   hypothesis completely via Zhandry's recording lemma (`stdQro_classicalVerifier_recording_bound`,
+   sharp error `2 * Nv / |Y|` absorbed cleanly into `((Q + Nv) / 2 ^ 64) ^ 2` and `< 1` at
+   `Q + Nv ≤ 2 ^ 64`), query-completeness congruence (`batchPinnedPrunedSpongeAccepts_congr_of_outcome`),
+   and the purely classical, oracle-independent false-statement event
+   `¬ BatchHasWitness starkModel sys (attempt a)`.
+2. **Real decoded production keys (`sys.maxLogDegree` arbitrary):** eliminates the static
+   `sys.maxLogDegree ≤ 23` exclusion of decoded keys (`Key.toPinnedSystem` sets `maxLogDegree = 30`
+   for inner `v6` and `28` for EP1), using `maxLogDegVariant` + `pinPcsBinH` / `pinPcsMultiH`
+   guarded on per-shard active trace log-degrees (`BatchLogDegLE 23` / `BatchLogDegLE 21`) and
+   preprocessed fixed-trace height (`hpreH`), across all four profiles:
+   * **3A. Inner `v6` binary-arity** (`logBlowup = 2`, `numQueries ≥ 128`, `queryPowBits = 20`,
+     `θ = 553 / 1024`, `L = 7`, `Dmax = 23`, `Kmax = 26`).
+   * **3B. Endpoint 1 `compact400KBBalanced`** (`θ = 289 / 1024`, `L = 13`, `Dmax = 23`,
+     `Kmax = 32` — zero static `hk` needed).
+   * **3C. Endpoint 1 `compact400KBFast`** (`θ = 75 / 256`, `L = 9`, `Dmax = 23`,
+     `Kmax = 32` — zero static `hk` needed).
+   * **3D. Endpoint 1 `ultraCompact400KBZk`** (`θ = 139 / 512`, `L = 18`, `Dmax = 21`,
+     `Kmax = 19`). -/
+
+section DecodedProdAndUncondQrom64
+
+private theorem maxLogDegVariant_dec0_of_batchLogDeg {sys : System Goldilocks Digest}
+    {B : Bounds} {N Dmax : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (a : PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    (hdeg : BatchLogDegLE Dmax a) (hpre : PreOk sys B a.batch.preamble) :
+    (maxLogDegVariant sys B N Dmax).dec0 (batchFirstMessage sys a.batch.preamble) =
+      some a.batch.preamble := by
+  have hbv := batchVariant_dec0 (EF := GoldilocksExt3) starkModel.base hN
+    (Fp3Model.natCast_inj_le hNp) hpre
+  unfold maxLogDegVariant
+  simp only [hbv]
+  exact ite_eq_left hdeg
+
+private theorem maxLogDegVariant_shard_of_bounds {sys : System Goldilocks Digest}
+    {B : Bounds} {N Dmax : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (γ : GoldilocksExt3) (i : ℕ)
+    (proof : Proof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest) (PrunedPaths Digest))
+    (hi : i < B.shards) :
+    (maxLogDegVariant sys B N Dmax).shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i :=
+  batchVariant_shard starkModel.base sys B (Fp3Model.natCast_inj_le hNp) γ
+    (hi.le.trans hN.shards) (secondMessage proof)
+
+/-! ### 3A. Inner `v6` Binary-Arity — Decoded Production Keys (`maxLogDegree` Arbitrary) &
+Unconditional Standard-QRO (`θ = 553 / 1024`, `L = 7`, `Dmax = 23`, `Kmax = 26`) -/
+
+section V6BinaryProdUncond64
+
+variable {fslots slots width : ℕ}
+  {W W_aux X Y : Type} [Fintype W] [Fintype W_aux] [Fintype X] [DecidableEq X]
+  [Fintype Y] [Nonempty Y]
+
+/-- **Decoded-key 64-bit QROM soundness for inner `v6` binary-arity `verifyBatchTensorPinned`**
+for ANY `sys.maxLogDegree` (including real decoded production keys with `sys.maxLogDegree = 30`):
+`measProb (ForgePinnedWith ... (BatchLogDegLE 23) ...) (runAlg alg (Q + Nv)) ≤ ((Q + Nv) / 2 ^ 64) ^ 2`. -/
+theorem qrom64_verifyBatchTensorPinned_v6_prod
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B false
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B false
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 :=
+  qrom64_verifyBatchPinned_digest32_of_pinPcsStep bridge hObs hExtract s₀ starkModel sys
+    (553 / 1024) B false (fun h => absurd h Bool.false_ne_true)
+    (maxLogDegVariant sys B N 23) (pinPcsBinH sys 25 26 (553 / 1024))
+    (sdoomedPinnedL_pinPcsBin_of_pinPcsBinH sys B N (553 / 1024) hbl hpreH hk)
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hbl]; norm_num) (L := 7) (by rw [hbl]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_binH_v6_553_133 sys hbl hqn hqpow hfslots hslots hwidth hcommit hquery)
+    (roundErrP_le_133 sys B 7 hC hZ hβ hγ (by rw [show Nat.choose 7 2 = 21 by decide]; exact hpin))
+    (by positivity) le_rfl hV alg hO hQ attempt
+
+/-- Strict sub-unit (`< 1`) decoded-key 64-bit QROM corollary for inner `v6`. -/
+theorem qrom64_verifyBatchTensorPinned_v6_prod_sub_one
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B false
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B false
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) < 1 :=
+  qrom64_verifyBatchPinned_digest32_of_pinPcsStep_sub_one bridge hObs hExtract s₀ starkModel sys
+    (553 / 1024) B false (fun h => absurd h Bool.false_ne_true)
+    (maxLogDegVariant sys B N 23) (pinPcsBinH sys 25 26 (553 / 1024))
+    (sdoomedPinnedL_pinPcsBin_of_pinPcsBinH sys B N (553 / 1024) hbl hpreH hk)
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hbl]; norm_num) (L := 7) (by rw [hbl]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_binH_v6_553_133 sys hbl hqn hqpow hfslots hslots hwidth hcommit hquery)
+    (roundErrP_le_133 sys B 7 hC hZ hβ hγ (by rw [show Nat.choose 7 2 = 21 by decide]; exact hpin))
+    (by positivity) le_rfl hV alg hO hQ attempt
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) decoded-key 64-bit QROM corollary for inner `v6`. -/
+theorem qrom64_verifyBatchTensorPinned_v6_prod_decay
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B false
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B false
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      1 / (2 : ℝ) ^ (2 * s) :=
+  qrom64_verifyBatchPinned_digest32_of_pinPcsStep_decay bridge hObs hExtract s₀ starkModel sys
+    (553 / 1024) B false (fun h => absurd h Bool.false_ne_true)
+    (maxLogDegVariant sys B N 23) (pinPcsBinH sys 25 26 (553 / 1024))
+    (sdoomedPinnedL_pinPcsBin_of_pinPcsBinH sys B N (553 / 1024) hbl hpreH hk)
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hbl]; norm_num) (L := 7) (by rw [hbl]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_binH_v6_553_133 sys hbl hqn hqpow hfslots hslots hwidth hcommit hquery)
+    (roundErrP_le_133 sys B 7 hC hZ hβ hγ (by rw [show Nat.choose 7 2 = 21 by decide]; exact hpin))
+    (by positivity) le_rfl hV alg hO hs hQ attempt
+
+/-- Checked decoded-key 64-bit QROM soundness for inner `v6` (discharges `hplain`, `hfixed`,
+`hheightOk`, `hmainW`, `BoundsLE` directly from executable checks; arbitrary `sys.maxLogDegree`). -/
+theorem qrom64_verifyBatchTensorPinned_v6_prod_checked
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B.toBounds false
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (553 / 1024) B.toBounds false
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact qrom64_verifyBatchTensorPinned_v6_prod bridge hObs hExtract s₀ sys B.toBounds hbl hqn hqpow
+    hpreH hk hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin hfslots hslots hcommit hquery
+    hwidth hV alg hO hQ attempt
+
+/-- **Unconditional 64-Bit Standard-QRO Soundness for Inner `v6` Binary-Arity
+`verifyBatchTensorPinned`** — ZERO assumed `hAcc`, ZERO `sys.maxLogDegree ≤ 23` restriction
+(admits real decoded production keys with `sys.maxLogDegree = 30`).
+
+For any `Q`-query quantum adversary `advU` interacting with a uniform classical random oracle
+`H : X → Y` via `permOracleV opY` (including `xorOracleV`), the uniform average probability that
+`advU` outputs a covered attempt `a` (with active trace log-degrees `≤ 23`, verifier queries in
+`encQuery`'s domain, and no valid classical witness `¬ BatchHasWitness starkModel sys a`) accepted
+by CertiFRI's concrete executable verifier `batchPinnedPrunedSpongeAccepts` is at most
+`((Q + Nv) / 2 ^ 64) ^ 2` for all `Q + Nv ≤ 2 ^ 64` (with `Nv ≥ B.shards * shardQueriesPinnedSponge sys B 32`). -/
+theorem stdQro64_verifyBatchTensorPinned_v6_uncond [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B false (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B false (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 :=
+  stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ starkModel sys (553 / 1024) B false (fun h => absurd h Bool.false_ne_true)
+    (maxLogDegVariant sys B N 23) (pinPcsBinH sys 25 26 (553 / 1024))
+    (sdoomedPinnedL_pinPcsBin_of_pinPcsBinH sys B N (553 / 1024) hbl hpreH hk)
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hbl]; norm_num) (L := 7) (by rw [hbl]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_binH_v6_553_133 sys hbl hqn hqpow hfslots hslots hwidth hcommit hquery)
+    (roundErrP_le_133 sys B 7 hC hZ hβ hγ (by rw [show Nat.choose 7 2 = 21 by decide]; exact hpin))
+    (by positivity) le_rfl opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (553 / 1024) l f a)
+
+/-- Strict sub-unit (`< 1`) unconditional standard-QRO corollary for inner `v6` (`Q + Nv ≤ 2 ^ 64`). -/
+theorem stdQro64_verifyBatchTensorPinned_v6_uncond_sub_one [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B false (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B false (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) < 1 :=
+  stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_sub_one bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (553 / 1024) B false (fun h => absurd h Bool.false_ne_true)
+    (maxLogDegVariant sys B N 23) (pinPcsBinH sys 25 26 (553 / 1024))
+    (sdoomedPinnedL_pinPcsBin_of_pinPcsBinH sys B N (553 / 1024) hbl hpreH hk)
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hbl]; norm_num) (L := 7) (by rw [hbl]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_binH_v6_553_133 sys hbl hqn hqpow hfslots hslots hwidth hcommit hquery)
+    (roundErrP_le_133 sys B 7 hC hZ hβ hγ (by rw [show Nat.choose 7 2 = 21 by decide]; exact hpin))
+    (by positivity) le_rfl opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (553 / 1024) l f a)
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) unconditional standard-QRO corollary for inner `v6`. -/
+theorem stdQro64_verifyBatchTensorPinned_v6_uncond_decay [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B false (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B false (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      1 / (2 : ℝ) ^ (2 * s) :=
+  stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_decay bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ starkModel sys (553 / 1024) B false (fun h => absurd h Bool.false_ne_true)
+    (maxLogDegVariant sys B N 23) (pinPcsBinH sys 25 26 (553 / 1024))
+    (sdoomedPinnedL_pinPcsBin_of_pinPcsBinH sys B N (553 / 1024) hbl hpreH hk)
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hbl]; norm_num) (L := 7) (by rw [hbl]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_binH_v6_553_133 sys hbl hqn hqpow hfslots hslots hwidth hcommit hquery)
+    (roundErrP_le_133 sys B 7 hC hZ hβ hγ (by rw [show Nat.choose 7 2 = 21 by decide]; exact hpin))
+    (by positivity) le_rfl opY y0 hopY hAdvU hψ0 hs hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (553 / 1024) l f a)
+
+/-- Checked unconditional 64-bit standard-QRO soundness for inner `v6` (discharges `hplain`,
+`hfixed`, `hheightOk`, `hmainW`, `BoundsLE` from executable checks; zero `hAcc`; arbitrary
+`sys.maxLogDegree`). -/
+theorem stdQro64_verifyBatchTensorPinned_v6_uncond_checked [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 26)
+    (hC : 4 * 2 ^ 133 * (7 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (7 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (21 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.toBounds.shards * shardQueriesPinnedSponge sys B.toBounds 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B.toBounds (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds false (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys false (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B.toBounds (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds false (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact stdQro64_verifyBatchTensorPinned_v6_uncond bridge encQuery hEnc hObs hObsSome hExtract
+    s₀ sys B.toBounds hbl hqn hqpow hpreH hk hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ
+    hpin hfslots hslots hcommit hquery hwidth opY y0 hopY hAdvU hψ0 hQ hNv attempt
+
+end V6BinaryProdUncond64
+
+/-! ### 3B. Endpoint 1 `compact400KBBalanced` — Decoded Production Keys (`maxLogDegree` Arbitrary,
+No Static `hk`) & Unconditional Standard-QRO (`θ = 289 / 1024`, `L = 13`, `Dmax = 23`, `Kmax = 32`) -/
+
+section Ep1BalancedProdUncond64
+
+variable {fslots slots width : ℕ}
+  {W W_aux X Y : Type} [Fintype W] [Fintype W_aux] [Fintype X] [DecidableEq X]
+  [Fintype Y] [Nonempty Y]
+
+/-- **Decoded-key 64-bit QROM soundness for Endpoint 1 `compact400KBBalanced`** for ANY
+`sys.maxLogDegree` (including real decoded EP1 keys with `sys.maxLogDegree = 28`) and ZERO static
+`hk` hypothesis (`kCol + kOpen ≤ 32` is enforced automatically via `SupportedP.cap`). -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1_prod
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep bridge hObs hExtract s₀ starkModel sys
+    (289 / 1024) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (289 / 1024))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (289 / 1024)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Balanced_289_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hQ attempt
+
+/-- Strict sub-unit (`< 1`) decoded-key 64-bit QROM corollary for Endpoint 1 `compact400KBBalanced`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1_prod_sub_one
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) < 1 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep_sub_one bridge hObs hExtract s₀ starkModel
+    sys (289 / 1024) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (289 / 1024))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (289 / 1024)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Balanced_289_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hQ attempt
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) decoded-key 64-bit QROM corollary for
+Endpoint 1 `compact400KBBalanced`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1_prod_decay
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep_decay bridge hObs hExtract s₀ starkModel
+    sys (289 / 1024) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (289 / 1024))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (289 / 1024)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Balanced_289_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hs hQ attempt
+
+/-- Checked decoded-key 64-bit QROM soundness for Endpoint 1 `compact400KBBalanced` (no static `hk`,
+arbitrary `sys.maxLogDegree`). -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1_prod_checked
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B.toBounds true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (289 / 1024) B.toBounds true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact qrom64_verifyBatchTensorMultiArityPinned_ep1_prod bridge hObs hExtract s₀ sys B.toBounds
+    hfri hpreH hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin hfslots hslots hwidth
+    hV alg hO hQ attempt
+
+/-- **Unconditional 64-Bit Standard-QRO Soundness for Endpoint 1 `compact400KBBalanced`** —
+ZERO assumed `hAcc`, ZERO `sys.maxLogDegree ≤ 23` restriction (admits real decoded EP1 keys with
+`sys.maxLogDegree = 28`), and ZERO static `hk` hypothesis. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1_uncond [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ starkModel sys (289 / 1024) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (289 / 1024))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (289 / 1024)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Balanced_289_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (289 / 1024) l f a)
+
+/-- Strict sub-unit (`< 1`) unconditional standard-QRO corollary for Endpoint 1
+`compact400KBBalanced` (`Q + Nv ≤ 2 ^ 64`). -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1_uncond_sub_one [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) < 1 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_sub_one bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (289 / 1024) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (289 / 1024))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (289 / 1024)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Balanced_289_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (289 / 1024) l f a)
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) unconditional standard-QRO corollary for
+Endpoint 1 `compact400KBBalanced`. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1_uncond_decay [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_decay bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (289 / 1024) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (289 / 1024))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (289 / 1024)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Balanced_289_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hs hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (289 / 1024) l f a)
+
+/-- Checked unconditional 64-bit standard-QRO soundness for Endpoint 1 `compact400KBBalanced`
+(zero `hAcc`, arbitrary `sys.maxLogDegree`, no static `hk`). -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1_uncond_checked [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBBalanced)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hC : 4 * 2 ^ 133 * (13 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (13 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (78 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : 59 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.toBounds.shards * shardQueriesPinnedSponge sys B.toBounds 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B.toBounds (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B.toBounds (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact stdQro64_verifyBatchTensorMultiArityPinned_ep1_uncond bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ sys B.toBounds hfri hpreH hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin
+    hfslots hslots hwidth opY y0 hopY hAdvU hψ0 hQ hNv attempt
+
+end Ep1BalancedProdUncond64
+
+/-! ### 3C. Endpoint 1 `compact400KBFast` — Decoded Production Keys (`maxLogDegree` Arbitrary,
+No Static `hk`) & Unconditional Standard-QRO (`θ = 75 / 256`, `L = 9`, `Dmax = 23`, `Kmax = 32`) -/
+
+section Ep1FastProdUncond64
+
+variable {fslots slots width : ℕ}
+  {W W_aux X Y : Type} [Fintype W] [Fintype W_aux] [Fintype X] [DecidableEq X]
+  [Fintype Y] [Nonempty Y]
+
+/-- **Decoded-key 64-bit QROM soundness for Endpoint 1 `compact400KBFast`** for ANY
+`sys.maxLogDegree` (including real decoded EP1 keys with `sys.maxLogDegree = 28`) and ZERO static
+`hk` hypothesis. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Fast_prod
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep bridge hObs hExtract s₀ starkModel sys
+    (75 / 256) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (75 / 256))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (75 / 256)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 9) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Fast_75_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Fast_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hQ attempt
+
+/-- Strict sub-unit (`< 1`) decoded-key 64-bit QROM corollary for Endpoint 1 `compact400KBFast`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Fast_prod_sub_one
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) < 1 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep_sub_one bridge hObs hExtract s₀ starkModel
+    sys (75 / 256) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (75 / 256))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (75 / 256)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 9) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Fast_75_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Fast_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hQ attempt
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) decoded-key 64-bit QROM corollary for
+Endpoint 1 `compact400KBFast`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Fast_prod_decay
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep_decay bridge hObs hExtract s₀ starkModel
+    sys (75 / 256) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (75 / 256))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (75 / 256)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 9) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Fast_75_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Fast_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hs hQ attempt
+
+/-- Checked decoded-key 64-bit QROM soundness for Endpoint 1 `compact400KBFast` (no static `hk`,
+arbitrary `sys.maxLogDegree`). -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Fast_prod_checked
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B.toBounds true
+      (BatchLogDegLE 23) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (75 / 256) B.toBounds true
+        (BatchLogDegLE 23) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact qrom64_verifyBatchTensorMultiArityPinned_ep1Fast_prod bridge hObs hExtract s₀ sys B.toBounds
+    hfri hpreH hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin hfslots hslots hwidth
+    hV alg hO hQ attempt
+
+/-- **Unconditional 64-Bit Standard-QRO Soundness for Endpoint 1 `compact400KBFast`** —
+ZERO assumed `hAcc`, ZERO `sys.maxLogDegree ≤ 23` restriction (admits real decoded EP1 keys with
+`sys.maxLogDegree = 28`), and ZERO static `hk` hypothesis. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_uncond [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ starkModel sys (75 / 256) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (75 / 256))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (75 / 256)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 9) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Fast_75_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Fast_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (75 / 256) l f a)
+
+/-- Strict sub-unit (`< 1`) unconditional standard-QRO corollary for Endpoint 1 `compact400KBFast`. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_sub_one [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) < 1 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_sub_one bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (75 / 256) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (75 / 256))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (75 / 256)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 9) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Fast_75_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Fast_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (75 / 256) l f a)
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) unconditional standard-QRO corollary for
+Endpoint 1 `compact400KBFast`. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_decay [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h27 : 23 + sys.fri.logBlowup = 27 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_decay bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (75 / 256) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 23) (pinPcsMultiH sys 27 32 (75 / 256))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH_k32 sys B N 23 (75 / 256)
+      hpreH msgs chals (by rw [h27]; exact h))
+    (BatchLogDegLE 23)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 9) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Fast_75_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Fast_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hs hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (75 / 256) l f a)
+
+/-- Checked unconditional 64-bit standard-QRO soundness for Endpoint 1 `compact400KBFast`
+(zero `hAcc`, arbitrary `sys.maxLogDegree`, no static `hk`). -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_checked [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.compact400KBFast)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 23)
+    (hC : 4 * 2 ^ 133 * (9 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (9 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (36 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : 63 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.toBounds.shards * shardQueriesPinnedSponge sys B.toBounds 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B.toBounds (attempt a) ∧
+      BatchLogDegLE 23 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B.toBounds (attempt a) ∧
+          BatchLogDegLE 23 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_uncond bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ sys B.toBounds hfri hpreH hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin
+    hfslots hslots hwidth opY y0 hopY hAdvU hψ0 hQ hNv attempt
+
+end Ep1FastProdUncond64
+
+/-! ### 3D. Endpoint 1 `ultraCompact400KBZk` — Decoded Production Keys (`maxLogDegree` Arbitrary) &
+Unconditional Standard-QRO (`θ = 139 / 512`, `L = 18`, `Dmax = 21`, `Kmax = 19`) -/
+
+section Ep1CompactProdUncond64
+
+variable {fslots slots width : ℕ}
+  {W W_aux X Y : Type} [Fintype W] [Fintype W_aux] [Fintype X] [DecidableEq X]
+  [Fintype Y] [Nonempty Y]
+
+/-- **Decoded-key 64-bit QROM soundness for Endpoint 1 `ultraCompact400KBZk`** for ANY
+`sys.maxLogDegree` (including real decoded EP1 keys with `sys.maxLogDegree = 28`), over batches
+with active trace log-degrees `≤ 21` and `kCol + kOpen ≤ 19`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Compact_prod
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B true
+      (BatchLogDegLE 21) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B true
+        (BatchLogDegLE 21) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h25 : 21 + sys.fri.logBlowup = 25 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep bridge hObs hExtract s₀ starkModel sys
+    (139 / 512) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 21) (pinPcsMultiH sys 25 19 (139 / 512))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH sys B N 21 19 (139 / 512)
+      hpreH hk msgs chals (by rw [h25]; exact h))
+    (BatchLogDegLE 21)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 18) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Compact_139_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Compact_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hQ
+    attempt
+
+/-- Strict sub-unit (`< 1`) decoded-key 64-bit QROM corollary for Endpoint 1 `ultraCompact400KBZk`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Compact_prod_sub_one
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B true
+      (BatchLogDegLE 21) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B true
+        (BatchLogDegLE 21) attempt) (runAlg alg (Q + Nv)) < 1 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h25 : 21 + sys.fri.logBlowup = 25 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep_sub_one bridge hObs hExtract s₀ starkModel
+    sys (139 / 512) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 21) (pinPcsMultiH sys 25 19 (139 / 512))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH sys B N 21 19 (139 / 512)
+      hpreH hk msgs chals (by rw [h25]; exact h))
+    (BatchLogDegLE 21)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 18) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Compact_139_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Compact_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hQ
+    attempt
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) decoded-key 64-bit QROM corollary for
+Endpoint 1 `ultraCompact400KBZk`. -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Compact_prod_decay
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B true
+      (BatchLogDegLE 21) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B true
+        (BatchLogDegLE 21) attempt) (runAlg alg (Q + Nv)) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h25 : 21 + sys.fri.logBlowup = 25 := by rw [hlb]
+  exact qrom64_verifyBatchPinned_digest32_of_pinPcsStep_decay bridge hObs hExtract s₀ starkModel
+    sys (139 / 512) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 21) (pinPcsMultiH sys 25 19 (139 / 512))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH sys B N 21 19 (139 / 512)
+      hpreH hk msgs chals (by rw [h25]; exact h))
+    (BatchLogDegLE 21)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 18) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Compact_139_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Compact_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl hV alg hO hs hQ
+    attempt
+
+/-- Checked decoded-key 64-bit QROM soundness for Endpoint 1 `ultraCompact400KBZk` (arbitrary
+`sys.maxLogDegree`). -/
+theorem qrom64_verifyBatchTensorMultiArityPinned_ep1Compact_prod_checked
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B.toBounds true
+      (BatchLogDegLE 21) attempt)] :
+    measProb (ForgePinnedWith bridge s₀ starkModel sys (139 / 512) B.toBounds true
+        (BatchLogDegLE 21) attempt) (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact qrom64_verifyBatchTensorMultiArityPinned_ep1Compact_prod bridge hObs hExtract s₀ sys
+    B.toBounds hfri hpreH hk hplain hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin hfslots hslots
+    hwidth hV alg hO hQ attempt
+
+/-- **Unconditional 64-Bit Standard-QRO Soundness for Endpoint 1 `ultraCompact400KBZk`** —
+ZERO assumed `hAcc`, ZERO `sys.maxLogDegree ≤ 21` restriction (admits real decoded EP1 keys with
+`sys.maxLogDegree = 28`), over batches with active trace log-degrees `≤ 21` and
+`kCol + kOpen ≤ 19`. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 21 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 21 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h25 : 21 + sys.fri.logBlowup = 25 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ starkModel sys (139 / 512) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 21) (pinPcsMultiH sys 25 19 (139 / 512))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH sys B N 21 19 (139 / 512)
+      hpreH hk msgs chals (by rw [h25]; exact h))
+    (BatchLogDegLE 21)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 18) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Compact_139_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Compact_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (139 / 512) l f a)
+
+/-- Strict sub-unit (`< 1`) unconditional standard-QRO corollary for Endpoint 1
+`ultraCompact400KBZk`. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_sub_one [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 21 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 21 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) < 1 := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h25 : 21 + sys.fri.logBlowup = 25 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_sub_one bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (139 / 512) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 21) (pinPcsMultiH sys 25 19 (139 / 512))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH sys B N 21 19 (139 / 512)
+      hpreH hk msgs chals (by rw [h25]; exact h))
+    (BatchLogDegLE 21)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 18) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Compact_139_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Compact_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (139 / 512) l f a)
+
+/-- Quadratic advantage decay (`≤ 1 / 2 ^ (2 * s)`) unconditional standard-QRO corollary for
+Endpoint 1 `ultraCompact400KBZk`. -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_decay [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : Bounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (hNv : B.shards * shardQueriesPinnedSponge sys B 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      BatchLogDegLE 21 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          BatchLogDegLE 21 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  have h25 : 21 + sys.fri.logBlowup = 25 := by rw [hlb]
+  exact stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_decay bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ starkModel sys (139 / 512) B true (fun _ => hcap)
+    (maxLogDegVariant sys B N 21) (pinPcsMultiH sys 25 19 (139 / 512))
+    (fun msgs chals h => sdoomedPinnedL_pinPcsMulti_of_pinPcsMultiH sys B N 21 19 (139 / 512)
+      hpreH hk msgs chals (by rw [h25]; exact h))
+    (BatchLogDegLE 21)
+    (fun a _ hdeg hpre => maxLogDegVariant_dec0_of_batchLogDeg hN hNp a hdeg hpre)
+    (maxLogDegVariant_shard_of_bounds hN hNp)
+    hplain Fp3Model.two_ne_zero hmainW hfixed hheightOk
+    (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 18) (by rw [hlb]; norm_num)
+    (by positivity) hfslots
+    (pinPcsStep_multiH_ep1Compact_139_133_k sys hfri le_rfl hfslots hslots hwidth)
+    (roundErrP_ep1Compact_le_133 sys B hC hZ hβ hγ hpin) (by positivity) le_rfl
+    opY y0 hopY hAdvU hψ0 hs hQ hNv attempt
+    (fun a => ¬ BatchHasWitness starkModel sys a)
+    (fun l f a => batchViolatesPinnedJ_of_not_batchHasWitness s₀ starkModel sys (139 / 512) l f a)
+
+/-- Checked unconditional 64-bit standard-QRO soundness for Endpoint 1 `ultraCompact400KBZk`
+(zero `hAcc`, arbitrary `sys.maxLogDegree`). -/
+theorem stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked [DecidableEq Y]
+    (bridge : SpongeDbBridge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg Goldilocks GoldilocksExt3 Digest) Digest
+      (HashQuery Fp3Model Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : Digest),
+      FractionLE (fun y : Y => bridge.obs x y = some z) (1 / (Fintype.card Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns Fp3Model fslots slots width → Prop) (e : ℝ),
+      FractionLE p e → FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk)
+    (hadm : sys.admissible = true) (hmainOk : Admissible.mainWidthOk sys = true)
+    (hpreH : ∀ ci, Nat.log2 (sys.circuits.getD ci default).preprocessedHeight ≤ 21)
+    (hk : tensorNumChallenges (maxWidthBound sys 3) +
+        tensorNumChallenges (9 * sys.circuits.size) ≤ 19)
+    (hC : 4 * 2 ^ 133 * (18 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 133 * (18 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 133 * (2 * rowItemBound B.toBounds * lenBound sys B.toBounds) ≤
+      3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 133 * (153 * B.toBounds.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hNp : Admissible.boundsMax sys B < Goldilocks.order)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.toBounds.shards * shardQueriesPinnedSponge sys B.toBounds 32 ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned Goldilocks GoldilocksExt3 Digest)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+        (attempt a) = true ∧
+      BatchCoveredPinned sys B.toBounds (attempt a) ∧
+      BatchLogDegLE 21 (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds true (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      ¬ BatchHasWitness starkModel sys (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ starkModel sys true (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B.toBounds (attempt a) ∧
+          BatchLogDegLE 21 (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ starkModel sys B.toBounds true (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          ¬ BatchHasWitness starkModel sys (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  obtain ⟨hfixed, hheightOk, hplainArr⟩ := System.admissible_sound hadm
+  have hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain :=
+    fun c hc => hplainArr c (Array.mem_toList_iff.mp hc)
+  have hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth :=
+    Admissible.mainWidthOk_sound hmainOk
+  obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys B
+  have hN : BoundsLE sys B.toBounds (Admissible.boundsMax sys B) := ⟨hc, hl, hs, hcl, hm, hlen⟩
+  exact stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ sys B.toBounds hfri hpreH hk hplain hmainW hfixed hheightOk hN hNp hC hZ
+    hβ hγ hpin hfslots hslots hwidth opY y0 hopY hAdvU hψ0 hQ hNv attempt
+
+end Ep1CompactProdUncond64
+
+end DecodedProdAndUncondQrom64
 
 end CertiFri.P3.GoldilocksExt3

@@ -176,6 +176,18 @@ theorem isUnitState_stdInit {ψA : QState A} (hψA : IsUnitState ψA) :
   change (M * sqNorm ψA) / M = 1
   rw [hψA, mul_one, div_self hMne]
 
+/-- `stdRun` preserves unit norm for any unitary adversary and oracle. -/
+theorem isUnitState_stdRun
+    {advU : ℕ → QState (X × W) → QState (X × W)} (hAdvU : ∀ k, IsUnitary (advU k))
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    {ψ0 : QState (X × W)} (hψ0 : IsUnitState ψ0) :
+    ∀ q : ℕ, IsUnitState (stdRun advU V ψ0 q)
+  | 0 => isUnitState_stdInit hψ0
+  | q + 1 =>
+      (isUnitary_stdOracle hV).preserve_unit
+        ((isUnitary_liftAdvStd (hAdvU q)).preserve_unit
+          (isUnitState_stdRun hAdvU hV hψ0 q))
+
 omit [Nonempty Y] in
 /-- Pointwise factorization of `stdRun`: on each oracle branch `H`, the amplitude equals
 `runWithOracle H advU V ψ0 q` scaled by `1 / √|X → Y|`. -/
@@ -1232,5 +1244,1329 @@ theorem stdQro_verifier_final_eq_compressedOracle
   · simp [proj, hA]
 
 end HeadlineEquivalence
+
+/-! ## Part 4: Zhandry's Recording Lemma (CRYPTO 2019 Lemma 5 / CMS19 Lemma 4.2)
+
+For any standard-QROM state `φ_std` and its compressed-oracle counterpart `ψ_co` satisfying
+`decompAll ψ_co = embedStd φ_std`, if the adversary/verifier register records a classical
+query-answer transcript `tr : A → Fin Nv → Option (X × Y)` that is consistent with the
+standard random oracle `H` on the support of `φ_std` (`tr a k = some (x, y) → H x = y`), then
+the probability in `ψ_co` that ANY recorded entry `(x, y)` fails to appear in the compressed
+database `D` (`D x ≠ some y`) is at most `2 * Nv / |Y|`.
+
+The single-slot bound `(2 / |Y|)` is exact up to the `-1 / |Y| ^ 2` term: on a single
+coordinate `x`, `decomp1` maps `α |some y⟩` to `(1 - 1 / |Y|) α |some y⟩` plus orthogonal
+mass `((2 / |Y|) - 1 / |Y| ^ 2) ‖α‖ ^ 2 ≤ (2 / |Y|) ‖α‖ ^ 2` on `o ≠ some y`.
+-/
+
+section RecordingLemma
+
+variable {A X Y : Type*} [Fintype A] [Fintype X] [DecidableEq X] [Fintype Y] [Nonempty Y]
+
+/-- Single-coordinate recording bound for `decomp1`: if `f : QState (Option Y)` is supported
+purely on `some y`, then `decomp1 f` places squared norm at most `(2 / |Y|) * sqNorm f` on
+all outcomes `o ≠ some y`. -/
+theorem sqNorm_decomp1_ne_some (y : Y) (f : QState (Option Y))
+    (hf : ∀ o : Option Y, o ≠ some y → f o = 0) :
+    letI := Classical.decEq Y
+    ∑ o : Option Y, (if o ≠ some y then ‖decomp1 f o‖ ^ 2 else 0) ≤
+      (2 / (Fintype.card Y : ℝ)) * sqNorm f := by
+  classical
+  set N : ℝ := (Fintype.card Y : ℝ)
+  have hNge1 : (1 : ℝ) ≤ N := Nat.one_le_cast.mpr (Nat.one_le_iff_ne_zero.mpr Fintype.card_ne_zero)
+  have hNpos : 0 < N := lt_of_lt_of_le zero_lt_one hNge1
+  have hsum_some : ∑ v : Y, f (some v) = f (some y) := by
+    rw [Finset.sum_eq_single y]
+    · intro v _ hne
+      exact hf (some v) (fun h => hne (Option.some.inj h))
+    · intro h; exact absurd (Finset.mem_univ y) h
+  have hf_none : f none = 0 := hf none (by simp)
+  have hsq_f : sqNorm f = ‖f (some y)‖ ^ 2 := by
+    rw [sqNorm, Fintype.sum_option, hf_none, norm_zero, zero_pow two_ne_zero, zero_add]
+    rw [Finset.sum_eq_single y]
+    · intro v _ hne
+      rw [hf (some v) (fun h => hne (Option.some.inj h)), norm_zero, zero_pow two_ne_zero]
+    · intro h; exact absurd (Finset.mem_univ y) h
+  have hval : decomp1 f (some y) = (((1 - 1 / N) : ℝ) : ℂ) * f (some y) := by
+    simp only [decomp1, hsum_some, hf_none, mul_zero, add_zero, N]
+    push_cast
+    ring
+  have h1sub : 0 ≤ 1 - 1 / N := by
+    rw [sub_nonneg, div_le_one hNpos]
+    exact hNge1
+  have hnorm_y : ‖decomp1 f (some y)‖ ^ 2 = (1 - 1 / N) ^ 2 * ‖f (some y)‖ ^ 2 := by
+    rw [hval, norm_mul, Complex.norm_real, Real.norm_eq_abs, abs_of_nonneg h1sub, mul_pow]
+  have htot : sqNorm (decomp1 f) =
+      ‖decomp1 f (some y)‖ ^ 2 +
+        ∑ o : Option Y, (if o ≠ some y then ‖decomp1 f o‖ ^ 2 else 0) := by
+    rw [sqNorm, ← Finset.add_sum_erase _ _ (Finset.mem_univ (some y))]
+    congr 1
+    rw [Finset.sum_ite, Finset.sum_const_zero, add_zero]
+    refine Finset.sum_congr ?_ (fun _ _ => rfl)
+    ext o
+    simp [Finset.mem_erase, Finset.mem_filter]
+  have hpres := isUnitary_decomp1.preserve_sqNorm f
+  rw [htot, hnorm_y, hsq_f] at hpres
+  have hsq_ne : ∑ o : Option Y, (if o ≠ some y then ‖decomp1 f o‖ ^ 2 else 0) =
+      (2 / N - (1 / N) ^ 2) * ‖f (some y)‖ ^ 2 := by
+    calc ∑ o : Option Y, (if o ≠ some y then ‖decomp1 f o‖ ^ 2 else 0)
+        = ‖f (some y)‖ ^ 2 - (1 - 1 / N) ^ 2 * ‖f (some y)‖ ^ 2 := by linarith
+      _ = (2 / N - (1 / N) ^ 2) * ‖f (some y)‖ ^ 2 := by ring
+  rw [hsq_ne, hsq_f]
+  have hcoef : 2 / N - (1 / N) ^ 2 ≤ 2 / N := by
+    nlinarith [sq_nonneg (1 / N)]
+  exact mul_le_mul_of_nonneg_right hcoef (sq_nonneg _)
+
+omit [Fintype A] [Fintype X] in
+/-- Applying `decompList l` for a list `l` not containing `x` preserves a fixed support
+constraint `D x = o₀` on the `a`-slice. -/
+private theorem decompList_preserves_coord_support (a : A) (x : X) (o₀ : Option Y) :
+    ∀ (l : List X) (_hx : x ∉ l) {Φ : QState (COState A X Y)},
+      (∀ D, Φ (a, D) ≠ 0 → D x = o₀) →
+      ∀ D, decompList l Φ (a, D) ≠ 0 → D x = o₀
+  | [], _, _, hΦ, D, hne => hΦ D hne
+  | x' :: xs, hx, Φ, hΦ, D, hne => by
+      simp only [List.mem_cons, not_or] at hx
+      have hxs : ∀ D', decompList xs Φ (a, D') ≠ 0 → D' x = o₀ :=
+        decompList_preserves_coord_support a x o₀ xs hx.2 hΦ
+      have hex : ∃ o : Option Y, decompList xs Φ (a, Function.update D x' o) ≠ 0 := by
+        by_contra hall
+        push Not at hall
+        have hzero : (fun o => decompList xs Φ (a, Function.update D x' o)) = 0 := by
+          funext o; exact hall o
+        apply hne
+        change decomp1 (fun o => decompList xs Φ (a, Function.update D x' o)) (D x') = 0
+        rw [hzero, isUnitary_decomp1.map_zero]
+        rfl
+      obtain ⟨o, ho⟩ := hex
+      have := hxs (Function.update D x' o) ho
+      rwa [Function.update_of_ne hx.1] at this
+
+/-- Equivalence splitting `X → Option Y` at a single coordinate `x`. -/
+private def dbAtEquiv (X Y : Type*) [DecidableEq X] (x : X) :
+    (X → Option Y) ≃ ({x' : X // x' ≠ x} → Option Y) × Option Y where
+  toFun D := ⟨fun x' => D x'.1, D x⟩
+  invFun p := extendDB x p.1 p.2
+  left_inv D := by
+    funext x'
+    simp only [extendDB]
+    split_ifs with h
+    · subst h; rfl
+    · rfl
+  right_inv := by
+    rintro ⟨D_rest, o⟩
+    refine Prod.ext ?_ (extendDB_self x D_rest o)
+    funext ⟨x', hx'⟩
+    simp [extendDB, hx']
+
+omit [Fintype A] in
+/-- `decompAt x` preserves the squared norm of each fixed `a`-slice `∑ D, ‖Φ (a, D)‖ ^ 2`. -/
+private theorem sqNorm_slice_decompAt (x : X) (a : A) (Φ : QState (COState A X Y)) :
+    ∑ D : X → Option Y, ‖decompAt x Φ (a, D)‖ ^ 2 = ∑ D : X → Option Y, ‖Φ (a, D)‖ ^ 2 := by
+  rw [← Equiv.sum_comp (dbAtEquiv X Y x).symm, ← Equiv.sum_comp (dbAtEquiv X Y x).symm]
+  simp only [Fintype.sum_prod_type, dbAtEquiv, Equiv.coe_fn_symm_mk]
+  refine Finset.sum_congr rfl fun D_rest _ => ?_
+  have hfib : ∀ o : Option Y,
+      decompAt x Φ (a, extendDB x D_rest o) =
+        decomp1 (fun o' => Φ (a, extendDB x D_rest o')) o := fun o => by
+    simp only [decompAt, extendDB_self, update_extendDB]
+  simp_rw [hfib]
+  exact isUnitary_decomp1.preserve_sqNorm (fun o => Φ (a, extendDB x D_rest o))
+
+omit [Fintype A] in
+/-- `decompList l` preserves the squared norm of each fixed `a`-slice `∑ D, ‖Φ (a, D)‖ ^ 2`. -/
+private theorem sqNorm_slice_decompList (a : A) :
+    ∀ (l : List X) (Φ : QState (COState A X Y)),
+      ∑ D : X → Option Y, ‖decompList l Φ (a, D)‖ ^ 2 = ∑ D : X → Option Y, ‖Φ (a, D)‖ ^ 2
+  | [], _ => rfl
+  | x :: xs, Φ => by
+      simp only [decompList]
+      rw [sqNorm_slice_decompAt x a, sqNorm_slice_decompList a xs Φ]
+
+omit [Fintype A] [Nonempty Y] in
+/-- For each fixed `a`, `embedStd φ_std` has the exact same slice squared norm as `φ_std`. -/
+private theorem sqNorm_slice_embedStd (a : A) (φ_std : QState (StdState A X Y)) :
+    ∑ D : X → Option Y, ‖embedStd φ_std (a, D)‖ ^ 2 = ∑ H : X → Y, ‖φ_std (a, H)‖ ^ 2 := by
+  classical
+  let emb : (X → Y) → (X → Option Y) := fun H x => some (H x)
+  have hemb_inj : Function.Injective emb := by
+    intro H₁ H₂ h
+    funext x
+    exact Option.some.inj (congrFun h x)
+  have hsupp : ∀ D ∈ (Finset.univ : Finset (X → Option Y)),
+      D ∉ Finset.univ.image emb → ‖embedStd φ_std (a, D)‖ ^ 2 = 0 := by
+    intro D _ hnot
+    have hnotTot : ¬ ∀ x : X, (D x).isSome := by
+      intro htot
+      apply hnot
+      rw [Finset.mem_image]
+      refine ⟨fun x => (D x).get (htot x), Finset.mem_univ _, ?_⟩
+      funext x
+      exact Option.some_get (htot x)
+    simp [embedStd, hnotTot]
+  rw [← Finset.sum_subset (Finset.subset_univ (Finset.univ.image emb)) hsupp,
+    Finset.sum_image (fun _ _ _ _ h => hemb_inj h)]
+  refine Finset.sum_congr rfl fun H _ => ?_
+  simp [emb, embedStd_total]
+
+/-- **Single-slot Zhandry Recording Lemma (`zhandry_recording_error_single`)**:
+if `decompAll ψ_co = embedStd φ_std` and on the support of `φ_std` any recorded pair
+`qAt a = some (x, y)` satisfies `H x = y`, then the compressed-oracle probability that `E s.1`
+holds while `(x, y)` is not recorded in `s.2` (`s.2 x ≠ some y`) is at most
+`(2 / |Y|) * measProb (fun s => E s.1) φ_std`. -/
+theorem zhandry_recording_error_single
+    {φ_std : QState (StdState A X Y)} {ψ_co : QState (COState A X Y)}
+    (hEq : decompAll ψ_co = embedStd φ_std)
+    (qAt : A → Option (X × Y))
+    (hCons : ∀ (a : A) (H : X → Y), φ_std (a, H) ≠ 0 →
+      ∀ (p : X × Y), qAt a = some p → H p.1 = p.2)
+    (E : A → Prop) [DecidablePred E]
+    [DecidablePred (fun s : COState A X Y =>
+      E s.1 ∧ ∃ p, qAt s.1 = some p ∧ s.2 p.1 ≠ some p.2)] :
+    measProb (fun s : COState A X Y =>
+        E s.1 ∧ ∃ p, qAt s.1 = some p ∧ s.2 p.1 ≠ some p.2) ψ_co ≤
+      (2 / (Fintype.card Y : ℝ)) * measProb (fun s => E s.1) φ_std := by
+  classical
+  have hψ : ψ_co = decompAll (embedStd φ_std) := by
+    rw [← hEq, decompAll_involution]
+  rw [measProb, sqNorm, Fintype.sum_prod_type, measProb, sqNorm, Fintype.sum_prod_type,
+    Finset.mul_sum]
+  refine Finset.sum_le_sum fun a _ => ?_
+  by_cases hEa : E a
+  · cases hq : qAt a with
+    | none =>
+      have hzero : ∀ D : X → Option Y,
+          ‖proj (fun s : COState A X Y =>
+            E s.1 ∧ ∃ p, qAt s.1 = some p ∧ s.2 p.1 ≠ some p.2) ψ_co (a, D)‖ ^ 2 = 0 := by
+        intro D
+        simp [proj, hq]
+      simp_rw [hzero, Finset.sum_const_zero]
+      exact mul_nonneg (by positivity) (Finset.sum_nonneg fun _ _ => sq_nonneg _)
+    | some p =>
+      rcases p with ⟨x, y⟩
+      set rest := (Finset.univ.erase x).toList
+      set φ₁ : QState (COState A X Y) := decompList rest (embedStd φ_std)
+      have hψ_at : ∀ D, ψ_co (a, D) = decompAt x φ₁ (a, D) := fun D => by
+        rw [hψ, decompAll_eq_decompAt_erase x]
+      have hsupp_emb : ∀ D, embedStd φ_std (a, D) ≠ 0 → D x = some y := by
+        intro D hne
+        by_cases htot : ∀ x' : X, (D x').isSome
+        · have hne' : φ_std (a, fun x' => (D x').get (htot x')) ≠ 0 := by
+            simpa [embedStd, htot] using hne
+          have hHx : (D x).get (htot x) = y := hCons a _ hne' (x, y) hq
+          rw [← hHx, Option.some_get]
+        · exfalso
+          exact hne (by simp [embedStd, htot])
+      have hsupp_φ₁ : ∀ D, φ₁ (a, D) ≠ 0 → D x = some y :=
+        decompList_preserves_coord_support a x (some y) rest (by simp [rest]) hsupp_emb
+      have hlhs :
+          (∑ D : X → Option Y,
+            ‖proj (fun s : COState A X Y =>
+              E s.1 ∧ ∃ p', qAt s.1 = some p' ∧ s.2 p'.1 ≠ some p'.2) ψ_co (a, D)‖ ^ 2) =
+          ∑ D : X → Option Y, (if D x ≠ some y then ‖decompAt x φ₁ (a, D)‖ ^ 2 else 0) := by
+        refine Finset.sum_congr rfl fun D _ => ?_
+        by_cases hDx : D x ≠ some y
+        · simp [proj, hEa, hq, hDx, hψ_at]
+        · simp [proj, hEa, hq, hDx]
+      have hrhs :
+          (∑ H : X → Y, ‖proj (fun s : StdState A X Y => E s.1) φ_std (a, H)‖ ^ 2) =
+            ∑ D : X → Option Y, ‖φ₁ (a, D)‖ ^ 2 := by
+        have hEsum : (∑ H : X → Y, ‖proj (fun s : StdState A X Y => E s.1) φ_std (a, H)‖ ^ 2) =
+            ∑ H : X → Y, ‖φ_std (a, H)‖ ^ 2 := by
+          refine Finset.sum_congr rfl fun H _ => by simp [proj, hEa]
+        rw [hEsum, ← sqNorm_slice_embedStd a φ_std, ← sqNorm_slice_decompList a rest (embedStd φ_std)]
+      rw [hlhs, hrhs]
+      rw [← Equiv.sum_comp (dbAtEquiv X Y x).symm, ← Equiv.sum_comp (dbAtEquiv X Y x).symm]
+      rw [Fintype.sum_prod_type, Fintype.sum_prod_type, Finset.mul_sum]
+      refine Finset.sum_le_sum fun D_rest _ => ?_
+      have hfib : ∀ o : Option Y,
+          decompAt x φ₁ (a, extendDB x D_rest o) =
+            decomp1 (fun o' => φ₁ (a, extendDB x D_rest o')) o := fun o => by
+        simp only [decompAt, extendDB_self, update_extendDB]
+      have hlhs_f :
+          (∑ o : Option Y,
+              if (dbAtEquiv X Y x).symm (D_rest, o) x ≠ some y then
+                ‖decompAt x φ₁ (a, (dbAtEquiv X Y x).symm (D_rest, o))‖ ^ 2
+              else 0) =
+          ∑ o : Option Y,
+              if o ≠ some y then ‖decomp1 (fun o' => φ₁ (a, extendDB x D_rest o')) o‖ ^ 2 else 0 := by
+        refine Finset.sum_congr rfl fun o _ => ?_
+        change (if extendDB x D_rest o x ≠ some y then
+            ‖decompAt x φ₁ (a, extendDB x D_rest o)‖ ^ 2 else 0) = _
+        by_cases ho : o ≠ some y
+        · have ho' : extendDB x D_rest o x ≠ some y := by rwa [extendDB_self]
+          rw [ite_eq_left ho', ite_eq_left ho, hfib]
+        · have ho' : ¬ extendDB x D_rest o x ≠ some y := by rwa [extendDB_self]
+          rw [ite_eq_right ho', ite_eq_right ho]
+      rw [hlhs_f]
+      exact sqNorm_decomp1_ne_some y (fun o => φ₁ (a, extendDB x D_rest o)) fun o ho => by
+        by_contra hne
+        have := hsupp_φ₁ (extendDB x D_rest o) hne
+        rw [extendDB_self] at this
+        exact ho this
+  · simp [proj, hEa]
+
+/-- **Multi-slot Zhandry Recording Lemma (`zhandry_recording_error_bound`)**:
+if `decompAll ψ_co = embedStd φ_std` and on the support of `φ_std` every entry `(x, y)` in
+the `Nv`-slot transcript `tr a : Fin Nv → Option (X × Y)` satisfies `H x = y`, then the
+compressed-oracle probability that `E s.1` holds while ANY transcript entry `(x, y)` fails to
+be recorded in `s.2` (`s.2 x ≠ some y`) is at most
+`(2 * Nv / |Y|) * measProb (fun s => E s.1) φ_std`. -/
+theorem zhandry_recording_error_bound
+    {Nv : ℕ} {φ_std : QState (StdState A X Y)} {ψ_co : QState (COState A X Y)}
+    (hEq : decompAll ψ_co = embedStd φ_std)
+    (tr : A → Fin Nv → Option (X × Y))
+    (hCons : ∀ (a : A) (H : X → Y), φ_std (a, H) ≠ 0 →
+      ∀ (k : Fin Nv) (p : X × Y), tr a k = some p → H p.1 = p.2)
+    (E : A → Prop) [DecidablePred E]
+    [DecidablePred (fun s : COState A X Y =>
+      E s.1 ∧ ∃ (k : Fin Nv) (p : X × Y), tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2)] :
+    measProb (fun s : COState A X Y =>
+        E s.1 ∧ ∃ (k : Fin Nv) (p : X × Y), tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2) ψ_co ≤
+      (2 * (Nv : ℝ) / (Fintype.card Y : ℝ)) * measProb (fun s => E s.1) φ_std := by
+  classical
+  have hunion :
+      measProb (fun s : COState A X Y =>
+          E s.1 ∧ ∃ (k : Fin Nv) (p : X × Y), tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2) ψ_co ≤
+        ∑ k : Fin Nv,
+          measProb (fun s : COState A X Y =>
+            E s.1 ∧ ∃ p : X × Y, tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2) ψ_co := by
+    simp only [measProb, sqNorm]
+    rw [Finset.sum_comm]
+    refine Finset.sum_le_sum fun s _ => ?_
+    by_cases h : E s.1 ∧ ∃ (k : Fin Nv) (p : X × Y), tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2
+    · obtain ⟨hE, k₀, p, htk, hne⟩ := h
+      have h1 : E s.1 ∧ ∃ p' : X × Y, tr s.1 k₀ = some p' ∧ s.2 p'.1 ≠ some p'.2 :=
+        ⟨hE, p, htk, hne⟩
+      have h2 : E s.1 ∧ ∃ (k : Fin Nv) (p' : X × Y), tr s.1 k = some p' ∧ s.2 p'.1 ≠ some p'.2 :=
+        ⟨hE, k₀, p, htk, hne⟩
+      have hterm :
+          ‖proj (fun s' : COState A X Y =>
+            E s'.1 ∧ ∃ p' : X × Y, tr s'.1 k₀ = some p' ∧ s'.2 p'.1 ≠ some p'.2) ψ_co s‖ ^ 2 =
+          ‖ψ_co s‖ ^ 2 := by
+        rw [proj, ite_eq_left h1]
+      have hle : ‖ψ_co s‖ ^ 2 ≤
+          ∑ k : Fin Nv,
+            ‖proj (fun s' : COState A X Y =>
+              E s'.1 ∧ ∃ p' : X × Y, tr s'.1 k = some p' ∧ s'.2 p'.1 ≠ some p'.2) ψ_co s‖ ^ 2 := by
+        rw [← hterm]
+        exact Finset.single_le_sum
+          (f := fun k : Fin Nv =>
+            ‖proj (fun s' : COState A X Y =>
+              E s'.1 ∧ ∃ p' : X × Y, tr s'.1 k = some p' ∧ s'.2 p'.1 ≠ some p'.2) ψ_co s‖ ^ 2)
+          (fun k _ => sq_nonneg _) (Finset.mem_univ k₀)
+      rw [proj, ite_eq_left h2]
+      exact hle
+    · simp only [proj, h, ↓reduceIte, norm_zero, zero_pow two_ne_zero]
+      exact Finset.sum_nonneg fun _ _ => sq_nonneg _
+  calc measProb (fun s : COState A X Y =>
+          E s.1 ∧ ∃ (k : Fin Nv) (p : X × Y), tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2) ψ_co
+      ≤ ∑ k : Fin Nv,
+          measProb (fun s : COState A X Y =>
+            E s.1 ∧ ∃ p : X × Y, tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2) ψ_co := hunion
+    _ ≤ ∑ _k : Fin Nv, (2 / (Fintype.card Y : ℝ)) * measProb (fun s => E s.1) φ_std :=
+        Finset.sum_le_sum fun k _ =>
+          zhandry_recording_error_single hEq (fun a => tr a k)
+            (fun a H hne p hp => hCons a H hne k p hp) E
+    _ = (2 * (Nv : ℝ) / (Fintype.card Y : ℝ)) * measProb (fun s => E s.1) φ_std := by
+        rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
+        ring
+
+/-- **Recording-split corollary (`zhandry_recording_split_bound`)**: under the hypotheses of
+`zhandry_recording_error_bound` plus `IsUnitState φ_std`, if `Good s` holds whenever `E s.1`
+holds and every recorded transcript entry `(x, y)` is present in `s.2` (`s.2 x = some y`), then
+`measProb (fun s => E s.1) ψ_co ≤ measProb Good ψ_co + 2 * Nv / |Y|`. -/
+theorem zhandry_recording_split_bound
+    {Nv : ℕ} {φ_std : QState (StdState A X Y)} {ψ_co : QState (COState A X Y)}
+    (hEq : decompAll ψ_co = embedStd φ_std) (hφ : IsUnitState φ_std)
+    (tr : A → Fin Nv → Option (X × Y))
+    (hCons : ∀ (a : A) (H : X → Y), φ_std (a, H) ≠ 0 →
+      ∀ (k : Fin Nv) (p : X × Y), tr a k = some p → H p.1 = p.2)
+    (E : A → Prop) [DecidablePred E]
+    (Good : COState A X Y → Prop) [DecidablePred Good]
+    (hGood : ∀ s, E s.1 → (∀ (k : Fin Nv) (p : X × Y), tr s.1 k = some p → s.2 p.1 = some p.2) →
+      Good s) :
+    measProb (fun s => E s.1) ψ_co ≤
+      measProb Good ψ_co + 2 * (Nv : ℝ) / (Fintype.card Y : ℝ) := by
+  let Err : COState A X Y → Prop :=
+    fun s => E s.1 ∧ ∃ (k : Fin Nv) (p : X × Y), tr s.1 k = some p ∧ s.2 p.1 ≠ some p.2
+  let instErr : DecidablePred Err := Classical.decPred Err
+  have himp : ∀ s : COState A X Y, E s.1 → Good s ∨ Err s := by
+    intro s hE
+    rcases Classical.em (∀ (k : Fin Nv) (p : X × Y), tr s.1 k = some p → s.2 p.1 = some p.2) with
+      hall | hnot
+    · exact Or.inl (hGood s hE hall)
+    · right
+      push Not at hnot
+      exact ⟨hE, hnot⟩
+  have hsplit : measProb (fun s => E s.1) ψ_co ≤
+      measProb Good ψ_co + @measProb _ _ Err instErr ψ_co :=
+    @measProb_le_add_of_imp (COState A X Y) _ (fun s => E s.1) Good Err _ _ instErr himp ψ_co
+  have hrec : @measProb _ _ Err instErr ψ_co ≤
+      (2 * (Nv : ℝ) / (Fintype.card Y : ℝ)) * measProb (fun s => E s.1) φ_std :=
+    @zhandry_recording_error_bound A X Y _ _ _ _ _ Nv φ_std ψ_co hEq tr hCons E _ instErr
+  have hmeas_le_one : measProb (fun s : StdState A X Y => E s.1) φ_std ≤ 1 :=
+    measProb_le_one (fun s : StdState A X Y => E s.1) hφ
+  have hmul : (2 * (Nv : ℝ) / (Fintype.card Y : ℝ)) * measProb (fun s => E s.1) φ_std ≤
+      2 * (Nv : ℝ) / (Fintype.card Y : ℝ) :=
+    (mul_le_mul_of_nonneg_left hmeas_le_one
+      (div_nonneg (mul_nonneg zero_le_two (Nat.cast_nonneg _)) (Nat.cast_nonneg _))).trans_eq
+      (mul_one _)
+  exact hsplit.trans (add_le_add le_rfl (hrec.trans hmul))
+
+end RecordingLemma
+
+/-! ## Part 5: Standard Permutation/XOR Oracle & Reversible Transcript-Recording Verifier
+
+Constructs a concrete deterministic reversible classical-oracle verifier (`verUOfComp`,
+`verFinalOfComp`) running any bounded-query `OracleComp (fun _ : X => Y) α` against the
+standard permutation/XOR quantum oracle (`permOracleV` / `xorOracleV`), recording every
+query-answer pair `(q_k, H q_k)` into a fresh, un-uncomputed transcript register `(trX, trY)`
+while preserving the adversary's output register intact. Composing with Zhandry's recording
+lemma (`zhandry_recording_error_bound`) yields `stdQro_classicalVerifier_recording_bound`,
+eliminating any open `hAcc` assumption when lifting standard-QRO acceptance to compressed-oracle
+database events.
+-/
+
+section ClassicalVerifier
+
+open CertiFri.Oracle CertiFri.Oracle.OracleComp
+
+/-- Basis-permutation unitary `|s⟩ ↦ |π s⟩` induced by any equivalence `π : Equiv.Perm S`. -/
+def permUnitary {S : Type*} (π : Equiv.Perm S) (ψ : QState S) : QState S :=
+  fun s => ψ (π.symm s)
+
+theorem isUnitary_permUnitary {S : Type*} [Fintype S] (π : Equiv.Perm S) :
+    IsUnitary (permUnitary π) where
+  map_add _ _ := rfl
+  map_smul _ _ := rfl
+  preserve_sqNorm ψ := by
+    simp only [sqNorm, permUnitary]
+    exact Equiv.sum_comp π.symm (fun s => ‖ψ s‖ ^ 2)
+
+theorem permUnitary_comp {S : Type*} (π₁ π₂ : Equiv.Perm S) (ψ : QState S) :
+    permUnitary π₂ (permUnitary π₁ ψ) = permUnitary (π₁.trans π₂) ψ := by
+  funext s
+  rfl
+
+/-- Standard reversible oracle fiber unitary on `Y × W_rest`: maps `|y, w⟩ ↦ |opY u y, w⟩`
+for any family of permutations `opY : Y → Equiv.Perm Y` (e.g., `Equiv.addRight` for an
+`AddGroup Y` or bitwise XOR on fixed-width byte/bit vectors). -/
+def permOracleV {X Y W_rest : Type*} (opY : Y → Equiv.Perm Y) :
+    X → Y → QState (Y × W_rest) → QState (Y × W_rest) :=
+  fun _ u ψ p => ψ ((opY u).symm p.1, p.2)
+
+/-- Standard additive/XOR oracle fiber unitary `|y, w⟩ ↦ |y + u, w⟩` for any `AddGroup Y`. -/
+def xorOracleV {X Y W_rest : Type*} [AddGroup Y] :
+    X → Y → QState (Y × W_rest) → QState (Y × W_rest) :=
+  permOracleV (fun u => Equiv.addRight u)
+
+theorem isUnitary_permOracleV {X Y W_rest : Type*} [Fintype Y] [Fintype W_rest]
+    (opY : Y → Equiv.Perm Y) (x : X) (u : Y) :
+    IsUnitary (permOracleV (X := X) (W_rest := W_rest) opY x u) where
+  map_add _ _ := rfl
+  map_smul _ _ := rfl
+  preserve_sqNorm ψ := by
+    let π : Equiv.Perm (Y × W_rest) := (opY u).prodCongr (Equiv.refl W_rest)
+    exact (isUnitary_permUnitary π).preserve_sqNorm ψ
+
+theorem isUnitary_xorOracleV {X Y W_rest : Type*} [Fintype Y] [Fintype W_rest] [AddGroup Y]
+    (x : X) (u : Y) :
+    IsUnitary (xorOracleV (X := X) (Y := Y) (W_rest := W_rest) x u) :=
+  isUnitary_permOracleV (fun u => Equiv.addRight u) x u
+
+/-- Fresh classical verifier workspace register holding:
+* saved adversary query/answer pair `(savedX, savedY)`,
+* recorded query inputs `trX : Fin Nv → Option X`,
+* recorded oracle answers `trY : Fin Nv → Y` (never uncomputed). -/
+abbrev VerReg (X Y : Type*) (Nv : ℕ) :=
+  (X × Y) × ((Fin Nv → Option X) × (Fin Nv → Y))
+
+/-- Combined adversary + classical verifier basis state `X × (Y × (W_aux × VerReg X Y Nv))`.
+Matches `X × W` with `W = Y × (W_aux × VerReg X Y Nv)` so `permOracleV opY` acts uniformly
+for both adversary and verifier queries. -/
+abbrev VerState (X Y W_aux : Type*) (Nv : ℕ) :=
+  X × (Y × (W_aux × VerReg X Y Nv))
+
+/-- Clean initial verifier workspace register. -/
+def verRegInit {X Y : Type*} (x0 : X) (y0 : Y) (Nv : ℕ) : VerReg X Y Nv :=
+  ((x0, y0), (fun _ => none, fun _ => y0))
+
+/-- Saved adversary output register `(savedX, (savedY, w_aux))` inside `VerState`. -/
+def verSavedAdv {X Y W_aux : Type*} {Nv : ℕ} (s : VerState X Y W_aux Nv) : X × (Y × W_aux) :=
+  (s.2.2.2.1.1, (s.2.2.2.1.2, s.2.2.1))
+
+/-- Recorded verifier query inputs `trX : Fin Nv → Option X`. -/
+def verTrX {X Y W_aux : Type*} {Nv : ℕ} (s : VerState X Y W_aux Nv) : Fin Nv → Option X :=
+  s.2.2.2.2.1
+
+/-- Recorded verifier oracle answers `trY : Fin Nv → Y`. -/
+def verTrY {X Y W_aux : Type*} {Nv : ℕ} (s : VerState X Y W_aux Nv) : Fin Nv → Y :=
+  s.2.2.2.2.2
+
+/-- Combined recorded transcript `Fin Nv → Option (X × Y)` extracted from `VerState`. -/
+def verTranscript {X Y W_aux : Type*} {Nv : ℕ} (s : VerState X Y W_aux Nv) :
+    Fin Nv → Option (X × Y) :=
+  fun k => (verTrX s k).map fun x => (x, verTrY s k)
+
+/-- Embed an adversary initial state `ψ0` on `X × (Y × W_aux)` into `VerState` by tensoring
+with the clean basis state `|verRegInit x0 y0 Nv⟩`. -/
+def liftAdvInit {X Y W_aux : Type*} [DecidableEq X] [DecidableEq Y]
+    (x0 : X) (y0 : Y) (Nv : ℕ)
+    (ψ0 : QState (X × (Y × W_aux))) : QState (VerState X Y W_aux Nv) :=
+  fun s => if s.2.2.2 = verRegInit x0 y0 Nv then ψ0 (s.1, (s.2.1, s.2.2.1)) else 0
+
+/-- Lift an adversary step unitary `U` on `X × (Y × W_aux)` to act trivially on `VerReg`. -/
+def liftAdvStep {X Y W_aux : Type*} {Nv : ℕ}
+    (U : QState (X × (Y × W_aux)) → QState (X × (Y × W_aux)))
+    (ψ : QState (VerState X Y W_aux Nv)) : QState (VerState X Y W_aux Nv) :=
+  fun s => U (fun a => ψ (a.1, (a.2.1, (a.2.2, s.2.2.2)))) (s.1, (s.2.1, s.2.2.1))
+
+/-- Equivalence rearranging `VerState` as `(X × (Y × W_aux)) × VerReg X Y Nv`. -/
+private def verStateSplitEquiv (X Y W_aux : Type*) (Nv : ℕ) :
+    VerState X Y W_aux Nv ≃ (X × (Y × W_aux)) × VerReg X Y Nv where
+  toFun s := ((s.1, (s.2.1, s.2.2.1)), s.2.2.2)
+  invFun p := (p.1.1, (p.1.2.1, (p.1.2.2, p.2)))
+  left_inv _ := rfl
+  right_inv _ := rfl
+
+theorem isUnitState_liftAdvInit {X Y W_aux : Type*} [Fintype X] [DecidableEq X]
+    [Fintype Y] [DecidableEq Y] [Fintype W_aux]
+    (x0 : X) (y0 : Y) (Nv : ℕ)
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0) :
+    IsUnitState (liftAdvInit x0 y0 Nv ψ0) := by
+  rw [IsUnitState, sqNorm, ← Equiv.sum_comp (verStateSplitEquiv X Y W_aux Nv).symm,
+    Fintype.sum_prod_type_right]
+  have hsingle : ∀ r : VerReg X Y Nv,
+      (∑ a : X × (Y × W_aux), ‖liftAdvInit x0 y0 Nv ψ0 ((verStateSplitEquiv X Y W_aux Nv).symm (a, r))‖ ^ 2) =
+        if r = verRegInit x0 y0 Nv then sqNorm ψ0 else 0 := by
+    intro r
+    by_cases hr : r = verRegInit x0 y0 Nv
+    · subst hr; simp [liftAdvInit, verStateSplitEquiv, sqNorm]
+    · simp [liftAdvInit, verStateSplitEquiv, hr]
+  simp_rw [hsingle]
+  simp only [Finset.sum_ite_eq', Finset.mem_univ, ↓reduceIte]
+  exact hψ0
+
+theorem isUnitary_liftAdvStep {X Y W_aux : Type*} [Fintype X] [Fintype Y] [Fintype W_aux]
+    {Nv : ℕ} {U : QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))} (hU : IsUnitary U) :
+    IsUnitary (liftAdvStep (Nv := Nv) U) where
+  map_add ψ φ := by
+    funext ⟨x, y, w, r⟩
+    change U ((fun a : X × (Y × W_aux) => ψ (a.1, (a.2.1, (a.2.2, r)))) +
+        (fun a : X × (Y × W_aux) => φ (a.1, (a.2.1, (a.2.2, r)))))
+      (x, (y, w)) = _
+    rw [hU.map_add]; rfl
+  map_smul c ψ := by
+    funext ⟨x, y, w, r⟩
+    change U (c • fun a : X × (Y × W_aux) => ψ (a.1, (a.2.1, (a.2.2, r)))) (x, (y, w)) = _
+    rw [hU.map_smul]; rfl
+  preserve_sqNorm ψ := by
+    have hsplit : ∀ φ : QState (VerState X Y W_aux Nv),
+        sqNorm φ = ∑ r : VerReg X Y Nv,
+          sqNorm (fun a : X × (Y × W_aux) => φ (a.1, (a.2.1, (a.2.2, r)))) := fun φ => by
+      rw [sqNorm, ← Equiv.sum_comp (verStateSplitEquiv X Y W_aux Nv).symm,
+        Fintype.sum_prod_type_right]
+      rfl
+    rw [hsplit, hsplit]
+    refine Finset.sum_congr rfl fun r _ => ?_
+    exact hU.preserve_sqNorm (fun a : X × (Y × W_aux) => ψ (a.1, (a.2.1, (a.2.2, r))))
+
+/-- Running lifted adversary steps against `permOracleV opY` keeps the verifier register fixed
+at `verRegInit x0 y0 Nv` and matches `runWithOracle H advU (permOracleV opY) ψ0 q` pointwise. -/
+theorem runWithOracle_liftAdvStep {X Y W_aux : Type*} [Fintype X] [DecidableEq X]
+    [Fintype Y] [DecidableEq Y] [Fintype W_aux]
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (Nv : ℕ)
+    (H : X → Y) {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k)) (ψ0 : QState (X × (Y × W_aux))) :
+    ∀ (q : ℕ) (s : VerState X Y W_aux Nv),
+      runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k)) (permOracleV opY)
+          (liftAdvInit x0 y0 Nv ψ0) q s =
+        if s.2.2.2 = verRegInit x0 y0 Nv then
+          runWithOracle H advU (permOracleV opY) ψ0 q (s.1, (s.2.1, s.2.2.1))
+        else 0
+  | 0, _ => rfl
+  | q + 1, (x, (y, (w, r))) => by
+      have hih := runWithOracle_liftAdvStep opY x0 y0 Nv H hAdvU ψ0 q
+      by_cases hr : r = verRegInit x0 y0 Nv
+      · subst hr
+        have hslice : (fun a : X × (Y × W_aux) =>
+            runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+              (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) q
+              (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv)))) =
+            runWithOracle H advU (permOracleV opY) ψ0 q := by
+          funext a
+          simpa using hih (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv)))
+        simp only [runWithOracle, permOracleV, liftAdvStep, ↓reduceIte, hslice]
+      · have hzero : (fun a : X × (Y × W_aux) =>
+            runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+              (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) q (a.1, (a.2.1, (a.2.2, r)))) = 0 := by
+          funext a
+          simpa [hr] using hih (a.1, (a.2.1, (a.2.2, r)))
+        simp only [runWithOracle, permOracleV, liftAdvStep, hr, ↓reduceIte, hzero,
+          (hAdvU q).map_zero]
+        rfl
+
+/-! ### Classical Replay & Reversible Verifier Step Permutations -/
+
+/-- Replay an oracle computation `c : OracleComp (fun _ : X => Y) α` for `k` steps starting at
+answer index `idx`, feeding `ans idx, ..., ans (idx + k - 1)`. -/
+def replayCompAt {X Y α : Type*} (ans : ℕ → Y) :
+    ℕ → ℕ → OracleComp (fun _ : X => Y) α → OracleComp (fun _ : X => Y) α
+  | _, 0, c => c
+  | _, _ + 1, .pure a => .pure a
+  | idx, k + 1, .queryBind _ qk => replayCompAt ans (idx + 1) k (qk (ans idx))
+
+/-- `replayCompAt ans idx k c` depends only on `ans j` for `idx ≤ j < idx + k`. -/
+theorem replayCompAt_congr {X Y α : Type*} {ans₁ ans₂ : ℕ → Y} :
+    ∀ (idx k : ℕ) (c : OracleComp (fun _ : X => Y) α),
+      (∀ j, idx ≤ j → j < idx + k → ans₁ j = ans₂ j) →
+      replayCompAt ans₁ idx k c = replayCompAt ans₂ idx k c
+  | _, 0, _, _ => rfl
+  | _, _ + 1, .pure _, _ => rfl
+  | idx, k + 1, .queryBind _ qk, h => by
+      simp only [replayCompAt]
+      rw [h idx le_rfl (by omega)]
+      exact replayCompAt_congr (idx + 1) k (qk (ans₂ idx)) fun j hj1 hj2 =>
+        h j (by omega) (by omega)
+
+/-- Next query made by `c` at step `k` when prior queries `0 .. k - 1` received `ans 0 .. ans (k - 1)`,
+or `none` if `c` already returned `pure _`. -/
+def nextQueryAt {X Y α : Type*} (ans : ℕ → Y) (k : ℕ)
+    (c : OracleComp (fun _ : X => Y) α) : Option X :=
+  match replayCompAt ans 0 k c with
+  | .pure _ => none
+  | .queryBind x _ => some x
+
+theorem nextQueryAt_congr {X Y α : Type*} {ans₁ ans₂ : ℕ → Y} (k : ℕ)
+    (c : OracleComp (fun _ : X => Y) α)
+    (h : ∀ j < k, ans₁ j = ans₂ j) :
+    nextQueryAt ans₁ k c = nextQueryAt ans₂ k c := by
+  unfold nextQueryAt
+  rw [replayCompAt_congr 0 k c fun j _ hj => h j (by omega)]
+
+/-- Extend a finite answer register `trY : Fin Nv → Y` to `ℕ → Y` with fallback `y0`. -/
+def trYFun {Y : Type*} {Nv : ℕ} (y0 : Y) (trY : Fin Nv → Y) (i : ℕ) : Y :=
+  if h : i < Nv then trY ⟨i, h⟩ else y0
+
+private theorem exists_outcome_of_verTrace_aux {X Y α : Type*} [DecidableEq X] :
+    ∀ {c : OracleComp (fun _ : X => Y) α} {idx m : ℕ},
+      c.QueryBound m →
+      ∀ (H : X → Y) (ans : ℕ → Y),
+      (∀ j < m, ∀ x, (match replayCompAt ans idx j c with
+          | .pure _ => none | .queryBind x' _ => some x') = some x → ans (idx + j) = H x) →
+      ∀ (l₀ : Log (fun _ : X => Y)),
+        (∀ x y, l₀.dlookup x = some y → H x = y) →
+        ∃ l₁ : Log (fun _ : X => Y),
+          Outcome c l₀ (c.run H) l₁ ∧
+          (∀ x y, l₁.dlookup x = some y → H x = y) ∧
+          (∀ x y, l₁.dlookup x = some y →
+            l₀.dlookup x = some y ∨
+            ∃ j < m, (match replayCompAt ans idx j c with
+              | .pure _ => none | .queryBind x' _ => some x') = some x ∧ ans (idx + j) = y)
+  | .pure a, _, _, _, _, _, _, l₀, hl₀ =>
+      ⟨l₀, ⟨rfl, rfl⟩, hl₀, fun _ _ h => Or.inl h⟩
+  | .queryBind x qk, _, 0, hb, _, _, _, _, _ => False.elim hb
+  | .queryBind x qk, idx, m + 1, hb, H, ans, hStep, l₀, hl₀ => by
+      have h0 : ans idx = H x := by
+        simpa [replayCompAt] using hStep 0 (Nat.succ_pos m) x rfl
+      have hStep' : ∀ j < m, ∀ x', (match replayCompAt ans (idx + 1) j (qk (H x)) with
+          | .pure _ => none | .queryBind x'' _ => some x'') = some x' →
+          ans ((idx + 1) + j) = H x' := by
+        intro j hj x' hq
+        have := hStep (j + 1) (Nat.succ_lt_succ hj) x' (by simpa [replayCompAt, h0] using hq)
+        rwa [Nat.add_assoc, Nat.add_comm 1 j]
+      cases hlu : l₀.dlookup x with
+      | some y =>
+        have hy : H x = y := hl₀ x y hlu
+        subst hy
+        obtain ⟨l₁, hout, hl₁, hrec⟩ :=
+          exists_outcome_of_verTrace_aux (hb (H x)) H ans hStep' l₀ hl₀
+        refine ⟨l₁, (outcome_queryBind_of_lookup hlu _ _ _).mpr hout, hl₁, fun x' y' h' => ?_⟩
+        rcases hrec x' y' h' with h0' | ⟨j, hj, hqj, haj⟩
+        · exact Or.inl h0'
+        · right
+          refine ⟨j + 1, Nat.succ_lt_succ hj, by simpa [replayCompAt, h0] using hqj, ?_⟩
+          rwa [Nat.add_assoc, Nat.add_comm 1 j] at haj
+      | none =>
+        have hl₀' : ∀ x' y', (l₀ ++ ([⟨x, H x⟩] : Log (fun _ : X => Y))).dlookup x' = some y' →
+            H x' = y' := by
+          intro x' y' h'
+          rw [List.dlookup_append] at h'
+          cases h1 : l₀.dlookup x' with
+          | some y1 =>
+            rw [h1, Option.some_or, Option.some.injEq] at h'
+            subst h'
+            exact hl₀ x' y1 h1
+          | none =>
+            rw [h1, Option.none_or] at h'
+            by_cases hxx' : x' = x
+            · subst hxx'; simpa using h'
+            · simp [List.dlookup] at h'
+              exact absurd h'.1.symm hxx'
+        obtain ⟨l₁, hout, hl₁, hrec⟩ :=
+          exists_outcome_of_verTrace_aux (hb (H x)) H ans hStep' (l₀ ++ [⟨x, H x⟩]) hl₀'
+        refine ⟨l₁, (outcome_queryBind_of_fresh hlu _ _ _).mpr ⟨H x, hout⟩, hl₁, fun x' y' h' => ?_⟩
+        rcases hrec x' y' h' with h0' | ⟨j, hj, hqj, haj⟩
+        · rw [List.dlookup_append] at h0'
+          cases h1 : l₀.dlookup x' with
+          | some y1 =>
+            rw [h1, Option.some_or, Option.some.injEq] at h0'
+            subst h0'
+            exact Or.inl rfl
+          | none =>
+            rw [h1, Option.none_or] at h0'
+            by_cases hxx' : x' = x
+            · subst hxx'
+              simp only [List.dlookup_cons_eq, Option.some.injEq] at h0'
+              right
+              exact ⟨0, Nat.succ_pos m, by simp [replayCompAt], by simpa [h0] using h0'⟩
+            · simp [List.dlookup] at h0'
+              exact absurd h0'.1.symm hxx'
+        · right
+          refine ⟨j + 1, Nat.succ_lt_succ hj, by simpa [replayCompAt, h0] using hqj, ?_⟩
+          rwa [Nat.add_assoc, Nat.add_comm 1 j] at haj
+
+/-- From a classical verifier trace recording every query-answer pair of `c` against `H`,
+extract a canonical execution log `l_ver` with `Outcome c [] (c.run H) l_ver` whose every entry
+appears in the trace `(nextQueryAt ans k c, ans k)`. -/
+theorem exists_outcome_of_verTrace {X Y α : Type*} [DecidableEq X]
+    {c : OracleComp (fun _ : X => Y) α} {Nv : ℕ} (hb : c.QueryBound Nv)
+    (H : X → Y) (ans : ℕ → Y)
+    (hStep : ∀ k < Nv, ∀ x, nextQueryAt ans k c = some x → ans k = H x) :
+    ∃ l_ver : Log (fun _ : X => Y),
+      Outcome c [] (c.run H) l_ver ∧
+      (∀ x y, l_ver.dlookup x = some y → H x = y) ∧
+      (∀ x y, l_ver.dlookup x = some y → ∃ k < Nv, nextQueryAt ans k c = some x ∧ ans k = y) := by
+  obtain ⟨l₁, hout, hl₁, hrec⟩ :=
+    exists_outcome_of_verTrace_aux hb H ans (idx := 0)
+      (fun j hj x hx => by simpa using hStep j hj x hx) [] (fun _ _ h => by simp at h)
+  refine ⟨l₁, hout, hl₁, fun x y hxy => ?_⟩
+  rcases hrec x y hxy with hnil | ⟨j, hj, hqj, haj⟩
+  · simp at hnil
+  · exact ⟨j, hj, hqj, by simpa using haj⟩
+
+/-- Swap `(x, y)` with `(savedX, savedY)` inside `VerState`. -/
+def swapXYPerm {X Y W_aux : Type*} {Nv : ℕ} : Equiv.Perm (VerState X Y W_aux Nv) where
+  toFun s := (s.2.2.2.1.1, (s.2.2.2.1.2, (s.2.2.1, ((s.1, s.2.1), s.2.2.2.2))))
+  invFun s := (s.2.2.2.1.1, (s.2.2.2.1.2, (s.2.2.1, ((s.1, s.2.1), s.2.2.2.2))))
+  left_inv _ := rfl
+  right_inv _ := rfl
+
+/-- Swap oracle answer register `y` with transcript slot `trY k`. -/
+def swapTrYPerm {X Y W_aux : Type*} {Nv : ℕ} (k : Fin Nv) :
+    Equiv.Perm (VerState X Y W_aux Nv) where
+  toFun s :=
+    (s.1, (s.2.2.2.2.2 k, (s.2.2.1, (s.2.2.2.1, (s.2.2.2.2.1, Function.update s.2.2.2.2.2 k s.2.1)))))
+  invFun s :=
+    (s.1, (s.2.2.2.2.2 k, (s.2.2.1, (s.2.2.2.1, (s.2.2.2.2.1, Function.update s.2.2.2.2.2 k s.2.1)))))
+  left_inv s := by
+    rcases s with ⟨x, y, w, sxy, trX, trY⟩
+    simp [Function.update_self, Function.update_idem]
+  right_inv s := by
+    rcases s with ⟨x, y, w, sxy, trX, trY⟩
+    simp [Function.update_self, Function.update_idem]
+
+/-- Controlled involution on the query input register `x`: swaps `x0 ↔ target rest`, where
+`target` depends only on registers outside `x`. -/
+def ctrlSwapXPerm {X Y W_aux : Type*} [DecidableEq X] {Nv : ℕ} (x0 : X)
+    (target : (Y × (W_aux × VerReg X Y Nv)) → X) : Equiv.Perm (VerState X Y W_aux Nv) where
+  toFun s := (Equiv.swap x0 (target s.2) s.1, s.2)
+  invFun s := (Equiv.swap x0 (target s.2) s.1, s.2)
+  left_inv s := by
+    rcases s with ⟨x, rest⟩
+    simp [Equiv.swap_apply_self]
+  right_inv s := by
+    rcases s with ⟨x, rest⟩
+    simp [Equiv.swap_apply_self]
+
+/-- Controlled involution on transcript query slot `trX k`: swaps `none ↔ target`, where
+`target` depends only on `(savedX, savedY), w_aux, trY` (independent of `trX`). -/
+def ctrlSwapTrXPerm {X Y W_aux : Type*} [DecidableEq X] {Nv : ℕ} (k : Fin Nv)
+    (target : (X × Y) → W_aux → (Fin Nv → Y) → Option X) :
+    Equiv.Perm (VerState X Y W_aux Nv) where
+  toFun s :=
+    (s.1, (s.2.1, (s.2.2.1, (s.2.2.2.1,
+      (Function.update s.2.2.2.2.1 k
+        (Equiv.swap none (target s.2.2.2.1 s.2.2.1 s.2.2.2.2.2) (s.2.2.2.2.1 k)),
+       s.2.2.2.2.2)))))
+  invFun s :=
+    (s.1, (s.2.1, (s.2.2.1, (s.2.2.2.1,
+      (Function.update s.2.2.2.2.1 k
+        (Equiv.swap none (target s.2.2.2.1 s.2.2.1 s.2.2.2.2.2) (s.2.2.2.2.1 k)),
+       s.2.2.2.2.2)))))
+  left_inv s := by
+    rcases s with ⟨x, y, w, sxy, trX, trY⟩
+    simp [Function.update_self, Function.update_idem]
+  right_inv s := by
+    rcases s with ⟨x, y, w, sxy, trX, trY⟩
+    simp [Function.update_self, Function.update_idem]
+
+/-- Basis permutation executed by the reversible classical verifier before oracle query `k`. -/
+def verStepPerm {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (x0 : X) (y0 : Y) (Nv : ℕ) : ℕ → Equiv.Perm (VerState X Y W_aux Nv)
+  | 0 =>
+      if h0 : 0 < Nv then
+        let k0 : Fin Nv := ⟨0, h0⟩
+        (swapXYPerm.trans
+          (ctrlSwapTrXPerm k0 fun sxy w trY =>
+            nextQueryAt (trYFun y0 trY) 0 (comp (sxy.1, (sxy.2, w))))).trans
+          (ctrlSwapXPerm x0 fun rest => (rest.2.2.2.1 k0).getD x0)
+      else Equiv.refl _
+  | k + 1 =>
+      if hk : k + 1 < Nv then
+        let kPrev : Fin Nv := ⟨k, Nat.lt_of_succ_lt hk⟩
+        let kCur : Fin Nv := ⟨k + 1, hk⟩
+        (((swapTrYPerm kPrev).trans
+          (ctrlSwapXPerm x0 fun rest => (rest.2.2.2.1 kPrev).getD x0)).trans
+          (ctrlSwapTrXPerm kCur fun sxy w trY =>
+            nextQueryAt (trYFun y0 trY) (k + 1) (comp (sxy.1, (sxy.2, w))))).trans
+          (ctrlSwapXPerm x0 fun rest => (rest.2.2.2.1 kCur).getD x0)
+      else Equiv.refl _
+
+/-- Final basis permutation executed by the reversible classical verifier after all `Nv` oracle
+queries: moves the final oracle answer `y` into `trY (Nv - 1)` and uncomputes `x` (or swaps
+`(x, y)` into `(savedX, savedY)` when `Nv = 0`). -/
+def verFinalPerm {X Y W_aux : Type*} [DecidableEq X]
+    (x0 : X) (Nv : ℕ) : Equiv.Perm (VerState X Y W_aux Nv) :=
+  if hNv : 0 < Nv then
+    let kLast : Fin Nv := ⟨Nv - 1, Nat.sub_lt hNv Nat.one_pos⟩
+    (swapTrYPerm kLast).trans (ctrlSwapXPerm x0 fun rest => (rest.2.2.2.1 kLast).getD x0)
+  else swapXYPerm
+
+/-- Concrete reversible verifier query-step unitary `verUOfComp`. -/
+def verUOfComp {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (x0 : X) (y0 : Y) (Nv : ℕ) (k : ℕ) :
+    QState (VerState X Y W_aux Nv) → QState (VerState X Y W_aux Nv) :=
+  permUnitary (verStepPerm comp x0 y0 Nv k)
+
+/-- Concrete reversible verifier finalization unitary `verFinalOfComp`. -/
+def verFinalOfComp {X Y W_aux : Type*} [DecidableEq X]
+    (x0 : X) (Nv : ℕ) :
+    QState (VerState X Y W_aux Nv) → QState (VerState X Y W_aux Nv) :=
+  permUnitary (verFinalPerm x0 Nv)
+
+theorem isUnitary_verUOfComp {X Y W_aux α : Type*} [Fintype X] [DecidableEq X]
+    [Fintype Y] [Fintype W_aux]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (x0 : X) (y0 : Y) (Nv k : ℕ) :
+    IsUnitary (verUOfComp comp x0 y0 Nv k) :=
+  isUnitary_permUnitary _
+
+theorem isUnitary_verFinalOfComp {X Y W_aux : Type*} [Fintype X] [DecidableEq X]
+    [Fintype Y] [Fintype W_aux] (x0 : X) (Nv : ℕ) :
+    IsUnitary (verFinalOfComp (Y := Y) (W_aux := W_aux) x0 Nv) :=
+  isUnitary_permUnitary _
+
+/-- Standard classical-oracle permutation `|x, y, rest⟩ ↦ |x, opY (H x) y, rest⟩`. -/
+def stdOraclePerm {X Y W_rest : Type*} (opY : Y → Equiv.Perm Y) (H : X → Y) :
+    Equiv.Perm (X × (Y × W_rest)) where
+  toFun s := (s.1, (opY (H s.1) s.2.1, s.2.2))
+  invFun s := (s.1, ((opY (H s.1)).symm s.2.1, s.2.2))
+  left_inv s := by rcases s with ⟨x, y, r⟩; simp
+  right_inv s := by rcases s with ⟨x, y, r⟩; simp
+
+/-- Composition of the first `m` verifier steps + oracle queries against fixed `H`. -/
+def verPrefixPerm {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (Nv : ℕ) (H : X → Y) :
+    ℕ → Equiv.Perm (VerState X Y W_aux Nv)
+  | 0 => Equiv.refl _
+  | m + 1 =>
+      ((verPrefixPerm comp opY x0 y0 Nv H m).trans (verStepPerm comp x0 y0 Nv m)).trans
+        (stdOraclePerm opY H)
+
+/-- Full permutation of the `Nv`-query classical verifier + finalization against fixed `H`. -/
+def verFullPerm {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (Nv : ℕ) (H : X → Y) :
+    Equiv.Perm (VerState X Y W_aux Nv) :=
+  (verPrefixPerm comp opY x0 y0 Nv H Nv).trans (verFinalPerm x0 Nv)
+
+theorem runWithOracle_verUOfComp_eq_perm {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (Nv : ℕ) (H : X → Y)
+    (ψ : QState (VerState X Y W_aux Nv)) :
+    ∀ m : ℕ,
+      runWithOracle H (verUOfComp comp x0 y0 Nv) (permOracleV opY) ψ m =
+        permUnitary (verPrefixPerm comp opY x0 y0 Nv H m) ψ
+  | 0 => rfl
+  | m + 1 => by
+      simp only [runWithOracle, verUOfComp, verPrefixPerm,
+        runWithOracle_verUOfComp_eq_perm comp opY x0 y0 Nv H ψ m]
+      funext ⟨x, y, rest⟩
+      rfl
+
+theorem verFinal_runWithOracle_verUOfComp_eq_perm {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (Nv : ℕ) (H : X → Y)
+    (ψ : QState (VerState X Y W_aux Nv)) :
+    verFinalOfComp x0 Nv (runWithOracle H (verUOfComp comp x0 y0 Nv) (permOracleV opY) ψ Nv) =
+      permUnitary (verFullPerm comp opY x0 y0 Nv H) ψ := by
+  rw [verFinalOfComp, runWithOracle_verUOfComp_eq_perm, permUnitary_comp]
+  rfl
+
+/-- Exact step-by-step state invariant of `verPrefixPerm` for `1 ≤ m ≤ Nv`. -/
+private theorem verPrefixPerm_invariant {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    (Nv : ℕ) (H : X → Y) (a_adv : X × (Y × W_aux)) :
+    ∀ m (hm1 : 1 ≤ m) (hm2 : m ≤ Nv),
+      let s := verPrefixPerm comp opY x0 y0 Nv H m (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv)))
+      verSavedAdv s = a_adv ∧
+      (∀ k : Fin Nv, k.val < m →
+        verTrX s k = nextQueryAt (trYFun y0 (verTrY s)) k.val (comp a_adv)) ∧
+      (∀ k : Fin Nv, m ≤ k.val → verTrX s k = none) ∧
+      (∀ k : Fin Nv, k.val + 1 < m → verTrY s k = H ((verTrX s k).getD x0)) ∧
+      (∀ k : Fin Nv, m ≤ k.val + 1 → verTrY s k = y0) ∧
+      s.1 = (verTrX s ⟨m - 1, by omega⟩).getD x0 ∧
+      s.2.1 = H s.1 := by
+  intro m
+  induction m with
+  | zero => intro hm1; omega
+  | succ m ih =>
+    intro _ hm2
+    cases m with
+    | zero =>
+      have h0 : 0 < Nv := hm2
+      set q0 := nextQueryAt (trYFun y0 (fun _ : Fin Nv => y0)) 0 (comp a_adv)
+      have hs_eq :
+          verPrefixPerm comp opY x0 y0 Nv H 1
+              (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv))) =
+            (q0.getD x0, (H (q0.getD x0), (a_adv.2.2,
+              ((a_adv.1, a_adv.2.1),
+                (Function.update (fun _ : Fin Nv => (none : Option X)) ⟨0, h0⟩ q0,
+                 fun _ : Fin Nv => y0))))) := by
+        simp [verPrefixPerm, verStepPerm, h0, swapXYPerm, ctrlSwapTrXPerm, ctrlSwapXPerm,
+          stdOraclePerm, verRegInit, Equiv.swap_apply_left, hopY, q0]
+      rw [hs_eq]
+      refine ⟨rfl, ?_, ?_, ?_, ?_, ?_, rfl⟩
+      · intro k hk
+        have hk0 : k = ⟨0, h0⟩ := Fin.ext (by dsimp; omega)
+        subst hk0
+        simp [verTrX, verTrY, q0]
+      · intro k hk
+        have hne : k ≠ ⟨0, h0⟩ := fun h => by have := congrArg Fin.val h; dsimp at this; omega
+        simp [verTrX, Function.update_of_ne hne]
+      · intro k hk; omega
+      · intro _ _; rfl
+      · simp [verTrX]
+    | succ m' =>
+      set m := m' + 1
+      have hm1 : 1 ≤ m := Nat.succ_pos m'
+      have hm_lt : m < Nv := hm2
+      obtain ⟨hSaved, hTrX_lt, hTrX_ge, hTrY_lt, hTrY_ge, hx_prev, hy_prev⟩ :=
+        ih hm1 (Nat.le_of_lt hm_lt)
+      set sPrev := verPrefixPerm comp opY x0 y0 Nv H m
+        (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv)))
+      let kPrev : Fin Nv := ⟨m', Nat.lt_of_succ_lt hm_lt⟩
+      let kCur : Fin Nv := ⟨m, hm_lt⟩
+      have hkPrev_eq : (⟨m - 1, by omega⟩ : Fin Nv) = kPrev := Fin.ext rfl
+      rw [hkPrev_eq] at hx_prev
+      have hTrY_kPrev : verTrY sPrev kPrev = y0 := hTrY_ge kPrev (by dsimp [kPrev, m]; omega)
+      have hTrX_kCur : verTrX sPrev kCur = none := hTrX_ge kCur (by dsimp [kCur]; omega)
+      set trY_new : Fin Nv → Y := Function.update (verTrY sPrev) kPrev sPrev.2.1
+      set qCur : Option X := nextQueryAt (trYFun y0 trY_new) m (comp a_adv)
+      set trX_new : Fin Nv → Option X := Function.update (verTrX sPrev) kCur qCur
+      have hs_eq :
+          verPrefixPerm comp opY x0 y0 Nv H (m + 1)
+              (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv))) =
+            (qCur.getD x0, (H (qCur.getD x0), (a_adv.2.2,
+              ((a_adv.1, a_adv.2.1), (trX_new, trY_new))))) := by
+        have hstep :
+            verStepPerm comp x0 y0 Nv m sPrev =
+              (qCur.getD x0, (y0, (a_adv.2.2, ((a_adv.1, a_adv.2.1), (trX_new, trY_new))))) := by
+          rcases sPrev_eq : sPrev with ⟨xP, yP, wP, ⟨sxP, syP⟩, trXP, trYP⟩
+          have hSaved' : (sxP, (syP, wP)) = a_adv := by simpa [verSavedAdv, sPrev_eq] using hSaved
+          have hxP : xP = (trXP kPrev).getD x0 := by simpa [verTrX, sPrev_eq] using hx_prev
+          have htrYP : trYP kPrev = y0 := by simpa [verTrY, sPrev_eq] using hTrY_kPrev
+          have htrXP : trXP kCur = none := by simpa [verTrX, sPrev_eq] using hTrX_kCur
+          have hwP : wP = a_adv.2.2 := congrArg (fun p : X × (Y × W_aux) => p.2.2) hSaved'
+          have hsxP : sxP = a_adv.1 := congrArg Prod.fst hSaved'
+          have hsyP : syP = a_adv.2.1 := congrArg (fun p : X × (Y × W_aux) => p.2.1) hSaved'
+          have htrY_new_eq : trY_new = Function.update trYP kPrev yP := by
+            simp [trY_new, verTrY, sPrev_eq]
+          have htrX_new_eq : trX_new = Function.update trXP kCur qCur := by
+            simp [trX_new, verTrX, sPrev_eq]
+          have hqCur_eq : nextQueryAt (trYFun y0 (Function.update trYP kPrev yP)) m
+              (comp (sxP, (syP, wP))) = qCur := by
+            rw [← htrY_new_eq, hSaved']
+          have hhm : m' + 1 < Nv := hm_lt
+          change verStepPerm comp x0 y0 Nv (m' + 1) (xP, (yP, (wP, ((sxP, syP), (trXP, trYP))))) = _
+          simp only [verStepPerm, hhm, ↓reduceDIte, Equiv.trans_apply, swapTrYPerm,
+            ctrlSwapXPerm, ctrlSwapTrXPerm, Equiv.coe_fn_mk]
+          change (Equiv.swap x0
+              ((Function.update trXP kCur
+                (Equiv.swap none (nextQueryAt (trYFun y0 (Function.update trYP kPrev yP)) m
+                  (comp (sxP, (syP, wP)))) (trXP kCur)) kCur).getD x0)
+              (Equiv.swap x0 ((trXP kPrev).getD x0) xP),
+            (trYP kPrev, (wP, ((sxP, syP),
+              (Function.update trXP kCur
+                (Equiv.swap none (nextQueryAt (trYFun y0 (Function.update trYP kPrev yP)) m
+                  (comp (sxP, (syP, wP)))) (trXP kCur)),
+               Function.update trYP kPrev yP))))) = _
+          rw [hxP, Equiv.swap_apply_right, htrYP, htrXP, Equiv.swap_apply_left, hqCur_eq,
+            Function.update_self, Equiv.swap_apply_left, ← htrY_new_eq, ← htrX_new_eq,
+            hwP, hsxP, hsyP]
+        change stdOraclePerm opY H (verStepPerm comp x0 y0 Nv m sPrev) = _
+        rw [hstep]
+        simp [stdOraclePerm, hopY]
+      rw [hs_eq]
+      refine ⟨rfl, ?_, ?_, ?_, ?_, ?_, rfl⟩
+      · intro k hk
+        by_cases hkm : k.val = m
+        · have hk_eq : k = kCur := Fin.ext hkm
+          rw [hk_eq]
+          change trX_new kCur = nextQueryAt (trYFun y0 trY_new) kCur.val (comp a_adv)
+          simp [trX_new, qCur, kCur]
+        · have hk_lt : k.val < m := by omega
+          have hk_ne : k ≠ kCur := fun h => hkm (congrArg Fin.val h)
+          change trX_new k = nextQueryAt (trYFun y0 trY_new) k.val (comp a_adv)
+          rw [show trX_new k = verTrX sPrev k from Function.update_of_ne hk_ne _ _]
+          rw [hTrX_lt k hk_lt]
+          refine nextQueryAt_congr k.val (comp a_adv) fun j hj => ?_
+          have hj_lt : j < Nv := by omega
+          have hj_ne : (⟨j, hj_lt⟩ : Fin Nv) ≠ kPrev := by
+            intro h
+            have := congrArg Fin.val h
+            dsimp [kPrev] at this
+            omega
+          simp [trYFun, hj_lt, trY_new, Function.update_of_ne hj_ne]
+      · intro k hk
+        have hk_ne : k ≠ kCur := fun h => by have := congrArg Fin.val h; dsimp [kCur] at this; omega
+        change trX_new k = none
+        rw [show trX_new k = verTrX sPrev k from Function.update_of_ne hk_ne _ _]
+        exact hTrX_ge k (by omega)
+      · intro k hk
+        by_cases hk_last : k.val = m'
+        · have hk_eq : k = kPrev := Fin.ext hk_last
+          rw [hk_eq]
+          have hne_pk : kPrev ≠ kCur := by
+            intro h; have := congrArg Fin.val h; dsimp [kPrev, kCur, m] at this; omega
+          change trY_new kPrev = H ((trX_new kPrev).getD x0)
+          rw [show trY_new kPrev = sPrev.2.1 from Function.update_self kPrev _ _,
+            show trX_new kPrev = verTrX sPrev kPrev from Function.update_of_ne hne_pk _ _,
+            hy_prev, hx_prev]
+        · have hk_lt : k.val + 1 < m := by dsimp [m]; omega
+          have hk_ne_prev : k ≠ kPrev := fun h => hk_last (congrArg Fin.val h)
+          have hk_ne_cur : k ≠ kCur := fun h => by
+            have := congrArg Fin.val h; dsimp [kCur] at this; omega
+          change trY_new k = H ((trX_new k).getD x0)
+          rw [show trY_new k = verTrY sPrev k from Function.update_of_ne hk_ne_prev _ _,
+            show trX_new k = verTrX sPrev k from Function.update_of_ne hk_ne_cur _ _]
+          exact hTrY_lt k hk_lt
+      · intro k hk
+        have hk_ne_prev : k ≠ kPrev := fun h => by
+          have := congrArg Fin.val h; dsimp [kPrev, m] at this; omega
+        change trY_new k = y0
+        rw [show trY_new k = verTrY sPrev k from Function.update_of_ne hk_ne_prev _ _]
+        exact hTrY_ge k (by omega)
+      · change qCur.getD x0 = (trX_new ⟨m + 1 - 1, _⟩).getD x0
+        have hk_eq : (⟨m + 1 - 1, by omega⟩ : Fin Nv) = kCur := Fin.ext rfl
+        rw [hk_eq, show trX_new kCur = qCur from Function.update_self kCur _ _]
+
+/-- **Exact specification of the concrete `Nv`-query reversible classical verifier (`verFullPerm_spec`)**:
+for every fixed classical oracle `H : X → Y` and every adversary basis state `a_adv`, running
+`verFullPerm` from `(a_adv, verRegInit x0 y0 Nv)` produces a state `s_fin` that:
+1. preserves the adversary output intact (`verSavedAdv s_fin = a_adv`),
+2. records every query `nextQueryAt` of `comp a_adv` in `verTrX s_fin`, and
+3. records the exact oracle answer `H x` in `verTrY s_fin` for every slot `k : Fin Nv`. -/
+theorem verFullPerm_spec {X Y W_aux α : Type*} [DecidableEq X]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    (Nv : ℕ) (H : X → Y) (a_adv : X × (Y × W_aux)) :
+    let s := verFullPerm comp opY x0 y0 Nv H (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv)))
+    verSavedAdv s = a_adv ∧
+    (∀ k : Fin Nv, verTrX s k = nextQueryAt (trYFun y0 (verTrY s)) k.val (comp a_adv)) ∧
+    (∀ k : Fin Nv, verTrY s k = H ((verTrX s k).getD x0)) := by
+  by_cases hNv : 0 < Nv
+  · obtain ⟨hSaved, hTrX_lt, _, hTrY_lt, _, hx_last, hy_last⟩ :=
+      verPrefixPerm_invariant comp opY x0 y0 hopY Nv H a_adv Nv hNv le_rfl
+    set sPrev := verPrefixPerm comp opY x0 y0 Nv H Nv
+      (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv)))
+    let kLast : Fin Nv := ⟨Nv - 1, Nat.sub_lt hNv Nat.one_pos⟩
+    have hs_fin :
+        verFullPerm comp opY x0 y0 Nv H (a_adv.1, (a_adv.2.1, (a_adv.2.2, verRegInit x0 y0 Nv))) =
+          (x0, (verTrY sPrev kLast, (sPrev.2.2.1,
+            (sPrev.2.2.2.1, (verTrX sPrev, Function.update (verTrY sPrev) kLast sPrev.2.1))))) := by
+      change verFinalPerm x0 Nv sPrev = _
+      rcases sPrev_eq : sPrev with ⟨xP, yP, wP, sxyP, trXP, trYP⟩
+      have hxP : xP = (trXP kLast).getD x0 := by simpa [verTrX, sPrev_eq] using hx_last
+      simp only [verFinalPerm, hNv, ↓reduceDIte, Equiv.trans_apply, swapTrYPerm, ctrlSwapXPerm,
+        Equiv.coe_fn_mk]
+      change (Equiv.swap x0 ((trXP kLast).getD x0) xP,
+          (trYP kLast, (wP, (sxyP, (trXP, Function.update trYP kLast yP))))) = _
+      rw [hxP, Equiv.swap_apply_right]
+      rfl
+    rw [hs_fin]
+    refine ⟨hSaved, ?_, ?_⟩
+    · intro k
+      change verTrX sPrev k = nextQueryAt (trYFun y0 (Function.update (verTrY sPrev) kLast sPrev.2.1)) k.val (comp a_adv)
+      rw [hTrX_lt k k.isLt]
+      refine nextQueryAt_congr k.val (comp a_adv) fun j hj => ?_
+      have hj_lt : j < Nv := lt_trans hj k.isLt
+      have hj_ne : (⟨j, hj_lt⟩ : Fin Nv) ≠ kLast := by
+        intro h
+        have := congrArg Fin.val h
+        dsimp [kLast] at this
+        have := k.isLt
+        omega
+      simp [trYFun, hj_lt, Function.update_of_ne hj_ne]
+    · intro k
+      change Function.update (verTrY sPrev) kLast sPrev.2.1 k = H ((verTrX sPrev k).getD x0)
+      by_cases hkl : k = kLast
+      · subst hkl
+        rw [Function.update_self, hy_last, hx_last]
+      · have hk_lt : k.val + 1 < Nv := by
+          have hval : k.val ≠ Nv - 1 := fun h => hkl (Fin.ext h)
+          have := k.isLt
+          omega
+        rw [Function.update_of_ne hkl]
+        exact hTrY_lt k hk_lt
+  · have h0 : Nv = 0 := by omega
+    subst h0
+    simp only [verFullPerm, verPrefixPerm, verFinalPerm, lt_self_iff_false, ↓reduceDIte,
+      Equiv.refl_trans, swapXYPerm, Equiv.coe_fn_mk, verRegInit, verSavedAdv]
+    exact ⟨trivial, fun k => Fin.elim0 k, fun k => Fin.elim0 k⟩
+
+private theorem stdQro_classicalVerifier_pointwise
+    {X Y W_aux α : Type*} [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Fintype W_aux]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    (ψ0 : QState (X × (Y × W_aux)))
+    (Q Nv : ℕ) (H : X → Y)
+    (P_std : (X × (Y × W_aux)) → Prop) [DecidablePred P_std]
+    (E : VerState X Y W_aux Nv → Prop) [DecidablePred E]
+    (hPE : ∀ a, P_std a →
+      E (verFullPerm comp opY x0 y0 Nv H (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv))))) :
+    measProb P_std (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      measProb E (verFinalOfComp x0 Nv
+        (runWithOracle H (verUOfComp comp x0 y0 Nv) (permOracleV opY)
+          (runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+            (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) Q) Nv)) := by
+  classical
+  rw [verFinal_runWithOracle_verUOfComp_eq_perm]
+  let π := verFullPerm comp opY x0 y0 Nv H
+  let embA : (X × (Y × W_aux)) → VerState X Y W_aux Nv :=
+    fun a => π (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv)))
+  have hembA_inj : Function.Injective embA := by
+    intro a₁ a₂ h
+    have h' := π.injective h
+    simp only [Prod.mk.injEq] at h'
+    exact Prod.ext h'.1 (Prod.ext h'.2.1 h'.2.2.1)
+  have hamp : ∀ a : X × (Y × W_aux),
+      permUnitary π (runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+        (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) Q) (embA a) =
+        runWithOracle H advU (permOracleV opY) ψ0 Q a := by
+    intro a
+    simp only [permUnitary, embA, Equiv.symm_apply_apply]
+    have := runWithOracle_liftAdvStep opY x0 y0 Nv H hAdvU ψ0 Q
+      (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv)))
+    simpa using this
+  rw [measProb, sqNorm, measProb, sqNorm]
+  calc ∑ a : X × (Y × W_aux),
+          ‖proj P_std (runWithOracle H advU (permOracleV opY) ψ0 Q) a‖ ^ 2
+      ≤ ∑ a : X × (Y × W_aux),
+          ‖proj E (permUnitary π (runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+            (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) Q)) (embA a)‖ ^ 2 := by
+        refine Finset.sum_le_sum fun a _ => ?_
+        by_cases hP : P_std a
+        · have hEa : E (embA a) := hPE a hP
+          simp [proj, hP, hEa, hamp a]
+        · simp only [proj, hP, ↓reduceIte, norm_zero, zero_pow two_ne_zero]
+          exact sq_nonneg _
+    _ = ∑ s ∈ Finset.univ.image embA,
+          ‖proj E (permUnitary π (runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+            (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) Q)) s‖ ^ 2 := by
+        rw [Finset.sum_image (fun _ _ _ _ h => hembA_inj h)]
+    _ ≤ ∑ s : VerState X Y W_aux Nv,
+          ‖proj E (permUnitary π (runWithOracle H (fun k => liftAdvStep (Nv := Nv) (advU k))
+            (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) Q)) s‖ ^ 2 :=
+        Finset.sum_le_univ_sum_of_nonneg fun _ => sq_nonneg _
+
+private theorem stdQro_classicalVerifier_transcript_cons
+    {X Y W_aux α : Type*} [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Fintype W_aux]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    (ψ0 : QState (X × (Y × W_aux)))
+    (Q Nv : ℕ)
+    (s : VerState X Y W_aux Nv) (H : X → Y)
+    (hne : liftAdvStd (verFinalOfComp x0 Nv)
+      (stdRun (combinedSteps Q (fun k => liftAdvStep (Nv := Nv) (advU k)) (verUOfComp comp x0 y0 Nv))
+        (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) (Q + Nv)) (s, H) ≠ 0) :
+    ∀ (k : Fin Nv) (p : X × Y), verTranscript s k = some p → H p.1 = p.2 := by
+  intro k p hp
+  have hAdvExt : ∀ j, IsUnitary (liftAdvStep (Nv := Nv) (advU j)) := fun j =>
+    isUnitary_liftAdvStep (hAdvU j)
+  have hVerU : ∀ j, IsUnitary (verUOfComp comp x0 y0 Nv j) := isUnitary_verUOfComp comp x0 y0 Nv
+  have hVerFin : IsUnitary (verFinalOfComp (Y := Y) (W_aux := W_aux) x0 Nv) :=
+    isUnitary_verFinalOfComp x0 Nv
+  set M : ℝ := (Fintype.card (X → Y) : ℝ)
+  have hpt : liftAdvStd (verFinalOfComp x0 Nv)
+      (stdRun (combinedSteps Q (fun j => liftAdvStep (Nv := Nv) (advU j)) (verUOfComp comp x0 y0 Nv))
+        (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) (Q + Nv)) (s, H) =
+      verFinalOfComp x0 Nv (runWithOracle H (verUOfComp comp x0 y0 Nv) (permOracleV opY)
+        (runWithOracle H (fun j => liftAdvStep (Nv := Nv) (advU j)) (permOracleV opY)
+          (liftAdvInit x0 y0 Nv ψ0) Q) Nv) s /
+        ((Real.sqrt M : ℝ) : ℂ) := by
+    set c : ℂ := ((Real.sqrt M : ℝ) : ℂ)⁻¹
+    have hfn : (fun a' =>
+        stdRun (combinedSteps Q (fun j => liftAdvStep (Nv := Nv) (advU j)) (verUOfComp comp x0 y0 Nv))
+          (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) (Q + Nv) (a', H)) =
+        c • runWithOracle H (verUOfComp comp x0 y0 Nv) (permOracleV opY)
+          (runWithOracle H (fun j => liftAdvStep (Nv := Nv) (advU j)) (permOracleV opY)
+            (liftAdvInit x0 y0 Nv ψ0) Q) Nv := by
+      funext a'
+      rw [stdRun_apply (isUnitary_combinedSteps Q hAdvExt hVerU) (isUnitary_permOracleV opY)
+        (liftAdvInit x0 y0 Nv ψ0) (Q + Nv) a' H,
+        runWithOracle_combinedSteps H Q (fun j => liftAdvStep (Nv := Nv) (advU j))
+          (verUOfComp comp x0 y0 Nv) (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) Nv,
+        div_eq_inv_mul]
+      rfl
+    change verFinalOfComp x0 Nv (fun a' =>
+      stdRun (combinedSteps Q (fun j => liftAdvStep (Nv := Nv) (advU j)) (verUOfComp comp x0 y0 Nv))
+        (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) (Q + Nv) (a', H)) s = _
+    rw [hfn, hVerFin.map_smul, div_eq_inv_mul]
+    rfl
+  have hne' : verFinalOfComp x0 Nv (runWithOracle H (verUOfComp comp x0 y0 Nv) (permOracleV opY)
+      (runWithOracle H (fun j => liftAdvStep (Nv := Nv) (advU j)) (permOracleV opY)
+        (liftAdvInit x0 y0 Nv ψ0) Q) Nv) s ≠ 0 := by
+    intro hz
+    apply hne
+    rw [hpt, hz, zero_div]
+  rw [verFinal_runWithOracle_verUOfComp_eq_perm] at hne'
+  let π := verFullPerm comp opY x0 y0 Nv H
+  let pre := π.symm s
+  have hpre_reg : pre.2.2.2 = verRegInit x0 y0 Nv := by
+    by_contra hnot
+    apply hne'
+    change runWithOracle H (fun j => liftAdvStep (Nv := Nv) (advU j)) (permOracleV opY)
+      (liftAdvInit x0 y0 Nv ψ0) Q pre = 0
+    rw [runWithOracle_liftAdvStep opY x0 y0 Nv H hAdvU ψ0 Q pre]
+    simp [hnot]
+  have hs_eq : s = π (pre.1, (pre.2.1, (pre.2.2.1, verRegInit x0 y0 Nv))) := by
+    have hpre_eq : pre = (pre.1, (pre.2.1, (pre.2.2.1, verRegInit x0 y0 Nv))) := by
+      rcases pre with ⟨xP, yP, wP, rP⟩
+      dsimp only at hpre_reg
+      rw [hpre_reg]
+    rw [← hpre_eq]
+    exact (π.apply_symm_apply s).symm
+  have hspec := (verFullPerm_spec comp opY x0 y0 hopY Nv H (pre.1, (pre.2.1, pre.2.2.1))).2.2 k
+  rw [← hs_eq] at hspec
+  unfold verTranscript at hp
+  cases htk : verTrX s k with
+  | none => simp [htk] at hp
+  | some x =>
+    simp only [htk, Option.map_some, Option.some.injEq] at hp
+    subst hp
+    rw [htk, Option.getD_some] at hspec
+    exact hspec.symm
+
+/-- Combined compressed-oracle `QQueryAlgorithm` running adversary `advU` (`Q` queries) followed
+by the concrete reversible classical verifier `verUOfComp comp` (`Nv` queries) against
+`permOracleV opY`. -/
+noncomputable def verCOAlg
+    {X Y W_aux α : Type*} [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y] [Nonempty Y]
+    [Fintype W_aux]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    (Q Nv : ℕ) :
+    QQueryAlgorithm (VerState X Y W_aux Nv) X Y :=
+  mkCOAlg (isUnitary_permOracleV opY)
+    (isUnitary_combinedSteps Q (fun k => isUnitary_liftAdvStep (Nv := Nv) (hAdvU k))
+      (isUnitary_verUOfComp comp x0 y0 Nv))
+    (isUnitState_liftAdvInit x0 y0 Nv hψ0)
+
+/-- **Standard-QRO to Compressed-Oracle Recording Reduction (`stdQro_classicalVerifier_recording_bound`)**:
+running ANY `Q`-query quantum adversary `advU` against a uniform classical random oracle `H : X → Y`
+(via `permOracleV opY`) has standard-QRO probability of any event `P_std a H` bounded by:
+1. the compressed-oracle probability after running `advU` (`Q` queries) followed by the concrete
+   reversible classical verifier `verUOfComp comp` (`Nv` queries) and `verFinalOfComp` that `E s.1`
+   holds AND **every** recorded verifier query `(x, y)` is present in the compressed database
+   `s.2` (`s.2 x = some y`), PLUS
+2. the Zhandry recording error `2 * Nv / |Y|`.
+
+Zero assumed `hAcc`: the recording invariant `∀ k x, verTrX s.1 k = some x → s.2 x = some (verTrY s.1 k)`
+is proved unconditionally from `verFullPerm_spec` and `zhandry_recording_error_bound`. -/
+theorem stdQro_classicalVerifier_recording_bound
+    {X Y W_aux α : Type*} [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y] [Nonempty Y]
+    [Fintype W_aux]
+    (comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) α)
+    (opY : Y → Equiv.Perm Y) (x0 : X) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    (Q Nv : ℕ)
+    (P_std : (X × (Y × W_aux)) → (X → Y) → Prop)
+    [∀ H, DecidablePred (fun a => P_std a H)]
+    (E : VerState X Y W_aux Nv → Prop) [DecidablePred E]
+    (hPE : ∀ a H, P_std a H →
+      E (verFullPerm comp opY x0 y0 Nv H (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv))))) :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y, measProb (fun a => P_std a H)
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      measProb (fun s : COState (VerState X Y W_aux Nv) X Y =>
+          E s.1 ∧ ∀ (k : Fin Nv) (x : X), verTrX s.1 k = some x → s.2 x = some (verTrY s.1 k))
+        (liftAdv (verFinalOfComp x0 Nv)
+          (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv))) +
+      2 * (Nv : ℝ) / (Fintype.card Y : ℝ) := by
+  have hAdvExt : ∀ k, IsUnitary (liftAdvStep (Nv := Nv) (advU k)) :=
+    fun k => isUnitary_liftAdvStep (hAdvU k)
+  have hVerU : ∀ k, IsUnitary (verUOfComp comp x0 y0 Nv k) := isUnitary_verUOfComp comp x0 y0 Nv
+  have hVerFin : IsUnitary (verFinalOfComp (Y := Y) (W_aux := W_aux) x0 Nv) :=
+    isUnitary_verFinalOfComp x0 Nv
+  have hψ0Ext : IsUnitState (liftAdvInit x0 y0 Nv ψ0) := isUnitState_liftAdvInit x0 y0 Nv hψ0
+  set ψ_co : QState (COState (VerState X Y W_aux Nv) X Y) :=
+    liftAdv (verFinalOfComp x0 Nv) (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv))
+  set φ_std : QState (StdState (VerState X Y W_aux Nv) X Y) :=
+    liftAdvStd (verFinalOfComp x0 Nv)
+      (stdRun (combinedSteps Q (fun k => liftAdvStep (Nv := Nv) (advU k)) (verUOfComp comp x0 y0 Nv))
+        (permOracleV opY) (liftAdvInit x0 y0 Nv ψ0) (Q + Nv))
+  have havg :
+      (1 / (Fintype.card (X → Y) : ℝ)) *
+        ∑ H : X → Y, measProb (fun a => P_std a H)
+          (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+        measProb (fun s => E s.1) ψ_co := by
+    have heq := stdQro_verifier_final_eq_compressedOracle (isUnitary_permOracleV opY)
+      hAdvExt hVerU hVerFin hψ0Ext Q Nv E
+    dsimp only [ψ_co, verCOAlg]
+    rw [← heq]
+    exact mul_le_mul_of_nonneg_left
+      (Finset.sum_le_sum fun H _ =>
+        stdQro_classicalVerifier_pointwise comp opY x0 y0 hAdvU ψ0 Q Nv H
+          (fun a => P_std a H) E (fun a hP => hPE a H hP))
+      (by positivity)
+  have hdecomp : decompAll ψ_co = embedStd φ_std := by
+    dsimp only [ψ_co, φ_std, verCOAlg]
+    rw [decompAll_liftAdv hVerFin,
+      decompAll_runAlg_eq_embedStd (isUnitary_permOracleV opY) _ (fun _ => rfl)
+        (liftAdvInit x0 y0 Nv ψ0) rfl (Q + Nv),
+      liftAdv_embedStd hVerFin]
+    rfl
+  have hφ_unit : IsUnitState φ_std :=
+    (isUnitary_liftAdvStd hVerFin).preserve_unit
+      (isUnitState_stdRun (isUnitary_combinedSteps Q hAdvExt hVerU)
+        (isUnitary_permOracleV opY) hψ0Ext (Q + Nv))
+  have hCons : ∀ (s : VerState X Y W_aux Nv) (H : X → Y), φ_std (s, H) ≠ 0 →
+      ∀ (k : Fin Nv) (p : X × Y), verTranscript s k = some p → H p.1 = p.2 :=
+    fun s H hne => stdQro_classicalVerifier_transcript_cons comp opY x0 y0 hopY hAdvU ψ0 Q Nv s H hne
+  have hrec_split := zhandry_recording_split_bound hdecomp hφ_unit verTranscript hCons E
+    (fun s : COState (VerState X Y W_aux Nv) X Y =>
+      E s.1 ∧ ∀ (k : Fin Nv) (x : X), verTrX s.1 k = some x → s.2 x = some (verTrY s.1 k))
+    (fun s hE hall => ⟨hE, fun k x htx => hall k (x, verTrY s.1 k) (by simp [verTranscript, htx])⟩)
+  exact havg.trans hrec_split
+
+end ClassicalVerifier
 
 end CertiFri.Qrom

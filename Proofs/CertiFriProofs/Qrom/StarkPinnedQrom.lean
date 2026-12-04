@@ -1,4 +1,5 @@
 import CertiFriProofs.Qrom.CompressedOracle
+import CertiFriProofs.Qrom.StdEquiv
 import CertiFriProofs.Exec.Stark.SoundnessPinnedBatch
 
 /-!
@@ -2296,5 +2297,4483 @@ theorem qrom64_verifyBatchTensorMultiArityPinned_digest32
     ⟨hcap, hpcs⟩ hε h0 hε_v6 hV alg hO hQ attempt
 
 end EndToEndPinnedQrom
+
+/-! ## Part 7: Generalized Height/Degree-Guarded QROM Soundness (Arbitrary `sys.maxLogDegree`)
+
+Real decoded wire keys (`Key.toPinnedSystem`) set `sys.maxLogDegree := twoAdicity - logBlowup`
+(`30` for inner `v6`, `28` for Endpoint 1), which exceeds the `sys.maxLogDegree ≤ 23` global bound
+assumed by the unguarded PCS theorems. This section generalizes `verifyBatchPinnedPrunedSpongeJ_good`,
+`ForgePinned`, and the end-to-end compressed-oracle QROM theorems to ANY `Variant` `V` and ANY
+guarded `PinPcsState` `Pd` (such as `pinPcsBinH` and `pinPcsMultiH`) with per-header active
+log-degree guard `BatchLogDegLE Dmax`. -/
+
+section GeneralizedVariantQrom
+
+variable {F EF D_dig K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
+  [Field K] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF]
+  {fslots slots width : ℕ}
+
+/-- Every active trace log-degree in every shard header of `a` is at most `Dmax`. -/
+def BatchLogDegLE (Dmax : ℕ) (a : PAttemptPruned F EF D_dig) : Prop :=
+  ∀ hdr ∈ a.batch.preamble.headers,
+    ∀ pos < (activeIndices hdr.active).length, hdr.logDegrees.getD pos 0 ≤ Dmax
+
+/-- Generalized deterministic pinned batch soundness in a good log of `sdoomedPinnedL M sys V θ B Pd`,
+for ANY variant `V` and ANY height/challenge-guarded `PinPcsState` `Pd` implying
+`pinPcs multiArity M sys θ` along `V` (covering both binary and variable-arity folding and
+arbitrary `sys.maxLogDegree`). -/
+theorem verifyBatchPinnedPrunedSpongeJ_good_of_variant
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (θ : ℝ) (B : Bounds)
+    (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF D_dig) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    {l : Log (STAnsSponge F EF D_dig K fslots slots width)}
+    (hgood : GoodLogSponge
+      (sdoomedPinnedL M sys V θ B Pd) s₀
+      (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
+    {f : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y)
+    (a : PAttemptPruned F EF D_dig)
+    {l₀ : Log (STAnsSponge F EF D_dig K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardsCompPinnedSponge s₀ M sys B multiArity
+      (batchFirstMessage sys a.batch.preamble) (pinnedMessage a.pinned) a.pinned
+      (a.batch.proofs.toList.take B.shards) 0) l₀ b l)
+    (hacc : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f a = true)
+    (hcov : BatchCoveredPinned sys B a)
+    (hdec : PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ) (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i) :
+    ¬ BatchViolatesPinnedJ s₀ M sys θ l f a := by
+  set fFS := spongeToFS s₀ f
+  set chal := uChallengerTensor fFS M.toFieldModel
+  set pre := a.batch.preamble
+  set m0 : RawMsg F EF D_dig := batchFirstMessage sys pre
+  set pm : RawMsg F EF D_dig := pinnedMessage a.pinned
+  have hacc' := hacc
+  simp only [batchPinnedPrunedSpongeAccepts, verifyBatchPinned,
+    Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc'
+  obtain ⟨⟨⟨hne, hszb⟩, hpinsOk⟩, ⟨hmsgs, hall⟩, hzero⟩ := hacc'
+  have hsz : pre.headers.size = a.batch.proofs.size := beq_iff_eq.mp hszb
+  have hproofOf : ∀ i hdr, pre.headers[i]? = some hdr → ∃ proof, a.batch.proofs[i]? = some proof :=
+    fun i hdr hh => ⟨a.batch.proofs[i]'(hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1),
+      Array.getElem?_eq_getElem _⟩
+  have hshardOk : ∀ (i : ℕ) (hdr : ShardHeader F D_dig)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
+      shardOkPinned multiArity (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS))) chal sys
+        (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+          UStateTensor.init m0)).2 pm)).2.2
+        (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+          UStateTensor.init m0)).2 pm)).1
+        (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+          UStateTensor.init m0)).2 pm)).2.1
+        (chal.sampleExt (chal.observeAll UStateTensor.init m0)).1 i hdr
+        (a.pinned.getD i #[]) proof = true := fun i hdr proof hh hp => by
+    refine hall ((hdr, proof), i) ?_
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh, hp⟩
+  have hparts : ∀ (i : ℕ) (hdr : ShardHeader F D_dig)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
+      Stark.shapeOk sys proof = true ∧ hdr.active = proof.active ∧
+        hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees := by
+    intro i hdr proof hh hp
+    have h := hshardOk i hdr proof hh hp
+    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
+  have hpre : PreOk sys B pre := by
+    refine ⟨hcov.covered.shards, fun h hh => ?_, hcov.covered.messages, hcov.covered.message_len⟩
+    obtain ⟨k, hk⟩ := Array.mem_iff_getElem?.mp hh
+    obtain ⟨proof, hproof⟩ := hproofOf k h hk
+    obtain ⟨hshape', hactive', -, hlogs'⟩ := hparts k h proof hk hproof
+    exact headerOk_of_shardOkS sys B hshape' hactive' hlogs' (hcov.covered.claims h hh).1
+      (hcov.covered.claims h hh).2
+  have hdec' := hdec hpre
+  have hdigs := digestsIn_batchFirstMessageS (EF := EF) sys pre
+  have hm0 := digestsIn_batchFirstMessage_le (EF := EF) sys B hcov.covered.shards
+  have hpinsAll : pinsOk sys pre a.pinned = true := hpinsOk
+  have h0 : 0 < pre.headers.size := Nat.pos_of_ne_zero hne
+  obtain ⟨proof0, hproof0⟩ := hproofOf 0 _ (Array.getElem?_eq_getElem h0)
+  have hpm : pm ≠ [] := by
+    obtain ⟨hshape0, hactive0, -⟩ := hparts 0 _ _ (Array.getElem?_eq_getElem h0) hproof0
+    have hne0 : activeIndices proof0.active ≠ [] := by
+      have h := hshape0
+      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      intro hnil
+      have := h.1.1.1.1.1.1.1.1.1.2
+      rw [hnil] at this
+      exact absurd this (by decide)
+    have hact0 : proof0.active.size = sys.circuits.size := by
+      have h := hshape0
+      simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at h
+      exact h.1.1.1.1.1.1.1.1.1.1.2
+    exact pinnedMessage_ne_nil hpinsAll (Array.getElem_mem h0) (hactive0 ▸ hact0)
+      (hactive0 ▸ hne0) hmainW
+  have hpmd : digestsIn pm = [] := digestsIn_pinnedMessage a.pinned
+  have hpinsShard : ∀ i hdr, pre.headers[i]? = some hdr →
+      shardPinsOk sys hdr.active (a.pinned.getD i #[]) = true := by
+    intro i hdr hh
+    have hp := hpinsAll
+    simp only [pinsOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at hp
+    obtain ⟨hpsz, hpall⟩ := hp
+    have hi : i < pre.headers.size := (Array.getElem?_eq_some_iff.mp hh).1
+    have hpi : a.pinned[i]? = some (a.pinned.getD i #[]) := by
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega), Option.getD_some]
+    refine hpall (hdr, a.pinned.getD i #[]) (List.mem_iff_getElem?.mpr ⟨i, ?_⟩)
+    rw [List.getElem?_zip_eq_some, Array.getElem?_toList, Array.getElem?_toList]
+    exact ⟨hh, hpi⟩
+  have hone : ∀ (i : ℕ) (hdr : ShardHeader F D_dig)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
+      ¬ ConstraintFailJW M sys (PinOk sys (M.ext.toModel (pinnedChalsOf s₀ M sys f a).1)
+          (pinVals M (a.pinned.getD i #[]))) θ (M.baseRows (spongeCommittedRow l))
+          proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit proof.quotientCommit
+          (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.1)
+          (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.2)
+          (M.ext.toModel (claimsAccumulator (pinnedChalsOf s₀ M sys f a).2.1
+            (pinnedChalsOf s₀ M sys f a).2.2 hdr.claims).2)
+          (proof.intermediateAccumulators.map M.ext.toModel) ∧
+        logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees)
+          ≤ TwoAdicOps.twoAdicity (F := F) ∧
+        PinnedTranscript (sdoomedPinnedL M sys V θ B Pd)
+          m0 pm l
+          (M.ext.toModel (pinnedChalsOf s₀ M sys f a).1)
+          (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.1)
+          (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.2) := by
+    intro i hdr proof hh hp
+    have hi : i < B.shards :=
+      lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp hh).1 hcov.covered.shards
+    have hk : (a.batch.proofs.toList.take B.shards)[i]? = some proof := by
+      rw [List.getElem?_take_of_lt hi, Array.getElem?_toList]; exact hp
+    obtain ⟨l₀', b', l₁, hcomp, hl₁⟩ :=
+      outcome_shardsCompPinnedSponge s₀ M sys B multiArity _ _ _ _ 0 hout i hk
+    rw [Nat.zero_add] at hcomp
+    set next := nextMsgPinned (fslots := fslots) (slots := slots) (width := width) multiArity M sys
+      (proof.withPaths #[] #[]) m0 pm [observeNat i] (a.pinned.getD i #[])
+    set ms := fun j => next j (fsTranscriptA fFS next j)
+    obtain ⟨hz, hβ, hγ, hs⟩ := pinnedChallenges_ufree M fFS m0 pm (ms := ms) rfl rfl hpm
+      (by
+        show [Observation.ext (rep M (tLastField (fsTranscriptA fFS next 2)))] = _
+        rw [tLastField_fsTranscriptA_S fFS next 1]; rfl)
+    have hs' := hs.observe fFS M.toFieldModel (observeNat i)
+    have h := hshardOk i hdr proof hh hp
+    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨⟨hshape, hactive⟩, hstage1⟩, hlogs⟩, hcl, hcheck⟩ := h
+    have hshardIdx : V.shard
+        (.ext (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+          UStateTensor.init m0)).2 pm)).2.1 :: ([observeNat i] ++ secondMessage proof)) = i :=
+      hshardV _ i proof hi
+    have hpinsP : shardPinsOk sys proof.active (a.pinned.getD i #[]) = true := by
+      rw [← hactive]; exact hpinsShard i hdr hh
+    refine shard_goodPinnedSponge s₀ M sys θ B multiArity hcap V hfixed
+      hheightOk hθρ hθ1 hP sdoomedPinnedL_nil hgood hf proof m0 pm [observeNat i]
+      (a.pinned.getD i #[]) hm0 hpmd (fun o ho => ⟨_, List.mem_singleton.mp ho⟩) hcomp hl₁ hdec' hpre
+      (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+        UStateTensor.init m0)).2 pm)).1
+      (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+        UStateTensor.init m0)).2 pm)).2.1 _
+      (chal.sampleExt (chal.observeAll UStateTensor.init m0)).1 (hdr := hdr)
+      (by rw [hshardIdx]; exact hh)
+      (by rw [hshardIdx, pinsOf_pinnedMessage hpinsAll]) hpinsP hactive hstage1 hlogs
+      (by
+        rw [hdigs, ← hstage1]
+        exact List.mem_append_right _
+          (List.mem_map.mpr ⟨hdr, Array.mem_toList_iff.mpr (Array.mem_of_getElem? hh), rfl⟩))
+      (fun c hc => by rw [hdigs, hc]; exact List.mem_append_left _ List.mem_cons_self)
+      hshape _ hz hβ hγ hs' rfl hcheck
+  obtain ⟨hdr0, hh0⟩ : ∃ hdr0, pre.headers[0]? = some hdr0 := ⟨_, Array.getElem?_eq_getElem h0⟩
+  obtain ⟨-, -, msgs, chals, hPm, hml, hcl3, hraw0, hraw1, hcom0, hzf, hβf, hγf⟩ :=
+    hone 0 hdr0 proof0 hh0 hproof0
+  have htwoPairs : ∀ q ∈ shardPairs pre,
+      q.2.1.logDegrees.getD q.2.2.2 0 + sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := F) := by
+    intro q hq
+    obtain ⟨hh, hp⟩ := mem_shardPairs_iff.mp hq
+    obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
+    obtain ⟨-, hactive, -, hlogs⟩ := hparts _ _ _ hh hproof
+    obtain ⟨-, htwo, -⟩ := hone _ _ _ hh hproof
+    rw [hactive] at hp
+    rw [hlogs]
+    exact (height_le_logMaxHeight_of_mem (d := M.extData.d) hp).trans htwo
+  have hpd := hPm.1 pre (by rw [hraw0]; exact hdec') hpre hcov.rows htwoPairs
+  rw [hraw1, pinsOf_pinnedMessage hpinsAll] at hpd
+  have htake : (chals.take 3).map (·.field) =
+      [tFieldAt chals 0, tFieldAt chals 1, tFieldAt chals 2] := by
+    match chals, hcl3 with
+    | c0 :: c1 :: c2 :: rest, _ => rfl
+  rw [htake, hzf, hβf, hγf] at hpd
+  have hd : PinnedDoomed M sys (M.baseRows (spongeCommittedRow l)) θ pre (batchPinVals M a.pinned)
+      [M.ext.toModel (pinnedChalsOf s₀ M sys f a).1, M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.1,
+        M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.2] := by
+    refine (pinnedDoomed_congr (fun hdr hh => ?_) (fun root hroot => ?_) _ _).mp hpd
+    · refine baseRows_congr M ?_
+      rw [hcom0]
+      refine ite_eq_left ?_
+      rw [hdigs]
+      exact List.mem_append_right _ (List.mem_map.mpr ⟨hdr, Array.mem_toList_iff.mpr hh, rfl⟩)
+    · refine baseRows_congr M ?_
+      rw [hcom0]
+      refine ite_eq_left ?_
+      rw [hdigs, hroot]
+      exact List.mem_append_left _ List.mem_cons_self
+  exact fun hviol => hviol (exists_balanced_of_pinnedChecks h2 hplain a.pinned hsz
+    (fun i hdr proof hh hp => by
+      obtain ⟨hshape, hactive, hstage1, hlogs⟩ := hparts i hdr proof hh hp
+      have h := hshardOk i hdr proof hh hp
+      simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨hres, htwo, -⟩ := hone i hdr proof hh hp
+      exact ⟨hshape, hactive, hstage1, hlogs, h.2.1, htwo, hres⟩)
+    hd hmsgs hzero)
+
+section ForgeWith
+
+variable {X W Y : Type} [Fintype X] [DecidableEq X] [Fintype W] [Fintype Y] [Nonempty Y]
+
+/-- Generalized concrete forgery event pairing `ForgePinned` with an attempt filter `P_att`
+(e.g. `BatchLogDegLE 23` for decoded production keys with arbitrary `sys.maxLogDegree`). -/
+def ForgePinnedWith
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (θ : ℝ) (B : Bounds)
+    (multiArity : Bool) (P_att : PAttemptPruned F EF D_dig → Prop)
+    (attempt : X × W → PAttemptPruned F EF D_dig)
+    (s : COState (X × W) X Y) : Prop :=
+  ForgePinned bridge s₀ M sys θ B multiArity attempt s ∧ P_att (attempt s.1)
+
+omit [DecidableEq X] [Fintype W] [Fintype Y] [Nonempty Y] in
+/-- Direct `hForge` discharge for any variant `V` and guarded `PinPcsState` `Pd`. -/
+theorem forgePinnedWith_implies_flip_or_collision
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (θ : ℝ) (B : Bounds)
+    (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF D_dig) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF D_dig → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ) (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    (attempt : X × W → PAttemptPruned F EF D_dig)
+    (s : COState (X × W) X Y)
+    (hforge : ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt s) :
+    DbHasSpongeBad bridge s₀
+      (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+      (collapseDoomed (sdoomedPinnedL M sys V θ B Pd))
+      s.2 := by
+  by_contra hno
+  obtain ⟨⟨f, hf, hacc, hcov, ⟨l₀, b, hout⟩, hviol⟩, hPatt⟩ := hforge
+  obtain ⟨l', _, hlu, hcom, hgood⟩ := goodLogSponge_of_not_dbBad bridge
+    (sdoomedPinnedL M sys V θ B Pd)
+    s₀ (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) s.2 hno
+  have hf' : ∀ x y, l'.dlookup x = some y → f x = y := fun x y hxy =>
+    hf x y (by rwa [← hlu x])
+  have hout' : Outcome (shardsCompPinnedSponge s₀ M sys B multiArity
+      (batchFirstMessage sys (attempt s.1).batch.preamble)
+      (pinnedMessage (attempt s.1).pinned) (attempt s.1).pinned
+      ((attempt s.1).batch.proofs.toList.take B.shards) 0) l' b l' :=
+    outcome_of_dlookup_subset hout (fun q y hqy => by rwa [hlu q])
+  have hviol' : BatchViolatesPinnedJ s₀ M sys θ l' f (attempt s.1) :=
+    (batchViolatesPinnedJ_congr_committedRow s₀ M sys θ hcom f (attempt s.1)).mpr hviol
+  exact verifyBatchPinnedPrunedSpongeJ_good_of_variant s₀ M sys θ B multiArity hcap V Pd hP
+    hplain h2 hfixed hheightOk hmainW hθρ hθ1 hgood hf' (attempt s.1) hout' hacc hcov
+    (hdecV (attempt s.1) hcov hPatt) hshardV hviol'
+
+/-- Generalized `QromBcsLiftingModel D_dig` for any `Variant` `V` and guarded `PinPcsStep` `Pd`
+(supporting arbitrary `sys.maxLogDegree`, including real decoded production keys). -/
+noncomputable def qrom_bcs_model_verifyBatchPinned_of_pinPcsStep
+    [Fintype K] [Fintype D_dig] [Nonempty D_dig]
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : D_dig),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card D_dig : ℝ)))
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (θ : ℝ) (B : Bounds)
+    (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF D_dig) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF D_dig → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ) (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    {V_o : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V_o x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V_o)
+    (Q Nv : ℕ)
+    (attempt : X × W → PAttemptPruned F EF D_dig)
+    [DecidablePred (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)] :
+    QromBcsLiftingModel D_dig where
+  C1 := 32
+  C2 := 96
+  hC1 := by norm_num
+  hC2 := by norm_num
+  Q := Q
+  Nv := Nv
+  ε_rbr := εmax
+  hε_nonneg := h0
+  forgeProb := measProb (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)
+    (runAlg alg (Q + Nv))
+  hforge_nonneg := measProb_nonneg _ _
+  hbound := by
+    let _ : DecidablePred (DbHasSpongeBad bridge s₀
+      (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+      (collapseDoomed (sdoomedPinnedL M sys V θ B Pd))) := Classical.decPred _
+    have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
+      hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
+    have hrbr : RbrSound (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+        (collapseDoomed (sdoomedPinnedL M sys V θ B Pd))
+        (fun _ => εmax) :=
+      rbrSound_collapseDoomed h0
+        (fun msgs _ hlen hd m =>
+          (fractionLE_sdoomedPinnedL hεpcs hθ0 hθ1 hgap hL hfslots hstep hlen m hd).mono_right
+            (hε msgs.length))
+        (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+    have himp : ∀ s, ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt s →
+        DbHasSpongeBad bridge s₀
+          (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+          (collapseDoomed (sdoomedPinnedL M sys V θ B Pd)) s.2 :=
+      fun s hs => forgePinnedWith_implies_flip_or_collision bridge s₀ M sys θ B multiArity hcap
+        V Pd hP P_att hdecV hshardV hplain h2 hfixed hheightOk hmainW hθρ hθ1 attempt s hs
+    have hmono := measProb_mono himp (runAlg alg (Q + Nv))
+    have hbad := compressed_oracle_sponge_bad_bound bridge hObs hExtract (s₀ := s₀) hrbr
+      (fun _ _ => le_rfl) h0 hV alg hO (Q + Nv)
+    have hNcast : ((Q + Nv : ℕ) : ℝ) = (Q + Nv : ℝ) := Nat.cast_add Q Nv
+    rw [hNcast] at hbad
+    exact hmono.trans hbad
+
+/-- Generalized 64-bit QROM soundness over 32-byte `CertiFri.P3.Digest` for any `Variant` `V` and
+guarded `PinPcsStep` `Pd` (arbitrary `sys.maxLogDegree`):
+`measProb (ForgePinnedWith ... P_att ...) (runAlg alg (Q + Nv)) ≤ ((Q + Nv) / 2 ^ 64) ^ 2`. -/
+theorem qrom64_verifyBatchPinned_digest32_of_pinPcsStep [Fintype K]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    {V_o : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V_o x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V_o)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned F EF CertiFri.P3.Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)] :
+    measProb (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)
+        (runAlg alg (Q + Nv)) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  let m := qrom_bcs_model_verifyBatchPinned_of_pinPcsStep bridge hObs hExtract s₀ M sys θ B
+    multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW hfixed hheightOk hθ0 hθ1 hgap hL
+    hεpcs hfslots hstep hε h0 hV alg hO Q Nv attempt
+  exact qrom_bcs_soundness_v6_of_model m
+    (by dsimp only [m, qrom_bcs_model_verifyBatchPinned_of_pinPcsStep, cms19Conservative]; norm_num)
+    (by dsimp only [m, qrom_bcs_model_verifyBatchPinned_of_pinPcsStep, cms19Conservative]; norm_num)
+    hε_v6 hQ
+
+/-- Strict sub-unit (`< 1`) corollary of `qrom64_verifyBatchPinned_digest32_of_pinPcsStep`. -/
+theorem qrom64_verifyBatchPinned_digest32_of_pinPcsStep_sub_one [Fintype K]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    {V_o : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V_o x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V_o)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (attempt : X × W → PAttemptPruned F EF CertiFri.P3.Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)] :
+    measProb (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)
+        (runAlg alg (Q + Nv)) < 1 := by
+  let m := qrom_bcs_model_verifyBatchPinned_of_pinPcsStep bridge hObs hExtract s₀ M sys θ B
+    multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW hfixed hheightOk hθ0 hθ1 hgap hL
+    hεpcs hfslots hstep hε h0 hV alg hO Q Nv attempt
+  exact qrom_bcs_sub_one_v6_of_model m
+    (by dsimp only [m, qrom_bcs_model_verifyBatchPinned_of_pinPcsStep, cms19Conservative]; norm_num)
+    (by dsimp only [m, qrom_bcs_model_verifyBatchPinned_of_pinPcsStep, cms19Conservative]; norm_num)
+    hε_v6 hQ
+
+/-- Quadratic advantage decay corollary (`≤ 1 / 2 ^ (2 * s)`) of
+`qrom64_verifyBatchPinned_digest32_of_pinPcsStep`. -/
+theorem qrom64_verifyBatchPinned_digest32_of_pinPcsStep_decay [Fintype K]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    {V_o : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V_o x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V_o)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (attempt : X × W → PAttemptPruned F EF CertiFri.P3.Digest)
+    [DecidablePred (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)] :
+    measProb (ForgePinnedWith bridge s₀ M sys θ B multiArity P_att attempt)
+        (runAlg alg (Q + Nv)) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  let m := qrom_bcs_model_verifyBatchPinned_of_pinPcsStep bridge hObs hExtract s₀ M sys θ B
+    multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW hfixed hheightOk hθ0 hθ1 hgap hL
+    hεpcs hfslots hstep hε h0 hV alg hO Q Nv attempt
+  exact qrom_bcs_advantage_decay_v6_of_model m
+    (by dsimp only [m, qrom_bcs_model_verifyBatchPinned_of_pinPcsStep, cms19Conservative]; norm_num)
+    (by dsimp only [m, qrom_bcs_model_verifyBatchPinned_of_pinPcsStep, cms19Conservative]; norm_num)
+    hε_v6 hs hQ
+
+end ForgeWith
+
+end GeneralizedVariantQrom
+
+/-! ## Part 8: Unconditional Standard-QRO Soundness (Zero Assumed `hAcc`)
+
+Closes the remaining standard-QRO soundness gap completely:
+1. Compiles CertiFRI's concrete bounded-query verifier computation `shardsCompPinnedSponge`
+   into a concrete `(X → Y)` oracle computation `bridge.compileComp encQuery (batchComp ...)`
+   executed by the reversible transcript-recording unitary `verUOfComp` from `StdEquiv.lean`.
+2. Proves query-completeness congruence (`batchPinnedPrunedSpongeAccepts_congr_of_outcome`):
+   any two `STAnsSponge` oracles agreeing on the `Outcome` log of `shardsCompPinnedSponge`
+   make `batchPinnedPrunedSpongeAccepts` return the exact same acceptance verdict (for both
+   binary-arity `verifyBatchTensorPinned` and variable-arity `verifyBatchTensorMultiArityPinned`).
+3. Defines the purely classical, oracle-independent witness predicate `BatchHasWitness` whose
+   negation implies `BatchViolatesPinnedJ` for every log `l` and oracle `f`.
+4. Composes `stdQro_classicalVerifier_recording_bound` (Zhandry's recording lemma, sharp error
+   `2 * Nv / |Y|`), `measProb_db_liftAdv`, `forgePinnedWith_implies_flip_or_collision`, and
+   `compressed_oracle_sponge_bad_bound`, and absorbs `2 * Nv / |Y|` cleanly into
+   `((Q + Nv) / 2 ^ 64) ^ 2` (and `< 1` at `Q + Nv ≤ 2 ^ 64`) over 32-byte `CertiFri.P3.Digest`. -/
+
+section UnconditionalStdQro
+
+variable {F EF D_dig K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
+  [Field K] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF]
+  {fslots slots width : ℕ}
+
+/-! ### 8A. Oracle Bridge & Compiled Verifier Computation -/
+
+/-- Canonical fallback `UTensorAns` (zero field elements and zero bit-slots). -/
+def defaultUTensorAns : UTensorAns K fslots slots width :=
+  (fun _ => 0, fun _ => ⟨0, Nat.two_pow_pos width⟩)
+
+/-- Canonical fallback answer for `STAnsSponge` on unencoded queries. -/
+def defaultAnsSponge :
+    ∀ q, STAnsSponge F EF D_dig K fslots slots width q
+  | .chal _ _ _ => ((default : D_dig), defaultUTensorAns)
+  | .other _ => (default : D_dig)
+
+/-- Decode a single compressed-oracle answer `(x, y)` into an answer for sponge query `q`. -/
+def SpongeDbBridge.ansOf {X Y : Type}
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y) (x : X) (y : Y) :
+    (q : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig)) →
+      STAnsSponge F EF D_dig K fslots slots width q
+  | .chal _ _ _ => ((bridge.obs x y).getD default, bridge.extractChal y)
+  | .other _ => (bridge.obs x y).getD default
+
+/-- Canonical `STAnsSponge` oracle induced by a classical random oracle `H : X → Y` via
+`bridge` and partial query encoder `encQuery`. -/
+def SpongeDbBridge.oracleOf {X Y : Type}
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    (H : X → Y) : ∀ q, STAnsSponge F EF D_dig K fslots slots width q :=
+  fun q =>
+    match encQuery q with
+    | some x => bridge.ansOf x (H x) q
+    | none => defaultAnsSponge q
+
+/-- Compile any `STAnsSponge` oracle computation `c` into a concrete `(X → Y)` oracle
+computation by encoding each query via `encQuery` (falling back to `defaultAnsSponge` without
+querying if `encQuery q = none`). -/
+def SpongeDbBridge.compileComp {X Y : Type}
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    {α : Type*} :
+    OracleComp (STAnsSponge F EF D_dig K fslots slots width) α →
+      OracleComp (fun _ : X => Y) α
+  | .pure v => .pure v
+  | .queryBind q k =>
+    match encQuery q with
+    | some x => .queryBind x fun y => bridge.compileComp encQuery (k (bridge.ansOf x y q))
+    | none => bridge.compileComp encQuery (k (defaultAnsSponge q))
+
+/-- Predicate asserting that every query issued by `c` when executed against `f` lies in the
+finite encoded domain of `encQuery`. -/
+def CompInDomain {X : Type}
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    {α : Type*} :
+    OracleComp (STAnsSponge F EF D_dig K fslots slots width) α →
+      (∀ q, STAnsSponge F EF D_dig K fslots slots width q) → Prop
+  | .pure _, _ => True
+  | .queryBind q k, f => (encQuery q).isSome ∧ CompInDomain encQuery (k (f q)) f
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
+  [Inhabited D_dig] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+theorem compInDomain_bind {X : Type}
+    {encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X}
+    {α β : Type*} {c : OracleComp (STAnsSponge F EF D_dig K fslots slots width) α}
+    {k : α → OracleComp (STAnsSponge F EF D_dig K fslots slots width) β}
+    {f : ∀ q, STAnsSponge F EF D_dig K fslots slots width q} :
+    CompInDomain encQuery (c.bind k) f ↔
+      CompInDomain encQuery c f ∧ CompInDomain encQuery (k (c.run f)) f := by
+  induction c with
+  | pure v => simp [CompInDomain, OracleComp.bind, OracleComp.run]
+  | queryBind q cont ih =>
+    simp only [CompInDomain, OracleComp.bind, OracleComp.run, ih, and_assoc]
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq K]
+  [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+theorem queryBound_compileComp {X Y : Type}
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    {α : Type*} :
+    ∀ {c : OracleComp (STAnsSponge F EF D_dig K fslots slots width) α} {n : ℕ},
+      c.QueryBound n → (bridge.compileComp encQuery c).QueryBound n
+  | .pure _, _, _ => trivial
+  | .queryBind _ _, 0, hb => False.elim hb
+  | .queryBind q k, n + 1, hb => by
+    unfold SpongeDbBridge.compileComp
+    cases hq : encQuery q with
+    | some x =>
+      intro y
+      exact queryBound_compileComp bridge encQuery (hb (bridge.ansOf x y q))
+    | none =>
+      exact (queryBound_compileComp bridge encQuery (hb (defaultAnsSponge q))).mono (Nat.le_succ n)
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
+  [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem SpongeDbBridge.decodeEntry_ansOf {X Y : Type}
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    {x : X} {y : Y}
+    {q : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig)}
+    (hdec : bridge.decQuery x = some q)
+    (hobs : (bridge.obs x y).isSome) :
+    bridge.decodeEntry x y = some ⟨q, bridge.ansOf x y q⟩ := by
+  obtain ⟨d, hd⟩ := Option.isSome_iff_exists.mp hobs
+  cases q <;> simp [SpongeDbBridge.decodeEntry, SpongeDbBridge.ansOf, hdec, hd]
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] in
+private theorem outcome_of_compileComp_recorded_aux {X Y : Type} [Fintype X] [DecidableEq X]
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (H : X → Y) (D : X → Option Y)
+    {α : Type*} :
+    ∀ {c : OracleComp (STAnsSponge F EF D_dig K fslots slots width) α}
+      {lX₀ lX₁ : Log (fun _ : X => Y)} {v : α},
+      Outcome (bridge.compileComp encQuery c) lX₀ v lX₁ →
+      (∀ x y, lX₁.dlookup x = some y → H x = y) →
+      (∀ x y, lX₁.dlookup x = some y → D x = some y) →
+      CompInDomain encQuery c (bridge.oracleOf encQuery H) →
+      ∀ (lS₀ : Log (STAnsSponge F EF D_dig K fslots slots width)),
+        (∀ q a, lS₀.dlookup q = some a → bridge.oracleOf encQuery H q = a) →
+        (∀ q a, lS₀.dlookup q = some a → (bridge.dbLog D).dlookup q = some a) →
+        ∃ lS₁ : Log (STAnsSponge F EF D_dig K fslots slots width),
+          Outcome c lS₀ v lS₁ ∧
+          (∀ q a, lS₁.dlookup q = some a → bridge.oracleOf encQuery H q = a) ∧
+          (∀ q a, lS₁.dlookup q = some a → (bridge.dbLog D).dlookup q = some a)
+  | .pure a, _, _, _, houtX, _, _, _, lS₀, hlH, hlD => by
+      obtain ⟨rfl, _⟩ := outcome_pure.mp houtX
+      exact ⟨lS₀, ⟨rfl, rfl⟩, hlH, hlD⟩
+  | .queryBind q k, lX₀, lX₁, v, houtX, hH, hD, hdom, lS₀, hlH, hlD => by
+      obtain ⟨hdom_q, hdom_k⟩ := hdom
+      obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp hdom_q
+      unfold SpongeDbBridge.compileComp at houtX
+      rw [hx] at houtX
+      have hStep : ∃ y lX', lX₁.dlookup x = some y ∧
+          Outcome (bridge.compileComp encQuery (k (bridge.ansOf x y q))) lX' v lX₁ := by
+        cases hluX : lX₀.dlookup x with
+        | some y =>
+          rw [outcome_queryBind_of_lookup hluX] at houtX
+          exact ⟨y, lX₀, dlookup_of_prefix hluX houtX.prefix, houtX⟩
+        | none =>
+          rw [outcome_queryBind_of_fresh hluX] at houtX
+          obtain ⟨y, hy⟩ := houtX
+          have hlu1 : (lX₀ ++ ([⟨x, y⟩] : Log (fun _ : X => Y))).dlookup x = some y := by
+            rw [List.dlookup_append, hluX, Option.none_or, List.dlookup_cons_eq]
+          exact ⟨y, lX₀ ++ [⟨x, y⟩], dlookup_of_prefix hlu1 hy.prefix, hy⟩
+      obtain ⟨y, lX', hlX_x, hout_k⟩ := hStep
+      have hHx : H x = y := hH x y hlX_x
+      have hDx : D x = some y := hD x y hlX_x
+      have hfq : bridge.oracleOf encQuery H q = bridge.ansOf x y q := by
+        simp [SpongeDbBridge.oracleOf, hx, hHx]
+      rw [hfq] at hdom_k
+      have hdecx : bridge.decQuery x = some q := hEnc q x hx
+      have hobsx : (bridge.obs x y).isSome := hObsSome x y (by simp [hdecx])
+      have hmemD : (⟨q, bridge.ansOf x y q⟩ :
+          Sigma (STAnsSponge F EF D_dig K fslots slots width)) ∈ bridge.dbLog D :=
+        (bridge.mem_dbLog_iff D _).mpr ⟨x, y, hDx, bridge.decodeEntry_ansOf hdecx hobsx⟩
+      have hluD : (bridge.dbLog D).dlookup q = some (bridge.ansOf x y q) :=
+        (dlookup_eq_some_iff_of_nodup_fst (bridge.nodup_map_fst_dbLog D)).mpr hmemD
+      cases hluS : lS₀.dlookup q with
+      | some a =>
+        have ha : a = bridge.ansOf x y q := by
+          rw [← hfq]
+          exact (hlH q a hluS).symm
+        subst ha
+        obtain ⟨lS₁, houtS, hlH₁, hlD₁⟩ :=
+          outcome_of_compileComp_recorded_aux bridge encQuery hEnc hObsSome H D hout_k hH hD hdom_k
+            lS₀ hlH hlD
+        exact ⟨lS₁, (outcome_queryBind_of_lookup hluS _ _ _).mpr houtS, hlH₁, hlD₁⟩
+      | none =>
+        have hlH' : ∀ q' a',
+            (lS₀ ++ ([⟨q, bridge.ansOf x y q⟩] : Log (STAnsSponge F EF D_dig K fslots slots width))).dlookup q' = some a' →
+            bridge.oracleOf encQuery H q' = a' := by
+          intro q' a' h'
+          rw [List.dlookup_append] at h'
+          cases h1 : lS₀.dlookup q' with
+          | some a1 =>
+            rw [h1, Option.some_or, Option.some.injEq] at h'
+            subst h'; exact hlH q' a1 h1
+          | none =>
+            rw [h1, Option.none_or] at h'
+            by_cases hqq' : q' = q
+            · subst hqq'
+              simp only [List.dlookup_cons_eq, Option.some.injEq] at h'
+              rw [← h', hfq]
+            · simp [List.dlookup] at h'
+              exact absurd h'.1.symm hqq'
+        have hlD' : ∀ q' a',
+            (lS₀ ++ ([⟨q, bridge.ansOf x y q⟩] : Log (STAnsSponge F EF D_dig K fslots slots width))).dlookup q' = some a' →
+            (bridge.dbLog D).dlookup q' = some a' := by
+          intro q' a' h'
+          rw [List.dlookup_append] at h'
+          cases h1 : lS₀.dlookup q' with
+          | some a1 =>
+            rw [h1, Option.some_or, Option.some.injEq] at h'
+            subst h'; exact hlD q' a1 h1
+          | none =>
+            rw [h1, Option.none_or] at h'
+            by_cases hqq' : q' = q
+            · subst hqq'
+              simp only [List.dlookup_cons_eq, Option.some.injEq] at h'
+              rw [← h', hluD]
+            · simp [List.dlookup] at h'
+              exact absurd h'.1.symm hqq'
+        obtain ⟨lS₁, houtS, hlH₁, hlD₁⟩ :=
+          outcome_of_compileComp_recorded_aux bridge encQuery hEnc hObsSome H D hout_k hH hD hdom_k
+            (lS₀ ++ [⟨q, bridge.ansOf x y q⟩]) hlH' hlD'
+        exact ⟨lS₁, (outcome_queryBind_of_fresh hluS _ _ _).mpr ⟨bridge.ansOf x y q, houtS⟩, hlH₁, hlD₁⟩
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] in
+/-- Lift a recorded `(X → Y)` verifier execution outcome (`Outcome (bridge.compileComp encQuery c)`)
+to a `STAnsSponge` outcome log `l_ver` whose lookups agree with both `bridge.oracleOf encQuery H`
+and `bridge.dbLog D`. -/
+theorem outcome_of_compileComp_recorded {X Y : Type} [Fintype X] [DecidableEq X]
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    {H : X → Y} {D : X → Option Y}
+    {α : Type*} {c : OracleComp (STAnsSponge F EF D_dig K fslots slots width) α}
+    {lX₁ : Log (fun _ : X => Y)} {v : α}
+    (houtX : Outcome (bridge.compileComp encQuery c) [] v lX₁)
+    (hH : ∀ x y, lX₁.dlookup x = some y → H x = y)
+    (hD : ∀ x y, lX₁.dlookup x = some y → D x = some y)
+    (hdom : CompInDomain encQuery c (bridge.oracleOf encQuery H)) :
+    ∃ l_ver : Log (STAnsSponge F EF D_dig K fslots slots width),
+      Outcome c [] v l_ver ∧
+      (∀ q a, l_ver.dlookup q = some a → bridge.oracleOf encQuery H q = a) ∧
+      (∀ q a, l_ver.dlookup q = some a → (bridge.dbLog D).dlookup q = some a) :=
+  outcome_of_compileComp_recorded_aux bridge encQuery hEnc hObsSome H D houtX hH hD hdom []
+    (fun _ _ h => by simp at h) (fun _ _ h => by simp at h)
+
+/-- Concrete verifier query computation for a pinned batch attempt `a`. -/
+noncomputable def batchComp (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (B : Bounds)
+    (multiArity : Bool) (a : PAttemptPruned F EF D_dig) :
+    OracleComp (STAnsSponge F EF D_dig K fslots slots width) Bool :=
+  shardsCompPinnedSponge s₀ M sys B multiArity
+    (batchFirstMessage sys a.batch.preamble) (pinnedMessage a.pinned) a.pinned
+    (a.batch.proofs.toList.take B.shards) 0
+
+omit [DecidableEq F] [DecidableEq EF] in
+private theorem queryBound_shardsCompPinnedSponge' (s₀ : D_dig) (M : StarkModel F EF K)
+    (sys : System F D_dig) (B : Bounds) (multiArity : Bool) (m0 pm : RawMsg F EF D_dig)
+    (pinned : Array (Array (Array EF)))
+    (proofs : List (Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))) (i : ℕ) :
+    (shardsCompPinnedSponge (fslots := fslots) (slots := slots) (width := width)
+      s₀ M sys B multiArity m0 pm pinned proofs i).QueryBound
+      (proofs.length * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F))) := by
+  induction proofs generalizing i with
+  | nil => exact queryBound_pure _ _
+  | cons pproof rest ih =>
+    have h : (shardsCompPinnedSponge (fslots := fslots) (slots := slots) (width := width)
+        s₀ M sys B multiArity m0 pm pinned (pproof :: rest) i).QueryBound
+        (shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) +
+          (rest.length * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) + 0)) :=
+      (queryBound_shardCompPinnedSponge s₀ M sys B multiArity pproof m0 pm _ _).bind fun _ =>
+        (ih (i + 1)).bind fun _ => queryBound_pure _ _
+    exact h.mono (by rw [List.length_cons, Nat.succ_mul]; omega)
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- Query bound of `batchComp`: at most `B.shards * shardQueriesPinnedSponge sys B twoAdicity`. -/
+theorem queryBound_batchComp (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)
+    (B : Bounds) (multiArity : Bool) (a : PAttemptPruned F EF D_dig) :
+    (batchComp (fslots := fslots) (slots := slots) (width := width)
+      s₀ M sys B multiArity a).QueryBound
+      (B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F))) :=
+  (queryBound_shardsCompPinnedSponge' s₀ M sys B multiArity _ _ _ _ 0).mono
+    (Nat.mul_le_mul_right _ (List.length_take_le _ _))
+
+/-! ### 8B. Purely Classical, Oracle-Independent Witness Predicate (`BatchHasWitness`) -/
+
+/-- Oracle-independent witness existence for a pinned batch attempt `a`:
+there exists a family of degree-bounded polynomial tuples `w` (one per active `(shard, circuit)`
+pair) and some challenges `(z₀, β, γ)` such that every active pair satisfies all circuit
+constraints (`¬ CircCFail`), stage-1 projections match the pinned values at `z₀` (`SelPinned`),
+and all lookup items across the batch are balanced (`Balanced`).
+
+Its negation `¬ BatchHasWitness M sys a` is a **purely classical, oracle-independent false
+statement** implying `BatchViolatesPinnedJ s₀ M sys θ l f a` for EVERY log `l`, oracle `f`, and
+proximity parameter `θ`. -/
+def BatchHasWitness (M : StarkModel F EF K) (sys : System F D_dig)
+    (a : PAttemptPruned F EF D_dig) : Prop :=
+  ∃ (w : ℕ → (p : ℕ × ℕ) → Fin (w12 (sys.circuits.getD p.1 default)) → Polynomial K)
+    (z₀ β γ : K),
+    (∀ q ∈ shardPairs a.batch.preamble,
+      (∀ i, (w q.1 q.2.2 i).degree < (2 ^ q.2.1.logDegrees.getD q.2.2.2 0 + 1 : ℕ)) ∧
+      ¬ CircCFail M sys q.2.1.logDegrees β γ
+        (lookupSum β γ (claimItems M q.2.1.claims))
+        (accsOf M a.batch.proofs q.1) q.2.2
+        (colsOfTuple (sys.circuits.getD q.2.2.1 default)
+          (qwOf M (sys.circuits.getD q.2.2.1 default)) (w q.1 q.2.2))) ∧
+    SelPinned sys a.batch.preamble z₀ (batchPinVals M a.pinned)
+      (fun h p => projTuple1 _ (w h p)) ∧
+    Balanced (batchItemsJ M sys a.batch.preamble fun h p => projTuple1 _ (w h p))
+
+/-- `¬ BatchHasWitness M sys a` implies `BatchViolatesPinnedJ s₀ M sys θ l f a` for every
+log `l`, oracle `f`, and proximity parameter `θ`. -/
+theorem batchViolatesPinnedJ_of_not_batchHasWitness
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (θ : ℝ)
+    (l : Log (STAnsSponge F EF D_dig K fslots slots width))
+    (f : ∀ x, STAnsSponge F EF D_dig K fslots slots width x)
+    (a : PAttemptPruned F EF D_dig)
+    (hno : ¬ BatchHasWitness M sys a) :
+    BatchViolatesPinnedJ s₀ M sys θ l f a := by
+  rintro ⟨w, hpairs, hsel, hbal⟩
+  exact hno ⟨w,
+    M.ext.toModel (pinnedChalsOf s₀ M sys f a).1,
+    M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.1,
+    M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.2,
+    fun q hq => ⟨(hpairs q hq).1.1, (hpairs q hq).2⟩, hsel, hbal⟩
+
+/-! ### 8C. Query-Completeness Congruence of `batchPinnedPrunedSpongeAccepts` -/
+
+section AcceptCongr
+
+private theorem getElem_of_mapM_id_eq_some {α : Type*} :
+    ∀ {xs : List (Option α)} {ys : List α},
+      xs.mapM id = some ys →
+      ys.length = xs.length ∧
+        ∀ (i : ℕ) (hi : i < xs.length) (hi' : i < ys.length), xs[i] = some ys[i]
+  | [], ys, h => by
+      simp only [List.mapM_nil, Pure.pure, Option.some.injEq] at h
+      subst h
+      exact ⟨rfl, fun _ hi _ => absurd hi (Nat.not_lt_zero _)⟩
+  | none :: _, _, h => by
+      simp [List.mapM_cons, bind, Option.bind] at h
+  | some a :: rest, ys, h => by
+      simp only [List.mapM_cons, id_eq, bind, Option.bind_some] at h
+      cases hr : rest.mapM id with
+      | none => simp [hr] at h
+      | some tl =>
+        simp only [hr, Option.bind_some, Pure.pure, Option.some.injEq] at h
+        subst h
+        obtain ⟨hlen, hget⟩ := getElem_of_mapM_id_eq_some hr
+        refine ⟨by simp [hlen], fun i hi hi' => ?_⟩
+        cases i with
+        | zero => rfl
+        | succ j => exact hget j (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hi')
+
+private theorem restorePaths_size {T D : Type} {H : MerkleHasher T D} {dims : Array Dimensions}
+    {indices : Array ℕ} {rows : Array (Array (Array T))} {proof : PrunedPaths D}
+    {paths : Array (List D)}
+    (h : CertiFri.P3.restorePaths H dims indices rows proof = some paths) :
+    paths.size = indices.size := by
+  unfold CertiFri.P3.restorePaths at h
+  split_ifs at h
+  cases hw : CertiFri.P3.Pruned.walk H dims.toList (Merkle.maxLogHeight dims.toList)
+      (CertiFri.P3.Pruned.leaves H dims.toList (Merkle.maxLogHeight dims.toList)
+        (indices.toList.zip (rows.toList.map (·.toList)))) proof.siblingHashes.toList with
+  | none => simp [hw] at h
+  | some ps =>
+    rcases ps with ⟨nodes, rem⟩
+    cases rem with
+    | cons _ _ => simp [hw] at h
+    | nil =>
+      simp only [hw] at h
+      obtain ⟨a, ha, rfl⟩ : ∃ a, (indices.toList.mapM fun index =>
+          ((nodes.flatMap (·.below)).lookup index).map List.reverse) = some a ∧
+          a.toArray = paths := by
+        simpa [Array.mapM_eq_mapM_toList] using h
+      have hsz : ∀ {α β : Type} (f : α → Option β) {l : List α} {r : List β},
+          l.mapM f = some r → r.length = l.length := by
+        intro α β f l
+        induction l with
+        | nil =>
+          intro r hr
+          simp only [List.mapM_nil, Pure.pure, Option.some.injEq] at hr
+          subst hr; rfl
+        | cons x xs ih =>
+          intro r hr
+          simp only [List.mapM_cons, bind, Option.bind] at hr
+          cases fx : f x with
+          | none => simp [fx] at hr
+          | some y =>
+            simp only [fx] at hr
+            cases fr : xs.mapM f with
+            | none => simp [fr] at hr
+            | some ys =>
+              simp only [fr, Pure.pure, Option.some.injEq] at hr
+              subst hr
+              simp [ih fr]
+      rw [List.size_toArray, ← Array.length_toList (xs := indices)]
+      exact hsz _ ha
+
+private theorem prunedMmcs_of_restore {T D : Type} [DecidableEq D] {H : MerkleHasher T D}
+    {root : D} {dims : Array Dimensions} {indices : Array Nat}
+    {openedRows : Array (Array (Array T))} {proof : PrunedPaths D} {paths : Array (List D)}
+    (hr : restorePaths H dims indices openedRows proof = some paths)
+    (hv : Merkle.verifyOpenings H root dims indices openedRows paths = true) :
+    (prunedMmcs H).verifyMultiBatch root dims indices openedRows proof = true := by
+  show (match restorePaths H dims indices openedRows proof with
+    | some p => Merkle.verifyOpenings H root dims indices openedRows p
+    | none => false) = true
+  rw [hr]
+  exact hv
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
+  [Inhabited D_dig] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem commitChecksMulti_of_open' (friMmcs : Mmcs EF D_dig) {numQueries n : ℕ}
+    {arities : List ℕ} {commits : Array D_dig}
+    {openings : Array (CommitPhaseStep EF friMmcs.MultiProof)}
+    {indices : Array ℕ} {rows : Array (List (Array EF))}
+    (h : ∀ i < arities.length,
+      ∃ (root : D_dig) (o : CommitPhaseStep EF friMmcs.MultiProof),
+        commits[i]? = some root ∧ openings[i]? = some o ∧
+        friMmcs.verifyMultiBatch root #[⟨2 ^ arities.getD i 1, n - cumLogArity arities (i + 1)⟩]
+          (Array.ofFn (n := numQueries) fun t =>
+            indices.getD t.val 0 >>> cumLogArity arities (i + 1))
+          (Array.ofFn (n := numQueries) fun t => #[(rows.getD t.val []).getD i #[]])
+          o.openingProof = true) :
+    commitChecksMulti friMmcs numQueries n arities commits openings indices rows = true := by
+  simp only [commitChecksMulti, List.all_eq_true, List.mem_range]
+  intro i hi
+  obtain ⟨root, o, hroot, ho, hv⟩ := h i hi
+  rw [hroot, ho]
+  exact hv
+
+omit [TwoAdicOps F] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_sampleExt_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    {s : UStateTensor F EF D_dig} {i nf nb : ℕ} {sq : Bool}
+    (h : UAtTensor ms s i (ms i) sq nf nb)
+    (hans : CertiFri.Exec.Transcript.answer f₁ ms i = CertiFri.Exec.Transcript.answer f₂ ms i) :
+    (uChallengerTensor f₁ m).sampleExt s = (uChallengerTensor f₂ m).sampleExt s := by
+  have h1 := (h.sampleExt f₁ m).1
+  have h2 := (h.sampleExt f₂ m).1
+  refine Prod.ext ?_ rfl
+  rw [h1, h2, hans]
+
+omit [TwoAdicOps F] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_sampleBits_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    {s : UStateTensor F EF D_dig} {i nf nb : ℕ} {sq : Bool}
+    (h : UAtTensor ms s i (ms i) sq nf nb) (b : ℕ)
+    (hans : CertiFri.Exec.Transcript.answer f₁ ms i = CertiFri.Exec.Transcript.answer f₂ ms i) :
+    (uChallengerTensor f₁ m).sampleBits s b = (uChallengerTensor f₂ m).sampleBits s b := by
+  have h1 := (h.sampleBits f₁ m b).1
+  have h2 := (h.sampleBits f₂ m b).1
+  refine Prod.ext ?_ rfl
+  rw [h1, h2, hans]
+
+omit [TwoAdicOps F] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_sampleExtMany_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig} :
+    ∀ (cnt : ℕ) {s : UStateTensor F EF D_dig} {i nf nb : ℕ} {sq : Bool},
+      UAtTensor ms s i (ms i) sq nf nb →
+      CertiFri.Exec.Transcript.answer f₁ ms i = CertiFri.Exec.Transcript.answer f₂ ms i →
+      sampleExtMany (uChallengerTensor f₁ m) cnt s = sampleExtMany (uChallengerTensor f₂ m) cnt s
+  | 0, _, _, _, _, _, _, _ => rfl
+  | cnt + 1, s, i, nf, nb, sq, h, hans => by
+      unfold sampleExtMany
+      have hs := uChallengerTensor_sampleExt_congr m h hans
+      rw [hs]
+      have h' := (h.sampleExt f₂ m).2
+      rcases hstep : (uChallengerTensor f₂ m).sampleExt s with ⟨r, s'⟩
+      rw [hstep] at h'
+      dsimp only
+      rw [uChallengerTensor_sampleExtMany_congr m cnt h' hans]
+
+omit [TwoAdicOps F] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_checkWitness_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    {s : UStateTensor F EF D_dig} {i : ℕ} {cur : RawMsg F EF D_dig}
+    (h : UAtTensor ms s i cur false 0 0) (b : ℕ) (w : F)
+    (hms : ms i = cur ++ if b = 0 then [] else [.base w])
+    (hans : CertiFri.Exec.Transcript.answer f₁ ms i = CertiFri.Exec.Transcript.answer f₂ ms i) :
+    (uChallengerTensor f₁ m).checkWitness s b w = (uChallengerTensor f₂ m).checkWitness s b w := by
+  by_cases hb : b = 0
+  · simp only [Challenger.checkWitness, hb, ↓reduceIte]; rfl
+  · rw [ite_eq_right hb] at hms
+    have h' := h.observe f₁ m (.base w)
+    rw [← hms] at h'
+    have hobs_eq : (uChallengerTensor f₁ m).observe s (.base w) =
+        (uChallengerTensor f₂ m).observe s (.base w) := rfl
+    have hsb := uChallengerTensor_sampleBits_congr m h' b hans
+    unfold Challenger.checkWitness
+    simp only [hb, ↓reduceIte, hobs_eq] at hsb ⊢
+    change (true && ((uChallengerTensor f₁ m).sampleBits _ b).1 == 0,
+        ((uChallengerTensor f₁ m).sampleBits _ b).2) =
+      (true && ((uChallengerTensor f₂ m).sampleBits _ b).1 == 0,
+        ((uChallengerTensor f₂ m).sampleBits _ b).2)
+    rw [hsb]
+
+omit [TwoAdicOps F] [DecidableEq K] [Inhabited D_dig] [DecidableEq D_dig]
+  [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_sampleIndices_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    {s : UStateTensor F EF D_dig} {i nf nb : ℕ} {sq : Bool}
+    (h : UAtTensor ms s i (ms i) sq nf nb) (b count : ℕ)
+    (hans : CertiFri.Exec.Transcript.answer f₁ ms i = CertiFri.Exec.Transcript.answer f₂ ms i) :
+    (uChallengerTensor f₁ m).sampleIndices b count s =
+      (uChallengerTensor f₂ m).sampleIndices b count s := by
+  rw [h.sampleIndices f₁ m b count, h.sampleIndices f₂ m b count, hans]
+
+omit [TwoAdicOps F] [DecidableEq K] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_commitPhase_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    (cpb : ℕ) (commits : Array D_dig) (witnesses : Array F) (i₀ : ℕ) :
+    ∀ (r : ℕ) {s : UStateTensor F EF D_dig} {nf nb : ℕ},
+      UAtTensor ms s i₀ (ms i₀) true nf nb →
+      (∀ i < r, ms (i₀ + 1 + i) = .digest (commits.getD i default) ::
+        (if cpb = 0 then [] else [.base (witnesses.getD i 0)])) →
+      (∀ i < r, CertiFri.Exec.Transcript.answer f₁ ms (i₀ + 1 + i) =
+        CertiFri.Exec.Transcript.answer f₂ ms (i₀ + 1 + i)) →
+      commitPhase (uChallengerTensor f₁ m) cpb commits witnesses r s =
+        commitPhase (uChallengerTensor f₂ m) cpb commits witnesses r s
+  | 0, _, _, _, _, _, _ => rfl
+  | r + 1, s, nf, nb, h, hms, hans => by
+      have hih := uChallengerTensor_commitPhase_congr m cpb commits witnesses i₀ r h
+        (fun i hi => hms i (Nat.lt_succ_of_lt hi))
+        (fun i hi => hans i (Nat.lt_succ_of_lt hi))
+      obtain ⟨_, _, nf', nb', hs⟩ :=
+        commitPhase_ufreeTensor f₂ m cpb commits witnesses r i₀
+          (fun i hi => hms i (Nat.lt_succ_of_lt hi)) h
+      have e : i₀ + r + 1 = i₀ + 1 + r := Nat.add_right_comm i₀ r 1
+      have h1 := hs.observe_next f₂ m (.digest (commits.getD r default))
+      rw [e] at h1
+      have hcw := uChallengerTensor_checkWitness_congr m h1 cpb (witnesses.getD r 0)
+        (hms r (Nat.lt_succ_self r)) (hans r (Nat.lt_succ_self r))
+      have h2 := (h1.checkWitness f₂ m cpb (witnesses.getD r 0) (hms r (Nat.lt_succ_self r))).2
+      have hse := uChallengerTensor_sampleExt_congr m h2 (hans r (Nat.lt_succ_self r))
+      unfold commitPhase
+      rw [hih]
+      change let prev := commitPhase (uChallengerTensor f₂ m) cpb commits witnesses r s
+        let s' := (uChallengerTensor f₂ m).observe prev.2.2 (.digest (commits.getD r default))
+        let pow := (uChallengerTensor f₁ m).checkWitness s' cpb (witnesses.getD r 0)
+        let beta := (uChallengerTensor f₁ m).sampleExt pow.2
+        (prev.1.push beta.1, prev.2.1 && pow.1, beta.2) = _
+      dsimp only
+      rw [hcw, hse]
+
+omit [TwoAdicOps F] [DecidableEq K] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_transcriptTail_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    (params : FriParams) (shape : ClaimShape)
+    {InputProof CommitProof : Type} (proof : FriProof F EF D_dig InputProof CommitProof)
+    (i₀ : ℕ) {s : UStateTensor F EF D_dig}
+    (h : UAtTensor ms s i₀ (ms i₀) false 0 0)
+    (hpos : 0 < tensorNumChallenges (maxWidth shape) +
+      tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape))
+    (hmC : ∀ i < numRounds params shape,
+      ms (i₀ + 1 + i) = .digest (proof.commitPhaseCommits.getD i default) ::
+        (if params.commitPowBits = 0 then [] else [.base (proof.commitPowWitnesses.getD i 0)]))
+    (hmF : ms (i₀ + 1 + numRounds params shape) =
+      finalMessage (numRounds params shape) proof.finalPoly ++
+        (if params.queryPowBits = 0 then [] else [.base proof.queryPowWitness]))
+    (hfinal : proof.finalPoly.size ≠ 0)
+    (hans : ∀ j ≤ numRounds params shape + 1,
+      CertiFri.Exec.Transcript.answer f₁ ms (i₀ + j) =
+        CertiFri.Exec.Transcript.answer f₂ ms (i₀ + j)) :
+    transcriptTailTensor (uChallengerTensor f₁ m) s params shape proof =
+      transcriptTailTensor (uChallengerTensor f₂ m) s params shape proof := by
+  have hsched : TensorSchedule.sample (uChallengerTensor f₁ m) s (maxWidth shape)
+      (maxOpeningsPerHeight params.logBlowup shape) =
+      TensorSchedule.sample (uChallengerTensor f₂ m) s (maxWidth shape)
+        (maxOpeningsPerHeight params.logBlowup shape) := by
+    unfold TensorSchedule.sample
+    dsimp only
+    have h1 := uChallengerTensor_sampleExtMany_congr m (tensorNumChallenges (maxWidth shape))
+      h (by simpa using hans 0 (Nat.zero_le _))
+    rw [h1]
+    have hs1 := (h.sampleExtMany f₂ m (tensorNumChallenges (maxWidth shape))).2
+    have h2 := uChallengerTensor_sampleExtMany_congr m
+      (tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape))
+      hs1 (by simpa using hans 0 (Nat.zero_le _))
+    rw [h2]
+  obtain ⟨_, _, _, _, h1⟩ :=
+    tensorSchedule_ufreeTensor f₂ m (maxWidth shape)
+      (maxOpeningsPerHeight params.logBlowup shape) i₀ hpos h
+  have hcom := uChallengerTensor_commitPhase_congr (f₁ := f₁) (f₂ := f₂) m params.commitPowBits
+    proof.commitPhaseCommits proof.commitPowWitnesses i₀ (numRounds params shape) h1 hmC
+    (fun i hi => by
+      rw [show i₀ + 1 + i = i₀ + (i + 1) by omega]
+      exact hans (i + 1) (by omega))
+  obtain ⟨_, _, nf, nb, h2⟩ :=
+    commitPhase_ufreeTensor f₂ m params.commitPowBits proof.commitPhaseCommits
+      proof.commitPowWitnesses (numRounds params shape) i₀ hmC h1
+  have hne : finalMessage (F := F) (D := D_dig) (numRounds params shape) proof.finalPoly ≠ [] := by
+    intro h0
+    have hlen := congrArg List.length h0
+    simp only [finalMessage, List.length_append, List.length_map, Array.length_toList,
+      List.length_replicate, List.length_nil] at hlen
+    omega
+  have e : i₀ + numRounds params shape + 1 = i₀ + 1 + numRounds params shape :=
+    Nat.add_right_comm i₀ (numRounds params shape) 1
+  have h3 := h2.observeAll_next f₂ m hne
+  rw [e] at h3
+  have hansF : CertiFri.Exec.Transcript.answer f₁ ms (i₀ + 1 + numRounds params shape) =
+      CertiFri.Exec.Transcript.answer f₂ ms (i₀ + 1 + numRounds params shape) := by
+    have := hans (numRounds params shape + 1) le_rfl
+    rw [show i₀ + (numRounds params shape + 1) = i₀ + 1 + numRounds params shape by omega] at this
+    exact this
+  have hcw := uChallengerTensor_checkWitness_congr m h3 params.queryPowBits proof.queryPowWitness
+    hmF hansF
+  have h4 := (h3.checkWitness f₂ m params.queryPowBits proof.queryPowWitness hmF).2
+  have hidx := uChallengerTensor_sampleIndices_congr m h4 (logMaxHeight params.logBlowup shape)
+    params.numQueries hansF
+  unfold transcriptTailTensor
+  dsimp only
+  rw [hsched, hcom]
+  have hobsAll_eq : ∀ s' l', (uChallengerTensor f₁ m).observeAll s' l' =
+      (uChallengerTensor f₂ m).observeAll s' l' := fun _ _ => rfl
+  simp only [hobsAll_eq] at hcw ⊢
+  rw [hcw, hidx]
+
+omit [TwoAdicOps F] [DecidableEq K] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem uChallengerTensor_transcriptTailMulti_congr
+    {f₁ f₂ : ∀ x, STAns F EF D_dig K fslots slots width x}
+    (m : FieldModel F EF K) {ms : ℕ → RawMsg F EF D_dig}
+    (params : FriParams) (shape : ClaimShape) (arities : List ℕ)
+    {InputProof CommitProof : Type} (proof : FriProof F EF D_dig InputProof CommitProof)
+    (i₀ : ℕ) {s : UStateTensor F EF D_dig}
+    (h : UAtTensor ms s i₀ (ms i₀) false 0 0)
+    (hpos : 0 < tensorNumChallenges (maxWidth shape) +
+      tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape))
+    (hmC : ∀ i < arities.length,
+      ms (i₀ + 1 + i) = .digest (proof.commitPhaseCommits.getD i default) ::
+        (if params.commitPowBits = 0 then [] else [.base (proof.commitPowWitnesses.getD i 0)]))
+    (hmF : ms (i₀ + 1 + arities.length) =
+      finalMessageMulti arities proof.finalPoly ++
+        (if params.queryPowBits = 0 then [] else [.base proof.queryPowWitness]))
+    (hfinal : proof.finalPoly.size ≠ 0)
+    (hans : ∀ j ≤ arities.length + 1,
+      CertiFri.Exec.Transcript.answer f₁ ms (i₀ + j) =
+        CertiFri.Exec.Transcript.answer f₂ ms (i₀ + j)) :
+    transcriptTailTensorMulti (uChallengerTensor f₁ m) s params shape arities proof =
+      transcriptTailTensorMulti (uChallengerTensor f₂ m) s params shape arities proof := by
+  have hsched : TensorSchedule.sample (uChallengerTensor f₁ m) s (maxWidth shape)
+      (maxOpeningsPerHeight params.logBlowup shape) =
+      TensorSchedule.sample (uChallengerTensor f₂ m) s (maxWidth shape)
+        (maxOpeningsPerHeight params.logBlowup shape) := by
+    unfold TensorSchedule.sample
+    dsimp only
+    have h1 := uChallengerTensor_sampleExtMany_congr m (tensorNumChallenges (maxWidth shape))
+      h (by simpa using hans 0 (Nat.zero_le _))
+    rw [h1]
+    have hs1 := (h.sampleExtMany f₂ m (tensorNumChallenges (maxWidth shape))).2
+    have h2 := uChallengerTensor_sampleExtMany_congr m
+      (tensorNumChallenges (maxOpeningsPerHeight params.logBlowup shape))
+      hs1 (by simpa using hans 0 (Nat.zero_le _))
+    rw [h2]
+  obtain ⟨_, _, _, _, h1⟩ :=
+    tensorSchedule_ufreeTensor f₂ m (maxWidth shape)
+      (maxOpeningsPerHeight params.logBlowup shape) i₀ hpos h
+  have hcom := uChallengerTensor_commitPhase_congr (f₁ := f₁) (f₂ := f₂) m params.commitPowBits
+    proof.commitPhaseCommits proof.commitPowWitnesses i₀ arities.length h1 hmC
+    (fun i hi => by
+      rw [show i₀ + 1 + i = i₀ + (i + 1) by omega]
+      exact hans (i + 1) (by omega))
+  obtain ⟨_, _, nf, nb, h2⟩ :=
+    commitPhase_ufreeTensor f₂ m params.commitPowBits proof.commitPhaseCommits
+      proof.commitPowWitnesses arities.length i₀ hmC h1
+  have hne : finalMessageMulti (F := F) (D := D_dig) arities proof.finalPoly ≠ [] := by
+    intro h0
+    have hlen := congrArg List.length h0
+    simp only [finalMessageMulti, List.length_append, List.length_map, Array.length_toList,
+      List.length_nil] at hlen
+    omega
+  have e : i₀ + arities.length + 1 = i₀ + 1 + arities.length :=
+    Nat.add_right_comm i₀ arities.length 1
+  have h3 := h2.observeAll_next f₂ m hne
+  rw [e] at h3
+  have hansF : CertiFri.Exec.Transcript.answer f₁ ms (i₀ + 1 + arities.length) =
+      CertiFri.Exec.Transcript.answer f₂ ms (i₀ + 1 + arities.length) := by
+    have := hans (arities.length + 1) le_rfl
+    rw [show i₀ + (arities.length + 1) = i₀ + 1 + arities.length by omega] at this
+    exact this
+  have hcw := uChallengerTensor_checkWitness_congr m h3 params.queryPowBits proof.queryPowWitness
+    hmF hansF
+  have h4 := (h3.checkWitness f₂ m params.queryPowBits proof.queryPowWitness hmF).2
+  have hidx := uChallengerTensor_sampleIndices_congr m h4 (logMaxHeight params.logBlowup shape)
+    params.numQueries hansF
+  unfold transcriptTailTensorMulti
+  dsimp only
+  rw [hsched, hcom]
+  have hobsAll_eq : ∀ s' l', (uChallengerTensor f₁ m).observeAll s' l' =
+      (uChallengerTensor f₂ m).observeAll s' l' := fun _ _ => rfl
+  simp only [hobsAll_eq] at hcw ⊢
+  rw [hcw, hidx]
+
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+/-- Helper: transfer `inputChecks` under binary `modelParams` from `f₁` to `f₂`. -/
+private theorem inputChecks_congr_bin
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (pins : Array (Array EF))
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (ζ z0 : EF) (ch : TensorChallenges EF)
+    (inPaths comPaths : Array (Array (List D_dig)))
+    (inL : List (Array (List D_dig)))
+    (idxM : Fin (modelParams M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (M.wellFormed sys.fri _ htwo)).queries → ℕ)
+    (msgM : ℕ → Compiled.Msg K D_dig
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees).length)
+    (hmsg0 : msgM 0 = view M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (messages sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+        (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+        (claimValues (openingClaimsPinned sys pproof ζ z0 pins)) pproof.openingProof 0))
+    (hidxM : ∀ k, idxM k = ch.indices.getD k.val 0)
+    (hinPruned₁ : inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      pproof.openingProof.inputOpenings ch.indices = true)
+    (hinArr : inL.toArray = inPaths)
+    (hinM : (List.map (fun b : Fin (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).batches =>
+      (restorePathsM (Msg := Empty) (Chal := fun _ => PUnit)
+        ((modelParams M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (M.wellFormed sys.fri _ htwo)).dims b)
+        (Array.ofFn fun k => idxM k >>>
+          ((modelParams M.toFieldModel sys.fri
+            (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+            (M.wellFormed sys.fri _ htwo)).n -
+            Merkle.maxLogHeight ((modelParams M.toFieldModel sys.fri
+              (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+              (M.wellFormed sys.fri _ htwo)).dims b).toList))
+        (Array.ofFn ((modelProof M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths #[] #[]).openingProof).inputRows b))
+        (match pproof.openingProof.inputOpenings[b.val]? with
+          | some o => o.openingProof | none => ⟨#[]⟩)).run
+        (CertiFri.Sponge.projHashFun f₂))
+      (List.finRange _)).mapM id = some inL)
+    (hverIn₂ : ∀ b : Fin (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).batches,
+      Merkle.verifyOpenings (hasherOf (spongeToFS s₀ f₂)) ((msgM 0).inputRoots b)
+        ((modelParams M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (M.wellFormed sys.fri _ htwo)).dims b)
+        (Array.ofFn fun k => idxM k >>>
+          ((modelParams M.toFieldModel sys.fri
+            (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+            (M.wellFormed sys.fri _ htwo)).n -
+            Merkle.maxLogHeight ((modelParams M.toFieldModel sys.fri
+              (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+              (M.wellFormed sys.fri _ htwo)).dims b).toList))
+        (Array.ofFn ((modelProof M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths inPaths comPaths).openingProof).inputRows b))
+        (Array.ofFn ((modelProof M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths inPaths comPaths).openingProof).inputPaths b)) = true) :
+    inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      pproof.openingProof.inputOpenings ch.indices = true := by
+  let fFS₂ := spongeToFS s₀ f₂
+  let shape := starkShapePinned sys M.extData.d pproof.active pproof.logDegrees
+  let P := modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)
+  let claims := openingClaimsPinned sys pproof ζ z0 pins
+  have hhash₂ : hasherOf (CertiFri.Sponge.projHashFun f₂) = hasherOf fFS₂ := (hasherOf_spongeToFS s₀ f₂).symm
+  obtain ⟨hinLen, hinGet⟩ := getElem_of_mapM_id_eq_some hinM
+  refine Exec.CompletenessChecks.inputChecks_of_open
+    (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂))) fun b hb => ?_
+  have hbP : b < P.batches := hb
+  simp only [Fri.inputChecks, List.all_eq_true, List.mem_range] at hinPruned₁
+  have hb1 := hinPruned₁ b hb
+  split at hb1
+  · next root o hroot ho =>
+    obtain ⟨_, _, hver1⟩ := prunedMmcs_accepts hb1
+    obtain ⟨hrowsSz, _⟩ := Exec.Checks.size_of_verifyOpenings hver1
+    rw [Array.size_ofFn] at hrowsSz
+    have ho' : pproof.openingProof.inputOpenings[b]? = some (o : BatchOpening F (PrunedPaths D_dig)) := ho
+    have ho0 : (pproof.withPaths #[] #[]).openingProof.inputOpenings[b]? =
+        some { openedValues := o.openedValues, openingProof := #[] } := by
+      dsimp only [Proof.withPaths]; rw [Array.getElem?_mapIdx, ho']; rfl
+    have hrowsEq : Array.ofFn
+          ((modelProof M.toFieldModel sys.fri shape
+            (pproof.withPaths #[] #[]).openingProof).inputRows ⟨b, hbP⟩) =
+        o.openedValues.map fun r => r.map fun row => row.map M.base.toModel :=
+      Exec.Checks.ofFn_inputRows M.toFieldModel sys.fri shape ⟨b, hbP⟩ ho0 hrowsSz
+    have hidx_eq : (Array.ofFn fun k : Fin P.queries =>
+          idxM k >>> (P.n - Merkle.maxLogHeight (P.dims ⟨b, hbP⟩).toList)) =
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          ch.indices.getD k.val 0 >>>
+            (logMaxHeight sys.fri.logBlowup shape -
+              Merkle.maxLogHeight (batchDims sys.fri.logBlowup (shape.getD b [])).toList)) := by
+      congr 1; funext k; rw [hidxM k]; rfl
+    have hrest_b := hinGet b
+      (by rw [List.length_map, List.length_finRange]; exact hbP)
+      (by rw [hinLen, List.length_map, List.length_finRange]; exact hbP)
+    simp only [List.getElem_map, List.getElem_finRange, Fin.cast_mk, run_restorePathsM,
+      hhash₂, ho'] at hrest_b
+    let paths := inL[b]'(by rw [hinLen, List.length_map, List.length_finRange]; exact hbP)
+    have hrest_in : restorePaths (inputHasher M.toFieldModel (hasherOf fFS₂))
+        (batchDims sys.fri.logBlowup (shape.getD b []))
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          ch.indices.getD k.val 0 >>>
+            (logMaxHeight sys.fri.logBlowup shape -
+              Merkle.maxLogHeight (batchDims sys.fri.logBlowup (shape.getD b [])).toList))
+        o.openedValues o.openingProof = some paths :=
+      (restorePaths_map M.base.toModel (hasherOf fFS₂) _ _ _ _).trans
+        (by rw [← hrowsEq, ← hidx_eq]; exact hrest_b)
+    have hpaths_eq : inPaths.getD b #[] = paths := by
+      rw [← hinArr, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
+        List.getElem?_eq_getElem (by rw [hinLen, List.length_map, List.length_finRange]; exact hbP),
+        Option.getD_some]
+    have hoU : (pproof.withPaths inPaths comPaths).openingProof.inputOpenings[b]? =
+        some (BatchOpening.mk o.openedValues paths) := by
+      dsimp only [Proof.withPaths]
+      rw [Array.getElem?_mapIdx, ho']
+      dsimp only [Option.map]
+      rw [hpaths_eq]
+    have hpathsSz : paths.size = P.queries := by
+      have h1 := restorePaths_size hrest_b
+      simpa using h1
+    have hver_b : Merkle.verifyOpenings (hasherOf fFS₂) ((msgM 0).inputRoots ⟨b, hb⟩)
+        (batchDims sys.fri.logBlowup (shape.getD b []))
+        (Array.ofFn fun k : Fin P.queries =>
+          idxM k >>> (P.n - Merkle.maxLogHeight (P.dims ⟨b, hbP⟩).toList))
+        (Array.ofFn ((modelProof M.toFieldModel sys.fri shape
+          (pproof.withPaths inPaths comPaths).openingProof).inputRows ⟨b, hbP⟩))
+        (Array.ofFn ((modelProof M.toFieldModel sys.fri shape
+          (pproof.withPaths inPaths comPaths).openingProof).inputPaths ⟨b, hbP⟩)) = true :=
+      hverIn₂ ⟨b, hbP⟩
+    have hroot_eq : (msgM 0).inputRoots ⟨b, hb⟩ = root := by
+      rw [hmsg0]
+      simp only [view, messages, ite_true, Exec.Checks.digestsIn_firstMessage,
+        List.getD_eq_getElem?_getD, Array.getElem?_toList, hroot, Option.getD_some]
+    have hrowsEqU : Array.ofFn
+          ((modelProof M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof).inputRows ⟨b, hbP⟩) =
+        o.openedValues.map fun r => r.map fun row => row.map M.base.toModel :=
+      Exec.Checks.ofFn_inputRows M.toFieldModel sys.fri shape ⟨b, hbP⟩ hoU hrowsSz
+    have hpathsEqU : Array.ofFn
+          ((modelProof M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof).inputPaths ⟨b, hbP⟩) =
+        paths :=
+      Exec.Checks.ofFn_inputPaths M.toFieldModel sys.fri shape ⟨b, hbP⟩ hoU hpathsSz
+    rw [hroot_eq, hrowsEqU, hpathsEqU, hidx_eq] at hver_b
+    refine ⟨root, o, hroot, ho, ?_⟩
+    exact prunedMmcs_of_restore hrest_in
+      ((Exec.Checks.verifyOpenings_inputHasher M.toFieldModel (hasherOf fFS₂) _ _ _ _ _).trans
+        hver_b)
+  · exact absurd hb1 (by simp)
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq K]
+  [Inhabited D_dig] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem commitRowTensor_congr_bin {P : Compiled.Params K} {W Mopen : ℕ}
+    {coord : ∀ j, Fin (P.numClaims j) → Fin Mopen × Fin W}
+    {pf₁ pf₂ : Compiled.Proof K D_dig P.batches P.queries}
+    (hir : pf₁.inputRows = pf₂.inputRows) (hsib : pf₁.siblings = pf₂.siblings)
+    (msg₀ : Compiled.Msg K D_dig P.batches) (r : TensorChal K W Mopen)
+    (β : ℕ → K) (index : ℕ) (t : Fin P.queries) :
+    ∀ i, P.commitRowTensor W Mopen coord pf₁ msg₀ r β index t i =
+      P.commitRowTensor W Mopen coord pf₂ msg₀ r β index t i := by
+  have hop : P.opened pf₁ t = P.opened pf₂ t := by
+    funext j k
+    unfold Compiled.Params.opened
+    rw [hir]
+  have hfold : ∀ i, P.foldedTensor W Mopen coord pf₁ msg₀ r β index t i =
+      P.foldedTensor W Mopen coord pf₂ msg₀ r β index t i := by
+    intro i
+    induction i with
+    | zero => rw [P.foldedTensor_zero, P.foldedTensor_zero, hop]
+    | succ i ih =>
+      rw [P.foldedTensor_succ, P.foldedTensor_succ, hop]
+      have hcr : P.commitRowTensor W Mopen coord pf₁ msg₀ r β index t i =
+          P.commitRowTensor W Mopen coord pf₂ msg₀ r β index t i := by
+        unfold Compiled.Params.commitRowTensor
+        rw [ih, hsib]
+      rw [hcr]
+  intro i
+  unfold Compiled.Params.commitRowTensor
+  rw [hfold i, hsib]
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq K]
+  [Inhabited D_dig] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem commitRowTensor_congr_multi {P : Compiled.MultiParams K} {W Mopen : ℕ}
+    {coord : ∀ j, Fin (P.numClaims j) → Fin Mopen × Fin W}
+    {pf₁ pf₂ : Compiled.MultiProof K D_dig P.batches P.queries}
+    (hir : pf₁.inputRows = pf₂.inputRows) (hsib : pf₁.siblings = pf₂.siblings)
+    (msg₀ : Compiled.Msg K D_dig P.batches) (r : TensorChal K W Mopen)
+    (β : ℕ → K) (index : ℕ) (t : Fin P.queries) :
+    ∀ i, P.commitRowTensor W Mopen coord pf₁ msg₀ r β index t i =
+      P.commitRowTensor W Mopen coord pf₂ msg₀ r β index t i := by
+  have hop : P.opened pf₁ t = P.opened pf₂ t := by
+    funext j k
+    unfold Compiled.MultiParams.opened
+    rw [hir]
+  have hfold : ∀ i, P.foldedTensor W Mopen coord pf₁ msg₀ r β index t i =
+      P.foldedTensor W Mopen coord pf₂ msg₀ r β index t i := by
+    intro i
+    induction i with
+    | zero => rw [P.foldedTensor_zero, P.foldedTensor_zero, hop]
+    | succ i ih =>
+      rw [P.foldedTensor_succ, P.foldedTensor_succ, hop]
+      have hcr : P.commitRowTensor W Mopen coord pf₁ msg₀ r β index t i =
+          P.commitRowTensor W Mopen coord pf₂ msg₀ r β index t i := by
+        unfold Compiled.MultiParams.commitRowTensor
+        rw [ih, hsib]
+      rw [hcr]
+  intro i
+  unfold Compiled.MultiParams.commitRowTensor
+  rw [hfold i, hsib]
+
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+set_option maxHeartbeats 400000 in
+/-- Helper: transfer `commitChecks` under binary `modelParams` from `f₁` to `f₂`. -/
+private theorem commitChecks_congr_bin
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (shape : ClaimShape)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))
+    (coms : Array D_dig) (pts vals : Array EF) (ch : TensorChallenges EF)
+    (inPaths comPaths : Array (Array (List D_dig)))
+    (comL : List (Array (List D_dig)))
+    (rT : TensorChal K (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape))
+    (βM : ℕ → K)
+    (idxM : Fin (modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)).queries → ℕ)
+    (msgM : ℕ → Compiled.Msg K D_dig shape.length)
+    (hmsgM : ∀ j, msgM j = view M.toFieldModel sys.fri shape
+      (messages sys.fri shape coms pts vals pproof.openingProof j))
+    (hfs : Fri.shapeOk (F := F) sys.fri shape coms pts vals pproof.openingProof = true)
+    (hag0 : AgreesTensor M.toFieldModel sys.fri shape coms pts vals
+      (pproof.withPaths #[] #[]).openingProof ch msgM rT βM idxM)
+    (hok_all : ∀ k : Fin (modelParams M.toFieldModel sys.fri shape
+        (M.wellFormed sys.fri shape htwo)).queries,
+      (queryResultTensor (F := F) sys.fri shape pts vals
+        (pproof.withPaths #[] #[]).openingProof ch k.val).ok = true)
+    (hcomPruned₁ : commitChecks (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) (numRounds sys.fri shape)
+      pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings ch.indices
+      ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch k.val).map
+          (·.rows)) = true)
+    (hcomArr : comL.toArray = comPaths)
+    (hcomM : (List.map (fun i : ℕ =>
+      (restorePathsM (Msg := Empty) (Chal := fun _ => PUnit)
+        ((modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)).commitDims i)
+        (Array.ofFn fun k => idxM k >>> (i + 1))
+        (Array.ofFn fun k =>
+          #[(modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)).encRow
+            #[((modelParams M.toFieldModel sys.fri shape
+              (M.wellFormed sys.fri shape htwo)).commitRowTensor
+                (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+                (tensorCoord sys.fri shape)
+                (modelProof M.toFieldModel sys.fri shape (pproof.withPaths #[] #[]).openingProof)
+                (msgM 0) rT βM (idxM k) k i).1,
+              ((modelParams M.toFieldModel sys.fri shape
+                (M.wellFormed sys.fri shape htwo)).commitRowTensor
+                (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+                (tensorCoord sys.fri shape)
+                (modelProof M.toFieldModel sys.fri shape (pproof.withPaths #[] #[]).openingProof)
+                (msgM 0) rT βM (idxM k) k i).2]])
+        (match pproof.openingProof.commitPhaseOpenings[i]? with
+          | some o => o.openingProof | none => ⟨#[]⟩)).run
+        (CertiFri.Sponge.projHashFun f₂))
+      (List.range (numRounds sys.fri shape))).mapM id = some comL)
+    (hverCom₂ : ∀ i < (modelParams M.toFieldModel sys.fri shape
+        (M.wellFormed sys.fri shape htwo)).rounds,
+      Merkle.verifyOpenings (hasherOf (spongeToFS s₀ f₂)) (msgM (i + 1)).commitRoot
+        ((modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)).commitDims i)
+        (Array.ofFn fun k => idxM k >>> (i + 1))
+        (Array.ofFn fun k =>
+          #[(modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)).encRow
+            #[((modelParams M.toFieldModel sys.fri shape
+              (M.wellFormed sys.fri shape htwo)).commitRowTensor
+                (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+                (tensorCoord sys.fri shape)
+                (modelProof M.toFieldModel sys.fri shape
+                  (pproof.withPaths inPaths comPaths).openingProof)
+                (msgM 0) rT βM (idxM k) k i).1,
+              ((modelParams M.toFieldModel sys.fri shape
+                (M.wellFormed sys.fri shape htwo)).commitRowTensor
+                (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+                (tensorCoord sys.fri shape)
+                (modelProof M.toFieldModel sys.fri shape
+                  (pproof.withPaths inPaths comPaths).openingProof)
+                (msgM 0) rT βM (idxM k) k i).2]])
+        (Array.ofFn ((modelProof M.toFieldModel sys.fri shape
+          (pproof.withPaths inPaths comPaths).openingProof).commitPaths i)) = true) :
+    commitChecks (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) (numRounds sys.fri shape)
+      pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings ch.indices
+      ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch k.val).map
+          (·.rows)) = true := by
+  let fFS₂ := spongeToFS s₀ f₂
+  let P := modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)
+  let W := maxWidth shape
+  let Mopen := maxOpeningsPerHeight sys.fri.logBlowup shape
+  have hhash₂ : hasherOf (CertiFri.Sponge.projHashFun f₂) = hasherOf fFS₂ := (hasherOf_spongeToFS s₀ f₂).symm
+  have hfs0 : Fri.shapeOk (F := F) sys.fri shape coms pts vals
+      (pproof.withPaths #[] #[]).openingProof = true := by
+    rw [withPaths_friShapeOk]; exact hfs
+  obtain ⟨hcomLen, hcomGet⟩ := getElem_of_mapM_id_eq_some hcomM
+  refine Exec.CompletenessChecks.commitChecks_of_open
+    (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂))) fun i hi => ?_
+  have hiP : i < P.rounds := hi
+  simp only [Fri.commitChecks, List.all_eq_true, List.mem_range] at hcomPruned₁
+  have hci := hcomPruned₁ i hi
+  split at hci
+  · next root o hroot ho =>
+    let oP : CommitPhaseStep EF (PrunedPaths D_dig) := o
+    have ho' : pproof.openingProof.commitPhaseOpenings[i]? = some oP := ho
+    have hrowsEq :
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          #[#[((queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch
+              k.val).rows.getD i (0, 0)).1,
+              ((queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch
+              k.val).rows.getD i (0, 0)).2]]).map
+          (fun r => r.map fun row => Compiled.encRow M.leafEnc (row.map M.ext.toModel)) =
+        Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+              (modelProof M.toFieldModel sys.fri shape (pproof.withPaths #[] #[]).openingProof)
+              (msgM 0) rT βM (idxM k) k i).1,
+            (P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+              (modelProof M.toFieldModel sys.fri shape (pproof.withPaths #[] #[]).openingProof)
+              (msgM 0) rT βM (idxM k) k i).2]] := by
+      rw [Exec.Checks.map_ofFn_pair_enc]
+      congr 1; funext k
+      have hqr := rows_queryResultTensor M.toFieldModel sys.fri shape
+        (M.wellFormed sys.fri shape htwo) hfs0 hag0 k (hok_all k) hiP
+      rw [withPaths_queryResultTensor] at hqr
+      exact congrArg (fun p : K × K => #[Compiled.encRow M.leafEnc #[p.1, p.2]]) hqr
+    have hidx_eq : (Array.ofFn fun k : Fin P.queries => idxM k >>> (i + 1)) =
+        (Array.ofFn (n := sys.fri.numQueries) fun k => ch.indices.getD k.val 0 >>> (i + 1)) := by
+      congr 1; funext k; rw [hag0.index k]
+    have hrest_i := hcomGet i
+      (by rw [List.length_map, List.length_range]; exact hiP)
+      (by rw [hcomLen, List.length_map, List.length_range]; exact hiP)
+    simp only [List.getElem_map, List.getElem_range, run_restorePathsM, hhash₂, ho'] at hrest_i
+    let paths := comL[i]'(by rw [hcomLen, List.length_map, List.length_range]; exact hiP)
+    have hrest_com : restorePaths (friHasher M.toFieldModel (hasherOf fFS₂))
+        #[⟨2, logMaxHeight sys.fri.logBlowup shape - i - 1⟩]
+        (Array.ofFn (n := sys.fri.numQueries) fun k => ch.indices.getD k.val 0 >>> (i + 1))
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          #[#[((queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch
+              k.val).rows.getD i (0, 0)).1,
+              ((queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch
+              k.val).rows.getD i (0, 0)).2]])
+        oP.openingProof = some paths :=
+      (restorePaths_friHasher M.toFieldModel (hasherOf fFS₂) _ _ _ _).trans
+        (by
+          rw [← Exec.Checks.commitDims_modelParams M.toFieldModel sys.fri shape
+            (M.wellFormed sys.fri shape htwo) i, ← hidx_eq, hrowsEq]
+          exact hrest_i)
+    have hpaths_eq : comPaths.getD i #[] = paths := by
+      rw [← hcomArr, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
+        List.getElem?_eq_getElem (by rw [hcomLen, List.length_map, List.length_range]; exact hiP),
+        Option.getD_some]
+    have hoU : (pproof.withPaths inPaths comPaths).openingProof.commitPhaseOpenings[i]? =
+        some (CommitPhaseStep.mk oP.logArity oP.siblingValues paths) := by
+      dsimp only [Proof.withPaths]
+      rw [Array.getElem?_mapIdx, ho']
+      dsimp only [Option.map]
+      rw [hpaths_eq]
+    have hpathsSz : paths.size = P.queries := by
+      have h1 := restorePaths_size hrest_i
+      simpa using h1
+    have hver_i := hverCom₂ i hiP
+    have hroot_eq : (msgM (i + 1)).commitRoot = root := by
+      have hne0 : i + 1 ≠ 0 := Nat.succ_ne_zero i
+      have hle : i + 1 ≤ numRounds sys.fri shape := hiP
+      rw [hmsgM (i + 1)]
+      simp only [view, messages, hne0, ↓reduceIte, hle, Nat.add_sub_cancel]
+      have hdig : digestsIn ((.digest (pproof.openingProof.commitPhaseCommits.getD i default) ::
+          (if sys.fri.commitPowBits = 0 then [] else
+            [.base (pproof.openingProof.commitPowWitnesses.getD i 0)])) : RawMsg F EF D_dig) =
+          [pproof.openingProof.commitPhaseCommits.getD i default] := by
+        split_ifs <;> simp [digestsIn]
+      rw [hdig]
+      simp [Array.getD_eq_getD_getElem?, hroot]
+    have hpathsEqU : Array.ofFn
+          ((modelProof M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof).commitPaths i) =
+        paths :=
+      Exec.Checks.ofFn_commitPaths M.toFieldModel sys.fri shape i hoU hpathsSz
+    have hrow_u : ∀ k : Fin P.queries,
+        P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+          (modelProof M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof)
+          (msgM 0) rT βM (idxM k) k i =
+        P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+          (modelProof M.toFieldModel sys.fri shape
+            (pproof.withPaths #[] #[]).openingProof)
+          (msgM 0) rT βM (idxM k) k i := fun k => by
+      refine commitRowTensor_congr_bin ?_ ?_ _ _ _ _ _ _
+      · funext b t
+        simp only [modelProof, queryRows, Proof.withPaths]
+        congr 2
+        refine Array.ext (by simp) fun j h1 h2 => by simp [Array.getElem_map, Array.getElem_mapIdx]
+      · funext j t
+        simp only [modelProof, sibling, Proof.withPaths, Array.getElem?_mapIdx]
+        cases pproof.openingProof.commitPhaseOpenings[j]? <;> rfl
+    have hrowsU_eq :
+        (Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+              (modelProof M.toFieldModel sys.fri shape
+                (pproof.withPaths inPaths comPaths).openingProof)
+              (msgM 0) rT βM (idxM k) k i).1,
+            (P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+              (modelProof M.toFieldModel sys.fri shape
+                (pproof.withPaths inPaths comPaths).openingProof)
+              (msgM 0) rT βM (idxM k) k i).2]]) =
+        (Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+              (modelProof M.toFieldModel sys.fri shape
+                (pproof.withPaths #[] #[]).openingProof)
+              (msgM 0) rT βM (idxM k) k i).1,
+            (P.commitRowTensor W Mopen (tensorCoord sys.fri shape)
+              (modelProof M.toFieldModel sys.fri shape
+                (pproof.withPaths #[] #[]).openingProof)
+              (msgM 0) rT βM (idxM k) k i).2]]) :=
+      congrArg Array.ofFn (funext fun k =>
+        congrArg (fun p : K × K => #[P.encRow #[p.1, p.2]]) (hrow_u k))
+    rw [hrowsU_eq, hroot_eq, hpathsEqU, hidx_eq, ← hrowsEq,
+      Exec.Checks.commitDims_modelParams M.toFieldModel sys.fri shape
+        (M.wellFormed sys.fri shape htwo) i] at hver_i
+    refine ⟨root, oP, hroot, ho', ?_⟩
+    have hrows_simp :
+        (Array.ofFn (n := sys.fri.numQueries) fun t =>
+          #[#[(((Array.ofFn fun k : Fin sys.fri.numQueries =>
+              queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch k.val).map
+                (·.rows)).getD t.val []).getD i (0, 0) |>.1,
+            (((Array.ofFn fun k : Fin sys.fri.numQueries =>
+              queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch k.val).map
+                (·.rows)).getD t.val []).getD i (0, 0) |>.2]]) =
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          #[#[((queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch
+                k.val).rows.getD i (0, 0)).1,
+            ((queryResultTensor (F := F) sys.fri shape pts vals pproof.openingProof ch
+                k.val).rows.getD i (0, 0)).2]]) := by
+      congr 1; funext t; simp only [Exec.Checks.getD_map_ofFn]
+    rw [hrows_simp]
+    exact prunedMmcs_of_restore hrest_com
+      ((Exec.Checks.verifyOpenings_friHasher M.toFieldModel (hasherOf fFS₂) _ _ _ _ _).trans
+        hver_i)
+  · exact absurd hci (by simp)
+
+omit [DecidableEq F] [DecidableEq EF] in
+set_option maxHeartbeats 400000 in
+/-- Helper: transfer binary `verifyWithTensor` from `f₁` to `f₂` given matching restored paths and
+compiled verifier acceptance on `f₂`. -/
+private theorem verifyWithTensor_congr_bin
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (pins : Array (Array EF))
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (ζ z0 : EF) (ch : TensorChallenges EF)
+    (t : Transcript (RawMsg F EF D_dig) (UTensorChal K fslots slots width)
+      (5 + ((modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).rounds + 2)))
+    (inPaths comPaths : Array (Array (List D_dig)))
+    (rT : TensorChal K (maxWidth (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (maxOpeningsPerHeight sys.fri.logBlowup
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)))
+    (βM : ℕ → K)
+    (idxM : Fin (modelParams M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (M.wellFormed sys.fri _ htwo)).queries → ℕ)
+    (msgM : ℕ → Compiled.Msg K D_dig
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees).length)
+    (hrT : rT = tensorChalOfAns
+      (maxWidth (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (maxOpeningsPerHeight sys.fri.logBlowup
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (tAnsAt (chalsOf t) 5))
+    (hβM : βM = fun i => if i < (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).rounds then tFieldAt (chalsOf t) (6 + i) else 0)
+    (hidxM : idxM = fun k => (tAnsAt (chalsOf t) (6 + (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).rounds)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1)
+      (modelParams M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).n)
+    (hmsgM : msgM = fun j => view M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (messages sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+        (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+        (claimValues (openingClaimsPinned sys pproof ζ z0 pins)) pproof.openingProof j))
+    (hζ_t : rep M (tFieldAt (chalsOf t) 4) = ζ)
+    (hz0_t : rep M (tFieldAt (chalsOf t) 0) = z0)
+    (hfs : Fri.shapeOk (F := F) sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      pproof.openingProof = true)
+    (hag0 : AgreesTensor M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      (pproof.withPaths #[] #[]).openingProof ch msgM rT βM idxM)
+    (hvt₁ : verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁)))) sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      pproof.openingProof ch = true)
+    (hrestRun₂ : (restorePinnedPathsHashM M sys pproof pins htwo t).run (CertiFri.Sponge.projHashFun f₂) =
+      some (inPaths, comPaths))
+    (hverRun₂ :
+      ((modelParams M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (M.wellFormed sys.fri _ htwo)).verifyWithTensor (M' := Empty) (C := fun _ => PUnit)
+        (maxWidth (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (maxOpeningsPerHeight sys.fri.logBlowup
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (tensorCoord sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (modelProof M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths inPaths comPaths).openingProof)
+        msgM rT βM idxM).run (CertiFri.Sponge.projHashFun f₂) = true) :
+    verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂)))) sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      pproof.openingProof ch = true := by
+  let fFS₂ := spongeToFS s₀ f₂
+  let shape := starkShapePinned sys M.extData.d pproof.active pproof.logDegrees
+  let P := modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)
+  let W := maxWidth shape
+  let Mopen := maxOpeningsPerHeight sys.fri.logBlowup shape
+  let claims := openingClaimsPinned sys pproof ζ z0 pins
+  have hvt_split : (ch.powOk && ch.indices.size == sys.fri.numQueries
+      && (List.range sys.fri.numQueries).all (fun k =>
+        decide (ch.indices.getD k 0 < 2 ^ logMaxHeight sys.fri.logBlowup shape))
+      && inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁)))) sys.fri
+        shape (claims.map (·.commitment)) pproof.openingProof.inputOpenings ch.indices
+      && (Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensor (F := F) sys.fri shape (claimPoints claims) (claimValues claims)
+          pproof.openingProof ch k.val).all (·.ok)
+      && commitChecks (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+        sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) (numRounds sys.fri shape)
+        pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings ch.indices
+        ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+          queryResultTensor (F := F) sys.fri shape (claimPoints claims) (claimValues claims)
+            pproof.openingProof ch k.val).map (·.rows))) = true := hvt₁
+  simp only [Bool.and_eq_true] at hvt_split
+  obtain ⟨⟨⟨⟨⟨hpowB, hidxSzB⟩, hidxLtB⟩, hinPruned₁⟩, hqOk⟩, hcomPruned₁⟩ := hvt_split
+  have hok_all : ∀ k : Fin P.queries,
+      (queryResultTensor (F := F) sys.fri shape (claimPoints claims) (claimValues claims)
+        (pproof.withPaths #[] #[]).openingProof ch k.val).ok = true := fun k => by
+    rw [withPaths_queryResultTensor]
+    have h := Array.all_eq_true.mp hqOk k.val (by rw [Array.size_ofFn]; exact k.isLt)
+    simpa using h
+  have hhash₂ : hasherOf (CertiFri.Sponge.projHashFun f₂) = hasherOf fFS₂ := (hasherOf_spongeToFS s₀ f₂).symm
+  subst hrT hβM hidxM
+  rw [restorePinnedPathsHashM, run_bind, run_mapM_oc, run_bind, run_mapM_oc] at hrestRun₂
+  dsimp only at hrestRun₂
+  rw [hζ_t, hz0_t] at hrestRun₂
+  have hmsg0_eq : view M.toFieldModel sys.fri shape
+      (messages sys.fri shape (claims.map (·.commitment)) (claimPoints claims)
+        (claimValues claims) pproof.openingProof 0) = msgM 0 := by
+    rw [hmsgM]
+  rw [hmsg0_eq] at hrestRun₂
+  split at hrestRun₂
+  · next inL comL hinM hcomM =>
+    rw [run_pure, Option.some.injEq, Prod.mk.injEq] at hrestRun₂
+    obtain ⟨hinArr, hcomArr⟩ := hrestRun₂
+    let rT' := tensorChalOfAns W Mopen (tAnsAt (chalsOf t) 5)
+    let βM' : ℕ → K := fun i => if i < P.rounds then tFieldAt (chalsOf t) (6 + i) else 0
+    let idxM' : Fin P.queries → ℕ := fun k => (tAnsAt (chalsOf t) (6 + P.rounds)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) P.n
+    have hverRun₂' := (P.run_verifyWithTensor W Mopen (tensorCoord sys.fri shape)
+      (CertiFri.Sponge.projHashFun f₂)
+      (modelProof M.toFieldModel sys.fri shape (pproof.withPaths inPaths comPaths).openingProof)
+      msgM rT' βM' idxM').symm.trans hverRun₂
+    have hverIn₂ := ((Bool.and_eq_true _ _).mp ((Bool.and_eq_true _ _).mp hverRun₂').1).1
+    have hverCom₂ := ((Bool.and_eq_true _ _).mp hverRun₂').2
+    have hin₂ := inputChecks_congr_bin s₀ M sys pproof pins htwo ζ z0 ch inPaths comPaths inL
+      idxM' msgM (by rw [hmsgM]) (fun k => hag0.index k) hinPruned₁ hinArr hinM
+      (fun b => by rw [← hhash₂]; exact List.all_eq_true.mp hverIn₂ b (List.mem_finRange b))
+    have hcom₂ := commitChecks_congr_bin s₀ M sys shape pproof htwo
+      (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) ch inPaths comPaths
+      comL rT' βM' idxM' msgM (fun j => by rw [hmsgM]) (by exact hfs) (by exact hag0) hok_all
+      hcomPruned₁ hcomArr hcomM
+      (fun i hi => by rw [← hhash₂]; exact List.all_eq_true.mp hverCom₂ i (List.mem_range.mpr hi))
+    show (ch.powOk && ch.indices.size == sys.fri.numQueries
+      && (List.range sys.fri.numQueries).all (fun k =>
+        decide (ch.indices.getD k 0 < 2 ^ logMaxHeight sys.fri.logBlowup shape))
+      && inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂))) sys.fri shape
+        (claims.map (·.commitment)) pproof.openingProof.inputOpenings ch.indices
+      && (Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensor (F := F) sys.fri shape (claimPoints claims) (claimValues claims)
+          pproof.openingProof ch k.val).all (·.ok)
+      && commitChecks (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂)))
+        sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) (numRounds sys.fri shape)
+        pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings
+        ch.indices ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+          queryResultTensor (F := F) sys.fri shape (claimPoints claims) (claimValues claims)
+            pproof.openingProof ch k.val).map (·.rows))) = true
+    simp only [Bool.and_eq_true]
+    exact ⟨⟨⟨⟨⟨hpowB, hidxSzB⟩, hidxLtB⟩, hin₂⟩, hqOk⟩, hcom₂⟩
+  · rw [run_pure] at hrestRun₂
+    exact absurd hrestRun₂ (by simp)
+
+set_option maxHeartbeats 400000 in
+/-- Helper: binary-arity `checkAfterChallengesPinned` congruence from `shardCompPinnedBinSponge`
+outcome. -/
+private theorem checkAfterChallengesPinned_congr_bin
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (B : Bounds)
+    (hfixed : sys.FixedOk)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (m0 pm mid : RawMsg F EF D_dig) (pins : Array (Array EF))
+    (hm0 : (digestsIn m0).length ≤ B.shards + 1) (hpm : digestsIn pm = [])
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {l₀ l₁ : Log (STAnsSponge F EF D_dig K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardCompPinnedBinSponge s₀ M sys B pproof m0 pm mid pins) l₀ b l₁)
+    (hf₁ : ∀ x y, l₁.dlookup x = some y → f₁ x = y)
+    (hf₂ : ∀ x y, l₁.dlookup x = some y → f₂ x = y)
+    (hshape : Stark.shapeOk sys pproof = true)
+    (hpins : shardPinsOk sys pproof.active pins = true)
+    (β γ acc z0 : EF) (s : UStateTensor F EF D_dig)
+    (hz0 : z0 = Function.surjInv M.surj
+      (CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₁)
+        (fun j => nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₁)
+            (nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 0).field)
+    (hγ : γ = Function.surjInv M.surj
+      (CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₁)
+        (fun j => nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₁)
+            (nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 2).field)
+    (hs : UAtTensor
+      (fun j => nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+        (fsTranscriptA (spongeToFS s₀ f₁)
+          (nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j))
+      s 3 (.ext γ :: mid) false 0 0)
+    (hcheck₁ : checkAfterChallengesPinned false
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      (uChallengerTensor (spongeToFS s₀ f₁) M.toFieldModel) sys pproof s β γ acc z0 pins = true) :
+    (∀ j < 5,
+      CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₁)
+        (fun j => nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₁)
+            (nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) j =
+      CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₂)
+        (fun j => nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₂)
+            (nextMsgPinned false M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) j) ∧
+    checkAfterChallengesPinned false
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      (uChallengerTensor (spongeToFS s₀ f₂) M.toFieldModel) sys pproof s β γ acc z0 pins = true := by
+  set fFS₁ := spongeToFS s₀ f₁
+  set fFS₂ := spongeToFS s₀ f₂
+  set next := nextMsgPinned (fslots := fslots) (slots := slots) (width := width) false
+    M sys (pproof.withPaths #[] #[]) m0 pm mid pins
+  set ms₁ := fun j => next j (fsTranscriptA fFS₁ next j)
+  set ms₂ := fun j => next j (fsTranscriptA fFS₂ next j)
+  obtain ⟨htwo, inPaths, comPaths, hrestRun₁, hcheckUnp₁⟩ :=
+    unprune_checkPinned M sys hfixed fFS₁ pproof m0 pm mid pins hshape hpins β γ acc z0 s hz0 hγ hs
+      hcheck₁
+  set shape := starkShapePinned sys M.extData.d pproof.active pproof.logDegrees
+  set P := modelParams M.toFieldModel sys.fri shape (M.wellFormed sys.fri shape htwo)
+  set W := maxWidth shape
+  set Mopen := maxOpeningsPerHeight sys.fri.logBlowup shape
+  set rMax := pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))
+  have hP_rounds : P.rounds ≤ TwoAdicOps.twoAdicity (F := F) := P.rounds_le.trans htwo
+  have hPr : P.rounds = numRounds sys.fri shape := rfl
+  have hr_le : deriveSpongeQueries (pinnedSpongeDigCap B) (5 + (P.rounds + 2)) ≤ rMax :=
+    deriveSpongeQueries_mono _ (by omega)
+  unfold shardCompPinnedBinSponge at hout
+  rw [dite_eq_left htwo, outcome_bind] at hout
+  obtain ⟨optD, l', hder, hrest1⟩ := hout
+  cases optD with
+  | none =>
+    obtain ⟨_, rfl⟩ := outcome_pure.mp hrest1
+    exact absurd (outcome_deriveSpongeA_ne_none f₁ hder hf₁
+      (fun j _ => digestsIn_nextMsgPinned_le false M sys B _ m0 pm mid pins hm0 hpm hmid j _))
+      False.elim
+  | some p =>
+    rcases p with ⟨sc, t⟩
+    rw [outcome_bind] at hrest1
+    obtain ⟨optR, l'', hrestOut, hver⟩ := hrest1
+    have hl' : l' <+: l₁ := hrestOut.prefix.trans hver.prefix
+    have hl'' : l'' <+: l₁ := hver.prefix
+    have hf₁' : ∀ x y, l'.dlookup x = some y → f₁ x = y := fun x y h => hf₁ x y (dlookup_of_prefix h hl')
+    have hf₂' : ∀ x y, l'.dlookup x = some y → f₂ x = y := fun x y h => hf₂ x y (dlookup_of_prefix h hl')
+    have hf₁'' : ∀ x y, l''.dlookup x = some y → f₁ x = y := fun x y h => hf₁ x y (dlookup_of_prefix h hl'')
+    have hf₂'' : ∀ x y, l''.dlookup x = some y → f₂ x = y := fun x y h => hf₂ x y (dlookup_of_prefix h hl'')
+    obtain ⟨_, _, htl₁, _, _⟩ := outcome_deriveSpongeA (l_fin := l₁) (r := rMax) f₁ hder hf₁' hr_le
+    obtain ⟨_, _, htl₂, _, _⟩ := outcome_deriveSpongeA (l_fin := l₁) (r := rMax) f₂ hder hf₂' hr_le
+    have hoptEq : optR = some (inPaths, comPaths) := by
+      have h1 := hrestOut.run_eq hf₁''
+      rw [CertiFri.Sponge.run_mapHashToSponge, htl₁, hrestRun₁ _ (hasherOf_spongeToFS s₀ f₁).symm] at h1
+      exact h1.symm
+    subst hoptEq
+    dsimp only at hver
+    have hms_eq : ∀ j < 5 + (P.rounds + 2), ms₁ j = ms₂ j := fun j hj => by
+      have h1 := getElem?_msgs_fsTranscriptA_S fFS₁ next hj
+      have h2 := getElem?_msgs_fsTranscriptA_S fFS₂ next hj
+      rw [← htl₁, htl₂] at h1
+      rw [h1] at h2
+      exact Option.some.inj h2
+    have hans_eq : ∀ j < 5 + (P.rounds + 2),
+        CertiFri.Exec.Transcript.answer fFS₁ ms₁ j =
+          CertiFri.Exec.Transcript.answer fFS₂ ms₂ j := fun j hj => by
+      have h1 := tAnsAt_chalsOf_fsTranscriptA_S fFS₁ next hj
+      have h2 := tAnsAt_chalsOf_fsTranscriptA_S fFS₂ next hj
+      rw [← h1, ← htl₁, htl₂, h2]
+    have hans_ms1 : ∀ j < 5 + (P.rounds + 2),
+        CertiFri.Exec.Transcript.answer fFS₁ ms₁ j =
+          CertiFri.Exec.Transcript.answer fFS₂ ms₁ j := fun j hj => by
+      rw [hans_eq j hj]
+      unfold CertiFri.Exec.Transcript.answer
+      rw [hms_eq j hj]
+      congr 2
+      exact CertiFri.Exec.Transcript.fsTranscript_congr fFS₂ fun k hk =>
+        (hms_eq k (lt_trans hk hj)).symm
+    refine ⟨fun j hj => hans_eq j (by omega), ?_⟩
+    have hlast₁ := tLastField_fsTranscriptA_S fFS₁ next
+    have h3 : ms₁ 3 = (.ext γ :: mid) ++ secondMessage pproof := by
+      show Observation.ext (rep M (tLastField (fsTranscriptA fFS₁ next 3))) ::
+        (mid ++ secondMessage (pproof.withPaths #[] #[])) = _
+      rw [hlast₁ 2, hγ]; rfl
+    have h4 : ms₁ 4 = [.digest pproof.quotientCommit] := rfl
+    have ha3 : UAtTensor ms₁ ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof))
+        3 (ms₁ 3) false 0 0 := by
+      rw [h3]; exact hs.observeAll fFS₁ M.toFieldModel (secondMessage pproof)
+    have hα_eq : (uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof)) =
+        (uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₂ M.toFieldModel).observeAll s (secondMessage pproof)) :=
+      uChallengerTensor_sampleExt_congr M.toFieldModel ha3 (hans_ms1 3 (by omega))
+    have ha4 : UAtTensor ms₁
+        ((uChallengerTensor fFS₁ M.toFieldModel).observe
+          ((uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit)) 4 (ms₁ 4) false 0 0 := by
+      rw [h4]
+      exact (ha3.sampleExt_zero fFS₁ M.toFieldModel).2.observe_next fFS₁ M.toFieldModel _
+    have hζ_eq : (uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₁ M.toFieldModel).observe
+          ((uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit)) =
+        (uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₂ M.toFieldModel).observe
+          ((uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₂ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit)) := by
+      have h1 := uChallengerTensor_sampleExt_congr M.toFieldModel ha4 (hans_ms1 4 (by omega))
+      change _ = (uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₁ M.toFieldModel).observe
+          ((uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₂ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit))
+      rw [← hα_eq]
+      exact h1
+    have hmc_eq : mainChallenges (uChallengerTensor fFS₁ M.toFieldModel) s pproof =
+        mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof := by
+      unfold mainChallenges
+      dsimp only
+      rw [hζ_eq, hα_eq]
+    simp only [checkAfterChallengesPinned, Bool.and_eq_true, Bool.false_eq_true, ↓reduceIte] at hcheck₁ hcheckUnp₁ ⊢
+    change (((zetaOk pproof (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta = true ∧
+          pinningPointOk sys.fri.logBlowup pproof z0 = true) ∧
+        tensorCapOk sys.fri (claimShape (openingClaimsPinned sys pproof
+          (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta z0 pins)) = true) ∧
+      verifyClaimsFromTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂)))
+        (uChallengerTensor fFS₂ M.toFieldModel)
+        (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).state sys.fri
+        (openingClaimsPinned sys pproof
+          (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta z0 pins)
+        pproof.openingProof = true) ∧
+      constraintsOk sys pproof β γ acc
+        (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).alpha
+        (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta = true
+    rw [← hmc_eq]
+    obtain ⟨⟨⟨⟨hzetaOk, hpinOk⟩, hcapOk⟩, hv₁⟩, hconstr⟩ := hcheck₁
+    refine ⟨⟨⟨⟨hzetaOk, hpinOk⟩, hcapOk⟩, ?_⟩, hconstr⟩
+    set mc := mainChallenges (uChallengerTensor fFS₁ M.toFieldModel) s pproof
+    set claims := openingClaimsPinned sys pproof mc.zeta z0 pins
+    have hsh : claimShape claims = shape := by
+      rw [claimShape_openingClaimsPinned sys pproof hshape hfixed mc.zeta z0 pins hpins,
+        ← M.degree_eq]
+    have hζ_val : mc.zeta = rep M (CertiFri.Exec.Transcript.answer fFS₁ ms₁ 4).field :=
+      (ha4.sampleExt_zero fFS₁ M.toFieldModel).1
+    have ha4_st : UAtTensor ms₁ mc.state 4 (ms₁ 4) true 1 0 :=
+      (ha4.sampleExt_zero fFS₁ M.toFieldModel).2
+    have h5_msg : ms₁ 5 = (claimValues claims).toList.map .ext := by
+      show List.map Observation.ext (claimValues (openingClaimsPinned sys (pproof.withPaths #[] #[])
+        (rep M (tLastField (fsTranscriptA fFS₁ next 5)))
+        (rep M (tFieldAt (chalsOf (fsTranscriptA fFS₁ next 5)) 0)) pins)).toList = _
+      have hz5 : rep M (tFieldAt (chalsOf (fsTranscriptA fFS₁ next 5)) 0) = z0 := by
+        rw [hz0]; show rep M (tAnsAt _ 0).field = _
+        rw [tAnsAt_chalsOf_fsTranscriptA_S fFS₁ next (show 0 < 5 by omega)]; rfl
+      rw [hlast₁ 4, ← hζ_val, hz5]; rfl
+    have hact_ne : ¬ (activeIndices pproof.active).isEmpty := by
+      have h := hshape
+      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
+    have hne := claimValues_openingClaimsPinned_ne_nil sys pproof hshape
+      (M.degree_eq ▸ M.extData.d_pos) mc.zeta z0 pins
+    have hpos : 0 < tensorNumChallenges W + tensorNumChallenges Mopen :=
+      pos_tensorChallenges_starkShapePinned sys M.extData.d hact_ne pproof.logDegrees
+    have ha5 : UAtTensor ms₁
+        ((uChallengerTensor fFS₁ M.toFieldModel).observeAll mc.state ((claimValues claims).toList.map .ext))
+        5 (ms₁ 5) false 0 0 := by
+      rw [h5_msg]
+      exact ha4_st.observeAll_next fFS₁ M.toFieldModel (fun h => hne (List.map_eq_nil_iff.mp h))
+    simp only [verifyClaimsFromTensor, verifyFromTensor, Bool.and_eq_true] at hv₁ ⊢
+    obtain ⟨hwu, hfs_c, hvt₁⟩ := hv₁
+    refine ⟨hwu, hfs_c, ?_⟩
+    have hfs : Fri.shapeOk (F := F) sys.fri shape (claims.map (·.commitment))
+        (claimPoints claims) (claimValues claims) pproof.openingProof = true := by
+      change Fri.shapeOk (F := F) sys.fri (claimShape claims) (claims.map (·.commitment))
+        (claimPoints claims) (claimValues claims) pproof.openingProof = true at hfs_c
+      rwa [hsh] at hfs_c
+    have hfinal : pproof.openingProof.finalPoly.size ≠ 0 := by
+      have h := hfs
+      simp only [Fri.shapeOk, Bool.and_eq_true, beq_iff_eq] at h
+      have hfp := h.1.1.2
+      rw [hfp]
+      exact (Nat.two_pow_pos _).ne'
+    have hmC : ∀ i < numRounds sys.fri shape,
+        ms₁ (5 + 1 + i) = .digest (pproof.openingProof.commitPhaseCommits.getD i default) ::
+          (if sys.fri.commitPowBits = 0 then []
+            else [.base (pproof.openingProof.commitPowWitnesses.getD i 0)]) := fun i hi => by
+      rw [show 5 + 1 + i = i + 6 by omega]
+      show messages sys.fri shape #[] #[] #[] (pproof.withPaths #[] #[]).openingProof (i + 1) = _
+      rw [messages, ite_eq_right (Nat.succ_ne_zero i), ite_eq_left (Nat.succ_le_of_lt hi),
+        Nat.add_sub_cancel]
+      rfl
+    have hmF : ms₁ (5 + 1 + numRounds sys.fri shape) =
+        finalMessage (numRounds sys.fri shape) pproof.openingProof.finalPoly ++
+          (if sys.fri.queryPowBits = 0 then [] else [.base pproof.openingProof.queryPowWitness]) := by
+      rw [show 5 + 1 + numRounds sys.fri shape = numRounds sys.fri shape + 6 by omega]
+      show messages sys.fri shape #[] #[] #[] (pproof.withPaths #[] #[]).openingProof
+        (numRounds sys.fri shape + 1) = _
+      rw [messages, ite_eq_right (Nat.succ_ne_zero _), ite_eq_right (Nat.not_succ_le_self _)]
+      rfl
+    have htail_eq :
+        transcriptFromTensor (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri shape
+          (claimValues claims) pproof.openingProof =
+        transcriptFromTensor (uChallengerTensor fFS₂ M.toFieldModel) mc.state sys.fri shape
+          (claimValues claims) pproof.openingProof := by
+      unfold transcriptFromTensor
+      exact uChallengerTensor_transcriptTail_congr M.toFieldModel sys.fri shape pproof.openingProof
+        5 ha5 hpos hmC hmF hfinal (fun j hj => hans_ms1 (5 + j) (by omega))
+    have hans_t : ∀ j < 5 + (P.rounds + 2), tAnsAt (chalsOf t) j =
+        CertiFri.Exec.Transcript.answer fFS₁ ms₁ j := fun j hj => by
+      rw [htl₁]; exact tAnsAt_chalsOf_fsTranscriptA_S fFS₁ next hj
+    obtain ⟨ch, hch_def⟩ : ∃ ch, ch = transcriptFromTensor (uChallengerTensor fFS₁ M.toFieldModel)
+        mc.state sys.fri shape (claimValues claims) pproof.openingProof := ⟨_, rfl⟩
+    obtain ⟨hcol, hopen, hcolW, hopenW, hβ, _, hidx⟩ :=
+      transcriptTailTensor_ufreeTensor fFS₁ M.toFieldModel sys.fri shape pproof.openingProof
+        5 ha5 hpos hmC hmF hfinal
+    have hch_tail : ch = transcriptTailTensor (uChallengerTensor fFS₁ M.toFieldModel)
+        ((uChallengerTensor fFS₁ M.toFieldModel).observeAll mc.state
+          ((claimValues claims).toList.map .ext)) sys.fri shape pproof.openingProof := hch_def
+    rw [← hch_tail] at hcol hopen hcolW hopenW hβ hidx
+    set rT := tensorChalOfAns W Mopen (tAnsAt (chalsOf t) 5)
+    set βM : ℕ → K := fun i => if i < P.rounds then tFieldAt (chalsOf t) (6 + i) else 0
+    set idxM : Fin P.queries → ℕ := fun k => (tAnsAt (chalsOf t) (6 + P.rounds)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) P.n
+    set msgM : ℕ → Compiled.Msg K D_dig shape.length :=
+      fun j => view M.toFieldModel sys.fri shape
+        (messages sys.fri shape (claims.map (·.commitment)) (claimPoints claims)
+          (claimValues claims) pproof.openingProof j)
+    have hcolSz : ch.schedule.colChallenges.size = tensorNumChallenges W := by
+      rw [hcol, List.size_toArray, List.length_map, List.length_range]
+    have hopenSz : ch.schedule.openChallenges.size = tensorNumChallenges Mopen := by
+      rw [hopen, List.size_toArray, List.length_map, List.length_range]
+    have hag0 : AgreesTensor M.toFieldModel sys.fri shape (claims.map (·.commitment))
+        (claimPoints claims) (claimValues claims) (pproof.withPaths #[] #[]).openingProof
+        ch msgM rT βM idxM :=
+      { msg := fun _ _ => rfl
+        colSize := hcolSz
+        openSize := hopenSz
+        colWeights := hcolW
+        openWeights := hopenW
+        colChals := fun b => by
+          dsimp only [rT, tensorChalOfAns]
+          rw [hans_t 5 (by omega)]
+          have hlt : b.val < ch.schedule.colChallenges.size := by rw [hcolSz]; exact b.isLt
+          have hg : ch.schedule.colChallenges[b.val]'hlt =
+              Function.surjInv M.surj ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt b.val) := by
+            have := CertiFri.Exec.Transcript.getD_map_range (fun k =>
+              Function.surjInv M.surj ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt k))
+              (tensorNumChallenges W) b.val 0
+            rw [ite_eq_left b.isLt] at this
+            rw [← this, ← hcol, Array.getD_eq_getD_getElem?,
+              Array.getElem?_eq_getElem hlt, Option.getD_some]
+          rw [hg, Function.surjInv_eq M.surj]
+        openChals := fun b => by
+          dsimp only [rT, tensorChalOfAns]
+          rw [hans_t 5 (by omega)]
+          have hlt : b.val < ch.schedule.openChallenges.size := by rw [hopenSz]; exact b.isLt
+          have hg : ch.schedule.openChallenges[b.val]'hlt =
+              Function.surjInv M.surj
+                ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt (tensorNumChallenges W + b.val)) := by
+            have := CertiFri.Exec.Transcript.getD_map_range (fun k =>
+              Function.surjInv M.surj
+                ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt (tensorNumChallenges W + k)))
+              (tensorNumChallenges Mopen) b.val 0
+            rw [ite_eq_left b.isLt] at this
+            rw [← this, ← hopen, Array.getD_eq_getD_getElem?,
+              Array.getElem?_eq_getElem hlt, Option.getD_some]
+          rw [hg, Function.surjInv_eq M.surj]
+        beta := fun i hi => by
+          dsimp only [βM]
+          have hi' : i < P.rounds := hi
+          rw [ite_eq_left hi', tFieldAt, hans_t (6 + i) (by omega), hβ,
+            CertiFri.Exec.Transcript.getD_map_range, ite_eq_left hi, Function.surjInv_eq M.surj]
+        index := fun k => by
+          dsimp only [idxM]
+          rw [hans_t (6 + P.rounds) (by omega), hidx, CertiFri.Exec.Transcript.getD_map_range,
+            ite_eq_left k.isLt]
+          rfl }
+    have hζ_t : rep M (tFieldAt (chalsOf t) 4) = mc.zeta := by
+      show rep M (tAnsAt (chalsOf t) 4).field = _
+      rw [hans_t 4 (by omega), hζ_val]
+    have hz0_t : rep M (tFieldAt (chalsOf t) 0) = z0 := by
+      show rep M (tAnsAt (chalsOf t) 0).field = _
+      rw [hans_t 0 (by omega), hz0]; rfl
+    have hrestRun₂ : (restorePinnedPathsHashM M sys pproof pins htwo t).run
+        (CertiFri.Sponge.projHashFun f₂) = some (inPaths, comPaths) := by
+      have h := hrestOut.run_eq hf₂''
+      rwa [CertiFri.Sponge.run_mapHashToSponge] at h
+    have hverRun₁ :
+        (P.verifyWithTensor (M' := Empty) (C := fun _ => PUnit) W Mopen
+          (tensorCoord sys.fri shape)
+          (modelProof M.toFieldModel sys.fri shape (pproof.withPaths inPaths comPaths).openingProof)
+          msgM rT βM idxM).run (CertiFri.Sponge.projHashFun f₁) = true := by
+      have hvUnp₁ := hcheckUnp₁.1.2
+      simp only [verifyClaimsFromTensor, verifyFromTensor, Bool.and_eq_true] at hvUnp₁
+      have hvtUnp₁ : verifyWithTensor (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+          (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape
+          (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+          (pproof.withPaths inPaths comPaths).openingProof ch = true := by
+        have hraw : verifyWithTensor (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+            (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri (claimShape claims)
+            (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+            (pproof.withPaths inPaths comPaths).openingProof
+            (transcriptFromTensor (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri
+              (claimShape claims) (claimValues claims)
+              (pproof.withPaths inPaths comPaths).openingProof) = true := hvUnp₁.2.2
+        have haux : ∀ sh, sh = shape →
+            verifyWithTensor (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+              (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri sh
+              (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+              (pproof.withPaths inPaths comPaths).openingProof
+              (transcriptFromTensor (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri sh
+                (claimValues claims) (pproof.withPaths inPaths comPaths).openingProof) = true →
+            verifyWithTensor (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+              (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape
+              (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+              (pproof.withPaths inPaths comPaths).openingProof ch = true := by
+          rintro _ rfl h
+          rw [hch_def]
+          exact h
+        exact haux (claimShape claims) hsh hraw
+      have hfsU : Fri.shapeOk (F := F) sys.fri shape (claims.map (·.commitment))
+          (claimPoints claims) (claimValues claims)
+          (pproof.withPaths inPaths comPaths).openingProof = true := by
+        rw [withPaths_friShapeOk]
+        exact hfs
+      have hagU : AgreesTensor M.toFieldModel sys.fri shape (claims.map (·.commitment))
+          (claimPoints claims) (claimValues claims)
+          (pproof.withPaths inPaths comPaths).openingProof ch msgM rT βM idxM :=
+        { msg := fun j _ => congrArg (view M.toFieldModel sys.fri shape) (by cases j <;> rfl)
+          colSize := hag0.colSize
+          openSize := hag0.openSize
+          colWeights := hag0.colWeights
+          openWeights := hag0.openWeights
+          colChals := hag0.colChals
+          openChals := hag0.openChals
+          beta := hag0.beta
+          index := hag0.index }
+      obtain ⟨_, hmc⟩ := modelChecksTensor_of_verifyWithTensor M.toFieldModel sys.fri shape
+        (M.wellFormed sys.fri shape htwo) (hasherOf fFS₁) hfsU hagU hvtUnp₁
+      exact (P.run_verifyWithTensor W Mopen (tensorCoord sys.fri shape)
+        (CertiFri.Sponge.projHashFun f₁) _ _ _ _ _).trans hmc
+    have hverRun₂ :
+        (P.verifyWithTensor (M' := Empty) (C := fun _ => PUnit) W Mopen
+          (tensorCoord sys.fri shape)
+          (modelProof M.toFieldModel sys.fri shape (pproof.withPaths inPaths comPaths).openingProof)
+          msgM rT βM idxM).run (CertiFri.Sponge.projHashFun f₂) = true := by
+      have h1 := hver.run_eq hf₁
+      have h2 := hver.run_eq hf₂
+      rw [CertiFri.Sponge.run_mapHashToSponge] at h1 h2
+      have hmsg_eq : (fun j => view M.toFieldModel sys.fri shape
+          (messages sys.fri shape
+            ((openingClaimsPinned sys (pproof.withPaths inPaths comPaths)
+              (rep M (tFieldAt (chalsOf t) 4)) (rep M (tFieldAt (chalsOf t) 0)) pins).map
+              (·.commitment))
+            (claimPoints (openingClaimsPinned sys (pproof.withPaths inPaths comPaths)
+              (rep M (tFieldAt (chalsOf t) 4)) (rep M (tFieldAt (chalsOf t) 0)) pins))
+            (claimValues (openingClaimsPinned sys (pproof.withPaths inPaths comPaths)
+              (rep M (tFieldAt (chalsOf t) 4)) (rep M (tFieldAt (chalsOf t) 0)) pins))
+            (pproof.withPaths inPaths comPaths).openingProof j)) = msgM := by
+        funext j; dsimp only [msgM]; rw [hζ_t, hz0_t]; rfl
+      rw [hmsg_eq] at h1 h2
+      rw [h2, ← h1, hverRun₁]
+    have hvt₁' : verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape
+        (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+        pproof.openingProof ch = true := by
+      have hraw : verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+          (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri (claimShape claims)
+          (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) pproof.openingProof
+          (transcriptFromTensor (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri
+            (claimShape claims) (claimValues claims) pproof.openingProof) = true := hvt₁
+      have haux : ∀ sh, sh = shape →
+          verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+            (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri sh
+            (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) pproof.openingProof
+            (transcriptFromTensor (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri sh
+              (claimValues claims) pproof.openingProof) = true →
+          verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+            (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape
+            (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+            pproof.openingProof ch = true := by
+        rintro _ rfl h
+        rw [hch_def]
+        exact h
+      exact haux (claimShape claims) hsh hraw
+    have hvt₂ := verifyWithTensor_congr_bin s₀ M sys pproof pins htwo mc.zeta z0 ch t
+      inPaths comPaths rT βM idxM msgM rfl rfl rfl rfl hζ_t hz0_t hfs hag0 hvt₁' hrestRun₂ hverRun₂
+    suffices ∀ (sh : ClaimShape), sh = shape →
+        verifyWithTensor (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂)))
+          (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂))) sys.fri sh
+          (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) pproof.openingProof
+          (transcriptFromTensor (uChallengerTensor fFS₂ M.toFieldModel) mc.state sys.fri sh
+            (claimValues claims) pproof.openingProof) = true from
+      this (claimShape claims) hsh
+    rintro sh rfl
+    rw [← htail_eq, ← hch_def]
+    exact hvt₂
+
+omit [Field K] [DecidableEq K] [DecidableEq D_dig] [Inhabited D_dig]
+  [DecidableEq F] [DecidableEq EF] in
+private lemma withPaths_queryResultTensorMulti' (params : FriParams) (shape : ClaimShape)
+    (arities : List ℕ) (points values : Array EF)
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (inPaths comPaths : Array (Array (List D_dig))) (ch : TensorChallenges EF) (t : ℕ) :
+    queryResultTensorMulti (F := F) params shape arities points values
+        (pproof.withPaths inPaths comPaths).openingProof ch t =
+      queryResultTensorMulti (F := F) params shape arities points values
+        pproof.openingProof ch t := by
+  have hqr : Fri.queryRows (pproof.withPaths inPaths comPaths).openingProof t =
+      Fri.queryRows pproof.openingProof t := by
+    unfold Fri.queryRows
+    simp only [Proof.withPaths]
+    apply Array.ext
+    · simp
+    · intro i hi1 hi2
+      simp [Array.getElem_map, Array.getElem_mapIdx]
+  have hsib : (fun i => Fri.siblingsMulti (pproof.withPaths inPaths comPaths).openingProof i t) =
+      (fun i => Fri.siblingsMulti pproof.openingProof i t) := by
+    funext i
+    unfold Fri.siblingsMulti
+    simp only [Proof.withPaths, Array.getElem?_mapIdx]
+    cases pproof.openingProof.commitPhaseOpenings[i]? <;> rfl
+  unfold queryResultTensorMulti Fri.checkQueryTensorMulti
+  rw [hqr, hsib]
+  rfl
+
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+/-- Helper: transfer `inputChecks` under multi-arity `modelParamsMulti` from `f₁` to `f₂`. -/
+private theorem inputChecks_congr_multi
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)
+    (hcap : 0 < sys.fri.maxLogArity)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (pins : Array (Array EF))
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (ζ z0 : EF) (ch : TensorChallenges EF)
+    (inPaths comPaths : Array (Array (List D_dig)))
+    (inL : List (Array (List D_dig)))
+    (idxM : Fin (modelParamsMulti M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+      (scheduleOfShape_sum_le hcap)).queries → ℕ)
+    (msgM : ℕ → Compiled.Msg K D_dig
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees).length)
+    (hmsg0 : msgM 0 = viewMulti M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (messagesMulti sys.fri
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+        (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+        (claimValues (openingClaimsPinned sys pproof ζ z0 pins)) pproof.openingProof 0))
+    (hidxM : ∀ k, idxM k = ch.indices.getD k.val 0)
+    (hinPruned₁ : inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      pproof.openingProof.inputOpenings ch.indices = true)
+    (hinArr : inL.toArray = inPaths)
+    (hinM : (List.map (fun b : Fin (modelParamsMulti M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).batches =>
+      (restorePathsM (Msg := Empty) (Chal := fun _ => PUnit)
+        ((modelParamsMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+          (scheduleOfShape_sum_le hcap)).dims b)
+        (Array.ofFn fun k => idxM k >>>
+          ((modelParamsMulti M.toFieldModel sys.fri
+            (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+            (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+            (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).n -
+            Merkle.maxLogHeight ((modelParamsMulti M.toFieldModel sys.fri
+              (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+              (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+              (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).dims b).toList))
+        (Array.ofFn ((modelProofMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths #[] #[]).openingProof).inputRows b))
+        (match pproof.openingProof.inputOpenings[b.val]? with
+          | some o => o.openingProof | none => ⟨#[]⟩)).run
+        (CertiFri.Sponge.projHashFun f₂))
+      (List.finRange _)).mapM id = some inL)
+    (hverIn₂ : ∀ b : Fin (modelParamsMulti M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).batches,
+      Merkle.verifyOpenings (hasherOf (spongeToFS s₀ f₂)) ((msgM 0).inputRoots b)
+        ((modelParamsMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+          (scheduleOfShape_sum_le hcap)).dims b)
+        (Array.ofFn fun k => idxM k >>>
+          ((modelParamsMulti M.toFieldModel sys.fri
+            (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+            (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+            (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).n -
+            Merkle.maxLogHeight ((modelParamsMulti M.toFieldModel sys.fri
+              (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+              (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+              (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).dims b).toList))
+        (Array.ofFn ((modelProofMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths inPaths comPaths).openingProof).inputRows b))
+        (Array.ofFn ((modelProofMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths inPaths comPaths).openingProof).inputPaths b)) = true) :
+    inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      pproof.openingProof.inputOpenings ch.indices = true := by
+  let fFS₂ := spongeToFS s₀ f₂
+  let shape := starkShapePinned sys M.extData.d pproof.active pproof.logDegrees
+  let arities := scheduleOfShape sys.fri shape
+  let P := modelParamsMulti M.toFieldModel sys.fri shape arities (M.wellFormed sys.fri shape htwo)
+    (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)
+  let claims := openingClaimsPinned sys pproof ζ z0 pins
+  have hhash₂ : hasherOf (CertiFri.Sponge.projHashFun f₂) = hasherOf fFS₂ := (hasherOf_spongeToFS s₀ f₂).symm
+  obtain ⟨hinLen, hinGet⟩ := getElem_of_mapM_id_eq_some hinM
+  refine Exec.CompletenessChecks.inputChecks_of_open
+    (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂))) fun b hb => ?_
+  have hbP : b < P.batches := hb
+  simp only [Fri.inputChecks, List.all_eq_true, List.mem_range] at hinPruned₁
+  have hb1 := hinPruned₁ b hb
+  split at hb1
+  · next root o hroot ho =>
+    obtain ⟨_, _, hver1⟩ := prunedMmcs_accepts hb1
+    obtain ⟨hrowsSz, _⟩ := Exec.Checks.size_of_verifyOpenings hver1
+    rw [Array.size_ofFn] at hrowsSz
+    have ho' : pproof.openingProof.inputOpenings[b]? = some (o : BatchOpening F (PrunedPaths D_dig)) := ho
+    have ho0 : (pproof.withPaths #[] #[]).openingProof.inputOpenings[b]? =
+        some { openedValues := o.openedValues, openingProof := #[] } := by
+      dsimp only [Proof.withPaths]; rw [Array.getElem?_mapIdx, ho']; rfl
+    have hrowsEq : Array.ofFn
+          ((modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths #[] #[]).openingProof).inputRows ⟨b, hbP⟩) =
+        o.openedValues.map fun r => r.map fun row => row.map M.base.toModel := by
+      refine Array.ext (by simp [hrowsSz]) fun t h1 h2 => ?_
+      simp only [Array.getElem_ofFn, Array.getElem_map, modelProofMulti, queryRows]
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, ho0, Option.map_some,
+        Option.getD_some, Array.getD_eq_getD_getElem?,
+        Array.getElem?_eq_getElem (by simpa [hrowsSz] using h1), Option.getD_some]
+    have hidx_eq : (Array.ofFn fun k : Fin P.queries =>
+          idxM k >>> (P.n - Merkle.maxLogHeight (P.dims ⟨b, hbP⟩).toList)) =
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          ch.indices.getD k.val 0 >>>
+            (logMaxHeight sys.fri.logBlowup shape -
+              Merkle.maxLogHeight (batchDims sys.fri.logBlowup (shape.getD b [])).toList)) := by
+      congr 1; funext k; rw [hidxM k]; rfl
+    have hrest_b := hinGet b
+      (by rw [List.length_map, List.length_finRange]; exact hbP)
+      (by rw [hinLen, List.length_map, List.length_finRange]; exact hbP)
+    simp only [List.getElem_map, List.getElem_finRange, Fin.cast_mk, run_restorePathsM,
+      hhash₂, ho'] at hrest_b
+    let paths := inL[b]'(by rw [hinLen, List.length_map, List.length_finRange]; exact hbP)
+    have hrest_in : restorePaths (inputHasher M.toFieldModel (hasherOf fFS₂))
+        (batchDims sys.fri.logBlowup (shape.getD b []))
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          ch.indices.getD k.val 0 >>>
+            (logMaxHeight sys.fri.logBlowup shape -
+              Merkle.maxLogHeight (batchDims sys.fri.logBlowup (shape.getD b [])).toList))
+        o.openedValues o.openingProof = some paths :=
+      (restorePaths_map M.base.toModel (hasherOf fFS₂) _ _ _ _).trans
+        (by rw [← hrowsEq, ← hidx_eq]; exact hrest_b)
+    have hpaths_eq : inPaths.getD b #[] = paths := by
+      rw [← hinArr, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
+        List.getElem?_eq_getElem (by rw [hinLen, List.length_map, List.length_finRange]; exact hbP),
+        Option.getD_some]
+    have hoU : (pproof.withPaths inPaths comPaths).openingProof.inputOpenings[b]? =
+        some (BatchOpening.mk o.openedValues paths) := by
+      dsimp only [Proof.withPaths]
+      rw [Array.getElem?_mapIdx, ho']
+      dsimp only [Option.map]
+      rw [hpaths_eq]
+    have hpathsSz : paths.size = P.queries := by
+      have h1 := restorePaths_size hrest_b
+      simpa using h1
+    have hver_b : Merkle.verifyOpenings (hasherOf fFS₂) ((msgM 0).inputRoots ⟨b, hb⟩)
+        (batchDims sys.fri.logBlowup (shape.getD b []))
+        (Array.ofFn fun k : Fin P.queries =>
+          idxM k >>> (P.n - Merkle.maxLogHeight (P.dims ⟨b, hbP⟩).toList))
+        (Array.ofFn ((modelProofMulti M.toFieldModel sys.fri shape
+          (pproof.withPaths inPaths comPaths).openingProof).inputRows ⟨b, hbP⟩))
+        (Array.ofFn ((modelProofMulti M.toFieldModel sys.fri shape
+          (pproof.withPaths inPaths comPaths).openingProof).inputPaths ⟨b, hbP⟩)) = true :=
+      hverIn₂ ⟨b, hbP⟩
+    have hroot_eq : (msgM 0).inputRoots ⟨b, hb⟩ = root := by
+      rw [hmsg0]
+      simp only [viewMulti, messagesMulti, ite_true, Exec.Checks.digestsIn_firstMessage,
+        List.getD_eq_getElem?_getD, Array.getElem?_toList, hroot, Option.getD_some]
+    have hrowsEqU : Array.ofFn
+          ((modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof).inputRows ⟨b, hbP⟩) =
+        o.openedValues.map fun r => r.map fun row => row.map M.base.toModel := by
+      refine Array.ext (by simp [hrowsSz]) fun t h1 h2 => ?_
+      simp only [Array.getElem_ofFn, Array.getElem_map, modelProofMulti, queryRows]
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_map, hoU, Option.map_some,
+        Option.getD_some, Array.getD_eq_getD_getElem?,
+        Array.getElem?_eq_getElem (by simpa [hrowsSz] using h1), Option.getD_some]
+    have hpathsEqU : Array.ofFn
+          ((modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof).inputPaths ⟨b, hbP⟩) =
+        paths := by
+      refine Array.ext (by rw [Array.size_ofFn, hpathsSz]; rfl) fun t h1 h2 => ?_
+      simp only [Array.getElem_ofFn, modelProofMulti, hoU]
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h2, Option.getD_some]
+    rw [hroot_eq, hrowsEqU, hpathsEqU, hidx_eq] at hver_b
+    refine ⟨root, o, hroot, ho, ?_⟩
+    exact prunedMmcs_of_restore hrest_in
+      ((Exec.Checks.verifyOpenings_inputHasher M.toFieldModel (hasherOf fFS₂) _ _ _ _ _).trans
+        hver_b)
+  · exact absurd hb1 (by simp)
+
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+set_option maxHeartbeats 400000 in
+/-- Helper: transfer `commitChecksMulti` under multi-arity `modelParamsMulti` from `f₁` to `f₂`. -/
+private theorem commitChecks_congr_multi
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)
+    (hcap : 0 < sys.fri.maxLogArity) (shape : ClaimShape)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (htwo : logMaxHeight sys.fri.logBlowup shape ≤ TwoAdicOps.twoAdicity (F := F))
+    (coms : Array D_dig) (pts vals : Array EF) (ch : TensorChallenges EF)
+    (inPaths comPaths : Array (Array (List D_dig)))
+    (comL : List (Array (List D_dig)))
+    (rT : TensorChal K (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape))
+    (βM : ℕ → K)
+    (idxM : Fin (modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+      (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+      (scheduleOfShape_sum_le hcap)).queries → ℕ)
+    (msgM : ℕ → Compiled.Msg K D_dig shape.length)
+    (hmsgM : ∀ j, msgM j = viewMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+      (messagesMulti sys.fri (scheduleOfShape sys.fri shape) coms pts vals pproof.openingProof j))
+    (hfs : Fri.shapeOkMultiArity (F := F) (scheduleOfShape sys.fri shape) sys.fri shape coms pts
+      vals pproof.openingProof = true)
+    (hag0 : AgreesTensorMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape) coms
+      pts vals (pproof.withPaths #[] #[]).openingProof ch msgM rT βM idxM)
+    (hok_all : ∀ k : Fin (modelParamsMulti M.toFieldModel sys.fri shape
+        (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
+        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)).queries,
+      (queryResultTensorMulti (F := F) sys.fri shape (scheduleOfShape sys.fri shape) pts vals
+        (pproof.withPaths #[] #[]).openingProof ch k.val).ok = true)
+    (hcomPruned₁ : commitChecksMulti (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) (scheduleOfShape sys.fri shape)
+      pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings ch.indices
+      ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensorMulti (F := F) sys.fri shape (scheduleOfShape sys.fri shape) pts vals
+          pproof.openingProof ch k.val).map (·.rows)) = true)
+    (hcomArr : comL.toArray = comPaths)
+    (hcomM : (List.map (fun i : ℕ =>
+      (restorePathsM (Msg := Empty) (Chal := fun _ => PUnit)
+        ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+          (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+          (scheduleOfShape_sum_le hcap)).commitDims i)
+        (Array.ofFn fun k => idxM k >>>
+          (modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+            (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).cum (i + 1))
+        (Array.ofFn fun k =>
+          #[(modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+            (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).encRow
+            ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+              (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).commitRowTensor
+                (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+                (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape))
+                (modelProofMulti M.toFieldModel sys.fri shape
+                  (pproof.withPaths #[] #[]).openingProof)
+                (msgM 0) rT βM (idxM k) k i)])
+        (match pproof.openingProof.commitPhaseOpenings[i]? with
+          | some o => o.openingProof | none => ⟨#[]⟩)).run
+        (CertiFri.Sponge.projHashFun f₂))
+      (List.range (scheduleOfShape sys.fri shape).length)).mapM id = some comL)
+    (hverCom₂ : ∀ i < (modelParamsMulti M.toFieldModel sys.fri shape
+        (scheduleOfShape sys.fri shape) (M.wellFormed sys.fri shape htwo)
+        (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)).rounds,
+      Merkle.verifyOpenings (hasherOf (spongeToFS s₀ f₂)) (msgM (i + 1)).commitRoot
+        ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+          (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+          (scheduleOfShape_sum_le hcap)).commitDims i)
+        (Array.ofFn fun k => idxM k >>>
+          (modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+            (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).cum (i + 1))
+        (Array.ofFn fun k =>
+          #[(modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+            (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+            (scheduleOfShape_sum_le hcap)).encRow
+            ((modelParamsMulti M.toFieldModel sys.fri shape (scheduleOfShape sys.fri shape)
+              (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).commitRowTensor
+                (maxWidth shape) (maxOpeningsPerHeight sys.fri.logBlowup shape)
+                (tensorCoordMulti sys.fri shape (scheduleOfShape sys.fri shape))
+                (modelProofMulti M.toFieldModel sys.fri shape
+                  (pproof.withPaths inPaths comPaths).openingProof)
+                (msgM 0) rT βM (idxM k) k i)])
+        (Array.ofFn ((modelProofMulti M.toFieldModel sys.fri shape
+          (pproof.withPaths inPaths comPaths).openingProof).commitPaths i)) = true) :
+    commitChecksMulti (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) (scheduleOfShape sys.fri shape)
+      pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings ch.indices
+      ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensorMulti (F := F) sys.fri shape (scheduleOfShape sys.fri shape) pts vals
+          pproof.openingProof ch k.val).map (·.rows)) = true := by
+  let fFS₂ := spongeToFS s₀ f₂
+  let arities := scheduleOfShape sys.fri shape
+  let P := modelParamsMulti M.toFieldModel sys.fri shape arities (M.wellFormed sys.fri shape htwo)
+    (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)
+  let W := maxWidth shape
+  let Mopen := maxOpeningsPerHeight sys.fri.logBlowup shape
+  have hhash₂ : hasherOf (CertiFri.Sponge.projHashFun f₂) = hasherOf fFS₂ := (hasherOf_spongeToFS s₀ f₂).symm
+  have hfs0 : Fri.shapeOkMultiArity (F := F) arities sys.fri shape coms pts vals
+      (pproof.withPaths #[] #[]).openingProof = true :=
+    (withPaths_friShapeOkMultiArity _ sys.fri _ _ _ _ pproof #[] #[]).trans hfs
+  obtain ⟨hcomLen, hcomGet⟩ := getElem_of_mapM_id_eq_some hcomM
+  refine commitChecksMulti_of_open'
+    (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂))) fun i hi => ?_
+  have hiP : i < P.rounds := hi
+  simp only [Fri.commitChecksMulti, List.all_eq_true, List.mem_range] at hcomPruned₁
+  have hci := hcomPruned₁ i hi
+  split at hci
+  · next root o hroot ho =>
+    let oP : CommitPhaseStep EF (PrunedPaths D_dig) := o
+    have ho' : pproof.openingProof.commitPhaseOpenings[i]? = some oP := ho
+    have ha_eq : arities.getD i 1 = P.logArity i := by
+      dsimp only [P, modelParamsMulti, Compiled.MultiParams.logArity]
+      rw [List.getD_eq_getElem _ _ hi, List.getD_eq_getElem _ _ hi]
+    have hdims_eq : #[Dimensions.mk (2 ^ arities.getD i 1)
+        (logMaxHeight sys.fri.logBlowup shape - cumLogArity arities (i + 1))].map
+          (scaleWidth M.leafWidth) = P.commitDims i := by
+      rw [ha_eq]
+      simp only [List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+      rfl
+    have hrowsEq :
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          #[(queryResultTensorMulti (F := F) sys.fri shape arities pts vals pproof.openingProof ch
+              k.val).rows.getD i #[]]).map
+          (fun r => r.map fun row => Compiled.encRow M.leafEnc (row.map M.ext.toModel)) =
+        Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+            (modelProofMulti M.toFieldModel sys.fri shape
+              (pproof.withPaths #[] #[]).openingProof)
+            (msgM 0) rT βM (idxM k) k i)] := by
+      refine Array.ext (by simp; rfl) fun k h1 h2 => ?_
+      have hk : k < P.queries := by rw [Array.size_map, Array.size_ofFn] at h1; exact h1
+      simp only [Array.getElem_map, Array.getElem_ofFn]
+      have hqr := rows_queryResultTensorMulti M.toFieldModel sys.fri shape arities
+        (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap) hfs0 hag0 ⟨k, hk⟩ (hok_all ⟨k, hk⟩) hi
+      rw [withPaths_queryResultTensorMulti'] at hqr
+      have hmap1 : ∀ (x : Array EF),
+          Array.map (fun row => Compiled.encRow M.leafEnc (Array.map M.ext.toModel row)) #[x] =
+            #[Compiled.encRow M.leafEnc (Array.map M.ext.toModel x)] := fun x => by simp
+      rw [hmap1]
+      exact congrArg (fun x => #[Compiled.encRow M.leafEnc x]) hqr
+    have hidx_eq : (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1)) =
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          ch.indices.getD k.val 0 >>> cumLogArity arities (i + 1)) := by
+      congr 1; funext k; rw [hag0.index k]; rfl
+    have hrest_i := hcomGet i
+      (by rw [List.length_map, List.length_range]; exact hiP)
+      (by rw [hcomLen, List.length_map, List.length_range]; exact hiP)
+    simp only [List.getElem_map, List.getElem_range, run_restorePathsM, hhash₂, ho'] at hrest_i
+    let paths := comL[i]'(by rw [hcomLen, List.length_map, List.length_range]; exact hiP)
+    have hrest_com : restorePaths (friHasher M.toFieldModel (hasherOf fFS₂))
+        #[⟨2 ^ arities.getD i 1,
+          logMaxHeight sys.fri.logBlowup shape - cumLogArity arities (i + 1)⟩]
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          ch.indices.getD k.val 0 >>> cumLogArity arities (i + 1))
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          #[(queryResultTensorMulti (F := F) sys.fri shape arities pts vals pproof.openingProof ch
+              k.val).rows.getD i #[]])
+        oP.openingProof = some paths :=
+      (restorePaths_friHasher M.toFieldModel (hasherOf fFS₂) _ _ _ _).trans
+        (by rw [hdims_eq, ← hidx_eq, hrowsEq]; exact hrest_i)
+    have hpaths_eq : comPaths.getD i #[] = paths := by
+      rw [← hcomArr, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
+        List.getElem?_eq_getElem (by rw [hcomLen, List.length_map, List.length_range]; exact hiP),
+        Option.getD_some]
+    have hoU : (pproof.withPaths inPaths comPaths).openingProof.commitPhaseOpenings[i]? =
+        some (CommitPhaseStep.mk oP.logArity oP.siblingValues paths) := by
+      dsimp only [Proof.withPaths]
+      rw [Array.getElem?_mapIdx, ho']
+      dsimp only [Option.map]
+      rw [hpaths_eq]
+    have hpathsSz : paths.size = P.queries := by
+      have h1 := restorePaths_size hrest_i
+      simpa using h1
+    have hver_i := hverCom₂ i hiP
+    have hroot_eq : (msgM (i + 1)).commitRoot = root := by
+      have hne0 : i + 1 ≠ 0 := Nat.succ_ne_zero i
+      have hle : i + 1 ≤ arities.length := hi
+      rw [hmsgM (i + 1)]
+      simp only [viewMulti, messagesMulti, hne0, ↓reduceIte, Nat.add_sub_cancel]
+      rw [ite_eq_left hle]
+      have hdig : digestsIn ((.digest (pproof.openingProof.commitPhaseCommits.getD i default) ::
+          (if sys.fri.commitPowBits = 0 then [] else
+            [.base (pproof.openingProof.commitPowWitnesses.getD i 0)])) : RawMsg F EF D_dig) =
+          [pproof.openingProof.commitPhaseCommits.getD i default] := by
+        split_ifs <;> simp [digestsIn]
+      rw [hdig]
+      simp [Array.getD_eq_getD_getElem?, hroot]
+    have hpathsEqU : Array.ofFn
+          ((modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof).commitPaths i) =
+        paths := by
+      refine Array.ext (by rw [Array.size_ofFn, hpathsSz]; rfl) fun t h1 h2 => ?_
+      simp only [Array.getElem_ofFn, modelProofMulti, hoU]
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h2, Option.getD_some]
+    have hrow_u : ∀ k : Fin P.queries,
+        P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+          (modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof)
+          (msgM 0) rT βM (idxM k) k i =
+        P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+          (modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths #[] #[]).openingProof)
+          (msgM 0) rT βM (idxM k) k i := fun k => by
+      refine commitRowTensor_congr_multi ?_ ?_ _ _ _ _ _ _
+      · funext b t
+        simp only [modelProofMulti, queryRows, Proof.withPaths]
+        congr 2
+        refine Array.ext (by simp) fun j h1 h2 => by simp [Array.getElem_map, Array.getElem_mapIdx]
+      · funext j t
+        simp only [modelProofMulti, siblingsMulti, Proof.withPaths, Array.getElem?_mapIdx]
+        cases pproof.openingProof.commitPhaseOpenings[j]? <;> rfl
+    have hrowsU_eq :
+        (Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+            (modelProofMulti M.toFieldModel sys.fri shape
+              (pproof.withPaths inPaths comPaths).openingProof)
+            (msgM 0) rT βM (idxM k) k i)]) =
+        (Array.ofFn fun k : Fin P.queries =>
+          #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+            (modelProofMulti M.toFieldModel sys.fri shape
+              (pproof.withPaths #[] #[]).openingProof)
+            (msgM 0) rT βM (idxM k) k i)]) := by
+      congr 1; funext k; rw [hrow_u k]
+    rw [hrowsU_eq, hroot_eq, hpathsEqU, hidx_eq, ← hrowsEq, ← hdims_eq] at hver_i
+    refine ⟨root, oP, hroot, ho', ?_⟩
+    have hrows_simp :
+        (Array.ofFn (n := sys.fri.numQueries) fun t =>
+          #[(((Array.ofFn fun k : Fin sys.fri.numQueries =>
+              queryResultTensorMulti (F := F) sys.fri shape arities pts vals pproof.openingProof
+                ch k.val).map (·.rows)).getD t.val []).getD i #[]]) =
+        (Array.ofFn (n := sys.fri.numQueries) fun k =>
+          #[(queryResultTensorMulti (F := F) sys.fri shape arities pts vals pproof.openingProof ch
+              k.val).rows.getD i #[]]) := by
+      congr 1; funext t; simp only [Exec.Checks.getD_map_ofFn]
+    rw [hrows_simp]
+    exact prunedMmcs_of_restore hrest_com
+      ((Exec.Checks.verifyOpenings_friHasher M.toFieldModel (hasherOf fFS₂) _ _ _ _ _).trans
+        hver_i)
+  · exact absurd hci (by simp)
+
+omit [DecidableEq F] [DecidableEq EF] in
+set_option maxHeartbeats 400000 in
+/-- Helper: transfer multi-arity `verifyWithTensorMulti` from `f₁` to `f₂` given matching restored
+paths and compiled verifier acceptance on `f₂`. -/
+private theorem verifyWithTensorMulti_congr_multi
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)
+    (hcap : 0 < sys.fri.maxLogArity)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (pins : Array (Array EF))
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (ζ z0 : EF) (ch : TensorChallenges EF)
+    (t : Transcript (RawMsg F EF D_dig) (UTensorChal K fslots slots width)
+      (5 + ((modelParamsMulti M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).rounds + 2)))
+    (inPaths comPaths : Array (Array (List D_dig)))
+    (rT : TensorChal K (maxWidth (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (maxOpeningsPerHeight sys.fri.logBlowup
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)))
+    (βM : ℕ → K)
+    (idxM : Fin (modelParamsMulti M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+      (scheduleOfShape_sum_le hcap)).queries → ℕ)
+    (msgM : ℕ → Compiled.Msg K D_dig
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees).length)
+    (hrT : rT = tensorChalOfAns
+      (maxWidth (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (maxOpeningsPerHeight sys.fri.logBlowup
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (tAnsAt (chalsOf t) 5))
+    (hβM : βM = fun i => if i < (modelParamsMulti M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).rounds then tFieldAt (chalsOf t) (6 + i) else 0)
+    (hidxM : idxM = fun k => (tAnsAt (chalsOf t) (6 + (modelParamsMulti M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).rounds)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1)
+      (modelParamsMulti M.toFieldModel sys.fri
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap)).n)
+    (hmsgM : msgM = fun j => viewMulti M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      (messagesMulti sys.fri
+        (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+        (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+        (claimValues (openingClaimsPinned sys pproof ζ z0 pins)) pproof.openingProof j))
+    (hζ_t : rep M (tFieldAt (chalsOf t) 4) = ζ)
+    (hz0_t : rep M (tFieldAt (chalsOf t) 0) = z0)
+    (hfs : Fri.shapeOkMultiArity (F := F)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      pproof.openingProof = true)
+    (hag0 : AgreesTensorMulti M.toFieldModel sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      (pproof.withPaths #[] #[]).openingProof ch msgM rT βM idxM)
+    (hvt₁ : verifyWithTensorMulti
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁)))) sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      pproof.openingProof ch = true)
+    (hrestRun₂ : (restorePinnedPathsMultiHashM M sys hcap pproof pins htwo t).run
+      (CertiFri.Sponge.projHashFun f₂) = some (inPaths, comPaths))
+    (hverRun₂ :
+      ((modelParamsMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+          (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+          (scheduleOfShape_sum_le hcap)).verifyWithTensor (M' := Empty) (C := fun _ => PUnit)
+        (maxWidth (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (maxOpeningsPerHeight sys.fri.logBlowup
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+        (tensorCoordMulti sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)))
+        (modelProofMulti M.toFieldModel sys.fri
+          (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+          (pproof.withPaths inPaths comPaths).openingProof)
+        msgM rT βM idxM).run (CertiFri.Sponge.projHashFun f₂) = true) :
+    verifyWithTensorMulti
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂)))) sys.fri
+      (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+      (scheduleOfShape sys.fri (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+      ((openingClaimsPinned sys pproof ζ z0 pins).map (·.commitment))
+      (claimPoints (openingClaimsPinned sys pproof ζ z0 pins))
+      (claimValues (openingClaimsPinned sys pproof ζ z0 pins))
+      pproof.openingProof ch = true := by
+  let fFS₂ := spongeToFS s₀ f₂
+  let shape := starkShapePinned sys M.extData.d pproof.active pproof.logDegrees
+  let arities := scheduleOfShape sys.fri shape
+  let P := modelParamsMulti M.toFieldModel sys.fri shape arities (M.wellFormed sys.fri shape htwo)
+    (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)
+  let W := maxWidth shape
+  let Mopen := maxOpeningsPerHeight sys.fri.logBlowup shape
+  let claims := openingClaimsPinned sys pproof ζ z0 pins
+  have hvt_split : (ch.powOk && ch.indices.size == sys.fri.numQueries
+      && (List.range sys.fri.numQueries).all (fun k =>
+        decide (ch.indices.getD k 0 < 2 ^ logMaxHeight sys.fri.logBlowup shape))
+      && inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁)))) sys.fri
+        shape (claims.map (·.commitment)) pproof.openingProof.inputOpenings ch.indices
+      && (Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensorMulti (F := F) sys.fri shape arities (claimPoints claims)
+          (claimValues claims) pproof.openingProof ch k.val).all (·.ok)
+      && commitChecksMulti (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+        sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) arities
+        pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings ch.indices
+        ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+          queryResultTensorMulti (F := F) sys.fri shape arities (claimPoints claims)
+            (claimValues claims) pproof.openingProof ch k.val).map (·.rows))) = true := hvt₁
+  simp only [Bool.and_eq_true] at hvt_split
+  obtain ⟨⟨⟨⟨⟨hpowB, hidxSzB⟩, hidxLtB⟩, hinPruned₁⟩, hqOk⟩, hcomPruned₁⟩ := hvt_split
+  have hok_all : ∀ k : Fin P.queries,
+      (queryResultTensorMulti (F := F) sys.fri shape arities (claimPoints claims)
+        (claimValues claims) (pproof.withPaths #[] #[]).openingProof ch k.val).ok = true := fun k => by
+    rw [withPaths_queryResultTensorMulti']
+    have h := Array.all_eq_true.mp hqOk k.val (by rw [Array.size_ofFn]; exact k.isLt)
+    simpa using h
+  have hhash₂ : hasherOf (CertiFri.Sponge.projHashFun f₂) = hasherOf fFS₂ := (hasherOf_spongeToFS s₀ f₂).symm
+  subst hrT hβM hidxM
+  rw [restorePinnedPathsMultiHashM, run_bind, run_mapM_oc, run_bind, run_mapM_oc] at hrestRun₂
+  dsimp only at hrestRun₂
+  rw [hζ_t, hz0_t] at hrestRun₂
+  have hmsg0_eq : viewMulti M.toFieldModel sys.fri shape arities
+      (messagesMulti sys.fri arities (claims.map (·.commitment)) (claimPoints claims)
+        (claimValues claims) pproof.openingProof 0) = msgM 0 := by
+    rw [hmsgM]
+  rw [hmsg0_eq] at hrestRun₂
+  split at hrestRun₂
+  · next inL comL hinM hcomM =>
+    rw [run_pure, Option.some.injEq, Prod.mk.injEq] at hrestRun₂
+    obtain ⟨hinArr, hcomArr⟩ := hrestRun₂
+    let rT' := tensorChalOfAns W Mopen (tAnsAt (chalsOf t) 5)
+    let βM' : ℕ → K := fun i => if i < P.rounds then tFieldAt (chalsOf t) (6 + i) else 0
+    let idxM' : Fin P.queries → ℕ := fun k => (tAnsAt (chalsOf t) (6 + P.rounds)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) P.n
+    have hverRun₂' := (P.run_verifyWithTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+      (CertiFri.Sponge.projHashFun f₂)
+      (modelProofMulti M.toFieldModel sys.fri shape
+        (pproof.withPaths inPaths comPaths).openingProof)
+      msgM rT' βM' idxM').symm.trans hverRun₂
+    have hverIn₂ := ((Bool.and_eq_true _ _).mp ((Bool.and_eq_true _ _).mp hverRun₂').1).1
+    have hverCom₂ := ((Bool.and_eq_true _ _).mp hverRun₂').2
+    have hin₂ := inputChecks_congr_multi s₀ M sys hcap pproof pins htwo ζ z0 ch inPaths comPaths
+      inL idxM' msgM (by rw [hmsgM]) (fun k => hag0.index k) hinPruned₁ hinArr hinM
+      (fun b => by rw [← hhash₂]; exact List.all_eq_true.mp hverIn₂ b (List.mem_finRange b))
+    have hcom₂ := commitChecks_congr_multi s₀ M sys hcap shape pproof htwo
+      (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) ch inPaths comPaths
+      comL rT' βM' idxM' msgM (fun j => by rw [hmsgM]) (by exact hfs) (by exact hag0) hok_all
+      hcomPruned₁ hcomArr hcomM
+      (fun i hi => by rw [← hhash₂]; exact List.all_eq_true.mp hverCom₂ i (List.mem_range.mpr hi))
+    show (ch.powOk && ch.indices.size == sys.fri.numQueries
+      && (List.range sys.fri.numQueries).all (fun k =>
+        decide (ch.indices.getD k 0 < 2 ^ logMaxHeight sys.fri.logBlowup shape))
+      && inputChecks (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂))) sys.fri shape
+        (claims.map (·.commitment)) pproof.openingProof.inputOpenings ch.indices
+      && (Array.ofFn fun k : Fin sys.fri.numQueries =>
+        queryResultTensorMulti (F := F) sys.fri shape arities (claimPoints claims)
+          (claimValues claims) pproof.openingProof ch k.val).all (·.ok)
+      && commitChecksMulti (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂)))
+        sys.fri.numQueries (logMaxHeight sys.fri.logBlowup shape) arities
+        pproof.openingProof.commitPhaseCommits pproof.openingProof.commitPhaseOpenings
+        ch.indices ((Array.ofFn fun k : Fin sys.fri.numQueries =>
+          queryResultTensorMulti (F := F) sys.fri shape arities (claimPoints claims)
+            (claimValues claims) pproof.openingProof ch k.val).map (·.rows))) = true
+    simp only [Bool.and_eq_true]
+    exact ⟨⟨⟨⟨⟨hpowB, hidxSzB⟩, hidxLtB⟩, hin₂⟩, hqOk⟩, hcom₂⟩
+  · rw [run_pure] at hrestRun₂
+    exact absurd hrestRun₂ (by simp)
+
+set_option maxHeartbeats 400000 in
+/-- Helper: multi-arity `checkAfterChallengesPinned` congruence from `shardCompPinnedMultiSponge`
+outcome. -/
+private theorem checkAfterChallengesPinned_congr_multi
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (B : Bounds)
+    (hcap : 0 < sys.fri.maxLogArity) (hfixed : sys.FixedOk)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    (pproof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig))
+    (m0 pm mid : RawMsg F EF D_dig) (pins : Array (Array EF))
+    (hm0 : (digestsIn m0).length ≤ B.shards + 1) (hpm : digestsIn pm = [])
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {l₀ l₁ : Log (STAnsSponge F EF D_dig K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardCompPinnedMultiSponge s₀ M sys B pproof m0 pm mid pins) l₀ b l₁)
+    (hf₁ : ∀ x y, l₁.dlookup x = some y → f₁ x = y)
+    (hf₂ : ∀ x y, l₁.dlookup x = some y → f₂ x = y)
+    (hshape : Stark.shapeOk sys pproof = true)
+    (hpins : shardPinsOk sys pproof.active pins = true)
+    (β γ acc z0 : EF) (s : UStateTensor F EF D_dig)
+    (hz0 : z0 = Function.surjInv M.surj
+      (CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₁)
+        (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₁)
+            (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 0).field)
+    (hγ : γ = Function.surjInv M.surj
+      (CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₁)
+        (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₁)
+            (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 2).field)
+    (hs : UAtTensor
+      (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+        (fsTranscriptA (spongeToFS s₀ f₁)
+          (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j))
+      s 3 (.ext γ :: mid) false 0 0)
+    (hcheck₁ : checkAfterChallengesPinned true
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₁))))
+      (uChallengerTensor (spongeToFS s₀ f₁) M.toFieldModel) sys pproof s β γ acc z0 pins = true) :
+    (∀ j < 5,
+      CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₁)
+        (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₁)
+            (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) j =
+      CertiFri.Exec.Transcript.answer (spongeToFS s₀ f₂)
+        (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+          (fsTranscriptA (spongeToFS s₀ f₂)
+            (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) j) ∧
+    checkAfterChallengesPinned true
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f₂))))
+      (uChallengerTensor (spongeToFS s₀ f₂) M.toFieldModel) sys pproof s β γ acc z0 pins = true := by
+  set fFS₁ := spongeToFS s₀ f₁
+  set fFS₂ := spongeToFS s₀ f₂
+  set next := nextMsgPinned (fslots := fslots) (slots := slots) (width := width) true
+    M sys (pproof.withPaths #[] #[]) m0 pm mid pins
+  set ms₁ := fun j => next j (fsTranscriptA fFS₁ next j)
+  set ms₂ := fun j => next j (fsTranscriptA fFS₂ next j)
+  obtain ⟨htwo, inPaths, comPaths, hrestRun₁, hcheckUnp₁⟩ :=
+    unprune_checkPinnedMulti M sys hcap hfixed fFS₁ pproof m0 pm mid pins hshape hpins β γ acc z0
+      s hz0 hγ hs hcheck₁
+  set shape := starkShapePinned sys M.extData.d pproof.active pproof.logDegrees
+  set arities := scheduleOfShape sys.fri shape
+  set P := modelParamsMulti M.toFieldModel sys.fri shape arities (M.wellFormed sys.fri shape htwo)
+    (scheduleOfShape_pos hcap) (scheduleOfShape_sum_le hcap)
+  set W := maxWidth shape
+  set Mopen := maxOpeningsPerHeight sys.fri.logBlowup shape
+  set rMax := pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))
+  have hP_rounds : P.rounds ≤ TwoAdicOps.twoAdicity (F := F) := P.rounds_le.trans htwo
+  have hPr : P.rounds = arities.length := rfl
+  have hr_le : deriveSpongeQueries (pinnedSpongeDigCap B) (5 + (P.rounds + 2)) ≤ rMax :=
+    deriveSpongeQueries_mono _ (by omega)
+  unfold shardCompPinnedMultiSponge at hout
+  rw [dite_eq_left hcap, dite_eq_left htwo, outcome_bind] at hout
+  obtain ⟨optD, l', hder, hrest1⟩ := hout
+  cases optD with
+  | none =>
+    obtain ⟨_, rfl⟩ := outcome_pure.mp hrest1
+    exact absurd (outcome_deriveSpongeA_ne_none f₁ hder hf₁
+      (fun j _ => digestsIn_nextMsgPinned_le true M sys B _ m0 pm mid pins hm0 hpm hmid j _))
+      False.elim
+  | some p =>
+    rcases p with ⟨sc, t⟩
+    rw [outcome_bind] at hrest1
+    obtain ⟨optR, l'', hrestOut, hver⟩ := hrest1
+    have hl' : l' <+: l₁ := hrestOut.prefix.trans hver.prefix
+    have hl'' : l'' <+: l₁ := hver.prefix
+    have hf₁' : ∀ x y, l'.dlookup x = some y → f₁ x = y := fun x y h => hf₁ x y (dlookup_of_prefix h hl')
+    have hf₂' : ∀ x y, l'.dlookup x = some y → f₂ x = y := fun x y h => hf₂ x y (dlookup_of_prefix h hl')
+    have hf₁'' : ∀ x y, l''.dlookup x = some y → f₁ x = y := fun x y h => hf₁ x y (dlookup_of_prefix h hl'')
+    have hf₂'' : ∀ x y, l''.dlookup x = some y → f₂ x = y := fun x y h => hf₂ x y (dlookup_of_prefix h hl'')
+    obtain ⟨_, _, htl₁, _, _⟩ := outcome_deriveSpongeA (l_fin := l₁) (r := rMax) f₁ hder hf₁' hr_le
+    obtain ⟨_, _, htl₂, _, _⟩ := outcome_deriveSpongeA (l_fin := l₁) (r := rMax) f₂ hder hf₂' hr_le
+    have hoptEq : optR = some (inPaths, comPaths) := by
+      have h1 := hrestOut.run_eq hf₁''
+      rw [CertiFri.Sponge.run_mapHashToSponge, htl₁, hrestRun₁ _ (hasherOf_spongeToFS s₀ f₁).symm] at h1
+      exact h1.symm
+    subst hoptEq
+    dsimp only at hver
+    have hms_eq : ∀ j < 5 + (P.rounds + 2), ms₁ j = ms₂ j := fun j hj => by
+      have h1 := getElem?_msgs_fsTranscriptA_S fFS₁ next hj
+      have h2 := getElem?_msgs_fsTranscriptA_S fFS₂ next hj
+      rw [← htl₁, htl₂] at h1
+      rw [h1] at h2
+      exact Option.some.inj h2
+    have hans_eq : ∀ j < 5 + (P.rounds + 2),
+        CertiFri.Exec.Transcript.answer fFS₁ ms₁ j =
+          CertiFri.Exec.Transcript.answer fFS₂ ms₂ j := fun j hj => by
+      have h1 := tAnsAt_chalsOf_fsTranscriptA_S fFS₁ next hj
+      have h2 := tAnsAt_chalsOf_fsTranscriptA_S fFS₂ next hj
+      rw [← h1, ← htl₁, htl₂, h2]
+    have hans_ms1 : ∀ j < 5 + (P.rounds + 2),
+        CertiFri.Exec.Transcript.answer fFS₁ ms₁ j =
+          CertiFri.Exec.Transcript.answer fFS₂ ms₁ j := fun j hj => by
+      rw [hans_eq j hj]
+      unfold CertiFri.Exec.Transcript.answer
+      rw [hms_eq j hj]
+      congr 2
+      exact CertiFri.Exec.Transcript.fsTranscript_congr fFS₂ fun k hk =>
+        (hms_eq k (lt_trans hk hj)).symm
+    refine ⟨fun j hj => hans_eq j (by omega), ?_⟩
+    have hlast₁ := tLastField_fsTranscriptA_S fFS₁ next
+    have h3 : ms₁ 3 = (.ext γ :: mid) ++ secondMessage pproof := by
+      show Observation.ext (rep M (tLastField (fsTranscriptA fFS₁ next 3))) ::
+        (mid ++ secondMessage (pproof.withPaths #[] #[])) = _
+      rw [hlast₁ 2, hγ]; rfl
+    have h4 : ms₁ 4 = [.digest pproof.quotientCommit] := rfl
+    have ha3 : UAtTensor ms₁ ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof))
+        3 (ms₁ 3) false 0 0 := by
+      rw [h3]; exact hs.observeAll fFS₁ M.toFieldModel (secondMessage pproof)
+    have hα_eq : (uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof)) =
+        (uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₂ M.toFieldModel).observeAll s (secondMessage pproof)) :=
+      uChallengerTensor_sampleExt_congr M.toFieldModel ha3 (hans_ms1 3 (by omega))
+    have ha4 : UAtTensor ms₁
+        ((uChallengerTensor fFS₁ M.toFieldModel).observe
+          ((uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit)) 4 (ms₁ 4) false 0 0 := by
+      rw [h4]
+      exact (ha3.sampleExt_zero fFS₁ M.toFieldModel).2.observe_next fFS₁ M.toFieldModel _
+    have hζ_eq : (uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₁ M.toFieldModel).observe
+          ((uChallengerTensor fFS₁ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₁ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit)) =
+        (uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₂ M.toFieldModel).observe
+          ((uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₂ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit)) := by
+      have h1 := uChallengerTensor_sampleExt_congr M.toFieldModel ha4 (hans_ms1 4 (by omega))
+      change _ = (uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+        ((uChallengerTensor fFS₁ M.toFieldModel).observe
+          ((uChallengerTensor fFS₂ M.toFieldModel).sampleExt
+            ((uChallengerTensor fFS₂ M.toFieldModel).observeAll s (secondMessage pproof))).2
+          (.digest pproof.quotientCommit))
+      rw [← hα_eq]
+      exact h1
+    have hmc_eq : mainChallenges (uChallengerTensor fFS₁ M.toFieldModel) s pproof =
+        mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof := by
+      unfold mainChallenges
+      dsimp only
+      rw [hζ_eq, hα_eq]
+    simp only [checkAfterChallengesPinned, Bool.and_eq_true, ↓reduceIte] at hcheck₁ hcheckUnp₁ ⊢
+    change (((zetaOk pproof (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta = true ∧
+          pinningPointOk sys.fri.logBlowup pproof z0 = true) ∧
+        tensorCapOk sys.fri (claimShape (openingClaimsPinned sys pproof
+          (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta z0 pins)) = true) ∧
+      verifyClaimsFromTensorMultiArity (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂)))
+        (uChallengerTensor fFS₂ M.toFieldModel)
+        (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).state sys.fri
+        (openingClaimsPinned sys pproof
+          (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta z0 pins)
+        pproof.openingProof = true) ∧
+      constraintsOk sys pproof β γ acc
+        (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).alpha
+        (mainChallenges (uChallengerTensor fFS₂ M.toFieldModel) s pproof).zeta = true
+    rw [← hmc_eq]
+    obtain ⟨⟨⟨⟨hzetaOk, hpinOk⟩, hcapOk⟩, hv₁⟩, hconstr⟩ := hcheck₁
+    refine ⟨⟨⟨⟨hzetaOk, hpinOk⟩, hcapOk⟩, ?_⟩, hconstr⟩
+    set mc := mainChallenges (uChallengerTensor fFS₁ M.toFieldModel) s pproof
+    set claims := openingClaimsPinned sys pproof mc.zeta z0 pins
+    have hsh : claimShape claims = shape := by
+      rw [claimShape_openingClaimsPinned sys pproof hshape hfixed mc.zeta z0 pins hpins,
+        ← M.degree_eq]
+    have hζ_val : mc.zeta = rep M (CertiFri.Exec.Transcript.answer fFS₁ ms₁ 4).field :=
+      (ha4.sampleExt_zero fFS₁ M.toFieldModel).1
+    have ha4_st : UAtTensor ms₁ mc.state 4 (ms₁ 4) true 1 0 :=
+      (ha4.sampleExt_zero fFS₁ M.toFieldModel).2
+    have h5_msg : ms₁ 5 = (claimValues claims).toList.map .ext := by
+      show List.map Observation.ext (claimValues (openingClaimsPinned sys (pproof.withPaths #[] #[])
+        (rep M (tLastField (fsTranscriptA fFS₁ next 5)))
+        (rep M (tFieldAt (chalsOf (fsTranscriptA fFS₁ next 5)) 0)) pins)).toList = _
+      have hz5 : rep M (tFieldAt (chalsOf (fsTranscriptA fFS₁ next 5)) 0) = z0 := by
+        rw [hz0]; show rep M (tAnsAt _ 0).field = _
+        rw [tAnsAt_chalsOf_fsTranscriptA_S fFS₁ next (show 0 < 5 by omega)]; rfl
+      rw [hlast₁ 4, ← hζ_val, hz5]; rfl
+    have hact_ne : ¬ (activeIndices pproof.active).isEmpty := by
+      have h := hshape
+      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
+    have hne := claimValues_openingClaimsPinned_ne_nil sys pproof hshape
+      (M.degree_eq ▸ M.extData.d_pos) mc.zeta z0 pins
+    have hpos : 0 < tensorNumChallenges W + tensorNumChallenges Mopen :=
+      pos_tensorChallenges_starkShapePinned sys M.extData.d hact_ne pproof.logDegrees
+    have ha5 : UAtTensor ms₁
+        ((uChallengerTensor fFS₁ M.toFieldModel).observeAll mc.state ((claimValues claims).toList.map .ext))
+        5 (ms₁ 5) false 0 0 := by
+      rw [h5_msg]
+      exact ha4_st.observeAll_next fFS₁ M.toFieldModel (fun h => hne (List.map_eq_nil_iff.mp h))
+    simp only [verifyClaimsFromTensorMultiArity, verifyFromTensorMultiArity,
+      verifyFromTensorWithSchedule, Bool.and_eq_true] at hv₁ ⊢
+    obtain ⟨hwu, hfs_c, hvt₁⟩ := hv₁
+    refine ⟨hwu, hfs_c, ?_⟩
+    have hfs : Fri.shapeOkMultiArity (F := F) arities sys.fri shape (claims.map (·.commitment))
+        (claimPoints claims) (claimValues claims) pproof.openingProof = true := by
+      change Fri.shapeOkMultiArity (F := F) (scheduleOfShape sys.fri (claimShape claims)) sys.fri
+        (claimShape claims) (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+        pproof.openingProof = true at hfs_c
+      rwa [hsh] at hfs_c
+    have hfinal : pproof.openingProof.finalPoly.size ≠ 0 := by
+      have h := hfs
+      simp only [Fri.shapeOkMultiArity, Bool.and_eq_true, beq_iff_eq] at h
+      have hfp := h.1.1.2
+      rw [hfp]
+      exact (Nat.two_pow_pos _).ne'
+    have hmC : ∀ i < arities.length,
+        ms₁ (5 + 1 + i) = .digest (pproof.openingProof.commitPhaseCommits.getD i default) ::
+          (if sys.fri.commitPowBits = 0 then []
+            else [.base (pproof.openingProof.commitPowWitnesses.getD i 0)]) := fun i hi => by
+      rw [show 5 + 1 + i = i + 6 by omega]
+      show messagesMulti sys.fri arities #[] #[] #[] (pproof.withPaths #[] #[]).openingProof (i + 1) = _
+      rw [messagesMulti, ite_eq_right (Nat.succ_ne_zero i), ite_eq_left (Nat.succ_le_of_lt hi),
+        Nat.add_sub_cancel]
+      rfl
+    have hmF : ms₁ (5 + 1 + arities.length) =
+        finalMessageMulti arities pproof.openingProof.finalPoly ++
+          (if sys.fri.queryPowBits = 0 then [] else [.base pproof.openingProof.queryPowWitness]) := by
+      rw [show 5 + 1 + arities.length = arities.length + 6 by omega]
+      show messagesMulti sys.fri arities #[] #[] #[] (pproof.withPaths #[] #[]).openingProof
+        (arities.length + 1) = _
+      rw [messagesMulti, ite_eq_right (Nat.succ_ne_zero _), ite_eq_right (Nat.not_succ_le_self _)]
+      rfl
+    have htail_eq :
+        transcriptFromTensorMulti (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri shape
+          arities (claimValues claims) pproof.openingProof =
+        transcriptFromTensorMulti (uChallengerTensor fFS₂ M.toFieldModel) mc.state sys.fri shape
+          arities (claimValues claims) pproof.openingProof := by
+      unfold transcriptFromTensorMulti
+      exact uChallengerTensor_transcriptTailMulti_congr M.toFieldModel sys.fri shape arities
+        pproof.openingProof 5 ha5 hpos hmC hmF hfinal (fun j hj => hans_ms1 (5 + j) (by omega))
+    have hans_t : ∀ j < 5 + (P.rounds + 2), tAnsAt (chalsOf t) j =
+        CertiFri.Exec.Transcript.answer fFS₁ ms₁ j := fun j hj => by
+      rw [htl₁]; exact tAnsAt_chalsOf_fsTranscriptA_S fFS₁ next hj
+    obtain ⟨ch, hch_def⟩ : ∃ ch, ch = transcriptFromTensorMulti (uChallengerTensor fFS₁ M.toFieldModel)
+        mc.state sys.fri shape arities (claimValues claims) pproof.openingProof := ⟨_, rfl⟩
+    obtain ⟨hcol, hopen, hcolW, hopenW, hβ, _, hidx⟩ :=
+      transcriptTailTensorMulti_ufreeTensor fFS₁ M.toFieldModel sys.fri shape arities
+        pproof.openingProof 5 ha5 hpos hmC hmF hfinal
+    have hch_tail : ch = transcriptTailTensorMulti (uChallengerTensor fFS₁ M.toFieldModel)
+        ((uChallengerTensor fFS₁ M.toFieldModel).observeAll mc.state
+          ((claimValues claims).toList.map .ext)) sys.fri shape arities pproof.openingProof := hch_def
+    rw [← hch_tail] at hcol hopen hcolW hopenW hβ hidx
+    set rT := tensorChalOfAns W Mopen (tAnsAt (chalsOf t) 5)
+    set βM : ℕ → K := fun i => if i < P.rounds then tFieldAt (chalsOf t) (6 + i) else 0
+    set idxM : Fin P.queries → ℕ := fun k => (tAnsAt (chalsOf t) (6 + P.rounds)).bits
+      (k.val + if sys.fri.queryPowBits = 0 then 0 else 1) P.n
+    set msgM : ℕ → Compiled.Msg K D_dig shape.length :=
+      fun j => viewMulti M.toFieldModel sys.fri shape arities
+        (messagesMulti sys.fri arities (claims.map (·.commitment)) (claimPoints claims)
+          (claimValues claims) pproof.openingProof j)
+    have hcolSz : ch.schedule.colChallenges.size = tensorNumChallenges W := by
+      rw [hcol, List.size_toArray, List.length_map, List.length_range]
+    have hopenSz : ch.schedule.openChallenges.size = tensorNumChallenges Mopen := by
+      rw [hopen, List.size_toArray, List.length_map, List.length_range]
+    have hag0 : AgreesTensorMulti M.toFieldModel sys.fri shape arities (claims.map (·.commitment))
+        (claimPoints claims) (claimValues claims) (pproof.withPaths #[] #[]).openingProof
+        ch msgM rT βM idxM :=
+      { msg := fun _ _ => rfl
+        colSize := hcolSz
+        openSize := hopenSz
+        colWeights := hcolW
+        openWeights := hopenW
+        colChals := fun b => by
+          dsimp only [rT, tensorChalOfAns]
+          rw [hans_t 5 (by omega)]
+          have hlt : b.val < ch.schedule.colChallenges.size := by rw [hcolSz]; exact b.isLt
+          have hg : ch.schedule.colChallenges[b.val]'hlt =
+              Function.surjInv M.surj ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt b.val) := by
+            have := CertiFri.Exec.Transcript.getD_map_range (fun k =>
+              Function.surjInv M.surj ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt k))
+              (tensorNumChallenges W) b.val 0
+            rw [ite_eq_left b.isLt] at this
+            rw [← this, ← hcol, Array.getD_eq_getD_getElem?,
+              Array.getElem?_eq_getElem hlt, Option.getD_some]
+          rw [hg, Function.surjInv_eq M.surj]
+        openChals := fun b => by
+          dsimp only [rT, tensorChalOfAns]
+          rw [hans_t 5 (by omega)]
+          have hlt : b.val < ch.schedule.openChallenges.size := by rw [hopenSz]; exact b.isLt
+          have hg : ch.schedule.openChallenges[b.val]'hlt =
+              Function.surjInv M.surj
+                ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt (tensorNumChallenges W + b.val)) := by
+            have := CertiFri.Exec.Transcript.getD_map_range (fun k =>
+              Function.surjInv M.surj
+                ((CertiFri.Exec.Transcript.answer fFS₁ ms₁ 5).fieldAt (tensorNumChallenges W + k)))
+              (tensorNumChallenges Mopen) b.val 0
+            rw [ite_eq_left b.isLt] at this
+            rw [← this, ← hopen, Array.getD_eq_getD_getElem?,
+              Array.getElem?_eq_getElem hlt, Option.getD_some]
+          rw [hg, Function.surjInv_eq M.surj]
+        beta := fun i hi => by
+          dsimp only [βM]
+          have hi' : i < P.rounds := hi
+          rw [ite_eq_left hi', tFieldAt, hans_t (6 + i) (by omega), hβ,
+            CertiFri.Exec.Transcript.getD_map_range, ite_eq_left hi, Function.surjInv_eq M.surj]
+        index := fun k => by
+          dsimp only [idxM]
+          rw [hans_t (6 + P.rounds) (by omega), hidx, CertiFri.Exec.Transcript.getD_map_range,
+            ite_eq_left k.isLt]
+          rfl }
+    have hζ_t : rep M (tFieldAt (chalsOf t) 4) = mc.zeta := by
+      show rep M (tAnsAt (chalsOf t) 4).field = _
+      rw [hans_t 4 (by omega), hζ_val]
+    have hz0_t : rep M (tFieldAt (chalsOf t) 0) = z0 := by
+      show rep M (tAnsAt (chalsOf t) 0).field = _
+      rw [hans_t 0 (by omega), hz0]; rfl
+    have hrestRun₂ : (restorePinnedPathsMultiHashM M sys hcap pproof pins htwo t).run
+        (CertiFri.Sponge.projHashFun f₂) = some (inPaths, comPaths) := by
+      have h := hrestOut.run_eq hf₂''
+      rwa [CertiFri.Sponge.run_mapHashToSponge] at h
+    have hverRun₁ :
+        (P.verifyWithTensor (M' := Empty) (C := fun _ => PUnit) W Mopen
+          (tensorCoordMulti sys.fri shape arities)
+          (modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof)
+          msgM rT βM idxM).run (CertiFri.Sponge.projHashFun f₁) = true := by
+      have hvUnp₁ := hcheckUnp₁.1.2
+      simp only [verifyClaimsFromTensorMultiArity, verifyFromTensorMultiArity,
+        verifyFromTensorWithSchedule, Bool.and_eq_true] at hvUnp₁
+      have hvtUnp₁ : verifyWithTensorMulti
+          (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+          (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape arities
+          (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+          (pproof.withPaths inPaths comPaths).openingProof ch = true := by
+        have hraw : verifyWithTensorMulti
+            (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+            (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri (claimShape claims)
+            (scheduleOfShape sys.fri (claimShape claims))
+            (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+            (pproof.withPaths inPaths comPaths).openingProof
+            (transcriptFromTensorMulti (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri
+              (claimShape claims) (scheduleOfShape sys.fri (claimShape claims))
+              (claimValues claims) (pproof.withPaths inPaths comPaths).openingProof) = true :=
+          hvUnp₁.2.2
+        have haux : ∀ sh, sh = shape →
+            verifyWithTensorMulti
+              (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+              (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri sh
+              (scheduleOfShape sys.fri sh)
+              (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+              (pproof.withPaths inPaths comPaths).openingProof
+              (transcriptFromTensorMulti (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri
+                sh (scheduleOfShape sys.fri sh) (claimValues claims)
+                (pproof.withPaths inPaths comPaths).openingProof) = true →
+            verifyWithTensorMulti
+              (merkleMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+              (merkleMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape arities
+              (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+              (pproof.withPaths inPaths comPaths).openingProof ch = true := by
+          rintro _ rfl h
+          rw [hch_def]
+          exact h
+        exact haux (claimShape claims) hsh hraw
+      have hfsU : Fri.shapeOkMultiArity (F := F) arities sys.fri shape (claims.map (·.commitment))
+          (claimPoints claims) (claimValues claims)
+          (pproof.withPaths inPaths comPaths).openingProof = true :=
+        (withPaths_friShapeOkMultiArity _ sys.fri _ _ _ _ pproof inPaths comPaths).trans hfs
+      have hagU : AgreesTensorMulti M.toFieldModel sys.fri shape arities (claims.map (·.commitment))
+          (claimPoints claims) (claimValues claims)
+          (pproof.withPaths inPaths comPaths).openingProof ch msgM rT βM idxM :=
+        { msg := fun j _ => congrArg (viewMulti M.toFieldModel sys.fri shape arities)
+            (by cases j <;> rfl)
+          colSize := hag0.colSize
+          openSize := hag0.openSize
+          colWeights := hag0.colWeights
+          openWeights := hag0.openWeights
+          colChals := hag0.colChals
+          openChals := hag0.openChals
+          beta := hag0.beta
+          index := hag0.index }
+      obtain ⟨_, hmc⟩ := modelChecksTensorMulti_of_verifyWithTensorMulti M.toFieldModel sys.fri
+        shape arities (M.wellFormed sys.fri shape htwo) (scheduleOfShape_pos hcap)
+        (scheduleOfShape_sum_le hcap) (hasherOf fFS₁) hfsU hagU hvtUnp₁
+      exact (P.run_verifyWithTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+        (CertiFri.Sponge.projHashFun f₁) _ _ _ _ _).trans hmc
+    have hverRun₂ :
+        (P.verifyWithTensor (M' := Empty) (C := fun _ => PUnit) W Mopen
+          (tensorCoordMulti sys.fri shape arities)
+          (modelProofMulti M.toFieldModel sys.fri shape
+            (pproof.withPaths inPaths comPaths).openingProof)
+          msgM rT βM idxM).run (CertiFri.Sponge.projHashFun f₂) = true := by
+      have h1 := hver.run_eq hf₁
+      have h2 := hver.run_eq hf₂
+      rw [CertiFri.Sponge.run_mapHashToSponge] at h1 h2
+      have hmsg_eq : (fun j => viewMulti M.toFieldModel sys.fri shape arities
+          (messagesMulti sys.fri arities
+            ((openingClaimsPinned sys (pproof.withPaths inPaths comPaths)
+              (rep M (tFieldAt (chalsOf t) 4)) (rep M (tFieldAt (chalsOf t) 0)) pins).map
+              (·.commitment))
+            (claimPoints (openingClaimsPinned sys (pproof.withPaths inPaths comPaths)
+              (rep M (tFieldAt (chalsOf t) 4)) (rep M (tFieldAt (chalsOf t) 0)) pins))
+            (claimValues (openingClaimsPinned sys (pproof.withPaths inPaths comPaths)
+              (rep M (tFieldAt (chalsOf t) 4)) (rep M (tFieldAt (chalsOf t) 0)) pins))
+            (pproof.withPaths inPaths comPaths).openingProof j)) = msgM := by
+        funext j; dsimp only [msgM]; rw [hζ_t, hz0_t]; rfl
+      rw [hmsg_eq] at h1 h2
+      rw [h2, ← h1, hverRun₁]
+    have hvt₁' : verifyWithTensorMulti
+        (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape arities
+        (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+        pproof.openingProof ch = true := by
+      have hraw : verifyWithTensorMulti
+          (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+          (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri (claimShape claims)
+          (scheduleOfShape sys.fri (claimShape claims))
+          (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) pproof.openingProof
+          (transcriptFromTensorMulti (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri
+            (claimShape claims) (scheduleOfShape sys.fri (claimShape claims))
+            (claimValues claims) pproof.openingProof) = true := hvt₁
+      have haux : ∀ sh, sh = shape →
+          verifyWithTensorMulti
+            (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+            (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri sh
+            (scheduleOfShape sys.fri sh)
+            (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) pproof.openingProof
+            (transcriptFromTensorMulti (uChallengerTensor fFS₁ M.toFieldModel) mc.state sys.fri sh
+              (scheduleOfShape sys.fri sh) (claimValues claims) pproof.openingProof) = true →
+          verifyWithTensorMulti
+            (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+            (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) sys.fri shape arities
+            (claims.map (·.commitment)) (claimPoints claims) (claimValues claims)
+            pproof.openingProof ch = true := by
+        rintro _ rfl h
+        rw [hch_def]
+        exact h
+      exact haux (claimShape claims) hsh hraw
+    have hvt₂ := verifyWithTensorMulti_congr_multi s₀ M sys hcap pproof pins htwo mc.zeta z0 ch t
+      inPaths comPaths rT βM idxM msgM rfl rfl rfl rfl hζ_t hz0_t hfs hag0 hvt₁' hrestRun₂ hverRun₂
+    suffices ∀ (sh : ClaimShape), sh = shape →
+        verifyWithTensorMulti (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂)))
+          (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂))) sys.fri sh
+          (scheduleOfShape sys.fri sh)
+          (claims.map (·.commitment)) (claimPoints claims) (claimValues claims) pproof.openingProof
+          (transcriptFromTensorMulti (uChallengerTensor fFS₂ M.toFieldModel) mc.state sys.fri sh
+            (scheduleOfShape sys.fri sh) (claimValues claims) pproof.openingProof) = true from
+      this (claimShape claims) hsh
+    rintro sh rfl
+    rw [← htail_eq, ← hch_def]
+    exact hvt₂
+
+/-- **Query-completeness congruence of `batchPinnedPrunedSpongeAccepts`** (both binary and
+multi-arity): if `batchComp` ran to an outcome log `l` on which two oracles `f₁` and `f₂` agree,
+then acceptance of a covered attempt `a` under `f₁` implies acceptance under `f₂`. -/
+theorem batchPinnedPrunedSpongeAccepts_congr_of_outcome
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (B : Bounds)
+    (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (hfixed : sys.FixedOk) (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    {f₁ f₂ : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    {a : PAttemptPruned F EF D_dig}
+    {l₀ l : Log (STAnsSponge F EF D_dig K fslots slots width)} {b : Bool}
+    (hout : Outcome (batchComp s₀ M sys B multiArity a) l₀ b l)
+    (hf₁ : ∀ x y, l.dlookup x = some y → f₁ x = y)
+    (hf₂ : ∀ x y, l.dlookup x = some y → f₂ x = y)
+    (hcov : BatchCoveredPinned sys B a)
+    (hacc₁ : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f₁ a = true) :
+    batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f₂ a = true := by
+  set fFS₁ := spongeToFS s₀ f₁
+  set fFS₂ := spongeToFS s₀ f₂
+  set chal₁ := uChallengerTensor fFS₁ M.toFieldModel
+  set chal₂ := uChallengerTensor fFS₂ M.toFieldModel
+  set pre := a.batch.preamble
+  set m0 : RawMsg F EF D_dig := batchFirstMessage sys pre
+  set pm : RawMsg F EF D_dig := pinnedMessage a.pinned
+  have hacc' := hacc₁
+  simp only [batchPinnedPrunedSpongeAccepts, verifyBatchPinned,
+    Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc'
+  obtain ⟨⟨⟨hne, hszb⟩, hpinsOk⟩, ⟨hmsgs, hall⟩, hzero⟩ := hacc'
+  have hsz : pre.headers.size = a.batch.proofs.size := beq_iff_eq.mp hszb
+  have hproofOf : ∀ i hdr, pre.headers[i]? = some hdr → ∃ proof, a.batch.proofs[i]? = some proof :=
+    fun i hdr hh => ⟨a.batch.proofs[i]'(hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1),
+      Array.getElem?_eq_getElem _⟩
+  have hshardOk : ∀ (i : ℕ) (hdr : ShardHeader F D_dig)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
+      shardOkPinned multiArity (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₁)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₁))) chal₁ sys
+        (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+          UStateTensor.init m0)).2 pm)).2.2
+        (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+          UStateTensor.init m0)).2 pm)).1
+        (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+          UStateTensor.init m0)).2 pm)).2.1
+        (chal₁.sampleExt (chal₁.observeAll UStateTensor.init m0)).1 i hdr
+        (a.pinned.getD i #[]) proof = true := fun i hdr proof hh hp => by
+    refine hall ((hdr, proof), i) ?_
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh, hp⟩
+  have hparts : ∀ (i : ℕ) (hdr : ShardHeader F D_dig)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
+      Stark.shapeOk sys proof = true ∧ hdr.active = proof.active ∧
+        hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees := by
+    intro i hdr proof hh hp
+    have h := hshardOk i hdr proof hh hp
+    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
+  have hm0 : (digestsIn m0).length ≤ B.shards + 1 :=
+    digestsIn_batchFirstMessage_le (EF := EF) sys B hcov.covered.shards
+  have hpmd : digestsIn pm = [] := digestsIn_pinnedMessage a.pinned
+  have h0 : 0 < pre.headers.size := Nat.pos_of_ne_zero hne
+  obtain ⟨hdr0, hh0⟩ : ∃ hdr0, pre.headers[0]? = some hdr0 := ⟨_, Array.getElem?_eq_getElem h0⟩
+  obtain ⟨proof0, hproof0⟩ := hproofOf 0 hdr0 hh0
+  have hpm : pm ≠ [] := by
+    obtain ⟨hshape0, hactive0, -⟩ := hparts 0 hdr0 proof0 hh0 hproof0
+    have hne0 : activeIndices proof0.active ≠ [] := by
+      have h := hshape0
+      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      intro hnil
+      have := h.1.1.1.1.1.1.1.1.1.2
+      rw [hnil] at this
+      exact absurd this (by decide)
+    have hact0 : proof0.active.size = sys.circuits.size := by
+      have h := hshape0
+      simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at h
+      exact h.1.1.1.1.1.1.1.1.1.1.2
+    exact pinnedMessage_ne_nil hpinsOk (Array.mem_of_getElem? hh0) (hactive0 ▸ hact0)
+      (hactive0 ▸ hne0) hmainW
+  have hpinsShard : ∀ i hdr, pre.headers[i]? = some hdr →
+      shardPinsOk sys hdr.active (a.pinned.getD i #[]) = true := by
+    intro i hdr hh
+    have hp := hpinsOk
+    simp only [pinsOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at hp
+    obtain ⟨hpsz, hpall⟩ := hp
+    have hi : i < pre.headers.size := (Array.getElem?_eq_some_iff.mp hh).1
+    have hi_pin : i < a.pinned.size := by rw [hpsz]; exact hi
+    have hpi : a.pinned[i]? = some (a.pinned.getD i #[]) := by
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hi_pin, Option.getD_some]
+    refine hpall (hdr, a.pinned.getD i #[]) (List.mem_iff_getElem?.mpr ⟨i, ?_⟩)
+    rw [List.getElem?_zip_eq_some, Array.getElem?_toList, Array.getElem?_toList]
+    exact ⟨hh, hpi⟩
+  -- Helper: per-shard `checkAfterChallengesPinned` congruence + first 5 answers equality.
+  have hshard_step : ∀ (i : ℕ) (hdr : ShardHeader F D_dig)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
+      (∀ j < 5,
+        CertiFri.Exec.Transcript.answer fFS₁
+          (fun j => nextMsgPinned multiArity M sys (proof.withPaths #[] #[]) m0 pm [observeNat i]
+            (a.pinned.getD i #[]) j
+            (fsTranscriptA fFS₁
+              (nextMsgPinned multiArity M sys (proof.withPaths #[] #[]) m0 pm [observeNat i]
+                (a.pinned.getD i #[])) j)) j =
+        CertiFri.Exec.Transcript.answer fFS₂
+          (fun j => nextMsgPinned multiArity M sys (proof.withPaths #[] #[]) m0 pm [observeNat i]
+            (a.pinned.getD i #[]) j
+            (fsTranscriptA fFS₂
+              (nextMsgPinned multiArity M sys (proof.withPaths #[] #[]) m0 pm [observeNat i]
+                (a.pinned.getD i #[])) j)) j) ∧
+      checkAfterChallengesPinned multiArity
+        (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂))) chal₂ sys proof
+        (chal₁.observe
+          (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+            UStateTensor.init m0)).2 pm)).2.2 (observeNat i))
+        (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+          UStateTensor.init m0)).2 pm)).1
+        (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+          UStateTensor.init m0)).2 pm)).2.1
+        (claimsAccumulator
+          (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+            UStateTensor.init m0)).2 pm)).1
+          (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+            UStateTensor.init m0)).2 pm)).2.1 hdr.claims).2
+        (chal₁.sampleExt (chal₁.observeAll UStateTensor.init m0)).1
+        (a.pinned.getD i #[]) = true := by
+    intro i hdr proof hh hp
+    have hi : i < B.shards :=
+      lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp hh).1 hcov.covered.shards
+    have hk : (a.batch.proofs.toList.take B.shards)[i]? = some proof := by
+      rw [List.getElem?_take_of_lt hi, Array.getElem?_toList]; exact hp
+    obtain ⟨l₀', b', l₁, hcomp, hl₁⟩ :=
+      outcome_shardsCompPinnedSponge s₀ M sys B multiArity _ _ _ _ 0 hout i hk
+    rw [Nat.zero_add] at hcomp
+    have hf₁' : ∀ x y, l₁.dlookup x = some y → f₁ x = y := fun x y h => hf₁ x y (dlookup_of_prefix h hl₁)
+    have hf₂' : ∀ x y, l₁.dlookup x = some y → f₂ x = y := fun x y h => hf₂ x y (dlookup_of_prefix h hl₁)
+    set next := nextMsgPinned (fslots := fslots) (slots := slots) (width := width) multiArity M sys
+      (proof.withPaths #[] #[]) m0 pm [observeNat i] (a.pinned.getD i #[])
+    set ms₁ := fun j => next j (fsTranscriptA fFS₁ next j)
+    obtain ⟨hz, _, hγ, hs⟩ := pinnedChallenges_ufree M fFS₁ m0 pm (ms := ms₁) rfl rfl hpm
+      (by
+        show [Observation.ext (rep M (tLastField (fsTranscriptA fFS₁ next 2)))] = _
+        rw [tLastField_fsTranscriptA_S fFS₁ next 1]; rfl)
+    have hs' := hs.observe fFS₁ M.toFieldModel (observeNat i)
+    have h := hshardOk i hdr proof hh hp
+    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨⟨hshape, hactive⟩, _⟩, _⟩, _, hcheck⟩ := h
+    have hpinsP : shardPinsOk sys proof.active (a.pinned.getD i #[]) = true := by
+      rw [← hactive]; exact hpinsShard i hdr hh
+    cases multiArity with
+    | false =>
+      exact checkAfterChallengesPinned_congr_bin s₀ M sys B hfixed proof m0 pm [observeNat i]
+        (a.pinned.getD i #[]) hm0 hpmd (fun o ho => ⟨_, List.mem_singleton.mp ho⟩)
+        hcomp hf₁' hf₂' hshape hpinsP _ _ _ _ _ hz hγ hs' hcheck
+    | true =>
+      exact checkAfterChallengesPinned_congr_multi s₀ M sys B (hcap rfl) hfixed proof m0 pm
+        [observeNat i] (a.pinned.getD i #[]) hm0 hpmd (fun o ho => ⟨_, List.mem_singleton.mp ho⟩)
+        hcomp hf₁' hf₂' hshape hpinsP _ _ _ _ _ hz hγ hs' hcheck
+  -- From shard 0, prove `(z0, β, γ, s)` for `chal₁` and `chal₂` are identical!
+  have hans0 := (hshard_step 0 hdr0 proof0 hh0 hproof0).1
+  set next0 := nextMsgPinned (fslots := fslots) (slots := slots) (width := width) multiArity M sys
+    (proof0.withPaths #[] #[]) m0 pm [observeNat 0] (a.pinned.getD 0 #[])
+  set ms₁₀ := fun j => next0 j (fsTranscriptA fFS₁ next0 j)
+  set ms₂₀ := fun j => next0 j (fsTranscriptA fFS₂ next0 j)
+  obtain ⟨hz₁, hβ₁, hγ₁, _⟩ := pinnedChallenges_ufree M fFS₁ m0 pm (ms := ms₁₀) rfl rfl hpm
+    (by
+      show [Observation.ext (rep M (tLastField (fsTranscriptA fFS₁ next0 2)))] = _
+      rw [tLastField_fsTranscriptA_S fFS₁ next0 1]; rfl)
+  obtain ⟨hz₂, hβ₂, hγ₂, _⟩ := pinnedChallenges_ufree M fFS₂ m0 pm (ms := ms₂₀) rfl rfl hpm
+    (by
+      show [Observation.ext (rep M (tLastField (fsTranscriptA fFS₂ next0 2)))] = _
+      rw [tLastField_fsTranscriptA_S fFS₂ next0 1]; rfl)
+  have hz_eq : (chal₁.sampleExt (chal₁.observeAll UStateTensor.init m0)).1 =
+      (chal₂.sampleExt (chal₂.observeAll UStateTensor.init m0)).1 := by
+    rw [hz₁, hz₂, hans0 0 (by omega)]
+  have hβ_eq : (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+        UStateTensor.init m0)).2 pm)).1 =
+      (lookupChallenges chal₂ (chal₂.observeAll (chal₂.sampleExt (chal₂.observeAll
+        UStateTensor.init m0)).2 pm)).1 := by
+    rw [hβ₁, hβ₂, hans0 1 (by omega)]
+  have hγ_eq : (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+        UStateTensor.init m0)).2 pm)).2.1 =
+      (lookupChallenges chal₂ (chal₂.observeAll (chal₂.sampleExt (chal₂.observeAll
+        UStateTensor.init m0)).2 pm)).2.1 := by
+    rw [hγ₁, hγ₂, hans0 2 (by omega)]
+  have hst_eq : (lookupChallenges chal₁ (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+        UStateTensor.init m0)).2 pm)).2.2 =
+      (lookupChallenges chal₂ (chal₂.observeAll (chal₂.sampleExt (chal₂.observeAll
+        UStateTensor.init m0)).2 pm)).2.2 := by
+    have hβ_eq' : (chal₁.sampleExt (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+          UStateTensor.init m0)).2 pm)).1 =
+        (chal₂.sampleExt (chal₂.observeAll (chal₂.sampleExt (chal₂.observeAll
+          UStateTensor.init m0)).2 pm)).1 := hβ_eq
+    have hγ_eq' : (chal₁.sampleExt (chal₁.observe
+          (chal₁.sampleExt (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+            UStateTensor.init m0)).2 pm)).2
+          (.ext (chal₁.sampleExt (chal₁.observeAll (chal₁.sampleExt (chal₁.observeAll
+            UStateTensor.init m0)).2 pm)).1))).1 =
+        (chal₂.sampleExt (chal₂.observe
+          (chal₂.sampleExt (chal₂.observeAll (chal₂.sampleExt (chal₂.observeAll
+            UStateTensor.init m0)).2 pm)).2
+          (.ext (chal₂.sampleExt (chal₂.observeAll (chal₂.sampleExt (chal₂.observeAll
+            UStateTensor.init m0)).2 pm)).1))).1 := hγ_eq
+    -- In `uChallengerTensor`, `observe`, `observeAll`, and `(sampleExt s).2` do not depend on `f`.
+    have hobs_indep : ∀ s o, chal₁.observe s o = chal₂.observe s o := fun _ _ => rfl
+    have hobsAll_indep : ∀ s os, chal₁.observeAll s os = chal₂.observeAll s os := fun _ _ => rfl
+    have hse2_indep : ∀ s, (chal₁.sampleExt s).2 = (chal₂.sampleExt s).2 := fun _ => rfl
+    unfold lookupChallenges
+    dsimp only
+    rw [hobs_indep, hγ_eq', hse2_indep, hobs_indep, hβ_eq', hse2_indep, hobsAll_indep, hse2_indep,
+      hobsAll_indep]
+  -- Now reassemble `batchPinnedPrunedSpongeAccepts` for `f₂`!
+  simp only [batchPinnedPrunedSpongeAccepts, verifyBatchPinned,
+    Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq]
+  refine ⟨⟨⟨hne, hszb⟩, hpinsOk⟩, ⟨?_, ?_⟩, ?_⟩
+  · rwa [← hβ_eq, ← hγ_eq]
+  · rintro ⟨⟨hdr, proof⟩, i⟩ hmem
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList] at hmem
+    obtain ⟨hh, hp⟩ := hmem
+    have h1 := hshardOk i hdr proof hh hp
+    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h1 ⊢
+    obtain ⟨⟨⟨⟨hshape, hactive⟩, hstage1⟩, hlogs⟩, hcl, _⟩ := h1
+    refine ⟨⟨⟨⟨hshape, hactive⟩, hstage1⟩, hlogs⟩, ?_, ?_⟩
+    · rwa [← hβ_eq, ← hγ_eq]
+    · rw [← hst_eq, ← hβ_eq, ← hγ_eq, ← hz_eq]
+      change checkAfterChallengesPinned multiArity
+        (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS₂)))
+        (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS₂))) chal₂ sys proof
+        (chal₁.observe _ (observeNat i)) _ _ _ _ _ = true
+      exact (hshard_step i hdr proof hh hp).2
+  · rwa [← hβ_eq, ← hγ_eq]
+
+end AcceptCongr
+
+/-! ### 8D. Unconditional Standard-QRO Soundness Theorems (Zero Assumed `hAcc`) -/
+
+section UncondStdQroTheorems
+
+private theorem nonempty_of_isUnitState_prod {X W : Type*} [Fintype X] [Fintype W]
+    {ψ0 : QState (X × W)} (hψ0 : IsUnitState ψ0) : Nonempty X := by
+  by_contra h
+  have hemp : (Finset.univ : Finset (X × W)) = ∅ := by
+    ext ⟨x, _⟩
+    exact False.elim (h ⟨x⟩)
+  unfold IsUnitState sqNorm at hψ0
+  rw [hemp, Finset.sum_empty] at hψ0
+  norm_num at hψ0
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Field K] [DecidableEq K]
+  [Inhabited D_dig] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem card_digest_le_card_of_obs {X Y : Type} [Fintype D_dig] [Nonempty D_dig]
+    [Fintype Y] [Nonempty Y]
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (hObs : ∀ (x : X) (z : D_dig),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card D_dig : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hx : ∃ x : X, (bridge.decQuery x).isSome) :
+    (Fintype.card D_dig : ℝ) ≤ (Fintype.card Y : ℝ) := by
+  obtain ⟨x, hdecx⟩ := hx
+  let y0 : Y := Classical.arbitrary Y
+  obtain ⟨z0, hz0⟩ := Option.isSome_iff_exists.mp (hObsSome x y0 hdecx)
+  obtain ⟨S, hScard, hSmem⟩ := hObs x z0
+  have hy0_mem : y0 ∈ S := hSmem y0 hz0
+  have h1 : (1 : ℝ) ≤ (S.card : ℝ) := by
+    exact_mod_cast Finset.card_pos.mpr ⟨y0, hy0_mem⟩
+  have hDpos : (0 : ℝ) < (Fintype.card D_dig : ℝ) := by
+    exact_mod_cast Fintype.card_pos (α := D_dig)
+  have hle : (1 : ℝ) ≤ (1 / (Fintype.card D_dig : ℝ)) * (Fintype.card Y : ℝ) := h1.trans hScard
+  rw [one_div_mul_eq_div, one_le_div hDpos] at hle
+  exact hle
+
+omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq K]
+  [Inhabited D_dig] [DecidableEq D_dig] [DecidableEq F] [DecidableEq EF] in
+private theorem compInDomain_deriveSpongeA_one {X : Type}
+    {encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X}
+    {s₀ : D_dig}
+    {next : ∀ i, Transcript (RawMsg F EF D_dig) (UTensorChal K fslots slots width) i →
+      RawMsg F EF D_dig}
+    {digCap : ℕ → ℕ}
+    {f : ∀ q, STAnsSponge F EF D_dig K fslots slots width q} :
+    ∀ {k : ℕ}, 1 ≤ k →
+      CompInDomain encQuery (deriveSpongeA s₀ next digCap k) f →
+      CompInDomain encQuery (deriveSpongeA s₀ next digCap 1) f
+  | 0, hk, _ => absurd hk (by omega)
+  | 1, _, h => h
+  | k + 2, _, h => by
+    rw [deriveSpongeA, compInDomain_bind] at h
+    exact compInDomain_deriveSpongeA_one (k := k + 1) (by omega) h.1
+
+omit [DecidableEq F] [DecidableEq EF] in
+private theorem exists_encQuery_some_of_accepts_compInDomain {X : Type}
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (B : Bounds)
+    (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (hfixed : sys.FixedOk) (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    {f : ∀ x, STAnsSponge F EF D_dig K fslots slots width x}
+    {a : PAttemptPruned F EF D_dig}
+    (hacc : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f a = true)
+    (hcov : BatchCoveredPinned sys B a)
+    (hdom : CompInDomain encQuery (batchComp s₀ M sys B multiArity a) f) :
+    ∃ q, (encQuery q).isSome := by
+  set fFS := spongeToFS s₀ f
+  set chal := uChallengerTensor fFS M.toFieldModel
+  set pre := a.batch.preamble
+  set m0 : RawMsg F EF D_dig := batchFirstMessage sys pre
+  set pm : RawMsg F EF D_dig := pinnedMessage a.pinned
+  have hacc' := hacc
+  simp only [batchPinnedPrunedSpongeAccepts, verifyBatchPinned,
+    Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc'
+  obtain ⟨⟨⟨hne, hszb⟩, hpinsOk⟩, ⟨_, hall⟩, _⟩ := hacc'
+  have hsz : pre.headers.size = a.batch.proofs.size := beq_iff_eq.mp hszb
+  have h0 : 0 < pre.headers.size := Nat.pos_of_ne_zero hne
+  have h0p : 0 < a.batch.proofs.size := hsz ▸ h0
+  have h0B : 0 < B.shards := lt_of_lt_of_le h0 hcov.covered.shards
+  obtain ⟨hdr0, hh0⟩ : ∃ hdr0, pre.headers[0]? = some hdr0 := ⟨_, Array.getElem?_eq_getElem h0⟩
+  obtain ⟨proof0, hp0⟩ : ∃ proof0, a.batch.proofs[0]? = some proof0 :=
+    ⟨_, Array.getElem?_eq_getElem h0p⟩
+  have hshard0 : shardOkPinned multiArity (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS))) chal sys
+      (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+        UStateTensor.init m0)).2 pm)).2.2
+      (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+        UStateTensor.init m0)).2 pm)).1
+      (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
+        UStateTensor.init m0)).2 pm)).2.1
+      (chal.sampleExt (chal.observeAll UStateTensor.init m0)).1 0 hdr0
+      (a.pinned.getD 0 #[]) proof0 = true := by
+    refine hall ((hdr0, proof0), 0) ?_
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh0, hp0⟩
+  simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at hshard0
+  obtain ⟨⟨⟨⟨hshape0, hactive0⟩, _⟩, _⟩, _, hcheck0⟩ := hshard0
+  have hpm : pm ≠ [] := by
+    have hne0 : activeIndices proof0.active ≠ [] := by
+      have h := hshape0
+      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      intro hnil
+      have := h.1.1.1.1.1.1.1.1.1.2
+      rw [hnil] at this
+      exact absurd this (by decide)
+    have hact0 : proof0.active.size = sys.circuits.size := by
+      have h := hshape0
+      simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at h
+      exact h.1.1.1.1.1.1.1.1.1.1.2
+    exact pinnedMessage_ne_nil hpinsOk (Array.mem_of_getElem? hh0) (hactive0 ▸ hact0)
+      (hactive0 ▸ hne0) hmainW
+  have hpinsP : shardPinsOk sys proof0.active (a.pinned.getD 0 #[]) = true := by
+    have hp := hpinsOk
+    simp only [pinsOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at hp
+    obtain ⟨hpsz, hpall⟩ := hp
+    have hi_pin : 0 < a.pinned.size := by rw [hpsz]; exact h0
+    have hpi : a.pinned[0]? = some (a.pinned.getD 0 #[]) := by
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hi_pin, Option.getD_some]
+    rw [← hactive0]
+    refine hpall (hdr0, a.pinned.getD 0 #[]) (List.mem_iff_getElem?.mpr ⟨0, ?_⟩)
+    rw [List.getElem?_zip_eq_some, Array.getElem?_toList, Array.getElem?_toList]
+    exact ⟨hh0, hpi⟩
+  set next0 := nextMsgPinned (fslots := fslots) (slots := slots) (width := width) multiArity M sys
+    (proof0.withPaths #[] #[]) m0 pm [observeNat 0] (a.pinned.getD 0 #[])
+  set ms0 := fun j => next0 j (fsTranscriptA fFS next0 j)
+  obtain ⟨hz, _, hγ, hs⟩ := pinnedChallenges_ufree M fFS m0 pm (ms := ms0) rfl rfl hpm
+    (by
+      show [Observation.ext (rep M (tLastField (fsTranscriptA fFS next0 2)))] = _
+      rw [tLastField_fsTranscriptA_S fFS next0 1]; rfl)
+  have hs' := hs.observe fFS M.toFieldModel (observeNat 0)
+  have htwo : logMaxHeight sys.fri.logBlowup
+      (starkShapePinned sys M.extData.d proof0.active proof0.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) := by
+    cases multiArity with
+    | false =>
+      exact (unprune_checkPinned M sys hfixed fFS proof0 m0 pm [observeNat 0] (a.pinned.getD 0 #[])
+        hshape0 hpinsP _ _ _ _ _ hz hγ hs' hcheck0).1
+    | true =>
+      exact (unprune_checkPinnedMulti M sys (hcap rfl) hfixed fFS proof0 m0 pm [observeNat 0]
+        (a.pinned.getD 0 #[]) hshape0 hpinsP _ _ _ _ _ hz hγ hs' hcheck0).1
+  have htake : ∃ rest, a.batch.proofs.toList.take B.shards = proof0 :: rest := by
+    cases hl : a.batch.proofs.toList.take B.shards with
+    | nil =>
+      have hlen := congrArg List.length hl
+      simp only [List.length_take, Array.length_toList, List.length_nil] at hlen
+      omega
+    | cons p rest =>
+      have hget : (a.batch.proofs.toList.take B.shards)[0]? = some p := by simp [hl]
+      rw [List.getElem?_take_of_lt h0B, Array.getElem?_toList, hp0, Option.some.injEq] at hget
+      exact ⟨rest, by rw [hget]⟩
+  obtain ⟨rest, htake⟩ := htake
+  unfold batchComp at hdom
+  rw [htake] at hdom
+  simp only [shardsCompPinnedSponge, compInDomain_bind] at hdom
+  have hdom_sh : CompInDomain encQuery
+      (shardCompPinnedSponge s₀ M sys B multiArity proof0 m0 pm [observeNat 0]
+        (a.pinned.getD 0 #[])) f := hdom.1
+  have hdom_d1 : CompInDomain encQuery
+      (deriveSpongeA s₀ next0 (pinnedSpongeDigCap B) 1) f := by
+    cases multiArity with
+    | false =>
+      change CompInDomain encQuery
+        (shardCompPinnedBinSponge s₀ M sys B proof0 m0 pm [observeNat 0] (a.pinned.getD 0 #[])) f
+        at hdom_sh
+      rw [shardCompPinnedBinSponge, dite_eq_left htwo] at hdom_sh
+      dsimp only at hdom_sh
+      rw [compInDomain_bind] at hdom_sh
+      exact compInDomain_deriveSpongeA_one (by omega) hdom_sh.1
+    | true =>
+      change CompInDomain encQuery
+        (shardCompPinnedMultiSponge s₀ M sys B proof0 m0 pm [observeNat 0] (a.pinned.getD 0 #[])) f
+        at hdom_sh
+      rw [shardCompPinnedMultiSponge, dite_eq_left (hcap rfl), dite_eq_left htwo] at hdom_sh
+      dsimp only at hdom_sh
+      rw [compInDomain_bind] at hdom_sh
+      exact compInDomain_deriveSpongeA_one (by omega) hdom_sh.1
+  have hm0_le : (digestsIn (next0 0 .nil)).length ≤ pinnedSpongeDigCap B 0 := by
+    have : next0 0 .nil = m0 := rfl
+    rw [this]
+    simpa [pinnedSpongeDigCap, starkSpongeDigCap] using
+      digestsIn_batchFirstMessage_le (EF := EF) sys B hcov.covered.shards
+  simp only [deriveSpongeA, OracleComp.bind, ite_eq_left hm0_le, compInDomain_bind] at hdom_d1
+  have hsteps := hdom_d1.1
+  cases hsp : splitToSponge (next0 0 .nil) with
+  | nil => exact absurd hsp (splitToSponge_ne_nil _)
+  | cons st rest_sp =>
+    rw [hsp] at hsteps
+    exact ⟨.chal 0 s₀ st, hsteps.1⟩
+
+/-- **Unconditional Standard-QRO Soundness for CertiFRI's Concrete Executable Pinned STARK Verifier
+(`stdQro_verifyBatchPinned_uncond_of_pinPcsStep`)** — ZERO assumed `hAcc`!
+
+For any `Q`-query quantum adversary `advU` interacting with a uniform classical random oracle
+`H : X → Y` via any reversible permutation oracle `permOracleV opY` (including `xorOracleV`),
+the average probability over uniform `H : X → Y` that `advU` outputs a covered attempt `a`
+satisfying `P_att a` and `FalseStmt a` (e.g. `¬ BatchHasWitness M sys a`) whose verifier queries
+lie in `encQuery`'s domain and which is **accepted by CertiFRI's concrete executable verifier**
+`batchPinnedPrunedSpongeAccepts` against `bridge.oracleOf encQuery H` is at most
+`32 * (Q + Nv)^2 * εmax + 96 * (Q + Nv)^3 / |D_dig| + 2 * Nv / |Y|`,
+for any verifier query budget `Nv ≥ B.shards * shardQueriesPinnedSponge sys B twoAdicity`. -/
+theorem stdQro_verifyBatchPinned_uncond_of_pinPcsStep
+    [Fintype K] [Fintype D_dig] [Nonempty D_dig]
+    {W_aux X Y : Type} [Fintype W_aux] [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Nonempty Y]
+    (bridge : SpongeDbBridge F EF D_dig K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF D_dig) D_dig (HashQuery K D_dig) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : D_dig),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card D_dig : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (θ : ℝ) (B : Bounds)
+    (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF D_dig) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF D_dig → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF D_dig (PrunedPaths D_dig) (PrunedPaths D_dig)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    (Q Nv : ℕ)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned F EF D_dig)
+    (FalseStmt : PAttemptPruned F EF D_dig → Prop)
+    (hFalse : ∀ (l : Log (STAnsSponge F EF D_dig K fslots slots width))
+      (f : ∀ x, STAnsSponge F EF D_dig K fslots slots width x) a,
+      FalseStmt a → BatchViolatesPinnedJ s₀ M sys θ l f a)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) (attempt a) =
+        true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      P_att (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      FalseStmt (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      32 * ((Q + Nv : ℕ) : ℝ) ^ 2 * εmax +
+        96 * ((Q + Nv : ℕ) : ℝ) ^ 3 / (Fintype.card D_dig : ℝ) +
+        2 * (Nv : ℝ) / (Fintype.card Y : ℝ) := by
+  have : Nonempty X := nonempty_of_isUnitState_prod hψ0
+  let x0 : X := Classical.arbitrary X
+  let comp : (X × (Y × W_aux)) → OracleComp (fun _ : X => Y) Bool := fun a =>
+    bridge.compileComp encQuery (batchComp s₀ M sys B multiArity (attempt a))
+  let P_std : (X × (Y × W_aux)) → (X → Y) → Prop := fun a H =>
+    batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) (attempt a) =
+      true ∧
+    BatchCoveredPinned sys B (attempt a) ∧
+    P_att (attempt a) ∧
+    CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+      (bridge.oracleOf encQuery H) ∧
+    FalseStmt (attempt a)
+  let E : VerState X Y W_aux Nv → Prop := fun s =>
+    let a := attempt (verSavedAdv s)
+    BatchCoveredPinned sys B a ∧ P_att a ∧ FalseStmt a ∧
+    ∃ H : X → Y,
+      batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) a = true ∧
+      CompInDomain encQuery (batchComp s₀ M sys B multiArity a) (bridge.oracleOf encQuery H) ∧
+      (∀ (k : Fin Nv) (x : X), verTrX s k = some x → H x = verTrY s k) ∧
+      (∀ k : Fin Nv, verTrX s k =
+        nextQueryAt (trYFun y0 (verTrY s)) k.val (comp (verSavedAdv s)))
+  let _ : DecidablePred E := Classical.decPred E
+  let _ : DecidablePred (DbHasSpongeBad bridge s₀
+    (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+    (collapseDoomed (sdoomedPinnedL M sys V θ B Pd))) := Classical.decPred _
+  have hPE : ∀ a H, P_std a H →
+      E (verFullPerm comp opY x0 y0 Nv H (a.1, (a.2.1, (a.2.2, verRegInit x0 y0 Nv)))) := by
+    intro a H ⟨hacc, hcov, hPatt, hdom, hfls⟩
+    obtain ⟨hSaved, hTrX, hTrY⟩ := verFullPerm_spec comp opY x0 y0 hopY Nv H a
+    dsimp only [E]
+    rw [hSaved]
+    refine ⟨hcov, hPatt, hfls, H, hacc, hdom, ?_, hTrX⟩
+    intro k x htx
+    have hk := hTrY k
+    rw [htx, Option.getD_some] at hk
+    exact hk.symm
+  have hrec := stdQro_classicalVerifier_recording_bound comp opY x0 y0 hopY hAdvU hψ0 Q Nv P_std E hPE
+  have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
+    hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
+  have himp : ∀ s : COState (VerState X Y W_aux Nv) X Y,
+      (E s.1 ∧ ∀ (k : Fin Nv) (x : X), verTrX s.1 k = some x → s.2 x = some (verTrY s.1 k)) →
+      DbHasSpongeBad bridge s₀
+        (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+        (collapseDoomed (sdoomedPinnedL M sys V θ B Pd)) s.2 := by
+    intro s ⟨hE, hRec⟩
+    obtain ⟨hcov, hPatt, hfls, H, haccH, hdomH, hTrH, hTrNext⟩ := hE
+    let a := attempt (verSavedAdv s.1)
+    have hqb : (comp (verSavedAdv s.1)).QueryBound Nv :=
+      (queryBound_compileComp bridge encQuery
+        (queryBound_batchComp s₀ M sys B multiArity a)).mono hNv
+    have hStep : ∀ k < Nv, ∀ x,
+        nextQueryAt (trYFun y0 (verTrY s.1)) k (comp (verSavedAdv s.1)) = some x →
+        trYFun y0 (verTrY s.1) k = H x := by
+      intro k hk x hq
+      simp only [trYFun, hk, ↓reduceDIte]
+      exact (hTrH ⟨k, hk⟩ x (by rw [hTrNext ⟨k, hk⟩]; exact hq)).symm
+    obtain ⟨lX, houtX, hXH, hXTr⟩ :=
+      exists_outcome_of_verTrace hqb H (trYFun y0 (verTrY s.1)) hStep
+    have hXD : ∀ x y, lX.dlookup x = some y → s.2 x = some y := by
+      intro x y hxy
+      obtain ⟨k, hk, hqk, hyk⟩ := hXTr x y hxy
+      have htx : verTrX s.1 ⟨k, hk⟩ = some x := by rw [hTrNext ⟨k, hk⟩]; exact hqk
+      have hy : verTrY s.1 ⟨k, hk⟩ = y := by simpa [trYFun, hk] using hyk
+      rw [← hy]
+      exact hRec ⟨k, hk⟩ x htx
+    obtain ⟨l_ver, hout_ver, hlH, hlD⟩ :=
+      outcome_of_compileComp_recorded bridge encQuery hEnc hObsSome houtX hXH hXD hdomH
+    let f_D : ∀ q, STAnsSponge F EF D_dig K fslots slots width q :=
+      fun q => ((bridge.dbLog s.2).dlookup q).getD (bridge.oracleOf encQuery H q)
+    have hfD : ∀ q v, (bridge.dbLog s.2).dlookup q = some v → f_D q = v := by
+      intro q v hqv; simp [f_D, hqv]
+    have hlfD : ∀ q v, l_ver.dlookup q = some v → f_D q = v :=
+      fun q v hqv => hfD q v (hlD q v hqv)
+    have haccD : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f_D a = true :=
+      batchPinnedPrunedSpongeAccepts_congr_of_outcome s₀ M sys B multiArity hcap hfixed hmainW
+        hout_ver hlH hlfD hcov haccH
+    have houtD : Outcome (batchComp s₀ M sys B multiArity a)
+        (bridge.dbLog s.2) ((comp (verSavedAdv s.1)).run H) (bridge.dbLog s.2) :=
+      outcome_of_dlookup_subset hout_ver hlD
+    have hforge : ForgePinnedWith bridge s₀ M sys θ B multiArity P_att
+        (fun st : VerState X Y W_aux Nv => attempt (verSavedAdv st)) s :=
+      ⟨⟨f_D, hfD, haccD, hcov, ⟨bridge.dbLog s.2, _, houtD⟩, hFalse _ _ _ hfls⟩, hPatt⟩
+    exact forgePinnedWith_implies_flip_or_collision bridge s₀ M sys θ B multiArity hcap
+      V Pd hP P_att hdecV hshardV hplain h2 hfixed hheightOk hmainW hθρ hθ1
+      (fun st : VerState X Y W_aux Nv => attempt (verSavedAdv st)) s hforge
+  have hmono := measProb_mono himp
+    (liftAdv (verFinalOfComp x0 Nv)
+      (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv)))
+  have hdb_eq := measProb_db_liftAdv (isUnitary_verFinalOfComp (Y := Y) (W_aux := W_aux) x0 Nv)
+    (DbHasSpongeBad bridge s₀
+      (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+      (collapseDoomed (sdoomedPinnedL M sys V θ B Pd)))
+    (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv))
+  have hrbr : RbrSound (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+      (collapseDoomed (sdoomedPinnedL M sys V θ B Pd))
+      (fun _ => εmax) :=
+    rbrSound_collapseDoomed h0
+      (fun msgs _ hlen hd m =>
+        (fractionLE_sdoomedPinnedL hεpcs hθ0 hθ1 hgap hL hfslots hstep hlen m hd).mono_right
+          (hε msgs.length))
+      (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+  have hbad := compressed_oracle_sponge_bad_bound bridge hObs hExtract (s₀ := s₀) hrbr
+    (fun _ _ => le_rfl) h0 (isUnitary_permOracleV opY)
+    (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (fun _ => rfl) (Q + Nv)
+  have hco_le : measProb (fun s : COState (VerState X Y W_aux Nv) X Y =>
+        E s.1 ∧ ∀ (k : Fin Nv) (x : X), verTrX s.1 k = some x → s.2 x = some (verTrY s.1 k))
+      (liftAdv (verFinalOfComp x0 Nv)
+        (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv))) ≤
+      32 * ((Q + Nv : ℕ) : ℝ) ^ 2 * εmax +
+        96 * ((Q + Nv : ℕ) : ℝ) ^ 3 / (Fintype.card D_dig : ℝ) := by
+    calc _ ≤ measProb (fun s : COState (VerState X Y W_aux Nv) X Y =>
+              DbHasSpongeBad bridge s₀
+                (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+                (collapseDoomed (sdoomedPinnedL M sys V θ B Pd)) s.2)
+            (liftAdv (verFinalOfComp x0 Nv)
+              (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv))) := hmono
+      _ = measProb (fun s : COState (VerState X Y W_aux Nv) X Y =>
+              DbHasSpongeBad bridge s₀
+                (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F)))
+                (collapseDoomed (sdoomedPinnedL M sys V θ B Pd)) s.2)
+            (runAlg (verCOAlg comp opY x0 y0 hAdvU hψ0 Q Nv) (Q + Nv)) := hdb_eq
+      _ ≤ _ := hbad
+  exact hrec.trans (add_le_add hco_le le_rfl)
+
+/-- Absorption of Zhandry's `2 * Nv / |Y|` recording error alongside the `C₁ = 32, C₂ = 96`
+compressed-oracle bound over 32-byte `Digest` (`|Y| ≥ 2 ^ 256`, `εmax ≤ (3 / 4) / 2 ^ 133`,
+`Q + Nv ≤ 2 ^ 64`) into `(7 / 8) * ((Q + Nv) / 2 ^ 64) ^ 2`. -/
+private theorem v6_qrom_q1_bound_with_recording {εmax : ℝ} {Q Nv : ℕ} {cardY : ℝ}
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    (hQ : Q + Nv ≤ 2 ^ 64)
+    (hY : (2 : ℝ) ^ 256 ≤ cardY) :
+    32 * ((Q + Nv : ℕ) : ℝ) ^ 2 * εmax +
+      96 * ((Q + Nv : ℕ) : ℝ) ^ 3 / (2 : ℝ) ^ 256 +
+      2 * (Nv : ℝ) / cardY ≤
+      (7 / 8 : ℝ) * (((Q + Nv : ℝ) / 2 ^ 64) ^ 2) := by
+  set N : ℝ := (Q + Nv : ℝ)
+  have hN_cast : ((Q + Nv : ℕ) : ℝ) = N := Nat.cast_add Q Nv
+  have hN_nn : 0 ≤ N := by positivity
+  have hN_le : N ≤ (2 : ℝ) ^ 64 := by
+    rw [← hN_cast]; exact_mod_cast hQ
+  have hterm1 : 32 * ((Q + Nv : ℕ) : ℝ) ^ 2 * εmax ≤ (3 / 4 : ℝ) * ((N / 2 ^ 64) ^ 2) := by
+    rw [hN_cast]
+    calc 32 * N ^ 2 * εmax ≤ 32 * N ^ 2 * ((3 / 4 : ℝ) / 2 ^ 133) :=
+          mul_le_mul_of_nonneg_left hε_v6 (by positivity)
+      _ = (3 / 4 : ℝ) * ((N / 2 ^ 64) ^ 2) := by ring
+  have hterm2 : 96 * ((Q + Nv : ℕ) : ℝ) ^ 3 / (2 : ℝ) ^ 256 ≤ (1 / 16 : ℝ) * ((N / 2 ^ 64) ^ 2) := by
+    rw [hN_cast]
+    have hN3 : N ^ 3 ≤ (2 : ℝ) ^ 64 * N ^ 2 := by
+      calc N ^ 3 = N * N ^ 2 := by ring
+        _ ≤ (2 : ℝ) ^ 64 * N ^ 2 := mul_le_mul_of_nonneg_right hN_le (sq_nonneg N)
+    calc 96 * N ^ 3 / (2 : ℝ) ^ 256
+        ≤ 96 * ((2 : ℝ) ^ 64 * N ^ 2) / (2 : ℝ) ^ 256 := by
+          exact div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left hN3 (by norm_num)) (by positivity)
+      _ = (96 / (2 : ℝ) ^ 64) * ((N / 2 ^ 64) ^ 2) := by ring
+      _ ≤ (1 / 16 : ℝ) * ((N / 2 ^ 64) ^ 2) := by
+          exact mul_le_mul_of_nonneg_right (by norm_num) (sq_nonneg _)
+  have hterm3 : 2 * (Nv : ℝ) / cardY ≤ (1 / 16 : ℝ) * ((N / 2 ^ 64) ^ 2) := by
+    rcases Nat.eq_zero_or_pos Nv with rfl | hNv_pos
+    · simp only [Nat.cast_zero, mul_zero, zero_div]
+      positivity
+    · have h1_le_Nv : (1 : ℝ) ≤ (Nv : ℝ) := by exact_mod_cast hNv_pos
+      have hNv_le_N : (Nv : ℝ) ≤ N := by dsimp only [N]; linarith [Nat.cast_nonneg (α := ℝ) Q]
+      have hNv_le_sq : (Nv : ℝ) ≤ N ^ 2 := by nlinarith
+      have hY_pos : (0 : ℝ) < cardY := lt_of_lt_of_le (by positivity) hY
+      calc 2 * (Nv : ℝ) / cardY
+          ≤ 2 * (Nv : ℝ) / (2 : ℝ) ^ 256 :=
+            div_le_div_of_nonneg_left (by positivity) (by positivity) hY
+        _ ≤ 2 * N ^ 2 / (2 : ℝ) ^ 256 :=
+            div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left hNv_le_sq (by norm_num))
+              (by positivity)
+        _ = (2 / (2 : ℝ) ^ 128) * ((N / 2 ^ 64) ^ 2) := by ring
+        _ ≤ (1 / 16 : ℝ) * ((N / 2 ^ 64) ^ 2) :=
+            mul_le_mul_of_nonneg_right (by norm_num) (sq_nonneg _)
+  linarith
+
+/-- **Unconditional 64-Bit Standard-QRO Soundness over 32-Byte `CertiFri.P3.Digest`
+(`(7 / 8) * ((Q + Nv) / 2 ^ 64) ^ 2`)** — core bound implying `≤ ((Q + Nv) / 2 ^ 64) ^ 2`,
+`< 1`, and `≤ 1 / 2 ^ (2 * s)`. Zero assumed `hAcc` and arbitrary `sys.maxLogDegree`. -/
+private theorem stdQro64_verifyBatchPinned_digest32_uncond_core [Fintype K]
+    {W_aux X Y : Type} [Fintype W_aux] [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Nonempty Y]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF CertiFri.P3.Digest) CertiFri.P3.Digest
+      (HashQuery K CertiFri.P3.Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned F EF CertiFri.P3.Digest)
+    (FalseStmt : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hFalse : ∀ (l : Log (STAnsSponge F EF CertiFri.P3.Digest K fslots slots width))
+      (f : ∀ x, STAnsSponge F EF CertiFri.P3.Digest K fslots slots width x) a,
+      FalseStmt a → BatchViolatesPinnedJ s₀ M sys θ l f a)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) (attempt a) =
+        true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      P_att (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      FalseStmt (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      (7 / 8 : ℝ) * (((Q + Nv : ℝ) / 2 ^ 64) ^ 2) := by
+  by_cases hx : ∃ x : X, (bridge.decQuery x).isSome
+  · have hcardD : (Fintype.card CertiFri.P3.Digest : ℝ) = (2 : ℝ) ^ 256 := by
+      rw [CertiFri.P3.card_digest]; norm_num
+    have hY : (2 : ℝ) ^ 256 ≤ (Fintype.card Y : ℝ) := by
+      rw [← hcardD]
+      exact card_digest_le_card_of_obs bridge hObs hObsSome hx
+    have hmain := stdQro_verifyBatchPinned_uncond_of_pinPcsStep bridge encQuery hEnc hObs hObsSome
+      hExtract s₀ M sys θ B multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW hfixed
+      hheightOk hθ0 hθ1 hgap hL hεpcs hfslots hstep hε h0 opY y0 hopY hAdvU hψ0 Q Nv hNv attempt
+      FalseStmt hFalse
+    rw [hcardD] at hmain
+    exact hmain.trans (v6_qrom_q1_bound_with_recording hε_v6 hQ hY)
+  · have hzero : ∀ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) = 0 := by
+      intro H
+      unfold measProb sqNorm
+      refine Finset.sum_eq_zero fun a _ => ?_
+      have hnot : ¬ (batchPinnedPrunedSpongeAccepts s₀ M sys multiArity
+            (bridge.oracleOf encQuery H) (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a)) := by
+        rintro ⟨hacc, hcov, _, hdom, _⟩
+        obtain ⟨q, hq⟩ := exists_encQuery_some_of_accepts_compInDomain encQuery s₀ M sys B
+          multiArity hcap hfixed hmainW hacc hcov hdom
+        obtain ⟨x, hqx⟩ := Option.isSome_iff_exists.mp hq
+        exact hx ⟨x, by simp [hEnc q x hqx]⟩
+      simp [proj, hnot]
+    simp only [hzero, Finset.sum_const_zero, mul_zero]
+    positivity
+
+/-- **Unconditional 64-Bit Standard-QRO Soundness over 32-Byte `CertiFri.P3.Digest`**:
+`≤ ((Q + Nv) / 2 ^ 64) ^ 2` for all `Q + Nv ≤ 2 ^ 64`, with ZERO assumed `hAcc` and arbitrary
+`sys.maxLogDegree`. -/
+theorem stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep [Fintype K]
+    {W_aux X Y : Type} [Fintype W_aux] [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Nonempty Y]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF CertiFri.P3.Digest) CertiFri.P3.Digest
+      (HashQuery K CertiFri.P3.Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned F EF CertiFri.P3.Digest)
+    (FalseStmt : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hFalse : ∀ (l : Log (STAnsSponge F EF CertiFri.P3.Digest K fslots slots width))
+      (f : ∀ x, STAnsSponge F EF CertiFri.P3.Digest K fslots slots width x) a,
+      FalseStmt a → BatchViolatesPinnedJ s₀ M sys θ l f a)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) (attempt a) =
+        true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      P_att (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      FalseStmt (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 := by
+  have h := stdQro64_verifyBatchPinned_digest32_uncond_core bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ M sys θ B multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW hfixed
+    hheightOk hθ0 hθ1 hgap hL hεpcs hfslots hstep hε h0 hε_v6 opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    FalseStmt hFalse
+  nlinarith [sq_nonneg ((Q + Nv : ℝ) / 2 ^ 64)]
+
+/-- **Unconditional Sub-Unit (`< 1`) 64-Bit Standard-QRO Soundness over 32-Byte `Digest`**
+for all `Q + Nv ≤ 2 ^ 64`. Zero assumed `hAcc` and arbitrary `sys.maxLogDegree`. -/
+theorem stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_sub_one [Fintype K]
+    {W_aux X Y : Type} [Fintype W_aux] [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Nonempty Y]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF CertiFri.P3.Digest) CertiFri.P3.Digest
+      (HashQuery K CertiFri.P3.Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 64)
+    (hNv : B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned F EF CertiFri.P3.Digest)
+    (FalseStmt : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hFalse : ∀ (l : Log (STAnsSponge F EF CertiFri.P3.Digest K fslots slots width))
+      (f : ∀ x, STAnsSponge F EF CertiFri.P3.Digest K fslots slots width x) a,
+      FalseStmt a → BatchViolatesPinnedJ s₀ M sys θ l f a)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) (attempt a) =
+        true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      P_att (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      FalseStmt (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) < 1 := by
+  have h := stdQro64_verifyBatchPinned_digest32_uncond_core bridge encQuery hEnc hObs hObsSome
+    hExtract s₀ M sys θ B multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW hfixed
+    hheightOk hθ0 hθ1 hgap hL hεpcs hfslots hstep hε h0 hε_v6 opY y0 hopY hAdvU hψ0 hQ hNv attempt
+    FalseStmt hFalse
+  have hle1 : (Q + Nv : ℝ) / 2 ^ 64 ≤ 1 := by
+    rw [div_le_one (by positivity)]
+    have : ((Q + Nv : ℕ) : ℝ) ≤ ((2 ^ 64 : ℕ) : ℝ) := by exact_mod_cast hQ
+    simpa only [Nat.cast_add, Nat.cast_pow, Nat.cast_ofNat] using this
+  have hnn : 0 ≤ (Q + Nv : ℝ) / 2 ^ 64 := by positivity
+  have hsq : ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 ≤ 1 := by nlinarith
+  linarith
+
+/-- **Unconditional Quadratic Advantage Decay (`≤ 1 / 2 ^ (2 * s)`) 64-Bit Standard-QRO Soundness
+over 32-Byte `Digest`** for any `s ≤ 64` and `Q + Nv ≤ 2 ^ (64 - s)`.
+Zero assumed `hAcc` and arbitrary `sys.maxLogDegree`. -/
+theorem stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep_decay [Fintype K]
+    {W_aux X Y : Type} [Fintype W_aux] [Fintype X] [DecidableEq X] [Fintype Y] [DecidableEq Y]
+    [Nonempty Y]
+    (bridge : SpongeDbBridge F EF CertiFri.P3.Digest K fslots slots width X Y)
+    (encQuery : SpongeQuery (SpongeStarkMsg F EF CertiFri.P3.Digest) CertiFri.P3.Digest
+      (HashQuery K CertiFri.P3.Digest) → Option X)
+    (hEnc : ∀ q x, encQuery q = some x → bridge.decQuery x = some q)
+    (hObs : ∀ (x : X) (z : CertiFri.P3.Digest),
+      CertiFri.Oracle.FractionLE (fun y : Y => bridge.obs x y = some z)
+        (1 / (Fintype.card CertiFri.P3.Digest : ℝ)))
+    (hObsSome : ∀ x y, (bridge.decQuery x).isSome → (bridge.obs x y).isSome)
+    (hExtract : ∀ (p : UTensorAns K fslots slots width → Prop) (e : ℝ),
+      CertiFri.Oracle.FractionLE p e →
+      CertiFri.Oracle.FractionLE (fun y : Y => p (bridge.extractChal y)) e)
+    (s₀ : CertiFri.P3.Digest) (M : StarkModel F EF K) (sys : System F CertiFri.P3.Digest)
+    (θ : ℝ) (B : Bounds) (multiArity : Bool) (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (V : Variant F EF CertiFri.P3.Digest) (Pd : PinPcsState M sys fslots slots width)
+    (hP : ∀ msgs chals, sdoomedPinnedL M sys V θ B Pd msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcs multiArity M sys θ) msgs chals)
+    (P_att : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hdecV : ∀ a, BatchCoveredPinned sys B a → P_att a → PreOk sys B a.batch.preamble →
+      V.dec0 (batchFirstMessage sys a.batch.preamble) = some a.batch.preamble)
+    (hshardV : ∀ (γ : EF) (i : ℕ)
+      (proof : Proof F EF CertiFri.P3.Digest (PrunedPaths CertiFri.P3.Digest)
+        (PrunedPaths CertiFri.P3.Digest)),
+      i < B.shards →
+      V.shard (.ext γ :: ([observeNat i] ++ secondMessage proof)) = i)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hstep : PinPcsStep Pd εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax)
+    (hε_v6 : εmax ≤ (3 / 4 : ℝ) / 2 ^ 133)
+    (opY : Y → Equiv.Perm Y) (y0 : Y) (hopY : ∀ u, opY u y0 = u)
+    {advU : ℕ → QState (X × (Y × W_aux)) → QState (X × (Y × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (X × (Y × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 64) (hQ : Q + Nv ≤ 2 ^ (64 - s))
+    (hNv : B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) ≤ Nv)
+    (attempt : X × (Y × W_aux) → PAttemptPruned F EF CertiFri.P3.Digest)
+    (FalseStmt : PAttemptPruned F EF CertiFri.P3.Digest → Prop)
+    (hFalse : ∀ (l : Log (STAnsSponge F EF CertiFri.P3.Digest K fslots slots width))
+      (f : ∀ x, STAnsSponge F EF CertiFri.P3.Digest K fslots slots width x) a,
+      FalseStmt a → BatchViolatesPinnedJ s₀ M sys θ l f a)
+    [∀ H, DecidablePred (fun a : X × (Y × W_aux) =>
+      batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H) (attempt a) =
+        true ∧
+      BatchCoveredPinned sys B (attempt a) ∧
+      P_att (attempt a) ∧
+      CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+        (bridge.oracleOf encQuery H) ∧
+      FalseStmt (attempt a))] :
+    (1 / (Fintype.card (X → Y) : ℝ)) *
+      ∑ H : X → Y,
+        measProb (fun a : X × (Y × W_aux) =>
+          batchPinnedPrunedSpongeAccepts s₀ M sys multiArity (bridge.oracleOf encQuery H)
+            (attempt a) = true ∧
+          BatchCoveredPinned sys B (attempt a) ∧
+          P_att (attempt a) ∧
+          CompInDomain encQuery (batchComp s₀ M sys B multiArity (attempt a))
+            (bridge.oracleOf encQuery H) ∧
+          FalseStmt (attempt a))
+        (runWithOracle H advU (permOracleV opY) ψ0 Q) ≤
+      1 / (2 : ℝ) ^ (2 * s) := by
+  have hQ64 : Q + Nv ≤ 2 ^ 64 := hQ.trans (Nat.pow_le_pow_right (by decide) (Nat.sub_le 64 s))
+  have h := stdQro64_verifyBatchPinned_digest32_uncond_of_pinPcsStep bridge encQuery hEnc hObs
+    hObsSome hExtract s₀ M sys θ B multiArity hcap V Pd hP P_att hdecV hshardV hplain h2 hmainW
+    hfixed hheightOk hθ0 hθ1 hgap hL hεpcs hfslots hstep hε h0 hε_v6 opY y0 hopY hAdvU hψ0 hQ64
+    hNv attempt FalseStmt hFalse
+  refine h.trans ?_
+  have hdiv : (Q + Nv : ℝ) / 2 ^ 64 ≤ 1 / (2 : ℝ) ^ s := by
+    rw [div_le_div_iff₀ (by positivity) (by positivity), one_mul]
+    have hpow : (2 : ℝ) ^ (64 - s) * (2 : ℝ) ^ s = (2 : ℝ) ^ 64 := by
+      rw [← pow_add, Nat.sub_add_cancel hs]
+    have hQr : (Q + Nv : ℝ) ≤ (2 : ℝ) ^ (64 - s) := by
+      have : ((Q + Nv : ℕ) : ℝ) ≤ ((2 ^ (64 - s) : ℕ) : ℝ) := by exact_mod_cast hQ
+      simpa only [Nat.cast_add, Nat.cast_pow, Nat.cast_ofNat] using this
+    calc (Q + Nv : ℝ) * (2 : ℝ) ^ s ≤ (2 : ℝ) ^ (64 - s) * (2 : ℝ) ^ s :=
+          mul_le_mul_of_nonneg_right hQr (by positivity)
+      _ = (2 : ℝ) ^ 64 := hpow
+  have hsq : ((Q + Nv : ℝ) / 2 ^ 64) ^ 2 ≤ (1 / (2 : ℝ) ^ s) ^ 2 :=
+    pow_le_pow_left₀ (by positivity) hdiv 2
+  refine hsq.trans_eq ?_
+  rw [div_pow, one_pow, ← pow_mul, mul_comm s 2]
+
+end UncondStdQroTheorems
+
+end UnconditionalStdQro
 
 end CertiFri.Qrom

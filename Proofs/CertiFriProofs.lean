@@ -270,5 +270,7 @@ import CertiFriProofs.Qrom.StdEquiv
 import CertiFriProofs.Qrom.StarkPinnedQrom
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned133
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti133
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiFast133
+import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiCompact133
 import CertiFriProofs.P3.GoldilocksExt3Qrom64
 import CertiFriProofs.Audit05Qrom64

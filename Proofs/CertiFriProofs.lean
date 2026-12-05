@@ -520,12 +520,17 @@ import CertiFriProofs.Qrom.CompressedOracle
 import CertiFriProofs.Qrom.StdEquiv
 import CertiFriProofs.Qrom.StarkPinnedQrom
 import CertiFriProofs.Qrom.ConcreteBridge
+import CertiFriProofs.Qrom.FixedKeygenQrom
+import CertiFriProofs.Qrom.CompactSingleQrom
+import CertiFriProofs.Qrom.CompactZkSingleQrom
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinned133
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMulti133
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiFast133
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiCompact133
 import CertiFriProofs.P3.GoldilocksExt3Qrom64
 import CertiFriProofs.P3.GoldilocksExt3QromFull
+import CertiFriProofs.P3.GoldilocksExt3QromFixed
+import CertiFriProofs.P3.GoldilocksExt3QromCompact
 import CertiFriProofs.Audit05Qrom64
 import CertiFriProofs.P3.GoldilocksExt5
 import CertiFriProofs.P3.GoldilocksExt5Model

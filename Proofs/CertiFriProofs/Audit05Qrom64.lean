@@ -1,5 +1,7 @@
 import CertiFriProofs.P3.GoldilocksExt3Qrom64
 import CertiFriProofs.P3.GoldilocksExt3QromFull
+import CertiFriProofs.P3.GoldilocksExt3QromFixed
+import CertiFriProofs.P3.GoldilocksExt3QromCompact
 import CertiFriProofs.P3.VerifyBytesPinnedMultiKeyed
 
 /-!
@@ -312,5 +314,99 @@ theorem posControl_blake3_256_headroom_at_64 :
 /-- info: 'CertiFri.Audit05Qrom64.posControl_blake3_256_headroom_at_64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs(whitespace := lax) in
 #print axioms CertiFri.Audit05Qrom64.posControl_blake3_256_headroom_at_64
+
+/-! ## P1 Axiom Pinning: Pre-Adversary Honest Keygen & 1-Shard Outer Compact (Transparent & Hiding) -/
+
+/-- info: 'CertiFri.Qrom.stdQro_verifyBatchPinned_fixedKeygenBase_concrete_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.stdQro_verifyBatchPinned_fixedKeygenBase_concrete_uncond
+
+/-- info: 'CertiFri.Qrom.stdQro_verifyBatchPinned_fixedKeygen_concrete_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.stdQro_verifyBatchPinned_fixedKeygen_concrete_uncond
+
+/-- info: 'CertiFri.Qrom.stdQro_verifySingleMulti_fixedKeygen_concrete_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.stdQro_verifySingleMulti_fixedKeygen_concrete_uncond
+
+/-- info: 'CertiFri.Qrom.stdQro_verifySingleMulti_noFixed_concrete_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.stdQro_verifySingleMulti_noFixed_concrete_uncond
+
+/-- info: 'CertiFri.Qrom.stdQro_verifySingleMultiZk_fixedKeygen_concrete_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.stdQro_verifySingleMultiZk_fixedKeygen_concrete_uncond
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorPinned_v6_fixedKeygen_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorPinned_v6_fixedKeygen_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_fixedKeygen_keyChecksPinnedImported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_fixedKeygen_keyChecksPinnedImported
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorPinned_v6_fixedKeygenBase_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorPinned_v6_fixedKeygenBase_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_fixedKeygenBase_keyChecksPinnedImported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_fixedKeygenBase_keyChecksPinnedImported
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorPinned_v6_fixedKeygenBase_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorPinned_v6_fixedKeygenBase_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1_fixedKeygen_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1_fixedKeygen_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyCompactSingle_imported_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyCompactSingle_imported_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyCompactSingle_imported_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyCompactSingle_imported_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyCompactSingle_noFixed_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyCompactSingle_noFixed_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyCompactSingle_noFixed_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyCompactSingle_noFixed_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMulti_compact400KBBalanced_fixedKeygen_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMulti_compact400KBBalanced_fixedKeygen_uncond
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMulti_compact400KBFast_fixedKeygen_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMulti_compact400KBFast_fixedKeygen_uncond
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMulti_ultraCompact400KBZk_fixedKeygen_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMulti_ultraCompact400KBZk_fixedKeygen_uncond
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyCompactZk_imported_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyCompactZk_imported_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyCompactZk_imported_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyCompactZk_imported_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMultiZk_compact400KBBalanced_fixedKeygen_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMultiZk_compact400KBBalanced_fixedKeygen_uncond
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMultiZk_compact400KBFast_fixedKeygen_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMultiZk_compact400KBFast_fixedKeygen_uncond
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMultiZk_ultraCompact400KBZk_fixedKeygen_uncond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifySingleMultiZk_ultraCompact400KBZk_fixedKeygen_uncond
 
 end CertiFri.Audit05Qrom64

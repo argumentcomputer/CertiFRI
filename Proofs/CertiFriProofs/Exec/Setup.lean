@@ -23,8 +23,10 @@ other. The theorems are in the sibling modules.
 * `modelProof`: the proof data of the model for an executable proof whose
   commitment proofs are one Merkle path per query.
 * `inputHasher`, `friHasher`: the hashers of the two commitment schemes when
-  the hash functions are those of the model, applied to the modelled values of
-  a row.
+  the hash functions are those of the model: a row of base elements is hashed
+  as its values in `K`, a row of extension elements as the values in `K` of
+  the base coordinates of its entries (`ExtensionOps.toBasis`), as the
+  executable hashers hash bytes.
 * `freeChallenger`: the challenger whose challenges are the answers of the
   model's random oracle to everything absorbed so far.
 * `modelChecks`: what the model verifier computes against a fixed hasher
@@ -154,6 +156,21 @@ structure FieldModel (F EF K : Type) [FieldOps F] [FieldOps EF] [ExtensionOps F 
   embed : ∀ a : F, ext.toModel (ExtensionOps.embed a) = base.toModel a
   /-- Every element of `K` has a representation. -/
   surj : Function.Surjective ext.toModel
+  /-- The number of coordinates of an extension element over the base field. -/
+  leafWidth : ℕ
+  /-- The coordinates of an element of `K` over the base field, as elements of `K`. -/
+  leafEnc : K → Array K
+  /-- The element of `K` with the given coordinates. -/
+  leafDec : Array K → K
+  /-- Every element has `leafWidth` coordinates. -/
+  leafEnc_size : ∀ x, (leafEnc x).size = leafWidth
+  /-- An element is recovered from its coordinates. -/
+  leafDec_enc : ∀ x, leafDec (leafEnc x) = x
+  /-- No coordinates read as zero. -/
+  leafDec_empty : leafDec #[] = 0
+  /-- The coordinates of an executable extension element are its `toBasis`, read in `K`. -/
+  leafEnc_ext : ∀ e : EF,
+    leafEnc (ext.toModel e) = (ExtensionOps.toBasis (F := F) e).map base.toModel
 
 variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
   [Field K]
@@ -197,6 +214,12 @@ def modelParams (m : FieldModel F EF K) (params : FriParams) (shape : ClaimShape
   rounds_le := Nat.sub_le _ _
   shift_ne := wf.shift_ne
   height_le := fun b => maxLogHeight_batchDims_le b.val
+  leafWidth := m.leafWidth
+  leafEnc := m.leafEnc
+  leafDec := m.leafDec
+  leafEnc_size := m.leafEnc_size
+  leafDec_enc := m.leafDec_enc
+  leafDec_empty := m.leafDec_empty
   slot_dims := by
     intro j _ k
     have hmem := List.get_mem
@@ -306,10 +329,37 @@ def inputHasher (m : FieldModel F EF K) (H : MerkleHasher K D) : MerkleHasher F 
 
 /-- The hasher of the commitments of the folding rounds when the hash
 functions are `H`: a row of extension-field elements is hashed as the row of
-its values in `K`. -/
+the base coordinates of its entries, in order, read in `K`. -/
 def friHasher (m : FieldModel F EF K) (H : MerkleHasher K D) : MerkleHasher EF D where
-  hashRows xs := H.hashRows (xs.map m.ext.toModel)
+  hashRows xs := H.hashRows ((xs.flatMap (ExtensionOps.toBasis (F := F))).map m.base.toModel)
   compress := H.compress
+
+omit [TwoAdicOps F] in
+/-- An element has at least one coordinate. -/
+theorem FieldModel.leafWidth_pos (m : FieldModel F EF K) : 0 < m.leafWidth := by
+  rcases Nat.eq_zero_or_pos m.leafWidth with h | h
+  · have h1 := m.leafDec_enc 1
+    rw [Array.eq_empty_of_size_eq_zero ((m.leafEnc_size 1).trans h), m.leafDec_empty] at h1
+    exact absurd h1 zero_ne_one
+  · exact h
+
+omit [TwoAdicOps F] in
+/-- The base coordinates of a row of extension elements, read in `K`, are the
+coordinates of its values in `K`. -/
+theorem FieldModel.flatMap_toBasis (m : FieldModel F EF K) (xs : Array EF) :
+    (xs.flatMap (ExtensionOps.toBasis (F := F))).map m.base.toModel =
+      Compiled.encRow m.leafEnc (xs.map m.ext.toModel) := by
+  apply Array.toList_inj.mp
+  simp only [Array.toList_map, Array.toList_flatMap, Compiled.encRow, List.map_flatMap,
+    List.flatMap_map, m.leafEnc_ext]
+
+omit [TwoAdicOps F] in
+/-- The hasher of the folding rounds hashes the coordinates in `K` of the values
+of a row. -/
+theorem friHasher_eq (m : FieldModel F EF K) (H : MerkleHasher K D) :
+    friHasher m H =
+      ⟨fun xs => H.hashRows (Compiled.encRow m.leafEnc (xs.map m.ext.toModel)), H.compress⟩ := by
+  simp only [friHasher, m.flatMap_toBasis]
 
 /-! ## What the model verifier computes -/
 
@@ -329,7 +379,7 @@ def modelChecks [DecidableEq K] [DecidableEq D] (P : Compiled.Params K) (H : Mer
     (List.range P.rounds).all fun i =>
       Merkle.verifyOpenings H (msg (i + 1)).commitRoot (P.commitDims i)
         (Array.ofFn fun t => index t >>> (i + 1))
-        (Array.ofFn fun t => #[#[(P.commitRow pf (msg 0) α β (index t) t i).1,
+        (Array.ofFn fun t => #[P.encRow #[(P.commitRow pf (msg 0) α β (index t) t i).1,
           (P.commitRow pf (msg 0) α β (index t) t i).2]])
         (Array.ofFn (pf.commitPaths i))
 

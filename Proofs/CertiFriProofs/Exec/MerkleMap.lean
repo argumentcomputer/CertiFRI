@@ -112,4 +112,118 @@ theorem verifyOpenings_map (g : T → T') (H : MerkleHasher T' D) (root : D)
   cases indices[query]? <;> cases rows[query]? <;> cases paths[query]? <;>
     simp only [Option.map_none, Option.map_some, Checks.verifyOpening_map]
 
+/-! ## Entries hashed as several entries -/
+
+/-- The dimensions of a matrix whose entries are each hashed as `w` entries. -/
+def scaleWidth (w : ℕ) (d : Dimensions) : Dimensions :=
+  ⟨d.width * w, d.logHeight⟩
+
+namespace Checks
+
+variable {T T' D : Type} {w : ℕ} {g : T → Array T'}
+
+/-- Expanding every entry into `w > 0` entries scales the widths of the rows. -/
+theorem widthsMatch_flatMap (hg : ∀ x, (g x).size = w) (hw : 0 < w) :
+    ∀ (dims : List Dimensions) (rows : List (Array T)),
+      Merkle.widthsMatch (dims.map (scaleWidth w)) (rows.map fun row => row.flatMap g) =
+        Merkle.widthsMatch dims rows
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | d :: dims, row :: rows => by
+    simp only [List.map_cons, Merkle.widthsMatch, widthsMatch_flatMap hg hw dims rows]
+    congr 1
+    have hs : (row.flatMap g).size = row.size * w := by
+      rw [← Array.length_toList, Array.toList_flatMap, ← Array.length_toList (xs := row)]
+      generalize row.toList = l
+      induction l with
+      | nil => simp
+      | cons x l ih =>
+        rw [List.flatMap_cons, List.length_append, ih, Array.length_toList, hg,
+          List.length_cons, Nat.add_mul, Nat.one_mul, Nat.add_comm]
+    rw [hs, scaleWidth, Bool.eq_iff_iff]
+    simp only [beq_iff_eq]
+    exact Nat.mul_right_cancel_iff hw
+
+theorem groupRows_flatMap :
+    ∀ (dims : List Dimensions) (rows : List (Array T)) (h : ℕ),
+      Merkle.groupRows (dims.map (scaleWidth w)) (rows.map fun row => row.flatMap g) h =
+        (Merkle.groupRows dims rows h).flatMap fun x => (g x).toList
+  | [], _, _ => by simp only [List.map_nil, Merkle.groupRows, List.flatMap_nil]
+  | _ :: _, [], _ => by simp only [List.map_nil, List.map_cons, Merkle.groupRows, List.flatMap_nil]
+  | d :: dims, row :: rows, h => by
+    simp only [List.map_cons, Merkle.groupRows, scaleWidth]
+    split
+    · rw [List.flatMap_append, groupRows_flatMap dims rows h, Array.toList_flatMap]
+    · exact groupRows_flatMap dims rows h
+
+theorem hasHeight_scaleWidth (dims : List Dimensions) (h : ℕ) :
+    Merkle.hasHeight (dims.map (scaleWidth w)) h = Merkle.hasHeight dims h := by
+  simp only [Merkle.hasHeight, List.any_map]
+  rfl
+
+theorem maxLogHeight_scaleWidth :
+    ∀ dims : List Dimensions, Merkle.maxLogHeight (dims.map (scaleWidth w)) =
+      Merkle.maxLogHeight dims
+  | [] => rfl
+  | d :: dims => by
+    simp only [List.map_cons, Merkle.maxLogHeight, maxLogHeight_scaleWidth dims, scaleWidth]
+
+theorem groupDigest_flatMap (H : MerkleHasher T' D) (dims : List Dimensions)
+    (rows : List (Array T)) (h : ℕ) :
+    Merkle.groupDigest ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩ dims rows h =
+      Merkle.groupDigest H (dims.map (scaleWidth w)) (rows.map fun row => row.flatMap g) h := by
+  simp only [Merkle.groupDigest, groupRows_flatMap]
+  congr 1
+  apply Array.toList_inj.mp
+  simp
+
+theorem inject_flatMap (H : MerkleHasher T' D) (dims : List Dimensions)
+    (rows : List (Array T)) (h : ℕ) (digest : D) :
+    Merkle.inject ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩ dims rows h digest =
+      Merkle.inject H (dims.map (scaleWidth w)) (rows.map fun row => row.flatMap g) h digest := by
+  simp only [Merkle.inject, groupDigest_flatMap (w := w), hasHeight_scaleWidth]
+
+theorem climb_flatMap (H : MerkleHasher T' D) (dims : List Dimensions) (rows : List (Array T)) :
+    ∀ (path : List D) (h index : ℕ) (digest : D),
+      Merkle.climb ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩ dims rows h index digest
+          path =
+        Merkle.climb H (dims.map (scaleWidth w)) (rows.map fun row => row.flatMap g) h index
+          digest path
+  | [], _, _, _ => rfl
+  | sibling :: path, h, index, digest => by
+    simp only [Merkle.climb, inject_flatMap (w := w)]
+    exact climb_flatMap H dims rows path _ _ _
+
+theorem verifyOpening_flatMap [DecidableEq D] (hg : ∀ x, (g x).size = w) (hw : 0 < w)
+    (H : MerkleHasher T' D) (root : D) (dims : Array Dimensions) (index : ℕ)
+    (rows : Array (Array T)) (path : List D) :
+    Merkle.verifyOpening ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩ root dims index rows
+        path =
+      Merkle.verifyOpening H root (dims.map (scaleWidth w)) index
+        (rows.map fun row => row.flatMap g) path := by
+  simp only [Merkle.verifyOpening, Array.toList_map, Array.size_map, widthsMatch_flatMap hg hw,
+    maxLogHeight_scaleWidth, climb_flatMap (w := w), groupDigest_flatMap (w := w)]
+
+end Checks
+
+variable {T T' D : Type} [DecidableEq D]
+
+/-- **The Merkle check when every entry is hashed as `w > 0` entries.** For the
+hasher that hashes a row as the concatenation of the images of its entries
+under `g`, the check of openings is the check, for `H`, of the expanded rows
+against the dimensions with widths multiplied by `w`. -/
+theorem verifyOpenings_flatMap {w : ℕ} {g : T → Array T'} (hg : ∀ x, (g x).size = w)
+    (hw : 0 < w) (H : MerkleHasher T' D) (root : D) (dims : Array Dimensions)
+    (indices : Array ℕ) (rows : Array (Array (Array T))) (paths : Array (List D)) :
+    Merkle.verifyOpenings ⟨fun xs => H.hashRows (xs.flatMap g), H.compress⟩ root dims indices
+        rows paths =
+      Merkle.verifyOpenings H root (dims.map (scaleWidth w)) indices
+        (rows.map fun r => r.map fun row => row.flatMap g) paths := by
+  simp only [Merkle.verifyOpenings, Array.size_map, Array.getElem?_map]
+  congr 1
+  refine List.all_congr rfl fun query => ?_
+  cases indices[query]? <;> cases rows[query]? <;> cases paths[query]? <;>
+    simp only [Option.map_none, Option.map_some, Checks.verifyOpening_flatMap hg hw]
+
 end CertiFri.Exec

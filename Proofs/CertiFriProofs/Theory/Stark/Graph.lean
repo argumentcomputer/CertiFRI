@@ -191,7 +191,7 @@ structure RowAgree (v v' : RowValues R) : Prop where
 
 /-- A column variable outside the lookup trace has the same value on two rows
 that agree. -/
-private theorem varVal_congr_of_agree {v v' : RowValues R} (h : RowAgree v v') {col : ColRef}
+theorem varVal_congr_of_agree {v v' : RowValues R} (h : RowAgree v v') {col : ColRef}
     (hcol : col.source ≠ .stage2) : varVal v col = varVal v' col := by
   obtain ⟨source, next, index⟩ := col
   cases source with

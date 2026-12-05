@@ -103,7 +103,7 @@ def commitChecksTensor {M' : Type} {C : ℕ → Type} (W M : ℕ)
   (List.range P.rounds).map fun i =>
     verifyOpeningsM (msg (i + 1)).commitRoot (P.commitDims i)
       (Array.ofFn fun t => index t >>> (i + 1))
-      (Array.ofFn fun t => #[#[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
+      (Array.ofFn fun t => #[P.encRow #[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
         (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).2]])
       (Array.ofFn (pf.commitPaths i))
 
@@ -183,7 +183,7 @@ theorem run_verifyWithTensor {M' : Type} {C : ℕ → Type} (W M : ℕ)
         (List.range P.rounds).all fun i =>
           Merkle.verifyOpenings (hasherOf f) (msg (i + 1)).commitRoot (P.commitDims i)
             (Array.ofFn fun t => index t >>> (i + 1))
-            (Array.ofFn fun t => #[#[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
+            (Array.ofFn fun t => #[P.encRow #[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
               (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).2]])
             (Array.ofFn (pf.commitPaths i))) := by
   rw [verifyWithTensor, run_bind, run_allM, inputChecks, List.all_map]
@@ -271,7 +271,7 @@ theorem outcome_verifyWithTensor
       P.FinalCheckTensor W M coord pf msg r β index ∧
       ∀ i < P.rounds, ∀ t, Opens l' (msg (i + 1)).commitRoot (P.commitDims i)
         (index t >>> (i + 1))
-        #[#[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
+        #[P.encRow #[(P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).1,
           (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i).2]] := by
   obtain ⟨ok, l₁, hin, hrest⟩ := outcome_bind.mp h
   split at hrest

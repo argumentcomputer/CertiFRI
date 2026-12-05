@@ -138,6 +138,8 @@ theorem digestsIn_base_nil {mid : RawMsg F EF D}
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [Inhabited D] [DecidableEq D]
   [DecidableEq F] [DecidableEq EF] in
+/-- The digests the first message of a batch absorbs: the commitment to the fixed traces, if
+any, then the commitment to the main traces of each shard. -/
 theorem digestsIn_batchFirstMessageS (sys : System F D) (pre : BatchPreamble F D) :
     digestsIn (batchFirstMessage (EF := EF) sys pre) =
       sys.preprocessedCommit.toList ++ pre.headers.toList.map (·.stage1Commit) := by
@@ -261,7 +263,7 @@ private theorem digestsIn_messages_le_one {InputProof CommitProof : Type} (param
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem digestsIn_messagesMulti_le_one {InputProof CommitProof : Type} (params : FriParams)
+theorem digestsIn_messagesMulti_le_one {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) (j : ℕ) :
     (digestsIn (messagesMulti params arities commitments points values proof (j + 1))).length ≤ 1 := by
@@ -328,6 +330,8 @@ theorem headerOk_of_shapeOkS {InputProof CommitProof : Type} (sys : System F D)
     exact Nat.zero_le _
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
+/-- A proof that passes the shape check, with a header that agrees with it and claims within
+the bounds, has a header within the bounds. -/
 theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
     (B : Bounds) {proof : Proof F EF D InputProof CommitProof}
     (hshape : Stark.shapeOk sys proof = true) {hdr : ShardHeader F D}
@@ -349,7 +353,7 @@ theorem headerOk_of_shardOkS {InputProof CommitProof : Type} (sys : System F D)
     exact Nat.zero_le _
 
 omit [FieldOps F] [TwoAdicOps F] [Inhabited D] [DecidableEq D] [DecidableEq F] in
-private theorem length_starkShape_leS (sys : System F D) (d : ℕ) (active : Array Bool)
+theorem length_starkShape_leS (sys : System F D) (d : ℕ) (active : Array Bool)
     (logDegrees : Array ℕ) : (starkShape sys d active logDegrees).length ≤ 4 := by
   unfold starkShape
   cases sys.preprocessedCommit <;> exact Nat.le_of_ble_eq_true rfl
@@ -1512,7 +1516,7 @@ noncomputable def restoreShardPathsHashM
     let dims := P.commitDims i
     let indices := Array.ofFn fun k : Fin P.queries => idx k >>> (i + 1)
     let rows := Array.ofFn fun k : Fin P.queries =>
-      #[#[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).1,
+      #[P.encRow #[(P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).1,
           (P.commitRowTensor W Mopen (tensorCoord sys.fri shape) basePf msg0 rT β (idx k) k i).2]]
     let ppr : PrunedPaths D :=
       match pproof.openingProof.commitPhaseOpenings[i]? with
@@ -2611,8 +2615,8 @@ noncomputable def restoreShardPathsMultiHashM
           (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
-                pf0 msg0 rT βM (idxM k) k i])
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+                pf0 msg0 rT βM (idxM k) k i)])
           pruned)
       (List.range P.rounds)).bind fun comOpts =>
       match inOpts.mapM id, comOpts.mapM id with
@@ -3413,6 +3417,26 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSponge_lookups_ud [Fintype K]
 end MultiAritySponge
 
 
+/-! ## The logical transcript of a shard -/
+
+section ShardTranscript
+
+/-- **The logical transcript of a shard, in state `P`.** Some pair `(msgs, chals)` in
+state `P` has at least two rounds, its first message is `m0` read with the committed rows of
+the log `l` under the digests of `m0`, and its first two challenges are `β` and `γ`. The
+shard theorems of the Johnson regime are stated for any state function `P` that implies the
+Johnson state function, and return this transcript, so that a state function with more
+rounds (`sdoomedTensorJBL`, `sdoomedTensorMultiJBL`) can be read at the lookup challenges. -/
+def ShardTranscript (P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop)
+    (m0 : RawMsg F EF D) (l : Log (STAnsSponge F EF D K fslots slots width)) (β γ : K) : Prop :=
+  ∃ (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width)),
+    P msgs chals ∧ 2 ≤ msgs.length ∧ rawAt msgs 0 = m0 ∧
+      comAt msgs 0 = (fun root => if root ∈ digestsIn m0 then spongeCommittedRow l root
+        else fun _ _ _ => none) ∧
+      tFieldAt chals 0 = β ∧ tFieldAt chals 1 = γ
+
+end ShardTranscript
+
 /-! ## Johnson-regime (`2 ^ (-lb) < θ ^ 2`) sponge soundness, binary arity
 
 Counterparts of the unique-decoding sponge theorems for the Johnson state function
@@ -3454,14 +3478,18 @@ theorem prob_not_goodLogTensorSpongeJ_le [Fintype K] [Fintype D] [Nonempty D]
     hc
 
 /-- **Johnson-regime deterministic sponge shard soundness (binary arity):** given
-`GoodLogSponge` for the Johnson state function, a `deriveSpongeA` outcome, and a subsequent
-`mapHashToSponge (P.verifyWithTensor ...)` outcome, every active circuit of an accepted shard has
-a tuple of its Johnson ball satisfying all of its constraints. -/
+`GoodLogSponge` for a state function `P` that implies the Johnson state function, a
+`deriveSpongeA` outcome, and a subsequent `mapHashToSponge (P.verifyWithTensor ...)` outcome,
+every active circuit of an accepted shard has a tuple of its Johnson ball satisfying all of its
+constraints, and the logical transcript of the shard is in state `P` (`ShardTranscript`). -/
 theorem shard_goodTensorSpongeJ_of_derive_verify (V : Variant F EF D) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (hlb : 1 ≤ sys.fri.logBlowup)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorJL M sys V θ B) s₀
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → sdoomedTensorJL M sys V θ B msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -3537,7 +3565,8 @@ theorem shard_goodTensorSpongeJ_of_derive_verify (V : Variant F EF D) (hfixed : 
     ¬ ConstraintFailJ M sys θ (M.baseRows (spongeCommittedRow l)) proof.active proof.logDegrees
         proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel β)
         (M.ext.toModel γ) (M.ext.toModel acc)
-        (proof.intermediateAccumulators.map M.ext.toModel) := by
+        (proof.intermediateAccumulators.map M.ext.toModel) ∧
+      ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
   obtain ⟨act, stage1, logs, claims⟩ := hdr
   dsimp only at hactive hstage1 hlogs hacc
   subst hactive hstage1 hlogs
@@ -3556,7 +3585,7 @@ theorem shard_goodTensorSpongeJ_of_derive_verify (V : Variant F EF D) (hfixed : 
     hf x y (dlookup_of_prefix hxy hl'_l)
   obtain ⟨hsup, hsc_le, htl_eq, _, hcol_sc⟩ :=
     outcome_deriveSpongeA (l_fin := l) (r := rMax) f hder hfl' hr_le
-  have hdl := doomedL_of_goodLogSponge hgood (sdoomedTensorJL_nil)
+  have hdl := doomedL_of_goodLogSponge hgood hnil
     (hsc_le.trans hr_le) (hsup.of_prefix hl'_l)
   rw [hcol_sc] at hdl
   dsimp only at hdl
@@ -3591,7 +3620,7 @@ theorem shard_goodTensorSpongeJ_of_derive_verify (V : Variant F EF D) (hfixed : 
   have hres := shard_goodTensorJ_of_doomedL M sys V θ B hfixed hheightOk hlb hθρ hθ1
     (projHashLog_prefix hl₁) hcol_h (projHashFun_of_dlookup hl₁ hf)
     (hasherOf_spongeToFS s₀ f).symm proof m0 mid hmid hdec hpre hhdr rfl htwo rfl hlen hraw
-    hans hdl
+    hans (hP _ _ hdl)
     (fun root hroot => by
       rw [hcom 0 (by omega), hcom_proj]
       have hmem : root ∈ digestsIn (ms 0) := hroot.elim (fun h => h ▸ hdig) (hdigFixed root)
@@ -3651,14 +3680,23 @@ theorem shard_goodTensorSpongeJ_of_derive_verify (V : Variant F EF D) (hfixed : 
       (hans (5 + P.rounds) (by omega)))
     (outcome_projHashLog hver)
   rw [hcom_proj] at hres
-  exact hres
+  refine ⟨hres, msgs, chalsOf t, hdl, by omega, hraw 0 (by omega), hcom 0 (by omega), ?_, ?_⟩
+  · rw [hfield 0 (by omega), hβ]
+    exact (Function.surjInv_eq M.surj _).symm
+  · rw [hfield 1 (by omega), hγ]
+    exact (Function.surjInv_eq M.surj _).symm
 
-/-- Johnson-regime deterministic pruned-MMCS sponge shard soundness (binary arity). -/
+/-- Johnson-regime deterministic pruned-MMCS sponge shard soundness (binary arity): the
+conclusion of `shard_goodTensorSpongeJ_of_derive_verify`, and the trace domains of the shard
+exist in the field. -/
 theorem shard_goodTensorPrunedSpongeJ (V : Variant F EF D) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (hlb : 1 ≤ sys.fri.logBlowup)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorJL M sys V θ B) s₀
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → sdoomedTensorJL M sys V θ B msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -3696,7 +3734,10 @@ theorem shard_goodTensorPrunedSpongeJ (V : Variant F EF D) (hfixed : sys.FixedOk
     ¬ ConstraintFailJ M sys θ (M.baseRows (spongeCommittedRow l)) pproof.active pproof.logDegrees
         pproof.stage1Commit pproof.stage2Commit pproof.quotientCommit (M.ext.toModel β)
         (M.ext.toModel γ) (M.ext.toModel acc)
-        (pproof.intermediateAccumulators.map M.ext.toModel) := by
+        (pproof.intermediateAccumulators.map M.ext.toModel) ∧
+      logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) ∧
+      ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
   obtain ⟨htwo, inPaths, comPaths, hrestRun, hcheckUnp⟩ :=
     unprune_of_checkAfterChallengesTensor_pruned M sys (spongeToFS s₀ f) pproof m0 mid hshape β γ
       acc s hγ hs hcheck
@@ -3752,9 +3793,11 @@ theorem shard_goodTensorPrunedSpongeJ (V : Variant F EF D) (hfixed : sys.FixedOk
     subst hoptEq
     have hshapeU : Stark.shapeOk sys (pproof.withPaths inPaths comPaths) = true := hshape
     rw [← hnextEq] at hder hhdr hβ hγ hs
-    exact shard_goodTensorSpongeJ_of_derive_verify s₀ M sys θ B V hfixed hheightOk hlb hθρ hθ1
-      hgood hf (pproof.withPaths inPaths comPaths) m0 mid hmid htwo hder hrestOut.prefix hver hl₁ hdec
+    obtain ⟨hres, ht⟩ := shard_goodTensorSpongeJ_of_derive_verify s₀ M sys θ B V hfixed hheightOk hlb
+      hθρ hθ1
+      hP hnil hgood hf (pproof.withPaths inPaths comPaths) m0 mid hmid htwo hder hrestOut.prefix hver hl₁ hdec
       hpre hhdr hactive hstage1 hlogs hdig hdigFixed hshapeU β γ acc s hβ hγ hs hacc hcheckUnp
+    exact ⟨hres, htwo, ht⟩
 
 /-- Johnson-regime constraint violation predicate (pruned, single shard): some active circuit
 fails some constraint for every tuple of its Johnson ball in `spongeCommittedRow l`. -/
@@ -3828,24 +3871,29 @@ theorem verifyTensorPrunedSpongeJ_good (hfixed : sys.FixedOk) (hheightOk : sys.H
         (nextMsgTensor M sys (a.proof.withPaths #[] #[])
           (firstMessage sys a.proof a.claims) []) j)) rfl
     (congrArg (fun x => [Observation.ext x]) hβ0.symm)
-  exact shard_goodTensorPrunedSpongeJ s₀ M sys θ B (singleVariant sys B) hfixed hheightOk hlb hθρ
-    hθ1 hgood hf a.proof (firstMessage sys a.proof a.claims) [] hm0 (fun o ho => absurd ho List.not_mem_nil)
+  exact (shard_goodTensorPrunedSpongeJ s₀ M sys θ B (singleVariant sys B) hfixed hheightOk hlb hθρ
+    hθ1 (fun _ _ h => h) sdoomedTensorJL_nil hgood hf a.proof (firstMessage sys a.proof a.claims) []
+    hm0 (fun o ho => absurd ho List.not_mem_nil)
     hout (List.prefix_refl l) hdec hpre
     (hdr := ⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩) rfl rfl rfl rfl
     (by rw [hdigs]; exact List.mem_append_right _ List.mem_cons_self)
     (fun c hc => by rw [hdigs, hc]; exact List.mem_append_left _ List.mem_cons_self)
-    hshape _ _ _ _ hβ hγ hs rfl hcheck
+    hshape _ _ _ _ hβ hγ hs rfl hcheck).1
 
 /-- Johnson-regime deterministic pruned batch sponge soundness: every proof of an accepted batch
 (any number of shards) has, for every active circuit, a tuple of its Johnson ball satisfying all of
-its constraints. -/
+its constraints. The trace domains of the proof exist in the field and its logical transcript
+is in state `P`, at the lookup challenges of the batch. -/
 theorem verifyBatchTensorPrunedSpongeJ_good (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
     {N : ℕ} (hN : BoundsLE sys B N)
     (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
     (hlb : 1 ≤ sys.fri.logBlowup)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorJL M sys (batchVariant sys B N) θ B) s₀
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → sdoomedTensorJL M sys (batchVariant sys B N) θ B msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -3861,7 +3909,12 @@ theorem verifyBatchTensorPrunedSpongeJ_good (hfixed : sys.FixedOk) (hheightOk : 
         (M.ext.toModel (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).2)
         (M.ext.toModel (claimsAccumulator (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).1
           (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).2 hdr.claims).2)
-        (proof.intermediateAccumulators.map M.ext.toModel) := by
+        (proof.intermediateAccumulators.map M.ext.toModel) ∧
+      logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) ∧
+      ShardTranscript P (batchFirstMessage sys a.preamble) l
+        (M.ext.toModel (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).1)
+        (M.ext.toModel (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).2) := by
   obtain ⟨hsz, hall⟩ := shardOkTensor_of_batchTensorPrunedAccepts M sys hacc
   obtain ⟨hshape, hactive, hstage1, hlogs, hcheck⟩ := hall i hdr proof hhdr hproof
   have hmem : hdr ∈ a.preamble.headers := Array.mem_of_getElem? hhdr
@@ -3909,7 +3962,7 @@ theorem verifyBatchTensorPrunedSpongeJ_good (hfixed : sys.FixedOk) (hheightOk : 
             (batchFirstMessage sys a.preamble) [observeNat i]) 2)) = i :=
     batchVariant_shard M.base sys B hcast _ (hi.le.trans hN.shards) _
   exact shard_goodTensorPrunedSpongeJ s₀ M sys θ B (batchVariant sys B N) hfixed hheightOk hlb
-    hθρ hθ1 hgood hf proof (batchFirstMessage sys a.preamble) [observeNat i] hm0
+    hθρ hθ1 hP hnil hgood hf proof (batchFirstMessage sys a.preamble) [observeNat i] hm0
     (fun o ho => ⟨_, List.mem_singleton.mp ho⟩) hcomp hl₁ hdec hpre (hdr := hdr)
     (by rw [hshard]; exact hhdr) hactive hstage1 hlogs
     (by
@@ -4011,7 +4064,8 @@ theorem soundness_verifyBatchTensorPrunedSpongeJ [Fintype K] [Fintype D] [Nonemp
   obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
   obtain ⟨rfl, rfl⟩ := hpure
   exact (verifyBatchTensorPrunedSpongeJ_good s₀ M sys θ B hfixed hheightOk hN hcast hlb hθρ hθ1
-    hgood hf (attempt a) hcomp hacc hcov hhdr hproof) hfail
+    (fun _ _ h => h) sdoomedTensorJL_nil hgood hf (attempt a) hcomp hacc hcov hhdr
+    hproof).1 hfail
 
 end JohnsonSponge
 
@@ -4052,15 +4106,19 @@ theorem prob_not_goodLogTensorMultiSpongeJ_le [Fintype K] [Fintype D] [Nonempty 
     hc
 
 /-- **Johnson-regime deterministic multi-arity sponge shard soundness:** given `GoodLogSponge`
-on `sdoomedTensorMultiJL`, a `deriveSpongeA` outcome, and a subsequent `mapHashToSponge
-(P.verifyWithTensor ...)` outcome, every active circuit of an accepted shard has a tuple of its
-Johnson ball satisfying all of its constraints. -/
+for a state function `P` that implies `sdoomedTensorMultiJL`, a `deriveSpongeA` outcome, and a
+subsequent `mapHashToSponge (P.verifyWithTensor ...)` outcome, every active circuit of an
+accepted shard has a tuple of its Johnson ball satisfying all of its constraints, and the logical
+transcript of the shard is in state `P` (`ShardTranscript`). -/
 theorem shard_goodTensorMultiSpongeJ_of_derive_verify (V : Variant F EF D)
     (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (hlb : 1 ≤ sys.fri.logBlowup)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorMultiJL M sys hcap V θ B) s₀
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → sdoomedTensorMultiJL M sys hcap V θ B msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -4151,7 +4209,8 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verify (V : Variant F EF D)
     ¬ ConstraintFailJ M sys θ (M.baseRows (spongeCommittedRow l)) proof.active proof.logDegrees
         proof.stage1Commit proof.stage2Commit proof.quotientCommit (M.ext.toModel β)
         (M.ext.toModel γ) (M.ext.toModel acc)
-        (proof.intermediateAccumulators.map M.ext.toModel) := by
+        (proof.intermediateAccumulators.map M.ext.toModel) ∧
+      ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
   obtain ⟨act, stage1, logs, claims⟩ := hdr
   dsimp only at hactive hstage1 hlogs hacc
   subst hactive hstage1 hlogs
@@ -4172,7 +4231,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verify (V : Variant F EF D)
     hf x y (dlookup_of_prefix hxy hl'_l)
   obtain ⟨hsup, hsc_le, htl_eq, _, hcol_sc⟩ :=
     outcome_deriveSpongeA (l_fin := l) (r := rMax) f hder hfl' hr_le
-  have hdl := doomedL_of_goodLogSponge hgood (sdoomedTensorMultiJL_nil)
+  have hdl := doomedL_of_goodLogSponge hgood hnil
     (hsc_le.trans hr_le) (hsup.of_prefix hl'_l)
   rw [hcol_sc] at hdl
   dsimp only at hdl
@@ -4207,7 +4266,7 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verify (V : Variant F EF D)
   have hres := shard_goodTensorMultiJ_of_doomedL M sys hcap V θ B hfixed hheightOk hlb hθρ hθ1
     (projHashLog_prefix hl₁) hcol_h (projHashFun_of_dlookup hl₁ hf)
     (hasherOf_spongeToFS s₀ f).symm proof m0 mid hmid hdec hpre hhdr rfl htwo rfl hlen hraw
-    hans hdl
+    hans (hP _ _ hdl)
     (fun root hroot => by
       rw [hcom 0 (by omega), hcom_proj]
       have hmem : root ∈ digestsIn (ms 0) := hroot.elim (fun h => h ▸ hdig) (hdigFixed root)
@@ -4268,14 +4327,23 @@ theorem shard_goodTensorMultiSpongeJ_of_derive_verify (V : Variant F EF D)
       (hans (5 + P.rounds) (by omega)))
     (outcome_projHashLog hver)
   rw [hcom_proj] at hres
-  exact hres
+  refine ⟨hres, msgs, chalsOf t, hdl, by omega, hraw 0 (by omega), hcom 0 (by omega), ?_, ?_⟩
+  · rw [hfield 0 (by omega), hβ]
+    exact (Function.surjInv_eq M.surj _).symm
+  · rw [hfield 1 (by omega), hγ]
+    exact (Function.surjInv_eq M.surj _).symm
 
-/-- Johnson-regime deterministic pruned-MMCS multi-arity sponge shard soundness. -/
+/-- Johnson-regime deterministic pruned-MMCS multi-arity sponge shard soundness: the conclusion
+of `shard_goodTensorMultiSpongeJ_of_derive_verify`, and the trace domains of the shard exist in
+the field. -/
 theorem shard_goodTensorMultiPrunedSpongeJ (V : Variant F EF D) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (hlb : 1 ≤ sys.fri.logBlowup)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorMultiJL M sys hcap V θ B) s₀
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → sdoomedTensorMultiJL M sys hcap V θ B msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -4314,7 +4382,10 @@ theorem shard_goodTensorMultiPrunedSpongeJ (V : Variant F EF D) (hfixed : sys.Fi
     ¬ ConstraintFailJ M sys θ (M.baseRows (spongeCommittedRow l)) pproof.active pproof.logDegrees
         pproof.stage1Commit pproof.stage2Commit pproof.quotientCommit (M.ext.toModel β)
         (M.ext.toModel γ) (M.ext.toModel acc)
-        (pproof.intermediateAccumulators.map M.ext.toModel) := by
+        (pproof.intermediateAccumulators.map M.ext.toModel) ∧
+      logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) ∧
+      ShardTranscript P m0 l (M.ext.toModel β) (M.ext.toModel γ) := by
   obtain ⟨htwo, inPaths, comPaths, hrestRun, hcheckUnp⟩ :=
     unprune_of_checkAfterChallengesTensorMultiArity_pruned M sys hcap (spongeToFS s₀ f) pproof m0
       mid hshape β γ acc s hγ hs hcheck
@@ -4372,10 +4443,12 @@ theorem shard_goodTensorMultiPrunedSpongeJ (V : Variant F EF D) (hfixed : sys.Fi
     subst hoptEq
     have hshapeU : Stark.shapeOk sys (pproof.withPaths inPaths comPaths) = true := hshape
     rw [← hnextEq] at hder hhdr hβ hγ hs
-    exact shard_goodTensorMultiSpongeJ_of_derive_verify s₀ M sys hcap θ B V hfixed hheightOk hlb hθρ
-      hθ1 hgood hf (pproof.withPaths inPaths comPaths) m0 mid hmid htwo hder hrestOut.prefix hver
+    obtain ⟨hres, ht⟩ := shard_goodTensorMultiSpongeJ_of_derive_verify s₀ M sys hcap θ B V hfixed hheightOk hlb
+      hθρ
+      hθ1 hP hnil hgood hf (pproof.withPaths inPaths comPaths) m0 mid hmid htwo hder hrestOut.prefix hver
       hl₁ hdec hpre hhdr hactive hstage1 hlogs hdig hdigFixed hshapeU β γ acc s hβ hγ hs hacc
       hcheckUnp
+    exact ⟨hres, htwo, ht⟩
 
 /-- Johnson-regime deterministic pruned multi-arity single-shard sponge soundness. -/
 theorem verifyTensorMultiArityPrunedSpongeJ_good (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
@@ -4424,23 +4497,27 @@ theorem verifyTensorMultiArityPrunedSpongeJ_good (hfixed : sys.FixedOk) (hheight
         (nextMsgTensorMulti M sys (a.proof.withPaths #[] #[])
           (firstMessage sys a.proof a.claims) []) j)) rfl
     (congrArg (fun x => [Observation.ext x]) hβ0.symm)
-  exact shard_goodTensorMultiPrunedSpongeJ s₀ M sys hcap θ B (singleVariant sys B) hfixed
-    hheightOk hlb hθρ hθ1 hgood hf a.proof (firstMessage sys a.proof a.claims) [] hm0
+  exact (shard_goodTensorMultiPrunedSpongeJ s₀ M sys hcap θ B (singleVariant sys B) hfixed
+    hheightOk hlb hθρ hθ1 (fun _ _ h => h) sdoomedTensorMultiJL_nil hgood hf a.proof (firstMessage sys a.proof a.claims) [] hm0
     (fun o ho => absurd ho List.not_mem_nil) hout (List.prefix_refl l) hdec hpre
     (hdr := ⟨a.proof.active, a.proof.stage1Commit, a.proof.logDegrees, a.claims⟩) rfl rfl rfl rfl
     (by rw [hdigs]; exact List.mem_append_right _ List.mem_cons_self)
     (fun c hc => by rw [hdigs, hc]; exact List.mem_append_left _ List.mem_cons_self)
-    hshape _ _ _ _ hβ hγ hs rfl hcheck
+    hshape _ _ _ _ hβ hγ hs rfl hcheck).1
 
 /-- Johnson-regime deterministic pruned multi-arity batch sponge soundness, for any number of
-shards. -/
+shards. The trace domains of the proof exist in the field and its logical transcript is in
+state `P`, at the lookup challenges of the batch. -/
 theorem verifyBatchTensorMultiArityPrunedSpongeJ_good (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
     (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
     (hlb : 1 ≤ sys.fri.logBlowup)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
-    (hgood : GoodLogSponge (sdoomedTensorMultiJL M sys hcap (batchVariant sys B N) θ B) s₀
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals → sdoomedTensorMultiJL M sys hcap (batchVariant sys B N) θ B msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀
       (starkSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -4457,7 +4534,12 @@ theorem verifyBatchTensorMultiArityPrunedSpongeJ_good (hfixed : sys.FixedOk)
         (M.ext.toModel (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).2)
         (M.ext.toModel (claimsAccumulator (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).1
           (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).2 hdr.claims).2)
-        (proof.intermediateAccumulators.map M.ext.toModel) := by
+        (proof.intermediateAccumulators.map M.ext.toModel) ∧
+      logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) ∧
+      ShardTranscript P (batchFirstMessage sys a.preamble) l
+        (M.ext.toModel (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).1)
+        (M.ext.toModel (batchLookupOfTensorPruned M sys (spongeToFS s₀ f) a).2) := by
   obtain ⟨hsz, hall⟩ := shardOkTensorMultiArity_of_batchPrunedAccepts M sys hacc
   obtain ⟨hshape, hactive, hstage1, hlogs, hcheck⟩ := hall i hdr proof hhdr hproof
   have hmem : hdr ∈ a.preamble.headers := Array.mem_of_getElem? hhdr
@@ -4505,7 +4587,7 @@ theorem verifyBatchTensorMultiArityPrunedSpongeJ_good (hfixed : sys.FixedOk)
             (batchFirstMessage sys a.preamble) [observeNat i]) 2)) = i :=
     batchVariant_shard M.base sys B hcast _ (hi.le.trans hN.shards) _
   exact shard_goodTensorMultiPrunedSpongeJ s₀ M sys hcap θ B (batchVariant sys B N) hfixed
-    hheightOk hlb hθρ hθ1 hgood hf proof (batchFirstMessage sys a.preamble) [observeNat i] hm0
+    hheightOk hlb hθρ hθ1 hP hnil hgood hf proof (batchFirstMessage sys a.preamble) [observeNat i] hm0
     (fun o ho => ⟨_, List.mem_singleton.mp ho⟩) hcomp hl₁ hdec hpre (hdr := hdr)
     (by rw [hshard]; exact hhdr) hactive hstage1 hlogs
     (by
@@ -4607,8 +4689,9 @@ theorem soundness_verifyBatchTensorMultiArityPrunedSpongeJ [Fintype K] [Fintype 
   obtain ⟨a, l₀, -, hout⟩ := outcome_bind.mp hout
   obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
   obtain ⟨rfl, rfl⟩ := hpure
-  exact verifyBatchTensorMultiArityPrunedSpongeJ_good s₀ M sys hcap θ B hfixed hheightOk hN hcast
-    hlb hθρ hθ1 hgood hf (attempt a) hcomp hacc hcov hhdr hproof hfail
+  exact (verifyBatchTensorMultiArityPrunedSpongeJ_good s₀ M sys hcap θ B hfixed hheightOk hN hcast
+    hlb hθρ hθ1 (fun _ _ h => h) sdoomedTensorMultiJL_nil hgood hf (attempt a)
+    hcomp hacc hcov hhdr hproof).1 hfail
 
 end JohnsonMultiSponge
 

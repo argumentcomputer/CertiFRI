@@ -59,7 +59,11 @@ concretely over `GoldilocksExt3` (`Fp3Model`), 16-byte (`DomainSep.Salt16`) and
    * `goldilocksExt3_ultraCompact400KBZk_hvzk` & `_salt32`: concrete HVZK for
      `FriParams.ultraCompact400KBZk` (`logBlowup = 4, maxLogArity = 3, logFinalPolyLen = 8,
      numQueries = 55, queryPowBits = 30`) with explicit `55 ≤ 256` and
-     `55 * 8 + 2 = 442 ≤ 2 ^ logTraceHeight` (`logTraceHeight ≥ 9`) discharge!
+     `2 * 55 * 8 + 2 = 882 ≤ 2 ^ logTraceHeight` (`logTraceHeight ≥ 10`): the blinding budget
+     must cover every opened point and its successor on the trace domain, twice the query
+     points of the floor `min_zk_log_degree` (`55 * 8 + 2 * 3 = 446`, `logTraceHeight ≥ 9`)
+     that the verifier enforces. `_logN9` covers `logTraceHeight = 9` for query sets closed
+     under multiplication by the trace generator (`55 * 8 + 2 = 442 ≤ 512`).
    * `goldilocksExt3_v6Zk_hvzk_with_tensor4_span`: combines `v6Zk_hvzk` with
      `fp3_tensor4_span_failure_prob_le` (`≤ 2 / Goldilocks.order ^ 2 < 1 / 2 ^ 126`)
      for `W_R = 4` base-field tensor randomizer columns.

@@ -39,6 +39,46 @@ namespace CertiFri.Exec.Stark
 
 open CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri
 
+namespace ExtDataLeaf
+
+variable {K : Type} [Field K] (E : ExtData K)
+
+/-- The coordinates of an element, as an array of `E.d` elements. -/
+def leafEnc (y : K) : Array K :=
+  Array.ofFn (n := E.d) fun k => E.coord y k
+
+/-- The combination of the basis with the given coordinates; missing coordinates
+are zero. -/
+def leafDec (a : Array K) : K :=
+  ∑ k ∈ Finset.range E.d, a.getD k 0 * E.basis k
+
+theorem leafEnc_size (y : K) : (leafEnc E y).size = E.d :=
+  Array.size_ofFn
+
+theorem leafDec_enc (y : K) : leafDec E (leafEnc E y) = y := by
+  conv_rhs => rw [← E.sum_coord y]
+  refine Finset.sum_congr rfl fun k hk => ?_
+  simp only [leafEnc, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn,
+    dite_eq_left (Finset.mem_range.mp hk), Option.getD_some]
+
+theorem leafDec_empty : leafDec E #[] = 0 := by
+  simp [leafDec]
+
+/-- The coordinates of `y` are the values of an array `c` of `E.d` entries when
+each value is the coordinate of `y` at its position. -/
+theorem leafEnc_eq {F : Type} {g : F → K} {c : Array F} {y : K} {d₀ : F} (hsize : c.size = E.d)
+    (h : ∀ k < E.d, g (c.getD k d₀) = E.coord y k) :
+    leafEnc E y = c.map g := by
+  apply Array.ext
+  · rw [leafEnc_size, Array.size_map, hsize]
+  · intro k hk _
+    rw [leafEnc_size] at hk
+    simp only [leafEnc, Array.getElem_ofFn, Array.getElem_map]
+    rw [← h k hk, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega),
+      Option.getD_some]
+
+end ExtDataLeaf
+
 /-- The executable fields `F` and `EF` implement the field `K`, with the
 extension structure and the two-adic structure the STARK verifier uses. -/
 structure StarkModel (F EF K : Type) [FieldOps F] [FieldOps EF] [TwoAdicOps F]

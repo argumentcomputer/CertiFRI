@@ -1,4 +1,6 @@
 pub mod batch;
+pub mod blake3_air;
+pub mod cache;
 pub mod config;
 #[cfg(feature = "cuda")]
 pub mod cuda;
@@ -10,6 +12,7 @@ pub mod expr;
 pub mod graph;
 pub mod lookup;
 pub mod p3_adapter;
+pub mod pinning;
 pub mod plonkish;
 pub mod prover;
 pub mod system;

@@ -124,7 +124,7 @@ fn batch_rejected(system: &Sys, batch: &BatchProof<GoldilocksBlake3V6Config>) ->
         system.verify_batch(batch),
         Err(VerificationError::InvalidSystem)
     ) && matches!(
-        system.verify_batch_shard(&batch.preamble, 0, &batch.proofs[0]),
+        system.verify_batch_shard(&batch.preamble, &[], 0, &batch.proofs[0]),
         Err(VerificationError::InvalidSystem)
     )
 }

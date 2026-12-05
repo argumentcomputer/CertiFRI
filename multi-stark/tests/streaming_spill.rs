@@ -642,20 +642,22 @@ fn streaming_and_spilled_batches_are_byte_identical() {
 
     // Retention::Regenerate with PreparedWitness::from_stage_1_lazy.
     let mut builds = 0usize;
-    let batch_regen = sys_spilled.prove_batch_with(
-        &key_spilled,
-        &shard_claims,
-        batch_messages.clone(),
-        Retention::Regenerate,
-        |shard| {
-            builds += 1;
-            let sources = shard_traces(shard)
-                .into_iter()
-                .map(TraceSource::Host)
-                .collect();
-            PreparedWitness::from_stage_1_lazy(sources, &sys_spilled)
-        },
-    );
+    let batch_regen = sys_spilled
+        .prove_batch_with(
+            &key_spilled,
+            &shard_claims,
+            batch_messages.clone(),
+            Retention::Regenerate,
+            |shard| {
+                builds += 1;
+                let sources = shard_traces(shard)
+                    .into_iter()
+                    .map(TraceSource::Host)
+                    .collect();
+                PreparedWitness::from_stage_1_lazy(sources, &sys_spilled)
+            },
+        )
+        .unwrap();
     assert_eq!(builds, 6, "3 shards × 2 rounds under Retention::Regenerate");
     assert_eq!(batch_regen.to_bytes().unwrap(), expected_bytes);
 
@@ -668,10 +670,11 @@ fn streaming_and_spilled_batches_are_byte_identical() {
         Retention::Regenerate,
     );
     assert_eq!(barrier.shards(), 3);
-    let batch_two_step =
-        sys_spilled.batch_round_two(&key_spilled, barrier, batch_messages, |shard| {
+    let batch_two_step = sys_spilled
+        .batch_round_two(&key_spilled, barrier, batch_messages, |shard| {
             SystemWitness::from_stage_1_lazy(shard_traces(shard), &sys_spilled)
-        });
+        })
+        .unwrap();
     assert_eq!(batch_two_step.to_bytes().unwrap(), expected_bytes);
 
     // Round-trip decode & verify.

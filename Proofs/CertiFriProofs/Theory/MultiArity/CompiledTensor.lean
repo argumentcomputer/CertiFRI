@@ -15,7 +15,8 @@ factors `2, 4, 8`).
 1. `MultiParams F` & `MultiProof F D batches queries`:
    public parameters with per-round log-arity schedule `arities`, round-level
    claims at cumulative log-arities `cum j = Fri.cumLogArity arities j`,
-   commit-phase matrix dimensions `#[⟨2 ^ logArity i, n - cum (i + 1)⟩]`, and
+   commit-phase matrix dimensions `#[⟨2 ^ logArity i * leafWidth, n - cum (i + 1)⟩]` (each
+   value of a folding row hashed as its `leafWidth` coordinates, `encRow`), and
    `2 ^ logArity i - 1` sibling values per round per query.
 2. `MultiParams.read`, `MultiParams.verifyWithTensor`, `queryBound_verifyWithTensor`,
    `run_verifyWithTensor`, `verifyGrindViewTensor`.
@@ -60,6 +61,12 @@ structure MultiParams (F : Type) [Field F] where
     (dims (slot j k).batch)[(slot j k).matrix]? = some d ∧
       d.logHeight = n - Fri.cumLogArity arities j ∧
       (slot j k).col < d.width
+  leafWidth : ℕ
+  leafEnc : F → Array F
+  leafDec : Array F → F
+  leafEnc_size : ∀ x, (leafEnc x).size = leafWidth
+  leafDec_enc : ∀ x, leafDec (leafEnc x) = x
+  leafDec_empty : leafDec #[] = 0
 
 /-- Multi-arity proof data: same as `Compiled.Proof` except each folding round
 carries an array of `2 ^ a - 1` sibling values per query. -/
@@ -144,10 +151,23 @@ theorem ldt_cumLog [DecidableEq F] {i : ℕ} (hi : i ≤ P.rounds) :
 theorem domain_zero_nonempty [DecidableEq F] : (P.ldt.domain 0).Nonempty :=
   ⟨_, pointOfIndex_mem_twoAdicDomain' P.prim (Nat.zero_le _) 0⟩
 
-/-- Dimensions of round `i`'s committed codeword matrix: width `2 ^ logArity i`,
-log-height `n - cum (i + 1)`. -/
+/-- Dimensions of round `i`'s committed codeword matrix: `2 ^ logArity i` values per row, each
+hashed as its `leafWidth` coordinates, log-height `n - cum (i + 1)`. -/
 def commitDims (i : ℕ) : Array Dimensions :=
-  #[⟨2 ^ P.logArity i, P.n - P.cum (i + 1)⟩]
+  #[⟨2 ^ P.logArity i * P.leafWidth, P.n - P.cum (i + 1)⟩]
+
+/-- A folding-round row as it is hashed: the coordinates of its values, in order. -/
+def encRow (r : Array F) : Array F :=
+  Compiled.encRow P.leafEnc r
+
+/-- Value `k` of a committed folding-round row, read from its coordinates. -/
+def entryDec (row : Option (Array F)) (k : ℕ) : F :=
+  Compiled.entryDec P.leafWidth P.leafDec row k
+
+/-- Value `k` of a hashed folding-round row is entry `k` of the row, and zero past its end. -/
+theorem entryDec_encRow_getD (r : Array F) (k : ℕ) :
+    P.entryDec (some (P.encRow r)) k = r.getD k 0 :=
+  Compiled.entryDec_encRow_getD P.leafEnc_size P.leafDec_enc P.leafDec_empty r k
 
 /-- Query bound of the compiled multi-arity verifier. -/
 def verifierQueries : ℕ :=
@@ -169,11 +189,12 @@ def claims (msg : Msg F D P.batches) (committed : Committed F D) (j : ℕ)
   z := msg.point j k
   y := msg.value j k
 
-/-- Word of folding round `i`, read from its `width = 2 ^ logArity i` commitment:
-at `pointOfIndex ω n (n - cum i) idx`, it reads entry `idx % 2 ^ a` of row `idx / 2 ^ a`. -/
+/-- Word of folding round `i`, read from its commitment of `2 ^ logArity i` values per row: at
+`pointOfIndex ω n (n - cum i) idx`, it reads value `idx % 2 ^ a` of row `idx / 2 ^ a`, from its
+coordinates. -/
 def commitWord (i : ℕ) (rows : ℕ → Option (Array F)) : F → F :=
   ofIndexed (2 ^ (P.n - P.cum i)) (pointOfIndex P.ω P.n (P.n - P.cum i)) fun idx =>
-    entry (rows (idx / 2 ^ P.logArity i)) (idx % 2 ^ P.logArity i)
+    P.entryDec (rows (idx / 2 ^ P.logArity i)) (idx % 2 ^ P.logArity i)
 
 /-- Final word: evaluation of the polynomial given by the first `finalDegree` coefficients. -/
 noncomputable def finalWord (coeffs : List F) (x : F) : F :=
@@ -233,7 +254,7 @@ theorem claims_f_apply (msg : Msg F D P.batches) (committed : Committed F D) {j 
 theorem commitWord_apply (i : ℕ) (rows : ℕ → Option (Array F)) {idx : ℕ}
     (hidx : idx < 2 ^ (P.n - P.cum i)) :
     P.commitWord i rows (pointOfIndex P.ω P.n (P.n - P.cum i) idx) =
-      entry (rows (idx / 2 ^ P.logArity i)) (idx % 2 ^ P.logArity i) :=
+      P.entryDec (rows (idx / 2 ^ P.logArity i)) (idx % 2 ^ P.logArity i) :=
   ofIndexed_apply
     (fun _ ha _ hb hab => (pointOfIndex_inj P.prim (Nat.sub_le _ _) ha hb).mp hab) _ hidx
 
@@ -337,7 +358,7 @@ def commitChecksTensor {M' : Type} {C : ℕ → Type} (W M : ℕ)
   (List.range P.rounds).map fun i =>
     verifyOpeningsM (msg (i + 1)).commitRoot (P.commitDims i)
       (Array.ofFn fun t => index t >>> P.cum (i + 1))
-      (Array.ofFn fun t => #[P.commitRowTensor W M coord pf (msg 0) r β (index t) t i])
+      (Array.ofFn fun t => #[P.encRow (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i)])
       (Array.ofFn (pf.commitPaths i))
 
 def FinalCheckTensor (W M : ℕ) (coord : ∀ j, Fin (P.numClaims j) → Fin M × Fin W)
@@ -413,7 +434,7 @@ theorem run_verifyWithTensor {M' : Type} {C : ℕ → Type} (W M : ℕ)
         (List.range P.rounds).all fun i =>
           Merkle.verifyOpenings (hasherOf f) (msg (i + 1)).commitRoot (P.commitDims i)
             (Array.ofFn fun t => index t >>> P.cum (i + 1))
-            (Array.ofFn fun t => #[P.commitRowTensor W M coord pf (msg 0) r β (index t) t i])
+            (Array.ofFn fun t => #[P.encRow (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i)])
             (Array.ofFn (pf.commitPaths i))) := by
   rw [verifyWithTensor, run_bind, run_allM, inputChecks, List.all_map]
   simp only [Function.comp_def, run_verifyOpeningsM]
@@ -496,7 +517,7 @@ theorem outcome_verifyWithTensor
       P.FinalCheckTensor W M coord pf msg r β index ∧
       ∀ i < P.rounds, ∀ t, Opens l' (msg (i + 1)).commitRoot (P.commitDims i)
         (index t >>> P.cum (i + 1))
-        #[P.commitRowTensor W M coord pf (msg 0) r β (index t) t i] := by
+        #[P.encRow (P.commitRowTensor W M coord pf (msg 0) r β (index t) t i)] := by
   obtain ⟨ok, l₁, hin, hrest⟩ := outcome_bind.mp h
   split at hrest
   · next hcond =>
@@ -544,7 +565,7 @@ fixes the committed codeword `P.commitWord i` on the entire `2 ^ a`-coset, so:
 2. `foldAtPow` of `commitWord` equals `foldRowMultiM` of `row`! -/
 theorem round_of_opens (hl : ¬ LogCollision hashObs l') {i : ℕ} (hi : i < P.rounds)
     {root : D} {idx : ℕ} (hidx : idx < 2 ^ P.n) {row : Array F}
-    (hopen : Opens l' root (P.commitDims i) (idx >>> P.cum (i + 1)) #[row]) (β : F) :
+    (hopen : Opens l' root (P.commitDims i) (idx >>> P.cum (i + 1)) #[P.encRow row]) (β : F) :
     let w := P.commitWord i (committedRow l' root (P.commitDims i) 0)
     w (pointOfIndex P.ω P.n (P.n - P.cum i) (idx >>> P.cum i)) =
         row.getD ((idx >>> P.cum i) % 2 ^ P.logArity i) 0 ∧
@@ -556,7 +577,7 @@ theorem round_of_opens (hl : ¬ LogCollision hashObs l') {i : ℕ} (hi : i < P.r
   have ha : 0 < P.logArity i := P.logArity_pos hi
   have hcum_succ : P.cum (i + 1) = P.cum i + P.logArity i := P.cum_succ hi
   have hka : P.cum i + P.logArity i ≤ P.n := hcum_succ ▸ P.cum_le_n (i + 1)
-  have hrow : committedRow l' root (P.commitDims i) 0 (idx >>> P.cum (i + 1)) = some row :=
+  have hrow : committedRow l' root (P.commitDims i) 0 (idx >>> P.cum (i + 1)) = some (P.encRow row) :=
     committedRow_of_opens_single hl hopen
   set a := P.logArity i
   set c := P.cum i
@@ -584,13 +605,11 @@ theorem round_of_opens (hl : ¬ LogCollision hashObs l') {i : ℕ} (hi : i < P.r
     have hm : (groupIdx * 2 ^ a + r) % 2 ^ a = r := by
       rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hr]
     dsimp only [w]
-    rw [P.commitWord_apply i _ hchild_lt, hq, hm, hrow]
-    rfl
+    rw [P.commitWord_apply i _ hchild_lt, hq, hm, hrow, P.entryDec_encRow_getD]
   refine ⟨?_, ?_⟩
   · have hlt_c : idx >>> c < 2 ^ (P.n - c) := shiftRight_lt_two_pow hidx (by omega)
     dsimp only [w]
-    rw [P.commitWord_apply i _ hlt_c, hdiv_eq, hrow]
-    rfl
+    rw [P.commitWord_apply i _ hlt_c, hdiv_eq, hrow, P.entryDec_encRow_getD]
   · rw [foldRowMultiM_eq_foldAtPow P.prim ha hka w β row hw_coset]
     have hprim : IsPrimitiveRoot (P.ω ^ 2 ^ (P.n - a)) (2 ^ a) :=
       Domain.isPrimitiveRoot_generator P.prim (by omega)

@@ -44,8 +44,10 @@ answering the queries that were not made.
 * `FieldModel`: the executable fields implement a field `K`, with every
   element of `K` represented. `WellFormed`: the generator of the first domain
   is a primitive root of unity of its order and the coset shift is not zero.
-* The primitives of the verifier are the ideal ones: a row is hashed as the
-  oracle's answer to the row of its values in `K` (`inputHasher`, `friHasher`),
+* The primitives of the verifier are the ideal ones: a row of base elements is
+  hashed as the oracle's answer to the row of its values in `K` (`inputHasher`),
+  a row of extension elements as the answer to the row of the values in `K` of
+  the base coordinates of its entries (`friHasher`),
   and the challenger is `freeChallenger`, whose challenges are the oracle's
   answers to everything absorbed so far. That a concrete hash function and a
   concrete challenger behave like these is not proved.

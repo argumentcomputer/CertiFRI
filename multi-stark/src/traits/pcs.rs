@@ -26,6 +26,22 @@ pub type OpenedValues<EF> = Vec<OpenedValuesForRound<EF>>;
 /// Opening rounds: per committed round, per matrix, the opening points.
 pub type OpeningRounds<'a, Data, EF> = Vec<(&'a Data, Vec<Vec<EF>>)>;
 
+/// Values the caller of an opening already holds: per round, per matrix, per
+/// opening point, the row of values at that point, or `None`. Missing
+/// entries (shorter vectors) are `None`.
+pub type KnownOpenings<EF> = Vec<Vec<Vec<Option<Vec<EF>>>>>;
+
+/// The known values at opening point `point` of matrix `matrix` of round
+/// `round`, if `known` holds them.
+pub fn known_opening<EF>(
+    known: &KnownOpenings<EF>,
+    round: usize,
+    matrix: usize,
+    point: usize,
+) -> Option<&[EF]> {
+    known.get(round)?.get(matrix)?.get(point)?.as_deref()
+}
+
 /// Verification rounds: per commitment, per matrix its domain and the
 /// (point, claimed values) pairs.
 pub type VerifyRounds<Com, Dom, EF> = Vec<(Com, Vec<(Dom, Vec<(EF, Vec<EF>)>)>)>;

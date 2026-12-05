@@ -1,0 +1,894 @@
+//! The `v6` byte fixtures of the Lean verifier
+//! (`CertiFriTest/vectors/stark/v6-bytes`): verifying keys (`system.bin`),
+//! expected claims (`claims.bin`) and batch proofs (`proof.bin`), with a
+//! description of how each was made (`claims.json`).
+//!
+//! `cargo test --release --test v6_byte_fixtures -- --ignored` proves every
+//! fixture and compares it with the checked-in files; with
+//! `CERTIFRI_REGEN_FIXTURES=1` it rewrites them. The test is ignored by
+//! default because the fixtures at the Endpoint 1 parameters grind 28 and 30
+//! bits of proof of work.
+//!
+//! The key is the dense `v6` format of Ix's `stark-key` crate, as the Lean
+//! decoder (`CertiFriP3/Wire.lean`) reads it: `u16` header fields, the
+//! digest of the circuits, eight `u16` parameters (the seven commitment and
+//! FRI parameters, then the stage-1 pinning flag, `0` or `1`), the circuit
+//! records, and the preprocessed trailer.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use multi_stark::batch::{BatchMessage, BatchProof, ShardInput};
+use multi_stark::config::ProofConfig;
+use multi_stark::expr::{Expr, RowOffset, Source};
+use multi_stark::graph::{Node, NodeId};
+use multi_stark::lookup::Lookup;
+use multi_stark::system::{Circuit, CircuitInputs, ProverKey, System, SystemWitness};
+use multi_stark::types::{CommitmentParameters, FriParameters, GoldilocksBlake3V6Config, Val};
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_matrix::dense::RowMajorMatrix;
+
+type Config = GoldilocksBlake3V6Config;
+
+/* ---------------------------------------------------------------------- */
+/* The key and the claims                                                 */
+/* ---------------------------------------------------------------------- */
+
+fn push_u16(buf: &mut Vec<u8>, v: usize) {
+    buf.extend_from_slice(&u16::try_from(v).expect("fits a u16").to_le_bytes());
+}
+
+fn push_node_id(buf: &mut Vec<u8>, id: NodeId) {
+    buf.extend_from_slice(
+        &u16::try_from(id.0)
+            .expect("node id fits a u16")
+            .to_le_bytes(),
+    );
+}
+
+fn push_node(buf: &mut Vec<u8>, node: &Node<Val>) {
+    match node {
+        Node::Const(c) => {
+            let v = c.as_canonical_u64();
+            if let Ok(small) = u16::try_from(v) {
+                buf.push(0);
+                buf.extend_from_slice(&small.to_le_bytes());
+            } else {
+                buf.push(1);
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        Node::Var(col) => {
+            let source = match col.source {
+                Source::Preprocessed => 0u8,
+                Source::Main => 1,
+                Source::Stage2 => 2,
+            };
+            let offset = match col.offset {
+                RowOffset::Current => 0u8,
+                RowOffset::Next => 1,
+            };
+            buf.push(10 + 2 * source + offset);
+            buf.extend_from_slice(&u16::try_from(col.index).expect("column").to_le_bytes());
+        }
+        Node::Public(i) => {
+            buf.push(2);
+            buf.push(u8::try_from(*i).expect("public index fits a byte"));
+        }
+        Node::IsFirstRow => buf.push(3),
+        Node::IsLastRow => buf.push(4),
+        Node::IsTransition => buf.push(5),
+        Node::Add(a, b) => {
+            buf.push(6);
+            push_node_id(buf, *a);
+            push_node_id(buf, *b);
+        }
+        Node::Sub(a, b) => {
+            buf.push(7);
+            push_node_id(buf, *a);
+            push_node_id(buf, *b);
+        }
+        Node::Mul(a, b) => {
+            buf.push(8);
+            push_node_id(buf, *a);
+            push_node_id(buf, *b);
+        }
+        Node::Neg(a) => {
+            buf.push(9);
+            push_node_id(buf, *a);
+        }
+    }
+}
+
+fn push_circuit(buf: &mut Vec<u8>, circuit: &Circuit<Val>) {
+    let graph = &circuit.graph;
+    push_u16(buf, circuit.main_width);
+    push_u16(buf, circuit.preprocessed_width);
+    buf.extend_from_slice(
+        &u32::try_from(circuit.preprocessed_height)
+            .expect("height fits a u32")
+            .to_le_bytes(),
+    );
+    push_u16(buf, circuit.max_constraint_degree);
+    buf.push(u8::try_from(circuit.lookup_group_size).expect("group size fits a byte"));
+    push_u16(buf, graph.nodes.len());
+    push_u16(buf, graph.lookup_prefix_len);
+    for node in &graph.nodes {
+        push_node(buf, node);
+    }
+    push_u16(buf, graph.zeros.len());
+    for &zero in &graph.zeros {
+        push_node_id(buf, zero);
+    }
+    push_u16(buf, graph.lookups.len());
+    for lookup in &graph.lookups {
+        push_node_id(buf, lookup.multiplicity);
+        push_u16(buf, lookup.args.len());
+        for &arg in &lookup.args {
+            push_node_id(buf, arg);
+        }
+    }
+}
+
+/// The dense `v6` key of `system`.
+fn key_bytes(system: &System<Config>, cp: CommitmentParameters, fp: FriParameters) -> Vec<u8> {
+    let mut buf = Vec::new();
+    for header in [6, 3, 1] {
+        push_u16(&mut buf, header);
+    }
+    buf.extend_from_slice(&system.vk_digest);
+    for param in [
+        cp.log_blowup,
+        cp.cap_height,
+        fp.log_final_poly_len,
+        fp.max_log_arity,
+        fp.num_queries,
+        fp.commit_proof_of_work_bits,
+        fp.query_proof_of_work_bits,
+        usize::from(system.config.stage_1_pinning()),
+    ] {
+        push_u16(&mut buf, param);
+    }
+    push_u16(&mut buf, system.circuits.len());
+    for circuit in &system.circuits {
+        push_circuit(&mut buf, circuit);
+    }
+    match &system.preprocessed_commit {
+        None => buf.push(0),
+        Some(commit) => {
+            buf.push(1);
+            push_u16(&mut buf, commit.roots().len());
+            for root in commit.roots() {
+                buf.extend_from_slice(root);
+            }
+        }
+    }
+    for index in &system.preprocessed_indices {
+        push_u16(&mut buf, index.unwrap_or(0xFFFF));
+    }
+    buf
+}
+
+/// Claims as a bincode `Vec<Vec<Val>>` with fixed-width little-endian
+/// integers.
+fn claims_bytes(claims: &[Vec<Val>]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&(claims.len() as u64).to_le_bytes());
+    for claim in claims {
+        buf.extend_from_slice(&(claim.len() as u64).to_le_bytes());
+        for v in claim {
+            buf.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
+        }
+    }
+    buf
+}
+
+/* ---------------------------------------------------------------------- */
+/* Writing and comparing                                                  */
+/* ---------------------------------------------------------------------- */
+
+fn fixture_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../CertiFriTest/vectors/stark/v6-bytes")
+}
+
+/// Writes `bytes` to `path` under `CERTIFRI_REGEN_FIXTURES`, and otherwise
+/// requires the file to hold exactly `bytes`.
+fn write_or_compare(path: &Path, bytes: &[u8]) {
+    if std::env::var_os("CERTIFRI_REGEN_FIXTURES").is_some() {
+        std::fs::create_dir_all(path.parent().expect("fixture directory")).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    } else {
+        let existing =
+            std::fs::read(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        assert!(
+            existing == bytes,
+            "{} differs from the prover's output",
+            path.display()
+        );
+    }
+}
+
+struct Made<'a> {
+    dir: &'a str,
+    description: &'a str,
+    system: &'a System<Config>,
+    cp: CommitmentParameters,
+    fp: FriParameters,
+    batch: &'a BatchProof<Config>,
+    claims: &'a [Vec<Val>],
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// Verifies the batch, round-trips it through bytes, and writes or compares
+/// the key, the claims, the proof and their description.
+fn dump(made: &Made<'_>) {
+    let Made {
+        dir,
+        description,
+        system,
+        cp,
+        fp,
+        batch,
+        claims,
+    } = made;
+    system
+        .verify_batch(batch)
+        .unwrap_or_else(|e| panic!("{dir}: verify_batch: {e:?}"));
+    let system_bytes = key_bytes(system, *cp, *fp);
+    let proof_bytes = batch.to_bytes().unwrap();
+    let claims_bytes = claims_bytes(claims);
+    let decoded = BatchProof::<Config>::from_bytes(&proof_bytes).unwrap();
+    assert_eq!(decoded.to_bytes().unwrap(), proof_bytes);
+    system.verify_batch(&decoded).unwrap();
+
+    let mut json = String::new();
+    let claims_text: Vec<String> = claims
+        .iter()
+        .map(|c| {
+            let items: Vec<String> = c.iter().map(|v| v.as_canonical_u64().to_string()).collect();
+            format!("[{}]", items.join(", "))
+        })
+        .collect();
+    writeln!(json, "{{").unwrap();
+    writeln!(json, "  \"description\": \"{description}\",").unwrap();
+    writeln!(json, "  \"claims\": [{}],", claims_text.join(", ")).unwrap();
+    for (name, value) in [
+        ("log_blowup", cp.log_blowup),
+        ("cap_height", cp.cap_height),
+        ("log_final_poly_len", fp.log_final_poly_len),
+        ("max_log_arity", fp.max_log_arity),
+        ("num_queries", fp.num_queries),
+        ("commit_proof_of_work_bits", fp.commit_proof_of_work_bits),
+        ("query_proof_of_work_bits", fp.query_proof_of_work_bits),
+        (
+            "stage_1_pinning",
+            usize::from(system.config.stage_1_pinning()),
+        ),
+        ("num_shards", batch.proofs.len()),
+        ("num_circuits", system.circuits.len()),
+        ("num_messages", batch.preamble.messages.len()),
+        ("system_bytes_len", system_bytes.len()),
+        ("proof_bytes_len", proof_bytes.len()),
+        ("claims_bytes_len", claims_bytes.len()),
+    ] {
+        writeln!(json, "  \"{name}\": {value},").unwrap();
+    }
+    writeln!(
+        json,
+        "  \"system_digest\": \"{}\",",
+        digest_hex(&system_bytes)
+    )
+    .unwrap();
+    writeln!(
+        json,
+        "  \"proof_digest\": \"{}\",",
+        digest_hex(&proof_bytes)
+    )
+    .unwrap();
+    writeln!(
+        json,
+        "  \"claims_digest\": \"{}\"",
+        digest_hex(&claims_bytes)
+    )
+    .unwrap();
+    writeln!(json, "}}").unwrap();
+
+    let dir = fixture_root().join(dir);
+    write_or_compare(&dir.join("system.bin"), &system_bytes);
+    write_or_compare(&dir.join("claims.bin"), &claims_bytes);
+    write_or_compare(&dir.join("proof.bin"), &proof_bytes);
+    write_or_compare(&dir.join("claims.json"), json.as_bytes());
+}
+
+/* ---------------------------------------------------------------------- */
+/* Parameters                                                             */
+/* ---------------------------------------------------------------------- */
+
+const fn params(
+    log_blowup: usize,
+    max_log_arity: usize,
+    num_queries: usize,
+    query_proof_of_work_bits: usize,
+) -> (CommitmentParameters, FriParameters) {
+    (
+        CommitmentParameters {
+            log_blowup,
+            cap_height: 0,
+        },
+        FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity,
+            num_queries,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits,
+        },
+    )
+}
+
+/// The parameters of the original fixtures: blowup `16`, folding by two,
+/// `77` queries, `10` bits of query grinding.
+const SMALL: (CommitmentParameters, FriParameters) = params(4, 1, 77, 10);
+
+/// The multi-circuit profile (IxVM, recursion, aggregation): blowup `4`,
+/// folding by two, `128` queries, `20` bits of query grinding.
+const MULTI_CIRCUIT: (CommitmentParameters, FriParameters) = params(2, 1, 128, 20);
+
+/// Endpoint 1, balanced: blowup `16`, folding by eight, `58` queries, `28`
+/// bits of query grinding.
+const EP1_BALANCED: (CommitmentParameters, FriParameters) = params(4, 3, 58, 28);
+
+/// Endpoint 1, compact (non-hiding shape): blowup `16`, folding by eight,
+/// `55` queries, `30` bits of query grinding.
+const EP1_COMPACT: (CommitmentParameters, FriParameters) = params(4, 3, 55, 30);
+
+/* ---------------------------------------------------------------------- */
+/* Circuits and witnesses                                                 */
+/* ---------------------------------------------------------------------- */
+
+fn v(x: u64) -> Val {
+    Val::from_u64(x)
+}
+
+/// Two circuits: circuit `A` (three main columns, grouped lookups, every
+/// node kind) pulls the claim `(1, 1, 1)` on its first row and pushes
+/// `(2, x, y)` on every row and `(3, x, y)` on its first row; circuit `B`
+/// (a fixed table of four rows `(i, i²)`) pulls both. With `prep_first` the
+/// circuit with the fixed table comes first.
+fn two_circuits(config: Config, prep_first: bool) -> (System<Config>, ProverKey<Config>) {
+    let x = Expr::main(0);
+    let y = Expr::main(1);
+    let sel = Expr::main(2);
+    let one = Expr::constant(Val::ONE);
+    let a = CircuitInputs {
+        main_width: 3,
+        constraints: vec![
+            -y.clone() + x.clone() * x.clone(),
+            Expr::IsFirstRow
+                * ((x.clone() + Expr::constant(v(100_000))) - Expr::constant(v(100_001))),
+            Expr::IsLastRow * (x.clone() - Expr::constant(v(4))),
+            Expr::IsTransition * (Expr::main_next(0) - x.clone() - one.clone()),
+            sel.clone() * (sel.clone() - one.clone()),
+            Expr::IsFirstRow * (sel.clone() - one.clone()),
+            Expr::IsTransition * Expr::main_next(2),
+        ],
+        lookups: vec![
+            Lookup::pull(sel.clone(), vec![one.clone(), x.clone(), y.clone()]),
+            Lookup::push(one, vec![Expr::constant(v(2)), x.clone(), y.clone()]),
+            Lookup::push(sel, vec![Expr::constant(v(3)), x, y]),
+        ],
+        lookup_group_size: 2,
+        ..Default::default()
+    };
+    let p0 = Expr::preprocessed(0);
+    let p1 = Expr::preprocessed(1);
+    let b = CircuitInputs {
+        main_width: 2,
+        preprocessed: Some(RowMajorMatrix::new(
+            [1, 1, 2, 4, 3, 9, 4, 16].into_iter().map(v).collect(),
+            2,
+        )),
+        constraints: vec![p0.clone() * p0.clone() - p1.clone()],
+        lookups: vec![
+            Lookup::pull(
+                Expr::main(0),
+                vec![Expr::constant(v(2)), p0.clone(), p1.clone()],
+            ),
+            Lookup::pull(Expr::main(1), vec![Expr::constant(v(3)), p0, p1]),
+        ],
+        lookup_group_size: 1,
+        ..Default::default()
+    };
+    let circuits = if prep_first { vec![b, a] } else { vec![a, b] };
+    System::new(config, circuits)
+}
+
+fn trace_a() -> RowMajorMatrix<Val> {
+    RowMajorMatrix::new(
+        [1, 1, 1, 2, 4, 0, 3, 9, 0, 4, 16, 0]
+            .into_iter()
+            .map(v)
+            .collect(),
+        3,
+    )
+}
+
+fn trace_b() -> RowMajorMatrix<Val> {
+    RowMajorMatrix::new([1, 1, 1, 0, 1, 0, 1, 0].into_iter().map(v).collect(), 2)
+}
+
+fn empty(width: usize) -> RowMajorMatrix<Val> {
+    RowMajorMatrix::new(Vec::new(), width)
+}
+
+/// One circuit: `x² = y`, a boolean selector, and a pull of
+/// `(1, 0, x, y)` where the selector is set.
+fn one_circuit(config: Config) -> (System<Config>, ProverKey<Config>) {
+    let x = Expr::main(0);
+    let y = Expr::main(1);
+    let sel = Expr::main(2);
+    let one = Expr::constant(Val::ONE);
+    System::new(
+        config,
+        vec![CircuitInputs {
+            main_width: 3,
+            constraints: vec![
+                x.clone() * x.clone() - y.clone(),
+                sel.clone() * (sel.clone() - one.clone()),
+            ],
+            lookups: vec![Lookup::pull(
+                sel,
+                vec![one, Expr::constant(Val::ZERO), x, y],
+            )],
+            lookup_group_size: 1,
+            ..Default::default()
+        }],
+    )
+}
+
+fn one_circuit_trace() -> RowMajorMatrix<Val> {
+    RowMajorMatrix::new(
+        [3, 9, 1, 4, 16, 0, 5, 25, 0, 6, 36, 0]
+            .into_iter()
+            .map(v)
+            .collect(),
+        3,
+    )
+}
+
+fn one_circuit_claims() -> Vec<Vec<Val>> {
+    vec![vec![v(1), v(0), v(3), v(9)]]
+}
+
+fn config((cp, fp): (CommitmentParameters, FriParameters), pinning: bool) -> Config {
+    Config::new(cp, fp).with_stage_1_pinning(pinning)
+}
+
+/* ---------------------------------------------------------------------- */
+/* The fixtures                                                           */
+/* ---------------------------------------------------------------------- */
+
+/// The two-circuit system in three shards: both circuits, circuit `A`
+/// alone, circuit `B` alone.
+fn three_shards(system: &System<Config>) -> Vec<ShardInput<Config>> {
+    let claim = vec![v(1), v(1), v(1)];
+    vec![
+        ShardInput {
+            claims: vec![claim.clone()],
+            witness: SystemWitness::from_stage_1(vec![trace_a(), trace_b()], system),
+        },
+        ShardInput {
+            claims: vec![claim],
+            witness: SystemWitness::from_stage_1(vec![trace_a(), empty(2)], system),
+        },
+        ShardInput {
+            claims: vec![],
+            witness: SystemWitness::from_stage_1(vec![empty(3), trace_b()], system),
+        },
+    ]
+}
+
+fn flat_claims(shards: &[ShardInput<Config>]) -> Vec<Vec<Val>> {
+    shards.iter().flat_map(|s| s.claims.clone()).collect()
+}
+
+/// A batch whose transcript is pinned but whose shard proofs do not open
+/// the stage-1 columns at `z₀`.
+fn without_pin_openings(
+    system: &System<Config>,
+    key: &ProverKey<Config>,
+    batch: &BatchProof<Config>,
+    shards: Vec<ShardInput<Config>>,
+) -> BatchProof<Config> {
+    let proofs = shards
+        .into_iter()
+        .enumerate()
+        .map(|(shard, input)| {
+            let (mut challenger, _, beta, gamma) =
+                system.pinned_batch_challenger(&batch.preamble, &batch.pinned);
+            multi_stark::traits::Transcript::observe_field(&mut challenger, Val::from_usize(shard));
+            let claims: Vec<BatchMessage<Config>> = input
+                .claims
+                .iter()
+                .cloned()
+                .map(BatchMessage::push)
+                .collect();
+            let acc = System::<Config>::messages_accumulator(beta, &gamma, &claims);
+            let stage_1 = system.prove_stage_1(input.witness);
+            system.prove_after_challenges(key, stage_1, challenger, beta, gamma, acc)
+        })
+        .collect();
+    BatchProof {
+        preamble: batch.preamble.clone(),
+        proofs,
+        pinned: batch.pinned.clone(),
+    }
+}
+
+fn pinned_fixtures() {
+    // The multi-circuit profile with pinning.
+    let (cp, fp) = MULTI_CIRCUIT;
+    let (system, key) = two_circuits(config(MULTI_CIRCUIT, true), false);
+    let shards = three_shards(&system);
+    let claims = flat_claims(&shards);
+    let batch = system.prove_batch(&key, shards, vec![]);
+    assert_eq!(batch.proofs[1].active, vec![true, false]);
+    dump(&Made {
+        dir: "pinned_three_shard",
+        description: "2 circuits (fixed table, grouped lookups), 3 shards, stage-1 pinning, \
+                      multi-circuit profile",
+        system: &system,
+        cp,
+        fp,
+        batch: &batch,
+        claims: &claims,
+    });
+    let unopened = without_pin_openings(&system, &key, &batch, three_shards(&system));
+    assert!(system.verify_batch(&unopened).is_err());
+    write_or_compare(
+        &fixture_root().join("pinned_three_shard/no_z0_opening/proof.bin"),
+        &unopened.to_bytes().unwrap(),
+    );
+
+    // The same batch folding by eight.
+    let ep = params(4, 3, 58, 8);
+    let (system, key) = two_circuits(config(ep, true), false);
+    let shards = three_shards(&system);
+    let claims = flat_claims(&shards);
+    let batch = system.prove_batch(&key, shards, vec![]);
+    dump(&Made {
+        dir: "pinned_three_shard_8ary",
+        description: "2 circuits (fixed table, grouped lookups), 3 shards, stage-1 pinning, \
+                      folding by eight",
+        system: &system,
+        cp: ep.0,
+        fp: ep.1,
+        batch: &batch,
+        claims: &claims,
+    });
+}
+
+/// Proofs of one shard under stage-1 pinning ([`System::prove_one_shard`]): the
+/// two-circuit system with both circuits active, at the multi-circuit
+/// profile's parameters and folding by eight.
+fn one_shard_fixtures() {
+    for (dir, description, p) in [
+        (
+            "pinned_one_shard",
+            "2 circuits (fixed table, grouped lookups), 1 shard, stage-1 pinning, \
+             multi-circuit profile",
+            MULTI_CIRCUIT,
+        ),
+        (
+            "pinned_one_shard_8ary",
+            "2 circuits (fixed table, grouped lookups), 1 shard, stage-1 pinning, \
+             folding by eight",
+            params(4, 3, 58, 8),
+        ),
+    ] {
+        let (system, key) = two_circuits(config(p, true), false);
+        let claims = vec![vec![v(1), v(1), v(1)]];
+        let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+        let stage_1 = system.prove_stage_1(SystemWitness::from_stage_1(
+            vec![trace_a(), trace_b()],
+            &system,
+        ));
+        let batch = system.prove_one_shard(&key, &claim_refs, stage_1).unwrap();
+        system.verify_one_shard(&claim_refs, &batch).unwrap();
+        dump(&Made {
+            dir,
+            description,
+            system: &system,
+            cp: p.0,
+            fp: p.1,
+            batch: &batch,
+            claims: &claims,
+        });
+    }
+}
+
+fn endpoint_1_fixtures() {
+    for (dir, description, p) in [
+        (
+            "ep1_balanced",
+            "1 circuit, 1 shard, Endpoint 1 balanced parameters",
+            EP1_BALANCED,
+        ),
+        (
+            "ep1_compact",
+            "1 circuit, 1 shard, Endpoint 1 compact parameters (non-hiding)",
+            EP1_COMPACT,
+        ),
+    ] {
+        let (system, key) = one_circuit(config(p, false));
+        let claims = one_circuit_claims();
+        let batch = system.prove_batch(
+            &key,
+            vec![ShardInput {
+                claims: claims.clone(),
+                witness: SystemWitness::from_stage_1(vec![one_circuit_trace()], &system),
+            }],
+            vec![],
+        );
+        dump(&Made {
+            dir,
+            description,
+            system: &system,
+            cp: p.0,
+            fp: p.1,
+            batch: &batch,
+            claims: &claims,
+        });
+    }
+}
+
+/// The fixtures made downstream with Ix's generator, from the same circuits
+/// and parameters: the proofs must come out byte for byte.
+fn original_fixtures() {
+    let (cp, fp) = SMALL;
+    let claim = vec![vec![v(1), v(1), v(1)]];
+
+    let (system, key) = two_circuits(config(SMALL, false), false);
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claim.clone(),
+            witness: SystemWitness::from_stage_1(vec![trace_a(), trace_b()], &system),
+        }],
+        vec![],
+    );
+    dump(&Made {
+        dir: "grouped_prep",
+        description: "2 circuits (with preprocessed table + cross-circuit grouped lookups), 1 shard",
+        system: &system,
+        cp,
+        fp,
+        batch: &batch,
+        claims: &claim,
+    });
+
+    let batch = system.prove_batch(
+        &key,
+        vec![
+            ShardInput {
+                claims: claim.clone(),
+                witness: SystemWitness::from_stage_1(vec![trace_a(), empty(2)], &system),
+            },
+            ShardInput {
+                claims: vec![],
+                witness: SystemWitness::from_stage_1(vec![empty(3), trace_b()], &system),
+            },
+        ],
+        vec![],
+    );
+    dump(&Made {
+        dir: "two_shard",
+        description: "2 circuits (with preprocessed table + cross-circuit grouped lookups), 2 shards",
+        system: &system,
+        cp,
+        fp,
+        batch: &batch,
+        claims: &claim,
+    });
+
+    let (system, key) = two_circuits(config(SMALL, false), true);
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claim.clone(),
+            witness: SystemWitness::from_stage_1(vec![trace_b(), trace_a()], &system),
+        }],
+        vec![],
+    );
+    dump(&Made {
+        dir: "prep_first",
+        description: "2 circuits, the one with a fixed table first, 1 shard",
+        system: &system,
+        cp,
+        fp,
+        batch: &batch,
+        claims: &claim,
+    });
+
+    let (system, key) = one_circuit(config(SMALL, false));
+    let claims = one_circuit_claims();
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.clone(),
+            witness: SystemWitness::from_stage_1(vec![one_circuit_trace()], &system),
+        }],
+        vec![],
+    );
+    dump(&Made {
+        dir: "single_no_prep",
+        description: "1 circuit (no preprocessed table), 1 lookup, 1 shard",
+        system: &system,
+        cp,
+        fp,
+        batch: &batch,
+        claims: &claims,
+    });
+    let mut nonzero_cpow = batch.clone();
+    nonzero_cpow.proofs[0].opening_proof.commit_pow_witnesses[0] = Val::ONE;
+    write_or_compare(
+        &fixture_root().join("single_no_prep/nonzero_cpow/proof.bin"),
+        &nonzero_cpow.to_bytes().unwrap(),
+    );
+
+    let low = (
+        CommitmentParameters {
+            log_blowup: 2,
+            cap_height: 0,
+        },
+        FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 1,
+            num_queries: 4,
+            commit_proof_of_work_bits: 1,
+            query_proof_of_work_bits: 2,
+        },
+    );
+    let (system, key) = one_circuit(config(low, false));
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.clone(),
+            witness: SystemWitness::from_stage_1(vec![one_circuit_trace()], &system),
+        }],
+        vec![],
+    );
+    system.verify_batch(&batch).unwrap();
+    let dir = fixture_root().join("single_no_prep/below_floor");
+    write_or_compare(&dir.join("system.bin"), &key_bytes(&system, low.0, low.1));
+    write_or_compare(&dir.join("claims.bin"), &claims_bytes(&claims));
+    write_or_compare(&dir.join("proof.bin"), &batch.to_bytes().unwrap());
+
+    let start = Expr::main(0);
+    let end = Expr::main(1);
+    let active = Expr::main(2);
+    let memseg = Expr::constant(v(16));
+    let width_one = Expr::constant(Val::ONE);
+    let (system, key) = System::new(
+        config(SMALL, false),
+        vec![CircuitInputs {
+            main_width: 3,
+            constraints: vec![
+                active.clone() * (active.clone() - Expr::constant(Val::ONE)),
+                active.clone() * (end.clone() - start.clone() - Expr::constant(v(2))),
+            ],
+            lookups: vec![
+                Lookup::push(
+                    active.clone(),
+                    vec![memseg.clone(), width_one.clone(), start],
+                ),
+                Lookup::pull(active, vec![memseg, width_one, end]),
+            ],
+            lookup_group_size: 2,
+            ..Default::default()
+        }],
+    );
+    let segment = |from: u64, to: u64| {
+        let mut values = vec![Val::ZERO; 12];
+        values[0] = v(from);
+        values[1] = v(to);
+        values[2] = Val::ONE;
+        SystemWitness::from_stage_1(vec![RowMajorMatrix::new(values, 3)], &system)
+    };
+    let batch = system.prove_batch(
+        &key,
+        vec![
+            ShardInput {
+                claims: vec![],
+                witness: segment(0, 2),
+            },
+            ShardInput {
+                claims: vec![],
+                witness: segment(2, 4),
+            },
+        ],
+        vec![
+            BatchMessage::pull(vec![v(16), Val::ONE, Val::ZERO]),
+            BatchMessage::push(vec![v(16), Val::ONE, v(4)]),
+        ],
+    );
+    dump(&Made {
+        dir: "memseg_two_shard",
+        description: "1 circuit, 2 shards with valid MEMSEG=16 closure-pair BatchMessages",
+        system: &system,
+        cp,
+        fp,
+        batch: &batch,
+        claims: &[],
+    });
+}
+
+#[test]
+#[ignore = "grinds 28 and 30 bits of proof of work; run with --release -- --ignored"]
+fn v6_byte_fixtures() {
+    original_fixtures();
+    pinned_fixtures();
+    one_shard_fixtures();
+    endpoint_1_fixtures();
+}
+
+#[test]
+fn pinned_flag_is_the_eighth_parameter() {
+    let (cp, fp) = SMALL;
+    let (plain, _) = one_circuit(config(SMALL, false));
+    let (pinned, _) = one_circuit(config(SMALL, true));
+    let plain_bytes = key_bytes(&plain, cp, fp);
+    let pinned_bytes = key_bytes(&pinned, cp, fp);
+    let flag = 6 + 32 + 7 * 2;
+    assert_eq!(&plain_bytes[flag..flag + 2], &[0, 0]);
+    assert_eq!(&pinned_bytes[flag..flag + 2], &[1, 0]);
+    let mut expected = plain_bytes;
+    expected[flag] = 1;
+    assert_eq!(expected, pinned_bytes);
+}
+
+#[test]
+fn pinned_batch_requires_the_z0_openings() {
+    let quick = params(2, 1, 16, 0);
+    let (system, key) = two_circuits(config(quick, true), false);
+    let batch = system.prove_batch(&key, three_shards(&system), vec![]);
+    system.verify_batch(&batch).unwrap();
+    let unopened = without_pin_openings(&system, &key, &batch, three_shards(&system));
+    assert!(system.verify_batch(&unopened).is_err());
+    for shard in 0..3 {
+        assert!(
+            system
+                .verify_batch_shard(
+                    &unopened.preamble,
+                    &unopened.pinned,
+                    shard,
+                    &unopened.proofs[shard]
+                )
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn one_shard_proofs_are_one_shard_batches() {
+    let quick = params(2, 1, 16, 0);
+    let (system, key) = two_circuits(config(quick, true), false);
+    let claims = [vec![v(1), v(1), v(1)]];
+    let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
+    let witness = || SystemWitness::from_stage_1(vec![trace_a(), trace_b()], &system);
+    let one = system
+        .prove_one_shard(&key, &claim_refs, system.prove_stage_1(witness()))
+        .unwrap();
+    system.verify_one_shard(&claim_refs, &one).unwrap();
+    let batch = system.prove_batch(
+        &key,
+        vec![ShardInput {
+            claims: claims.to_vec(),
+            witness: witness(),
+        }],
+        vec![],
+    );
+    assert_eq!(one.to_bytes().unwrap(), batch.to_bytes().unwrap());
+}

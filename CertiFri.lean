@@ -17,6 +17,12 @@ import CertiFri.Stark.Graph
 import CertiFri.Stark.Logup
 import CertiFri.Stark.System
 import CertiFri.Stark.Verifier
+import CertiFri.Stark.Pinned
+import CertiFri.Stark.Admissible
+import CertiFri.Stark.Statement
+import CertiFri.Stark.VerifierZk
+import CertiFri.Stark.ConstraintsPlain
+import CertiFri.Stark.LookupChannels
 
 /-!
 # CertiFri

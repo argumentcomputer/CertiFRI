@@ -169,7 +169,7 @@ use crate::config::{PcsError, ProofConfig, Val};
 use crate::ensure_eq;
 use crate::eval::VarValues;
 use crate::lookup::try_claims_accumulator;
-use crate::prover::{Proof, observe_claims, sample_lookup_challenges};
+use crate::prover::{AfterChallenges, Proof, observe_claims, sample_lookup_challenges};
 use crate::system::System;
 use crate::traits::{Algebra, EvaluationDomain, ExtensionOf, Field, Pcs, Transcript, TwoAdicField};
 
@@ -178,11 +178,12 @@ use p3_util::log2_strict_usize;
 /// Errors that can occur during proof verification.
 #[derive(Debug)]
 pub enum VerificationError<PcsErr> {
-    /// A provided claim is invalid.
-    ///
-    /// Note: this variant is not currently returned by any verification path.
-    /// It is reserved for future claim validation checks.
+    /// The claims a batch carries are not the expected claims
+    /// ([`System::verify_one_shard`], [`System::verify_batch_statement`]).
     InvalidClaim,
+    /// The messages a batch carries are not the expected messages
+    /// ([`System::verify_batch_statement`]).
+    InvalidMessages,
     /// A transcript challenge makes an evaluation or lookup denominator invalid.
     InvalidChallenge,
     /// The PCS opening proof failed to verify.
@@ -218,6 +219,11 @@ impl<SC: ProofConfig> System<SC> {
     }
 
     /// Verifies a STARK proof against multiple claims.
+    ///
+    /// A system with stage-1 pinning ([`ProofConfig::stage_1_pinning`])
+    /// accepts no proof of this protocol: its proofs of one shard are
+    /// batches of one shard ([`Self::verify_one_shard`]), which pin the
+    /// stage-1 columns before the lookup challenges.
     pub fn verify_multiple_claims(
         &self,
         claims: &[&[Val<SC>]],
@@ -226,6 +232,11 @@ impl<SC: ProofConfig> System<SC> {
     where
         Val<SC>: TwoAdicField,
     {
+        crate::ensure!(
+            !self.config.stage_1_pinning(),
+            VerificationError::InvalidSystem;
+            "a system with stage-1 pinning is proved in batches"
+        );
         // first, verify the proof shape (also validates the activation bitmap)
         let quotient_degrees = self.verify_shape(proof)?;
 
@@ -311,14 +322,63 @@ impl<SC: ProofConfig> System<SC> {
         &self,
         proof: &Proof<SC>,
         quotient_degrees: &[usize],
-        mut challenger: SC::Challenger,
+        challenger: SC::Challenger,
         lookup_argument_challenge: SC::Challenge,
         fingerprint_challenge: SC::Challenge,
-        mut acc: SC::Challenge,
+        acc: SC::Challenge,
     ) -> Result<(), VerificationError<PcsError<SC>>>
     where
         Val<SC>: TwoAdicField,
     {
+        self.verify_after_challenges_pinned(
+            proof,
+            quotient_degrees,
+            challenger,
+            AfterChallenges {
+                lookup_argument_challenge,
+                fingerprint_challenge,
+                acc,
+            },
+            None,
+        )
+    }
+
+    /// [`Self::verify_after_challenges`] for a batch shard under stage-1
+    /// pinning when `pin` is given (see [`crate::batch`]): `z₀` must not be
+    /// zero and must lie outside the trace domain and the committed coset of
+    /// every active circuit, and the opening proof is checked with the main
+    /// matrix of every active circuit and the fixed matrix of every active
+    /// circuit that has one opened at `ζ`, `ζ·g` and then `z₀`, the values at
+    /// `z₀` being those of `pin`. `pin.values` must have the layout of
+    /// [`crate::pinning::ShardPins`] for the proof's activation bitmap.
+    pub(crate) fn verify_after_challenges_pinned(
+        &self,
+        proof: &Proof<SC>,
+        quotient_degrees: &[usize],
+        mut challenger: SC::Challenger,
+        start: AfterChallenges<SC::Challenge>,
+        pin: Option<crate::pinning::StagePin<'_, SC::Challenge>>,
+    ) -> Result<(), VerificationError<PcsError<SC>>>
+    where
+        Val<SC>: TwoAdicField,
+    {
+        let AfterChallenges {
+            lookup_argument_challenge,
+            fingerprint_challenge,
+            mut acc,
+        } = start;
+        if let Some(pin) = pin {
+            crate::ensure!(
+                self.shard_pins_shape_ok(&proof.active, pin.values),
+                VerificationError::InvalidProofShape;
+                "claimed stage-1 values at z0 do not match the active circuits"
+            );
+            crate::ensure!(
+                self.pinning_point_ok(pin.point, proof.log_degrees.iter().map(|&d| usize::from(d))),
+                VerificationError::InvalidChallenge;
+                "z0 lies on a trace domain or a committed coset"
+            );
+        }
         let Proof {
             active,
             commitments,
@@ -381,13 +441,16 @@ impl<SC: ProofConfig> System<SC> {
                 VerificationError::InvalidChallenge
             );
             let zeta_next = trace_domain.next_point(zeta);
-            stage_1_trace_evaluations.push((
-                trace_domain,
-                [zeta, zeta_next]
-                    .into_iter()
-                    .zip(stage_1_opened_values[pos].iter().cloned())
-                    .collect(),
-            ));
+            let mut stage_1_claims: Vec<_> = [zeta, zeta_next]
+                .into_iter()
+                .zip(stage_1_opened_values[pos].iter().cloned())
+                .collect();
+            if let Some(pin) = pin {
+                let fixed_width = self.pinned_width(active_indices[pos])
+                    - self.circuits[active_indices[pos]].main_width;
+                stage_1_claims.push((pin.point, pin.values[pos][fixed_width..].to_vec()));
+            }
+            stage_1_trace_evaluations.push((trace_domain, stage_1_claims));
             stage_2_trace_evaluations.push((
                 trace_domain,
                 vec![
@@ -434,13 +497,16 @@ impl<SC: ProofConfig> System<SC> {
                             let zeta_next = trace_domain.next_point(zeta);
                             let preprocessed_opened_values =
                                 preprocessed_opened_values.as_ref().unwrap();
-                            preprocessed_trace_evaluations.push((
-                                trace_domain,
-                                [zeta, zeta_next]
-                                    .into_iter()
-                                    .zip(preprocessed_opened_values[slot].iter().cloned())
-                                    .collect(),
-                            ));
+                            let mut fixed_claims: Vec<_> = [zeta, zeta_next]
+                                .into_iter()
+                                .zip(preprocessed_opened_values[slot].iter().cloned())
+                                .collect();
+                            if let Some(pin) = pin {
+                                let fixed_width = self.circuits[ci].preprocessed_width;
+                                fixed_claims
+                                    .push((pin.point, pin.values[pos][..fixed_width].to_vec()));
+                            }
+                            preprocessed_trace_evaluations.push((trace_domain, fixed_claims));
                         }
                         None => {
                             // Opened at ζ alone so the PCS can pin the matrix

@@ -14,10 +14,14 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include <algorithm>
 #include <cstring>
 #include <new>
 #include "ntt.cuh"
+#include "quotient_jit.cuh"
 
 namespace multi_stark_cuda {
 
@@ -39,9 +43,34 @@ using namespace multi_stark_cuda;
 constexpr unsigned int THREADS = 256;
 constexpr unsigned int MAX_BLOCKS = 65535;
 constexpr size_t BLAKE3_CHUNK_BYTES = 1024;
+constexpr size_t MAX_DEVICE_LEAF_ROW_BYTES = size_t(1024) * 1024;
 constexpr uint32_t BLAKE3_CHUNK_START = 1U << 0;
 constexpr uint32_t BLAKE3_CHUNK_END = 1U << 1;
 constexpr uint32_t BLAKE3_PARENT = 1U << 2;
+
+inline bool cuda_memory_log_enabled() {
+    static const bool enabled = getenv("MULTI_STARK_CUDA_MEMORY_LOG") != nullptr;
+    return enabled;
+}
+
+inline bool s1_profile_enabled() {
+    static const bool enabled = getenv("MULTI_STARK_S1_PROFILE") != nullptr;
+    return enabled;
+}
+
+inline uint64_t monotonic_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+// Thread-safe nanosecond accumulators for `MULTI_STARK_S1_PROFILE=1`:
+// [0]=alloc_ns, [1]=upload_ns, [2]=write_ns, [3]=ntt_ns, [4]=sync_ns, [5]=calls.
+uint64_t g_s1_prof[6] = {0, 0, 0, 0, 0, 0};
+
+inline void s1_prof_add(size_t idx, uint64_t delta) {
+    __atomic_fetch_add(&g_s1_prof[idx], delta, __ATOMIC_RELAXED);
+}
 constexpr uint32_t BLAKE3_ROOT = 1U << 3;
 constexpr uint32_t BLAKE3_KEYED_HASH = 1U << 4;
 constexpr uint32_t BLAKE3_DERIVE_KEY_MATERIAL = 1U << 6;
@@ -256,10 +285,20 @@ __device__ __forceinline__ void blake3_chunk(
                 ? ((length - block_offset) < 64 ? length - block_offset : 64)
                 : 0;
         uint32_t block[16];
+        if (block_length == 64 &&
+            (reinterpret_cast<uintptr_t>(bytes + block_offset) & 3U) == 0) {
+            const uint32_t* words =
+                reinterpret_cast<const uint32_t*>(bytes + block_offset);
 #pragma unroll
-        for (unsigned int word = 0; word < 16; ++word) {
-            block[word] = load_u32_le(bytes + block_offset, block_length,
-                                      static_cast<size_t>(word) * 4);
+            for (unsigned int word = 0; word < 16; ++word) {
+                block[word] = words[word];
+            }
+        } else {
+#pragma unroll
+            for (unsigned int word = 0; word < 16; ++word) {
+                block[word] = load_u32_le(bytes + block_offset, block_length,
+                                          static_cast<size_t>(word) * 4);
+            }
         }
         uint32_t flags = domain_flags | (block_index == 0 ? BLAKE3_CHUNK_START : 0U);
         const bool last = block_index + 1 == blocks;
@@ -583,7 +622,7 @@ struct ResidentMixedMerkleTree {
 // A slot is a ring of chunks, each with the event of its last transfer, so
 // the host copy of one chunk overlaps the DMA of the chunks before it.
 constexpr size_t UPLOAD_STAGING_SLOTS = 4;
-constexpr size_t UPLOAD_STAGING_BYTES = size_t(64) << 20;
+constexpr size_t UPLOAD_STAGING_BYTES = size_t(128) << 20;
 constexpr size_t UPLOAD_STAGING_RING = 4;
 constexpr size_t UPLOAD_STAGING_CHUNK = UPLOAD_STAGING_BYTES / UPLOAD_STAGING_RING;
 uint64_t* upload_staging[MAX_CUDA_DEVICES][UPLOAD_STAGING_SLOTS] = {{nullptr}};
@@ -675,8 +714,16 @@ cudaError_t staged_transfer(void* destination, const void* source, size_t bytes,
             }
         }
         // The slot is handed to the next caller on release.
-        const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
-        if (status == cudaSuccess) status = synced;
+        // On a clean download every queued D2H chunk was already awaited via
+        // its ring event before copying to the caller's host buffer; on a clean
+        // upload waiting on the last ring event drains every in-flight H2D
+        // chunk in FIFO stream order. On error, drain the stream before
+        // releasing the staging buffer to another caller.
+        if (status != cudaSuccess) {
+            (void)cudaStreamSynchronize(cudaStreamPerThread);
+        } else if (upload && index > 0) {
+            status = cudaEventSynchronize(events[(index - 1) % UPLOAD_STAGING_RING]);
+        }
     }
     pthread_mutex_lock(&upload_staging_mutex);
     in_use[slot] = false;
@@ -685,8 +732,143 @@ cudaError_t staged_transfer(void* destination, const void* source, size_t bytes,
     return status;
 }
 
+#ifdef __linux__
+// Advises transparent huge pages on large pageable source buffers before
+// parallel memcpy reads unfaulted zero-padding rows, reducing 4 KiB minor
+// page-fault traps by up to 512x with zero extra RSS. Disable with
+// `MULTI_STARK_MADV_HUGEPAGE=0`.
+inline void hint_hugepage_read(const void* ptr, size_t bytes) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("MULTI_STARK_MADV_HUGEPAGE");
+        return v == nullptr || (v[0] != '0' && v[0] != 'n' && v[0] != 'f');
+    }();
+    if (!enabled || bytes < (size_t(4) << 20)) return;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+    const uintptr_t aligned_start = (start + 4095u) & ~uintptr_t(4095u);
+    const uintptr_t end = start + bytes;
+    if (end <= aligned_start + (size_t(2) << 20)) return;
+    const size_t aligned_len = (end - aligned_start) & ~size_t(4095u);
+    (void)madvise(reinterpret_cast<void*>(aligned_start), aligned_len, MADV_HUGEPAGE);
+}
+#else
+inline void hint_hugepage_read(const void*, size_t) {}
+#endif
+
 cudaError_t staged_upload(void* device, const void* host, size_t bytes) {
+    hint_hugepage_read(host, bytes);
     return staged_transfer(device, host, bytes, true);
+}
+
+// Streams an entire batch of host matrices (small and large) continuously
+// through one leased 4-chunk pinned staging ring without inter-matrix event
+// drains or pageable driver stalls.
+cudaError_t staged_upload_batch(
+    void* const* destinations, const void* const* sources,
+    const size_t* bytes_list, size_t count) {
+    if (count == 0) return cudaSuccess;
+    for (size_t m = 0; m < count; ++m) {
+        hint_hugepage_read(sources[m], bytes_list[m]);
+    }
+    const int device_index = current_device_index();
+    cudaError_t status = cudaSuccess;
+    uint64_t** slots = upload_staging[device_index];
+    bool* in_use = upload_staging_in_use[device_index];
+    pthread_mutex_lock(&upload_staging_mutex);
+    size_t slot = UPLOAD_STAGING_SLOTS;
+    while (slot == UPLOAD_STAGING_SLOTS) {
+        for (size_t i = 0; i < UPLOAD_STAGING_SLOTS; ++i) {
+            if (!in_use[i]) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot == UPLOAD_STAGING_SLOTS) {
+            pthread_cond_wait(&upload_staging_cond, &upload_staging_mutex);
+        }
+    }
+    in_use[slot] = true;
+    cudaEvent_t* events = upload_staging_events[device_index][slot];
+    if (slots[slot] == nullptr) {
+        status = cudaMallocHost(reinterpret_cast<void**>(&slots[slot]),
+                                UPLOAD_STAGING_BYTES);
+        for (size_t i = 0; status == cudaSuccess && i < UPLOAD_STAGING_RING; ++i) {
+            status = cudaEventCreateWithFlags(&events[i], cudaEventDisableTiming);
+        }
+        if (status != cudaSuccess) {
+            for (size_t i = 0; i < UPLOAD_STAGING_RING; ++i) {
+                if (events[i]) cudaEventDestroy(events[i]);
+                events[i] = nullptr;
+            }
+            if (slots[slot]) cudaFreeHost(slots[slot]);
+            slots[slot] = nullptr;
+        }
+    }
+    pthread_mutex_unlock(&upload_staging_mutex);
+
+    auto* staging = reinterpret_cast<unsigned char*>(slots[slot]);
+    size_t ring_idx = 0;
+    size_t chunk_used = 0;
+    bool any_event = false;
+    size_t last_event_ring = 0;
+
+    auto flush_chunk = [&]() -> cudaError_t {
+        if (chunk_used == 0) return cudaSuccess;
+        const size_t r = ring_idx % UPLOAD_STAGING_RING;
+        const cudaError_t ev = cudaEventRecord(events[r], cudaStreamPerThread);
+        if (ev != cudaSuccess) return ev;
+        any_event = true;
+        last_event_ring = r;
+        ++ring_idx;
+        chunk_used = 0;
+        return cudaSuccess;
+    };
+
+    for (size_t m = 0; m < count && status == cudaSuccess; ++m) {
+        const auto* src = static_cast<const unsigned char*>(sources[m]);
+        auto* dst = static_cast<unsigned char*>(destinations[m]);
+        size_t remaining = bytes_list[m];
+        size_t src_off = 0;
+        while (remaining > 0 && status == cudaSuccess) {
+            if (chunk_used == 0 && ring_idx >= UPLOAD_STAGING_RING) {
+                status = cudaEventSynchronize(events[ring_idx % UPLOAD_STAGING_RING]);
+                if (status != cudaSuccess) break;
+            }
+            const size_t avail = UPLOAD_STAGING_CHUNK - chunk_used;
+            const size_t take = std::min(remaining, avail);
+            const size_t r = ring_idx % UPLOAD_STAGING_RING;
+            unsigned char* buf = staging + r * UPLOAD_STAGING_CHUNK + chunk_used;
+            if (take <= (size_t(2) << 20)) {
+                std::memcpy(buf, src + src_off, take);
+            } else {
+                status = static_cast<cudaError_t>(
+                    multi_stark_sppark_parallel_memcpy(device_index, buf, src + src_off, take));
+            }
+            if (status == cudaSuccess) {
+                status = cudaMemcpyAsync(dst + src_off, buf, take,
+                                         cudaMemcpyHostToDevice, cudaStreamPerThread);
+            }
+            chunk_used += take;
+            src_off += take;
+            remaining -= take;
+            if (status == cudaSuccess && chunk_used == UPLOAD_STAGING_CHUNK) {
+                status = flush_chunk();
+            }
+        }
+    }
+    if (status == cudaSuccess) {
+        status = flush_chunk();
+    }
+    if (status != cudaSuccess) {
+        (void)cudaStreamSynchronize(cudaStreamPerThread);
+    } else if (any_event) {
+        status = cudaEventSynchronize(events[last_event_ring]);
+    }
+
+    pthread_mutex_lock(&upload_staging_mutex);
+    in_use[slot] = false;
+    pthread_cond_broadcast(&upload_staging_cond);
+    pthread_mutex_unlock(&upload_staging_mutex);
+    return status;
 }
 
 cudaError_t staged_download(void* host, const void* device, size_t bytes) {
@@ -787,7 +969,9 @@ struct ConstraintNode {
     uint32_t op;
     uint32_t aux;
     uint32_t out;
+    uint32_t _pad;
 };
+static_assert(sizeof(ConstraintNode) == 32, "ConstraintNode ABI size");
 
 struct ConstraintLookup {
     uint32_t multiplicity;
@@ -795,6 +979,25 @@ struct ConstraintLookup {
     uint32_t arg_count;
     uint32_t emit_after;
     uint32_t output;
+};
+
+struct QuotientRoot {
+    uint32_t node;
+    uint32_t constraint;
+};
+
+constexpr uint32_t QUOTIENT_LOOKUP_FIRST = 1U << 0;
+constexpr uint32_t QUOTIENT_LOOKUP_LAST = 1U << 1;
+constexpr uint32_t QUOTIENT_NO_SLOT = 0xffffffffU;
+
+struct QuotientLookup {
+    uint32_t multiplicity;
+    uint32_t arg_start;
+    uint32_t arg_count;
+    uint32_t emit_after;
+    uint32_t group;
+    uint32_t state_slot;
+    uint32_t flags;
 };
 
 struct Ext2 { uint64_t c0; uint64_t c1; };
@@ -882,6 +1085,15 @@ __device__ __forceinline__ Ext3 canonical_ext3_mul(Ext3 a, Ext3 b) {
             canonical_add(canonical_add(m01, m12), v2),
             canonical_add(canonical_add(m02, v1), v2)};
 }
+__device__ __noinline__ Ext3 canonical_ext3_mul_ni(Ext3 a, Ext3 b) {
+    return canonical_ext3_mul(a, b);
+}
+__device__ __forceinline__ Ext2 canonical_mul_ext_lookup(Ext2 a, Ext2 b, uint64_t ext_w) {
+    return canonical_ext2_mul(a, b, ext_w);
+}
+__device__ __forceinline__ Ext3 canonical_mul_ext_lookup(Ext3 a, Ext3 b, uint64_t) {
+    return canonical_ext3_mul_ni(a, b);
+}
 __device__ __forceinline__ Ext3 ext3_add(Ext3 a, Ext3 b) {
     return {goldilocks_add(a.c0, b.c0), goldilocks_add(a.c1, b.c1),
             goldilocks_add(a.c2, b.c2)};
@@ -935,9 +1147,24 @@ struct ExtOps<Ext2> {
     __device__ __host__ __forceinline__ static Ext2 load(const uint64_t* p) {
         return {p[0], p[1]};
     }
+    __device__ __forceinline__ static Ext2 canonical_load(const uint64_t* p) {
+        return {canonicalize(__ldg(p)), canonicalize(__ldg(p + 1))};
+    }
     __device__ __host__ __forceinline__ static void store(uint64_t* p, Ext2 v) {
         p[0] = v.c0;
         p[1] = v.c1;
+    }
+    __device__ __forceinline__ static Ext2 load_slot(
+        const uint64_t* values, size_t base_slot, size_t tile, size_t lane) {
+        return {
+            values[base_slot * tile + lane],
+            values[(base_slot + 1) * tile + lane],
+        };
+    }
+    __device__ __forceinline__ static void store_slot(
+        uint64_t* values, size_t base_slot, size_t tile, size_t lane, Ext2 v) {
+        values[base_slot * tile + lane] = v.c0;
+        values[(base_slot + 1) * tile + lane] = v.c1;
     }
     __device__ __forceinline__ static Ext2 add(Ext2 a, Ext2 b) { return ext2_add(a, b); }
     __device__ __forceinline__ static Ext2 sub(Ext2 a, Ext2 b) { return ext2_sub(a, b); }
@@ -946,6 +1173,9 @@ struct ExtOps<Ext2> {
     }
     __device__ __forceinline__ static Ext2 canonical_add_ext(Ext2 a, Ext2 b) {
         return canonical_ext2_add(a, b);
+    }
+    __device__ __forceinline__ static Ext2 canonical_sub_ext(Ext2 a, Ext2 b) {
+        return {canonical_sub(a.c0, b.c0), canonical_sub(a.c1, b.c1)};
     }
     __device__ __forceinline__ static Ext2 canonical_mul_ext(Ext2 a, Ext2 b, uint64_t w) {
         return canonical_ext2_mul(a, b, w);
@@ -967,11 +1197,20 @@ struct ExtOps<Ext2> {
     __device__ __forceinline__ static Ext2 add_base(Ext2 a, uint64_t s) {
         return {goldilocks_add(a.c0, s), a.c1};
     }
+    __device__ __forceinline__ static Ext2 canonical_add_base(Ext2 a, uint64_t s) {
+        return {canonical_add(a.c0, s), a.c1};
+    }
     __device__ __forceinline__ static void adjugate_and_norm(
         Ext2 a, uint64_t w, Ext2& adj, uint64_t& norm) {
         adj = {a.c0, goldilocks_sub(0, a.c1)};
         norm = goldilocks_sub(goldilocks_mul(a.c0, a.c0),
                               goldilocks_mul(w, goldilocks_mul(a.c1, a.c1)));
+    }
+    __device__ __forceinline__ static void canonical_adjugate_and_norm(
+        Ext2 a, uint64_t w, Ext2& adj, uint64_t& norm) {
+        adj = {a.c0, canonical_neg(a.c1)};
+        norm = canonical_sub(canonical_mul(a.c0, a.c0),
+                             canonical_mul(w, canonical_mul(a.c1, a.c1)));
     }
     __device__ __forceinline__ static uint64_t denom_norm(
         Ext2 point, uint64_t x, uint64_t w) {
@@ -989,6 +1228,12 @@ struct ExtOps<Ext2> {
         acc.c0 = goldilocks_add(acc.c0, goldilocks_mul(c, alpha[ci]));
         acc.c1 = goldilocks_add(acc.c1, goldilocks_mul(c, alpha[total_constraints + ci]));
     }
+    __device__ __forceinline__ static void canonical_accumulate_base_root(
+        Ext2& acc, uint64_t c, const uint64_t* __restrict__ alpha,
+        size_t total_constraints, size_t ci) {
+        acc.c0 = canonical_add(acc.c0, canonical_mul(c, __ldg(alpha + ci)));
+        acc.c1 = canonical_add(acc.c1, canonical_mul(c, __ldg(alpha + total_constraints + ci)));
+    }
     __device__ __forceinline__ static void accumulate_ext_constraint(
         Ext2& acc, Ext2 c, const uint64_t* alpha, size_t total_constraints, size_t ci) {
         acc.c0 = goldilocks_add(acc.c0,
@@ -997,6 +1242,39 @@ struct ExtOps<Ext2> {
         acc.c1 = goldilocks_add(acc.c1,
             goldilocks_add(goldilocks_mul(c.c0, alpha[total_constraints + ci]),
                            goldilocks_mul(c.c1, alpha[total_constraints + ci + 1])));
+    }
+    __device__ __forceinline__ static void canonical_accumulate_ext_constraint(
+        Ext2& acc, Ext2 c, const uint64_t* __restrict__ alpha,
+        size_t total_constraints, size_t ci) {
+        acc.c0 = canonical_add(acc.c0,
+            canonical_add(canonical_mul(c.c0, __ldg(alpha + ci)),
+                          canonical_mul(c.c1, __ldg(alpha + ci + 1))));
+        const size_t o1 = total_constraints + ci;
+        acc.c1 = canonical_add(acc.c1,
+            canonical_add(canonical_mul(c.c0, __ldg(alpha + o1)),
+                          canonical_mul(c.c1, __ldg(alpha + o1 + 1))));
+    }
+    struct Acc160Type {
+        Acc160 c0;
+        Acc160 c1;
+    };
+    __device__ __forceinline__ static Acc160Type acc160_zero() {
+        return {{0, 0, 0}, {0, 0, 0}};
+    }
+    __device__ __forceinline__ static void acc160_madd_base_aos(
+        Acc160Type& acc, uint64_t c, const uint64_t* __restrict__ ra) {
+        acc160_madd(acc.c0, c, __ldg(ra));
+        acc160_madd(acc.c1, c, __ldg(ra + 1));
+    }
+    __device__ __forceinline__ static void acc160_madd_ext_aos(
+        Acc160Type& acc, Ext2 c, const uint64_t* __restrict__ la) {
+        acc160_madd(acc.c0, c.c0, __ldg(la));
+        acc160_madd(acc.c0, c.c1, __ldg(la + 1));
+        acc160_madd(acc.c1, c.c0, __ldg(la + 2));
+        acc160_madd(acc.c1, c.c1, __ldg(la + 3));
+    }
+    __device__ __forceinline__ static Ext2 acc160_reduce_ext(Acc160Type acc) {
+        return {acc160_reduce(acc.c0), acc160_reduce(acc.c1)};
     }
 };
 
@@ -1009,10 +1287,28 @@ struct ExtOps<Ext3> {
     __device__ __host__ __forceinline__ static Ext3 load(const uint64_t* p) {
         return {p[0], p[1], p[2]};
     }
+    __device__ __forceinline__ static Ext3 canonical_load(const uint64_t* p) {
+        return {canonicalize(__ldg(p)), canonicalize(__ldg(p + 1)),
+                canonicalize(__ldg(p + 2))};
+    }
     __device__ __host__ __forceinline__ static void store(uint64_t* p, Ext3 v) {
         p[0] = v.c0;
         p[1] = v.c1;
         p[2] = v.c2;
+    }
+    __device__ __forceinline__ static Ext3 load_slot(
+        const uint64_t* values, size_t base_slot, size_t tile, size_t lane) {
+        return {
+            values[base_slot * tile + lane],
+            values[(base_slot + 1) * tile + lane],
+            values[(base_slot + 2) * tile + lane],
+        };
+    }
+    __device__ __forceinline__ static void store_slot(
+        uint64_t* values, size_t base_slot, size_t tile, size_t lane, Ext3 v) {
+        values[base_slot * tile + lane] = v.c0;
+        values[(base_slot + 1) * tile + lane] = v.c1;
+        values[(base_slot + 2) * tile + lane] = v.c2;
     }
     __device__ __forceinline__ static Ext3 add(Ext3 a, Ext3 b) { return ext3_add(a, b); }
     __device__ __forceinline__ static Ext3 sub(Ext3 a, Ext3 b) { return ext3_sub(a, b); }
@@ -1021,6 +1317,10 @@ struct ExtOps<Ext3> {
     }
     __device__ __forceinline__ static Ext3 canonical_add_ext(Ext3 a, Ext3 b) {
         return canonical_ext3_add(a, b);
+    }
+    __device__ __forceinline__ static Ext3 canonical_sub_ext(Ext3 a, Ext3 b) {
+        return {canonical_sub(a.c0, b.c0), canonical_sub(a.c1, b.c1),
+                canonical_sub(a.c2, b.c2)};
     }
     __device__ __forceinline__ static Ext3 canonical_mul_ext(Ext3 a, Ext3 b, uint64_t) {
         return canonical_ext3_mul(a, b);
@@ -1046,9 +1346,27 @@ struct ExtOps<Ext3> {
     __device__ __forceinline__ static Ext3 add_base(Ext3 a, uint64_t s) {
         return {goldilocks_add(a.c0, s), a.c1, a.c2};
     }
+    __device__ __forceinline__ static Ext3 canonical_add_base(Ext3 a, uint64_t s) {
+        return {canonical_add(a.c0, s), a.c1, a.c2};
+    }
     __device__ __forceinline__ static void adjugate_and_norm(
         Ext3 a, uint64_t, Ext3& adj, uint64_t& norm) {
         ext3_adjugate_and_norm(a, adj, norm);
+    }
+    __device__ __forceinline__ static void canonical_adjugate_and_norm(
+        Ext3 a, uint64_t, Ext3& adj, uint64_t& norm) {
+        const uint64_t s02 = canonical_add(a.c0, a.c2);
+        const uint64_t s12 = canonical_add(a.c1, a.c2);
+        const uint64_t d0 = canonical_sub(canonical_mul(s02, s02),
+                                          canonical_mul(a.c1, s12));
+        const uint64_t d1 = canonical_sub(canonical_mul(a.c2, a.c2),
+                                          canonical_mul(a.c0, a.c1));
+        const uint64_t d2 = canonical_sub(canonical_mul(a.c1, a.c1),
+                                          canonical_mul(a.c2, s02));
+        adj = {d0, d1, d2};
+        norm = canonical_add(canonical_add(canonical_mul(a.c0, d0),
+                                           canonical_mul(a.c2, d1)),
+                             canonical_mul(a.c1, d2));
     }
     __device__ __forceinline__ static uint64_t denom_norm(
         Ext3 point, uint64_t x, uint64_t) {
@@ -1074,6 +1392,13 @@ struct ExtOps<Ext3> {
         acc.c1 = goldilocks_add(acc.c1, goldilocks_mul(c, alpha[total_constraints + ci]));
         acc.c2 = goldilocks_add(acc.c2, goldilocks_mul(c, alpha[2 * total_constraints + ci]));
     }
+    __device__ __forceinline__ static void canonical_accumulate_base_root(
+        Ext3& acc, uint64_t c, const uint64_t* __restrict__ alpha,
+        size_t total_constraints, size_t ci) {
+        acc.c0 = canonical_add(acc.c0, canonical_mul(c, __ldg(alpha + ci)));
+        acc.c1 = canonical_add(acc.c1, canonical_mul(c, __ldg(alpha + total_constraints + ci)));
+        acc.c2 = canonical_add(acc.c2, canonical_mul(c, __ldg(alpha + 2 * total_constraints + ci)));
+    }
     __device__ __forceinline__ static void accumulate_ext_constraint(
         Ext3& acc, Ext3 c, const uint64_t* alpha, size_t total_constraints, size_t ci) {
         acc.c0 = goldilocks_add(acc.c0,
@@ -1090,6 +1415,53 @@ struct ExtOps<Ext3> {
             goldilocks_add(goldilocks_add(goldilocks_mul(c.c0, alpha[o2]),
                                           goldilocks_mul(c.c1, alpha[o2 + 1])),
                            goldilocks_mul(c.c2, alpha[o2 + 2])));
+    }
+    __device__ __forceinline__ static void canonical_accumulate_ext_constraint(
+        Ext3& acc, Ext3 c, const uint64_t* __restrict__ alpha,
+        size_t total_constraints, size_t ci) {
+        acc.c0 = canonical_add(acc.c0,
+            canonical_add(canonical_add(canonical_mul(c.c0, __ldg(alpha + ci)),
+                                        canonical_mul(c.c1, __ldg(alpha + ci + 1))),
+                          canonical_mul(c.c2, __ldg(alpha + ci + 2))));
+        const size_t o1 = total_constraints + ci;
+        acc.c1 = canonical_add(acc.c1,
+            canonical_add(canonical_add(canonical_mul(c.c0, __ldg(alpha + o1)),
+                                        canonical_mul(c.c1, __ldg(alpha + o1 + 1))),
+                          canonical_mul(c.c2, __ldg(alpha + o1 + 2))));
+        const size_t o2 = 2 * total_constraints + ci;
+        acc.c2 = canonical_add(acc.c2,
+            canonical_add(canonical_add(canonical_mul(c.c0, __ldg(alpha + o2)),
+                                        canonical_mul(c.c1, __ldg(alpha + o2 + 1))),
+                          canonical_mul(c.c2, __ldg(alpha + o2 + 2))));
+    }
+    struct Acc160Type {
+        Acc160 c0;
+        Acc160 c1;
+        Acc160 c2;
+    };
+    __device__ __forceinline__ static Acc160Type acc160_zero() {
+        return {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    }
+    __device__ __forceinline__ static void acc160_madd_base_aos(
+        Acc160Type& acc, uint64_t c, const uint64_t* __restrict__ ra) {
+        acc160_madd(acc.c0, c, __ldg(ra));
+        acc160_madd(acc.c1, c, __ldg(ra + 1));
+        acc160_madd(acc.c2, c, __ldg(ra + 2));
+    }
+    __device__ __forceinline__ static void acc160_madd_ext_aos(
+        Acc160Type& acc, Ext3 c, const uint64_t* __restrict__ la) {
+        acc160_madd(acc.c0, c.c0, __ldg(la));
+        acc160_madd(acc.c0, c.c1, __ldg(la + 1));
+        acc160_madd(acc.c0, c.c2, __ldg(la + 2));
+        acc160_madd(acc.c1, c.c0, __ldg(la + 3));
+        acc160_madd(acc.c1, c.c1, __ldg(la + 4));
+        acc160_madd(acc.c1, c.c2, __ldg(la + 5));
+        acc160_madd(acc.c2, c.c0, __ldg(la + 6));
+        acc160_madd(acc.c2, c.c1, __ldg(la + 7));
+        acc160_madd(acc.c2, c.c2, __ldg(la + 8));
+    }
+    __device__ __forceinline__ static Ext3 acc160_reduce_ext(Acc160Type acc) {
+        return {acc160_reduce(acc.c0), acc160_reduce(acc.c1), acc160_reduce(acc.c2)};
     }
 };
 
@@ -1433,54 +1805,212 @@ __global__ void lookup_messages_t(Ext* conjugates,uint64_t* norms,const uint64_t
 // avoids materializing and uploading the much wider concrete LookupValues
 // buffer. A trace flagged as a chunk holds rows [row_start, row_start+row_count)
 // followed by the wrapped successor of its last row.
-template <typename Ext>
+template <typename Ext, bool UseGlobal>
 __global__ void lookup_messages_graph_t(
-    Ext* conjugates,uint64_t* norms,uint64_t* multiplicities,
-    const ConstraintNode* nodes,size_t node_count,size_t slot_count,
-    const ConstraintLookup* lookups,size_t lookup_count,const uint32_t* lookup_args,
-    const uint64_t* prep_trace,size_t prep_width,bool prep_trace_is_chunk,
-    const uint64_t* main_trace,size_t main_width,bool main_trace_is_chunk,
-    Ext beta,Ext gamma,uint64_t ext_w,size_t height,size_t row_start,
-    size_t row_count,uint64_t* global_scratch){
+    Ext* __restrict__ conjugates, uint64_t* __restrict__ norms,
+    uint64_t* __restrict__ multiplicities,
+    const ConstraintNode* __restrict__ nodes, size_t node_count, size_t slot_count,
+    const ConstraintLookup* __restrict__ lookups, size_t lookup_count,
+    const uint32_t* __restrict__ lookup_args,
+    const uint64_t* __restrict__ prep_trace, size_t prep_width, bool prep_trace_is_chunk,
+    const uint64_t* __restrict__ main_trace, size_t main_width, bool main_trace_is_chunk,
+    Ext beta, Ext gamma, uint64_t ext_w, size_t height, size_t row_start,
+    size_t row_count, uint64_t* __restrict__ global_scratch) {
     using Ops = ExtOps<Ext>;
     extern __shared__ uint64_t shared_values[];
-    const size_t lane=threadIdx.x,tile=blockDim.x;
-    uint64_t* values=global_scratch?global_scratch+static_cast<size_t>(blockIdx.x)*slot_count*tile:shared_values;
-    for(size_t local_row=static_cast<size_t>(blockIdx.x)*tile+lane;local_row<row_count;local_row+=static_cast<size_t>(gridDim.x)*tile){
-        const size_t row=row_start+local_row;
-        const size_t next=(row+1)&(height-1);
-        size_t next_lookup=0;
-        for(size_t i=0;i<node_count;++i){const ConstraintNode n=nodes[i];
-            const uint64_t a=n.op>=6?values[n.a*tile+lane]:0;
-            const uint64_t b=n.op>=6&&n.op!=9?values[n.b*tile+lane]:0;uint64_t v=0;
-            switch(n.op){
-                case 0:v=n.value;break;
-                case 1:{const bool prep_column=n.aux<2;
-                    const bool chunk=prep_column?prep_trace_is_chunk:main_trace_is_chunk;
-                    const size_t r=chunk?((n.aux&1U)?local_row+1:local_row):((n.aux&1U)?next:row);
-                    v=prep_column?prep_trace[r*prep_width+n.a]:main_trace[r*main_width+n.a];break;}
-                case 2:v=0;break;
-                case 3:v=static_cast<uint64_t>(row==0);break;
-                case 4:v=static_cast<uint64_t>(row+1==height);break;
-                case 5:v=static_cast<uint64_t>(row+1!=height);break;
-                case 6:v=goldilocks_add(a,b);break;
-                case 7:v=goldilocks_sub(a,b);break;
-                case 8:v=goldilocks_mul(a,b);break;
-                case 9:{const uint64_t ca=canonicalize(a);v=ca==0?0:GOLDILOCKS_P-ca;break;}
-            }values[n.out*tile+lane]=v;
-            while(next_lookup<lookup_count&&lookups[next_lookup].emit_after==i){
-                const ConstraintLookup l=lookups[next_lookup++];const size_t index=local_row*lookup_count+l.output;
-                const uint64_t mult=values[l.multiplicity*tile+lane];
-                multiplicities[index]=mult;
-                if(canonicalize(mult)==0){conjugates[index]=Ops::zero();norms[index]=1;continue;}
-                Ext fingerprint=Ops::zero();
-                for(size_t k=l.arg_count;k>0;--k)
-                    fingerprint=Ops::add_base(Ops::mul(fingerprint,gamma,ext_w),values[lookup_args[l.arg_start+k-1]*tile+lane]);
-                const Ext message=Ops::add(beta,fingerprint);
-                Ops::adjugate_and_norm(message,ext_w,conjugates[index],norms[index]);
+    const size_t lane = threadIdx.x, tile = blockDim.x;
+    uint64_t* __restrict__ values;
+    if constexpr (UseGlobal) {
+        values = global_scratch + static_cast<size_t>(blockIdx.x) * slot_count * tile;
+    } else {
+        values = shared_values;
+    }
+    for (size_t local_row = static_cast<size_t>(blockIdx.x) * tile + lane;
+         local_row < row_count; local_row += static_cast<size_t>(gridDim.x) * tile) {
+        const size_t row = row_start + local_row;
+        const size_t next = (row + 1) & (height - 1);
+        const size_t prep_cur_r = prep_trace_is_chunk ? local_row : row;
+        const size_t prep_next_r = prep_trace_is_chunk ? local_row + 1 : next;
+        const size_t main_cur_r = main_trace_is_chunk ? local_row : row;
+        const size_t main_next_r = main_trace_is_chunk ? local_row + 1 : next;
+        const uint64_t* const prep_cur_ptr = prep_trace ? prep_trace + prep_cur_r * prep_width : nullptr;
+        const uint64_t* const prep_next_ptr = prep_trace ? prep_trace + prep_next_r * prep_width : nullptr;
+        const uint64_t* const main_cur_ptr = main_trace + main_cur_r * main_width;
+        const uint64_t* const main_next_ptr = main_trace + main_next_r * main_width;
+        size_t next_lookup = 0;
+        uint32_t next_lookup_node =
+            lookup_count > 0 ? __ldg(&lookups[0].emit_after) : 0xffffffffU;
+        for (size_t i = 0; i < node_count; ++i) {
+            const ConstraintNode n = nodes[i];
+            uint64_t v = 0;
+            if (n.op >= 6) {
+                const uint64_t a = values[static_cast<size_t>(n.a) * tile + lane];
+                if (n.op == 9) {
+                    v = canonical_neg(a);
+                } else {
+                    const uint64_t b = values[static_cast<size_t>(n.b) * tile + lane];
+                    if (n.op == 8) {
+                        v = canonical_mul(a, b);
+                    } else if (n.op == 6) {
+                        v = canonical_add(a, b);
+                    } else {
+                        v = canonical_sub(a, b);
+                    }
+                }
+            } else {
+                switch (n.op) {
+                    case 0: v = canonicalize(n.value); break;
+                    case 1: {
+                        const uint64_t* ptr = nullptr;
+                        switch (n.aux) {
+                            case 0: ptr = prep_cur_ptr; break;
+                            case 1: ptr = prep_next_ptr; break;
+                            case 2: ptr = main_cur_ptr; break;
+                            default: ptr = main_next_ptr; break;
+                        }
+                        v = canonicalize(__ldg(ptr + n.a));
+                        break;
+                    }
+                    case 2: v = 0; break;
+                    case 3: v = static_cast<uint64_t>(row == 0); break;
+                    case 4: v = static_cast<uint64_t>(row + 1 == height); break;
+                    case 5: v = static_cast<uint64_t>(row + 1 != height); break;
+                }
+            }
+            values[static_cast<size_t>(n.out) * tile + lane] = v;
+            if (i == next_lookup_node) {
+                do {
+                    const ConstraintLookup l = lookups[next_lookup++];
+                    const size_t index = local_row * lookup_count + l.output;
+                    const uint64_t mult = values[static_cast<size_t>(l.multiplicity) * tile + lane];
+                    multiplicities[index] = mult;
+                    if (mult == 0) {
+                        conjugates[index] = Ops::zero();
+                        norms[index] = 1;
+                    } else {
+                        Ext fingerprint = Ops::zero();
+                        for (size_t k = l.arg_count; k > 0; --k) {
+                            const uint32_t arg_slot = __ldg(lookup_args + l.arg_start + k - 1);
+                            fingerprint = Ops::canonical_add_base(
+                                Ops::canonical_mul_ext(fingerprint, gamma, ext_w),
+                                values[static_cast<size_t>(arg_slot) * tile + lane]);
+                        }
+                        const Ext message = Ops::canonical_add_ext(beta, fingerprint);
+                        Ops::canonical_adjugate_and_norm(message, ext_w, conjugates[index], norms[index]);
+                    }
+                } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+                next_lookup_node =
+                    next_lookup < lookup_count ? __ldg(&lookups[next_lookup].emit_after) : 0xffffffffU;
             }
         }
     }
+}
+
+struct LookupGraphLaunchConfig {
+    size_t tile = 32;
+    size_t block_cap = 1024;
+    size_t dynamic_shared = 0;
+    bool global = false;
+};
+
+template <typename Ext>
+cudaError_t prepare_lookup_graph_shared_memory_t(int device_id, size_t* budget_out) {
+    static volatile int lock = 0;
+    static size_t configured_budget[64] = {};
+    static bool initialized[64] = {};
+    if (device_id < 0 || device_id >= 64) return cudaErrorInvalidDevice;
+    while (__sync_lock_test_and_set(&lock, 1)) {}
+    cudaError_t status = cudaSuccess;
+    if (!initialized[device_id]) {
+        int max_optin = 0;
+        status = cudaDeviceGetAttribute(
+            &max_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device_id);
+        cudaFuncAttributes attr{};
+        if (status == cudaSuccess) {
+            status = cudaFuncGetAttributes(&attr, lookup_messages_graph_t<Ext, false>);
+        }
+        if (status == cudaSuccess) {
+            const size_t optin = max_optin > 0 ? static_cast<size_t>(max_optin) : 0;
+            size_t budget = optin > attr.sharedSizeBytes ? optin - attr.sharedSizeBytes : 0;
+            if (budget > 48 * 1024) {
+                cudaError_t set_status = cudaFuncSetAttribute(
+                    lookup_messages_graph_t<Ext, false>,
+                    cudaFuncAttributeMaxDynamicSharedMemorySize,
+                    static_cast<int>(budget));
+                if (set_status != cudaSuccess && budget > 96 * 1024) {
+                    (void)cudaGetLastError();
+                    budget = 96 * 1024;
+                    set_status = cudaFuncSetAttribute(
+                        lookup_messages_graph_t<Ext, false>,
+                        cudaFuncAttributeMaxDynamicSharedMemorySize,
+                        static_cast<int>(budget));
+                }
+                if (set_status != cudaSuccess) {
+                    (void)cudaGetLastError();
+                    budget = 48 * 1024;
+                }
+            }
+            if (cudaFuncSetAttribute(
+                    lookup_messages_graph_t<Ext, false>,
+                    cudaFuncAttributePreferredSharedMemoryCarveout,
+                    static_cast<int>(cudaSharedmemCarveoutMaxShared)) != cudaSuccess) {
+                (void)cudaGetLastError();
+            }
+            configured_budget[device_id] = budget;
+            initialized[device_id] = true;
+        }
+    }
+    if (status == cudaSuccess) {
+        *budget_out = configured_budget[device_id];
+    }
+    __sync_lock_release(&lock);
+    return status;
+}
+
+template <typename Ext>
+cudaError_t choose_lookup_graph_launch(
+    int device_id, size_t slot_count, LookupGraphLaunchConfig* out) {
+    if (out == nullptr || slot_count == 0) return cudaErrorInvalidValue;
+    size_t budget = 0;
+    cudaError_t status = prepare_lookup_graph_shared_memory_t<Ext>(device_id, &budget);
+    if (status != cudaSuccess) return status;
+    const size_t bytes_per_thread = slot_count * sizeof(uint64_t);
+    const size_t max_tile = budget / bytes_per_thread;
+    if (max_tile < 32) {
+        out->tile = 128;
+        out->block_cap = 256;
+        out->dynamic_shared = 0;
+        out->global = true;
+        return cudaSuccess;
+    }
+    constexpr size_t CANDIDATES[] = {32, 64, 96, 128, 160, 192, 224, 256};
+    size_t best_tile = 0;
+    size_t best_threads_per_sm = 0;
+    for (size_t tile : CANDIDATES) {
+        if (tile > max_tile) break;
+        const size_t dyn_smem = tile * bytes_per_thread;
+        int active_blocks = 0;
+        status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &active_blocks, lookup_messages_graph_t<Ext, false>,
+            static_cast<int>(tile), dyn_smem);
+        if (status != cudaSuccess) return status;
+        if (active_blocks <= 0) continue;
+        const size_t threads_per_sm = static_cast<size_t>(active_blocks) * tile;
+        const bool better_tie =
+            (threads_per_sm == best_threads_per_sm) &&
+            ((best_tile < 128 && tile <= 128 && tile > best_tile) ||
+             (best_tile > 128 && tile <= 128));
+        if (threads_per_sm > best_threads_per_sm || better_tie) {
+            best_threads_per_sm = threads_per_sm;
+            best_tile = tile;
+        }
+    }
+    if (best_tile == 0) best_tile = 32;
+    out->tile = best_tile;
+    out->block_cap = 4096;
+    out->dynamic_shared = best_tile * bytes_per_thread;
+    out->global = false;
+    return cudaSuccess;
 }
 template <typename Ext>
 __global__ void lookup_group_deltas_batched_t(Ext* output,const uint64_t* multiplicities,
@@ -1523,13 +2053,129 @@ cudaError_t batch_inverse_norms(uint64_t* output,const uint64_t* input,size_t co
     cudaFree(inverses);cudaFree(products);return status;
 }
 
+inline uint64_t canonicalize_host(uint64_t value) {
+    return value >= GOLDILOCKS_P ? value - GOLDILOCKS_P : value;
+}
+
+inline uint64_t goldilocks_add_host(uint64_t a, uint64_t b) {
+    const uint64_t gap = GOLDILOCKS_P - b;
+    return a >= gap ? a - gap : a + b;
+}
+
+inline uint64_t goldilocks_sub_host(uint64_t a, uint64_t b) {
+    return a >= b ? a - b : GOLDILOCKS_P - (b - a);
+}
+
+inline uint64_t goldilocks_neg_host(uint64_t a) {
+    return a == 0 ? 0 : GOLDILOCKS_P - a;
+}
+
+inline uint64_t goldilocks_mul_host(uint64_t a, uint64_t b) {
+    const uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
+    const uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0;
+    const uint64_t p01 = a0 * b1;
+    const uint64_t p10 = a1 * b0;
+    const uint64_t p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const uint64_t low = (p00 & 0xffffffffULL) | (mid << 32);
+    const uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    const uint64_t high_high = high >> 32;
+    uint64_t reduced_low = low - high_high;
+    if (low < high_high) {
+        reduced_low -= GOLDILOCKS_EPSILON;
+    }
+    const uint64_t reduced_high = (high & GOLDILOCKS_EPSILON) * GOLDILOCKS_EPSILON;
+    const uint64_t sum = reduced_low + reduced_high;
+    if (sum < reduced_low) {
+        return sum + GOLDILOCKS_EPSILON;
+    }
+    return sum >= GOLDILOCKS_P ? sum - GOLDILOCKS_P : sum;
+}
+
+inline uint64_t goldilocks_pow_host(uint64_t base, uint64_t exponent) {
+    uint64_t result = 1;
+    base = canonicalize_host(base);
+    while (exponent != 0) {
+        if (exponent & 1ULL) {
+            result = goldilocks_mul_host(result, base);
+        }
+        base = goldilocks_mul_host(base, base);
+        exponent >>= 1;
+    }
+    return result;
+}
+
+__device__ __forceinline__ size_t reverse_low_bits(size_t value,
+                                                   unsigned int bits) {
+    return bits == 0
+               ? 0
+               : static_cast<size_t>(
+                     __brevll(static_cast<unsigned long long>(value)) >>
+                     (64U - bits));
+}
+
+// Coalesced bit-reversed selector initialization for quotient_size >= 32:
+// each warp writes 32 consecutive storage indices `sr = warp_base + lane`.
+// Splitting `sr = (hi << 5) | lane` gives
+//   row = rev(sr) = (rev5(lane) << (log_size - 5)) | rev(hi),
+// so lane 0 computes `x_base = coset_shift * g^rev(hi)` once per warp,
+// broadcasts via __shfl_sync, and each lane scales by precomputed
+// `lane_pow[lane] = g^(rev5(lane) * (quotient_size >> 5))`.
+__global__ void initialize_coset_selector_denominators_bitrev(
+    uint64_t* __restrict__ denominators, size_t quotient_size, size_t next_step,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t bitrev_step,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step) {
+    __shared__ uint64_t lane_pow[32];
+    if (threadIdx.x < 32) {
+        const unsigned int r5 = __brev(threadIdx.x) >> 27;
+        lane_pow[threadIdx.x] = goldilocks_pow(bitrev_step, r5);
+    }
+    __syncthreads();
+
+    const unsigned int log_size =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const unsigned int hi_bits = log_size - 5U;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int r5 = __brev(lane) >> 27;
+    const uint64_t lp = lane_pow[lane];
+    const size_t first_warp_base =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) & ~size_t(31);
+    const size_t warp_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) & ~size_t(31);
+    for (size_t warp_base = first_warp_base; warp_base < quotient_size;
+         warp_base += warp_stride) {
+        const size_t base_row = reverse_low_bits(warp_base >> 5, hi_bits);
+        unsigned long long x_base_ull = 0;
+        if (lane == 0) {
+            x_base_ull = static_cast<unsigned long long>(
+                goldilocks_mul(coset_shift, goldilocks_pow(coset_generator, base_row)));
+        }
+        const uint64_t x_base = static_cast<uint64_t>(
+            __shfl_sync(0xffffffffU, x_base_ull, 0));
+        const uint64_t x = goldilocks_mul(x_base, lp);
+        const size_t row = (static_cast<size_t>(r5) << hi_bits) | base_row;
+        const uint64_t vanishing_power =
+            goldilocks_pow(vanishing_step, row & (next_step - 1));
+        const uint64_t vanishing =
+            goldilocks_sub(goldilocks_mul(vanishing_start, vanishing_power), 1);
+        const size_t sr = warp_base + lane;
+        denominators[sr] = goldilocks_sub(x, 1);
+        denominators[quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[2 * quotient_size + sr] = goldilocks_sub(x, trace_last);
+        denominators[3 * quotient_size + sr] = vanishing;
+    }
+}
+
 __global__ void initialize_coset_selector_denominators(
     uint64_t* denominators, size_t quotient_size, size_t next_step,
     uint64_t coset_shift, uint64_t coset_generator, uint64_t trace_last,
-    uint64_t vanishing_start, uint64_t vanishing_step) {
+    uint64_t vanishing_start, uint64_t vanishing_step, bool bit_reversed) {
     constexpr size_t ROWS_PER_WORKER = 16;
     const size_t worker_count =
         (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
+    const unsigned int log_size =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
     for (size_t worker = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          worker < worker_count;
          worker += static_cast<size_t>(gridDim.x) * blockDim.x) {
@@ -1545,12 +2191,14 @@ __global__ void initialize_coset_selector_denominators(
         for (size_t row = first_row; row < last_row; ++row) {
             const uint64_t vanishing = goldilocks_sub(
                 goldilocks_mul(vanishing_start, vanishing_power), 1);
-            denominators[row] = goldilocks_sub(x, 1);
-            denominators[quotient_size + row] =
+            const size_t dst =
+                bit_reversed ? reverse_low_bits(row, log_size) : row;
+            denominators[dst] = goldilocks_sub(x, 1);
+            denominators[quotient_size + dst] =
                 goldilocks_sub(x, trace_last);
-            denominators[2 * quotient_size + row] =
+            denominators[2 * quotient_size + dst] =
                 goldilocks_sub(x, trace_last);
-            denominators[3 * quotient_size + row] = vanishing;
+            denominators[3 * quotient_size + dst] = vanishing;
             x = goldilocks_mul(x, coset_generator);
             vanishing_power = goldilocks_mul(vanishing_power, vanishing_step);
         }
@@ -1572,13 +2220,22 @@ __global__ void finish_coset_selectors(
 cudaError_t generate_coset_selectors(
     uint64_t* selectors, size_t quotient_size, size_t next_step,
     uint64_t coset_shift, uint64_t coset_generator,
-    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step) {
-    constexpr size_t ROWS_PER_WORKER = 16;
-    const size_t worker_count =
-        (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
-    initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
-        selectors, quotient_size, next_step, coset_shift, coset_generator,
-        trace_last, vanishing_start, vanishing_step);
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    bool bit_reversed = false) {
+    if (bit_reversed && quotient_size >= 32) {
+        const uint64_t bitrev_step =
+            goldilocks_pow_host(coset_generator, quotient_size >> 5);
+        initialize_coset_selector_denominators_bitrev<<<blocks_for(quotient_size), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            bitrev_step, trace_last, vanishing_start, vanishing_step);
+    } else {
+        constexpr size_t ROWS_PER_WORKER = 16;
+        const size_t worker_count =
+            (quotient_size + ROWS_PER_WORKER - 1) / ROWS_PER_WORKER;
+        initialize_coset_selector_denominators<<<blocks_for(worker_count), THREADS>>>(
+            selectors, quotient_size, next_step, coset_shift, coset_generator,
+            trace_last, vanishing_start, vanishing_step, bit_reversed);
+    }
     cudaError_t status = cudaGetLastError();
     if (status == cudaSuccess) {
         status = batch_inverse_norms(selectors, selectors, 2 * quotient_size);
@@ -1703,12 +2360,6 @@ cudaError_t exclusive_scan_mul(uint64_t* output,const uint64_t* input,size_t cou
     if(status==cudaSuccess&&blocks>1){mul_scan_block_offsets<<<static_cast<unsigned int>(blocks),THREADS>>>(output,offsets,count);status=cudaGetLastError();}cudaFree(offsets);cudaFree(sums);return status;
 }
 
-__device__ __forceinline__ size_t reverse_low_bits(size_t value,
-                                                   unsigned int bits) {
-    return static_cast<size_t>(__brevll(static_cast<unsigned long long>(value)) >>
-                               (64U - bits));
-}
-
 __global__ void evaluate_constraint_graph(
     uint64_t* output, const ConstraintNode* nodes, size_t node_count,
     const uint32_t* roots, size_t root_count, const ResidentLde* preprocessed,
@@ -1784,6 +2435,7 @@ struct QuotientPackTask {
 };
 
 static inline size_t reverse_low_bits_host(size_t value, unsigned int bits) {
+    if (bits == 0) return 0;
     uint64_t x=static_cast<uint64_t>(value);
     x=((x>>1)&0x5555555555555555ULL)|((x&0x5555555555555555ULL)<<1);
     x=((x>>2)&0x3333333333333333ULL)|((x&0x3333333333333333ULL)<<2);
@@ -1814,131 +2466,3441 @@ static void* pack_quotient_rows(void* opaque) {
     return nullptr;
 }
 
+constexpr uint64_t PACKED_OP_MASK    = 0x0fULL;
+constexpr uint64_t PACKED_AUX_SHIFT  = 4;
+constexpr uint64_t PACKED_AUX_MASK   = 0x07ULL;
+constexpr uint64_t PACKED_A_PREV1    = 1ULL << 7;
+constexpr uint64_t PACKED_B_PREV1    = 1ULL << 8;
+constexpr uint64_t PACKED_HAS_OUT    = 1ULL << 9;
+constexpr uint64_t PACKED_HAS_ROOT   = 1ULL << 10;
+constexpr uint64_t PACKED_HAS_LOOKUP = 1ULL << 11;
+constexpr uint64_t PACKED_A_PREV2    = 1ULL << 12;
+constexpr uint64_t PACKED_B_PREV2    = 1ULL << 13;
+constexpr uint64_t PACKED_B_CONST    = 1ULL << 14;
+constexpr uint64_t PACKED_A_CONST    = 1ULL << 15;
+constexpr uint64_t PACKED_A_SHIFT    = 16;
+constexpr uint64_t PACKED_B_SHIFT    = 32;
+constexpr uint64_t PACKED_OUT_SHIFT  = 48;
+constexpr size_t   PACKED_REG_SLOTS  = 8;
+
+struct PackedQuotientProgram {
+    bool packed = false;
+    uint64_t* packed_nodes = nullptr;
+    size_t packed_node_count = 0;
+    uint64_t* const_pool = nullptr;
+    size_t const_count = 0;
+    uint64_t* root_alpha = nullptr;
+    size_t unique_root_count = 0;
+    uint64_t* lookup_alpha = nullptr;
+    size_t lookup_alpha_count = 0;
+    QuotientLookup* packed_lookups = nullptr;
+    size_t packed_lookup_count = 0;
+    uint32_t* packed_lookup_args = nullptr;
+    size_t packed_lookup_arg_count = 0;
+    size_t effective_slot_count = 0;
+
+    PackedQuotientProgram() = default;
+    PackedQuotientProgram(const PackedQuotientProgram&) = delete;
+    PackedQuotientProgram& operator=(const PackedQuotientProgram&) = delete;
+    PackedQuotientProgram(PackedQuotientProgram&& other) noexcept
+        : packed(other.packed), packed_nodes(other.packed_nodes),
+          packed_node_count(other.packed_node_count),
+          const_pool(other.const_pool), const_count(other.const_count),
+          root_alpha(other.root_alpha), unique_root_count(other.unique_root_count),
+          lookup_alpha(other.lookup_alpha), lookup_alpha_count(other.lookup_alpha_count),
+          packed_lookups(other.packed_lookups), packed_lookup_count(other.packed_lookup_count),
+          packed_lookup_args(other.packed_lookup_args),
+          packed_lookup_arg_count(other.packed_lookup_arg_count),
+          effective_slot_count(other.effective_slot_count) {
+        other.packed = false;
+        other.packed_nodes = nullptr;
+        other.packed_node_count = 0;
+        other.const_pool = nullptr;
+        other.const_count = 0;
+        other.root_alpha = nullptr;
+        other.unique_root_count = 0;
+        other.lookup_alpha = nullptr;
+        other.lookup_alpha_count = 0;
+        other.packed_lookups = nullptr;
+        other.packed_lookup_count = 0;
+        other.packed_lookup_args = nullptr;
+        other.packed_lookup_arg_count = 0;
+        other.effective_slot_count = 0;
+    }
+    ~PackedQuotientProgram() {
+        delete[] packed_nodes;
+        delete[] const_pool;
+        delete[] root_alpha;
+        delete[] lookup_alpha;
+        delete[] packed_lookups;
+        delete[] packed_lookup_args;
+    }
+};
+
+struct PackedIrNode {
+    uint8_t op;
+    uint8_t aux;
+    uint8_t flags;
+    uint8_t const_mask; // bit 0: a is const_id, bit 1: b is const_id
+    uint32_t a;
+    uint32_t b;
+    uint32_t out;
+};
+
+template <size_t D>
+void pack_quotient_nodes(
+    const ConstraintNode* nodes, size_t node_count, size_t slot_count,
+    const QuotientRoot* roots, size_t root_count,
+    const QuotientLookup* lookups, size_t lookup_count,
+    const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, const uint64_t* alpha, size_t constraint_count,
+    PackedQuotientProgram* out) {
+    out->packed = false;
+    out->effective_slot_count = slot_count;
+    if (node_count == 0 || slot_count == 0 || slot_count >= 0xffffU ||
+        node_count >= (size_t(1) << 31) || lookup_count >= (size_t(1) << 31) ||
+        group_size == 0 || alpha == nullptr) {
+        return;
+    }
+    const size_t groups =
+        lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+    if (groups > (SIZE_MAX - root_count) / D) {
+        return;
+    }
+    const size_t total_constraints = root_count + groups * D;
+    // Keep total constraints well below 2^32 so 160-bit Acc160 carry never wraps.
+    if (constraint_count != total_constraints ||
+        total_constraints >= (size_t(1) << 31)) {
+        return;
+    }
+    for (size_t r = 0; r < root_count; ++r) {
+        if (roots[r].node >= node_count ||
+            roots[r].constraint >= total_constraints ||
+            (r > 0 && roots[r].node < roots[r - 1].node)) {
+            return;
+        }
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        if (lookups[l].emit_after >= node_count ||
+            lookups[l].group >= groups ||
+            (l > 0 && lookups[l].emit_after < lookups[l - 1].emit_after) ||
+            lookups[l].multiplicity >= slot_count ||
+            lookups[l].arg_start > lookup_arg_count ||
+            lookups[l].arg_count > lookup_arg_count - lookups[l].arg_start) {
+            return;
+        }
+        if (lookups[l].state_slot != QUOTIENT_NO_SLOT &&
+            (lookups[l].state_slot > slot_count ||
+             2 * D > slot_count - lookups[l].state_slot)) {
+            return;
+        }
+        for (size_t k = 0; k < lookups[l].arg_count; ++k) {
+            if (lookup_args[lookups[l].arg_start + k] >= slot_count) {
+                return;
+            }
+        }
+    }
+
+    size_t ht_cap = 16;
+    while (ht_cap < node_count * 2 && ht_cap < (size_t(1) << 18)) {
+        ht_cap <<= 1;
+    }
+    constexpr uint16_t NO_CONST = 0xffffU;
+
+    uint64_t* ht_key = new (std::nothrow) uint64_t[ht_cap];
+    uint16_t* ht_val = new (std::nothrow) uint16_t[ht_cap];
+    uint64_t* pool = new (std::nothrow) uint64_t[node_count];
+    uint16_t* slot_const = new (std::nothrow) uint16_t[slot_count];
+    uint8_t* node_flags = new (std::nothrow) uint8_t[node_count]();
+    PackedIrNode* ir = new (std::nothrow) PackedIrNode[node_count];
+    bool* live = new (std::nothrow) bool[slot_count]();
+    bool* keep = new (std::nothrow) bool[node_count]();
+    uint32_t* old_to_new = new (std::nothrow) uint32_t[node_count];
+    PackedIrNode* comp = nullptr;
+    uint32_t* lk_start = nullptr;
+    uint32_t* lk_len = nullptr;
+    uint64_t* packed = nullptr;
+    uint64_t* root_alpha = nullptr;
+    uint64_t* lookup_alpha = nullptr;
+    QuotientLookup* packed_lookups = nullptr;
+    uint32_t* packed_lookup_args = nullptr;
+    uint32_t* slot_freq = nullptr;
+    bool* state_base = nullptr;
+    bool* is_state_slot = nullptr;
+    uint16_t* new_slot = nullptr;
+    uint32_t* order = nullptr;
+
+    auto cleanup_temps = [&]() {
+        delete[] ht_key;
+        delete[] ht_val;
+        delete[] slot_const;
+        delete[] node_flags;
+        delete[] ir;
+        delete[] live;
+        delete[] keep;
+        delete[] old_to_new;
+        delete[] comp;
+        delete[] lk_start;
+        delete[] lk_len;
+        delete[] slot_freq;
+        delete[] state_base;
+        delete[] is_state_slot;
+        delete[] new_slot;
+        delete[] order;
+    };
+    auto cleanup_all = [&]() {
+        cleanup_temps();
+        delete[] pool;
+        delete[] packed;
+        delete[] root_alpha;
+        delete[] lookup_alpha;
+        delete[] packed_lookups;
+        delete[] packed_lookup_args;
+    };
+
+    if (!ht_key || !ht_val || !pool || !slot_const || !node_flags ||
+        !ir || !live || !keep || !old_to_new) {
+        cleanup_all();
+        return;
+    }
+    std::memset(ht_val, 0xff, ht_cap * sizeof(uint16_t));
+    std::memset(slot_const, 0xff, slot_count * sizeof(uint16_t));
+
+    for (size_t r = 0; r < root_count; ++r) {
+        node_flags[roots[r].node] |= 1U;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        node_flags[lookups[l].emit_after] |= 2U;
+    }
+
+    size_t const_count = 0;
+    const size_t ht_mask = ht_cap - 1;
+    auto intern_const = [&](uint64_t c, uint16_t* out_id) -> bool {
+        size_t pos = static_cast<size_t>((c ^ (c >> 32)) * 0x9e3779b97f4a7c15ULL) & ht_mask;
+        for (size_t probe = 0; probe < ht_cap; ++probe) {
+            const uint16_t cur = ht_val[pos];
+            if (cur == NO_CONST) {
+                if (const_count >= NO_CONST || const_count >= node_count) {
+                    return false;
+                }
+                const uint16_t id = static_cast<uint16_t>(const_count);
+                ht_key[pos] = c;
+                ht_val[pos] = id;
+                pool[const_count++] = c;
+                *out_id = id;
+                return true;
+            }
+            if (ht_key[pos] == c) {
+                *out_id = cur;
+                return true;
+            }
+            pos = (pos + 1) & ht_mask;
+        }
+        return false;
+    };
+
+    // Pass 1: Forward constant propagation & host constant folding.
+    bool ok = true;
+    size_t l_fwd = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        const ConstraintNode& n = nodes[i];
+        if (n.op > 9 || (n.out != QUOTIENT_NO_SLOT && n.out >= slot_count)) {
+            ok = false;
+            break;
+        }
+        PackedIrNode& dst = ir[i];
+        dst.op = static_cast<uint8_t>(n.op);
+        dst.aux = static_cast<uint8_t>(n.aux);
+        dst.flags = node_flags[i];
+        dst.const_mask = 0;
+        dst.a = n.a;
+        dst.b = n.b;
+        dst.out = n.out;
+
+        if (n.op == 0) {
+            uint16_t cid = NO_CONST;
+            if (!intern_const(canonicalize_host(n.value), &cid)) {
+                ok = false;
+                break;
+            }
+            dst.a = cid;
+            dst.b = 0;
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = cid;
+            }
+        } else if (n.op == 1) {
+            if (n.aux > 5 || n.a >= 0xffffU) {
+                ok = false;
+                break;
+            }
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = NO_CONST;
+            }
+        } else if (n.op == 2) {
+            if (n.a >= 0xffffU) {
+                ok = false;
+                break;
+            }
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = NO_CONST;
+            }
+        } else if (n.op >= 6) {
+            if (n.a >= slot_count || (n.op != 9 && n.b >= slot_count)) {
+                ok = false;
+                break;
+            }
+            const uint16_t ca = slot_const[n.a];
+            const uint16_t cb = (n.op != 9) ? slot_const[n.b] : NO_CONST;
+            const bool a_is_c = (ca != NO_CONST);
+            const bool b_is_c = (n.op != 9) && (cb != NO_CONST);
+            if ((n.op == 9 && a_is_c) || (n.op != 9 && a_is_c && b_is_c)) {
+                uint64_t folded = 0;
+                if (n.op == 9) {
+                    folded = goldilocks_neg_host(pool[ca]);
+                } else if (n.op == 6) {
+                    folded = goldilocks_add_host(pool[ca], pool[cb]);
+                } else if (n.op == 7) {
+                    folded = goldilocks_sub_host(pool[ca], pool[cb]);
+                } else {
+                    folded = goldilocks_mul_host(pool[ca], pool[cb]);
+                }
+                uint16_t cid = NO_CONST;
+                if (!intern_const(folded, &cid)) {
+                    ok = false;
+                    break;
+                }
+                dst.op = 0;
+                dst.aux = 0;
+                dst.const_mask = 0;
+                dst.a = cid;
+                dst.b = 0;
+                if (n.out != QUOTIENT_NO_SLOT) {
+                    slot_const[n.out] = cid;
+                }
+            } else {
+                if (a_is_c) {
+                    dst.const_mask |= 1U;
+                    dst.a = ca;
+                }
+                if (b_is_c) {
+                    dst.const_mask |= 2U;
+                    dst.b = cb;
+                }
+                if (n.op == 9) {
+                    dst.b = 0;
+                }
+                if (n.out != QUOTIENT_NO_SLOT) {
+                    slot_const[n.out] = NO_CONST;
+                }
+            }
+        } else {
+            // Selectors (op 3..5)
+            if (n.out != QUOTIENT_NO_SLOT) {
+                slot_const[n.out] = NO_CONST;
+            }
+        }
+
+        // Lookups emitting after node i may overwrite state_slot..state_slot+2*D-1.
+        while (l_fwd < lookup_count && lookups[l_fwd].emit_after == i) {
+            const QuotientLookup& lk = lookups[l_fwd++];
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                for (size_t k = 0; k < 2 * D; ++k) {
+                    slot_const[lk.state_slot + k] = NO_CONST;
+                }
+            }
+        }
+    }
+    if (!ok) {
+        cleanup_all();
+        return;
+    }
+
+    // Pass 2: Backward dead-Const elision & node compaction.
+    size_t l_idx = lookup_count;
+    size_t comp_count = 0;
+    for (size_t ii = node_count; ii > 0; --ii) {
+        const size_t i = ii - 1;
+        while (l_idx > 0 && lookups[l_idx - 1].emit_after >= i) {
+            const QuotientLookup& lk = lookups[--l_idx];
+            live[lk.multiplicity] = true;
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                live[lookup_args[lk.arg_start + k]] = true;
+            }
+        }
+        const PackedIrNode& cur = ir[i];
+        bool need_store = false;
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            need_store = live[cur.out];
+            live[cur.out] = false;
+        }
+        const bool keep_node = (cur.op != 0) || need_store || (cur.flags != 0);
+        keep[i] = keep_node;
+        if (keep_node) {
+            ++comp_count;
+            if (cur.op >= 6) {
+                if ((cur.const_mask & 1U) == 0) {
+                    live[cur.a] = true;
+                }
+                if (cur.op != 9 && (cur.const_mask & 2U) == 0) {
+                    live[cur.b] = true;
+                }
+            }
+        }
+    }
+    if (comp_count == 0) {
+        cleanup_all();
+        return;
+    }
+
+    comp = new (std::nothrow) PackedIrNode[comp_count];
+    lk_start = new (std::nothrow) uint32_t[comp_count]();
+    lk_len = new (std::nothrow) uint32_t[comp_count]();
+    packed = new (std::nothrow) uint64_t[comp_count];
+    slot_freq = new (std::nothrow) uint32_t[slot_count]();
+    state_base = new (std::nothrow) bool[slot_count]();
+    is_state_slot = new (std::nothrow) bool[slot_count]();
+    new_slot = new (std::nothrow) uint16_t[slot_count];
+    order = new (std::nothrow) uint32_t[slot_count];
+    const size_t lookup_alpha_count = groups * D * D;
+    lookup_alpha = new (std::nothrow) uint64_t[lookup_alpha_count];
+    if (lookup_count > 0) {
+        packed_lookups = new (std::nothrow) QuotientLookup[lookup_count];
+    }
+    if (lookup_arg_count > 0) {
+        packed_lookup_args = new (std::nothrow) uint32_t[lookup_arg_count];
+    }
+    if (!comp || !lk_start || !lk_len || !packed || !slot_freq ||
+        !state_base || !is_state_slot || !new_slot || !order ||
+        !lookup_alpha || (lookup_count > 0 && !packed_lookups) ||
+        (lookup_arg_count > 0 && !packed_lookup_args)) {
+        cleanup_all();
+        return;
+    }
+
+    size_t unique_root_count = 0;
+    size_t ci_write = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        if (keep[i]) {
+            old_to_new[i] = static_cast<uint32_t>(ci_write);
+            comp[ci_write] = ir[i];
+            if (ir[i].flags & 1U) {
+                ++unique_root_count;
+            }
+            ++ci_write;
+        } else {
+            old_to_new[i] = QUOTIENT_NO_SLOT;
+        }
+    }
+
+    // Build pre-merged AoS root_alpha[unique_root_count * D].
+    if (unique_root_count > 0) {
+        root_alpha = new (std::nothrow) uint64_t[unique_root_count * D];
+        if (!root_alpha) {
+            cleanup_all();
+            return;
+        }
+        size_t u_idx = 0;
+        for (size_t r = 0; r < root_count; ) {
+            const uint32_t node = roots[r].node;
+            size_t r_end = r + 1;
+            while (r_end < root_count && roots[r_end].node == node) {
+                ++r_end;
+            }
+            if (u_idx >= unique_root_count) {
+                cleanup_all();
+                return;
+            }
+            for (size_t d = 0; d < D; ++d) {
+                uint64_t sum = 0;
+                for (size_t k = r; k < r_end; ++k) {
+                    sum = goldilocks_add_host(
+                        sum, canonicalize_host(alpha[d * total_constraints + roots[k].constraint]));
+                }
+                root_alpha[u_idx * D + d] = sum;
+            }
+            ++u_idx;
+            r = r_end;
+        }
+        if (u_idx != unique_root_count) {
+            cleanup_all();
+            return;
+        }
+    }
+
+    // Build AoS lookup_alpha[groups * D * D] for LogUp group constraints.
+    for (size_t g = 0; g < groups; ++g) {
+        const size_t base_ci = root_count + g * D;
+        for (size_t d = 0; d < D; ++d) {
+            for (size_t j = 0; j < D; ++j) {
+                lookup_alpha[(g * D + d) * D + j] =
+                    canonicalize_host(alpha[d * total_constraints + base_ci + j]);
+            }
+        }
+    }
+
+    // Remap lookups[].emit_after to compacted node indices and index per node.
+    for (size_t l = 0; l < lookup_count; ++l) {
+        packed_lookups[l] = lookups[l];
+        const uint32_t mapped = old_to_new[lookups[l].emit_after];
+        if (mapped == QUOTIENT_NO_SLOT) {
+            cleanup_all();
+            return;
+        }
+        packed_lookups[l].emit_after = mapped;
+        if (lk_len[mapped] == 0) {
+            lk_start[mapped] = static_cast<uint32_t>(l);
+        }
+        ++lk_len[mapped];
+    }
+    if (lookup_arg_count > 0) {
+        std::memcpy(packed_lookup_args, lookup_args, lookup_arg_count * sizeof(uint32_t));
+    }
+
+    // Pass 3: Backward prev1/prev2 forwarding + final liveness + slot frequencies.
+    std::memset(live, 0, slot_count * sizeof(bool));
+    auto clobbered_by_lookup = [&](size_t idx, uint32_t s) -> bool {
+        const uint32_t beg = lk_start[idx];
+        const uint32_t end = beg + lk_len[idx];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = packed_lookups[l];
+            if (!(lk.flags & QUOTIENT_LOOKUP_LAST) &&
+                lk.state_slot != QUOTIENT_NO_SLOT &&
+                s >= lk.state_slot && s < lk.state_slot + 2 * D) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (size_t ii = comp_count; ii > 0; --ii) {
+        const size_t ci = ii - 1;
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = packed_lookups[l];
+            live[lk.multiplicity] = true;
+            ++slot_freq[lk.multiplicity];
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const uint32_t s = packed_lookup_args[lk.arg_start + k];
+                live[s] = true;
+                ++slot_freq[s];
+            }
+        }
+
+        const PackedIrNode& cur = comp[ci];
+        bool need_store = false;
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            need_store = live[cur.out];
+            live[cur.out] = false;
+            if (need_store) {
+                ++slot_freq[cur.out];
+            }
+        }
+
+        const uint32_t prev1_out = (ci >= 1) ? comp[ci - 1].out : QUOTIENT_NO_SLOT;
+        const uint32_t prev2_out = (ci >= 2) ? comp[ci - 2].out : QUOTIENT_NO_SLOT;
+        bool a_prev1 = false, a_prev2 = false;
+        bool b_prev1 = false, b_prev2 = false;
+        const bool a_const = (cur.op >= 6) && ((cur.const_mask & 1U) != 0);
+        const bool b_const = (cur.op >= 6 && cur.op != 9) && ((cur.const_mask & 2U) != 0);
+
+        if (cur.op >= 6 && !a_const) {
+            if (prev1_out != QUOTIENT_NO_SLOT && cur.a == prev1_out &&
+                !clobbered_by_lookup(ci - 1, cur.a)) {
+                a_prev1 = true;
+            } else if (prev2_out != QUOTIENT_NO_SLOT && cur.a == prev2_out &&
+                       prev1_out != cur.a &&
+                       !clobbered_by_lookup(ci - 1, cur.a) &&
+                       !clobbered_by_lookup(ci - 2, cur.a)) {
+                a_prev2 = true;
+            } else {
+                live[cur.a] = true;
+                ++slot_freq[cur.a];
+            }
+        }
+        if (cur.op >= 6 && cur.op != 9 && !b_const) {
+            if (prev1_out != QUOTIENT_NO_SLOT && cur.b == prev1_out &&
+                !clobbered_by_lookup(ci - 1, cur.b)) {
+                b_prev1 = true;
+            } else if (prev2_out != QUOTIENT_NO_SLOT && cur.b == prev2_out &&
+                       prev1_out != cur.b &&
+                       !clobbered_by_lookup(ci - 1, cur.b) &&
+                       !clobbered_by_lookup(ci - 2, cur.b)) {
+                b_prev2 = true;
+            } else {
+                live[cur.b] = true;
+                ++slot_freq[cur.b];
+            }
+        }
+
+        uint64_t w = static_cast<uint64_t>(cur.op & 0x0fU);
+        if (cur.op == 1) {
+            w |= static_cast<uint64_t>(cur.aux & 0x07U) << PACKED_AUX_SHIFT;
+        }
+        if (a_prev1) w |= PACKED_A_PREV1;
+        if (b_prev1) w |= PACKED_B_PREV1;
+        if (a_prev2) w |= PACKED_A_PREV2;
+        if (b_prev2) w |= PACKED_B_PREV2;
+        if (a_const) w |= PACKED_A_CONST;
+        if (b_const) w |= PACKED_B_CONST;
+        if (need_store) w |= PACKED_HAS_OUT;
+        if (cur.flags & 1U) w |= PACKED_HAS_ROOT;
+        if (cur.flags & 2U) w |= PACKED_HAS_LOOKUP;
+
+        const uint32_t a_val =
+            (cur.op == 0 || cur.op == 1 || cur.op == 2 ||
+             (cur.op >= 6 && !a_prev1 && !a_prev2))
+                ? cur.a : 0U;
+        const uint32_t b_val =
+            (cur.op >= 6 && cur.op != 9 && !b_prev1 && !b_prev2)
+                ? cur.b : 0U;
+        const uint32_t out_val = need_store ? cur.out : 0U;
+        w |= static_cast<uint64_t>(a_val & 0xffffU) << PACKED_A_SHIFT;
+        w |= static_cast<uint64_t>(b_val & 0xffffU) << PACKED_B_SHIFT;
+        w |= static_cast<uint64_t>(out_val & 0xffffU) << PACKED_OUT_SHIFT;
+        packed[ci] = w;
+    }
+
+    // Pass 4: Frequency-sorted live-slot compaction (pinning top PACKED_REG_SLOTS
+    // hottest scalar slots to 0..PACKED_REG_SLOTS-1 while preserving contiguous
+    // 2*D blocks for lookup state_slot).
+    for (size_t l = 0; l < lookup_count; ++l) {
+        const uint32_t s = packed_lookups[l].state_slot;
+        if (s != QUOTIENT_NO_SLOT) {
+            state_base[s] = true;
+            for (size_t k = 0; k < 2 * D; ++k) {
+                is_state_slot[s + k] = true;
+            }
+        }
+    }
+    bool state_overlap = false;
+    for (size_t s = 0; s < slot_count && !state_overlap; ++s) {
+        if (state_base[s]) {
+            for (size_t k = 1; k < 2 * D && s + k < slot_count; ++k) {
+                if (state_base[s + k]) {
+                    state_overlap = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    std::memset(new_slot, 0xff, slot_count * sizeof(uint16_t));
+    size_t next_slot = 0;
+    if (!state_overlap) {
+        size_t non_state_count = 0;
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (!is_state_slot[s] && slot_freq[s] > 0) {
+                order[non_state_count++] = static_cast<uint32_t>(s);
+            }
+        }
+        std::sort(order, order + non_state_count, [&](uint32_t lhs, uint32_t rhs) {
+            if (slot_freq[lhs] != slot_freq[rhs]) {
+                return slot_freq[lhs] > slot_freq[rhs];
+            }
+            return lhs < rhs;
+        });
+        for (size_t k = 0; k < non_state_count; ++k) {
+            new_slot[order[k]] = static_cast<uint16_t>(next_slot++);
+        }
+        size_t state_slot_count = 0;
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (state_base[s]) {
+                state_slot_count += 2 * D;
+            }
+        }
+        // When a packed program uses memory slots (`effective_slot_count > PACKED_REG_SLOTS`),
+        // place all lookup state blocks at >= PACKED_REG_SLOTS so outlined lookup evaluation
+        // never mutates scalar register slots r0..r7.
+        if (state_slot_count > 0 &&
+            next_slot + state_slot_count > PACKED_REG_SLOTS &&
+            next_slot < PACKED_REG_SLOTS) {
+            next_slot = PACKED_REG_SLOTS;
+        }
+        if (next_slot + state_slot_count >= 0xffffU) {
+            cleanup_all();
+            return;
+        }
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (state_base[s]) {
+                for (size_t k = 0; k < 2 * D; ++k) {
+                    new_slot[s + k] = static_cast<uint16_t>(next_slot + k);
+                }
+                next_slot += 2 * D;
+            }
+        }
+    } else {
+        size_t max_used = 0;
+        bool any_used = false;
+        bool reg_state_slot = false;
+        for (size_t s = 0; s < slot_count; ++s) {
+            if (state_base[s] && s < PACKED_REG_SLOTS) {
+                reg_state_slot = true;
+            }
+            if (slot_freq[s] > 0 || is_state_slot[s]) {
+                new_slot[s] = static_cast<uint16_t>(s);
+                max_used = s;
+                any_used = true;
+            }
+        }
+        next_slot = any_used ? max_used + 1 : 0;
+        if (next_slot > PACKED_REG_SLOTS && reg_state_slot) {
+            cleanup_all();
+            return;
+        }
+    }
+
+    // Remap all slot operands in packed_nodes, packed_lookups, packed_lookup_args.
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        uint64_t w = packed[ci];
+        const uint32_t op = static_cast<uint32_t>(w & PACKED_OP_MASK);
+        if (op >= 6 && (w & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) == 0) {
+            const uint32_t old_a = static_cast<uint32_t>((w >> PACKED_A_SHIFT) & 0xffffU);
+            const uint16_t mapped = new_slot[old_a];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            w = (w & ~(0xffffULL << PACKED_A_SHIFT)) |
+                (static_cast<uint64_t>(mapped) << PACKED_A_SHIFT);
+        }
+        if (op >= 6 && op != 9 &&
+            (w & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) == 0) {
+            const uint32_t old_b = static_cast<uint32_t>((w >> PACKED_B_SHIFT) & 0xffffU);
+            const uint16_t mapped = new_slot[old_b];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            w = (w & ~(0xffffULL << PACKED_B_SHIFT)) |
+                (static_cast<uint64_t>(mapped) << PACKED_B_SHIFT);
+        }
+        if (w & PACKED_HAS_OUT) {
+            const uint32_t old_out = static_cast<uint32_t>((w >> PACKED_OUT_SHIFT) & 0xffffU);
+            const uint16_t mapped = new_slot[old_out];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            w = (w & ~(0xffffULL << PACKED_OUT_SHIFT)) |
+                (static_cast<uint64_t>(mapped) << PACKED_OUT_SHIFT);
+        }
+        packed[ci] = w;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        const uint16_t mapped_mult = new_slot[packed_lookups[l].multiplicity];
+        if (mapped_mult == 0xffffU) {
+            cleanup_all();
+            return;
+        }
+        packed_lookups[l].multiplicity = mapped_mult;
+        if (packed_lookups[l].state_slot != QUOTIENT_NO_SLOT) {
+            const uint16_t mapped_state = new_slot[packed_lookups[l].state_slot];
+            if (mapped_state == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            packed_lookups[l].state_slot = mapped_state;
+        }
+        for (size_t k = 0; k < packed_lookups[l].arg_count; ++k) {
+            const size_t idx = static_cast<size_t>(packed_lookups[l].arg_start) + k;
+            const uint16_t mapped = new_slot[lookup_args[idx]];
+            if (mapped == 0xffffU) {
+                cleanup_all();
+                return;
+            }
+            packed_lookup_args[idx] = mapped;
+        }
+    }
+
+    cleanup_temps();
+
+    out->packed = true;
+    out->packed_nodes = packed;
+    out->packed_node_count = comp_count;
+    out->const_pool = pool;
+    out->const_count = const_count;
+    out->root_alpha = root_alpha;
+    out->unique_root_count = unique_root_count;
+    out->lookup_alpha = lookup_alpha;
+    out->lookup_alpha_count = lookup_alpha_count;
+    out->packed_lookups = packed_lookups;
+    out->packed_lookup_count = lookup_count;
+    out->packed_lookup_args = packed_lookup_args;
+    out->packed_lookup_arg_count = lookup_arg_count;
+    out->effective_slot_count = next_slot;
+}
+
+template <bool HasMem>
+__device__ __forceinline__ uint64_t load_packed_slot(
+    uint32_t slot,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    const uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
+    if constexpr (HasMem) {
+        if (slot >= static_cast<uint32_t>(PACKED_REG_SLOTS)) {
+            return values[(slot - static_cast<uint32_t>(PACKED_REG_SLOTS)) * tile + lane];
+        }
+    }
+    switch (slot) {
+        case 0: return r0;
+        case 1: return r1;
+        case 2: return r2;
+        case 3: return r3;
+        case 4: return r4;
+        case 5: return r5;
+        case 6: return r6;
+        default: return r7;
+    }
+}
+
+template <bool HasMem>
+__device__ __forceinline__ void store_packed_slot(
+    uint32_t slot, uint64_t v,
+    uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
+    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
+    uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
+    if constexpr (HasMem) {
+        if (slot >= static_cast<uint32_t>(PACKED_REG_SLOTS)) {
+            values[(slot - static_cast<uint32_t>(PACKED_REG_SLOTS)) * tile + lane] = v;
+            return;
+        }
+    }
+    switch (slot) {
+        case 0: r0 = v; break;
+        case 1: r1 = v; break;
+        case 2: r2 = v; break;
+        case 3: r3 = v; break;
+        case 4: r4 = v; break;
+        case 5: r5 = v; break;
+        case 6: r6 = v; break;
+        default: r7 = v; break;
+    }
+}
+
+template <typename Ext, bool HasMem>
+__device__ __forceinline__ Ext load_packed_ext_slot(
+    uint32_t base_slot,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    const uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
+    const uint64_t c0 = load_packed_slot<HasMem>(
+        base_slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    const uint64_t c1 = load_packed_slot<HasMem>(
+        base_slot + 1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    if constexpr (ExtOps<Ext>::D == 2) {
+        return {c0, c1};
+    } else {
+        const uint64_t c2 = load_packed_slot<HasMem>(
+            base_slot + 2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        return {c0, c1, c2};
+    }
+}
+
+template <typename Ext, bool HasMem>
+__device__ __forceinline__ void store_packed_ext_slot(
+    uint32_t base_slot, Ext v,
+    uint64_t& r0, uint64_t& r1, uint64_t& r2, uint64_t& r3,
+    uint64_t& r4, uint64_t& r5, uint64_t& r6, uint64_t& r7,
+    uint64_t* __restrict__ values, uint32_t tile, uint32_t lane) {
+    store_packed_slot<HasMem>(
+        base_slot, v.c0, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    store_packed_slot<HasMem>(
+        base_slot + 1, v.c1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    if constexpr (ExtOps<Ext>::D == 3) {
+        store_packed_slot<HasMem>(
+            base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    }
+}
+
 template <typename Ext>
-__global__ void evaluate_quotient_t(
-    uint64_t* output, const ConstraintNode* nodes, size_t node_count, size_t slot_count,
-    const uint32_t* roots, size_t root_count, const ConstraintLookup* lookups,
-    size_t lookup_count, const uint32_t* lookup_args, size_t group_size,
+struct PackedLookupMemResult {
+    typename ExtOps<Ext>::Acc160Type acc;
+    uint32_t next_lookup;
+};
+
+template <typename Ext>
+__device__ __noinline__ PackedLookupMemResult<Ext> eval_packed_lookups_mem_t(
+    typename ExtOps<Ext>::Acc160Type acc,
+    uint32_t next_lookup,
+    uint32_t i,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    uint64_t* __restrict__ values, uint32_t tile, uint32_t lane,
+    const QuotientLookup* __restrict__ lookups, uint32_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, uint32_t groups,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ s2_cur_ptr,
+    const uint64_t* __restrict__ s2_next_ptr,
+    const uint64_t* __restrict__ delta,
+    uint64_t sel_last,
+    const uint64_t* __restrict__ lookup_alpha,
+    uint64_t ext_w) {
+    using Ops = ExtOps<Ext>;
+    const Ext beta = Ops::canonical_load(publics);
+    const Ext gamma = Ops::canonical_load(publics + Ops::D);
+    Ext reg_p = Ops::zero();
+    Ext reg_r = Ops::zero();
+    do {
+        const QuotientLookup l = lookups[next_lookup++];
+        Ext f = Ops::zero();
+        for (uint32_t k = l.arg_count; k > 0; --k) {
+            const uint32_t slot = __ldg(lookup_args + static_cast<size_t>(l.arg_start) + (k - 1));
+            const uint64_t arg_v = load_packed_slot<true>(
+                slot, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+            f = Ops::canonical_add_base(
+                canonical_mul_ext_lookup(f, gamma, ext_w), arg_v);
+        }
+        const Ext msg = Ops::canonical_add_ext(f, beta);
+        const uint64_t mult = load_packed_slot<true>(
+            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        Ext p;
+        Ext r;
+        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+            p = msg;
+            r = Ops::from_base(mult);
+        } else {
+            if (l.state_slot == QUOTIENT_NO_SLOT) {
+                p = reg_p;
+                r = reg_r;
+            } else {
+                // `pack_quotient_nodes` guarantees state_slot >= PACKED_REG_SLOTS for HasMem.
+                const size_t base = static_cast<size_t>(l.state_slot) - PACKED_REG_SLOTS;
+                p = Ops::load_slot(values, base, tile, lane);
+                r = Ops::load_slot(values, base + Ops::D, tile, lane);
+            }
+            r = Ops::canonical_fmadd_base(
+                canonical_mul_ext_lookup(r, msg, ext_w), p, mult);
+            p = canonical_mul_ext_lookup(p, msg, ext_w);
+        }
+        if (l.flags & QUOTIENT_LOOKUP_LAST) {
+            const uint32_t g = l.group;
+            const Ext source = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g) * Ops::D);
+            Ext target;
+            if (g + 1 < groups) {
+                target = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g + 1) * Ops::D);
+            } else {
+                const Ext injection = Ops::canonical_scale(
+                    Ops::canonical_load(delta), sel_last);
+                target = Ops::canonical_add_ext(
+                    Ops::canonical_load(s2_next_ptr), injection);
+            }
+            const Ext c = Ops::canonical_sub_ext(
+                canonical_mul_ext_lookup(
+                    p, Ops::canonical_sub_ext(target, source), ext_w),
+                r);
+            Ops::acc160_madd_ext_aos(
+                acc, c, lookup_alpha + static_cast<size_t>(g) * Ops::D * Ops::D);
+        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+            reg_p = p;
+            reg_r = r;
+        } else {
+            const size_t base = static_cast<size_t>(l.state_slot) - PACKED_REG_SLOTS;
+            Ops::store_slot(values, base, tile, lane, p);
+            Ops::store_slot(values, base + Ops::D, tile, lane, r);
+        }
+    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+    return {acc, next_lookup};
+}
+
+template <typename Ext>
+struct PackedLookupRegResult {
+    typename ExtOps<Ext>::Acc160Type acc;
+    uint64_t r0, r1, r2, r3, r4, r5, r6, r7;
+    uint32_t next_lookup;
+};
+
+template <typename Ext>
+__device__ __noinline__ PackedLookupRegResult<Ext> eval_packed_lookups_reg_t(
+    typename ExtOps<Ext>::Acc160Type acc,
+    uint32_t next_lookup,
+    uint32_t i,
+    uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3,
+    uint64_t r4, uint64_t r5, uint64_t r6, uint64_t r7,
+    const QuotientLookup* __restrict__ lookups, uint32_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, uint32_t groups,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ s2_cur_ptr,
+    const uint64_t* __restrict__ s2_next_ptr,
+    const uint64_t* __restrict__ delta,
+    uint64_t sel_last,
+    const uint64_t* __restrict__ lookup_alpha,
+    uint64_t ext_w) {
+    using Ops = ExtOps<Ext>;
+    const Ext beta = Ops::canonical_load(publics);
+    const Ext gamma = Ops::canonical_load(publics + Ops::D);
+    Ext reg_p = Ops::zero();
+    Ext reg_r = Ops::zero();
+    do {
+        const QuotientLookup l = lookups[next_lookup++];
+        Ext f = Ops::zero();
+        for (uint32_t k = l.arg_count; k > 0; --k) {
+            const uint32_t slot = __ldg(lookup_args + static_cast<size_t>(l.arg_start) + (k - 1));
+            const uint64_t arg_v = load_packed_slot<false>(
+                slot, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+            f = Ops::canonical_add_base(
+                canonical_mul_ext_lookup(f, gamma, ext_w), arg_v);
+        }
+        const Ext msg = Ops::canonical_add_ext(f, beta);
+        const uint64_t mult = load_packed_slot<false>(
+            l.multiplicity, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+        Ext p;
+        Ext r;
+        if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+            p = msg;
+            r = Ops::from_base(mult);
+        } else {
+            if (l.state_slot == QUOTIENT_NO_SLOT) {
+                p = reg_p;
+                r = reg_r;
+            } else {
+                p = load_packed_ext_slot<Ext, false>(
+                    l.state_slot, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+                r = load_packed_ext_slot<Ext, false>(
+                    l.state_slot + Ops::D, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+            }
+            r = Ops::canonical_fmadd_base(
+                canonical_mul_ext_lookup(r, msg, ext_w), p, mult);
+            p = canonical_mul_ext_lookup(p, msg, ext_w);
+        }
+        if (l.flags & QUOTIENT_LOOKUP_LAST) {
+            const uint32_t g = l.group;
+            const Ext source = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g) * Ops::D);
+            Ext target;
+            if (g + 1 < groups) {
+                target = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g + 1) * Ops::D);
+            } else {
+                const Ext injection = Ops::canonical_scale(
+                    Ops::canonical_load(delta), sel_last);
+                target = Ops::canonical_add_ext(
+                    Ops::canonical_load(s2_next_ptr), injection);
+            }
+            const Ext c = Ops::canonical_sub_ext(
+                canonical_mul_ext_lookup(
+                    p, Ops::canonical_sub_ext(target, source), ext_w),
+                r);
+            Ops::acc160_madd_ext_aos(
+                acc, c, lookup_alpha + static_cast<size_t>(g) * Ops::D * Ops::D);
+        } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+            reg_p = p;
+            reg_r = r;
+        } else {
+            store_packed_ext_slot<Ext, false>(
+                l.state_slot, p, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+            store_packed_ext_slot<Ext, false>(
+                l.state_slot + Ops::D, r, r0, r1, r2, r3, r4, r5, r6, r7, nullptr, 0, 0);
+        }
+    } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+    return {acc, r0, r1, r2, r3, r4, r5, r6, r7, next_lookup};
+}
+
+template <typename Ext, bool UseGlobal, bool HasMem>
+__global__ void evaluate_quotient_packed_t(
+    uint64_t* __restrict__ output,
+    const uint64_t* __restrict__ packed_nodes, size_t node_count,
+    const uint64_t* __restrict__ const_pool, size_t mem_slots,
+    const uint64_t* __restrict__ root_alpha,
+    const uint64_t* __restrict__ lookup_alpha,
+    const QuotientLookup* __restrict__ lookups, size_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, size_t group_size,
     QuotientMatrix preprocessed, QuotientMatrix main, QuotientMatrix stage2,
-    const uint64_t* publics,
-    const uint64_t* selectors, const uint64_t* alpha, const uint64_t* delta,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ selectors,
+    const uint64_t* __restrict__ delta,
     uint64_t ext_w, size_t quotient_size, size_t next_step,
-    uint64_t* global_scratch, size_t work_start, size_t work_count,
+    uint64_t* __restrict__ global_scratch, size_t work_start, size_t work_count,
     bool storage_order) {
     using Ops = ExtOps<Ext>;
     extern __shared__ uint64_t shared_values[];
-    const size_t lane = threadIdx.x, tile = blockDim.x;
-    uint64_t* values=global_scratch ? global_scratch+static_cast<size_t>(blockIdx.x)*slot_count*tile : shared_values;
+    const uint32_t lane = threadIdx.x, tile = blockDim.x;
+    uint64_t* __restrict__ values;
+    if constexpr (!HasMem) {
+        values = nullptr;
+    } else if constexpr (UseGlobal) {
+        values = global_scratch + static_cast<size_t>(blockIdx.x) * mem_slots * tile;
+    } else {
+        values = shared_values;
+    }
     const unsigned int log_size = static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const uint32_t node_count_u32 = static_cast<uint32_t>(node_count);
+    const uint32_t lookup_count_u32 = static_cast<uint32_t>(lookup_count);
+    const uint32_t groups_u32 = static_cast<uint32_t>(
+        lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size);
+
     for (size_t work_row = static_cast<size_t>(blockIdx.x) * tile + lane;
          work_row < work_count; work_row += static_cast<size_t>(gridDim.x) * tile) {
         const size_t work_index = work_start + work_row;
         const size_t row = storage_order ? reverse_low_bits(work_index, log_size) : work_index;
-        const size_t sr = reverse_low_bits(row, log_size);
+        const size_t sr = storage_order ? work_index : reverse_low_bits(row, log_size);
         const size_t nr = reverse_low_bits((row + next_step) & (quotient_size - 1), log_size);
-        for (size_t i = 0; i < node_count; ++i) {
-            const ConstraintNode n = nodes[i];
-            const uint64_t a = n.op>=6 ? values[n.a * tile + lane] : 0;
-            const uint64_t b = n.op>=6&&n.op!=9 ? values[n.b * tile + lane] : 0;
+
+        const size_t prep_cur_r = preprocessed.staged
+            ? work_row * (preprocessed.staged_next ? 2 : 1) : sr;
+        const size_t prep_next_r = preprocessed.staged ? prep_cur_r + 1 : nr;
+        const size_t main_cur_r = main.staged
+            ? work_row * (main.staged_next ? 2 : 1) : sr;
+        const size_t main_next_r = main.staged ? main_cur_r + 1 : nr;
+        const size_t s2_cur_r = stage2.staged
+            ? work_row * (stage2.staged_next ? 2 : 1) : sr;
+        const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
+
+        const uint64_t* const prep_cur_ptr =
+            preprocessed.values ? preprocessed.values + prep_cur_r * preprocessed.width : nullptr;
+        const uint64_t* const prep_next_ptr =
+            preprocessed.values ? preprocessed.values + prep_next_r * preprocessed.width : nullptr;
+        const uint64_t* const main_cur_ptr = main.values + main_cur_r * main.width;
+        const uint64_t* const main_next_ptr = main.values + main_next_r * main.width;
+        const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
+        const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
+
+        // When storage_order is true, selectors are stored bit-reversed so
+        // selectors[k * quotient_size + work_index] is coalesced across the warp.
+        const size_t sel_idx = storage_order ? sr : row;
+        const uint64_t sel_first = __ldg(selectors + sel_idx);
+        const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
+        const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
+
+        typename Ops::Acc160Type acc = Ops::acc160_zero();
+        uint32_t next_root = 0;
+        uint32_t next_lookup = 0;
+        uint64_t prev1 = 0;
+        uint64_t prev2 = 0;
+        uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        uint64_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;
+
+        for (uint32_t i = 0; i < node_count_u32; ++i) {
+            const uint64_t word = __ldg(packed_nodes + i);
+            const uint32_t op = static_cast<uint32_t>(word & PACKED_OP_MASK);
+            const uint32_t arg_a = static_cast<uint32_t>((word >> PACKED_A_SHIFT) & 0xffffU);
             uint64_t v = 0;
-            switch (n.op) {
-                case 0: v = n.value; break;
-                case 1: { const QuotientMatrix m = n.aux < 2 ? preprocessed : n.aux < 4 ? main : stage2;
-                          const bool next = (n.aux & 1U) != 0;
-                          const size_t r = m.staged ? work_row * (m.staged_next ? 2 : 1) + static_cast<size_t>(next)
-                                                   : (next ? nr : sr);
-                          v = m.values[r * m.width + n.a]; break; }
-                case 2: v = publics[n.a]; break;
-                case 3: v = selectors[row]; break;
-                case 4: v = selectors[quotient_size + row]; break;
-                case 5: v = selectors[2 * quotient_size + row]; break;
-                case 6: v = goldilocks_add(a,b); break;
-                case 7: v = goldilocks_sub(a,b); break;
-                case 8: v = goldilocks_mul(a,b); break;
-                case 9: { const uint64_t ca = canonicalize(a); v = ca == 0 ? 0 : GOLDILOCKS_P - ca; break; }
-            }
-            values[n.out * tile + lane] = v;
-        }
-        const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
-        const size_t total_constraints = root_count + groups * Ops::D;
-        Ext acc = Ops::zero();
-        size_t ci = 0;
-        for (; ci < root_count; ++ci) {
-            const uint64_t c = values[roots[ci] * tile + lane];
-            Ops::accumulate_base_root(acc, c, alpha, total_constraints, ci);
-        }
-        const Ext beta = Ops::load(publics);
-        const Ext gamma = Ops::load(publics + Ops::D);
-        const Ext injection = Ops::scale(Ops::load(delta), selectors[quotient_size + row]);
-        for (size_t g = 0; g < groups; ++g) {
-            Ext c = Ops::zero();
-            if (lookup_count == 0) {
-                const size_t s2_next = stage2.staged ? 2 * work_row + 1 : nr;
-                const size_t s2_cur = stage2.staged ? 2 * work_row : sr;
-                c = Ops::add(Ops::sub(
-                    Ops::load(stage2.values + s2_next * stage2.width),
-                    Ops::load(stage2.values + s2_cur * stage2.width)), injection);
-            } else {
-                const size_t begin = g * group_size;
-                const size_t end = begin + group_size < lookup_count ? begin + group_size : lookup_count;
-                Ext product = Ops::one(), messages[8];
-                for (size_t j=begin;j<end;++j) {
-                    Ext f = Ops::zero(); const ConstraintLookup l=lookups[j];
-                    for(size_t k=l.arg_count;k>0;--k) {
-                        f = Ops::add_base(Ops::mul(f,gamma,ext_w), values[lookup_args[l.arg_start+k-1]*tile+lane]);
+            if (op >= 6) {
+                uint64_t a;
+                if (word & (PACKED_A_PREV1 | PACKED_A_PREV2 | PACKED_A_CONST)) {
+                    if (word & PACKED_A_PREV1) {
+                        a = prev1;
+                    } else if (word & PACKED_A_PREV2) {
+                        a = prev2;
+                    } else {
+                        a = __ldg(const_pool + arg_a);
                     }
-                    messages[j-begin] = Ops::add(f,beta);
-                    product = Ops::mul(product,messages[j-begin],ext_w);
+                } else {
+                    a = load_packed_slot<HasMem>(
+                        arg_a, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
                 }
-                const size_t s2_cur = stage2.staged ? 2 * work_row : sr;
-                const size_t s2_next = stage2.staged ? 2 * work_row + 1 : nr;
-                const Ext source = Ops::load(stage2.values + s2_cur * stage2.width + Ops::D * g);
-                const Ext target = g+1<groups
-                    ? Ops::load(stage2.values + s2_cur * stage2.width + Ops::D * (g + 1))
-                    : Ops::add(Ops::load(stage2.values + s2_next * stage2.width), injection);
-                Ext rhs = Ops::zero();
-                for(size_t j=begin;j<end;++j) {
-                    Ext others = Ops::one();
-                    for(size_t k=begin;k<end;++k) if(k!=j) others=Ops::mul(others,messages[k-begin],ext_w);
-                    const uint64_t mult=values[lookups[j].multiplicity*tile+lane];
-                    rhs = Ops::fmadd_base(rhs, others, mult);
+                if (op == 9) {
+                    v = canonical_neg(a);
+                } else {
+                    const uint32_t arg_b = static_cast<uint32_t>((word >> PACKED_B_SHIFT) & 0xffffU);
+                    uint64_t b;
+                    if (word & (PACKED_B_PREV1 | PACKED_B_PREV2 | PACKED_B_CONST)) {
+                        if (word & PACKED_B_PREV1) {
+                            b = prev1;
+                        } else if (word & PACKED_B_PREV2) {
+                            b = prev2;
+                        } else {
+                            b = __ldg(const_pool + arg_b);
+                        }
+                    } else {
+                        b = load_packed_slot<HasMem>(
+                            arg_b, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+                    }
+                    if (op == 8) {
+                        v = canonical_mul(a, b);
+                    } else if (op == 6) {
+                        v = canonical_add(a, b);
+                    } else {
+                        v = canonical_sub(a, b);
+                    }
                 }
-                c = Ops::sub(Ops::mul(product,Ops::sub(target,source),ext_w),rhs);
+            } else {
+                switch (op) {
+                    case 0: v = __ldg(const_pool + arg_a); break;
+                    case 1: {
+                        const uint32_t aux = static_cast<uint32_t>((word >> PACKED_AUX_SHIFT) & PACKED_AUX_MASK);
+                        const uint64_t* ptr = nullptr;
+                        switch (aux) {
+                            case 0: ptr = prep_cur_ptr; break;
+                            case 1: ptr = prep_next_ptr; break;
+                            case 2: ptr = main_cur_ptr; break;
+                            case 3: ptr = main_next_ptr; break;
+                            case 4: ptr = s2_cur_ptr; break;
+                            default: ptr = s2_next_ptr; break;
+                        }
+                        v = canonicalize(__ldg(ptr + arg_a));
+                        break;
+                    }
+                    case 2: v = canonicalize(__ldg(publics + arg_a)); break;
+                    case 3: v = sel_first; break;
+                    case 4: v = sel_last; break;
+                    case 5: v = sel_trans; break;
+                }
             }
-            Ops::accumulate_ext_constraint(acc, c, alpha, total_constraints, ci);
-            ci += Ops::D;
+            prev2 = prev1;
+            prev1 = v;
+            if (word & PACKED_HAS_OUT) {
+                const uint32_t out_slot = static_cast<uint32_t>(word >> PACKED_OUT_SHIFT);
+                store_packed_slot<HasMem>(
+                    out_slot, v, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+            }
+            if (word & (PACKED_HAS_ROOT | PACKED_HAS_LOOKUP)) {
+                if (word & PACKED_HAS_ROOT) {
+                    Ops::acc160_madd_base_aos(
+                        acc, v, root_alpha + static_cast<size_t>(next_root) * Ops::D);
+                    ++next_root;
+                }
+                if (word & PACKED_HAS_LOOKUP) {
+                    if constexpr (HasMem) {
+                        const auto res = eval_packed_lookups_mem_t<Ext>(
+                            acc, next_lookup, i,
+                            r0, r1, r2, r3, r4, r5, r6, r7,
+                            values, tile, lane,
+                            lookups, lookup_count_u32, lookup_args, groups_u32,
+                            publics, s2_cur_ptr, s2_next_ptr, delta, sel_last,
+                            lookup_alpha, ext_w);
+                        acc = res.acc;
+                        next_lookup = res.next_lookup;
+                    } else {
+                        const auto res = eval_packed_lookups_reg_t<Ext>(
+                            acc, next_lookup, i,
+                            r0, r1, r2, r3, r4, r5, r6, r7,
+                            lookups, lookup_count_u32, lookup_args, groups_u32,
+                            publics, s2_cur_ptr, s2_next_ptr, delta, sel_last,
+                            lookup_alpha, ext_w);
+                        acc = res.acc;
+                        r0 = res.r0; r1 = res.r1; r2 = res.r2; r3 = res.r3;
+                        r4 = res.r4; r5 = res.r5; r6 = res.r6; r7 = res.r7;
+                        next_lookup = res.next_lookup;
+                    }
+                }
+            }
         }
-        const uint64_t inv=selectors[3*quotient_size+row];
-        Ops::store(output + Ops::D * row, Ops::scale(acc, inv));
+        if (lookup_count_u32 == 0) {
+            const Ext injection = Ops::canonical_scale(
+                Ops::canonical_load(delta), sel_last);
+            const Ext c = Ops::canonical_add_ext(
+                Ops::canonical_sub_ext(
+                    Ops::canonical_load(s2_next_ptr),
+                    Ops::canonical_load(s2_cur_ptr)),
+                injection);
+            Ops::acc160_madd_ext_aos(acc, c, lookup_alpha);
+        }
+        const uint64_t inv = __ldg(selectors + 3 * quotient_size + sel_idx);
+        Ops::store(output + Ops::D * row, Ops::canonical_scale(Ops::acc160_reduce_ext(acc), inv));
     }
 }
 
-cudaError_t quotient_shared_memory_budget(int device_id, size_t* budget) {
-    if (budget == nullptr) return cudaErrorInvalidValue;
-    int maximum = 0;
-    const cudaError_t status = cudaDeviceGetAttribute(
-        &maximum, cudaDevAttrMaxSharedMemoryPerBlockOptin, device_id);
+template <typename Ext, bool UseGlobal>
+__global__ void evaluate_quotient_t(
+    uint64_t* __restrict__ output, const ConstraintNode* __restrict__ nodes,
+    size_t node_count, size_t slot_count,
+    const QuotientRoot* __restrict__ roots, size_t root_count,
+    const QuotientLookup* __restrict__ lookups, size_t lookup_count,
+    const uint32_t* __restrict__ lookup_args, size_t group_size,
+    QuotientMatrix preprocessed, QuotientMatrix main, QuotientMatrix stage2,
+    const uint64_t* __restrict__ publics,
+    const uint64_t* __restrict__ selectors,
+    const uint64_t* __restrict__ alpha,
+    const uint64_t* __restrict__ delta,
+    uint64_t ext_w, size_t quotient_size, size_t next_step,
+    uint64_t* __restrict__ global_scratch, size_t work_start, size_t work_count,
+    bool storage_order) {
+    using Ops = ExtOps<Ext>;
+    extern __shared__ uint64_t shared_values[];
+    const size_t lane = threadIdx.x, tile = blockDim.x;
+    uint64_t* __restrict__ values;
+    if constexpr (UseGlobal) {
+        values = global_scratch + static_cast<size_t>(blockIdx.x) * slot_count * tile;
+    } else {
+        values = shared_values;
+    }
+    const unsigned int log_size = static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+    const size_t total_constraints = root_count + groups * Ops::D;
+    const Ext beta = lookup_count > 0 ? Ops::canonical_load(publics) : Ops::zero();
+    const Ext gamma = lookup_count > 0 ? Ops::canonical_load(publics + Ops::D) : Ops::zero();
+    const Ext delta_val = Ops::canonical_load(delta);
+    for (size_t work_row = static_cast<size_t>(blockIdx.x) * tile + lane;
+         work_row < work_count; work_row += static_cast<size_t>(gridDim.x) * tile) {
+        const size_t work_index = work_start + work_row;
+        const size_t row = storage_order ? reverse_low_bits(work_index, log_size) : work_index;
+        const size_t sr = storage_order ? work_index : reverse_low_bits(row, log_size);
+        const size_t nr = reverse_low_bits((row + next_step) & (quotient_size - 1), log_size);
+
+        const size_t prep_cur_r = preprocessed.staged
+            ? work_row * (preprocessed.staged_next ? 2 : 1) : sr;
+        const size_t prep_next_r = preprocessed.staged ? prep_cur_r + 1 : nr;
+        const size_t main_cur_r = main.staged
+            ? work_row * (main.staged_next ? 2 : 1) : sr;
+        const size_t main_next_r = main.staged ? main_cur_r + 1 : nr;
+        const size_t s2_cur_r = stage2.staged
+            ? work_row * (stage2.staged_next ? 2 : 1) : sr;
+        const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
+        const uint64_t* const prep_cur_ptr =
+            preprocessed.values ? preprocessed.values + prep_cur_r * preprocessed.width : nullptr;
+        const uint64_t* const prep_next_ptr =
+            preprocessed.values ? preprocessed.values + prep_next_r * preprocessed.width : nullptr;
+        const uint64_t* const main_cur_ptr = main.values + main_cur_r * main.width;
+        const uint64_t* const main_next_ptr = main.values + main_next_r * main.width;
+        const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
+        const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
+
+        const size_t sel_idx = storage_order ? sr : row;
+        const uint64_t sel_first = __ldg(selectors + sel_idx);
+        const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
+        const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
+
+        Ext acc = Ops::zero();
+        size_t next_root = 0;
+        size_t next_lookup = 0;
+        uint32_t next_root_node = root_count > 0 ? __ldg(&roots[0].node) : 0xffffffffU;
+        uint32_t next_lookup_node = lookup_count > 0 ? __ldg(&lookups[0].emit_after) : 0xffffffffU;
+        for (size_t i = 0; i < node_count; ++i) {
+            const ConstraintNode n = nodes[i];
+            uint64_t v = 0;
+            if (n.op >= 6) {
+                const uint64_t a = values[static_cast<size_t>(n.a) * tile + lane];
+                if (n.op == 9) {
+                    v = canonical_neg(a);
+                } else {
+                    const uint64_t b = values[static_cast<size_t>(n.b) * tile + lane];
+                    if (n.op == 8) v = canonical_mul(a, b);
+                    else if (n.op == 6) v = canonical_add(a, b);
+                    else v = canonical_sub(a, b);
+                }
+            } else {
+                switch (n.op) {
+                    case 0: v = canonicalize(n.value); break;
+                    case 1: {
+                        const uint64_t* ptr = nullptr;
+                        switch (n.aux) {
+                            case 0: ptr = prep_cur_ptr; break;
+                            case 1: ptr = prep_next_ptr; break;
+                            case 2: ptr = main_cur_ptr; break;
+                            case 3: ptr = main_next_ptr; break;
+                            case 4: ptr = s2_cur_ptr; break;
+                            default: ptr = s2_next_ptr; break;
+                        }
+                        v = canonicalize(__ldg(ptr + n.a));
+                        break;
+                    }
+                    case 2: v = canonicalize(__ldg(publics + n.a)); break;
+                    case 3: v = sel_first; break;
+                    case 4: v = sel_last; break;
+                    case 5: v = sel_trans; break;
+                }
+            }
+            if (n.out != QUOTIENT_NO_SLOT) {
+                values[static_cast<size_t>(n.out) * tile + lane] = v;
+            }
+            if (i == next_root_node) {
+                do {
+                    Ops::canonical_accumulate_base_root(
+                        acc, v, alpha, total_constraints, __ldg(&roots[next_root].constraint));
+                    ++next_root;
+                } while (next_root < root_count && __ldg(&roots[next_root].node) == i);
+                next_root_node = next_root < root_count ? __ldg(&roots[next_root].node) : 0xffffffffU;
+            }
+            if (i == next_lookup_node) {
+                Ext reg_p = Ops::zero();
+                Ext reg_r = Ops::zero();
+                do {
+                    const QuotientLookup l = lookups[next_lookup++];
+                    Ext f = Ops::zero();
+                    for (size_t k = l.arg_count; k > 0; --k) {
+                        const uint32_t slot = __ldg(lookup_args + static_cast<size_t>(l.arg_start) + (k - 1));
+                        f = Ops::canonical_add_base(
+                            Ops::canonical_mul_ext(f, gamma, ext_w),
+                            values[static_cast<size_t>(slot) * tile + lane]);
+                    }
+                    const Ext msg = Ops::canonical_add_ext(f, beta);
+                    const uint64_t mult = values[static_cast<size_t>(l.multiplicity) * tile + lane];
+                    Ext p;
+                    Ext r;
+                    if (l.flags & QUOTIENT_LOOKUP_FIRST) {
+                        p = msg;
+                        r = Ops::from_base(mult);
+                    } else {
+                        if (l.state_slot == QUOTIENT_NO_SLOT) {
+                            p = reg_p;
+                            r = reg_r;
+                        } else {
+                            p = Ops::load_slot(values, l.state_slot, tile, lane);
+                            r = Ops::load_slot(values, l.state_slot + Ops::D, tile, lane);
+                        }
+                        r = Ops::canonical_fmadd_base(
+                            Ops::canonical_mul_ext(r, msg, ext_w), p, mult);
+                        p = Ops::canonical_mul_ext(p, msg, ext_w);
+                    }
+                    if (l.flags & QUOTIENT_LOOKUP_LAST) {
+                        const size_t g = l.group;
+                        const Ext source = Ops::canonical_load(s2_cur_ptr + Ops::D * g);
+                        Ext target;
+                        if (g + 1 < groups) {
+                            target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
+                        } else {
+                            const Ext injection = Ops::canonical_scale(
+                                delta_val, sel_last);
+                            target = Ops::canonical_add_ext(
+                                Ops::canonical_load(s2_next_ptr), injection);
+                        }
+                        const Ext c = Ops::canonical_sub_ext(
+                            Ops::canonical_mul_ext(
+                                p, Ops::canonical_sub_ext(target, source), ext_w),
+                            r);
+                        Ops::canonical_accumulate_ext_constraint(
+                            acc, c, alpha, total_constraints, root_count + g * Ops::D);
+                    } else if (l.state_slot == QUOTIENT_NO_SLOT) {
+                        reg_p = p;
+                        reg_r = r;
+                    } else {
+                        Ops::store_slot(values, l.state_slot, tile, lane, p);
+                        Ops::store_slot(values, l.state_slot + Ops::D, tile, lane, r);
+                    }
+                } while (next_lookup < lookup_count && __ldg(&lookups[next_lookup].emit_after) == i);
+                next_lookup_node =
+                    next_lookup < lookup_count ? __ldg(&lookups[next_lookup].emit_after) : 0xffffffffU;
+            }
+        }
+        if (lookup_count == 0) {
+            const Ext injection = Ops::canonical_scale(delta_val, sel_last);
+            const Ext c = Ops::canonical_add_ext(
+                Ops::canonical_sub_ext(
+                    Ops::canonical_load(s2_next_ptr),
+                    Ops::canonical_load(s2_cur_ptr)),
+                injection);
+            Ops::canonical_accumulate_ext_constraint(
+                acc, c, alpha, total_constraints, root_count);
+        }
+        const uint64_t inv = __ldg(selectors + 3 * quotient_size + sel_idx);
+        Ops::store(output + Ops::D * row, Ops::canonical_scale(acc, inv));
+    }
+}
+
+struct QuotientLaunchConfig {
+    size_t tile = 32;
+    size_t block_cap = 1024;
+    size_t dynamic_shared = 0;
+    size_t mem_slots = 0;
+    bool global = false;
+};
+
+constexpr size_t GLOBAL_QUOTIENT_TILE = 128;
+constexpr size_t GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES = size_t(256) << 20;
+constexpr size_t GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES = size_t(224) << 20;
+constexpr size_t GLOBAL_QUOTIENT_HEADROOM_SCRATCH_BUDGET_BYTES = size_t(512) << 20;
+constexpr size_t GLOBAL_QUOTIENT_HEADROOM_MIN_FREE_BYTES = size_t(6) << 30;
+constexpr size_t DEFAULT_QUOTIENT_MIN_SMEM_THREADS = 192;
+constexpr size_t SHARED_QUOTIENT_MAX_BLOCKS = 16384;
+
+inline size_t quotient_min_smem_threads() {
+    static const size_t value = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_MIN_SMEM_THREADS");
+        if (raw == nullptr || raw[0] == '\0') {
+            return DEFAULT_QUOTIENT_MIN_SMEM_THREADS;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw) {
+            return DEFAULT_QUOTIENT_MIN_SMEM_THREADS;
+        }
+        return static_cast<size_t>(parsed);
+    }();
+    return value;
+}
+
+inline size_t quotient_global_scratch_budget_bytes(size_t l2_bytes) {
+    static const size_t override_mb = []() -> size_t {
+        const char* raw = getenv("MULTI_STARK_QUOTIENT_GLOBAL_SCRATCH_MB");
+        if (raw == nullptr || raw[0] == '\0') {
+            return 0;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = strtoul(raw, &end, 10);
+        if (end == raw || parsed == 0) {
+            return 0;
+        }
+        if (parsed < 16) return 16;
+        if (parsed > 2048) return 2048;
+        return static_cast<size_t>(parsed);
+    }();
+    if (override_mb != 0) {
+        return override_mb << 20;
+    }
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess &&
+        free_bytes >= GLOBAL_QUOTIENT_HEADROOM_MIN_FREE_BYTES) {
+        return GLOBAL_QUOTIENT_HEADROOM_SCRATCH_BUDGET_BYTES;
+    }
+    (void)cudaGetLastError();
+    const size_t l2_scaled = l2_bytes > 0 ? (l2_bytes * 2) : GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES;
+    size_t budget = l2_scaled > GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES
+        ? l2_scaled
+        : GLOBAL_QUOTIENT_DEFAULT_SCRATCH_BUDGET_BYTES;
+    if (budget > GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES) {
+        budget = GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES;
+    }
+    return budget;
+}
+
+struct QuotientDeviceProps {
+    size_t sm_count = 1;
+    size_t l2_bytes = 0;
+    int sm_major = 0;
+    int sm_minor = 0;
+};
+
+inline cudaError_t get_quotient_device_props(int device_id, QuotientDeviceProps* out) {
+    static volatile int lock = 0;
+    static QuotientDeviceProps cached[64] = {};
+    static bool initialized[64] = {};
+    if (device_id < 0 || device_id >= 64) return cudaErrorInvalidDevice;
+    while (__sync_lock_test_and_set(&lock, 1)) {}
+    cudaError_t status = cudaSuccess;
+    if (!initialized[device_id]) {
+        int sm_count = 0;
+        int l2_bytes = 0;
+        int sm_major = 0;
+        int sm_minor = 0;
+        status = cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device_id);
+        if (status == cudaSuccess) {
+            if (cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, device_id) != cudaSuccess) {
+                (void)cudaGetLastError();
+                l2_bytes = 0;
+            }
+            if (cudaDeviceGetAttribute(&sm_major, cudaDevAttrComputeCapabilityMajor, device_id) != cudaSuccess ||
+                cudaDeviceGetAttribute(&sm_minor, cudaDevAttrComputeCapabilityMinor, device_id) != cudaSuccess) {
+                (void)cudaGetLastError();
+                sm_major = 0;
+                sm_minor = 0;
+            }
+            cached[device_id].sm_count = sm_count > 0 ? static_cast<size_t>(sm_count) : 1;
+            cached[device_id].l2_bytes = l2_bytes > 0 ? static_cast<size_t>(l2_bytes) : 0;
+            cached[device_id].sm_major = sm_major;
+            cached[device_id].sm_minor = sm_minor;
+            initialized[device_id] = true;
+        }
+    }
+    if (status == cudaSuccess) {
+        *out = cached[device_id];
+    }
+    __sync_lock_release(&lock);
+    return status;
+}
+
+template <typename Ext, bool Packed>
+cudaError_t prepare_quotient_shared_memory_t(int device_id, size_t* budget_out) {
+    static volatile int lock = 0;
+    static size_t configured_budget[64] = {};
+    static bool initialized[64] = {};
+    if (device_id < 0 || device_id >= 64) return cudaErrorInvalidDevice;
+    while (__sync_lock_test_and_set(&lock, 1)) {}
+    cudaError_t status = cudaSuccess;
+    if (!initialized[device_id]) {
+        int max_optin = 0;
+        status = cudaDeviceGetAttribute(
+            &max_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device_id);
+        cudaFuncAttributes attr{};
+        if (status == cudaSuccess) {
+            if constexpr (Packed) {
+                status = cudaFuncGetAttributes(
+                    &attr, evaluate_quotient_packed_t<Ext, false, true>);
+            } else {
+                status = cudaFuncGetAttributes(&attr, evaluate_quotient_t<Ext, false>);
+            }
+        }
+        if (status == cudaSuccess) {
+            const size_t optin = max_optin > 0 ? static_cast<size_t>(max_optin) : 0;
+            size_t budget = optin > attr.sharedSizeBytes ? optin - attr.sharedSizeBytes : 0;
+            auto set_max_dyn = [&](size_t b) -> cudaError_t {
+                if constexpr (Packed) {
+                    return cudaFuncSetAttribute(
+                        evaluate_quotient_packed_t<Ext, false, true>,
+                        cudaFuncAttributeMaxDynamicSharedMemorySize,
+                        static_cast<int>(b));
+                } else {
+                    return cudaFuncSetAttribute(
+                        evaluate_quotient_t<Ext, false>,
+                        cudaFuncAttributeMaxDynamicSharedMemorySize,
+                        static_cast<int>(b));
+                }
+            };
+            if (budget > 48 * 1024) {
+                cudaError_t set_status = set_max_dyn(budget);
+                if (set_status != cudaSuccess && budget > 96 * 1024) {
+                    (void)cudaGetLastError();
+                    budget = 96 * 1024;
+                    set_status = set_max_dyn(budget);
+                }
+                if (set_status != cudaSuccess) {
+                    (void)cudaGetLastError();
+                    budget = 48 * 1024;
+                }
+            }
+            auto set_carveout = [](auto kernel, int carveout) {
+                if (cudaFuncSetAttribute(
+                        kernel,
+                        cudaFuncAttributePreferredSharedMemoryCarveout,
+                        carveout) != cudaSuccess) {
+                    (void)cudaGetLastError();
+                }
+            };
+            if constexpr (Packed) {
+                set_carveout(
+                    evaluate_quotient_packed_t<Ext, false, true>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxShared));
+                set_carveout(
+                    evaluate_quotient_packed_t<Ext, true, true>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxL1));
+                set_carveout(
+                    evaluate_quotient_packed_t<Ext, false, false>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxL1));
+            } else {
+                set_carveout(
+                    evaluate_quotient_t<Ext, false>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxShared));
+                set_carveout(
+                    evaluate_quotient_t<Ext, true>,
+                    static_cast<int>(cudaSharedmemCarveoutMaxL1));
+            }
+            configured_budget[device_id] = budget;
+            initialized[device_id] = true;
+        }
+    }
+    if (status == cudaSuccess) {
+        *budget_out = configured_budget[device_id];
+    }
+    __sync_lock_release(&lock);
+    return status;
+}
+
+template <typename Ext, bool Packed>
+cudaError_t choose_global_quotient_launch(
+    size_t mem_slots, const QuotientDeviceProps& props,
+    QuotientLaunchConfig* out, size_t* threads_per_sm_out) {
+    const size_t bytes_per_thread = mem_slots * sizeof(uint64_t);
+    const size_t scratch_budget = quotient_global_scratch_budget_bytes(props.l2_bytes);
+    const size_t sm_count = props.sm_count;
+
+    // Pick (tile, blocks_per_sm) with SM-aligned grid (`blocks = blocks_per_sm * sm_count`)
+    // to maximize active threads/SM within `scratch_budget` while avoiding wave-tail
+    // imbalance and never dropping below 4 warps/SM (128 threads/SM).
+    constexpr size_t GLOBAL_TILES[] = {128, 64};
+    size_t best_tile = 0;
+    size_t best_blk_per_sm = 0;
+    size_t best_threads_per_sm = 0;
+    for (size_t tile : GLOBAL_TILES) {
+        int max_blk_per_sm = 0;
+        cudaError_t status;
+        if constexpr (Packed) {
+            status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &max_blk_per_sm, evaluate_quotient_packed_t<Ext, true, true>,
+                static_cast<int>(tile), 0);
+        } else {
+            status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &max_blk_per_sm, evaluate_quotient_t<Ext, true>,
+                static_cast<int>(tile), 0);
+        }
+        if (status != cudaSuccess) return status;
+        if (max_blk_per_sm <= 0) continue;
+        const size_t bytes_per_wave = sm_count * tile * bytes_per_thread;
+        size_t fit_blk_per_sm = bytes_per_wave > 0 ? (scratch_budget / bytes_per_wave) : 0;
+        if (fit_blk_per_sm > static_cast<size_t>(max_blk_per_sm)) {
+            fit_blk_per_sm = static_cast<size_t>(max_blk_per_sm);
+        }
+        const size_t thr_per_sm = fit_blk_per_sm * tile;
+        if (thr_per_sm < GLOBAL_QUOTIENT_TILE) {
+            continue;
+        }
+        if (thr_per_sm > best_threads_per_sm ||
+            (thr_per_sm == best_threads_per_sm && tile == GLOBAL_QUOTIENT_TILE)) {
+            best_threads_per_sm = thr_per_sm;
+            best_tile = tile;
+            best_blk_per_sm = fit_blk_per_sm;
+        }
+    }
+
+    if (best_tile == 0) {
+        // Very wide circuit (e.g. Blake3::compress `mem_slots = 2360`): launch
+        // 1 block of 128 threads per SM (4 warps/SM, zero wave tail, strictly
+        // smaller scratch than the legacy 256-block floor on <=256-SM GPUs).
+        best_tile = GLOBAL_QUOTIENT_TILE;
+        best_blk_per_sm = 1;
+        best_threads_per_sm = GLOBAL_QUOTIENT_TILE;
+    }
+
+    size_t global_cap = best_blk_per_sm * sm_count;
+    if (global_cap > SHARED_QUOTIENT_MAX_BLOCKS) {
+        global_cap = SHARED_QUOTIENT_MAX_BLOCKS;
+    }
+    out->tile = best_tile;
+    out->block_cap = global_cap;
+    out->dynamic_shared = 0;
+    out->mem_slots = mem_slots;
+    out->global = true;
+    *threads_per_sm_out = best_threads_per_sm;
+    return cudaSuccess;
+}
+
+template <typename Ext, bool Packed>
+cudaError_t choose_quotient_launch_impl(
+    int device_id, size_t slot_count, QuotientLaunchConfig* out) {
+    if (out == nullptr || (!Packed && slot_count == 0)) return cudaErrorInvalidValue;
+
+    constexpr size_t CANDIDATES[] = {32, 64, 96, 128, 160, 192, 224, 256};
+
+    // Packed circuits whose compacted live slots fit entirely in PACKED_REG_SLOTS
+    // run register-only with zero dynamic shared memory.
+    if constexpr (Packed) {
+        if (slot_count <= PACKED_REG_SLOTS) {
+            size_t dummy_budget = 0;
+            (void)prepare_quotient_shared_memory_t<Ext, true>(device_id, &dummy_budget);
+            size_t best_tile = 128;
+            size_t best_threads_per_sm = 0;
+            for (size_t tile : CANDIDATES) {
+                int active_blocks = 0;
+                cudaError_t status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                    &active_blocks, evaluate_quotient_packed_t<Ext, false, false>,
+                    static_cast<int>(tile), 0);
+                if (status != cudaSuccess) return status;
+                if (active_blocks <= 0) continue;
+                const size_t threads_per_sm = static_cast<size_t>(active_blocks) * tile;
+                const bool better_tie =
+                    (threads_per_sm == best_threads_per_sm) &&
+                    ((best_tile < 128 && tile <= 128 && tile > best_tile) ||
+                     (best_tile > 128 && tile <= 128));
+                if (threads_per_sm > best_threads_per_sm || better_tie) {
+                    best_threads_per_sm = threads_per_sm;
+                    best_tile = tile;
+                }
+            }
+            out->tile = best_tile;
+            out->block_cap = SHARED_QUOTIENT_MAX_BLOCKS;
+            out->dynamic_shared = 0;
+            out->mem_slots = 0;
+            out->global = false;
+            return cudaSuccess;
+        }
+    }
+
+    const size_t mem_slots = Packed ? (slot_count - PACKED_REG_SLOTS) : slot_count;
+    size_t budget = 0;
+    cudaError_t status = prepare_quotient_shared_memory_t<Ext, Packed>(device_id, &budget);
     if (status != cudaSuccess) return status;
-    *budget = static_cast<size_t>(maximum) < 96 * 1024
-        ? static_cast<size_t>(maximum) : 96 * 1024;
+    QuotientDeviceProps props{};
+    status = get_quotient_device_props(device_id, &props);
+    if (status != cudaSuccess) return status;
+
+    const size_t bytes_per_thread = mem_slots * sizeof(uint64_t);
+    const size_t max_tile = budget / bytes_per_thread;
+    if (max_tile < 28) {
+        size_t global_threads_per_sm = 0;
+        return choose_global_quotient_launch<Ext, Packed>(
+            mem_slots, props, out, &global_threads_per_sm);
+    }
+
+    size_t best_tile = 0;
+    size_t best_threads_per_sm = 0;
+    for (size_t tile : CANDIDATES) {
+        if (tile > max_tile) break;
+        const size_t dyn_smem = tile * bytes_per_thread;
+        int active_blocks = 0;
+        if constexpr (Packed) {
+            status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &active_blocks, evaluate_quotient_packed_t<Ext, false, true>,
+                static_cast<int>(tile), dyn_smem);
+        } else {
+            status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &active_blocks, evaluate_quotient_t<Ext, false>,
+                static_cast<int>(tile), dyn_smem);
+        }
+        if (status != cudaSuccess) return status;
+        if (active_blocks <= 0) continue;
+        const size_t threads_per_sm = static_cast<size_t>(active_blocks) * tile;
+        const bool better_tie =
+            (threads_per_sm == best_threads_per_sm) &&
+            ((best_tile < 128 && tile <= 128 && tile > best_tile) ||
+             (best_tile > 128 && tile <= 128));
+        if (threads_per_sm > best_threads_per_sm || better_tie) {
+            best_threads_per_sm = threads_per_sm;
+            best_tile = tile;
+        }
+    }
+    if (best_tile == 0) {
+        best_tile = max_tile < 32 ? max_tile : 32;
+        best_threads_per_sm = best_tile;
+    }
+
+    // Avoid severe SMEM occupancy cliffs (e.g. 1-2 warps/SM at tile=32/64 with
+    // >50 KB dynamic SMEM, which collapses IPC ~13x) by promoting to L2/L1-cached
+    // global scratch whenever global scratch yields strictly higher SM occupancy.
+    const size_t min_smem_threads = quotient_min_smem_threads();
+    if (best_threads_per_sm < min_smem_threads) {
+        QuotientLaunchConfig global_cfg{};
+        size_t global_threads_per_sm = 0;
+        status = choose_global_quotient_launch<Ext, Packed>(
+            mem_slots, props, &global_cfg, &global_threads_per_sm);
+        if (status != cudaSuccess) return status;
+        if (global_threads_per_sm > best_threads_per_sm) {
+            *out = global_cfg;
+            return cudaSuccess;
+        }
+    }
+
+    out->tile = best_tile;
+    out->block_cap = SHARED_QUOTIENT_MAX_BLOCKS;
+    out->dynamic_shared = best_tile * bytes_per_thread;
+    out->mem_slots = mem_slots;
+    out->global = false;
     return cudaSuccess;
 }
 
 template <typename Ext>
-cudaError_t configure_quotient_shared_memory_t(int device_id, size_t bytes) {
-    static volatile int lock = 0;
-    static size_t configured[64] = {};
-    if (device_id < 0 || device_id >= 64) return cudaErrorInvalidDevice;
-    while (__sync_lock_test_and_set(&lock, 1)) {}
-    cudaError_t status = cudaSuccess;
-    if (configured[device_id] < bytes) {
-        status = cudaFuncSetAttribute(
-            evaluate_quotient_t<Ext>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-            static_cast<int>(bytes));
-        if (status == cudaSuccess) configured[device_id] = bytes;
+cudaError_t choose_quotient_launch(
+    int device_id, size_t slot_count, bool packed, QuotientLaunchConfig* out) {
+    return packed
+        ? choose_quotient_launch_impl<Ext, true>(device_id, slot_count, out)
+        : choose_quotient_launch_impl<Ext, false>(device_id, slot_count, out);
+}
+
+template <typename Ext>
+cudaError_t launch_quotient_eval(
+    const QuotientLaunchConfig& launch, size_t blocks, cudaStream_t stream,
+    bool packed, uint64_t* output,
+    const uint64_t* packed_nodes, const uint64_t* const_pool,
+    const uint64_t* root_alpha, const uint64_t* lookup_alpha,
+    const ConstraintNode* raw_nodes, size_t node_count, size_t raw_slot_count,
+    const QuotientRoot* roots, size_t root_count,
+    const QuotientLookup* lookups, size_t lookup_count,
+    const uint32_t* lookup_args, size_t group_size,
+    QuotientMatrix prep, QuotientMatrix main, QuotientMatrix stage2,
+    const uint64_t* publics, const uint64_t* selectors,
+    const uint64_t* alpha, const uint64_t* delta,
+    uint64_t ext_w, size_t quotient_size, size_t next_step,
+    uint64_t* global_scratch, size_t work_start, size_t work_count,
+    bool storage_order) {
+    const unsigned int grid_x = static_cast<unsigned int>(blocks);
+    const unsigned int block_x = static_cast<unsigned int>(launch.tile);
+    if (packed) {
+        if (launch.mem_slots == 0) {
+            evaluate_quotient_packed_t<Ext, false, false><<<grid_x, block_x, 0, stream>>>(
+                output, packed_nodes, node_count, const_pool, 0,
+                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                prep, main, stage2, publics, selectors, delta,
+                ext_w, quotient_size, next_step, nullptr, work_start,
+                work_count, storage_order);
+        } else if (launch.global) {
+            evaluate_quotient_packed_t<Ext, true, true><<<grid_x, block_x, 0, stream>>>(
+                output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                prep, main, stage2, publics, selectors, delta,
+                ext_w, quotient_size, next_step, global_scratch, work_start,
+                work_count, storage_order);
+        } else {
+            evaluate_quotient_packed_t<Ext, false, true><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
+                output, packed_nodes, node_count, const_pool, launch.mem_slots,
+                root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
+                prep, main, stage2, publics, selectors, delta,
+                ext_w, quotient_size, next_step, nullptr, work_start,
+                work_count, storage_order);
+        }
+    } else if (launch.global) {
+        evaluate_quotient_t<Ext, true><<<grid_x, block_x, 0, stream>>>(
+            output, raw_nodes, node_count, raw_slot_count,
+            roots, root_count, lookups, lookup_count, lookup_args, group_size,
+            prep, main, stage2, publics, selectors, alpha, delta,
+            ext_w, quotient_size, next_step, global_scratch, work_start,
+            work_count, storage_order);
+    } else {
+        evaluate_quotient_t<Ext, false><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
+            output, raw_nodes, node_count, raw_slot_count,
+            roots, root_count, lookups, lookup_count, lookup_args, group_size,
+            prep, main, stage2, publics, selectors, alpha, delta,
+            ext_w, quotient_size, next_step, nullptr, work_start,
+            work_count, storage_order);
     }
-    __sync_lock_release(&lock);
-    return status;
+    return cudaGetLastError();
+}
+
+template <typename Ext>
+multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
+    int device_id,
+    const ConstraintNode* nodes, size_t node_count, size_t slot_count,
+    const QuotientRoot* roots, size_t root_count,
+    const QuotientLookup* lookups, size_t lookup_count,
+    const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, size_t expected_unique_roots,
+    uint64_t hash0, uint64_t hash1,
+    const std::vector<uint32_t>& root_nodes_key) {
+    using namespace multi_stark_quotient_jit;
+    constexpr size_t D = ExtOps<Ext>::D;
+    const auto& api = driver_api();
+    if (!api.ready) return nullptr;
+
+    auto* entry = new (std::nothrow) JitCompiledKernel();
+    if (!entry) return nullptr;
+    entry->device_id = device_id;
+    entry->ext_degree = static_cast<uint32_t>(D);
+    entry->group_size = static_cast<uint32_t>(group_size);
+    entry->hash0 = hash0;
+    entry->hash1 = hash1;
+    entry->nodes_bytes.resize(node_count * sizeof(ConstraintNode));
+    if (node_count > 0) {
+        auto* dst_nodes = reinterpret_cast<ConstraintNode*>(entry->nodes_bytes.data());
+        for (size_t i = 0; i < node_count; ++i) {
+            dst_nodes[i] = nodes[i];
+            dst_nodes[i]._pad = 0;
+        }
+    }
+    entry->root_nodes = root_nodes_key;
+    entry->lookups_bytes.resize(lookup_count * sizeof(QuotientLookup));
+    if (lookup_count > 0) {
+        memcpy(entry->lookups_bytes.data(), lookups, lookup_count * sizeof(QuotientLookup));
+    }
+    entry->lookup_args.assign(lookup_args, lookup_args + lookup_arg_count);
+    entry->state = JitState::Failed;
+    QuotientDeviceProps dev_props{};
+    if (get_quotient_device_props(device_id, &dev_props) == cudaSuccess) {
+        entry->sm_major = dev_props.sm_major;
+        entry->sm_minor = dev_props.sm_minor;
+    }
+
+    const size_t groups = lookup_count == 0 ? 1 : (lookup_count + group_size - 1) / group_size;
+
+    // Step 1: Identical Pass 1 (const propagation/folding) & Pass 2 (dead-Const elision)
+    // to `pack_quotient_nodes` so unique root order matches `prog.root_alpha` 1-to-1.
+    size_t ht_cap = 16;
+    while (ht_cap < node_count * 2 && ht_cap < (size_t(1) << 18)) {
+        ht_cap <<= 1;
+    }
+    constexpr uint16_t NO_CONST = 0xffffU;
+    std::vector<uint64_t> ht_key(ht_cap, 0);
+    std::vector<uint16_t> ht_val(ht_cap, NO_CONST);
+    std::vector<uint64_t> pool;
+    pool.reserve(std::min<size_t>(node_count, 4096));
+    std::vector<uint16_t> slot_const(slot_count, NO_CONST);
+    std::vector<uint8_t> node_flags(node_count, 0);
+    std::vector<PackedIrNode> ir(node_count);
+    std::vector<uint8_t> live(slot_count, 0);
+    std::vector<uint8_t> keep(node_count, 0);
+    std::vector<uint32_t> old_to_new(node_count, QUOTIENT_NO_SLOT);
+
+    for (size_t r = 0; r < root_count; ++r) {
+        node_flags[roots[r].node] |= 1U;
+    }
+    for (size_t l = 0; l < lookup_count; ++l) {
+        node_flags[lookups[l].emit_after] |= 2U;
+    }
+
+    const size_t ht_mask = ht_cap - 1;
+    auto intern_const = [&](uint64_t c, uint16_t* out_id) -> bool {
+        size_t pos = static_cast<size_t>((c ^ (c >> 32)) * 0x9e3779b97f4a7c15ULL) & ht_mask;
+        for (size_t probe = 0; probe < ht_cap; ++probe) {
+            const uint16_t cur = ht_val[pos];
+            if (cur == NO_CONST) {
+                if (pool.size() >= NO_CONST || pool.size() >= node_count) return false;
+                const uint16_t id = static_cast<uint16_t>(pool.size());
+                ht_key[pos] = c;
+                ht_val[pos] = id;
+                pool.push_back(c);
+                *out_id = id;
+                return true;
+            }
+            if (ht_key[pos] == c) {
+                *out_id = cur;
+                return true;
+            }
+            pos = (pos + 1) & ht_mask;
+        }
+        return false;
+    };
+
+    size_t l_fwd = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        const ConstraintNode& n = nodes[i];
+        PackedIrNode& dst = ir[i];
+        dst.op = static_cast<uint8_t>(n.op);
+        dst.aux = static_cast<uint8_t>(n.aux);
+        dst.flags = node_flags[i];
+        dst.const_mask = 0;
+        dst.a = n.a;
+        dst.b = n.b;
+        dst.out = n.out;
+        if (n.op == 0) {
+            uint16_t cid = NO_CONST;
+            if (!intern_const(canonicalize_host(n.value), &cid)) return entry;
+            dst.a = cid;
+            dst.b = 0;
+            if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = cid;
+        } else if (n.op == 1 || n.op == 2) {
+            if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = NO_CONST;
+        } else if (n.op >= 6) {
+            const uint16_t ca = slot_const[n.a];
+            const uint16_t cb = (n.op != 9) ? slot_const[n.b] : NO_CONST;
+            const bool a_is_c = (ca != NO_CONST);
+            const bool b_is_c = (n.op != 9) && (cb != NO_CONST);
+            if ((n.op == 9 && a_is_c) || (n.op != 9 && a_is_c && b_is_c)) {
+                uint64_t folded = 0;
+                if (n.op == 9) folded = goldilocks_neg_host(pool[ca]);
+                else if (n.op == 6) folded = goldilocks_add_host(pool[ca], pool[cb]);
+                else if (n.op == 7) folded = goldilocks_sub_host(pool[ca], pool[cb]);
+                else folded = goldilocks_mul_host(pool[ca], pool[cb]);
+                uint16_t cid = NO_CONST;
+                if (!intern_const(folded, &cid)) return entry;
+                dst.op = 0;
+                dst.aux = 0;
+                dst.const_mask = 0;
+                dst.a = cid;
+                dst.b = 0;
+                if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = cid;
+            } else {
+                if (a_is_c) { dst.const_mask |= 1U; dst.a = ca; }
+                if (b_is_c) { dst.const_mask |= 2U; dst.b = cb; }
+                if (n.op == 9) dst.b = 0;
+                if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = NO_CONST;
+            }
+        } else {
+            if (n.out != QUOTIENT_NO_SLOT) slot_const[n.out] = NO_CONST;
+        }
+        while (l_fwd < lookup_count && lookups[l_fwd].emit_after == i) {
+            const QuotientLookup& lk = lookups[l_fwd++];
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                for (size_t k = 0; k < 2 * D; ++k) slot_const[lk.state_slot + k] = NO_CONST;
+            }
+        }
+    }
+
+    size_t l_idx = lookup_count;
+    size_t comp_count = 0;
+    for (size_t ii = node_count; ii > 0; --ii) {
+        const size_t i = ii - 1;
+        while (l_idx > 0 && lookups[l_idx - 1].emit_after >= i) {
+            const QuotientLookup& lk = lookups[--l_idx];
+            live[lk.multiplicity] = 1;
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                live[lookup_args[lk.arg_start + k]] = 1;
+            }
+        }
+        const PackedIrNode& cur = ir[i];
+        bool need_store = false;
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            need_store = live[cur.out] != 0;
+            live[cur.out] = 0;
+        }
+        const bool keep_node = (cur.op != 0) || need_store || (cur.flags != 0);
+        keep[i] = keep_node ? 1 : 0;
+        if (keep_node) {
+            ++comp_count;
+            if (cur.op >= 6) {
+                if ((cur.const_mask & 1U) == 0) live[cur.a] = 1;
+                if (cur.op != 9 && (cur.const_mask & 2U) == 0) live[cur.b] = 1;
+            }
+        }
+    }
+    if (comp_count == 0) return entry;
+
+    std::vector<PackedIrNode> comp(comp_count);
+    size_t unique_root_count = 0;
+    size_t ci_write = 0;
+    for (size_t i = 0; i < node_count; ++i) {
+        if (keep[i]) {
+            old_to_new[i] = static_cast<uint32_t>(ci_write);
+            comp[ci_write] = ir[i];
+            if (ir[i].flags & 1U) ++unique_root_count;
+            ++ci_write;
+        }
+    }
+    if (unique_root_count != expected_unique_roots) return entry;
+
+    std::vector<QuotientLookup> jit_lookups(lookup_count);
+    std::vector<uint32_t> lk_start(comp_count, 0);
+    std::vector<uint32_t> lk_len(comp_count, 0);
+    for (size_t l = 0; l < lookup_count; ++l) {
+        jit_lookups[l] = lookups[l];
+        const uint32_t mapped = old_to_new[lookups[l].emit_after];
+        if (mapped == QUOTIENT_NO_SLOT) return entry;
+        jit_lookups[l].emit_after = mapped;
+        if (lk_len[mapped] == 0) lk_start[mapped] = static_cast<uint32_t>(l);
+        ++lk_len[mapped];
+    }
+
+    // Step 2: SSA def-use linking over `comp[0..comp_count-1]`.
+    std::vector<int32_t> slot_def(slot_count, -1);
+    std::vector<int32_t> a_def(comp_count, -1);
+    std::vector<int32_t> b_def(comp_count, -1);
+    std::vector<int32_t> lk_mult_def(lookup_count, -1);
+    std::vector<int32_t> lk_arg_def(lookup_arg_count, -1);
+
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        const PackedIrNode& cur = comp[ci];
+        if (cur.op >= 6) {
+            if ((cur.const_mask & 1U) == 0) {
+                a_def[ci] = slot_def[cur.a];
+                if (a_def[ci] < 0) return entry;
+            }
+            if (cur.op != 9 && (cur.const_mask & 2U) == 0) {
+                b_def[ci] = slot_def[cur.b];
+                if (b_def[ci] < 0) return entry;
+            }
+        }
+        if (cur.out != QUOTIENT_NO_SLOT) {
+            slot_def[cur.out] = static_cast<int32_t>(ci);
+        }
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            lk_mult_def[l] = slot_def[lk.multiplicity];
+            if (lk_mult_def[l] < 0) return entry;
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const size_t idx = static_cast<size_t>(lk.arg_start) + k;
+                lk_arg_def[idx] = slot_def[lookup_args[idx]];
+                if (lk_arg_def[idx] < 0) return entry;
+            }
+            if (!(lk.flags & QUOTIENT_LOOKUP_LAST) && lk.state_slot != QUOTIENT_NO_SLOT) {
+                for (size_t k = 0; k < 2 * D; ++k) slot_def[lk.state_slot + k] = -1;
+            }
+        }
+    }
+
+    // Step 3: Backward liveness, use counting, and dead-node elimination.
+    std::vector<uint32_t> use_count(comp_count, 0);
+    std::vector<uint32_t> last_use(comp_count, 0);
+    std::vector<uint8_t> node_needed(comp_count, 0);
+
+    for (size_t ii = comp_count; ii > 0; --ii) {
+        const size_t ci = ii - 1;
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            const uint32_t md = static_cast<uint32_t>(lk_mult_def[l]);
+            ++use_count[md];
+            if (ci > last_use[md]) last_use[md] = static_cast<uint32_t>(ci);
+            for (size_t k = 0; k < lk.arg_count; ++k) {
+                const uint32_t ad = static_cast<uint32_t>(lk_arg_def[static_cast<size_t>(lk.arg_start) + k]);
+                ++use_count[ad];
+                if (ci > last_use[ad]) last_use[ad] = static_cast<uint32_t>(ci);
+            }
+        }
+        const PackedIrNode& cur = comp[ci];
+        const bool needed = ((cur.flags & 1U) != 0) || (use_count[ci] > 0);
+        node_needed[ci] = needed ? 1 : 0;
+        if (needed && cur.op >= 6) {
+            if ((cur.const_mask & 1U) == 0) {
+                const uint32_t ad = static_cast<uint32_t>(a_def[ci]);
+                ++use_count[ad];
+                if (ci > last_use[ad]) last_use[ad] = static_cast<uint32_t>(ci);
+            }
+            if (cur.op != 9 && (cur.const_mask & 2U) == 0) {
+                const uint32_t bd = static_cast<uint32_t>(b_def[ci]);
+                ++use_count[bd];
+                if (ci > last_use[bd]) last_use[bd] = static_cast<uint32_t>(ci);
+            }
+        }
+    }
+
+    // Step 4: Linear-scan register + memory-slot allocation with Var rematerialization.
+    // Large graphs (`comp_count > chunk_size`) split into independent `.visible .func`
+    // chunks so `ptxas` compiles O(N/chunk) small functions instead of one giant O(L^2.8) CFG.
+    const size_t reg_slots = configured_jit_reg_slots();
+    const size_t chunk_size = configured_jit_chunk_nodes();
+    const bool chunked = (chunk_size > 0) && (comp_count > chunk_size);
+    const size_t num_chunks = chunked ? (comp_count + chunk_size - 1) / chunk_size : 1;
+    std::vector<uint8_t> reg_free(reg_slots, 1);
+    std::vector<uint8_t> mem_free;
+    std::vector<int32_t> loc(comp_count, LOC_INLINE);
+    std::vector<std::vector<uint32_t>> expire_at(comp_count);
+    std::vector<int32_t> group_state_mem(groups, -1);
+    size_t max_reg_used = 0;
+
+    auto alloc_mem_block = [&](size_t width) -> size_t {
+        size_t run = 0;
+        for (size_t m = 0; m < mem_free.size(); ++m) {
+            if (mem_free[m]) {
+                if (++run == width) {
+                    const size_t start = m + 1 - width;
+                    for (size_t k = 0; k < width; ++k) mem_free[start + k] = 0;
+                    return start;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        const size_t start = mem_free.size();
+        mem_free.resize(start + width, 0);
+        return start;
+    };
+
+    bool uses_prep_cur = false, uses_prep_next = false;
+    bool uses_main_cur = false, uses_main_next = false;
+    bool uses_s2_cur = (lookup_count == 0), uses_s2_next = (lookup_count == 0);
+    bool uses_sel_first = false, uses_sel_last = (lookup_count == 0), uses_sel_trans = false;
+    bool uses_pub = (lookup_count > 0);
+    bool uses_delta = (lookup_count == 0);
+
+    for (size_t ci = 0; ci < comp_count; ++ci) {
+        const PackedIrNode& cur = comp[ci];
+        if (node_needed[ci]) {
+            if (cur.op == 1) {
+                switch (cur.aux) {
+                    case 0: uses_prep_cur = true; break;
+                    case 1: uses_prep_next = true; break;
+                    case 2: uses_main_cur = true; break;
+                    case 3: uses_main_next = true; break;
+                    case 4: uses_s2_cur = true; break;
+                    default: uses_s2_next = true; break;
+                }
+            } else if (cur.op == 2) {
+                uses_pub = true;
+            } else if (cur.op == 3) {
+                uses_sel_first = true;
+            } else if (cur.op == 4) {
+                uses_sel_last = true;
+            } else if (cur.op == 5) {
+                uses_sel_trans = true;
+            }
+
+            // Constants, Publics, Selectors, and single-use Vars are always inlined
+            // directly at use sites with zero register or scratch-slot pressure.
+            const bool always_inline =
+                (cur.op == 0) || (cur.op == 2) || (cur.op >= 3 && cur.op <= 5) ||
+                (cur.op == 1 && use_count[ci] <= 1);
+            if (!always_inline && use_count[ci] > 0) {
+                // Keep hardware registers `%s0..%s<K-1>` strictly chunk-local when chunked.
+                const bool crosses_chunk = chunked && ((last_use[ci] / chunk_size) > (ci / chunk_size));
+                int32_t chosen_reg = -1;
+                if (!crosses_chunk) {
+                    for (size_t r = 0; r < reg_slots; ++r) {
+                        if (reg_free[r]) {
+                            chosen_reg = static_cast<int32_t>(r);
+                            reg_free[r] = 0;
+                            if (r + 1 > max_reg_used) max_reg_used = r + 1;
+                            break;
+                        }
+                    }
+                }
+                if (chosen_reg >= 0) {
+                    loc[ci] = chosen_reg;
+                    expire_at[last_use[ci]].push_back(static_cast<uint32_t>(ci));
+                } else if (cur.op == 1) {
+                    // Never spill column loads to scratch memory: re-reading via
+                    // `ld.global.nc` uses strictly fewer global ops than load +
+                    // scratch store + reload, and slashes long-lived mem_slots.
+                    loc[ci] = LOC_INLINE;
+                } else {
+                    const size_t m = alloc_mem_block(1);
+                    loc[ci] = static_cast<int32_t>(reg_slots + m);
+                    expire_at[last_use[ci]].push_back(static_cast<uint32_t>(ci));
+                }
+            }
+        }
+
+        // Lookup state_slot lifetimes for cross-node LogUp groups.
+        const uint32_t beg = lk_start[ci];
+        const uint32_t end = beg + lk_len[ci];
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            if (lk.flags & QUOTIENT_LOOKUP_LAST) {
+                uses_s2_cur = true;
+                if (lk.group + 1 >= groups) {
+                    uses_s2_next = true;
+                    uses_sel_last = true;
+                    uses_delta = true;
+                }
+            }
+            if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                if ((lk.flags & QUOTIENT_LOOKUP_FIRST) && !(lk.flags & QUOTIENT_LOOKUP_LAST)) {
+                    group_state_mem[lk.group] = static_cast<int32_t>(alloc_mem_block(2 * D));
+                }
+            }
+        }
+        for (uint32_t l = beg; l < end; ++l) {
+            const QuotientLookup& lk = jit_lookups[l];
+            if (lk.state_slot != QUOTIENT_NO_SLOT && (lk.flags & QUOTIENT_LOOKUP_LAST) &&
+                !(lk.flags & QUOTIENT_LOOKUP_FIRST) && group_state_mem[lk.group] >= 0) {
+                const size_t base = static_cast<size_t>(group_state_mem[lk.group]);
+                for (size_t k = 0; k < 2 * D; ++k) mem_free[base + k] = 1;
+            }
+        }
+
+        // Expire operands whose last use was at `ci`.
+        for (uint32_t d : expire_at[ci]) {
+            const int32_t dl = loc[d];
+            if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+                reg_free[dl] = 1;
+            } else if (dl >= static_cast<int32_t>(reg_slots)) {
+                mem_free[static_cast<size_t>(dl) - reg_slots] = 1;
+            }
+        }
+    }
+
+    // Reserve `3 * D` trailing scratch slots for cross-chunk `Acc160` state when chunked.
+    const size_t acc_mem_base = mem_free.size();
+    const size_t jit_mem_slots = chunked ? (acc_mem_base + 3 * D) : mem_free.size();
+    size_t smem_budget = 0;
+    if (prepare_quotient_shared_memory_t<Ext, true>(device_id, &smem_budget) != cudaSuccess) {
+        return entry;
+    }
+    const size_t min_smem_thr = quotient_min_smem_threads();
+    const size_t smem_bytes_needed = jit_mem_slots * JIT_TILE * sizeof(uint64_t);
+    // Keep SMEM only when at least 2 blocks of 128 (256 thr/SM = 8 warps/SM) fit
+    // (or `smem_bytes_needed <= smem_budget` if user explicitly disabled min_smem_thr).
+    const size_t smem_limit = (min_smem_thr == 0) ? smem_budget : (smem_budget / 2);
+    const bool use_global = (jit_mem_slots > 0) && (smem_bytes_needed > smem_limit);
+    const size_t dyn_shared = (!use_global && jit_mem_slots > 0) ? smem_bytes_needed : 0;
+
+    // Step 5: Emit PTX (`sm_70+`, forward-compiled to native SASS by `libcuda.so.1`).
+    PtxBuf ptx;
+    ptx.reserve(comp_count * 260 + 8192);
+    ptx.line(".version 7.0");
+    ptx.line(".target sm_70");
+    ptx.line(".address_size 64");
+    ptx.line("");
+
+    if (lookup_count > 0) {
+        if constexpr (D == 2) {
+            emit_ext2_mul_func(ptx);
+        } else {
+            emit_ext3_mul_func(ptx);
+        }
+        ptx.line("");
+    }
+
+    if (!use_global && jit_mem_slots > 0) {
+        ptx.line(".extern .shared .align 8 .b64 shared_values[];");
+        ptx.line("");
+    }
+
+    auto emit_mem_load = [&](const char* dst, size_t m_slot) {
+        char addr[64];
+        format_offset_addr(addr, sizeof(addr), "%r_mbase", m_slot * JIT_TILE * sizeof(uint64_t));
+        if (use_global) {
+            ptx.fmt("  ld.global.u64 %s, %s;\n", dst, addr);
+        } else {
+            ptx.fmt("  ld.shared.u64 %s, %s;\n", dst, addr);
+        }
+    };
+    auto emit_mem_store = [&](size_t m_slot, const char* src) {
+        char addr[64];
+        format_offset_addr(addr, sizeof(addr), "%r_mbase", m_slot * JIT_TILE * sizeof(uint64_t));
+        if (use_global) {
+            ptx.fmt("  st.global.u64 %s, %s;\n", addr, src);
+        } else {
+            ptx.fmt("  st.shared.u64 %s, %s;\n", addr, src);
+        }
+    };
+    auto emit_materialize_leaf = [&](const PackedIrNode& leaf, const char* dst) {
+        char addr[64];
+        switch (leaf.op) {
+            case 0:
+                ptx.fmt("  mov.u64 %s, 0x%llxU;\n", dst,
+                        static_cast<unsigned long long>(pool[leaf.a]));
+                break;
+            case 1: {
+                const char* base = "%r_mcur";
+                switch (leaf.aux) {
+                    case 0: base = "%r_pcur"; break;
+                    case 1: base = "%r_pnext"; break;
+                    case 2: base = "%r_mcur"; break;
+                    case 3: base = "%r_mnext"; break;
+                    case 4: base = "%r_s2cur"; break;
+                    default: base = "%r_s2next"; break;
+                }
+                format_offset_addr(addr, sizeof(addr), base, static_cast<size_t>(leaf.a) * 8);
+                ptx.fmt("  ld.global.nc.u64 %s, %s;\n", dst, addr);
+                emit_canonicalize(ptx, dst, "%kp");
+                break;
+            }
+            case 2:
+                format_offset_addr(addr, sizeof(addr), "%r_pub", static_cast<size_t>(leaf.a) * 8);
+                ptx.fmt("  ld.global.nc.u64 %s, %s;\n", dst, addr);
+                emit_canonicalize(ptx, dst, "%kp");
+                break;
+            case 3: ptx.fmt("  mov.u64 %s, %%r_sfirst;\n", dst); break;
+            case 4: ptx.fmt("  mov.u64 %s, %%r_slast;\n", dst); break;
+            default: ptx.fmt("  mov.u64 %s, %%r_strans;\n", dst); break;
+        }
+    };
+    auto resolve_node_reg = [&](uint32_t def_ci, const char* scratch_reg, char* reg_buf, size_t reg_buf_sz) -> const char* {
+        const int32_t dl = loc[def_ci];
+        if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+            snprintf(reg_buf, reg_buf_sz, "%%s%d", dl);
+            return reg_buf;
+        }
+        if (dl >= static_cast<int32_t>(reg_slots)) {
+            emit_mem_load(scratch_reg, static_cast<size_t>(dl) - reg_slots);
+            return scratch_reg;
+        }
+        const PackedIrNode& leaf = comp[def_ci];
+        if (leaf.op == 3) return "%r_sfirst";
+        if (leaf.op == 4) return "%r_slast";
+        if (leaf.op == 5) return "%r_strans";
+        emit_materialize_leaf(leaf, scratch_reg);
+        return scratch_reg;
+    };
+    auto emit_ext_mul_call = [&](const char* o0, const char* o1, const char* o2,
+                                 const char* a0, const char* a1, const char* a2,
+                                 const char* b0, const char* b1, const char* b2) {
+        if constexpr (D == 2) {
+            (void)o2; (void)a2; (void)b2;
+            emit_ext2_mul_call_abi(ptx, o0, o1, a0, a1, b0, b1, "%r_ext_w");
+        } else {
+            emit_ext3_mul_call_abi(ptx, o0, o1, o2, a0, a1, a2, b0, b1, b2);
+        }
+    };
+    auto emit_canonical_load_ext = [&](const char* r0, const char* r1, const char* r2,
+                                       const char* base, size_t byte_off) {
+        const char* regs[3] = {r0, r1, r2};
+        char addr[64];
+        for (size_t d = 0; d < D; ++d) {
+            format_offset_addr(addr, sizeof(addr), base, byte_off + d * 8);
+            ptx.fmt("  ld.global.nc.u64 %s, %s;\n", regs[d], addr);
+            emit_canonicalize(ptx, regs[d], "%kp");
+        }
+    };
+    auto emit_acc160_madd_ext = [&](const char* c0, const char* c1, const char* c2, size_t group) {
+        const char* cs[3] = {c0, c1, c2};
+        char addr[64];
+        for (size_t d_out = 0; d_out < D; ++d_out) {
+            for (size_t d_in = 0; d_in < D; ++d_in) {
+                const size_t la_off = ((group * D + d_out) * D + d_in) * 8;
+                format_offset_addr(addr, sizeof(addr), "%r_la", la_off);
+                ptx.fmt("  ld.global.nc.u64 %%t2, %s;\n", addr);
+                emit_acc160_madd(ptx, static_cast<int>(d_out), cs[d_in], "%t2");
+            }
+        }
+    };
+
+    // Shared emitter for node slice `[ci_begin, ci_end)`. Returns false on invalid lookup state.
+    auto emit_node_range = [&](size_t ci_begin, size_t ci_end, size_t& next_root_idx,
+                               bool load_delta_from_param) -> bool {
+        for (size_t ci = ci_begin; ci < ci_end; ++ci) {
+            const PackedIrNode& cur = comp[ci];
+            const int32_t dl = loc[ci];
+            const bool is_root = (cur.flags & 1U) != 0;
+            const bool must_emit_val = (dl >= 0) || is_root;
+            if (node_needed[ci] && must_emit_val) {
+                char dst_buf[32];
+                const char* dst = "%vv";
+                if (dl >= 0 && static_cast<size_t>(dl) < reg_slots) {
+                    snprintf(dst_buf, sizeof(dst_buf), "%%s%d", dl);
+                    dst = dst_buf;
+                }
+                if (cur.op < 6) {
+                    emit_materialize_leaf(cur, dst);
+                } else {
+                    const bool a_is_c = ((cur.const_mask & 1U) != 0) ||
+                                        (a_def[ci] >= 0 && comp[a_def[ci]].op == 0);
+                    const uint64_t a_cval = (cur.const_mask & 1U)
+                        ? pool[cur.a]
+                        : (a_is_c ? pool[comp[a_def[ci]].a] : 0ULL);
+                    if (cur.op == 9) {
+                        if (a_is_c) {
+                            ptx.fmt("  mov.u64 %s, 0x%llxU;\n", dst,
+                                    static_cast<unsigned long long>(goldilocks_neg_host(a_cval)));
+                        } else {
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(
+                                static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            emit_canonical_neg(ptx, dst, ar, "%kp");
+                        }
+                    } else {
+                        const bool b_is_c = ((cur.const_mask & 2U) != 0) ||
+                                            (b_def[ci] >= 0 && comp[b_def[ci]].op == 0);
+                        const uint64_t b_cval = (cur.const_mask & 2U)
+                            ? pool[cur.b]
+                            : (b_is_c ? pool[comp[b_def[ci]].a] : 0ULL);
+                        bool handled = false;
+                        if (cur.op == 8) {
+                            if ((a_is_c && a_cval == 0) || (b_is_c && b_cval == 0)) {
+                                ptx.fmt("  mov.u64 %s, 0;\n", dst);
+                                handled = true;
+                            } else if (b_is_c && b_cval == 1 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                                handled = true;
+                            } else if (a_is_c && a_cval == 1 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
+                                handled = true;
+                            } else if (b_is_c && b_cval == GOLDILOCKS_P - 1 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                emit_canonical_neg(ptx, dst, ar, "%kp");
+                                handled = true;
+                            } else if (a_is_c && a_cval == GOLDILOCKS_P - 1 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                emit_canonical_neg(ptx, dst, br, "%kp");
+                                handled = true;
+                            }
+                        } else if (cur.op == 6) {
+                            if (b_is_c && b_cval == 0 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                                handled = true;
+                            } else if (a_is_c && a_cval == 0 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                if (strcmp(dst, br) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, br);
+                                handled = true;
+                            }
+                        } else if (cur.op == 7) {
+                            if (b_is_c && b_cval == 0 && !a_is_c) {
+                                char abuf[32];
+                                const char* ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                                if (strcmp(dst, ar) != 0) ptx.fmt("  mov.u64 %s, %s;\n", dst, ar);
+                                handled = true;
+                            } else if (a_is_c && a_cval == 0 && !b_is_c) {
+                                char bbuf[32];
+                                const char* br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                                emit_canonical_neg(ptx, dst, br, "%kp");
+                                handled = true;
+                            }
+                        }
+                        if (!handled) {
+                            char abuf[32], bbuf[32];
+                            const char* ar = "%va";
+                            if (a_is_c) {
+                                ptx.fmt("  mov.u64 %%va, 0x%llxU;\n",
+                                        static_cast<unsigned long long>(a_cval));
+                            } else {
+                                ar = resolve_node_reg(
+                                    static_cast<uint32_t>(a_def[ci]), "%va", abuf, sizeof(abuf));
+                            }
+                            const char* br = "%vb";
+                            if (b_is_c) {
+                                ptx.fmt("  mov.u64 %%vb, 0x%llxU;\n",
+                                        static_cast<unsigned long long>(b_cval));
+                            } else {
+                                br = resolve_node_reg(
+                                    static_cast<uint32_t>(b_def[ci]), "%vb", bbuf, sizeof(bbuf));
+                            }
+                            if (cur.op == 8) {
+                                emit_canonical_mul(
+                                    ptx, dst, ar, br, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            } else if (cur.op == 6) {
+                                emit_canonical_add(ptx, dst, ar, br, "%t0", "%kp", "%ke");
+                            } else {
+                                emit_canonical_sub(ptx, dst, ar, br, "%ke");
+                            }
+                        }
+                    }
+                }
+                if (dl >= static_cast<int32_t>(reg_slots)) {
+                    emit_mem_store(static_cast<size_t>(dl) - reg_slots, dst);
+                }
+                if (is_root) {
+                    char addr[64];
+                    for (size_t d = 0; d < D; ++d) {
+                        format_offset_addr(addr, sizeof(addr), "%r_ra", (next_root_idx * D + d) * 8);
+                        ptx.fmt("  ld.global.nc.u64 %%t2, %s;\n", addr);
+                        emit_acc160_madd(ptx, static_cast<int>(d), dst, "%t2");
+                    }
+                    ++next_root_idx;
+                }
+            }
+
+            const uint32_t beg = lk_start[ci];
+            const uint32_t end = beg + lk_len[ci];
+            if (beg < end) {
+                emit_canonical_load_ext("%lb0", "%lb1", "%lb2", "%r_pub", 0);
+                emit_canonical_load_ext("%lg0", "%lg1", "%lg2", "%r_pub", D * 8);
+                for (uint32_t l = beg; l < end; ++l) {
+                    const QuotientLookup& lk = jit_lookups[l];
+                    if (lk.arg_count == 0) {
+                        ptx.line("  mov.u64 %lf0, 0;");
+                        ptx.line("  mov.u64 %lf1, 0;");
+                        if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                    } else {
+                        for (uint32_t k = lk.arg_count; k > 0; --k) {
+                            const uint32_t ad = static_cast<uint32_t>(
+                                lk_arg_def[static_cast<size_t>(lk.arg_start) + (k - 1)]);
+                            char abuf[32];
+                            const char* ar = resolve_node_reg(ad, "%lm0", abuf, sizeof(abuf));
+                            if (k == lk.arg_count) {
+                                ptx.fmt("  mov.u64 %%lf0, %s;\n", ar);
+                                ptx.line("  mov.u64 %lf1, 0;");
+                                if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                            } else {
+                                emit_ext_mul_call("%lf0", "%lf1", "%lf2",
+                                                  "%lf0", "%lf1", "%lf2",
+                                                  "%lg0", "%lg1", "%lg2");
+                                emit_canonical_add(ptx, "%lf0", "%lf0", ar, "%t0", "%kp", "%ke");
+                            }
+                        }
+                    }
+                    emit_canonical_add(ptx, "%lf0", "%lf0", "%lb0", "%t0", "%kp", "%ke");
+                    emit_canonical_add(ptx, "%lf1", "%lf1", "%lb1", "%t0", "%kp", "%ke");
+                    if constexpr (D == 3) {
+                        emit_canonical_add(ptx, "%lf2", "%lf2", "%lb2", "%t0", "%kp", "%ke");
+                    }
+                    char mbuf[32];
+                    const char* mr = resolve_node_reg(
+                        static_cast<uint32_t>(lk_mult_def[l]), "%lm0", mbuf, sizeof(mbuf));
+                    if (lk.flags & QUOTIENT_LOOKUP_FIRST) {
+                        ptx.line("  mov.u64 %lp0, %lf0;");
+                        ptx.line("  mov.u64 %lp1, %lf1;");
+                        if constexpr (D == 3) ptx.line("  mov.u64 %lp2, %lf2;");
+                        ptx.fmt("  mov.u64 %%lr0, %s;\n", mr);
+                        ptx.line("  mov.u64 %lr1, 0;");
+                        if constexpr (D == 3) ptx.line("  mov.u64 %lr2, 0;");
+                    } else {
+                        if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                            if (group_state_mem[lk.group] < 0) return false;
+                            const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
+                            const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                            const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                            for (size_t d = 0; d < D; ++d) emit_mem_load(pregs[d], sb + d);
+                            for (size_t d = 0; d < D; ++d) emit_mem_load(rregs[d], sb + D + d);
+                        }
+                        emit_ext_mul_call("%lt0", "%lt1", "%lt2",
+                                          "%lr0", "%lr1", "%lr2",
+                                          "%lf0", "%lf1", "%lf2");
+                        const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                        for (size_t d = 0; d < D; ++d) {
+                            emit_canonical_mul(
+                                ptx, sregs[d], pregs[d], mr, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            emit_canonical_add(ptx, rregs[d], tregs[d], sregs[d], "%t0", "%kp", "%ke");
+                        }
+                        emit_ext_mul_call("%lp0", "%lp1", "%lp2",
+                                          "%lp0", "%lp1", "%lp2",
+                                          "%lf0", "%lf1", "%lf2");
+                    }
+                    if (lk.flags & QUOTIENT_LOOKUP_LAST) {
+                        const size_t g = lk.group;
+                        emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", g * D * 8);
+                        if (g + 1 < groups) {
+                            emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2cur", (g + 1) * D * 8);
+                        } else {
+                            if (load_delta_from_param) {
+                                ptx.line("  ld.param.u64 %vb, [p_delta];");
+                            }
+                            const char* delta_base = load_delta_from_param ? "%vb" : "%r_delta";
+                            const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                            char addr[64];
+                            for (size_t d = 0; d < D; ++d) {
+                                format_offset_addr(addr, sizeof(addr), delta_base, d * 8);
+                                ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                                emit_canonicalize(ptx, "%va", "%kp");
+                                emit_canonical_mul(
+                                    ptx, tregs[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                                format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
+                                ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                                emit_canonicalize(ptx, "%va", "%kp");
+                                emit_canonical_add(ptx, tregs[d], "%va", tregs[d], "%t0", "%kp", "%ke");
+                            }
+                        }
+                        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                        for (size_t d = 0; d < D; ++d) {
+                            emit_canonical_sub(ptx, sregs[d], tregs[d], sregs[d], "%ke");
+                        }
+                        emit_ext_mul_call("%lt0", "%lt1", "%lt2",
+                                          "%lp0", "%lp1", "%lp2",
+                                          "%ls0", "%ls1", "%ls2");
+                        for (size_t d = 0; d < D; ++d) {
+                            emit_canonical_sub(ptx, tregs[d], tregs[d], rregs[d], "%ke");
+                        }
+                        emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", g);
+                    } else if (lk.state_slot != QUOTIENT_NO_SLOT) {
+                        const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
+                        const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
+                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
+                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + d, pregs[d]);
+                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + D + d, rregs[d]);
+                    }
+                }
+            }
+        }
+        return true;
+    };
+
+    // Build chunk `.visible .func` list when `chunked == true`.
+    struct ChunkParamDesc {
+        const char* param_name;
+        const char* reg_name;
+    };
+    std::vector<ChunkParamDesc> chunk_params;
+    std::vector<size_t> active_chunk_ids;
+    if (chunked) {
+        if (unique_root_count > 0) chunk_params.push_back({"cp_ra", "%r_ra"});
+        if (lookup_count > 0) chunk_params.push_back({"cp_la", "%r_la"});
+        if (uses_prep_cur) chunk_params.push_back({"cp_pcur", "%r_pcur"});
+        if (uses_prep_next) chunk_params.push_back({"cp_pnext", "%r_pnext"});
+        if (uses_main_cur) chunk_params.push_back({"cp_mcur", "%r_mcur"});
+        if (uses_main_next) chunk_params.push_back({"cp_mnext", "%r_mnext"});
+        if (uses_s2_cur) chunk_params.push_back({"cp_s2cur", "%r_s2cur"});
+        if (uses_s2_next) chunk_params.push_back({"cp_s2next", "%r_s2next"});
+        if (uses_pub) chunk_params.push_back({"cp_pub", "%r_pub"});
+        if (uses_delta && lookup_count > 0) chunk_params.push_back({"cp_delta", "%r_delta"});
+        if constexpr (D == 2) {
+            if (lookup_count > 0) chunk_params.push_back({"cp_ext_w", "%r_ext_w"});
+        }
+        if (uses_sel_first) chunk_params.push_back({"cp_sfirst", "%r_sfirst"});
+        if (uses_sel_last) chunk_params.push_back({"cp_slast", "%r_slast"});
+        if (uses_sel_trans) chunk_params.push_back({"cp_strans", "%r_strans"});
+        chunk_params.push_back({"cp_mbase", "%r_mbase"});
+
+        size_t chunk_root_cursor = 0;
+        for (size_t c = 0; c < num_chunks; ++c) {
+            const size_t c_begin = c * chunk_size;
+            const size_t c_end = std::min(comp_count, c_begin + chunk_size);
+            bool has_work = false;
+            bool has_lookups = false;
+            bool touches_acc = false;
+            size_t chunk_max_reg = 0;
+            for (size_t ci = c_begin; ci < c_end; ++ci) {
+                const int32_t dl = loc[ci];
+                const bool is_root = (comp[ci].flags & 1U) != 0;
+                if (node_needed[ci] && ((dl >= 0) || is_root)) {
+                    has_work = true;
+                    if (is_root) touches_acc = true;
+                    if (dl >= 0 && static_cast<size_t>(dl) < reg_slots &&
+                        static_cast<size_t>(dl) + 1 > chunk_max_reg) {
+                        chunk_max_reg = static_cast<size_t>(dl) + 1;
+                    }
+                }
+                if (lk_len[ci] > 0) {
+                    has_work = true;
+                    has_lookups = true;
+                    const uint32_t beg = lk_start[ci];
+                    const uint32_t end = beg + lk_len[ci];
+                    for (uint32_t l = beg; l < end; ++l) {
+                        if (jit_lookups[l].flags & QUOTIENT_LOOKUP_LAST) {
+                            touches_acc = true;
+                        }
+                    }
+                }
+            }
+            if (!has_work) continue;
+            active_chunk_ids.push_back(c);
+
+            ptx.fmt(".visible .func chunk_%zu(\n", c);
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("    .param .b64 %s%s\n", chunk_params[pi].param_name,
+                        (pi + 1 < chunk_params.size()) ? "," : "");
+            }
+            ptx.line(") {");
+            ptx.line("  .reg .pred %p0, %p1;");
+            ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
+            for (const auto& cp : chunk_params) {
+                ptx.fmt("  .reg .u64 %s;\n", cp.reg_name);
+            }
+            if (touches_acc) {
+                if constexpr (D == 2) {
+                    ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
+                    ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+                } else {
+                    ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
+                    ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+                }
+            }
+            if (chunk_max_reg > 0) {
+                ptx.fmt("  .reg .u64 %%s<%zu>;\n", chunk_max_reg);
+            }
+            if (has_lookups) {
+                if constexpr (D == 2) {
+                    ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
+                } else {
+                    ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+                }
+            }
+            ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
+            ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+            for (const auto& cp : chunk_params) {
+                ptx.fmt("  ld.param.u64 %s, [%s];\n", cp.reg_name, cp.param_name);
+            }
+            if (touches_acc) {
+                for (size_t d = 0; d < D; ++d) {
+                    char reg_lo[20], reg_hi[20];
+                    snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+                    snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+                    emit_mem_load(reg_lo, acc_mem_base + 3 * d + 0);
+                    emit_mem_load(reg_hi, acc_mem_base + 3 * d + 1);
+                    emit_mem_load("%t0", acc_mem_base + 3 * d + 2);
+                    ptx.fmt("  cvt.u32.u64 %%acc%zu_c, %%t0;\n", d);
+                }
+            }
+            if (!emit_node_range(c_begin, c_end, chunk_root_cursor, false)) {
+                return entry;
+            }
+            if (touches_acc) {
+                for (size_t d = 0; d < D; ++d) {
+                    char reg_lo[20], reg_hi[20];
+                    snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+                    snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+                    emit_mem_store(acc_mem_base + 3 * d + 0, reg_lo);
+                    emit_mem_store(acc_mem_base + 3 * d + 1, reg_hi);
+                    ptx.fmt("  cvt.u64.u32 %%t0, %%acc%zu_c;\n", d);
+                    emit_mem_store(acc_mem_base + 3 * d + 2, "%t0");
+                }
+            }
+            ptx.line("  ret;");
+            ptx.line("}");
+            ptx.line("");
+        }
+    }
+
+    ptx.line(".visible .entry quotient_jit_kernel(");
+    ptx.line("    .param .u64 p_output,");
+    ptx.line("    .param .u64 p_root_alpha,");
+    ptx.line("    .param .u64 p_lookup_alpha,");
+    ptx.line("    .param .u64 p_prep_vals,");
+    ptx.line("    .param .u64 p_prep_width,");
+    ptx.line("    .param .u64 p_main_vals,");
+    ptx.line("    .param .u64 p_main_width,");
+    ptx.line("    .param .u64 p_s2_vals,");
+    ptx.line("    .param .u64 p_s2_width,");
+    ptx.line("    .param .u64 p_publics,");
+    ptx.line("    .param .u64 p_selectors,");
+    ptx.line("    .param .u64 p_delta,");
+    ptx.line("    .param .u64 p_ext_w,");
+    ptx.line("    .param .u64 p_quotient_size,");
+    ptx.line("    .param .u64 p_next_step,");
+    ptx.line("    .param .u64 p_global_scratch,");
+    ptx.line("    .param .u64 p_work_start,");
+    ptx.line("    .param .u64 p_work_count");
+    ptx.line(") {");
+
+    ptx.line("  .reg .pred %p0, %p1, %p_zlog;");
+    ptx.line("  .reg .u32 %utid, %uctaid, %unctaid, %ulog, %ursh;");
+    ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
+    ptx.line("  .reg .u64 %r_wrow, %r_gstride, %r_sr, %r_row, %r_nr;");
+    if (unique_root_count > 0) ptx.line("  .reg .u64 %r_ra;");
+    ptx.line("  .reg .u64 %r_la;");
+    if (uses_pub) ptx.line("  .reg .u64 %r_pub;");
+    if (chunked && uses_delta && lookup_count > 0) ptx.line("  .reg .u64 %r_delta;");
+    if constexpr (D == 2) {
+        if (lookup_count > 0) ptx.line("  .reg .u64 %r_ext_w;");
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+    } else {
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+    }
+    if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
+    if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
+    if (uses_main_cur) ptx.line("  .reg .u64 %r_mcur;");
+    if (uses_main_next) ptx.line("  .reg .u64 %r_mnext;");
+    if (uses_s2_cur) ptx.line("  .reg .u64 %r_s2cur;");
+    if (uses_s2_next) ptx.line("  .reg .u64 %r_s2next;");
+    if (uses_sel_first) ptx.line("  .reg .u64 %r_sfirst;");
+    if (uses_sel_last) ptx.line("  .reg .u64 %r_slast;");
+    if (uses_sel_trans) ptx.line("  .reg .u64 %r_strans;");
+    if (jit_mem_slots > 0) ptx.line("  .reg .u64 %r_mbase;");
+    if (!chunked && max_reg_used > 0) {
+        ptx.fmt("  .reg .u64 %%s<%zu>;\n", max_reg_used);
+    }
+    if (!chunked && lookup_count > 0) {
+        if constexpr (D == 2) {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
+        } else {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+        }
+    } else if (lookup_count == 0) {
+        if constexpr (D == 2) {
+            ptx.line("  .reg .u64 %ls0, %ls1, %lt0, %lt1;");
+        } else {
+            ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %lt0, %lt1, %lt2;");
+        }
+    }
+
+    // Load only body-hot constants/pointers once; read cold loop-boundary `.param`s
+    // from constant cache inside LOOP to save ~36 registers and eliminate local spills.
+    ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
+    ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+    ptx.line("  mov.u32 %utid, %tid.x;");
+    ptx.line("  mov.u32 %uctaid, %ctaid.x;");
+    ptx.line("  mov.u32 %unctaid, %nctaid.x;");
+    ptx.line("  cvt.u64.u32 %va, %utid;");
+    ptx.line("  cvt.u64.u32 %vb, %uctaid;");
+    ptx.line("  cvt.u64.u32 %vv, %unctaid;");
+    if (unique_root_count > 0) ptx.line("  ld.param.u64 %r_ra, [p_root_alpha];");
+    ptx.line("  ld.param.u64 %r_la, [p_lookup_alpha];");
+    if (uses_pub) ptx.line("  ld.param.u64 %r_pub, [p_publics];");
+    if (chunked && uses_delta && lookup_count > 0) ptx.line("  ld.param.u64 %r_delta, [p_delta];");
+    if constexpr (D == 2) {
+        if (lookup_count > 0) ptx.line("  ld.param.u64 %r_ext_w, [p_ext_w];");
+    }
+    if (jit_mem_slots > 0) {
+        if (use_global) {
+            ptx.line("  ld.param.u64 %r_mbase, [p_global_scratch];");
+            ptx.fmt("  mul.lo.u64 %%t0, %%vb, %zu;\n", jit_mem_slots * JIT_TILE);
+            ptx.line("  add.u64 %t0, %t0, %va;");
+            ptx.line("  shl.b64 %t0, %t0, 3;");
+            ptx.line("  add.u64 %r_mbase, %r_mbase, %t0;");
+        } else {
+            ptx.line("  mov.u64 %r_mbase, shared_values;");
+            ptx.line("  mad.lo.u64 %r_mbase, %va, 8, %r_mbase;");
+        }
+    }
+
+    ptx.line("  ld.param.u64 %t0, [p_quotient_size];");
+    ptx.line("  bfind.u64 %ulog, %t0;");
+    ptx.line("  setp.eq.u32 %p_zlog, %ulog, 0;");
+    ptx.line("  sub.u32 %ursh, 64, %ulog;");
+    ptx.fmt("  mad.lo.u64 %%r_wrow, %%vb, %zu, %%va;\n", JIT_TILE);
+    ptx.fmt("  mul.lo.u64 %%r_gstride, %%vv, %zu;\n", JIT_TILE);
+    ptx.line("LOOP:");
+    ptx.line("  ld.param.u64 %t0, [p_work_count];");
+    ptx.line("  setp.ge.u64 %p0, %r_wrow, %t0;");
+    ptx.line("  @%p0 bra DONE;");
+
+    // sr = work_start + work_row; row = rev(sr); nr = rev((row + next_step) & (qsize - 1))
+    ptx.line("  ld.param.u64 %t0, [p_work_start];");
+    ptx.line("  add.u64 %r_sr, %t0, %r_wrow;");
+    ptx.line("  brev.b64 %t0, %r_sr;");
+    ptx.line("  shr.u64 %r_row, %t0, %ursh;");
+    ptx.line("  @%p_zlog mov.u64 %r_row, 0;");
+    ptx.line("  ld.param.u64 %t1, [p_next_step];");
+    ptx.line("  ld.param.u64 %t2, [p_quotient_size];");
+    ptx.line("  sub.u64 %t2, %t2, 1;");
+    ptx.line("  add.u64 %t0, %r_row, %t1;");
+    ptx.line("  and.b64 %t0, %t0, %t2;");
+    ptx.line("  brev.b64 %t0, %t0;");
+    ptx.line("  shr.u64 %r_nr, %t0, %ursh;");
+    ptx.line("  @%p_zlog mov.u64 %r_nr, 0;");
+
+    auto emit_row_ptr_from_param = [&](const char* dst, const char* vals_param, const char* width_param, const char* row_reg) {
+        ptx.fmt("  ld.param.u64 %%t1, [%s];\n", vals_param);
+        ptx.fmt("  ld.param.u64 %%t2, [%s];\n", width_param);
+        ptx.fmt("  mul.lo.u64 %%t0, %s, %%t2;\n", row_reg);
+        ptx.line("  shl.b64 %t0, %t0, 3;");
+        ptx.fmt("  add.u64 %s, %%t1, %%t0;\n", dst);
+    };
+    if (uses_prep_cur) emit_row_ptr_from_param("%r_pcur", "p_prep_vals", "p_prep_width", "%r_sr");
+    if (uses_prep_next) emit_row_ptr_from_param("%r_pnext", "p_prep_vals", "p_prep_width", "%r_nr");
+    if (uses_main_cur) emit_row_ptr_from_param("%r_mcur", "p_main_vals", "p_main_width", "%r_sr");
+    if (uses_main_next) emit_row_ptr_from_param("%r_mnext", "p_main_vals", "p_main_width", "%r_nr");
+    if (uses_s2_cur) emit_row_ptr_from_param("%r_s2cur", "p_s2_vals", "p_s2_width", "%r_sr");
+    if (uses_s2_next) emit_row_ptr_from_param("%r_s2next", "p_s2_vals", "p_s2_width", "%r_nr");
+
+    if (uses_sel_first || uses_sel_last || uses_sel_trans) {
+        ptx.line("  ld.param.u64 %t1, [p_selectors];");
+        ptx.line("  shl.b64 %t0, %r_sr, 3;");
+        ptx.line("  add.u64 %t1, %t1, %t0;");
+        if (uses_sel_first) ptx.line("  ld.global.nc.u64 %r_sfirst, [%t1];");
+        if (uses_sel_last || uses_sel_trans) {
+            ptx.line("  ld.param.u64 %t2, [p_quotient_size];");
+            ptx.line("  shl.b64 %t2, %t2, 3;");
+            ptx.line("  add.u64 %t1, %t1, %t2;");
+            if (uses_sel_last) ptx.line("  ld.global.nc.u64 %r_slast, [%t1];");
+            if (uses_sel_trans) {
+                ptx.line("  add.u64 %t1, %t1, %t2;");
+                ptx.line("  ld.global.nc.u64 %r_strans, [%t1];");
+            }
+        }
+    }
+
+    if (chunked) {
+        ptx.line("  mov.u64 %t0, 0;");
+        for (size_t k = 0; k < 3 * D; ++k) {
+            emit_mem_store(acc_mem_base + k, "%t0");
+        }
+        for (size_t c : active_chunk_ids) {
+            ptx.line("  {");
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("    .param .b64 ca%zu;\n", pi);
+            }
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("    st.param.u64 [ca%zu], %s;\n", pi, chunk_params[pi].reg_name);
+            }
+            ptx.fmt("    call.uni chunk_%zu, (", c);
+            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                ptx.fmt("ca%zu%s", pi, (pi + 1 < chunk_params.size()) ? ", " : "");
+            }
+            ptx.line(");");
+            ptx.line("  }");
+        }
+        for (size_t d = 0; d < D; ++d) {
+            char reg_lo[20], reg_hi[20];
+            snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+            snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+            emit_mem_load(reg_lo, acc_mem_base + 3 * d + 0);
+            emit_mem_load(reg_hi, acc_mem_base + 3 * d + 1);
+            emit_mem_load("%t0", acc_mem_base + 3 * d + 2);
+            ptx.fmt("  cvt.u32.u64 %%acc%zu_c, %%t0;\n", d);
+        }
+    } else {
+        for (size_t d = 0; d < D; ++d) {
+            ptx.fmt("  mov.u64 %%acc%zu_lo, 0;\n", d);
+            ptx.fmt("  mov.u64 %%acc%zu_hi, 0;\n", d);
+            ptx.fmt("  mov.u32 %%acc%zu_c, 0;\n", d);
+        }
+        size_t next_root_idx = 0;
+        if (!emit_node_range(0, comp_count, next_root_idx, true)) {
+            return entry;
+        }
+    }
+
+    if (lookup_count == 0) {
+        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
+        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+        emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", 0);
+        emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2next", 0);
+        ptx.line("  ld.param.u64 %vv, [p_delta];");
+        char addr[64];
+        for (size_t d = 0; d < D; ++d) {
+            emit_canonical_sub(ptx, tregs[d], tregs[d], sregs[d], "%ke");
+            format_offset_addr(addr, sizeof(addr), "%vv", d * 8);
+            ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+            emit_canonicalize(ptx, "%va", "%kp");
+            emit_canonical_mul(
+                ptx, "%vb", "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+            emit_canonical_add(ptx, tregs[d], tregs[d], "%vb", "%t0", "%kp", "%ke");
+        }
+        emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", 0);
+    }
+
+    // inv = selectors[3 * quotient_size + sr]; output[D * row + d] = reduce(acc[d]) * inv
+    ptx.line("  ld.param.u64 %t1, [p_quotient_size];");
+    ptx.line("  ld.param.u64 %t2, [p_selectors];");
+    ptx.line("  mad.lo.u64 %t0, %t1, 3, %r_sr;");
+    ptx.line("  shl.b64 %t0, %t0, 3;");
+    ptx.line("  add.u64 %t0, %t2, %t0;");
+    ptx.line("  ld.global.nc.u64 %vv, [%t0];");
+    ptx.line("  ld.param.u64 %t1, [p_output];");
+    ptx.fmt("  mul.lo.u64 %%t0, %%r_row, %zu;\n", D);
+    ptx.line("  shl.b64 %t0, %t0, 3;");
+    ptx.line("  add.u64 %va, %t1, %t0;");
+    for (size_t d = 0; d < D; ++d) {
+        char lo_reg[16], hi_reg[16], c_reg[16], addr[32];
+        snprintf(lo_reg, sizeof(lo_reg), "%%acc%zu_lo", d);
+        snprintf(hi_reg, sizeof(hi_reg), "%%acc%zu_hi", d);
+        snprintf(c_reg, sizeof(c_reg), "%%acc%zu_c", d);
+        emit_reduce128(ptx, "%vb", lo_reg, hi_reg, "%t0", "%t1", "%t2", "%kp", "%ke");
+        ptx.fmt("  cvt.u64.u32 %%t0, %s;\n", c_reg);
+        ptx.line("  shl.b64 %t0, %t0, 32;");
+        emit_canonical_sub(ptx, "%vb", "%vb", "%t0", "%ke");
+        emit_canonical_mul(
+            ptx, "%vb", "%vb", "%vv", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+        format_offset_addr(addr, sizeof(addr), "%va", d * 8);
+        ptx.fmt("  st.global.u64 %s, %%vb;\n", addr);
+    }
+
+    ptx.line("  add.u64 %r_wrow, %r_wrow, %r_gstride;");
+    ptx.line("  bra LOOP;");
+    ptx.line("DONE:");
+    ptx.line("  ret;");
+    ptx.line("}");
+
+    entry->ptx_source = std::move(ptx.s);
+    entry->node_count = node_count;
+    entry->comp_count = comp_count;
+    entry->chunk_count = chunked ? active_chunk_ids.size() : size_t(1);
+    entry->plan_slots = slot_count;
+    entry->max_reg_used = max_reg_used;
+    entry->smem_budget = smem_budget;
+    entry->mem_slots = jit_mem_slots;
+    entry->dynamic_shared = dyn_shared;
+    entry->tile = JIT_TILE;
+    entry->global = use_global;
+    entry->state = JitState::Pending;
+    return entry;
+}
+
+// Loads either a precompiled CUBIN (`from_cubin == true`, <0.5 ms) or raw PTX
+// (`from_cubin == false`, fallback when `ptxas` binary is unavailable) into
+// the calling GPU thread's active CUDA context.
+inline bool load_jit_module_on_gpu_thread(
+    multi_stark_quotient_jit::JitCompiledKernel* entry, bool from_cubin) {
+    using namespace multi_stark_quotient_jit;
+    const auto& api = driver_api();
+    if (!api.ready || !entry) return false;
+
+    const uint64_t t_load_ns = monotonic_ns();
+    CUmodule mod = nullptr;
+    CUresult cr = CUDA_DRV_SUCCESS;
+    if (from_cubin) {
+        if (entry->cubin_bytes.empty()) return false;
+        cr = api.module_load_data_ex(&mod, entry->cubin_bytes.data(), 0, nullptr, nullptr);
+        std::vector<uint8_t>().swap(entry->cubin_bytes);
+        if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
+            if (cuda_memory_log_enabled()) {
+                fprintf(stderr,
+                        "[multi-stark cuda] quotient jit cubin load FAILED (cr=%d nodes=%zu chunks=%zu)\n",
+                        cr, entry->node_count, entry->chunk_count);
+            }
+            return false;
+        }
+    } else {
+        if (entry->ptx_source.empty()) return false;
+        char err_log[4096] = {};
+        const unsigned int opt_level = configured_jit_opt_level();
+        const unsigned int max_regs = configured_jit_max_regs();
+        int opts[4] = {};
+        void* opt_vals[4] = {};
+        unsigned int num_opts = 0;
+        opts[num_opts] = CU_JIT_OPTIMIZATION_LEVEL;
+        opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(opt_level));
+        ++num_opts;
+        if (max_regs > 0) {
+            opts[num_opts] = CU_JIT_MAX_REGISTERS;
+            opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(max_regs));
+            ++num_opts;
+        }
+        opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER;
+        opt_vals[num_opts] = static_cast<void*>(err_log);
+        ++num_opts;
+        opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
+        opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log)));
+        ++num_opts;
+        cr = api.module_load_data_ex(&mod, entry->ptx_source.c_str(), num_opts, opts, opt_vals);
+        std::string().swap(entry->ptx_source);
+        entry->compile_ms = static_cast<double>(monotonic_ns() - t_load_ns) / 1e6;
+        if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
+            if (cuda_memory_log_enabled()) {
+                fprintf(stderr,
+                        "[multi-stark cuda] quotient jit compile FAILED (cr=%d nodes=%zu chunks=%zu): %s\n",
+                        cr, entry->node_count, entry->chunk_count, err_log);
+            }
+            return false;
+        }
+    }
+
+    CUfunction fn = nullptr;
+    cr = api.module_get_function(&fn, mod, "quotient_jit_kernel");
+    if (cr != CUDA_DRV_SUCCESS || fn == nullptr) {
+        api.module_unload(mod);
+        return false;
+    }
+
+    int num_regs = 0;
+    int local_bytes = 0;
+    (void)api.func_get_attribute(&num_regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fn);
+    (void)api.func_get_attribute(&local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fn);
+    if (!entry->global && entry->mem_slots > 0) {
+        if (entry->dynamic_shared > 48 * 1024) {
+            (void)api.func_set_attribute(
+                fn, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                static_cast<int>(entry->smem_budget));
+        }
+        (void)api.func_set_attribute(
+            fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
+    } else {
+        (void)api.func_set_attribute(
+            fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 0);
+    }
+    int max_blk = 1;
+    if (api.occ_max_active_blocks(&max_blk, fn, static_cast<int>(JIT_TILE), entry->dynamic_shared) != CUDA_DRV_SUCCESS ||
+        max_blk <= 0) {
+        max_blk = 1;
+    }
+
+    entry->module = mod;
+    entry->func = fn;
+    entry->max_active_blocks_per_sm = max_blk;
+    entry->num_regs = num_regs;
+    entry->local_bytes = local_bytes;
+
+    if (cuda_memory_log_enabled()) {
+        const double load_ms = static_cast<double>(monotonic_ns() - t_load_ns) / 1e6;
+        fprintf(stderr,
+                "[multi-stark cuda] quotient jit compile: ext=Ext%u nodes=%zu comp=%zu chunks=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=%zu global=%d max_blk_sm=%d compile_ms=%.1f load_ms=%.2f\n",
+                entry->ext_degree, entry->node_count, entry->comp_count, entry->chunk_count,
+                entry->plan_slots, entry->max_reg_used, entry->mem_slots,
+                num_regs, local_bytes, entry->dynamic_shared, entry->global ? 1 : 0, max_blk,
+                entry->compile_ms, from_cubin ? load_ms : 0.0);
+    }
+    return true;
+}
+
+template <typename Ext>
+const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_jit(
+    int device_id,
+    const ConstraintNode* nodes, size_t node_count, size_t slot_count,
+    const QuotientRoot* roots, size_t root_count,
+    const QuotientLookup* lookups, size_t lookup_count,
+    const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, const PackedQuotientProgram& prog, size_t quotient_size) {
+    using namespace multi_stark_quotient_jit;
+    if (!prog.packed || !jit_enabled() || node_count == 0) {
+        return nullptr;
+    }
+    const JitMode mode = configured_jit_mode();
+    if (mode != JitMode::Force && node_count < 32) {
+        return nullptr;
+    }
+    constexpr uint32_t D = static_cast<uint32_t>(ExtOps<Ext>::D);
+
+    // Deduplicated sorted root node indices (matches `root_alpha` structure, independent of alpha).
+    std::vector<uint32_t> root_nodes_key;
+    root_nodes_key.reserve(prog.unique_root_count);
+    for (size_t r = 0; r < root_count; ++r) {
+        if (r == 0 || roots[r].node != roots[r - 1].node) {
+            root_nodes_key.push_back(roots[r].node);
+        }
+    }
+
+    uint64_t h0 = mix64(static_cast<uint64_t>(device_id) ^ (static_cast<uint64_t>(D) << 16) ^
+                        (static_cast<uint64_t>(group_size) << 32));
+    uint64_t h1 = mix64(node_count ^ (root_nodes_key.size() << 24) ^ (lookup_count << 40));
+    for (size_t i = 0; i < node_count; ++i) {
+        ConstraintNode clean = nodes[i];
+        clean._pad = 0;
+        hash_bytes(h0, h1, &clean, sizeof(ConstraintNode));
+    }
+    if (!root_nodes_key.empty()) {
+        hash_bytes(h0, h1, root_nodes_key.data(), root_nodes_key.size() * sizeof(uint32_t));
+    }
+    if (lookup_count > 0) {
+        hash_bytes(h0, h1, lookups, lookup_count * sizeof(QuotientLookup));
+    }
+    if (lookup_arg_count > 0) {
+        hash_bytes(h0, h1, lookup_args, lookup_arg_count * sizeof(uint32_t));
+    }
+
+    auto nodes_equal = [&](const JitCompiledKernel* e) -> bool {
+        if (e->nodes_bytes.size() != node_count * sizeof(ConstraintNode)) return false;
+        const auto* stored = reinterpret_cast<const ConstraintNode*>(e->nodes_bytes.data());
+        for (size_t i = 0; i < node_count; ++i) {
+            if (stored[i].value != nodes[i].value || stored[i].a != nodes[i].a ||
+                stored[i].b != nodes[i].b || stored[i].op != nodes[i].op ||
+                stored[i].aux != nodes[i].aux || stored[i].out != nodes[i].out) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto matches = [&](const JitCompiledKernel* e) -> bool {
+        return e->device_id == device_id &&
+               e->ext_degree == D &&
+               e->group_size == static_cast<uint32_t>(group_size) &&
+               e->hash0 == h0 && e->hash1 == h1 &&
+               e->root_nodes == root_nodes_key &&
+               e->lookups_bytes.size() == lookup_count * sizeof(QuotientLookup) &&
+               e->lookup_args.size() == lookup_arg_count &&
+               nodes_equal(e) &&
+               (lookup_count == 0 || memcmp(e->lookups_bytes.data(), lookups, e->lookups_bytes.size()) == 0) &&
+               (lookup_arg_count == 0 || memcmp(e->lookup_args.data(), lookup_args, lookup_arg_count * sizeof(uint32_t)) == 0);
+    };
+
+    const uint64_t work = static_cast<uint64_t>(quotient_size) * static_cast<uint64_t>(node_count);
+    auto& cache = jit_cache();
+    pthread_mutex_lock(&cache.lock);
+    for (auto* e : cache.entries) {
+        if (matches(e)) {
+            if (e->state == JitState::Loaded) {
+                pthread_mutex_unlock(&cache.lock);
+                return e;
+            }
+            if (e->state == JitState::CubinReady) {
+                // Claim one-shot fast (<0.5 ms) cuModuleLoadData on this GPU thread.
+                e->state = JitState::Pending;
+                pthread_mutex_unlock(&cache.lock);
+                const bool loaded = load_jit_module_on_gpu_thread(e, true);
+                pthread_mutex_lock(&cache.lock);
+                e->state = loaded ? JitState::Loaded : JitState::Failed;
+                pthread_mutex_unlock(&cache.lock);
+                return loaded ? e : nullptr;
+            }
+            pthread_mutex_unlock(&cache.lock);
+            return nullptr;
+        }
+    }
+    const bool cache_full = cache.entries.size() >= JIT_MAX_CACHE_ENTRIES;
+    bool should_compile = (mode == JitMode::Force);
+    uint64_t total_work = work;
+    if (!should_compile && !cache_full && quotient_size >= configured_jit_min_rows()) {
+        const uint64_t threshold = configured_jit_cum_work();
+        bool found = false;
+        for (auto& ctr : cache.counters) {
+            if (ctr.device_id == device_id && ctr.ext_degree == D &&
+                ctr.group_size == static_cast<uint32_t>(group_size) &&
+                ctr.hash0 == h0 && ctr.hash1 == h1) {
+                ctr.cumulative_work = (ctr.cumulative_work > UINT64_MAX - work)
+                    ? UINT64_MAX : (ctr.cumulative_work + work);
+                total_work = ctr.cumulative_work;
+                found = true;
+                break;
+            }
+        }
+        if (!found && cache.counters.size() < 4096) {
+            cache.counters.push_back({device_id, D, static_cast<uint32_t>(group_size), h0, h1, work});
+        }
+        should_compile = (total_work >= threshold);
+    }
+    pthread_mutex_unlock(&cache.lock);
+    if (cache_full || !should_compile) {
+        return nullptr;
+    }
+
+    JitCompiledKernel* prepared = compile_quotient_jit_t<Ext>(
+        device_id, nodes, node_count, slot_count, roots, root_count,
+        lookups, lookup_count, lookup_args, lookup_arg_count,
+        group_size, prog.unique_root_count, h0, h1, root_nodes_key);
+    if (!prepared) {
+        return nullptr;
+    }
+    prepared->priority_work = total_work;
+
+    const bool want_sync = (mode == JitMode::Force) || configured_jit_sync();
+    const bool has_ptxas = !find_ptxas_path().empty() && prepared->sm_major > 0;
+
+    if (prepared->state == JitState::Pending) {
+        // Check opt-in on-disk CUBIN cache first: instant (<0.5 ms) load even in async mode.
+        bool disk_hit = false;
+        if (has_ptxas) {
+            const std::string cpath = jit_disk_cache_path(
+                prepared, configured_jit_opt_level(), configured_jit_max_regs());
+            if (!cpath.empty() && jit_read_file(cpath.c_str(), &prepared->cubin_bytes)) {
+                std::string().swap(prepared->ptx_source);
+                disk_hit = true;
+            }
+        }
+        if (disk_hit) {
+            prepared->state = load_jit_module_on_gpu_thread(prepared, true)
+                ? JitState::Loaded : JitState::Failed;
+        } else if (!want_sync && has_ptxas) {
+            // Non-blocking HotSpot tier-up: enqueue out-of-process `ptxas` onto
+            // background worker pool and return nullptr immediately (0 ms GPU stall!).
+            pthread_mutex_lock(&cache.lock);
+            for (const auto* e : cache.entries) {
+                if (matches(e)) {
+                    pthread_mutex_unlock(&cache.lock);
+                    delete prepared;
+                    return e->state == JitState::Loaded ? e : nullptr;
+                }
+            }
+            if (cache.entries.size() < JIT_MAX_CACHE_ENTRIES) {
+                cache.entries.push_back(prepared);
+                ensure_jit_workers_locked(cache, cuda_memory_log_enabled());
+                cache.pending_queue.push_back(prepared);
+                pthread_cond_signal(&cache.queue_cv);
+                pthread_mutex_unlock(&cache.lock);
+                return nullptr;
+            }
+            pthread_mutex_unlock(&cache.lock);
+            delete prepared;
+            return nullptr;
+        } else if (has_ptxas) {
+            // Synchronous compilation via out-of-process `ptxas` (`JIT=force` or `JIT_SYNC=1`).
+            const bool ok = compile_ptx_via_ptxas(prepared, cuda_memory_log_enabled());
+            prepared->state = (ok && load_jit_module_on_gpu_thread(prepared, true))
+                ? JitState::Loaded : JitState::Failed;
+        } else if (mode == JitMode::Force || prepared->comp_count <= 2048) {
+            // Fallback when `ptxas` binary is absent: compile PTX via CUDA driver API.
+            prepared->state = load_jit_module_on_gpu_thread(prepared, false)
+                ? JitState::Loaded : JitState::Failed;
+        } else {
+            std::string().swap(prepared->ptx_source);
+            prepared->state = JitState::Failed;
+        }
+    }
+
+    pthread_mutex_lock(&cache.lock);
+    for (const auto* e : cache.entries) {
+        if (matches(e)) {
+            pthread_mutex_unlock(&cache.lock);
+            if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+            delete prepared;
+            return e->state == JitState::Loaded ? e : nullptr;
+        }
+    }
+    if (cache.entries.size() < JIT_MAX_CACHE_ENTRIES) {
+        cache.entries.push_back(prepared);
+        pthread_mutex_unlock(&cache.lock);
+        return prepared->state == JitState::Loaded ? prepared : nullptr;
+    }
+    pthread_mutex_unlock(&cache.lock);
+    if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+    delete prepared;
+    return nullptr;
+}
+
+inline cudaError_t compute_jit_launch(
+    int device_id,
+    const multi_stark_quotient_jit::JitCompiledKernel* jit,
+    size_t quotient_size,
+    size_t* blocks_out,
+    size_t* scratch_bytes_out) {
+    QuotientDeviceProps props{};
+    cudaError_t status = get_quotient_device_props(device_id, &props);
+    if (status != cudaSuccess) return status;
+
+    const size_t raw_blocks = (quotient_size + jit->tile - 1) / jit->tile;
+    if (!jit->global) {
+        *blocks_out = raw_blocks > SHARED_QUOTIENT_MAX_BLOCKS ? SHARED_QUOTIENT_MAX_BLOCKS : raw_blocks;
+        *scratch_bytes_out = 0;
+        return cudaSuccess;
+    }
+
+    const size_t scratch_budget = quotient_global_scratch_budget_bytes(props.l2_bytes);
+    const size_t bytes_per_wave = props.sm_count * jit->tile * jit->mem_slots * sizeof(uint64_t);
+    size_t fit_blk_per_sm = bytes_per_wave > 0 ? (scratch_budget / bytes_per_wave) : 1;
+    if (fit_blk_per_sm < 1) fit_blk_per_sm = 1;
+    if (fit_blk_per_sm > static_cast<size_t>(jit->max_active_blocks_per_sm)) {
+        fit_blk_per_sm = static_cast<size_t>(jit->max_active_blocks_per_sm);
+    }
+    size_t cap = fit_blk_per_sm * props.sm_count;
+    if (cap > SHARED_QUOTIENT_MAX_BLOCKS) cap = SHARED_QUOTIENT_MAX_BLOCKS;
+    const size_t blocks = raw_blocks > cap ? cap : raw_blocks;
+    *blocks_out = blocks;
+    *scratch_bytes_out = blocks * jit->mem_slots * jit->tile * sizeof(uint64_t);
+    return cudaSuccess;
+}
+
+inline cudaError_t launch_quotient_jit(
+    const multi_stark_quotient_jit::JitCompiledKernel* jit,
+    size_t blocks, cudaStream_t stream,
+    uint64_t* output,
+    const uint64_t* root_alpha, const uint64_t* lookup_alpha,
+    QuotientMatrix prep, QuotientMatrix main, QuotientMatrix stage2,
+    const uint64_t* publics, const uint64_t* selectors,
+    const uint64_t* delta, uint64_t ext_w,
+    size_t quotient_size, size_t next_step,
+    uint64_t* global_scratch, size_t work_start, size_t work_count) {
+    uint64_t p0 = reinterpret_cast<uint64_t>(output);
+    uint64_t p1 = reinterpret_cast<uint64_t>(root_alpha);
+    uint64_t p2 = reinterpret_cast<uint64_t>(lookup_alpha);
+    uint64_t p3 = reinterpret_cast<uint64_t>(prep.values);
+    uint64_t p4 = static_cast<uint64_t>(prep.width);
+    uint64_t p5 = reinterpret_cast<uint64_t>(main.values);
+    uint64_t p6 = static_cast<uint64_t>(main.width);
+    uint64_t p7 = reinterpret_cast<uint64_t>(stage2.values);
+    uint64_t p8 = static_cast<uint64_t>(stage2.width);
+    uint64_t p9 = reinterpret_cast<uint64_t>(publics);
+    uint64_t p10 = reinterpret_cast<uint64_t>(selectors);
+    uint64_t p11 = reinterpret_cast<uint64_t>(delta);
+    uint64_t p12 = ext_w;
+    uint64_t p13 = static_cast<uint64_t>(quotient_size);
+    uint64_t p14 = static_cast<uint64_t>(next_step);
+    uint64_t p15 = reinterpret_cast<uint64_t>(global_scratch);
+    uint64_t p16 = static_cast<uint64_t>(work_start);
+    uint64_t p17 = static_cast<uint64_t>(work_count);
+    void* params[18] = {
+        &p0, &p1, &p2, &p3, &p4, &p5, &p6, &p7, &p8,
+        &p9, &p10, &p11, &p12, &p13, &p14, &p15, &p16, &p17,
+    };
+    const auto cr = multi_stark_quotient_jit::driver_api().launch_kernel(
+        jit->func,
+        static_cast<unsigned int>(blocks), 1, 1,
+        static_cast<unsigned int>(jit->tile), 1, 1,
+        static_cast<unsigned int>(jit->dynamic_shared),
+        reinterpret_cast<void*>(stream),
+        params,
+        nullptr);
+    return cr == multi_stark_quotient_jit::CUDA_DRV_SUCCESS
+        ? cudaSuccess
+        : cudaErrorLaunchFailure;
 }
 
 __global__ void canonicalize_goldilocks(uint64_t* values, size_t count) {
@@ -2063,10 +6025,45 @@ __global__ void goldilocks_ops_kernel(uint64_t* sums, uint64_t* differences,
     }
 }
 
-// A single-chunk message has no chunk tree to reduce. Assigning one thread
-// per row keeps every lane doing useful compression instead of leaving 31
-// lanes idle in the warp-per-row kernel, with the same chunk primitive and
-// little-endian digest encoding.
+__device__ __forceinline__ void blake3_store_digest(uint8_t* digest,
+                                                    const uint32_t output[8]) {
+#pragma unroll
+    for (unsigned int word = 0; word < 8; ++word) {
+        const uint32_t value = output[word];
+        digest[word * 4] = static_cast<uint8_t>(value);
+        digest[word * 4 + 1] = static_cast<uint8_t>(value >> 8);
+        digest[word * 4 + 2] = static_cast<uint8_t>(value >> 16);
+        digest[word * 4 + 3] = static_cast<uint8_t>(value >> 24);
+    }
+}
+
+template <unsigned int GROUP_SIZE>
+__device__ __forceinline__ void blake3_reduce_wave_subwarp(
+    uint32_t cv[8], unsigned int sub_lane, size_t valid, bool is_only_wave,
+    Blake3DomainMode domain) {
+    size_t count = valid;
+#pragma unroll
+    for (unsigned int step = 1; step < GROUP_SIZE; step <<= 1) {
+        uint32_t right[8];
+#pragma unroll
+        for (unsigned int word = 0; word < 8; ++word) {
+            right[word] = __shfl_down_sync(0xffffffffU, cv[word], step, GROUP_SIZE);
+        }
+        if (count > 1) {
+            const bool final_root = is_only_wave && count == 2;
+            if ((sub_lane & ((step << 1) - 1)) == 0) {
+                const size_t idx = sub_lane / step;
+                if (idx + 1 < count) {
+                    blake3_parent(cv, right, final_root, cv, domain);
+                }
+            }
+            count = (count + 1) >> 1;
+        }
+    }
+}
+
+// Single-chunk rows (<= 1 KiB): one thread per row keeps every lane busy
+// with zero warp shuffles or shared memory.
 __global__ void blake3_hash_short_rows_kernel(uint8_t* digests,
                                               const uint8_t* messages,
                                               size_t message_bytes,
@@ -2078,95 +6075,121 @@ __global__ void blake3_hash_short_rows_kernel(uint8_t* digests,
         uint32_t output[8];
         blake3_chunk(messages + index * message_bytes, message_bytes, 0, true,
                      output, domain);
-        uint8_t* digest = digests + index * 32;
-#pragma unroll
-        for (unsigned int word = 0; word < 8; ++word) {
-            const uint32_t value = output[word];
-            digest[word * 4] = static_cast<uint8_t>(value);
-            digest[word * 4 + 1] = static_cast<uint8_t>(value >> 8);
-            digest[word * 4 + 2] = static_cast<uint8_t>(value >> 16);
-            digest[word * 4 + 3] = static_cast<uint8_t>(value >> 24);
+        blake3_store_digest(digests + index * 32, output);
+    }
+}
+
+// Sub-warp rows (2..16 chunks): GROUP_SIZE lanes cooperate per row using
+// warp shuffles only (0 shared memory), avoiding 87.5-93.75% idle lanes on
+// 2-4 chunk rows.
+template <unsigned int GROUP_SIZE>
+__global__ void blake3_hash_rows_subwarp_t(uint8_t* digests,
+                                           const uint8_t* messages,
+                                           size_t message_bytes,
+                                           size_t message_count,
+                                           Blake3DomainMode domain) {
+    constexpr unsigned int GROUPS_PER_WARP = 32U / GROUP_SIZE;
+    const unsigned int sub_lane = threadIdx.x & (GROUP_SIZE - 1U);
+    const size_t group_index =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / GROUP_SIZE;
+    const size_t group_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) / GROUP_SIZE;
+    const size_t total_groups =
+        ((message_count + GROUPS_PER_WARP - 1) / GROUPS_PER_WARP) * GROUPS_PER_WARP;
+    const size_t chunks =
+        message_bytes == 0 ? 1 : (message_bytes + BLAKE3_CHUNK_BYTES - 1) / BLAKE3_CHUNK_BYTES;
+
+    for (size_t row = group_index; row < total_groups; row += group_stride) {
+        const bool row_valid = row < message_count;
+        uint32_t cv[8] = {};
+        if (row_valid && sub_lane < chunks) {
+            const uint8_t* message = messages + row * message_bytes;
+            const size_t chunk_offset = static_cast<size_t>(sub_lane) * BLAKE3_CHUNK_BYTES;
+            const size_t chunk_length =
+                chunk_offset < message_bytes
+                    ? ((message_bytes - chunk_offset) < BLAKE3_CHUNK_BYTES
+                           ? message_bytes - chunk_offset
+                           : BLAKE3_CHUNK_BYTES)
+                    : 0;
+            blake3_chunk(message + chunk_offset, chunk_length, sub_lane,
+                         chunks == 1, cv, domain);
+        }
+        blake3_reduce_wave_subwarp<GROUP_SIZE>(cv, sub_lane, chunks, true, domain);
+        if (row_valid && sub_lane == 0) {
+            blake3_store_digest(digests + row * 32, cv);
         }
     }
 }
 
-// One warp owns one message. Chunk compression is distributed across lanes;
-// lane zero then reduces the (at most 32) chunk chaining values into the root.
-// This matches the BLAKE3 tree shape while exposing parallelism within wide
-// Merkle leaves instead of assigning a long row to one scalar CUDA thread.
-__global__ void blake3_hash_rows_kernel(uint8_t* digests,
-                                        const uint8_t* messages,
-                                        size_t message_bytes,
-                                        size_t message_count,
-                                        Blake3DomainMode domain) {
-    __shared__ uint32_t chunk_values[THREADS / 32][32][8];
+// Wide rows (17..1024 chunks, up to 1 MiB): one warp per row streams waves of
+// 32 chunks into a 6-deep BLAKE3 CV stack (1.5 KiB SMEM/block, zero local
+// memory spill).
+__global__ void blake3_hash_rows_wide_kernel(uint8_t* digests,
+                                             const uint8_t* messages,
+                                             size_t message_bytes,
+                                             size_t message_count,
+                                             Blake3DomainMode domain) {
+    __shared__ uint32_t wave_stack[THREADS / 32][6][8];
     const unsigned int lane = threadIdx.x & 31U;
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const size_t warp_index =
         static_cast<size_t>(blockIdx.x) * (blockDim.x / 32) + warp_in_block;
     const size_t warp_stride =
         static_cast<size_t>(gridDim.x) * (blockDim.x / 32);
+    const size_t chunks =
+        message_bytes == 0 ? 1 : (message_bytes + BLAKE3_CHUNK_BYTES - 1) / BLAKE3_CHUNK_BYTES;
+    const size_t num_waves = (chunks + 31) / 32;
 
-    for (size_t message_index = warp_index; message_index < message_count;
-         message_index += warp_stride) {
-        const uint8_t* message = messages + message_index * message_bytes;
-        const size_t chunks = message_bytes == 0 ? 1 : (message_bytes + 1023) / 1024;
-        if (lane < chunks) {
-            const size_t chunk_offset = static_cast<size_t>(lane) * 1024;
-            const size_t chunk_length =
-                chunk_offset < message_bytes
-                    ? ((message_bytes - chunk_offset) < 1024
-                           ? message_bytes - chunk_offset
-                           : 1024)
-                    : 0;
-            uint32_t chunk_output[8];
-            blake3_chunk(message + chunk_offset, chunk_length, lane,
-                         chunks == 1, chunk_output, domain);
-#pragma unroll
-            for (unsigned int word = 0; word < 8; ++word) {
-                chunk_values[warp_in_block][lane][word] = chunk_output[word];
+    for (size_t row = warp_index; row < message_count; row += warp_stride) {
+        const uint8_t* message = messages + row * message_bytes;
+        unsigned int stack_top = 0;
+        for (size_t wave = 0; wave < num_waves; ++wave) {
+            const size_t base = wave * 32;
+            const size_t valid = (chunks - base < 32) ? (chunks - base) : 32;
+            const bool is_only_wave = num_waves == 1;
+            const bool is_last_wave = wave + 1 == num_waves;
+            uint32_t cv[8] = {};
+            if (lane < valid) {
+                const size_t chunk_idx = base + lane;
+                const size_t chunk_offset = chunk_idx * BLAKE3_CHUNK_BYTES;
+                const size_t chunk_length =
+                    chunk_offset < message_bytes
+                        ? ((message_bytes - chunk_offset) < BLAKE3_CHUNK_BYTES
+                               ? message_bytes - chunk_offset
+                               : BLAKE3_CHUNK_BYTES)
+                        : 0;
+                blake3_chunk(message + chunk_offset, chunk_length, chunk_idx,
+                             chunks == 1, cv, domain);
             }
-        }
-        __syncwarp();
-
-        if (lane == 0) {
-            size_t count = chunks;
-            while (count > 1) {
-                const bool root_level = count == 2;
-                size_t next_count = 0;
-                for (size_t index = 0; index + 1 < count; index += 2) {
-                    uint32_t parent[8];
-                    blake3_parent(chunk_values[warp_in_block][index],
-                                  chunk_values[warp_in_block][index + 1],
-                                  root_level, parent, domain);
+            blake3_reduce_wave_subwarp<32>(cv, lane, valid, is_only_wave, domain);
+            if (lane == 0) {
+                if (is_only_wave) {
+                    blake3_store_digest(digests + row * 32, cv);
+                } else if (!is_last_wave) {
+                    size_t total_waves = wave + 1;
+                    while ((total_waves & 1U) == 0) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
+                        total_waves >>= 1;
+                    }
 #pragma unroll
                     for (unsigned int word = 0; word < 8; ++word) {
-                        chunk_values[warp_in_block][next_count][word] = parent[word];
+                        wave_stack[warp_in_block][stack_top][word] = cv[word];
                     }
-                    ++next_count;
-                }
-                if ((count & 1U) != 0) {
-#pragma unroll
-                    for (unsigned int word = 0; word < 8; ++word) {
-                        chunk_values[warp_in_block][next_count][word] =
-                            chunk_values[warp_in_block][count - 1][word];
+                    ++stack_top;
+                } else {
+                    while (stack_top > 1) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
                     }
-                    ++next_count;
+                    blake3_parent(wave_stack[warp_in_block][0], cv, true, cv,
+                                  domain);
+                    blake3_store_digest(digests + row * 32, cv);
                 }
-                count = next_count;
-            }
-
-            uint8_t* digest = digests + message_index * 32;
-#pragma unroll
-            for (unsigned int word = 0; word < 8; ++word) {
-                const uint32_t value = chunk_values[warp_in_block][0][word];
-                digest[word * 4] = static_cast<uint8_t>(value);
-                digest[word * 4 + 1] = static_cast<uint8_t>(value >> 8);
-                digest[word * 4 + 2] = static_cast<uint8_t>(value >> 16);
-                digest[word * 4 + 3] = static_cast<uint8_t>(value >> 24);
             }
         }
-        __syncwarp();
     }
 }
 
@@ -2186,6 +6209,16 @@ __global__ void blake3_hash_digest_pairs_kernel(
     }
 }
 
+unsigned int blocks_for_groups(size_t message_count, unsigned int group_size) {
+    if (message_count == 0) {
+        return 0;
+    }
+    const unsigned int groups_per_block = THREADS / group_size;
+    const size_t required =
+        (message_count + groups_per_block - 1) / groups_per_block;
+    return static_cast<unsigned int>(required < MAX_BLOCKS ? required : MAX_BLOCKS);
+}
+
 cudaError_t launch_blake3_rows(
     uint8_t* digests, const uint8_t* messages, size_t message_bytes,
     size_t message_count,
@@ -2196,13 +6229,29 @@ cudaError_t launch_blake3_rows(
             digests, messages, message_bytes, message_count, domain);
         return cudaGetLastError();
     }
-    constexpr unsigned int WARPS_PER_BLOCK = THREADS / 32;
-    const size_t required =
-        (message_count + WARPS_PER_BLOCK - 1) / WARPS_PER_BLOCK;
-    const unsigned int blocks = static_cast<unsigned int>(
-        required < MAX_BLOCKS ? required : MAX_BLOCKS);
-    blake3_hash_rows_kernel<<<blocks, THREADS, 0, cudaStreamPerThread>>>(
-        digests, messages, message_bytes, message_count, domain);
+    const size_t chunks =
+        (message_bytes + BLAKE3_CHUNK_BYTES - 1) / BLAKE3_CHUNK_BYTES;
+    if (chunks <= 2) {
+        blake3_hash_rows_subwarp_t<2><<<blocks_for_groups(message_count, 2), THREADS, 0,
+                                        cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else if (chunks <= 4) {
+        blake3_hash_rows_subwarp_t<4><<<blocks_for_groups(message_count, 4), THREADS, 0,
+                                        cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else if (chunks <= 8) {
+        blake3_hash_rows_subwarp_t<8><<<blocks_for_groups(message_count, 8), THREADS, 0,
+                                        cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else if (chunks <= 16) {
+        blake3_hash_rows_subwarp_t<16><<<blocks_for_groups(message_count, 16), THREADS, 0,
+                                         cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    } else {
+        blake3_hash_rows_wide_kernel<<<blocks_for_groups(message_count, 32), THREADS, 0,
+                                       cudaStreamPerThread>>>(
+            digests, messages, message_bytes, message_count, domain);
+    }
     return cudaGetLastError();
 }
 
@@ -2215,49 +6264,418 @@ cudaError_t launch_blake3_digest_pairs(
     return cudaGetLastError();
 }
 
-__global__ void gather_resident_lde_group(
-    uint64_t* output, const uint64_t* const* columns, const size_t* strides,
-    size_t row_start, size_t rows, size_t width) {
-    const size_t count = rows * width;
-    const size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         index < count; index += grid_stride) {
-        const size_t column = index % width;
-        const size_t row = row_start + index / width;
-        output[index] = columns[column][row * strides[column]];
+// Per-matrix descriptor for direct-read BLAKE3 leaf hashing (eliminates both
+// per-column pointer tables and intermediate `combined_rows` staging copies).
+struct LeafMatrixDesc {
+    const uint64_t* values;
+    uint32_t width;
+    uint32_t col_prefix;
+};
+
+constexpr size_t INLINE_LEAF_MATRICES = 64;
+
+struct InlineLeafMatrixTable {
+    LeafMatrixDesc descs[INLINE_LEAF_MATRICES];
+    uint32_t count;
+};
+
+struct InlineDescSource {
+    InlineLeafMatrixTable table;
+    __device__ __forceinline__ const LeafMatrixDesc* ptr() const {
+        return table.descs;
+    }
+    __device__ __forceinline__ uint32_t len() const { return table.count; }
+};
+
+struct PtrDescSource {
+    const LeafMatrixDesc* descs;
+    uint32_t count;
+    __device__ __forceinline__ const LeafMatrixDesc* ptr() const {
+        return descs;
+    }
+    __device__ __forceinline__ uint32_t len() const { return count; }
+};
+
+__device__ __forceinline__ void blake3_chunk_lde(
+    const LeafMatrixDesc* descs, uint32_t matrix_count, size_t total_width,
+    size_t output_stride, size_t height, size_t row, size_t chunk_idx,
+    bool root, bool salted, Blake3SaltSeed seed, uint32_t output[8],
+    Blake3DomainMode domain) {
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const size_t w_start = chunk_idx * CHUNK_WORDS;
+    const size_t w_end =
+        (w_start + CHUNK_WORDS < output_stride) ? (w_start + CHUNK_WORDS) : output_stride;
+    const size_t chunk_words = w_end - w_start;
+    const size_t blocks = (chunk_words + 7) / 8;
+
+    uint32_t m = matrix_count;
+    const uint64_t* cur_row = nullptr;
+    uint32_t cur_width = 0;
+    uint32_t local_col = 0;
+    if (w_start < total_width) {
+        uint32_t lo = 0;
+        uint32_t hi = matrix_count;
+        while (lo + 1 < hi) {
+            const uint32_t mid = lo + ((hi - lo) >> 1);
+            if (descs[mid].col_prefix <= w_start) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        m = lo;
+        cur_width = descs[m].width;
+        cur_row = descs[m].values + row * static_cast<size_t>(cur_width);
+        local_col = static_cast<uint32_t>(w_start - descs[m].col_prefix);
+    }
+
+    uint64_t salt[2] = {0, 0};
+    if (salted && w_end > total_width) {
+        blake3_derive_leaf_salt(seed.words, static_cast<uint64_t>(height),
+                                static_cast<uint64_t>(row), salt);
+    }
+
+    uint32_t chaining_value[8];
+    const uint32_t domain_flags = blake3_domain_flags(domain);
+    const uint32_t* init_cv = blake3_leaf_cv(domain);
+#pragma unroll
+    for (unsigned int i = 0; i < 8; ++i) {
+        chaining_value[i] = init_cv[i];
+    }
+
+    for (size_t block_index = 0; block_index < blocks; ++block_index) {
+        const size_t w_base = w_start + block_index * 8;
+        const size_t block_words = (w_end - w_base < 8) ? (w_end - w_base) : 8;
+        uint32_t block[16];
+        if (m < matrix_count && block_words == 8 && local_col + 8 <= cur_width) {
+            const uint64_t* ptr = cur_row + local_col;
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                const uint64_t v = ptr[i];
+                block[2 * i] = static_cast<uint32_t>(v);
+                block[2 * i + 1] = static_cast<uint32_t>(v >> 32);
+            }
+            local_col += 8;
+            if (local_col == cur_width) {
+                ++m;
+                if (m < matrix_count) {
+                    cur_width = descs[m].width;
+                    cur_row = descs[m].values + row * static_cast<size_t>(cur_width);
+                    local_col = 0;
+                }
+            }
+        } else {
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                uint64_t v = 0;
+                if (i < block_words) {
+                    const size_t w = w_base + i;
+                    if (m < matrix_count) {
+                        v = cur_row[local_col++];
+                        if (local_col == cur_width) {
+                            ++m;
+                            if (m < matrix_count) {
+                                cur_width = descs[m].width;
+                                cur_row = descs[m].values + row * static_cast<size_t>(cur_width);
+                                local_col = 0;
+                            }
+                        }
+                    } else {
+                        v = salt[w - total_width];
+                    }
+                }
+                block[2 * i] = static_cast<uint32_t>(v);
+                block[2 * i + 1] = static_cast<uint32_t>(v >> 32);
+            }
+        }
+        uint32_t flags = domain_flags | (block_index == 0 ? BLAKE3_CHUNK_START : 0U);
+        const bool last = block_index + 1 == blocks;
+        if (last) {
+            flags |= BLAKE3_CHUNK_END;
+            if (root) {
+                flags |= BLAKE3_ROOT;
+            }
+        }
+        uint32_t compressed[16];
+        blake3_compress(chaining_value, block, static_cast<uint64_t>(chunk_idx),
+                        static_cast<uint32_t>(block_words * sizeof(uint64_t)),
+                        flags, compressed);
+        if (last) {
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                output[i] = compressed[i];
+            }
+        } else {
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                chaining_value[i] = compressed[i];
+            }
+        }
     }
 }
 
-__global__ void gather_resident_lde_group_strided(
-    uint64_t* output, const uint64_t* const* columns, const size_t* strides,
-    size_t row_start, size_t rows, size_t width, size_t output_stride) {
-    const size_t count = rows * width;
+template <typename DescSource>
+__global__ void blake3_hash_lde_short_t(uint8_t* digests, DescSource source,
+                                        size_t total_width,
+                                        size_t output_stride, size_t height,
+                                        bool salted, Blake3SaltSeed seed,
+                                        Blake3DomainMode domain) {
+    const LeafMatrixDesc* descs = source.ptr();
+    const uint32_t matrix_count = source.len();
     const size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         index < count; index += grid_stride) {
-        const size_t column = index % width;
-        const size_t local_row = index / width;
-        const size_t row = row_start + local_row;
-        output[local_row * output_stride + column] =
-            columns[column][row * strides[column]];
+    for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         row < height; row += grid_stride) {
+        uint32_t output[8];
+        blake3_chunk_lde(descs, matrix_count, total_width, output_stride, height,
+                         row, 0, true, salted, seed, output, domain);
+        blake3_store_digest(digests + row * 32, output);
     }
 }
 
-__global__ void fill_leaf_salts_kernel(
-    uint64_t* output, size_t output_stride, size_t salt_col_offset,
-    uint64_t height, size_t row_start, size_t rows, Blake3SaltSeed seed) {
-    const size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t local_row =
-             static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         local_row < rows; local_row += grid_stride) {
-        uint64_t salt[2];
-        blake3_derive_leaf_salt(seed.words, height,
-                                static_cast<uint64_t>(row_start + local_row),
-                                salt);
-        uint64_t* dst = output + local_row * output_stride + salt_col_offset;
-        dst[0] = salt[0];
-        dst[1] = salt[1];
+template <typename DescSource, unsigned int GROUP_SIZE>
+__global__ void blake3_hash_lde_subwarp_t(uint8_t* digests, DescSource source,
+                                          size_t total_width,
+                                          size_t output_stride, size_t height,
+                                          bool salted, Blake3SaltSeed seed,
+                                          Blake3DomainMode domain) {
+    constexpr unsigned int GROUPS_PER_WARP = 32U / GROUP_SIZE;
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const LeafMatrixDesc* descs = source.ptr();
+    const uint32_t matrix_count = source.len();
+    const unsigned int sub_lane = threadIdx.x & (GROUP_SIZE - 1U);
+    const size_t group_index =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / GROUP_SIZE;
+    const size_t group_stride =
+        (static_cast<size_t>(gridDim.x) * blockDim.x) / GROUP_SIZE;
+    const size_t total_groups =
+        ((height + GROUPS_PER_WARP - 1) / GROUPS_PER_WARP) * GROUPS_PER_WARP;
+    const size_t chunks = (output_stride + CHUNK_WORDS - 1) / CHUNK_WORDS;
+
+    for (size_t row = group_index; row < total_groups; row += group_stride) {
+        const bool row_valid = row < height;
+        uint32_t cv[8] = {};
+        if (row_valid && sub_lane < chunks) {
+            blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
+                             height, row, sub_lane, chunks == 1, salted, seed,
+                             cv, domain);
+        }
+        blake3_reduce_wave_subwarp<GROUP_SIZE>(cv, sub_lane, chunks, true, domain);
+        if (row_valid && sub_lane == 0) {
+            blake3_store_digest(digests + row * 32, cv);
+        }
     }
+}
+
+template <typename DescSource>
+__global__ void blake3_hash_lde_wide_t(uint8_t* digests, DescSource source,
+                                       size_t total_width,
+                                       size_t output_stride, size_t height,
+                                       bool salted, Blake3SaltSeed seed,
+                                       Blake3DomainMode domain) {
+    __shared__ uint32_t wave_stack[THREADS / 32][6][8];
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const LeafMatrixDesc* descs = source.ptr();
+    const uint32_t matrix_count = source.len();
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int warp_in_block = threadIdx.x >> 5;
+    const size_t warp_index =
+        static_cast<size_t>(blockIdx.x) * (blockDim.x / 32) + warp_in_block;
+    const size_t warp_stride =
+        static_cast<size_t>(gridDim.x) * (blockDim.x / 32);
+    const size_t chunks = (output_stride + CHUNK_WORDS - 1) / CHUNK_WORDS;
+    const size_t num_waves = (chunks + 31) / 32;
+
+    for (size_t row = warp_index; row < height; row += warp_stride) {
+        unsigned int stack_top = 0;
+        for (size_t wave = 0; wave < num_waves; ++wave) {
+            const size_t base = wave * 32;
+            const size_t valid = (chunks - base < 32) ? (chunks - base) : 32;
+            const bool is_only_wave = num_waves == 1;
+            const bool is_last_wave = wave + 1 == num_waves;
+            uint32_t cv[8] = {};
+            if (lane < valid) {
+                blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
+                                 height, row, base + lane, chunks == 1, salted,
+                                 seed, cv, domain);
+            }
+            blake3_reduce_wave_subwarp<32>(cv, lane, valid, is_only_wave, domain);
+            if (lane == 0) {
+                if (is_only_wave) {
+                    blake3_store_digest(digests + row * 32, cv);
+                } else if (!is_last_wave) {
+                    size_t total_waves = wave + 1;
+                    while ((total_waves & 1U) == 0) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
+                        total_waves >>= 1;
+                    }
+#pragma unroll
+                    for (unsigned int word = 0; word < 8; ++word) {
+                        wave_stack[warp_in_block][stack_top][word] = cv[word];
+                    }
+                    ++stack_top;
+                } else {
+                    while (stack_top > 1) {
+                        --stack_top;
+                        blake3_parent(wave_stack[warp_in_block][stack_top], cv,
+                                      false, cv, domain);
+                    }
+                    blake3_parent(wave_stack[warp_in_block][0], cv, true, cv,
+                                  domain);
+                    blake3_store_digest(digests + row * 32, cv);
+                }
+            }
+        }
+    }
+}
+
+template <typename DescSource>
+cudaError_t launch_blake3_lde_source(uint8_t* digests, DescSource source,
+                                     size_t total_width, size_t output_stride,
+                                     size_t height, bool salted,
+                                     Blake3SaltSeed seed,
+                                     Blake3DomainMode domain) {
+    constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
+    const size_t chunks = (output_stride + CHUNK_WORDS - 1) / CHUNK_WORDS;
+    if (chunks <= 1) {
+        blake3_hash_lde_short_t<DescSource><<<blocks_for(height), THREADS, 0,
+                                              cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 2) {
+        blake3_hash_lde_subwarp_t<DescSource, 2><<<blocks_for_groups(height, 2),
+                                                   THREADS, 0,
+                                                   cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 4) {
+        blake3_hash_lde_subwarp_t<DescSource, 4><<<blocks_for_groups(height, 4),
+                                                   THREADS, 0,
+                                                   cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 8) {
+        blake3_hash_lde_subwarp_t<DescSource, 8><<<blocks_for_groups(height, 8),
+                                                   THREADS, 0,
+                                                   cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else if (chunks <= 16) {
+        blake3_hash_lde_subwarp_t<DescSource, 16><<<blocks_for_groups(height, 16),
+                                                    THREADS, 0,
+                                                    cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    } else {
+        blake3_hash_lde_wide_t<DescSource><<<blocks_for_groups(height, 32),
+                                             THREADS, 0, cudaStreamPerThread>>>(
+            digests, source, total_width, output_stride, height, salted, seed,
+            domain);
+    }
+    return cudaGetLastError();
+}
+
+constexpr size_t LEAF_DESC_RING_SLOTS = 8;
+
+struct LeafDescRingSlot {
+    LeafMatrixDesc* pinned = nullptr;
+    size_t capacity = 0;
+    cudaEvent_t copy_done = nullptr;
+    bool busy = false;
+};
+
+struct LeafDescRing {
+    LeafDescRingSlot slots[LEAF_DESC_RING_SLOTS];
+    size_t next = 0;
+};
+
+LeafDescRing leaf_desc_rings[MAX_CUDA_DEVICES];
+pthread_mutex_t leaf_desc_ring_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+cudaError_t launch_blake3_lde_descs(uint8_t* digests,
+                                    const LeafMatrixDesc* host_descs,
+                                    size_t matrix_count, size_t total_width,
+                                    size_t output_stride, size_t height,
+                                    bool salted, Blake3SaltSeed seed,
+                                    Blake3DomainMode domain) {
+    if (matrix_count == 0) {
+        return cudaErrorInvalidValue;
+    }
+    if (matrix_count <= INLINE_LEAF_MATRICES) {
+        InlineDescSource source{};
+        source.table.count = static_cast<uint32_t>(matrix_count);
+        for (size_t i = 0; i < matrix_count; ++i) {
+            source.table.descs[i] = host_descs[i];
+        }
+        return launch_blake3_lde_source(digests, source, total_width,
+                                        output_stride, height, salted, seed,
+                                        domain);
+    }
+    if (matrix_count > UINT32_MAX) {
+        return cudaErrorInvalidValue;
+    }
+
+    const int dev = current_device_index();
+    const size_t desc_bytes = matrix_count * sizeof(LeafMatrixDesc);
+    LeafMatrixDesc* device_descs = nullptr;
+
+    pthread_mutex_lock(&leaf_desc_ring_mutex);
+    LeafDescRing& ring = leaf_desc_rings[dev];
+    LeafDescRingSlot& slot = ring.slots[ring.next++ % LEAF_DESC_RING_SLOTS];
+    cudaError_t status = cudaSuccess;
+    if (slot.busy && slot.copy_done != nullptr) {
+        status = cudaEventSynchronize(slot.copy_done);
+        slot.busy = false;
+    }
+    if (status == cudaSuccess && slot.capacity < matrix_count) {
+        const size_t new_cap = matrix_count > 256 ? matrix_count : 256;
+        if (slot.pinned != nullptr) {
+            status = cudaFreeHost(slot.pinned);
+            if (status == cudaSuccess) {
+                slot.pinned = nullptr;
+                slot.capacity = 0;
+            }
+        }
+        if (status == cudaSuccess) {
+            status = cudaMallocHost(reinterpret_cast<void**>(&slot.pinned),
+                                    new_cap * sizeof(LeafMatrixDesc));
+            if (status == cudaSuccess) {
+                slot.capacity = new_cap;
+            }
+        }
+    }
+    if (status == cudaSuccess && slot.copy_done == nullptr) {
+        status = cudaEventCreateWithFlags(&slot.copy_done,
+                                          cudaEventDisableTiming);
+    }
+    if (status == cudaSuccess) {
+        std::memcpy(slot.pinned, host_descs, desc_bytes);
+        status = cudaMalloc(reinterpret_cast<void**>(&device_descs), desc_bytes);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(device_descs, slot.pinned, desc_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaEventRecord(slot.copy_done, cudaStreamPerThread);
+        slot.busy = (status == cudaSuccess);
+    }
+    pthread_mutex_unlock(&leaf_desc_ring_mutex);
+
+    if (status == cudaSuccess) {
+        PtrDescSource source{device_descs, static_cast<uint32_t>(matrix_count)};
+        status = launch_blake3_lde_source(digests, source, total_width,
+                                          output_stride, height, salted, seed,
+                                          domain);
+    }
+    if (device_descs != nullptr) {
+        const cudaError_t free_status = cudaFree(device_descs);
+        if (status == cudaSuccess) {
+            status = free_status;
+        }
+    }
+    return status;
 }
 
 cudaError_t hash_resident_lde_group(
@@ -2266,18 +6684,20 @@ cudaError_t hash_resident_lde_group(
     const uint8_t* salt_seed = nullptr) {
     const bool salted = salt_seed != nullptr;
     const size_t salt_words = salted ? 2 : 0;
-    const size_t max_words = (32 * 1024) / sizeof(uint64_t) - salt_words;
+    const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
     size_t total_width = 0;
+    size_t matrix_count = 0;
     for (size_t index = 0; index < handle_count; ++index) {
         const ResidentLde* lde = static_cast<const ResidentLde*>(handles[index]);
-        if (lde != nullptr && lde->height == height) {
+        if (lde != nullptr && lde->height == height && lde->width != 0) {
             if (lde->width > SIZE_MAX - total_width) {
                 return cudaErrorInvalidValue;
             }
             total_width += lde->width;
+            ++matrix_count;
         }
     }
-    if (total_width == 0 || total_width > max_words) {
+    if (total_width == 0 || total_width > max_words || matrix_count == 0) {
         return cudaErrorInvalidValue;
     }
     const size_t output_stride = total_width + salt_words;
@@ -2285,91 +6705,32 @@ cudaError_t hash_resident_lde_group(
         return cudaErrorInvalidValue;
     }
 
-    constexpr size_t ROW_STAGING_BYTES = size_t(32) << 20;
-    const size_t row_bytes = output_stride * sizeof(uint64_t);
-    const size_t rows_per_chunk =
-        (ROW_STAGING_BYTES / row_bytes) > 0 ? (ROW_STAGING_BYTES / row_bytes) : 1;
     const Blake3SaltSeed seed_words =
         salted ? load_salt_seed_host(salt_seed) : Blake3SaltSeed{};
-    const uint64_t** host_columns =
-        new (std::nothrow) const uint64_t*[total_width];
-    size_t* host_strides = new (std::nothrow) size_t[total_width];
-    if (host_columns == nullptr || host_strides == nullptr) {
-        delete[] host_columns;
-        delete[] host_strides;
-        return cudaErrorMemoryAllocation;
+    LeafMatrixDesc inline_buf[INLINE_LEAF_MATRICES];
+    LeafMatrixDesc* heap_buf = nullptr;
+    LeafMatrixDesc* descs = inline_buf;
+    if (matrix_count > INLINE_LEAF_MATRICES) {
+        heap_buf = new (std::nothrow) LeafMatrixDesc[matrix_count];
+        if (heap_buf == nullptr) {
+            return cudaErrorMemoryAllocation;
+        }
+        descs = heap_buf;
     }
-    size_t column_offset = 0;
+    size_t out_idx = 0;
+    uint32_t prefix = 0;
     for (size_t index = 0; index < handle_count; ++index) {
         const ResidentLde* lde = static_cast<const ResidentLde*>(handles[index]);
-        if (lde == nullptr || lde->height != height) {
+        if (lde == nullptr || lde->height != height || lde->width == 0) {
             continue;
         }
-        for (size_t column = 0; column < lde->width; ++column) {
-            host_columns[column_offset] = lde->values + column;
-            host_strides[column_offset++] = lde->width;
-        }
+        descs[out_idx++] = {lde->values, static_cast<uint32_t>(lde->width), prefix};
+        prefix += static_cast<uint32_t>(lde->width);
     }
-    DeviceBuffer device_columns;
-    DeviceBuffer device_strides;
-    cudaError_t status = device_columns.allocate(total_width);
-    if (status == cudaSuccess) {
-        status = device_strides.allocate(total_width);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_columns.get(), host_columns,
-                            total_width * sizeof(uint64_t*),
-                            cudaMemcpyHostToDevice);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_strides.get(), host_strides,
-                            total_width * sizeof(size_t),
-                            cudaMemcpyHostToDevice);
-    }
-    delete[] host_columns;
-    delete[] host_strides;
-    DeviceBuffer combined_rows;
-    if (status == cudaSuccess) {
-        status = combined_rows.allocate(
-            (height < rows_per_chunk ? height : rows_per_chunk) * output_stride);
-    }
-    for (size_t row_start = 0; status == cudaSuccess && row_start < height;
-         row_start += rows_per_chunk) {
-        const size_t rows =
-            (height - row_start < rows_per_chunk) ? height - row_start
-                                                   : rows_per_chunk;
-        const size_t count = rows * total_width;
-        if (salted) {
-            gather_resident_lde_group_strided<<<blocks_for(count), THREADS, 0,
-                                                cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width, output_stride);
-            status = cudaGetLastError();
-            if (status == cudaSuccess) {
-                fill_leaf_salts_kernel<<<blocks_for(rows), THREADS, 0,
-                                         cudaStreamPerThread>>>(
-                    combined_rows.get(), output_stride, total_width,
-                    static_cast<uint64_t>(height), row_start, rows, seed_words);
-                status = cudaGetLastError();
-            }
-        } else {
-            gather_resident_lde_group<<<blocks_for(count), THREADS, 0,
-                                        cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width);
-            status = cudaGetLastError();
-        }
-        if (status == cudaSuccess) {
-            status = launch_blake3_rows(
-                digests + row_start * 32,
-                reinterpret_cast<const uint8_t*>(combined_rows.get()), row_bytes,
-                rows, domain);
-        }
-    }
+    const cudaError_t status = launch_blake3_lde_descs(
+        digests, descs, out_idx, total_width, output_stride, height, salted,
+        seed_words, domain);
+    delete[] heap_buf;
     return status;
 }
 
@@ -2382,6 +6743,7 @@ cudaError_t hash_partitioned_lde_group(
     bool has_host = false;
     bool has_resident = false;
     size_t total_width = 0;
+    size_t active_matrices = 0;
     for (size_t index = 0; index < matrix_count; ++index) {
         if (heights[index] != height) {
             continue;
@@ -2392,6 +6754,9 @@ cudaError_t hash_partitioned_lde_group(
         total_width += widths[index];
         has_host = has_host || host_values[index] != nullptr;
         has_resident = has_resident || handles[index] != nullptr;
+        if (widths[index] != 0) {
+            ++active_matrices;
+        }
     }
     if (!has_host) {
         return hash_resident_lde_group(digests, handles, matrix_count, height,
@@ -2399,8 +6764,9 @@ cudaError_t hash_partitioned_lde_group(
     }
     const bool salted = salt_seed != nullptr;
     const size_t salt_words = salted ? 2 : 0;
-    const size_t max_words = (32 * 1024) / sizeof(uint64_t) - salt_words;
-    if (!has_resident || total_width == 0 || total_width > max_words) {
+    const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
+    if (!has_resident || total_width == 0 || total_width > max_words ||
+        active_matrices == 0) {
         return cudaErrorInvalidValue;
     }
     const size_t output_stride = total_width + salt_words;
@@ -2408,23 +6774,28 @@ cudaError_t hash_partitioned_lde_group(
         return cudaErrorInvalidValue;
     }
 
-    const uint64_t** host_columns =
-        new (std::nothrow) const uint64_t*[total_width];
-    size_t* host_strides = new (std::nothrow) size_t[total_width];
+    LeafMatrixDesc inline_buf[INLINE_LEAF_MATRICES];
+    LeafMatrixDesc* heap_buf = nullptr;
+    LeafMatrixDesc* descs = inline_buf;
+    if (active_matrices > INLINE_LEAF_MATRICES) {
+        heap_buf = new (std::nothrow) LeafMatrixDesc[active_matrices];
+        if (heap_buf == nullptr) {
+            return cudaErrorMemoryAllocation;
+        }
+        descs = heap_buf;
+    }
     void** registered = new (std::nothrow) void*[matrix_count]();
-    if (host_columns == nullptr || host_strides == nullptr ||
-        registered == nullptr) {
-        delete[] host_columns;
-        delete[] host_strides;
-        delete[] registered;
+    if (registered == nullptr) {
+        delete[] heap_buf;
         return cudaErrorMemoryAllocation;
     }
 
     cudaError_t status = cudaSuccess;
-    size_t column_offset = 0;
+    size_t out_idx = 0;
+    uint32_t prefix = 0;
     for (size_t index = 0; status == cudaSuccess && index < matrix_count;
          ++index) {
-        if (heights[index] != height) {
+        if (heights[index] != height || widths[index] == 0) {
             continue;
         }
         const uint64_t* values = nullptr;
@@ -2445,77 +6816,18 @@ cudaError_t hash_partitioned_lde_group(
             status = cudaHostGetDevicePointer(&mapped, host, 0);
             values = static_cast<const uint64_t*>(mapped);
         }
-        for (size_t column = 0; status == cudaSuccess && column < widths[index];
-             ++column) {
-            host_columns[column_offset] = values + column;
-            host_strides[column_offset++] = widths[index];
+        if (status == cudaSuccess) {
+            descs[out_idx++] = {values, static_cast<uint32_t>(widths[index]), prefix};
+            prefix += static_cast<uint32_t>(widths[index]);
         }
     }
 
-    DeviceBuffer device_columns;
-    DeviceBuffer device_strides;
-    DeviceBuffer combined_rows;
-    constexpr size_t ROW_STAGING_BYTES = size_t(32) << 20;
-    const size_t row_bytes = output_stride * sizeof(uint64_t);
-    const size_t rows_per_chunk =
-        (ROW_STAGING_BYTES / row_bytes) > 0 ? (ROW_STAGING_BYTES / row_bytes) : 1;
     const Blake3SaltSeed seed_words =
         salted ? load_salt_seed_host(salt_seed) : Blake3SaltSeed{};
     if (status == cudaSuccess) {
-        status = device_columns.allocate(total_width);
-    }
-    if (status == cudaSuccess) {
-        status = device_strides.allocate(total_width);
-    }
-    if (status == cudaSuccess) {
-        status = combined_rows.allocate(
-            (height < rows_per_chunk ? height : rows_per_chunk) * output_stride);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_columns.get(), host_columns,
-                            total_width * sizeof(uint64_t*),
-                            cudaMemcpyHostToDevice);
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpy(device_strides.get(), host_strides,
-                            total_width * sizeof(size_t), cudaMemcpyHostToDevice);
-    }
-    for (size_t row_start = 0; status == cudaSuccess && row_start < height;
-         row_start += rows_per_chunk) {
-        const size_t rows =
-            (height - row_start < rows_per_chunk) ? height - row_start
-                                                   : rows_per_chunk;
-        const size_t count = rows * total_width;
-        if (salted) {
-            gather_resident_lde_group_strided<<<blocks_for(count), THREADS, 0,
-                                                cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width, output_stride);
-            status = cudaGetLastError();
-            if (status == cudaSuccess) {
-                fill_leaf_salts_kernel<<<blocks_for(rows), THREADS, 0,
-                                         cudaStreamPerThread>>>(
-                    combined_rows.get(), output_stride, total_width,
-                    static_cast<uint64_t>(height), row_start, rows, seed_words);
-                status = cudaGetLastError();
-            }
-        } else {
-            gather_resident_lde_group<<<blocks_for(count), THREADS, 0,
-                                        cudaStreamPerThread>>>(
-                combined_rows.get(),
-                reinterpret_cast<const uint64_t* const*>(device_columns.get()),
-                reinterpret_cast<const size_t*>(device_strides.get()), row_start,
-                rows, total_width);
-            status = cudaGetLastError();
-        }
-        if (status == cudaSuccess) {
-            status = launch_blake3_rows(
-                digests + row_start * 32,
-                reinterpret_cast<const uint8_t*>(combined_rows.get()), row_bytes,
-                rows, domain);
-        }
+        status = launch_blake3_lde_descs(digests, descs, out_idx, total_width,
+                                         output_stride, height, salted,
+                                         seed_words, domain);
     }
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
@@ -2529,9 +6841,8 @@ cudaError_t hash_partitioned_lde_group(
             }
         }
     }
-    delete[] host_columns;
-    delete[] host_strides;
     delete[] registered;
+    delete[] heap_buf;
     return status;
 }
 
@@ -2678,6 +6989,8 @@ static int coset_lde_create(
     const size_t input_elements = height * width;
     const size_t output_elements = extended_height * width;
     const size_t input_bytes=input_elements*sizeof(uint64_t);
+    const bool prof = s1_profile_enabled();
+    uint64_t t0 = prof ? monotonic_ns() : 0;
     status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
                         output_elements * sizeof(uint64_t));
     if (status == cudaSuccess) {
@@ -2685,16 +6998,17 @@ static int coset_lde_create(
                             input_elements * sizeof(uint64_t));
     }
     if (status == cudaSuccess) lde->trace_height = height;
+    if (prof) {
+        const uint64_t t1 = monotonic_ns();
+        s1_prof_add(0, t1 - t0);
+        t0 = t1;
+    }
 
     if (status == cudaSuccess) {
         if (writer) {
-            constexpr size_t TILE_ROWS = size_t(1) << 16;
-            for (size_t first = 0; status == cudaSuccess && first < height; first += TILE_ROWS) {
-                const size_t rows = height - first < TILE_ROWS ? height - first : TILE_ROWS;
-                status = static_cast<cudaError_t>(writer(context, device_id,
-                    lde->trace_values + first * width, first, rows));
-            }
-        } else if (input_bytes >= (size_t(8) << 20)) {
+            status = static_cast<cudaError_t>(
+                writer(context, device_id, lde->trace_values, 0, height));
+        } else if (input_bytes >= (size_t(256) << 10)) {
             status = staged_upload(lde->trace_values, input, input_bytes);
         } else {
             status = cudaMemcpyAsync(lde->trace_values, input,
@@ -2703,9 +7017,23 @@ static int coset_lde_create(
                                      cudaStreamPerThread);
         }
     }
+    if (prof) {
+        const uint64_t t1 = monotonic_ns();
+        s1_prof_add(writer ? 2 : 1, t1 - t0);
+        t0 = t1;
+    }
     if (status == cudaSuccess)
         status = coset_lde(device_id, lde->trace_values, lde->values, height, width, extended_height, plan);
+    if (prof) {
+        const uint64_t t1 = monotonic_ns();
+        s1_prof_add(3, t1 - t0);
+        t0 = t1;
+    }
     if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
+    if (prof) {
+        s1_prof_add(4, monotonic_ns() - t0);
+        s1_prof_add(5, 1);
+    }
     if (status != cudaSuccess) {
         destroy_resident_lde(lde);
         return static_cast<int>(status);
@@ -2714,11 +7042,320 @@ static int coset_lde_create(
     return static_cast<int>(cudaSuccess);
 }
 
+extern "C" void multi_stark_cuda_s1_profile_take(uint64_t out[6]) {
+    for (size_t i = 0; i < 6; ++i) {
+        out[i] = __atomic_exchange_n(&g_s1_prof[i], 0ULL, __ATOMIC_RELAXED);
+    }
+}
+
 extern "C" int multi_stark_cuda_coset_lde_create(
     int device_id, void** handle, const uint64_t* input, size_t height,
     size_t width, size_t added_bits, const MultiStarkNttPlan* plan) {
     return coset_lde_create(device_id, handle, input, height, width, added_bits,
         plan, nullptr, nullptr);
+}
+
+extern "C" int multi_stark_cuda_coset_lde_create_batch(
+    int device_id, void** handles, const uint64_t* const* inputs,
+    const size_t* widths, size_t count, size_t height, size_t added_bits,
+    const MultiStarkNttPlan* plan, bool release_traces) {
+    if (handles == nullptr || inputs == nullptr || widths == nullptr ||
+        count == 0 || plan == nullptr || plan->shift_powers == nullptr ||
+        !is_power_of_two(height) || added_bits >= sizeof(size_t) * 8 ||
+        height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        handles[i] = nullptr;
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (inputs[i] == nullptr || widths[i] == 0 || widths[i] > UINT32_MAX ||
+            widths[i] > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += widths[i];
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    ResidentLde* inline_ldes[STACK_BATCH];
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    void* inline_dsts[STACK_BATCH];
+    const void* inline_srcs[STACK_BATCH];
+    size_t inline_bytes[STACK_BATCH];
+    ResidentLde** heap_ldes = nullptr;
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    void** heap_dsts = nullptr;
+    const void** heap_srcs = nullptr;
+    size_t* heap_bytes = nullptr;
+    ResidentLde** ldes = inline_ldes;
+    MultiStarkLdeGroupItem* items = inline_items;
+    void** upload_dsts = inline_dsts;
+    const void** upload_srcs = inline_srcs;
+    size_t* upload_bytes = inline_bytes;
+    if (count > STACK_BATCH) {
+        heap_ldes = new (std::nothrow) ResidentLde*[count]();
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        heap_dsts = new (std::nothrow) void*[count];
+        heap_srcs = new (std::nothrow) const void*[count];
+        heap_bytes = new (std::nothrow) size_t[count];
+        if (heap_ldes == nullptr || heap_items == nullptr || heap_dsts == nullptr ||
+            heap_srcs == nullptr || heap_bytes == nullptr) {
+            delete[] heap_ldes;
+            delete[] heap_items;
+            delete[] heap_dsts;
+            delete[] heap_srcs;
+            delete[] heap_bytes;
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        ldes = heap_ldes;
+        items = heap_items;
+        upload_dsts = heap_dsts;
+        upload_srcs = heap_srcs;
+        upload_bytes = heap_bytes;
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i] = nullptr;
+        }
+    }
+
+    const bool prof = s1_profile_enabled();
+    uint64_t alloc_ns = 0;
+    uint64_t upload_ns = 0;
+    uint64_t temp_t0 = prof ? monotonic_ns() : 0;
+    uint64_t* temp_traces = nullptr;
+    if (release_traces) {
+        status = cudaMalloc(reinterpret_cast<void**>(&temp_traces),
+                            height * total_width * sizeof(uint64_t));
+    }
+
+    size_t trace_offset = 0;
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const size_t width = widths[i];
+        status = create_resident_lde(&ldes[i]);
+        if (status != cudaSuccess) {
+            break;
+        }
+        ldes[i]->height = extended_height;
+        ldes[i]->width = width;
+        const size_t input_elements = height * width;
+        const size_t output_elements = extended_height * width;
+        const size_t input_bytes = input_elements * sizeof(uint64_t);
+        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
+                            output_elements * sizeof(uint64_t));
+        uint64_t* dst_trace = nullptr;
+        if (status == cudaSuccess) {
+            if (release_traces) {
+                dst_trace = temp_traces + trace_offset;
+                trace_offset += input_elements;
+            } else {
+                status = cudaMalloc(
+                    reinterpret_cast<void**>(&ldes[i]->trace_values),
+                    input_bytes);
+                if (status == cudaSuccess) {
+                    ldes[i]->trace_height = height;
+                    dst_trace = ldes[i]->trace_values;
+                }
+            }
+        }
+        if (status == cudaSuccess) {
+            upload_dsts[i] = dst_trace;
+            upload_srcs[i] = inputs[i];
+            upload_bytes[i] = input_bytes;
+            items[i] = {dst_trace, ldes[i]->values, static_cast<uint32_t>(width),
+                        col_prefix};
+            col_prefix += static_cast<uint32_t>(width);
+        }
+    }
+    const uint64_t tu = prof ? monotonic_ns() : 0;
+    if (prof) alloc_ns += tu - temp_t0;
+    if (status == cudaSuccess) {
+        status = staged_upload_batch(upload_dsts, upload_srcs, upload_bytes, count);
+    }
+    if (prof) upload_ns += monotonic_ns() - tu;
+
+    const uint64_t tn = prof ? monotonic_ns() : 0;
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+            device_id, items, count, plan, powers));
+    }
+    const uint64_t ts = prof ? monotonic_ns() : 0;
+    if (temp_traces != nullptr) {
+        const cudaError_t freed = cudaFree(temp_traces);
+        if (status == cudaSuccess) {
+            status = freed;
+        }
+    }
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    if (prof) {
+        s1_prof_add(0, alloc_ns);
+        s1_prof_add(1, upload_ns);
+        s1_prof_add(3, ts - tn);
+        s1_prof_add(4, monotonic_ns() - ts);
+        s1_prof_add(5, 1);
+    }
+
+    if (status != cudaSuccess) {
+        for (size_t i = 0; i < count; ++i) {
+            if (ldes[i] != nullptr) {
+                destroy_resident_lde(ldes[i]);
+            }
+            handles[i] = nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            handles[i] = ldes[i];
+        }
+    }
+    delete[] heap_ldes;
+    delete[] heap_items;
+    delete[] heap_dsts;
+    delete[] heap_srcs;
+    delete[] heap_bytes;
+    return static_cast<int>(status);
+}
+
+// Computes resident coset LDEs directly from already-resident 1x device traces,
+// skipping host upload and GPU trace generation completely. On success, for
+// each matrix `i`, ownership of `traces[i]` transfers into `handles[i]` if
+// `keep_traces[i]` is non-zero, otherwise `traces[i]` is freed after sync.
+// On error, `traces[i]` remain owned by the caller (no double-free).
+extern "C" int multi_stark_cuda_coset_lde_from_device_1x_batch(
+    int device_id, void** handles, uint64_t* const* traces,
+    const size_t* widths, const uint8_t* keep_traces,
+    size_t count, size_t height, size_t added_bits,
+    const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || traces == nullptr || widths == nullptr ||
+        keep_traces == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers == nullptr || !is_power_of_two(height) ||
+        added_bits >= sizeof(size_t) * 8 || height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        handles[i] = nullptr;
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (traces[i] == nullptr || widths[i] == 0 || widths[i] > UINT32_MAX ||
+            widths[i] > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += widths[i];
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    ResidentLde* inline_ldes[STACK_BATCH];
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    ResidentLde** heap_ldes = nullptr;
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    ResidentLde** ldes = inline_ldes;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_ldes = new (std::nothrow) ResidentLde*[count]();
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_ldes == nullptr || heap_items == nullptr) {
+            delete[] heap_ldes;
+            delete[] heap_items;
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        ldes = heap_ldes;
+        items = heap_items;
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i] = nullptr;
+        }
+    }
+
+    const bool prof = s1_profile_enabled();
+    const uint64_t ta = prof ? monotonic_ns() : 0;
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const size_t width = widths[i];
+        status = create_resident_lde(&ldes[i]);
+        if (status != cudaSuccess) {
+            break;
+        }
+        ldes[i]->height = extended_height;
+        ldes[i]->width = width;
+        const size_t output_elements = extended_height * width;
+        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
+                            output_elements * sizeof(uint64_t));
+        if (status == cudaSuccess) {
+            items[i] = {traces[i], ldes[i]->values, static_cast<uint32_t>(width),
+                        col_prefix};
+            col_prefix += static_cast<uint32_t>(width);
+        }
+    }
+    const uint64_t tn = prof ? monotonic_ns() : 0;
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+            device_id, items, count, plan, powers));
+    }
+    const uint64_t ts = prof ? monotonic_ns() : 0;
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    if (prof) {
+        s1_prof_add(0, tn - ta);
+        s1_prof_add(3, ts - tn);
+        s1_prof_add(4, monotonic_ns() - ts);
+        s1_prof_add(5, 1);
+    }
+
+    if (status != cudaSuccess) {
+        for (size_t i = 0; i < count; ++i) {
+            if (ldes[i] != nullptr) {
+                destroy_resident_lde(ldes[i]);
+            }
+            handles[i] = nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            if (keep_traces[i]) {
+                ldes[i]->trace_values = traces[i];
+                ldes[i]->trace_height = height;
+            } else {
+                (void)cudaFree(traces[i]);
+            }
+            handles[i] = ldes[i];
+        }
+    }
+    delete[] heap_ldes;
+    delete[] heap_items;
+    return static_cast<int>(status);
 }
 
 extern "C" int multi_stark_cuda_shifted_coeffs_to_lde(
@@ -2794,6 +7431,263 @@ extern "C" int multi_stark_cuda_coset_lde_generate(
         plan, context, writer);
     if (status == 0) static_cast<ResidentLde*>(*handle)->trace_destroy = destroy;
     return status;
+}
+
+// Batched generated-trace LDE construction for `count` same-height sources.
+// Each source writes its full 1x trace in one call, then one batched sppark
+// coset-LDE transforms all matrices together. Context ownership transfers
+// atomically only when the entire batch succeeds.
+extern "C" int multi_stark_cuda_coset_lde_generate_batch(
+    int device_id, void** handles, void* const* contexts, const size_t* widths,
+    size_t count, size_t height, size_t added_bits,
+    const MultiStarkNttPlan* plan, TraceWriter writer, TraceDestroy destroy) {
+    if (handles == nullptr || contexts == nullptr || widths == nullptr ||
+        count == 0 || plan == nullptr || plan->shift_powers == nullptr ||
+        writer == nullptr || destroy == nullptr || !is_power_of_two(height) ||
+        added_bits >= sizeof(size_t) * 8 || height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        handles[i] = nullptr;
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (contexts[i] == nullptr || widths[i] == 0 || widths[i] > UINT32_MAX ||
+            widths[i] > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += widths[i];
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    ResidentLde* inline_ldes[STACK_BATCH];
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    ResidentLde** heap_ldes = nullptr;
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    ResidentLde** ldes = inline_ldes;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_ldes = new (std::nothrow) ResidentLde*[count]();
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_ldes == nullptr || heap_items == nullptr) {
+            delete[] heap_ldes;
+            delete[] heap_items;
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        ldes = heap_ldes;
+        items = heap_items;
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i] = nullptr;
+        }
+    }
+
+    const bool prof = s1_profile_enabled();
+    uint64_t alloc_ns = 0;
+    uint64_t write_ns = 0;
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const size_t width = widths[i];
+        const uint64_t ta = prof ? monotonic_ns() : 0;
+        status = create_resident_lde(&ldes[i]);
+        if (status != cudaSuccess) {
+            break;
+        }
+        ldes[i]->trace_context = contexts[i];
+        ldes[i]->trace_writer = writer;
+        ldes[i]->height = extended_height;
+        ldes[i]->width = width;
+        const size_t input_elements = height * width;
+        const size_t output_elements = extended_height * width;
+        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
+                            output_elements * sizeof(uint64_t));
+        if (status == cudaSuccess) {
+            status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->trace_values),
+                                input_elements * sizeof(uint64_t));
+        }
+        const uint64_t tw = prof ? monotonic_ns() : 0;
+        if (prof) alloc_ns += tw - ta;
+        if (status == cudaSuccess) {
+            ldes[i]->trace_height = height;
+            status = static_cast<cudaError_t>(
+                writer(contexts[i], device_id, ldes[i]->trace_values, 0, height));
+        }
+        if (prof) write_ns += monotonic_ns() - tw;
+        if (status == cudaSuccess) {
+            items[i] = {ldes[i]->trace_values, ldes[i]->values,
+                        static_cast<uint32_t>(width), col_prefix};
+            col_prefix += static_cast<uint32_t>(width);
+        }
+    }
+
+    const uint64_t tn = prof ? monotonic_ns() : 0;
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+            device_id, items, count, plan, powers));
+    }
+    const uint64_t ts = prof ? monotonic_ns() : 0;
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    if (prof) {
+        s1_prof_add(0, alloc_ns);
+        s1_prof_add(2, write_ns);
+        s1_prof_add(3, ts - tn);
+        s1_prof_add(4, monotonic_ns() - ts);
+        s1_prof_add(5, 1);
+    }
+
+    if (status != cudaSuccess) {
+        for (size_t i = 0; i < count; ++i) {
+            if (ldes[i] != nullptr) {
+                destroy_resident_lde(ldes[i]);
+            }
+            handles[i] = nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            ldes[i]->trace_destroy = destroy;
+            handles[i] = ldes[i];
+        }
+    }
+    delete[] heap_ldes;
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
+// Applies an in-place batched coset LDE across `count` existing ResidentLde
+// handles sharing `(height, added_bits, plan)`. Each handle must have
+// `height == (height << added_bits)` with 1x evaluations in `[0, height * width)`.
+extern "C" int multi_stark_cuda_coset_lde_in_place_batch(
+    int device_id, void* const* handles, size_t count, size_t height,
+    size_t added_bits, const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers == nullptr || !is_power_of_two(height) ||
+        added_bits >= sizeof(size_t) * 8 || height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t extended_height = height << added_bits;
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr ||
+            lde->height != extended_height || lde->width == 0 ||
+            lde->width > UINT32_MAX || lde->width > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += lde->width;
+    }
+    if (!product_fits(extended_height, total_width) ||
+        !plan_matches(plan, height, total_width, extended_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        items[i] = {lde->values, lde->values, static_cast<uint32_t>(lde->width),
+                    col_prefix};
+        col_prefix += static_cast<uint32_t>(lde->width);
+    }
+    status = static_cast<cudaError_t>(multi_stark_sppark_coset_lde_group(
+        device_id, items, count, plan, powers));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
+// Applies an in-place batched forward NTT across `count` existing ResidentLde
+// handles sharing `(height, plan)`.
+extern "C" int multi_stark_cuda_forward_in_place_batch(
+    int device_id, void* const* handles, size_t count, size_t height,
+    const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers != nullptr || !is_power_of_two(height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    size_t total_width = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr || lde->height != height ||
+            lde->width == 0 || lde->width > UINT32_MAX ||
+            lde->width > UINT32_MAX - total_width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_width += lde->width;
+    }
+    if (!product_fits(height, total_width) ||
+        !plan_matches(plan, height, total_width, height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        items[i] = {lde->values, lde->values, static_cast<uint32_t>(lde->width),
+                    col_prefix};
+        col_prefix += static_cast<uint32_t>(lde->width);
+    }
+    status = static_cast<cudaError_t>(
+        multi_stark_sppark_forward_group(device_id, items, count, plan));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
 }
 
 extern "C" bool multi_stark_cuda_lde_has_device_trace(const void* handle) {
@@ -3013,15 +7907,35 @@ extern "C" int multi_stark_cuda_mixed_lde_open_row(
     if(hv==nullptr||hw==nullptr){delete[] hv;delete[] hw;return static_cast<int>(cudaErrorMemoryAllocation);} size_t* hr=hw+handle_count;size_t* ho=hr+handle_count;
     size_t off=0;for(size_t i=0;i<handle_count;++i){const ResidentLde* l=static_cast<const ResidentLde*>(handles[i]);hv[i]=l->values;hw[i]=l->width;
         hr[i]=index>>(strict_log2(max_height)-strict_log2(l->height));ho[i]=off;off+=l->width;}
-    const uint64_t** dv=nullptr;size_t* dm=nullptr;uint64_t* dout=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dv),handle_count*sizeof(*dv));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dm),3*handle_count*sizeof(size_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dout),total*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMemcpy(dv,hv,handle_count*sizeof(*dv),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess)status=cudaMemcpy(dm,hw,3*handle_count*sizeof(size_t),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess){gather_mixed_lde_row<<<static_cast<unsigned int>(handle_count),THREADS>>>(dout,dv,dm,dm+handle_count,dm+2*handle_count,handle_count);status=cudaGetLastError();}
-    if(status==cudaSuccess)status=cudaMemcpy(output,dout,total*sizeof(uint64_t),cudaMemcpyDeviceToHost);
-    cudaFree(dout);cudaFree(dm);cudaFree(dv);delete[] hw;delete[] hv;return static_cast<int>(status);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t dv_bytes = handle_count * sizeof(const uint64_t*);
+    const size_t dm_bytes = 3 * handle_count * sizeof(size_t);
+    const size_t dout_bytes = total * sizeof(uint64_t);
+    const size_t o_dm = align64(dv_bytes);
+    const size_t o_dout = o_dm + align64(dm_bytes);
+    uint8_t* slab = nullptr;
+    const uint64_t** dv = nullptr;
+    size_t* dm = nullptr;
+    uint64_t* dout = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&slab), o_dout + dout_bytes);
+    if (status == cudaSuccess) {
+        dv = reinterpret_cast<const uint64_t**>(slab);
+        dm = reinterpret_cast<size_t*>(slab + o_dm);
+        dout = reinterpret_cast<uint64_t*>(slab + o_dout);
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dv, hv, dv_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dm, hw, dm_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        gather_mixed_lde_row<<<static_cast<unsigned int>(handle_count), THREADS, 0, cudaStreamPerThread>>>(
+            dout, dv, dm, dm + handle_count, dm + 2 * handle_count, handle_count);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) status = cudaMemcpy(output, dout, dout_bytes, cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    cudaFree(slab);
+    delete[] hw;
+    delete[] hv;
+    return static_cast<int>(status);
 }
 
 extern "C" int multi_stark_cuda_mixed_lde_open_rows(
@@ -3041,17 +7955,40 @@ extern "C" int multi_stark_cuda_mixed_lde_open_rows(
     if(!is_power_of_two(max_height)||max_height<handles_max_height){delete[] hm;delete[] hv;return static_cast<int>(cudaErrorInvalidValue);}
     for(size_t i=0;i<handle_count;++i)hh[i]=strict_log2(max_height)-strict_log2(hh[i]);
     for(size_t q=0;q<query_count;++q)if(indices[q]>=max_height){delete[] hm;delete[] hv;return static_cast<int>(cudaErrorInvalidValue);}
-    const uint64_t** dv=nullptr;size_t* dm=nullptr;uint64_t* di=nullptr;uint64_t* dout=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dv),handle_count*sizeof(*dv));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dm),3*handle_count*sizeof(size_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&di),query_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dout),query_count*total*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMemcpy(dv,hv,handle_count*sizeof(*dv),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess)status=cudaMemcpy(dm,hm,3*handle_count*sizeof(size_t),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess)status=cudaMemcpy(di,indices,query_count*sizeof(uint64_t),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess){gather_mixed_lde_rows<<<static_cast<unsigned int>(handle_count*query_count),THREADS>>>(dout,dv,dm,dm+handle_count,dm+2*handle_count,di,handle_count,query_count,max_height,total);status=cudaGetLastError();}
-    if(status==cudaSuccess)status=cudaMemcpy(output,dout,query_count*total*sizeof(uint64_t),cudaMemcpyDeviceToHost);
-    cudaFree(dout);cudaFree(di);cudaFree(dm);cudaFree(dv);delete[] hm;delete[] hv;return static_cast<int>(status);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t dv_bytes = handle_count * sizeof(const uint64_t*);
+    const size_t dm_bytes = 3 * handle_count * sizeof(size_t);
+    const size_t di_bytes = query_count * sizeof(uint64_t);
+    const size_t dout_bytes = query_count * total * sizeof(uint64_t);
+    const size_t o_dm = align64(dv_bytes);
+    const size_t o_di = o_dm + align64(dm_bytes);
+    const size_t o_dout = o_di + align64(di_bytes);
+    uint8_t* slab = nullptr;
+    const uint64_t** dv = nullptr;
+    size_t* dm = nullptr;
+    uint64_t* di = nullptr;
+    uint64_t* dout = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&slab), o_dout + dout_bytes);
+    if (status == cudaSuccess) {
+        dv = reinterpret_cast<const uint64_t**>(slab);
+        dm = reinterpret_cast<size_t*>(slab + o_dm);
+        di = reinterpret_cast<uint64_t*>(slab + o_di);
+        dout = reinterpret_cast<uint64_t*>(slab + o_dout);
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dv, hv, dv_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(dm, hm, dm_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(di, indices, di_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        gather_mixed_lde_rows<<<static_cast<unsigned int>(handle_count * query_count), THREADS, 0, cudaStreamPerThread>>>(
+            dout, dv, dm, dm + handle_count, dm + 2 * handle_count, di, handle_count, query_count, max_height, total);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) status = cudaMemcpy(output, dout, dout_bytes, cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    cudaFree(slab);
+    delete[] hm;
+    delete[] hv;
+    return static_cast<int>(status);
 }
 
 extern "C" int multi_stark_cuda_constraint_graph(
@@ -3127,7 +8064,7 @@ template <typename Ext>
 int quotient_values_impl(
     int device_id, uint64_t* output, const void* nodes, size_t node_count,
     size_t slot_count,
-    const uint32_t* roots, size_t root_count, const void* lookups,
+    const void* roots, size_t root_count, const void* lookups,
     size_t lookup_count, const uint32_t* lookup_args, size_t lookup_arg_count,
     size_t group_size, const void* preprocessed_handle, const void* main_handle,
     const void* stage2_handle, const uint64_t* publics, size_t public_count,
@@ -3137,56 +8074,138 @@ int quotient_values_impl(
     const uint64_t* delta, uint64_t ext_w, size_t quotient_size,
     size_t next_step) {
     constexpr size_t D = ExtOps<Ext>::D;
-    if (output == nullptr || nodes == nullptr || roots == nullptr ||
+    if (output == nullptr || nodes == nullptr ||
+        (root_count != 0 && roots == nullptr) ||
         main_handle == nullptr || stage2_handle == nullptr || publics == nullptr ||
         alpha == nullptr || delta == nullptr ||
         node_count == 0 || slot_count == 0 || group_size == 0 ||
         !is_power_of_two(quotient_size) || !is_power_of_two(next_step) ||
         next_step > quotient_size ||
-        (lookup_count != 0 && (lookups == nullptr || lookup_args == nullptr))) {
+        (lookup_count != 0 && lookups == nullptr) ||
+        (lookup_arg_count != 0 && lookup_args == nullptr)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     cudaError_t status = cudaSetDevice(device_id);
+    PackedQuotientProgram prog{};
+    pack_quotient_nodes<D>(
+        static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+        static_cast<const QuotientRoot*>(roots), root_count,
+        static_cast<const QuotientLookup*>(lookups), lookup_count,
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
+    const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8=[](size_t n){return (n+7)&~size_t(7);}; size_t bytes=0;
     auto reserve=[&](size_t n){size_t at=bytes;bytes+=align8(n);return at;};
-    const size_t on=reserve(node_count*sizeof(ConstraintNode)), oroot=reserve(root_count*sizeof(uint32_t));
-    const size_t ol=reserve(lookup_count*sizeof(ConstraintLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
+    const size_t on = prog.packed
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
+        : reserve(node_count * sizeof(ConstraintNode));
+    const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
+    const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
-    const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t od=reserve(D*sizeof(uint64_t));
     const size_t oo=reserve(D*quotient_size*sizeof(uint64_t)); uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(allocation+at,src,n,cudaMemcpyHostToDevice);};
-    cp(on,nodes,node_count*sizeof(ConstraintNode));cp(oroot,roots,root_count*sizeof(uint32_t));
-    cp(ol,lookups,lookup_count*sizeof(ConstraintLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
+    if (prog.packed) {
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
+        cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
+    } else {
+        cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
+    }
     cp(op,publics,public_count*sizeof(uint64_t));
-    cp(oalpha,alpha,D*constraint_count*sizeof(uint64_t));cp(od,delta,D*sizeof(uint64_t));
-    auto* dn=reinterpret_cast<ConstraintNode*>(allocation+on);auto* dr=reinterpret_cast<uint32_t*>(allocation+oroot);
-    auto* dl=reinterpret_cast<ConstraintLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
+    cp(od,delta,D*sizeof(uint64_t));
+    auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
+    auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
+    auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
+    auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
-    auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
+    auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
     auto* dout=reinterpret_cast<uint64_t*>(allocation+oo);
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
-        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
-    size_t budget=0;if(status==cudaSuccess)status=quotient_shared_memory_budget(device_id,&budget);
-    size_t tile=budget/(slot_count*sizeof(uint64_t));bool global=tile<28;
-    if(global)tile=128;else if(tile>32)tile=32;size_t blocks=(quotient_size+tile-1)/tile;const size_t block_cap=global?256:1024;if(blocks>block_cap)blocks=block_cap;
-    uint64_t* scratch=nullptr;if(status==cudaSuccess&&global)status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*slot_count*tile*sizeof(uint64_t));
-    const size_t dynamic_shared=global?0:slot_count*tile*sizeof(uint64_t);
-    if(status==cudaSuccess&&dynamic_shared>48*1024)
-        status=configure_quotient_shared_memory_t<Ext>(device_id,dynamic_shared);
-    if(status==cudaSuccess) {
+        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
+    const multi_stark_quotient_jit::JitCompiledKernel* jit = nullptr;
+    if (status == cudaSuccess) {
+        jit = lookup_or_compile_quotient_jit<Ext>(
+            device_id, static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+            static_cast<const QuotientRoot*>(roots), root_count,
+            static_cast<const QuotientLookup*>(lookups), lookup_count,
+            lookup_args, lookup_arg_count, group_size, prog, quotient_size);
+    }
+    QuotientLaunchConfig launch{};
+    size_t blocks = 0;
+    size_t scratch_bytes = 0;
+    if (status == cudaSuccess) {
+        if (jit != nullptr) {
+            status = compute_jit_launch(device_id, jit, quotient_size, &blocks, &scratch_bytes);
+        } else {
+            status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+            if (status == cudaSuccess) {
+                blocks = (quotient_size + launch.tile - 1) / launch.tile;
+                if (blocks > launch.block_cap) blocks = launch.block_cap;
+                if (launch.global) {
+                    scratch_bytes = blocks * launch.mem_slots * launch.tile * sizeof(uint64_t);
+                }
+            }
+        }
+    }
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (jit != nullptr || slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] quotient values: rows=%zu nodes=%zu jit=%d packed=%d plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+            quotient_size, node_count, jit != nullptr ? 1 : 0, prog.packed ? 1 : 0,
+            slot_count, eff_slots, jit != nullptr ? jit->mem_slots : launch.mem_slots,
+            jit != nullptr ? jit->tile : launch.tile, blocks,
+            (jit != nullptr ? jit->global : launch.global) ? 1 : 0);
+    }
+    uint64_t* scratch = nullptr;
+    if (status == cudaSuccess && scratch_bytes > 0) {
+        status = cudaMalloc(reinterpret_cast<void**>(&scratch), scratch_bytes);
+    }
+    if (status == cudaSuccess) {
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
-        evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks),static_cast<unsigned int>(tile),dynamic_shared>>>(
-            dout,dn,node_count,slot_count,dr,root_count,dl,lookup_count,da,group_size,
-            {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
-            {main->values, main->width, false, false},
-            {stage2->values, stage2->width, false, false},
-            dp,ds,dal,dd,ext_w,quotient_size,next_step,scratch,0,quotient_size,false);
-        status=cudaGetLastError();
+        if (jit != nullptr) {
+            status = launch_quotient_jit(
+                jit, blocks, cudaStreamPerThread, dout,
+                d_root_alpha, d_lookup_alpha,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dd, ext_w, quotient_size, next_step,
+                jit->global ? scratch : nullptr, 0, quotient_size);
+        } else {
+            status = launch_quotient_eval<Ext>(
+                launch, blocks, cudaStreamPerThread, prog.packed, dout,
+                dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
+                dr, root_count, dl, lookup_count, da, group_size,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
+                quotient_size, true);
+        }
     }
     if(status==cudaSuccess) status=cudaMemcpy(output,dout,D*quotient_size*sizeof(uint64_t),cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
     cudaFree(scratch);
     cudaFree(allocation);
     return static_cast<int>(status);
@@ -3195,7 +8214,7 @@ int quotient_values_impl(
 template <typename Ext>
 int quotient_lde_impl(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
-    size_t slot_count, const uint32_t* roots, size_t root_count,
+    size_t slot_count, const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size, const void* preprocessed_handle,
     const void* main_handle, const void* stage2_handle, const uint64_t* publics,
@@ -3207,16 +8226,23 @@ int quotient_lde_impl(
     size_t log_blowup, const MultiStarkNttPlan* quotient_plan,
     const MultiStarkNttPlan* lde_plan, const uint64_t* slice_weights) {
     constexpr size_t D = ExtOps<Ext>::D;
-    if (output_handle == nullptr || nodes == nullptr || roots == nullptr ||
+    const bool deferred_ntt =
+        (quotient_plan == nullptr && lde_plan == nullptr && slice_weights == nullptr);
+    const bool immediate_ntt =
+        (quotient_plan != nullptr && lde_plan != nullptr && slice_weights != nullptr);
+    if (output_handle == nullptr || nodes == nullptr ||
+        (root_count != 0 && roots == nullptr) ||
         main_handle == nullptr || stage2_handle == nullptr || publics == nullptr ||
         alpha == nullptr || delta == nullptr ||
-        slice_weights == nullptr || node_count == 0 || slot_count == 0 ||
+        (!deferred_ntt && !immediate_ntt) || (deferred_ntt && log_blowup == 0) ||
+        node_count == 0 || slot_count == 0 ||
         group_size == 0 || !is_power_of_two(quotient_size) ||
         !is_power_of_two(quotient_degree) || quotient_degree > quotient_size ||
         quotient_size % quotient_degree != 0 || !is_power_of_two(next_step) ||
         next_step > quotient_size ||
         log_blowup >= sizeof(size_t) * 8 ||
-        (lookup_count != 0 && (lookups == nullptr || lookup_args == nullptr))) {
+        (lookup_count != 0 && lookups == nullptr) ||
+        (lookup_arg_count != 0 && lookup_args == nullptr)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     *output_handle = nullptr;
@@ -3231,69 +8257,170 @@ int quotient_lde_impl(
     }
 
     cudaError_t status = cudaSetDevice(device_id);
+    PackedQuotientProgram prog{};
+    pack_quotient_nodes<D>(
+        static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+        static_cast<const QuotientRoot*>(roots), root_count,
+        static_cast<const QuotientLookup*>(lookups), lookup_count,
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
+    const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8=[](size_t n){return (n+7)&~size_t(7);}; size_t bytes=0;
     auto reserve=[&](size_t n){size_t at=bytes;bytes+=align8(n);return at;};
-    const size_t on=reserve(node_count*sizeof(ConstraintNode)), oroot=reserve(root_count*sizeof(uint32_t));
-    const size_t ol=reserve(lookup_count*sizeof(ConstraintLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
+    const size_t on = prog.packed
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
+        : reserve(node_count * sizeof(ConstraintNode));
+    const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
+    const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
-    const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
-    const size_t oo=reserve(D*quotient_size*sizeof(uint64_t)); uint8_t* allocation=nullptr;
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t od=reserve(D*sizeof(uint64_t));
+    const size_t oo=deferred_ntt ? 0 : reserve(D*quotient_size*sizeof(uint64_t));
+    uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(allocation+at,src,n,cudaMemcpyHostToDevice);};
-    cp(on,nodes,node_count*sizeof(ConstraintNode));cp(oroot,roots,root_count*sizeof(uint32_t));
-    cp(ol,lookups,lookup_count*sizeof(ConstraintLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
+    if (prog.packed) {
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
+        cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
+    } else {
+        cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
+    }
     cp(op,publics,public_count*sizeof(uint64_t));
-    cp(oalpha,alpha,D*constraint_count*sizeof(uint64_t));cp(od,delta,D*sizeof(uint64_t));
-    auto* dn=reinterpret_cast<ConstraintNode*>(allocation+on);auto* dr=reinterpret_cast<uint32_t*>(allocation+oroot);
-    auto* dl=reinterpret_cast<ConstraintLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
+    cp(od,delta,D*sizeof(uint64_t));
+    auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
+    auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
+    auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
+    auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
-    auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
-    auto* quotient=reinterpret_cast<uint64_t*>(allocation+oo);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
+    auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
+
+    ResidentLde* lde = nullptr;
+    uint64_t* quotient = nullptr;
+    if (deferred_ntt) {
+        if (status == cudaSuccess) status = create_resident_lde(&lde);
+        if (status == cudaSuccess) {
+            lde->height = lde_height;
+            lde->width = width;
+            status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
+                                lde_height * width * sizeof(uint64_t));
+        }
+        if (status == cudaSuccess) {
+            quotient = lde->values + D * quotient_size;
+        }
+    } else {
+        quotient = reinterpret_cast<uint64_t*>(allocation + oo);
+    }
 
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
-        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
+        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
 
     const uint64_t* device_weights=nullptr;
-    if(status==cudaSuccess)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
+    if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
 
-    size_t budget=0;if(status==cudaSuccess)status=quotient_shared_memory_budget(device_id,&budget);
-    size_t tile=budget/(slot_count*sizeof(uint64_t));bool global=tile<28;
-    if(global)tile=128;else if(tile>32)tile=32;size_t blocks=(quotient_size+tile-1)/tile;const size_t block_cap=global?256:1024;if(blocks>block_cap)blocks=block_cap;
-    uint64_t* scratch=nullptr;if(status==cudaSuccess&&global)status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*slot_count*tile*sizeof(uint64_t));
-    const size_t dynamic_shared=global?0:slot_count*tile*sizeof(uint64_t);
-    if(status==cudaSuccess&&dynamic_shared>48*1024)
-        status=configure_quotient_shared_memory_t<Ext>(device_id,dynamic_shared);
-    if(status==cudaSuccess) {
+    const multi_stark_quotient_jit::JitCompiledKernel* jit = nullptr;
+    if (status == cudaSuccess) {
+        jit = lookup_or_compile_quotient_jit<Ext>(
+            device_id, static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+            static_cast<const QuotientRoot*>(roots), root_count,
+            static_cast<const QuotientLookup*>(lookups), lookup_count,
+            lookup_args, lookup_arg_count, group_size, prog, quotient_size);
+    }
+    QuotientLaunchConfig launch{};
+    size_t blocks = 0;
+    size_t scratch_bytes = 0;
+    if (status == cudaSuccess) {
+        if (jit != nullptr) {
+            status = compute_jit_launch(device_id, jit, quotient_size, &blocks, &scratch_bytes);
+        } else {
+            status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+            if (status == cudaSuccess) {
+                blocks = (quotient_size + launch.tile - 1) / launch.tile;
+                if (blocks > launch.block_cap) blocks = launch.block_cap;
+                if (launch.global) {
+                    scratch_bytes = blocks * launch.mem_slots * launch.tile * sizeof(uint64_t);
+                }
+            }
+        }
+    }
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (jit != nullptr || slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] quotient single: rows=%zu nodes=%zu jit=%d packed=%d plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+            quotient_size, node_count, jit != nullptr ? 1 : 0, prog.packed ? 1 : 0,
+            slot_count, eff_slots, jit != nullptr ? jit->mem_slots : launch.mem_slots,
+            jit != nullptr ? jit->tile : launch.tile, blocks,
+            (jit != nullptr ? jit->global : launch.global) ? 1 : 0);
+    }
+    uint64_t* scratch = nullptr;
+    if (status == cudaSuccess && scratch_bytes > 0) {
+        status = cudaMalloc(reinterpret_cast<void**>(&scratch), scratch_bytes);
+    }
+    if (status == cudaSuccess) {
         const auto* prep = static_cast<const ResidentLde*>(preprocessed_handle);
         const auto* main = static_cast<const ResidentLde*>(main_handle);
         const auto* stage2 = static_cast<const ResidentLde*>(stage2_handle);
-        evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks),static_cast<unsigned int>(tile),dynamic_shared>>>(
-            quotient,dn,node_count,slot_count,dr,root_count,dl,lookup_count,da,group_size,
-            {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
-            {main->values, main->width, false, false},
-            {stage2->values, stage2->width, false, false},
-            dp,ds,dal,dd,ext_w,quotient_size,next_step,scratch,0,quotient_size,false);
-        status=cudaGetLastError();
+        if (jit != nullptr) {
+            status = launch_quotient_jit(
+                jit, blocks, cudaStreamPerThread, quotient,
+                d_root_alpha, d_lookup_alpha,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dd, ext_w, quotient_size, next_step,
+                jit->global ? scratch : nullptr, 0, quotient_size);
+        } else {
+            status = launch_quotient_eval<Ext>(
+                launch, blocks, cudaStreamPerThread, prog.packed, quotient,
+                dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
+                dr, root_count, dl, lookup_count, da, group_size,
+                {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                {main->values, main->width, false, false},
+                {stage2->values, stage2->width, false, false},
+                dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
+                quotient_size, true);
+        }
     }
-    if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
-
-    ResidentLde* lde = nullptr;
-    if(status==cudaSuccess) {
-        status=create_resident_lde(&lde);
+    if (!deferred_ntt) {
+        if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
+        if(status==cudaSuccess) {
+            status=create_resident_lde(&lde);
+        }
+        if(status==cudaSuccess) {
+            lde->height=lde_height;lde->width=width;
+            status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));
+        }
+        const size_t tail_elements = (lde_height - trace_height) * width;
+        if(status==cudaSuccess && tail_elements!=0) {
+            status=cudaMemsetAsync(lde->values+trace_height*width,0,
+                                   tail_elements*sizeof(uint64_t),cudaStreamPerThread);
+        }
+        if(status==cudaSuccess) {
+            gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS,0,cudaStreamPerThread>>>(
+                lde->values,quotient,device_weights,quotient_size,trace_height,
+                quotient_degree,D);
+            status=cudaGetLastError();
+        }
+        if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
     }
-    if(status==cudaSuccess) {
-        lde->height=lde_height;lde->width=width;
-        status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));
-    }
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,lde_height*width*sizeof(uint64_t));
-    if(status==cudaSuccess) {
-        gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS>>>(
-            lde->values,quotient,device_weights,quotient_size,trace_height,
-            quotient_degree,D);
-        status=cudaGetLastError();
-    }
-    if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess) {
         *output_handle=lde;
     } else if(lde) {
@@ -3306,7 +8433,7 @@ int quotient_lde_impl(
 template <typename Ext>
 int quotient_lde_mixed_impl(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
-    size_t slot_count, const uint32_t* roots, size_t root_count,
+    size_t slot_count, const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size,
     const void* preprocessed_handle, const uint64_t* preprocessed_host,
@@ -3323,13 +8450,20 @@ int quotient_lde_mixed_impl(
     size_t log_blowup, const MultiStarkNttPlan* quotient_plan,
     const MultiStarkNttPlan* lde_plan, const uint64_t* slice_weights) {
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool deferred_ntt =
+        (quotient_plan == nullptr && lde_plan == nullptr && slice_weights == nullptr);
+    const bool immediate_ntt =
+        (quotient_plan != nullptr && lde_plan != nullptr && slice_weights != nullptr);
     const auto one_source = [](const void* handle, const uint64_t* host) {
         return (handle != nullptr) != (host != nullptr);
     };
-    if (output_handle == nullptr || nodes == nullptr || roots == nullptr ||
+    if (output_handle == nullptr || nodes == nullptr ||
+        (root_count != 0 && roots == nullptr) ||
         !one_source(main_handle, main_host) ||
         !one_source(stage2_handle, stage2_host) || publics == nullptr ||
-        alpha == nullptr || delta == nullptr || slice_weights == nullptr || node_count == 0 ||
+        alpha == nullptr || delta == nullptr ||
+        (!deferred_ntt && !immediate_ntt) || (deferred_ntt && log_blowup == 0) ||
+        node_count == 0 ||
         slot_count == 0 || group_size == 0 || !is_power_of_two(quotient_size) ||
         !is_power_of_two(quotient_degree) || quotient_degree > quotient_size ||
         quotient_size % quotient_degree != 0 || !is_power_of_two(next_step) ||
@@ -3339,7 +8473,8 @@ int quotient_lde_mixed_impl(
         (preprocessed_handle != nullptr && preprocessed_host != nullptr) ||
         (preprocessed_host != nullptr &&
          (preprocessed_width == 0 || preprocessed_height < quotient_size)) ||
-        (lookup_count != 0 && (lookups == nullptr || lookup_args == nullptr))) {
+        (lookup_count != 0 && lookups == nullptr) ||
+        (lookup_arg_count != 0 && lookup_args == nullptr)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     *output_handle = nullptr;
@@ -3354,29 +8489,79 @@ int quotient_lde_mixed_impl(
     }
 
     cudaError_t status = cudaSetDevice(device_id);
+    PackedQuotientProgram prog{};
+    pack_quotient_nodes<D>(
+        static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+        static_cast<const QuotientRoot*>(roots), root_count,
+        static_cast<const QuotientLookup*>(lookups), lookup_count,
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
+    const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8=[](size_t n){return (n+7)&~size_t(7);}; size_t bytes=0;
     auto reserve=[&](size_t n){size_t at=bytes;bytes+=align8(n);return at;};
-    const size_t on=reserve(node_count*sizeof(ConstraintNode)), oroot=reserve(root_count*sizeof(uint32_t));
-    const size_t ol=reserve(lookup_count*sizeof(ConstraintLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
+    const size_t on = prog.packed
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
+        : reserve(node_count * sizeof(ConstraintNode));
+    const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
+    const size_t ol=reserve(lookup_count*sizeof(QuotientLookup)), oa=reserve(lookup_arg_count*sizeof(uint32_t));
     const size_t op=reserve(public_count*sizeof(uint64_t)), os=reserve(4*quotient_size*sizeof(uint64_t));
-    const size_t oalpha=reserve(D*constraint_count*sizeof(uint64_t)), od=reserve(D*sizeof(uint64_t));
-    const size_t oo=reserve(D*quotient_size*sizeof(uint64_t)); uint8_t* allocation=nullptr;
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t od=reserve(D*sizeof(uint64_t));
+    const size_t oo=deferred_ntt ? 0 : reserve(D*quotient_size*sizeof(uint64_t));
+    uint8_t* allocation=nullptr;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&allocation),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(allocation+at,src,n,cudaMemcpyHostToDevice);};
-    cp(on,nodes,node_count*sizeof(ConstraintNode));cp(oroot,roots,root_count*sizeof(uint32_t));
-    cp(ol,lookups,lookup_count*sizeof(ConstraintLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(allocation+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
+    if (prog.packed) {
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
+        cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
+    } else {
+        cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
+    }
     cp(op,publics,public_count*sizeof(uint64_t));
-    cp(oalpha,alpha,D*constraint_count*sizeof(uint64_t));cp(od,delta,D*sizeof(uint64_t));
-    auto* dn=reinterpret_cast<ConstraintNode*>(allocation+on);auto* dr=reinterpret_cast<uint32_t*>(allocation+oroot);
-    auto* dl=reinterpret_cast<ConstraintLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
+    cp(od,delta,D*sizeof(uint64_t));
+    auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
+    auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
+    auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
+    auto* dl=reinterpret_cast<QuotientLookup*>(allocation+ol);auto* da=reinterpret_cast<uint32_t*>(allocation+oa);
     auto* dp=reinterpret_cast<uint64_t*>(allocation+op);auto* ds=reinterpret_cast<uint64_t*>(allocation+os);
-    auto* dal=reinterpret_cast<uint64_t*>(allocation+oalpha);auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
-    auto* quotient=reinterpret_cast<uint64_t*>(allocation+oo);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
+    auto* dd=reinterpret_cast<uint64_t*>(allocation+od);
+
+    ResidentLde* lde=nullptr;
+    uint64_t* quotient=nullptr;
+    if (deferred_ntt) {
+        if (status == cudaSuccess) status = create_resident_lde(&lde);
+        if (status == cudaSuccess) {
+            lde->height = lde_height;
+            lde->width = width;
+            status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
+                                lde_height * width * sizeof(uint64_t));
+        }
+        if (status == cudaSuccess) {
+            quotient = lde->values + D * quotient_size;
+        }
+    } else {
+        quotient = reinterpret_cast<uint64_t*>(allocation + oo);
+    }
     if(status==cudaSuccess)status=generate_coset_selectors(ds,quotient_size,next_step,
-        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step);
+        coset_shift,coset_generator,trace_last,vanishing_start,vanishing_step,true);
 
     const uint64_t* device_weights=nullptr;
-    if(status==cudaSuccess)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
+    if(status==cudaSuccess && !deferred_ntt)status=cached_device_constants(device_id,slice_weights,quotient_degree,4,slice_weights[0],quotient_degree>1?slice_weights[1]:0,&device_weights);
 
     const auto* prep_resident=static_cast<const ResidentLde*>(preprocessed_handle);
     const auto* main_resident=static_cast<const ResidentLde*>(main_handle);
@@ -3429,19 +8614,14 @@ int quotient_lde_mixed_impl(
         if(status==cudaSuccess)status=cudaStreamCreateWithFlags(&streams[i],cudaStreamNonBlocking);
     }
 
-    size_t budget=0;if(status==cudaSuccess)status=quotient_shared_memory_budget(device_id,&budget);
-    size_t tile=budget/(slot_count*sizeof(uint64_t));bool global=tile<28;
-    if(global)tile=128;else if(tile>32)tile=32;
-    const size_t block_cap=global?256:1024;
+    QuotientLaunchConfig launch{};
+    if(status==cudaSuccess)status=choose_quotient_launch<Ext>(device_id,eff_slots,prog.packed,&launch);
     uint64_t* scratch[2]={nullptr,nullptr};
-    if(status==cudaSuccess&&global){
-        const size_t scratch_bytes=block_cap*slot_count*tile*sizeof(uint64_t);
+    if(status==cudaSuccess&&launch.global){
+        const size_t scratch_bytes=launch.block_cap*launch.mem_slots*launch.tile*sizeof(uint64_t);
         status=persistent_malloc(reinterpret_cast<void**>(&scratch[0]),scratch_bytes);
         if(status==cudaSuccess)status=persistent_malloc(reinterpret_cast<void**>(&scratch[1]),scratch_bytes);
     }
-    const size_t dynamic_shared=global?0:slot_count*tile*sizeof(uint64_t);
-    if(status==cudaSuccess&&dynamic_shared>48*1024)
-        status=configure_quotient_shared_memory_t<Ext>(device_id,dynamic_shared);
 
     cudaEvent_t inputs_ready=nullptr;
     if(status==cudaSuccess)status=cudaEventCreateWithFlags(&inputs_ready,cudaEventDisableTiming);
@@ -3494,30 +8674,36 @@ int quotient_lde_mixed_impl(
         const QuotientMatrix prep=staged_source(preprocessed_host,preprocessed_width,prep_resident);
         const QuotientMatrix main=staged_source(main_host,main_width,main_resident);
         const QuotientMatrix stage2=staged_source(stage2_host,stage2_width,stage2_resident);
-        size_t blocks=(count+tile-1)/tile;if(blocks>block_cap)blocks=block_cap;
-        evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks),static_cast<unsigned int>(tile),dynamic_shared,streams[buffer]>>>(
-            quotient,dn,node_count,slot_count,dr,root_count,dl,lookup_count,da,group_size,
-            prep,main,stage2,dp,ds,dal,dd,ext_w,quotient_size,next_step,scratch[buffer],
-            storage_start,count,true);
-        status=cudaGetLastError();stream_busy[buffer]=status==cudaSuccess;
+        size_t blocks=(count+launch.tile-1)/launch.tile;if(blocks>launch.block_cap)blocks=launch.block_cap;
+        status = launch_quotient_eval<Ext>(
+            launch, blocks, streams[buffer], prog.packed, quotient,
+            dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+            dn_raw, eff_nodes, eff_slots,
+            dr, root_count, dl, lookup_count, da, group_size,
+            prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
+            scratch[buffer], storage_start, count, true);
+        stream_busy[buffer]=status==cudaSuccess;
     }
     for(size_t i=0;i<2;++i)if(streams[i]){
         const cudaError_t synced=cudaStreamSynchronize(streams[i]);
         if(status==cudaSuccess)status=synced;
     }
 
-    if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
-    ResidentLde* lde=nullptr;
-    if(status==cudaSuccess)status=create_resident_lde(&lde);
-    if(status==cudaSuccess){lde->height=lde_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));}
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,lde_height*width*sizeof(uint64_t));
-    if(status==cudaSuccess){
-        gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS>>>(
-            lde->values,quotient,device_weights,quotient_size,trace_height,quotient_degree,D);
-        status=cudaGetLastError();
+    if (!deferred_ntt) {
+        if(status==cudaSuccess)status=forward_in_place(device_id, quotient,quotient_size,D,quotient_plan);
+        if(status==cudaSuccess)status=create_resident_lde(&lde);
+        if(status==cudaSuccess){lde->height=lde_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),lde_height*width*sizeof(uint64_t));}
+        const size_t tail_elements = (lde_height - trace_height) * width;
+        if(status==cudaSuccess && tail_elements!=0)status=cudaMemsetAsync(lde->values+trace_height*width,0,tail_elements*sizeof(uint64_t),cudaStreamPerThread);
+        if(status==cudaSuccess){
+            gather_shifted_quotient_slices<<<blocks_for(trace_height*width),THREADS,0,cudaStreamPerThread>>>(
+                lde->values,quotient,device_weights,quotient_size,trace_height,quotient_degree,D);
+            status=cudaGetLastError();
+        }
+        if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
     }
-    if(status==cudaSuccess)status=forward_in_place(device_id, lde->values,lde_height,width,lde_plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess)*output_handle=lde;else if(lde)destroy_resident_lde(lde);
     for(size_t i=0;i<2;++i){
         if(streams[i])cudaStreamDestroy(streams[i]);
@@ -3533,7 +8719,7 @@ int quotient_lde_mixed_impl(
 extern "C" int multi_stark_cuda_quotient_values(
     int device_id, uint64_t* output, const void* nodes, size_t node_count,
     size_t slot_count,
-    const uint32_t* roots, size_t root_count, const void* lookups,
+    const void* roots, size_t root_count, const void* lookups,
     size_t lookup_count, const uint32_t* lookup_args, size_t lookup_arg_count,
     size_t group_size, const void* preprocessed_handle, const void* main_handle,
     const void* stage2_handle, const uint64_t* publics, size_t public_count,
@@ -3554,7 +8740,7 @@ extern "C" int multi_stark_cuda_quotient_values(
 extern "C" int multi_stark_cuda_quotient_values_ext3(
     int device_id, uint64_t* output, const void* nodes, size_t node_count,
     size_t slot_count,
-    const uint32_t* roots, size_t root_count, const void* lookups,
+    const void* roots, size_t root_count, const void* lookups,
     size_t lookup_count, const uint32_t* lookup_args, size_t lookup_arg_count,
     size_t group_size, const void* preprocessed_handle, const void* main_handle,
     const void* stage2_handle, const uint64_t* publics, size_t public_count,
@@ -3573,7 +8759,7 @@ extern "C" int multi_stark_cuda_quotient_values_ext3(
 
 extern "C" int multi_stark_cuda_quotient_lde(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
-    size_t slot_count, const uint32_t* roots, size_t root_count,
+    size_t slot_count, const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size, const void* preprocessed_handle,
     const void* main_handle, const void* stage2_handle, const uint64_t* publics,
@@ -3596,7 +8782,7 @@ extern "C" int multi_stark_cuda_quotient_lde(
 
 extern "C" int multi_stark_cuda_quotient_lde_ext3(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
-    size_t slot_count, const uint32_t* roots, size_t root_count,
+    size_t slot_count, const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size, const void* preprocessed_handle,
     const void* main_handle, const void* stage2_handle, const uint64_t* publics,
@@ -3619,7 +8805,7 @@ extern "C" int multi_stark_cuda_quotient_lde_ext3(
 
 extern "C" int multi_stark_cuda_quotient_lde_mixed(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
-    size_t slot_count, const uint32_t* roots, size_t root_count,
+    size_t slot_count, const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size,
     const void* preprocessed_handle, const uint64_t* preprocessed_host,
@@ -3649,7 +8835,7 @@ extern "C" int multi_stark_cuda_quotient_lde_mixed(
 
 extern "C" int multi_stark_cuda_quotient_lde_mixed_ext3(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
-    size_t slot_count, const uint32_t* roots, size_t root_count,
+    size_t slot_count, const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size,
     const void* preprocessed_handle, const uint64_t* preprocessed_host,
@@ -3677,6 +8863,467 @@ extern "C" int multi_stark_cuda_quotient_lde_mixed_ext3(
         slice_weights);
 }
 
+// Phase B1 of deferred quotient LDE: transforms the staged quotient values at
+// `lde->values + ext_degree * quotient_size` (height `quotient_size`, width
+// `ext_degree`) in-place across `count` same-size circuits in one batched NTT.
+extern "C" int multi_stark_cuda_quotient_forward_batch(
+    int device_id, void* const* handles, size_t count, size_t quotient_size,
+    size_t ext_degree, const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers != nullptr || !is_power_of_two(quotient_size) ||
+        (ext_degree != 2 && ext_degree != 3)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (count > UINT32_MAX / ext_degree) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t total_width = count * ext_degree;
+    const size_t staged_elements = ext_degree * quotient_size;
+    if (!product_fits(quotient_size, total_width) ||
+        staged_elements > SIZE_MAX / 2 ||
+        !plan_matches(plan, quotient_size, total_width, quotient_size)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr ||
+            !product_fits(lde->height, lde->width) ||
+            lde->height * lde->width < 2 * staged_elements) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        uint64_t* staged = lde->values + staged_elements;
+        items[i] = {staged, staged, static_cast<uint32_t>(ext_degree), col_prefix};
+        col_prefix += static_cast<uint32_t>(ext_degree);
+    }
+    status = static_cast<cudaError_t>(
+        multi_stark_sppark_forward_group(device_id, items, count, plan));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
+// Phase B2 of deferred quotient LDE: scatters transformed quotient coefficients
+// from `lde->values + ext_degree * quotient_size` into `lde->values[0..trace_height*width)`
+// and zero-pads the tail `[trace_height*width, lde_height*width)` for `count`
+// circuits asynchronously on `cudaStreamPerThread` with one final sync.
+extern "C" int multi_stark_cuda_quotient_gather_slices_batch(
+    int device_id, void* const* handles, const size_t* quotient_sizes,
+    const size_t* quotient_degrees, const uint64_t* const* slice_weights,
+    size_t count, size_t ext_degree, size_t log_blowup) {
+    if (handles == nullptr || quotient_sizes == nullptr ||
+        quotient_degrees == nullptr || slice_weights == nullptr || count == 0 ||
+        (ext_degree != 2 && ext_degree != 3) || log_blowup == 0 ||
+        log_blowup >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        const size_t qsize = quotient_sizes[i];
+        const size_t qdeg = quotient_degrees[i];
+        if (lde == nullptr || lde->values == nullptr ||
+            slice_weights[i] == nullptr || !is_power_of_two(qsize) ||
+            !is_power_of_two(qdeg) || qdeg > qsize || qsize % qdeg != 0) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t trace_height = qsize / qdeg;
+        if (trace_height > (SIZE_MAX >> log_blowup)) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t lde_height = trace_height << log_blowup;
+        const size_t width = ext_degree * qdeg;
+        if (!product_fits(lde_height, width) || lde->height != lde_height ||
+            lde->width != width) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        const size_t qsize = quotient_sizes[i];
+        const size_t qdeg = quotient_degrees[i];
+        const size_t trace_height = qsize / qdeg;
+        const size_t lde_height = trace_height << log_blowup;
+        const size_t width = ext_degree * qdeg;
+        const uint64_t* device_weights = nullptr;
+        status = cached_device_constants(
+            device_id, slice_weights[i], qdeg, 4, slice_weights[i][0],
+            qdeg > 1 ? slice_weights[i][1] : 0, &device_weights);
+        if (status == cudaSuccess) {
+            gather_shifted_quotient_slices<<<blocks_for(trace_height * width),
+                                             THREADS, 0, cudaStreamPerThread>>>(
+                lde->values, lde->values + ext_degree * qsize, device_weights,
+                qsize, trace_height, qdeg, ext_degree);
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            const size_t tail_elements = (lde_height - trace_height) * width;
+            status = cudaMemsetAsync(lde->values + trace_height * width, 0,
+                                     tail_elements * sizeof(uint64_t),
+                                     cudaStreamPerThread);
+        }
+    }
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    return static_cast<int>(status);
+}
+
+struct QuotientEvalBatchItem {
+    const void* nodes;
+    size_t node_count;
+    size_t slot_count;
+    const void* roots;
+    size_t root_count;
+    const void* lookups;
+    size_t lookup_count;
+    const uint32_t* lookup_args;
+    size_t lookup_arg_count;
+    size_t group_size;
+    const void* preprocessed_handle;
+    const void* main_handle;
+    const void* stage2_handle;
+    const uint64_t* publics;
+    size_t public_count;
+    const uint64_t* alpha;
+    size_t constraint_count;
+    const uint64_t* delta;
+    size_t quotient_degree;
+};
+
+namespace {
+template <typename Ext>
+int quotient_eval_batch_impl(
+    int device_id, void** output_handles, const QuotientEvalBatchItem* items,
+    size_t count, uint64_t coset_shift, uint64_t coset_generator,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    uint64_t ext_w, size_t quotient_size, size_t next_step, size_t log_blowup) {
+    constexpr size_t D = ExtOps<Ext>::D;
+    if (output_handles == nullptr || items == nullptr || count == 0 ||
+        !is_power_of_two(quotient_size) || !is_power_of_two(next_step) ||
+        next_step > quotient_size || log_blowup == 0 ||
+        log_blowup >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t idx = 0; idx < count; ++idx) {
+        output_handles[idx] = nullptr;
+    }
+    for (size_t idx = 0; idx < count; ++idx) {
+        const auto& it = items[idx];
+        if (it.nodes == nullptr || (it.root_count != 0 && it.roots == nullptr) ||
+            it.main_handle == nullptr || it.stage2_handle == nullptr ||
+            it.publics == nullptr || it.alpha == nullptr || it.delta == nullptr ||
+            it.node_count == 0 || it.slot_count == 0 || it.group_size == 0 ||
+            !is_power_of_two(it.quotient_degree) ||
+            it.quotient_degree > quotient_size ||
+            quotient_size % it.quotient_degree != 0 ||
+            (it.lookup_count != 0 && it.lookups == nullptr) ||
+            (it.lookup_arg_count != 0 && it.lookup_args == nullptr)) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t trace_height = quotient_size / it.quotient_degree;
+        if (trace_height > (SIZE_MAX >> log_blowup)) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t lde_height = trace_height << log_blowup;
+        const size_t width = D * it.quotient_degree;
+        if (!product_fits(lde_height, width)) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    struct ItemOffsets {
+        size_t on, oc, ora, ola, oroot, ol, oa, op, oalpha, od;
+    };
+    auto* progs = new (std::nothrow) PackedQuotientProgram[count];
+    auto* offsets = new (std::nothrow) ItemOffsets[count];
+    auto* launches = new (std::nothrow) QuotientLaunchConfig[count];
+    auto* blocks_arr = new (std::nothrow) size_t[count];
+    auto** ldes = new (std::nothrow) ResidentLde*[count]();
+    if (!progs || !offsets || !launches || !blocks_arr || !ldes) {
+        delete[] progs; delete[] offsets; delete[] launches;
+        delete[] blocks_arr; delete[] ldes;
+        return static_cast<int>(cudaErrorMemoryAllocation);
+    }
+
+    auto align8 = [](size_t n) { return (n + 7) & ~size_t(7); };
+    size_t meta_bytes = 0;
+    auto reserve = [&](size_t n) { size_t at = meta_bytes; meta_bytes += align8(n); return at; };
+    for (size_t idx = 0; idx < count; ++idx) {
+        const auto& it = items[idx];
+        pack_quotient_nodes<D>(
+            static_cast<const ConstraintNode*>(it.nodes), it.node_count, it.slot_count,
+            static_cast<const QuotientRoot*>(it.roots), it.root_count,
+            static_cast<const QuotientLookup*>(it.lookups), it.lookup_count,
+            it.lookup_args, it.lookup_arg_count, it.group_size,
+            it.alpha, it.constraint_count, &progs[idx]);
+        auto& off = offsets[idx];
+        off.on = progs[idx].packed
+            ? reserve(progs[idx].packed_node_count * sizeof(uint64_t))
+            : reserve(it.node_count * sizeof(ConstraintNode));
+        off.oc = progs[idx].packed ? reserve(progs[idx].const_count * sizeof(uint64_t)) : 0;
+        off.ora = progs[idx].packed ? reserve(progs[idx].unique_root_count * D * sizeof(uint64_t)) : 0;
+        off.ola = progs[idx].packed ? reserve(progs[idx].lookup_alpha_count * sizeof(uint64_t)) : 0;
+        off.oroot = progs[idx].packed ? 0 : reserve(it.root_count * sizeof(QuotientRoot));
+        off.ol = reserve(it.lookup_count * sizeof(QuotientLookup));
+        off.oa = reserve(it.lookup_arg_count * sizeof(uint32_t));
+        off.op = reserve(it.public_count * sizeof(uint64_t));
+        off.oalpha = progs[idx].packed ? 0 : reserve(D * it.constraint_count * sizeof(uint64_t));
+        off.od = reserve(D * sizeof(uint64_t));
+    }
+    const size_t os = meta_bytes;
+    const size_t total_alloc = meta_bytes + align8(4 * quotient_size * sizeof(uint64_t));
+
+    uint8_t* meta_host = meta_bytes > 0 ? new (std::nothrow) uint8_t[meta_bytes] : nullptr;
+    if (meta_bytes > 0 && meta_host == nullptr) {
+        delete[] progs; delete[] offsets; delete[] launches;
+        delete[] blocks_arr; delete[] ldes;
+        return static_cast<int>(cudaErrorMemoryAllocation);
+    }
+    auto cp_host = [&](size_t at, const void* src, size_t n) {
+        if (n != 0) std::memcpy(meta_host + at, src, n);
+    };
+    for (size_t idx = 0; idx < count; ++idx) {
+        const auto& it = items[idx];
+        const auto& off = offsets[idx];
+        if (progs[idx].packed) {
+            cp_host(off.on, progs[idx].packed_nodes, progs[idx].packed_node_count * sizeof(uint64_t));
+            cp_host(off.oc, progs[idx].const_pool, progs[idx].const_count * sizeof(uint64_t));
+            cp_host(off.ora, progs[idx].root_alpha, progs[idx].unique_root_count * D * sizeof(uint64_t));
+            cp_host(off.ola, progs[idx].lookup_alpha, progs[idx].lookup_alpha_count * sizeof(uint64_t));
+            cp_host(off.ol, progs[idx].packed_lookups, progs[idx].packed_lookup_count * sizeof(QuotientLookup));
+            cp_host(off.oa, progs[idx].packed_lookup_args, progs[idx].packed_lookup_arg_count * sizeof(uint32_t));
+        } else {
+            cp_host(off.on, it.nodes, it.node_count * sizeof(ConstraintNode));
+            cp_host(off.oroot, it.roots, it.root_count * sizeof(QuotientRoot));
+            cp_host(off.ol, it.lookups, it.lookup_count * sizeof(QuotientLookup));
+            cp_host(off.oa, it.lookup_args, it.lookup_arg_count * sizeof(uint32_t));
+            cp_host(off.oalpha, it.alpha, D * it.constraint_count * sizeof(uint64_t));
+        }
+        cp_host(off.op, it.publics, it.public_count * sizeof(uint64_t));
+        cp_host(off.od, it.delta, D * sizeof(uint64_t));
+    }
+
+    uint8_t* allocation = nullptr;
+    if (status == cudaSuccess) {
+        status = cudaMalloc(reinterpret_cast<void**>(&allocation), total_alloc);
+    }
+    if (status == cudaSuccess && meta_bytes > 0) {
+        status = cudaMemcpyAsync(allocation, meta_host, meta_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    uint64_t* ds = reinterpret_cast<uint64_t*>(allocation + os);
+    if (status == cudaSuccess) {
+        status = generate_coset_selectors(ds, quotient_size, next_step,
+            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step, true);
+    }
+
+    auto* jits = new (std::nothrow) const multi_stark_quotient_jit::JitCompiledKernel*[count]();
+    if (!jits) {
+        cudaFree(allocation);
+        delete[] meta_host;
+        delete[] ldes;
+        delete[] blocks_arr;
+        delete[] launches;
+        delete[] offsets;
+        delete[] progs;
+        return static_cast<int>(cudaErrorMemoryAllocation);
+    }
+
+    size_t max_scratch_bytes = 0;
+    const bool log_launch = cuda_memory_log_enabled();
+    for (size_t idx = 0; status == cudaSuccess && idx < count; ++idx) {
+        const auto& it = items[idx];
+        const size_t eff_slots = progs[idx].effective_slot_count;
+        jits[idx] = lookup_or_compile_quotient_jit<Ext>(
+            device_id, static_cast<const ConstraintNode*>(it.nodes), it.node_count, it.slot_count,
+            static_cast<const QuotientRoot*>(it.roots), it.root_count,
+            static_cast<const QuotientLookup*>(it.lookups), it.lookup_count,
+            it.lookup_args, it.lookup_arg_count, it.group_size, progs[idx], quotient_size);
+        if (jits[idx] != nullptr) {
+            size_t sb = 0;
+            status = compute_jit_launch(device_id, jits[idx], quotient_size, &blocks_arr[idx], &sb);
+            if (status == cudaSuccess && sb > max_scratch_bytes) {
+                max_scratch_bytes = sb;
+            }
+            if (status == cudaSuccess && log_launch) {
+                fprintf(
+                    stderr,
+                    "[multi-stark cuda] quotient batch %zu/%zu: rows=%zu nodes=%zu jit=1 plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+                    idx + 1, count, quotient_size, it.node_count,
+                    it.slot_count, eff_slots, jits[idx]->mem_slots,
+                    jits[idx]->tile, blocks_arr[idx], jits[idx]->global ? 1 : 0);
+            }
+        } else {
+            status = choose_quotient_launch<Ext>(device_id, eff_slots, progs[idx].packed, &launches[idx]);
+            if (status == cudaSuccess) {
+                size_t blocks = (quotient_size + launches[idx].tile - 1) / launches[idx].tile;
+                if (blocks > launches[idx].block_cap) blocks = launches[idx].block_cap;
+                blocks_arr[idx] = blocks;
+                if (launches[idx].global) {
+                    const size_t sb = blocks * launches[idx].mem_slots * launches[idx].tile * sizeof(uint64_t);
+                    if (sb > max_scratch_bytes) max_scratch_bytes = sb;
+                }
+                if (log_launch && (it.slot_count >= 64 || eff_slots >= 64 || launches[idx].global)) {
+                    fprintf(
+                        stderr,
+                        "[multi-stark cuda] quotient batch %zu/%zu: rows=%zu nodes=%zu jit=0 packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu blocks=%zu global=%d\n",
+                        idx + 1, count, quotient_size, it.node_count,
+                        progs[idx].packed ? 1 : 0, progs[idx].packed_node_count,
+                        it.slot_count, eff_slots, launches[idx].mem_slots,
+                        launches[idx].tile, blocks, launches[idx].global ? 1 : 0);
+                }
+            }
+        }
+    }
+    uint64_t* scratch = nullptr;
+    if (status == cudaSuccess && max_scratch_bytes > 0) {
+        status = cudaMalloc(reinterpret_cast<void**>(&scratch), max_scratch_bytes);
+    }
+
+    for (size_t idx = 0; status == cudaSuccess && idx < count; ++idx) {
+        const auto& it = items[idx];
+        const auto& off = offsets[idx];
+        const size_t eff_slots = progs[idx].effective_slot_count;
+        const size_t eff_nodes = progs[idx].packed ? progs[idx].packed_node_count : it.node_count;
+        const size_t trace_height = quotient_size / it.quotient_degree;
+        const size_t lde_height = trace_height << log_blowup;
+        const size_t width = D * it.quotient_degree;
+        status = create_resident_lde(&ldes[idx]);
+        if (status == cudaSuccess) {
+            ldes[idx]->height = lde_height;
+            ldes[idx]->width = width;
+            status = cudaMalloc(reinterpret_cast<void**>(&ldes[idx]->values),
+                                lde_height * width * sizeof(uint64_t));
+        }
+        if (status == cudaSuccess) {
+            uint64_t* quotient = ldes[idx]->values + D * quotient_size;
+            const auto* prep = static_cast<const ResidentLde*>(it.preprocessed_handle);
+            const auto* main = static_cast<const ResidentLde*>(it.main_handle);
+            const auto* stage2 = static_cast<const ResidentLde*>(it.stage2_handle);
+            const uint64_t* dn_packed = progs[idx].packed
+                ? reinterpret_cast<const uint64_t*>(allocation + off.on) : nullptr;
+            const uint64_t* dc_pool = (progs[idx].packed && progs[idx].const_count != 0)
+                ? reinterpret_cast<const uint64_t*>(allocation + off.oc) : nullptr;
+            const uint64_t* d_root_alpha = (progs[idx].packed && progs[idx].unique_root_count != 0)
+                ? reinterpret_cast<const uint64_t*>(allocation + off.ora) : nullptr;
+            const uint64_t* d_lookup_alpha = progs[idx].packed
+                ? reinterpret_cast<const uint64_t*>(allocation + off.ola) : nullptr;
+            const ConstraintNode* dn_raw = progs[idx].packed
+                ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + off.on);
+            const QuotientRoot* dr = progs[idx].packed
+                ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + off.oroot);
+            const uint64_t* dal = progs[idx].packed
+                ? nullptr : reinterpret_cast<const uint64_t*>(allocation + off.oalpha);
+            if (jits[idx] != nullptr) {
+                status = launch_quotient_jit(
+                    jits[idx], blocks_arr[idx], cudaStreamPerThread, quotient,
+                    d_root_alpha, d_lookup_alpha,
+                    {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                    {main->values, main->width, false, false},
+                    {stage2->values, stage2->width, false, false},
+                    reinterpret_cast<const uint64_t*>(allocation + off.op),
+                    ds,
+                    reinterpret_cast<const uint64_t*>(allocation + off.od),
+                    ext_w, quotient_size, next_step,
+                    jits[idx]->global ? scratch : nullptr, 0, quotient_size);
+            } else {
+                status = launch_quotient_eval<Ext>(
+                    launches[idx], blocks_arr[idx], cudaStreamPerThread, progs[idx].packed,
+                    quotient, dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                    dn_raw, eff_nodes, eff_slots,
+                    dr, it.root_count,
+                    reinterpret_cast<const QuotientLookup*>(allocation + off.ol), it.lookup_count,
+                    reinterpret_cast<const uint32_t*>(allocation + off.oa), it.group_size,
+                    {prep ? prep->values : nullptr, prep ? prep->width : 0, false, false},
+                    {main->values, main->width, false, false},
+                    {stage2->values, stage2->width, false, false},
+                    reinterpret_cast<const uint64_t*>(allocation + off.op),
+                    ds, dal,
+                    reinterpret_cast<const uint64_t*>(allocation + off.od),
+                    ext_w, quotient_size, next_step,
+                    launches[idx].global ? scratch : nullptr, 0, quotient_size, true);
+            }
+        }
+    }
+
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    if (status == cudaSuccess) {
+        for (size_t idx = 0; idx < count; ++idx) {
+            output_handles[idx] = ldes[idx];
+        }
+    } else {
+        for (size_t idx = 0; idx < count; ++idx) {
+            if (ldes[idx] != nullptr) destroy_resident_lde(ldes[idx]);
+            output_handles[idx] = nullptr;
+        }
+    }
+    cudaFree(scratch);
+    cudaFree(allocation);
+    delete[] jits;
+    delete[] meta_host;
+    delete[] ldes;
+    delete[] blocks_arr;
+    delete[] launches;
+    delete[] offsets;
+    delete[] progs;
+    return static_cast<int>(status);
+}
+} // namespace
+
+extern "C" int multi_stark_cuda_quotient_eval_batch_ext2(
+    int device_id, void** output_handles, const QuotientEvalBatchItem* items,
+    size_t count, uint64_t coset_shift, uint64_t coset_generator,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    uint64_t ext_w, size_t quotient_size, size_t next_step, size_t log_blowup) {
+    return quotient_eval_batch_impl<Ext2>(
+        device_id, output_handles, items, count, coset_shift, coset_generator,
+        trace_last, vanishing_start, vanishing_step, ext_w, quotient_size,
+        next_step, log_blowup);
+}
+
+extern "C" int multi_stark_cuda_quotient_eval_batch_ext3(
+    int device_id, void** output_handles, const QuotientEvalBatchItem* items,
+    size_t count, uint64_t coset_shift, uint64_t coset_generator,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    size_t quotient_size, size_t next_step, size_t log_blowup) {
+    return quotient_eval_batch_impl<Ext3>(
+        device_id, output_handles, items, count, coset_shift, coset_generator,
+        trace_last, vanishing_start, vanishing_step, 0, quotient_size,
+        next_step, log_blowup);
+}
+
 typedef int (*QuotientBlockLoader)(
     void* context, size_t block_index,
     const uint64_t** prep_block, const uint64_t** main_block,
@@ -3687,7 +9334,7 @@ template <typename Ext>
 int quotient_eval_blocks_impl(
     int device_id, void** transformed_handle, uint64_t* host_values_output,
     const void* nodes, size_t node_count, size_t slot_count,
-    const uint32_t* roots, size_t root_count,
+    const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size,
     const void* preprocessed_handle, size_t preprocessed_width, bool preprocessed_callback,
@@ -3704,8 +9351,8 @@ int quotient_eval_blocks_impl(
     const bool want_transformed = (quotient_plan != nullptr);
     if ((want_transformed && transformed_handle == nullptr) ||
         (!want_transformed && host_values_output == nullptr) ||
-        nodes == nullptr || roots == nullptr || publics == nullptr ||
-        alpha == nullptr || delta == nullptr || node_count == 0 ||
+        nodes == nullptr || (root_count != 0 && roots == nullptr) ||
+        publics == nullptr || alpha == nullptr || delta == nullptr || node_count == 0 ||
         slot_count == 0 || group_size == 0 || !is_power_of_two(quotient_size) ||
         !is_power_of_two(next_step) || next_step > quotient_size ||
         main_width == 0 || stage2_width == 0 ||
@@ -3714,7 +9361,8 @@ int quotient_eval_blocks_impl(
         (preprocessed_handle != nullptr && preprocessed_callback) ||
         (preprocessed_callback && preprocessed_width == 0) ||
         ((preprocessed_callback || main_callback || stage2_callback) && loader == nullptr) ||
-        (lookup_count != 0 && (lookups == nullptr || lookup_args == nullptr))) {
+        (lookup_count != 0 && lookups == nullptr) ||
+        (lookup_arg_count != 0 && lookup_args == nullptr)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     if (want_transformed) *transformed_handle = nullptr;
@@ -3729,16 +9377,29 @@ int quotient_eval_blocks_impl(
     }
 
     cudaError_t status = cudaSetDevice(device_id);
+    PackedQuotientProgram prog{};
+    pack_quotient_nodes<D>(
+        static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+        static_cast<const QuotientRoot*>(roots), root_count,
+        static_cast<const QuotientLookup*>(lookups), lookup_count,
+        lookup_args, lookup_arg_count, group_size, alpha, constraint_count, &prog);
+    const size_t eff_slots = prog.effective_slot_count;
+    const size_t eff_nodes = prog.packed ? prog.packed_node_count : node_count;
     auto align8 = [](size_t n) { return (n + 7) & ~size_t(7); };
     size_t bytes = 0;
     auto reserve = [&](size_t n) { size_t at = bytes; bytes += align8(n); return at; };
-    const size_t on = reserve(node_count * sizeof(ConstraintNode));
-    const size_t oroot = reserve(root_count * sizeof(uint32_t));
-    const size_t ol = reserve(lookup_count * sizeof(ConstraintLookup));
+    const size_t on = prog.packed
+        ? reserve(prog.packed_node_count * sizeof(uint64_t))
+        : reserve(node_count * sizeof(ConstraintNode));
+    const size_t oc = prog.packed ? reserve(prog.const_count * sizeof(uint64_t)) : 0;
+    const size_t ora = prog.packed ? reserve(prog.unique_root_count * D * sizeof(uint64_t)) : 0;
+    const size_t ola = prog.packed ? reserve(prog.lookup_alpha_count * sizeof(uint64_t)) : 0;
+    const size_t oroot = prog.packed ? 0 : reserve(root_count * sizeof(QuotientRoot));
+    const size_t ol = reserve(lookup_count * sizeof(QuotientLookup));
     const size_t oa = reserve(lookup_arg_count * sizeof(uint32_t));
     const size_t op = reserve(public_count * sizeof(uint64_t));
     const size_t os = reserve(4 * quotient_size * sizeof(uint64_t));
-    const size_t oalpha = reserve(D * constraint_count * sizeof(uint64_t));
+    const size_t oalpha = prog.packed ? 0 : reserve(D * constraint_count * sizeof(uint64_t));
     const size_t od = reserve(D * sizeof(uint64_t));
     uint8_t* allocation = nullptr;
     uint64_t* quotient = nullptr;
@@ -3746,56 +9407,73 @@ int quotient_eval_blocks_impl(
     if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&quotient), D * quotient_size * sizeof(uint64_t));
     auto cp = [&](size_t at, const void* src, size_t n) {
         if (status == cudaSuccess && n != 0)
-            status = cudaMemcpy(allocation + at, src, n, cudaMemcpyHostToDevice);
+            status = cudaMemcpyAsync(allocation + at, src, n, cudaMemcpyHostToDevice, cudaStreamPerThread);
     };
-    cp(on, nodes, node_count * sizeof(ConstraintNode));
-    cp(oroot, roots, root_count * sizeof(uint32_t));
-    cp(ol, lookups, lookup_count * sizeof(ConstraintLookup));
-    cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+    if (prog.packed) {
+        cp(on, prog.packed_nodes, prog.packed_node_count * sizeof(uint64_t));
+        cp(oc, prog.const_pool, prog.const_count * sizeof(uint64_t));
+        cp(ora, prog.root_alpha, prog.unique_root_count * D * sizeof(uint64_t));
+        cp(ola, prog.lookup_alpha, prog.lookup_alpha_count * sizeof(uint64_t));
+        cp(ol, prog.packed_lookups, prog.packed_lookup_count * sizeof(QuotientLookup));
+        cp(oa, prog.packed_lookup_args, prog.packed_lookup_arg_count * sizeof(uint32_t));
+    } else {
+        cp(on, nodes, node_count * sizeof(ConstraintNode));
+        cp(oroot, roots, root_count * sizeof(QuotientRoot));
+        cp(ol, lookups, lookup_count * sizeof(QuotientLookup));
+        cp(oa, lookup_args, lookup_arg_count * sizeof(uint32_t));
+        cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
+    }
     cp(op, publics, public_count * sizeof(uint64_t));
-    cp(oalpha, alpha, D * constraint_count * sizeof(uint64_t));
     cp(od, delta, D * sizeof(uint64_t));
-    auto* dn = reinterpret_cast<ConstraintNode*>(allocation + on);
-    auto* dr = reinterpret_cast<uint32_t*>(allocation + oroot);
-    auto* dl = reinterpret_cast<ConstraintLookup*>(allocation + ol);
+    auto* dn_packed = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + on) : nullptr;
+    auto* dc_pool = (prog.packed && prog.const_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + oc) : nullptr;
+    auto* d_root_alpha = (prog.packed && prog.unique_root_count != 0) ? reinterpret_cast<const uint64_t*>(allocation + ora) : nullptr;
+    auto* d_lookup_alpha = prog.packed ? reinterpret_cast<const uint64_t*>(allocation + ola) : nullptr;
+    auto* dn_raw = prog.packed ? nullptr : reinterpret_cast<const ConstraintNode*>(allocation + on);
+    auto* dr = prog.packed ? nullptr : reinterpret_cast<const QuotientRoot*>(allocation + oroot);
+    auto* dl = reinterpret_cast<QuotientLookup*>(allocation + ol);
     auto* da = reinterpret_cast<uint32_t*>(allocation + oa);
     auto* dp = reinterpret_cast<uint64_t*>(allocation + op);
     auto* ds = reinterpret_cast<uint64_t*>(allocation + os);
-    auto* dal = reinterpret_cast<uint64_t*>(allocation + oalpha);
+    auto* dal = prog.packed ? nullptr : reinterpret_cast<const uint64_t*>(allocation + oalpha);
     auto* dd = reinterpret_cast<uint64_t*>(allocation + od);
     if (status == cudaSuccess) {
         status = generate_coset_selectors(ds, quotient_size, next_step,
-            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step);
+            coset_shift, coset_generator, trace_last, vanishing_start, vanishing_step, true);
     }
 
-    size_t budget = 0;
-    if (status == cudaSuccess) status = quotient_shared_memory_budget(device_id, &budget);
-    size_t tile = budget / (slot_count * sizeof(uint64_t));
-    const bool global = tile < 28;
-    if (global) tile = 128;
-    else if (tile > 32) tile = 32;
-    const size_t block_cap = global ? 256 : 1024;
-    const size_t dynamic_shared = global ? 0 : slot_count * tile * sizeof(uint64_t);
-    if (status == cudaSuccess && dynamic_shared > 48 * 1024)
-        status = configure_quotient_shared_memory_t<Ext>(device_id, dynamic_shared);
+    QuotientLaunchConfig launch{};
+    if (status == cudaSuccess) status = choose_quotient_launch<Ext>(device_id, eff_slots, prog.packed, &launch);
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (slot_count >= 64 || eff_slots >= 64 || launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] quotient mixed: rows=%zu nodes=%zu packed=%d packed_nodes=%zu plan_slots=%zu eff_slots=%zu mem_slots=%zu tile=%zu global=%d\n",
+            quotient_size, node_count, prog.packed ? 1 : 0, prog.packed_node_count,
+            slot_count, eff_slots, launch.mem_slots, launch.tile, launch.global ? 1 : 0);
+    }
 
     const bool any_callback = preprocessed_callback || main_callback || stage2_callback;
     if (!any_callback) {
         uint64_t* scratch = nullptr;
-        size_t blocks = (quotient_size + tile - 1) / tile;
-        if (blocks > block_cap) blocks = block_cap;
-        if (status == cudaSuccess && global)
-            status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * slot_count * tile * sizeof(uint64_t));
+        size_t blocks = (quotient_size + launch.tile - 1) / launch.tile;
+        if (blocks > launch.block_cap) blocks = launch.block_cap;
+        if (status == cudaSuccess && launch.global)
+            status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * launch.mem_slots * launch.tile * sizeof(uint64_t));
         if (status == cudaSuccess) {
-            evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks), static_cast<unsigned int>(tile), dynamic_shared>>>(
-                quotient, dn, node_count, slot_count, dr, root_count, dl, lookup_count, da, group_size,
+            status = launch_quotient_eval<Ext>(
+                launch, blocks, cudaStreamPerThread, prog.packed, quotient,
+                dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                dn_raw, eff_nodes, eff_slots,
+                dr, root_count, dl, lookup_count, da, group_size,
                 {prep_resident ? prep_resident->values : nullptr, prep_resident ? prep_resident->width : 0, false, false},
                 {main_resident->values, main_resident->width, false, false},
                 {stage2_resident->values, stage2_resident->width, false, false},
-                dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0, quotient_size, false);
-            status = cudaGetLastError();
+                dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch, 0,
+                quotient_size, true);
         }
-        if (status == cudaSuccess) status = cudaStreamSynchronize(0);
+        // `scratch` uses stream-ordered `cudaFreeAsync` (`cudaFree` macro) and
+        // `cudaStreamPerThread` is drained unconditionally right below.
         if (scratch) cudaFree(scratch);
     } else {
         bool needs_next[3] = {false, false, true};
@@ -3851,8 +9529,8 @@ int quotient_eval_blocks_impl(
                 status = cudaStreamCreateWithFlags(&streams[i], cudaStreamNonBlocking);
         }
         uint64_t* scratch[2] = {nullptr, nullptr};
-        if (status == cudaSuccess && global) {
-            const size_t scratch_bytes = block_cap * slot_count * tile * sizeof(uint64_t);
+        if (status == cudaSuccess && launch.global) {
+            const size_t scratch_bytes = launch.block_cap * launch.mem_slots * launch.tile * sizeof(uint64_t);
             status = persistent_malloc(reinterpret_cast<void**>(&scratch[0]), scratch_bytes);
             if (status == cudaSuccess)
                 status = persistent_malloc(reinterpret_cast<void**>(&scratch[1]), scratch_bytes);
@@ -3938,13 +9616,15 @@ int quotient_eval_blocks_impl(
                 const QuotientMatrix prep = staged_src(prep_src_idx, preprocessed_width, prep_resident);
                 const QuotientMatrix main = staged_src(main_src_idx, main_width, main_resident);
                 const QuotientMatrix stage2 = staged_src(stage2_src_idx, stage2_width, stage2_resident);
-                size_t blocks = (count + tile - 1) / tile;
-                if (blocks > block_cap) blocks = block_cap;
-                evaluate_quotient_t<Ext><<<static_cast<unsigned int>(blocks), static_cast<unsigned int>(tile), dynamic_shared, streams[buffer]>>>(
-                    quotient, dn, node_count, slot_count, dr, root_count, dl, lookup_count, da, group_size,
-                    prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step, scratch[buffer],
-                    storage_start, count, true);
-                status = cudaGetLastError();
+                size_t blocks = (count + launch.tile - 1) / launch.tile;
+                if (blocks > launch.block_cap) blocks = launch.block_cap;
+                status = launch_quotient_eval<Ext>(
+                    launch, blocks, streams[buffer], prog.packed, quotient,
+                    dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                    dn_raw, eff_nodes, eff_slots,
+                    dr, root_count, dl, lookup_count, da, group_size,
+                    prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
+                    scratch[buffer], storage_start, count, true);
                 stream_busy[buffer] = (status == cudaSuccess);
             }
         }
@@ -3961,7 +9641,10 @@ int quotient_eval_blocks_impl(
     }
 
     // Free constraint graph and selector buffers BEFORE the forward NTT to
-    // maximize available VRAM for sppark scratch.
+    // maximize available VRAM for sppark scratch. Drain cudaStreamPerThread
+    // unconditionally so async H2D copies from `prog` finish even on error.
+    const cudaError_t synced_setup = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced_setup;
     cudaFree(allocation);
     allocation = nullptr;
 
@@ -3998,7 +9681,7 @@ int quotient_eval_blocks_impl(
 extern "C" int multi_stark_cuda_quotient_eval_blocks(
     int device_id, void** transformed_handle, uint64_t* host_values_output,
     const void* nodes, size_t node_count, size_t slot_count,
-    const uint32_t* roots, size_t root_count,
+    const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size,
     const void* preprocessed_handle, size_t preprocessed_width, bool preprocessed_callback,
@@ -4025,7 +9708,7 @@ extern "C" int multi_stark_cuda_quotient_eval_blocks(
 extern "C" int multi_stark_cuda_quotient_eval_blocks_ext3(
     int device_id, void** transformed_handle, uint64_t* host_values_output,
     const void* nodes, size_t node_count, size_t slot_count,
-    const uint32_t* roots, size_t root_count,
+    const void* roots, size_t root_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
     size_t lookup_arg_count, size_t group_size,
     const void* preprocessed_handle, size_t preprocessed_width, bool preprocessed_callback,
@@ -4211,19 +9894,35 @@ int fri_interpolate_batch_impl(int device_id,void* handle,uint64_t* output,
         if(pair){const auto& u=tasks[i+1];for(size_t column=0;column<l->width;++column)
             host_finishes[finish_at++]={dev_out+u.output_offset+column,p1,partial_rows,l->width,column,task_scale(u)};}
         partial_at+=one_count*(pair?2:1);i+=pair?2:1;}
-    BlockDesc* device_blocks=nullptr;FinishDesc* device_finishes=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&device_blocks),block_count*sizeof(BlockDesc));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&device_finishes),finish_count*sizeof(FinishDesc));
-    if(status==cudaSuccess)status=cudaMemcpyAsync(device_blocks,host_blocks,block_count*sizeof(BlockDesc),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess)status=cudaMemcpyAsync(device_finishes,host_finishes,finish_count*sizeof(FinishDesc),cudaMemcpyHostToDevice,cudaStreamPerThread);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(cudaStreamPerThread);
-    delete[] host_finishes;host_finishes=nullptr;delete[] host_blocks;host_blocks=nullptr;
-    if(status==cudaSuccess){const dim3 block(INTERPOLATION_COLUMNS,INTERPOLATION_LANES);
-        interpolate_lde_blocks_t<Ext><<<static_cast<unsigned int>(block_count),block>>>(device_blocks,ext_w);status=cudaGetLastError();}
-    if(status==cudaSuccess){finish_lde_interpolation_blocks_t<Ext><<<static_cast<unsigned int>(finish_count),THREADS,THREADS*sizeof(Ext)>>>(device_finishes,ext_w);status=cudaGetLastError();}
-    if(device_finishes)cudaFree(device_finishes);if(device_blocks)cudaFree(device_blocks);
-    delete[] host_finishes;delete[] host_blocks;
-    if(status==cudaSuccess)status=cudaMemcpy(output,w->output,output_count*sizeof(Ext),cudaMemcpyDeviceToHost);return static_cast<int>(status);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t blocks_bytes = block_count * sizeof(BlockDesc);
+    const size_t finishes_bytes = finish_count * sizeof(FinishDesc);
+    const size_t o_finishes = align64(blocks_bytes);
+    uint8_t* desc_slab = nullptr;
+    BlockDesc* device_blocks = nullptr;
+    FinishDesc* device_finishes = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&desc_slab), o_finishes + finishes_bytes);
+    if (status == cudaSuccess) {
+        device_blocks = reinterpret_cast<BlockDesc*>(desc_slab);
+        device_finishes = reinterpret_cast<FinishDesc*>(desc_slab + o_finishes);
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(device_blocks, host_blocks, blocks_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemcpyAsync(device_finishes, host_finishes, finishes_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        const dim3 block(INTERPOLATION_COLUMNS, INTERPOLATION_LANES);
+        interpolate_lde_blocks_t<Ext><<<static_cast<unsigned int>(block_count), block>>>(device_blocks, ext_w);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        finish_lde_interpolation_blocks_t<Ext><<<static_cast<unsigned int>(finish_count), THREADS, THREADS * sizeof(Ext)>>>(device_finishes, ext_w);
+        status = cudaGetLastError();
+    }
+    if (desc_slab) cudaFree(desc_slab);
+    if (status == cudaSuccess) status = cudaMemcpy(output, w->output, output_count * sizeof(Ext), cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_finishes;
+    delete[] host_blocks;
+    return static_cast<int>(status);
 }
 
 template <typename Ext, typename Task>
@@ -4234,7 +9933,14 @@ int fri_reduce_batch_impl(int device_id,void* handle,
     cudaError_t status=cudaSetDevice(device_id);auto* w=static_cast<ResidentFriWorkspace*>(handle);
     if(w->ext_degree!=D)return static_cast<int>(cudaErrorInvalidValue);
     if(status==cudaSuccess&&w->alpha_capacity<alpha_count){if(w->alpha)status=cudaFree(w->alpha);w->alpha=nullptr;if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&w->alpha),alpha_count*sizeof(Ext));if(status==cudaSuccess)w->alpha_capacity=alpha_count;}
-    if(status==cudaSuccess)status=cudaMemcpy(w->alpha,alpha,alpha_count*sizeof(Ext),cudaMemcpyHostToDevice);
+    const size_t alpha_bytes = alpha_count * sizeof(Ext);
+    if (status == cudaSuccess) {
+        if (alpha_bytes <= size_t(64) << 10) {
+            status = cudaMemcpyAsync(w->alpha, alpha, alpha_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+        } else {
+            status = cudaMemcpy(w->alpha, alpha, alpha_bytes, cudaMemcpyHostToDevice);
+        }
+    }
     for(size_t i=0;status==cudaSuccess&&i<task_count;++i){const auto& t=tasks[i];auto* r=static_cast<ResidentReducedOpening*>(t.reduced);auto* l=static_cast<const ResidentLde*>(t.lde);
         if(!r||!l||r->ext_degree!=D||t.height!=r->height||t.height>l->height||t.inv_offset+t.height>w->inv_count||l->width>alpha_count){status=cudaErrorInvalidValue;break;}
         accumulate_reduced_opening_t<Ext><<<blocks_for(t.height),THREADS>>>(
@@ -4262,12 +9968,31 @@ int fri_fold_resident_impl(int device_id,void** output,const void* input,
     cudaError_t status=cudaSetDevice(device_id);
     Ext *out_buf=nullptr,*scratch_a=nullptr,*scratch_b=nullptr;
     uint64_t *powers_a=nullptr,*powers_b=nullptr;
+    uint8_t* temp_slab=nullptr;
     const size_t first_half=in->height>>1;
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t temp_bytes = 0;
+    auto reserve_temp = [&](size_t n) {
+        const size_t at = temp_bytes;
+        temp_bytes += align64(n);
+        return at;
+    };
+    const size_t o_pa = reserve_temp(first_half * sizeof(uint64_t));
+    const size_t o_sa = log_arity >= 2 ? reserve_temp(first_half * sizeof(Ext)) : 0;
+    const size_t o_pb = log_arity >= 2 ? reserve_temp((first_half >> 1) * sizeof(uint64_t)) : 0;
+    const size_t o_sb = log_arity >= 3 ? reserve_temp((first_half >> 1) * sizeof(Ext)) : 0;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&out_buf),final_height*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&powers_a),first_half*sizeof(uint64_t));
-    if(status==cudaSuccess&&log_arity>=2)status=cudaMalloc(reinterpret_cast<void**>(&scratch_a),first_half*sizeof(Ext));
-    if(status==cudaSuccess&&log_arity>=2)status=cudaMalloc(reinterpret_cast<void**>(&powers_b),(first_half>>1)*sizeof(uint64_t));
-    if(status==cudaSuccess&&log_arity>=3)status=cudaMalloc(reinterpret_cast<void**>(&scratch_b),(first_half>>1)*sizeof(Ext));
+    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&temp_slab),temp_bytes);
+    if(status==cudaSuccess){
+        powers_a = reinterpret_cast<uint64_t*>(temp_slab + o_pa);
+        if(log_arity>=2){
+            scratch_a = reinterpret_cast<Ext*>(temp_slab + o_sa);
+            powers_b = reinterpret_cast<uint64_t*>(temp_slab + o_pb);
+        }
+        if(log_arity>=3){
+            scratch_b = reinterpret_cast<Ext*>(temp_slab + o_sb);
+        }
+    }
     const Ext* src=reinterpret_cast<const Ext*>(in->values);
     const uint64_t* cur_powers=powers_a;
     size_t half_height=first_half;
@@ -4307,7 +10032,7 @@ int fri_fold_resident_impl(int device_id,void** output,const void* input,
     }else{
         destroy_resident_lde(result);
     }
-    cudaFree(powers_b);cudaFree(powers_a);cudaFree(scratch_b);cudaFree(scratch_a);cudaFree(out_buf);
+    cudaFree(temp_slab);cudaFree(out_buf);
     return static_cast<int>(status);
 }
 
@@ -4318,7 +10043,7 @@ int reduced_create_impl(int device_id,void** handle,size_t height){
     auto* r=new(std::nothrow) ResidentReducedOpening;if(!r)return static_cast<int>(cudaErrorMemoryAllocation);
     r->height=height;r->ext_degree=D;
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&r->values),height*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMemset(r->values,0,height*sizeof(Ext));
+    if(status==cudaSuccess)status=cudaMemsetAsync(r->values,0,height*sizeof(Ext),cudaStreamPerThread);
     if(status!=cudaSuccess){delete r;return static_cast<int>(status);}*handle=r;return static_cast<int>(cudaSuccess);
 }
 
@@ -4621,7 +10346,6 @@ extern "C" int multi_stark_cuda_fri_chunk_interp_begin(
         status = cudaMemsetAsync(w->output, 0, output_count * elem_bytes,
                                  cudaStreamPerThread);
     }
-    if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
     return static_cast<int>(status);
 }
 
@@ -4756,12 +10480,13 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const uint64_t* preprocessed_host,const void* main_handle,size_t group_size,const uint64_t* beta,const uint64_t* gamma,
     uint64_t ext_w,size_t added_bits,const MultiStarkNttPlan* plan){
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool run_lde = (plan != nullptr);
     auto* main=const_cast<ResidentLde*>(static_cast<const ResidentLde*>(main_handle));
     auto* prep=static_cast<const ResidentLde*>(preprocessed_handle);
     if(!output_handle||!total||!nodes||!node_count||!slot_count||!lookups||!lookup_count||
        (lookup_arg_count&&!lookup_args)||!main||
        (!main->trace_values&&!main->host_trace_values&&!main->trace_writer)||!main->trace_height||
-       !group_size||!beta||!gamma||(!plan || !plan->shift_powers)||
+       !group_size||!beta||!gamma||(run_lde && !plan->shift_powers)||
        !is_power_of_two(main->trace_height)||added_bits>=sizeof(size_t)*8||
        main->trace_height>(SIZE_MAX>>added_bits)||
        (prep&&!prep->trace_values&&!preprocessed_host)) {
@@ -4781,34 +10506,73 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const size_t ol=reserve(lookup_count*sizeof(ConstraintLookup));
     const size_t oa=reserve(lookup_arg_count*sizeof(uint32_t));
     if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&metadata),bytes);
-    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpy(metadata+at,src,n,cudaMemcpyHostToDevice);};
+    auto cp=[&](size_t at,const void* src,size_t n){if(status==cudaSuccess&&n!=0)status=cudaMemcpyAsync(metadata+at,src,n,cudaMemcpyHostToDevice,cudaStreamPerThread);};
     cp(on,nodes,node_count*sizeof(ConstraintNode));cp(ol,lookups,lookup_count*sizeof(ConstraintLookup));cp(oa,lookup_args,lookup_arg_count*sizeof(uint32_t));
     auto* dn=reinterpret_cast<ConstraintNode*>(metadata+on);auto* dl=reinterpret_cast<ConstraintLookup*>(metadata+ol);auto* da=reinterpret_cast<uint32_t*>(metadata+oa);
-    Ext *conjugates=nullptr,*deltas=nullptr;uint64_t *norms=nullptr,*norm_inverses=nullptr,*multiplicities=nullptr,*scratch=nullptr,*trace_chunk=nullptr,*prep_chunk=nullptr;ResidentLde* lde=nullptr;
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&conjugates),message_count*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norms),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norm_inverses),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&multiplicities),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&deltas),count*sizeof(Ext));
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t work_bytes = 0;
+    auto reserve_work = [&](size_t n) {
+        const size_t at = work_bytes;
+        work_bytes += align64(n);
+        return at;
+    };
+    const size_t o_conj = reserve_work(message_count * sizeof(Ext));
+    const size_t o_norms = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_inv = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_mult = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_deltas = reserve_work(count * sizeof(Ext));
+    uint8_t* work_slab = nullptr;
+    Ext *conjugates = nullptr, *deltas = nullptr;
+    uint64_t *norms = nullptr, *norm_inverses = nullptr, *multiplicities = nullptr,
+             *scratch = nullptr, *trace_chunk = nullptr, *prep_chunk = nullptr;
+    ResidentLde* lde = nullptr;
+    if (status == cudaSuccess) status = cudaMalloc(reinterpret_cast<void**>(&work_slab), work_bytes);
+    if (status == cudaSuccess) {
+        conjugates = reinterpret_cast<Ext*>(work_slab + o_conj);
+        norms = reinterpret_cast<uint64_t*>(work_slab + o_norms);
+        norm_inverses = reinterpret_cast<uint64_t*>(work_slab + o_inv);
+        multiplicities = reinterpret_cast<uint64_t*>(work_slab + o_mult);
+        deltas = reinterpret_cast<Ext*>(work_slab + o_deltas);
+    }
     if(status==cudaSuccess)status=create_resident_lde(&lde);
     if(status==cudaSuccess){lde->height=extended_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),extended_height*width*sizeof(uint64_t));}
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,extended_height*width*sizeof(uint64_t));
-    const size_t budget=48*1024;size_t tile=budget/(slot_count*sizeof(uint64_t));const bool global=tile<32;
-    if(global)tile=128;else if(tile>32)tile=32;size_t blocks=(chunk_rows+tile-1)/tile;const size_t cap=global?256:1024;if(blocks>cap)blocks=cap;
-    if(status==cudaSuccess&&global)status=cudaMalloc(reinterpret_cast<void**>(&scratch),blocks*slot_count*tile*sizeof(uint64_t));
+    LookupGraphLaunchConfig lg_launch{};
+    if (status == cudaSuccess) {
+        status = choose_lookup_graph_launch<Ext>(device_id, slot_count, &lg_launch);
+    }
+    if (status == cudaSuccess && cuda_memory_log_enabled() &&
+        (slot_count >= 64 || lg_launch.global)) {
+        fprintf(
+            stderr,
+            "[multi-stark cuda] lookup graph: rows=%zu nodes=%zu lookups=%zu slots=%zu tile=%zu global=%d\n",
+            height, node_count, lookup_count, slot_count, lg_launch.tile, lg_launch.global ? 1 : 0);
+    }
+    const size_t tile = lg_launch.tile;
+    const bool global = lg_launch.global;
+    const size_t cap = lg_launch.block_cap;
+    size_t blocks = (chunk_rows + tile - 1) / tile;
+    if (blocks > cap) blocks = cap;
+    if (status == cudaSuccess && global)
+        status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * slot_count * tile * sizeof(uint64_t));
     const bool generated = !main->trace_values && main->trace_writer;
     const bool tiled = main->host_trace_values || generated;
     if(status==cudaSuccess&&tiled)status=cudaMalloc(reinterpret_cast<void**>(&trace_chunk),(chunk_rows+1)*main->width*sizeof(uint64_t));
-    const Ext beta_ext = ExtOps<Ext>::load(beta);
-    const Ext gamma_ext = ExtOps<Ext>::load(gamma);
+    uint64_t beta_canon[D];
+    uint64_t gamma_canon[D];
+    for (size_t d = 0; d < D; ++d) {
+        beta_canon[d] = canonicalize_host(beta[d]);
+        gamma_canon[d] = canonicalize_host(gamma[d]);
+    }
+    const Ext beta_ext = ExtOps<Ext>::load(beta_canon);
+    const Ext gamma_ext = ExtOps<Ext>::load(gamma_canon);
     // Preprocessed data is shared across proofs, so a host copy is read in
     // place instead of being attached to the LDE.
     const bool prep_tiled=prep&&!prep->trace_values;
     if(status==cudaSuccess&&prep_tiled)status=cudaMalloc(reinterpret_cast<void**>(&prep_chunk),(chunk_rows+1)*prep->width*sizeof(uint64_t));
     auto upload_rows=[&](uint64_t* chunk,const uint64_t* host,size_t width,size_t row_start,size_t rows){
-        cudaError_t result=cudaMemcpy(chunk,host+row_start*width,rows*width*sizeof(uint64_t),cudaMemcpyHostToDevice);
+        cudaError_t result=cudaMemcpyAsync(chunk,host+row_start*width,rows*width*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
         const size_t next_row=(row_start+rows)&(height-1);
-        if(result==cudaSuccess)result=cudaMemcpy(chunk+rows*width,host+next_row*width,width*sizeof(uint64_t),cudaMemcpyHostToDevice);
+        if(result==cudaSuccess)result=cudaMemcpyAsync(chunk+rows*width,host+next_row*width,width*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
         return result;};
     for(size_t row_start=0;status==cudaSuccess&&row_start<height;row_start+=LOOKUP_ROWS_PER_CHUNK){
         const size_t rows=height-row_start<LOOKUP_ROWS_PER_CHUNK?height-row_start:LOOKUP_ROWS_PER_CHUNK;
@@ -4824,21 +10588,32 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
             active_trace=trace_chunk;
         }
         if(status==cudaSuccess&&prep_tiled)status=upload_rows(prep_chunk,preprocessed_host,prep->width,row_start,rows);
-        if(status==cudaSuccess){lookup_messages_graph_t<Ext><<<static_cast<unsigned int>(chunk_blocks),static_cast<unsigned int>(tile),global?0:slot_count*tile*sizeof(uint64_t)>>>(
-            conjugates,norms,multiplicities,dn,node_count,slot_count,dl,lookup_count,da,
-            prep_tiled?prep_chunk:(prep?prep->trace_values:nullptr),prep?prep->width:0,prep_tiled,
-            active_trace,main->width,tiled,beta_ext,gamma_ext,ext_w,height,row_start,rows,scratch);status=cudaGetLastError();}
+        if(status==cudaSuccess){
+            if (global) {
+                lookup_messages_graph_t<Ext, true><<<static_cast<unsigned int>(chunk_blocks),static_cast<unsigned int>(tile),0,cudaStreamPerThread>>>(
+                    conjugates,norms,multiplicities,dn,node_count,slot_count,dl,lookup_count,da,
+                    prep_tiled?prep_chunk:(prep?prep->trace_values:nullptr),prep?prep->width:0,prep_tiled,
+                    active_trace,main->width,tiled,beta_ext,gamma_ext,ext_w,height,row_start,rows,scratch);
+            } else {
+                lookup_messages_graph_t<Ext, false><<<static_cast<unsigned int>(chunk_blocks),static_cast<unsigned int>(tile),lg_launch.dynamic_shared,cudaStreamPerThread>>>(
+                    conjugates,norms,multiplicities,dn,node_count,slot_count,dl,lookup_count,da,
+                    prep_tiled?prep_chunk:(prep?prep->trace_values:nullptr),prep?prep->width:0,prep_tiled,
+                    active_trace,main->width,tiled,beta_ext,gamma_ext,ext_w,height,row_start,rows,nullptr);
+            }
+            status=cudaGetLastError();
+        }
         if(status==cudaSuccess)status=batch_inverse_norms(norm_inverses,norms,messages);
-        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*groups),THREADS>>>(
+        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*groups),THREADS,0,cudaStreamPerThread>>>(
             deltas+row_start*groups,multiplicities,conjugates,norm_inverses,rows,lookup_count,group_size);status=cudaGetLastError();}
     }
     if(status==cudaSuccess)status=exclusive_scan_ext_t<Ext>(reinterpret_cast<Ext*>(lde->values),deltas,count);
-    if(status==cudaSuccess)status=cudaMemcpy(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost);
-    if(status==cudaSuccess)status=cudaMemcpy(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost);
-    if(status==cudaSuccess)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
+    if(status==cudaSuccess && run_lde)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess)*output_handle=lde;else destroy_resident_lde(lde);
-    cudaFree(prep_chunk);cudaFree(trace_chunk);cudaFree(scratch);cudaFree(deltas);cudaFree(multiplicities);cudaFree(norm_inverses);cudaFree(norms);cudaFree(conjugates);cudaFree(metadata);
+    cudaFree(prep_chunk);cudaFree(trace_chunk);cudaFree(scratch);cudaFree(work_slab);cudaFree(metadata);
     return static_cast<int>(status);
 }
 
@@ -4849,8 +10624,9 @@ int lookup_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const uint64_t* beta,const uint64_t* gamma,uint64_t ext_w,size_t added_bits,
     const MultiStarkNttPlan* plan){
     constexpr size_t D = ExtOps<Ext>::D;
+    const bool run_lde = (plan != nullptr);
     if(!output_handle||!total||!multiplicities||!arg_offsets||!height||!num_lookups||
-       !group_size||!beta||!gamma||(!plan || !plan->shift_powers)||
+       !group_size||!beta||!gamma||(run_lde && !plan->shift_powers)||
        (args_width&&!args)||!is_power_of_two(height)||
        added_bits>=sizeof(size_t)*8||height>(SIZE_MAX>>added_bits))
         return static_cast<int>(cudaErrorInvalidValue);
@@ -4866,46 +10642,62 @@ int lookup_lde_impl(int device_id,void** output_handle,uint64_t* total,
     const size_t chunk_rows=height<LOOKUP_ROWS_PER_CHUNK?height:LOOKUP_ROWS_PER_CHUNK;
     const size_t message_count=chunk_rows*num_lookups;
     uint64_t *dm=nullptr,*da=nullptr,*norms=nullptr,*norm_inverses=nullptr;size_t* offsets=nullptr;
-    Ext *conjugates=nullptr,*deltas=nullptr;ResidentLde* lde=nullptr;
+    Ext *conjugates=nullptr,*deltas=nullptr;ResidentLde* lde=nullptr;uint8_t* work_slab=nullptr;
     cudaError_t status=cudaSetDevice(device_id);
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&dm),chunk_rows*num_lookups*sizeof(uint64_t));
-    if(status==cudaSuccess&&args_width)status=cudaMalloc(reinterpret_cast<void**>(&da),chunk_rows*args_width*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&offsets),(num_lookups+1)*sizeof(size_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&deltas),count*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&conjugates),message_count*sizeof(Ext));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norms),message_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&norm_inverses),message_count*sizeof(uint64_t));
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t work_bytes = 0;
+    auto reserve_work = [&](size_t n) {
+        const size_t at = work_bytes;
+        work_bytes += align64(n);
+        return at;
+    };
+    const size_t o_dm = reserve_work(chunk_rows * num_lookups * sizeof(uint64_t));
+    const size_t o_da = args_width ? reserve_work(chunk_rows * args_width * sizeof(uint64_t)) : 0;
+    const size_t o_off = reserve_work((num_lookups + 1) * sizeof(size_t));
+    const size_t o_deltas = reserve_work(count * sizeof(Ext));
+    const size_t o_conj = reserve_work(message_count * sizeof(Ext));
+    const size_t o_norms = reserve_work(message_count * sizeof(uint64_t));
+    const size_t o_inv = reserve_work(message_count * sizeof(uint64_t));
+    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&work_slab),work_bytes);
+    if(status==cudaSuccess){
+        dm = reinterpret_cast<uint64_t*>(work_slab + o_dm);
+        if(args_width) da = reinterpret_cast<uint64_t*>(work_slab + o_da);
+        offsets = reinterpret_cast<size_t*>(work_slab + o_off);
+        deltas = reinterpret_cast<Ext*>(work_slab + o_deltas);
+        conjugates = reinterpret_cast<Ext*>(work_slab + o_conj);
+        norms = reinterpret_cast<uint64_t*>(work_slab + o_norms);
+        norm_inverses = reinterpret_cast<uint64_t*>(work_slab + o_inv);
+    }
     if(status==cudaSuccess)status=create_resident_lde(&lde);
     if(status==cudaSuccess){lde->height=extended_height;lde->width=width;status=cudaMalloc(reinterpret_cast<void**>(&lde->values),extended_height*width*sizeof(uint64_t));}
-    if(status==cudaSuccess)status=cudaMemset(lde->values,0,extended_height*width*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMemcpy(offsets,arg_offsets,(num_lookups+1)*sizeof(size_t),cudaMemcpyHostToDevice);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(offsets,arg_offsets,(num_lookups+1)*sizeof(size_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
     allocated=now();
     const Ext beta_ext = ExtOps<Ext>::load(beta);
     const Ext gamma_ext = ExtOps<Ext>::load(gamma);
     for(size_t row_start=0;status==cudaSuccess&&row_start<height;row_start+=LOOKUP_ROWS_PER_CHUNK){
         const size_t rows=height-row_start<LOOKUP_ROWS_PER_CHUNK?height-row_start:LOOKUP_ROWS_PER_CHUNK;
         const size_t messages=rows*num_lookups;
-        status=cudaMemcpy(dm,multiplicities+row_start*num_lookups,messages*sizeof(uint64_t),cudaMemcpyHostToDevice);
-        if(status==cudaSuccess&&args_width)status=cudaMemcpy(da,args+row_start*args_width,rows*args_width*sizeof(uint64_t),cudaMemcpyHostToDevice);
-        if(status==cudaSuccess){lookup_messages_t<Ext><<<blocks_for(messages),THREADS>>>(conjugates,norms,dm,da,offsets,rows,num_lookups,args_width,beta_ext,gamma_ext,ext_w);status=cudaGetLastError();}
+        status=cudaMemcpyAsync(dm,multiplicities+row_start*num_lookups,messages*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
+        if(status==cudaSuccess&&args_width)status=cudaMemcpyAsync(da,args+row_start*args_width,rows*args_width*sizeof(uint64_t),cudaMemcpyHostToDevice,cudaStreamPerThread);
+        if(status==cudaSuccess){lookup_messages_t<Ext><<<blocks_for(messages),THREADS,0,cudaStreamPerThread>>>(conjugates,norms,dm,da,offsets,rows,num_lookups,args_width,beta_ext,gamma_ext,ext_w);status=cudaGetLastError();}
         if(status==cudaSuccess)status=batch_inverse_norms(norm_inverses,norms,messages);
-        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*slots),THREADS>>>(deltas+row_start*slots,dm,conjugates,norm_inverses,rows,num_lookups,group_size);status=cudaGetLastError();}
+        if(status==cudaSuccess){lookup_group_deltas_batched_t<Ext><<<blocks_for(rows*slots),THREADS,0,cudaStreamPerThread>>>(deltas+row_start*slots,dm,conjugates,norm_inverses,rows,num_lookups,group_size);status=cudaGetLastError();}
     }
     if(profile&&status==cudaSuccess)status=cudaStreamSynchronize(cudaStreamPerThread);
     rows_done=now();
     if(status==cudaSuccess)status=exclusive_scan_ext_t<Ext>(reinterpret_cast<Ext*>(lde->values),deltas,count);
-    if(status==cudaSuccess)status=cudaMemcpy(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost);
-    if(status==cudaSuccess)status=cudaMemcpy(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total,lde->values+D*(count-1),sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
+    if(status==cudaSuccess)status=cudaMemcpyAsync(total+D,deltas+count-1,sizeof(Ext),cudaMemcpyDeviceToHost,cudaStreamPerThread);
     scan_done=now();
-    if(status==cudaSuccess)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
-    if(status==cudaSuccess)status=cudaStreamSynchronize(0);
+    if(status==cudaSuccess && run_lde)status=coset_lde(device_id,lde->values,lde->values,height,width,extended_height,plan);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = synced;
     if(profile){const double finished=now();fprintf(stderr,
         "[multi-stark/cuda] lookup phases: height=%zu lookups=%zu slots=%zu args_width=%zu allocate=%.3fs rows=%.3fs scan=%.3fs dft=%.3fs\n",
         height,num_lookups,slots,args_width,allocated-started,rows_done-allocated,
         scan_done-rows_done,finished-scan_done);}
     if(status==cudaSuccess)*output_handle=lde;else destroy_resident_lde(lde);
-    cudaFree(norm_inverses);cudaFree(norms);cudaFree(conjugates);cudaFree(deltas);
-    cudaFree(offsets);cudaFree(da);cudaFree(dm);return static_cast<int>(status);
+    cudaFree(work_slab);return static_cast<int>(status);
 }
 
 template <typename Ext>
@@ -4975,8 +10767,9 @@ int lookup_lde_begin_partitioned_impl(
                             extended_height * width * sizeof(uint64_t));
     }
     if (status == cudaSuccess)
-        status = cudaMemset(pending->lde->values, 0,
-                            extended_height * width * sizeof(uint64_t));
+        status = cudaMemsetAsync(pending->lde->values, 0,
+                                 extended_height * width * sizeof(uint64_t),
+                                 cudaStreamPerThread);
     if (status == cudaSuccess)
         status = cudaMemcpy(pending->arg_offsets, arg_offsets,
                             (num_lookups + 1) * sizeof(size_t),
@@ -5303,6 +11096,27 @@ extern "C" int multi_stark_cuda_lde_release_trace(int device_id,void* handle){
     return static_cast<int>(status);
 }
 
+// Detaches ownership of `lde->trace_values` without freeing or copying it.
+extern "C" int multi_stark_cuda_lde_take_trace(int device_id, void* handle, uint64_t** trace_out) {
+    if (trace_out == nullptr) return static_cast<int>(cudaErrorInvalidValue);
+    *trace_out = nullptr;
+    if (handle == nullptr) return static_cast<int>(cudaSuccess);
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* lde = static_cast<ResidentLde*>(handle);
+    *trace_out = lde->trace_values;
+    lde->trace_values = nullptr;
+    if (!lde->trace_writer) lde->trace_height = 0;
+    return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_free_device_ptr(int device_id, uint64_t* ptr) {
+    if (ptr == nullptr) return static_cast<int>(cudaSuccess);
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    return static_cast<int>(cudaFree(ptr));
+}
+
 extern "C" int multi_stark_cuda_lde_release_values(int device_id, void* handle) {
     if (!handle) return static_cast<int>(cudaSuccess);
     cudaError_t status = cudaSetDevice(device_id);
@@ -5439,7 +11253,7 @@ int blake3_hash_rows_impl(
     int device_id, uint8_t* digests, const uint8_t* messages,
     size_t message_bytes, size_t message_count, Blake3DomainMode domain) {
     if (digests == nullptr || messages == nullptr || message_count == 0 ||
-        message_bytes == 0 || message_bytes > 32 * 1024 ||
+        message_bytes == 0 || message_bytes > MAX_DEVICE_LEAF_ROW_BYTES ||
         !product_fits(message_bytes, message_count) ||
         !product_fits(static_cast<size_t>(32), message_count)) {
         return static_cast<int>(cudaErrorInvalidValue);
@@ -5493,7 +11307,7 @@ extern "C" int multi_stark_cuda_blake3_merkle_root(
     int device_id, uint8_t* root, const uint8_t* rows, size_t row_bytes,
     size_t row_count) {
     if (root == nullptr || rows == nullptr || row_bytes == 0 ||
-        row_bytes > 32 * 1024 || !is_power_of_two(row_count) ||
+        row_bytes > MAX_DEVICE_LEAF_ROW_BYTES || !is_power_of_two(row_count) ||
         !product_fits(row_bytes, row_count)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
@@ -5545,7 +11359,7 @@ extern "C" int multi_stark_cuda_merkle_create(
     int device_id, void** handle, uint8_t* root, const uint8_t* rows,
     size_t row_bytes, size_t row_count) {
     if (handle == nullptr || root == nullptr || rows == nullptr ||
-        row_bytes == 0 || row_bytes > 32 * 1024 ||
+        row_bytes == 0 || row_bytes > MAX_DEVICE_LEAF_ROW_BYTES ||
         !is_power_of_two(row_count) || !product_fits(row_bytes, row_count) ||
         row_count > SIZE_MAX / 64) {
         return static_cast<int>(cudaErrorInvalidValue);
@@ -5637,13 +11451,27 @@ cudaError_t copy_merkle_siblings(uint8_t* output,const uint8_t* digests,
 cudaError_t copy_merkle_siblings_batch(uint8_t* output,const uint8_t* digests,
     size_t row_count,const uint64_t* indices,size_t query_count){
     const size_t levels=strict_log2(row_count),bytes=query_count*levels*32;
-    uint64_t* device_indices=nullptr;uint8_t* gathered=nullptr;
-    cudaError_t status=cudaMalloc(reinterpret_cast<void**>(&device_indices),query_count*sizeof(uint64_t));
-    if(status==cudaSuccess)status=cudaMalloc(reinterpret_cast<void**>(&gathered),bytes);
-    if(status==cudaSuccess)status=cudaMemcpy(device_indices,indices,query_count*sizeof(uint64_t),cudaMemcpyHostToDevice);
-    if(status==cudaSuccess){gather_merkle_siblings_batch<<<blocks_for(bytes),THREADS>>>(gathered,digests,row_count,device_indices,query_count,levels);status=cudaGetLastError();}
-    if(status==cudaSuccess)status=cudaMemcpy(output,gathered,bytes,cudaMemcpyDeviceToHost);
-    cudaFree(gathered);cudaFree(device_indices);return status;
+    if (levels == 0 || query_count == 0) return cudaSuccess;
+    const size_t idx_bytes = query_count * sizeof(uint64_t);
+    const size_t o_gath = (idx_bytes + 63) & ~size_t(63);
+    uint8_t* slab = nullptr;
+    uint64_t* device_indices = nullptr;
+    uint8_t* gathered = nullptr;
+    cudaError_t status = cudaMalloc(reinterpret_cast<void**>(&slab), o_gath + bytes);
+    if (status == cudaSuccess) {
+        device_indices = reinterpret_cast<uint64_t*>(slab);
+        gathered = slab + o_gath;
+    }
+    if (status == cudaSuccess) status = cudaMemcpyAsync(device_indices, indices, idx_bytes, cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        gather_merkle_siblings_batch<<<blocks_for(bytes), THREADS, 0, cudaStreamPerThread>>>(
+            gathered, digests, row_count, device_indices, query_count, levels);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) status = cudaMemcpy(output, gathered, bytes, cudaMemcpyDeviceToHost);
+    else (void)cudaStreamSynchronize(cudaStreamPerThread);
+    cudaFree(slab);
+    return status;
 }
 
 extern "C" int multi_stark_cuda_merkle_open(
@@ -5691,7 +11519,7 @@ extern "C" int multi_stark_cuda_mixed_merkle_create(
     }
     for (size_t level = 0; level < level_count; ++level) {
         if (level_rows[level] == nullptr || level_row_bytes[level] == 0 ||
-            level_row_bytes[level] > 32 * 1024 ||
+            level_row_bytes[level] > MAX_DEVICE_LEAF_ROW_BYTES ||
             !is_power_of_two(level_heights[level]) ||
             (level > 0 && level_heights[level] >= level_heights[level - 1]) ||
             !product_fits(level_row_bytes[level], level_heights[level])) {
@@ -5808,6 +11636,39 @@ extern "C" int multi_stark_cuda_mixed_merkle_open_batch(
     const ResidentMixedMerkleTree* tree=static_cast<const ResidentMixedMerkleTree*>(handle);
     for(size_t q=0;q<query_count;++q)if(indices[q]>=tree->row_count)return static_cast<int>(cudaErrorInvalidValue);
     return static_cast<int>(copy_merkle_siblings_batch(siblings,tree->digests,tree->row_count,indices,query_count));
+}
+
+extern "C" int multi_stark_cuda_mixed_merkle_copy_upper(
+    int device_id, const void* handle, size_t drop_levels, uint8_t* dst,
+    size_t dst_digest_count) {
+    if (handle == nullptr || dst == nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const ResidentMixedMerkleTree* tree =
+        static_cast<const ResidentMixedMerkleTree*>(handle);
+    if (tree->row_count == 0 || !is_power_of_two(tree->row_count)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    size_t levels = 0;
+    for (size_t h = tree->row_count; h > 1; h >>= 1) {
+        ++levels;
+    }
+    if (drop_levels > levels) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t base_count = tree->row_count >> drop_levels;
+    const size_t expected_digests = 2 * base_count - 1;
+    if (dst_digest_count != expected_digests) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t skipped_digests = 2 * tree->row_count - 2 * base_count;
+    return static_cast<int>(cudaMemcpy(
+        dst, tree->digests + skipped_digests * 32, expected_digests * 32,
+        cudaMemcpyDeviceToHost));
 }
 
 extern "C" int multi_stark_cuda_mixed_merkle_destroy(int device_id,
@@ -6300,6 +12161,285 @@ extern "C" int multi_stark_cuda_memory_info(int device_id, size_t* free_bytes,
                               ? SIZE_MAX
                               : *free_bytes + static_cast<size_t>(reusable);
         }
+    }
+    return static_cast<int>(status);
+}
+
+constexpr uint32_t BLAKE3_GRIND_MAX_STACK = 54U;
+
+struct Blake3GrindParams {
+    uint64_t chunk_counter;
+    uint32_t key_words[8];
+    uint32_t mid_cv[8];
+    uint32_t tail_words[16];
+    uint32_t domain_flags;
+    uint32_t tail_len;
+    uint32_t full_blocks;
+    uint32_t stack_len;
+    uint32_t stack_cvs[BLAKE3_GRIND_MAX_STACK][8];
+};
+
+namespace {
+
+__device__ __forceinline__ void blake3_parent_custom(
+    const uint32_t key_words[8], uint32_t domain_flags,
+    const uint32_t left[8], const uint32_t right[8], bool root,
+    uint32_t output[8]) {
+    uint32_t block[16];
+#pragma unroll
+    for (unsigned int i = 0; i < 8; ++i) {
+        block[i] = left[i];
+        block[i + 8] = right[i];
+    }
+    uint32_t compressed[16];
+    const uint32_t flags =
+        BLAKE3_PARENT | (root ? BLAKE3_ROOT : 0U) | domain_flags;
+    blake3_compress(key_words, block, 0ULL, 64U, flags, compressed);
+#pragma unroll
+    for (unsigned int i = 0; i < 8; ++i) {
+        output[i] = compressed[i];
+    }
+}
+
+__device__ __forceinline__ void blake3_grind_assemble_blocks(
+    const uint32_t tail_words[16], uint32_t tail_len, uint64_t idx,
+    bool fast_aligned, uint32_t block0[16], uint32_t block1[16]) {
+#pragma unroll
+    for (unsigned int i = 0; i < 16; ++i) {
+        block0[i] = tail_words[i];
+    }
+    if (fast_aligned) {
+        const uint32_t w = tail_len >> 2;
+        block0[w] = static_cast<uint32_t>(idx);
+        block0[w + 1U] = static_cast<uint32_t>(idx >> 32);
+        return;
+    }
+#pragma unroll
+    for (unsigned int i = 0; i < 16; ++i) {
+        block1[i] = 0U;
+    }
+#pragma unroll
+    for (unsigned int b = 0; b < 8; ++b) {
+        const uint32_t byte_val =
+            static_cast<uint32_t>((idx >> (8U * b)) & 0xFFULL);
+        const uint32_t pos = tail_len + b;
+        if (pos < 64U) {
+            block0[pos >> 2] |= byte_val << ((pos & 3U) * 8U);
+        } else {
+            const uint32_t p1 = pos - 64U;
+            block1[p1 >> 2] |= byte_val << ((p1 & 3U) * 8U);
+        }
+    }
+}
+
+__device__ __forceinline__ bool blake3_grind_matches(const uint32_t cv[8],
+                                                     uint64_t mask) {
+    const uint64_t word =
+        (static_cast<uint64_t>(__byte_perm(cv[6], 0U, 0x0123U)) << 32) |
+        static_cast<uint64_t>(__byte_perm(cv[7], 0U, 0x0123U));
+    return (word & mask) == 0ULL;
+}
+
+// Fast path: `(input_len % 1024) + 8 <= 1024` (100% of 8-byte-aligned
+// transcripts). Zero per-thread local stack memory for full SM occupancy.
+__global__ void blake3_grind_fast_kernel(
+    Blake3GrindParams params, uint64_t base, uint64_t count, uint64_t mask,
+    unsigned long long* __restrict__ d_min_witness) {
+    const uint64_t tid =
+        static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t stride =
+        static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+    const bool one_block = params.tail_len <= 56U;
+    const bool fast_aligned = one_block && ((params.tail_len & 3U) == 0U);
+    const uint32_t start_flag =
+        params.full_blocks == 0U ? BLAKE3_CHUNK_START : 0U;
+    const uint32_t root_flag = params.stack_len == 0U ? BLAKE3_ROOT : 0U;
+
+    for (uint64_t offset = tid; offset < count; offset += stride) {
+        const uint64_t idx = base + offset;
+        if (idx >=
+            *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
+            break;
+        }
+        uint32_t block0[16];
+        uint32_t block1[16];
+        blake3_grind_assemble_blocks(params.tail_words, params.tail_len, idx,
+                                     fast_aligned, block0, block1);
+        uint32_t cv[8];
+        if (one_block) {
+            uint32_t comp[16];
+            const uint32_t flags =
+                params.domain_flags | start_flag | BLAKE3_CHUNK_END | root_flag;
+            blake3_compress(params.mid_cv, block0, params.chunk_counter,
+                            params.tail_len + 8U, flags, comp);
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                cv[i] = comp[i];
+            }
+        } else {
+            uint32_t comp0[16];
+            uint32_t comp1[16];
+            const uint32_t flags0 = params.domain_flags | start_flag;
+            blake3_compress(params.mid_cv, block0, params.chunk_counter, 64U,
+                            flags0, comp0);
+            const uint32_t flags1 =
+                params.domain_flags | BLAKE3_CHUNK_END | root_flag;
+            blake3_compress(comp0, block1, params.chunk_counter,
+                            params.tail_len - 56U, flags1, comp1);
+#pragma unroll
+            for (unsigned int i = 0; i < 8; ++i) {
+                cv[i] = comp1[i];
+            }
+        }
+        if (params.stack_len > 0U) {
+            for (uint32_t s = params.stack_len; s > 0U; --s) {
+                blake3_parent_custom(params.key_words, params.domain_flags,
+                                     params.stack_cvs[s - 1U], cv, s == 1U, cv);
+            }
+        }
+        if (blake3_grind_matches(cv, mask)) {
+            atomicMin(d_min_witness, static_cast<unsigned long long>(idx));
+            break;
+        }
+    }
+}
+
+// General path for unaligned transcripts where `(input_len % 1024) in 1017..1023`
+// and the 8-byte witness straddles a 1024-byte BLAKE3 chunk boundary.
+__global__ void blake3_grind_straddle_kernel(
+    Blake3GrindParams params, uint64_t base, uint64_t count, uint64_t mask,
+    unsigned long long* __restrict__ d_min_witness) {
+    const uint64_t tid =
+        static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t stride =
+        static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+
+    for (uint64_t offset = tid; offset < count; offset += stride) {
+        const uint64_t idx = base + offset;
+        if (idx >=
+            *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
+            break;
+        }
+        uint32_t block0[16];
+        uint32_t block1[16];
+        blake3_grind_assemble_blocks(params.tail_words, params.tail_len, idx,
+                                     false, block0, block1);
+        uint32_t comp0[16];
+        blake3_compress(params.mid_cv, block0, params.chunk_counter, 64U,
+                        params.domain_flags | BLAKE3_CHUNK_END, comp0);
+        uint32_t cv0[8];
+#pragma unroll
+        for (unsigned int i = 0; i < 8; ++i) {
+            cv0[i] = comp0[i];
+        }
+
+        uint32_t local_stack[BLAKE3_GRIND_MAX_STACK + 1U][8];
+        uint32_t sp = params.stack_len;
+        for (uint32_t s = 0; s < sp; ++s) {
+#pragma unroll
+            for (unsigned int k = 0; k < 8; ++k) {
+                local_stack[s][k] = params.stack_cvs[s][k];
+            }
+        }
+        uint64_t tc = params.chunk_counter + 1ULL;
+        while ((tc & 1ULL) == 0ULL) {
+            --sp;
+            blake3_parent_custom(params.key_words, params.domain_flags,
+                                 local_stack[sp], cv0, false, cv0);
+            tc >>= 1;
+        }
+#pragma unroll
+        for (unsigned int k = 0; k < 8; ++k) {
+            local_stack[sp][k] = cv0[k];
+        }
+        ++sp;
+
+        uint32_t comp1[16];
+        blake3_compress(
+            params.key_words, block1, params.chunk_counter + 1ULL,
+            params.tail_len - 56U,
+            params.domain_flags | BLAKE3_CHUNK_START | BLAKE3_CHUNK_END, comp1);
+        uint32_t cv[8];
+#pragma unroll
+        for (unsigned int i = 0; i < 8; ++i) {
+            cv[i] = comp1[i];
+        }
+        for (uint32_t s = sp; s > 0U; --s) {
+            blake3_parent_custom(params.key_words, params.domain_flags,
+                                 local_stack[s - 1U], cv, s == 1U, cv);
+        }
+        if (blake3_grind_matches(cv, mask)) {
+            atomicMin(d_min_witness, static_cast<unsigned long long>(idx));
+            break;
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" int multi_stark_cuda_has_device(int device_id) {
+    if (device_id < 0) return 0;
+    int count = 0;
+    const cudaError_t status = cudaGetDeviceCount(&count);
+    if (status != cudaSuccess) {
+        (void)cudaGetLastError();
+        return 0;
+    }
+    return device_id < count ? 1 : 0;
+}
+
+extern "C" int multi_stark_cuda_blake3_grind(
+    int device_id, const Blake3GrindParams* params, uint64_t base,
+    uint64_t count, uint64_t mask, uint64_t* found_witness) {
+    static_assert(sizeof(unsigned long long) == sizeof(uint64_t),
+                  "BLAKE3 grind requires 64-bit unsigned long long");
+    if (params == nullptr || found_witness == nullptr ||
+        params->tail_len >= 64U || params->full_blocks >= 16U ||
+        params->stack_len > BLAKE3_GRIND_MAX_STACK) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *found_witness = UINT64_MAX;
+    if (count == 0ULL) {
+        return static_cast<int>(cudaSuccess);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    unsigned long long* d_min = nullptr;
+    status = cudaMalloc(reinterpret_cast<void**>(&d_min),
+                        sizeof(unsigned long long));
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const unsigned long long init_min = UINT64_MAX;
+    status = cudaMemcpyAsync(d_min, &init_min, sizeof(unsigned long long),
+                             cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        const uint64_t blocks_needed = (count + THREADS - 1ULL) / THREADS;
+        const unsigned int grid = static_cast<unsigned int>(
+            blocks_needed > 65536ULL ? 65536ULL : blocks_needed);
+        if (params->full_blocks == 15U && params->tail_len > 56U) {
+            blake3_grind_straddle_kernel<<<grid, THREADS, 0,
+                                           cudaStreamPerThread>>>(
+                *params, base, count, mask, d_min);
+        } else {
+            blake3_grind_fast_kernel<<<grid, THREADS, 0, cudaStreamPerThread>>>(
+                *params, base, count, mask, d_min);
+        }
+        status = cudaGetLastError();
+    }
+    unsigned long long host_min = UINT64_MAX;
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(&host_min, d_min, sizeof(unsigned long long),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    const cudaError_t freed = cudaFree(d_min);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = freed;
+    if (status == cudaSuccess) status = synced;
+    if (status == cudaSuccess) {
+        *found_witness = static_cast<uint64_t>(host_min);
     }
     return static_cast<int>(status);
 }

@@ -147,6 +147,20 @@ impl SpillFile {
         }
     }
 
+    /// Wraps an already-opened read-only file (such as a verified prover-key
+    /// cache artifact) for positional reads without unlinking or deleting it on
+    /// drop.
+    pub(crate) fn from_readonly_file(file: File) -> Arc<Self> {
+        ACTIVE_SPILL_FILES.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self {
+            file,
+            #[cfg(not(unix))]
+            remove_on_drop: None,
+            #[cfg(not(unix))]
+            io_lock: Mutex::new(()),
+        })
+    }
+
     fn read_exact_at(&self, offset: u64, buf: &mut [u8]) {
         if buf.is_empty() {
             return;
@@ -492,7 +506,7 @@ pub struct SpilledMatrix {
 }
 
 impl SpilledMatrix {
-    fn single(file: Arc<SpillFile>, offset: u64, height: usize, width: usize) -> Self {
+    pub(crate) fn single(file: Arc<SpillFile>, offset: u64, height: usize, width: usize) -> Self {
         Self {
             panels: Arc::from([SpillPanel {
                 file,
@@ -1272,6 +1286,11 @@ impl SpilledMerkleTree {
             .expect("original_traces lock poisoned");
         guard.clear();
     }
+
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    pub(crate) fn into_digests(self) -> MerkleDigests {
+        self.digests
+    }
 }
 
 pub(super) fn block_rows_for_group(
@@ -1546,6 +1565,86 @@ impl<M> SpillableMmcsData<M> {
             }
             SpillableMmcsDataInner::Spilled { tree, .. } => tree.release_original_traces(),
         }
+    }
+}
+
+/// Borrowed view of a [`SpillableMmcsData`] instance for streaming cache
+/// persistence without forcing spilled LDE matrices into RAM.
+#[cfg_attr(feature = "cuda", allow(dead_code))]
+pub(crate) enum SpillableCacheSnapshot<'a> {
+    InMemory {
+        leaves: &'a [RowMajorMatrix<Val>],
+        digests: &'a MerkleDigests,
+        retained_traces: &'a [Option<RowMajorMatrix<Val>>],
+    },
+    Spilled {
+        matrices: &'a [SpilledMatrix],
+        digests: &'a MerkleDigests,
+        original_traces: &'a [Option<SpilledMatrix>],
+    },
+}
+
+#[cfg_attr(feature = "cuda", allow(dead_code))]
+impl SpillableMmcsData<RowMajorMatrix<Val>> {
+    pub(crate) fn with_cache_snapshot<R>(
+        &self,
+        f: impl FnOnce(SpillableCacheSnapshot<'_>) -> R,
+    ) -> R {
+        match &self.0 {
+            SpillableMmcsDataInner::InMemory {
+                tree,
+                retained_traces,
+            } => {
+                let guard = retained_traces
+                    .lock()
+                    .expect("retained_traces lock poisoned");
+                f(SpillableCacheSnapshot::InMemory {
+                    leaves: &tree.leaves,
+                    digests: &tree.digests,
+                    retained_traces: &guard,
+                })
+            }
+            SpillableMmcsDataInner::Spilled { tree, .. } => {
+                let guard = tree
+                    .original_traces
+                    .lock()
+                    .expect("original_traces lock poisoned");
+                f(SpillableCacheSnapshot::Spilled {
+                    matrices: &tree.matrices,
+                    digests: &tree.digests,
+                    original_traces: &guard,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_cached_spilled(
+        matrices: Vec<SpilledMatrix>,
+        digests: MerkleDigests,
+        original_traces: Vec<Option<SpilledMatrix>>,
+    ) -> Self {
+        let count = matrices.len();
+        let materialized = (0..count).map(|_| OnceLock::new()).collect();
+        Self(SpillableMmcsDataInner::Spilled {
+            tree: SpilledMerkleTree {
+                matrices,
+                digests,
+                original_traces: Mutex::new(original_traces),
+            },
+            materialized,
+            materialize: SpilledMatrix::read_all,
+        })
+    }
+
+    pub(crate) fn from_cached_in_memory(
+        leaves: Vec<RowMajorMatrix<Val>>,
+        digests: MerkleDigests,
+        retained_traces: Vec<Option<RowMajorMatrix<Val>>>,
+    ) -> Self {
+        Self(SpillableMmcsDataInner::InMemory {
+            tree: FastInMemoryMerkleTree { leaves, digests },
+            retained_traces: Mutex::new(retained_traces),
+        })
     }
 }
 
@@ -2154,6 +2253,79 @@ where
         >,
         challenger: &mut Challenger,
     ) -> (OpenedValues<EF>, Self::Proof) {
+        self.open_with_known(
+            &commitment_data_with_opening_points,
+            &Vec::new(),
+            challenger,
+        )
+    }
+
+    fn verify(
+        &self,
+        commitments_with_opening_points: Vec<
+            CommitmentWithOpeningPoints<EF, Self::Commitment, Self::Domain>,
+        >,
+        proof: &Self::Proof,
+        challenger: &mut Challenger,
+    ) -> Result<(), Self::Error> {
+        validate_fri_commitment_caps(
+            &self.fri,
+            proof,
+            &commitments_with_opening_points,
+            &self.mmcs,
+        )?;
+        for (_, round) in &commitments_with_opening_points {
+            for (_, mat) in round {
+                for (_, point) in mat {
+                    challenger.observe_algebra_slice(point);
+                }
+            }
+        }
+        let folding: TwoAdicFriFoldingForMmcs<Val, SpillableMmcs> = TwoAdicFriFolding(PhantomData);
+        verify_fri_with_batching(
+            &folding,
+            &self.fri,
+            proof,
+            challenger,
+            &commitments_with_opening_points,
+            &self.mmcs,
+            self.batching,
+        )?;
+        Ok(())
+    }
+
+    fn build_periodic_lde_table(
+        &self,
+        periodic_cols: &[Vec<Val>],
+        trace_domain: Self::Domain,
+        quotient_domain: Self::Domain,
+    ) -> PeriodicLdeTable<Val> {
+        build_periodic_lde_table_two_adic(&self.dft, periodic_cols, &trace_domain, &quotient_domain)
+    }
+}
+
+impl<Dft, FriMmcs> SpillableTwoAdicFriPcs<Dft, FriMmcs> {
+    /// [`Pcs::open`], with the rows of `known` taken as the opened values
+    /// at their points instead of being evaluated. The proof is that of
+    /// [`Pcs::open`] when every known row is the evaluation it stands for.
+    pub(crate) fn open_with_known<EF, Challenger>(
+        &self,
+        commitment_data_with_opening_points: &[ProverDataWithOpeningPoints<
+            '_,
+            EF,
+            <Self as Pcs<EF, Challenger>>::ProverData,
+        >],
+        known: &crate::traits::KnownOpenings<EF>,
+        challenger: &mut Challenger,
+    ) -> (OpenedValues<EF>, <Self as Pcs<EF, Challenger>>::Proof)
+    where
+        EF: ExtensionField<Val> + ExtensionOf<Val>,
+        Dft: TwoAdicSubgroupDft<Val>,
+        FriMmcs: CapValidatingMmcs<EF>,
+        Challenger: FieldChallenger<Val>
+            + CanObserve<FriMmcs::Commitment>
+            + GrindingChallenger<Witness = Val>,
+    {
         let dims_and_points: Vec<(Vec<Dimensions>, &Vec<Vec<EF>>)> =
             commitment_data_with_opening_points
                 .iter()
@@ -2192,19 +2364,36 @@ where
         let inv_denoms = compute_inverse_denominators_from_dims(&dims_and_points, &coset);
         drop(coset);
 
+        // Points evaluated somewhere: a point whose every opening is known
+        // needs no barycentric weights.
+        let mut evaluated_points: Vec<EF> = Vec::new();
+        for (round, (_, points)) in commitment_data_with_opening_points.iter().enumerate() {
+            for (mat_idx, points_for_mat) in points.iter().enumerate() {
+                for (point_idx, point) in points_for_mat.iter().enumerate() {
+                    if crate::traits::known_opening(known, round, mat_idx, point_idx).is_none()
+                        && !evaluated_points.contains(point)
+                    {
+                        evaluated_points.push(*point);
+                    }
+                }
+            }
+        }
         let adjusted_weights: LinearMap<EF, Vec<EF>> = inv_denoms
             .iter()
+            .filter(|(point, _)| evaluated_points.contains(point))
             .map(|(point, denoms)| (*point, compute_adjusted_weights(*point, denoms)))
             .collect();
 
-        // Pass 1: Barycentric interpolation at each opening point, streaming
-        // only the first `h = height >> log_blowup` rows of spilled matrices in
-        // bounded chunks (and reading each matrix once across all its opening
-        // points).
+        // Pass 1: Barycentric interpolation at each opening point whose
+        // values are not known, streaming only the first
+        // `h = height >> log_blowup` rows of spilled matrices in bounded
+        // chunks (and reading each matrix once across all its opening
+        // points). Known values are observed in their place.
         let all_opened_values: OpenedValues<EF> = commitment_data_with_opening_points
             .iter()
             .zip(&dims_and_points)
-            .map(|((data, points), (dims, _))| {
+            .enumerate()
+            .map(|(round, ((data, points), (dims, _)))| {
                 points
                     .iter()
                     .enumerate()
@@ -2214,12 +2403,22 @@ where
                         if points_for_mat.is_empty() {
                             return Vec::new();
                         }
-                        match &data.0 {
+                        let known_rows: Vec<Option<&[EF]>> = (0..points_for_mat.len())
+                            .map(|point_idx| {
+                                crate::traits::known_opening(known, round, mat_idx, point_idx)
+                            })
+                            .collect();
+                        let unknown_points: Vec<EF> = points_for_mat
+                            .iter()
+                            .zip(&known_rows)
+                            .filter_map(|(&point, row)| row.is_none().then_some(point))
+                            .collect();
+                        let mut evaluated = match &data.0 {
                             SpillableMmcsDataInner::InMemory { tree, .. } => {
                                 let mat = &tree.leaves[mat_idx];
                                 let mat_view = mat.as_view();
                                 let (low_coset, _) = mat_view.split_rows(h);
-                                points_for_mat
+                                unknown_points
                                     .iter()
                                     .map(|&point| {
                                         let _guard = debug_span!(
@@ -2228,35 +2427,45 @@ where
                                         )
                                         .entered();
                                         let adj = &adjusted_weights.get(&point).unwrap()[..h];
-                                        let ys = low_coset.interpolate_coset_with_precomputation(
+                                        low_coset.interpolate_coset_with_precomputation(
                                             Val::GENERATOR,
                                             point,
                                             adj,
-                                        );
-                                        challenger.observe_algebra_slice(&ys);
-                                        ys
+                                        )
                                     })
-                                    .collect()
+                                    .collect::<Vec<_>>()
                             }
                             SpillableMmcsDataInner::Spilled { tree, .. } => {
-                                let spilled = &tree.matrices[mat_idx];
-                                let _guard = debug_span!(
-                                    "evaluate spilled matrix",
-                                    dims = %dim
-                                )
-                                .entered();
-                                let evals_per_point = interpolate_spilled_coset(
-                                    spilled,
-                                    h,
-                                    points_for_mat,
-                                    &adjusted_weights,
-                                );
-                                for ys in &evals_per_point {
-                                    challenger.observe_algebra_slice(ys);
+                                if unknown_points.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    let spilled = &tree.matrices[mat_idx];
+                                    let _guard = debug_span!(
+                                        "evaluate spilled matrix",
+                                        dims = %dim
+                                    )
+                                    .entered();
+                                    interpolate_spilled_coset(
+                                        spilled,
+                                        h,
+                                        &unknown_points,
+                                        &adjusted_weights,
+                                    )
                                 }
-                                evals_per_point
                             }
                         }
+                        .into_iter();
+                        known_rows
+                            .into_iter()
+                            .map(|row| {
+                                let ys = row.map_or_else(
+                                    || evaluated.next().expect("one evaluation per unknown point"),
+                                    <[EF]>::to_vec,
+                                );
+                                challenger.observe_algebra_slice(&ys);
+                                ys
+                            })
+                            .collect()
                     })
                     .collect()
             })
@@ -2398,54 +2607,11 @@ where
             fri_input,
             challenger,
             log_global_max_height,
-            &commitment_data_with_opening_points,
+            commitment_data_with_opening_points,
             &self.mmcs,
         );
 
         (all_opened_values, fri_proof)
-    }
-
-    fn verify(
-        &self,
-        commitments_with_opening_points: Vec<
-            CommitmentWithOpeningPoints<EF, Self::Commitment, Self::Domain>,
-        >,
-        proof: &Self::Proof,
-        challenger: &mut Challenger,
-    ) -> Result<(), Self::Error> {
-        validate_fri_commitment_caps(
-            &self.fri,
-            proof,
-            &commitments_with_opening_points,
-            &self.mmcs,
-        )?;
-        for (_, round) in &commitments_with_opening_points {
-            for (_, mat) in round {
-                for (_, point) in mat {
-                    challenger.observe_algebra_slice(point);
-                }
-            }
-        }
-        let folding: TwoAdicFriFoldingForMmcs<Val, SpillableMmcs> = TwoAdicFriFolding(PhantomData);
-        verify_fri_with_batching(
-            &folding,
-            &self.fri,
-            proof,
-            challenger,
-            &commitments_with_opening_points,
-            &self.mmcs,
-            self.batching,
-        )?;
-        Ok(())
-    }
-
-    fn build_periodic_lde_table(
-        &self,
-        periodic_cols: &[Vec<Val>],
-        trace_domain: Self::Domain,
-        quotient_domain: Self::Domain,
-    ) -> PeriodicLdeTable<Val> {
-        build_periodic_lde_table_two_adic(&self.dft, periodic_cols, &trace_domain, &quotient_domain)
     }
 }
 

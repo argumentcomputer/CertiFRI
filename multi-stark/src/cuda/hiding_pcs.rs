@@ -390,6 +390,7 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
         let mut tier1_count = 0usize;
         let mut tier2_count = 0usize;
         let mut tier3_count = 0usize;
+        let mut pending_resident = super::PendingResidentLdeBatch::new();
 
         for (domain, evals, retain_1x) in evaluations {
             assert_eq!(domain.size(), evals.height());
@@ -446,7 +447,15 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
             let projected_resident = resident_bytes.saturating_add(lde_bytes);
 
             let mut keep_resident = can_use_cuda && projected_resident <= keep_budget;
+            let mut free_bytes = 0usize;
             if keep_resident {
+                free_bytes = super::device_memory_info(device_id).0;
+                if !pending_resident.is_empty()
+                    && !pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve)
+                {
+                    pending_resident.flush_into(&self.dft, added_bits, &mut resident);
+                    free_bytes = super::device_memory_info(device_id).0;
+                }
                 let plan = self.dft.lde_plan(height, width, added_bits, shift);
                 let needed = lde_bytes
                     .saturating_add(trace_bytes)
@@ -454,44 +463,57 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
                     .saturating_add(plan.constant_bytes())
                     .saturating_add(lde_height.saturating_mul(96))
                     .saturating_add(reserve);
-                if needed > super::device_memory_info(device_id).0 {
+                if needed > free_bytes {
                     keep_resident = false;
                 }
             }
 
             if keep_resident {
-                let lde = self.dft.coset_lde_batch_resident(&mat, added_bits, shift);
-                // SAFETY: `coset_lde_batch_resident` completed synchronously.
-                unsafe { lde.release_trace() };
-                resident_bytes = projected_resident;
-                resident.push(Some(lde));
+                if pending_resident.can_defer(trace_bytes, lde_bytes, free_bytes, reserve) {
+                    pending_resident.push(idx, shift, mat, trace_bytes, lde_bytes);
+                    resident_bytes = projected_resident;
+                    resident.push(None);
+                } else {
+                    let lde = self.dft.coset_lde_batch_resident(&mat, added_bits, shift);
+                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    unsafe { lde.release_trace() };
+                    resident_bytes = projected_resident;
+                    resident.push(Some(lde));
+                }
                 host_matrices.push(None);
                 spilled.push(None);
                 prehashed.push(None);
                 tier1_count += 1;
-            } else if super::host_spill_headroom(device_id, lde_bytes) {
-                let leaf_spec = is_unique_so_far.then_some((leaf_domain, Some(&salt_seed)));
-                let (host_mat, digests) = self
-                    .dft
-                    .coset_lde_to_host(&mat, added_bits, shift, leaf_spec);
-                resident.push(None);
-                host_matrices.push(Some(host_mat));
-                spilled.push(None);
-                prehashed.push(digests);
-                tier2_count += 1;
             } else {
-                let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(dir));
-                let leaf_spec = is_unique_so_far.then_some((leaf_domain, Some(&salt_seed)));
-                let (sp, digests) = self
-                    .dft
-                    .coset_lde_spilled(&mat, added_bits, shift, writer, leaf_spec);
-                resident.push(None);
-                host_matrices.push(None);
-                spilled.push(Some(sp));
-                prehashed.push(digests);
-                tier3_count += 1;
+                if !pending_resident.is_empty() {
+                    pending_resident.flush_into(&self.dft, added_bits, &mut resident);
+                }
+                if super::host_spill_headroom(device_id, lde_bytes) {
+                    let leaf_spec = is_unique_so_far.then_some((leaf_domain, Some(&salt_seed)));
+                    let (host_mat, digests) = self
+                        .dft
+                        .coset_lde_to_host(&mat, added_bits, shift, leaf_spec);
+                    resident.push(None);
+                    host_matrices.push(Some(host_mat));
+                    spilled.push(None);
+                    prehashed.push(digests);
+                    tier2_count += 1;
+                } else {
+                    let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(dir));
+                    let leaf_spec = is_unique_so_far.then_some((leaf_domain, Some(&salt_seed)));
+                    let (sp, digests) = self
+                        .dft
+                        .coset_lde_spilled(&mat, added_bits, shift, writer, leaf_spec);
+                    resident.push(None);
+                    host_matrices.push(None);
+                    spilled.push(Some(sp));
+                    prehashed.push(digests);
+                    tier3_count += 1;
+                }
             }
         }
+
+        pending_resident.flush_into(&self.dft, added_bits, &mut resident);
 
         if resident.is_empty() {
             return None;
@@ -718,15 +740,18 @@ where
             return self.mmcs.commit_cpu_with_seed(ldes, salt_seed);
         }
 
-        let mut ldes = Vec::with_capacity(prepared.len());
-        for (domain, evals) in &prepared {
-            let shift = Goldilocks::GENERATOR / domain.shift();
-            let lde = self.dft.coset_lde_batch_resident(evals, added_bits, shift);
-            // SAFETY: `coset_lde_batch_resident` completed synchronously; `v6-zk`
-            // does not retain separate 1× GPU trace buffers after LDE creation.
-            unsafe { lde.release_trace() };
-            ldes.push(lde);
-        }
+        let batch_temp_cap = initial_free
+            .saturating_sub(lde_bytes)
+            .saturating_sub(minimum_free)
+            .min(512usize << 20);
+        let ldes = super::pcs::batch_resident_ldes_by_shape(
+            &self.dft,
+            &prepared,
+            added_bits,
+            true,
+            batch_temp_cap,
+            None,
+        );
         if self.mmcs.spill_dir().is_some() {
             let count = ldes.len();
             self.mmcs.commit_cuda_mixed_spilled_with_seed(

@@ -1,0 +1,21 @@
+{
+  "description": "1 circuit, 1 shard, Endpoint 1 balanced parameters",
+  "claims": [[1, 0, 3, 9]],
+  "log_blowup": 4,
+  "cap_height": 0,
+  "log_final_poly_len": 0,
+  "max_log_arity": 3,
+  "num_queries": 58,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 28,
+  "stage_1_pinning": 0,
+  "num_shards": 1,
+  "num_circuits": 1,
+  "num_messages": 0,
+  "system_bytes_len": 132,
+  "proof_bytes_len": 14838,
+  "claims_bytes_len": 48,
+  "system_digest": "a1a6969ac86d75df73b5fce65cb3c5e06554165ad41c91598645c3957f8bac62",
+  "proof_digest": "c922481696558b454718f0ab5b2408e14ebc34a4b089296cd87303eb315d60e0",
+  "claims_digest": "94068039a64584117ccc858629239fe1ec52d32940e88cdc870109ede6931165"
+}

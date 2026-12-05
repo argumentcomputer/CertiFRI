@@ -306,3 +306,168 @@ fn compact_domain_separated_blake3_roundtrips_and_rejects_cross_domain_forgery()
         Err(WitnessError::HashMismatch)
     );
 }
+
+#[test]
+fn blake3_air_all_block_and_tree_boundaries_match_native_and_sharded() {
+    let mut b = CircuitBuilder::<Val>::new();
+    b.enable_blake3_air();
+    let bytes = ByteGadgets::new(&mut b);
+    let mut inputs = vec![];
+    for len in [
+        0, 1, 3, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 4096, 5000,
+    ] {
+        let input: Vec<_> = (0..len)
+            .map(|i| bytes.input(&mut b, &format!("air/{len}/{i}")))
+            .collect();
+        let digest = blake3(&mut b, &bytes, &input);
+        for byte in digest {
+            b.expose_public(byte.value());
+        }
+        inputs.push(input);
+    }
+    let circuit = b.finish();
+    assert!(circuit.is_blake3_air());
+    let layout = circuit.multi_stark_layout_with_max_height(1 << 16).unwrap();
+    assert_eq!(circuit.stats().hash_calls, 13);
+    assert_eq!(layout.custom_traces.len(), crate::blake3_air::NUM_CIRCUITS);
+
+    let dense = circuit
+        .lower_to_multi_stark_with_max_height(Val::from_u8(93), 1 << 16)
+        .unwrap();
+    let defs = dense.circuit_inputs();
+    assert!(dense.is_blake3_air());
+    assert_eq!(dense.hash_bridge_stride(), 3);
+
+    for seed in [0u8, 197] {
+        let mut w = dense.witness();
+        let mut expected = vec![];
+        for input in &inputs {
+            let message: Vec<_> = (0..input.len())
+                .map(|i| u8::try_from(i % 251).unwrap().wrapping_add(seed))
+                .collect();
+            for (wire, &byte) in input.iter().zip(&message) {
+                w.set(wire.value(), Val::from_u8(byte)).unwrap();
+            }
+            let digest: [u8; 32] = Blake3.hash_iter(message);
+            expected.extend(digest.map(Val::from_u8));
+        }
+        let a = w.generate().unwrap();
+        assert_eq!(a.public_values(), expected);
+        let traces = dense.traces(&a).unwrap();
+        let shards = dense.trace_shards(&a).unwrap();
+        for (index, trace) in traces.iter().enumerate() {
+            assert_eq!(
+                dense.trace_dimensions(index),
+                Some((trace.height(), trace.width()))
+            );
+            assert_eq!(shards.trace(index).unwrap(), *trace);
+        }
+        let claims = dense.claims(&expected).unwrap();
+        assert!(relations_hold(&defs, &traces, &claims));
+        assert_eq!(
+            layout.advice_cells,
+            traces.iter().map(|t| t.values.len()).sum::<usize>()
+        );
+        assert_eq!(
+            layout.preprocessed_cells,
+            defs.iter()
+                .map(|d| d.preprocessed.as_ref().unwrap().values.len())
+                .sum::<usize>()
+        );
+    }
+}
+
+#[test]
+fn blake3_air_dense_matches_sharded_and_rejects_splice_and_cross_domain() {
+    let build = |use_with_air: bool| {
+        let mut b = CircuitBuilder::<Val>::new();
+        if use_with_air {
+            b.enable_compact_blake3();
+        } else {
+            b.enable_blake3_air();
+        }
+        let bytes = ByteGadgets::new(&mut b);
+        let input: Vec<_> = (0..65)
+            .map(|i| bytes.input(&mut b, &format!("in{i}")))
+            .collect();
+        let d1 = blake3_domain(&mut b, &bytes, Blake3Domain::MerkleLeaf, &input);
+        let d2 = blake3_domain(&mut b, &bytes, Blake3Domain::MerkleCompress, &d1);
+        for byte in d2 {
+            b.expose_public(byte.value());
+        }
+        let c = b.finish();
+        let c = if use_with_air { c.with_blake3_air() } else { c };
+        (c, input)
+    };
+    let (c_dense, in_dense) = build(false);
+    let (c_lazy, in_lazy) = build(true);
+    let dense = c_dense
+        .lower_to_multi_stark_with_max_height(Val::from_u8(94), 1 << 16)
+        .unwrap()
+        .merge_table_traces(1 << 16)
+        .unwrap();
+    let lazy = c_lazy
+        .lower_to_multi_stark_sharded(Val::from_u8(94), 1 << 16)
+        .unwrap()
+        .merge_table_traces(1 << 16)
+        .unwrap();
+    assert_eq!(dense.num_circuits(), lazy.num_circuits());
+    for i in 0..dense.num_circuits() {
+        let a = dense.circuit_input(i).unwrap();
+        let b = lazy.circuit_input(i).unwrap();
+        assert_eq!(a.preprocessed, b.preprocessed);
+        assert_eq!(
+            format!("{:?}", a.constraints),
+            format!("{:?}", b.constraints)
+        );
+        assert_eq!(format!("{:?}", a.lookups), format!("{:?}", b.lookups));
+    }
+
+    let defs = lazy.circuit_inputs();
+    let (system, key) = System::new(hash_config(), defs.clone());
+    let mut saved = vec![];
+    for seed in [0u8, 29] {
+        let message: Vec<_> = (0..65)
+            .map(|i| u8::try_from(i).unwrap().wrapping_add(seed))
+            .collect();
+        let mid = Blake3Domain::MerkleLeaf.hash_bytes(&message);
+        let expected = Blake3Domain::MerkleCompress.hash_bytes(&mid);
+        let mut wd = dense.witness();
+        let mut wl = lazy.witness();
+        for ((w1, w2), &byte) in in_dense.iter().zip(&in_lazy).zip(&message) {
+            wd.set(w1.value(), Val::from_u8(byte)).unwrap();
+            wl.set(w2.value(), Val::from_u8(byte)).unwrap();
+        }
+        let ad = wd.generate().unwrap();
+        let al = wl.generate().unwrap();
+        let td = dense.traces(&ad).unwrap();
+        let tl = lazy.traces(&al).unwrap();
+        assert_eq!(td, tl);
+        let claims = lazy.claims(&expected.map(Val::from_u8)).unwrap();
+        assert!(relations_hold(&defs, &tl, &claims));
+        let refs: Vec<_> = claims.iter().map(Vec::as_slice).collect();
+        let proof = system.prove_multiple_claims(
+            &key,
+            &refs,
+            SystemWitness::from_stage_1(tl.clone(), &system),
+        );
+        system.verify_multiple_claims(&refs, &proof).unwrap();
+        saved.push((tl, claims));
+    }
+
+    // Splicing valid Blake3Air traces from a different witness must fail.
+    let custom_start = defs.len() - crate::blake3_air::NUM_CIRCUITS;
+    let mut spliced = saved[0].0.clone();
+    spliced[custom_start..].clone_from_slice(&saved[1].0[custom_start..]);
+    let claims = &saved[0].1;
+    assert!(!relations_hold(&defs, &spliced, claims));
+    let refs: Vec<_> = claims.iter().map(Vec::as_slice).collect();
+    let proof =
+        system.prove_multiple_claims(&key, &refs, SystemWitness::from_stage_1(spliced, &system));
+    assert!(system.verify_multiple_claims(&refs, &proof).is_err());
+
+    // Deactivating the Blake3Air circuit must fail activation claim balance.
+    let mut empty_air = saved[0].0.clone();
+    empty_air[custom_start].values.clear();
+    assert!(!relations_hold(&defs, &empty_air, claims));
+}

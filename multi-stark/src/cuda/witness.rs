@@ -4,13 +4,16 @@ use std::sync::{OnceLock, atomic::AtomicBool};
 
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
-use p3_field::{ExtensionField, Field, coset::TwoAdicMultiplicativeCoset};
+use p3_field::{ExtensionField, Field, PrimeField64, coset::TwoAdicMultiplicativeCoset};
 use p3_matrix::{Dimensions, dense::RowMajorMatrix};
 use p3_symmetric::MerkleCap;
 
 use super::mmcs::{CudaMmcs, CudaMmcsData};
 use super::pcs::CudaTwoAdicFriPcs;
-use super::{CudaDft, CudaLde, CudaMixedMerkleTree, device_memory_info};
+use super::{
+    CudaDft, CudaLde, CudaMixedMerkleTree, Device1xTrace, RetainedDevice1xBatch,
+    TruncatedMerkleTree, device_memory_info,
+};
 use crate::types::Val;
 use crate::witness::TraceSource;
 
@@ -59,26 +62,208 @@ where
         + CanObserve<MerkleCap<Val, [u8; 32]>>
         + GrindingChallenger<Witness = Val>,
 {
-    if evaluations
+    commit_inner::<EF, Ch>(pcs, evaluations, keep_traces, None, None, None)
+}
+
+/// Commits stage-1 traces while honoring per-matrix `retain_1x` hints so
+/// circuits without lookups (or Round-1 header-only commits) drop their 1×
+/// device traces immediately after LDE construction.
+pub(crate) fn commit_streaming<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    retain_1x: &[bool],
+) -> (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>)
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    assert_eq!(evaluations.len(), retain_1x.len());
+    commit_inner::<EF, Ch>(pcs, evaluations, None, Some(retain_1x), None, None)
+}
+
+type WitnessEval = (TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>);
+type WitnessCommit = (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>);
+
+/// Commits stage-1 traces in Round 2 while reusing a compact host
+/// [`TruncatedMerkleTree`] and/or retained 1× device traces from Round 1.
+///
+/// Returns `Err(evaluations)` before doing GPU work if shapes or CUDA LDE
+/// eligibility do not match the retained tree (or if neither retained tree nor
+/// retained 1× traces are usable), allowing the caller to fall back cleanly to
+/// [`commit_streaming`]. If the spot-check detects modified trace values for
+/// matching shapes, builds the real Merkle tree over the already-computed LDEs
+/// so the caller observes the exact commitment mismatch.
+pub(crate) fn commit_with_retained<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<WitnessEval>,
+    retain_1x: &[bool],
+    retained_tree: Option<TruncatedMerkleTree>,
+    retained_1x: Option<RetainedDevice1xBatch>,
+) -> Result<WitnessCommit, Vec<WitnessEval>>
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    assert_eq!(evaluations.len(), retain_1x.len());
+    let blowup = pcs.fri.log_blowup;
+    let blowup_u32 = u32::try_from(blowup).expect("LDE blowup exceeds u32");
+    if let Some(tree) = retained_tree.as_ref() {
+        if tree.domain_v6() != pcs.mmcs.is_domain_v6()
+            || tree.drop_levels() > tree.levels().saturating_sub(pcs.mmcs.cap_height())
+            || evaluations.len() != tree.dimensions().len()
+        {
+            return Err(evaluations);
+        }
+        let shape_and_cuda_ok =
+            evaluations
+                .iter()
+                .zip(tree.dimensions())
+                .all(|((_, source), expected)| {
+                    let Some(height) = source.height().checked_shl(blowup_u32) else {
+                        return false;
+                    };
+                    source.width() == expected.width
+                        && height == expected.height
+                        && CudaDft::supports_cuda_coset_lde(source.height(), source.width(), blowup)
+                });
+        if !shape_and_cuda_ok {
+            return Err(evaluations);
+        }
+    }
+    let device = pcs.dft.device_id();
+    let validated_1x = retained_1x.filter(|batch| {
+        batch.device_id == device
+            && batch.traces.len() == evaluations.len()
+            && batch.traces.iter().any(Option::is_some)
+            && batch
+                .traces
+                .iter()
+                .zip(&evaluations)
+                .all(|(slot, (_, source))| match slot {
+                    None => true,
+                    Some(trace) => {
+                        trace.device_id() == device
+                            && trace.height() == source.height()
+                            && trace.width() == source.width()
+                            && CudaDft::supports_cuda_coset_lde(
+                                trace.height(),
+                                trace.width(),
+                                blowup,
+                            )
+                    }
+                })
+    });
+    if retained_tree.is_none() && validated_1x.is_none() {
+        return Err(evaluations);
+    }
+    Ok(commit_inner::<EF, Ch>(
+        pcs,
+        evaluations,
+        None,
+        Some(retain_1x),
+        retained_tree,
+        validated_1x,
+    ))
+}
+
+fn commit_inner<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    keep_traces: Option<bool>,
+    retain_1x: Option<&[bool]>,
+    retained_tree: Option<TruncatedMerkleTree>,
+    mut retained_1x: Option<RetainedDevice1xBatch>,
+) -> (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>)
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    let prof = super::s1_profile_enabled();
+    let total_started = prof.then(|| {
+        let _ = super::take_s1_profile();
+        std::time::Instant::now()
+    });
+    let (host_mats, host_bytes, gen_mats, gen_bytes) = if prof {
+        let mut hm = 0usize;
+        let mut hb = 0usize;
+        let mut gm = 0usize;
+        let mut gb = 0usize;
+        for (_, m) in &evaluations {
+            let bytes = m
+                .height()
+                .saturating_mul(m.width())
+                .saturating_mul(size_of::<Val>());
+            match m {
+                TraceSource::Host(_) => {
+                    hm += 1;
+                    hb = hb.saturating_add(bytes);
+                }
+                TraceSource::Generated(_) => {
+                    gm += 1;
+                    gb = gb.saturating_add(bytes);
+                }
+            }
+        }
+        (hm, hb, gm, gb)
+    } else {
+        (0, 0, 0, 0)
+    };
+    let all_cuda_lde_ok = evaluations
         .iter()
-        .all(|(_, m)| matches!(m, TraceSource::Host(_)))
+        .all(|(_, m)| CudaDft::supports_cuda_coset_lde(m.height(), m.width(), pcs.fri.log_blowup));
+    if retained_tree.is_none()
+        && retained_1x.is_none()
+        && (retain_1x.is_none() || !all_cuda_lde_ok)
+        && evaluations
+            .iter()
+            .all(|(_, m)| matches!(m, TraceSource::Host(_)))
     {
         tracing::debug!(
             device = pcs.dft.device_id(),
             path = "host_pcs",
             "main commitment path"
         );
-        return <CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>> as Pcs<
-            EF,
-            Ch,
-        >>::commit(
-            pcs,
-            evaluations.into_iter().map(|(d, m)| (d, m.materialize())),
-        );
+        let result =
+            <CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>> as Pcs<
+                EF,
+                Ch,
+            >>::commit(
+                pcs,
+                evaluations.into_iter().map(|(d, m)| (d, m.materialize())),
+            );
+        if let Some(started) = total_started {
+            let [alloc, upload, write, ntt, sync, calls] = super::take_s1_profile();
+            let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+            let free_mb = device_memory_info(pcs.dft.device_id()).0 >> 20;
+            eprintln!(
+                "[multi-stark/s1-prof] path=host_pcs reused=0 keep=1 mats={} (host={}/{}MB gen=0/0MB dev1x=0/0MB) \
+                 wall={:.1}ms [alloc={:.1}ms upload={:.1}ms write={:.1}ms ntt={:.1}ms sync={:.1}ms calls={calls}] \
+                 free={}MB",
+                host_mats,
+                host_mats,
+                host_bytes >> 20,
+                started.elapsed().as_secs_f64() * 1e3,
+                ms(alloc),
+                ms(upload),
+                ms(write),
+                ms(ntt),
+                ms(sync),
+                free_mb,
+            );
+        }
+        return result;
     }
     let device = pcs.dft.device_id();
     tracing::debug!(device, path = "prepared", "main commitment path");
     let blowup = pcs.fri.log_blowup;
+    let retain_flags: Vec<bool> =
+        retain_1x.map_or_else(|| vec![true; evaluations.len()], <[bool]>::to_vec);
     let dimensions: Vec<_> = evaluations
         .iter()
         .map(|(_, m)| Dimensions {
@@ -97,7 +282,11 @@ where
         );
     }
     let max_height = dimensions.iter().map(|d| d.height).max().unwrap();
-    let (initial_free, total) = device_memory_info(device);
+    let merkle_bytes = if retained_tree.is_some() {
+        0
+    } else {
+        max_height.saturating_mul(96)
+    };
     let minimum_free = super::minimum_free_bytes();
     let reserve = minimum_free.saturating_add(128 << 20);
     let source_bytes = evaluations
@@ -108,54 +297,267 @@ where
     let lde_bytes = source_bytes
         .checked_shl(blowup.try_into().expect("LDE blowup exceeds u32"))
         .unwrap_or(usize::MAX);
-    let max_workspace = evaluations
-        .iter()
-        .map(|(domain, source)| {
-            let plan = pcs.dft.lde_plan(
-                source.height(),
-                source.width(),
-                blowup,
-                Val::GENERATOR / domain.shift(),
-            );
-            plan.scratch_bytes()
-                .saturating_add(plan.constant_bytes())
-                .saturating_add(writer_workspace(source))
-        })
-        .max()
-        .unwrap_or(0);
-    let restore = evaluations
-        .iter()
-        .map(|(_, source)| state_restore_bytes(source))
-        .max()
-        .unwrap_or(0);
-    // Every trace and LDE stays resident through the tree build, as on the
-    // all-host path when its batch fits beside the minimum free headroom.
-    let resident_footprint = source_bytes
-        .saturating_add(lde_bytes)
-        .saturating_add(max_workspace)
-        .saturating_add(restore)
-        .saturating_add(max_height.saturating_mul(96))
-        .saturating_add(reserve);
+    let compute_budget_terms = |batch: Option<&RetainedDevice1xBatch>| {
+        let has_1x = |idx: usize| batch.is_some_and(|b| b.traces[idx].is_some());
+        let new_source_bytes = evaluations
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !has_1x(*idx))
+            .map(|(_, (_, m))| m.height().saturating_mul(m.width()))
+            .sum::<usize>()
+            .saturating_mul(size_of::<Val>());
+        let new_retained_source_bytes = evaluations
+            .iter()
+            .enumerate()
+            .zip(&retain_flags)
+            .filter(|((idx, _), keep)| !has_1x(*idx) && **keep)
+            .map(|((_, (_, m)), _)| m.height().saturating_mul(m.width()))
+            .sum::<usize>()
+            .saturating_mul(size_of::<Val>());
+        let max_new_unretained_source_bytes = evaluations
+            .iter()
+            .enumerate()
+            .zip(&retain_flags)
+            .filter(|((idx, _), keep)| !has_1x(*idx) && !**keep)
+            .map(|((_, (_, m)), _)| m.height().saturating_mul(m.width()))
+            .max()
+            .unwrap_or(0)
+            .saturating_mul(size_of::<Val>());
+        let peak_new_source_bytes = new_retained_source_bytes
+            .saturating_add(max_new_unretained_source_bytes)
+            .min(new_source_bytes);
+        let max_workspace = evaluations
+            .iter()
+            .enumerate()
+            .map(|(idx, (domain, source))| {
+                let plan = pcs.dft.lde_plan(
+                    source.height(),
+                    source.width(),
+                    blowup,
+                    Val::GENERATOR / domain.shift(),
+                );
+                plan.scratch_bytes()
+                    .saturating_add(plan.constant_bytes())
+                    .saturating_add(if has_1x(idx) {
+                        0
+                    } else {
+                        writer_workspace(source)
+                    })
+            })
+            .max()
+            .unwrap_or(0);
+        let restore = evaluations
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, source))| {
+                if has_1x(idx) {
+                    0
+                } else {
+                    state_restore_bytes(source)
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        // Every retained trace and LDE stays resident through the tree build,
+        // as on the all-host path when its batch fits beside the minimum free
+        // headroom. Already-resident `Device1x` traces are accounted for in
+        // `initial_free` and require zero new 1× allocations.
+        let resident_footprint = peak_new_source_bytes
+            .saturating_add(lde_bytes)
+            .saturating_add(max_workspace)
+            .saturating_add(restore)
+            .saturating_add(merkle_bytes)
+            .saturating_add(reserve);
+        (
+            peak_new_source_bytes,
+            max_workspace,
+            restore,
+            resident_footprint,
+        )
+    };
+    let (mut initial_free, _) = device_memory_info(device);
+    let (mut peak_source_bytes, mut max_workspace, mut restore, mut resident_footprint) =
+        compute_budget_terms(retained_1x.as_ref());
+    // Never let retained 1× traces push a shard out of the fast resident path
+    // into `construct_bounded`: if dropping them restores resident admission,
+    // free them immediately and re-evaluate headroom.
+    if keep_traces.is_none() && resident_footprint > initial_free && retained_1x.is_some() {
+        retained_1x = None;
+        initial_free = device_memory_info(device).0;
+        (
+            peak_source_bytes,
+            max_workspace,
+            restore,
+            resident_footprint,
+        ) = compute_budget_terms(None);
+    }
     let keep_traces = keep_traces.unwrap_or(resident_footprint <= initial_free);
+    if !keep_traces {
+        retained_1x = None;
+    }
+    let (dev1x_mats, dev1x_bytes) = if prof {
+        retained_1x.as_ref().map_or((0usize, 0usize), |batch| {
+            batch
+                .traces
+                .iter()
+                .flatten()
+                .fold((0usize, 0usize), |(c, b), t| {
+                    (c + 1, b.saturating_add(t.byte_len()))
+                })
+        })
+    } else {
+        (0, 0)
+    };
+    let construct_started = prof.then(std::time::Instant::now);
     let Constructed {
         resident,
         mut host,
         retained,
     } = if keep_traces {
+        let batch_temp_budget = initial_free
+            .saturating_sub(peak_source_bytes)
+            .saturating_sub(lde_bytes)
+            .saturating_sub(restore)
+            .saturating_sub(merkle_bytes)
+            .saturating_sub(reserve);
         let wave_size = initial_free
-            .saturating_sub(source_bytes)
+            .saturating_sub(peak_source_bytes)
             .saturating_sub(lde_bytes)
             .saturating_sub(restore)
             .saturating_sub(reserve)
             .checked_div(max_workspace.max(1))
             .unwrap_or(1)
             .clamp(1, super::MAX_CONCURRENT_LDES);
-        construct_resident(pcs, evaluations, source_bytes, total, wave_size)
+        construct_resident(
+            pcs,
+            evaluations,
+            &retain_flags,
+            retained_1x,
+            source_bytes,
+            merkle_bytes,
+            wave_size,
+            batch_temp_budget,
+        )
     } else {
         construct_bounded(pcs, evaluations, reserve)
     };
+    let construct_ms = construct_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+    let mut spot_ms = 0.0;
+
+    if let Some(truncated) = retained_tree {
+        let spot_started = prof.then(std::time::Instant::now);
+        let count = dimensions.len();
+        let active: Vec<AtomicBool> = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
+        let committed: Vec<OnceLock<RowMajorMatrix<Val>>> = host
+            .into_iter()
+            .map(|h| {
+                let cell = OnceLock::new();
+                if let Some(h) = h {
+                    cell.set(h).unwrap();
+                }
+                cell
+            })
+            .collect();
+        let spilled_matrices: Vec<OnceLock<crate::p3_adapter::spill::SpilledMatrix>> =
+            (0..count).map(|_| OnceLock::new()).collect();
+        let deferred_matrices = (0..count).map(|_| None).collect::<Vec<_>>();
+        let spot_ok = truncated.verify_spot_check(|height, rows| {
+            super::mmcs::hybrid_hash_height_rows(
+                &resident,
+                &active,
+                &committed,
+                &spilled_matrices,
+                &deferred_matrices,
+                &dimensions,
+                pcs.mmcs.leaf_domain(),
+                height,
+                rows,
+            )
+        });
+        spot_ms = spot_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+        if spot_ok {
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] stage1 reused retained truncated Merkle tree: rows={} drop_levels={}",
+                    truncated.row_count(),
+                    truncated.drop_levels(),
+                );
+            }
+            if let Some(started) = total_started {
+                let [alloc, upload, write, ntt, sync, calls] = super::take_s1_profile();
+                let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+                let free_mb = device_memory_info(device).0 >> 20;
+                eprintln!(
+                    "[multi-stark/s1-prof] path=reused reused=1 keep={} mats={} \
+                     (host={}/{}MB gen={}/{}MB dev1x={}/{}MB) wall={:.1}ms \
+                     (construct={:.1}ms [alloc={:.1}ms upload={:.1}ms write={:.1}ms ntt={:.1}ms sync={:.1}ms calls={calls}] \
+                     spot={:.1}ms merkle=0.0ms) free={}MB",
+                    usize::from(keep_traces),
+                    host_mats + gen_mats,
+                    host_mats,
+                    host_bytes >> 20,
+                    gen_mats,
+                    gen_bytes >> 20,
+                    dev1x_mats,
+                    dev1x_bytes >> 20,
+                    started.elapsed().as_secs_f64() * 1e3,
+                    construct_ms,
+                    ms(alloc),
+                    ms(upload),
+                    ms(write),
+                    ms(ntt),
+                    ms(sync),
+                    spot_ms,
+                    free_mb,
+                );
+            }
+            let commitment = truncated.cap(pcs.mmcs.cap_height());
+            return (
+                commitment,
+                CudaMmcsData::Hybrid {
+                    resident,
+                    resident_active: active,
+                    materialize: Box::new(CudaLde::to_row_major_matrix),
+                    materialize_spilled: Box::new(
+                        crate::p3_adapter::spill::SpilledMatrix::read_all,
+                    ),
+                    committed_matrices: committed,
+                    spilled_matrices,
+                    deferred_matrices,
+                    dimensions,
+                    retained_traces: retained,
+                    spilled_traces: std::sync::Mutex::new(Vec::new()),
+                    tree: super::mmcs::HybridMerkleTree::Truncated(truncated),
+                },
+            );
+        }
+        // Spot-check failed (Round-2 witness disagreed with Round 1): recover
+        // host matrices and fall through to build the real Merkle tree over
+        // the already-computed LDEs so `batch_round_two` reports HeaderMismatch.
+        host = committed.into_iter().map(OnceLock::into_inner).collect();
+    }
+
+    let merkle_started = prof.then(std::time::Instant::now);
+
     let _merkle_span = tracing::info_span!("stark/commit_merkle").entered();
     let needed = max_height.saturating_mul(96).saturating_add(reserve);
+    // Tier-1 before spilling any LDE: free any remaining 1× device traces that
+    // still have a recovery source (generator or retained host matrix).
+    if device_memory_info(device).0 < needed {
+        for (index, slot) in resident.iter().enumerate() {
+            if device_memory_info(device).0 >= needed {
+                break;
+            }
+            if let Some(lde) = slot.as_ref()
+                && lde.has_device_trace()
+                && (lde.has_generator() || retained[index].is_some())
+            {
+                // SAFETY: all LDE construction is synchronous and complete;
+                // each matrix keeps its host copy or generator fallback.
+                unsafe { lde.release_trace() };
+            }
+        }
+    }
     for index in 0..resident.len() {
         if device_memory_info(device).0 >= needed {
             break;
@@ -205,6 +607,36 @@ where
         pcs.mmcs.is_domain_v6(),
     );
     let commitment = MerkleCap::new(vec![tree.root()]);
+    if let Some(started) = total_started {
+        let [alloc, upload, write, ntt, sync, calls] = super::take_s1_profile();
+        let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
+        let merkle_ms = merkle_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+        let free_mb = device_memory_info(device).0 >> 20;
+        eprintln!(
+            "[multi-stark/s1-prof] path=full reused=0 keep={} mats={} \
+             (host={}/{}MB gen={}/{}MB dev1x={}/{}MB) wall={:.1}ms \
+             (construct={:.1}ms [alloc={:.1}ms upload={:.1}ms write={:.1}ms ntt={:.1}ms sync={:.1}ms calls={calls}] \
+             spot={:.1}ms merkle={:.1}ms) free={}MB",
+            usize::from(keep_traces),
+            host_mats + gen_mats,
+            host_mats,
+            host_bytes >> 20,
+            gen_mats,
+            gen_bytes >> 20,
+            dev1x_mats,
+            dev1x_bytes >> 20,
+            started.elapsed().as_secs_f64() * 1e3,
+            construct_ms,
+            ms(alloc),
+            ms(upload),
+            ms(write),
+            ms(ntt),
+            ms(sync),
+            spot_ms,
+            merkle_ms,
+            free_mb,
+        );
+    }
     let active = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
     let committed = host
         .into_iter()
@@ -279,17 +711,48 @@ fn lde_of<EF: ExtensionField<Val>>(
     }
 }
 
-/// Builds every LDE in concurrent waves and keeps each device trace for the
-/// lookup pass, releasing traces only where the all-host path would: when
-/// this commitment is large enough to crowd later stages, or free memory
-/// falls below the minimum headroom.
+/// Builds every LDE in concurrent shape-grouped waves and keeps each device
+/// trace requested by `retain_1x` for the lookup pass, releasing 1× traces
+/// immediately when `!retain_1x[i]` and otherwise only when free memory falls
+/// below `minimum_free + merkle_bytes` (rather than blindly spilling large
+/// traces when VRAM headroom is abundant).
+#[allow(clippy::too_many_arguments)]
 fn construct_resident<EF: ExtensionField<Val>>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
     evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    retain_1x: &[bool],
+    mut retained_1x: Option<RetainedDevice1xBatch>,
     source_bytes: usize,
-    total_bytes: usize,
+    merkle_bytes: usize,
     wave_size: usize,
+    batch_temp_budget: usize,
 ) -> Constructed {
+    enum ShapeGroup {
+        Device1x {
+            shift: Val,
+            indices: Vec<usize>,
+            traces: std::sync::Mutex<Vec<Device1xTrace>>,
+        },
+        Host {
+            shift: Val,
+            indices: Vec<usize>,
+        },
+        Generated {
+            shift: Val,
+            indices: Vec<usize>,
+        },
+    }
+
+    impl ShapeGroup {
+        fn first_index(&self) -> usize {
+            match self {
+                Self::Device1x { indices, .. }
+                | Self::Host { indices, .. }
+                | Self::Generated { indices, .. } => indices[0],
+            }
+        }
+    }
+
     let device = pcs.dft.device_id();
     let blowup = pcs.fri.log_blowup;
     for (domain, source) in &evaluations {
@@ -299,46 +762,186 @@ fn construct_resident<EF: ExtensionField<Val>>(
             Val::GENERATOR / domain.shift(),
         );
     }
-    // Small batches of many tiny matrices lose more to concurrent CUDA entry
-    // than they gain from overlap.
     let parallel = source_bytes >= 10_000_000 * size_of::<Val>();
-    let transform = |(domain, source): &(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)| {
-        lde_of(pcs, domain, source)
-    };
-    let ldes = if parallel {
-        super::bounded_parallel_map(&evaluations, wave_size, transform)
-    } else {
-        evaluations.iter().map(transform).collect()
-    };
-    let (free_bytes, _) = device_memory_info(device);
-    let minimum_free = super::minimum_free_bytes();
-    let proactive_spill = source_bytes >= total_bytes / 12;
-    let large_matrix = total_bytes / 120;
-    let mut projected_free = free_bytes;
-    let mut by_size: Vec<_> = evaluations
-        .iter()
-        .enumerate()
-        .map(|(index, (_, source))| {
-            (
-                index,
-                source
-                    .height()
-                    .saturating_mul(source.width())
-                    .saturating_mul(size_of::<Val>()),
-            )
-        })
-        .collect();
-    by_size.sort_unstable_by_key(|&(_, bytes)| core::cmp::Reverse(bytes));
-    for (index, bytes) in by_size {
-        let needs_headroom = projected_free < minimum_free;
-        let crowds_later_stages = proactive_spill && bytes >= large_matrix;
-        if !needs_headroom && !crowds_later_stages {
-            break;
+
+    type Device1xGroup = (Val, Vec<usize>, Vec<Device1xTrace>);
+    let mut dev1x_groups: std::collections::BTreeMap<(usize, u64), Device1xGroup> =
+        std::collections::BTreeMap::new();
+    let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    let mut generated_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    for (index, (domain, source)) in evaluations.iter().enumerate() {
+        let shift = Val::GENERATOR / domain.shift();
+        let key = (source.height(), shift.as_canonical_u64());
+        if let Some(trace) = retained_1x
+            .as_mut()
+            .and_then(|batch| batch.traces[index].take())
+        {
+            let entry = dev1x_groups
+                .entry(key)
+                .or_insert_with(|| (shift, Vec::new(), Vec::new()));
+            entry.1.push(index);
+            entry.2.push(trace);
+            continue;
         }
-        // SAFETY: construction is synchronous and complete; a host source
-        // stays retained below and a generated one regenerates its rows.
-        unsafe { ldes[index].release_trace() };
-        projected_free = projected_free.saturating_add(bytes);
+        match source {
+            TraceSource::Host(_) => {
+                host_groups
+                    .entry(key)
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
+            }
+            TraceSource::Generated(_) => {
+                generated_groups
+                    .entry(key)
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(index);
+            }
+        }
+    }
+
+    let mut groups: Vec<ShapeGroup> = dev1x_groups
+        .into_values()
+        .map(|(shift, indices, traces)| ShapeGroup::Device1x {
+            shift,
+            indices,
+            traces: std::sync::Mutex::new(traces),
+        })
+        .chain(
+            host_groups
+                .into_values()
+                .map(|(shift, indices)| ShapeGroup::Host { shift, indices }),
+        )
+        .chain(
+            generated_groups
+                .into_values()
+                .map(|(shift, indices)| ShapeGroup::Generated { shift, indices }),
+        )
+        .collect();
+    // Preserve minimum-index order so leading sources start first without
+    // clustering the four largest shape groups into the same concurrent wave
+    // (which inflates per-stream CUDA scratch pool high-water marks).
+    groups.sort_unstable_by_key(ShapeGroup::first_index);
+
+    let effective_waves =
+        (parallel && wave_size > 1 && groups.len() > 1).then(|| wave_size.min(4).min(groups.len()));
+    let per_group_cap = effective_waves.map_or(batch_temp_budget.min(1usize << 30), |w| {
+        (batch_temp_budget / w).min(1usize << 30)
+    });
+    let run_group = |group: &ShapeGroup| match group {
+        ShapeGroup::Device1x {
+            shift,
+            indices,
+            traces,
+        } => {
+            let traces =
+                std::mem::take(&mut *traces.lock().expect("device 1x shape group lock poisoned"));
+            let sub_keep: Vec<bool> = indices.iter().map(|&idx| retain_1x[idx]).collect();
+            let ldes = pcs.dft.coset_lde_from_device_1x_many(
+                traces,
+                &sub_keep,
+                blowup,
+                *shift,
+                per_group_cap,
+            );
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+        ShapeGroup::Host { shift, indices } => {
+            let mats: Vec<&RowMajorMatrix<Val>> = indices
+                .iter()
+                .map(|&idx| match &evaluations[idx].1 {
+                    TraceSource::Host(m) => m,
+                    TraceSource::Generated(_) => unreachable!("filtered to host matrices"),
+                })
+                .collect();
+            let release_all = indices.iter().all(|&idx| !retain_1x[idx]);
+            let ldes = pcs.dft.coset_lde_batch_resident_many(
+                &mats,
+                blowup,
+                *shift,
+                release_all,
+                per_group_cap,
+            );
+            if !release_all {
+                for (&idx, lde) in indices.iter().zip(&ldes) {
+                    if !retain_1x[idx] {
+                        // SAFETY: construction of this shape group is complete
+                        // and `retain_1x[idx]` is false.
+                        unsafe { lde.release_trace() };
+                    }
+                }
+            }
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+        ShapeGroup::Generated { shift, indices } => {
+            let generators: Vec<std::sync::Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
+                .iter()
+                .map(|&idx| match &evaluations[idx].1 {
+                    TraceSource::Generated(generator) => std::sync::Arc::clone(generator),
+                    TraceSource::Host(_) => unreachable!("filtered to generated traces"),
+                })
+                .collect();
+            let ldes = pcs
+                .dft
+                .generate_coset_lde_many(&generators, blowup, *shift, per_group_cap);
+            for (&idx, lde) in indices.iter().zip(&ldes) {
+                if !retain_1x[idx] {
+                    // SAFETY: construction of this shape group is complete and
+                    // `retain_1x[idx]` is false (e.g. header-only Round-1 commit
+                    // or zero-lookup circuit).
+                    unsafe { lde.release_trace() };
+                }
+            }
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+    };
+    let placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = effective_waves {
+        super::bounded_parallel_map(&groups, w, run_group)
+    } else {
+        groups.iter().map(run_group).collect()
+    };
+    let mut lde_slots: Vec<Option<CudaLde>> = (0..evaluations.len()).map(|_| None).collect();
+    for group in placed {
+        for (index, lde) in group {
+            lde_slots[index] = Some(lde);
+        }
+    }
+    let ldes: Vec<CudaLde> = lde_slots
+        .into_iter()
+        .map(|slot| slot.expect("every witness evaluation produced an LDE"))
+        .collect();
+    let (free_bytes, _) = device_memory_info(device);
+    let needed_headroom = super::minimum_free_bytes().saturating_add(merkle_bytes);
+    let mut projected_free = free_bytes;
+    if projected_free < needed_headroom {
+        let mut by_size: Vec<_> = evaluations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, source))| {
+                let recoverable =
+                    matches!(source, TraceSource::Host(_)) || ldes[index].has_generator();
+                (retain_1x[index] && ldes[index].has_device_trace() && recoverable).then_some((
+                    index,
+                    source
+                        .height()
+                        .saturating_mul(source.width())
+                        .saturating_mul(size_of::<Val>()),
+                ))
+            })
+            .collect();
+        by_size.sort_unstable_by_key(|&(_, bytes)| core::cmp::Reverse(bytes));
+        for (index, bytes) in by_size {
+            if projected_free >= needed_headroom {
+                break;
+            }
+            // SAFETY: construction is synchronous and complete; a host source
+            // stays retained below and a generated one regenerates its rows.
+            unsafe { ldes[index].release_trace() };
+            projected_free = projected_free.saturating_add(bytes);
+        }
     }
     let count = ldes.len();
     Constructed {

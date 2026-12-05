@@ -518,3 +518,101 @@ fn unreserved_concurrent_allocation_exhausts_admitted_memory() {
 fn reserved_concurrent_allocation_keeps_commitment_admissible() {
     commit_beside_concurrent_allocation(true);
 }
+
+struct FailingGenerator {
+    height: usize,
+    width: usize,
+}
+
+impl TraceGenerator<Goldilocks> for FailingGenerator {
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    fn write_rows(&self, _first: usize, _output: &mut [Goldilocks]) {
+        unreachable!("device path only");
+    }
+
+    fn write_device_rows(&self, _view: DeviceTraceView<'_>) -> Result<(), String> {
+        Err("synthetic trace writer failure".to_owned())
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; verifies batched generated coset LDE parity and error cleanup"]
+fn batched_generated_coset_lde_matches_single_and_cleans_up_on_error() {
+    let gpu = CudaDft::without_auxiliary_devices(configured_device());
+    // Height > 65536 exercises the single-shot full-height writer path.
+    let height = 1usize << 17;
+    let added_bits = 1usize;
+    let shift = Goldilocks::GENERATOR;
+    let widths = [1usize, 3, 7, 11, 5];
+    let matrices: Vec<_> = widths
+        .iter()
+        .enumerate()
+        .map(|(seed, &width)| {
+            RowMajorMatrix::new(
+                (0..height * width)
+                    .map(|idx| Goldilocks::from_u64((idx as u64 * 0x9e37_79b9) ^ seed as u64))
+                    .collect(),
+                width,
+            )
+        })
+        .collect();
+    let generators: Vec<Arc<dyn TraceGenerator<Goldilocks>>> = matrices
+        .iter()
+        .map(|mat| {
+            Arc::new(HostRows::new(mat.clone(), None)) as Arc<dyn TraceGenerator<Goldilocks>>
+        })
+        .collect();
+    let expected: Vec<_> = generators
+        .iter()
+        .map(|generator| {
+            gpu.generate_coset_lde(Arc::clone(generator), added_bits, shift)
+                .to_row_major_matrix()
+        })
+        .collect();
+    // Test both one-shot full batch and small sub-batch cap (forcing multiple sub-batches).
+    for cap in [512usize << 20, 18usize << 20, 1] {
+        let batched = gpu.generate_coset_lde_many(&generators, added_bits, shift, cap);
+        assert_eq!(batched.len(), expected.len());
+        for (idx, (actual, want)) in batched.iter().zip(&expected).enumerate() {
+            assert!(
+                actual.has_device_trace(),
+                "matrix {idx} missing device trace"
+            );
+            assert!(actual.has_generator(), "matrix {idx} missing generator");
+            assert_eq!(
+                actual.to_row_major_matrix(),
+                *want,
+                "batched generated LDE mismatch for matrix {idx} at cap={cap}"
+            );
+        }
+    }
+    // Verify error cleanup transfers no ownership on failure (zero leaks, zero double-frees).
+    let ok0: Arc<dyn TraceGenerator<Goldilocks>> = Arc::new(HostRows::new(
+        RowMajorMatrix::new(vec![Goldilocks::from_u64(3); (1 << 8) * 2], 2),
+        None,
+    ));
+    let fail1: Arc<dyn TraceGenerator<Goldilocks>> = Arc::new(FailingGenerator {
+        height: 1 << 8,
+        width: 3,
+    });
+    let ok2: Arc<dyn TraceGenerator<Goldilocks>> = Arc::new(HostRows::new(
+        RowMajorMatrix::new(vec![Goldilocks::from_u64(7); (1 << 8) * 4], 4),
+        None,
+    ));
+    let failing_batch = vec![Arc::clone(&ok0), Arc::clone(&fail1), Arc::clone(&ok2)];
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = gpu.generate_coset_lde_many(&failing_batch, 1, shift, 64usize << 20);
+    }));
+    assert!(caught.is_err(), "failing writer must abort batch");
+    drop(failing_batch);
+    assert_eq!(Arc::strong_count(&ok0), 1);
+    assert_eq!(Arc::strong_count(&fail1), 1);
+    assert_eq!(Arc::strong_count(&ok2), 1);
+}

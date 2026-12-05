@@ -15,16 +15,24 @@ the item matters.
 - [ ] **The Rust verifier of multi-stark is not the Lean verifier.** The two
   are connected by tests only: the Lean verifier accepts four proofs made by
   multi-stark, derives the same challenges, and rejects tampered ones
-  (`CertiFriTest/Stark/MultiStark.lean`). Nothing is proved about the Rust
+  (`CertiFriTest/Stark/MultiStark.lean`); the byte-level verifier of a
+  profile (`Profile.verifyBytes`) accepts five `v6` batch proofs written by
+  the Rust prover and rejects changed ones
+  (`CertiFriTest/Stark/V6Bytes.lean`). Nothing is proved about the Rust
   code. To close: run the compiled Lean verifier as the check, or as a second
   check, in production; the trusted base is then the Lean compiler and
   runtime. Short of that, compare the two verifiers on many more proofs,
   including malformed ones. That is evidence, not a proof.
-- [ ] **ix's `validate_preamble` is not modelled.** The theorems say that the
-  lookup messages of a batch are balanced. What the claims and messages mean,
-  and which ones ix admits, is decided by `validate_preamble`, which is not
-  part of multi-stark. To close: port it, and state what an accepted batch
-  says about ix's messages.
+- [ ] **ix's `validate_preamble` is not modelled.** The batch messages are
+  part of the public statement: the byte-level verifiers take them as an
+  input (`messagesBytes`, a bincode `Vec<BatchMessage>`) and reject a proof
+  that carries other messages (`carriesStatement`; Rust
+  `System::verify_batch_statement`), and the soundness theorems state balance
+  against exactly those messages. Which messages ix admits is decided by
+  `validate_preamble`, which the caller runs on the messages before passing
+  them in (they can be read from the proof with
+  `Wire.pinnedBatchMessagesOf`). To close: port it, and state what an
+  accepted batch says about ix's memory boundaries.
 - [ ] **The port is a restriction of multi-stark** (`CertiFri/Stark/Verifier.lean`,
   "Differences from multi-stark"): the two `omit_*` options are off, the
   opening proof folds by two only, and the theorems are stated for one Merkle
@@ -60,14 +68,17 @@ The security theorems are about the verifier run with ideal primitives. The
 hash function being a random oracle is a standard assumption and stays one.
 The rest of this section can be proved.
 
-- [ ] **The hashers.** The model hashes a row as the oracle's answer to the row
-  of its values in the field (`inputHasher`, `friHasher`). The code hashes
-  bytes (`CertiFriP3/Hashers.lean`). Missing: the byte encoding of a row and of
-  a pair of digests is injective, and the encodings of leaves and of inner
-  nodes cannot collide. With that, BLAKE3 as a random oracle on bytes gives
-  the ideal hashers. This needs the byte encoding of a field element
-  (`Goldilocks.pushBytes`, `Goldilocks.ofCanonical?`) to be injective, which
-  is not proved either.
+- [x] **The hashers.** The model hashes a row of base elements as the
+  oracle's answer to the row of its values in the field (`inputHasher`) and a
+  row of extension elements as the answer to the row of the values of the base
+  coordinates of its entries (`friHasher`); the code hashes the bytes of the
+  same base elements (`CertiFriP3/Hashers.lean`). Proved: the byte encodings
+  of rows, pairs of digests and transcripts are injective and domain-separated
+  (`P3/EncodingInjective.lean`), and one field-level oracle reproduces both
+  byte hashers (`induced_hashers`, `P3/ByteLink.lean`). The compiled model
+  hashes a folding row as the coordinates of its values and reads it back
+  (`Compiled.Params.encRow`, `entryDec`); every ideal-model theorem is about
+  this model.
 - [ ] **The challenger.** The model's challenger (`uChallenger`) returns
   independent uniform challenges, proof-of-work bits and query indices as one
   answer of the oracle to everything absorbed so far. The code
@@ -75,11 +86,44 @@ The rest of this section can be proved.
   `SerializingChallenger64<Goldilocks, HashChallenger<u8, Blake3, 32>>`: a hash
   chain over bytes with nothing added to delimit the values, field elements by
   rejection sampling of 64-bit words (cut off after a fixed number of
-  rejections), bits and indices from the low bits of a word. Missing: a
-  theorem that the second is close to the first when BLAKE3 is a random
-  oracle, with the distance as an explicit term, and that what is absorbed
-  determines the messages (the encoding of the transcript is injective for the
-  model's messages, `Exec/Stark/Encode.lean`, but not proved for the bytes).
+  rejections), bits and indices from the low bits of a word. Proved: sampling
+  is exact over a uniform word stream (`P3/ChallengerUniform.lean`); a failed
+  sample makes the whole verifier reject (`P3/ByteFailClosed.lean`); the
+  encoding of observations is prefix-free for fixed kinds, hash chains are
+  unique without a digest collision, collisions have probability at most
+  `N(N-1)/2^257`, and the kinds of every message are fixed by the key and the
+  sizes of the proof (`P3/ByteTranscript.lean`); the byte verifiers make at
+  most `byteBatchQueries` hashes (`P3/ByteQueries.lean`); relabelling queries
+  injectively preserves probabilities (`Theory/Oracle/Relabel.lean`); a
+  stateful simulation that answers like a random oracle preserves
+  probabilities exactly (`Theory/Oracle/Simulate.lean`); the hybrid itself
+  (`P3/ByteLinkHybrid.lean`): the links `ByteLinkObligation`,
+  `ByteLinkObligationMultiArity` (`P3/ByteLink.lean`) and
+  `ByteLinkObligationPinned` (`P3/ByteLinkPinned.lean`) follow from a
+  transcript simulator, with `Q' = c · (Q + N)` and loss
+  `(Q + N)(Q + N - 1) / 2^256 + M (M + 1) / 2^257`, `M = c · (Q + N)`; the
+  pinned byte-level check makes at most `2304 + S · (50721 + 6985 q)` hashes
+  (`P3/ByteQueriesPinned.lean`). The pinned byte-level statement from a
+  simulator alone is `verifyBytesPinned_soundness_v6_569_of_simulation`.
+  The pinned simulator is proved (`P3/TranscriptSim.lean`,
+  `P3/SimCoupling.lean`, `P3/PinnedWalk*.lean`), and the pinned byte-level
+  statement has no unproved hypothesis:
+  `verifyBytesPinned_soundness_v6_569_final`, loss
+  `((Q + N)(Q + N - 1) + (Q + N)) / 2^256 + M (M + 1) / 2^257`,
+  `M = (S + 11)(Q + N)`. The round error is charged to squeeze queries only,
+  at most 5 per byte-level query (`P3/TranscriptSimSq.lean`,
+  `verifyBytesPinned_soundness_v6_569_sq`: leading term `5 (Q + N) / 2^128`),
+  and the headline statement generates the key from its fixed trace inside the
+  experiment (`verifyBytesPinned_soundness_v6_569_keyed`, design document,
+  "The keyed pinned statement"). The same statement holds for the pinned
+  verifier with variable-arity folding at the two `EP1` presets
+  (`verifyBytesPinned_soundness_ep1Balanced_keyed_checked`,
+  `verifyBytesPinned_soundness_ep1UltraZk_keyed_checked`,
+  `P3/VerifyBytesPinnedMultiKeyed.lean`; design document, "The keyed pinned
+  statement with variable arity"), non-hiding only: `verifyBytesPinned`
+  rejects hiding profiles. Missing: `TranscriptSimulation` and
+  `TranscriptSimulationMultiArity` (unpinned verifiers): their grammars and
+  walks; the simulator, coupling and faithful computation are generic.
 - [ ] **BLAKE3** (`CertiFriP3/Blake3.lean`) is tested against reference
   vectors here. ix proves the plain hash equal to the specification
   `Blake3.Pure.digest` (`blake3_eq_pure`, ix's
@@ -124,12 +168,47 @@ The rest of this section can be proved.
   absorbs the sizes of the circuits, not their constraint graphs. For a
   verifying key fixed in advance this is the right statement; an adversary
   that chooses the system after seeing the oracle is not covered.
-- [ ] **Balance is in the field.** The theorems give balance of the lookup
-  messages with multiplicities in the field, up to trailing zeros. Balance
-  over the integers follows when the multiplicities are integers whose
-  absolute values add up to less than the characteristic
-  (`Theory/Stark/BalanceInt.lean`). That a circuit's multiplicities are such
-  integers is not proved for any circuit.
+- [x] **Balance is in the field.** For the pinned batch verifier this is
+  closed (`Exec/Stark/BalancePinnedBatch.lean`): with the key check
+  `balanceKeyOk p B sys` (every lookup on a channel of the key with its arity,
+  and `shards · claims + lookupRows · keyWeight + messages < p`) and the
+  statement check `statementOk` (claims and messages on the key's channels,
+  messages of multiplicity `±1`, verifier-enforced under
+  `Profile.statementChecks`), field balance of a witness gives integer
+  multiset balance (`intBalanced_batchItemsJ_of_checks`): the senders have
+  their unique small integer lifts, every receiver message gets an integer
+  count congruent to the sum of its receivers' multiplicities, and the
+  multisets of messages sent and received are equal; the channel arity makes
+  the Horner fingerprint injective (no trailing-zero ambiguity). What is not
+  determined, and cannot be: the integer multiplicity of an individual table
+  row that occurs more than once (only the sum over its occurrences is fixed).
+  The unpinned verifiers still conclude field balance only.
+  What the integer balance means per channel is stated in
+  `Exec/Stark/LookupMeaning.lean`: exact counting of the messages pushed and
+  pulled on channels with no table receiver (`senderOnlyChan`, runnable,
+  `CertiFri/Stark/LookupChannels.lean`), and only membership in the rows of the
+  tables on the others (design document, "Reading the keyed statement").
+- [x] **User constraints that read the lookup trace or public values.** The
+  keyed statement's constraint conjunct is existential in the lookup
+  challenges, so such a zero is not enforced. For keys passing the runnable
+  `Admissible.constraintsPlainOk` (every zero in the plain prefix of its
+  graph; all production circuits) the conclusion is
+  `BatchStatementHoldsPlain`: every user zero vanishes on every row of the
+  fixed and main columns alone
+  (`verifyBytesPinned_soundness_v6_569_keyed_plain`). Keys with extension
+  constraints, or base constraints reading public values, keep only the
+  existential form.
+- [x] **The modelled key generator against the real one.** `fixedMatsF` is
+  computed by `CertiFriP3/FixedKeygen.lean` (`fixedRoot`), proved equal to the
+  model (`P3/FixedKeygenEq.lean`), and the root it computes from multi-stark's
+  dump of the `pinned_three_shard` fixed traces is the commitment of that
+  fixture's key (`CertiFriTest/Stark/FixedKeygen.lean`,
+  `multi-stark/tests/fixed_trace_fixture.rs`). The evaluation is quadratic per
+  entry; a fast LDE with a proof is not done.
+- [x] **Keys without fixed traces.** Covered by
+  `verifyBytesPinned_soundness_v6_569_noFixed`, with the statement of the
+  keyed theorem at the empty fixed traces (and `_noFixed_plain`); every pinned
+  key is covered by one of the two (`Key.pinned_cases`).
 - [ ] **`Circuit.LookupsPlain` has no executable check.** The lookup theorems
   assume that the lookups of every circuit read only the main and fixed traces
   and the selectors of multi-stark's compiler (`Exec/Stark/Meaning.lean`). It
@@ -143,7 +222,16 @@ The rest of this section can be proved.
   more than an honest column of a trace of `2 ^ k` rows.
 - [ ] **No efficient extractor.** The traces of the conclusion are decoded
   from the oracle's log by a mathematical definition, not by an algorithm
-  with a stated running time.
+  with a stated running time. For the pinned verifier with a generated key
+  there is now a straight-line extractor with knowledge soundness at the
+  soundness bound (`Exec/Stark/ExtractPinned.lean`,
+  `P3/GoldilocksExt3PinnedExtract.lean`; see "Straight-line extraction" in
+  `docs/verified-128-bit-stark-design.md`), but it is still a choice
+  function: list decoding, the committed rows and the challenges are
+  classical choices. Missing: a Guruswami–Sudan list decoder in the model,
+  committed words reconstructed from the Merkle entries of the log, the
+  challenges by replaying the verifier against the log, and the proof that
+  this algorithm returns the defined family.
 
 ## 4. Completeness
 

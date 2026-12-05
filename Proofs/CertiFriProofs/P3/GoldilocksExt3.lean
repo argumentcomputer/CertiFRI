@@ -784,6 +784,20 @@ def goldilocksExt3_fieldModel : Exec.FieldModel Goldilocks GoldilocksExt3 Fp3Mod
   surj y :=
     ⟨⟨zmodToGoldilocks y.c0, zmodToGoldilocks y.c1, zmodToGoldilocks y.c2⟩, by
       ext <;> exact toZMod_zmodToGoldilocks _⟩
+  leafWidth := 3
+  leafEnc y := #[Fp3Model.embed y.c0, Fp3Model.embed y.c1, Fp3Model.embed y.c2]
+  leafDec a := a.getD 0 0 + a.getD 1 0 * Fp3Model.xElem +
+    a.getD 2 0 * (Fp3Model.xElem * Fp3Model.xElem)
+  leafEnc_size _ := rfl
+  leafDec_enc y := by
+    change Fp3Model.embed y.c0 + Fp3Model.embed y.c1 * Fp3Model.xElem +
+      Fp3Model.embed y.c2 * (Fp3Model.xElem * Fp3Model.xElem) = y
+    ext <;> simp [Fp3Model.embed, Fp3Model.xElem]
+  leafDec_empty := by simp
+  leafEnc_ext e := by
+    simp only [ExtensionOps.toBasis, GoldilocksExt3.toBasis, List.map_toArray, List.map_cons,
+      List.map_nil]
+    rfl
 
 /-- **Complete `Exec.WellFormed` for `Goldilocks` / `GoldilocksExt3` on every
 shape whose first domain has log-size `≤ 32`.** -/

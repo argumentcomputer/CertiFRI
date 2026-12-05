@@ -267,35 +267,7 @@ impl Compact {
         result
     }
     fn messages<F: Field>(&self, values: &[F]) -> Result<Vec<Vec<u8>>, WitnessError> {
-        let bytes: HashMap<_, _> = (0..=255u8).map(|x| (F::from_u8(x), x)).collect();
-        self.calls
-            .iter()
-            .map(|call| {
-                call.input
-                    .iter()
-                    .map(|v| {
-                        bytes
-                            .get(&values[v.index])
-                            .copied()
-                            .ok_or(WitnessError::HashMismatch)
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-    pub(super) fn check_values<F: Field>(&self, values: &[F]) -> Result<(), WitnessError> {
-        for (call, msg) in self.calls.iter().zip(self.messages(values)?) {
-            let digest: [u8; 32] = call.domain.hash_bytes(&msg);
-            if call
-                .output
-                .iter()
-                .zip(digest)
-                .any(|(v, b)| values[v.index] != F::from_u8(b))
-            {
-                return Err(WitnessError::HashMismatch);
-            }
-        }
-        Ok(())
+        extract_messages(&self.calls, values)
     }
     pub(super) fn claims<F: Field>(&self, namespace: F) -> Vec<Vec<F>> {
         if self.calls.is_empty() {
@@ -593,6 +565,186 @@ impl Compact {
                 }
             });
         trace
+    }
+}
+
+fn extract_messages<F: Field>(
+    calls: &[HashCall],
+    values: &[F],
+) -> Result<Vec<Vec<u8>>, WitnessError> {
+    let bytes: HashMap<_, _> = (0..=255u8).map(|x| (F::from_u8(x), x)).collect();
+    calls
+        .iter()
+        .map(|call| {
+            call.input
+                .iter()
+                .map(|v| {
+                    bytes
+                        .get(&values[v.index])
+                        .copied()
+                        .ok_or(WitnessError::HashMismatch)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn check_hash_calls<F: Field>(calls: &[HashCall], values: &[F]) -> Result<(), WitnessError> {
+    for (call, msg) in calls.iter().zip(extract_messages(calls, values)?) {
+        let digest: [u8; 32] = call.domain.hash_bytes(&msg);
+        if call
+            .output
+            .iter()
+            .zip(digest)
+            .any(|(v, b)| values[v.index] != F::from_u8(b))
+        {
+            return Err(WitnessError::HashMismatch);
+        }
+    }
+    Ok(())
+}
+
+pub(super) enum PreparedHash {
+    Compact(Prepared),
+    Air(crate::blake3_air::PreparedAir),
+}
+
+pub(super) enum HashStore {
+    Compact(Compact),
+    Air {
+        calls: Vec<HashCall>,
+        program: crate::blake3_air::Blake3AirProgram,
+    },
+}
+
+impl HashStore {
+    pub(super) fn new_compact() -> Self {
+        Self::Compact(Compact::default())
+    }
+
+    pub(super) fn new_air() -> Self {
+        Self::Air {
+            calls: Vec::new(),
+            program: crate::blake3_air::Blake3AirProgram::new(),
+        }
+    }
+
+    pub(super) fn is_air(&self) -> bool {
+        matches!(self, Self::Air { .. })
+    }
+
+    pub(super) fn into_air(self) -> Self {
+        match self {
+            Self::Air { calls, program } => Self::Air { calls, program },
+            Self::Compact(compact) => {
+                let mut program = crate::blake3_air::Blake3AirProgram::new();
+                for call in &compact.calls {
+                    program.add_call(call.domain, call.input.len());
+                }
+                Self::Air {
+                    calls: compact.calls,
+                    program,
+                }
+            }
+        }
+    }
+
+    pub(super) fn calls(&self) -> &[HashCall] {
+        match self {
+            Self::Compact(c) => &c.calls,
+            Self::Air { calls, .. } => calls,
+        }
+    }
+
+    pub(super) fn compressions(&self) -> usize {
+        match self {
+            Self::Compact(c) => c.compressions,
+            Self::Air { program, .. } => program.num_compressions(),
+        }
+    }
+
+    pub(super) fn bridge_stride(&self) -> usize {
+        match self {
+            Self::Compact(_) => 1,
+            Self::Air { .. } => 3,
+        }
+    }
+
+    pub(super) fn max_field_bound(&self) -> usize {
+        match self {
+            Self::Compact(_) => 0,
+            Self::Air { program, .. } => program.max_field_bound(),
+        }
+    }
+
+    pub(super) fn add_call(&mut self, call: HashCall) {
+        match self {
+            Self::Compact(c) => c.add_call(call),
+            Self::Air { calls, program } => {
+                program.add_call(call.domain, call.input.len());
+                calls.push(call);
+            }
+        }
+    }
+
+    pub(super) fn layouts(&self) -> Vec<(usize, usize, usize)> {
+        match self {
+            Self::Compact(c) => c.layouts(),
+            Self::Air { program, .. } => program.layouts(),
+        }
+    }
+
+    pub(super) fn check_values<F: Field>(&self, values: &[F]) -> Result<(), WitnessError> {
+        check_hash_calls(self.calls(), values)
+    }
+
+    pub(super) fn claims<F: Field>(&self, namespace: F) -> Vec<Vec<F>> {
+        match self {
+            Self::Compact(c) => c.claims(namespace),
+            Self::Air { program, .. } => program.claims(namespace),
+        }
+    }
+
+    pub(super) fn definitions<F: Field>(&self, namespace: F) -> Vec<CircuitInputs<F>> {
+        match self {
+            Self::Compact(c) => c.definitions(namespace),
+            Self::Air { program, .. } => program.definitions(namespace),
+        }
+    }
+
+    pub(super) fn prepare<F: Field>(&self, values: &[F]) -> Result<PreparedHash, WitnessError> {
+        match self {
+            Self::Compact(c) => c.prepare(values).map(PreparedHash::Compact),
+            Self::Air { calls, program } => {
+                let messages = extract_messages(calls, values)?;
+                Ok(PreparedHash::Air(program.prepare(&messages)))
+            }
+        }
+    }
+
+    pub(super) fn traces<F: Field>(
+        &self,
+        prepared: &PreparedHash,
+        defs: &[CircuitInputs<F>],
+    ) -> Vec<RowMajorMatrix<F>> {
+        match (self, prepared) {
+            (Self::Compact(c), PreparedHash::Compact(p)) => c.traces(p, defs),
+            (Self::Air { program, .. }, PreparedHash::Air(p)) => program.traces(p, defs),
+            _ => unreachable!("prepared hash backend matches circuit hash backend"),
+        }
+    }
+
+    pub(super) fn trace<F: Field>(
+        &self,
+        prepared: &PreparedHash,
+        defs: &[CircuitInputs<F>],
+        index: usize,
+    ) -> RowMajorMatrix<F> {
+        match (self, prepared) {
+            (Self::Compact(c), PreparedHash::Compact(p)) => c.trace(p, defs, index),
+            (Self::Air { program, .. }, PreparedHash::Air(p)) => program.trace(p, defs, index),
+            _ => unreachable!("prepared hash backend matches circuit hash backend"),
+        }
     }
 }
 

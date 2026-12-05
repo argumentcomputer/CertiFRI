@@ -224,7 +224,7 @@ def commitChecks {M : Type} {C : ℕ → Type} (pf : Proof F D P.batches P.queri
   (List.range P.rounds).map fun i =>
     verifyOpeningsM (msg (i + 1)).commitRoot (P.commitDims i)
       (Array.ofFn fun t => index t >>> (i + 1))
-      (Array.ofFn fun t => #[#[(P.commitRow pf (msg 0) α β (index t) t i).1,
+      (Array.ofFn fun t => #[P.encRow #[(P.commitRow pf (msg 0) α β (index t) t i).1,
         (P.commitRow pf (msg 0) α β (index t) t i).2]])
       (Array.ofFn (pf.commitPaths i))
 
@@ -316,7 +316,7 @@ theorem run_verifyWith {M : Type} {C : ℕ → Type}
         (List.range P.rounds).all fun i =>
           Merkle.verifyOpenings (hasherOf f) (msg (i + 1)).commitRoot (P.commitDims i)
             (Array.ofFn fun t => index t >>> (i + 1))
-            (Array.ofFn fun t => #[#[(P.commitRow pf (msg 0) α β (index t) t i).1,
+            (Array.ofFn fun t => #[P.encRow #[(P.commitRow pf (msg 0) α β (index t) t i).1,
               (P.commitRow pf (msg 0) α β (index t) t i).2]])
             (Array.ofFn (pf.commitPaths i))) := by
   rw [verifyWith, run_bind, run_allM, inputChecks, List.all_map]

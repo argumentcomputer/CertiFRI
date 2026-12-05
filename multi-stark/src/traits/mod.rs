@@ -11,6 +11,7 @@ pub use field::{
     RingOps, TwoAdicField, batch_inverse, flatten_to_base,
 };
 pub use pcs::{
-    OpenedValues, OpenedValuesForMatrix, OpenedValuesForRound, OpeningRounds, Pcs, VerifyRounds,
+    KnownOpenings, OpenedValues, OpenedValuesForMatrix, OpenedValuesForRound, OpeningRounds, Pcs,
+    VerifyRounds, known_opening,
 };
 pub use transcript::Transcript;

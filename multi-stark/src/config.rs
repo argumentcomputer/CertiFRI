@@ -6,6 +6,24 @@ use crate::traits::{ExtensionOf, Field, Pcs, Transcript};
 /// The base (trace) field of a configuration's PCS.
 pub type Val<SC> = <<SC as ProofConfig>::Pcs as Pcs>::F;
 
+/// Row budgets of a batch under stage-1 pinning
+/// ([`ProofConfig::batch_row_budget`]), sums over the pairs (shard, active
+/// circuit) of the batch preamble's headers.
+///
+/// The soundness bound of the pinned batch verifier charges the round of the
+/// pinning point `z₀` for the trace heights of the pairs, and the lookup
+/// rounds for the lookup messages the traces send. A verifier that rejects
+/// batches above these budgets can take the budgets, not the largest
+/// supported trace height times the number of shards and circuits, as the
+/// sizes those rounds are bounded by (CertiFRI's `Admissible.rowBudgetOk`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchRowBudget {
+    /// Bound on `Σ 2^log_degree` over the pairs.
+    pub rows: u128,
+    /// Bound on `Σ 2^log_degree · num_lookups(circuit)` over the pairs.
+    pub lookup_rows: u128,
+}
+
 /// The evaluation domain type of a configuration's PCS.
 pub type Domain<SC> = <<SC as ProofConfig>::Pcs as Pcs>::Domain;
 
@@ -30,6 +48,89 @@ pub type AcceleratedLookupTraces<SC> = (
 /// Result produced by an accelerated lookup commitment.
 pub type AcceleratedLookupCommitment<SC> =
     (Com<SC>, PcsData<SC>, Vec<<SC as ProofConfig>::Challenge>);
+
+/// One streaming stage-1 trace evaluation item: `(domain, trace_source, retain_1x_for_lookups)`.
+pub type MainTraceEvaluation<SC> = (Domain<SC>, crate::witness::TraceSource<Val<SC>>, bool);
+
+/// Result of attempting to commit stage-1 traces while reusing a retained
+/// Merkle tree: either the commitment and prover data, or the untouched
+/// evaluations returned for fallback commitment.
+pub type MainCommitResult<SC> = Result<(Com<SC>, PcsData<SC>), Vec<MainTraceEvaluation<SC>>>;
+
+/// Opaque backend-owned compact representation of a shard's stage-1 Merkle
+/// tree (e.g. truncated upper layers in host RAM) retained across a batch
+/// barrier under [`crate::batch::Retention::Regenerate`] so round two can
+/// rebuild stage-1 LDEs without re-hashing the Merkle tree.
+pub struct RetainedStage1Tree(
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))] Box<dyn core::any::Any + Send>,
+);
+
+impl RetainedStage1Tree {
+    #[cfg(feature = "cuda")]
+    pub(crate) fn new<T: 'static + Send>(value: T) -> Self {
+        Self(Box::new(value))
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn downcast<T: 'static>(self) -> Result<T, Self> {
+        match self.0.downcast::<T>() {
+            Ok(boxed) => Ok(*boxed),
+            Err(raw) => Err(Self(raw)),
+        }
+    }
+}
+
+/// Opaque backend-owned 1× device traces retained across a multi-shard batch
+/// barrier so round two can rebuild stage-1 LDEs directly on the accelerator
+/// without re-uploading host traces or re-running trace generators.
+///
+/// Dropping this handle immediately frees all device memory it holds.
+pub struct RetainedStage1Traces {
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    inner: Box<dyn core::any::Any + Send>,
+    device_bytes: usize,
+    count: usize,
+}
+
+impl RetainedStage1Traces {
+    #[cfg(feature = "cuda")]
+    pub(crate) fn new<T: 'static + Send>(value: T, device_bytes: usize, count: usize) -> Self {
+        Self {
+            inner: Box::new(value),
+            device_bytes,
+            count,
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn downcast<T: 'static>(self) -> Result<T, Self> {
+        let Self {
+            inner,
+            device_bytes,
+            count,
+        } = self;
+        match inner.downcast::<T>() {
+            Ok(boxed) => Ok(*boxed),
+            Err(raw) => Err(Self {
+                inner: raw,
+                device_bytes,
+                count,
+            }),
+        }
+    }
+
+    /// Device memory held by these retained 1× traces, in bytes.
+    #[must_use]
+    pub const fn device_bytes(&self) -> usize {
+        self.device_bytes
+    }
+
+    /// Number of active matrices carrying a retained 1× device trace.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+}
 
 /// Reference to the committed cross-circuit LogUp accumulator boundary mask
 /// matrix `U` (matrix `#num_active` inside `stage_2_trace`) for multi-circuit
@@ -209,6 +310,26 @@ pub trait ProofConfig {
         false
     }
 
+    /// Pin the stage-1 columns of a batch before its lookup challenges (see
+    /// [`crate::batch`], "Stage-1 pinning"). A batch transcript then draws a
+    /// shared out-of-domain point `z₀` after the preamble, absorbs the
+    /// claimed values of every active circuit's fixed and main columns at
+    /// `z₀`, and only then draws `β` and `γ`; every shard's opening proof
+    /// also opens those columns at `z₀`. Configurations enabling this must
+    /// bind it in their challenger seed, so that a proof made under one
+    /// setting never verifies under the other. Single proofs are unaffected.
+    fn stage_1_pinning(&self) -> bool {
+        false
+    }
+
+    /// Row budgets the batch verifier enforces on the preamble's headers under
+    /// stage-1 pinning, before any challenge is drawn. `None` admits every
+    /// batch. A verifier-side limit only: the prover, the transcript and the
+    /// proof bytes do not depend on it.
+    fn batch_row_budget(&self) -> Option<BatchRowBudget> {
+        None
+    }
+
     /// Largest log2 domain for computing the unsliced quotient.
     fn max_log_quotient_domain(&self) -> usize {
         self.max_log_degree()
@@ -344,6 +465,86 @@ pub trait ProofConfig {
         }
     }
 
+    /// Extracts a compact representation of `data`'s stage-1 Merkle tree to
+    /// retain across a multi-shard batch barrier under
+    /// [`crate::batch::Retention::Regenerate`]. Returns `None` by default.
+    fn extract_stage_1_tree(&self, _data: &PcsData<Self>) -> Option<RetainedStage1Tree>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Commits stage-1 traces in round two while reusing `retained_tree` from
+    /// round one to skip full Merkle hashing after a fast consistency check.
+    ///
+    /// Implementations that do not support tree reuse (or whose pre-checks
+    /// disagree with `retained_tree`) return `Err(evaluations)` so the prover
+    /// falls back cleanly to [`Self::commit_main_streaming`].
+    fn commit_main_with_retained_tree(
+        &self,
+        evaluations: Vec<MainTraceEvaluation<Self>>,
+        _retained_tree: RetainedStage1Tree,
+    ) -> MainCommitResult<Self>
+    where
+        Self: Sized,
+    {
+        Err(evaluations)
+    }
+
+    /// Detaches retained 1× device traces from a Round-1 stage-1 commitment
+    /// before its 4× LDEs and Merkle tree are dropped. Returns `None` by
+    /// default on non-CUDA backends or when no eligible 1× traces are resident.
+    fn take_stage_1_device_traces(
+        &self,
+        _data: &mut PcsData<Self>,
+        _keep_all: bool,
+        _keep_host: bool,
+    ) -> Option<RetainedStage1Traces>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Moves any retained host-side 1× matrices out of `data` (in active matrix
+    /// order) so callers can reuse them in Round 2 without re-populating them.
+    fn take_stage_1_host_traces(
+        &self,
+        _data: &mut PcsData<Self>,
+    ) -> Vec<Option<p3_matrix::dense::RowMajorMatrix<Val<Self>>>>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// Commits stage-1 traces in Round 2 while reusing a compact Merkle tree
+    /// and/or 1× device traces retained from Round 1.
+    fn commit_main_with_retained(
+        &self,
+        evaluations: Vec<MainTraceEvaluation<Self>>,
+        retained_tree: Option<RetainedStage1Tree>,
+        _retained_traces: Option<RetainedStage1Traces>,
+    ) -> MainCommitResult<Self>
+    where
+        Self: Sized,
+    {
+        if let Some(tree) = retained_tree {
+            self.commit_main_with_retained_tree(evaluations, tree)
+        } else {
+            Err(evaluations)
+        }
+    }
+
+    /// Current free accelerator memory in bytes, if backed by a GPU.
+    fn device_memory_free_bytes(&self) -> Option<usize>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Normalize any backend-dependent field representatives before proof
     /// serialization. Most fields have canonical in-memory representations;
     /// configurations whose field permits lazy reduction can override this.
@@ -407,6 +608,25 @@ pub trait ProofConfig {
         Self: Sized,
     {
         None
+    }
+
+    /// The opening of [`Pcs::open`], when the caller already holds some of
+    /// the opened values (`known`, see [`crate::traits::KnownOpenings`]).
+    /// The opened values and the proof are those of [`Pcs::open`] provided
+    /// every known row is the evaluation it stands for; a backend may use
+    /// the known rows instead of evaluating them. The default evaluates
+    /// everything.
+    fn open_with_known(
+        &self,
+        rounds: crate::traits::OpeningRounds<'_, PcsData<Self>, Self::Challenge>,
+        known: &crate::traits::KnownOpenings<Self::Challenge>,
+        challenger: &mut Self::Challenger,
+    ) -> (crate::traits::OpenedValues<Self::Challenge>, PcsProof<Self>)
+    where
+        Self: Sized,
+    {
+        let _ = known;
+        self.pcs().open(rounds, challenger)
     }
 
     /// Optional fused lookup construction, LDE and commitment. This avoids

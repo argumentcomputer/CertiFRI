@@ -456,24 +456,24 @@ section BuildTM
 
 variable {Msg Msg' : Type} {C : ℕ → Type}
 
-private def mkTTM (m : ℕ → Msg) (c : ∀ j, C j) : (i : ℕ) → Transcript Msg C i
+def mkTTM (m : ℕ → Msg) (c : ∀ j, C j) : (i : ℕ) → Transcript Msg C i
   | 0 => .nil
   | i + 1 => (mkTTM m c i).snoc (m i) (c i)
 
-private theorem msgs_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
+theorem msgs_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
     (mkTTM m c i).msgs = (List.range i).map m := by
   induction i with
   | zero => rfl
   | succ i ih =>
     rw [mkTTM, Transcript.msgs_snoc, ih, List.range_succ, List.map_append, List.map_singleton]
 
-private theorem mapIdx_mkTTM (g : ℕ → Msg → Msg') (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
+theorem mapIdx_mkTTM (g : ℕ → Msg → Msg') (m : ℕ → Msg) (c : ∀ j, C j) (i : ℕ) :
     (mkTTM m c i).mapIdx g = mkTTM (fun j => g j (m j)) c i := by
   induction i with
   | zero => rfl
   | succ i ih => rw [mkTTM, Transcript.mapIdx_snoc, ih, mkTTM]
 
-private theorem msgAt_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i j : ℕ) :
+theorem msgAt_mkTTM (m : ℕ → Msg) (c : ∀ j, C j) (i j : ℕ) :
     Compiled.msgAt (mkTTM m c (i + 1)) j = m (min j i) := by
   rw [mkTTM, Compiled.msgAt, msgs_mkTTM, List.getD_eq_getElem?_getD, List.getElem?_map]
   rcases Nat.lt_or_ge j i with h | h
@@ -512,14 +512,14 @@ private theorem chalsOf_mkTTM {U : Type} (m : ℕ → Msg) (c : ℕ → U) (i : 
 variable {nc : ℕ → ℕ} {S : MultiLdtInstance K} {W M q : ℕ}
 
 omit [DecidableEq K] in
-private theorem claimsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i : ℕ) :
+theorem claimsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i : ℕ) :
     claimsOf (mkTTM m c (i + 1)) = (m 0).claims := by
   induction i with
   | zero => rfl
   | succ i ih => exact ih
 
 omit [DecidableEq K] in
-private theorem wordsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k : ℕ) :
+theorem wordsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i k : ℕ) :
     wordsOf (mkTTM m c i) k = if k + 1 < i then (m (k + 1)).word else 0 := by
   induction i with
   | zero => rfl
@@ -536,14 +536,14 @@ private theorem wordsOf_mkTTM (m : ℕ → PcsRbr.Msg K nc) (c : ∀ j, C j) (i 
         · rw [ite_eq_right hlt, ite_eq_right (by omega)]
 
 omit [DecidableEq K] in
-private theorem tensorOfMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j) (i : ℕ) :
+theorem tensorOfMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j) (i : ℕ) :
     tensorOfMulti (mkTTM m c (i + 1)) = (c 0).tensor := by
   induction i with
   | zero => rfl
   | succ i ih => exact ih
 
 omit [DecidableEq K] in
-private theorem betasOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
+theorem betasOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
     (i k : ℕ) :
     betasOfTensorMulti (mkTTM m c i) k = if k + 1 < i then (c (k + 1)).field else 0 := by
   induction i with
@@ -561,11 +561,11 @@ private theorem betasOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTenso
         · rw [ite_eq_right hlt, ite_eq_right (by omega)]
 
 omit [DecidableEq K] in
-private theorem queriesOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
+theorem queriesOfTensorMulti_mkTTM (m : ℕ → Msg) (c : ∀ j, ChalTensorMulti S W M q j)
     (i : ℕ) : queriesOfTensorMulti (mkTTM m c (i + 1)) = (c i).points := rfl
 
 omit [DecidableEq K] in
-private theorem acceptsTensorMulti_mkTTM_congr
+theorem acceptsTensorMulti_mkTTM_congr
     {coord : ∀ j, Fin (nc j) → Fin M × Fin W} {m m' : ℕ → PcsRbr.Msg K nc}
     {c : ∀ j, ChalTensorMulti S W M q j} {i : ℕ} {s : K} (h0 : (m' 0).claims = (m 0).claims)
     (hw : ∀ k < i, (m' (k + 1)).word = (m (k + 1)).word)
@@ -707,7 +707,7 @@ private theorem extsOf_secondTM {InputProof CommitProof : Type} (γ : EF) {mid :
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_succ_of_lt {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_succ_of_lt {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) {i : ℕ} (hi : i < arities.length) :
     messagesMulti params arities commitments points values proof (i + 1) =
@@ -719,7 +719,7 @@ private theorem messagesMulti_succ_of_lt {InputProof CommitProof : Type} (params
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_of_gt {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_of_gt {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) {j : ℕ} (hj : arities.length < j) :
     messagesMulti params arities commitments points values proof j =
@@ -729,7 +729,7 @@ private theorem messagesMulti_of_gt {InputProof CommitProof : Type} (params : Fr
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_succ_congr {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_succ_congr {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments commitments' : Array D) (points points' values values' : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) (j : ℕ) :
     messagesMulti params arities commitments points values proof (j + 1) =
@@ -739,7 +739,7 @@ private theorem messagesMulti_succ_congr {InputProof CommitProof : Type} (params
 
 omit [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] [DecidableEq D] [DecidableEq F]
   [DecidableEq EF] in
-private theorem messagesMulti_min {InputProof CommitProof : Type} (params : FriParams)
+theorem messagesMulti_min {InputProof CommitProof : Type} (params : FriParams)
     (arities : List ℕ) (commitments : Array D) (points values : Array EF)
     (proof : FriProof F EF D InputProof CommitProof) (j : ℕ) :
     messagesMulti params arities commitments points values proof (min j (arities.length + 1)) =
@@ -2694,8 +2694,8 @@ noncomputable def restoreShardPathsMultiM
           (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
-                pf0 msg0 rT βM (idxM k) k i])
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti sys.fri shape arities)
+                pf0 msg0 rT βM (idxM k) k i)])
           pruned)
       (List.range P.rounds)).bind fun comOpts =>
       match inOpts.mapM id, comOpts.mapM id with
@@ -2831,7 +2831,7 @@ theorem queryBound_shardCompTensorMultiPruned
 
 omit [FieldOps EF] [ExtensionOps F EF] [Field K] [DecidableEq K] [DecidableEq D] [Inhabited D]
   [DecidableEq F] [DecidableEq EF] in
-private lemma withPaths_friShapeOkMultiArity (arities : List ℕ) (params : FriParams)
+lemma withPaths_friShapeOkMultiArity (arities : List ℕ) (params : FriParams)
     (shape : ClaimShape) (commitments : Array D) (points values : Array EF)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D))
     (inPaths comPaths : Array (Array (List D))) :
@@ -2940,7 +2940,7 @@ private theorem commitChecksMulti_of_open (friMmcs : Mmcs EF D) {numQueries n : 
   exact hv
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-private theorem unprune_verifyWithTensorMulti_pruned
+theorem unprune_verifyWithTensorMulti_pruned
     (f : ∀ x, STAns F EF D K fslots slots width x)
     (params : FriParams) (shape : ClaimShape) (arities : List ℕ)
     (hpos : ∀ a ∈ arities, 0 < a) (hsum : arities.sum ≤ logMaxHeight params.logBlowup shape)
@@ -2977,9 +2977,9 @@ private theorem unprune_verifyWithTensorMulti_pruned
         restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
           (Array.ofFn fun k : Fin P.queries =>
-            #[P.commitRowTensor W Mopen (tensorCoordMulti params shape arities)
+            #[P.encRow (P.commitRowTensor W Mopen (tensorCoordMulti params shape arities)
                 (modelProofMulti M.toFieldModel params shape p0.openingProof) (msgM 0) rT βM
-                (idxM k) k i])
+                (idxM k) k i)])
           (match pproof.openingProof.commitPhaseOpenings[i]? with
             | some o => o.openingProof | none => ⟨#[]⟩)).mapM id = some comPaths.toList ∧
       verifyWithTensorMulti (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
@@ -3073,7 +3073,7 @@ private theorem unprune_verifyWithTensorMulti_pruned
         pproof.openingProof.commitPhaseOpenings[i]? = some o ∧
         restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
-          (Array.ofFn fun k : Fin P.queries => #[comRow i k])
+          (Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)])
           o.openingProof = some paths ∧
         Merkle.verifyOpenings (friHasher M.toFieldModel (hasherOf f)) root
           #[⟨2 ^ arities.getD i 1, P.n - cumLogArity arities (i + 1)⟩]
@@ -3094,35 +3094,40 @@ private theorem unprune_verifyWithTensorMulti_pruned
         simp only [P, modelParamsMulti, Compiled.MultiParams.logArity,
           List.getD_eq_getElem _ _ hi_ar]
       have hdims_eq : #[Dimensions.mk (2 ^ arities.getD i 1)
-          (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))] = P.commitDims i := by
-        rw [ha_eq]; rfl
+          (logMaxHeight params.logBlowup shape - cumLogArity arities (i + 1))].map
+            (scaleWidth M.leafWidth) = P.commitDims i := by
+        rw [ha_eq]
+        simp only [List.map_toArray, List.map_cons, List.map_nil, scaleWidth]
+        rfl
       have hrowsEq :
           (Array.ofFn (n := P.queries) fun k =>
             #[(queryResultTensorMulti (F := F) params shape arities pts vals pproof.openingProof
                 ch k.val).rows.getD i #[]]).map
-            (fun r => r.map fun row => row.map M.ext.toModel) =
-          Array.ofFn fun k : Fin P.queries => #[comRow i k] := by
+            (fun r => r.map fun row => Compiled.encRow M.leafEnc (row.map M.ext.toModel)) =
+          Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)] := by
         refine Array.ext (by simp) fun k h1 h2 => ?_
         have hk : k < P.queries := by simpa using h1
         simp only [Array.getElem_map, Array.getElem_ofFn]
         have hqr := rows_queryResultTensorMulti M.toFieldModel params shape arities
           (M.wellFormed params shape htwo) hpos hsum hfs0 hag0 ⟨k, hk⟩ (hok_all ⟨k, hk⟩) hi_ar
         rw [withPaths_queryResultTensorMulti] at hqr
-        have hmap1 : ∀ (x : Array EF), Array.map (fun row => Array.map M.ext.toModel row) #[x] =
-            #[Array.map M.ext.toModel x] := fun x => by simp
+        have hmap1 : ∀ (x : Array EF),
+            Array.map (fun row => Compiled.encRow M.leafEnc (Array.map M.ext.toModel row)) #[x] =
+              #[Compiled.encRow M.leafEnc (Array.map M.ext.toModel x)] := fun x => by simp
         rw [hmap1]
-        exact congrArg (fun x => #[x]) hqr
+        exact congrArg (fun x => #[Compiled.encRow M.leafEnc x]) hqr
       have hidx_eq : (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1)) =
           (Array.ofFn (n := params.numQueries) fun k =>
             ch.indices.getD k.val 0 >>> cumLogArity arities (i + 1)) := by
         congr 1; funext k; rw [hag0.index k]; rfl
       have hrestM : restorePaths (hasherOf f) (P.commitDims i)
           (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
-          (Array.ofFn fun k : Fin P.queries => #[comRow i k])
+          (Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)])
           o.openingProof = some paths := by
         rw [← hrowsEq, hidx_eq, ← hdims_eq]
         simp only [Exec.Checks.getD_map_ofFn] at hrest
-        exact (restorePaths_map M.ext.toModel (hasherOf f) _ _ _ o.openingProof).symm.trans hrest
+        exact (restorePaths_friHasher M.toFieldModel (hasherOf f) _ _ _ o.openingProof).symm.trans
+          hrest
       simp only [Exec.Checks.getD_map_ofFn] at hver
       exact ⟨root, o, paths, hroot, ho, hrestM, hver⟩
     · exact absurd hci (by simp)
@@ -3136,7 +3141,7 @@ private theorem unprune_verifyWithTensorMulti_pruned
   let comOpt (i : ℕ) : Option (Array (List D)) :=
     restorePaths (hasherOf f) (P.commitDims i)
       (Array.ofFn fun k : Fin P.queries => idxM k >>> P.cum (i + 1))
-      (Array.ofFn fun k : Fin P.queries => #[comRow i k])
+      (Array.ofFn fun k : Fin P.queries => #[P.encRow (comRow i k)])
       (match pproof.openingProof.commitPhaseOpenings[i]? with
         | some o => o.openingProof | none => ⟨#[]⟩)
   let inPaths : Array (Array (List D)) := Array.ofFn fun b : Fin P.batches => (inOpt b).getD #[]

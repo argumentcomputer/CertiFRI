@@ -23,9 +23,10 @@ use sppark::{RawPlan, TransformPlan};
 use std::sync::Arc;
 
 use crate::expr::{RowOffset, Source};
-use crate::graph::{ConstraintGraph, Node};
+use crate::graph::{ConstraintGraph, Node, NodeId};
+use crate::lookup::Lookup;
 use crate::p3_adapter::domain_blake3::Blake3Domain;
-use crate::p3_adapter::spill::{SpillPackWriter, SpillPanel, SpilledMatrix};
+use crate::p3_adapter::spill::{MerkleDigests, SpillPackWriter, SpillPanel, SpilledMatrix};
 use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField};
 use p3_goldilocks::Goldilocks;
@@ -38,6 +39,8 @@ use p3_util::log2_strict_usize;
 
 const _: () = assert!(size_of::<Goldilocks>() == size_of::<u64>());
 const _: () = assert!(align_of::<Goldilocks>() == align_of::<u64>());
+const _: () = assert!(size_of::<Option<NonNull<c_void>>>() == size_of::<*mut c_void>());
+const _: () = assert!(align_of::<Option<NonNull<c_void>>>() == align_of::<*mut c_void>());
 
 /// CUDA-backed batched DFT for the Goldilocks field.
 ///
@@ -240,6 +243,328 @@ impl CudaDft {
             handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
             height: extended_height,
             width,
+        }
+    }
+
+    /// Computes resident bit-reversed coset LDEs for a batch of same-height
+    /// host matrices sharing `(added_bits, shift)` in minimal GPU batches.
+    ///
+    /// When `release_traces` is true, returned [`CudaLde`] handles hold no
+    /// retained 1× device trace allocation. `max_batch_temp_bytes` bounds
+    /// multi-matrix sub-batch temporary workspace + upload buffers; any single
+    /// matrix that exceeds the cap runs individually.
+    #[must_use]
+    pub(crate) fn coset_lde_batch_resident_many(
+        &self,
+        matrices: &[&RowMajorMatrix<Goldilocks>],
+        added_bits: usize,
+        shift: Goldilocks,
+        release_traces: bool,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        if matrices.is_empty() {
+            return Vec::new();
+        }
+        let height = matrices[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_add(if release_traces { height } else { 0 })
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(matrices.len());
+        let mut start = 0usize;
+        while start < matrices.len() {
+            let mut end = start + 1;
+            let mut total_width = matrices[start].width();
+            while end < matrices.len() {
+                let next_width = total_width.saturating_add(matrices[end].width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &matrices[start..end];
+            if slice.len() == 1 {
+                let lde = self.coset_lde_batch_resident(slice[0], added_bits, shift);
+                if release_traces {
+                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    unsafe { lde.release_trace() };
+                }
+                out.push(lde);
+            } else {
+                let _span = tracing::info_span!(
+                    "cuda/lde_batch",
+                    device = self.device_id,
+                    count = slice.len(),
+                    height,
+                    total_width,
+                    added_bits,
+                    release_traces
+                )
+                .entered();
+                for matrix in slice {
+                    assert_eq!(
+                        matrix.height(),
+                        height,
+                        "batched resident CUDA LDE requires uniform height"
+                    );
+                    assert!(
+                        matrix.width() > 0,
+                        "batched resident CUDA LDE requires positive width"
+                    );
+                    Self::validate_dimensions(height, matrix.width());
+                    Self::validate_dimensions(extended_height, matrix.width());
+                }
+                Self::validate_dimensions(extended_height, total_width);
+                let plan = self.lde_plan(height, total_width, added_bits, shift);
+                let inputs: Vec<*const u64> =
+                    slice.iter().map(|m| m.values.as_ptr().cast()).collect();
+                let widths: Vec<usize> = slice.iter().map(|m| m.width()).collect();
+                let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; slice.len()];
+                // SAFETY: every host matrix has validated dimensions and stays
+                // live across the synchronous batch call; `Option<NonNull<c_void>>`
+                // has the exact layout of `*mut c_void` (checked by const asserts).
+                let status = unsafe {
+                    multi_stark_cuda_coset_lde_create_batch(
+                        self.device_id,
+                        handles.as_mut_ptr().cast(),
+                        inputs.as_ptr(),
+                        widths.as_ptr(),
+                        slice.len(),
+                        height,
+                        added_bits,
+                        plan.raw(),
+                        release_traces,
+                    )
+                };
+                check_cuda(status, "batched resident coset LDE");
+                for (handle, matrix) in handles.into_iter().zip(slice.iter()) {
+                    out.push(CudaLde {
+                        device_id: self.device_id,
+                        handle: handle.expect("CUDA returned a null LDE handle"),
+                        height: extended_height,
+                        width: matrix.width(),
+                    });
+                }
+            }
+            start = end;
+        }
+        out
+    }
+
+    /// Applies an in-place coset LDE across same-height resident handles whose
+    /// leading `height * width` words hold 1× row-major evaluations and whose
+    /// buffers are already sized to `(height << added_bits) * width`.
+    pub(crate) fn coset_lde_in_place_batch(
+        &self,
+        ldes: &[&CudaLde],
+        height: usize,
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        Self::validate_dimensions(height, 1);
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ldes[start].width;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ldes[end].width);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/lde_in_place_batch",
+                device = self.device_id,
+                count = slice.len(),
+                height,
+                total_width,
+                added_bits
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched in-place LDE device mismatch"
+                );
+                assert_eq!(
+                    lde.height, extended_height,
+                    "batched in-place LDE extended height mismatch"
+                );
+                assert!(
+                    lde.width > 0,
+                    "batched in-place LDE requires positive width"
+                );
+            }
+            Self::validate_dimensions(height, total_width);
+            Self::validate_dimensions(extended_height, total_width);
+            let plan = self.lde_plan(height, total_width, added_bits, shift);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle belongs to `self.device_id`, has validated
+            // extended dimensions, and stays live across the synchronous call.
+            let status = unsafe {
+                multi_stark_cuda_coset_lde_in_place_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    height,
+                    added_bits,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched in-place resident coset LDE");
+            start = end;
+        }
+    }
+
+    /// Applies an in-place forward NTT across same-height resident handles in
+    /// bounded column-width batches.
+    pub(crate) fn forward_in_place_batch(
+        &self,
+        ldes: &[&CudaLde],
+        height: usize,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        Self::validate_dimensions(height, 1);
+        let column_temp_bytes =
+            sppark::padded_column_stride(height).saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ldes[start].width;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ldes[end].width);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/forward_in_place_batch",
+                device = self.device_id,
+                count = slice.len(),
+                height,
+                total_width
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched forward NTT device mismatch"
+                );
+                assert_eq!(lde.height, height, "batched forward NTT height mismatch");
+                assert!(lde.width > 0, "batched forward NTT requires positive width");
+            }
+            Self::validate_dimensions(height, total_width);
+            let plan = self.forward_plan(height, total_width);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle belongs to `self.device_id`, has validated
+            // height, and stays live across the synchronous call.
+            let status = unsafe {
+                multi_stark_cuda_forward_in_place_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    height,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched in-place forward NTT");
+            start = end;
+        }
+    }
+
+    /// Phase B1 of deferred quotient LDE: transforms staged quotient buffers at
+    /// `values + ext_degree * quotient_size` (height `quotient_size`, width
+    /// `ext_degree`) in-place across same-`quotient_size` handles.
+    pub(crate) fn quotient_forward_batch(
+        &self,
+        ldes: &[&CudaLde],
+        quotient_size: usize,
+        ext_degree: usize,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        assert!(ext_degree == 2 || ext_degree == 3);
+        Self::validate_dimensions(quotient_size, ext_degree);
+        let column_temp_bytes =
+            sppark::padded_column_stride(quotient_size).saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ext_degree;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ext_degree);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/quotient_forward_batch",
+                device = self.device_id,
+                count = slice.len(),
+                quotient_size,
+                total_width
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched quotient forward NTT device mismatch"
+                );
+            }
+            Self::validate_dimensions(quotient_size, total_width);
+            let plan = self.forward_plan(quotient_size, total_width);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle holds staged quotient evaluations at
+            // `values + ext_degree * quotient_size` and stays live synchronously.
+            let status = unsafe {
+                multi_stark_cuda_quotient_forward_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    quotient_size,
+                    ext_degree,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched quotient forward NTT");
+            start = end;
         }
     }
 
@@ -981,6 +1306,117 @@ impl CudaDft {
             width,
         }
     }
+
+    /// Generates resident bit-reversed coset LDEs for a batch of same-height
+    /// trace generators sharing `(added_bits, shift)` in minimal GPU batches.
+    #[must_use]
+    pub(crate) fn generate_coset_lde_many(
+        &self,
+        generators: &[Generator],
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        if generators.is_empty() {
+            return Vec::new();
+        }
+        let height = generators[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(generators.len());
+        let mut start = 0usize;
+        while start < generators.len() {
+            let mut end = start + 1;
+            let mut total_width = generators[start].width();
+            while end < generators.len() {
+                let next_width = total_width.saturating_add(generators[end].width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &generators[start..end];
+            if slice.len() == 1 {
+                out.push(self.generate_coset_lde(Arc::clone(&slice[0]), added_bits, shift));
+            } else {
+                let _span = tracing::info_span!(
+                    "cuda/lde_generate_batch",
+                    device = self.device_id,
+                    count = slice.len(),
+                    height,
+                    total_width,
+                    added_bits
+                )
+                .entered();
+                for generator in slice {
+                    assert_eq!(
+                        generator.height(),
+                        height,
+                        "batched generated CUDA LDE requires uniform height"
+                    );
+                    assert!(
+                        generator.width() > 0,
+                        "batched generated CUDA LDE requires positive width"
+                    );
+                    Self::validate_dimensions(height, generator.width());
+                    Self::validate_dimensions(extended_height, generator.width());
+                }
+                Self::validate_dimensions(extended_height, total_width);
+                let plan = self.lde_plan(height, total_width, added_bits, shift);
+                let mut contexts: Vec<Box<Generator>> = slice
+                    .iter()
+                    .map(|generator| Box::new(Arc::clone(generator)))
+                    .collect();
+                let context_ptrs: Vec<*mut c_void> = contexts
+                    .iter_mut()
+                    .map(|boxed| core::ptr::from_mut::<Generator>(boxed.as_mut()).cast())
+                    .collect();
+                let widths: Vec<usize> = slice.iter().map(|generator| generator.width()).collect();
+                let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; slice.len()];
+                // SAFETY: each `context_ptrs[i]` points to `contexts[i]` which stays
+                // pinned on the heap and live across the synchronous batch call, and
+                // `Option<NonNull<c_void>>` has the exact layout of `*mut c_void`.
+                // C++ sets `trace_destroy` only when the entire batch returns `0`,
+                // so on error Rust drops `contexts` cleanly without double-free.
+                let status = unsafe {
+                    multi_stark_cuda_coset_lde_generate_batch(
+                        self.device_id,
+                        handles.as_mut_ptr().cast(),
+                        context_ptrs.as_ptr(),
+                        widths.as_ptr(),
+                        slice.len(),
+                        height,
+                        added_bits,
+                        plan.raw(),
+                        write_generated_trace,
+                        destroy_generated_trace,
+                    )
+                };
+                check_cuda(status, "batched generated trace LDE");
+                for context in contexts {
+                    let _ = Box::into_raw(context);
+                }
+                for (handle, generator) in handles.into_iter().zip(slice.iter()) {
+                    out.push(CudaLde {
+                        device_id: self.device_id,
+                        handle: handle.expect("null generated LDE"),
+                        height: extended_height,
+                        width: generator.width(),
+                    });
+                }
+            }
+            start = end;
+        }
+        out
+    }
 }
 
 unsafe extern "C" {
@@ -992,6 +1428,18 @@ unsafe extern "C" {
         added_bits: usize,
         plan: *const RawPlan,
         context: *mut c_void,
+        writer: unsafe extern "C" fn(*mut c_void, i32, *mut u64, usize, usize) -> i32,
+        destroy: unsafe extern "C" fn(*mut c_void),
+    ) -> i32;
+    fn multi_stark_cuda_coset_lde_generate_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        contexts: *const *mut c_void,
+        widths: *const usize,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
         writer: unsafe extern "C" fn(*mut c_void, i32, *mut u64, usize, usize) -> i32,
         destroy: unsafe extern "C" fn(*mut c_void),
     ) -> i32;
@@ -1065,6 +1513,27 @@ impl CudaLde {
         let status =
             unsafe { multi_stark_cuda_lde_release_trace(self.device_id, self.handle.as_ptr()) };
         check_cuda(status, "resident trace release");
+    }
+
+    /// Detaches ownership of this LDE's 1× device trace buffer (if resident)
+    /// without freeing or copying it.
+    ///
+    /// # Safety
+    ///
+    /// The caller must serialize this transition with all CUDA operations that
+    /// can read the attached trace.
+    pub(crate) unsafe fn take_device_trace(&self, trace_height: usize) -> Option<Device1xTrace> {
+        let mut ptr: *mut u64 = core::ptr::null_mut();
+        let status = unsafe {
+            multi_stark_cuda_lde_take_trace(self.device_id, self.handle.as_ptr(), &mut ptr)
+        };
+        check_cuda(status, "resident trace detach");
+        NonNull::new(ptr).map(|ptr| Device1xTrace {
+            device_id: self.device_id,
+            ptr,
+            height: trace_height,
+            width: self.width,
+        })
     }
 
     /// Releases the device values after they have been materialized on the
@@ -1301,6 +1770,7 @@ impl CudaLde {
                 std::thread::scope(|s| {
                     let write_handle = s.spawn(|| {
                         let slice = &mut cur_buf[..cur_elems];
+                        #[allow(clippy::needless_for_each)]
                         if cur_elems >= 4096 {
                             slice.par_iter_mut().for_each(|v| {
                                 *v = Goldilocks::new(*v).as_canonical_u64();
@@ -1396,6 +1866,7 @@ struct CudaConstraintNode {
     op: u32,
     aux: u32,
     out: u32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -1408,20 +1879,497 @@ struct CudaConstraintLookup {
     output: u32,
 }
 
-type EncodedLookupGraph = (
-    Vec<CudaConstraintNode>,
-    usize,
-    Vec<CudaConstraintLookup>,
-    Vec<u32>,
-);
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CudaQuotientRoot {
+    node: u32,
+    constraint: u32,
+}
+
+const QUOTIENT_LOOKUP_FIRST: u32 = 1 << 0;
+const QUOTIENT_LOOKUP_LAST: u32 = 1 << 1;
+const QUOTIENT_NO_SLOT: u32 = u32::MAX;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CudaQuotientLookup {
+    multiplicity: u32,
+    arg_start: u32,
+    arg_count: u32,
+    emit_after: u32,
+    group: u32,
+    state_slot: u32,
+    flags: u32,
+}
+
+const GLOBAL_QUOTIENT_TILE: usize = 128;
+const GLOBAL_QUOTIENT_MIN_BLOCKS: usize = 256;
+const GLOBAL_QUOTIENT_MAX_BLOCKS: usize = 512;
+const GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES: usize = 256usize << 20;
+
+struct EncodedQuotientPlan {
+    nodes: Vec<CudaConstraintNode>,
+    slot_count: usize,
+    roots: Vec<CudaQuotientRoot>,
+    lookups: Vec<CudaQuotientLookup>,
+    args: Vec<u32>,
+}
+
+struct ScheduledQuotientSlots {
+    node_slots: Vec<u32>,
+    group_state_slots: Vec<u32>,
+    slot_count: usize,
+    open_groups: usize,
+}
+
+struct EncodedLookupGraph {
+    nodes: Vec<CudaConstraintNode>,
+    slot_count: usize,
+    lookups: Vec<CudaConstraintLookup>,
+    args: Vec<u32>,
+}
+
+const DEFAULT_QUOTIENT_REMAT_TARGET: usize = 192;
+/// Maximum live-slot count that still fits in opt-in shared memory on modern
+/// GPUs (`99 KiB / 28 threads / 8B + 16 reg slots = 468` for packed quotient;
+/// `99 KiB / 32 threads / 8B = 396` for lookup graph). Rematerialization is
+/// only accepted if it promotes a global-scratch circuit into shared memory
+/// (or boosts occupancy within shared memory without excessive node bloat),
+/// avoiding 3× instruction inflation on circuits that remain in global scratch.
+const QUOTIENT_SMEM_SLOT_CEILING: usize = 450;
+const LOOKUP_SMEM_SLOT_CEILING: usize = 384;
+const PLAN_CACHE_MAX_ENTRIES: usize = 2048;
+
+#[allow(clippy::too_many_arguments)]
+fn remat_improves_plan(
+    baseline_slots: usize,
+    baseline_nodes: usize,
+    best_slots: usize,
+    best_nodes: usize,
+    trial_slots: usize,
+    trial_nodes: usize,
+    target: usize,
+    smem_ceiling: usize,
+) -> bool {
+    let smem_cap = smem_ceiling.max(target);
+    // Never accept a rematerialized plan that still spills to global scratch:
+    // duplicating nodes without leaving the global tier only adds instructions.
+    if trial_slots > smem_cap {
+        return false;
+    }
+    // If the baseline already fit in shared memory, only accept remat when it
+    // reaches the higher-occupancy target without excessive instruction bloat
+    // (or enters the 16-slot register-only tier).
+    if baseline_slots <= smem_cap
+        && (trial_slots > target
+            || (trial_slots > 16 && trial_nodes > baseline_nodes.saturating_mul(3) / 2))
+    {
+        return false;
+    }
+    if best_slots > smem_cap {
+        return true;
+    }
+    (trial_slots > target, trial_slots, trial_nodes) < (best_slots > target, best_slots, best_nodes)
+}
+
+/// Sweep order of `(max_tree_size, reuse_window)` pairs for rematerialization.
+///
+/// Tries leaf-only rematerialization (`max_tree_size == 1`) from the largest
+/// reuse window down to zero first so wide rows retain L2 locality whenever
+/// possible, and falls back to shallow arithmetic subtrees (`3`, then `7`
+/// nodes) only if leaf-only rematerialization still exceeds the slot target.
+const REMAT_CANDIDATES: &[(usize, usize)] =
+    &[(1, 256), (1, 64), (1, 16), (1, 0), (3, 16), (3, 0), (7, 0)];
+
+/// Target live-slot ceiling for quotient/lookup graph rematerialization.
+///
+/// Defaults to `None` (`off`) because on large-L2 GPUs (e.g. 96 MB L2
+/// Blackwell), wide verifier/BLAKE3 circuits run faster in high-occupancy
+/// L2-cached global scratch (`128–256` threads/block, `1×` nodes) than in
+/// 1-warp/SM rematerialized shared memory (`tile = 32`, `~3×` nodes).
+/// Set `MULTI_STARK_QUOTIENT_REMAT_TARGET=on` (uses `192`) or `<N>` to opt in
+/// on smaller-L2 GPUs, or `off`/`0` to disable explicitly.
+fn configured_remat_target() -> Option<usize> {
+    match std::env::var("MULTI_STARK_QUOTIENT_REMAT_TARGET") {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed == "0"
+            {
+                None
+            } else if trimmed.eq_ignore_ascii_case("on") || trimmed.eq_ignore_ascii_case("auto") {
+                Some(DEFAULT_QUOTIENT_REMAT_TARGET)
+            } else {
+                Some(trimmed.parse::<usize>().expect(
+                    "MULTI_STARK_QUOTIENT_REMAT_TARGET must be a positive integer, 'on', or 'off'",
+                ))
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+struct RematBuilder<'a> {
+    orig_nodes: &'a [Node<Goldilocks>],
+    is_remat: &'a [bool],
+    window: usize,
+    nodes: Vec<Node<Goldilocks>>,
+    pinned: Vec<Option<NodeId>>,
+    last_emit: Vec<Option<NodeId>>,
+}
+
+impl RematBuilder<'_> {
+    fn materialize(&mut self, orig: NodeId, batch_start: usize) -> NodeId {
+        let idx = orig.index();
+        if !self.is_remat[idx] {
+            return self.pinned[idx].expect("non-remat node must be emitted before use");
+        }
+        if let Some(prev) = self.last_emit[idx] {
+            let prev_idx = prev.index();
+            if prev_idx >= batch_start
+                || (self.window > 0 && self.nodes.len().saturating_sub(prev_idx) <= self.window)
+            {
+                return prev;
+            }
+        }
+        let node = match self.orig_nodes[idx] {
+            Node::Const(c) => Node::Const(c),
+            Node::Var(col) => Node::Var(col),
+            Node::Public(p) => Node::Public(p),
+            Node::IsFirstRow => Node::IsFirstRow,
+            Node::IsLastRow => Node::IsLastRow,
+            Node::IsTransition => Node::IsTransition,
+            Node::Neg(a) => {
+                let na = self.materialize(a, batch_start);
+                Node::Neg(na)
+            }
+            Node::Add(a, b) => {
+                let na = self.materialize(a, batch_start);
+                let nb = self.materialize(b, batch_start);
+                Node::Add(na, nb)
+            }
+            Node::Sub(a, b) => {
+                let na = self.materialize(a, batch_start);
+                let nb = self.materialize(b, batch_start);
+                Node::Sub(na, nb)
+            }
+            Node::Mul(a, b) => {
+                let na = self.materialize(a, batch_start);
+                let nb = self.materialize(b, batch_start);
+                Node::Mul(na, nb)
+            }
+        };
+        let id = NodeId(checked_u32(self.nodes.len(), "rematerialized node index"));
+        self.nodes.push(node);
+        self.last_emit[idx] = Some(id);
+        id
+    }
+}
+
+/// Rewrites `(orig_nodes, zeros, lookups)` into an equivalent graph whose
+/// small subtrees (`tree_size <= max_tree_size`, with `1` = leaves only) are
+/// rematerialized near their uses whenever their previous emission is older
+/// than `window` nodes.
+///
+/// Preserves the exact order and indices of `zeros` and `lookups` (so root
+/// constraint indices and `j / group_size` lookup groups are invariant) while
+/// eliminating dead nodes and breaking cross-graph live ranges of interned
+/// witness loads.
+type RematGraphParts = (Vec<Node<Goldilocks>>, Vec<NodeId>, Vec<Lookup<NodeId>>);
+
+fn rematerialize_graph(
+    orig_nodes: &[Node<Goldilocks>],
+    zeros: &[NodeId],
+    lookups: &[Lookup<NodeId>],
+    group_size: usize,
+    window: usize,
+    max_tree_size: usize,
+) -> Option<RematGraphParts> {
+    let n = orig_nodes.len();
+    if n == 0 || max_tree_size == 0 {
+        return None;
+    }
+
+    let mut reachable = vec![false; n];
+    let mut pending: Vec<usize> = Vec::with_capacity(zeros.len() + lookups.len() * 4);
+    pending.extend(zeros.iter().map(|id| id.index()));
+    for lookup in lookups {
+        pending.push(lookup.multiplicity.index());
+        pending.extend(lookup.args.iter().map(|id| id.index()));
+    }
+    while let Some(idx) = pending.pop() {
+        if idx >= n || reachable[idx] {
+            continue;
+        }
+        reachable[idx] = true;
+        match orig_nodes[idx] {
+            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
+                pending.push(a.index());
+                pending.push(b.index());
+            }
+            Node::Neg(a) => pending.push(a.index()),
+            _ => {}
+        }
+    }
+
+    let mut tree_size = vec![1usize; n];
+    let mut is_remat = vec![false; n];
+    let mut any_reachable_remat = false;
+    for (i, node) in orig_nodes.iter().enumerate() {
+        let size = match *node {
+            Node::Neg(a) => 1usize
+                .saturating_add(tree_size[a.index()])
+                .min(max_tree_size + 1),
+            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => 1usize
+                .saturating_add(tree_size[a.index()])
+                .saturating_add(tree_size[b.index()])
+                .min(max_tree_size + 1),
+            _ => 1,
+        };
+        tree_size[i] = size;
+        let remat = size <= max_tree_size;
+        is_remat[i] = remat;
+        if reachable[i] && remat {
+            any_reachable_remat = true;
+        }
+    }
+    if !any_reachable_remat {
+        return None;
+    }
+
+    let lookup_count = lookups.len();
+    let gs = group_size.max(1);
+    let groups = lookup_count.div_ceil(gs);
+    let raw_anchor: Vec<Option<usize>> = lookups
+        .iter()
+        .map(|lookup| {
+            core::iter::once(lookup.multiplicity.index())
+                .chain(lookup.args.iter().map(|id| id.index()))
+                .filter(|&idx| !is_remat[idx])
+                .max()
+        })
+        .collect();
+    let mut group_max_anchor = vec![None::<usize>; groups];
+    for (j, &anchor) in raw_anchor.iter().enumerate() {
+        if let Some(p) = anchor {
+            let g = j / gs;
+            group_max_anchor[g] = Some(group_max_anchor[g].map_or(p, |cur| cur.max(p)));
+        }
+    }
+
+    let mut early_lookups = Vec::new();
+    let mut anchored_lookups: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (j, &anchor) in raw_anchor.iter().enumerate() {
+        let g = j / gs;
+        if let Some(p) = anchor {
+            anchored_lookups[p].push(j);
+        } else if let Some(gp) = group_max_anchor[g] {
+            anchored_lookups[gp].push(j);
+        } else {
+            early_lookups.push(j);
+        }
+    }
+    for bucket in &mut anchored_lookups {
+        if bucket.len() > 1 {
+            bucket.sort_unstable_by_key(|&j| (j / gs, j));
+        }
+    }
+
+    let mut builder = RematBuilder {
+        orig_nodes,
+        is_remat: &is_remat,
+        window,
+        nodes: Vec::with_capacity(n),
+        pinned: vec![None; n],
+        last_emit: vec![None; n],
+    };
+    let mut new_lookups: Vec<Option<Lookup<NodeId>>> = vec![None; lookup_count];
+
+    for &j in &early_lookups {
+        let batch_start = builder.nodes.len();
+        let lookup = &lookups[j];
+        let multiplicity = builder.materialize(lookup.multiplicity, batch_start);
+        let args = lookup
+            .args
+            .iter()
+            .map(|&arg| builder.materialize(arg, batch_start))
+            .collect();
+        new_lookups[j] = Some(Lookup { multiplicity, args });
+    }
+
+    for i in 0..n {
+        if !reachable[i] || is_remat[i] {
+            continue;
+        }
+        let batch_start = builder.nodes.len();
+        let node = match orig_nodes[i] {
+            Node::Neg(a) => {
+                let na = builder.materialize(a, batch_start);
+                Node::Neg(na)
+            }
+            Node::Add(a, b) => {
+                let na = builder.materialize(a, batch_start);
+                let nb = builder.materialize(b, batch_start);
+                Node::Add(na, nb)
+            }
+            Node::Sub(a, b) => {
+                let na = builder.materialize(a, batch_start);
+                let nb = builder.materialize(b, batch_start);
+                Node::Sub(na, nb)
+            }
+            Node::Mul(a, b) => {
+                let na = builder.materialize(a, batch_start);
+                let nb = builder.materialize(b, batch_start);
+                Node::Mul(na, nb)
+            }
+            _ => unreachable!("leaves are always rematerializable when max_tree_size >= 1"),
+        };
+        let id = NodeId(checked_u32(
+            builder.nodes.len(),
+            "rematerialized node index",
+        ));
+        builder.nodes.push(node);
+        builder.pinned[i] = Some(id);
+
+        for &j in &anchored_lookups[i] {
+            let batch_start = builder.nodes.len();
+            let lookup = &lookups[j];
+            let multiplicity = builder.materialize(lookup.multiplicity, batch_start);
+            let args = lookup
+                .args
+                .iter()
+                .map(|&arg| builder.materialize(arg, batch_start))
+                .collect();
+            new_lookups[j] = Some(Lookup { multiplicity, args });
+        }
+    }
+
+    let mut new_zeros = Vec::with_capacity(zeros.len());
+    for &root in zeros {
+        let idx = root.index();
+        let id = if !is_remat[idx] {
+            builder.pinned[idx].expect("reachable non-remat root must be emitted")
+        } else {
+            let batch_start = builder.nodes.len();
+            builder.materialize(root, batch_start)
+        };
+        new_zeros.push(id);
+    }
+
+    if builder.nodes.is_empty() {
+        return None;
+    }
+
+    let lookups_out = new_lookups
+        .into_iter()
+        .map(|entry| entry.expect("every lookup must be emitted"))
+        .collect();
+    Some((builder.nodes, new_zeros, lookups_out))
+}
+
+fn hash_nodes_and_lookups(
+    hasher: &mut blake3::Hasher,
+    nodes: &[Node<Goldilocks>],
+    zeros: &[NodeId],
+    lookups: &[Lookup<NodeId>],
+) {
+    hasher.update(&u64::try_from(nodes.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for node in nodes {
+        match *node {
+            Node::Const(c) => {
+                hasher.update(&[0u8]);
+                hasher.update(&raw_u64(c).to_le_bytes());
+            }
+            Node::Var(col) => {
+                let src = match col.source {
+                    Source::Preprocessed => 0u8,
+                    Source::Main => 1u8,
+                    Source::Stage2 => 2u8,
+                };
+                let off = u8::from(matches!(col.offset, RowOffset::Next));
+                hasher.update(&[1u8, src, off]);
+                hasher.update(&col.index.to_le_bytes());
+            }
+            Node::Public(i) => {
+                hasher.update(&[2u8]);
+                hasher.update(&i.to_le_bytes());
+            }
+            Node::IsFirstRow => {
+                hasher.update(&[3u8]);
+            }
+            Node::IsLastRow => {
+                hasher.update(&[4u8]);
+            }
+            Node::IsTransition => {
+                hasher.update(&[5u8]);
+            }
+            Node::Add(a, b) => {
+                hasher.update(&[6u8]);
+                hasher.update(&a.0.to_le_bytes());
+                hasher.update(&b.0.to_le_bytes());
+            }
+            Node::Sub(a, b) => {
+                hasher.update(&[7u8]);
+                hasher.update(&a.0.to_le_bytes());
+                hasher.update(&b.0.to_le_bytes());
+            }
+            Node::Mul(a, b) => {
+                hasher.update(&[8u8]);
+                hasher.update(&a.0.to_le_bytes());
+                hasher.update(&b.0.to_le_bytes());
+            }
+            Node::Neg(a) => {
+                hasher.update(&[9u8]);
+                hasher.update(&a.0.to_le_bytes());
+            }
+        }
+    }
+    hasher.update(&u64::try_from(zeros.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for root in zeros {
+        hasher.update(&root.0.to_le_bytes());
+    }
+    hasher.update(
+        &u64::try_from(lookups.len())
+            .unwrap_or(u64::MAX)
+            .to_le_bytes(),
+    );
+    for lookup in lookups {
+        hasher.update(&lookup.multiplicity.0.to_le_bytes());
+        hasher.update(
+            &u64::try_from(lookup.args.len())
+                .unwrap_or(u64::MAX)
+                .to_le_bytes(),
+        );
+        for arg in &lookup.args {
+            hasher.update(&arg.0.to_le_bytes());
+        }
+    }
+}
+
+fn quotient_plan_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedQuotientPlan>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedQuotientPlan>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn lookup_plan_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedLookupGraph>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EncodedLookupGraph>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 
 fn checked_u32(value: usize, what: &str) -> u32 {
     u32::try_from(value).unwrap_or_else(|_| panic!("{what} exceeds the CUDA ABI limit"))
 }
 
-fn encode_constraint_nodes(graph: &ConstraintGraph<Goldilocks>) -> Vec<CudaConstraintNode> {
-    graph
-        .nodes
+fn encode_constraint_node_slice(nodes: &[Node<Goldilocks>]) -> Vec<CudaConstraintNode> {
+    nodes
         .iter()
         .enumerate()
         .map(|(index, node)| {
@@ -1432,6 +2380,7 @@ fn encode_constraint_nodes(graph: &ConstraintGraph<Goldilocks>) -> Vec<CudaConst
                 op: 0,
                 aux: 0,
                 out: checked_u32(index, "constraint node index"),
+                _pad: 0,
             };
             match *node {
                 Node::Const(value) => out.value = raw_u64(value),
@@ -1476,58 +2425,438 @@ fn encode_constraint_nodes(graph: &ConstraintGraph<Goldilocks>) -> Vec<CudaConst
         .collect()
 }
 
-fn encode_quotient_nodes(
-    graph: &ConstraintGraph<Goldilocks>,
-) -> (Vec<CudaConstraintNode>, Vec<u32>, usize) {
-    let n = graph.nodes.len();
-    let mut last: Vec<_> = (0..n).collect();
-    for (i, node) in graph.nodes.iter().enumerate() {
-        match *node {
-            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                last[a.index()] = i;
-                last[b.index()] = i
+fn find_contiguous_free(in_use: &mut Vec<bool>, width: usize) -> usize {
+    let mut run = 0usize;
+    for (idx, &occupied) in in_use.iter().enumerate() {
+        if !occupied {
+            run += 1;
+            if run == width {
+                return idx + 1 - width;
             }
-            Node::Neg(a) => last[a.index()] = i,
-            _ => {}
+        } else {
+            run = 0;
         }
     }
-    for id in graph.zeros.iter().chain(
-        graph
-            .lookups
-            .iter()
-            .flat_map(|lookup| core::iter::once(&lookup.multiplicity).chain(lookup.args.iter())),
-    ) {
-        last[id.index()] = n;
+    let start = in_use.len() - run;
+    in_use.resize(start + width, false);
+    start
+}
+
+fn allocate_quotient_schedule(
+    node_count: usize,
+    lookups: &[Lookup<NodeId>],
+    dag_used: &[bool],
+    dag_last: &[usize],
+    emit_after: &[usize],
+    group_size: usize,
+    ext_degree: usize,
+) -> ScheduledQuotientSlots {
+    let n = node_count;
+    let mut used = dag_used.to_vec();
+    let mut last = dag_last.to_vec();
+    for (lookup, &emit) in lookups.iter().zip(emit_after) {
+        for id in core::iter::once(lookup.multiplicity).chain(lookup.args.iter().copied()) {
+            let idx = id.index();
+            used[idx] = true;
+            if emit > last[idx] {
+                last[idx] = emit;
+            }
+        }
     }
-    let mut slots = vec![0u32; n];
-    let mut free = Vec::new();
-    let mut retire = vec![Vec::new(); n + 1];
-    let mut count = 0u32;
+
+    let lookup_count = lookups.len();
+    let groups = lookup_count.div_ceil(group_size);
+    let mut group_first = vec![usize::MAX; groups];
+    let mut group_last = vec![0usize; groups];
+    for (j, &emit) in emit_after.iter().enumerate() {
+        let g = j / group_size;
+        group_first[g] = group_first[g].min(emit);
+        group_last[g] = group_last[g].max(emit);
+    }
+    let mut opens_at = vec![Vec::new(); n];
+    let mut open_groups = 0usize;
+    for g in 0..groups {
+        if group_first[g] < group_last[g] {
+            opens_at[group_first[g]].push(g);
+            open_groups += 1;
+        }
+    }
+
+    let state_width = 2 * ext_degree;
+    let mut node_slots = vec![QUOTIENT_NO_SLOT; n];
+    let mut group_state_slots = vec![QUOTIENT_NO_SLOT; groups];
+    let mut in_use: Vec<bool> = Vec::new();
+    let mut free_single: Vec<u32> = Vec::new();
+    let mut retire: Vec<Vec<u32>> = vec![Vec::new(); n + 1];
+
     for i in 0..n {
-        free.append(&mut retire[i]);
-        let slot = free.pop().unwrap_or_else(|| {
-            let s = count;
-            count += 1;
-            s
-        });
-        slots[i] = slot;
-        if last[i] < n {
+        for slot in retire[i].drain(..) {
+            debug_assert!(in_use[slot as usize]);
+            in_use[slot as usize] = false;
+            free_single.push(slot);
+        }
+
+        if used[i] {
+            let slot = loop {
+                let Some(s) = free_single.pop() else {
+                    let s = checked_u32(in_use.len(), "quotient scratch slot");
+                    in_use.push(true);
+                    break s;
+                };
+                if !in_use[s as usize] {
+                    in_use[s as usize] = true;
+                    break s;
+                }
+            };
+            node_slots[i] = slot;
+            debug_assert!(last[i] >= i && last[i] < n);
             retire[last[i] + 1].push(slot);
         }
+
+        for &g in &opens_at[i] {
+            let base = find_contiguous_free(&mut in_use, state_width);
+            for offset in 0..state_width {
+                in_use[base + offset] = true;
+                retire[group_last[g] + 1]
+                    .push(checked_u32(base + offset, "quotient lookup state slot"));
+            }
+            group_state_slots[g] = checked_u32(base, "quotient lookup state slot");
+        }
     }
-    let mut nodes = encode_constraint_nodes(graph);
-    for (i, (encoded, node)) in nodes.iter_mut().zip(&graph.nodes).enumerate() {
-        encoded.out = slots[i];
+
+    ScheduledQuotientSlots {
+        node_slots,
+        group_state_slots,
+        slot_count: in_use.len().max(1),
+        open_groups,
+    }
+}
+
+fn encode_quotient_plan_direct(
+    orig_nodes: &[Node<Goldilocks>],
+    orig_zeros: &[NodeId],
+    orig_lookups: &[Lookup<NodeId>],
+    group_size: usize,
+    ext_degree: usize,
+) -> EncodedQuotientPlan {
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(group_size >= 1);
+    let n = orig_nodes.len();
+    if n == 0 {
+        return EncodedQuotientPlan {
+            nodes: Vec::new(),
+            slot_count: 0,
+            roots: Vec::new(),
+            lookups: Vec::new(),
+            args: Vec::new(),
+        };
+    }
+
+    let mut roots: Vec<CudaQuotientRoot> = orig_zeros
+        .iter()
+        .enumerate()
+        .map(|(constraint, root)| CudaQuotientRoot {
+            node: checked_u32(root.index(), "quotient root node"),
+            constraint: checked_u32(constraint, "quotient root constraint"),
+        })
+        .collect();
+    roots.sort_unstable_by_key(|root| (root.node, root.constraint));
+
+    let mut dag_used = vec![false; n];
+    let mut dag_last = vec![0usize; n];
+    for (i, node) in orig_nodes.iter().enumerate() {
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                encoded.a = slots[a.index()];
-                encoded.b = slots[b.index()]
+                dag_used[a.index()] = true;
+                dag_used[b.index()] = true;
+                dag_last[a.index()] = i;
+                dag_last[b.index()] = i;
             }
-            Node::Neg(a) => encoded.a = slots[a.index()],
+            Node::Neg(a) => {
+                dag_used[a.index()] = true;
+                dag_last[a.index()] = i;
+            }
             _ => {}
         }
     }
-    (nodes, slots, count as usize)
+
+    let lookup_count = orig_lookups.len();
+    let earliest: Vec<usize> = orig_lookups
+        .iter()
+        .map(|lookup| {
+            core::iter::once(lookup.multiplicity.index())
+                .chain(lookup.args.iter().map(|id| id.index()))
+                .max()
+                .expect("lookup has a multiplicity")
+        })
+        .collect();
+    let groups = lookup_count.div_ceil(group_size);
+    let mut group_first_earliest = vec![usize::MAX; groups];
+    let mut group_last_earliest = vec![0usize; groups];
+    for (j, &e) in earliest.iter().enumerate() {
+        let g = j / group_size;
+        group_first_earliest[g] = group_first_earliest[g].min(e);
+        group_last_earliest[g] = group_last_earliest[g].max(e);
+    }
+
+    // Candidate A: group-atomic emission (0 group-state slots).
+    let emit_atomic: Vec<usize> = (0..lookup_count)
+        .map(|j| group_last_earliest[j / group_size])
+        .collect();
+    let mut best_emit = emit_atomic;
+    let mut best = allocate_quotient_schedule(
+        n,
+        orig_lookups,
+        &dag_used,
+        &dag_last,
+        &best_emit,
+        group_size,
+        ext_degree,
+    );
+
+    let has_split_group = group_size > 1
+        && group_first_earliest
+            .iter()
+            .zip(&group_last_earliest)
+            .any(|(&first, &last)| first < last);
+    if has_split_group {
+        // Candidate B: sequential-group delayed-open streaming (at most 1 group open at a time).
+        let mut group_order: Vec<usize> = (0..groups).collect();
+        group_order.sort_unstable_by_key(|&g| (group_last_earliest[g], g));
+        let mut emit_seq = vec![0usize; lookup_count];
+        let mut prev_last: Option<usize> = None;
+        for &g in &group_order {
+            let begin = g * group_size;
+            let end = (begin + group_size).min(lookup_count);
+            let open =
+                prev_last.map_or(0, |prev| prev.saturating_add(1).min(group_last_earliest[g]));
+            for (slot, &e) in emit_seq[begin..end].iter_mut().zip(&earliest[begin..end]) {
+                *slot = e.max(open);
+            }
+            prev_last = Some(group_last_earliest[g]);
+        }
+        if emit_seq != best_emit {
+            let trial = allocate_quotient_schedule(
+                n,
+                orig_lookups,
+                &dag_used,
+                &dag_last,
+                &emit_seq,
+                group_size,
+                ext_degree,
+            );
+            if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
+                best = trial;
+                best_emit = emit_seq.clone();
+            }
+        }
+
+        // Candidate C: immediate per-lookup streaming at `earliest[j]`.
+        if earliest != best_emit && earliest != emit_seq {
+            let trial = allocate_quotient_schedule(
+                n,
+                orig_lookups,
+                &dag_used,
+                &dag_last,
+                &earliest,
+                group_size,
+                ext_degree,
+            );
+            if (trial.slot_count, trial.open_groups) < (best.slot_count, best.open_groups) {
+                best = trial;
+                best_emit = earliest;
+            }
+        }
+    }
+
+    let mut nodes = encode_constraint_node_slice(orig_nodes);
+    for (i, (encoded, node)) in nodes.iter_mut().zip(orig_nodes).enumerate() {
+        encoded.out = best.node_slots[i];
+        match *node {
+            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
+                encoded.a = best.node_slots[a.index()];
+                encoded.b = best.node_slots[b.index()];
+                debug_assert_ne!(encoded.a, QUOTIENT_NO_SLOT);
+                debug_assert_ne!(encoded.b, QUOTIENT_NO_SLOT);
+            }
+            Node::Neg(a) => {
+                encoded.a = best.node_slots[a.index()];
+                debug_assert_ne!(encoded.a, QUOTIENT_NO_SLOT);
+            }
+            _ => {}
+        }
+    }
+
+    let mut lookup_order: Vec<usize> = (0..lookup_count).collect();
+    lookup_order.sort_unstable_by_key(|&j| (best_emit[j], j / group_size, j));
+    let mut group_first_pos = vec![usize::MAX; groups];
+    let mut group_last_pos = vec![0usize; groups];
+    for (pos, &j) in lookup_order.iter().enumerate() {
+        let g = j / group_size;
+        if group_first_pos[g] == usize::MAX {
+            group_first_pos[g] = pos;
+        }
+        group_last_pos[g] = pos;
+    }
+
+    let mut args = Vec::new();
+    let lookups: Vec<CudaQuotientLookup> = lookup_order
+        .iter()
+        .enumerate()
+        .map(|(pos, &j)| {
+            let lookup = &orig_lookups[j];
+            let g = j / group_size;
+            let arg_start = checked_u32(args.len(), "lookup argument offset");
+            for arg in &lookup.args {
+                let slot = best.node_slots[arg.index()];
+                debug_assert_ne!(slot, QUOTIENT_NO_SLOT);
+                args.push(slot);
+            }
+            let multiplicity = best.node_slots[lookup.multiplicity.index()];
+            debug_assert_ne!(multiplicity, QUOTIENT_NO_SLOT);
+            let mut flags = 0u32;
+            if pos == group_first_pos[g] {
+                flags |= QUOTIENT_LOOKUP_FIRST;
+            }
+            if pos == group_last_pos[g] {
+                flags |= QUOTIENT_LOOKUP_LAST;
+            }
+            CudaQuotientLookup {
+                multiplicity,
+                arg_start,
+                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
+                emit_after: checked_u32(best_emit[j], "quotient lookup emission index"),
+                group: checked_u32(g, "quotient lookup group"),
+                state_slot: best.group_state_slots[g],
+                flags,
+            }
+        })
+        .collect();
+
+    EncodedQuotientPlan {
+        nodes,
+        slot_count: best.slot_count,
+        roots,
+        lookups,
+        args,
+    }
+}
+
+fn encode_quotient_plan_with_target(
+    graph: &ConstraintGraph<Goldilocks>,
+    group_size: usize,
+    ext_degree: usize,
+    remat_target: Option<usize>,
+) -> Arc<EncodedQuotientPlan> {
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(group_size >= 1);
+    if graph.nodes.is_empty() {
+        return Arc::new(EncodedQuotientPlan {
+            nodes: Vec::new(),
+            slot_count: 0,
+            roots: Vec::new(),
+            lookups: Vec::new(),
+            args: Vec::new(),
+        });
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"multi-stark-quotient-plan-v1");
+    hasher.update(&u64::try_from(group_size).unwrap_or(u64::MAX).to_le_bytes());
+    hasher.update(&u64::try_from(ext_degree).unwrap_or(u64::MAX).to_le_bytes());
+    hasher.update(
+        &remat_target
+            .map_or(u64::MAX, |t| u64::try_from(t).unwrap_or(u64::MAX))
+            .to_le_bytes(),
+    );
+    hash_nodes_and_lookups(&mut hasher, &graph.nodes, &graph.zeros, &graph.lookups);
+    let key: [u8; 32] = hasher.finalize().into();
+
+    {
+        let cache = quotient_plan_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = cache.get(&key) {
+            return Arc::clone(cached);
+        }
+    }
+
+    let mut best = encode_quotient_plan_direct(
+        &graph.nodes,
+        &graph.zeros,
+        &graph.lookups,
+        group_size,
+        ext_degree,
+    );
+    let baseline_slots = best.slot_count;
+    let baseline_nodes = best.nodes.len();
+    if let Some(target) = remat_target
+        && best.slot_count > target
+    {
+        for &(max_tree_size, window) in REMAT_CANDIDATES {
+            let Some((remat_nodes, remat_zeros, remat_lookups)) = rematerialize_graph(
+                &graph.nodes,
+                &graph.zeros,
+                &graph.lookups,
+                group_size,
+                window,
+                max_tree_size,
+            ) else {
+                continue;
+            };
+            let trial = encode_quotient_plan_direct(
+                &remat_nodes,
+                &remat_zeros,
+                &remat_lookups,
+                group_size,
+                ext_degree,
+            );
+            if remat_improves_plan(
+                baseline_slots,
+                baseline_nodes,
+                best.slot_count,
+                best.nodes.len(),
+                trial.slot_count,
+                trial.nodes.len(),
+                target,
+                QUOTIENT_SMEM_SLOT_CEILING,
+            ) {
+                best = trial;
+            }
+            if best.slot_count <= target {
+                break;
+            }
+        }
+    }
+
+    let plan = Arc::new(best);
+    let mut cache = quotient_plan_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= PLAN_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&plan));
+    plan
+}
+
+fn encode_quotient_plan(
+    graph: &ConstraintGraph<Goldilocks>,
+    group_size: usize,
+    ext_degree: usize,
+) -> Arc<EncodedQuotientPlan> {
+    encode_quotient_plan_with_target(graph, group_size, ext_degree, configured_remat_target())
+}
+
+fn quotient_global_block_cap(slot_count: usize) -> usize {
+    if slot_count == 0 {
+        return GLOBAL_QUOTIENT_MIN_BLOCKS;
+    }
+    let per_block = slot_count
+        .saturating_mul(GLOBAL_QUOTIENT_TILE)
+        .saturating_mul(size_of::<Goldilocks>());
+    (GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES / per_block.max(1))
+        .clamp(GLOBAL_QUOTIENT_MIN_BLOCKS, GLOBAL_QUOTIENT_MAX_BLOCKS)
 }
 
 /// Whether the device quotient evaluators accept `graph`.
@@ -1543,12 +2872,13 @@ pub(crate) fn quotient_graph_supported(graph: &ConstraintGraph<Goldilocks>) -> b
 
 /// Conservative device-memory requirement for one fused quotient job.
 ///
-/// The graph evaluator reuses slots as soon as their final consumer has run,
-/// so `graph.nodes.len()` can be orders of magnitude larger than the live
-/// device scratch. Keep this estimate beside the encoder so admission and the
-/// kernel use the same liveness calculation. The scratch term assumes the
-/// global-memory path; devices able to fit the slots in shared memory need
-/// less than this bound.
+/// The graph evaluator streams zero roots and lookup groups on the fly and
+/// reuses slots as soon as their final consumer has run, so `graph.nodes.len()`
+/// can be orders of magnitude larger than the live device scratch. Keep this
+/// estimate beside the encoder so admission and the kernel use the same
+/// liveness calculation. The scratch term assumes the global-memory path;
+/// devices able to fit the slots in shared memory need less than this bound.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn quotient_lde_memory_upper_bound(
     graph: &ConstraintGraph<Goldilocks>,
     public_count: usize,
@@ -1557,23 +2887,23 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     quotient_degree: usize,
     log_blowup: usize,
     ext_degree: usize,
+    group_size: usize,
 ) -> (usize, usize) {
     assert!(ext_degree == 2 || ext_degree == 3);
-    let (nodes, _, slot_count) = encode_quotient_nodes(graph);
-    let lookup_arg_count = graph
-        .lookups
-        .iter()
-        .map(|lookup| lookup.args.len())
-        .sum::<usize>();
+    let plan = encode_quotient_plan(graph, group_size.max(1), ext_degree);
+    let slot_count = plan.slot_count;
     let align8 = |bytes: usize| bytes.saturating_add(7) & !7;
     let allocation_bytes = [
-        nodes.len().saturating_mul(size_of::<CudaConstraintNode>()),
-        graph.zeros.len().saturating_mul(size_of::<u32>()),
-        graph
-            .lookups
+        plan.nodes
             .len()
-            .saturating_mul(size_of::<CudaConstraintLookup>()),
-        lookup_arg_count.saturating_mul(size_of::<u32>()),
+            .saturating_mul(size_of::<CudaConstraintNode>()),
+        plan.roots
+            .len()
+            .saturating_mul(size_of::<CudaQuotientRoot>()),
+        plan.lookups
+            .len()
+            .saturating_mul(size_of::<CudaQuotientLookup>()),
+        plan.args.len().saturating_mul(size_of::<u32>()),
         public_count.saturating_mul(size_of::<Goldilocks>()),
         4usize
             .saturating_mul(quotient_size)
@@ -1589,11 +2919,35 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     .into_iter()
     .map(align8)
     .sum::<usize>();
-    let global_blocks = quotient_size.div_ceil(128).min(256);
-    let scratch_bytes = global_blocks
+    let global_block_cap = if slot_count
+        .saturating_mul(28)
+        .saturating_mul(size_of::<Goldilocks>())
+        <= 48 * 1024
+    {
+        GLOBAL_QUOTIENT_MIN_BLOCKS
+    } else {
+        quotient_global_block_cap(slot_count)
+    };
+    let global_blocks = quotient_size
+        .div_ceil(GLOBAL_QUOTIENT_TILE)
+        .min(global_block_cap);
+    let raw_scratch_bytes = global_blocks
         .saturating_mul(slot_count)
-        .saturating_mul(128)
+        .saturating_mul(GLOBAL_QUOTIENT_TILE)
         .saturating_mul(size_of::<Goldilocks>());
+    // Circuits with >64 live slots can promote out of low-occupancy SMEM into
+    // L2-sized global scratch up to `GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES`.
+    let scratch_bytes = if slot_count > 64 {
+        raw_scratch_bytes.max(
+            GLOBAL_QUOTIENT_SCRATCH_TARGET_BYTES.min(
+                quotient_size
+                    .saturating_mul(slot_count)
+                    .saturating_mul(size_of::<Goldilocks>()),
+            ),
+        )
+    } else {
+        raw_scratch_bytes
+    };
     let trace_height = quotient_size / quotient_degree;
     let lde_height = trace_height
         .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))
@@ -1605,14 +2959,16 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     (output_bytes, allocation_bytes.saturating_add(scratch_bytes))
 }
 
-fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLookupGraph> {
-    let n = graph.lookup_prefix_len;
-    if n == 0 || graph.lookups.is_empty() {
+fn encode_lookup_nodes_direct(
+    prefix_nodes: &[Node<Goldilocks>],
+    orig_lookups: &[Lookup<NodeId>],
+) -> Option<EncodedLookupGraph> {
+    let n = prefix_nodes.len();
+    if n == 0 || orig_lookups.is_empty() {
         return None;
     }
     let mut reachable = vec![false; n];
-    let mut pending: Vec<usize> = graph
-        .lookups
+    let mut pending: Vec<usize> = orig_lookups
         .iter()
         .flat_map(|lookup| {
             core::iter::once(lookup.multiplicity.index())
@@ -1624,7 +2980,7 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
             continue;
         }
         reachable[index] = true;
-        match graph.nodes[index] {
+        match prefix_nodes[index] {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
                 pending.push(a.index());
                 pending.push(b.index());
@@ -1646,26 +3002,25 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
     // Lookup witness expressions are base-trace expressions. Public values
     // are the logUp challenges sampled only after stage 1, and stage 2 does
     // not exist yet, so neither can legally occur in this prefix.
-    if order.iter().map(|&index| &graph.nodes[index]).any(|node| {
+    if order.iter().map(|&index| &prefix_nodes[index]).any(|node| {
         matches!(node, Node::Public(_))
             || matches!(node, Node::Var(col) if col.source == Source::Stage2)
     }) {
         return None;
     }
-    let mut last = vec![0usize; node_count];
+    let mut last: Vec<usize> = (0..node_count).collect();
     for (position, &index) in order.iter().enumerate() {
-        let node = &graph.nodes[index];
+        let node = &prefix_nodes[index];
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                last[compact[a.index()]] = position;
-                last[compact[b.index()]] = position;
+                last[compact[a.index()]] = last[compact[a.index()]].max(position);
+                last[compact[b.index()]] = last[compact[b.index()]].max(position);
             }
-            Node::Neg(a) => last[compact[a.index()]] = position,
+            Node::Neg(a) => last[compact[a.index()]] = last[compact[a.index()]].max(position),
             _ => {}
         }
     }
-    let emit_after = graph
-        .lookups
+    let emit_after = orig_lookups
         .iter()
         .map(|lookup| {
             core::iter::once(&lookup.multiplicity)
@@ -1675,7 +3030,7 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
                 .expect("lookup has a multiplicity")
         })
         .collect::<Vec<_>>();
-    for (lookup, &emit) in graph.lookups.iter().zip(&emit_after) {
+    for (lookup, &emit) in orig_lookups.iter().zip(&emit_after) {
         for id in core::iter::once(&lookup.multiplicity).chain(lookup.args.iter()) {
             last[compact[id.index()]] = last[compact[id.index()]].max(emit);
         }
@@ -1696,10 +3051,10 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
             retire[last[i] + 1].push(slot);
         }
     }
-    let encoded_all = encode_constraint_nodes(graph);
+    let encoded_all = encode_constraint_node_slice(prefix_nodes);
     let mut nodes: Vec<_> = order.iter().map(|&index| encoded_all[index]).collect();
     for (position, (&index, encoded)) in order.iter().zip(&mut nodes).enumerate() {
-        let node = &graph.nodes[index];
+        let node = &prefix_nodes[index];
         encoded.out = slots[position];
         match *node {
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
@@ -1711,8 +3066,7 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
         }
     }
     let mut args = Vec::new();
-    let mut lookups = graph
-        .lookups
+    let mut lookups = orig_lookups
         .iter()
         .zip(emit_after)
         .enumerate()
@@ -1729,7 +3083,89 @@ fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<EncodedLoo
         })
         .collect::<Vec<_>>();
     lookups.sort_unstable_by_key(|lookup| lookup.emit_after);
-    Some((nodes, slot_count as usize, lookups, args))
+    Some(EncodedLookupGraph {
+        nodes,
+        slot_count: slot_count as usize,
+        lookups,
+        args,
+    })
+}
+
+fn encode_lookup_nodes_with_target(
+    graph: &ConstraintGraph<Goldilocks>,
+    remat_target: Option<usize>,
+) -> Option<Arc<EncodedLookupGraph>> {
+    let n = graph.lookup_prefix_len;
+    if n == 0 || graph.lookups.is_empty() {
+        return None;
+    }
+    let prefix = &graph.nodes[..n];
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"multi-stark-lookup-plan-v1");
+    hasher.update(
+        &remat_target
+            .map_or(u64::MAX, |t| u64::try_from(t).unwrap_or(u64::MAX))
+            .to_le_bytes(),
+    );
+    hash_nodes_and_lookups(&mut hasher, prefix, &[], &graph.lookups);
+    let key: [u8; 32] = hasher.finalize().into();
+
+    {
+        let cache = lookup_plan_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = cache.get(&key) {
+            return Some(Arc::clone(cached));
+        }
+    }
+
+    let mut best = encode_lookup_nodes_direct(prefix, &graph.lookups)?;
+    let baseline_slots = best.slot_count;
+    let baseline_nodes = best.nodes.len();
+    if let Some(target) = remat_target
+        && best.slot_count > target
+    {
+        for &(max_tree_size, window) in REMAT_CANDIDATES {
+            let Some((remat_nodes, _, remat_lookups)) =
+                rematerialize_graph(prefix, &[], &graph.lookups, 1, window, max_tree_size)
+            else {
+                continue;
+            };
+            let Some(trial) = encode_lookup_nodes_direct(&remat_nodes, &remat_lookups) else {
+                continue;
+            };
+            if remat_improves_plan(
+                baseline_slots,
+                baseline_nodes,
+                best.slot_count,
+                best.nodes.len(),
+                trial.slot_count,
+                trial.nodes.len(),
+                target,
+                LOOKUP_SMEM_SLOT_CEILING,
+            ) {
+                best = trial;
+            }
+            if best.slot_count <= target {
+                break;
+            }
+        }
+    }
+
+    let encoded = Arc::new(best);
+    let mut cache = lookup_plan_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= PLAN_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&encoded));
+    Some(encoded)
+}
+
+fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<Arc<EncodedLookupGraph>> {
+    encode_lookup_nodes_with_target(graph, configured_remat_target())
 }
 
 /// Conservative device-memory requirement for one graph-based lookup job.
@@ -1748,8 +3184,9 @@ pub(crate) fn lookup_graph_lde_memory_upper_bound(
     ext_degree: usize,
 ) -> Option<(usize, usize)> {
     assert!(ext_degree == 2 || ext_degree == 3);
-    let (nodes, slot_count, lookups, args) = encode_lookup_nodes(graph)?;
-    let lookup_count = lookups.len();
+    let encoded = encode_lookup_nodes(graph)?;
+    let slot_count = encoded.slot_count;
+    let lookup_count = encoded.lookups.len();
     let groups = lookup_count.div_ceil(group_size.max(1));
     let extended_height = height
         .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))
@@ -1763,11 +3200,15 @@ pub(crate) fn lookup_graph_lde_memory_upper_bound(
     let message_count = chunk_rows.saturating_mul(lookup_count);
     let align8 = |bytes: usize| bytes.saturating_add(7) & !7;
     let metadata_bytes = [
-        nodes.len().saturating_mul(size_of::<CudaConstraintNode>()),
-        lookups
+        encoded
+            .nodes
+            .len()
+            .saturating_mul(size_of::<CudaConstraintNode>()),
+        encoded
+            .lookups
             .len()
             .saturating_mul(size_of::<CudaConstraintLookup>()),
-        args.len().saturating_mul(size_of::<u32>()),
+        encoded.args.len().saturating_mul(size_of::<u32>()),
     ]
     .into_iter()
     .map(align8)
@@ -1822,7 +3263,7 @@ pub(crate) fn constraint_graph_roots(
 ) -> RowMajorMatrix<Goldilocks> {
     assert_eq!(selectors.len(), 3 * quotient_size);
     assert!(next_step <= quotient_size);
-    let nodes = encode_constraint_nodes(graph);
+    let nodes = encode_constraint_node_slice(&graph.nodes);
     let roots: Vec<u32> = graph.zeros.iter().map(|root| root.0).collect();
     let mut output = Goldilocks::zero_vec(quotient_size * roots.len());
     let status = unsafe {
@@ -1885,30 +3326,13 @@ pub(crate) fn quotient_values_resident(
     assert_eq!(delta.len(), ext_degree);
     assert!(next_step.is_power_of_two());
     assert!(next_step <= quotient_size);
-    let (nodes, slots, slot_count) = encode_quotient_nodes(graph);
-    let roots: Vec<_> = graph.zeros.iter().map(|root| slots[root.index()]).collect();
-    let mut args = Vec::new();
-    let lookups: Vec<_> = graph
-        .lookups
-        .iter()
-        .map(|lookup| {
-            let arg_start = checked_u32(args.len(), "lookup argument offset");
-            args.extend(lookup.args.iter().map(|arg| slots[arg.index()]));
-            CudaConstraintLookup {
-                multiplicity: slots[lookup.multiplicity.index()],
-                arg_start,
-                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
-                emit_after: 0,
-                output: 0,
-            }
-        })
-        .collect();
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
-    let expected_constraints = roots.len()
-        + if lookups.is_empty() {
+    let expected_constraints = plan.roots.len()
+        + if plan.lookups.is_empty() {
             ext_degree
         } else {
-            ext_degree * lookups.len().div_ceil(group_size)
+            ext_degree * plan.lookups.len().div_ceil(group_size)
         };
     assert_eq!(alpha.len(), ext_degree * expected_constraints);
     let mut output = Goldilocks::zero_vec(ext_degree * quotient_size);
@@ -1918,15 +3342,15 @@ pub(crate) fn quotient_values_resident(
             multi_stark_cuda_quotient_values(
                 main.device_id,
                 output.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_ptr,
                 main.raw_handle(),
@@ -1950,15 +3374,15 @@ pub(crate) fn quotient_values_resident(
             multi_stark_cuda_quotient_values_ext3(
                 main.device_id,
                 output.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_ptr,
                 main.raw_handle(),
@@ -2031,7 +3455,324 @@ pub(crate) fn quotient_lde_mixed(
         group_size,
         quotient_degree,
         log_blowup,
+        false,
     )
+}
+
+/// Phase A of deferred batched quotient LDE: evaluates quotient values into
+/// `lde->values + ext_degree * quotient_size` without running the two forward
+/// NTTs or slice gather. Requires `log_blowup >= 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_mixed(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<mmcs::CudaMatrixSource<'_>>,
+    main: mmcs::CudaMatrixSource<'_>,
+    stage2: mmcs::CudaMatrixSource<'_>,
+    publics: &[Goldilocks],
+    selectors: CudaCosetSelectors,
+    alpha: &[Goldilocks],
+    delta: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    group_size: usize,
+    quotient_degree: usize,
+    log_blowup: usize,
+) -> CudaLde {
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval",
+        device = dft.device_id,
+        quotient_size,
+        quotient_degree,
+        added_bits = log_blowup
+    )
+    .entered();
+    quotient_lde_sources(
+        dft,
+        graph,
+        preprocessed,
+        main,
+        stage2,
+        publics,
+        selectors,
+        alpha,
+        delta,
+        ext_w,
+        ext_degree,
+        quotient_size,
+        next_step,
+        group_size,
+        quotient_degree,
+        log_blowup,
+        true,
+    )
+}
+
+#[repr(C)]
+struct CudaQuotientEvalBatchItem {
+    nodes: *const c_void,
+    node_count: usize,
+    slot_count: usize,
+    roots: *const c_void,
+    root_count: usize,
+    lookups: *const c_void,
+    lookup_count: usize,
+    lookup_args: *const u32,
+    lookup_arg_count: usize,
+    group_size: usize,
+    preprocessed_handle: *const c_void,
+    main_handle: *const c_void,
+    stage2_handle: *const c_void,
+    publics: *const u64,
+    public_count: usize,
+    alpha: *const u64,
+    constraint_count: usize,
+    delta: *const u64,
+    quotient_degree: usize,
+}
+
+/// Borrowed inputs for one all-resident circuit in [`quotient_eval_batch_resident`].
+pub(crate) struct CudaQuotientEvalItem<'a> {
+    pub(crate) graph: &'a ConstraintGraph<Goldilocks>,
+    pub(crate) preprocessed: Option<&'a CudaLde>,
+    pub(crate) main: &'a CudaLde,
+    pub(crate) stage2: &'a CudaLde,
+    pub(crate) publics: &'a [Goldilocks],
+    pub(crate) alpha: &'a [Goldilocks],
+    pub(crate) delta: &'a [Goldilocks],
+    pub(crate) group_size: usize,
+    pub(crate) quotient_degree: usize,
+}
+
+/// Phase A (batched) of deferred quotient LDE: evaluates all GPU-resident
+/// circuits sharing `(quotient_size, next_step, selectors)` in one H2D
+/// metadata upload, one coset selector generation, and one stream sync.
+/// Requires `log_blowup >= 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_batch_resident(
+    dft: &CudaDft,
+    items: &[CudaQuotientEvalItem<'_>],
+    selectors: CudaCosetSelectors,
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    log_blowup: usize,
+) -> Vec<CudaLde> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(quotient_size.is_power_of_two());
+    assert!(next_step.is_power_of_two());
+    assert!(next_step <= quotient_size);
+    assert!(
+        log_blowup >= 1,
+        "deferred batched quotient eval requires log_blowup >= 1"
+    );
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval_batch",
+        device = dft.device_id,
+        count = items.len(),
+        quotient_size,
+        next_step,
+        added_bits = log_blowup
+    )
+    .entered();
+    let mut plans = Vec::with_capacity(items.len());
+    let mut lde_heights = Vec::with_capacity(items.len());
+    for item in items {
+        assert!(
+            quotient_graph_supported(item.graph),
+            "the CUDA quotient evaluator needs a constraint graph with at least one node"
+        );
+        assert!((1..=8).contains(&item.group_size));
+        assert!(item.publics.len() >= 2 * ext_degree);
+        assert_eq!(item.delta.len(), ext_degree);
+        assert!(item.quotient_degree.is_power_of_two());
+        assert_eq!(quotient_size % item.quotient_degree, 0);
+        assert_eq!(
+            item.main.device_id, dft.device_id,
+            "quotient batch main device mismatch"
+        );
+        assert_eq!(
+            item.stage2.device_id, dft.device_id,
+            "quotient batch stage2 device mismatch"
+        );
+        if let Some(prep) = item.preprocessed {
+            assert_eq!(
+                prep.device_id, dft.device_id,
+                "quotient batch preprocessed device mismatch"
+            );
+        }
+        let plan = encode_quotient_plan(item.graph, item.group_size, ext_degree);
+        let expected_constraints = plan.roots.len()
+            + if plan.lookups.is_empty() {
+                ext_degree
+            } else {
+                ext_degree * plan.lookups.len().div_ceil(item.group_size)
+            };
+        assert_eq!(item.alpha.len(), ext_degree * expected_constraints);
+        let trace_height = quotient_size / item.quotient_degree;
+        lde_heights.push(trace_height << log_blowup);
+        plans.push(plan);
+    }
+    let ffi_items: Vec<CudaQuotientEvalBatchItem> = items
+        .iter()
+        .zip(&plans)
+        .map(|(item, plan)| CudaQuotientEvalBatchItem {
+            nodes: plan.nodes.as_ptr().cast(),
+            node_count: plan.nodes.len(),
+            slot_count: plan.slot_count,
+            roots: plan.roots.as_ptr().cast(),
+            root_count: plan.roots.len(),
+            lookups: plan.lookups.as_ptr().cast(),
+            lookup_count: plan.lookups.len(),
+            lookup_args: plan.args.as_ptr(),
+            lookup_arg_count: plan.args.len(),
+            group_size: item.group_size,
+            preprocessed_handle: item
+                .preprocessed
+                .map_or(core::ptr::null(), CudaLde::raw_handle),
+            main_handle: item.main.raw_handle(),
+            stage2_handle: item.stage2.raw_handle(),
+            publics: item.publics.as_ptr().cast(),
+            public_count: item.publics.len(),
+            alpha: item.alpha.as_ptr().cast(),
+            constraint_count: item.alpha.len() / ext_degree,
+            delta: item.delta.as_ptr().cast(),
+            quotient_degree: item.quotient_degree,
+        })
+        .collect();
+    let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; items.len()];
+    // SAFETY: `plans`, `items`, `ffi_items`, and `handles` remain live across
+    // the synchronous FFI call; `Option<NonNull<c_void>>` has the exact layout
+    // of `*mut c_void`, and every handle references an active resident LDE on
+    // `dft.device_id`.
+    let status = match ext_degree {
+        2 => unsafe {
+            multi_stark_cuda_quotient_eval_batch_ext2(
+                dft.device_id,
+                handles.as_mut_ptr().cast(),
+                ffi_items.as_ptr(),
+                ffi_items.len(),
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
+                raw_u64(ext_w),
+                quotient_size,
+                next_step,
+                log_blowup,
+            )
+        },
+        3 => unsafe {
+            multi_stark_cuda_quotient_eval_batch_ext3(
+                dft.device_id,
+                handles.as_mut_ptr().cast(),
+                ffi_items.as_ptr(),
+                ffi_items.len(),
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
+                quotient_size,
+                next_step,
+                log_blowup,
+            )
+        },
+        _ => unreachable!(),
+    };
+    check_cuda(status, "batched CUDA quotient eval");
+    handles
+        .into_iter()
+        .zip(items)
+        .zip(lde_heights)
+        .map(|((handle, item), height)| CudaLde {
+            device_id: dft.device_id,
+            handle: handle.expect("CUDA returned a null batched quotient LDE"),
+            height,
+            width: ext_degree * item.quotient_degree,
+        })
+        .collect()
+}
+
+/// Phase B2 of deferred batched quotient LDE: gathers shifted quotient slices
+/// from `values + ext_degree * quotient_size` into `values[0..trace_height*width)`
+/// and zero-pads the tail for all handles in one GPU batch.
+pub(crate) fn quotient_gather_slices_batch(
+    dft: &CudaDft,
+    ldes: &[&CudaLde],
+    quotient_sizes: &[usize],
+    quotient_degrees: &[usize],
+    ext_degree: usize,
+    log_blowup: usize,
+) {
+    if ldes.is_empty() {
+        return;
+    }
+    assert_eq!(ldes.len(), quotient_sizes.len());
+    assert_eq!(ldes.len(), quotient_degrees.len());
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(log_blowup >= 1);
+    let _span = tracing::info_span!(
+        "cuda/quotient_gather_slices_batch",
+        device = dft.device_id,
+        count = ldes.len(),
+        added_bits = log_blowup
+    )
+    .entered();
+    let mut weight_cache: std::collections::BTreeMap<(usize, usize), Vec<Goldilocks>> =
+        std::collections::BTreeMap::new();
+    for (&qsize, &qdeg) in quotient_sizes.iter().zip(quotient_degrees.iter()) {
+        assert!(qsize.is_power_of_two());
+        assert!(qdeg.is_power_of_two());
+        assert_eq!(qsize % qdeg, 0);
+        weight_cache.entry((qsize, qdeg)).or_insert_with(|| {
+            let trace_height = qsize / qdeg;
+            let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(qsize) as u64);
+            let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
+            weight_step
+                .powers()
+                .take(qdeg)
+                .map(|weight| weight * height_inverse)
+                .collect()
+        });
+    }
+    let handles: Vec<*mut c_void> = ldes
+        .iter()
+        .map(|lde| {
+            assert_eq!(
+                lde.device_id, dft.device_id,
+                "quotient gather batch device mismatch"
+            );
+            lde.handle.as_ptr()
+        })
+        .collect();
+    let weight_ptrs: Vec<*const u64> = quotient_sizes
+        .iter()
+        .zip(quotient_degrees.iter())
+        .map(|(&qsize, &qdeg)| weight_cache[&(qsize, qdeg)].as_ptr().cast())
+        .collect();
+    // SAFETY: `handles`, `quotient_sizes`, `quotient_degrees`, and `weight_cache`
+    // stay live across the synchronous batch call.
+    let status = unsafe {
+        multi_stark_cuda_quotient_gather_slices_batch(
+            dft.device_id,
+            handles.as_ptr(),
+            quotient_sizes.as_ptr(),
+            quotient_degrees.as_ptr(),
+            weight_ptrs.as_ptr(),
+            ldes.len(),
+            ext_degree,
+            log_blowup,
+        )
+    };
+    check_cuda(status, "batched quotient slice gather");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2052,6 +3793,7 @@ fn quotient_lde_sources(
     group_size: usize,
     quotient_degree: usize,
     log_blowup: usize,
+    deferred_ntt: bool,
 ) -> CudaLde {
     assert!(
         quotient_graph_supported(graph),
@@ -2065,43 +3807,42 @@ fn quotient_lde_sources(
     assert!(next_step <= quotient_size);
     assert!(quotient_degree.is_power_of_two());
     assert_eq!(quotient_size % quotient_degree, 0);
-    let (nodes, slots, slot_count) = encode_quotient_nodes(graph);
-    let roots: Vec<_> = graph.zeros.iter().map(|root| slots[root.index()]).collect();
-    let mut args = Vec::new();
-    let lookups: Vec<_> = graph
-        .lookups
-        .iter()
-        .map(|lookup| {
-            let arg_start = checked_u32(args.len(), "lookup argument offset");
-            args.extend(lookup.args.iter().map(|arg| slots[arg.index()]));
-            CudaConstraintLookup {
-                multiplicity: slots[lookup.multiplicity.index()],
-                arg_start,
-                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
-                emit_after: 0,
-                output: 0,
-            }
-        })
-        .collect();
+    assert!(
+        !deferred_ntt || log_blowup >= 1,
+        "deferred quotient NTT requires log_blowup >= 1"
+    );
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
-    let expected_constraints = roots.len()
-        + if lookups.is_empty() {
+    let expected_constraints = plan.roots.len()
+        + if plan.lookups.is_empty() {
             ext_degree
         } else {
-            ext_degree * lookups.len().div_ceil(group_size)
+            ext_degree * plan.lookups.len().div_ceil(group_size)
         };
     assert_eq!(alpha.len(), ext_degree * expected_constraints);
     let trace_height = quotient_size / quotient_degree;
     let lde_height = trace_height << log_blowup;
-    let quotient_plan = dft.forward_plan(quotient_size, ext_degree);
-    let lde_plan = dft.forward_plan(lde_height, ext_degree * quotient_degree);
-    let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(quotient_size) as u64);
-    let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
-    let weights: Vec<_> = weight_step
-        .powers()
-        .take(quotient_degree)
-        .map(|weight| weight * height_inverse)
-        .collect();
+    let quotient_plan = (!deferred_ntt).then(|| dft.forward_plan(quotient_size, ext_degree));
+    let lde_plan =
+        (!deferred_ntt).then(|| dft.forward_plan(lde_height, ext_degree * quotient_degree));
+    let weights = (!deferred_ntt).then(|| {
+        let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(quotient_size) as u64);
+        let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
+        weight_step
+            .powers()
+            .take(quotient_degree)
+            .map(|weight| weight * height_inverse)
+            .collect::<Vec<_>>()
+    });
+    let quotient_plan_ptr = quotient_plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
+    let lde_plan_ptr = lde_plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
+    let weights_ptr = weights
+        .as_ref()
+        .map_or(core::ptr::null(), |weights| weights.as_ptr().cast());
     let source_parts =
         |source: Option<mmcs::CudaMatrixSource<'_>>| -> (*const c_void, *const u64, usize, usize) {
             match source {
@@ -2134,15 +3875,15 @@ fn quotient_lde_sources(
             multi_stark_cuda_quotient_lde_mixed(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 preprocessed_host,
@@ -2171,24 +3912,24 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         (true, 3) => unsafe {
             multi_stark_cuda_quotient_lde_mixed_ext3(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 preprocessed_host,
@@ -2216,24 +3957,24 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         (false, 2) => unsafe {
             multi_stark_cuda_quotient_lde(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 main_handle,
@@ -2253,24 +3994,24 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         (false, 3) => unsafe {
             multi_stark_cuda_quotient_lde_ext3(
                 dft.device_id,
                 &mut handle,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 preprocessed_handle,
                 main_handle,
@@ -2289,9 +4030,9 @@ fn quotient_lde_sources(
                 next_step,
                 quotient_degree,
                 log_blowup,
-                quotient_plan.raw(),
-                lde_plan.raw(),
-                weights.as_ptr().cast(),
+                quotient_plan_ptr,
+                lde_plan_ptr,
+                weights_ptr,
             )
         },
         _ => unreachable!(),
@@ -2391,24 +4132,7 @@ pub(crate) fn quotient_eval_blocks(
     assert!(publics.len() >= 2 * ext_degree);
     assert_eq!(delta.len(), ext_degree);
     assert!(next_step.is_power_of_two() && next_step <= quotient_size);
-    let (nodes, slots, slot_count) = encode_quotient_nodes(graph);
-    let roots: Vec<_> = graph.zeros.iter().map(|root| slots[root.index()]).collect();
-    let mut args = Vec::new();
-    let lookups: Vec<_> = graph
-        .lookups
-        .iter()
-        .map(|lookup| {
-            let arg_start = checked_u32(args.len(), "lookup argument offset");
-            args.extend(lookup.args.iter().map(|arg| slots[arg.index()]));
-            CudaConstraintLookup {
-                multiplicity: slots[lookup.multiplicity.index()],
-                arg_start,
-                arg_count: checked_u32(lookup.args.len(), "lookup argument count"),
-                emit_after: 0,
-                output: 0,
-            }
-        })
-        .collect();
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
     let source_meta = |src: Option<mmcs::CudaMatrixSource<'_>>| -> (*const c_void, usize, bool) {
         match src {
@@ -2451,15 +4175,15 @@ pub(crate) fn quotient_eval_blocks(
                 dft.device_id,
                 &mut transformed_handle,
                 host_ptr,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 prep_handle,
                 prep_width,
@@ -2494,15 +4218,15 @@ pub(crate) fn quotient_eval_blocks(
                 dft.device_id,
                 &mut transformed_handle,
                 host_ptr,
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                roots.as_ptr(),
-                roots.len(),
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                plan.nodes.as_ptr().cast(),
+                plan.nodes.len(),
+                plan.slot_count,
+                plan.roots.as_ptr().cast(),
+                plan.roots.len(),
+                plan.lookups.as_ptr().cast(),
+                plan.lookups.len(),
+                plan.args.as_ptr(),
+                plan.args.len(),
                 group_size,
                 prep_handle,
                 prep_width,
@@ -3338,6 +5062,7 @@ impl Drop for CudaFriWorkspace {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lookup_lde_resident(
     dft: &CudaDft,
@@ -3353,9 +5078,74 @@ pub(crate) fn lookup_lde_resident(
     ext_degree: usize,
     log_blowup: usize,
 ) -> (CudaLde, Vec<Goldilocks>) {
+    lookup_lde_resident_inner(
+        dft,
+        multiplicities,
+        args,
+        arg_offsets,
+        height,
+        num_lookups,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_scan_resident(
+    dft: &CudaDft,
+    multiplicities: &[Goldilocks],
+    args: &[Goldilocks],
+    arg_offsets: &[usize],
+    height: usize,
+    num_lookups: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+) -> (CudaLde, Vec<Goldilocks>) {
+    lookup_lde_resident_inner(
+        dft,
+        multiplicities,
+        args,
+        arg_offsets,
+        height,
+        num_lookups,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_lde_resident_inner(
+    dft: &CudaDft,
+    multiplicities: &[Goldilocks],
+    args: &[Goldilocks],
+    arg_offsets: &[usize],
+    height: usize,
+    num_lookups: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+    run_lde: bool,
+) -> (CudaLde, Vec<Goldilocks>) {
     let _span = tracing::info_span!(
         "cuda/lookup_lde",
-        path = "direct",
+        path = if run_lde { "direct" } else { "direct_scan" },
         device = dft.device_id,
         height,
         num_lookups,
@@ -3397,12 +5187,17 @@ pub(crate) fn lookup_lde_resident(
     assert_eq!(multiplicities.len(), height * num_lookups);
     assert_eq!(args.len(), height * args_width);
     let extended_height = height << log_blowup;
-    let plan = dft.lde_plan(
-        height,
-        ext_degree * num_lookups.div_ceil(group_size),
-        log_blowup,
-        Goldilocks::GENERATOR,
-    );
+    let plan = run_lde.then(|| {
+        dft.lde_plan(
+            height,
+            ext_degree * num_lookups.div_ceil(group_size),
+            log_blowup,
+            Goldilocks::GENERATOR,
+        )
+    });
+    let plan_ptr = plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
     let mut tail = vec![Goldilocks::ZERO; 2 * ext_degree];
     let mut handle = core::ptr::null_mut();
     let status = match ext_degree {
@@ -3422,7 +5217,7 @@ pub(crate) fn lookup_lde_resident(
                 gamma.as_ptr().cast(),
                 raw_u64(ext_w),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         3 => unsafe {
@@ -3440,7 +5235,7 @@ pub(crate) fn lookup_lde_resident(
                 beta.as_ptr().cast(),
                 gamma.as_ptr().cast(),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         _ => unreachable!(),
@@ -3718,6 +5513,7 @@ pub(crate) fn lookup_lde_resident_partitioned(
     result
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lookup_graph_lde_resident(
     dft: &CudaDft,
@@ -3732,13 +5528,74 @@ pub(crate) fn lookup_graph_lde_resident(
     ext_degree: usize,
     log_blowup: usize,
 ) -> Option<(CudaLde, Vec<Goldilocks>)> {
+    lookup_graph_lde_resident_inner(
+        dft,
+        graph,
+        preprocessed,
+        main,
+        height,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_graph_scan_resident(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<(&CudaLde, Option<&RowMajorMatrix<Goldilocks>>)>,
+    main: &CudaLde,
+    height: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+) -> Option<(CudaLde, Vec<Goldilocks>)> {
+    lookup_graph_lde_resident_inner(
+        dft,
+        graph,
+        preprocessed,
+        main,
+        height,
+        group_size,
+        beta,
+        gamma,
+        ext_w,
+        ext_degree,
+        log_blowup,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_graph_lde_resident_inner(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<(&CudaLde, Option<&RowMajorMatrix<Goldilocks>>)>,
+    main: &CudaLde,
+    height: usize,
+    group_size: usize,
+    beta: &[Goldilocks],
+    gamma: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    log_blowup: usize,
+    run_lde: bool,
+) -> Option<(CudaLde, Vec<Goldilocks>)> {
     assert!(ext_degree == 2 || ext_degree == 3);
     assert_eq!(beta.len(), ext_degree);
     assert_eq!(gamma.len(), ext_degree);
     assert!((1..=8).contains(&group_size));
     let _span = tracing::info_span!(
         "cuda/lookup_lde",
-        path = "graph",
+        path = if run_lde { "graph" } else { "graph_scan" },
         device = dft.device_id,
         height,
         num_lookups = graph.lookups.len(),
@@ -3750,16 +5607,21 @@ pub(crate) fn lookup_graph_lde_resident(
         assert_eq!(host.height(), height, "preprocessed host trace height");
         assert_eq!(host.width(), lde.width, "preprocessed host trace width");
     }
-    let (nodes, slot_count, lookups, args) = encode_lookup_nodes(graph)?;
-    let num_lookups = lookups.len();
+    let encoded = encode_lookup_nodes(graph)?;
+    let num_lookups = encoded.lookups.len();
     let groups = num_lookups.div_ceil(group_size.max(1));
     let extended_height = height << log_blowup;
-    let plan = dft.lde_plan(
-        height,
-        ext_degree * num_lookups.div_ceil(group_size),
-        log_blowup,
-        Goldilocks::GENERATOR,
-    );
+    let plan = run_lde.then(|| {
+        dft.lde_plan(
+            height,
+            ext_degree * num_lookups.div_ceil(group_size),
+            log_blowup,
+            Goldilocks::GENERATOR,
+        )
+    });
+    let plan_ptr = plan
+        .as_ref()
+        .map_or(core::ptr::null(), |p| core::ptr::from_ref(p.raw()));
     let mut tail = vec![Goldilocks::ZERO; 2 * ext_degree];
     let mut handle = core::ptr::null_mut();
     let preprocessed_ptr = preprocessed.map_or(core::ptr::null(), |(lde, _)| lde.raw_handle());
@@ -3772,13 +5634,13 @@ pub(crate) fn lookup_graph_lde_resident(
                 dft.device_id,
                 &mut handle,
                 tail.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                encoded.nodes.as_ptr().cast(),
+                encoded.nodes.len(),
+                encoded.slot_count,
+                encoded.lookups.as_ptr().cast(),
+                encoded.lookups.len(),
+                encoded.args.as_ptr(),
+                encoded.args.len(),
                 preprocessed_ptr,
                 preprocessed_host_ptr,
                 main.raw_handle(),
@@ -3787,7 +5649,7 @@ pub(crate) fn lookup_graph_lde_resident(
                 gamma.as_ptr().cast(),
                 raw_u64(ext_w),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         3 => unsafe {
@@ -3795,13 +5657,13 @@ pub(crate) fn lookup_graph_lde_resident(
                 dft.device_id,
                 &mut handle,
                 tail.as_mut_ptr().cast(),
-                nodes.as_ptr().cast(),
-                nodes.len(),
-                slot_count,
-                lookups.as_ptr().cast(),
-                lookups.len(),
-                args.as_ptr(),
-                args.len(),
+                encoded.nodes.as_ptr().cast(),
+                encoded.nodes.len(),
+                encoded.slot_count,
+                encoded.lookups.as_ptr().cast(),
+                encoded.lookups.len(),
+                encoded.args.as_ptr(),
+                encoded.args.len(),
                 preprocessed_ptr,
                 preprocessed_host_ptr,
                 main.raw_handle(),
@@ -3809,7 +5671,7 @@ pub(crate) fn lookup_graph_lde_resident(
                 beta.as_ptr().cast(),
                 gamma.as_ptr().cast(),
                 log_blowup,
-                plan.raw(),
+                plan_ptr,
             )
         },
         _ => unreachable!(),
@@ -4293,12 +6155,15 @@ fn check_cuda(status: i32, operation: &str) {
 /// Hashes fixed-width byte rows with the first-party CUDA BLAKE3 kernel.
 ///
 /// This is the byte-compatible leaf/node primitive used by the resident
-/// Merkle backend. Messages may span up to 32 BLAKE3 chunks (32 KiB).
+/// Merkle backend. Messages may span up to 1,024 BLAKE3 chunks (1 MiB).
 #[must_use]
 pub fn blake3_hash_rows(device_id: i32, messages: &[u8], message_bytes: usize) -> Vec<[u8; 32]> {
     assert!(device_id >= 0, "CUDA device id must be non-negative");
     assert!(message_bytes != 0, "BLAKE3 rows must not be empty");
-    assert!(message_bytes <= 32 * 1024, "BLAKE3 rows exceed 32 KiB");
+    assert!(
+        message_bytes <= mmcs::MAX_DEVICE_LEAF_ROW_BYTES,
+        "BLAKE3 rows exceed 1 MiB"
+    );
     assert!(
         messages.len().is_multiple_of(message_bytes),
         "message buffer is not a whole number of rows"
@@ -5300,6 +7165,672 @@ impl CudaMixedMerkleTree {
 
         PrunedMerklePaths { sibling_hashes }
     }
+
+    /// Copies the upper layers `drop_levels..=L` of this device Merkle tree
+    /// into a compact host [`TruncatedMerkleTree`] bounded by `max_bytes`.
+    #[must_use]
+    pub(crate) fn extract_truncated(
+        &self,
+        dimensions: Vec<Dimensions>,
+        cap_height: usize,
+        max_bytes: usize,
+        domain_v6: bool,
+    ) -> TruncatedMerkleTree {
+        let drop_levels =
+            TruncatedMerkleTree::choose_drop_levels(self.row_count, cap_height, max_bytes);
+        let base_count = self.row_count >> drop_levels;
+        let digest_count = 2 * base_count - 1;
+        let mut upper_digests = vec![[0u8; 32]; digest_count];
+        // SAFETY: `self.handle` is live and `upper_digests` holds exactly
+        // `2 * (row_count >> drop_levels) - 1` 32-byte digests.
+        let status = unsafe {
+            multi_stark_cuda_mixed_merkle_copy_upper(
+                self.device_id,
+                self.handle.as_ptr(),
+                drop_levels,
+                upper_digests.as_mut_ptr().cast(),
+                digest_count,
+            )
+        };
+        check_cuda(status, "resident mixed-height Merkle upper copy");
+        debug_assert_eq!(upper_digests.last().copied(), Some(self.root));
+        TruncatedMerkleTree {
+            row_count: self.row_count,
+            drop_levels,
+            upper_digests,
+            dimensions,
+            domain_v6,
+        }
+    }
+}
+
+pub(crate) fn s1_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("MULTI_STARK_S1_PROFILE").is_some())
+}
+
+/// Drains thread-safe nanosecond counters `[alloc, upload, write, ntt, sync, calls]`
+/// accumulated by CUDA coset-LDE entry points when `MULTI_STARK_S1_PROFILE` is set.
+pub(crate) fn take_s1_profile() -> [u64; 6] {
+    let mut out = [0u64; 6];
+    // SAFETY: `out` points to six writable `u64` words.
+    unsafe { multi_stark_cuda_s1_profile_take(out.as_mut_ptr()) };
+    out
+}
+
+/// Owned 1× row-major trace buffer in CUDA device memory, detached from a
+/// Round-1 [`CudaLde`] so Round 2 can rebuild the 4× LDE directly on the GPU
+/// without re-uploading host rows or re-running trace generators.
+pub(crate) struct Device1xTrace {
+    device_id: i32,
+    ptr: NonNull<u64>,
+    height: usize,
+    width: usize,
+}
+
+// SAFETY: `ptr` uniquely owns an immutable CUDA device allocation on `device_id`.
+unsafe impl Send for Device1xTrace {}
+
+impl Device1xTrace {
+    #[inline]
+    pub(crate) const fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    #[inline]
+    pub(crate) const fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    pub(crate) const fn width(&self) -> usize {
+        self.width
+    }
+
+    #[inline]
+    pub(crate) const fn byte_len(&self) -> usize {
+        self.height
+            .saturating_mul(self.width)
+            .saturating_mul(size_of::<Goldilocks>())
+    }
+
+    #[inline]
+    pub(crate) const fn as_ptr(&self) -> *mut u64 {
+        self.ptr.as_ptr()
+    }
+}
+
+impl Drop for Device1xTrace {
+    fn drop(&mut self) {
+        // SAFETY: uniquely owns `self.ptr` on `self.device_id`.
+        unsafe {
+            let _ = multi_stark_cuda_free_device_ptr(self.device_id, self.ptr.as_ptr());
+        }
+    }
+}
+
+/// Detached 1× device traces for one shard, aligned to active matrix order.
+pub(crate) struct RetainedDevice1xBatch {
+    pub(crate) device_id: i32,
+    pub(crate) traces: Vec<Option<Device1xTrace>>,
+}
+
+impl CudaDft {
+    /// Computes resident bit-reversed coset LDEs directly from already-resident
+    /// 1× device traces sharing `(height, added_bits, shift)` without any H2D
+    /// upload or trace generator launch.
+    #[must_use]
+    pub(crate) fn coset_lde_from_device_1x_many(
+        &self,
+        mut traces: Vec<Device1xTrace>,
+        keep_traces: &[bool],
+        added_bits: usize,
+        shift: Goldilocks,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        assert_eq!(traces.len(), keep_traces.len());
+        if traces.is_empty() {
+            return Vec::new();
+        }
+        let height = traces[0].height();
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        let column_temp_bytes = sppark::padded_column_stride(extended_height)
+            .saturating_add(sppark::padded_column_stride(height))
+            .saturating_mul(size_of::<Goldilocks>());
+
+        let mut out = Vec::with_capacity(traces.len());
+        let mut cursor = 0usize;
+        let mut drain = traces.drain(..);
+        let mut buffered: Vec<Device1xTrace> = Vec::new();
+        while cursor < keep_traces.len() {
+            buffered.clear();
+            let first = drain.next().expect("cursor in range");
+            let mut total_width = first.width();
+            buffered.push(first);
+            let mut end = cursor + 1;
+            while end < keep_traces.len() {
+                let next_trace = drain.next().expect("end in range");
+                let next_width = total_width.saturating_add(next_trace.width());
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    // Run current sub-batch, then carry `next_trace` into next.
+                    let sub_keep = &keep_traces[cursor..end];
+                    out.extend(self.run_device_1x_sub_batch(
+                        &mut buffered,
+                        sub_keep,
+                        height,
+                        extended_height,
+                        total_width,
+                        added_bits,
+                        shift,
+                    ));
+                    cursor = end;
+                    buffered.clear();
+                    total_width = next_trace.width();
+                    buffered.push(next_trace);
+                    end = cursor + 1;
+                    continue;
+                }
+                total_width = next_width;
+                buffered.push(next_trace);
+                end += 1;
+            }
+            if !buffered.is_empty() {
+                let sub_keep = &keep_traces[cursor..end];
+                out.extend(self.run_device_1x_sub_batch(
+                    &mut buffered,
+                    sub_keep,
+                    height,
+                    extended_height,
+                    total_width,
+                    added_bits,
+                    shift,
+                ));
+            }
+            cursor = end;
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_device_1x_sub_batch(
+        &self,
+        slice: &mut Vec<Device1xTrace>,
+        keep_traces: &[bool],
+        height: usize,
+        extended_height: usize,
+        total_width: usize,
+        added_bits: usize,
+        shift: Goldilocks,
+    ) -> Vec<CudaLde> {
+        let _span = tracing::info_span!(
+            "cuda/lde_from_device_1x_batch",
+            device = self.device_id,
+            count = slice.len(),
+            height,
+            total_width,
+            added_bits
+        )
+        .entered();
+        for trace in slice.iter() {
+            assert_eq!(trace.device_id(), self.device_id);
+            assert_eq!(trace.height(), height);
+            assert!(trace.width() > 0);
+            Self::validate_dimensions(height, trace.width());
+            Self::validate_dimensions(extended_height, trace.width());
+        }
+        Self::validate_dimensions(extended_height, total_width);
+        let plan = self.lde_plan(height, total_width, added_bits, shift);
+        let ptrs: Vec<*mut u64> = slice.iter().map(Device1xTrace::as_ptr).collect();
+        let widths: Vec<usize> = slice.iter().map(Device1xTrace::width).collect();
+        let keep_u8: Vec<u8> = keep_traces.iter().map(|&k| u8::from(k)).collect();
+        let mut handles: Vec<Option<NonNull<c_void>>> = vec![None; slice.len()];
+        // SAFETY: `ptrs` remain live across the call, and `Option<NonNull<c_void>>`
+        // has the exact layout of `*mut c_void`. On success C++ transfers ownership
+        // into `handles` (when `keep_u8[i] != 0`) or frees them, so we immediately
+        // `forget` each `Device1xTrace`. On failure C++ leaves `ptrs` untouched so
+        // `slice` drops them cleanly.
+        let status = unsafe {
+            multi_stark_cuda_coset_lde_from_device_1x_batch(
+                self.device_id,
+                handles.as_mut_ptr().cast(),
+                ptrs.as_ptr(),
+                widths.as_ptr(),
+                keep_u8.as_ptr(),
+                slice.len(),
+                height,
+                added_bits,
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "batched coset LDE from retained 1x device traces");
+        let mut out = Vec::with_capacity(slice.len());
+        for (handle, trace) in handles.into_iter().zip(slice.drain(..)) {
+            let width = trace.width();
+            core::mem::forget(trace);
+            out.push(CudaLde {
+                device_id: self.device_id,
+                handle: handle.expect("CUDA returned a null LDE handle"),
+                height: extended_height,
+                width,
+            });
+        }
+        out
+    }
+}
+
+/// Default per-shard host RAM cap (512 MiB) for retaining truncated stage-1
+/// Merkle trees across a multi-shard batch barrier under
+/// [`crate::batch::Retention::Regenerate`]. Keeps `drop_levels <= 1..2` on
+/// 2^24..2^25-row LDEs (`<= 2..4` leaves rebuilt per FRI query), eliminating
+/// subtree-hashing overhead while staying ~3–4 GiB across an 8–10 shard leaf.
+pub(crate) const DEFAULT_STAGE1_TREE_CAP_BYTES: usize = 512usize << 20;
+
+/// Per-shard host RAM cap for truncated stage-1 Merkle retention.
+///
+/// Configured by `MULTI_STARK_STAGE1_TREE_CAP_BYTES` (bytes). Set to `0` to
+/// disable stage-1 Merkle tree retention (forces full Round-2 re-hashing for
+/// A/B benchmarking).
+pub(crate) fn configured_stage1_tree_cap_bytes() -> usize {
+    match std::env::var("MULTI_STARK_STAGE1_TREE_CAP_BYTES") {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .expect("MULTI_STARK_STAGE1_TREE_CAP_BYTES must be a non-negative integer"),
+        Err(_) => DEFAULT_STAGE1_TREE_CAP_BYTES,
+    }
+}
+
+/// Compact host representation of the upper layers `drop_levels..=L` of a
+/// mixed-height binary BLAKE3 Merkle tree.
+///
+/// Retains `2 * (row_count >> drop_levels) - 1` digests in flat level-major
+/// order (matching `ResidentMixedMerkleTree::digests` from `drop_levels` up to
+/// the root). At opening time, only the `<= num_queries` subtrees of `2^k`
+/// leaves actually queried by FRI are hashed on demand from the rebuilt LDEs
+/// and verified against the retained digests at level `drop_levels`.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct TruncatedMerkleTree {
+    row_count: usize,
+    drop_levels: usize,
+    upper_digests: Vec<[u8; 32]>,
+    dimensions: Vec<Dimensions>,
+    domain_v6: bool,
+}
+
+impl TruncatedMerkleTree {
+    #[must_use]
+    pub(crate) fn choose_drop_levels(
+        row_count: usize,
+        cap_height: usize,
+        max_bytes: usize,
+    ) -> usize {
+        assert!(
+            row_count.is_power_of_two(),
+            "row_count must be power of two"
+        );
+        let levels = row_count.trailing_zeros() as usize;
+        let max_drop = levels.saturating_sub(cap_height);
+        for drop_levels in 0..=max_drop {
+            let base = row_count >> drop_levels;
+            let bytes = (2 * base - 1).saturating_mul(32);
+            if bytes <= max_bytes {
+                return drop_levels;
+            }
+        }
+        max_drop
+    }
+
+    #[must_use]
+    pub(crate) fn from_merkle_digests(
+        digests: &MerkleDigests,
+        dimensions: Vec<Dimensions>,
+        cap_height: usize,
+        max_bytes: usize,
+        domain_v6: bool,
+    ) -> Self {
+        let row_count = digests.digest_layers[0].len();
+        assert!(
+            row_count.is_power_of_two(),
+            "row_count must be power of two"
+        );
+        assert!(
+            digests.arity_schedule.iter().all(|&arity| arity == 2),
+            "TruncatedMerkleTree requires a binary Merkle tree"
+        );
+        let drop_levels = Self::choose_drop_levels(row_count, cap_height, max_bytes);
+        let base_count = row_count >> drop_levels;
+        let mut upper_digests = Vec::with_capacity(2 * base_count - 1);
+        for layer in &digests.digest_layers[drop_levels..] {
+            upper_digests.extend_from_slice(layer);
+        }
+        debug_assert_eq!(upper_digests.len(), 2 * base_count - 1);
+        Self {
+            row_count,
+            drop_levels,
+            upper_digests,
+            dimensions,
+            domain_v6,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    #[inline]
+    pub(crate) const fn drop_levels(&self) -> usize {
+        self.drop_levels
+    }
+
+    #[inline]
+    pub(crate) const fn levels(&self) -> usize {
+        self.row_count.trailing_zeros() as usize
+    }
+
+    #[inline]
+    pub(crate) fn dimensions(&self) -> &[Dimensions] {
+        &self.dimensions
+    }
+
+    #[inline]
+    pub(crate) const fn domain_v6(&self) -> bool {
+        self.domain_v6
+    }
+
+    #[inline]
+    pub(crate) const fn compress_domain(&self) -> Blake3Domain {
+        if self.domain_v6 {
+            Blake3Domain::MerkleCompress
+        } else {
+            Blake3Domain::Plain
+        }
+    }
+
+    #[inline]
+    fn upper_offset(&self, level: usize) -> usize {
+        debug_assert!(level >= self.drop_levels && level <= self.levels());
+        let base = self.row_count >> self.drop_levels;
+        let level_len = self.row_count >> level;
+        2 * base - 2 * level_len
+    }
+
+    #[inline]
+    pub(crate) fn upper_digest(&self, level: usize, idx: usize) -> [u8; 32] {
+        let offset = self.upper_offset(level);
+        self.upper_digests[offset + idx]
+    }
+
+    #[must_use]
+    pub(crate) fn cap(&self, cap_height: usize) -> p3_symmetric::MerkleCap<Goldilocks, [u8; 32]> {
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let level = levels - eff;
+        assert!(
+            level >= self.drop_levels,
+            "cap level {level} lies below truncated tree drop_levels {}",
+            self.drop_levels
+        );
+        let start = self.upper_offset(level);
+        let len = self.row_count >> level;
+        p3_symmetric::MerkleCap::new(self.upper_digests[start..start + len].to_vec())
+    }
+
+    #[inline]
+    fn compress_pair(&self, left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+        let mut buf = [0u8; 64];
+        buf[..32].copy_from_slice(&left);
+        buf[32..].copy_from_slice(&right);
+        self.compress_domain().hash_bytes(&buf)
+    }
+
+    /// Rebuilds levels `0..drop_levels` for each subtree in `subs`, injecting
+    /// any matrices at heights `row_count >> 1 ..= row_count >> drop_levels`,
+    /// and verifies every rebuilt subtree root against `upper_digests`.
+    fn rebuild_subtrees(
+        &self,
+        subs: &[usize],
+        mut hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> Result<Vec<Vec<Vec<[u8; 32]>>>, usize> {
+        let k = self.drop_levels;
+        debug_assert!(k > 0 && !subs.is_empty());
+        let span0 = 1usize << k;
+        let mut rows0 = Vec::with_capacity(subs.len() * span0);
+        for &sub in subs {
+            let base = sub << k;
+            rows0.extend(base..base + span0);
+        }
+        let hashes0 = hash_rows(self.row_count, &rows0);
+        assert_eq!(hashes0.len(), rows0.len());
+
+        let mut levels_per_sub: Vec<Vec<Vec<[u8; 32]>>> = hashes0
+            .chunks_exact(span0)
+            .map(|chunk| {
+                let mut v = Vec::with_capacity(k);
+                v.push(chunk.to_vec());
+                v
+            })
+            .collect();
+
+        for level in 1..=k {
+            let h_l = self.row_count >> level;
+            let span = 1usize << (k - level);
+            let mut next_per_sub: Vec<Vec<[u8; 32]>> = levels_per_sub
+                .iter()
+                .map(|sub_levels| {
+                    sub_levels[level - 1]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&[left, right]| self.compress_pair(left, right))
+                        .collect()
+                })
+                .collect();
+
+            if self.dimensions.iter().any(|d| d.height == h_l) {
+                let mut rows_l = Vec::with_capacity(subs.len() * span);
+                for &sub in subs {
+                    let base = sub << (k - level);
+                    rows_l.extend(base..base + span);
+                }
+                let inj_hashes = hash_rows(h_l, &rows_l);
+                assert_eq!(inj_hashes.len(), rows_l.len());
+                for (sub_next, inj_chunk) in
+                    next_per_sub.iter_mut().zip(inj_hashes.chunks_exact(span))
+                {
+                    for (dst, &inj) in sub_next.iter_mut().zip(inj_chunk) {
+                        *dst = self.compress_pair(*dst, inj);
+                    }
+                }
+            }
+
+            if level < k {
+                for (sub_levels, next) in levels_per_sub.iter_mut().zip(next_per_sub) {
+                    sub_levels.push(next);
+                }
+            } else {
+                for (pos, &sub) in subs.iter().enumerate() {
+                    if next_per_sub[pos][0] != self.upper_digest(k, sub) {
+                        return Err(sub);
+                    }
+                }
+            }
+        }
+        Ok(levels_per_sub)
+    }
+
+    /// Fast `<0.2ms` consistency spot-check covering every active height in
+    /// `self.dimensions`. Returns `false` if any checked leaf or injected
+    /// height disagrees with the retained `upper_digests`.
+    pub(crate) fn verify_spot_check(
+        &self,
+        mut hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> bool {
+        let k = self.drop_levels;
+        let base_count = self.row_count >> k;
+        let subs: Vec<usize> = if base_count >= 2 {
+            vec![0, base_count - 1]
+        } else {
+            vec![0]
+        };
+        if k == 0 {
+            let hashes = hash_rows(self.row_count, &subs);
+            if hashes.len() != subs.len() {
+                return false;
+            }
+            for (&row, &digest) in subs.iter().zip(&hashes) {
+                if digest != self.upper_digest(0, row) {
+                    return false;
+                }
+            }
+        } else if self.rebuild_subtrees(&subs, &mut hash_rows).is_err() {
+            return false;
+        }
+
+        // Verify every injected height strictly above `drop_levels` (`h_l < row_count >> k`).
+        let levels = self.levels();
+        for level in (k + 1)..=levels {
+            let h_l = self.row_count >> level;
+            if !self.dimensions.iter().any(|d| d.height == h_l) {
+                continue;
+            }
+            let check_rows: Vec<usize> = if h_l >= 2 { vec![0, h_l - 1] } else { vec![0] };
+            let inj = hash_rows(h_l, &check_rows);
+            if inj.len() != check_rows.len() {
+                return false;
+            }
+            for (&j, &inj_digest) in check_rows.iter().zip(&inj) {
+                let left = self.upper_digest(level - 1, 2 * j);
+                let right = self.upper_digest(level - 1, 2 * j + 1);
+                let pair = self.compress_pair(left, right);
+                if self.compress_pair(pair, inj_digest) != self.upper_digest(level, j) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[must_use]
+    pub(crate) fn open_single_proof(
+        &self,
+        index: usize,
+        cap_height: usize,
+        hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> Vec<[u8; 32]> {
+        assert!(
+            index < self.row_count,
+            "truncated Merkle index out of bounds"
+        );
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let proof_levels = levels - eff;
+        assert!(
+            self.drop_levels <= proof_levels,
+            "truncated tree drop_levels {} exceeds proof_levels {proof_levels}",
+            self.drop_levels
+        );
+        let mut proof = Vec::with_capacity(proof_levels);
+        if self.drop_levels > 0 {
+            let sub = index >> self.drop_levels;
+            let rebuilt = self
+                .rebuild_subtrees(&[sub], hash_rows)
+                .expect("truncated Merkle subtree root mismatch during open_batch");
+            let mask = (1usize << self.drop_levels) - 1;
+            let local = index & mask;
+            for (level, layer) in rebuilt[0].iter().enumerate() {
+                proof.push(layer[(local >> level) ^ 1]);
+            }
+        }
+        for level in self.drop_levels..proof_levels {
+            proof.push(self.upper_digest(level, (index >> level) ^ 1));
+        }
+        proof
+    }
+
+    #[must_use]
+    pub(crate) fn open_multi_proof(
+        &self,
+        indices: &[usize],
+        cap_height: usize,
+        hash_rows: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    ) -> PrunedMerklePaths<u8, 32> {
+        if indices.is_empty() {
+            return PrunedMerklePaths {
+                sibling_hashes: Vec::new(),
+            };
+        }
+        assert!(
+            indices.iter().all(|&idx| idx < self.row_count),
+            "truncated Merkle index out of bounds"
+        );
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let proof_levels = levels - eff;
+        assert!(
+            self.drop_levels <= proof_levels,
+            "truncated tree drop_levels {} exceeds proof_levels {proof_levels}",
+            self.drop_levels
+        );
+
+        let mut nodes: Vec<usize> = indices.to_vec();
+        nodes.sort_unstable();
+        nodes.dedup();
+
+        let (subs, rebuilt) = if self.drop_levels > 0 {
+            let mut subs: Vec<usize> = nodes.iter().map(|&idx| idx >> self.drop_levels).collect();
+            subs.dedup();
+            let rebuilt = self
+                .rebuild_subtrees(&subs, hash_rows)
+                .expect("truncated Merkle subtree root mismatch during open_multi_batch");
+            (subs, rebuilt)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let mut sibling_hashes = Vec::new();
+        let mut parents = Vec::with_capacity(nodes.len());
+        for level in 0..proof_levels {
+            parents.clear();
+            let mut i = 0;
+            while i < nodes.len() {
+                let group = nodes[i] >> 1;
+                let group_start = group << 1;
+                let mut member = i;
+                for bit in 0..2usize {
+                    let child = group_start + bit;
+                    if member < nodes.len() && nodes[member] == child {
+                        member += 1;
+                    } else {
+                        let sibling = if level < self.drop_levels {
+                            let shift = self.drop_levels - level;
+                            let sub = child >> shift;
+                            let local = child & ((1usize << shift) - 1);
+                            let pos = subs
+                                .binary_search(&sub)
+                                .expect("sibling subtree must be rebuilt");
+                            rebuilt[pos]
+                                .get(level)
+                                .expect("rebuilt subtree covers drop_levels")[local]
+                        } else {
+                            self.upper_digest(level, child)
+                        };
+                        sibling_hashes.push(sibling);
+                    }
+                }
+                parents.push(group);
+                i = member;
+            }
+            core::mem::swap(&mut nodes, &mut parents);
+        }
+
+        PrunedMerklePaths { sibling_hashes }
+    }
 }
 
 impl Drop for CudaMixedMerkleTree {
@@ -5311,7 +7842,380 @@ impl Drop for CudaMixedMerkleTree {
     }
 }
 
+/// Bounded-memory queue that batches small Tier-1 resident matrices by
+/// `(height, shift)` with `release_traces = true`.
+pub(crate) struct PendingResidentLdeBatch {
+    items: Vec<(usize, Goldilocks, RowMajorMatrix<Goldilocks>)>,
+    pending_trace_bytes: usize,
+    pending_lde_bytes: usize,
+}
+
+impl PendingResidentLdeBatch {
+    const MAX_ITEM_TRACE_BYTES: usize = 4usize << 20;
+    const MAX_TOTAL_TRACE_BYTES: usize = 16usize << 20;
+    const MAX_BATCH_TEMP_BYTES: usize = 32usize << 20;
+
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            pending_trace_bytes: 0,
+            pending_lde_bytes: 0,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[must_use]
+    pub(crate) fn can_defer(
+        &self,
+        trace_bytes: usize,
+        lde_bytes: usize,
+        free_bytes: usize,
+        reserve: usize,
+    ) -> bool {
+        trace_bytes <= Self::MAX_ITEM_TRACE_BYTES
+            && self.pending_trace_bytes.saturating_add(trace_bytes) <= Self::MAX_TOTAL_TRACE_BYTES
+            && self
+                .pending_lde_bytes
+                .saturating_add(lde_bytes)
+                .saturating_add(Self::MAX_BATCH_TEMP_BYTES)
+                .saturating_add(reserve)
+                <= free_bytes
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        index: usize,
+        shift: Goldilocks,
+        matrix: RowMajorMatrix<Goldilocks>,
+        trace_bytes: usize,
+        lde_bytes: usize,
+    ) {
+        self.pending_trace_bytes = self.pending_trace_bytes.saturating_add(trace_bytes);
+        self.pending_lde_bytes = self.pending_lde_bytes.saturating_add(lde_bytes);
+        self.items.push((index, shift, matrix));
+    }
+
+    pub(crate) fn flush_into(
+        &mut self,
+        dft: &CudaDft,
+        added_bits: usize,
+        resident: &mut [Option<CudaLde>],
+    ) {
+        if self.items.is_empty() {
+            return;
+        }
+        let items = core::mem::take(&mut self.items);
+        self.pending_trace_bytes = 0;
+        self.pending_lde_bytes = 0;
+        let mut groups: std::collections::BTreeMap<(usize, u64), (Goldilocks, Vec<usize>)> =
+            std::collections::BTreeMap::new();
+        for (pos, (_, shift, mat)) in items.iter().enumerate() {
+            groups
+                .entry((mat.height(), shift.as_canonical_u64()))
+                .or_insert_with(|| (*shift, Vec::new()))
+                .1
+                .push(pos);
+        }
+        for (shift, positions) in groups.into_values() {
+            let mats: Vec<&RowMajorMatrix<Goldilocks>> =
+                positions.iter().map(|&pos| &items[pos].2).collect();
+            let ldes = dft.coset_lde_batch_resident_many(
+                &mats,
+                added_bits,
+                shift,
+                true,
+                Self::MAX_BATCH_TEMP_BYTES,
+            );
+            for (pos, lde) in positions.into_iter().zip(ldes) {
+                resident[items[pos].0] = Some(lde);
+            }
+        }
+    }
+}
+
+const BLAKE3_GRIND_MAX_STACK: usize = 54;
+const BLAKE3_HOST_CHUNK_START: u32 = 1 << 0;
+const BLAKE3_HOST_CHUNK_END: u32 = 1 << 1;
+const BLAKE3_HOST_PARENT: u32 = 1 << 2;
+const BLAKE3_HOST_MSG_SCHEDULE: [[usize; 16]; 7] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+    [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+    [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+    [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+    [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+    [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+];
+
+#[repr(C)]
+struct Blake3GrindParams {
+    chunk_counter: u64,
+    key_words: [u32; 8],
+    mid_cv: [u32; 8],
+    tail_words: [u32; 16],
+    domain_flags: u32,
+    tail_len: u32,
+    full_blocks: u32,
+    stack_len: u32,
+    stack_cvs: [[u32; 8]; BLAKE3_GRIND_MAX_STACK],
+}
+
+#[inline]
+fn blake3_g_host(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {
+    state[a] = state[a].wrapping_add(state[b]).wrapping_add(x);
+    state[d] = (state[d] ^ state[a]).rotate_right(16);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_right(12);
+    state[a] = state[a].wrapping_add(state[b]).wrapping_add(y);
+    state[d] = (state[d] ^ state[a]).rotate_right(8);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_right(7);
+}
+
+fn blake3_compress_host(
+    cv: [u32; 8],
+    block: [u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+) -> [u32; 8] {
+    let iv = crate::p3_adapter::domain_blake3::BLAKE3_IV;
+    let counter_lo = u32::try_from(counter & 0xFFFF_FFFF).expect("low 32 bits fit u32");
+    let counter_hi = u32::try_from(counter >> 32).expect("high 32 bits fit u32");
+    let mut state = [
+        cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7], iv[0], iv[1], iv[2], iv[3],
+        counter_lo, counter_hi, block_len, flags,
+    ];
+    for schedule in BLAKE3_HOST_MSG_SCHEDULE {
+        blake3_g_host(
+            &mut state,
+            0,
+            4,
+            8,
+            12,
+            block[schedule[0]],
+            block[schedule[1]],
+        );
+        blake3_g_host(
+            &mut state,
+            1,
+            5,
+            9,
+            13,
+            block[schedule[2]],
+            block[schedule[3]],
+        );
+        blake3_g_host(
+            &mut state,
+            2,
+            6,
+            10,
+            14,
+            block[schedule[4]],
+            block[schedule[5]],
+        );
+        blake3_g_host(
+            &mut state,
+            3,
+            7,
+            11,
+            15,
+            block[schedule[6]],
+            block[schedule[7]],
+        );
+        blake3_g_host(
+            &mut state,
+            0,
+            5,
+            10,
+            15,
+            block[schedule[8]],
+            block[schedule[9]],
+        );
+        blake3_g_host(
+            &mut state,
+            1,
+            6,
+            11,
+            12,
+            block[schedule[10]],
+            block[schedule[11]],
+        );
+        blake3_g_host(
+            &mut state,
+            2,
+            7,
+            8,
+            13,
+            block[schedule[12]],
+            block[schedule[13]],
+        );
+        blake3_g_host(
+            &mut state,
+            3,
+            4,
+            9,
+            14,
+            block[schedule[14]],
+            block[schedule[15]],
+        );
+    }
+    [
+        state[0] ^ state[8],
+        state[1] ^ state[9],
+        state[2] ^ state[10],
+        state[3] ^ state[11],
+        state[4] ^ state[12],
+        state[5] ^ state[13],
+        state[6] ^ state[14],
+        state[7] ^ state[15],
+    ]
+}
+
+fn load_block_words_host(bytes: &[u8]) -> [u32; 16] {
+    let mut padded = [0u8; 64];
+    padded[..bytes.len()].copy_from_slice(bytes);
+    let mut words = [0u32; 16];
+    let (chunks, _) = padded.as_chunks::<4>();
+    for (w, &chunk) in words.iter_mut().zip(chunks) {
+        *w = u32::from_le_bytes(chunk);
+    }
+    words
+}
+
+fn build_blake3_grind_params(domain: Blake3Domain, input: &[u8]) -> Blake3GrindParams {
+    let key_words = domain.key_words();
+    let domain_flags = domain.domain_flags();
+    let full_chunks = input.len() / 1024;
+    let rem = input.len() % 1024;
+    let full_blocks = rem / 64;
+    let tail_len = rem % 64;
+
+    let mut stack_cvs = [[0u32; 8]; BLAKE3_GRIND_MAX_STACK];
+    let mut stack_len = 0usize;
+    for chunk_idx in 0..full_chunks {
+        let chunk = &input[chunk_idx * 1024..(chunk_idx + 1) * 1024];
+        let counter = u64::try_from(chunk_idx).expect("chunk index fits u64");
+        let mut cv = key_words;
+        for block_idx in 0..16usize {
+            let block = load_block_words_host(&chunk[block_idx * 64..(block_idx + 1) * 64]);
+            let mut flags = domain_flags;
+            if block_idx == 0 {
+                flags |= BLAKE3_HOST_CHUNK_START;
+            }
+            if block_idx == 15 {
+                flags |= BLAKE3_HOST_CHUNK_END;
+            }
+            cv = blake3_compress_host(cv, block, counter, 64, flags);
+        }
+        let mut total_chunks = counter + 1;
+        while (total_chunks & 1) == 0 {
+            stack_len -= 1;
+            let left = stack_cvs[stack_len];
+            let mut parent_block = [0u32; 16];
+            parent_block[..8].copy_from_slice(&left);
+            parent_block[8..].copy_from_slice(&cv);
+            cv = blake3_compress_host(
+                key_words,
+                parent_block,
+                0,
+                64,
+                domain_flags | BLAKE3_HOST_PARENT,
+            );
+            total_chunks >>= 1;
+        }
+        stack_cvs[stack_len] = cv;
+        stack_len += 1;
+    }
+
+    let chunk_counter = u64::try_from(full_chunks).expect("chunk count fits u64");
+    let mut mid_cv = key_words;
+    let partial_chunk = &input[full_chunks * 1024..];
+    for block_idx in 0..full_blocks {
+        let block = load_block_words_host(&partial_chunk[block_idx * 64..(block_idx + 1) * 64]);
+        let flags = domain_flags
+            | if block_idx == 0 {
+                BLAKE3_HOST_CHUNK_START
+            } else {
+                0
+            };
+        mid_cv = blake3_compress_host(mid_cv, block, chunk_counter, 64, flags);
+    }
+    let tail_words = load_block_words_host(&partial_chunk[full_blocks * 64..]);
+
+    Blake3GrindParams {
+        chunk_counter,
+        key_words,
+        mid_cv,
+        tail_words,
+        domain_flags,
+        tail_len: u32::try_from(tail_len).expect("tail_len < 64"),
+        full_blocks: u32::try_from(full_blocks).expect("full_blocks < 16"),
+        stack_len: u32::try_from(stack_len).expect("stack_len <= 54"),
+        stack_cvs,
+    }
+}
+
+pub(crate) fn blake3_grind_on_device(
+    device_id: i32,
+    domain: Blake3Domain,
+    input_buffer: &[u8],
+    bits: usize,
+    order: u64,
+) -> Option<u64> {
+    if unsafe { multi_stark_cuda_has_device(device_id) } == 0 {
+        return None;
+    }
+    let params = build_blake3_grind_params(domain, input_buffer);
+    let mask = (1u64 << bits) - 1;
+    let window_shift = bits.saturating_add(2).clamp(22, 27);
+    let window = 1u64 << window_shift;
+    let mut base = 0u64;
+    while base < order {
+        let count = order.saturating_sub(base).min(window);
+        let mut found = u64::MAX;
+        // SAFETY: `params` and `found` are live for the synchronous FFI call.
+        let status = unsafe {
+            multi_stark_cuda_blake3_grind(device_id, &params, base, count, mask, &mut found)
+        };
+        if status != 0 {
+            return None;
+        }
+        if found != u64::MAX {
+            return Some(found);
+        }
+        base = base.saturating_add(count);
+    }
+    None
+}
+
+/// Searches `[0, order)` on the configured CUDA device for the smallest
+/// BLAKE3 proof-of-work witness matching `bits` trailing zero bits in the
+/// final 8 digest bytes, returning `None` if no CUDA device is available.
+pub(crate) fn try_blake3_grind(
+    domain: Blake3Domain,
+    input_buffer: &[u8],
+    bits: usize,
+    order: u64,
+) -> Option<u64> {
+    blake3_grind_on_device(configured_device(), domain, input_buffer, bits, order)
+}
+
 unsafe extern "C" {
+    fn multi_stark_cuda_has_device(device_id: i32) -> i32;
+    fn multi_stark_cuda_blake3_grind(
+        device_id: i32,
+        params: *const Blake3GrindParams,
+        base: u64,
+        count: u64,
+        mask: u64,
+        found_witness: *mut u64,
+    ) -> i32;
     fn multi_stark_cuda_release_memory() -> i32;
     fn multi_stark_cuda_memory_info(
         device_id: i32,
@@ -5345,6 +8249,77 @@ unsafe extern "C" {
         width: usize,
         added_bits: usize,
         plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_s1_profile_take(out: *mut u64);
+
+    fn multi_stark_cuda_coset_lde_create_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        inputs: *const *const u64,
+        widths: *const usize,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+        release_traces: bool,
+    ) -> i32;
+
+    fn multi_stark_cuda_coset_lde_from_device_1x_batch(
+        device_id: i32,
+        handles: *mut *mut c_void,
+        traces: *const *mut u64,
+        widths: *const usize,
+        keep_traces: *const u8,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_lde_take_trace(
+        device_id: i32,
+        handle: *mut c_void,
+        trace_out: *mut *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_free_device_ptr(device_id: i32, ptr: *mut u64) -> i32;
+
+    fn multi_stark_cuda_coset_lde_in_place_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        height: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_forward_in_place_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        height: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_quotient_forward_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        quotient_size: usize,
+        ext_degree: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_quotient_gather_slices_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        quotient_sizes: *const usize,
+        quotient_degrees: *const usize,
+        slice_weights: *const *const u64,
+        count: usize,
+        ext_degree: usize,
+        log_blowup: usize,
     ) -> i32;
 
     fn multi_stark_cuda_shifted_coeffs_to_lde(
@@ -5443,7 +8418,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5473,7 +8448,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5508,7 +8483,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5793,6 +8768,13 @@ unsafe extern "C" {
         query_count: usize,
         siblings: *mut u8,
     ) -> i32;
+    fn multi_stark_cuda_mixed_merkle_copy_upper(
+        device_id: i32,
+        handle: *const c_void,
+        drop_levels: usize,
+        dst: *mut u8,
+        dst_digest_count: usize,
+    ) -> i32;
 
     fn multi_stark_cuda_mixed_merkle_destroy(device_id: i32, handle: *mut c_void) -> i32;
 
@@ -5910,7 +8892,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -5957,7 +8939,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6098,7 +9080,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6127,7 +9109,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6161,7 +9143,7 @@ unsafe extern "C" {
         nodes: *const c_void,
         node_count: usize,
         slot_count: usize,
-        roots: *const u32,
+        roots: *const c_void,
         root_count: usize,
         lookups: *const c_void,
         lookup_count: usize,
@@ -6197,6 +9179,35 @@ unsafe extern "C" {
         quotient_plan: *const RawPlan,
         lde_plan: *const RawPlan,
         slice_weights: *const u64,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_batch_ext2(
+        device_id: i32,
+        output_handles: *mut *mut c_void,
+        items: *const CudaQuotientEvalBatchItem,
+        count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        ext_w: u64,
+        quotient_size: usize,
+        next_step: usize,
+        log_blowup: usize,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_batch_ext3(
+        device_id: i32,
+        output_handles: *mut *mut c_void,
+        items: *const CudaQuotientEvalBatchItem,
+        count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        quotient_size: usize,
+        next_step: usize,
+        log_blowup: usize,
     ) -> i32;
     fn multi_stark_cuda_fri_workspace_create_ext3(
         device_id: i32,
@@ -6690,9 +9701,14 @@ mod tests {
         let mut rng = SmallRng::seed_from_u64(0xb1a3e3);
         for message_bytes in [
             1usize, 3, 4, 7, 8, 16, 31, 32, 63, 64, 65, 127, 128, 129, 511, 512, 513, 1023, 1024,
-            1025, 2048, 3072, 4264, 7400, 32768,
+            1025, 2048, 3072, 4264, 7400, 16384, 16385, 32768, 32769, 40008, 65536, 98304, 131072,
         ] {
-            for message_count in [1, 31, 32, 33, 255, 256, 257, 513] {
+            let counts: &[usize] = if message_bytes > 32 * 1024 {
+                &[1, 7, 33]
+            } else {
+                &[1, 31, 32, 33, 255, 256, 257, 513]
+            };
+            for &message_count in counts {
                 let messages: Vec<u8> = (0..message_bytes * message_count)
                     .map(|_| rng.random())
                     .collect();
@@ -6719,6 +9735,122 @@ mod tests {
                         "message_bytes={message_bytes}, count={message_count}, index={index}"
                     );
                 }
+            }
+        }
+
+        // Exact 1 MiB (1,024 chunks, 131,072 Goldilocks columns) boundary check.
+        let max_bytes = mmcs::MAX_DEVICE_LEAF_ROW_BYTES;
+        let max_rows: Vec<u8> = (0..max_bytes * 2).map(|_| rng.random()).collect();
+        let gpu_max = blake3_hash_rows(0, &max_rows, max_bytes);
+        for (index, message) in max_rows.chunks_exact(max_bytes).enumerate() {
+            let expected: [u8; 32] = Blake3.hash_iter(message.iter().copied());
+            assert_eq!(gpu_max[index], expected, "1 MiB row index={index}");
+        }
+    }
+
+    #[test]
+    fn direct_read_lde_leaf_hashing_matches_cpu_wide_and_salted() {
+        use crate::p3_adapter::domain_blake3::DomainBlake3;
+        use crate::p3_adapter::zk::derive_leaf_salt;
+        use p3_symmetric::SerializingHasher;
+
+        let device = configured_device();
+        let mut rng = SmallRng::seed_from_u64(0x1eaf_b1a3_e301);
+        let salt_seed = [0xA5u8; 32];
+
+        let make_mat = |rng: &mut SmallRng, height: usize, width: usize| {
+            RowMajorMatrix::new(
+                (0..height * width)
+                    .map(|_| Goldilocks::from_u64(rng.random::<u64>() % Goldilocks::ORDER_U64))
+                    .collect(),
+                width,
+            )
+        };
+
+        // Cover 1 col .. >5,000 cols (>32 KiB), sub-warp sizes 1/2/4/8/16/32,
+        // salt straddling a 1024-byte chunk boundary (127, 128 cols),
+        // hybrid resident+host matrices, and >64 matrices (async ring path).
+        let cases: &[(&str, usize, Vec<usize>, bool)] = &[
+            ("single_1col", 64, vec![1], false),
+            ("subwarp2_split", 64, vec![3, 129, 7], false),
+            ("subwarp4_split", 32, vec![100, 150, 200], false),
+            ("subwarp8_hybrid", 32, vec![300, 400, 250], true),
+            ("salt_boundary_127", 32, vec![127], false),
+            ("salt_boundary_128", 32, vec![128], false),
+            ("wide_over_32kib_5120cols", 16, vec![2000, 3120], false),
+            ("wide_hybrid_6000cols", 8, vec![2500, 3500], true),
+            ("many_matrices_80_ring", 16, vec![5; 80], false),
+        ];
+
+        for (label, height, widths, hybrid) in cases {
+            let matrices: Vec<RowMajorMatrix<Goldilocks>> = widths
+                .iter()
+                .map(|&w| make_mat(&mut rng, *height, w))
+                .collect();
+            let resident_storage: Vec<Option<CudaLde>> = matrices
+                .iter()
+                .enumerate()
+                .map(|(idx, mat)| {
+                    if *hybrid && idx % 2 == 1 {
+                        None
+                    } else {
+                        Some(CudaLde::from_row_major_matrix(device, mat))
+                    }
+                })
+                .collect();
+            let resident_refs: Vec<Option<&CudaLde>> =
+                resident_storage.iter().map(Option::as_ref).collect();
+            let host_refs: Vec<Option<&RowMajorMatrix<Goldilocks>>> = matrices
+                .iter()
+                .enumerate()
+                .map(|(idx, mat)| {
+                    if *hybrid && idx % 2 == 1 {
+                        Some(mat)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            // Plain & v6 unsalted parity.
+            for (use_v6, domain) in [
+                (false, Blake3Domain::Plain),
+                (true, Blake3Domain::MerkleLeaf),
+            ] {
+                let actual = CudaMixedMerkleTree::hash_hybrid_height_group_with_domain(
+                    device,
+                    &resident_refs,
+                    &host_refs,
+                    use_v6,
+                );
+                let hasher = SerializingHasher::new(DomainBlake3::new(domain));
+                for (row, got) in actual.iter().enumerate() {
+                    let expected: [u8; 32] =
+                        hasher.hash_iter(matrices.iter().flat_map(|m| m.row(row).unwrap()));
+                    assert_eq!(*got, expected, "{label} v6={use_v6} row={row}");
+                }
+            }
+
+            // v6-zk salted parity (including salt straddling chunk boundaries & >32 KiB).
+            let actual_zk = CudaMixedMerkleTree::hash_hybrid_height_group_v6zk(
+                device,
+                &resident_refs,
+                &host_refs,
+                &salt_seed,
+            );
+            let zk_domain = Blake3Domain::ZkMerkleLeaf;
+            for (row, got) in actual_zk.iter().enumerate() {
+                let salt = derive_leaf_salt(&salt_seed, *height, row);
+                let mut bytes =
+                    Vec::with_capacity(widths.iter().sum::<usize>() * size_of::<Goldilocks>() + 16);
+                for mat in &matrices {
+                    for val in mat.row(row).unwrap() {
+                        bytes.extend_from_slice(&val.as_canonical_u64().to_le_bytes());
+                    }
+                }
+                bytes.extend_from_slice(&salt);
+                let expected = zk_domain.hash_bytes(&bytes);
+                assert_eq!(*got, expected, "{label} v6-zk row={row}");
             }
         }
     }
@@ -7156,6 +10288,302 @@ mod tests {
             assert_eq!(p, left[i] * right[i], "product {i}");
             let expected_inv = left[i].try_inverse().unwrap_or(Ext3::ZERO);
             assert_eq!(inv, expected_inv, "inverse {i}");
+        }
+    }
+
+    #[test]
+    fn blake3_grind_params_reconstruct_exact_digest() {
+        const ROOT: u32 = 1 << 3;
+        let domains = [
+            Blake3Domain::Plain,
+            Blake3Domain::TranscriptSingle,
+            Blake3Domain::TranscriptBatch,
+            Blake3Domain::ZkTranscriptSingle,
+            Blake3Domain::ZkTranscriptBatch,
+        ];
+        let lengths = [
+            0usize, 1, 7, 8, 32, 55, 56, 57, 63, 64, 128, 960, 1016, 1017, 1020, 1023, 1024, 1025,
+            2040, 2041, 2047, 2048, 3072, 4089, 4095, 4096,
+        ];
+        let mut rng = SmallRng::seed_from_u64(0x9E37_79B9_7F4A_7C15);
+        for domain in domains {
+            for len in lengths {
+                let buf: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+                let witness: u64 = rng.random();
+                let params = build_blake3_grind_params(domain, &buf);
+                let tail_len = params.tail_len as usize;
+                let mut block0 = params.tail_words;
+                let mut block1 = [0u32; 16];
+                for b in 0..8usize {
+                    let byte_val =
+                        u32::try_from((witness >> (8 * b)) & 0xFF).expect("byte fits u32");
+                    let pos = tail_len + b;
+                    let shift = u32::try_from((pos & 3) * 8).expect("bit shift < 32");
+                    if pos < 64 {
+                        block0[pos >> 2] |= byte_val << shift;
+                    } else {
+                        let p1 = pos - 64;
+                        block1[p1 >> 2] |= byte_val << shift;
+                    }
+                }
+                let cv = if params.full_blocks == 15 && params.tail_len > 56 {
+                    let mut cv0 = blake3_compress_host(
+                        params.mid_cv,
+                        block0,
+                        params.chunk_counter,
+                        64,
+                        params.domain_flags | BLAKE3_HOST_CHUNK_END,
+                    );
+                    let mut stack = params.stack_cvs[..params.stack_len as usize].to_vec();
+                    let mut tc = params.chunk_counter + 1;
+                    while (tc & 1) == 0 {
+                        let left = stack.pop().expect("non-empty BLAKE3 stack");
+                        let mut pblock = [0u32; 16];
+                        pblock[..8].copy_from_slice(&left);
+                        pblock[8..].copy_from_slice(&cv0);
+                        cv0 = blake3_compress_host(
+                            params.key_words,
+                            pblock,
+                            0,
+                            64,
+                            params.domain_flags | BLAKE3_HOST_PARENT,
+                        );
+                        tc >>= 1;
+                    }
+                    stack.push(cv0);
+                    let mut cv1 = blake3_compress_host(
+                        params.key_words,
+                        block1,
+                        params.chunk_counter + 1,
+                        params.tail_len - 56,
+                        params.domain_flags | BLAKE3_HOST_CHUNK_START | BLAKE3_HOST_CHUNK_END,
+                    );
+                    while let Some(left) = stack.pop() {
+                        let mut pblock = [0u32; 16];
+                        pblock[..8].copy_from_slice(&left);
+                        pblock[8..].copy_from_slice(&cv1);
+                        let flags = params.domain_flags
+                            | BLAKE3_HOST_PARENT
+                            | if stack.is_empty() { ROOT } else { 0 };
+                        cv1 = blake3_compress_host(params.key_words, pblock, 0, 64, flags);
+                    }
+                    cv1
+                } else {
+                    let start_flag = if params.full_blocks == 0 {
+                        BLAKE3_HOST_CHUNK_START
+                    } else {
+                        0
+                    };
+                    let root_flag = if params.stack_len == 0 { ROOT } else { 0 };
+                    let mut cv = if params.tail_len <= 56 {
+                        blake3_compress_host(
+                            params.mid_cv,
+                            block0,
+                            params.chunk_counter,
+                            params.tail_len + 8,
+                            params.domain_flags | start_flag | BLAKE3_HOST_CHUNK_END | root_flag,
+                        )
+                    } else {
+                        let c0 = blake3_compress_host(
+                            params.mid_cv,
+                            block0,
+                            params.chunk_counter,
+                            64,
+                            params.domain_flags | start_flag,
+                        );
+                        blake3_compress_host(
+                            c0,
+                            block1,
+                            params.chunk_counter,
+                            params.tail_len - 56,
+                            params.domain_flags | BLAKE3_HOST_CHUNK_END | root_flag,
+                        )
+                    };
+                    for s in (1..=params.stack_len as usize).rev() {
+                        let mut pblock = [0u32; 16];
+                        pblock[..8].copy_from_slice(&params.stack_cvs[s - 1]);
+                        pblock[8..].copy_from_slice(&cv);
+                        let flags = params.domain_flags
+                            | BLAKE3_HOST_PARENT
+                            | if s == 1 { ROOT } else { 0 };
+                        cv = blake3_compress_host(params.key_words, pblock, 0, 64, flags);
+                    }
+                    cv
+                };
+                let mut got = [0u8; 32];
+                let (out_chunks, _) = got.as_chunks_mut::<4>();
+                for (w, out) in cv.iter().zip(out_chunks) {
+                    *out = w.to_le_bytes();
+                }
+                let mut full = buf.clone();
+                full.extend_from_slice(&witness.to_le_bytes());
+                let expected = domain.hash_bytes(&full);
+                assert_eq!(got, expected, "domain={domain:?} len={len}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA GPU"]
+    fn batched_resident_coset_lde_matches_single_and_cpu() {
+        let gpu = CudaDft::without_auxiliary_devices(configured_device());
+        let mut rng = SmallRng::seed_from_u64(0xB47C_4ED1_0DE0_0001);
+        let shifts = [
+            Goldilocks::ONE,
+            Goldilocks::GENERATOR,
+            Goldilocks::from_u64(42),
+        ];
+
+        for (height, added_bits) in [(1usize, 1usize), (2, 1), (16, 0), (64, 2), (256, 2)] {
+            for shift in shifts {
+                let widths = [1usize, 3, 7, 8, 13, 33, 64];
+                let mats: Vec<RowMajorMatrix<Goldilocks>> = widths
+                    .iter()
+                    .map(|&w| {
+                        let vals: Vec<Goldilocks> = (0..height * w)
+                            .map(|_| Goldilocks::from_u64(rng.random()))
+                            .collect();
+                        RowMajorMatrix::new(vals, w)
+                    })
+                    .collect();
+                let refs: Vec<&RowMajorMatrix<Goldilocks>> = mats.iter().collect();
+                let expected: Vec<RowMajorMatrix<Goldilocks>> = refs
+                    .iter()
+                    .map(|m| {
+                        gpu.coset_lde_batch_resident(m, added_bits, shift)
+                            .to_row_major_matrix()
+                    })
+                    .collect();
+
+                for release_traces in [false, true] {
+                    let batched = gpu.coset_lde_batch_resident_many(
+                        &refs,
+                        added_bits,
+                        shift,
+                        release_traces,
+                        64 << 20,
+                    );
+                    assert_eq!(batched.len(), mats.len());
+                    for (idx, (got_lde, exp)) in batched.iter().zip(expected.iter()).enumerate() {
+                        assert_eq!(
+                            got_lde.has_device_trace(),
+                            !release_traces,
+                            "trace residency mismatch height={height} added_bits={added_bits} idx={idx}"
+                        );
+                        assert_eq!(
+                            got_lde.to_row_major_matrix().values,
+                            exp.values,
+                            "batched LDE mismatch height={height} added_bits={added_bits} shift={shift:?} release={release_traces} idx={idx}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Exercise >64 matrices (`PtrLdeGroupSource` device descriptor upload path)
+        // and tight chunking cap.
+        let height = 32usize;
+        let added_bits = 2usize;
+        let shift = Goldilocks::GENERATOR;
+        let many: Vec<RowMajorMatrix<Goldilocks>> = (0..80usize)
+            .map(|i| {
+                let w = (i % 9) + 1;
+                let vals: Vec<Goldilocks> = (0..height * w)
+                    .map(|_| Goldilocks::from_u64(rng.random()))
+                    .collect();
+                RowMajorMatrix::new(vals, w)
+            })
+            .collect();
+        let many_refs: Vec<&RowMajorMatrix<Goldilocks>> = many.iter().collect();
+        let batched_80 =
+            gpu.coset_lde_batch_resident_many(&many_refs, added_bits, shift, true, 64 << 20);
+        let chunked_80 =
+            gpu.coset_lde_batch_resident_many(&many_refs, added_bits, shift, false, 16 << 10);
+        for (idx, mat) in many_refs.iter().enumerate() {
+            let expected = gpu
+                .coset_lde_batch_resident(mat, added_bits, shift)
+                .to_row_major_matrix();
+            assert!(!batched_80[idx].has_device_trace());
+            assert!(chunked_80[idx].has_device_trace());
+            assert_eq!(
+                batched_80[idx].to_row_major_matrix().values,
+                expected.values,
+                "80-matrix batched LDE mismatch idx={idx}"
+            );
+            assert_eq!(
+                chunked_80[idx].to_row_major_matrix().values,
+                expected.values,
+                "80-matrix chunked LDE mismatch idx={idx}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA GPU"]
+    fn cuda_blake3_grind_matches_cpu_across_domains_and_lengths() {
+        use p3_challenger::{CanObserve, GrindingChallenger};
+        let device = configured_device();
+        let cpu_grind = |domain: Blake3Domain, buf: &[u8], bits: usize| -> u64 {
+            let mask = (1u64 << bits) - 1;
+            let mut prefix = domain.hasher();
+            prefix.update(buf);
+            for i in 0..Goldilocks::ORDER_U64 {
+                let mut h = prefix.clone();
+                h.update(&i.to_le_bytes());
+                let d: [u8; 32] = h.finalize().into();
+                let word =
+                    u64::from_be_bytes([d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31]]);
+                if (word & mask) == 0 {
+                    return i;
+                }
+            }
+            panic!("no witness found");
+        };
+
+        let domains = [
+            Blake3Domain::Plain,
+            Blake3Domain::TranscriptSingle,
+            Blake3Domain::TranscriptBatch,
+            Blake3Domain::ZkTranscriptSingle,
+            Blake3Domain::ZkTranscriptBatch,
+        ];
+        let lengths = [
+            0usize, 1, 7, 8, 32, 55, 56, 57, 63, 64, 1016, 1017, 1020, 1023, 1024, 2041, 2047,
+            2048, 4089, 4095, 4096,
+        ];
+        let mut rng = SmallRng::seed_from_u64(0xB1A3_E300_681D_0001);
+        for domain in domains {
+            for len in lengths {
+                let buf: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+                for bits in [1usize, 8, 13] {
+                    let expected = cpu_grind(domain, &buf, bits);
+                    let got =
+                        blake3_grind_on_device(device, domain, &buf, bits, Goldilocks::ORDER_U64)
+                            .expect("CUDA grind returned None");
+                    assert_eq!(got, expected, "domain={domain:?} len={len} bits={bits}");
+                }
+            }
+        }
+
+        // End-to-end Blake3Challenger::grind(18) parity across transcript domains.
+        for domain in [
+            Blake3Domain::Plain,
+            Blake3Domain::TranscriptBatch,
+            Blake3Domain::ZkTranscriptBatch,
+        ] {
+            let mut challenger = crate::types::Blake3Challenger::new(Vec::new(), domain);
+            let mut raw = Vec::new();
+            for k in 0..17u64 {
+                let v = Goldilocks::from_u64(k.wrapping_mul(0x9E37_79B9) + 1);
+                challenger.observe(v);
+                raw.extend_from_slice(&v.to_unique_u64().to_le_bytes());
+            }
+            let got = challenger.grind(18);
+            let expected = Goldilocks::from_u64(cpu_grind(domain, &raw, 18));
+            assert_eq!(
+                got, expected,
+                "challenger.grind(18) mismatch for {domain:?}"
+            );
         }
     }
 

@@ -579,15 +579,6 @@ section Rows
 
 variable {M : StarkModel F EF K} {sys : System F D} {θ : ℝ} {com com' : Compiled.Committed K D}
 
-omit [DecidableEq K] [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
-/-- The base-field rows under a root only depend on the committed rows under
-that root. -/
-private theorem baseRows_congr (M : StarkModel F EF K) {root : D} (h : com root = com' root) :
-    M.baseRows com root = M.baseRows com' root := by
-  funext dims mi i
-  unfold StarkModel.baseRows
-  rw [h]
-
 omit [Inhabited D] [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- The polynomial a column under a root decodes to only depends on the
 committed rows under that root. -/

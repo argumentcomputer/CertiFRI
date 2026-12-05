@@ -243,9 +243,10 @@ fn zero_batch_claim_and_message_denominators_are_rejected() {
             messages: vec![],
         },
         proofs: vec![proof],
+        pinned: vec![],
     };
     assert!(matches!(
-        system.verify_batch_shard(&batch.preamble, 0, &batch.proofs[0]),
+        system.verify_batch_shard(&batch.preamble, &[], 0, &batch.proofs[0]),
         Err(VerificationError::InvalidChallenge)
     ));
     batch.preamble.headers[0].claims.clear();

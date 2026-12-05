@@ -1,0 +1,21 @@
+{
+  "description": "2 circuits (fixed table, grouped lookups), 1 shard, stage-1 pinning, folding by eight",
+  "claims": [[1, 1, 1]],
+  "log_blowup": 4,
+  "cap_height": 0,
+  "log_final_poly_len": 0,
+  "max_log_arity": 3,
+  "num_queries": 58,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 8,
+  "stage_1_pinning": 1,
+  "num_shards": 1,
+  "num_circuits": 2,
+  "num_messages": 0,
+  "system_bytes_len": 357,
+  "proof_bytes_len": 27586,
+  "claims_bytes_len": 40,
+  "system_digest": "a85d06eeb41fa0548df410f53e74bed82c51cb02c363a7955b0435836d3e1448",
+  "proof_digest": "4b5296993c4789b1268944ae09fd0f4b3bbf0c730b5a9324fb34abd3215807b5",
+  "claims_digest": "c2ee0262d5602c28c5a761f5bda6c11600496ef78b4dfa60448f4f90efb9b5c3"
+}

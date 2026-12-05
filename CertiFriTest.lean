@@ -16,6 +16,10 @@ import CertiFriTest.P3.Fri
 import CertiFriTest.P3.FriTensor
 import CertiFriTest.Stark.Arith
 import CertiFriTest.Stark.MultiStark
+import CertiFriTest.Stark.V6Bytes
+import CertiFriTest.Stark.FixedKeygen
+import CertiFriTest.Stark.StatementHypotheses
+import CertiFriTest.Stark.ConstraintsPlain
 
 /-!
 # Tests

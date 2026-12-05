@@ -1,4 +1,5 @@
 import CertiFriProofs.P3.GoldilocksExt3Qrom64
+import CertiFriProofs.P3.GoldilocksExt3QromFull
 import CertiFriProofs.P3.VerifyBytesPinnedMultiKeyed
 
 /-!
@@ -203,6 +204,86 @@ theorem posControl_blake3_256_headroom_at_64 :
 /-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs(whitespace := lax) in
 #print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked
+
+/-- info: 'CertiFri.Qrom.compInDomain_batchComp_of_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.compInDomain_batchComp_of_accepts
+
+/-- info: 'CertiFri.Qrom.stdQro_verifyBatchPinned_concrete_uncond_of_pinPcsStep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.Qrom.stdQro_verifyBatchPinned_concrete_uncond_of_pinPcsStep
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorPinned_v6_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorPinned_v6_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorPinned_v6_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorPinned_v6_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_uncond_checked_sub_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorPinned_v6_uncond_checked_sub_one
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorMultiArityPinned_ep1_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorMultiArityPinned_ep1_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorMultiArityPinned_ep1_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorMultiArityPinned_ep1_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_uncond_checked_sub_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_uncond_checked_sub_one
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorMultiArityPinned_ep1Fast_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQroFull_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro61_verifyBatchTensorMultiArityPinned_ep1Compact_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorPinned_v6_concrete_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorPinned_v6_concrete_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorPinned_v6_concrete_uncond_checked_sub_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorPinned_v6_concrete_uncond_checked_sub_one
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1_concrete_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1_concrete_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1_concrete_uncond_checked_sub_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1_concrete_uncond_checked_sub_one
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_concrete_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1Fast_concrete_uncond_checked
+
+/-- info: 'CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_concrete_uncond_checked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs(whitespace := lax) in
+#print axioms CertiFri.P3.GoldilocksExt3.stdQro64_verifyBatchTensorMultiArityPinned_ep1Compact_concrete_uncond_checked
 
 /-- info: 'CertiFri.P3.VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1Balanced_keyed_133_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs(whitespace := lax) in

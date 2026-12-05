@@ -40,12 +40,12 @@ pub use crate::p3_adapter::domain_blake2b::{
     DomainBlake2b512, GoldilocksBlake2b512V7Config, GoldilocksV7Config, V7_EP1_COMMIT_PARAMS,
     V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
 };
+pub use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
+pub use crate::p3_adapter::fri_batching::FriBatching;
 pub use crate::p3_adapter::v7_zk::{
     GoldilocksBlake2b512V7ZkConfig, GoldilocksV7ZkConfig, V7_ZK_LEAF_SALT_BYTES,
     V7_ZK_RANDOMIZER_WIDTH,
 };
-pub use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
-pub use crate::p3_adapter::fri_batching::FriBatching;
 use crate::traits::ExtensionModulus;
 
 pub type Val = Goldilocks;

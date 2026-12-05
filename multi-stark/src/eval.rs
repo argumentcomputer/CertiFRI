@@ -243,11 +243,7 @@ impl<F: Field> ConstraintGraph<F> {
     /// alpha-power 5-tuples `[c0, c1, c2, c3, c4]` directly off the sweep
     /// buffer (Protocol `v7` / `Goldilocks^5` fast path).
     #[inline]
-    pub fn fold_constraints_d5<W: Algebra<F>>(
-        &self,
-        buf: &[W],
-        alpha_quints: &[[F; 5]],
-    ) -> [W; 5] {
+    pub fn fold_constraints_d5<W: Algebra<F>>(&self, buf: &[W], alpha_quints: &[[F; 5]]) -> [W; 5] {
         debug_assert!(alpha_quints.len() >= self.zeros.len());
         let mut acc = [W::ZERO; 5];
         for (z, p) in self.zeros.iter().zip(&alpha_quints[..self.zeros.len()]) {

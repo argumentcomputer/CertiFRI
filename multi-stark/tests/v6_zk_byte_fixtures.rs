@@ -531,7 +531,14 @@ fn three_circuits(
 fn trace_a(rows: u64, pushed: u64) -> RowMajorMatrix<Val> {
     RowMajorMatrix::new(
         (1..=rows)
-            .flat_map(|x| [v(x), v(x * x), v(u64::from(x <= pushed)), v(u64::from(x == 1))])
+            .flat_map(|x| {
+                [
+                    v(x),
+                    v(x * x),
+                    v(u64::from(x <= pushed)),
+                    v(u64::from(x == 1)),
+                ]
+            })
             .collect(),
         4,
     )

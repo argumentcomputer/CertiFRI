@@ -8,6 +8,7 @@
 //!   ([`Blake2b512V7Challenger`]):
 //!   - `state_{r} = BLAKE2b-512(absorb_dom, r_le || state_{r-1} || msg_r)`
 //!   - `out_{r,c} = BLAKE2b-512(squeeze_dom, r_le || state_{r} || c_le)`
+//!
 //!   Each squeeze yields 8 little-endian `u64` words (enough for a full
 //!   `Goldilocks^5` challenge in a single compression call, with zero
 //!   multi-squeeze hash chaining).
@@ -675,14 +676,8 @@ where
 }
 
 /// Underlying Plonky3 Merkle-tree MMCS using `BLAKE2b-512` with `[u64; 8]` digests.
-pub type V7InnerFieldMmcs = MerkleTreeMmcs<
-    Val,
-    u64,
-    SerializingHasher<DomainBlake2b512>,
-    Blake2b512Compression,
-    2,
-    8,
->;
+pub type V7InnerFieldMmcs =
+    MerkleTreeMmcs<Val, u64, SerializingHasher<DomainBlake2b512>, Blake2b512Compression, 2, 8>;
 
 /// CPU `BLAKE2b-512` MMCS over Goldilocks base-field matrices (`[u64; 8]` digests)
 /// with strict `MerkleCap` root-count validation.
@@ -813,14 +808,16 @@ impl<Dft: TwoAdicSubgroupDft<Val>, FriMmcs> V7TensorTwoAdicFriPcs<Dft, FriMmcs> 
         Self { dft, mmcs, fri }
     }
 
-    fn compute_lde(&self, domain: TwoAdicMultiplicativeCoset<Val>, evals: RowMajorMatrix<Val>) -> RowMajorMatrix<Val> {
+    fn compute_lde(
+        &self,
+        domain: TwoAdicMultiplicativeCoset<Val>,
+        evals: RowMajorMatrix<Val>,
+    ) -> RowMajorMatrix<Val> {
         let shift = Val::GENERATOR / domain.shift();
-        let lde = self
-            .dft
+        self.dft
             .coset_lde_batch(evals, self.fri.log_blowup, shift)
             .bit_reverse_rows()
-            .to_row_major_matrix();
-        lde
+            .to_row_major_matrix()
     }
 
     fn re_evaluate_from_lde<'a>(
@@ -1030,8 +1027,7 @@ where
                 for (&point, openings) in points_for_mat.iter().zip(openings_for_mat) {
                     let w_open = open_weights[opening_idx_by_height[log_height]];
                     opening_idx_by_height[log_height] += 1;
-                    let rv: EF =
-                        dot_product(col_weights.iter().copied(), openings.iter().copied());
+                    let rv: EF = dot_product(col_weights.iter().copied(), openings.iter().copied());
                     let inv_denom = inv_denoms.get(&point).unwrap().as_slice();
                     point_params.push((w_open, rv, inv_denom));
                 }
@@ -1133,7 +1129,13 @@ pub type V7Pcs<EF> = FriPcs<
 /// `FriBatching::Tensor`, and Stage-1 pinning (enabled by default).
 pub struct GoldilocksV7Config<EF>
 where
-    EF: TwoAdicField + ExtensionField<Val> + ExtensionOf<Val> + BasedVectorSpace<Val> + Clone + Send + Sync,
+    EF: TwoAdicField
+        + ExtensionField<Val>
+        + ExtensionOf<Val>
+        + BasedVectorSpace<Val>
+        + Clone
+        + Send
+        + Sync,
 {
     pcs: V7Pcs<EF>,
     commitment_params: CommitmentParameters,
@@ -1150,12 +1152,19 @@ pub type GoldilocksBlake2b512V7Config = GoldilocksV7Config<ExtVal5>;
 
 impl<EF> GoldilocksV7Config<EF>
 where
-    EF: TwoAdicField + ExtensionField<Val> + ExtensionOf<Val> + BasedVectorSpace<Val> + Clone + Send + Sync,
+    EF: TwoAdicField
+        + ExtensionField<Val>
+        + ExtensionOf<Val>
+        + BasedVectorSpace<Val>
+        + Clone
+        + Send
+        + Sync,
 {
     /// Constructs a Protocol `v7` configuration with Stage-1 pinning enabled
     /// and mandatory `FriBatching::Tensor`.
     pub fn new(commitment_params: CommitmentParameters, fri_params: FriParameters) -> Self {
-        let leaf_hasher = SerializingHasher::new(DomainBlake2b512::new(Blake2bDomain::V7MerkleLeaf));
+        let leaf_hasher =
+            SerializingHasher::new(DomainBlake2b512::new(Blake2bDomain::V7MerkleLeaf));
         let compress = Blake2b512Compression::new(Blake2bDomain::V7MerkleCompress);
         let val_mmcs = V7FieldMmcs::new(leaf_hasher, compress, commitment_params.cap_height);
         let challenge_mmcs = V7ChallengeMmcs::new(val_mmcs.clone());
@@ -1256,7 +1265,13 @@ where
 
 impl<EF> ProofConfig for GoldilocksV7Config<EF>
 where
-    EF: TwoAdicField + ExtensionField<Val> + ExtensionOf<Val> + BasedVectorSpace<Val> + Clone + Send + Sync,
+    EF: TwoAdicField
+        + ExtensionField<Val>
+        + ExtensionOf<Val>
+        + BasedVectorSpace<Val>
+        + Clone
+        + Send
+        + Sync,
 {
     type Pcs = V7Pcs<EF>;
     type Challenge = EF;
@@ -1342,8 +1357,7 @@ mod tests {
             hex(&k1),
             "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
         );
-        let k2 = Blake2bDomain::Plain
-            .hash_bytes(b"The quick brown fox jumps over the lazy dog");
+        let k2 = Blake2bDomain::Plain.hash_bytes(b"The quick brown fox jumps over the lazy dog");
         assert_eq!(
             hex(&k2),
             "a8add4bdddfd93e4877d2746e62817b116364a1fa7bc148d95090bc7333b3673f82401cf7aa2e4cb1ecd90296e3f14cb5413f8ed77be73045b13914cdcd6a918"
@@ -1486,7 +1500,8 @@ mod tests {
             vec![],
         );
         assert_eq!(proof.pinned.len(), 2);
-        sys.verify_batch(&proof).expect("v7 binary pinned 2-shard verify");
+        sys.verify_batch(&proof)
+            .expect("v7 binary pinned 2-shard verify");
 
         // Tampering with a pinned evaluation at z0 must fail verification!
         let mut bad = proof.clone();

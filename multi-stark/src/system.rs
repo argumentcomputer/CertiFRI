@@ -577,10 +577,9 @@ impl<SC: crate::cache::CacheableProofConfig> System<SC> {
 pub(crate) const fn vk_domain_for(version: ProtocolVersion) -> Blake3Domain {
     match version {
         ProtocolVersion::V6Zk => Blake3Domain::ZkVerifyingKey,
-        ProtocolVersion::V5
-        | ProtocolVersion::V6
-        | ProtocolVersion::V7
-        | ProtocolVersion::V7Zk => Blake3Domain::VerifyingKey,
+        ProtocolVersion::V5 | ProtocolVersion::V6 | ProtocolVersion::V7 | ProtocolVersion::V7Zk => {
+            Blake3Domain::VerifyingKey
+        }
     }
 }
 

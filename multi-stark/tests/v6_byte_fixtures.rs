@@ -1050,13 +1050,7 @@ fn trace_a_n(n: u64) -> RowMajorMatrix<Val> {
 /// `first_2` times, and pulls `(3, 1, 1)` `first_3` times.
 fn trace_b_n(n: u64, first_2: u64, first_3: u64) -> RowMajorMatrix<Val> {
     let values = (0..n)
-        .flat_map(|row| {
-            if row == 0 {
-                [first_2, first_3]
-            } else {
-                [1, 0]
-            }
-        })
+        .flat_map(|row| if row == 0 { [first_2, first_3] } else { [1, 0] })
         .map(v)
         .collect();
     RowMajorMatrix::new(values, 2)
@@ -1328,7 +1322,10 @@ fn closing_messages_are_all_needed() {
                 let mut fewer = messages.clone();
                 fewer.remove(dropped);
                 let batch = system.prove_batch(&key, shards(&system, 4), fewer);
-                assert!(system.verify_batch(&batch).is_err(), "message {dropped} dropped");
+                assert!(
+                    system.verify_batch(&batch).is_err(),
+                    "message {dropped} dropped"
+                );
             }
         }
     }
@@ -1498,7 +1495,10 @@ fn dump_compact(
     system.verify_one_shard(&claim_refs, &batch).unwrap();
     let shard_bytes = compact::encode_v6(system, &batch.proofs[0]).unwrap();
     let decoded_shard = compact::decode_v6(system, &shard_bytes).unwrap();
-    assert_eq!(compact::encode_v6(system, &decoded_shard).unwrap(), shard_bytes);
+    assert_eq!(
+        compact::encode_v6(system, &decoded_shard).unwrap(),
+        shard_bytes
+    );
     let mut rebuilt = batch.clone();
     rebuilt.proofs[0] = decoded_shard;
     system.verify_one_shard(&claim_refs, &rebuilt).unwrap();

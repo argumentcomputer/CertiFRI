@@ -340,7 +340,10 @@ fn fixture(spec: Spec) {
     ] {
         writeln!(json, "  \"{name}\": {value},").unwrap();
     }
-    for (name, bytes) in [("system_digest", &system_enc), ("claims_digest", &claims_enc)] {
+    for (name, bytes) in [
+        ("system_digest", &system_enc),
+        ("claims_digest", &claims_enc),
+    ] {
         writeln!(json, "  \"{name}\": \"{}\",", digest_hex(bytes)).unwrap();
     }
     writeln!(json, "  \"proof_digest\": \"{}\"", digest_hex(&proof_bytes)).unwrap();
@@ -505,7 +508,14 @@ fn three_circuits(
 fn trace_a(rows: u64, pushed: u64) -> RowMajorMatrix<Val> {
     RowMajorMatrix::new(
         (1..=rows)
-            .flat_map(|x| [v(x), v(x * x), v(u64::from(x <= pushed)), v(u64::from(x == 1))])
+            .flat_map(|x| {
+                [
+                    v(x),
+                    v(x * x),
+                    v(u64::from(x <= pushed)),
+                    v(u64::from(x == 1)),
+                ]
+            })
             .collect(),
         4,
     )
@@ -642,9 +652,7 @@ fn compact_zk_fixture(name: &str, preset: (CommitmentParameters, FriParameters))
         ..
     } = three_circuit_spec("", "", preset, (512, 512, 1024));
     let claim_refs: Vec<&[Val]> = claims.iter().map(Vec::as_slice).collect();
-    let path = fixture_root()
-        .join("../v6-zk-compact")
-        .join(name);
+    let path = fixture_root().join("../v6-zk-compact").join(name);
     let compact = if regenerating() {
         let proof = system.prove_multiple_claims(&key, &claim_refs, witness);
         system
@@ -662,7 +670,10 @@ fn compact_zk_fixture(name: &str, preset: (CommitmentParameters, FriParameters))
     write_or_compare(&path.join("claims.bin"), &claims_bytes(&claims));
     let decoded = compact_zk::decode_v6_zk(&system, &compact)
         .unwrap_or_else(|e| panic!("{name}: decoding compact.bin: {e}"));
-    assert_eq!(compact_zk::encode_v6_zk(&system, &decoded).unwrap(), compact);
+    assert_eq!(
+        compact_zk::encode_v6_zk(&system, &decoded).unwrap(),
+        compact
+    );
     assert_eq!(decoded.to_bytes().unwrap(), read(&path.join("proof.bin")));
     system
         .verify_multiple_claims(&claim_refs, &decoded)

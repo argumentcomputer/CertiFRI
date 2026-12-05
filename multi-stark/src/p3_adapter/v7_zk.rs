@@ -205,7 +205,9 @@ struct HeightGroup {
     matrices: Vec<usize>,
 }
 
-fn height_groups_tallest_first(heights: &[usize]) -> Result<(usize, Vec<HeightGroup>), MerkleTreeError> {
+fn height_groups_tallest_first(
+    heights: &[usize],
+) -> Result<(usize, Vec<HeightGroup>), MerkleTreeError> {
     if heights.is_empty() {
         return Err(MerkleTreeError::EmptyBatch);
     }
@@ -338,7 +340,10 @@ impl<M: Matrix<Val>> V7HidingMerkleTree<M> {
                 if group_cursor < groups.len() && groups[group_cursor].level == next_level {
                     let g = &groups[group_cursor];
                     group_cursor += 1;
-                    Some((g.height, g.matrices.iter().map(|&idx| &leaves[idx]).collect()))
+                    Some((
+                        g.height,
+                        g.matrices.iter().map(|&idx| &leaves[idx]).collect(),
+                    ))
                 } else {
                     None
                 };
@@ -489,12 +494,8 @@ impl V7HidingFieldMmcs {
         inputs: Vec<M>,
         salt_seed: [u8; 32],
     ) -> (Commitment64, V7HidingMerkleTree<M>) {
-        let tree = V7HidingMerkleTree::build(
-            inputs,
-            self.leaf_domain,
-            self.compress_domain,
-            salt_seed,
-        );
+        let tree =
+            V7HidingMerkleTree::build(inputs, self.leaf_domain, self.compress_domain, salt_seed);
         let cap = tree.cap(self.cap_height);
         (cap, tree)
     }
@@ -889,9 +890,9 @@ impl<Dft: TwoAdicSubgroupDft<Val>, FriMmcs> V7HidingTensorTwoAdicFriPcs<Dft, Fri
     fn compute_witness_lde(
         &self,
         domain: TwoAdicMultiplicativeCoset<Val>,
-        evals: RowMajorMatrix<Val>,
+        evals: &RowMajorMatrix<Val>,
     ) -> RowMajorMatrix<Val> {
-        let interleaved = interleave_random_rows(&evals);
+        let interleaved = interleave_random_rows(evals);
         let shift = Val::GENERATOR / domain.shift();
         self.dft
             .coset_lde_batch(interleaved, self.fri.log_blowup, shift)
@@ -963,7 +964,7 @@ where
     ) -> (Self::Commitment, Self::ProverData) {
         let ldes: Vec<_> = evaluations
             .into_iter()
-            .map(|(domain, evals)| self.compute_witness_lde(domain, evals))
+            .map(|(domain, evals)| self.compute_witness_lde(domain, &evals))
             .collect();
         self.mmcs.commit(ldes)
     }
@@ -976,7 +977,8 @@ where
             .into_iter()
             .map(|(domain, evals)| self.compute_preprocessed_lde(domain, evals))
             .collect();
-        self.mmcs.commit_with_seed(ldes, v7_preprocessed_salt_seed())
+        self.mmcs
+            .commit_with_seed(ldes, v7_preprocessed_salt_seed())
     }
 
     fn get_quotient_ldes(
@@ -986,7 +988,7 @@ where
     ) -> Vec<RowMajorMatrix<Val>> {
         evaluations
             .into_iter()
-            .map(|(domain, evals)| self.compute_witness_lde(domain, evals))
+            .map(|(domain, evals)| self.compute_witness_lde(domain, &evals))
             .collect()
     }
 
@@ -1124,8 +1126,7 @@ where
                 for (&point, openings) in points_for_mat.iter().zip(openings_for_mat) {
                     let w_open = open_weights[opening_idx_by_height[log_height]];
                     opening_idx_by_height[log_height] += 1;
-                    let rv: EF =
-                        dot_product(col_weights.iter().copied(), openings.iter().copied());
+                    let rv: EF = dot_product(col_weights.iter().copied(), openings.iter().copied());
                     let inv_denom = inv_denoms.get(&point).unwrap().as_slice();
                     point_params.push((w_open, rv, inv_denom));
                 }
@@ -1232,7 +1233,13 @@ pub type V7ZkPcs<EF> = FriPcs<
 /// Goldilocks extension field `EF` and RFC 7693 `BLAKE2b-512`.
 pub struct GoldilocksV7ZkConfig<EF>
 where
-    EF: TwoAdicField + ExtensionField<Val> + ExtensionOf<Val> + BasedVectorSpace<Val> + Clone + Send + Sync,
+    EF: TwoAdicField
+        + ExtensionField<Val>
+        + ExtensionOf<Val>
+        + BasedVectorSpace<Val>
+        + Clone
+        + Send
+        + Sync,
 {
     pcs: V7ZkPcs<EF>,
     commitment_params: CommitmentParameters,
@@ -1251,7 +1258,13 @@ pub type GoldilocksBlake2b512V7ZkConfig = GoldilocksV7ZkConfig<ExtVal5>;
 
 impl<EF> GoldilocksV7ZkConfig<EF>
 where
-    EF: TwoAdicField + ExtensionField<Val> + ExtensionOf<Val> + BasedVectorSpace<Val> + Clone + Send + Sync,
+    EF: TwoAdicField
+        + ExtensionField<Val>
+        + ExtensionOf<Val>
+        + BasedVectorSpace<Val>
+        + Clone
+        + Send
+        + Sync,
 {
     /// Constructs a Protocol `v7-zk` configuration with `W_R = 8` randomizer
     /// columns, 256-bit leaf salts, mandatory `FriBatching::Tensor`, and
@@ -1360,7 +1373,13 @@ where
 
 impl<EF> ProofConfig for GoldilocksV7ZkConfig<EF>
 where
-    EF: TwoAdicField + ExtensionField<Val> + ExtensionOf<Val> + BasedVectorSpace<Val> + Clone + Send + Sync,
+    EF: TwoAdicField
+        + ExtensionField<Val>
+        + ExtensionOf<Val>
+        + BasedVectorSpace<Val>
+        + Clone
+        + Send
+        + Sync,
 {
     type Pcs = V7ZkPcs<EF>;
     type Challenge = EF;
@@ -1396,14 +1415,12 @@ where
         if items.is_empty() {
             return None;
         }
-        Some(
-            <DomainMappedPcs<
-                V7HidingTensorTwoAdicFriPcs<Radix2DitParallel<Val>, V7HidingChallengeMmcs<EF>>,
-            > as Pcs<EF, Blake2b512V7Challenger<EF>>>::commit_preprocessing(
-                self.pcs.inner(),
-                items,
-            ),
-        )
+        Some(<DomainMappedPcs<
+            V7HidingTensorTwoAdicFriPcs<Radix2DitParallel<Val>, V7HidingChallengeMmcs<EF>>,
+        > as Pcs<EF, Blake2b512V7Challenger<EF>>>::commit_preprocessing(
+            self.pcs.inner(),
+            items,
+        ))
     }
 
     fn commit_quotient_zk(

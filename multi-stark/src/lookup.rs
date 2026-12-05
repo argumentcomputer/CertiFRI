@@ -508,14 +508,10 @@ pub(crate) fn for_each_logup_constraint_value<F: Field, A: Algebra<F> + Copy>(
     if let (5, ExtensionModulus::Binomial { w }) = (d, modulus) {
         #[inline(always)]
         fn mul5<F: Field, A: Algebra<F> + Copy>(a: [A; 5], b: [A; 5], w: F) -> [A; 5] {
-            let c0 = a[0] * b[0]
-                + (a[1] * b[4] + a[2] * b[3] + a[3] * b[2] + a[4] * b[1]) * w;
-            let c1 = a[0] * b[1] + a[1] * b[0]
-                + (a[2] * b[4] + a[3] * b[3] + a[4] * b[2]) * w;
-            let c2 = a[0] * b[2] + a[1] * b[1] + a[2] * b[0]
-                + (a[3] * b[4] + a[4] * b[3]) * w;
-            let c3 = a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0]
-                + (a[4] * b[4]) * w;
+            let c0 = a[0] * b[0] + (a[1] * b[4] + a[2] * b[3] + a[3] * b[2] + a[4] * b[1]) * w;
+            let c1 = a[0] * b[1] + a[1] * b[0] + (a[2] * b[4] + a[3] * b[3] + a[4] * b[2]) * w;
+            let c2 = a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + (a[3] * b[4] + a[4] * b[3]) * w;
+            let c3 = a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0] + (a[4] * b[4]) * w;
             let c4 = a[0] * b[4] + a[1] * b[3] + a[2] * b[2] + a[3] * b[1] + a[4] * b[0];
             [c0, c1, c2, c3, c4]
         }

@@ -148,6 +148,56 @@ section Batch
 
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (θ : ℝ) (B : Bounds)
 
+/-- `soundness_verifyBatchPinnedPrunedSpongeJ_sq`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyBatchPinnedPrunedSpongeJ_sqWith {qlog : Circuit F → ℕ}
+    [Fintype K] [Fintype D] [Nonempty D]
+    (multiArity : Bool)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ}
+    (hN : BoundsLE sys B N) (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
+    (hθ0 : 0 < θ) (hθ1 : θ ≤ 1) (hgap : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ ^ 2) {L : ℕ}
+    (hL : (θ - (1 / 2 : ℝ) ^ sys.fri.logBlowup) / (θ ^ 2 - (1 / 2 : ℝ) ^ sys.fri.logBlowup) <
+      L + 1) {εpcs εmax : ℝ} (hεpcs : 0 ≤ εpcs)
+    (hfslots : defaultTensorChallengeCap ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (hcommit : sys.fri.commitPowBits ≤ width)
+    (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : TwoAdicOps.twoAdicity (F := F) ≤ width)
+    (hpcs : PinnedPcsRbr multiArity M sys θ εpcs)
+    (hε : ∀ i, roundErrP M sys B L εpcs i ≤ εmax) (h0 : 0 ≤ εmax) {A : Type}
+    {adv : OracleComp (STAnsSponge F EF D K fslots slots width) A} {Q Qs : ℕ}
+    (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → PAttemptPruned F EF D) :
+    prob (fun out l => ∃ f : ∀ x, STAnsSponge F EF D K fslots slots width x,
+        (∀ x y, l.dlookup x = some y → f x = y) ∧
+          batchPinnedPrunedSpongeAcceptsWith qlog s₀ M sys multiArity f (attempt out.1) = true ∧
+          BatchCoveredPinned sys B (attempt out.1) ∧
+          BatchViolatesPinnedJ s₀ M sys θ l f (attempt out.1))
+      (batchExperimentPinnedSponge s₀ M sys B multiArity adv attempt) [] ≤
+      (Qs + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
+          εmax +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) :
+          ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
+    hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
+  have hstep := pinPcsStep hεpcs hfslots hslots hwidth hcommit hquery hpcs
+  refine (prob_mono_of_outcome ?_).trans
+    (prob_not_goodLogSponge_le_sq (s₀ := s₀)
+      (doomedL := sdoomedPinnedLWith qlog M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ))
+      (r := pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) h0
+      (fun msgs _ hlen hd m =>
+        (fractionLE_sdoomedPinnedLWith (qlog := qlog) hεpcs hθ0 hθ1 hgap hL hfslots hstep hlen m hd).mono_right
+          (hε msgs.length))
+      (queryBound_batchExperimentPinnedSponge s₀ M sys B multiArity hadv attempt)
+      (queryBoundOn_batchExperimentPinnedSponge s₀ M sys B IsSqueezeQ multiArity hadvS attempt))
+  rintro out l hout ⟨f, hf, hacc, hcov, hviol⟩ hgood
+  obtain ⟨a, l₀, -, hout⟩ := outcome_bind.mp hout
+  obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
+  obtain ⟨rfl, rfl⟩ := hpure
+  exact verifyBatchPinnedPrunedSpongeJ_goodWith (qlog := qlog) s₀ M sys θ B multiArity hpcs.hcap hplain h2 hfixed
+    hheightOk hN hcast hmainW hθρ hθ1 hgood hf (attempt a) hcomp hacc hcov hviol
+
 /-- **`soundness_verifyBatchPinnedPrunedSpongeJ`, charging the squeeze queries.** For an
 adversary with at most `Q` queries, at most `Qs` of them squeeze queries, the probability that
 the pinned batch verifier accepts a batch within the bounds for which the joint violation event
@@ -180,25 +230,13 @@ theorem soundness_verifyBatchPinnedPrunedSpongeJ_sq [Fintype K] [Fintype D] [Non
       (Qs + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) : ℕ) *
           εmax +
         3 * ((Q + B.shards * shardQueriesPinnedSponge sys B (TwoAdicOps.twoAdicity (F := F)) :
-          ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
-  have hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ :=
-    hgap.trans_le (pow_le_of_le_one hθ0.le hθ1 two_ne_zero)
-  have hstep := pinPcsStep hεpcs hfslots hslots hwidth hcommit hquery hpcs
-  refine (prob_mono_of_outcome ?_).trans
-    (prob_not_goodLogSponge_le_sq (s₀ := s₀)
-      (doomedL := sdoomedPinnedL M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ))
-      (r := pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) h0
-      (fun msgs _ hlen hd m =>
-        (fractionLE_sdoomedPinnedL hεpcs hθ0 hθ1 hgap hL hfslots hstep hlen m hd).mono_right
-          (hε msgs.length))
-      (queryBound_batchExperimentPinnedSponge s₀ M sys B multiArity hadv attempt)
-      (queryBoundOn_batchExperimentPinnedSponge s₀ M sys B IsSqueezeQ multiArity hadvS attempt))
-  rintro out l hout ⟨f, hf, hacc, hcov, hviol⟩ hgood
-  obtain ⟨a, l₀, -, hout⟩ := outcome_bind.mp hout
-  obtain ⟨b, l₁, hcomp, hpure⟩ := outcome_bind.mp hout
-  obtain ⟨rfl, rfl⟩ := hpure
-  exact verifyBatchPinnedPrunedSpongeJ_good s₀ M sys θ B multiArity hpcs.hcap hplain h2 hfixed
-    hheightOk hN hcast hmainW hθρ hθ1 hgood hf (attempt a) hcomp hacc hcov hviol
+          ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) :=
+  soundness_verifyBatchPinnedPrunedSpongeJ_sqWith (qlog := Stark.quotientLog)
+    (multiArity := multiArity) (hplain := hplain) (h2 := h2) (hmainW := hmainW) (hfixed := hfixed)
+    (hheightOk := hheightOk) (hN := hN) (hcast := hcast) (hθ0 := hθ0) (hθ1 := hθ1) (hgap := hgap)
+    (hL := hL) (hεpcs := hεpcs) (hfslots := hfslots) (hslots := hslots) (hcommit := hcommit)
+    (hquery := hquery) (hwidth := hwidth) (hpcs := hpcs) (hε := hε) (h0 := h0) (hadv := hadv)
+    (hadvS := hadvS) (attempt := attempt) ..
 
 end Batch
 

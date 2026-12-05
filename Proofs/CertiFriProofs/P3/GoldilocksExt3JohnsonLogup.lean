@@ -772,7 +772,7 @@ theorem rbrSound_pcsTensorJoint_johnson_v6_569_1024_full (params : FriParams) (s
       (by unfold curveListRatioBound Goldilocks.order; norm_num)
       (by unfold curveListRatioBound Goldilocks.order; norm_num)
 
-private theorem rbrSound_pcsTensorMultiJoint_johnson_log_of_profile
+theorem rbrSound_pcsTensorMultiJoint_johnson_log_of_profile
     (lb p q Rmax Lmax LJ_ub Hmax Kmax : ℕ) (params : FriParams) (shape : ClaimShape)
     (arities : List ℕ)
     (hbl : params.logBlowup = lb) (hlb : 1 ≤ lb)

@@ -281,12 +281,13 @@ impl Blake3AirProgram {
             0,
             domain,
             OutputDest::CallDigest { call_id, input_len },
-            true,
         );
         call_id
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Emits the compressions hashing the `len` input bytes at `base_offset`
+    /// and sends the resulting chaining value to `dest`. The subtree is the
+    /// root of its hash exactly when its output is the call's digest.
     fn emit_subtree(
         &mut self,
         call_id: usize,
@@ -295,10 +296,10 @@ impl Blake3AirProgram {
         counter: u64,
         domain: Blake3Domain,
         dest: OutputDest,
-        is_root: bool,
     ) {
         let key_words = domain.key_words();
         let domain_flags = domain.domain_flags();
+        let is_root = matches!(dest, OutputDest::CallDigest { .. });
         let root_flag = if is_root { FLAG_ROOT } else { 0 };
         if len > 1024 {
             let chunks = len.div_ceil(1024);
@@ -315,7 +316,6 @@ impl Blake3AirProgram {
                 OutputDest::ParentBus {
                     link_base: lo_link_base,
                 },
-                false,
             );
             let hi_link_base = self.next_parent_link;
             self.next_parent_link += 8;
@@ -328,7 +328,6 @@ impl Blake3AirProgram {
                 OutputDest::ParentBus {
                     link_base: hi_link_base,
                 },
-                false,
             );
             self.compressions.push(CompressionSpec {
                 cv: InitCv::Fixed(key_words),

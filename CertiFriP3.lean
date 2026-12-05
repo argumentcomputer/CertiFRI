@@ -11,8 +11,34 @@ import CertiFriP3.Quartic
 import CertiFriP3.BabyBear
 import CertiFriP3.Bn254
 import CertiFriP3.VerifyBytes
+import CertiFriP3.VerifyBytesPinnedWeak
+import CertiFriP3.VerifyBytesWeak
 import CertiFriP3.Wire
+import CertiFriP3.Compact
+import CertiFriP3.CompactWeak
+import CertiFriP3.CompactZk
+import CertiFriP3.WireZk
+import CertiFriP3.WireBatch
+import CertiFriP3.VerifyBytesZk
 import CertiFriP3.FixedKeygen
+import CertiFriP3.KeyChecks
+import CertiFriP3.WireZkSingle
+import CertiFriP3.ZkFreshChecks
+import CertiFriP3.ZkConcreteChecks
+import CertiFriP3.ZkConcreteChecksTight
+import CertiFriP3.ZkShapeOracle
+import CertiFriP3.ZkShapeOraclePer
+import CertiFriP3.ZkShapeOraclePerRows
+import CertiFriP3.ZkFixedChecks
+import CertiFriP3.ZkFixedLevels
+import CertiFriP3.ZkInputLevels
+import CertiFriP3.ZkStreamChecks
+import CertiFriP3.ZkCompleteChecks
+import CertiFriP3.ZkSizeChecksPer
+import CertiFriP3.ZkLossChecks
+import CertiFriP3.VerifyBytesZkSingle
+import CertiFriP3.KeygenZk
+import CertiFriP3.ZkKeyChecks
 
 /-!
 # The Plonky3 instantiation

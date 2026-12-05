@@ -91,7 +91,7 @@ private theorem getElem?_filterMap_rangeZk {β : Type} (f : ℕ → Option β) (
   have h := getElem?_filterMapZk f (List.getElem?_range hi) hy
   rwa [List.take_range, min_eq_left hi.le, show (fun c => (f c).isSome) = q from funext hq] at h
 
-private theorem getD_map_mapZk {α β : Type} (φ : α → β) (ms : Array (Array α)) (i : ℕ) :
+theorem getD_map_mapZk {α β : Type} (φ : α → β) (ms : Array (Array α)) (i : ℕ) :
     (ms.map fun row => row.map φ).getD i #[] = (ms.getD i #[]).map φ := by
   rw [Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_map]
   cases ms[i]? with
@@ -104,7 +104,7 @@ section MatrixZk
 
 variable {EF D : Type}
 
-private theorem size_claimPointsZk (lb : ℕ) (claims : Array (CommitmentOpening EF D)) :
+theorem size_claimPointsZk (lb : ℕ) (claims : Array (CommitmentOpening EF D)) :
     (claimPoints claims).size = (pointRefs lb (claimShape claims)).length := by
   rw [pointRefs, length_flatMap_zipIdxZk _ (fun mats => (mats.map (·.numPoints)).sum)
     (fun p => length_flatMap_zipIdxZk _ (·.numPoints) (fun q => List.length_replicate) p.1 0)]
@@ -273,7 +273,7 @@ theorem point_of_mem_openingClaimsZk {InputProof CommitProof : Type}
 omit [TwoAdicOps F] in
 /-- **What `shapeOkZk` says of an active circuit, for the link**: it is a circuit of the system,
 and it has no fixed trace if the system has no commitment to fixed traces. -/
-private theorem shapeOkZk_active {InputProof CommitProof : Type}
+theorem shapeOkZk_active {InputProof CommitProof : Type}
     {proof : Proof F EF D InputProof CommitProof} (h : shapeOkZk hp sys proof = true) {ci pos : ℕ}
     (hp' : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
     ci < sys.circuits.size ∧
@@ -301,7 +301,7 @@ private theorem shapeOkZk_active {InputProof CommitProof : Type}
 
 /-- **The hiding claims about the traces of an active circuit**: the first three commitments,
 with the rows opened for the circuit, each matrix at twice the trace height. -/
-private theorem openingClaimsZk_traces {InputProof CommitProof : Type}
+theorem openingClaimsZk_traces {InputProof CommitProof : Type}
     (proof : Proof F EF D InputProof CommitProof) (ζ : EF) {ci pos : ℕ}
     (hp' : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
     (∃ ms, (openingClaimsZk sys proof ζ)[0]? = some ⟨proof.stage1Commit, ms⟩ ∧
@@ -327,7 +327,7 @@ private theorem openingClaimsZk_traces {InputProof CommitProof : Type}
 
 /-- **The hiding claims about the fixed trace of an active circuit**: the fourth commitment, at
 position `fixedRank sys ci`, at twice the trace height. -/
-private theorem openingClaimsZk_fixed {InputProof CommitProof : Type}
+theorem openingClaimsZk_fixed {InputProof CommitProof : Type}
     (proof : Proof F EF D InputProof CommitProof) (ζ : EF) {root : D}
     (hroot : sys.preprocessedCommit = some root) {ci pos : ℕ}
     (hp' : (ci, pos) ∈ (activeIndices proof.active).zipIdx) (hci : ci < sys.circuits.size)
@@ -751,7 +751,7 @@ variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionO
   {com : Compiled.Committed K D} {active : Array Bool} {logDegrees : Array ℕ}
   {stage1 stage2 quot : D} {ci pos j : ℕ}
 
-private theorem circWordZk_pre_eq {root : D} (hroot : sys.preprocessedCommit = some root)
+theorem circWordZk_pre_eq {root : D} (hroot : sys.preprocessedCommit = some root)
     (hj : j < (sys.hidingView.circuits.getD ci default).preprocessedWidth) :
     circWordZk M sys prm com active logDegrees stage1 stage2 quot (ci, pos) j =
       M.colWord com root
@@ -760,7 +760,7 @@ private theorem circWordZk_pre_eq {root : D} (hroot : sys.preprocessedCommit = s
         (fixedRank sys ci) j (logDegrees.getD pos 0 + 1 + sys.fri.logBlowup) := by
   simp only [circWordZk, hj, ↓reduceIte, hroot]
 
-private theorem circWordZk_main_eq (hj : j < (sys.hidingView.circuits.getD ci default).mainWidth) :
+theorem circWordZk_main_eq (hj : j < (sys.hidingView.circuits.getD ci default).mainWidth) :
     circWordZk M sys prm com active logDegrees stage1 stage2 quot (ci, pos)
         ((sys.hidingView.circuits.getD ci default).preprocessedWidth + j) =
       M.colWord com stage1
@@ -774,7 +774,7 @@ private theorem circWordZk_main_eq (hj : j < (sys.hidingView.circuits.getD ci de
         (sys.hidingView.circuits.getD ci default).mainWidth := by omega
   simp only [circWordZk, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left]
 
-private theorem circWordZk_stage2_eq
+theorem circWordZk_stage2_eq
     (hj : j < (sys.hidingView.circuits.getD ci default).stage2Width) :
     circWordZk M sys prm com active logDegrees stage1 stage2 quot (ci, pos)
         ((sys.hidingView.circuits.getD ci default).preprocessedWidth +
@@ -792,7 +792,7 @@ private theorem circWordZk_stage2_eq
     omega
   simp only [circWordZk, c, h1, h2, h3, ↓reduceIte, h]
 
-private theorem circWordZk_quot_eq :
+theorem circWordZk_quot_eq :
     circWordZk M sys prm com active logDegrees stage1 stage2 quot (ci, pos)
         (w12 (sys.hidingView.circuits.getD ci default) + j) =
       M.colWord com quot
@@ -807,7 +807,6 @@ private theorem circWordZk_quot_eq :
 
 variable {M}
 
-set_option maxHeartbeats 400000 in
 /-- **The Johnson-regime link for a hiding proof with one active circuit.** Let a proof pass
 `shapeOkZk` and the constraint check of the circuits of the hiding check (`constraintsOk` of
 `System.hidingView`, which is `constraintsOkZk` for one active circuit), with `ζ` usable, the

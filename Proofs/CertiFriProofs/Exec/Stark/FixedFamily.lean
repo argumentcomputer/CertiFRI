@@ -219,12 +219,20 @@ def sdoomedPinnedFam (Pd : ∀ d, PinPcsState M (sys.withFixedCommit d) fslots s
   sdoomedPinnedL M (sys.withFixedCommit d) (batchVariant (sys.withFixedCommit d) B N) θ B (Pd d)
     msgs chals
 
+/-- `sdoomedPinnedFam`, with the shard checks of the shape check `shapeOkWith qlog`. -/
+def sdoomedPinnedFamWith (qlog : Circuit F → ℕ) (M : StarkModel F EF K) (sys : System F D)
+    (θ : ℝ) (B : Bounds) (N : ℕ)
+    (Pd : ∀ d, PinPcsState M (sys.withFixedCommit d) fslots slots width) (d : D)
+    (msgs : List (IMsg F EF D K)) (chals : List (UTensorAns K fslots slots width)) : Prop :=
+  sdoomedPinnedLWith qlog M (sys.withFixedCommit d) (batchVariant (sys.withFixedCommit d) B N) θ
+    B (Pd d) msgs chals
+
 omit [DecidableEq F] [DecidableEq EF] in
-/-- **The pinned state functions of a family of fixed-trace commitments are keyed by
-`fixedKeyOf`.** -/
-theorem keyedFamily_sdoomedPinnedL
+/-- `keyedFamily_sdoomedPinnedL`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem keyedFamily_sdoomedPinnedLWith {qlog : Circuit F → ℕ}
     (Pd : ∀ d, PinPcsState M (sys.withFixedCommit d) fslots slots width) :
-    KeyedFamily (sdoomedPinnedFam M sys θ B N Pd) (fixedKeyOf (EF := EF) sys) where
+    KeyedFamily (sdoomedPinnedFamWith qlog M sys θ B N Pd) (fixedKeyOf (EF := EF) sys) where
   nil := fixedKeyOf_nil sys
   vacuous d msgs chals hk := by
     refine ⟨fun pre hdec _ _ _ => absurd (fixedKeyOf_of_dec0 sys B N hdec) hk,
@@ -233,6 +241,14 @@ theorem keyedFamily_sdoomedPinnedL
     unfold rawAt
     rw [getElem?_shiftP_zero]
     exact hk
+
+omit [DecidableEq F] [DecidableEq EF] in
+/-- **The pinned state functions of a family of fixed-trace commitments are keyed by
+`fixedKeyOf`.** -/
+theorem keyedFamily_sdoomedPinnedL
+    (Pd : ∀ d, PinPcsState M (sys.withFixedCommit d) fslots slots width) :
+    KeyedFamily (sdoomedPinnedFam M sys θ B N Pd) (fixedKeyOf (EF := EF) sys) :=
+  keyedFamily_sdoomedPinnedLWith (qlog := Stark.quotientLog) (θ := θ) (B := B) (N := N) (Pd := Pd)
 
 end Pinned
 

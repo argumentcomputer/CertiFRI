@@ -1,5 +1,6 @@
 import CertiFriProofs.Exec.Stark.Arith
 import CertiFriProofs.Exec.Stark.Columns
+import CertiFri.Stark.PinnedWeak
 
 /-!
 # One proof of the STARK: its columns, its constraints, and the two bounds
@@ -406,6 +407,32 @@ section Claims
 variable {F EF D : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF]
 
 omit [TwoAdicOps F] in
+/-- `rowsOk_of_shapeOk`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem rowsOk_of_shapeOkWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type} {sys : System F D}
+    {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOkWith qlog sys proof = true)
+    {p : ℕ × ℕ} (hp : p ∈ (activeIndices proof.active).zipIdx) :
+    rowsOk (proof.stage1Opened.getD p.2 #[]) 2 (sys.circuits.getD p.1 default).mainWidth = true ∧
+      rowsOk (proof.stage2Opened.getD p.2 #[]) 2
+        (sys.circuits.getD p.1 default).stage2Width = true ∧
+      rowsOk (proof.quotientOpened.getD p.2 #[]) 1
+        ((sys.circuits.getD p.1 default).quotientDegree *
+          ExtensionOps.degree (F := F) (EF := EF)) = true ∧
+      ((sys.preprocessedIndices.getD p.1 none).isNone = false →
+        rowsOk (preprocessedRows sys proof p.1) 2
+          (sys.circuits.getD p.1 default).preprocessedWidth = true) := by
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true] at h
+  have hp' := h.2 p hp
+  simp only [Bool.or_eq_true] at hp'
+  obtain ⟨⟨⟨⟨-, h1⟩, h2⟩, h3⟩, h4⟩ := hp'
+  refine ⟨h1, h2, h4, fun hn => ?_⟩
+  rcases h3 with h3 | h3
+  · rw [hn] at h3
+    cases h3
+  · exact h3
+
+omit [TwoAdicOps F] in
 /-- What the shape check says about the rows opened for an active circuit:
 two rows of the main trace and of the lookup trace, one of the quotient, and
 two of the fixed trace if the circuit has one, each of the width of its
@@ -421,27 +448,20 @@ theorem rowsOk_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
           ExtensionOps.degree (F := F) (EF := EF)) = true ∧
       ((sys.preprocessedIndices.getD p.1 none).isNone = false →
         rowsOk (preprocessedRows sys proof p.1) 2
-          (sys.circuits.getD p.1 default).preprocessedWidth = true) := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true] at h
-  have hp' := h.2 p hp
-  simp only [Bool.or_eq_true] at hp'
-  obtain ⟨⟨⟨⟨-, h1⟩, h2⟩, h3⟩, h4⟩ := hp'
-  refine ⟨h1, h2, h4, fun hn => ?_⟩
-  rcases h3 with h3 | h3
-  · rw [hn] at h3
-    cases h3
-  · exact h3
+          (sys.circuits.getD p.1 default).preprocessedWidth = true) :=
+  rowsOk_of_shapeOkWith (qlog := Stark.quotientLog) (h := h) (hp := hp)
 
 omit [TwoAdicOps F] in
-/-- What the shape check says about the rows opened for the fixed trace of an
-inactive circuit: one row of the width of the fixed trace. -/
-theorem rowsOk_fixed_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
-    {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOk sys proof = true)
+/-- `rowsOk_fixed_of_shapeOk`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem rowsOk_fixed_of_shapeOkWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type} {sys : System F D}
+    {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOkWith qlog sys proof = true)
     {ci : ℕ} (hci : ci < sys.circuits.size) (hact : ci ∉ activeIndices proof.active)
     (hn : (sys.preprocessedIndices.getD ci none).isNone = false) :
     rowsOk (preprocessedRows sys proof ci) 1
       (sys.circuits.getD ci default).preprocessedWidth = true := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true] at h
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true] at h
   have hc := h.1.2 ci (List.mem_range.mpr hci)
   simp only [Bool.or_eq_true] at hc
   rcases hc with (hc | hc) | hc
@@ -456,25 +476,44 @@ theorem rowsOk_fixed_of_shapeOk {InputProof CommitProof : Type} {sys : System F 
   · exact hc
 
 omit [TwoAdicOps F] in
+/-- What the shape check says about the rows opened for the fixed trace of an
+inactive circuit: one row of the width of the fixed trace. -/
+theorem rowsOk_fixed_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
+    {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOk sys proof = true)
+    {ci : ℕ} (hci : ci < sys.circuits.size) (hact : ci ∉ activeIndices proof.active)
+    (hn : (sys.preprocessedIndices.getD ci none).isNone = false) :
+    rowsOk (preprocessedRows sys proof ci) 1
+      (sys.circuits.getD ci default).preprocessedWidth = true :=
+  rowsOk_fixed_of_shapeOkWith (qlog := Stark.quotientLog) (h := h) (hci := hci) (hact := hact)
+    (hn := hn) ..
+
+omit [TwoAdicOps F] in
+/-- `logDegree_le_of_shapeOk`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem logDegree_le_of_shapeOkWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type} {sys : System F D}
+    {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOkWith qlog sys proof = true)
+    {p : ℕ × ℕ} (hp : p ∈ (activeIndices proof.active).zipIdx) :
+    proof.logDegrees.getD p.2 0 ≤ sys.maxLogDegree := by
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+  exact (h.2 p hp).1.1.1.1.1.1
+
+omit [TwoAdicOps F] in
 /-- The trace of an active circuit of a proof that passes the shape check is no
 taller than the largest trace the system supports. -/
 theorem logDegree_le_of_shapeOk {InputProof CommitProof : Type} {sys : System F D}
     {proof : Proof F EF D InputProof CommitProof} (h : Stark.shapeOk sys proof = true)
     {p : ℕ × ℕ} (hp : p ∈ (activeIndices proof.active).zipIdx) :
-    proof.logDegrees.getD p.2 0 ≤ sys.maxLogDegree := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
-  exact (h.2 p hp).1.1.1.1.1.1
+    proof.logDegrees.getD p.2 0 ≤ sys.maxLogDegree :=
+  logDegree_le_of_shapeOkWith (qlog := Stark.quotientLog) (h := h) (hp := hp)
 
 omit [TwoAdicOps F] in
-/-- **The first domain of an opening is no larger than the largest trace the
-system supports, times the blowup**, for a proof that passes the shape check
-and a system none of whose fixed traces is taller than that trace: the main
-trace, the lookup trace, the quotient and the fixed trace of an active circuit
-have the height the shape check bounds, and the fixed trace of an inactive
-circuit has the height the system fixes. -/
-theorem logMaxHeight_starkShape_le {InputProof CommitProof : Type} {sys : System F D}
+/-- `logMaxHeight_starkShape_le`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem logMaxHeight_starkShape_leWith {qlog : Circuit F → ℕ}
+    {InputProof CommitProof : Type} {sys : System F D}
     (hheightOk : sys.HeightOk) {proof : Proof F EF D InputProof CommitProof}
-    (h : Stark.shapeOk sys proof = true) (d : ℕ) :
+    (h : Stark.shapeOkWith qlog sys proof = true) (d : ℕ) :
     logMaxHeight sys.fri.logBlowup (starkShape sys d proof.active proof.logDegrees) ≤
       sys.maxLogDegree + sys.fri.logBlowup := by
   have htr : ∀ (width : ℕ → ℕ) (n : ℕ),
@@ -482,7 +521,7 @@ theorem logMaxHeight_starkShape_le {InputProof CommitProof : Type} {sys : System
         m.logDegree ≤ sys.maxLogDegree := by
     intro width n m hm
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hm
-    exact logDegree_le_of_shapeOk h hp
+    exact logDegree_le_of_shapeOkWith (qlog := qlog) h hp
   have hfix : ∀ m ∈ fixedShapes sys (activeIndices proof.active) proof.logDegrees,
       m.logDegree ≤ sys.maxLogDegree := by
     intro m hm
@@ -493,7 +532,7 @@ theorem logMaxHeight_starkShape_le {InputProof CommitProof : Type} {sys : System
       | some pos =>
         rw [hidx, Option.some.injEq] at hm
         subst hm
-        exact logDegree_le_of_shapeOk h (mem_zipIdx_of_idxOf? hidx)
+        exact logDegree_le_of_shapeOkWith (qlog := qlog) h (mem_zipIdx_of_idxOf? hidx)
       | none =>
         rw [hidx, Option.some.injEq] at hm
         subst hm
@@ -515,23 +554,37 @@ theorem logMaxHeight_starkShape_le {InputProof CommitProof : Type} {sys : System
       obtain rfl := List.mem_singleton.mp hmats
       exact hfix m hmem
 
-/-- The opening claims of a proof that passes the shape check have the shape
-`starkShape`. -/
-theorem claimShape_openingClaims {InputProof CommitProof : Type} (sys : System F D)
-    (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+omit [TwoAdicOps F] in
+/-- **The first domain of an opening is no larger than the largest trace the
+system supports, times the blowup**, for a proof that passes the shape check
+and a system none of whose fixed traces is taller than that trace: the main
+trace, the lookup trace, the quotient and the fixed trace of an active circuit
+have the height the shape check bounds, and the fixed trace of an inactive
+circuit has the height the system fixes. -/
+theorem logMaxHeight_starkShape_le {InputProof CommitProof : Type} {sys : System F D}
+    (hheightOk : sys.HeightOk) {proof : Proof F EF D InputProof CommitProof}
+    (h : Stark.shapeOk sys proof = true) (d : ℕ) :
+    logMaxHeight sys.fri.logBlowup (starkShape sys d proof.active proof.logDegrees) ≤
+      sys.maxLogDegree + sys.fri.logBlowup :=
+  logMaxHeight_starkShape_leWith (qlog := Stark.quotientLog) (hheightOk := hheightOk) (h := h)
+    (d := d) ..
+
+/-- `claimShape_openingClaims`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem claimShape_openingClaimsWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOkWith qlog sys proof = true) (ζ : EF) :
     claimShape (openingClaims sys proof ζ) =
       starkShape sys (ExtensionOps.degree (F := F) (EF := EF)) proof.active proof.logDegrees := by
   have h1 := map_shape_traces (activeIndices proof.active) proof.logDegrees proof.stage1Opened
     (fun k => [ζ, nextPoint (F := F) k ζ]) (fun ci => (sys.circuits.getD ci default).mainWidth) 2
-    (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOk h hp).1
+    (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => ((rowsOk_of_shapeOkWith (qlog := qlog)) h hp).1
   have h2 := map_shape_traces (activeIndices proof.active) proof.logDegrees proof.stage2Opened
     (fun k => [ζ, nextPoint (F := F) k ζ]) (fun ci => (sys.circuits.getD ci default).stage2Width)
-    2 (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOk h hp).2.1
+    2 (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => ((rowsOk_of_shapeOkWith (qlog := qlog)) h hp).2.1
   have h3 := map_shape_traces (activeIndices proof.active) proof.logDegrees proof.quotientOpened
     (fun _ => [ζ])
     (fun ci => (sys.circuits.getD ci default).quotientDegree *
       ExtensionOps.degree (F := F) (EF := EF)) 1
-    (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => (rowsOk_of_shapeOk h hp).2.2.1
+    (fun _ => ⟨List.cons_ne_nil _ _, rfl⟩) fun p hp => ((rowsOk_of_shapeOkWith (qlog := qlog)) h hp).2.2.1
   simp only [openingClaims, claimShape, starkShape]
   cases sys.preprocessedCommit with
   | none =>
@@ -549,17 +602,24 @@ theorem claimShape_openingClaims {InputProof CommitProof : Type} (sys : System F
       cases hidx : (activeIndices proof.active).idxOf? ci with
       | some pos =>
         exact congrArg some (shape_matrixOpening _ (List.cons_ne_nil _ _)
-          ((rowsOk_of_shapeOk h (mem_zipIdx_of_idxOf? hidx)).2.2.2 hn))
+          (((rowsOk_of_shapeOkWith (qlog := qlog)) h (mem_zipIdx_of_idxOf? hidx)).2.2.2 hn))
       | none =>
         exact congrArg some (shape_matrixOpening _ (List.cons_ne_nil _ _)
-          (rowsOk_fixed_of_shapeOk h (List.mem_range.mp hci)
+          ((rowsOk_fixed_of_shapeOkWith (qlog := qlog)) h (List.mem_range.mp hci)
             (List.idxOf?_eq_none_iff.mp hidx) hn))
 
-/-- Every matrix of the opening claims of a proof that passes the shape check
-is given by rows that pass `rowsOk`. -/
-private theorem exists_rowsOk_of_mem_openingClaims {InputProof CommitProof : Type}
+/-- The opening claims of a proof that passes the shape check have the shape
+`starkShape`. -/
+theorem claimShape_openingClaims {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+    claimShape (openingClaims sys proof ζ) =
+      starkShape sys (ExtensionOps.degree (F := F) (EF := EF)) proof.active proof.logDegrees :=
+  claimShape_openingClaimsWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof) (h := h) (ζ := ζ)
+
+/-- `exists_rowsOk_of_mem_openingClaims`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+private theorem exists_rowsOk_of_mem_openingClaimsWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type}
     {sys : System F D} {proof : Proof F EF D InputProof CommitProof}
-    (h : Stark.shapeOk sys proof = true) {ζ : EF} {c : CommitmentOpening EF D}
+    (h : Stark.shapeOkWith qlog sys proof = true) {ζ : EF} {c : CommitmentOpening EF D}
     (hc : c ∈ openingClaims sys proof ζ) {m : MatrixOpening EF} (hm : m ∈ c.matrices) :
     ∃ k points rows count w, m = matrixOpening k points rows ∧ rowsOk rows count w = true := by
   simp only [openingClaims, Array.mem_append, List.mem_toArray, List.mem_cons, List.not_mem_nil,
@@ -567,13 +627,13 @@ private theorem exists_rowsOk_of_mem_openingClaims {InputProof CommitProof : Typ
   rcases hc with (rfl | rfl | rfl) | hc
   · simp only [List.mem_toArray, List.mem_map] at hm
     obtain ⟨p, hp, rfl⟩ := hm
-    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOk h hp).1⟩
+    exact ⟨_, _, _, _, _, rfl, ((rowsOk_of_shapeOkWith (qlog := qlog)) h hp).1⟩
   · simp only [List.mem_toArray, List.mem_map] at hm
     obtain ⟨p, hp, rfl⟩ := hm
-    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOk h hp).2.1⟩
+    exact ⟨_, _, _, _, _, rfl, ((rowsOk_of_shapeOkWith (qlog := qlog)) h hp).2.1⟩
   · simp only [List.mem_toArray, List.mem_map] at hm
     obtain ⟨p, hp, rfl⟩ := hm
-    exact ⟨_, _, _, _, _, rfl, (rowsOk_of_shapeOk h hp).2.2.1⟩
+    exact ⟨_, _, _, _, _, rfl, ((rowsOk_of_shapeOkWith (qlog := qlog)) h hp).2.2.1⟩
   · split at hc
     · simp only [List.mem_toArray, List.mem_cons, List.not_mem_nil, or_false] at hc
       subst hc
@@ -588,24 +648,39 @@ private theorem exists_rowsOk_of_mem_openingClaims {InputProof CommitProof : Typ
         | some pos =>
           rw [hidx, Option.some.injEq] at hm
           exact ⟨_, _, _, _, _, hm.symm,
-            (rowsOk_of_shapeOk h (mem_zipIdx_of_idxOf? hidx)).2.2.2 hn⟩
+            ((rowsOk_of_shapeOkWith (qlog := qlog)) h (mem_zipIdx_of_idxOf? hidx)).2.2.2 hn⟩
         | none =>
           rw [hidx, Option.some.injEq] at hm
           exact ⟨_, _, _, _, _, hm.symm,
-            rowsOk_fixed_of_shapeOk h hci (List.idxOf?_eq_none_iff.mp hidx) hn⟩
+            (rowsOk_fixed_of_shapeOkWith (qlog := qlog)) h hci (List.idxOf?_eq_none_iff.mp hidx) hn⟩
     · exact absurd hc (Array.not_mem_empty c)
 
-/-- The opening claims of a proof that passes the shape check have as many
-values at every point of a matrix as at its first. -/
-theorem widthsUniform_openingClaims {InputProof CommitProof : Type} (sys : System F D)
-    (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+/-- Every matrix of the opening claims of a proof that passes the shape check
+is given by rows that pass `rowsOk`. -/
+private theorem exists_rowsOk_of_mem_openingClaims {InputProof CommitProof : Type}
+    {sys : System F D} {proof : Proof F EF D InputProof CommitProof}
+    (h : Stark.shapeOk sys proof = true) {ζ : EF} {c : CommitmentOpening EF D}
+    (hc : c ∈ openingClaims sys proof ζ) {m : MatrixOpening EF} (hm : m ∈ c.matrices) :
+    ∃ k points rows count w, m = matrixOpening k points rows ∧ rowsOk rows count w = true :=
+  exists_rowsOk_of_mem_openingClaimsWith (qlog := Stark.quotientLog) (h := h) (hc := hc) (hm := hm)
+
+/-- `widthsUniform_openingClaims`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem widthsUniform_openingClaimsWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOkWith qlog sys proof = true) (ζ : EF) :
     widthsUniform (openingClaims sys proof ζ) = true := by
   rw [widthsUniform, Array.all_eq_true_iff_forall_mem]
   intro c hc
   rw [Array.all_eq_true_iff_forall_mem]
   intro m hm
-  obtain ⟨k, points, rows, count, w, rfl, hrows⟩ := exists_rowsOk_of_mem_openingClaims h hc hm
+  obtain ⟨k, points, rows, count, w, rfl, hrows⟩ := (exists_rowsOk_of_mem_openingClaimsWith (qlog := qlog)) h hc hm
   exact uniform_matrixOpening k points hrows
+
+/-- The opening claims of a proof that passes the shape check have as many
+values at every point of a matrix as at its first. -/
+theorem widthsUniform_openingClaims {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+    widthsUniform (openingClaims sys proof ζ) = true :=
+  widthsUniform_openingClaimsWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof) (h := h) (ζ := ζ)
 
 omit [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionOps F EF] in
 /-- **Every value of nested claims is named by a claim of their shape.** For

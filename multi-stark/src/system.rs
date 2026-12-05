@@ -706,6 +706,18 @@ pub(crate) fn compile_circuit_input<F: Field>(
         required_quotient_degree,
         max_quotient_degree,
     );
+    if let Err(k) = circuit.graph.quotient_fits(
+        required_quotient_degree,
+        group_size,
+        crate::graph::MAX_TRACE_LOG,
+    ) {
+        panic!(
+            "circuit {i}: on a trace of 2^{k} rows a constraint has degree at least \
+             (quotient degree + 1)·2^{k}, so its quotient does not fit in {required_quotient_degree} \
+             chunks; count each transition-selector factor as degree one and raise the \
+             constraint degree"
+        );
+    }
     if is_zk && circuit.preprocessed_height > 0 {
         assert!(
             circuit.preprocessed_height >= min_zk_height,
@@ -1360,5 +1372,58 @@ mod tests {
         let trace =
             RowMajorMatrix::new(vec![<Val as p3_field::PrimeCharacteristicRing>::ZERO; 8], 1);
         SystemWitness::from_stage_1(vec![trace], &system);
+    }
+
+    /// A zero with two transition-selector factors. The selector is the
+    /// polynomial `X − g⁻¹`, so `IsTransition² · x · y` has degree `2n` on
+    /// a trace of `n` rows, while its degree multiple is `2`: one quotient
+    /// chunk of degree below `n` cannot hold its quotient. Either the system
+    /// rejects the circuit at setup, or honest proofs of a satisfying trace
+    /// (`x` marks row 0, `y` marks row 1, so `x · y` vanishes on every row)
+    /// verify.
+    #[test]
+    fn transition_squared_is_rejected_or_proves() {
+        let config = || {
+            GoldilocksBlake3Config::new(
+                CommitmentParameters {
+                    log_blowup: 1,
+                    cap_height: 0,
+                },
+                FriParameters {
+                    log_final_poly_len: 0,
+                    max_log_arity: 1,
+                    num_queries: 64,
+                    commit_proof_of_work_bits: 0,
+                    query_proof_of_work_bits: 0,
+                },
+            )
+        };
+        let f = Val::from_usize;
+        let inputs = || CircuitInputs {
+            main_width: 2,
+            constraints: vec![
+                Expr::IsTransition * Expr::IsTransition * Expr::main(0) * Expr::main(1),
+            ],
+            ..Default::default()
+        };
+        let setup = std::panic::catch_unwind(|| System::new(config(), [inputs()]));
+        let Ok((system, key)) = setup else {
+            return;
+        };
+        for n in [4usize, 8] {
+            let trace = RowMajorMatrix::new(
+                (0..n)
+                    .flat_map(|r| [f(usize::from(r == 0)), f(usize::from(r == 1))])
+                    .collect(),
+                2,
+            );
+            let witness = SystemWitness::from_stage_1(vec![trace], &system);
+            let claims: Vec<&[Val]> = vec![];
+            let proof = system.prove_multiple_claims(&key, &claims, witness);
+            assert!(
+                system.verify_multiple_claims(&claims, &proof).is_ok(),
+                "honest proof rejected at height {n}"
+            );
+        }
     }
 }

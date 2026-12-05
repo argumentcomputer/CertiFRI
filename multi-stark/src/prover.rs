@@ -1535,6 +1535,15 @@ where
             })
             .collect();
         AlphaTable::Degree3(triples)
+    } else if ext_d == 5 {
+        let quints: Vec<[Val<SC>; 5]> = alpha_powers
+            .iter()
+            .map(|x| {
+                let coords = x.as_basis_coefficients_slice();
+                [coords[0], coords[1], coords[2], coords[3], coords[4]]
+            })
+            .collect();
+        AlphaTable::Degree5(quints)
     } else {
         let decomposed: Vec<Vec<Val<SC>>> = (0..ext_d)
             .map(|i| {
@@ -1616,7 +1625,7 @@ where
         .graph
         .validated()
         .expect("constraint graph is not topologically ordered");
-    let accs_len = if ext_d == 2 || ext_d == 3 { 0 } else { ext_d };
+    let accs_len = if matches!(ext_d, 2 | 3 | 5) { 0 } else { ext_d };
 
     const PACKS_PER_CHUNK: usize = 16;
     let chunk_rows = PACKS_PER_CHUNK * width;
@@ -1668,6 +1677,7 @@ where
 enum AlphaTable<F> {
     Degree2(Vec<[F; 2]>),
     Degree3(Vec<[F; 3]>),
+    Degree5(Vec<[F; 5]>),
     Generic(Vec<Vec<F>>),
 }
 
@@ -1836,6 +1846,35 @@ fn eval_quotient_pack<SC>(
                 1 => acc1,
                 _ => acc2,
             })
+        }
+        AlphaTable::Degree5(alpha_quints) => {
+            let mut acc = circuit
+                .graph
+                .fold_constraints_d5(&scratch.buf, alpha_quints);
+            let mut idx = circuit.graph.zeros.len();
+            crate::lookup::for_each_logup_constraint_value(
+                &circuit.graph.lookups,
+                &scratch.buf,
+                &scratch.s2_cur,
+                &scratch.s2_next,
+                publics_packed,
+                delta_scaled,
+                logup_selector,
+                ext_modulus,
+                ext_degree,
+                circuit.lookup_group_size,
+                |val| {
+                    let quint = alpha_quints[idx];
+                    acc[0] += val * quint[0];
+                    acc[1] += val * quint[1];
+                    acc[2] += val * quint[2];
+                    acc[3] += val * quint[3];
+                    acc[4] += val * quint[4];
+                    idx += 1;
+                },
+            );
+            debug_assert_eq!(idx, constraint_count);
+            PackedChallenge::<SC>::from_basis_coefficients_fn(|coeff_idx| acc[coeff_idx])
         }
         AlphaTable::Generic(decomposed_alpha_powers) => {
             scratch.accs.fill(PackedVal::<SC>::ZERO);

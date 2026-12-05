@@ -202,6 +202,17 @@ pub enum ProtocolVersion {
     /// height floor, and boundary-mask blinding of `intermediate_accumulators`
     /// when multiple circuits are active.
     V6Zk,
+    /// Post-quantum `v7` protocol (128-bit QROM-Q1): Goldilocks quintic
+    /// extension `Fp^5 = Fp[X]/(X^5 - 3)` (`320` bits), RFC 7693 `BLAKE2b-512`
+    /// (`512`-bit state, 64-byte `[u64; 8]` digests, 16-byte `personal` domain
+    /// separation), fixed-state chained-absorb / counter-mode-squeeze
+    /// Fiat-Shamir transcript, multilinear tensor FRI batching, and Stage-1
+    /// out-of-domain pinning (`z_0`).
+    V7,
+    /// Zero-knowledge post-quantum `v7-zk` protocol: Protocol `v7` with
+    /// 2× interleaved odd-coset hiding PCS, 256-bit `BLAKE2b-512` leaf salting,
+    /// and `W_R >= 8` base-field randomizer polynomial.
+    V7Zk,
 }
 
 /// Transcript mode separating standalone single-proof transcripts from
@@ -236,11 +247,14 @@ pub trait ProofConfig {
     /// choose it explicitly.
     fn protocol_version(&self) -> ProtocolVersion;
 
-    /// Returns `true` when zero-knowledge mode (`ProtocolVersion::V6Zk`) is
-    /// enabled. Non-ZK `v5` and `v6` configurations return `false` with zero
-    /// runtime overhead.
+    /// Returns `true` when zero-knowledge mode (`ProtocolVersion::V6Zk` or
+    /// `ProtocolVersion::V7Zk`) is enabled. Non-ZK configurations return `false`
+    /// with zero runtime overhead.
     fn is_zk(&self) -> bool {
-        self.protocol_version() == ProtocolVersion::V6Zk
+        matches!(
+            self.protocol_version(),
+            ProtocolVersion::V6Zk | ProtocolVersion::V7Zk
+        )
     }
 
     /// Minimum admissible `log2(trace_height)` for active circuits (`0` in

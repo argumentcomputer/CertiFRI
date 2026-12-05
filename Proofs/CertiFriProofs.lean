@@ -525,6 +525,11 @@ import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiFast133
 import CertiFriProofs.P3.GoldilocksExt3JohnsonPinnedMultiCompact133
 import CertiFriProofs.P3.GoldilocksExt3Qrom64
 import CertiFriProofs.Audit05Qrom64
+import CertiFriProofs.P3.GoldilocksExt5
+import CertiFriProofs.P3.GoldilocksExt5Model
+import CertiFriProofs.P3.V7TranscriptSound
+import CertiFriProofs.P3.GoldilocksExt5JohnsonPinned
+import CertiFriProofs.P3.GoldilocksExt5JohnsonPinnedMulti
 import CertiFriProofs.Exec.Stark.StatementPlain
 import CertiFriProofs.Exec.Stark.LookupMeaning
 import CertiFriProofs.P3.VerifyBytesPinnedKeyedPlain

@@ -3759,7 +3759,6 @@ private theorem commitRowTensor_congr_multi {P : Compiled.MultiParams K} {W Mope
   rw [hfold i, hsib]
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-set_option maxHeartbeats 400000 in
 /-- Helper: transfer `commitChecks` under binary `modelParams` from `f₁` to `f₂`. -/
 private theorem commitChecks_congr_bin
     (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig) (shape : ClaimShape)
@@ -4828,7 +4827,6 @@ private theorem inputChecks_congr_multi
   · exact absurd hb1 (by simp)
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-set_option maxHeartbeats 400000 in
 /-- Helper: transfer `commitChecksMulti` under multi-arity `modelParamsMulti` from `f₁` to `f₂`. -/
 private theorem commitChecks_congr_multi
     (s₀ : D_dig) (M : StarkModel F EF K) (sys : System F D_dig)

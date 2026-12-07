@@ -35,8 +35,17 @@ use crate::cuda::CudaDft;
 use crate::cuda::pcs::CudaPcsDft;
 pub use crate::p3_adapter::challenger::DomainChallenger;
 pub use crate::p3_adapter::domain::{CosetDomain, DomainMappedPcs};
+pub use crate::p3_adapter::domain_blake2b::{
+    Blake2b512Compression, Blake2b512V7Challenger, Blake2bDomain, Commitment64, Digest64,
+    DomainBlake2b512, GoldilocksBlake2b512V7Config, GoldilocksV7Config, V7_EP1_COMMIT_PARAMS,
+    V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
+};
 pub use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
 pub use crate::p3_adapter::fri_batching::FriBatching;
+pub use crate::p3_adapter::v7_zk::{
+    GoldilocksBlake2b512V7ZkConfig, GoldilocksV7ZkConfig, V7_ZK_LEAF_SALT_BYTES,
+    V7_ZK_RANDOMIZER_WIDTH,
+};
 use crate::traits::ExtensionModulus;
 
 pub type Val = Goldilocks;
@@ -44,8 +53,10 @@ pub type PackedVal = <Val as Field>::Packing;
 pub type ExtVal = BinomialExtensionField<Val, 2>;
 pub type ExtVal2 = BinomialExtensionField<Val, 2>;
 pub type ExtVal3 = CubicTrinomialExtensionField<Val>;
+pub type ExtVal5 = BinomialExtensionField<Val, 5>;
 pub type PackedExtVal = <ExtVal as ExtensionField<Val>>::ExtensionPacking;
 pub type PackedExtVal3 = <ExtVal3 as ExtensionField<Val>>::ExtensionPacking;
+pub type PackedExtVal5 = <ExtVal5 as ExtensionField<Val>>::ExtensionPacking;
 pub type Challenger = Blake3Challenger;
 
 /// Forwarding challenger wrapper that makes proof-of-work grinding
@@ -3378,6 +3389,28 @@ where
     batch_row_budget: Option<BatchRowBudget>,
 }
 
+/// The largest log height of a low-degree extension under a `v6`
+/// configuration without stage-1 pinning: `2^31`, one below the two-adicity
+/// of Goldilocks. The one-shard soundness theorems of the unpinned verifier
+/// (CertiFRI, `unpinnedMaxLogLdeHeight`) bound the opening error through the
+/// Johnson list size, which grows with the evaluation domain; with log blowup
+/// `2` and binary folding, and at the ultra-compact `EP1` parameters that bound
+/// reaches 128 bits only for domains of at most `2^31` points. With pinning,
+/// the row budgets bound a batch instead and the cap is the two-adicity.
+pub const V6_UNPINNED_MAX_LOG_LDE_HEIGHT: usize = 31;
+
+/// The largest log trace height of a `v6` configuration: the two-adicity
+/// minus `log_blowup` with stage-1 pinning,
+/// [`V6_UNPINNED_MAX_LOG_LDE_HEIGHT`] minus `log_blowup` without.
+pub const fn v6_max_log_degree(log_blowup: usize, stage_1_pinning: bool) -> usize {
+    let lde = if stage_1_pinning {
+        Val::TWO_ADICITY
+    } else {
+        V6_UNPINNED_MAX_LOG_LDE_HEIGHT
+    };
+    lde.saturating_sub(log_blowup)
+}
+
 /// The `v6` challenger seed: the tag `multi-stark/v6`, then as little-endian
 /// `u64`s the extension degree, the modulus tag and its parameter, the FRI
 /// batching tag and the seven commitment and FRI parameters. With stage-1
@@ -3527,7 +3560,7 @@ where
             fri_batching,
             false,
         );
-        let max_log_degree = Val::TWO_ADICITY - commitment_parameters.log_blowup;
+        let max_log_degree = v6_max_log_degree(commitment_parameters.log_blowup, false);
         let max_quotient_degree = 1 << commitment_parameters.log_blowup;
         Self {
             pcs: V6Pcs::new(pcs, commitment_parameters, fri_parameters),
@@ -3549,6 +3582,7 @@ where
     /// Meant for systems proved in batches of several circuits or shards.
     pub fn with_stage_1_pinning(mut self, enabled: bool) -> Self {
         self.stage_1_pinning = enabled;
+        self.max_log_degree = v6_max_log_degree(self.log_blowup, enabled);
         self.challenger_seed = build_v6_challenger_seed::<EF>(
             self.commitment_parameters,
             self.fri_parameters,
@@ -4330,6 +4364,23 @@ pub type V6ZkPcs<EF> = crate::p3_adapter::pcs::FriPcs<
     V6ZkInnerPcs<EF>,
 >;
 
+/// The largest log height of the first evaluation domain of a `v6-zk` proof:
+/// `2^31`, one below the two-adicity of Goldilocks. The soundness theorems of
+/// the hiding verifier (CertiFRI, `ZkKey.toSystem`) bound the opening error
+/// through the Johnson list size, which grows with the evaluation domain; at
+/// the ultra-compact `EP1` parameters that bound reaches 128 bits only for
+/// domains of at most `2^31` points.
+pub const V6_ZK_MAX_LOG_LDE_HEIGHT: usize = 31;
+
+/// The largest log trace height of a `v6-zk` configuration. A hiding trace of
+/// `2^k` rows is committed as columns of degree below `2^(k + 1)` on a domain
+/// of `2^(k + 1 + log_blowup)` points, so the cap is
+/// [`V6_ZK_MAX_LOG_LDE_HEIGHT`] `- 1 - log_blowup`; `None` when `log_blowup`
+/// leaves no room.
+pub const fn v6_zk_max_log_degree(log_blowup: usize) -> Option<usize> {
+    V6_ZK_MAX_LOG_LDE_HEIGHT.checked_sub(1 + log_blowup)
+}
+
 /// Protocol `v6-zk` zero-knowledge Goldilocks/BLAKE3 configuration over the
 /// degree-3 cubic trinomial extension $\mathbb{F}_{p^3} = \mathbb{F}_p[X]/(X^3 - X - 1)$
 /// (128-bit statistical/ROM post-quantum transparent ZK, `W_R = 4` base
@@ -4472,8 +4523,7 @@ where
             EF::D,
             fri_parameters.max_log_arity,
         );
-        let max_log_degree = Val::TWO_ADICITY
-            .checked_sub(1 + commitment_parameters.log_blowup)
+        let max_log_degree = v6_zk_max_log_degree(commitment_parameters.log_blowup)
             .expect("log_blowup exceeds field two-adicity");
         assert!(
             min_log_degree <= max_log_degree,

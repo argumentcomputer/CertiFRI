@@ -275,8 +275,12 @@ pub struct System<SC: ProofConfig> {
     /// Canonical BLAKE3 `derive_key("multi-stark/v6/vk")` digest committing to
     /// the extension degree/modulus and every circuit's full constraint DAG,
     /// lookup definitions, and metadata (independent of whether preprocessed
-    /// trace matrices are retained in RAM).
+    /// trace matrices are retained in RAM). Under `V7` / `V7Zk`, this holds
+    /// the first 32 bytes of [`Self::vk_digest_64`].
     pub vk_digest: [u8; 32],
+    /// Canonical 64-byte `BLAKE2b-512` verifying-key digest under Protocol `v7`
+    /// / `v7-zk` (`[0; 64]` under `V5` / `V6` / `V6Zk`).
+    pub vk_digest_64: [u8; 64],
 }
 
 /// Prover-side data retained between system setup and proving.
@@ -432,9 +436,9 @@ impl<SC: ProofConfig> System<SC> {
         // Ensure all inputs are drained even if a custom backend stopped early.
         for _ in prep_iter {}
 
-        let vk_digest = compute_vk_digest_with_domain::<Val<SC>, SC::Challenge>(
+        let (vk_digest, vk_digest_64) = compute_vk_digests_for_version::<Val<SC>, SC::Challenge>(
             &circuits,
-            vk_domain_for(config.protocol_version()),
+            config.protocol_version(),
         );
         let system = Self {
             config,
@@ -442,6 +446,7 @@ impl<SC: ProofConfig> System<SC> {
             preprocessed_commit,
             preprocessed_indices,
             vk_digest,
+            vk_digest_64,
         };
         (system, ProverKey { preprocessed_data })
     }
@@ -484,9 +489,9 @@ impl<SC: ProofConfig> System<SC> {
             };
         for _ in prep_iter {}
 
-        let vk_digest = compute_vk_digest_with_domain::<Val<SC>, SC::Challenge>(
+        let (vk_digest, vk_digest_64) = compute_vk_digests_for_version::<Val<SC>, SC::Challenge>(
             &circuits,
-            vk_domain_for(config.protocol_version()),
+            config.protocol_version(),
         );
         let system = Self {
             config,
@@ -494,31 +499,39 @@ impl<SC: ProofConfig> System<SC> {
             preprocessed_commit,
             preprocessed_indices,
             vk_digest,
+            vk_digest_64,
         };
         (system, ProverKey { preprocessed_data })
     }
 
-    /// Binds the system shape (and, under protocol `v6` / `v6-zk`, the
-    /// extension degree/modulus and canonical VK / constraint-graph digest)
-    /// into the Fiat-Shamir transcript. The prover and the verifier must call
-    /// this identically, before observing any commitment, so that transcripts
-    /// of systems with different constraint graphs or circuit shapes never
-    /// collide. The protocol parameters are bound separately via the
-    /// challenger seed (see [`ProofConfig::initialise_challenger_for_mode`]).
+    /// Binds the system shape (and, under protocol `v6` / `v6-zk` / `v7` /
+    /// `v7-zk`, the extension degree/modulus and canonical VK /
+    /// constraint-graph digest) into the Fiat-Shamir transcript.
     pub fn observe_shape(&self, challenger: &mut SC::Challenger) {
-        if matches!(
-            self.config.protocol_version(),
-            ProtocolVersion::V6 | ProtocolVersion::V6Zk
-        ) {
-            challenger.observe_field(Val::<SC>::from_usize(
-                <SC::Challenge as ExtensionOf<Val<SC>>>::D,
-            ));
-            let modulus = <SC::Challenge as ExtensionOf<Val<SC>>>::MODULUS;
-            challenger.observe_field(Val::<SC>::from_u8(modulus.tag()));
-            if let ExtensionModulus::Binomial { w } = modulus {
-                challenger.observe_field(w);
+        match self.config.protocol_version() {
+            ProtocolVersion::V5 => {}
+            ProtocolVersion::V6 | ProtocolVersion::V6Zk => {
+                challenger.observe_field(Val::<SC>::from_usize(
+                    <SC::Challenge as ExtensionOf<Val<SC>>>::D,
+                ));
+                let modulus = <SC::Challenge as ExtensionOf<Val<SC>>>::MODULUS;
+                challenger.observe_field(Val::<SC>::from_u8(modulus.tag()));
+                if let ExtensionModulus::Binomial { w } = modulus {
+                    challenger.observe_field(w);
+                }
+                challenger.observe_digest(self.vk_digest);
             }
-            challenger.observe_digest(self.vk_digest);
+            ProtocolVersion::V7 | ProtocolVersion::V7Zk => {
+                challenger.observe_field(Val::<SC>::from_usize(
+                    <SC::Challenge as ExtensionOf<Val<SC>>>::D,
+                ));
+                let modulus = <SC::Challenge as ExtensionOf<Val<SC>>>::MODULUS;
+                challenger.observe_field(Val::<SC>::from_u8(modulus.tag()));
+                if let ExtensionModulus::Binomial { w } = modulus {
+                    challenger.observe_field(w);
+                }
+                challenger.observe_digest64(self.vk_digest_64);
+            }
         }
         let mut observe = |x: usize| challenger.observe_field(Val::<SC>::from_usize(x));
         observe(self.circuits.len());
@@ -564,7 +577,39 @@ impl<SC: crate::cache::CacheableProofConfig> System<SC> {
 pub(crate) const fn vk_domain_for(version: ProtocolVersion) -> Blake3Domain {
     match version {
         ProtocolVersion::V6Zk => Blake3Domain::ZkVerifyingKey,
-        ProtocolVersion::V5 | ProtocolVersion::V6 => Blake3Domain::VerifyingKey,
+        ProtocolVersion::V5 | ProtocolVersion::V6 | ProtocolVersion::V7 | ProtocolVersion::V7Zk => {
+            Blake3Domain::VerifyingKey
+        }
+    }
+}
+
+pub(crate) fn compute_vk_digests_for_version<F: Field, EF: ExtensionOf<F>>(
+    circuits: &[Circuit<F>],
+    version: ProtocolVersion,
+) -> ([u8; 32], [u8; 64]) {
+    match version {
+        ProtocolVersion::V7 => {
+            let d64 = compute_vk_digest_v7::<F, EF>(
+                circuits,
+                crate::p3_adapter::domain_blake2b::Blake2bDomain::V7VerifyingKey,
+            );
+            let mut d32 = [0u8; 32];
+            d32.copy_from_slice(&d64[..32]);
+            (d32, d64)
+        }
+        ProtocolVersion::V7Zk => {
+            let d64 = compute_vk_digest_v7::<F, EF>(
+                circuits,
+                crate::p3_adapter::domain_blake2b::Blake2bDomain::V7ZkVerifyingKey,
+            );
+            let mut d32 = [0u8; 32];
+            d32.copy_from_slice(&d64[..32]);
+            (d32, d64)
+        }
+        ProtocolVersion::V5 | ProtocolVersion::V6 | ProtocolVersion::V6Zk => (
+            compute_vk_digest_with_domain::<F, EF>(circuits, vk_domain_for(version)),
+            [0u8; 64],
+        ),
     }
 }
 
@@ -660,6 +705,18 @@ pub(crate) fn compile_circuit_input<F: Field>(
         required_quotient_degree,
         max_quotient_degree,
     );
+    if let Err(k) = circuit.graph.quotient_fits(
+        required_quotient_degree,
+        group_size,
+        crate::graph::MAX_TRACE_LOG,
+    ) {
+        panic!(
+            "circuit {i}: on a trace of 2^{k} rows a constraint has degree at least \
+             (quotient degree + 1)·2^{k}, so its quotient does not fit in {required_quotient_degree} \
+             chunks; count each transition-selector factor as degree one and raise the \
+             constraint degree"
+        );
+    }
     if is_zk && circuit.preprocessed_height > 0 {
         assert!(
             circuit.preprocessed_height >= min_zk_height,
@@ -684,6 +741,23 @@ pub fn compute_vk_digest<F: Field, EF: ExtensionOf<F>>(circuits: &[Circuit<F>]) 
     compute_vk_digest_with_domain::<F, EF>(circuits, Blake3Domain::VerifyingKey)
 }
 
+/// Computes the canonical 64-byte `BLAKE2b-512` verifying-key / constraint-graph
+/// digest under the requested `BLAKE2b-512` domain (`V7VerifyingKey` for `v7`,
+/// `V7ZkVerifyingKey` for `v7-zk`).
+pub fn compute_vk_digest_v7<F: Field, EF: ExtensionOf<F>>(
+    circuits: &[Circuit<F>],
+    domain: crate::p3_adapter::domain_blake2b::Blake2bDomain,
+) -> [u8; 64] {
+    let mut state = domain.state();
+    feed_vk_digest_bytes::<F, EF>(circuits, |bytes| {
+        state.update(bytes);
+    });
+    let h = state.finalize();
+    let mut out = [0u8; 64];
+    out.copy_from_slice(h.as_bytes());
+    out
+}
+
 /// Computes the canonical verifying-key / constraint-graph digest under the
 /// requested BLAKE3 `derive_key` domain (`VerifyingKey` for `v6`,
 /// `ZkVerifyingKey` for `v6-zk`).
@@ -692,51 +766,61 @@ pub fn compute_vk_digest_with_domain<F: Field, EF: ExtensionOf<F>>(
     domain: Blake3Domain,
 ) -> [u8; 32] {
     let mut hasher = domain.hasher();
+    feed_vk_digest_bytes::<F, EF>(circuits, |bytes| {
+        hasher.update(bytes);
+    });
+    hasher.finalize().into()
+}
+
+fn feed_vk_digest_bytes<F: Field, EF: ExtensionOf<F>>(
+    circuits: &[Circuit<F>],
+    mut update: impl FnMut(&[u8]),
+) {
     let bincode_cfg = bincode::config::standard()
         .with_little_endian()
         .with_fixed_int_encoding();
 
-    let hash_u32 = |h: &mut blake3::Hasher, x: u32| {
-        h.update(&x.to_le_bytes());
+    let hash_u32 = |u: &mut dyn FnMut(&[u8]), x: u32| {
+        u(&x.to_le_bytes());
     };
-    let hash_u64 = |h: &mut blake3::Hasher, x: u64| {
-        h.update(&x.to_le_bytes());
+    let hash_u64 = |u: &mut dyn FnMut(&[u8]), x: u64| {
+        u(&x.to_le_bytes());
     };
-    let hash_usize = |h: &mut blake3::Hasher, x: usize| {
-        hash_u64(h, u64::try_from(x).expect("usize exceeds u64"));
+    let hash_usize = |u: &mut dyn FnMut(&[u8]), x: usize| {
+        hash_u64(u, u64::try_from(x).expect("usize exceeds u64"));
     };
-    let hash_field = |h: &mut blake3::Hasher, x: F| {
+    let hash_field = |u: &mut dyn FnMut(&[u8]), x: F| {
         let bytes =
             bincode::serde::encode_to_vec(x, bincode_cfg).expect("field serialization cannot fail");
-        h.update(&bytes);
+        u(&bytes);
     };
 
-    hash_usize(&mut hasher, EF::D);
-    hasher.update(&[EF::MODULUS.tag()]);
+    hash_usize(&mut update, EF::D);
+    update(&[EF::MODULUS.tag()]);
     if let ExtensionModulus::Binomial { w } = EF::MODULUS {
-        hash_field(&mut hasher, w);
+        hash_field(&mut update, w);
     }
 
-    hash_usize(&mut hasher, circuits.len());
+    hash_usize(&mut update, circuits.len());
     for circuit in circuits {
-        hash_usize(&mut hasher, circuit.main_width);
-        hash_usize(&mut hasher, circuit.preprocessed_width);
-        hash_usize(&mut hasher, circuit.preprocessed_height);
-        hash_usize(&mut hasher, circuit.num_lookups);
-        hash_usize(&mut hasher, circuit.stage_2_width);
-        hash_usize(&mut hasher, circuit.num_publics);
-        hash_usize(&mut hasher, circuit.lookup_group_size);
-        hash_usize(&mut hasher, circuit.constraint_count);
-        hash_usize(&mut hasher, circuit.max_constraint_degree);
-        hash_usize(&mut hasher, circuit.graph.lookup_prefix_len);
-        hash_u32(&mut hasher, circuit.graph.max_constraint_degree);
+        hash_usize(&mut update, circuit.main_width);
+        hash_usize(&mut update, circuit.preprocessed_width);
+        hash_usize(&mut update, circuit.preprocessed_height);
+        hash_usize(&mut update, circuit.num_lookups);
+        hash_usize(&mut update, circuit.stage_2_width);
+        hash_usize(&mut update, circuit.num_publics);
+        hash_usize(&mut update, circuit.lookup_group_size);
+        hash_usize(&mut update, circuit.constraint_count);
+        hash_usize(&mut update, circuit.max_constraint_degree);
+        hash_usize(&mut update, circuit.graph.lookup_prefix_len);
+        hash_u32(&mut update, circuit.graph.max_constraint_degree);
 
-        hash_usize(&mut hasher, circuit.graph.nodes.len());
+        hash_usize(&mut update, circuit.graph.nodes.len());
         for node in &circuit.graph.nodes {
             match *node {
                 Node::Const(c) => {
-                    hasher.update(&[0u8]);
-                    hash_field(&mut hasher, c);
+                    update(&[0u8]);
+                    hash_field(&mut update, c);
                 }
                 Node::Var(col) => {
                     let src_tag = match col.source {
@@ -748,60 +832,58 @@ pub fn compute_vk_digest_with_domain<F: Field, EF: ExtensionOf<F>>(
                         RowOffset::Current => 0u8,
                         RowOffset::Next => 1u8,
                     };
-                    hasher.update(&[1u8, src_tag, off_tag]);
-                    hash_u32(&mut hasher, col.index);
+                    update(&[1u8, src_tag, off_tag]);
+                    hash_u32(&mut update, col.index);
                 }
                 Node::Public(idx) => {
-                    hasher.update(&[2u8]);
-                    hash_u32(&mut hasher, idx);
+                    update(&[2u8]);
+                    hash_u32(&mut update, idx);
                 }
                 Node::IsFirstRow => {
-                    hasher.update(&[3u8]);
+                    update(&[3u8]);
                 }
                 Node::IsLastRow => {
-                    hasher.update(&[4u8]);
+                    update(&[4u8]);
                 }
                 Node::IsTransition => {
-                    hasher.update(&[5u8]);
+                    update(&[5u8]);
                 }
                 Node::Add(a, b) => {
-                    hasher.update(&[6u8]);
-                    hash_u32(&mut hasher, a.0);
-                    hash_u32(&mut hasher, b.0);
+                    update(&[6u8]);
+                    hash_u32(&mut update, a.0);
+                    hash_u32(&mut update, b.0);
                 }
                 Node::Sub(a, b) => {
-                    hasher.update(&[7u8]);
-                    hash_u32(&mut hasher, a.0);
-                    hash_u32(&mut hasher, b.0);
+                    update(&[7u8]);
+                    hash_u32(&mut update, a.0);
+                    hash_u32(&mut update, b.0);
                 }
                 Node::Mul(a, b) => {
-                    hasher.update(&[8u8]);
-                    hash_u32(&mut hasher, a.0);
-                    hash_u32(&mut hasher, b.0);
+                    update(&[8u8]);
+                    hash_u32(&mut update, a.0);
+                    hash_u32(&mut update, b.0);
                 }
                 Node::Neg(a) => {
-                    hasher.update(&[9u8]);
-                    hash_u32(&mut hasher, a.0);
+                    update(&[9u8]);
+                    hash_u32(&mut update, a.0);
                 }
             }
         }
 
-        hash_usize(&mut hasher, circuit.graph.zeros.len());
+        hash_usize(&mut update, circuit.graph.zeros.len());
         for z in &circuit.graph.zeros {
-            hash_u32(&mut hasher, z.0);
+            hash_u32(&mut update, z.0);
         }
 
-        hash_usize(&mut hasher, circuit.graph.lookups.len());
+        hash_usize(&mut update, circuit.graph.lookups.len());
         for lookup in &circuit.graph.lookups {
-            hash_u32(&mut hasher, lookup.multiplicity.0);
-            hash_usize(&mut hasher, lookup.args.len());
+            hash_u32(&mut update, lookup.multiplicity.0);
+            hash_usize(&mut update, lookup.args.len());
             for arg in &lookup.args {
-                hash_u32(&mut hasher, arg.0);
+                hash_u32(&mut update, arg.0);
             }
         }
     }
-
-    hasher.finalize().into()
 }
 
 /// Witness data for the system: stage-1 traces and the concrete lookup
@@ -1289,5 +1371,58 @@ mod tests {
         let trace =
             RowMajorMatrix::new(vec![<Val as p3_field::PrimeCharacteristicRing>::ZERO; 8], 1);
         SystemWitness::from_stage_1(vec![trace], &system);
+    }
+
+    /// A zero with two transition-selector factors. The selector is the
+    /// polynomial `X − g⁻¹`, so `IsTransition² · x · y` has degree `2n` on
+    /// a trace of `n` rows, while its degree multiple is `2`: one quotient
+    /// chunk of degree below `n` cannot hold its quotient. Either the system
+    /// rejects the circuit at setup, or honest proofs of a satisfying trace
+    /// (`x` marks row 0, `y` marks row 1, so `x · y` vanishes on every row)
+    /// verify.
+    #[test]
+    fn transition_squared_is_rejected_or_proves() {
+        let config = || {
+            GoldilocksBlake3Config::new(
+                CommitmentParameters {
+                    log_blowup: 1,
+                    cap_height: 0,
+                },
+                FriParameters {
+                    log_final_poly_len: 0,
+                    max_log_arity: 1,
+                    num_queries: 64,
+                    commit_proof_of_work_bits: 0,
+                    query_proof_of_work_bits: 0,
+                },
+            )
+        };
+        let f = Val::from_usize;
+        let inputs = || CircuitInputs {
+            main_width: 2,
+            constraints: vec![
+                Expr::IsTransition * Expr::IsTransition * Expr::main(0) * Expr::main(1),
+            ],
+            ..Default::default()
+        };
+        let setup = std::panic::catch_unwind(|| System::new(config(), [inputs()]));
+        let Ok((system, key)) = setup else {
+            return;
+        };
+        for n in [4usize, 8] {
+            let trace = RowMajorMatrix::new(
+                (0..n)
+                    .flat_map(|r| [f(usize::from(r == 0)), f(usize::from(r == 1))])
+                    .collect(),
+                2,
+            );
+            let witness = SystemWitness::from_stage_1(vec![trace], &system);
+            let claims: Vec<&[Val]> = vec![];
+            let proof = system.prove_multiple_claims(&key, &claims, witness);
+            assert!(
+                system.verify_multiple_claims(&claims, &proof).is_ok(),
+                "honest proof rejected at height {n}"
+            );
+        }
     }
 }

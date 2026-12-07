@@ -214,6 +214,17 @@ def ShardView.Check (v : ShardView F EF D K) (values : Array EF) : Prop :=
     constraintsOk sys proof (rep M v.β) (rep M v.γ) v.acc0 (rep M v.α) (rep M v.ζ) = true ∧
     zetaOk proof (rep M v.ζ) = true
 
+/-- `Check` with the shape check `shapeOkWith qlog`. -/
+def ShardView.CheckWith (qlog : Stark.Circuit F → ℕ) (v : ShardView F EF D K) (values : Array EF) : Prop :=
+  ∃ proof : Proof F EF D Unit Unit,
+    proof.active = v.hdr.active ∧ proof.stage1Commit = v.hdr.stage1Commit ∧
+    proof.stage2Commit = v.stage2 ∧ proof.quotientCommit = v.quot ∧
+    proof.intermediateAccumulators = v.accs ∧ proof.logDegrees = v.hdr.logDegrees ∧
+    shapeOkWith qlog sys proof = true ∧
+    claimValues (openingClaims sys proof (rep M v.ζ)) = values ∧
+    constraintsOk sys proof (rep M v.β) (rep M v.γ) v.acc0 (rep M v.α) (rep M v.ζ) = true ∧
+    zetaOk proof (rep M v.ζ) = true
+
 end Shard
 
 /-! ## The committed rows of a shard -/

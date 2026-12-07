@@ -24,15 +24,27 @@ factors `2, 4, 8`), matching `multi-stark`'s `verify_fri_with_batching_inner`
   per-round schedule `arities : List Nat`; `verifyTensorMultiArity` /
   `verifyFromTensorMultiArity` instantiate them with the canonical schedule
   `scheduleOfShape params shape`.
-* Concrete compact multi-arity FRI parameter sets `FriParams.compact400KBBalanced`
-  and `FriParams.ultraCompact400KBZk` (`logBlowup = 4`, `maxLogArity = 3`,
-  `logFinalPolyLen = 8`, `numQueries = 58 / 55`, `queryPowBits = 28 / 30`) are
-  defined in `CertiFri.FriParams`.
+* Concrete compact multi-arity FRI parameter sets `FriParams.compact400KBFast`,
+  `FriParams.compact400KBBalanced`, and `FriParams.ultraCompact400KBZk`
+  (`logBlowup = 4`, `maxLogArity = 3`, `logFinalPolyLen = 8`,
+  `numQueries = 62 / 58 / 55`, `queryPowBits = 24 / 28 / 30`) are defined in
+  `CertiFri.FriParams`.
 -/
 
 namespace CertiFri
 
 namespace FriParams
+
+/-- Fast compact 400KB multi-arity FRI parameters: blowup `16` (`logBlowup = 4`),
+up to 8-ary folding (`maxLogArity = 3`), final polynomial length `256`
+(`logFinalPolyLen = 8`), `62` queries, and `24`-bit query PoW. -/
+def compact400KBFast : FriParams where
+  logBlowup := 4
+  logFinalPolyLen := 8
+  maxLogArity := 3
+  numQueries := 62
+  commitPowBits := 0
+  queryPowBits := 24
 
 /-- Compact 400KB balanced multi-arity FRI parameters: blowup `16` (`logBlowup = 4`),
 up to 8-ary folding (`maxLogArity = 3`), final polynomial length `256`

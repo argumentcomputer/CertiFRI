@@ -502,6 +502,141 @@ pub(crate) fn for_each_logup_constraint_value<F: Field, A: Algebra<F> + Copy>(
         return;
     }
 
+    // Allocation-free stack fast path for the degree-5 binomial extension
+    // `X^5 - w` (Protocol `v7` Goldilocks^5, `w = 3`). Runs per point-packet
+    // on the prover's quotient domain with zero heap allocations.
+    if let (5, ExtensionModulus::Binomial { w }) = (d, modulus) {
+        #[inline(always)]
+        fn mul5<F: Field, A: Algebra<F> + Copy>(a: [A; 5], b: [A; 5], w: F) -> [A; 5] {
+            let c0 = a[0] * b[0] + (a[1] * b[4] + a[2] * b[3] + a[3] * b[2] + a[4] * b[1]) * w;
+            let c1 = a[0] * b[1] + a[1] * b[0] + (a[2] * b[4] + a[3] * b[3] + a[4] * b[2]) * w;
+            let c2 = a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + (a[3] * b[4] + a[4] * b[3]) * w;
+            let c3 = a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0] + (a[4] * b[4]) * w;
+            let c4 = a[0] * b[4] + a[1] * b[3] + a[2] * b[2] + a[3] * b[1] + a[4] * b[0];
+            [c0, c1, c2, c3, c4]
+        }
+
+        let nv = |id: crate::graph::NodeId| node_vals[id.index()];
+        let beta = [publics[0], publics[1], publics[2], publics[3], publics[4]];
+        let gamma = [publics[5], publics[6], publics[7], publics[8], publics[9]];
+        let inj = [
+            is_last_row * delta_scaled[0],
+            is_last_row * delta_scaled[1],
+            is_last_row * delta_scaled[2],
+            is_last_row * delta_scaled[3],
+            is_last_row * delta_scaled[4],
+        ];
+
+        if lookups.is_empty() {
+            for k in 0..5 {
+                emit(stage2_next[k] - stage2[k] + inj[k]);
+            }
+            return;
+        }
+
+        let last_group = lookups.len().div_ceil(group_size) - 1;
+        for (g, chunk) in lookups.chunks(group_size).enumerate() {
+            let source = [
+                stage2[5 * g],
+                stage2[5 * g + 1],
+                stage2[5 * g + 2],
+                stage2[5 * g + 3],
+                stage2[5 * g + 4],
+            ];
+            let target = if g < last_group {
+                [
+                    stage2[5 * g + 5],
+                    stage2[5 * g + 6],
+                    stage2[5 * g + 7],
+                    stage2[5 * g + 8],
+                    stage2[5 * g + 9],
+                ]
+            } else {
+                [
+                    stage2_next[0] + inj[0],
+                    stage2_next[1] + inj[1],
+                    stage2_next[2] + inj[2],
+                    stage2_next[3] + inj[3],
+                    stage2_next[4] + inj[4],
+                ]
+            };
+
+            let mut msgs = [[A::ZERO; 5]; MAX_LOOKUP_GROUP];
+            let s_len = chunk.len();
+            for (j, lookup) in chunk.iter().enumerate() {
+                let mut f = [A::ZERO; 5];
+                for &arg in lookup.args.iter().rev() {
+                    f = mul5(f, gamma, w);
+                    f[0] += nv(arg);
+                }
+                msgs[j] = [
+                    f[0] + beta[0],
+                    f[1] + beta[1],
+                    f[2] + beta[2],
+                    f[3] + beta[3],
+                    f[4] + beta[4],
+                ];
+            }
+
+            if s_len == 1 {
+                let diff = [
+                    target[0] - source[0],
+                    target[1] - source[1],
+                    target[2] - source[2],
+                    target[3] - source[3],
+                    target[4] - source[4],
+                ];
+                let c = mul5(msgs[0], diff, w);
+                let mv = nv(chunk[0].multiplicity);
+                emit(c[0] - mv);
+                emit(c[1]);
+                emit(c[2]);
+                emit(c[3]);
+                emit(c[4]);
+                continue;
+            }
+
+            let one = [A::ONE, A::ZERO, A::ZERO, A::ZERO, A::ZERO];
+            let mut prefix = [one; MAX_LOOKUP_GROUP + 1];
+            prefix[1] = msgs[0];
+            for j in 1..s_len {
+                prefix[j + 1] = mul5(prefix[j], msgs[j], w);
+            }
+            let mut suffix = [one; MAX_LOOKUP_GROUP + 1];
+            suffix[s_len - 1] = msgs[s_len - 1];
+            for j in (0..s_len - 1).rev() {
+                suffix[j] = mul5(msgs[j], suffix[j + 1], w);
+            }
+
+            let diff = [
+                target[0] - source[0],
+                target[1] - source[1],
+                target[2] - source[2],
+                target[3] - source[3],
+                target[4] - source[4],
+            ];
+            let c = mul5(prefix[s_len], diff, w);
+            let mut rhs = [A::ZERO; 5];
+            for (j, lookup) in chunk.iter().enumerate() {
+                let others = if j == 0 {
+                    suffix[1]
+                } else if j == s_len - 1 {
+                    prefix[s_len - 1]
+                } else {
+                    mul5(prefix[j], suffix[j + 1], w)
+                };
+                let mv = nv(lookup.multiplicity);
+                for k in 0..5 {
+                    rhs[k] += others[k] * mv;
+                }
+            }
+            for k in 0..5 {
+                emit(c[k] - rhs[k]);
+            }
+        }
+        return;
+    }
+
     let beta = &publics[..d];
     let gamma = &publics[d..2 * d];
     // The boundary injection: Δ arrives with the normalization constant

@@ -11,7 +11,7 @@ use crate::config::{Domain, ProofConfig, Val};
 use crate::prover::Stage1;
 use crate::system::{ProverKey, System};
 use crate::traits::{Algebra, EvaluationDomain, Field, Pcs, TwoAdicField, batch_inverse};
-use crate::witness::PreparedWitness;
+use crate::witness::{PreparedWitness, TraceGenerator, TraceSource};
 
 use p3_matrix::Matrix;
 use p3_maybe_rayon::prelude::*;
@@ -99,14 +99,115 @@ impl<EF> BatchPins<EF> {
     }
 }
 
-/// The values at `z` of the columns of `evals`, the evaluations of
-/// polynomials of degree below `n = evals.height()` on the coset
-/// `shift · ⟨g⟩` in natural order, where `g` generates the subgroup of order
-/// `n`. Barycentric form: with `xᵢ = shift · gⁱ`,
+/// The number of cells of a generated trace held at once while it is
+/// evaluated at an out-of-domain point ([`evaluate_generated`]), per worker.
+const PIN_TILE_CELLS: usize = 1 << 16;
+
+/// The least number of rows whose barycentric weights are inverted in one
+/// batch.
+const WEIGHT_BLOCK_ROWS: usize = 1 << 10;
+
+/// The barycentric weights `xᵢ / (z − xᵢ)`, `xᵢ = shift · gⁱ`, of the `len`
+/// rows from row `first` on.
+fn row_weights<F, EF>(generator: F, shift: F, z: EF, first: usize, len: usize) -> Vec<EF>
+where
+    F: TwoAdicField,
+    EF: Field + Algebra<F>,
+{
+    let start = shift * generator.exp_u64(first as u64);
+    let points: Vec<F> = generator
+        .powers()
+        .take(len)
+        .map(|power| start * power)
+        .collect();
+    let differences: Vec<EF> = points.iter().map(|&x| z - EF::from(x)).collect();
+    batch_inverse(&differences)
+        .into_iter()
+        .zip(points)
+        .map(|(inverse, x)| inverse * x)
+        .collect()
+}
+
+/// The values at `z` of `width` polynomials of degree below `height`, given
+/// by their values on the coset `shift · ⟨g⟩` in natural order, `g`
+/// generating the subgroup of order `height`. Barycentric form: with
+/// `xᵢ = shift · gⁱ`,
 ///
 /// ```text
 /// p(z) = (zⁿ − shiftⁿ) / (n · shiftⁿ) · Σᵢ xᵢ / (z − xᵢ) · p(xᵢ).
 /// ```
+///
+/// The rows are visited in blocks of at least `block_rows` rows, in parallel;
+/// `accumulate(first, weights, sums)` adds to `sums` the values of the rows
+/// from `first` on, one row per weight, times their weights. Only one block's
+/// weights are held per worker, so the memory besides `accumulate`'s is
+/// `O(block_rows + width)` per worker. The sum is exact, so the result does
+/// not depend on the blocks.
+///
+/// # Panics
+/// Panics if `z` lies on the coset.
+fn evaluate_rows<F, EF, A>(
+    height: usize,
+    width: usize,
+    shift: F,
+    z: EF,
+    block_rows: usize,
+    accumulate: A,
+) -> Vec<EF>
+where
+    F: TwoAdicField,
+    EF: Field + Algebra<F>,
+    A: Fn(usize, &[EF], &mut [EF]) + Sync,
+{
+    let zero = <EF as Algebra<EF>>::ZERO;
+    if height == 0 {
+        return vec![zero; width];
+    }
+    let log_n = p3_util::log2_strict_usize(height);
+    let generator = F::two_adic_generator(log_n);
+    let block_rows = block_rows.clamp(1, height);
+    let sums = (0..height.div_ceil(block_rows))
+        .into_par_iter()
+        .par_fold_reduce(
+            || vec![zero; width],
+            |mut acc, block| {
+                let first = block * block_rows;
+                let len = block_rows.min(height - first);
+                let weights = row_weights(generator, shift, z, first, len);
+                accumulate(first, &weights, &mut acc);
+                acc
+            },
+            |mut left, right| {
+                for (l, r) in left.iter_mut().zip(right) {
+                    *l += r;
+                }
+                left
+            },
+        );
+    let shift_pow_n = shift.exp_power_of_2(log_n);
+    let factor = (z.exp_power_of_2(log_n) - EF::from(shift_pow_n))
+        * EF::from((F::from_usize(height) * shift_pow_n).inverse());
+    sums.into_iter().map(|sum| sum * factor).collect()
+}
+
+/// Adds to `sums` the rows of the row-major `values` of width `sums.len()`,
+/// row `i` times `weights[i]`.
+fn add_weighted_rows<F, EF>(values: &[F], weights: &[EF], sums: &mut [EF])
+where
+    F: Field,
+    EF: Field + Algebra<F>,
+{
+    for (row, &weight) in values.chunks_exact(sums.len()).zip(weights) {
+        for (sum, &value) in sums.iter_mut().zip(row) {
+            *sum += weight * value;
+        }
+    }
+}
+
+/// The values at `z` of the columns of `evals`, the evaluations of
+/// polynomials of degree below `n = evals.height()` on the coset
+/// `shift · ⟨g⟩` in natural order, where `g` generates the subgroup of order
+/// `n` (barycentric form, [`evaluate_rows`]).
 ///
 /// # Panics
 /// Panics if `z` lies on the coset.
@@ -116,46 +217,61 @@ where
     EF: Field + Algebra<F>,
     M: Matrix<F>,
 {
-    let n = evals.height();
-    let width = evals.width();
-    if n == 0 {
-        return vec![<EF as Algebra<EF>>::ZERO; width];
-    }
-    let log_n = p3_util::log2_strict_usize(n);
-    let generator = F::two_adic_generator(log_n);
-    let points: Vec<F> = generator
-        .powers()
-        .take(n)
-        .map(|power| shift * power)
-        .collect();
-    let differences: Vec<EF> = points.iter().map(|&x| z - EF::from(x)).collect();
-    let inverses = batch_inverse(&differences);
-    let weights: Vec<EF> = inverses
-        .iter()
-        .zip(&points)
-        .map(|(&inverse, &x)| inverse * x)
-        .collect();
-    let sums = (0..n).into_par_iter().par_fold_reduce(
-        || vec![<EF as Algebra<EF>>::ZERO; width],
-        |mut acc, row| {
-            let values = evals.row_slice(row).expect("row within the matrix");
-            let weight = weights[row];
-            for (sum, &value) in acc.iter_mut().zip(values.iter()) {
-                *sum += weight * value;
+    evaluate_rows(
+        evals.height(),
+        evals.width(),
+        shift,
+        z,
+        WEIGHT_BLOCK_ROWS,
+        |first, weights, sums| {
+            for (row, &weight) in weights.iter().enumerate() {
+                let values = evals.row_slice(first + row).expect("row within the matrix");
+                for (sum, &value) in sums.iter_mut().zip(values.iter()) {
+                    *sum += weight * value;
+                }
             }
-            acc
         },
-        |mut left, right| {
-            for (l, r) in left.iter_mut().zip(right) {
-                *l += r;
+    )
+}
+
+/// The values at `z` of the columns of the trace `generator` writes, read as
+/// in [`evaluate_columns`], without holding the trace: its rows are written
+/// into a buffer of at most `tile_cells` cells (one row if a row is wider) and
+/// accumulated tile by tile, so that each worker holds `O(tile_cells + width)`
+/// cells. Equal to [`evaluate_columns`] of the materialized trace.
+///
+/// # Panics
+/// Panics if `z` lies on the coset.
+pub(crate) fn evaluate_generated<F, EF>(
+    generator: &dyn TraceGenerator<F>,
+    shift: F,
+    z: EF,
+    tile_cells: usize,
+) -> Vec<EF>
+where
+    F: TwoAdicField,
+    EF: Field + Algebra<F>,
+{
+    let width = generator.width();
+    let tile_rows = (tile_cells / width.max(1)).max(1);
+    evaluate_rows(
+        generator.height(),
+        width,
+        shift,
+        z,
+        tile_rows.max(WEIGHT_BLOCK_ROWS),
+        |first, weights, sums| {
+            if width == 0 {
+                return;
             }
-            left
+            let mut tile = F::zero_vec(tile_rows.min(weights.len()) * width);
+            for (k, tile_weights) in weights.chunks(tile_rows).enumerate() {
+                let cells = &mut tile[..tile_weights.len() * width];
+                generator.write_rows(first + k * tile_rows, cells);
+                add_weighted_rows(cells, tile_weights, sums);
+            }
         },
-    );
-    let shift_pow_n = shift.exp_power_of_2(log_n);
-    let factor = (z.exp_power_of_2(log_n) - EF::from(shift_pow_n))
-        * EF::from((F::from_usize(n) * shift_pow_n).inverse());
-    sums.into_iter().map(|sum| sum * factor).collect()
+    )
 }
 
 impl<SC> System<SC>
@@ -208,10 +324,11 @@ where
             (point * SC::Challenge::from(domain.first_point().inverse())).exp_power_of_2(log_size)
                 != one
         };
+        let zk_extra = usize::from(self.config.is_zk());
         !point.is_zero()
             && log_degrees.into_iter().all(|log_degree| {
                 let trace_domain = pcs.natural_domain_for_degree(1 << log_degree);
-                let lde_log = log_degree + log_blowup;
+                let lde_log = log_degree + zk_extra + log_blowup;
                 off(trace_domain, log_degree)
                     && off(trace_domain.create_disjoint_domain(1 << lde_log), lde_log)
             })
@@ -282,9 +399,14 @@ where
             .enumerate()
             .map(|(pos, (&ci, &log_degree))| {
                 let degree = 1 << log_degree;
+                let poly_degree = if self.config.is_zk() {
+                    degree << 1
+                } else {
+                    degree
+                };
                 let coset = pcs
                     .natural_domain_for_degree(degree)
-                    .create_disjoint_domain(degree);
+                    .create_disjoint_domain(poly_degree);
                 let evals = pcs.get_evaluations_on_domain(&stage_1.stage_1_trace_data, pos, coset);
                 let mut row = fixed[ci].clone().unwrap_or_default();
                 row.extend(evaluate_columns(&evals, coset.first_point(), point));
@@ -296,7 +418,9 @@ where
     /// One shard's claimed values at `point`, its main columns evaluated from
     /// the raw traces of `witness` and its fixed columns from `fixed`
     /// ([`Self::fixed_values_for`]). Equal to [`Self::stage_1_pins`] of the
-    /// stage 1 the witness commits to.
+    /// stage 1 the witness commits to. A generated trace is not materialized:
+    /// its rows are regenerated and evaluated tile by tile
+    /// ([`evaluate_generated`]).
     pub fn witness_pins(
         &self,
         witness: PreparedWitness<Val<SC>>,
@@ -310,10 +434,14 @@ where
             .enumerate()
             .filter(|(_, trace)| trace.height() > 0)
             .map(|(ci, trace)| {
-                let trace = trace.materialize();
-                let domain = pcs.natural_domain_for_degree(trace.height());
+                let shift = pcs.natural_domain_for_degree(trace.height()).first_point();
                 let mut row = fixed[ci].clone().unwrap_or_default();
-                row.extend(evaluate_columns(&trace, domain.first_point(), point));
+                row.extend(match &trace {
+                    TraceSource::Host(matrix) => evaluate_columns(matrix, shift, point),
+                    TraceSource::Generated(generator) => {
+                        evaluate_generated(generator.as_ref(), shift, point, PIN_TILE_CELLS)
+                    }
+                });
                 row
             })
             .collect()
@@ -352,5 +480,211 @@ mod tests {
             let matrix = RowMajorMatrix::new(values, 2);
             assert_eq!(evaluate_columns(&matrix, shift, z), expected);
         }
+    }
+
+    /// A generated trace of pseudo-random cells, a function of the cell's
+    /// position only.
+    struct HashRows {
+        height: usize,
+        width: usize,
+        seed: u64,
+    }
+
+    impl HashRows {
+        fn cell(&self, row: usize, col: usize) -> Val {
+            let mut x = (row as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add((col as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f))
+                .wrapping_add(self.seed);
+            x ^= x >> 31;
+            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x ^= x >> 29;
+            Val::from_u64(x)
+        }
+    }
+
+    impl crate::witness::TraceGenerator<Val> for HashRows {
+        fn height(&self) -> usize {
+            self.height
+        }
+
+        fn width(&self) -> usize {
+            self.width
+        }
+
+        fn write_rows(&self, first: usize, output: &mut [Val]) {
+            for (local, row) in output.chunks_exact_mut(self.width).enumerate() {
+                let r = (first + local) % self.height;
+                for (c, cell) in row.iter_mut().enumerate() {
+                    *cell = self.cell(r, c);
+                }
+            }
+        }
+
+        #[cfg(feature = "cuda")]
+        fn write_device_rows(
+            &self,
+            _output: crate::cuda::DeviceTraceView<'_>,
+        ) -> Result<(), String> {
+            Err("host-only test source".to_string())
+        }
+    }
+
+    fn rss_point() -> ExtVal3 {
+        ExtVal3::new([Val::from_u64(11), Val::from_u64(24), Val::from_u64(37)])
+    }
+
+    /// The values at `z` of the columns of a trace, materialized, with the
+    /// weights of all rows inverted in one batch: the reference for the tiled
+    /// evaluations.
+    fn materialized_pins(
+        trace: crate::witness::TraceSource<Val>,
+        shift: Val,
+        z: ExtVal3,
+    ) -> Vec<ExtVal3> {
+        use crate::traits::{Field as CrateField, TwoAdicField as CrateTwoAdic, batch_inverse};
+        use p3_matrix::Matrix;
+        let evals = trace.materialize();
+        let n = evals.height();
+        let width = evals.width();
+        if n == 0 {
+            return vec![<ExtVal3 as crate::traits::Algebra<ExtVal3>>::ZERO; width];
+        }
+        let log_n = p3_util::log2_strict_usize(n);
+        let generator = <Val as CrateTwoAdic>::two_adic_generator(log_n);
+        let points: Vec<Val> = CrateField::powers(&generator)
+            .take(n)
+            .map(|power| shift * power)
+            .collect();
+        let differences: Vec<ExtVal3> = points.iter().map(|&x| z - ExtVal3::from(x)).collect();
+        let weights: Vec<ExtVal3> = batch_inverse(&differences)
+            .iter()
+            .zip(&points)
+            .map(|(&inverse, &x)| inverse * x)
+            .collect();
+        let mut sums = vec![<ExtVal3 as crate::traits::Algebra<ExtVal3>>::ZERO; width];
+        for (row, &weight) in weights.iter().enumerate() {
+            let values = evals.row_slice(row).expect("row within the matrix");
+            for (sum, &value) in sums.iter_mut().zip(values.iter()) {
+                *sum += weight * value;
+            }
+        }
+        let shift_pow_n = CrateField::exp_power_of_2(&shift, log_n);
+        let factor = (CrateField::exp_power_of_2(&z, log_n) - ExtVal3::from(shift_pow_n))
+            * ExtVal3::from(CrateField::inverse(
+                &(<Val as CrateField>::from_usize(n) * shift_pow_n),
+            ));
+        sums.into_iter().map(|sum| sum * factor).collect()
+    }
+
+    fn generated(height: usize, width: usize, seed: u64) -> crate::witness::TraceSource<Val> {
+        crate::witness::TraceSource::Generated(std::sync::Arc::new(HashRows {
+            height,
+            width,
+            seed,
+        }))
+    }
+
+    fn pseudo_random_point(seed: u64) -> ExtVal3 {
+        let source = HashRows {
+            height: 1,
+            width: 3,
+            seed: seed ^ 0x5eed,
+        };
+        ExtVal3::new([source.cell(7, 0), source.cell(7, 1), source.cell(7, 2)])
+    }
+
+    #[test]
+    fn tiled_pins_equal_materialized_pins() {
+        // Tiles of `tile_cells` cells: rows per tile dividing the height,
+        // not dividing it (`3` or `5` rows, or `48 / 7 = 6`), one row wider
+        // than a tile, blocks of weights not dividing the height (`1500`
+        // rows), and the whole trace in one tile.
+        let cases: [(usize, usize, usize); 10] = [
+            (1, 1, 1),
+            (2, 3, 4),
+            (16, 4, 16),
+            (64, 5, 15),
+            (64, 7, 48),
+            (256, 3, 15),
+            (128, 40, 16),
+            (1 << 12, 9, 45),
+            (1 << 12, 3, 4500),
+            (1 << 12, 2, 1 << 20),
+        ];
+        for (seed, &(height, width, tile_cells)) in cases.iter().enumerate() {
+            let seed = seed as u64;
+            let z = pseudo_random_point(seed);
+            for shift in [Val::ONE, Val::from_u64(7)] {
+                let expected = materialized_pins(generated(height, width, seed), shift, z);
+                let source = HashRows {
+                    height,
+                    width,
+                    seed,
+                };
+                assert_eq!(
+                    super::evaluate_generated(&source, shift, z, tile_cells),
+                    expected,
+                    "height {height}, width {width}, tile {tile_cells} cells"
+                );
+                let host = generated(height, width, seed).materialize();
+                assert_eq!(evaluate_columns(&host, shift, z), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn tiled_pins_of_an_empty_trace() {
+        let source = HashRows {
+            height: 0,
+            width: 3,
+            seed: 0,
+        };
+        assert_eq!(
+            super::evaluate_generated(&source, Val::ONE, rss_point(), 4),
+            vec![ExtVal3::ZERO; 3]
+        );
+    }
+
+    fn peak_rss_kib() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
+            .expect("VmHWM in /proc/self/status")
+    }
+
+    /// Peak resident memory of evaluating a generated `2^20 × 128` trace at
+    /// an out-of-domain point after materializing it.
+    #[test]
+    #[ignore = "measures peak memory; run alone in release"]
+    fn peak_rss_materialized_pins() {
+        let start = peak_rss_kib();
+        let values = materialized_pins(generated(1 << 20, 128, 1), Val::ONE, rss_point());
+        eprintln!(
+            "materialized: peak RSS {} KiB (start {start} KiB), first value {:?}",
+            peak_rss_kib(),
+            values[0]
+        );
+    }
+
+    /// Peak resident memory of evaluating the same trace tile by tile.
+    #[test]
+    #[ignore = "measures peak memory; run alone in release"]
+    fn peak_rss_tiled_pins() {
+        let start = peak_rss_kib();
+        let source = HashRows {
+            height: 1 << 20,
+            width: 128,
+            seed: 1,
+        };
+        let values =
+            super::evaluate_generated(&source, Val::ONE, rss_point(), super::PIN_TILE_CELLS);
+        eprintln!(
+            "tiled: peak RSS {} KiB (start {start} KiB), first value {:?}",
+            peak_rss_kib(),
+            values[0]
+        );
     }
 }

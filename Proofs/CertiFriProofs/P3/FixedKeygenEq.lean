@@ -1,4 +1,4 @@
-import CertiFriP3.FixedKeygen
+import CertiFriProofs.P3.FixedKeygenFast
 import CertiFriProofs.P3.ByteLinkPinnedFixed
 
 /-!
@@ -112,16 +112,97 @@ theorem toModel_fixedEntry (lb : ℕ) (T : FixedTrace F) (ci col j : ℕ) :
 def toMatrix {T : Type} (m : FixedKeygen.RowsMatrix T) : Merkle.Matrix T :=
   ⟨m.logHeight, m.width, m.row⟩
 
-theorem matrixMap_toMatrix_fixedMatrix (lb : ℕ) (T : FixedTrace F) (ci width : ℕ) :
-    matrixMap M.base.toModel (toMatrix (FixedKeygen.fixedMatrix lb T ci width)) =
+/-- The extension by the Lagrange formula, entry by entry, is the field-level matrix. -/
+theorem matrixMap_toMatrix_lagrangeMatrix (lb : ℕ) (T : FixedTrace F) (ci width : ℕ) :
+    matrixMap M.base.toModel (toMatrix (FixedKeygen.lagrangeMatrix lb T ci width)) =
       fixedMatrix M lb T ci width := by
-  unfold matrixMap toMatrix FixedKeygen.fixedMatrix fixedMatrix
+  unfold matrixMap toMatrix FixedKeygen.lagrangeMatrix fixedMatrix
   congr 1
   funext j
   rw [Array.map_ofFn]
   congr 1
   funext c
   exact toModel_fixedEntry M lb T ci c j
+
+/-- **The extension by barycentric weights is the field-level matrix**, whatever the two-adic
+structure. -/
+theorem matrixMap_toMatrix_baryMatrix (lb : ℕ) (T : FixedTrace F) (ci width : ℕ) :
+    matrixMap M.base.toModel (toMatrix (FixedKeygen.baryMatrix lb T ci width)) =
+      fixedMatrix M lb T ci width := by
+  unfold matrixMap toMatrix FixedKeygen.baryMatrix fixedMatrix
+  congr 1
+  funext j
+  rw [Array.map_ofFn]
+  congr 1
+  funext c
+  have hrev := Domain.reverseBitsLen_lt j (FixedKeygen.fixedLog T ci + lb)
+  refine (FixedKeygenFast.toModel_baryEntry M.base _ _ _ _).trans ?_
+  rw [fixedInterp, FixedKeygenFast.eval_interpolate_eq_lagrangeSum, M.base.map_mul,
+    FixedKeygenFast.toModel_powers M.base _ hrev.le]
+  refine FixedKeygenFast.lagrangeSum_congr (fun i hi => ?_) (fun i _ => rfl)
+  exact FixedKeygenFast.toModel_powers M.base _ hi.le
+
+/-- **The executable extension is the field-level matrix**: by the coset transform when the
+extended domain exists in the field, by barycentric weights otherwise. -/
+theorem matrixMap_toMatrix_fixedMatrix (lb : ℕ) (T : FixedTrace F) (ci width : ℕ) :
+    matrixMap M.base.toModel (toMatrix (FixedKeygen.fixedMatrix lb T ci width)) =
+      fixedMatrix M lb T ci width := by
+  unfold FixedKeygen.fixedMatrix
+  dsimp only
+  split
+  · rename_i hh
+    unfold matrixMap toMatrix fixedMatrix
+    congr 1
+    funext j
+    rw [Array.map_ofFn]
+    congr 1
+    funext c
+    have hrev := Domain.reverseBitsLen_lt j (FixedKeygen.fixedLog T ci + lb)
+    simp only [Function.comp_apply]
+    rw [FixedKeygenFast.getD_ofFn _ c.isLt,
+      FixedKeygenFast.toModel_cosetLde M.base _ _ _ _ _ _ (M.generator _ (by omega))
+        (M.generator _ hh) hrev, fixedInterp]
+    have hv : ∀ i ∈ Finset.range (2 ^ FixedKeygen.fixedLog T ci),
+        M.base.toModel ((Array.ofFn (n := 2 ^ FixedKeygen.fixedLog T ci) fun r =>
+          ((FixedKeygen.fixedRows T ci).getD r.val #[]).getD c.val 0).getD i 0) =
+        fixedVal M T ci i c := fun i hi => by
+      rw [FixedKeygenFast.getD_ofFn _ (Finset.mem_range.mp hi)]
+      rfl
+    rw [Lagrange.interpolate_eq_of_values_eq_on _ _ hv]
+    rfl
+  · exact matrixMap_toMatrix_baryMatrix M lb T ci width
+
+omit [FieldOps F] [FieldOps EF] [ExtensionOps F EF] [TwoAdicOps F] [Field K] in
+/-- Matrices whose entries agree under an injective map are equal. -/
+theorem eq_of_matrixMap_eq {f : F → K} (hinj : Function.Injective f) {A B : Merkle.Matrix F}
+    (h : matrixMap f A = matrixMap f B) : A = B := by
+  obtain ⟨ha, wa, ra⟩ := A
+  obtain ⟨hb, wb, rb⟩ := B
+  simp only [matrixMap, Merkle.Matrix.mk.injEq] at h
+  obtain ⟨rfl, rfl, hr⟩ := h
+  congr
+  funext j
+  have := congrArg Array.toList (congrFun hr j)
+  rw [Array.toList_map, Array.toList_map] at this
+  exact Array.toList_inj.mp (List.map_injective_iff.mpr hinj this)
+
+/-- **The fast extension is the Lagrange formula**, entry by entry, when the base field embeds
+injectively. -/
+theorem fixedMatrix_eq_lagrangeMatrix (hinj : Function.Injective M.base.toModel) (lb : ℕ)
+    (T : FixedTrace F) (ci width : ℕ) :
+    toMatrix (FixedKeygen.fixedMatrix lb T ci width) =
+      toMatrix (FixedKeygen.lagrangeMatrix lb T ci width) :=
+  eq_of_matrixMap_eq hinj ((matrixMap_toMatrix_fixedMatrix M lb T ci width).trans
+    (matrixMap_toMatrix_lagrangeMatrix M lb T ci width).symm)
+
+/-- **The barycentric extension is the Lagrange formula**, entry by entry, when the base field
+embeds injectively. -/
+theorem baryMatrix_eq_lagrangeMatrix (hinj : Function.Injective M.base.toModel) (lb : ℕ)
+    (T : FixedTrace F) (ci width : ℕ) :
+    toMatrix (FixedKeygen.baryMatrix lb T ci width) =
+      toMatrix (FixedKeygen.lagrangeMatrix lb T ci width) :=
+  eq_of_matrixMap_eq hinj ((matrixMap_toMatrix_baryMatrix M lb T ci width).trans
+    (matrixMap_toMatrix_lagrangeMatrix M lb T ci width).symm)
 
 /-- The field-level matrices of the fixed batch are the executable ones, read in `K`. -/
 theorem fixedMats_eq {D : Type} (sys : System F D) (T : FixedTrace F) :

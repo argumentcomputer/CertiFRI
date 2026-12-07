@@ -1,0 +1,22 @@
+{
+  "description": "1 circuit, 32 rows, folding by two",
+  "claims": [[1, 0, 3, 9]],
+  "active": "1",
+  "log_degrees": [5],
+  "log_blowup": 2,
+  "cap_height": 0,
+  "log_final_poly_len": 0,
+  "max_log_arity": 1,
+  "num_queries": 8,
+  "commit_proof_of_work_bits": 2,
+  "query_proof_of_work_bits": 4,
+  "randomizer_width": 4,
+  "min_log_degree": 5,
+  "num_circuits": 1,
+  "system_bytes_len": 134,
+  "proof_bytes_len": 12289,
+  "claims_bytes_len": 48,
+  "system_digest": "bc68bb0509825c7df4e164acb7579ee9dc63bb0857a94f94112f4e6065d74f08",
+  "claims_digest": "94068039a64584117ccc858629239fe1ec52d32940e88cdc870109ede6931165",
+  "proof_digest": "dccccbb469c723d9b604725d6972c7bdd05341296f2b1ba1f324eba6cfea0fa6"
+}

@@ -42,10 +42,10 @@ private theorem maxLogHeight_le_of_forall {l : List Dimensions} {N : ℕ}
     exact Nat.max_le.mpr ⟨h d List.mem_cons_self, ih fun e he => h e (List.mem_cons_of_mem d he)⟩
 
 /-- The salt matrices of a hiding tree are no taller than its tallest matrix: the tree with the
-salt matrices appended has the height of the tree of `dims`. -/
-theorem maxLogHeight_append_saltDims (dims : Array Dimensions) :
+salt matrices appended, of any width `w`, has the height of the tree of `dims`. -/
+theorem maxLogHeight_append_saltDims (w : ℕ) (dims : Array Dimensions) :
     Merkle.maxLogHeight (dims ++ ((saltGroups dims.toList).map fun h =>
-      ({ width := 1, logHeight := h } : Dimensions)).toArray).toList =
+      ({ width := w, logHeight := h } : Dimensions)).toArray).toList =
       Merkle.maxLogHeight dims.toList := by
   rw [Array.toList_append, List.toList_toArray, maxLogHeight_append]
   refine Nat.max_eq_left (maxLogHeight_le_of_forall fun d hd => ?_)
@@ -127,7 +127,7 @@ theorem hidingMmcs_prunedMmcs_binding [DecidableEq D] [DecidableEq T] [Decidable
   have hd' : (dims ++ ((saltGroups dims.toList).map fun h =>
       ({ width := 1, logHeight := h } : Dimensions)).toArray)[m]? = some d := by
     rw [Array.getElem?_append_left hm]; exact hd
-  rw [← maxLogHeight_append_saltDims] at hrow
+  rw [← maxLogHeight_append_saltDims 1] at hrow
   rcases Merkle.verifyOpenings_binding hver hver' hindex hq hindex' hq' hd' hrow with heq | hcol
   · left
     obtain ⟨-, hsz, -⟩ := hidingMmcs_accepts h

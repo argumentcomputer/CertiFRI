@@ -1069,6 +1069,29 @@ theorem fqc_checkAfterChallengesPinned (multiArity : Bool) (sys : System Goldilo
     erw [hch]
     exact h G hG
 
+theorem fqc_shardOkPinnedWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (multiArity : Bool) (sys : System Goldilocks Digest)
+    (s : ChallengerState) (beta gamma z0 : GoldilocksExt3) (shard : ℕ)
+    (header : ShardHeader Goldilocks Digest) (pins : Array (Array GoldilocksExt3))
+    (proof : PProof) :
+    FQC (fun G => shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) sys s beta gamma z0 shard header
+        pins proof)
+      (byteShardQueries sys.fri.numQueries)
+      (fun l v => ∀ G, Agrees l G → shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict s) beta gamma z0 shard
+        header pins proof = v) :=
+  ((fqc_checkAfterChallengesPinned sep multiArity sys proof
+    (s.observe3 (observeNat shard)) beta gamma
+    (claimsAccumulator beta gamma header.claims).2 z0 pins).map fun v =>
+      shapeOkWith qlog sys proof && header.active == proof.active
+        && header.stage1Commit == proof.stage1Commit && header.logDegrees == proof.logDegrees
+        && ((claimsAccumulator beta gamma header.claims).1 && v)).congr (fun _ => rfl)
+    |>.imp fun l v h G hG => by
+      obtain ⟨b, hb, rfl⟩ := h
+      simp only [shardOkPinnedWith, strictLog_observe_toStrict, hb G hG]
+      rfl
+
 theorem fqc_shardOkPinned (multiArity : Bool) (sys : System Goldilocks Digest)
     (s : ChallengerState) (beta gamma z0 : GoldilocksExt3) (shard : ℕ)
     (header : ShardHeader Goldilocks Digest) (pins : Array (Array GoldilocksExt3))
@@ -1080,29 +1103,22 @@ theorem fqc_shardOkPinned (multiArity : Bool) (sys : System Goldilocks Digest)
       (fun l v => ∀ G, Agrees l G → shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
         (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict s) beta gamma z0 shard
         header pins proof = v) :=
-  ((fqc_checkAfterChallengesPinned sep multiArity sys proof
-    (s.observe3 (observeNat shard)) beta gamma
-    (claimsAccumulator beta gamma header.claims).2 z0 pins).map fun v =>
-      shapeOk sys proof && header.active == proof.active
-        && header.stage1Commit == proof.stage1Commit && header.logDegrees == proof.logDegrees
-        && ((claimsAccumulator beta gamma header.claims).1 && v)).congr (fun _ => rfl)
-    |>.imp fun l v h G hG => by
-      obtain ⟨b, hb, rfl⟩ := h
-      simp only [shardOkPinned, strictLog_observe_toStrict, hb G hG]
-      rfl
+  fqc_shardOkPinnedWith (qlog := Stark.quotientLog) (multiArity := multiArity) (sys := sys) (s := s)
+    (beta := beta) (gamma := gamma) (z0 := z0) (shard := shard) (header := header) (pins := pins)
+    (proof := proof) ..
 
-/-- **The pinned verifier, query by query**: every run from a log back to itself gives the
-verdict of the verifier with the log-strict challenger, from the state `toStrict init`, against
-every oracle agreeing with the log. -/
-theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
+/-- `fqc_verifyBatchPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem fqc_verifyBatchPinnedWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (multiArity : Bool) (init : ChallengerState)
     (sys : System Goldilocks Digest)
     (pb : PinnedBatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
       (PrunedPaths Digest)) :
-    FQC (fun G => verifyBatchPinned multiArity (prunedMmcs (baseHasherOf sep G))
+    FQC (fun G => verifyBatchPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
         (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys pb)
       (3 * extSampleQueries +
         pb.batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
-      (fun l v => ∀ G, Agrees l G → verifyBatchPinned multiArity (prunedMmcs (baseHasherOf sep G))
+      (fun l v => ∀ G, Agrees l G → verifyBatchPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
         (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys pb = v) := by
   refine FQC.bindQ (fqc_sampleExt sep
       ((batchFirstMessage sys pb.batch.preamble).foldl ChallengerState.observe3 init))
@@ -1119,7 +1135,7 @@ theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
               ((pinnedMessage pb.pinned).foldl ChallengerState.observe3 z0.2)).2.1
             (pb.batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
           && (pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx.all (fun x =>
-            shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
+            shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
               (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) sys
               (lookupChallenges (challengerOf sep G)
                 ((pinnedMessage pb.pinned).foldl ChallengerState.observe3 z0.2)).2.2
@@ -1147,14 +1163,14 @@ theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
           ((messagesAccumulator lc.1 lc.2.1
               (pb.batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
             && (pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx.all (fun x =>
-              shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
+              shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
                 (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict lc.2.2) lc.1
                 lc.2.1 z0.1 x.2 x.1.1 (pb.pinned.getD x.2 #[]) x.1.2)
             && pb.batch.proofs.foldl (fun total proof => total + residual proof)
               (messagesAccumulator lc.1 lc.2.1
                 (pb.batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).2
               == 0)) = v)
-    (fun z0 => ?_) (fun G => by unfold verifyBatchPinned; rfl) (by omega) ?_
+    (fun z0 => ?_) (fun G => by unfold verifyBatchPinnedWith; rfl) (by omega) ?_
   · refine FQC.bindQ (fqc_lookupChallenges sep
         ((pinnedMessage pb.pinned).foldl ChallengerState.observe3 z0.2))
       (m := pb.batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
@@ -1165,7 +1181,7 @@ theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
           ((messagesAccumulator lc.1 lc.2.1
               (pb.batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
             && (pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx.all (fun x =>
-              shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
+              shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
                 (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1
                 z0.1 x.2 x.1.1 (pb.pinned.getD x.2 #[]) x.1.2)
             && pb.batch.proofs.foldl (fun total proof => total + residual proof)
@@ -1179,7 +1195,7 @@ theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
           ((messagesAccumulator lc.1 lc.2.1
               (pb.batch.preamble.messages.toList.map fun m => (m.args, m.multiplicity))).1
             && (pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx.all (fun x =>
-              shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
+              shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
                 (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict lc.2.2) lc.1
                 lc.2.1 z0.1 x.2 x.1.1 (pb.pinned.getD x.2 #[]) x.1.2)
             && pb.batch.proofs.foldl (fun total proof => total + residual proof)
@@ -1189,15 +1205,15 @@ theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
       (fun lc => ?_) (fun G => by dsimp only) le_rfl fun l lc v hlc h => by exact ⟨lc, hlc, h⟩
     have hl := FQC.listAll (m := byteShardQueries sys.fri.numQueries)
       (fun G (x : (ShardHeader Goldilocks Digest × PProof) × ℕ) =>
-        shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
+        shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
           (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) sys lc.2.2 lc.1 lc.2.1 z0.1 x.2
           x.1.1 (pb.pinned.getD x.2 #[]) x.1.2)
       (fun l G x =>
-        shardOkPinned multiArity (prunedMmcs (baseHasherOf sep G))
+        shardOkPinnedWith qlog multiArity (prunedMmcs (baseHasherOf sep G))
           (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) sys (toStrict lc.2.2) lc.1 lc.2.1
           z0.1 x.2 x.1.1 (pb.pinned.getD x.2 #[]) x.1.2)
       ((pb.batch.preamble.headers.toList.zip pb.batch.proofs.toList).zipIdx)
-      (fun x _ => fqc_shardOkPinned sep multiArity sys lc.2.2 lc.1 lc.2.1 z0.1 x.2 x.1.1
+      (fun x _ => (fqc_shardOkPinnedWith (qlog := qlog)) sep multiArity sys lc.2.2 lc.1 lc.2.1 z0.1 x.2 x.1.1
         (pb.pinned.getD x.2 #[]) x.1.2)
     refine FQC.imp (((hl.map fun v =>
         ((pb.batch.preamble.headers.size != 0
@@ -1216,14 +1232,41 @@ theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
   · intro l z0 v hz0 h G hG
     obtain ⟨lc, hlc, hv⟩ := h
     rw [← hv G hG]
-    simp only [verifyBatchPinned, strictLog_observeAll_toStrict, hz0, hlc]
+    simp only [verifyBatchPinnedWith, strictLog_observeAll_toStrict, hz0, hlc]
     rfl
+
+/-- **The pinned verifier, query by query**: every run from a log back to itself gives the
+verdict of the verifier with the log-strict challenger, from the state `toStrict init`, against
+every oracle agreeing with the log. -/
+theorem fqc_verifyBatchPinned (multiArity : Bool) (init : ChallengerState)
+    (sys : System Goldilocks Digest)
+    (pb : PinnedBatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) :
+    FQC (fun G => verifyBatchPinned multiArity (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys pb)
+      (3 * extSampleQueries +
+        pb.batch.preamble.headers.size * byteShardQueries sys.fri.numQueries)
+      (fun l v => ∀ G, Agrees l G → verifyBatchPinned multiArity (prunedMmcs (baseHasherOf sep G))
+        (prunedMmcs (ext3HasherOf sep G)) (strictLog sep l) (toStrict init) sys pb = v) :=
+  fqc_verifyBatchPinnedWith (qlog := Stark.quotientLog) (multiArity := multiArity) (init := init)
+    (sys := sys) (pb := pb) ..
 
 end Verifier
 
 /-! ## The pinned byte-level check -/
 
 section Check
+
+/-- `StrictAccepts`, with the shape check `shapeOkWith qlog`. -/
+def StrictAcceptsWith (qlog : CertiFri.Stark.Circuit Goldilocks → ℕ)
+    (P : Stark.Profile) (key : Wire.Key) (sys : Stark.System Goldilocks Digest)
+    (l : Log ByteAns) (pb : Wire.PinnedBatch) : Prop :=
+  ∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
+    (P.pinnedPreambleChecks sys pb.batch &&
+      Stark.verifyBatchPinnedWith qlog P.multiArity (prunedMmcs (baseHasherOf .v6Batch G))
+        (prunedMmcs (ext3HasherOf .v6Batch G)) (strictLog .v6Batch l) (some (v6BatchInit key)) sys
+        pb)
+      = true
 
 /-- Acceptance of the pinned byte-level check with the log-strict challenger, against every oracle
 agreeing with the log for the Merkle hashes. -/
@@ -1241,17 +1284,18 @@ theorem v6BatchInit_exhausted (key : Key) : (v6BatchInit key).exhausted = false 
   rw [foldl_observe3_exhausted]
   rfl
 
-theorem fqc_pinnedBatchCheckOf (P : Profile) (key : Key) (sys : System Goldilocks Digest)
+theorem fqc_pinnedBatchCheckOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (P : Profile) (key : Key) (sys : System Goldilocks Digest)
     (pb : PinnedBatch) :
-    FQC (fun G => P.pinnedBatchCheckOf key sys G pb)
+    FQC (fun G => P.pinnedBatchCheckOfWith qlog key sys G pb)
       (pinnedBatchQueries sys.fri.numQueries P.bounds.shards)
-      (fun l v => v = true → StrictAccepts P key sys l pb) := by
+      (fun l v => v = true → StrictAcceptsWith qlog P key sys l pb) := by
   by_cases h : P.pinnedPreambleChecks sys pb.batch = true
   · have hpre := h
     simp only [Profile.pinnedPreambleChecks, Profile.preambleChecks, Bool.and_eq_true] at hpre
     have hS : pb.batch.preamble.headers.size ≤ P.bounds.shards :=
       (Admissible.batchCoveredOk_sound hpre.1.1).shards
-    refine ((((fqc_verifyBatchPinned .v6Batch P.multiArity (v6BatchInit key) sys pb).map
+    refine ((((fqc_verifyBatchPinnedWith (qlog := qlog) .v6Batch P.multiArity (v6BatchInit key) sys pb).map
       fun v => P.pinnedPreambleChecks sys pb.batch && v).congr fun G => rfl).imp ?_).mono ?_
     · rintro l v ⟨b, hb, rfl⟩ hv G hG
       rw [toStrict_of_not_exhausted (v6BatchInit_exhausted key)] at hb
@@ -1260,9 +1304,28 @@ theorem fqc_pinnedBatchCheckOf (P : Profile) (key : Key) (sys : System Goldilock
     · unfold pinnedBatchQueries
       gcongr
   · refine (((FQC.const false).congr fun G => ?_).imp fun l v hv hv' => ?_).mono (Nat.zero_le _)
-    · simp [Profile.pinnedBatchCheckOf, h]
+    · simp [Profile.pinnedBatchCheckOfWith, h]
     · subst hv
       cases hv'
+
+theorem fqc_pinnedBatchCheckOf (P : Profile) (key : Key) (sys : System Goldilocks Digest)
+    (pb : PinnedBatch) :
+    FQC (fun G => P.pinnedBatchCheckOf key sys G pb)
+      (pinnedBatchQueries sys.fri.numQueries P.bounds.shards)
+      (fun l v => v = true → StrictAccepts P key sys l pb) :=
+  fqc_pinnedBatchCheckOfWith (qlog := Stark.quotientLog) (P := P) (key := key) (sys := sys)
+    (pb := pb) ..
+
+/-- `exists_faithful`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem exists_faithfulWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (P : Profile) (key : Key) (sys : System Goldilocks Digest) :
+    ∃ verifyM : PinnedBatch → OracleComp ByteAns Bool,
+      ByteLink.ComputesByteVerifier (fun G pb => P.pinnedBatchCheckOfWith qlog key sys G pb)
+        (ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      ∀ pb l, Outcome (verifyM pb) l true l → StrictAcceptsWith qlog P key sys l pb := by
+  choose c hc hrun hpost using fun pb => (fqc_pinnedBatchCheckOfWith (qlog := qlog)) P key sys pb
+  exact ⟨c, ⟨fun pb G => hrun pb G, hc⟩, fun pb l h => hpost pb l true h rfl⟩
 
 /-- **The faithful computation of the pinned byte-level check.** A computation of
 `Profile.pinnedBatchCheckOf` with at most `pinnedBatchQueries q S` queries, every accepting run of
@@ -1272,9 +1335,8 @@ theorem exists_faithful (P : Profile) (key : Key) (sys : System Goldilocks Diges
     ∃ verifyM : PinnedBatch → OracleComp ByteAns Bool,
       ByteLink.ComputesByteVerifier (fun G pb => P.pinnedBatchCheckOf key sys G pb)
         (ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
-      ∀ pb l, Outcome (verifyM pb) l true l → StrictAccepts P key sys l pb := by
-  choose c hc hrun hpost using fun pb => fqc_pinnedBatchCheckOf P key sys pb
-  exact ⟨c, ⟨fun pb G => hrun pb G, hc⟩, fun pb l h => hpost pb l true h rfl⟩
+      ∀ pb l, Outcome (verifyM pb) l true l → StrictAccepts P key sys l pb :=
+  exists_faithfulWith (qlog := Stark.quotientLog) (P := P) (key := key) (sys := sys) ..
 
 end Check
 
@@ -1436,25 +1498,27 @@ theorem checkAfterChallengesPinned_of_none (m : Bool) (iM : Mmcs Goldilocks Dige
   · simp [verifyClaimsFromTensor, hC.verifyFromTensor_none]
   · simp [verifyClaimsFromTensorMultiArity, hC.verifyFromTensorMultiArity_none]
 
-/-- **A `none` after the lookup challenges makes the pinned verifier reject.** -/
-theorem verifyBatchPinned_of_lookup_none (m : Bool) (iM : Mmcs Goldilocks Digest)
+/-- `verifyBatchPinned_of_lookup_none`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBatchPinned_of_lookup_noneWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (m : Bool) (iM : Mmcs Goldilocks Digest)
     (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
     (pb : PinnedBatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
     (hfail : (lookupChallenges C (C.observeAll
       (C.sampleExt (C.observeAll init (batchFirstMessage sys pb.batch.preamble))).2
       (pinnedMessage pb.pinned))).2.2 = none) :
-    verifyBatchPinned m iM fM C init sys pb = false := by
+    verifyBatchPinnedWith qlog m iM fM C init sys pb = false := by
   have hshard : ∀ (beta gamma z0 : GoldilocksExt3) (shard : ℕ)
       (header : ShardHeader Goldilocks Digest) (pins : Array (Array GoldilocksExt3))
       (proof : Proof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof),
-      shardOkPinned m iM fM C sys none beta gamma z0 shard header pins proof = false := by
+      shardOkPinnedWith qlog m iM fM C sys none beta gamma z0 shard header pins proof = false := by
     intro beta gamma z0 shard header pins proof
-    unfold shardOkPinned
+    unfold shardOkPinnedWith
     dsimp only
     rw [hC.observe_none, hC.checkAfterChallengesPinned_of_none m iM fM sys proof _ _ _ _ _ _
       (hC.mainChallenges_none proof)]
     simp
-  unfold verifyBatchPinned
+  unfold verifyBatchPinnedWith
   dsimp only
   rw [hfail]
   simp only [hshard]
@@ -1472,6 +1536,30 @@ theorem verifyBatchPinned_of_lookup_none (m : Bool) (iM : Mmcs Goldilocks Digest
       rw [hx]
       simp
 
+/-- **A `none` after the lookup challenges makes the pinned verifier reject.** -/
+theorem verifyBatchPinned_of_lookup_none (m : Bool) (iM : Mmcs Goldilocks Digest)
+    (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
+    (pb : PinnedBatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hfail : (lookupChallenges C (C.observeAll
+      (C.sampleExt (C.observeAll init (batchFirstMessage sys pb.batch.preamble))).2
+      (pinnedMessage pb.pinned))).2.2 = none) :
+    verifyBatchPinned m iM fM C init sys pb = false :=
+  verifyBatchPinned_of_lookup_noneWith (qlog := Stark.quotientLog) (hC := hC) (m := m) (iM := iM) (fM := fM)
+    (init := init) (sys := sys) (pb := pb) (hfail := hfail) ..
+
+/-- `verifyBatchPinned_of_z0_none`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem verifyBatchPinned_of_z0_noneWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (m : Bool) (iM : Mmcs Goldilocks Digest)
+    (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
+    (pb : PinnedBatchProof Goldilocks GoldilocksExt3 Digest iM.MultiProof fM.MultiProof)
+    (hfail : (C.sampleExt (C.observeAll init (batchFirstMessage sys pb.batch.preamble))).2 =
+      none) :
+    verifyBatchPinnedWith qlog m iM fM C init sys pb = false :=
+  hC.verifyBatchPinned_of_lookup_noneWith (qlog := qlog) m iM fM init sys pb (by
+    rw [hfail, hC.observeAll_none]
+    exact hC.lookupChallenges_none)
+
 /-- **A `none` after `z₀` makes the pinned verifier reject.** -/
 theorem verifyBatchPinned_of_z0_none (m : Bool) (iM : Mmcs Goldilocks Digest)
     (fM : Mmcs GoldilocksExt3 Digest) (init : Option σ) (sys : System Goldilocks Digest)
@@ -1479,9 +1567,8 @@ theorem verifyBatchPinned_of_z0_none (m : Bool) (iM : Mmcs Goldilocks Digest)
     (hfail : (C.sampleExt (C.observeAll init (batchFirstMessage sys pb.batch.preamble))).2 =
       none) :
     verifyBatchPinned m iM fM C init sys pb = false :=
-  hC.verifyBatchPinned_of_lookup_none m iM fM init sys pb (by
-    rw [hfail, hC.observeAll_none]
-    exact hC.lookupChallenges_none)
+  verifyBatchPinned_of_z0_noneWith (qlog := Stark.quotientLog) (hC := hC) (m := m) (iM := iM) (fM := fM)
+    (init := init) (sys := sys) (pb := pb) (hfail := hfail) ..
 
 end NoneAbsorbing
 

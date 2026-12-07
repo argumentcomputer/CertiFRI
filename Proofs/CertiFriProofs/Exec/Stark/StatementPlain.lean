@@ -91,6 +91,37 @@ variable {F EF D K : Type} [FieldOps F] [FieldOps EF] [TwoAdicOps F] [ExtensionO
 /-! ## The heights of an accepted batch -/
 
 omit [Field K] [DecidableEq K] in
+/-- `heights_of_verifyBatchPinned`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem heights_of_verifyBatchPinnedWith {qlog : Circuit F → ℕ}
+    {σ : Type} [BEq D] [Inhabited D] {multiArity : Bool}
+    {inputMmcs : Mmcs F D} {friMmcs : Mmcs EF D} {chal : Challenger σ F EF D} {init : σ}
+    {sys : System F D} {pb : PinnedBatchProof F EF D inputMmcs.MultiProof friMmcs.MultiProof}
+    (hacc : verifyBatchPinnedWith qlog multiArity inputMmcs friMmcs chal init sys pb = true) :
+    ∀ q ∈ shardPairs pb.batch.preamble,
+      (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 =
+        (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
+  intro q hq
+  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
+  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
+  simp only [verifyBatchPinnedWith, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc
+  obtain ⟨⟨⟨-, hszb⟩, -⟩, ⟨-, hall⟩, -⟩ := hacc
+  have hsz : pb.batch.preamble.headers.size = pb.batch.proofs.size := beq_iff_eq.mp hszb
+  have hi : i < pb.batch.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
+  have h := hall ((q.2.1, pb.batch.proofs[i]), i) (by
+    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
+      Array.getElem?_toList]
+    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
+  simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
+  rw [hactive] at hp
+  rw [hlogs]
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+    decide_eq_true_eq, Bool.or_eq_true] at hshape
+  exact (hshape.2 _ hp).1.1.1.1.2
+
+omit [Field K] [DecidableEq K] in
 /-- **Every active circuit of every header of an accepted pinned batch has the height of its
 fixed trace**, if it has one (`shapeOk`), whatever the commitment schemes and the challenger. -/
 theorem heights_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiArity : Bool}
@@ -99,25 +130,8 @@ theorem heights_of_verifyBatchPinned {σ : Type} [BEq D] [Inhabited D] {multiAri
     (hacc : verifyBatchPinned multiArity inputMmcs friMmcs chal init sys pb = true) :
     ∀ q ∈ shardPairs pb.batch.preamble,
       (sys.circuits.getD q.2.2.1 default).preprocessedHeight = 0 ∨
-        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 = (sys.circuits.getD q.2.2.1 default).preprocessedHeight := by
-  intro q hq
-  obtain ⟨hhdr, hp⟩ := header_mem_of_mem_shardPairs hq
-  obtain ⟨i, hh⟩ := Array.mem_iff_getElem?.mp hhdr
-  simp only [verifyBatchPinned, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc
-  obtain ⟨⟨⟨-, hszb⟩, -⟩, ⟨-, hall⟩, -⟩ := hacc
-  have hsz : pb.batch.preamble.headers.size = pb.batch.proofs.size := beq_iff_eq.mp hszb
-  have hi : i < pb.batch.proofs.size := hsz ▸ (Array.getElem?_eq_some_iff.mp hh).1
-  have h := hall ((q.2.1, pb.batch.proofs[i]), i) (by
-    rw [List.mem_zipIdx_iff_getElem?, List.getElem?_zip_eq_some, Array.getElem?_toList,
-      Array.getElem?_toList]
-    exact ⟨hh, Array.getElem?_eq_getElem hi⟩)
-  simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨hshape, hactive⟩, -⟩, hlogs⟩, -⟩ := h
-  rw [hactive] at hp
-  rw [hlogs]
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
-    decide_eq_true_eq, Bool.or_eq_true] at hshape
-  exact (hshape.2 _ hp).1.1.1.1.2
+        2 ^ q.2.1.logDegrees.getD q.2.2.2 0 = (sys.circuits.getD q.2.2.1 default).preprocessedHeight :=
+  heights_of_verifyBatchPinnedWith (qlog := Stark.quotientLog) (hacc := hacc)
 
 /-! ## The rows of the fixed traces -/
 

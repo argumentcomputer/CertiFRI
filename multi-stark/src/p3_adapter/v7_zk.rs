@@ -89,9 +89,9 @@ pub fn v7_preprocessed_salt_seed() -> [u8; 32] {
     let mut params = blake2b_simd::Params::new();
     params.hash_length(64).personal(&V7_ZK_PREP_SALT_PERSONAL);
     let h = params.hash(b"preprocessed");
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&h.as_bytes()[..32]);
-    seed
+    h.as_bytes()[..32]
+        .try_into()
+        .expect("BLAKE2b-512 output is 64 bytes")
 }
 
 /// Derives a 256-bit leaf salt on the fly for `(height, row_index)` via keyed
@@ -119,9 +119,9 @@ pub fn derive_v7_leaf_salt(
         .key(salt_seed)
         .personal(&V7_ZK_SALT_PERSONAL);
     let h = params.hash(&msg);
-    let mut salt = [0u8; V7_ZK_LEAF_SALT_BYTES];
-    salt.copy_from_slice(&h.as_bytes()[..V7_ZK_LEAF_SALT_BYTES]);
-    salt
+    h.as_bytes()[..V7_ZK_LEAF_SALT_BYTES]
+        .try_into()
+        .expect("BLAKE2b-512 output is at least V7_ZK_LEAF_SALT_BYTES bytes")
 }
 
 /// Samples `count` uniformly distributed canonical Goldilocks field elements

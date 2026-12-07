@@ -94,9 +94,9 @@ pub fn derive_leaf_salt(
     let mut hasher = blake3::Hasher::new_keyed(salt_seed);
     hasher.update(&msg);
     let digest = hasher.finalize();
-    let mut salt = [0u8; ZK_LEAF_SALT_BYTES];
-    salt.copy_from_slice(&digest.as_bytes()[..ZK_LEAF_SALT_BYTES]);
-    salt
+    digest.as_bytes()[..ZK_LEAF_SALT_BYTES]
+        .try_into()
+        .expect("BLAKE3 digest is at least ZK_LEAF_SALT_BYTES bytes")
 }
 
 /// Samples `count` uniformly distributed canonical Goldilocks field elements

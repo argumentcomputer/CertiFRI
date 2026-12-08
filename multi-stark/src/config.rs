@@ -643,6 +643,22 @@ pub trait ProofConfig {
         self.pcs().open(rounds, challenger)
     }
 
+    /// Optional device-resident barycentric evaluation of generated stage-1
+    /// witness traces at the pinning point `point`. Implementations return
+    /// `None` to fall back to portable host evaluation.
+    fn accelerated_witness_pins(
+        &self,
+        _traces: &[crate::witness::TraceSource<Val<Self>>],
+        _shifts: &[Val<Self>],
+        _fixed: &[Option<Vec<Self::Challenge>>],
+        _point: Self::Challenge,
+    ) -> Option<crate::pinning::ShardPins<Self::Challenge>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Optional fused lookup construction, LDE and commitment. This avoids
     /// forcing accelerator-native trace storage through host matrices merely
     /// to satisfy the portable `Pcs::commit` interface.

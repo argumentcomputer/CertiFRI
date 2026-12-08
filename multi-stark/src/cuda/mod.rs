@@ -4962,6 +4962,125 @@ impl CudaFriWorkspace {
         output
     }
 
+    /// Generates rows `0..polynomial_height` of `generator` directly into VRAM
+    /// in bounded 64 MiB tiles and computes exact barycentric evaluations at
+    /// `inv_offsets`/`scales_flat`, avoiding host trace downloads.
+    pub(crate) fn interpolate_generated(
+        &mut self,
+        generator: &dyn crate::witness::TraceGenerator<Goldilocks>,
+        polynomial_height: usize,
+        inv_offsets: &[usize],
+        scales_flat: &[Goldilocks],
+        ext_w: Goldilocks,
+    ) -> Result<Vec<Goldilocks>, String> {
+        let num_points = inv_offsets.len();
+        let width = generator.width();
+        assert_eq!(scales_flat.len(), num_points * self.ext_degree);
+        if num_points == 0 || width == 0 || polynomial_height == 0 {
+            return Ok(Vec::new());
+        }
+        let output_count = num_points * width;
+        let status = unsafe {
+            multi_stark_cuda_fri_chunk_interp_begin(
+                self.device_id,
+                self.handle.as_ptr(),
+                output_count,
+            )
+        };
+        if status != 0 {
+            return Err(format!("chunked generated interp begin failed: CUDA error {status}"));
+        }
+
+        const PIN_GPU_CHUNK_BYTES: usize = 64 << 20;
+        let row_bytes = width.saturating_mul(size_of::<u64>()).max(size_of::<u64>());
+        let chunk_rows = (PIN_GPU_CHUNK_BYTES / row_bytes).clamp(1, polynomial_height);
+
+        let mut row_start = 0usize;
+        while row_start < polynomial_height {
+            let row_count = (polynomial_height - row_start).min(chunk_rows);
+            let elements = row_count * width;
+            let mut dev_ptr = core::ptr::null_mut();
+            let prep = unsafe {
+                multi_stark_cuda_fri_chunk_buf_prepare(
+                    self.device_id,
+                    self.handle.as_ptr(),
+                    elements,
+                    &mut dev_ptr,
+                )
+            };
+            if prep != 0 || dev_ptr.is_null() {
+                return Err(format!("chunked generated buf prepare failed: CUDA error {prep}"));
+            }
+            generator.write_device_rows(DeviceTraceView {
+                device_id: self.device_id,
+                output: dev_ptr,
+                first: row_start,
+                rows: row_count,
+                width,
+                _borrow: core::marker::PhantomData,
+            })?;
+            let add_st = match self.ext_degree {
+                2 => unsafe {
+                    multi_stark_cuda_fri_chunk_interp_add_device(
+                        self.device_id,
+                        self.handle.as_ptr(),
+                        width,
+                        row_start,
+                        row_count,
+                        inv_offsets.as_ptr(),
+                        num_points,
+                    )
+                },
+                3 => unsafe {
+                    multi_stark_cuda_fri_chunk_interp_add_device_ext3(
+                        self.device_id,
+                        self.handle.as_ptr(),
+                        width,
+                        row_start,
+                        row_count,
+                        inv_offsets.as_ptr(),
+                        num_points,
+                    )
+                },
+                _ => unreachable!(),
+            };
+            if add_st != 0 {
+                return Err(format!("chunked generated interp add failed: CUDA error {add_st}"));
+            }
+            row_start += row_count;
+        }
+
+        let mut output = vec![Goldilocks::ZERO; output_count * self.ext_degree];
+        let fin_st = match self.ext_degree {
+            2 => unsafe {
+                multi_stark_cuda_fri_chunk_interp_finish(
+                    self.device_id,
+                    self.handle.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    width,
+                    scales_flat.as_ptr().cast(),
+                    num_points,
+                    raw_u64(ext_w),
+                )
+            },
+            3 => unsafe {
+                multi_stark_cuda_fri_chunk_interp_finish_ext3(
+                    self.device_id,
+                    self.handle.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    width,
+                    scales_flat.as_ptr().cast(),
+                    num_points,
+                )
+            },
+            _ => unreachable!(),
+        };
+        if fin_st != 0 {
+            return Err(format!("chunked generated interp finish failed: CUDA error {fin_st}"));
+        }
+        Ok(output)
+    }
+
     /// Streams rows `0..spilled.height()` of a spilled matrix in bounded
     /// 64 MiB chunks into GPU memory and accumulates reduced FRI openings into
     /// `target` for every point in `inv_offsets`/`reduced_ys_flat`/`alpha_offsets_flat`.
@@ -6090,7 +6209,190 @@ pub(crate) fn resident_keep_budget(device_id: i32) -> (usize, usize) {
     (keep_budget, reserve)
 }
 
-/// Parses Linux `/proc/meminfo` for `(MemAvailable, MemTotal)` in bytes.
+/// Evaluates stage-1 witness traces at `point` using device-resident
+/// barycentric interpolation for generated traces (`height >= 1024`),
+/// caching one `CudaFriWorkspace` per distinct `(height, shift)` within the
+/// shard and falling back cleanly to portable CPU evaluation on host traces,
+/// tiny traces, or generator errors.
+pub(crate) fn evaluate_generated_pins_cuda<EF>(
+    device_id: i32,
+    traces: &[crate::witness::TraceSource<Goldilocks>],
+    shifts: &[Goldilocks],
+    fixed: &[Option<Vec<EF>>],
+    point: EF,
+) -> Option<crate::pinning::ShardPins<EF>>
+where
+    EF: crate::traits::ExtensionOf<Goldilocks> + p3_field::BasedVectorSpace<Goldilocks>,
+{
+    use p3_field::{BasedVectorSpace, Field, TwoAdicField};
+    use std::collections::HashMap;
+
+    const MIN_GPU_PIN_ROWS: usize = 1 << 10;
+    let ext_degree = EF::DIMENSION;
+    if ext_degree != 2 && ext_degree != 3 {
+        return None;
+    }
+    let has_eligible_generated = traces.iter().any(|t| {
+        matches!(
+            t,
+            crate::witness::TraceSource::Generated(g)
+                if g.height() >= MIN_GPU_PIN_ROWS && g.width() > 0
+        )
+    });
+    if !has_eligible_generated {
+        return None;
+    }
+
+    let ext_w = if ext_degree == 2 {
+        let ext_x = EF::from_basis_coefficients_slice(&[Goldilocks::ZERO, Goldilocks::ONE])
+            .expect("degree-2 basis");
+        <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(&(ext_x * ext_x))[0]
+    } else {
+        Goldilocks::ZERO
+    };
+    let point_flat =
+        <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(&point).to_vec();
+    let mut workspaces: HashMap<(usize, u64), (CudaFriWorkspace, Vec<Goldilocks>)> = HashMap::new();
+
+    let pins = traces
+        .iter()
+        .zip(shifts)
+        .zip(fixed)
+        .map(|((trace, &shift), fixed_row)| {
+            let mut row = fixed_row.clone().unwrap_or_default();
+            match trace {
+                crate::witness::TraceSource::Host(matrix) => {
+                    row.extend(crate::pinning::evaluate_columns(matrix, shift, point));
+                }
+                crate::witness::TraceSource::Generated(generator) => {
+                    let height = generator.height();
+                    let width = generator.width();
+                    if height >= MIN_GPU_PIN_ROWS && width > 0 {
+                        let key = (height, raw_u64(shift));
+                        let (ws, scale_flat) = workspaces.entry(key).or_insert_with(|| {
+                            let log_n = p3_util::log2_strict_usize(height);
+                            let g = Goldilocks::two_adic_generator(log_n);
+                            let mut coset = Vec::with_capacity(height);
+                            let mut cur = shift;
+                            for _ in 0..height {
+                                coset.push(cur);
+                                cur *= g;
+                            }
+                            let ws = CudaFriWorkspace::new(
+                                device_id,
+                                &point_flat,
+                                &[height],
+                                &coset,
+                                ext_w,
+                                ext_degree,
+                            );
+                            let shift_pow_n = shift.exp_power_of_2(log_n);
+                            let factor = (point.exp_power_of_2(log_n) - EF::from(shift_pow_n))
+                                * EF::from((Goldilocks::from_usize(height) * shift_pow_n).inverse());
+                            let sf = <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(
+                                &factor,
+                            )
+                            .to_vec();
+                            (ws, sf)
+                        });
+                        match ws.interpolate_generated(
+                            generator.as_ref(),
+                            height,
+                            &[0usize],
+                            scale_flat,
+                            ext_w,
+                        ) {
+                            Ok(flat) => {
+                                row.extend(flat.chunks_exact(ext_degree).map(|c| {
+                                    EF::from_basis_coefficients_slice(c)
+                                        .expect("extension element")
+                                }));
+                            }
+                            Err(_) => {
+                                row.extend(crate::pinning::evaluate_generated(
+                                    generator.as_ref(),
+                                    shift,
+                                    point,
+                                    crate::pinning::PIN_TILE_CELLS,
+                                ));
+                            }
+                        }
+                    } else {
+                        row.extend(crate::pinning::evaluate_generated(
+                            generator.as_ref(),
+                            shift,
+                            point,
+                            crate::pinning::PIN_TILE_CELLS,
+                        ));
+                    }
+                }
+            }
+            row
+        })
+        .collect();
+    Some(pins)
+}
+
+/// Parses Linux `/proc/meminfo` for `(MemAvailable, MemTotal)` in bytes,
+/// clamped by any finite Linux cgroup v2 (`memory.max`/`memory.current`) or
+/// cgroup v1 (`memory.limit_in_bytes`/`memory.usage_in_bytes`) ceiling.
+fn cgroup_memory_ceiling_and_current() -> Option<(usize, usize)> {
+    let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let mut best_max: Option<usize> = None;
+    let mut best_avail: Option<usize> = None;
+    // Cgroup v2 unified hierarchy (`0::<path>`)
+    for line in cg.lines() {
+        let mut parts = line.splitn(3, ':');
+        let Some(hier) = parts.next() else { continue };
+        let Some(ctrl) = parts.next() else { continue };
+        let Some(rel) = parts.next() else { continue };
+        if hier == "0" && ctrl.is_empty() {
+            let mut path = std::path::PathBuf::from("/sys/fs/cgroup");
+            let trimmed = rel.trim_start_matches('/');
+            if !trimmed.is_empty() {
+                path.push(trimmed);
+            }
+            loop {
+                if let Ok(max_s) = std::fs::read_to_string(path.join("memory.max"))
+                    && let Ok(max_b) = max_s.trim().parse::<usize>()
+                    && max_b > 0
+                {
+                    let cur_b = std::fs::read_to_string(path.join("memory.current"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    best_max = Some(best_max.map_or(max_b, |m| m.min(max_b)));
+                    let avail = max_b.saturating_sub(cur_b);
+                    best_avail = Some(best_avail.map_or(avail, |a| a.min(avail)));
+                }
+                if path == std::path::Path::new("/sys/fs/cgroup") || !path.pop() {
+                    break;
+                }
+            }
+        } else if ctrl.split(',').any(|c| c == "memory") {
+            let mut path = std::path::PathBuf::from("/sys/fs/cgroup/memory");
+            let trimmed = rel.trim_start_matches('/');
+            if !trimmed.is_empty() {
+                path.push(trimmed);
+            }
+            if let Ok(max_s) = std::fs::read_to_string(path.join("memory.limit_in_bytes"))
+                && let Ok(max_b) = max_s.trim().parse::<usize>()
+                && max_b > 0
+                && max_b < (1usize << 60)
+            {
+                let cur_b = std::fs::read_to_string(path.join("memory.usage_in_bytes"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                best_max = Some(best_max.map_or(max_b, |m| m.min(max_b)));
+                let avail = max_b.saturating_sub(cur_b);
+                best_avail = Some(best_avail.map_or(avail, |a| a.min(avail)));
+            }
+        }
+    }
+    Some((best_avail?, best_max?))
+}
+
 fn host_memory_info() -> Option<(usize, usize)> {
     let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
     let mut avail_kib = None;
@@ -6111,10 +6413,13 @@ fn host_memory_info() -> Option<(usize, usize)> {
             break;
         }
     }
-    Some((
-        avail_kib?.saturating_mul(1024),
-        total_kib?.saturating_mul(1024),
-    ))
+    let mut avail = avail_kib?.saturating_mul(1024);
+    let mut total = total_kib?.saturating_mul(1024);
+    if let Some((cg_avail, cg_max)) = cgroup_memory_ceiling_and_current() {
+        avail = avail.min(cg_avail);
+        total = total.min(cg_max);
+    }
+    Some((avail, total))
 }
 
 /// Returns `true` if `needed_bytes` can safely be placed in `Tier 2` Host RAM
@@ -9035,6 +9340,30 @@ unsafe extern "C" {
         device_id: i32,
         handle: *mut c_void,
         host_chunk: *const u64,
+        width: usize,
+        row_start: usize,
+        row_count: usize,
+        inv_offsets: *const usize,
+        num_points: usize,
+    ) -> i32;
+    fn multi_stark_cuda_fri_chunk_buf_prepare(
+        device_id: i32,
+        handle: *mut c_void,
+        elements: usize,
+        out_dev_ptr: *mut *mut u64,
+    ) -> i32;
+    fn multi_stark_cuda_fri_chunk_interp_add_device(
+        device_id: i32,
+        handle: *mut c_void,
+        width: usize,
+        row_start: usize,
+        row_count: usize,
+        inv_offsets: *const usize,
+        num_points: usize,
+    ) -> i32;
+    fn multi_stark_cuda_fri_chunk_interp_add_device_ext3(
+        device_id: i32,
+        handle: *mut c_void,
         width: usize,
         row_start: usize,
         row_count: usize,

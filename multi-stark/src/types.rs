@@ -2822,6 +2822,23 @@ impl ProofConfig for GoldilocksBlake3Config {
         Some(crate::cuda::device_memory_info(self.pcs.dft.device_id()).0)
     }
 
+    #[cfg(feature = "cuda")]
+    fn accelerated_witness_pins(
+        &self,
+        traces: &[crate::witness::TraceSource<Val>],
+        shifts: &[Val],
+        fixed: &[Option<Vec<ExtVal>>],
+        point: ExtVal,
+    ) -> Option<crate::pinning::ShardPins<ExtVal>> {
+        crate::cuda::evaluate_generated_pins_cuda(
+            self.pcs.dft.device_id(),
+            traces,
+            shifts,
+            fixed,
+            point,
+        )
+    }
+
     #[cfg(not(feature = "cuda"))]
     fn commit_preprocessed(
         &self,
@@ -4307,6 +4324,23 @@ where
     #[cfg(feature = "cuda")]
     fn device_memory_free_bytes(&self) -> Option<usize> {
         Some(crate::cuda::device_memory_info(self.pcs.inner().dft.device_id()).0)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn accelerated_witness_pins(
+        &self,
+        traces: &[crate::witness::TraceSource<Val>],
+        shifts: &[Val],
+        fixed: &[Option<Vec<EF>>],
+        point: EF,
+    ) -> Option<crate::pinning::ShardPins<EF>> {
+        crate::cuda::evaluate_generated_pins_cuda(
+            self.pcs.inner().dft.device_id(),
+            traces,
+            shifts,
+            fixed,
+            point,
+        )
     }
 
     #[cfg(feature = "cuda")]

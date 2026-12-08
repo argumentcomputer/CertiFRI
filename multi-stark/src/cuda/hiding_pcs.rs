@@ -927,7 +927,7 @@ where
             let width = bitrev.width();
             return RowMajorMatrixCow::new(Cow::Owned(bitrev.values), width).bit_reverse_rows();
         }
-        let lde = self.mmcs.get_matrices(prover_data)[idx];
+        let lde = self.mmcs.get_matrix(prover_data, idx);
         if domain.shift() == Goldilocks::GENERATOR && lde.height() >= domain.size() {
             return lde.split_rows(domain.size()).0.as_cow().bit_reverse_rows();
         }
@@ -1763,7 +1763,6 @@ where
             .zip(dimensions.iter())
             .map(|((data, points), round_dims)| {
                 let spilled_mats = self.mmcs.spilled_matrices(data);
-                let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Goldilocks>>> = None;
                 points
                     .iter()
                     .zip(round_dims.iter())
@@ -1786,9 +1785,7 @@ where
                             }
                             return evals_per_point;
                         }
-                        let mats =
-                            host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                        let mat = mats[mat_idx].as_view();
+                        let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                         let (low_coset, _) = mat.split_rows(h);
                         points_for_mat
                             .iter()
@@ -1844,7 +1841,6 @@ where
                 .zip(all_opened_values.iter())
         {
             let spilled_mats = self.mmcs.spilled_matrices(data);
-            let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Goldilocks>>> = None;
             for (mat_idx, (((points_for_mat, dims), openings_for_mat), spilled_mat)) in points
                 .iter()
                 .zip(round_dims.iter())
@@ -1906,8 +1902,7 @@ where
                         }
                     }
                 } else {
-                    let mats = host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                    let mat = mats[mat_idx].as_view();
+                    let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                     let mat_compressed = mat
                         .rowwise_packed_dot_product::<Challenge>(&packed_col_weights)
                         .collect::<Vec<_>>();

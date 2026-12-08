@@ -358,26 +358,34 @@ where
             })
             .max()
             .unwrap_or(0);
+        let lde_padding_slack = lde_bytes / 16;
         // Every retained trace and LDE stays resident through the tree build,
         // as on the all-host path when its batch fits beside the minimum free
         // headroom. Already-resident `Device1x` traces are accounted for in
         // `initial_free` and require zero new 1× allocations.
         let resident_footprint = peak_new_source_bytes
             .saturating_add(lde_bytes)
+            .saturating_add(lde_padding_slack)
             .saturating_add(max_workspace)
             .saturating_add(restore)
             .saturating_add(merkle_bytes)
             .saturating_add(reserve);
         (
             peak_new_source_bytes,
+            max_new_unretained_source_bytes,
             max_workspace,
             restore,
             resident_footprint,
         )
     };
     let (mut initial_free, _) = device_memory_info(device);
-    let (mut peak_source_bytes, mut max_workspace, mut restore, mut resident_footprint) =
-        compute_budget_terms(retained_1x.as_ref());
+    let (
+        mut peak_source_bytes,
+        mut max_unretained_source_bytes,
+        mut max_workspace,
+        mut restore,
+        mut resident_footprint,
+    ) = compute_budget_terms(retained_1x.as_ref());
     // Never let retained 1× traces push a shard out of the fast resident path
     // into `construct_bounded`: if dropping them restores resident admission,
     // free them immediately and re-evaluate headroom.
@@ -386,6 +394,7 @@ where
         initial_free = device_memory_info(device).0;
         (
             peak_source_bytes,
+            max_unretained_source_bytes,
             max_workspace,
             restore,
             resident_footprint,
@@ -414,18 +423,20 @@ where
         mut host,
         retained,
     } = if keep_traces {
-        let batch_temp_budget = initial_free
+        let lde_padding_slack = lde_bytes / 16;
+        let wave_headroom = initial_free
             .saturating_sub(peak_source_bytes)
             .saturating_sub(lde_bytes)
+            .saturating_sub(lde_padding_slack)
             .saturating_sub(restore)
             .saturating_sub(merkle_bytes)
             .saturating_sub(reserve);
-        let wave_size = initial_free
-            .saturating_sub(peak_source_bytes)
-            .saturating_sub(lde_bytes)
-            .saturating_sub(restore)
-            .saturating_sub(reserve)
-            .checked_div(max_workspace.max(1))
+        let batch_temp_budget = wave_headroom;
+        let per_wave_bytes = max_workspace
+            .saturating_add(max_unretained_source_bytes)
+            .max(1);
+        let wave_size = wave_headroom
+            .checked_div(per_wave_bytes)
             .unwrap_or(1)
             .clamp(1, super::MAX_CONCURRENT_LDES);
         construct_resident(

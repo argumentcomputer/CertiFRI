@@ -238,12 +238,12 @@ impl CudaDft {
             )
         };
         check_cuda(status, "resident coset LDE");
-        CudaLde {
-            device_id: self.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
-            height: extended_height,
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+            extended_height,
             width,
-        }
+        )
     }
 
     /// Computes resident bit-reversed coset LDEs for a batch of same-height
@@ -345,12 +345,12 @@ impl CudaDft {
                 };
                 check_cuda(status, "batched resident coset LDE");
                 for (handle, matrix) in handles.into_iter().zip(slice.iter()) {
-                    out.push(CudaLde {
-                        device_id: self.device_id,
-                        handle: handle.expect("CUDA returned a null LDE handle"),
-                        height: extended_height,
-                        width: matrix.width(),
-                    });
+                    out.push(CudaLde::from_raw(
+                        self.device_id,
+                        handle.expect("CUDA returned a null LDE handle"),
+                        extended_height,
+                        matrix.width(),
+                    ));
                 }
             }
             start = end;
@@ -627,12 +627,12 @@ impl CudaDft {
             )
         };
         check_cuda(status, "resident shifted-coefficients LDE");
-        CudaLde {
-            device_id: self.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
-            height: lde_height,
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+            lde_height,
             width,
-        }
+        )
     }
 
     /// Computes a bit-reversed coset LDE and spills it directly into `pack`:
@@ -1299,12 +1299,12 @@ impl CudaDft {
         };
         check_cuda(status, "generated trace LDE");
         let _ = Box::into_raw(context);
-        CudaLde {
-            device_id: self.device_id,
-            handle: NonNull::new(handle).expect("null generated LDE"),
-            height: extended_height,
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("null generated LDE"),
+            extended_height,
             width,
-        }
+        )
     }
 
     /// Generates resident bit-reversed coset LDEs for a batch of same-height
@@ -1405,12 +1405,12 @@ impl CudaDft {
                     let _ = Box::into_raw(context);
                 }
                 for (handle, generator) in handles.into_iter().zip(slice.iter()) {
-                    out.push(CudaLde {
-                        device_id: self.device_id,
-                        handle: handle.expect("null generated LDE"),
-                        height: extended_height,
-                        width: generator.width(),
-                    });
+                    out.push(CudaLde::from_raw(
+                        self.device_id,
+                        handle.expect("null generated LDE"),
+                        extended_height,
+                        generator.width(),
+                    ));
                 }
             }
             start = end;
@@ -1448,11 +1448,39 @@ unsafe extern "C" {
     fn multi_stark_cuda_lde_generator_context(handle: *const c_void) -> *mut c_void;
 }
 
-/// Bit-reversed coset-LDE storage owned by a CUDA device allocation.
-#[doc(hidden)]
-pub struct CudaLde {
+struct CudaLdeHandle {
     device_id: i32,
     handle: NonNull<c_void>,
+}
+
+impl CudaLdeHandle {
+    #[inline]
+    fn as_ptr(&self) -> *mut c_void {
+        self.handle.as_ptr()
+    }
+}
+
+unsafe impl Send for CudaLdeHandle {}
+unsafe impl Sync for CudaLdeHandle {}
+
+impl Drop for CudaLdeHandle {
+    fn drop(&mut self) {
+        // SAFETY: the Arc owns the handle and destroys it once when the last clone drops.
+        unsafe {
+            let _ = multi_stark_cuda_lde_destroy(self.device_id, self.handle.as_ptr());
+        }
+    }
+}
+
+/// Bit-reversed coset-LDE storage owned by a CUDA device allocation.
+///
+/// Cloning is O(1) via `Arc`, allowing identical preprocessed matrices (such as
+/// identical tiled shard fixed tables) to share one device allocation.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct CudaLde {
+    device_id: i32,
+    handle: Arc<CudaLdeHandle>,
     height: usize,
     width: usize,
 }
@@ -1461,6 +1489,28 @@ unsafe impl Send for CudaLde {}
 unsafe impl Sync for CudaLde {}
 
 impl CudaLde {
+    pub(crate) fn from_raw(
+        device_id: i32,
+        handle: NonNull<c_void>,
+        height: usize,
+        width: usize,
+    ) -> Self {
+        Self {
+            device_id,
+            handle: Arc::new(CudaLdeHandle { device_id, handle }),
+            height,
+            width,
+        }
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.handle, &other.handle)
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.handle) > 1
+    }
+
     /// Whether the original trace is still resident on the device.
     pub(crate) fn has_device_trace(&self) -> bool {
         unsafe { multi_stark_cuda_lde_has_device_trace(self.raw_handle()) }
@@ -1509,7 +1559,7 @@ impl CudaLde {
         (!context.is_null()).then(|| unsafe { &*context.cast::<Generator>() })
     }
 
-    pub(crate) const fn raw_handle(&self) -> *const c_void {
+    pub(crate) fn raw_handle(&self) -> *const c_void {
         self.handle.as_ptr()
     }
 
@@ -1637,12 +1687,12 @@ impl CudaLde {
             _ => unreachable!(),
         };
         check_cuda(status, "resident CUDA FRI fold");
-        Self {
-            device_id: self.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null folded codeword"),
-            height: self.height >> log_arity,
-            width: ext_degree,
-        }
+        Self::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null folded codeword"),
+            self.height >> log_arity,
+            ext_degree,
+        )
     }
     /// Uploads an already bit-reversed LDE matrix into resident storage.
     #[must_use]
@@ -1667,12 +1717,12 @@ impl CudaLde {
             )
         };
         check_cuda(status, "resident LDE upload");
-        Self {
+        Self::from_raw(
             device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null LDE handle"),
-            height: matrix.height(),
-            width: matrix.width(),
-        }
+            NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+            matrix.height(),
+            matrix.width(),
+        )
     }
 
     #[must_use]
@@ -3700,11 +3750,13 @@ pub(crate) fn quotient_eval_batch_resident(
         .into_iter()
         .zip(items)
         .zip(lde_heights)
-        .map(|((handle, item), height)| CudaLde {
-            device_id: dft.device_id,
-            handle: handle.expect("CUDA returned a null batched quotient LDE"),
-            height,
-            width: ext_degree * item.quotient_degree,
+        .map(|((handle, item), height)| {
+            CudaLde::from_raw(
+                dft.device_id,
+                handle.expect("CUDA returned a null batched quotient LDE"),
+                height,
+                ext_degree * item.quotient_degree,
+            )
         })
         .collect()
 }
@@ -4046,12 +4098,12 @@ fn quotient_lde_sources(
         _ => unreachable!(),
     };
     check_cuda(status, "CUDA quotient LDE");
-    CudaLde {
-        device_id: dft.device_id,
-        handle: NonNull::new(handle).expect("CUDA returned a null quotient LDE"),
-        height: lde_height,
-        width: ext_degree * quotient_degree,
-    }
+    CudaLde::from_raw(
+        dft.device_id,
+        NonNull::new(handle).expect("CUDA returned a null quotient LDE"),
+        lde_height,
+        ext_degree * quotient_degree,
+    )
 }
 
 struct QuotientBlockLoaderState<'a> {
@@ -4268,13 +4320,13 @@ pub(crate) fn quotient_eval_blocks(
     check_cuda(status, "CUDA block-streamed quotient evaluation");
     if forward_transform {
         (
-            Some(CudaLde {
-                device_id: dft.device_id,
-                handle: NonNull::new(transformed_handle)
+            Some(CudaLde::from_raw(
+                dft.device_id,
+                NonNull::new(transformed_handle)
                     .expect("CUDA returned a null transformed quotient"),
-                height: quotient_size,
-                width: ext_degree,
-            }),
+                quotient_size,
+                ext_degree,
+            )),
             None,
         )
     } else {
@@ -4324,12 +4376,12 @@ pub(crate) fn quotient_slice_panel_lde(
         )
     };
     check_cuda(status, "CUDA quotient slice panel LDE");
-    CudaLde {
-        device_id: dft.device_id,
-        handle: NonNull::new(handle).expect("CUDA returned a null quotient panel LDE"),
-        height: lde_height,
-        width: panel_width,
-    }
+    CudaLde::from_raw(
+        dft.device_id,
+        NonNull::new(handle).expect("CUDA returned a null quotient panel LDE"),
+        lde_height,
+        panel_width,
+    )
 }
 
 pub(crate) fn mixed_lde_open_row(ldes: &[CudaLde], index: usize) -> Vec<Vec<Goldilocks>> {
@@ -4571,12 +4623,12 @@ impl CudaReducedOpening {
             multi_stark_cuda_reduced_into_lde(self.device_id, &mut handle, self.handle.as_ptr())
         };
         check_cuda(status, "reduced opening to resident FRI codeword");
-        CudaLde {
-            device_id: self.device_id,
-            handle: NonNull::new(handle).unwrap(),
-            height: self.height,
-            width: self.ext_degree,
-        }
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).unwrap(),
+            self.height,
+            self.ext_degree,
+        )
     }
 }
 impl Drop for CudaReducedOpening {
@@ -5300,12 +5352,12 @@ fn lookup_lde_resident_inner(
         };
         check_cuda(status, "zero lookup LDE");
         return (
-            CudaLde {
-                device_id: dft.device_id,
-                handle: NonNull::new(handle).expect("CUDA returned a null zero LDE"),
-                height: extended_height,
-                width: ext_degree,
-            },
+            CudaLde::from_raw(
+                dft.device_id,
+                NonNull::new(handle).expect("CUDA returned a null zero LDE"),
+                extended_height,
+                ext_degree,
+            ),
             vec![Goldilocks::ZERO; ext_degree],
         );
     }
@@ -5372,12 +5424,12 @@ fn lookup_lde_resident_inner(
         .map(|c| tail[c] + tail[ext_degree + c])
         .collect();
     (
-        CudaLde {
-            device_id: dft.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null lookup LDE"),
-            height: extended_height,
-            width: ext_degree * slots,
-        },
+        CudaLde::from_raw(
+            dft.device_id,
+            NonNull::new(handle).expect("CUDA returned a null lookup LDE"),
+            extended_height,
+            ext_degree * slots,
+        ),
         total,
     )
 }
@@ -5619,12 +5671,12 @@ pub(crate) fn lookup_lde_resident_partitioned(
         .map(|c| tail[c] + tail[ext_degree + c])
         .collect();
     let result = (
-        CudaLde {
-            device_id: dft.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null lookup LDE"),
-            height: extended_height,
-            width: ext_degree * slots,
-        },
+        CudaLde::from_raw(
+            dft.device_id,
+            NonNull::new(handle).expect("CUDA returned a null lookup LDE"),
+            extended_height,
+            ext_degree * slots,
+        ),
         total,
     );
     if memory_diagnostics_enabled() {
@@ -5808,12 +5860,12 @@ fn lookup_graph_lde_resident_inner(
         .map(|c| tail[c] + tail[ext_degree + c])
         .collect();
     Some((
-        CudaLde {
-            device_id: dft.device_id,
-            handle: NonNull::new(handle).expect("CUDA returned a null graph lookup LDE"),
-            height: extended_height,
-            width: ext_degree * groups,
-        },
+        CudaLde::from_raw(
+            dft.device_id,
+            NonNull::new(handle).expect("CUDA returned a null graph lookup LDE"),
+            extended_height,
+            ext_degree * groups,
+        ),
         total,
     ))
 }
@@ -5896,13 +5948,41 @@ impl CudaReducedOpening {
     }
 }
 
-impl Drop for CudaLde {
-    fn drop(&mut self) {
-        // SAFETY: this wrapper uniquely owns the handle and drops it once.
-        unsafe {
-            let _ = multi_stark_cuda_lde_destroy(self.device_id, self.handle.as_ptr());
-        }
+/// Content key for deduplicating identical large host matrices prior to
+/// computing identical coset LDEs. Returns `None` for small matrices where the
+/// hashing overhead outweighs sharing.
+pub(crate) fn dedup_matrix_key<F: p3_field::PrimeField64 + Sync>(
+    shift: F,
+    matrix: &RowMajorMatrix<F>,
+) -> Option<(usize, usize, u64, [u8; 32])> {
+    const MIN_DEDUP_ELEMS: usize = 1 << 14;
+    if matrix.values.len() < MIN_DEDUP_ELEMS {
+        return None;
     }
+    const CHUNK_ELEMS: usize = 1 << 18;
+    let chunk_hashes: Vec<[u8; 32]> = matrix
+        .values
+        .par_chunks(CHUNK_ELEMS)
+        .map(|chunk| {
+            let mut h = blake3::Hasher::new();
+            for v in chunk {
+                h.update(&v.as_canonical_u64().to_le_bytes());
+            }
+            *h.finalize().as_bytes()
+        })
+        .collect();
+    let mut root = blake3::Hasher::new();
+    root.update(&(matrix.height() as u64).to_le_bytes());
+    root.update(&(matrix.width() as u64).to_le_bytes());
+    for ch in &chunk_hashes {
+        root.update(ch);
+    }
+    Some((
+        matrix.height(),
+        matrix.width(),
+        shift.as_canonical_u64(),
+        *root.finalize().as_bytes(),
+    ))
 }
 
 impl TwoAdicSubgroupDft<Goldilocks> for CudaDft {
@@ -7741,12 +7821,12 @@ impl CudaDft {
         for (handle, trace) in handles.into_iter().zip(slice.drain(..)) {
             let width = trace.width();
             core::mem::forget(trace);
-            out.push(CudaLde {
-                device_id: self.device_id,
-                handle: handle.expect("CUDA returned a null LDE handle"),
-                height: extended_height,
+            out.push(CudaLde::from_raw(
+                self.device_id,
+                handle.expect("CUDA returned a null LDE handle"),
+                extended_height,
                 width,
-            });
+            ));
         }
         out
     }

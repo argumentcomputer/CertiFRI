@@ -794,9 +794,20 @@ impl HidingCudaMmcs {
                 let lde = resident[mat_idx]
                     .as_ref()
                     .expect("hiding hybrid resident LDE missing");
-                if committed_matrices[mat_idx].get().is_none()
-                    && spilled_matrices[mat_idx].get().is_none()
-                {
+                let shared_slots: Vec<usize> = if lde.is_shared() {
+                    resident
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, slot)| {
+                            slot.as_ref().is_some_and(|o| o.ptr_eq(lde)).then_some(j)
+                        })
+                        .collect()
+                } else {
+                    vec![mat_idx]
+                };
+                if shared_slots.iter().any(|&j| {
+                    committed_matrices[j].get().is_none() && spilled_matrices[j].get().is_none()
+                }) {
                     let matrix_bytes = lde
                         .height()
                         .saturating_mul(lde.width())
@@ -807,16 +818,22 @@ impl HidingCudaMmcs {
                         let mut pack = SpillPackWriter::create(dir);
                         let sp = lde.spill_to_pack(&mut pack);
                         pack.flush();
-                        let _ = spilled_matrices[mat_idx].set(sp);
+                        for &j in &shared_slots {
+                            let _ = spilled_matrices[j].set(sp.clone());
+                        }
                     } else {
-                        committed_matrices[mat_idx].get_or_init(|| materialize(lde));
+                        for &j in &shared_slots {
+                            committed_matrices[j].get_or_init(|| materialize(lde));
+                        }
                     }
                 }
                 // SAFETY: eviction runs between proving phases when no CUDA
-                // operation accesses this LDE.
+                // operation accesses this LDE; all sharing slots are deactivated.
                 unsafe { lde.release_values() };
                 lde.release_generator_device();
-                resident_active[mat_idx].store(false, Ordering::Release);
+                for j in shared_slots {
+                    resident_active[j].store(false, Ordering::Release);
+                }
             }
             free_bytes = super::device_memory_info(self.device_id).0;
             if super::memory_diagnostics_enabled() {

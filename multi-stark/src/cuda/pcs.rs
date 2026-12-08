@@ -889,6 +889,8 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
         let mut retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>> = Vec::new();
         let mut first_idx_for_height: std::collections::HashMap<usize, Option<usize>> =
             std::collections::HashMap::new();
+        let mut seen_dedup: std::collections::HashMap<(usize, usize, u64, [u8; 32]), usize> =
+            std::collections::HashMap::new();
         let mut resident_bytes = 0usize;
         let mut tier1_count = 0usize;
         let mut tier2_count = 0usize;
@@ -916,6 +918,69 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
                     false
                 }
             };
+
+            let dedup_key = super::dedup_matrix_key(shift, &evals);
+            if let Some(key) = dedup_key
+                && let Some(&first) = seen_dedup.get(&key)
+            {
+                if resident[first].is_none()
+                    && host_matrices[first].is_none()
+                    && spilled[first].is_none()
+                    && !pending_resident.is_empty()
+                {
+                    pending_resident.flush_into(&self.dft, log_blowup, &mut resident);
+                }
+                if retain_1x {
+                    if let Some(sp) = spilled_traces[first].as_ref() {
+                        spilled_traces.push(Some(sp.clone()));
+                        retained_traces.push(None);
+                    } else if let Some(rt) = retained_traces[first].as_ref() {
+                        spilled_traces.push(None);
+                        retained_traces.push(Some(rt.clone()));
+                    } else {
+                        let trace_bytes = height
+                            .saturating_mul(width)
+                            .saturating_mul(size_of::<Goldilocks>());
+                        if trace_bytes > (64 << 20) || trace_bytes > keep_budget {
+                            let writer =
+                                orig_pack.get_or_insert_with(|| SpillPackWriter::create(dir));
+                            spilled_traces.push(Some(writer.append_matrix(&evals)));
+                            retained_traces.push(None);
+                        } else {
+                            spilled_traces.push(None);
+                            retained_traces.push(Some(evals.clone()));
+                        }
+                    }
+                } else {
+                    spilled_traces.push(None);
+                    retained_traces.push(None);
+                }
+                if let Some(lde) = resident[first].as_ref() {
+                    resident.push(Some(lde.clone()));
+                    host_matrices.push(None);
+                    spilled.push(None);
+                    prehashed.push(None);
+                    tier1_count += 1;
+                    continue;
+                } else if let Some(sp) = spilled[first].as_ref() {
+                    resident.push(None);
+                    host_matrices.push(None);
+                    spilled.push(Some(sp.clone()));
+                    prehashed.push(None);
+                    tier3_count += 1;
+                    continue;
+                } else if let Some(hm) = host_matrices[first].as_ref() {
+                    resident.push(None);
+                    host_matrices.push(Some(hm.clone()));
+                    spilled.push(None);
+                    prehashed.push(None);
+                    tier2_count += 1;
+                    continue;
+                }
+            }
+            if let Some(key) = dedup_key {
+                seen_dedup.insert(key, idx);
+            }
 
             if retain_1x {
                 let trace_bytes = height
@@ -1201,15 +1266,38 @@ where
         evaluations: impl IntoIterator<Item = (Self::Domain, RowMajorMatrix<Val>)>,
     ) -> (Self::Commitment, Self::ProverData) {
         let evaluations: Vec<_> = evaluations.into_iter().collect();
+        let mut seen_dedup: std::collections::HashMap<(usize, usize, u64, [u8; 32]), usize> =
+            std::collections::HashMap::new();
+        let mut canonical: Vec<Option<usize>> = Vec::with_capacity(evaluations.len());
+        for (idx, (domain, matrix)) in evaluations.iter().enumerate() {
+            let shift = Val::GENERATOR / domain.shift();
+            if let Some(key) = super::dedup_matrix_key(shift, matrix) {
+                if let Some(&first) = seen_dedup.get(&key) {
+                    canonical.push(Some(first));
+                } else {
+                    seen_dedup.insert(key, idx);
+                    canonical.push(None);
+                }
+            } else {
+                canonical.push(None);
+            }
+        }
+        let has_duplicates = canonical.iter().any(Option::is_some);
         let source_cells = evaluations
             .iter()
-            .map(|(_, matrix)| matrix.height() * matrix.width())
+            .enumerate()
+            .filter(|(i, _)| canonical[*i].is_none())
+            .map(|(_, (_, matrix))| matrix.height() * matrix.width())
             .sum::<usize>();
         let dft = &self.dft;
         let log_blowup = self.fri.log_blowup;
         let transform_workspaces: Vec<_> = evaluations
             .iter()
-            .map(|(domain, matrix)| {
+            .enumerate()
+            .map(|(i, (domain, matrix))| {
+                if canonical[i].is_some() {
+                    return 0;
+                }
                 dft.coset_lde_workspace_bytes(
                     matrix.height(),
                     matrix.width(),
@@ -1778,15 +1866,44 @@ where
         }
         // Group same-(height, shift) matrices into batched GPU NTT/LDE calls,
         // avoiding hundreds of serial per-matrix launches and sync barriers.
+        // Duplicate identical matrices share a single Arc-backed CudaLde.
         let parallel_waves = (source_cells >= 10_000_000).then_some(wave_size);
-        let ldes = batch_resident_ldes_by_shape(
-            dft,
-            &evaluations,
-            log_blowup,
-            release_traces_during_construction,
-            workspace_budget,
-            parallel_waves,
-        );
+        let ldes = if !has_duplicates {
+            batch_resident_ldes_by_shape(
+                dft,
+                &evaluations,
+                log_blowup,
+                release_traces_during_construction,
+                workspace_budget,
+                parallel_waves,
+            )
+        } else {
+            let unique_indices: Vec<usize> = (0..evaluations.len())
+                .filter(|&i| canonical[i].is_none())
+                .collect();
+            let unique_refs: Vec<(Self::Domain, &RowMajorMatrix<Val>)> = unique_indices
+                .iter()
+                .map(|&i| (evaluations[i].0, &evaluations[i].1))
+                .collect();
+            let unique_ldes = batch_resident_ldes_by_shape_refs(
+                dft,
+                &unique_refs,
+                log_blowup,
+                release_traces_during_construction,
+                workspace_budget,
+                parallel_waves,
+            );
+            let mut slot_by_orig: Vec<Option<usize>> = vec![None; evaluations.len()];
+            for (pos, &orig_idx) in unique_indices.iter().enumerate() {
+                slot_by_orig[orig_idx] = Some(pos);
+            }
+            (0..evaluations.len())
+                .map(|i| {
+                    let src = canonical[i].unwrap_or(i);
+                    unique_ldes[slot_by_orig[src].expect("missing unique LDE slot")].clone()
+                })
+                .collect()
+        };
         // Preserve enough device headroom for lookup, quotient, and FRI
         // allocations. Spill the largest retained traces first, deriving the
         // policy from this device rather than a 96-GiB development machine.
@@ -1805,6 +1922,7 @@ where
         let mut by_size = evaluations
             .iter()
             .enumerate()
+            .filter(|(index, _)| canonical[*index].is_none())
             .map(|(index, (_, matrix))| {
                 (
                     index,

@@ -182,6 +182,7 @@ fn hybrid_resident_candidates<M>(
     else {
         return Vec::new();
     };
+    let mut seen_handles = std::collections::HashSet::new();
     resident
         .iter()
         .enumerate()
@@ -190,14 +191,24 @@ fn hybrid_resident_candidates<M>(
                 return None;
             }
             let lde = lde.as_ref()?;
-            resident_active[index]
-                .load(std::sync::atomic::Ordering::Acquire)
-                .then_some((
-                    index,
-                    lde.height().saturating_mul(lde.width()),
-                    committed_matrices[index].get().is_some()
-                        || spilled_matrices[index].get().is_some(),
-                ))
+            if !resident_active[index].load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            // Do not evict a handle shared with the protected index.
+            if let Some(p) = protected_index
+                && resident[p].as_ref().is_some_and(|pl| pl.ptr_eq(lde))
+            {
+                return None;
+            }
+            if !seen_handles.insert(lde.raw_handle()) {
+                return None;
+            }
+            Some((
+                index,
+                lde.height().saturating_mul(lde.width()),
+                committed_matrices[index].get().is_some()
+                    || spilled_matrices[index].get().is_some(),
+            ))
         })
         .collect()
 }
@@ -221,6 +232,7 @@ fn release_device_traces<M>(
     else {
         return free_bytes;
     };
+    let mut seen_handles = std::collections::HashSet::new();
     let mut candidates: Vec<(usize, usize)> = resident
         .iter()
         .enumerate()
@@ -229,10 +241,18 @@ fn release_device_traces<M>(
                 return None;
             }
             let lde = lde.as_ref()?;
+            if let Some(p) = protected_index
+                && resident[p].as_ref().is_some_and(|pl| pl.ptr_eq(lde))
+            {
+                return None;
+            }
             if !lde.has_device_trace() {
                 return None;
             }
             if !lde.has_generator() && retained_traces[index].is_none() {
+                return None;
+            }
+            if !seen_handles.insert(lde.raw_handle()) {
                 return None;
             }
             Some((index, lde.height().saturating_mul(lde.width())))
@@ -300,7 +320,21 @@ fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Opt
     let lde = resident[index]
         .as_ref()
         .expect("hybrid resident matrix is missing its LDE");
-    if committed_matrices[index].get().is_none() && spilled_matrices[index].get().is_none() {
+    // Collect every slot sharing this Arc-backed CudaLde so we materialize or
+    // spill once and deactivate all aliases before releasing the device buffer.
+    let shared_slots: Vec<usize> = if lde.is_shared() {
+        resident
+            .iter()
+            .enumerate()
+            .filter_map(|(j, slot)| slot.as_ref().is_some_and(|o| o.ptr_eq(lde)).then_some(j))
+            .collect()
+    } else {
+        vec![index]
+    };
+    let needs_backing = shared_slots.iter().any(|&j| {
+        committed_matrices[j].get().is_none() && spilled_matrices[j].get().is_none()
+    });
+    if needs_backing {
         let matrix_bytes = lde
             .height()
             .saturating_mul(lde.width())
@@ -311,20 +345,27 @@ fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Opt
             let mut pack = SpillPackWriter::create(dir);
             let spilled = lde.spill_to_pack(&mut pack);
             pack.flush();
-            let _ = spilled_matrices[index].set(spilled);
+            for &j in &shared_slots {
+                let _ = spilled_matrices[j].set(spilled.clone());
+            }
         } else {
-            committed_matrices[index].get_or_init(|| materialize(lde));
+            for &j in &shared_slots {
+                committed_matrices[j].get_or_init(|| materialize(lde));
+            }
         }
     }
     // SAFETY: admission transitions run between proving stages, when no CUDA
-    // operation can access this LDE or its trace.
+    // operation can access this LDE or its trace; all sharing slots are
+    // deactivated below before returning.
     unsafe { lde.release_values() };
     lde.release_generator_device();
     super::witness::record_lde_spill(
         lde.device_id,
         lde.height() * lde.width() * size_of::<Goldilocks>(),
     );
-    resident_active[index].store(false, std::sync::atomic::Ordering::Release);
+    for j in shared_slots {
+        resident_active[j].store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl<M> CudaMmcsData<M> {

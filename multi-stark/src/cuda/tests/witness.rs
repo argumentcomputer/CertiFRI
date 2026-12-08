@@ -15,12 +15,12 @@ fn device_allocation(bytes: usize) -> CudaLde {
     // allocation to the returned handle.
     let status = unsafe { multi_stark_cuda_zero_lde_create(device, &mut handle, height, width) };
     check_cuda(status, "test device allocation");
-    CudaLde {
-        device_id: device,
-        handle: NonNull::new(handle).expect("null test allocation"),
+    CudaLde::from_raw(
+        device,
+        NonNull::new(handle).expect("null test allocation"),
         height,
         width,
-    }
+    )
 }
 
 /// Device state several generated sources share, released on request and
@@ -658,5 +658,85 @@ fn gpu_generated_pins_match_cpu_ext2_and_ext3() {
         let mut cpu = f.clone().unwrap_or_default();
         cpu.extend(evaluate_columns(m, shift, z3));
         assert_eq!(gpu3[idx], cpu, "Ext3 GPU pin mismatch at circuit {idx}");
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; verifies shared Arc CudaLde deduplication matches CPU bit-for-bit"]
+fn gpu_dedup_identical_matrices_match_cpu() {
+    use crate::p3_adapter::fri_batching::FriBatching;
+    use crate::traits::Pcs as _;
+    use crate::types::{GoldilocksBlake3V6Config, Val};
+    use p3_commit::Mmcs as _;
+
+    let h = 1usize << 10;
+    let w = 24usize;
+    let shared_mat = RowMajorMatrix::new(
+        (0..h * w)
+            .map(|i| {
+                Val::from_u64(
+                    ((i as u64).wrapping_mul(2862933555777941757).wrapping_add(13))
+                        % 0xffff_ffff_0000_0001,
+                )
+            })
+            .collect(),
+        w,
+    );
+    let distinct_mat = RowMajorMatrix::new(
+        (0..h * 12)
+            .map(|i| Val::from_u64((i as u64 * 17 + 5) % 0xffff_ffff_0000_0001))
+            .collect(),
+        12,
+    );
+
+    let cp = CommitmentParameters {
+        log_blowup: 2,
+        cap_height: 0,
+    };
+    let fp = FriParameters {
+        log_final_poly_len: 0,
+        max_log_arity: 1,
+        num_queries: 16,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    let cfg_gpu = GoldilocksBlake3V6Config::with_device(cp, fp, FriBatching::Tensor, Some(0));
+    let pcs_gpu = cfg_gpu.pcs();
+    let d_h = pcs_gpu.natural_domain_for_degree(h);
+    let evals = vec![
+        (d_h, shared_mat.clone()),
+        (d_h, shared_mat.clone()),
+        (d_h, distinct_mat.clone()),
+        (d_h, shared_mat.clone()),
+    ];
+    let (gpu_commit, gpu_data) = pcs_gpu.commit(evals.clone());
+    // Slots 0, 1, 3 must share one Arc-backed CudaLde handle; slot 2 is distinct.
+    let lde0 = gpu_data.resident(0).expect("slot 0 resident");
+    let lde1 = gpu_data.resident(1).expect("slot 1 resident");
+    let lde2 = gpu_data.resident(2).expect("slot 2 resident");
+    let lde3 = gpu_data.resident(3).expect("slot 3 resident");
+    assert!(lde0.ptr_eq(lde1), "slots 0 and 1 must share CudaLde");
+    assert!(lde0.ptr_eq(lde3), "slots 0 and 3 must share CudaLde");
+    assert!(!lde0.ptr_eq(lde2), "slot 2 must have its own CudaLde");
+
+    // Verify exact parity against an independent CPU commitment.
+    let cfg_cpu = GoldilocksBlake3V6Config::with_device(cp, fp, FriBatching::Tensor, None);
+    let pcs_cpu = cfg_cpu.pcs();
+    let (cpu_commit, cpu_data) = pcs_cpu.commit(evals);
+    assert_eq!(
+        gpu_commit, cpu_commit,
+        "deduplicated GPU root must match CPU bit-for-bit"
+    );
+    for row in [0usize, 1, 7, 137, (h << 2) - 1] {
+        let gpu_open = pcs_gpu.inner().mmcs.open_batch(row, &gpu_data);
+        let cpu_open = pcs_cpu.inner().mmcs.open_batch(row, &cpu_data);
+        assert_eq!(
+            gpu_open.opened_values, cpu_open.opened_values,
+            "row {row} values mismatch"
+        );
+        assert_eq!(
+            gpu_open.opening_proof, cpu_open.opening_proof,
+            "row {row} proof mismatch"
+        );
     }
 }

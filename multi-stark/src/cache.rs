@@ -2782,11 +2782,41 @@ fn recompute_cuda_ldes_from_orig(
     let mut dimensions: Vec<Dimensions> = Vec::with_capacity(count);
     let mut resident_bytes = 0usize;
     let mut pending_resident = PendingResidentLdeBatch::new();
+    let mut seen_orig: std::collections::HashMap<(u64, u64, u64), usize> =
+        std::collections::HashMap::new();
 
     for (idx, (orig_entry_opt, lde_entry)) in orig_matrices.iter().zip(lde_matrices).enumerate() {
         let orig_entry = orig_entry_opt.as_ref().ok_or_else(|| {
             invalid_data("compact cache missing 1x original trace for CUDA LDE recomputation")
         })?;
+        let orig_key = (orig_entry.offset, orig_entry.height, orig_entry.width);
+        if let Some(&first) = seen_orig.get(&orig_key) {
+            if resident[first].is_none()
+                && committed_matrices[first].get().is_none()
+                && spilled_matrices[first].get().is_none()
+                && !pending_resident.is_empty()
+            {
+                pending_resident.flush_into(dft, added_bits, &mut resident);
+            }
+            dimensions.push(dimensions[first]);
+            let host_cell = OnceLock::new();
+            let spilled_cell = OnceLock::new();
+            if let Some(lde) = resident[first].as_ref() {
+                resident.push(Some(lde.clone()));
+            } else if let Some(sp) = spilled_matrices[first].get() {
+                let _ = spilled_cell.set(sp.clone());
+                resident.push(None);
+            } else if let Some(hm) = committed_matrices[first].get() {
+                let _ = host_cell.set(hm.clone());
+                resident.push(None);
+            } else {
+                resident.push(None);
+            }
+            committed_matrices.push(host_cell);
+            spilled_matrices.push(spilled_cell);
+            continue;
+        }
+        seen_orig.insert(orig_key, idx);
         let sp_orig = entry_to_spilled_matrix(Arc::clone(orig_file), orig_entry)?;
         let evals = sp_orig.read_all();
         let height = evals.height();
@@ -2912,6 +2942,10 @@ where
         } => {
             let count = resident.len();
             lde_matrices.reserve(count);
+            let mut written_handles: std::collections::HashMap<
+                *const std::ffi::c_void,
+                CachedMatrixEntry,
+            > = std::collections::HashMap::new();
             for i in 0..count {
                 if let Some(writer) = &mut lde_writer {
                     if let Some(sp) = spilled_matrices[i].get() {
@@ -2919,7 +2953,13 @@ where
                     } else if resident_active[i].load(Ordering::Acquire)
                         && let Some(lde) = resident[i].as_ref()
                     {
-                        lde_matrices.push(write_cuda_lde(writer, lde, &mut scratch)?);
+                        if let Some(prev) = written_handles.get(&lde.raw_handle()) {
+                            lde_matrices.push(prev.clone());
+                        } else {
+                            let entry = write_cuda_lde(writer, lde, &mut scratch)?;
+                            written_handles.insert(lde.raw_handle(), entry.clone());
+                            lde_matrices.push(entry);
+                        }
                     } else if let Some(mat) = committed_matrices[i].get() {
                         lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
                     } else {
@@ -2949,8 +2989,18 @@ where
                         lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
                     }
                 } else {
+                    let mut written_handles: std::collections::HashMap<
+                        *const std::ffi::c_void,
+                        CachedMatrixEntry,
+                    > = std::collections::HashMap::new();
                     for lde in resident.iter() {
-                        lde_matrices.push(write_cuda_lde(writer, lde, &mut scratch)?);
+                        if let Some(prev) = written_handles.get(&lde.raw_handle()) {
+                            lde_matrices.push(prev.clone());
+                        } else {
+                            let entry = write_cuda_lde(writer, lde, &mut scratch)?;
+                            written_handles.insert(lde.raw_handle(), entry.clone());
+                            lde_matrices.push(entry);
+                        }
                     }
                 }
             } else {

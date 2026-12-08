@@ -740,3 +740,148 @@ fn gpu_dedup_identical_matrices_match_cpu() {
         );
     }
 }
+
+struct SliceCopyRows {
+    matrix: RowMajorMatrix<Goldilocks>,
+}
+
+impl TraceGenerator<Goldilocks> for SliceCopyRows {
+    fn height(&self) -> usize {
+        self.matrix.height()
+    }
+
+    fn width(&self) -> usize {
+        self.matrix.width()
+    }
+
+    fn write_rows(&self, first: usize, output: &mut [Goldilocks]) {
+        let width = self.matrix.width();
+        let rows = output.len() / width;
+        let start = first * width;
+        output.copy_from_slice(&self.matrix.values[start..start + rows * width]);
+    }
+
+    fn write_device_rows(&self, view: DeviceTraceView<'_>) -> Result<(), String> {
+        let width = self.matrix.width();
+        // Exercise the empty-slice no-op path as well as a real host-to-device copy.
+        view.copy_from_host_slice(0, &[])?;
+        let start = view.first_row() * width;
+        let end = start + view.rows() * width;
+        view.copy_from_host_slice(0, &self.matrix.values[start..end])
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA GPU; verifies DeviceTraceView::copy_from_host_slice and construct_bounded CPU LDE fallback"]
+fn copy_from_host_slice_and_bounded_cpu_fallback_match_host() {
+    use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
+    use p3_field::PrimeCharacteristicRing;
+    use p3_matrix::bitrev::BitReversibleMatrix;
+
+    let config = GoldilocksBlake3Config::with_device(
+        CommitmentParameters {
+            log_blowup: 2,
+            cap_height: 0,
+        },
+        FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 1,
+            num_queries: 8,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 0,
+        },
+        Some(configured_device()),
+    );
+    let pcs: &crate::types::InnerPcs = config.pcs();
+
+    let make_matrix = |height: usize, width: usize, seed: u64| {
+        RowMajorMatrix::new(
+            (0..height * width)
+                .map(|i| Goldilocks::from_u64((i as u64 * 0x9e37_79b9) ^ seed))
+                .collect(),
+            width,
+        )
+    };
+
+    let small = make_matrix(1 << 8, 5, 11);
+    let medium = make_matrix(1 << 12, 13, 29);
+    let d_small =
+        TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, log2_strict_usize(small.height()))
+            .unwrap();
+    let d_medium =
+        TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, log2_strict_usize(medium.height()))
+            .unwrap();
+
+    // 1. DeviceTraceView::copy_from_host_slice matches TraceSource::Host bit-for-bit.
+    let (expected_commit, _) = commit_with::<crate::types::ExtVal, crate::types::Challenger>(
+        pcs,
+        vec![
+            (d_small, TraceSource::Host(small.clone())),
+            (d_medium, TraceSource::Host(medium.clone())),
+        ],
+        None,
+    );
+    let (copy_commit, _) = commit_with::<crate::types::ExtVal, crate::types::Challenger>(
+        pcs,
+        vec![
+            (
+                d_small,
+                TraceSource::Generated(Arc::new(SliceCopyRows {
+                    matrix: small.clone(),
+                })),
+            ),
+            (
+                d_medium,
+                TraceSource::Generated(Arc::new(SliceCopyRows {
+                    matrix: medium.clone(),
+                })),
+            ),
+        ],
+        None,
+    );
+    assert_eq!(
+        copy_commit, expected_commit,
+        "copy_from_host_slice commitment must match Host bit-for-bit"
+    );
+
+    // 2. construct_bounded host LDE fallback matches CPU LDE without evicting
+    //    earlier resident matrices when a later matrix cannot fit even after eviction.
+    let big = make_matrix(1 << 16, 16, 47);
+    let d_big =
+        TwoAdicMultiplicativeCoset::new(Goldilocks::ONE, log2_strict_usize(big.height())).unwrap();
+    let (free_now, _) = device_memory_info(configured_device());
+    // Leave just enough headroom for `small`, while `big` needs >40 MiB and cannot fit.
+    let reserve = free_now.saturating_sub(8 << 20);
+    let constructed = crate::cuda::witness::construct_bounded::<crate::types::ExtVal>(
+        pcs,
+        vec![
+            (d_small, TraceSource::Host(small.clone())),
+            (d_big, TraceSource::Host(big.clone())),
+            (
+                d_big,
+                TraceSource::Generated(Arc::new(SliceCopyRows {
+                    matrix: big.clone(),
+                })),
+            ),
+        ],
+        reserve,
+    );
+    assert!(
+        constructed.resident[0].is_some() && constructed.host[0].is_none(),
+        "earlier small matrix should remain resident when later oversized matrices fall back to host"
+    );
+    assert!(constructed.resident[1].is_none() && constructed.host[1].is_some());
+    assert!(constructed.resident[2].is_none() && constructed.host[2].is_some());
+    assert!(constructed.retained[1].is_some());
+    assert!(constructed.retained[2].is_none());
+
+    let shift = Goldilocks::GENERATOR / d_big.shift();
+    let mut cpu_lde = Radix2DitParallel::<Goldilocks>::default()
+        .coset_lde_batch(big, 2, shift)
+        .bit_reverse_rows();
+    for v in &mut cpu_lde.values {
+        *v = Goldilocks::from_u64(v.as_canonical_u64());
+    }
+    assert_eq!(constructed.host[1].as_ref().unwrap(), &cpu_lde);
+    assert_eq!(constructed.host[2].as_ref().unwrap(), &cpu_lde);
+}

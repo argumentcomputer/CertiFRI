@@ -1593,7 +1593,7 @@ where
                 TraceBacking::Owned(mmcs.committed_trace(s1_data, s1_idx, log_blowup))
             };
             let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                if let Some(pp) = circuit.preprocessed.as_ref() {
+                if let Some(pp) = circuit.preprocessed.as_deref() {
                     Some(TraceBacking::Borrowed(pp))
                 } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                     if let Some(sp) = prep_data.spilled_original_trace(prep_idx) {
@@ -2195,7 +2195,7 @@ where
             crate::system::compute_lookup_values_with_fixed(
                 input.circuit,
                 &trace,
-                input.circuit.preprocessed.as_ref().or(fixed.as_ref()),
+                input.circuit.preprocessed.as_deref().or(fixed.as_ref()),
             )
         });
         let values = materialized.as_ref().unwrap_or(input.lookup_values);
@@ -2894,7 +2894,7 @@ impl ProofConfig for GoldilocksBlake3Config {
                 };
 
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(spilled) = prep_data.spilled_original_trace(prep_idx) {
@@ -3916,7 +3916,7 @@ where
                 };
 
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(spilled) = prep_data.spilled_original_trace(prep_idx) {
@@ -5104,7 +5104,7 @@ where
                 };
 
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(spilled) = prep_data.spilled_original_trace(prep_idx) {
@@ -5583,7 +5583,7 @@ where
                     )
                 };
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(sp) = prep_data.spilled_original_trace(prep_idx) {

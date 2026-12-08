@@ -1927,7 +1927,7 @@ where
             return RowMajorMatrixCow::new(Cow::Owned(result.values), result_width)
                 .bit_reverse_rows();
         }
-        let lde = self.mmcs.get_matrices(prover_data)[idx];
+        let lde = self.mmcs.get_matrix(prover_data, idx);
         if domain.shift() == Val::GENERATOR && lde.height() >= domain.size() {
             return lde.split_rows(domain.size()).0.as_cow().bit_reverse_rows();
         }
@@ -3155,7 +3155,6 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
             .enumerate()
             .map(|(round_idx, ((data, points), round_dims))| {
                 let spilled_mats = self.mmcs.spilled_matrices(data);
-                let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Val>>> = None;
                 points
                     .iter()
                     .zip(round_dims.iter())
@@ -3213,9 +3212,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                 })
                                 .collect_vec();
                         }
-                        let mats =
-                            host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                        let mat = mats[mat_idx].as_view();
+                        let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                         let (low_coset, _) = mat.split_rows(h);
                         points_for_mat
                             .iter()
@@ -3274,7 +3271,6 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                 .zip(all_opened_values.iter())
         {
             let spilled_mats = self.mmcs.spilled_matrices(data);
-            let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Val>>> = None;
             for (mat_idx, (((points_for_mat, dims), openings_for_mat), spilled_mat)) in points
                 .iter()
                 .zip(round_dims.iter())
@@ -3335,8 +3331,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                         }
                     }
                 } else {
-                    let mats = host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                    let mat = mats[mat_idx].as_view();
+                    let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                     let mat_compressed = mat
                         .rowwise_packed_dot_product::<Challenge>(&packed_col_weights)
                         .collect::<Vec<_>>();

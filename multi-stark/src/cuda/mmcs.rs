@@ -872,6 +872,50 @@ impl CudaMmcs {
         Self::with_device_and_domain(cpu, cap_height, Blake3Domain::MerkleLeaf, device_id)
     }
 
+    /// Materializes and returns only matrix `index`, leaving sibling spilled
+    /// matrices untouched on disk.
+    pub(crate) fn get_matrix<'a, M: Matrix<Goldilocks>>(
+        &self,
+        prover_data: &'a CudaMmcsData<M>,
+        index: usize,
+    ) -> &'a M {
+        match prover_data {
+            CudaMmcsData::Cpu(data) => self.cpu.get_matrices(data)[index],
+            CudaMmcsData::Hybrid {
+                resident,
+                resident_active,
+                materialize,
+                materialize_spilled,
+                committed_matrices,
+                spilled_matrices,
+                deferred_matrices,
+                ..
+            } => {
+                if resident[index].is_some()
+                    && resident_active[index].load(std::sync::atomic::Ordering::Acquire)
+                {
+                    committed_matrices[index]
+                        .get_or_init(|| materialize(resident[index].as_ref().unwrap()))
+                } else if let Some(sp) = spilled_matrices[index].get() {
+                    committed_matrices[index].get_or_init(|| materialize_spilled(sp))
+                } else {
+                    hybrid_matrix(committed_matrices, deferred_matrices, index)
+                }
+            }
+            CudaMmcsData::Cuda {
+                committed_matrices,
+                materialize,
+                ..
+            } => {
+                &committed_matrices.get_or_init(|| {
+                    materialize
+                        .as_ref()
+                        .expect("CUDA matrices have no materializer")()
+                })[index]
+            }
+        }
+    }
+
     /// The stage-one trace of committed matrix `index`, for evaluating the
     /// lookups a shape-only witness omitted: the retained host trace when
     /// the commitment kept one, otherwise rebuilt from the committed LDE,
@@ -1198,6 +1242,12 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         &self,
         data: &'a Self::ProverData<RowMajorMatrix<T>>,
     ) -> Vec<Option<&'a SpilledMatrix>>;
+
+    fn get_matrix<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+    ) -> &'a RowMajorMatrix<T>;
 
     fn commit_cuda_mixed_spilled(
         &self,
@@ -1622,6 +1672,14 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 })
                 .collect(),
         }
+    }
+
+    fn get_matrix<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+    ) -> &'a RowMajorMatrix<Goldilocks> {
+        CudaMmcs::get_matrix(self, data, index)
     }
 
     fn with_resident_matrix<R>(

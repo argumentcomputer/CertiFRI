@@ -517,6 +517,50 @@ impl HidingCudaMmcs {
         }
     }
 
+    /// Materializes and returns only matrix `index`, leaving sibling spilled
+    /// matrices untouched on disk.
+    pub(crate) fn get_matrix<'a, M: Matrix<Goldilocks>>(
+        &self,
+        prover_data: &'a HidingCudaMmcsData<M>,
+        index: usize,
+    ) -> &'a M {
+        match &prover_data.0 {
+            HidingCudaMmcsDataInner::Cpu(tree) => &tree.leaves[index],
+            HidingCudaMmcsDataInner::Hybrid {
+                resident,
+                resident_active,
+                materialize,
+                materialize_spilled,
+                committed_matrices,
+                spilled_matrices,
+                ..
+            } => {
+                if let Some(lde) = resident[index].as_ref()
+                    && resident_active[index].load(Ordering::Acquire)
+                {
+                    committed_matrices[index].get_or_init(|| materialize(lde))
+                } else if let Some(spilled) = spilled_matrices[index].get() {
+                    committed_matrices[index].get_or_init(|| materialize_spilled(spilled))
+                } else {
+                    committed_matrices[index]
+                        .get()
+                        .expect("hybrid host matrix missing")
+                }
+            }
+            HidingCudaMmcsDataInner::Cuda {
+                committed_matrices,
+                materialize,
+                ..
+            } => {
+                &committed_matrices.get_or_init(|| {
+                    materialize
+                        .as_ref()
+                        .expect("CUDA hiding matrices have no materializer")()
+                })[index]
+            }
+        }
+    }
+
     pub fn set_spill_dir(&mut self, spill_dir: Option<PathBuf>) {
         self.spill_dir = spill_dir;
     }

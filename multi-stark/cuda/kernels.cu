@@ -10233,6 +10233,82 @@ int fri_chunk_interp_add_impl(
 }
 
 template <typename Ext>
+int fri_chunk_interp_add_device_impl(
+    int device_id, void* handle, size_t width, size_t row_start,
+    size_t row_count, const size_t* inv_offsets, size_t num_points) {
+    constexpr size_t D = ExtOps<Ext>::D;
+    if (!handle || !inv_offsets || width == 0 || row_count == 0 ||
+        num_points == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    auto* w = static_cast<ResidentFriWorkspace*>(handle);
+    const size_t elements = row_count * width;
+    if (w->ext_degree != D || row_start + row_count > w->coset_count ||
+        num_points * width > w->output_capacity ||
+        elements > w->chunk_capacity || !w->chunk_buf) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t p = 0; p < num_points; ++p) {
+        if (inv_offsets[p] > w->inv_count ||
+            row_start + row_count > w->inv_count - inv_offsets[p]) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    if (status == cudaSuccess) {
+        canonicalize_goldilocks<<<blocks_for(elements), THREADS, 0,
+                                  cudaStreamPerThread>>>(w->chunk_buf, elements);
+        status = cudaGetLastError();
+    }
+    const size_t row_tiles = (row_count + INTERPOLATION_ROWS - 1) / INTERPOLATION_ROWS;
+    const size_t col_tiles = (width + INTERPOLATION_COLUMNS - 1) / INTERPOLATION_COLUMNS;
+    const size_t partial_needed = row_tiles * width * (num_points >= 2 ? 2 : 1);
+    if (status == cudaSuccess && w->partial_capacity < partial_needed) {
+        if (w->interpolation_partials) status = cudaFree(w->interpolation_partials);
+        w->interpolation_partials = nullptr;
+        w->partial_capacity = 0;
+        if (status == cudaSuccess) {
+            status = cudaMalloc(reinterpret_cast<void**>(&w->interpolation_partials),
+                                partial_needed * sizeof(Ext));
+            if (status == cudaSuccess) w->partial_capacity = partial_needed;
+        }
+    }
+    Ext* dev_partials = reinterpret_cast<Ext*>(w->interpolation_partials);
+    const Ext* dev_inv = reinterpret_cast<const Ext*>(w->inv_denoms);
+    Ext* dev_out = reinterpret_cast<Ext*>(w->output);
+    const dim3 grid(static_cast<unsigned int>(row_tiles),
+                    static_cast<unsigned int>(col_tiles));
+    const dim3 block(INTERPOLATION_COLUMNS, INTERPOLATION_LANES);
+    for (size_t p = 0; status == cudaSuccess && p < num_points;) {
+        const bool pair = (p + 1 < num_points);
+        Ext* p0 = dev_partials;
+        Ext* p1 = pair ? dev_partials + row_tiles * width : nullptr;
+        interpolate_chunk_tile_t<Ext><<<grid, block, 0, cudaStreamPerThread>>>(
+            w->chunk_buf, w->coset, dev_inv + inv_offsets[p],
+            pair ? dev_inv + inv_offsets[p + 1] : nullptr,
+            p0, p1, width, row_start, row_count);
+        status = cudaGetLastError();
+        if (status == cudaSuccess) {
+            accumulate_chunk_interp_partials_t<Ext>
+                <<<static_cast<unsigned int>(width), THREADS,
+                   THREADS * sizeof(Ext), cudaStreamPerThread>>>(
+                    dev_out + p * width, p0, row_tiles, width);
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess && pair) {
+            accumulate_chunk_interp_partials_t<Ext>
+                <<<static_cast<unsigned int>(width), THREADS,
+                   THREADS * sizeof(Ext), cudaStreamPerThread>>>(
+                    dev_out + (p + 1) * width, p1, row_tiles, width);
+            status = cudaGetLastError();
+        }
+        p += pair ? 2 : 1;
+    }
+    if (status == cudaSuccess) status = cudaStreamSynchronize(cudaStreamPerThread);
+    return static_cast<int>(status);
+}
+
+template <typename Ext>
 int fri_chunk_interp_finish_impl(
     int device_id, void* handle, uint64_t* host_out,
     size_t width, const uint64_t* scales, size_t num_points, uint64_t ext_w) {
@@ -10381,6 +10457,32 @@ extern "C" int multi_stark_cuda_fri_chunk_interp_add_ext3(
     const size_t* inv_offsets, size_t num_points) {
     return fri_chunk_interp_add_impl<Ext3>(
         device_id, handle, host_chunk, width, row_start, row_count, inv_offsets, num_points);
+}
+
+extern "C" int multi_stark_cuda_fri_chunk_buf_prepare(
+    int device_id, void* handle, size_t elements, uint64_t** out_dev_ptr) {
+    if (!handle || !out_dev_ptr || elements == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    auto* w = static_cast<ResidentFriWorkspace*>(handle);
+    if (status == cudaSuccess) status = ensure_fri_chunk_buf(w, elements);
+    if (status == cudaSuccess) *out_dev_ptr = w->chunk_buf;
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_fri_chunk_interp_add_device(
+    int device_id, void* handle, size_t width, size_t row_start,
+    size_t row_count, const size_t* inv_offsets, size_t num_points) {
+    return fri_chunk_interp_add_device_impl<Ext2>(
+        device_id, handle, width, row_start, row_count, inv_offsets, num_points);
+}
+
+extern "C" int multi_stark_cuda_fri_chunk_interp_add_device_ext3(
+    int device_id, void* handle, size_t width, size_t row_start,
+    size_t row_count, const size_t* inv_offsets, size_t num_points) {
+    return fri_chunk_interp_add_device_impl<Ext3>(
+        device_id, handle, width, row_start, row_count, inv_offsets, num_points);
 }
 
 extern "C" int multi_stark_cuda_fri_chunk_interp_finish(

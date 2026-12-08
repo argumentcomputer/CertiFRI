@@ -101,7 +101,7 @@ impl<EF> BatchPins<EF> {
 
 /// The number of cells of a generated trace held at once while it is
 /// evaluated at an out-of-domain point ([`evaluate_generated`]), per worker.
-const PIN_TILE_CELLS: usize = 1 << 16;
+pub(crate) const PIN_TILE_CELLS: usize = 1 << 16;
 
 /// The least number of rows whose barycentric weights are inverted in one
 /// batch.
@@ -428,14 +428,30 @@ where
         point: SC::Challenge,
     ) -> ShardPins<SC::Challenge> {
         let pcs = self.config.pcs();
-        witness
+        let (active_indices, active_traces): (Vec<usize>, Vec<TraceSource<Val<SC>>>) = witness
             .traces
             .into_iter()
             .enumerate()
             .filter(|(_, trace)| trace.height() > 0)
-            .map(|(ci, trace)| {
-                let shift = pcs.natural_domain_for_degree(trace.height()).first_point();
-                let mut row = fixed[ci].clone().unwrap_or_default();
+            .unzip();
+        let shifts: Vec<Val<SC>> = active_traces
+            .iter()
+            .map(|trace| pcs.natural_domain_for_degree(trace.height()).first_point())
+            .collect();
+        let active_fixed: Vec<Option<Vec<SC::Challenge>>> =
+            active_indices.iter().map(|&ci| fixed[ci].clone()).collect();
+        if let Some(pins) =
+            self.config
+                .accelerated_witness_pins(&active_traces, &shifts, &active_fixed, point)
+        {
+            return pins;
+        }
+        active_traces
+            .into_iter()
+            .zip(shifts)
+            .zip(active_fixed)
+            .map(|((trace, shift), fixed_row)| {
+                let mut row = fixed_row.unwrap_or_default();
                 row.extend(match &trace {
                     TraceSource::Host(matrix) => evaluate_columns(matrix, shift, point),
                     TraceSource::Generated(generator) => {

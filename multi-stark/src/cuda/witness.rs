@@ -573,8 +573,10 @@ where
         if device_memory_info(device).0 >= needed {
             break;
         }
-        if host[index].is_none() {
-            host[index] = Some(spill_lde(resident[index].as_ref().unwrap()));
+        if host[index].is_none()
+            && let Some(lde) = resident[index].as_ref()
+        {
+            host[index] = Some(spill_lde(lde));
         }
     }
     assert!(
@@ -590,8 +592,10 @@ where
     // whole and hashed on the host, like a group spilled for memory.
     spilled_heights.extend(super::mmcs::host_hashed_heights(dimensions.iter().copied()));
     for index in 0..host.len() {
-        if host[index].is_none() && spilled_heights.contains(&dimensions[index].height) {
-            let lde = resident[index].as_ref().unwrap();
+        if host[index].is_none()
+            && spilled_heights.contains(&dimensions[index].height)
+            && let Some(lde) = resident[index].as_ref()
+        {
             host[index] = Some(spill_lde(lde));
         }
     }
@@ -1004,22 +1008,49 @@ fn construct_bounded<EF: ExtensionField<Val>>(
                 if device_memory_info(device).0 >= needed {
                     break;
                 }
-                slot.as_ref().unwrap().release_generator_device();
+                if let Some(lde) = slot.as_ref() {
+                    lde.release_generator_device();
+                }
             }
         }
         for index in 0..resident.len() {
             if device_memory_info(device).0 >= needed {
                 break;
             }
-            if host[index].is_none() {
-                let lde = resident[index].as_ref().unwrap();
+            if host[index].is_none()
+                && let Some(lde) = resident[index].as_ref()
+            {
                 host[index] = Some(spill_lde(lde));
             }
         }
-        assert!(
-            device_memory_info(device).0 >= needed,
-            "generated trace commitment exceeds device admission; reduce the shard cell budget"
-        );
+        if device_memory_info(device).0 < needed {
+            use super::pcs::CudaPcsDft;
+            use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
+            use p3_field::PrimeCharacteristicRing;
+            use p3_matrix::bitrev::BitReversibleMatrix;
+            use rayon::prelude::*;
+
+            let is_host = matches!(source, TraceSource::Host(_));
+            let matrix = source.materialize();
+            let retained_matrix = is_host.then(|| matrix.clone());
+            let cpu_lde = pcs
+                .dft
+                .try_coset_lde_batch_host(&matrix, blowup, shift)
+                .unwrap_or_else(|| {
+                    let cpu = Radix2DitParallel::<Val>::default();
+                    let mut lde = cpu
+                        .coset_lde_batch(matrix, blowup, shift)
+                        .bit_reverse_rows();
+                    lde.values.par_iter_mut().for_each(|v| {
+                        *v = Val::from_u64(v.as_canonical_u64());
+                    });
+                    lde
+                });
+            resident.push(None);
+            host.push(Some(cpu_lde));
+            retained.push(retained_matrix);
+            continue;
+        }
         pcs.dft
             .prepare_coset_lde_constants(source.height(), blowup, shift);
         let lde = lde_of(pcs, &domain, &source);

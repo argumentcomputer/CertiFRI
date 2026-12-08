@@ -1222,6 +1222,48 @@ impl DeviceTraceView<'_> {
     pub fn width(&self) -> usize {
         self.width
     }
+
+    /// Uploads `src` into this device tile starting at cell offset `dst_cell_offset`.
+    pub fn copy_from_host_slice(
+        &self,
+        dst_cell_offset: usize,
+        src: &[Goldilocks],
+    ) -> Result<(), String> {
+        let total_cells = self
+            .rows
+            .checked_mul(self.width)
+            .ok_or_else(|| "device trace tile size overflow".to_string())?;
+        let end = dst_cell_offset
+            .checked_add(src.len())
+            .ok_or_else(|| "device trace tile offset overflow".to_string())?;
+        if end > total_cells {
+            return Err(format!(
+                "device trace upload out of bounds: {dst_cell_offset} + {} > {total_cells}",
+                src.len()
+            ));
+        }
+        if src.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: `Goldilocks` has the layout of `u64`, `self.output` spans
+        // `total_cells` device `u64` elements on `self.device_id`, and the
+        // copy synchronizes on the calling thread's stream before returning.
+        let status = unsafe {
+            multi_stark_cuda_copy_to_device(
+                self.device_id,
+                self.output.add(dst_cell_offset),
+                src.as_ptr().cast::<u64>(),
+                src.len(),
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "CUDA host-to-device trace tile upload failed ({status})"
+            ))
+        }
+    }
 }
 
 type Generator = Arc<dyn crate::witness::TraceGenerator<Goldilocks>>;
@@ -8779,7 +8821,6 @@ unsafe extern "C" {
         width: usize,
     ) -> i32;
 
-    #[cfg(test)]
     fn multi_stark_cuda_copy_to_device(
         device_id: i32,
         output: *mut u64,

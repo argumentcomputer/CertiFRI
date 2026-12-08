@@ -416,7 +416,8 @@ fn host_coset_lde_jobs<F, Dft>(
 where
     F: TwoAdicField + PrimeField64,
     Dft: CudaPcsDft<F>,
-    Radix2DitParallel<F>: TwoAdicSubgroupDft<F>,
+    Radix2DitParallel<F>:
+        TwoAdicSubgroupDft<F, Evaluations = BitReversedMatrixView<RowMajorMatrix<F>>>,
 {
     jobs.into_par_iter()
         .map(|(index, (domain, evaluations))| {
@@ -431,8 +432,7 @@ where
             }
             let mut lde = cpu
                 .coset_lde_batch(evaluations, log_blowup, shift)
-                .bit_reverse_rows()
-                .to_row_major_matrix();
+                .bit_reverse_rows();
             lde.values.par_iter_mut().for_each(|value| {
                 *value = F::from_u64(value.as_canonical_u64());
             });

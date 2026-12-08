@@ -729,8 +729,7 @@ where
                     let cpu = Radix2DitParallel::<Goldilocks>::default();
                     let mut lde = cpu
                         .coset_lde_batch(evals, added_bits, shift)
-                        .bit_reverse_rows()
-                        .to_row_major_matrix();
+                        .bit_reverse_rows();
                     lde.values.par_iter_mut().for_each(|v| {
                         *v = Goldilocks::from_u64(v.as_canonical_u64());
                     });

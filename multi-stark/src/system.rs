@@ -106,6 +106,61 @@ impl<F: Field> CircuitInputs<F> {
     }
 }
 
+mod opt_arc_matrix_serde {
+    use super::Field;
+    use p3_matrix::dense::RowMajorMatrix;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
+    pub(super) fn serialize<S, F>(
+        value: &Option<Arc<RowMajorMatrix<F>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        F: Field,
+    {
+        value.as_deref().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D, F>(
+        deserializer: D,
+    ) -> Result<Option<Arc<RowMajorMatrix<F>>>, D::Error>
+    where
+        D: Deserializer<'de>,
+        F: Field,
+    {
+        Option::<RowMajorMatrix<F>>::deserialize(deserializer).map(|opt| opt.map(Arc::new))
+    }
+}
+
+/// Deduplicates identical large preprocessed matrices into a single `Arc` so
+/// multi-shard tiled systems sharing one fixed table pay `1×` host RAM instead
+/// of `S×`.
+pub(crate) fn share_preprocessed_matrix<F: Field>(
+    seen: &mut Vec<std::sync::Arc<RowMajorMatrix<F>>>,
+    mat: RowMajorMatrix<F>,
+) -> std::sync::Arc<RowMajorMatrix<F>> {
+    const MIN_SHARE_ELEMS: usize = 1 << 14;
+    if mat.values.len() >= MIN_SHARE_ELEMS {
+        for prev in seen.iter() {
+            if prev.width == mat.width
+                && prev.values.len() == mat.values.len()
+                && prev.values[..16] == mat.values[..16]
+                && prev.values[prev.values.len() - 16..] == mat.values[mat.values.len() - 16..]
+                && prev.values == mat.values
+            {
+                return std::sync::Arc::clone(prev);
+            }
+        }
+        let arc = std::sync::Arc::new(mat);
+        seen.push(std::sync::Arc::clone(&arc));
+        arc
+    } else {
+        std::sync::Arc::new(mat)
+    }
+}
+
 /// A compiled circuit within the system, with the metadata the prover and
 /// verifier need. The preprocessed trace is retained for witness-time
 /// lookup evaluation (it is also committed at setup).
@@ -114,7 +169,8 @@ impl<F: Field> CircuitInputs<F> {
 pub struct Circuit<F: Field> {
     pub graph: ConstraintGraph<F>,
     pub main_width: usize,
-    pub preprocessed: Option<RowMajorMatrix<F>>,
+    #[serde(with = "opt_arc_matrix_serde")]
+    pub preprocessed: Option<std::sync::Arc<RowMajorMatrix<F>>>,
     pub preprocessed_width: usize,
     pub preprocessed_height: usize,
     pub num_lookups: usize,
@@ -399,6 +455,7 @@ impl<SC: ProofConfig> System<SC> {
         let mut circuits = vec![];
         let mut preprocessed_indices = vec![];
         let mut next_preprocessed_index = 0usize;
+        let mut shared_prep = vec![];
 
         let mut prep_iter = inputs.into_iter().enumerate().filter_map(|(i, input)| {
             let (mut circuit, preprocessed) = compile_circuit_input(
@@ -417,7 +474,8 @@ impl<SC: ProofConfig> System<SC> {
                 let retain_1x =
                     !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
                 if retain_preprocessed {
-                    circuit.preprocessed = Some(preprocessed.clone());
+                    circuit.preprocessed =
+                        Some(share_preprocessed_matrix(&mut shared_prep, preprocessed.clone()));
                 }
                 Some((domain, preprocessed, retain_1x))
             } else {
@@ -460,6 +518,7 @@ impl<SC: ProofConfig> System<SC> {
         let pcs = config.pcs();
         let mut preprocessed_indices = Vec::with_capacity(circuits.len());
         let mut next_preprocessed_index = 0usize;
+        let mut shared_prep = vec![];
 
         let mut prep_iter =
             circuits
@@ -473,7 +532,10 @@ impl<SC: ProofConfig> System<SC> {
                         let retain_1x =
                             !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
                         if retain_preprocessed {
-                            circuit.preprocessed = Some(preprocessed.clone());
+                            circuit.preprocessed = Some(share_preprocessed_matrix(
+                                &mut shared_prep,
+                                preprocessed.clone(),
+                            ));
                         }
                         Some((domain, preprocessed, retain_1x))
                     } else {
@@ -997,7 +1059,7 @@ pub(crate) fn compute_lookup_values<F: Field>(
     circuit: &Circuit<F>,
     trace: &RowMajorMatrix<F>,
 ) -> LookupValues<F> {
-    compute_lookup_values_with_fixed(circuit, trace, circuit.preprocessed.as_ref())
+    compute_lookup_values_with_fixed(circuit, trace, circuit.preprocessed.as_deref())
 }
 
 pub(crate) fn compute_lookup_values_with_fixed<F: Field>(

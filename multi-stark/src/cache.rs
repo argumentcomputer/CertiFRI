@@ -416,8 +416,11 @@ impl ProverKeyCache {
         ) {
             Ok(Some((mut loaded_circuits, preprocessed_indices, commit, data, _loaded_orig))) => {
                 if retain_preprocessed {
+                    let mut shared_prep = Vec::new();
                     for (circuit, mat) in loaded_circuits.iter_mut().zip(preprocessed_mats) {
-                        circuit.preprocessed = mat;
+                        circuit.preprocessed = mat.map(|m| {
+                            crate::system::share_preprocessed_matrix(&mut shared_prep, m)
+                        });
                     }
                 }
                 let system = System {
@@ -571,10 +574,13 @@ impl ProverKeyCache {
         ) {
             Ok(Some((mut circuits, preprocessed_indices, commit, data, loaded_orig))) => {
                 if retain_preprocessed {
+                    let mut shared_prep = Vec::new();
                     let mut orig_iter = loaded_orig.into_iter();
                     for (circuit, slot) in circuits.iter_mut().zip(&preprocessed_indices) {
                         if slot.is_some() {
-                            circuit.preprocessed = orig_iter.next().flatten();
+                            circuit.preprocessed = orig_iter.next().flatten().map(|m| {
+                                crate::system::share_preprocessed_matrix(&mut shared_prep, m)
+                            });
                         }
                     }
                 }

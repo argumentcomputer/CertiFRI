@@ -5951,7 +5951,7 @@ impl CudaReducedOpening {
 /// Content key for deduplicating identical large host matrices prior to
 /// computing identical coset LDEs. Returns `None` for small matrices where the
 /// hashing overhead outweighs sharing.
-pub(crate) fn dedup_matrix_key<F: p3_field::PrimeField64 + Sync>(
+pub(crate) fn dedup_matrix_key<F: PrimeField64 + Sync>(
     shift: F,
     matrix: &RowMajorMatrix<F>,
 ) -> Option<(usize, usize, u64, [u8; 32])> {
@@ -6350,7 +6350,7 @@ where
                     if height >= MIN_GPU_PIN_ROWS && width > 0 {
                         let key = (height, raw_u64(shift));
                         let (ws, scale_flat) = workspaces.entry(key).or_insert_with(|| {
-                            let log_n = p3_util::log2_strict_usize(height);
+                            let log_n = log2_strict_usize(height);
                             let g = Goldilocks::two_adic_generator(log_n);
                             let mut coset = Vec::with_capacity(height);
                             let mut cur = shift;

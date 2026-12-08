@@ -435,7 +435,7 @@ where
                     // back from the preprocessed commitment when it is needed.
                     let owned_prep;
                     let prep_ref = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                        if let Some(pp) = circuit.preprocessed.as_ref() {
+                        if let Some(pp) = circuit.preprocessed.as_deref() {
                             Some(pp)
                         } else {
                             let (prep_data, prep_idx) = key

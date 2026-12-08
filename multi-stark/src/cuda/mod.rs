@@ -1251,7 +1251,7 @@ impl DeviceTraceView<'_> {
         let status = unsafe {
             multi_stark_cuda_copy_to_device(
                 self.device_id,
-                self.output.add(dst_cell_offset),
+                self.output.wrapping_add(dst_cell_offset),
                 src.as_ptr().cast::<u64>(),
                 src.len(),
             )

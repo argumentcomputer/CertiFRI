@@ -11,6 +11,10 @@ pub trait TraceGenerator<F: Field>: Send + Sync {
     fn height(&self) -> usize;
     fn width(&self) -> usize;
     /// Fill contiguous rows, wrapping at the padded height for lookup halos.
+    ///
+    /// Must remain functional even when CUDA is enabled: host fallback paths
+    /// (e.g., when a single LDE exceeds available VRAM) materialize via this
+    /// method.
     fn write_rows(&self, first: usize, output: &mut [F]);
 
     /// Fill a device tile synchronously on its owning device and calling stream.

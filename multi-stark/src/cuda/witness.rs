@@ -43,10 +43,10 @@ where
 }
 
 /// Stage-one LDEs with the per-matrix storage the Merkle tree is built over.
-struct Constructed {
-    resident: Vec<Option<CudaLde>>,
-    host: Vec<Option<RowMajorMatrix<Val>>>,
-    retained: Vec<Option<RowMajorMatrix<Val>>>,
+pub(super) struct Constructed {
+    pub(super) resident: Vec<Option<CudaLde>>,
+    pub(super) host: Vec<Option<RowMajorMatrix<Val>>>,
+    pub(super) retained: Vec<Option<RowMajorMatrix<Val>>>,
 }
 
 /// `keep_traces` overrides the memory-derived choice between the resident
@@ -975,7 +975,7 @@ fn construct_resident<EF: ExtensionField<Val>>(
 /// Builds one LDE at a time when the batch does not fit resident. Each
 /// device trace is released after its LDE, and earlier LDEs spill to the
 /// host whenever the next one would leave less than `reserve` free.
-fn construct_bounded<EF: ExtensionField<Val>>(
+pub(super) fn construct_bounded<EF: ExtensionField<Val>>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
     evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
     reserve: usize,
@@ -1013,17 +1013,43 @@ fn construct_bounded<EF: ExtensionField<Val>>(
                 }
             }
         }
-        for index in 0..resident.len() {
-            if device_memory_info(device).0 >= needed {
-                break;
-            }
-            if host[index].is_none()
-                && let Some(lde) = resident[index].as_ref()
-            {
-                host[index] = Some(spill_lde(lde));
+        // Check whether evicting every still-resident stage-1 LDE could satisfy
+        // `needed` before spilling earlier LDEs to host memory. When a single
+        // matrix exceeds total available + evictable VRAM (for example beside a
+        // large resident preprocessed commitment), compute it directly on host
+        // without unnecessarily evicting prior matrices.
+        let evictable_lde_bytes: usize = resident
+            .iter()
+            .zip(&host)
+            .filter_map(|(slot, h)| {
+                h.is_none()
+                    .then(|| {
+                        slot.as_ref().map(|lde| {
+                            lde.height()
+                                .saturating_mul(lde.width())
+                                .saturating_mul(size_of::<Val>())
+                        })
+                    })
+                    .flatten()
+            })
+            .sum();
+        let can_fit_on_device = device_memory_info(device)
+            .0
+            .saturating_add(evictable_lde_bytes)
+            >= needed;
+        if can_fit_on_device {
+            for index in 0..resident.len() {
+                if device_memory_info(device).0 >= needed {
+                    break;
+                }
+                if host[index].is_none()
+                    && let Some(lde) = resident[index].as_ref()
+                {
+                    host[index] = Some(spill_lde(lde));
+                }
             }
         }
-        if device_memory_info(device).0 < needed {
+        if !can_fit_on_device || device_memory_info(device).0 < needed {
             use super::pcs::CudaPcsDft;
             use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
             use p3_field::PrimeCharacteristicRing;
@@ -1032,11 +1058,11 @@ fn construct_bounded<EF: ExtensionField<Val>>(
 
             let is_host = matches!(source, TraceSource::Host(_));
             let matrix = source.materialize();
-            let retained_matrix = is_host.then(|| matrix.clone());
-            let cpu_lde = pcs
-                .dft
-                .try_coset_lde_batch_host(&matrix, blowup, shift)
-                .unwrap_or_else(|| {
+            let (cpu_lde, retained_matrix) =
+                if let Some(lde) = pcs.dft.try_coset_lde_batch_host(&matrix, blowup, shift) {
+                    (lde, is_host.then_some(matrix))
+                } else {
+                    let retained_matrix = is_host.then(|| matrix.clone());
                     let cpu = Radix2DitParallel::<Val>::default();
                     let mut lde = cpu
                         .coset_lde_batch(matrix, blowup, shift)
@@ -1044,8 +1070,8 @@ fn construct_bounded<EF: ExtensionField<Val>>(
                     lde.values.par_iter_mut().for_each(|v| {
                         *v = Val::from_u64(v.as_canonical_u64());
                     });
-                    lde
-                });
+                    (lde, retained_matrix)
+                };
             resident.push(None);
             host.push(Some(cpu_lde));
             retained.push(retained_matrix);

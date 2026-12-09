@@ -134,6 +134,13 @@ mod opt_arc_matrix_serde {
     }
 }
 
+/// Whether two matrices have the same dimensions and values. Sharing is
+/// keyed by content digest; this confirms a digest match before two tables
+/// are treated as one.
+fn same_matrix_values<F: Field>(a: &RowMajorMatrix<F>, b: &RowMajorMatrix<F>) -> bool {
+    a.width == b.width && a.values == b.values
+}
+
 /// Deduplicates identical large preprocessed matrices into a single `Arc` so
 /// multi-shard tiled systems sharing one fixed table pay `1×` host RAM instead
 /// of `S×`.
@@ -145,7 +152,7 @@ pub(crate) fn share_preprocessed_matrix<F: Field>(
     if mat.values.len() >= MIN_SHARE_ELEMS {
         let digest = matrix_content_digest(&mat);
         for (prev, prev_digest) in seen.iter() {
-            if *prev_digest == digest && prev.width == mat.width {
+            if *prev_digest == digest && same_matrix_values(prev, &mat) {
                 return std::sync::Arc::clone(prev);
             }
         }
@@ -175,7 +182,9 @@ fn share_preprocessed_arc<F: Field>(
     }
     let digest = matrix_content_digest(&mat);
     for (prev, prev_digest) in seen.iter() {
-        if *prev_digest == digest && prev.width == mat.width {
+        if *prev_digest == digest
+            && (std::sync::Arc::ptr_eq(prev, &mat) || same_matrix_values(prev, &mat))
+        {
             return std::sync::Arc::clone(prev);
         }
     }
@@ -1800,6 +1809,44 @@ mod shared_inputs {
             proof.to_bytes().unwrap()
         };
         assert_eq!(prove(&owned, &owned_key), prove(&shared, &shared_key));
+    }
+
+    /// Tables are shared only when their values match, even if an entry's
+    /// recorded digest equals that of a different table.
+    #[test]
+    fn shared_fixed_tables_require_equal_values() {
+        let rows = 1usize << 13;
+        let table = |offset: u64| {
+            RowMajorMatrix::new(
+                (0..rows as u64 * 2)
+                    .map(|i| Goldilocks::new(i + offset))
+                    .collect::<Vec<_>>(),
+                2,
+            )
+        };
+        let mut seen = Vec::new();
+        let first = share_preprocessed_matrix(&mut seen, table(0));
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &share_preprocessed_matrix(&mut seen, table(0))
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &share_preprocessed_arc(&mut seen, std::sync::Arc::new(table(0)))
+        ));
+
+        let other = table(1);
+        seen[0].1 = matrix_content_digest(&other);
+        let separate = share_preprocessed_matrix(&mut seen, other);
+        assert!(!std::sync::Arc::ptr_eq(&first, &separate));
+        assert_eq!(*separate, table(1));
+        seen.truncate(1);
+        let separate = share_preprocessed_arc(&mut seen, std::sync::Arc::new(table(1)));
+        assert!(!std::sync::Arc::ptr_eq(&first, &separate));
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &share_preprocessed_arc(&mut seen, std::sync::Arc::clone(&first))
+        ));
     }
 
     #[test]

@@ -25,7 +25,7 @@ fn device_allocation(bytes: usize) -> CudaLde {
 
 /// Device state several generated sources share, released on request and
 /// allocated again by the next tile, as a population record is.
-struct SharedState {
+pub(super) struct SharedState {
     bytes: usize,
     resident: std::sync::Mutex<Option<CudaLde>>,
     releases: std::sync::atomic::AtomicUsize,
@@ -45,7 +45,7 @@ impl SharedState {
 
 /// A generated source serving the rows of a host matrix. Each tile write
 /// allocates the workspace it declares, and the shared state if released.
-struct HostRows {
+pub(super) struct HostRows {
     matrix: RowMajorMatrix<Goldilocks>,
     state: Option<Arc<SharedState>>,
 }
@@ -53,7 +53,7 @@ struct HostRows {
 const WRITER_WORKSPACE: usize = 1 << 20;
 
 impl HostRows {
-    fn new(matrix: RowMajorMatrix<Goldilocks>, state: Option<Arc<SharedState>>) -> Self {
+    pub(super) fn new(matrix: RowMajorMatrix<Goldilocks>, state: Option<Arc<SharedState>>) -> Self {
         Self { matrix, state }
     }
 

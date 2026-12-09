@@ -172,7 +172,7 @@ where
 
 fn commit_inner<EF, Ch>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
-    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    mut evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
     keep_traces: Option<bool>,
     retain_1x: Option<&[bool]>,
     retained_tree: Option<TruncatedMerkleTree>,
@@ -217,6 +217,32 @@ where
     let all_cuda_lde_ok = evaluations
         .iter()
         .all(|(_, m)| CudaDft::supports_cuda_coset_lde(m.height(), m.width(), pcs.fri.log_blowup));
+    let shifts: Vec<Val> = evaluations
+        .iter()
+        .map(|(domain, _)| Val::GENERATOR / domain.shift())
+        .collect();
+    // An LDE too tall for one transform can only be committed from
+    // regenerated row blocks.
+    if pcs.mmcs.spill_dir().is_none()
+        && pcs.lde_storage() != super::recompute::LdeStorage::Stored
+        && evaluations
+            .iter()
+            .any(|(_, m)| super::recompute::lde_exceeds_ntt_domain(m.height(), pcs.fri.log_blowup))
+    {
+        let items = evaluations
+            .into_iter()
+            .map(|(domain, source)| (domain, source.materialize()))
+            .collect();
+        match pcs.try_commit_recomputable(items) {
+            Ok(committed) => return committed,
+            Err(items) => {
+                evaluations = items
+                    .into_iter()
+                    .map(|(domain, matrix)| (domain, TraceSource::Host(matrix)))
+                    .collect();
+            }
+        }
+    }
     if retained_tree.is_none()
         && retained_1x.is_none()
         && (retain_1x.is_none() || !all_cuda_lde_ok)
@@ -404,6 +430,31 @@ where
     if !keep_traces {
         retained_1x = None;
     }
+    let storage = pcs.lde_storage();
+    if pcs.mmcs.spill_dir().is_none()
+        && all_cuda_lde_ok
+        && match storage {
+            super::recompute::LdeStorage::Stored => false,
+            super::recompute::LdeStorage::Recompute => true,
+            super::recompute::LdeStorage::Auto => {
+                !keep_traces && super::recompute::auto_prefers_recompute(lde_bytes)
+            }
+        }
+    {
+        let items = evaluations
+            .into_iter()
+            .map(|(domain, source)| (domain, source.materialize()))
+            .collect();
+        match pcs.try_commit_recomputable(items) {
+            Ok(committed) => return committed,
+            Err(items) => {
+                evaluations = items
+                    .into_iter()
+                    .map(|(domain, matrix)| (domain, TraceSource::Host(matrix)))
+                    .collect();
+            }
+        }
+    }
     let (dev1x_mats, dev1x_bytes) = if prof {
         retained_1x.as_ref().map_or((0usize, 0usize), |batch| {
             batch
@@ -479,6 +530,7 @@ where
                 &committed,
                 &spilled_matrices,
                 &deferred_matrices,
+                &super::recompute::RecomputeTier::default(),
                 &dimensions,
                 pcs.mmcs.leaf_domain(),
                 height,
@@ -534,6 +586,12 @@ where
                     ),
                     committed_matrices: committed,
                     spilled_matrices,
+                    recompute: super::recompute::evict_to_trace_tier(
+                        &pcs.dft,
+                        shifts,
+                        pcs.fri.log_blowup,
+                        pcs.lde_storage(),
+                    ),
                     deferred_matrices,
                     dimensions,
                     retained_traces: retained,
@@ -679,6 +737,12 @@ where
             materialize_spilled: Box::new(crate::p3_adapter::spill::SpilledMatrix::read_all),
             committed_matrices: committed,
             spilled_matrices: (0..count).map(|_| OnceLock::new()).collect(),
+            recompute: super::recompute::evict_to_trace_tier(
+                &pcs.dft,
+                shifts,
+                pcs.fri.log_blowup,
+                pcs.lde_storage(),
+            ),
             deferred_matrices: (0..count).map(|_| None).collect(),
             dimensions,
             retained_traces: retained,

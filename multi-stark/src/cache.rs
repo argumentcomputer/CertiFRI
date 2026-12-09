@@ -3247,6 +3247,7 @@ fn load_cuda_mmcs(
         materialize_spilled: Box::new(SpilledMatrix::read_all),
         committed_matrices,
         spilled_matrices,
+        recompute: crate::cuda::recompute::RecomputeTier::default(),
         deferred_matrices: (0..count).map(|_| None).collect(),
         dimensions,
         retained_traces,

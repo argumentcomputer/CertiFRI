@@ -453,6 +453,28 @@ pub trait ProofConfig {
         }
     }
 
+    /// [`Self::commit_preprocessed`] over matrices that may be shared, for
+    /// instance with the circuits that keep them or between identical
+    /// circuits. Backends that can commit without owning each matrix keep
+    /// the shared copies instead of taking their own.
+    fn commit_preprocessed_shared(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                Domain<Self>,
+                std::sync::Arc<p3_matrix::dense::RowMajorMatrix<Val<Self>>>,
+                bool,
+            ),
+        >,
+    ) -> Option<(Com<Self>, PcsData<Self>)>
+    where
+        Self: Sized,
+    {
+        self.commit_preprocessed(&mut evaluations.map(|(domain, matrix, retain_1x)| {
+            (domain, std::sync::Arc::unwrap_or_clone(matrix), retain_1x)
+        }))
+    }
+
     /// Commit deterministic main-trace sources from a streaming iterator.
     ///
     /// Each item is `(domain, trace_source, retain_1x_for_lookups)`, where

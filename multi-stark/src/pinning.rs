@@ -427,6 +427,7 @@ where
         fixed: &[Option<Vec<SC::Challenge>>],
         point: SC::Challenge,
     ) -> ShardPins<SC::Challenge> {
+        let _timer = crate::prover::PhaseTimer::start("witness_pins");
         let pcs = self.config.pcs();
         let (active_indices, active_traces): (Vec<usize>, Vec<TraceSource<Val<SC>>>) = witness
             .traces

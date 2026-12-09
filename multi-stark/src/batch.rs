@@ -1000,6 +1000,7 @@ impl<SC: StarkGenericConfig> System<SC> {
         Com<SC>: PartialEq,
         SC::Challenger: Clone,
     {
+        let _timer = crate::prover::PhaseTimer::start("verify_batch");
         let BatchProof {
             preamble,
             proofs,
@@ -1141,6 +1142,7 @@ where
     where
         SC::Challenger: Clone,
     {
+        let _timer = crate::prover::PhaseTimer::start("batch_shard");
         let pin = match transcript.pin_point {
             Some(point) => {
                 let (values, from_commitment) = pins

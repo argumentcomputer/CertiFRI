@@ -351,7 +351,7 @@ enum HidingCudaMmcsDataInner<M> {
         resident_active: Vec<AtomicBool>,
         materialize: Box<dyn Fn(&CudaLde) -> M + Send + Sync>,
         materialize_spilled: Box<dyn Fn(&SpilledMatrix) -> M + Send + Sync>,
-        committed_matrices: Vec<OnceLock<M>>,
+        committed_matrices: Vec<OnceLock<Arc<M>>>,
         spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
         dimensions: Vec<Dimensions>,
         retained_traces: Mutex<Vec<Option<M>>>,
@@ -460,7 +460,7 @@ impl HidingCudaMmcsData<RowMajorMatrix<Goldilocks>> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_cached_hybrid(
         resident: Vec<Option<CudaLde>>,
-        committed_matrices: Vec<OnceLock<RowMajorMatrix<Goldilocks>>>,
+        committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Goldilocks>>>>,
         spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
         dimensions: Vec<Dimensions>,
         retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>>,
@@ -538,13 +538,18 @@ impl HidingCudaMmcs {
                 if let Some(lde) = resident[index].as_ref()
                     && resident_active[index].load(Ordering::Acquire)
                 {
-                    committed_matrices[index].get_or_init(|| materialize(lde))
+                    committed_matrices[index]
+                        .get_or_init(|| Arc::new(materialize(lde)))
+                        .as_ref()
                 } else if let Some(spilled) = spilled_matrices[index].get() {
-                    committed_matrices[index].get_or_init(|| materialize_spilled(spilled))
+                    committed_matrices[index]
+                        .get_or_init(|| Arc::new(materialize_spilled(spilled)))
+                        .as_ref()
                 } else {
                     committed_matrices[index]
                         .get()
                         .expect("hybrid host matrix missing")
+                        .as_ref()
                 }
             }
             HidingCudaMmcsDataInner::Cuda {
@@ -698,7 +703,7 @@ impl HidingCudaMmcs {
                     if is_active || spilled_matrices[index].get().is_some() {
                         None
                     } else {
-                        committed_matrices[index].get()
+                        committed_matrices[index].get().map(Arc::as_ref)
                     }
                 })
                 .collect(),
@@ -822,8 +827,12 @@ impl HidingCudaMmcs {
                             let _ = spilled_matrices[j].set(sp.clone());
                         }
                     } else {
+                        let shared = shared_slots
+                            .iter()
+                            .find_map(|&j| committed_matrices[j].get().cloned())
+                            .unwrap_or_else(|| Arc::new(materialize(lde)));
                         for &j in &shared_slots {
-                            committed_matrices[j].get_or_init(|| materialize(lde));
+                            committed_matrices[j].get_or_init(|| Arc::clone(&shared));
                         }
                     }
                 }
@@ -1080,12 +1089,12 @@ impl HidingCudaMmcs {
             .iter()
             .map(|opt| AtomicBool::new(opt.is_some()))
             .collect();
-        let committed_matrices: Vec<OnceLock<RowMajorMatrix<Goldilocks>>> = host_matrices
+        let committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Goldilocks>>>> = host_matrices
             .into_iter()
             .map(|mat| {
                 let cell = OnceLock::new();
                 if let Some(mat) = mat {
-                    cell.set(mat).expect("fresh hiding host cell");
+                    cell.set(Arc::new(mat)).expect("fresh hiding host cell");
                 }
                 cell
             })
@@ -1177,7 +1186,7 @@ impl HidingCudaMmcs {
                 .map(|mat| {
                     let cell = OnceLock::new();
                     if let Some(mat) = mat {
-                        cell.set(mat).expect("fresh hybrid matrix cell");
+                        cell.set(Arc::new(mat)).expect("fresh hybrid matrix cell");
                     }
                     cell
                 })
@@ -1313,7 +1322,7 @@ fn hash_wide_host_groups_salted(
 fn hybrid_open_row<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[AtomicBool],
-    committed_matrices: &[OnceLock<M>],
+    committed_matrices: &[OnceLock<Arc<M>>],
     spilled_matrices: &[OnceLock<SpilledMatrix>],
     dimensions: &[Dimensions],
     index: usize,
@@ -1358,7 +1367,7 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
 fn hybrid_open_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[AtomicBool],
-    committed_matrices: &[OnceLock<M>],
+    committed_matrices: &[OnceLock<Arc<M>>],
     spilled_matrices: &[OnceLock<SpilledMatrix>],
     dimensions: &[Dimensions],
     indices: &[usize],
@@ -1548,13 +1557,18 @@ impl Mmcs<Goldilocks> for HidingCudaMmcs {
                     if let Some(lde) = lde.as_ref()
                         && resident_active[index].load(Ordering::Acquire)
                     {
-                        committed_matrices[index].get_or_init(|| materialize(lde))
+                        committed_matrices[index]
+                            .get_or_init(|| Arc::new(materialize(lde)))
+                            .as_ref()
                     } else if let Some(spilled) = spilled_matrices[index].get() {
-                        committed_matrices[index].get_or_init(|| materialize_spilled(spilled))
+                        committed_matrices[index]
+                            .get_or_init(|| Arc::new(materialize_spilled(spilled)))
+                            .as_ref()
                     } else {
                         committed_matrices[index]
                             .get()
                             .expect("hybrid host matrix missing")
+                            .as_ref()
                     }
                 })
                 .collect(),

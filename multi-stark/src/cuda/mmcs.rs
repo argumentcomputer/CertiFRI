@@ -123,7 +123,7 @@ pub enum CudaMmcsData<M> {
         resident_active: Vec<std::sync::atomic::AtomicBool>,
         materialize: Box<dyn Fn(&CudaLde) -> M + Send + Sync>,
         materialize_spilled: Box<dyn Fn(&SpilledMatrix) -> M + Send + Sync>,
-        committed_matrices: Vec<std::sync::OnceLock<M>>,
+        committed_matrices: Vec<std::sync::OnceLock<std::sync::Arc<M>>>,
         spilled_matrices: Vec<std::sync::OnceLock<SpilledMatrix>>,
         deferred_matrices: Vec<DeferredWorker<M>>,
         dimensions: Vec<Dimensions>,
@@ -143,29 +143,31 @@ pub enum CudaMmcsData<M> {
 }
 
 fn hybrid_matrix<'a, M>(
-    matrices: &'a [std::sync::OnceLock<M>],
+    matrices: &'a [std::sync::OnceLock<std::sync::Arc<M>>],
     deferred: &[DeferredWorker<M>],
     index: usize,
 ) -> &'a M {
-    matrices[index].get_or_init(|| {
-        let started = std::time::Instant::now();
-        let matrix = deferred[index]
-            .as_ref()
-            .expect("hybrid matrix has neither storage nor deferred computation")
-            .lock()
-            .expect("deferred matrix lock poisoned")
-            .take()
-            .expect("deferred matrix worker already consumed")
-            .join()
-            .expect("deferred matrix worker panicked");
-        if super::memory_diagnostics_enabled() {
-            eprintln!(
-                "[multi-stark/cuda] waited for deferred matrix {index}: {:.3}s",
-                started.elapsed().as_secs_f64()
-            );
-        }
-        matrix
-    })
+    matrices[index]
+        .get_or_init(|| {
+            let started = std::time::Instant::now();
+            let matrix = deferred[index]
+                .as_ref()
+                .expect("hybrid matrix has neither storage nor deferred computation")
+                .lock()
+                .expect("deferred matrix lock poisoned")
+                .take()
+                .expect("deferred matrix worker already consumed")
+                .join()
+                .expect("deferred matrix worker panicked");
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] waited for deferred matrix {index}: {:.3}s",
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            std::sync::Arc::new(matrix)
+        })
+        .as_ref()
 }
 
 fn hybrid_resident_candidates<M>(
@@ -361,8 +363,12 @@ fn evict_hybrid_resident<M>(
                 let _ = spilled_matrices[j].set(spilled.clone());
             }
         } else {
+            let shared = shared_slots
+                .iter()
+                .find_map(|&j| committed_matrices[j].get().cloned())
+                .unwrap_or_else(|| std::sync::Arc::new(materialize(lde)));
             for &j in &shared_slots {
-                committed_matrices[j].get_or_init(|| materialize(lde));
+                committed_matrices[j].get_or_init(|| std::sync::Arc::clone(&shared));
             }
         }
     }
@@ -702,7 +708,7 @@ fn hybrid_max_height(dimensions: &[Dimensions]) -> usize {
 fn hybrid_open_row<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[std::sync::atomic::AtomicBool],
-    matrices: &[std::sync::OnceLock<M>],
+    matrices: &[std::sync::OnceLock<std::sync::Arc<M>>],
     spilled: &[std::sync::OnceLock<SpilledMatrix>],
     deferred: &[DeferredWorker<M>],
     dimensions: &[Dimensions],
@@ -747,7 +753,7 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
 fn hybrid_open_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[std::sync::atomic::AtomicBool],
-    matrices: &[std::sync::OnceLock<M>],
+    matrices: &[std::sync::OnceLock<std::sync::Arc<M>>],
     spilled: &[std::sync::OnceLock<SpilledMatrix>],
     deferred: &[DeferredWorker<M>],
     dimensions: &[Dimensions],
@@ -810,7 +816,7 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
 pub(crate) fn hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[std::sync::atomic::AtomicBool],
-    matrices: &[std::sync::OnceLock<M>],
+    matrices: &[std::sync::OnceLock<std::sync::Arc<M>>],
     spilled: &[std::sync::OnceLock<SpilledMatrix>],
     deferred: &[DeferredWorker<M>],
     dimensions: &[Dimensions],
@@ -950,9 +956,14 @@ impl CudaMmcs {
                     && resident_active[index].load(std::sync::atomic::Ordering::Acquire)
                 {
                     committed_matrices[index]
-                        .get_or_init(|| materialize(resident[index].as_ref().unwrap()))
+                        .get_or_init(|| {
+                            std::sync::Arc::new(materialize(resident[index].as_ref().unwrap()))
+                        })
+                        .as_ref()
                 } else if let Some(sp) = spilled_matrices[index].get() {
-                    committed_matrices[index].get_or_init(|| materialize_spilled(sp))
+                    committed_matrices[index]
+                        .get_or_init(|| std::sync::Arc::new(materialize_spilled(sp)))
+                        .as_ref()
                 } else {
                     hybrid_matrix(committed_matrices, deferred_matrices, index)
                 }
@@ -1392,6 +1403,11 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
     fn commit_cpu_storage(
         &self,
         ldes: Vec<RowMajorMatrix<T>>,
+    ) -> (Self::Commitment, Self::ProverData<RowMajorMatrix<T>>);
+
+    fn commit_shared_host_storage(
+        &self,
+        ldes: Vec<std::sync::Arc<RowMajorMatrix<T>>>,
     ) -> (Self::Commitment, Self::ProverData<RowMajorMatrix<T>>);
 }
 
@@ -1915,6 +1931,94 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
         (commitment, CudaMmcsData::Cpu(data))
     }
 
+    fn commit_shared_host_storage(
+        &self,
+        ldes: Vec<std::sync::Arc<RowMajorMatrix<Goldilocks>>>,
+    ) -> (
+        Self::Commitment,
+        Self::ProverData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        let count = ldes.len();
+        let dimensions: Vec<Dimensions> = ldes.iter().map(|m| m.dimensions()).collect();
+        let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+        let leaf_domain = self.leaf_domain;
+        let digests = build_merkle_digests_from_height_hashes(
+            &heights,
+            |h, group| {
+                let total_row_bytes: usize = group
+                    .iter()
+                    .map(|&idx| dimensions[idx].width * size_of::<Goldilocks>())
+                    .sum();
+                let block_rows = (STREAM_BLOCK_BYTES / total_row_bytes.max(size_of::<u64>()))
+                    .clamp(1, 1 << 14)
+                    .min(h.max(1));
+                // SAFETY: `hash_raw_multi_rows_uninit` initializes every element of `dst`.
+                unsafe {
+                    blake3_simd::alloc_and_fill_digests(h, h, |dst| {
+                        for start in (0..h).step_by(block_rows) {
+                            let n_rows = (h - start).min(block_rows);
+                            // Pack each distinct Arc-backed matrix at most once per block.
+                            let mut packed_cache: Vec<(usize, Vec<u8>)> = Vec::new();
+                            let blocks: Vec<(Vec<u8>, usize)> = group
+                                .iter()
+                                .map(|&idx| {
+                                    let row_bytes =
+                                        dimensions[idx].width * size_of::<Goldilocks>();
+                                    let ptr = std::sync::Arc::as_ptr(&ldes[idx]) as usize;
+                                    let raw = if let Some((_, existing)) =
+                                        packed_cache.iter().find(|(p, _)| *p == ptr)
+                                    {
+                                        existing.clone()
+                                    } else {
+                                        let bytes =
+                                            pack_host_matrix_rows(&ldes[idx], start, n_rows);
+                                        packed_cache.push((ptr, bytes.clone()));
+                                        bytes
+                                    };
+                                    (raw, row_bytes)
+                                })
+                                .collect();
+                            blake3_simd::hash_raw_multi_rows_uninit(
+                                &blocks,
+                                &mut dst[start..start + n_rows],
+                                leaf_domain,
+                            );
+                        }
+                    })
+                }
+            },
+            self.compress_domain(),
+        );
+        let tree = HybridMerkleTree::Host(digests);
+        let commitment = tree.cap(self.cap_height);
+        let committed_matrices = ldes
+            .into_iter()
+            .map(|matrix| {
+                let cell = std::sync::OnceLock::new();
+                cell.set(matrix).expect("fresh shared host matrix cell");
+                cell
+            })
+            .collect();
+        (
+            commitment,
+            CudaMmcsData::Hybrid {
+                resident: (0..count).map(|_| None).collect(),
+                resident_active: (0..count)
+                    .map(|_| std::sync::atomic::AtomicBool::new(false))
+                    .collect(),
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices,
+                spilled_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+                deferred_matrices: (0..count).map(|_| None).collect(),
+                dimensions,
+                retained_traces: (0..count).map(|_| None).collect(),
+                spilled_traces: std::sync::Mutex::new(Vec::new()),
+                tree,
+            },
+        )
+    }
+
     fn retain_matrices(
         &self,
         data: &mut Self::ProverData<RowMajorMatrix<Goldilocks>>,
@@ -2139,7 +2243,8 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             .map(|matrix| {
                 let cell = std::sync::OnceLock::new();
                 if let Some(matrix) = matrix {
-                    cell.set(matrix).expect("fresh hybrid matrix cell");
+                    cell.set(std::sync::Arc::new(matrix))
+                        .expect("fresh hybrid matrix cell");
                 }
                 cell
             })
@@ -2323,7 +2428,8 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             .map(|matrix| {
                 let cell = std::sync::OnceLock::new();
                 if let Some(matrix) = matrix {
-                    cell.set(matrix).expect("fresh hybrid matrix cell");
+                    cell.set(std::sync::Arc::new(matrix))
+                        .expect("fresh hybrid matrix cell");
                 }
                 cell
             })
@@ -2619,9 +2725,14 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                         && resident_active[index].load(std::sync::atomic::Ordering::Acquire)
                     {
                         committed_matrices[index]
-                            .get_or_init(|| materialize(resident.as_ref().unwrap()))
+                            .get_or_init(|| {
+                                std::sync::Arc::new(materialize(resident.as_ref().unwrap()))
+                            })
+                            .as_ref()
                     } else if let Some(sp) = spilled_matrices[index].get() {
-                        committed_matrices[index].get_or_init(|| materialize_spilled(sp))
+                        committed_matrices[index]
+                            .get_or_init(|| std::sync::Arc::new(materialize_spilled(sp)))
+                            .as_ref()
                     } else {
                         hybrid_matrix(committed_matrices, deferred_matrices, index)
                     }
@@ -3075,7 +3186,7 @@ mod tests {
             let active: Vec<std::sync::atomic::AtomicBool> = (0..count)
                 .map(|_| std::sync::atomic::AtomicBool::new(true))
                 .collect();
-            let committed: Vec<std::sync::OnceLock<RowMajorMatrix<Goldilocks>>> =
+            let committed: Vec<std::sync::OnceLock<std::sync::Arc<RowMajorMatrix<Goldilocks>>>> =
                 (0..count).map(|_| std::sync::OnceLock::new()).collect();
             let spilled: Vec<std::sync::OnceLock<SpilledMatrix>> =
                 (0..count).map(|_| std::sync::OnceLock::new()).collect();

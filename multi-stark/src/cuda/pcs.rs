@@ -29,7 +29,9 @@ use std::vec::Vec;
 use itertools::Itertools;
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Mmcs, OpenedValues, Pcs, PeriodicLdeTable};
-use p3_dft::{Radix2DFTSmallBatch, Radix2DitParallel, TwoAdicSubgroupDft};
+#[cfg(test)]
+use p3_dft::Radix2DitParallel;
+use p3_dft::{Radix2DFTSmallBatch, TwoAdicSubgroupDft};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
     BasedVectorSpace, ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing,
@@ -243,6 +245,9 @@ pub trait CudaPcsDft<T: TwoAdicField>: TwoAdicSubgroupDft<T> + Send + Sync + 'st
         shift: T,
         unique_leaf_hash: Option<(Blake3Domain, Option<&[u8; 32]>)>,
     ) -> (RowMajorMatrix<T>, Option<Vec<[u8; 32]>>);
+
+    /// Copies a resident device LDE directly to host RAM.
+    fn lde_to_host(&self, lde: &CudaLde) -> RowMajorMatrix<T>;
 }
 
 use p3_fri::{
@@ -406,8 +411,10 @@ fn select_gpu_items(
     (selected, gpu_bytes, gpu_work)
 }
 
+#[cfg(test)]
 type CosetLdeJob<F> = (usize, (TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>));
 
+#[cfg(test)]
 fn host_coset_lde_jobs<F, Dft>(
     dft: &Dft,
     jobs: Vec<CosetLdeJob<F>>,
@@ -1691,202 +1698,172 @@ where
                         remaining_cpu_jobs.push((index, evaluation));
                     }
                 }
-                // All host LDE work shares one bounded pool. Keeping the
-                // urgent same-height matrices, deferred materialization, and
-                // remaining CPU matrices on separate Rayon pools can
-                // oversubscribe a many-core host early, then strand cores once
-                // only a large deferred matrix remains.
-                // A large durable set must be evicted in later stages, which
-                // naturally gives deferred CPU transforms more overlap. Keep
-                // those transforms narrower so they do not starve the GPU's
-                // host-memory traffic. When little remains resident, use more
-                // cores to prevent a deferred transform becoming the quotient
-                // critical path.
-                let prioritize_deferred = durable_bytes < total_bytes / 4;
-                let stage1_threads = crate::types::cuda_stage1_worker_count(prioritize_deferred);
-                let stage1_pool =
-                    std::sync::Arc::new(crate::types::cuda_host_pool("stage1-lde", stage1_threads));
-                let cpu_started = std::time::Instant::now();
-                let (aux_results, transient_results) = std::thread::scope(|scope| {
-                    let aux_pool = std::sync::Arc::clone(&stage1_pool);
-                    let cpu_task = scope.spawn(move || {
-                        aux_pool
-                            .install(|| host_coset_lde_jobs(dft, transient_aux_jobs, log_blowup))
-                    });
-                    let transient_started = std::time::Instant::now();
-                    let transient_results = if transient_jobs.is_empty() {
-                        Vec::new()
-                    } else {
-                        let transient_output_bytes: usize = transient_jobs
-                            .iter()
-                            .map(|(_, (_, evals))| {
-                                (evals.height() << log_blowup)
-                                    .saturating_mul(evals.width())
-                                    .saturating_mul(size_of::<Val>())
-                            })
-                            .sum();
-                        let (free_now, _) =
-                            crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
-                        let transient_temp_cap = free_now
-                            .saturating_sub(transient_output_bytes)
-                            .saturating_sub(minimum_free)
-                            .min(1usize << 30);
-                        let refs: Vec<_> = transient_jobs
-                            .iter()
-                            .map(|(_, (domain, evals))| (*domain, evals))
-                            .collect();
-                        let ldes = batch_resident_ldes_by_shape_refs(
-                            dft,
-                            &refs,
-                            log_blowup,
-                            true,
-                            transient_temp_cap,
-                            None,
-                        );
-                        transient_jobs
-                            .into_iter()
-                            .zip(ldes)
-                            .map(|((index, (domain, evals)), lde)| (index, lde, (domain, evals)))
-                            .collect_vec()
-                    };
-                    if crate::cuda::memory_diagnostics_enabled() && !transient_results.is_empty() {
-                        eprintln!(
-                            "[multi-stark/cuda] stage1 transient GPU LDE: {:.3}s",
-                            transient_started.elapsed().as_secs_f64()
-                        );
-                    }
-                    (cpu_task.join().unwrap(), transient_results)
-                });
-
+                // Compute host-bound LDEs sequentially on GPU (1-shot or
+                // column-panel streamed) and copy transient device LDEs back
+                // to host directly instead of recomputing them with parallel
+                // CPU NTT workers.
+                let host_started = std::time::Instant::now();
                 let mut host_matrices = (0..matrix_count).map(|_| None).collect_vec();
-                for (index, lde) in aux_results {
+                for (index, (domain, evals)) in transient_aux_jobs {
+                    let shift = Val::GENERATOR / domain.shift();
+                    let lde = dft
+                        .try_coset_lde_batch_host(&evals, log_blowup, shift)
+                        .unwrap_or_else(|| dft.coset_lde_to_host(&evals, log_blowup, shift, None).0);
                     host_matrices[index] = Some(lde);
                 }
-                let mut transient_ldes = (0..matrix_count).map(|_| None).collect_vec();
-                let mut deferred_matrices = (0..matrix_count).map(|_| None).collect_vec();
-                for (index, lde, (domain, evaluations)) in transient_results {
-                    let dimensions = p3_matrix::Dimensions {
-                        width: evaluations.width(),
-                        height: evaluations.height() << log_blowup,
-                    };
-                    let pool = std::sync::Arc::clone(&stage1_pool);
-                    let deferred_dft = (*dft).clone();
-                    let worker = std::thread::spawn(move || {
-                        pool.install(|| {
-                            host_coset_lde_jobs(
-                                &deferred_dft,
-                                vec![(index, (domain, evaluations))],
-                                log_blowup,
-                            )
-                            .pop()
-                            .expect("deferred LDE worker returned no matrix")
-                            .1
-                        })
-                    });
-                    transient_ldes[index] = Some(lde);
-                    deferred_matrices[index] = Some((dimensions, worker));
-                }
-                if crate::cuda::memory_diagnostics_enabled() {
-                    let deferred_count = deferred_matrices
+
+                let transient_started = std::time::Instant::now();
+                let transient_results = if transient_jobs.is_empty() {
+                    Vec::new()
+                } else {
+                    let transient_output_bytes: usize = transient_jobs
                         .iter()
-                        .filter(|matrix| matrix.is_some())
-                        .count();
-                    eprintln!(
-                        "[multi-stark/cuda] stage1 deferred host LDE workers: {deferred_count} matrices on {stage1_threads} threads"
+                        .map(|(_, (_, evals))| {
+                            (evals.height() << log_blowup)
+                                .saturating_add(evals.height())
+                                .saturating_mul(evals.width())
+                                .saturating_mul(size_of::<Val>())
+                        })
+                        .sum();
+                    let (free_now, _) =
+                        crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                    let transient_temp_cap = free_now
+                        .saturating_sub(transient_output_bytes)
+                        .saturating_sub(minimum_free)
+                        .min(1usize << 30);
+                    let refs: Vec<_> = transient_jobs
+                        .iter()
+                        .map(|(_, (domain, evals))| (*domain, evals))
+                        .collect();
+                    let ldes = batch_resident_ldes_by_shape_refs(
+                        dft,
+                        &refs,
+                        log_blowup,
+                        true,
+                        transient_temp_cap,
+                        None,
                     );
+                    transient_jobs
+                        .into_iter()
+                        .zip(ldes)
+                        .map(|((index, _), lde)| (index, lde))
+                        .collect_vec()
+                };
+                if crate::cuda::memory_diagnostics_enabled() && !transient_results.is_empty() {
+                    eprintln!(
+                        "[multi-stark/cuda] stage1 transient GPU LDE: {:.3}s",
+                        transient_started.elapsed().as_secs_f64()
+                    );
+                }
+
+                let mut transient_ldes = (0..matrix_count).map(|_| None).collect_vec();
+                for (index, lde) in transient_results {
+                    transient_ldes[index] = Some(lde);
                 }
                 let mut host_digest_groups = Vec::new();
                 let mut prehashed_heights = std::collections::BTreeSet::new();
-
-                let (cpu_results, durable_results) = std::thread::scope(|scope| {
-                    let remaining_pool = std::sync::Arc::clone(&stage1_pool);
-                    let cpu_task = scope.spawn(move || {
-                        remaining_pool
-                            .install(|| host_coset_lde_jobs(dft, remaining_cpu_jobs, log_blowup))
-                    });
-                    if let Some(height) = transient_height {
-                        let indices = &height_indices[&height];
-                        let resident_refs = indices
-                            .iter()
-                            .map(|&index| transient_ldes[index].as_ref())
-                            .collect_vec();
-                        let host_refs = indices
-                            .iter()
-                            .map(|&index| {
-                                transient_ldes[index]
-                                    .is_none()
-                                    .then(|| host_matrices[index].as_ref().unwrap())
-                            })
-                            .collect_vec();
-                        let hash_started = std::time::Instant::now();
-                        let digests = self
-                            .mmcs
-                            .hash_cuda_hybrid_height_group(&resident_refs, &host_refs);
-                        let lde_height = height << log_blowup;
-                        prehashed_heights.insert(lde_height);
-                        host_digest_groups.push((lde_height, digests));
-                        if crate::cuda::memory_diagnostics_enabled() {
-                            eprintln!(
-                                "[multi-stark/cuda] stage1 transient group hash: {:.3}s",
-                                hash_started.elapsed().as_secs_f64()
-                            );
-                        }
-                    }
-                    // The transient LDEs have supplied their digest frontier.
-                    // Drop them before admitting the durable resident set.
-                    drop(transient_ldes);
-                    let durable_started = std::time::Instant::now();
-                    let durable_results = {
-                        let durable_total_bytes: usize = durable_jobs
-                            .iter()
-                            .map(|(_, (_, evals))| {
-                                (evals.height() << log_blowup)
-                                    .saturating_add(evals.height())
-                                    .saturating_mul(evals.width())
-                                    .saturating_mul(size_of::<Val>())
-                            })
-                            .sum();
-                        let (free_now, _) =
-                            crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
-                        let durable_temp_cap = free_now
-                            .saturating_sub(durable_total_bytes)
-                            .saturating_sub(minimum_free)
-                            .min(1usize << 30);
-                        let refs: Vec<_> = durable_jobs
-                            .iter()
-                            .map(|(_, (domain, evals))| (*domain, evals))
-                            .collect();
-                        let ldes = batch_resident_ldes_by_shape_refs(
-                            dft,
-                            &refs,
-                            log_blowup,
-                            false,
-                            durable_temp_cap,
-                            None,
-                        );
-                        durable_jobs
-                            .into_iter()
-                            .zip(ldes)
-                            .map(|((index, (_, evals)), lde)| (index, lde, evals))
-                            .collect_vec()
-                    };
+                if let Some(height) = transient_height {
+                    let indices = &height_indices[&height];
+                    let resident_refs = indices
+                        .iter()
+                        .map(|&index| transient_ldes[index].as_ref())
+                        .collect_vec();
+                    let host_refs = indices
+                        .iter()
+                        .map(|&index| {
+                            transient_ldes[index]
+                                .is_none()
+                                .then(|| host_matrices[index].as_ref().unwrap())
+                        })
+                        .collect_vec();
+                    let hash_started = std::time::Instant::now();
+                    let digests = self
+                        .mmcs
+                        .hash_cuda_hybrid_height_group(&resident_refs, &host_refs);
+                    let lde_height = height << log_blowup;
+                    prehashed_heights.insert(lde_height);
+                    host_digest_groups.push((lde_height, digests));
                     if crate::cuda::memory_diagnostics_enabled() {
                         eprintln!(
-                            "[multi-stark/cuda] stage1 durable GPU LDE: {:.3}s",
-                            durable_started.elapsed().as_secs_f64()
+                            "[multi-stark/cuda] stage1 transient group hash: {:.3}s",
+                            hash_started.elapsed().as_secs_f64()
                         );
                     }
-                    (cpu_task.join().unwrap(), durable_results)
-                });
-                for (index, lde) in cpu_results {
+                }
+                // Copy each transient device LDE to host and release its VRAM
+                // before admitting remaining host-bound and durable matrices.
+                let copy_started = std::time::Instant::now();
+                let mut copied_transient = 0usize;
+                for (index, slot) in transient_ldes.into_iter().enumerate() {
+                    if let Some(lde) = slot {
+                        host_matrices[index] = Some(dft.lde_to_host(&lde));
+                        copied_transient += 1;
+                        drop(lde);
+                    }
+                }
+                if crate::cuda::memory_diagnostics_enabled() && copied_transient > 0 {
+                    eprintln!(
+                        "[multi-stark/cuda] stage1 transient D2H copy: {copied_transient} matrices in {:.3}s",
+                        copy_started.elapsed().as_secs_f64()
+                    );
+                }
+
+                for (index, (domain, evals)) in remaining_cpu_jobs {
+                    let shift = Val::GENERATOR / domain.shift();
+                    let lde = dft
+                        .try_coset_lde_batch_host(&evals, log_blowup, shift)
+                        .unwrap_or_else(|| dft.coset_lde_to_host(&evals, log_blowup, shift, None).0);
                     host_matrices[index] = Some(lde);
                 }
                 if crate::cuda::memory_diagnostics_enabled() {
                     eprintln!(
                         "[multi-stark/cuda] stage1 host LDE: {:.3}s",
-                        cpu_started.elapsed().as_secs_f64()
+                        host_started.elapsed().as_secs_f64()
                     );
                 }
+
+                let durable_started = std::time::Instant::now();
+                let durable_results = {
+                    let durable_total_bytes: usize = durable_jobs
+                        .iter()
+                        .map(|(_, (_, evals))| {
+                            (evals.height() << log_blowup)
+                                .saturating_add(evals.height())
+                                .saturating_mul(evals.width())
+                                .saturating_mul(size_of::<Val>())
+                        })
+                        .sum();
+                    let (free_now, _) =
+                        crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                    let durable_temp_cap = free_now
+                        .saturating_sub(durable_total_bytes)
+                        .saturating_sub(minimum_free)
+                        .min(1usize << 30);
+                    let refs: Vec<_> = durable_jobs
+                        .iter()
+                        .map(|(_, (domain, evals))| (*domain, evals))
+                        .collect();
+                    let ldes = batch_resident_ldes_by_shape_refs(
+                        dft,
+                        &refs,
+                        log_blowup,
+                        false,
+                        durable_temp_cap,
+                        None,
+                    );
+                    durable_jobs
+                        .into_iter()
+                        .zip(ldes)
+                        .map(|((index, (_, evals)), lde)| (index, lde, evals))
+                        .collect_vec()
+                };
+                if crate::cuda::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] stage1 durable GPU LDE: {:.3}s",
+                        durable_started.elapsed().as_secs_f64()
+                    );
+                }
+                let deferred_matrices = (0..matrix_count).map(|_| None).collect_vec();
 
                 let mut resident = (0..matrix_count).map(|_| None).collect_vec();
                 let mut retained_traces = (0..matrix_count).map(|_| None).collect_vec();

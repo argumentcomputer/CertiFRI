@@ -2393,7 +2393,7 @@ fn cuda_worker_count(variable: &str, numerator: usize, denominator: usize) -> us
         .unwrap_or(default_threads)
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", test))]
 pub(crate) fn cuda_stage1_worker_count(prioritize_deferred: bool) -> usize {
     std::env::var("MULTI_STARK_CUDA_DEFERRED_THREADS")
         .ok()
@@ -3312,6 +3312,10 @@ impl CudaPcsDft<Val> for CudaDft {
         unique_leaf_hash: Option<(Blake3Domain, Option<&[u8; 32]>)>,
     ) -> (RowMajorMatrix<Val>, Option<Vec<[u8; 32]>>) {
         self.coset_lde_to_host(matrix, added_bits, shift, unique_leaf_hash)
+    }
+
+    fn lde_to_host(&self, lde: &crate::cuda::CudaLde) -> RowMajorMatrix<Val> {
+        lde.to_row_major_matrix()
     }
 }
 

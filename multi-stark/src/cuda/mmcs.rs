@@ -117,6 +117,7 @@ impl HybridMerkleTree {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum CudaMmcsData<M> {
     Cpu(CpuData<M>),
     Hybrid {
@@ -1173,7 +1174,7 @@ impl CudaMmcs {
             HybridMerkleTree::Host(digests)
         } else {
             HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
-                digests,
+                &digests,
                 row_count,
                 drop_levels,
                 dimensions.clone(),
@@ -1309,13 +1310,11 @@ impl CudaMmcs {
                 committed_matrices,
                 materialize,
                 ..
-            } => {
-                &committed_matrices.get_or_init(|| {
-                    materialize
-                        .as_ref()
-                        .expect("CUDA matrices have no materializer")()
-                })[index]
-            }
+            } => &committed_matrices.get_or_init(|| {
+                materialize
+                    .as_ref()
+                    .expect("CUDA matrices have no materializer")()
+            })[index],
         }
     }
 
@@ -2217,7 +2216,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
         data: &'a Self::ProverData<RowMajorMatrix<Goldilocks>>,
         index: usize,
     ) -> &'a RowMajorMatrix<Goldilocks> {
-        CudaMmcs::get_matrix(self, data, index)
+        Self::get_matrix(self, data, index)
     }
 
     fn with_resident_matrix<R>(

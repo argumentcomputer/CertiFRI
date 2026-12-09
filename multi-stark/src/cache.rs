@@ -418,9 +418,8 @@ impl ProverKeyCache {
                 if retain_preprocessed {
                     let mut shared_prep = Vec::new();
                     for (circuit, mat) in loaded_circuits.iter_mut().zip(preprocessed_mats) {
-                        circuit.preprocessed = mat.map(|m| {
-                            crate::system::share_preprocessed_matrix(&mut shared_prep, m)
-                        });
+                        circuit.preprocessed = mat
+                            .map(|m| crate::system::share_preprocessed_matrix(&mut shared_prep, m));
                     }
                 }
                 let system = System {
@@ -2783,8 +2782,7 @@ fn recompute_cuda_ldes_from_orig(
 
     let mut lde_pack: Option<SpillPackWriter> = None;
     let mut resident: Vec<Option<CudaLde>> = Vec::with_capacity(count);
-    let mut committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Val>>>> =
-        Vec::with_capacity(count);
+    let mut committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Val>>>> = Vec::with_capacity(count);
     let mut spilled_matrices: Vec<OnceLock<SpilledMatrix>> = Vec::with_capacity(count);
     let mut dimensions: Vec<Dimensions> = Vec::with_capacity(count);
     let mut resident_bytes = 0usize;

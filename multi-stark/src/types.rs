@@ -2983,18 +2983,6 @@ fn cuda_worker_count(variable: &str, numerator: usize, denominator: usize) -> us
         .unwrap_or(default_threads)
 }
 
-#[cfg(all(feature = "cuda", test))]
-pub(crate) fn cuda_stage1_worker_count(prioritize_deferred: bool) -> usize {
-    std::env::var("MULTI_STARK_CUDA_DEFERRED_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&threads| threads != 0)
-        .unwrap_or_else(|| {
-            let (numerator, denominator) = if prioritize_deferred { (5, 8) } else { (3, 8) };
-            cuda_worker_count("MULTI_STARK_CUDA_STAGE1_THREADS", numerator, denominator)
-        })
-}
-
 #[cfg(feature = "cuda")]
 pub(crate) fn cuda_lookup_worker_count() -> usize {
     cuda_worker_count("MULTI_STARK_CUDA_LOOKUP_THREADS", 1, 4)

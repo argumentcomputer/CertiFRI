@@ -837,16 +837,27 @@ fn gpu_generated_pins_match_cpu_ext2_and_ext3() {
     use crate::types::{ExtVal, ExtVal3, Val};
     use p3_field::PrimeCharacteristicRing;
 
-    let mats: Vec<RowMajorMatrix<Val>> = [(1usize << 10, 17usize), (1usize << 12, 131usize), (1usize << 12, 23usize)]
-        .into_iter()
-        .enumerate()
-        .map(|(k, (h, w))| {
-            let values: Vec<Val> = (0..h * w)
-                .map(|i| Val::from_u64(((i as u64).wrapping_mul(6364136223846793005).wrapping_add(k as u64 + 17)) % 0xffff_ffff_0000_0001))
-                .collect();
-            RowMajorMatrix::new(values, w)
-        })
-        .collect();
+    let mats: Vec<RowMajorMatrix<Val>> = [
+        (1usize << 10, 17usize),
+        (1usize << 12, 131usize),
+        (1usize << 12, 23usize),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(k, (h, w))| {
+        let values: Vec<Val> = (0..h * w)
+            .map(|i| {
+                Val::from_u64(
+                    ((i as u64)
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(k as u64 + 17))
+                        % 0xffff_ffff_0000_0001,
+                )
+            })
+            .collect();
+        RowMajorMatrix::new(values, w)
+    })
+    .collect();
     let traces: Vec<TraceSource<Val>> = mats
         .iter()
         .map(|m| TraceSource::Generated(Arc::new(HostRows::new(m.clone(), None))))
@@ -855,7 +866,7 @@ fn gpu_generated_pins_match_cpu_ext2_and_ext3() {
 
     let z2 = ExtVal::new([Val::from_u64(13), Val::from_u64(97)]);
     let fixed2: Vec<Option<Vec<ExtVal>>> = vec![None, Some(vec![ExtVal::from_u64(5)]), None];
-    let gpu2 = crate::cuda::evaluate_generated_pins_cuda(0, &traces, &shifts, &fixed2, z2)
+    let gpu2 = evaluate_generated_pins_cuda(0, &traces, &shifts, &fixed2, z2)
         .expect("GPU Ext2 generated pins");
     for (idx, ((m, &shift), f)) in mats.iter().zip(&shifts).zip(&fixed2).enumerate() {
         let mut cpu = f.clone().unwrap_or_default();
@@ -865,7 +876,7 @@ fn gpu_generated_pins_match_cpu_ext2_and_ext3() {
 
     let z3 = ExtVal3::new([Val::from_u64(11), Val::from_u64(24), Val::from_u64(37)]);
     let fixed3: Vec<Option<Vec<ExtVal3>>> = vec![Some(vec![ExtVal3::from_u64(9)]), None, None];
-    let gpu3 = crate::cuda::evaluate_generated_pins_cuda(0, &traces, &shifts, &fixed3, z3)
+    let gpu3 = evaluate_generated_pins_cuda(0, &traces, &shifts, &fixed3, z3)
         .expect("GPU Ext3 generated pins");
     for (idx, ((m, &shift), f)) in mats.iter().zip(&shifts).zip(&fixed3).enumerate() {
         let mut cpu = f.clone().unwrap_or_default();
@@ -888,7 +899,9 @@ fn gpu_dedup_identical_matrices_match_cpu() {
         (0..h * w)
             .map(|i| {
                 Val::from_u64(
-                    ((i as u64).wrapping_mul(2862933555777941757).wrapping_add(13))
+                    ((i as u64)
+                        .wrapping_mul(2862933555777941757)
+                        .wrapping_add(13))
                         % 0xffff_ffff_0000_0001,
                 )
             })

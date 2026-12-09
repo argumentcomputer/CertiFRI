@@ -5452,7 +5452,9 @@ impl CudaFriWorkspace {
             )
         };
         if status != 0 {
-            return Err(format!("chunked generated interp begin failed: CUDA error {status}"));
+            return Err(format!(
+                "chunked generated interp begin failed: CUDA error {status}"
+            ));
         }
 
         const PIN_GPU_CHUNK_BYTES: usize = 64 << 20;
@@ -5473,7 +5475,9 @@ impl CudaFriWorkspace {
                 )
             };
             if prep != 0 || dev_ptr.is_null() {
-                return Err(format!("chunked generated buf prepare failed: CUDA error {prep}"));
+                return Err(format!(
+                    "chunked generated buf prepare failed: CUDA error {prep}"
+                ));
             }
             generator.write_device_rows(DeviceTraceView {
                 device_id: self.device_id,
@@ -5509,7 +5513,9 @@ impl CudaFriWorkspace {
                 _ => unreachable!(),
             };
             if add_st != 0 {
-                return Err(format!("chunked generated interp add failed: CUDA error {add_st}"));
+                return Err(format!(
+                    "chunked generated interp add failed: CUDA error {add_st}"
+                ));
             }
             row_start += row_count;
         }
@@ -5540,7 +5546,9 @@ impl CudaFriWorkspace {
             _ => unreachable!(),
         };
         if fin_st != 0 {
-            return Err(format!("chunked generated interp finish failed: CUDA error {fin_st}"));
+            return Err(format!(
+                "chunked generated interp finish failed: CUDA error {fin_st}"
+            ));
         }
         Ok(output)
     }
@@ -6905,11 +6913,14 @@ where
                             );
                             let shift_pow_n = shift.exp_power_of_2(log_n);
                             let factor = (point.exp_power_of_2(log_n) - EF::from(shift_pow_n))
-                                * EF::from((Goldilocks::from_usize(height) * shift_pow_n).inverse());
-                            let sf = <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(
-                                &factor,
-                            )
-                            .to_vec();
+                                * EF::from(
+                                    (Goldilocks::from_usize(height) * shift_pow_n).inverse(),
+                                );
+                            let sf =
+                                <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(
+                                    &factor,
+                                )
+                                .to_vec();
                             (ws, sf)
                         });
                         match ws.interpolate_generated(
@@ -6921,8 +6932,7 @@ where
                         ) {
                             Ok(flat) => {
                                 row.extend(flat.chunks_exact(ext_degree).map(|c| {
-                                    EF::from_basis_coefficients_slice(c)
-                                        .expect("extension element")
+                                    EF::from_basis_coefficients_slice(c).expect("extension element")
                                 }));
                             }
                             Err(_) => {
@@ -7276,11 +7286,10 @@ impl CudaMixedMerkleTree {
         host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
         domain_v6: bool,
     ) -> Vec<[u8; 32]> {
-        let height = ldes
-            .first()
-            .copied()
-            .flatten()
-            .map_or_else(|| host_matrices[0].map_or(0, Matrix::height), CudaLde::height);
+        let height = ldes.first().copied().flatten().map_or_else(
+            || host_matrices[0].map_or(0, Matrix::height),
+            CudaLde::height,
+        );
         let mut digests = vec![[0u8; 32]; height];
         Self::hash_hybrid_height_group_into(
             device_id,
@@ -8494,7 +8503,7 @@ impl TruncatedMerkleTree {
     /// may have been freed.
     #[must_use]
     pub(crate) fn from_upper_layers(
-        digests: MerkleDigests,
+        digests: &MerkleDigests,
         row_count: usize,
         drop_levels: usize,
         dimensions: Vec<Dimensions>,

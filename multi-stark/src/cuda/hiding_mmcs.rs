@@ -556,13 +556,11 @@ impl HidingCudaMmcs {
                 committed_matrices,
                 materialize,
                 ..
-            } => {
-                &committed_matrices.get_or_init(|| {
-                    materialize
-                        .as_ref()
-                        .expect("CUDA hiding matrices have no materializer")()
-                })[index]
-            }
+            } => &committed_matrices.get_or_init(|| {
+                materialize
+                    .as_ref()
+                    .expect("CUDA hiding matrices have no materializer")()
+            })[index],
         }
     }
 

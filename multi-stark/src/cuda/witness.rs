@@ -1088,25 +1088,24 @@ pub(super) fn construct_bounded<EF: ExtensionField<Val>>(
         // matrix exceeds total available + evictable VRAM (for example beside a
         // large resident preprocessed commitment), compute it directly on host
         // without unnecessarily evicting prior matrices.
-        let evictable_lde_bytes = |resident: &[Option<CudaLde>],
-                                   host: &[Option<RowMajorMatrix<Val>>]|
-         -> usize {
-            resident
-                .iter()
-                .zip(host)
-                .filter_map(|(slot, h)| {
-                    h.is_none()
-                        .then(|| {
-                            slot.as_ref().map(|lde| {
-                                lde.height()
-                                    .saturating_mul(lde.width())
-                                    .saturating_mul(size_of::<Val>())
+        let evictable_lde_bytes =
+            |resident: &[Option<CudaLde>], host: &[Option<RowMajorMatrix<Val>>]| -> usize {
+                resident
+                    .iter()
+                    .zip(host)
+                    .filter_map(|(slot, h)| {
+                        h.is_none()
+                            .then(|| {
+                                slot.as_ref().map(|lde| {
+                                    lde.height()
+                                        .saturating_mul(lde.width())
+                                        .saturating_mul(size_of::<Val>())
+                                })
                             })
-                        })
-                        .flatten()
-                })
-                .sum()
-        };
+                            .flatten()
+                    })
+                    .sum()
+            };
         let can_fit_on_device = device_memory_info(device)
             .0
             .saturating_add(evictable_lde_bytes(&resident, &host))

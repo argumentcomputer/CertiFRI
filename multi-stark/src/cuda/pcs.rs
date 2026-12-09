@@ -466,7 +466,8 @@ where
             if let Some(lde) = dft.try_coset_lde_batch_host(&evaluations, log_blowup, shift) {
                 return lde;
             }
-            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None).0
+            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None)
+                .0
         })
         .collect()
 }
@@ -514,12 +515,13 @@ where
             .or_insert(0) += 1;
     }
 
-    let mut unique: Vec<(
+    type UniqueMatrix<F> = (
         u64,
         [u8; 32],
         RowMajorMatrix<F>,
         std::sync::Arc<RowMajorMatrix<F>>,
-    )> = Vec::new();
+    );
+    let mut unique: Vec<UniqueMatrix<F>> = Vec::new();
     let mut out = Vec::with_capacity(jobs.len());
     for (domain, evaluations) in jobs {
         let shift = F::GENERATOR / domain.shift();
@@ -550,11 +552,17 @@ where
         let lde = if let Some(lde) = dft.try_coset_lde_batch_host(&evaluations, log_blowup, shift) {
             lde
         } else {
-            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None).0
+            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None)
+                .0
         };
         let shared = std::sync::Arc::new(lde);
         if let Some(digest) = digest {
-            unique.push((shift_key, digest, evaluations, std::sync::Arc::clone(&shared)));
+            unique.push((
+                shift_key,
+                digest,
+                evaluations,
+                std::sync::Arc::clone(&shared),
+            ));
         }
         out.push(shared);
     }
@@ -2383,7 +2391,9 @@ where
                     let shift = Val::GENERATOR / domain.shift();
                     let lde = dft
                         .try_coset_lde_batch_host(&evals, log_blowup, shift)
-                        .unwrap_or_else(|| dft.coset_lde_to_host(&evals, log_blowup, shift, None).0);
+                        .unwrap_or_else(|| {
+                            dft.coset_lde_to_host(&evals, log_blowup, shift, None).0
+                        });
                     host_matrices[index] = Some(lde);
                 }
 
@@ -2400,8 +2410,7 @@ where
                                 .saturating_mul(size_of::<Val>())
                         })
                         .sum();
-                    let (free_now, _) =
-                        crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                    let (free_now, _) = crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
                     let transient_temp_cap = free_now
                         .saturating_sub(transient_output_bytes)
                         .saturating_sub(minimum_free)
@@ -2487,7 +2496,9 @@ where
                     let shift = Val::GENERATOR / domain.shift();
                     let lde = dft
                         .try_coset_lde_batch_host(&evals, log_blowup, shift)
-                        .unwrap_or_else(|| dft.coset_lde_to_host(&evals, log_blowup, shift, None).0);
+                        .unwrap_or_else(|| {
+                            dft.coset_lde_to_host(&evals, log_blowup, shift, None).0
+                        });
                     host_matrices[index] = Some(lde);
                 }
                 if crate::cuda::memory_diagnostics_enabled() {
@@ -2508,8 +2519,7 @@ where
                                 .saturating_mul(size_of::<Val>())
                         })
                         .sum();
-                    let (free_now, _) =
-                        crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                    let (free_now, _) = crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
                     let durable_temp_cap = free_now
                         .saturating_sub(durable_total_bytes)
                         .saturating_sub(minimum_free)

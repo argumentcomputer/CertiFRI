@@ -51,7 +51,8 @@ fn stored_lde(
         .to_row_major_matrix()
 }
 
-/// Serializes the tests that cap the transform domain, which is global.
+/// Serializes the tests that set or read process-wide prover state: the
+/// transform-domain cap, forced admission failures and the path counters.
 static NTT_CAP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn ntt_cap_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -726,6 +727,96 @@ fn cuda_recompute_preprocessed_proofs_are_byte_identical() {
     }
 }
 
+/// Two circuits share one fixed table but differ in quotient degree, and the
+/// one with the smaller quotient domain is evaluated first: the later job
+/// must not read the shorter device prefix of the shared table kept from the
+/// earlier one. Proofs under regenerated LDEs verify and are byte-identical
+/// to proofs over stored LDEs.
+#[test]
+fn cuda_recompute_shared_fixed_table_growing_quotient_degree() {
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let n = 4096usize;
+    let comm = CommitmentParameters {
+        log_blowup: 2,
+        cap_height: 0,
+    };
+    let fri = FriParameters {
+        log_final_poly_len: 1,
+        max_log_arity: 2,
+        num_queries: 8,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    let circuits = || {
+        let mut prep = Vec::with_capacity(n * 4);
+        let mut low = Vec::with_capacity(n * 2);
+        let mut high = Vec::with_capacity(n * 2);
+        for row in 0..n {
+            let a = Goldilocks::from_usize(row + 1);
+            let b = Goldilocks::from_usize(2 * row + 3);
+            prep.extend([Goldilocks::from_usize(row + 7), a, b, a + b]);
+            low.extend([a, a + Goldilocks::ONE]);
+            high.extend([a, a * a * a]);
+        }
+        // Four columns of 2^12 rows reach the size at which identical fixed
+        // tables are shared.
+        let prep = RowMajorMatrix::new(prep, 4);
+        let inputs = vec![
+            CircuitInputs {
+                main_width: 2,
+                preprocessed: Some(prep.clone()),
+                constraints: vec![
+                    Expr::main(0) - Expr::preprocessed(1),
+                    Expr::main(1) - Expr::main(0) - Expr::constant(Goldilocks::ONE),
+                ],
+                ..Default::default()
+            },
+            CircuitInputs {
+                main_width: 2,
+                preprocessed: Some(prep),
+                constraints: vec![
+                    Expr::main(0) - Expr::preprocessed(1),
+                    Expr::main(0) * Expr::main(0) * Expr::main(0) - Expr::main(1),
+                ],
+                ..Default::default()
+            },
+        ];
+        (
+            inputs,
+            vec![RowMajorMatrix::new(low, 2), RowMajorMatrix::new(high, 2)],
+        )
+    };
+    crate::cuda::recompute::FORCE_HOST_PREFIXES.with(|force| force.set(false));
+    crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(|blocks| blocks.set(false));
+    crate::cuda::recompute::RECOMPUTE_TREE_BYTES_OVERRIDE.with(|bytes| bytes.set(None));
+    let mut proofs = Vec::new();
+    for storage in [LdeStorage::Stored, LdeStorage::Recompute] {
+        let config =
+            GoldilocksBlake3V6Config::with_device(comm, fri, FriBatching::Tensor, Some(device))
+                .without_disk_spill()
+                .with_lde_storage(storage);
+        let (inputs, traces) = circuits();
+        let (system, key) = System::new(config, inputs);
+        assert!(
+            system.circuits[0].quotient_degree() < system.circuits[1].quotient_degree(),
+            "the first circuit has the smaller quotient domain"
+        );
+        if storage == LdeStorage::Recompute {
+            let data = key.preprocessed_data.as_ref().unwrap();
+            let first = data.recompute_source(0).expect("regenerated fixed table");
+            let second = data.recompute_source(1).expect("regenerated fixed table");
+            assert!(first.same_lde(second), "the circuits share one fixed LDE");
+        }
+        let proof = system.prove_multiple_claims_streaming(&key, &[], traces);
+        system
+            .verify_multiple_claims(&[], &proof)
+            .unwrap_or_else(|e| panic!("{storage:?} proof must verify: {e:?}"));
+        proofs.push(proof.to_bytes().unwrap());
+    }
+    assert_eq!(proofs[0], proofs[1], "proof bytes");
+}
+
 /// Many small-to-medium circuits with shape-only lookups over generated
 /// traces at blowup 4, the shape of a leaf claim proof: every lookup job fits
 /// on the device. Returns the proof bytes and the stage-two seconds.
@@ -844,6 +935,7 @@ fn many_lookup_circuits_proof(
 /// commitment, as when circuits keep none.
 #[test]
 fn cuda_many_lookup_circuits_stay_resident() {
+    let _lock = ntt_cap_lock();
     let baseline = crate::types::LOOKUP_GRAPH_JOBS.load(std::sync::atomic::Ordering::SeqCst);
     let mut proofs = Vec::new();
     for circuits_keep_tables in [false, true] {

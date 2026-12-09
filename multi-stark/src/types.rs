@@ -1085,7 +1085,8 @@ where
     // Quotient-domain prefixes of regenerated sources kept on the device
     // while this or a later job reads them, such as a preprocessed table that
     // several circuits share: one transform and one trace upload each,
-    // rather than one per coset block and job.
+    // rather than one per coset block and job. A prefix serves any job whose
+    // quotient domain is no longer than it.
     let mut device_prefixes: Vec<(RecomputeLde, crate::cuda::CudaLde)> = Vec::new();
     let mut ldes = Vec::with_capacity(inputs.len());
     for (index, input) in inputs.iter().enumerate() {
@@ -1191,16 +1192,20 @@ where
             }
             _ => None,
         };
-        device_prefixes.retain(|(cached, _)| {
-            inputs[index..].iter().any(|job| {
-                [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
-                    .into_iter()
-                    .flatten()
-                    .any(|(data, matrix)| {
-                        mmcs.recompute_source(data, matrix)
-                            .is_some_and(|source| source.same_lde(cached))
-                    })
-            })
+        let reads = |job: &CudaQuotientJob<'a>, cached: &RecomputeLde| {
+            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
+                .into_iter()
+                .flatten()
+                .any(|(data, matrix)| {
+                    mmcs.recompute_source(data, matrix)
+                        .is_some_and(|source| source.same_lde(cached))
+                })
+        };
+        // A prefix this job reads but too short for its quotient domain is
+        // dropped rather than held beside the longer one built below.
+        device_prefixes.retain(|(cached, prefix)| {
+            (prefix.height() >= quotient_size || !reads(input, cached))
+                && inputs[index..].iter().any(|job| reads(job, cached))
         });
         #[cfg(test)]
         let blocks_only = crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(std::cell::Cell::get);
@@ -1217,9 +1222,9 @@ where
                 .saturating_add(crate::cuda::quotient_regenerated_block_bytes(&sources));
             for source in sources {
                 if let crate::cuda::QuotientBlockSource::Regenerated(source) = source
-                    && !device_prefixes
-                        .iter()
-                        .any(|(cached, _)| cached.same_lde(source))
+                    && !device_prefixes.iter().any(|(cached, prefix)| {
+                        cached.same_lde(source) && prefix.height() >= quotient_size
+                    })
                 {
                     let free = crate::cuda::device_memory_info(device_id).0;
                     if let Some(prefix) =
@@ -1233,11 +1238,14 @@ where
         fn prefixed<'b>(
             source: crate::cuda::QuotientBlockSource<'b>,
             prefixes: &'b [(RecomputeLde, crate::cuda::CudaLde)],
+            quotient_size: usize,
         ) -> crate::cuda::QuotientBlockSource<'b> {
             match source {
                 crate::cuda::QuotientBlockSource::Regenerated(regenerated) => prefixes
                     .iter()
-                    .find(|(cached, _)| cached.same_lde(regenerated))
+                    .find(|(cached, prefix)| {
+                        cached.same_lde(regenerated) && prefix.height() >= quotient_size
+                    })
                     .map_or(source, |(_, prefix)| {
                         crate::cuda::QuotientBlockSource::Resident(prefix)
                     }),
@@ -1246,9 +1254,9 @@ where
         }
         let regenerated = regenerated.map(|(main, stage2, preprocessed)| {
             (
-                prefixed(main, &device_prefixes),
-                prefixed(stage2, &device_prefixes),
-                preprocessed.map(|source| prefixed(source, &device_prefixes)),
+                prefixed(main, &device_prefixes, quotient_size),
+                prefixed(stage2, &device_prefixes, quotient_size),
+                preprocessed.map(|source| prefixed(source, &device_prefixes, quotient_size)),
             )
         });
         // Each coset block regenerates from the whole trace: keep regenerated

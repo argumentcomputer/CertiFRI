@@ -209,6 +209,23 @@ impl Planner {
         cache.shapes.insert(key, Arc::clone(&plan));
         plan
     }
+
+    /// Drops every cached plan over `height` input rows with coset `shift`,
+    /// together with its host powers, and returns the stored word of the
+    /// power `shift^1` that device caches of those powers are keyed by.
+    /// Plans already handed out stay valid.
+    pub(crate) fn forget_shift(&self, height: usize, shift: Goldilocks) -> Option<u64> {
+        use p3_field::PrimeField64;
+        let shift = shift.as_canonical_u64();
+        let mut cache = self.plans.write().expect("NTT plan cache poisoned");
+        cache
+            .shapes
+            .retain(|&(h, _, _, s), _| !(h == height && s == Some(shift)));
+        let powers = cache.powers.remove(&(height, shift))?;
+        // SAFETY: `Goldilocks` is a transparent `u64` and the powers hold
+        // `height >= 2` elements whenever device constants were keyed by them.
+        (powers.len() > 1).then(|| unsafe { *powers.as_ptr().cast::<u64>().add(1) })
+    }
 }
 
 /// `NTT::InputOutputOrder`: whether the input and the output are in natural

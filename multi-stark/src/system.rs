@@ -138,27 +138,156 @@ mod opt_arc_matrix_serde {
 /// multi-shard tiled systems sharing one fixed table pay `1×` host RAM instead
 /// of `S×`.
 pub(crate) fn share_preprocessed_matrix<F: Field>(
-    seen: &mut Vec<std::sync::Arc<RowMajorMatrix<F>>>,
+    seen: &mut Vec<(std::sync::Arc<RowMajorMatrix<F>>, [u8; 32])>,
     mat: RowMajorMatrix<F>,
 ) -> std::sync::Arc<RowMajorMatrix<F>> {
     const MIN_SHARE_ELEMS: usize = 1 << 14;
     if mat.values.len() >= MIN_SHARE_ELEMS {
-        for prev in seen.iter() {
-            if prev.width == mat.width
-                && prev.values.len() == mat.values.len()
-                && prev.values[..16] == mat.values[..16]
-                && prev.values[prev.values.len() - 16..] == mat.values[mat.values.len() - 16..]
-                && prev.values == mat.values
-            {
+        let digest = matrix_content_digest(&mat);
+        for (prev, prev_digest) in seen.iter() {
+            if *prev_digest == digest && prev.width == mat.width {
                 return std::sync::Arc::clone(prev);
             }
         }
         let arc = std::sync::Arc::new(mat);
-        seen.push(std::sync::Arc::clone(&arc));
+        seen.push((std::sync::Arc::clone(&arc), digest));
         arc
     } else {
         std::sync::Arc::new(mat)
     }
+}
+
+/// [`share_preprocessed_matrix`] for a matrix already shared: the same
+/// allocation is recognized without hashing it again.
+fn share_preprocessed_arc<F: Field>(
+    seen: &mut Vec<(std::sync::Arc<RowMajorMatrix<F>>, [u8; 32])>,
+    mat: std::sync::Arc<RowMajorMatrix<F>>,
+) -> std::sync::Arc<RowMajorMatrix<F>> {
+    const MIN_SHARE_ELEMS: usize = 1 << 14;
+    if let Some((prev, _)) = seen
+        .iter()
+        .find(|(prev, _)| std::sync::Arc::ptr_eq(prev, &mat))
+    {
+        return std::sync::Arc::clone(prev);
+    }
+    if mat.values.len() < MIN_SHARE_ELEMS {
+        return mat;
+    }
+    let digest = matrix_content_digest(&mat);
+    for (prev, prev_digest) in seen.iter() {
+        if *prev_digest == digest && prev.width == mat.width {
+            return std::sync::Arc::clone(prev);
+        }
+    }
+    seen.push((std::sync::Arc::clone(&mat), digest));
+    mat
+}
+
+/// A circuit's inputs whose fixed table may be shared with other circuits
+/// or with the caller, passed to [`System::new_shared`] without a copy.
+pub struct SharedCircuitInputs<F: Field> {
+    /// The circuit; its `preprocessed` must be `None` when `preprocessed`
+    /// below is set.
+    pub inputs: CircuitInputs<F>,
+    pub preprocessed: Option<std::sync::Arc<RowMajorMatrix<F>>>,
+}
+
+impl<F: Field> From<CircuitInputs<F>> for SharedCircuitInputs<F> {
+    fn from(inputs: CircuitInputs<F>) -> Self {
+        Self {
+            inputs,
+            preprocessed: None,
+        }
+    }
+}
+
+/// Feeds `Hash` input to a BLAKE3 hasher. Field elements hash as a few bytes
+/// each, so input is buffered and passed to BLAKE3 in large slices, where it
+/// runs at full SIMD width; the digest does not depend on the buffering.
+struct DigestWriter {
+    hasher: blake3::Hasher,
+    buffer: Vec<u8>,
+}
+
+impl DigestWriter {
+    const BUFFER_BYTES: usize = 1 << 16;
+
+    fn new() -> Self {
+        Self {
+            hasher: blake3::Hasher::new(),
+            buffer: Vec::with_capacity(Self::BUFFER_BYTES),
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        self.hasher.update(&self.buffer);
+        *self.hasher.finalize().as_bytes()
+    }
+}
+
+/// Writes the bytes `Goldilocks`'s `Hash` would, one canonical `u64` per
+/// element in native byte order, without a call per element.
+fn write_goldilocks_canonical(writer: &mut DigestWriter, values: &[p3_goldilocks::Goldilocks]) {
+    use p3_field::PrimeField64;
+    let mut words = [0u64; 2048];
+    for block in values.chunks(words.len()) {
+        for (word, value) in words.iter_mut().zip(block) {
+            *word = value.as_canonical_u64();
+        }
+        let words = &words[..block.len()];
+        // SAFETY: `u64` has no padding, so its words are plain bytes.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), size_of_val(words)) };
+        core::hash::Hasher::write(writer, bytes);
+    }
+}
+
+impl core::hash::Hasher for DigestWriter {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        if self.buffer.len() + bytes.len() > Self::BUFFER_BYTES {
+            self.hasher.update(&self.buffer);
+            self.buffer.clear();
+        }
+        if bytes.len() >= Self::BUFFER_BYTES {
+            self.hasher.update(bytes);
+        } else {
+            self.buffer.extend_from_slice(bytes);
+        }
+    }
+}
+
+/// A BLAKE3 digest of a matrix's dimensions and values, hashed in parallel
+/// chunks: equal digests identify equal matrices.
+pub(crate) fn matrix_content_digest<F: Field>(matrix: &RowMajorMatrix<F>) -> [u8; 32] {
+    const CHUNK_ELEMS: usize = 1 << 16;
+    let chunk_digests: Vec<[u8; 32]> = matrix
+        .values
+        .par_chunks(CHUNK_ELEMS)
+        .map(|chunk| {
+            let mut writer = DigestWriter::new();
+            if core::any::TypeId::of::<F>() == core::any::TypeId::of::<p3_goldilocks::Goldilocks>()
+            {
+                // SAFETY: `F` is `Goldilocks`, checked above.
+                let chunk: &[p3_goldilocks::Goldilocks] =
+                    unsafe { core::slice::from_raw_parts(chunk.as_ptr().cast(), chunk.len()) };
+                write_goldilocks_canonical(&mut writer, chunk);
+            } else {
+                core::hash::Hash::hash_slice(chunk, &mut writer);
+            }
+            writer.finalize()
+        })
+        .collect();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(matrix.height() as u64).to_le_bytes());
+    hasher.update(&(matrix.width() as u64).to_le_bytes());
+    for digest in &chunk_digests {
+        hasher.update(digest);
+    }
+    *hasher.finalize().as_bytes()
 }
 
 /// A compiled circuit within the system, with the metadata the prover and
@@ -423,6 +552,21 @@ impl<SC: ProofConfig> System<SC> {
         Self::new_with_optional_env_cache(config, inputs, false)
     }
 
+    /// [`Self::new`] over circuits whose fixed tables may be shared: a table
+    /// passed as one `Arc` to several circuits is committed, retained and
+    /// deduplicated without copying or hashing it again. The prover-key cache
+    /// of `MULTI_STARK_PREPROC_CACHE_DIR` is not consulted.
+    ///
+    /// # Panics
+    /// As [`Self::new`], and if a circuit sets both its own and a shared
+    /// preprocessed matrix.
+    pub fn new_shared(
+        config: SC,
+        inputs: impl IntoIterator<Item = SharedCircuitInputs<Val<SC>>>,
+    ) -> (Self, ProverKey<SC>) {
+        Self::new_inner_shared(config, inputs, true)
+    }
+
     fn new_with_optional_env_cache(
         config: SC,
         inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
@@ -448,6 +592,21 @@ impl<SC: ProofConfig> System<SC> {
         inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,
         retain_preprocessed: bool,
     ) -> (Self, ProverKey<SC>) {
+        Self::new_inner_shared(
+            config,
+            inputs
+                .into_iter()
+                .map(|input| SharedCircuitInputs::from(input.into())),
+            retain_preprocessed,
+        )
+    }
+
+    fn new_inner_shared(
+        config: SC,
+        inputs: impl IntoIterator<Item = SharedCircuitInputs<Val<SC>>>,
+        retain_preprocessed: bool,
+    ) -> (Self, ProverKey<SC>) {
+        let _timer = crate::prover::PhaseTimer::start("system_setup");
         let (is_zk, max_quotient_degree, min_zk_height) = validate_config_for_setup(&config);
         let pcs = config.pcs();
         let params = extension_params::<SC>();
@@ -458,14 +617,44 @@ impl<SC: ProofConfig> System<SC> {
         let mut shared_prep = vec![];
 
         let mut prep_iter = inputs.into_iter().enumerate().filter_map(|(i, input)| {
-            let (mut circuit, preprocessed) = compile_circuit_input(
-                i,
-                input.into(),
-                &params,
-                is_zk,
-                max_quotient_degree,
-                min_zk_height,
-            );
+            let SharedCircuitInputs {
+                inputs: input,
+                preprocessed: shared,
+            } = input;
+            let (mut circuit, preprocessed) = match shared {
+                Some(shared) => {
+                    assert!(
+                        input.preprocessed.is_none(),
+                        "circuit {i}: both an owned and a shared preprocessed matrix"
+                    );
+                    let circuit = compile_circuit_spec(
+                        i,
+                        input,
+                        (shared.width(), shared.height()),
+                        &params,
+                        is_zk,
+                        max_quotient_degree,
+                        min_zk_height,
+                    );
+                    (
+                        circuit,
+                        Some(share_preprocessed_arc(&mut shared_prep, shared)),
+                    )
+                }
+                None => {
+                    let (circuit, preprocessed) = compile_circuit_input(
+                        i,
+                        input,
+                        &params,
+                        is_zk,
+                        max_quotient_degree,
+                        min_zk_height,
+                    );
+                    let preprocessed = preprocessed
+                        .map(|matrix| share_preprocessed_matrix(&mut shared_prep, matrix));
+                    (circuit, preprocessed)
+                }
+            };
 
             let item = if let Some(preprocessed) = preprocessed {
                 preprocessed_indices.push(Some(next_preprocessed_index));
@@ -473,9 +662,11 @@ impl<SC: ProofConfig> System<SC> {
                 let domain = pcs.natural_domain_for_degree(preprocessed.height());
                 let retain_1x =
                     !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
+                // Each matrix was deduplicated as it was pulled, so identical
+                // fixed tables share one copy among the circuits, the
+                // commitment and its retained traces.
                 if retain_preprocessed {
-                    circuit.preprocessed =
-                        Some(share_preprocessed_matrix(&mut shared_prep, preprocessed.clone()));
+                    circuit.preprocessed = Some(std::sync::Arc::clone(&preprocessed));
                 }
                 Some((domain, preprocessed, retain_1x))
             } else {
@@ -486,13 +677,17 @@ impl<SC: ProofConfig> System<SC> {
             item
         });
 
-        let (preprocessed_commit, preprocessed_data) =
-            match config.commit_preprocessed(&mut prep_iter) {
-                Some((commit, data)) => (Some(commit), Some(data)),
-                None => (None, None),
-            };
+        let committed = {
+            let _timer = crate::prover::PhaseTimer::start("system_preprocessed_commit");
+            config.commit_preprocessed_shared(&mut prep_iter)
+        };
+        let (preprocessed_commit, preprocessed_data) = match committed {
+            Some((commit, data)) => (Some(commit), Some(data)),
+            None => (None, None),
+        };
         // Ensure all inputs are drained even if a custom backend stopped early.
         for _ in prep_iter {}
+        drop(shared_prep);
 
         let (vk_digest, vk_digest_64) = compute_vk_digests_for_version::<Val<SC>, SC::Challenge>(
             &circuits,
@@ -531,11 +726,10 @@ impl<SC: ProofConfig> System<SC> {
                         let domain = pcs.natural_domain_for_degree(preprocessed.height());
                         let retain_1x =
                             !retain_preprocessed && circuit.graph.lookup_prefix_uses_preprocessed();
+                        let preprocessed =
+                            share_preprocessed_matrix(&mut shared_prep, preprocessed);
                         if retain_preprocessed {
-                            circuit.preprocessed = Some(share_preprocessed_matrix(
-                                &mut shared_prep,
-                                preprocessed.clone(),
-                            ));
+                            circuit.preprocessed = Some(std::sync::Arc::clone(&preprocessed));
                         }
                         Some((domain, preprocessed, retain_1x))
                     } else {
@@ -544,12 +738,16 @@ impl<SC: ProofConfig> System<SC> {
                     }
                 });
 
-        let (preprocessed_commit, preprocessed_data) =
-            match config.commit_preprocessed(&mut prep_iter) {
-                Some((commit, data)) => (Some(commit), Some(data)),
-                None => (None, None),
-            };
+        let committed = {
+            let _timer = crate::prover::PhaseTimer::start("system_preprocessed_commit");
+            config.commit_preprocessed_shared(&mut prep_iter)
+        };
+        let (preprocessed_commit, preprocessed_data) = match committed {
+            Some((commit, data)) => (Some(commit), Some(data)),
+            None => (None, None),
+        };
         for _ in prep_iter {}
+        drop(shared_prep);
 
         let (vk_digest, vk_digest_64) = compute_vk_digests_for_version::<Val<SC>, SC::Challenge>(
             &circuits,
@@ -707,6 +905,34 @@ pub(crate) fn compile_circuit_input<F: Field>(
     max_quotient_degree: usize,
     min_zk_height: usize,
 ) -> (Circuit<F>, Option<RowMajorMatrix<F>>) {
+    let mut input = input;
+    let preprocessed = input.preprocessed.take();
+    let dims = preprocessed
+        .as_ref()
+        .map_or((0, 0), |m| (m.width(), m.height()));
+    let circuit = compile_circuit_spec(
+        i,
+        input,
+        dims,
+        params,
+        is_zk,
+        max_quotient_degree,
+        min_zk_height,
+    );
+    (circuit, preprocessed)
+}
+
+/// Compiles circuit `i`, whose preprocessed matrix, held elsewhere, has
+/// dimensions `(preprocessed_width, preprocessed_height)`.
+fn compile_circuit_spec<F: Field>(
+    i: usize,
+    input: CircuitInputs<F>,
+    (preprocessed_width, preprocessed_height): (usize, usize),
+    params: &ExtensionParams<F>,
+    is_zk: bool,
+    max_quotient_degree: usize,
+    min_zk_height: usize,
+) -> Circuit<F> {
     let d = params.degree;
     let num_lookups = input.lookups.len();
     let group_size = input.lookup_group_size.max(1);
@@ -714,8 +940,6 @@ pub(crate) fn compile_circuit_input<F: Field>(
         group_size <= crate::lookup::MAX_LOOKUP_GROUP,
         "circuit {i}: lookup_group_size {group_size} exceeds MAX_LOOKUP_GROUP",
     );
-    let preprocessed_width = input.preprocessed.as_ref().map_or(0, |m| m.width());
-    let preprocessed_height = input.preprocessed.as_ref().map_or(0, |m| m.height());
     let s2_width = stage2_width(num_lookups, group_size, d);
     let n_publics = num_publics(d);
 
@@ -787,7 +1011,7 @@ pub(crate) fn compile_circuit_input<F: Field>(
             min_zk_height,
         );
     }
-    (circuit, input.preprocessed)
+    circuit
 }
 
 /// Computes the canonical protocol-`v6` verifying-key / constraint-graph digest
@@ -1486,5 +1710,118 @@ mod tests {
                 "honest proof rejected at height {n}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_inputs {
+    use super::*;
+    use crate::types::{CommitmentParameters, FriParameters, GoldilocksBlake3Config};
+    use p3_goldilocks::Goldilocks;
+
+    fn config() -> GoldilocksBlake3Config {
+        GoldilocksBlake3Config::new(
+            CommitmentParameters {
+                log_blowup: 1,
+                cap_height: 0,
+            },
+            FriParameters {
+                log_final_poly_len: 0,
+                max_log_arity: 1,
+                num_queries: 32,
+                commit_proof_of_work_bits: 0,
+                query_proof_of_work_bits: 0,
+            },
+        )
+    }
+
+    fn circuit(k: u64) -> CircuitInputs<Goldilocks> {
+        CircuitInputs {
+            main_width: 1,
+            constraints: vec![
+                Expr::main(0) - Expr::preprocessed(0) * Expr::Const(Goldilocks::new(k)),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// Circuits given one shared fixed table through [`System::new_shared`]
+    /// hold that allocation and prove the same bytes as circuits given
+    /// copies through [`System::new`].
+    #[test]
+    fn new_shared_matches_owned_copies() {
+        let rows = 1usize << 13;
+        let table = std::sync::Arc::new(RowMajorMatrix::new(
+            (0..rows * 2)
+                .map(|i| Goldilocks::new(i as u64 * 7 + 1))
+                .collect(),
+            2,
+        ));
+        let circuits = 3u64;
+        let (owned, owned_key) = System::new(
+            config(),
+            (1..=circuits).map(|k| CircuitInputs {
+                preprocessed: Some(RowMajorMatrix::clone(&table)),
+                ..circuit(k)
+            }),
+        );
+        let (shared, shared_key) = System::new_shared(
+            config(),
+            (1..=circuits).map(|k| SharedCircuitInputs {
+                inputs: circuit(k),
+                preprocessed: Some(std::sync::Arc::clone(&table)),
+            }),
+        );
+        assert_eq!(owned.vk_digest, shared.vk_digest);
+        for circuit in &shared.circuits {
+            assert!(std::sync::Arc::ptr_eq(
+                circuit.preprocessed.as_ref().unwrap(),
+                &table
+            ));
+        }
+        let traces = || {
+            (1..=circuits)
+                .map(|k| {
+                    RowMajorMatrix::new(
+                        table
+                            .rows()
+                            .map(|mut row| row.next().unwrap() * Goldilocks::new(k))
+                            .collect(),
+                        1,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let no_claims: &[&[Val<GoldilocksBlake3Config>]] = &[];
+        let prove = |system: &System<GoldilocksBlake3Config>, key| {
+            let witness = SystemWitness::from_stage_1(traces(), system);
+            let proof = system.prove_multiple_claims(key, no_claims, witness);
+            system.verify_multiple_claims(no_claims, &proof).unwrap();
+            proof.to_bytes().unwrap()
+        };
+        assert_eq!(prove(&owned, &owned_key), prove(&shared, &shared_key));
+    }
+
+    #[test]
+    #[ignore = "timing; run explicitly"]
+    fn shared_fixed_table_clone_and_digest_timing() {
+        let rows = 1usize << 24;
+        let width = 83;
+        let values: Vec<Goldilocks> = (0..rows * width)
+            .into_par_iter()
+            .map(|i| Goldilocks::new(i as u64 * 0x9e37_79b9))
+            .collect();
+        let matrix = std::sync::Arc::new(RowMajorMatrix::new(values, width));
+        let started = std::time::Instant::now();
+        let copy = RowMajorMatrix::clone(&matrix);
+        let cloned = started.elapsed();
+        let started = std::time::Instant::now();
+        let digest = matrix_content_digest(&copy);
+        eprintln!(
+            "2^24x83 table: clone {:.3}s, digest {:.3}s ({:x?})",
+            cloned.as_secs_f64(),
+            started.elapsed().as_secs_f64(),
+            &digest[..4]
+        );
     }
 }

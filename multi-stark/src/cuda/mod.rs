@@ -13,6 +13,8 @@ pub(crate) mod mmcs;
 mod offload;
 #[doc(hidden)]
 pub mod pcs;
+pub(crate) mod recompute;
+pub use recompute::LdeStorage;
 pub(crate) mod sppark;
 pub(crate) mod witness;
 
@@ -198,6 +200,69 @@ impl CudaDft {
 
     /// Computes a coset LDE whose bit-reversed storage remains on the GPU.
     #[must_use]
+    /// `trace` held on the device, for regenerating LDE row blocks from it
+    /// without uploading it each time.
+    pub(crate) fn upload_trace(&self, trace: &RowMajorMatrix<Goldilocks>) -> CudaLde {
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `trace` is a valid host buffer of the given dimensions, read
+        // before the call returns; success transfers the allocation.
+        let status = unsafe {
+            multi_stark_cuda_trace_upload(
+                self.device_id,
+                &mut handle,
+                trace.values.as_ptr().cast(),
+                trace.height(),
+                trace.width(),
+            )
+        };
+        check_cuda(status, "trace upload");
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null trace handle"),
+            trace.height(),
+            trace.width(),
+        )
+    }
+
+    /// [`Self::coset_lde_batch_resident`] over columns `columns` of a trace
+    /// from [`Self::upload_trace`]: the same values, without a retained trace.
+    pub(crate) fn coset_lde_from_device_trace(
+        &self,
+        trace: &CudaLde,
+        columns: core::ops::Range<usize>,
+        added_bits: usize,
+        shift: Goldilocks,
+    ) -> CudaLde {
+        assert!(columns.start < columns.end && columns.end <= trace.width);
+        let height = trace.height;
+        let extended_height = height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        Self::validate_dimensions(extended_height, columns.len());
+        let plan = self.lde_plan(height, columns.len(), added_bits, shift);
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `trace` holds a device trace of its dimensions, alive for
+        // the call; success transfers the new allocation.
+        let status = unsafe {
+            multi_stark_cuda_coset_lde_from_trace(
+                self.device_id,
+                &mut handle,
+                trace.raw_handle(),
+                columns.start,
+                columns.len(),
+                added_bits,
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "coset LDE from device trace");
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+            extended_height,
+            columns.len(),
+        )
+    }
+
     pub(crate) fn coset_lde_batch_resident(
         &self,
         matrix: &RowMajorMatrix<Goldilocks>,
@@ -583,6 +648,21 @@ impl CudaDft {
         let plan = self.lde_plan(height, 1, added_bits, shift);
         let status = unsafe { multi_stark_cuda_prepare_lde_constants(self.device_id, plan.raw()) };
         check_cuda(status, "prepare resident LDE constants");
+    }
+
+    /// Frees the device and host coset powers cached for LDEs of `height`
+    /// rows with `shift`. Must not race another transform with the same
+    /// `(height, shift)`.
+    pub(crate) fn forget_coset_shift(&self, height: usize, shift: Goldilocks) {
+        if height <= 1 {
+            return;
+        }
+        let Some(key) = self.planner.forget_shift(height, shift) else {
+            return;
+        };
+        // SAFETY: the call only reads its scalar arguments.
+        let status = unsafe { multi_stark_cuda_release_lde_constants(self.device_id, height, key) };
+        check_cuda(status, "release resident LDE constants");
     }
 
     /// Computes a resident bit-reversed LDE directly from shifted polynomial
@@ -1104,10 +1184,22 @@ pub(crate) fn scatter_lde_panel(
     lde: &CudaLde,
     col_start: usize,
 ) {
-    const CHUNK_BYTES: usize = 128 << 20;
-    let height = dst.height();
     let total_width = dst.width();
+    scatter_lde_panel_rows(&mut dst.values, total_width, lde, col_start);
+}
+
+/// [`scatter_lde_panel`] into the rows of a `total_width`-wide row-major
+/// matrix that `dst` holds.
+pub(crate) fn scatter_lde_panel_rows(
+    dst: &mut [Goldilocks],
+    total_width: usize,
+    lde: &CudaLde,
+    col_start: usize,
+) {
+    const CHUNK_BYTES: usize = 128 << 20;
+    let height = dst.len() / total_width.max(1);
     let count = lde.width();
+    assert_eq!(dst.len(), height * total_width);
     assert_eq!(lde.height(), height);
     assert!(col_start + count <= total_width);
     if count == 0 || height == 0 {
@@ -1120,8 +1212,7 @@ pub(crate) fn scatter_lde_panel(
         let n_rows = (height - row_start).min(chunk_rows);
         let slice = &mut chunk_buf[..n_rows * count];
         lde.copy_rows_to_host(row_start, n_rows, slice);
-        let dst_slice =
-            &mut dst.values[row_start * total_width..(row_start + n_rows) * total_width];
+        let dst_slice = &mut dst[row_start * total_width..(row_start + n_rows) * total_width];
         if n_rows >= 1024 {
             dst_slice
                 .par_chunks_exact_mut(total_width)
@@ -1611,6 +1702,11 @@ impl CudaLde {
         })
     }
 
+    /// The generator this LDE's trace is regenerated from, if any.
+    pub(crate) fn trace_generator(&self) -> Option<Generator> {
+        self.generator().cloned()
+    }
+
     fn generator(&self) -> Option<&Generator> {
         let context = unsafe { multi_stark_cuda_lde_generator_context(self.raw_handle()) };
         // SAFETY: the handle owns the boxed generator until it is destroyed,
@@ -1664,6 +1760,40 @@ impl CudaLde {
         let status =
             unsafe { multi_stark_cuda_lde_release_values(self.device_id, self.handle.as_ptr()) };
         check_cuda(status, "resident LDE value release");
+    }
+
+    /// A handle without values for an LDE of `trace` with `added_bits`
+    /// added bits, serving `trace` to kernels that read only the trace.
+    ///
+    /// # Safety
+    ///
+    /// `trace` must outlive the returned handle.
+    pub(crate) unsafe fn trace_view(
+        device_id: i32,
+        trace: &RowMajorMatrix<Goldilocks>,
+        added_bits: usize,
+    ) -> Self {
+        let lde_height = trace.height() << added_bits;
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `handle` is a valid output pointer.
+        let status = unsafe {
+            multi_stark_cuda_lde_create_trace_view(
+                device_id,
+                &mut handle,
+                lde_height,
+                trace.width(),
+            )
+        };
+        check_cuda(status, "trace view creation");
+        let view = Self::from_raw(
+            device_id,
+            NonNull::new(handle).expect("CUDA returned a null trace view"),
+            lde_height,
+            trace.width(),
+        );
+        // SAFETY: the caller keeps `trace` alive for the handle's lifetime.
+        unsafe { view.attach_trace(trace) };
+        view
     }
 
     /// # Safety
@@ -4393,6 +4523,193 @@ pub(crate) fn quotient_eval_blocks(
     }
 }
 
+/// A source of [`quotient_eval_regenerated`]: an LDE resident on the device,
+/// or one regenerated from its trace one quotient coset block at a time.
+#[derive(Clone, Copy)]
+pub(crate) enum QuotientBlockSource<'a> {
+    Resident(&'a CudaLde),
+    Regenerated(&'a recompute::RecomputeLde),
+}
+
+impl QuotientBlockSource<'_> {
+    fn width(self) -> usize {
+        match self {
+            Self::Resident(lde) => lde.width(),
+            Self::Regenerated(source) => source.width(),
+        }
+    }
+}
+
+struct QuotientDeviceLoaderState<'a> {
+    sources: [Option<QuotientBlockSource<'a>>; 3],
+    // The current block's regenerated LDEs, one per regenerated source.
+    blocks: [Option<CudaLde>; 3],
+}
+
+unsafe extern "C" fn quotient_device_block_loader_cb(
+    ctx: *mut c_void,
+    block_index: usize,
+    prep_out: *mut *const c_void,
+    main_out: *mut *const c_void,
+    stage2_out: *mut *const c_void,
+) -> i32 {
+    // SAFETY: `ctx` is the state `quotient_eval_regenerated` passes, live
+    // and unaliased for the duration of the call that invokes this loader.
+    let state = unsafe { &mut *ctx.cast::<QuotientDeviceLoaderState<'_>>() };
+    let outputs = [prep_out, main_out, stage2_out];
+    for ((source, block), output) in state.sources.iter().zip(&mut state.blocks).zip(outputs) {
+        // Drop the previous block before regenerating the next one.
+        *block = None;
+        let handle = match source {
+            None => core::ptr::null(),
+            Some(QuotientBlockSource::Resident(lde)) => lde.raw_handle(),
+            Some(QuotientBlockSource::Regenerated(source)) => {
+                let regenerated = source.block_panel(0, block_index, 0..source.width());
+                let handle = regenerated.raw_handle();
+                *block = Some(regenerated);
+                handle
+            }
+        };
+        // SAFETY: the CUDA caller passes valid output pointers.
+        unsafe { *output = handle };
+    }
+    0
+}
+
+/// Device bytes [`quotient_eval_regenerated`] holds at once besides the
+/// evaluation's own buffers: one coset block of every regenerated source,
+/// plus the transient of the largest block's transform.
+pub(crate) fn quotient_regenerated_block_bytes(sources: &[QuotientBlockSource<'_>]) -> usize {
+    let mut held = 0usize;
+    let mut transient = 0usize;
+    for source in sources {
+        if let QuotientBlockSource::Regenerated(source) = source {
+            let block = source
+                .trace_height()
+                .saturating_mul(source.width())
+                .saturating_mul(size_of::<Goldilocks>());
+            held = held.saturating_add(block);
+            transient = transient.max(
+                source
+                    .panel_device_bytes(source.width(), 0)
+                    .saturating_sub(block),
+            );
+        }
+    }
+    held.saturating_add(transient)
+}
+
+/// [`quotient_eval_blocks`] with `forward_transform`, for sources that are
+/// resident or regenerated on the device: the quotient domain is evaluated
+/// one coset block of `quotient_size / next_step` rows at a time, each
+/// regenerated source contributing just that block's rows, which are
+/// dropped before the next block is regenerated. Nothing goes through host
+/// memory.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_regenerated(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<QuotientBlockSource<'_>>,
+    main: QuotientBlockSource<'_>,
+    stage2: QuotientBlockSource<'_>,
+    publics: &[Goldilocks],
+    selectors: CudaCosetSelectors,
+    alpha: &[Goldilocks],
+    delta: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    group_size: usize,
+) -> CudaLde {
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval_regenerated",
+        device = dft.device_id,
+        quotient_size,
+        next_step,
+    )
+    .entered();
+    assert!(quotient_graph_supported(graph));
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!((1..=8).contains(&group_size));
+    assert!(publics.len() >= 2 * ext_degree);
+    assert_eq!(delta.len(), ext_degree);
+    assert!(next_step.is_power_of_two() && next_step <= quotient_size);
+    let block_rows = quotient_size / next_step;
+    for source in [preprocessed, Some(main), Some(stage2)]
+        .into_iter()
+        .flatten()
+    {
+        match source {
+            QuotientBlockSource::Resident(lde) => assert!(lde.height() >= quotient_size),
+            QuotientBlockSource::Regenerated(source) => {
+                assert_eq!(source.trace_height(), block_rows);
+                assert!(source.height() >= quotient_size);
+            }
+        }
+    }
+    if memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] quotient from regenerated blocks: rows={quotient_size} blocks={next_step} block_rows={block_rows}"
+        );
+    }
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
+    let constraint_count = alpha.len() / ext_degree;
+    let quotient_plan = dft.forward_plan(quotient_size, ext_degree);
+    let mut state = QuotientDeviceLoaderState {
+        sources: [preprocessed, Some(main), Some(stage2)],
+        blocks: [None, None, None],
+    };
+    let mut transformed_handle = core::ptr::null_mut();
+    // SAFETY: every pointer refers to a live buffer of the stated length,
+    // and `state` outlives the call, which invokes the loader synchronously.
+    let status = unsafe {
+        multi_stark_cuda_quotient_eval_device_blocks(
+            dft.device_id,
+            &mut transformed_handle,
+            core::ptr::null_mut(),
+            plan.nodes.as_ptr().cast(),
+            plan.nodes.len(),
+            plan.slot_count,
+            plan.roots.as_ptr().cast(),
+            plan.roots.len(),
+            plan.lookups.as_ptr().cast(),
+            plan.lookups.len(),
+            plan.args.as_ptr(),
+            plan.args.len(),
+            group_size,
+            ext_degree,
+            preprocessed.map_or(0, QuotientBlockSource::width),
+            main.width(),
+            stage2.width(),
+            (&mut state as *mut QuotientDeviceLoaderState<'_>).cast(),
+            quotient_device_block_loader_cb,
+            publics.as_ptr().cast(),
+            publics.len(),
+            raw_u64(selectors.coset_shift),
+            raw_u64(selectors.coset_generator),
+            raw_u64(selectors.trace_last),
+            raw_u64(selectors.vanishing_start),
+            raw_u64(selectors.vanishing_step),
+            alpha.as_ptr().cast(),
+            constraint_count,
+            delta.as_ptr().cast(),
+            raw_u64(ext_w),
+            quotient_size,
+            next_step,
+            quotient_plan.raw() as *const RawPlan,
+        )
+    };
+    drop(state);
+    check_cuda(status, "CUDA regenerated-block quotient evaluation");
+    CudaLde::from_raw(
+        dft.device_id,
+        NonNull::new(transformed_handle).expect("CUDA returned a null transformed quotient"),
+        quotient_size,
+        ext_degree,
+    )
+}
+
 /// Extracts quotient slice panel `[chunk_start .. chunk_start + chunk_count)`
 /// from a forward-transformed GPU quotient buffer and runs its forward NTT to
 /// `trace_height << log_blowup` rows.
@@ -4727,6 +5044,7 @@ pub(crate) struct CudaReductionTask {
     pub(crate) y1: u64,
     pub(crate) offset0: u64,
     pub(crate) offset1: u64,
+    pub(crate) row_start: usize,
 }
 #[repr(C)]
 pub(crate) struct CudaReductionTaskExt3 {
@@ -4740,6 +5058,7 @@ pub(crate) struct CudaReductionTaskExt3 {
     pub(crate) offset0: u64,
     pub(crate) offset1: u64,
     pub(crate) offset2: u64,
+    pub(crate) row_start: usize,
 }
 
 pub(crate) enum CudaInterpolationTasks {
@@ -4833,6 +5152,32 @@ impl CudaReductionTasks {
                     [y[0], y[1], y[2]],
                     [offset[0], offset[1], offset[2]],
                 ));
+            }
+        }
+    }
+    /// Like [`Self::push`], for an LDE holding rows `row_start ..
+    /// row_start + lde.height()` of the reduced opening's domain.
+    pub(crate) fn push_rows(
+        &mut self,
+        target: &mut CudaReducedOpening,
+        lde: &CudaLde,
+        row_start: usize,
+        inv_offset: usize,
+        y: &[Goldilocks],
+        offset: &[Goldilocks],
+    ) {
+        assert!(row_start + lde.height() <= target.height);
+        self.push(target, lde, inv_offset, y, offset);
+        match self {
+            Self::Ext2(tasks) => {
+                let task = tasks.last_mut().expect("task pushed");
+                task.row_start = row_start;
+                task.height = lde.height();
+            }
+            Self::Ext3(tasks) => {
+                let task = tasks.last_mut().expect("task pushed");
+                task.row_start = row_start;
+                task.height = lde.height();
             }
         }
     }
@@ -5982,6 +6327,7 @@ impl CudaReducedOpening {
             y1: raw_u64(y[1]),
             offset0: raw_u64(offset[0]),
             offset1: raw_u64(offset[1]),
+            row_start: 0,
         }
     }
 
@@ -6003,6 +6349,7 @@ impl CudaReducedOpening {
             offset0: raw_u64(offset[0]),
             offset1: raw_u64(offset[1]),
             offset2: raw_u64(offset[2]),
+            row_start: 0,
         }
     }
 }
@@ -6216,6 +6563,129 @@ pub(crate) fn bounded_parallel_map<T: Sync, R: Send>(
         let _ = concurrency;
         items.iter().map(transform).collect()
     }
+}
+
+/// Waits for the work the calling thread has queued on `device_id`. A
+/// resident LDE must outlive every kernel that reads it: dropping its handle
+/// returns the buffer to the stream-ordered pool and recycles its control
+/// block, so an LDE consumed by asynchronous launches is dropped only after
+/// this returns.
+/// `out[q][c] = Σ_j trace[j][c] · ω^j / (points[q] − ω^j)` over the rows of
+/// `trace`, with `ω` generating the subgroup of order `trace.height()`.
+/// Every point must lie outside that subgroup.
+pub(crate) fn barycentric_sums(
+    device_id: i32,
+    trace: &RowMajorMatrix<Goldilocks>,
+    points: &[Goldilocks],
+) -> Vec<Vec<Goldilocks>> {
+    let height = trace.height();
+    let width = trace.width();
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let omega = Goldilocks::two_adic_generator(log2_strict_usize(height));
+    let raw_points: Vec<u64> = points.iter().map(|x| x.as_canonical_u64()).collect();
+    let mut out = vec![0u64; points.len() * width];
+    // SAFETY: `trace` is a live contiguous `height × width` matrix of
+    // Goldilocks words, the point and output buffers match `points.len()`,
+    // and the call completes before returning.
+    let status = unsafe {
+        multi_stark_cuda_barycentric_sums(
+            device_id,
+            trace.values.as_ptr().cast(),
+            height,
+            width,
+            raw_points.as_ptr(),
+            raw_points.len(),
+            omega.as_canonical_u64(),
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "barycentric LDE rows");
+    out.chunks_exact(width)
+        .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
+        .collect()
+}
+
+/// One term of [`fri_combine_traces`]: a matrix's contribution
+/// `offset · (Σ_c w_c T_c − y)` to the combined column of `slot`, with
+/// `offset` and `y` extension elements in base coordinates.
+pub(crate) struct CombineTerm<'a> {
+    pub(crate) slot: usize,
+    pub(crate) offset: &'a [Goldilocks],
+    pub(crate) y: &'a [Goldilocks],
+}
+
+/// The FRI reduction's alpha-combined columns of 1x traces of one height:
+/// for each slot `s`, the `height × ext_degree` matrix (extension elements
+/// in base coordinates) of `Σ offset · (Σ_c weights[c] · T_c − y)` over the
+/// terms in that slot, each term of the matrix it is listed with.
+pub(crate) fn fri_combine_traces(
+    device_id: i32,
+    ext_degree: usize,
+    ext_w: Goldilocks,
+    traces: &[(&RowMajorMatrix<Goldilocks>, Vec<CombineTerm<'_>>)],
+    weights: &[Goldilocks],
+    slot_count: usize,
+) -> Vec<RowMajorMatrix<Goldilocks>> {
+    assert!(!traces.is_empty() && slot_count > 0);
+    assert_eq!(weights.len() % ext_degree, 0);
+    let height = traces[0].0.height();
+    assert!(traces.iter().all(|(trace, _)| trace.height() == height));
+    let pointers: Vec<*const u64> = traces
+        .iter()
+        .map(|(trace, _)| trace.values.as_ptr().cast())
+        .collect();
+    let widths: Vec<usize> = traces.iter().map(|(trace, _)| trace.width()).collect();
+    let term_counts: Vec<usize> = traces.iter().map(|(_, terms)| terms.len()).collect();
+    let terms = traces.iter().flat_map(|(_, terms)| terms);
+    let slots: Vec<usize> = terms.clone().map(|term| term.slot).collect();
+    let mut offsets: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
+    let mut ys: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
+    for term in terms {
+        assert_eq!(term.offset.len(), ext_degree);
+        assert_eq!(term.y.len(), ext_degree);
+        offsets.extend(term.offset.iter().map(PrimeField64::as_canonical_u64));
+        ys.extend(term.y.iter().map(PrimeField64::as_canonical_u64));
+    }
+    let mut out = vec![0u64; slot_count * height * ext_degree];
+    // SAFETY: every trace is a live contiguous matrix of its listed width and
+    // `height` rows, the term arrays hold `term_counts` entries in total with
+    // `ext_degree` coordinates each, and the call completes before returning.
+    let status = unsafe {
+        multi_stark_cuda_fri_combine_traces(
+            device_id,
+            ext_degree,
+            raw_u64(ext_w),
+            height,
+            traces.len(),
+            pointers.as_ptr(),
+            widths.as_ptr(),
+            weights.as_ptr().cast(),
+            weights.len() / ext_degree,
+            term_counts.as_ptr(),
+            slots.as_ptr(),
+            offsets.as_ptr(),
+            ys.as_ptr(),
+            slot_count,
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "combine traces for the FRI reduction");
+    out.chunks_exact(height * ext_degree)
+        .map(|slot| {
+            RowMajorMatrix::new(
+                slot.iter().map(|&word| Goldilocks::new(word)).collect(),
+                ext_degree,
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn synchronize_calling_stream(device_id: i32) {
+    // SAFETY: the call only selects the device and waits on its stream.
+    let status = unsafe { multi_stark_cuda_stream_synchronize(device_id) };
+    check_cuda(status, "synchronize calling thread's stream");
 }
 
 /// Device memory free for this backend's admission: what the driver and the
@@ -6798,6 +7268,31 @@ impl CudaMixedMerkleTree {
         host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
         domain_v6: bool,
     ) -> Vec<[u8; 32]> {
+        let height = ldes
+            .first()
+            .copied()
+            .flatten()
+            .map_or_else(|| host_matrices[0].map_or(0, Matrix::height), CudaLde::height);
+        let mut digests = vec![[0u8; 32]; height];
+        Self::hash_hybrid_height_group_into(
+            device_id,
+            ldes,
+            host_matrices,
+            domain_v6,
+            &mut digests,
+        );
+        digests
+    }
+
+    /// [`Self::hash_hybrid_height_group_with_domain`] writing the leaf
+    /// digests into `digests`, one per row.
+    pub(crate) fn hash_hybrid_height_group_into(
+        device_id: i32,
+        ldes: &[Option<&CudaLde>],
+        host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
+        domain_v6: bool,
+        digests: &mut [[u8; 32]],
+    ) {
         assert!(device_id >= 0, "CUDA device id must be non-negative");
         assert_eq!(ldes.len(), host_matrices.len());
         assert!(!ldes.is_empty(), "hybrid height group is empty");
@@ -6834,7 +7329,7 @@ impl CudaMixedMerkleTree {
             .zip(host_matrices)
             .map(|(lde, matrix)| lde.map_or_else(|| matrix.unwrap().width(), CudaLde::width))
             .collect::<Vec<_>>();
-        let mut digests = vec![[0u8; 32]; height];
+        assert_eq!(digests.len(), height, "one digest per row");
         // SAFETY: every pointer is backed by a matrix or CUDA handle borrowed
         // for this synchronous call, and `digests` has exactly `height` rows.
         let status = if domain_v6 {
@@ -6865,7 +7360,6 @@ impl CudaMixedMerkleTree {
             }
         };
         check_cuda(status, "hybrid CUDA height-group hashing");
-        digests
     }
 
     /// Builds a mixed-height tree from row groups ordered by descending,
@@ -7987,6 +8481,40 @@ impl TruncatedMerkleTree {
         }
     }
 
+    /// The tree whose layers from `drop_levels` up are those of `digests`,
+    /// over `row_count` leaves; the layers of `digests` below `drop_levels`
+    /// may have been freed.
+    #[must_use]
+    pub(crate) fn from_upper_layers(
+        digests: MerkleDigests,
+        row_count: usize,
+        drop_levels: usize,
+        dimensions: Vec<Dimensions>,
+        domain_v6: bool,
+    ) -> Self {
+        assert!(
+            row_count.is_power_of_two(),
+            "row_count must be power of two"
+        );
+        assert!(
+            digests.arity_schedule.iter().all(|&arity| arity == 2),
+            "TruncatedMerkleTree requires a binary Merkle tree"
+        );
+        let base_count = row_count >> drop_levels;
+        let mut upper_digests = Vec::with_capacity(2 * base_count - 1);
+        for layer in &digests.digest_layers[drop_levels..] {
+            upper_digests.extend_from_slice(layer);
+        }
+        assert_eq!(upper_digests.len(), 2 * base_count - 1);
+        Self {
+            row_count,
+            drop_levels,
+            upper_digests,
+            dimensions,
+            domain_v6,
+        }
+    }
+
     #[inline]
     pub(crate) const fn row_count(&self) -> usize {
         self.row_count
@@ -8710,6 +9238,55 @@ unsafe extern "C" {
         plan: *const RawPlan,
     ) -> i32;
 
+    fn multi_stark_cuda_release_lde_constants(device_id: i32, height: usize, shift: u64) -> i32;
+    fn multi_stark_cuda_stream_synchronize(device_id: i32) -> i32;
+    fn multi_stark_cuda_fri_combine_traces(
+        device_id: i32,
+        ext_degree: usize,
+        ext_w: u64,
+        height: usize,
+        matrix_count: usize,
+        traces: *const *const u64,
+        widths: *const usize,
+        weights: *const u64,
+        weight_count: usize,
+        term_counts: *const usize,
+        term_slots: *const usize,
+        term_offsets: *const u64,
+        term_ys: *const u64,
+        slot_count: usize,
+        out: *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_barycentric_sums(
+        device_id: i32,
+        trace: *const u64,
+        height: usize,
+        width: usize,
+        points: *const u64,
+        query_count: usize,
+        omega: u64,
+        out: *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_trace_upload(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        host: *const u64,
+        height: usize,
+        width: usize,
+    ) -> i32;
+
+    fn multi_stark_cuda_coset_lde_from_trace(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        trace: *const c_void,
+        column_start: usize,
+        columns: usize,
+        added_bits: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
     fn multi_stark_cuda_coset_lde_create(
         device_id: i32,
         handle: *mut *mut c_void,
@@ -8830,6 +9407,12 @@ unsafe extern "C" {
     ) -> i32;
     fn multi_stark_cuda_lde_release_trace(device_id: i32, handle: *mut c_void) -> i32;
     fn multi_stark_cuda_lde_release_values(device_id: i32, handle: *mut c_void) -> i32;
+    fn multi_stark_cuda_lde_create_trace_view(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        lde_height: usize,
+        width: usize,
+    ) -> i32;
     fn multi_stark_cuda_lde_attach_trace(
         device_id: i32,
         handle: *mut c_void,
@@ -9354,6 +9937,47 @@ unsafe extern "C" {
         height: usize,
         salt_seed: *const u8,
     ) -> i32;
+    fn multi_stark_cuda_quotient_eval_device_blocks(
+        device_id: i32,
+        transformed_handle: *mut *mut c_void,
+        host_values_output: *mut u64,
+        nodes: *const c_void,
+        node_count: usize,
+        slot_count: usize,
+        roots: *const c_void,
+        root_count: usize,
+        lookups: *const c_void,
+        lookup_count: usize,
+        lookup_args: *const u32,
+        lookup_arg_count: usize,
+        group_size: usize,
+        ext_degree: usize,
+        preprocessed_width: usize,
+        main_width: usize,
+        stage2_width: usize,
+        loader_ctx: *mut c_void,
+        loader: unsafe extern "C" fn(
+            *mut c_void,
+            usize,
+            *mut *const c_void,
+            *mut *const c_void,
+            *mut *const c_void,
+        ) -> i32,
+        publics: *const u64,
+        public_count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        alpha: *const u64,
+        constraint_count: usize,
+        delta: *const u64,
+        ext_w: u64,
+        quotient_size: usize,
+        next_step: usize,
+        quotient_plan: *const RawPlan,
+    ) -> i32;
     fn multi_stark_cuda_quotient_eval_blocks(
         device_id: i32,
         transformed_handle: *mut *mut c_void,
@@ -9857,6 +10481,7 @@ mod tests {
     mod fri_arity;
     mod lookup_graph;
     mod quotient;
+    mod recompute;
     mod spill_streaming;
     mod witness;
 

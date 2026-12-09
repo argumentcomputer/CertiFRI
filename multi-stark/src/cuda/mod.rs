@@ -703,7 +703,7 @@ impl CudaDft {
                 .scratch_bytes()
                 .saturating_add(one_col_plan.constant_bytes())
                 .saturating_add(reserve);
-            if free_bytes > panel_overhead.saturating_add(col_bytes) {
+            if free_bytes >= panel_overhead.saturating_add(col_bytes) {
                 let usable = free_bytes.saturating_sub(panel_overhead);
                 // Leave headroom for sppark's multi-column panel scratch (up to 4 GiB).
                 let max_cols_by_vram = (usable / col_bytes).clamp(1, width);
@@ -810,7 +810,7 @@ impl CudaDft {
             let one_col_plan = self.forward_plan(lde_height, 1);
             let col_bytes = lde_height.saturating_mul(size_of::<Goldilocks>());
             let panel_overhead = one_col_plan.scratch_bytes().saturating_add(reserve);
-            if free_bytes > panel_overhead.saturating_add(col_bytes) {
+            if free_bytes >= panel_overhead.saturating_add(col_bytes) {
                 let usable = free_bytes.saturating_sub(panel_overhead);
                 let mut panel_cols = (usable / col_bytes).clamp(1, width);
                 while panel_cols > 1 {
@@ -867,6 +867,31 @@ impl CudaDft {
             None => (pack.append_matrix(&lde), None),
         }
     }
+    /// Minimum free device bytes required to stream a single column panel in
+    /// [`Self::coset_lde_to_host`], or `None` when GPU coset LDE is unsupported
+    /// for `(height, added_bits)`.
+    pub(crate) fn min_panel_host_lde_bytes(
+        &self,
+        height: usize,
+        added_bits: usize,
+        shift: Goldilocks,
+    ) -> Option<usize> {
+        if !Self::supports_cuda_coset_lde(height, 1, added_bits) {
+            return None;
+        }
+        let lde_height = height.checked_shl(u32::try_from(added_bits).ok()?)?;
+        let reserve = minimum_free_bytes().saturating_add(128 << 20);
+        let one_col_plan = self.lde_plan(height, 1, added_bits, shift);
+        let col_bytes = lde_height
+            .saturating_add(height)
+            .saturating_mul(size_of::<Goldilocks>());
+        let panel_overhead = one_col_plan
+            .scratch_bytes()
+            .saturating_add(one_col_plan.constant_bytes())
+            .saturating_add(reserve);
+        Some(panel_overhead.saturating_add(col_bytes))
+    }
+
     /// Computes a bit-reversed coset LDE on GPU (1-shot or column-panel
     /// streamed) and returns it in host RAM (`Tier 2`), falling back to CPU
     /// only when even a 1-column GPU panel does not fit in free VRAM.
@@ -925,7 +950,7 @@ impl CudaDft {
                 .scratch_bytes()
                 .saturating_add(one_col_plan.constant_bytes())
                 .saturating_add(reserve);
-            if free_bytes > panel_overhead.saturating_add(col_bytes) {
+            if free_bytes >= panel_overhead.saturating_add(col_bytes) {
                 let usable = free_bytes.saturating_sub(panel_overhead);
                 let mut panel_cols = (usable / col_bytes).clamp(1, width);
                 while panel_cols > 1 {
@@ -1019,7 +1044,7 @@ impl CudaDft {
             let one_col_plan = self.forward_plan(lde_height, 1);
             let col_bytes = lde_height.saturating_mul(size_of::<Goldilocks>());
             let panel_overhead = one_col_plan.scratch_bytes().saturating_add(reserve);
-            if free_bytes > panel_overhead.saturating_add(col_bytes) {
+            if free_bytes >= panel_overhead.saturating_add(col_bytes) {
                 let usable = free_bytes.saturating_sub(panel_overhead);
                 let mut panel_cols = (usable / col_bytes).clamp(1, width);
                 while panel_cols > 1 {

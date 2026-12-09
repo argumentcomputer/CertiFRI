@@ -2770,7 +2770,7 @@ fn recompute_cuda_ldes_from_orig(
     lde_matrices: &[CachedMatrixEntry],
 ) -> io::Result<(
     Vec<Option<CudaLde>>,
-    Vec<OnceLock<RowMajorMatrix<Val>>>,
+    Vec<OnceLock<Arc<RowMajorMatrix<Val>>>>,
     Vec<OnceLock<SpilledMatrix>>,
     Vec<Dimensions>,
 )> {
@@ -2783,7 +2783,8 @@ fn recompute_cuda_ldes_from_orig(
 
     let mut lde_pack: Option<SpillPackWriter> = None;
     let mut resident: Vec<Option<CudaLde>> = Vec::with_capacity(count);
-    let mut committed_matrices: Vec<OnceLock<RowMajorMatrix<Val>>> = Vec::with_capacity(count);
+    let mut committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Val>>>> =
+        Vec::with_capacity(count);
     let mut spilled_matrices: Vec<OnceLock<SpilledMatrix>> = Vec::with_capacity(count);
     let mut dimensions: Vec<Dimensions> = Vec::with_capacity(count);
     let mut resident_bytes = 0usize;
@@ -2813,7 +2814,7 @@ fn recompute_cuda_ldes_from_orig(
                 let _ = spilled_cell.set(sp.clone());
                 resident.push(None);
             } else if let Some(hm) = committed_matrices[first].get() {
-                let _ = host_cell.set(hm.clone());
+                let _ = host_cell.set(Arc::clone(hm));
                 resident.push(None);
             } else {
                 resident.push(None);
@@ -2892,7 +2893,7 @@ fn recompute_cuda_ldes_from_orig(
             }
             if config_spill_dir.is_none() && host_spill_headroom(device_id, lde_bytes) {
                 let (host_mat, _) = dft.coset_lde_to_host(&evals, added_bits, shift, None);
-                let _ = host_cell.set(host_mat);
+                let _ = host_cell.set(Arc::new(host_mat));
                 resident.push(None);
             } else {
                 let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(spill_dir));
@@ -3203,7 +3204,7 @@ fn load_cuda_mmcs(
                 let host_cell = OnceLock::new();
                 let spilled_cell = OnceLock::new();
                 if loaded.load_in_memory {
-                    let _ = host_cell.set(sp.read_all());
+                    let _ = host_cell.set(Arc::new(sp.read_all()));
                 } else {
                     let _ = spilled_cell.set(sp);
                 }
@@ -3442,7 +3443,7 @@ fn load_cuda_hiding(
                 let host_cell = OnceLock::new();
                 let spilled_cell = OnceLock::new();
                 if loaded.load_in_memory {
-                    let _ = host_cell.set(sp.read_all());
+                    let _ = host_cell.set(Arc::new(sp.read_all()));
                 } else {
                     let _ = spilled_cell.set(sp);
                 }

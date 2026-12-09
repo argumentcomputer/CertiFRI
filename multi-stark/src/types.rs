@@ -2605,17 +2605,7 @@ impl ProofConfig for GoldilocksBlake3Config {
             Item = (crate::config::Domain<Self>, RowMajorMatrix<Val>, bool),
         >,
     ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
-        if self.spill_dir().is_some() {
-            return self.pcs.commit_streaming_with_originals(evaluations);
-        }
-        let evals: Vec<_> = evaluations.map(|(d, m, _)| (d, m)).collect();
-        if evals.is_empty() {
-            None
-        } else {
-            Some(<InnerPcs as PcsTrait<ExtVal, Challenger>>::commit(
-                &self.pcs, evals,
-            ))
-        }
+        self.pcs.commit_streaming_with_originals(evaluations)
     }
 
     #[cfg(feature = "cuda")]
@@ -4098,20 +4088,11 @@ where
             Item = (crate::config::Domain<Self>, RowMajorMatrix<Val>, bool),
         >,
     ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
-        if self.spill_dir().is_some() {
-            let mut inner_evals =
-                evaluations.map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x));
-            return self
-                .pcs
-                .inner()
-                .commit_streaming_with_originals(&mut inner_evals);
-        }
-        let evals: Vec<_> = evaluations.map(|(d, m, _)| (d, m)).collect();
-        if evals.is_empty() {
-            None
-        } else {
-            Some(<V6InnerPcs<EF> as PcsTrait<EF, DomainChallenger<EF>>>::commit(&self.pcs, evals))
-        }
+        let mut inner_evals =
+            evaluations.map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x));
+        self.pcs
+            .inner()
+            .commit_streaming_with_originals(&mut inner_evals)
     }
 
     #[cfg(feature = "cuda")]

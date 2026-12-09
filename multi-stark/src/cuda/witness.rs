@@ -1,6 +1,6 @@
 //! Device main-trace generation and commitment with bounded construction workspace.
 
-use std::sync::{OnceLock, atomic::AtomicBool};
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
@@ -459,12 +459,12 @@ where
         let spot_started = prof.then(std::time::Instant::now);
         let count = dimensions.len();
         let active: Vec<AtomicBool> = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
-        let committed: Vec<OnceLock<RowMajorMatrix<Val>>> = host
+        let committed: Vec<OnceLock<Arc<RowMajorMatrix<Val>>>> = host
             .into_iter()
             .map(|h| {
                 let cell = OnceLock::new();
                 if let Some(h) = h {
-                    cell.set(h).unwrap();
+                    cell.set(Arc::new(h)).unwrap();
                 }
                 cell
             })
@@ -545,7 +545,13 @@ where
         // Spot-check failed (Round-2 witness disagreed with Round 1): recover
         // host matrices and fall through to build the real Merkle tree over
         // the already-computed LDEs so `batch_round_two` reports HeaderMismatch.
-        host = committed.into_iter().map(OnceLock::into_inner).collect();
+        host = committed
+            .into_iter()
+            .map(|cell| {
+                cell.into_inner()
+                    .map(|arc| Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone()))
+            })
+            .collect();
     }
 
     let merkle_started = prof.then(std::time::Instant::now);
@@ -658,7 +664,7 @@ where
         .map(|h| {
             let cell = OnceLock::new();
             if let Some(h) = h {
-                cell.set(h).unwrap();
+                cell.set(Arc::new(h)).unwrap();
             }
             cell
         })
@@ -721,7 +727,7 @@ fn lde_of<EF: ExtensionField<Val>>(
         TraceSource::Host(matrix) => pcs.dft.coset_lde_batch_resident(matrix, blowup, shift),
         TraceSource::Generated(generator) => {
             pcs.dft
-                .generate_coset_lde(std::sync::Arc::clone(generator), blowup, shift)
+                .generate_coset_lde(Arc::clone(generator), blowup, shift)
         }
     }
 }
@@ -892,10 +898,10 @@ fn construct_resident<EF: ExtensionField<Val>>(
             indices.iter().copied().zip(ldes).collect::<Vec<_>>()
         }
         ShapeGroup::Generated { shift, indices } => {
-            let generators: Vec<std::sync::Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
+            let generators: Vec<Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
                 .iter()
                 .map(|&idx| match &evaluations[idx].1 {
-                    TraceSource::Generated(generator) => std::sync::Arc::clone(generator),
+                    TraceSource::Generated(generator) => Arc::clone(generator),
                     TraceSource::Host(_) => unreachable!("filtered to generated traces"),
                 })
                 .collect();

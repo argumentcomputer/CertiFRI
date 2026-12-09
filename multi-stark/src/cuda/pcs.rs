@@ -443,6 +443,7 @@ where
 
 /// Computes host-resident bit-reversed coset LDEs sequentially on the primary
 /// GPU (1-shot or column-panel streamed) when the primary GPU is idle.
+#[cfg(test)]
 fn host_coset_lde_jobs_sequential<F, Dft>(
     dft: &Dft,
     jobs: Vec<(TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>)>,
@@ -461,6 +462,94 @@ where
             dft.coset_lde_to_host(&evaluations, log_blowup, shift, None).0
         })
         .collect()
+}
+
+fn hash_matrix_canonical_words<F: PrimeField64>(matrix: &RowMajorMatrix<F>) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(matrix.height() as u64).to_le_bytes());
+    hasher.update(&(matrix.width() as u64).to_le_bytes());
+    let mut buf = [0u8; 4096];
+    let mut offset = 0usize;
+    for &value in &matrix.values {
+        buf[offset..offset + 8].copy_from_slice(&value.as_canonical_u64().to_le_bytes());
+        offset += 8;
+        if offset == buf.len() {
+            hasher.update(&buf);
+            offset = 0;
+        }
+    }
+    if offset > 0 {
+        hasher.update(&buf[..offset]);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Computes host-resident bit-reversed coset LDEs sequentially on the primary
+/// GPU while sharing a single `Arc<RowMajorMatrix<F>>` across identical
+/// `(shift, matrix)` inputs.
+fn host_coset_lde_jobs_sequential_shared<F, Dft>(
+    dft: &Dft,
+    jobs: Vec<(TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>)>,
+    log_blowup: usize,
+) -> Vec<std::sync::Arc<RowMajorMatrix<F>>>
+where
+    F: TwoAdicField + PrimeField64,
+    Dft: CudaPcsDft<F>,
+{
+    let mut shape_counts: std::collections::HashMap<(u64, usize, usize), usize> =
+        std::collections::HashMap::new();
+    for (domain, evaluations) in &jobs {
+        let shift_key = (F::GENERATOR / domain.shift()).as_canonical_u64();
+        *shape_counts
+            .entry((shift_key, evaluations.height(), evaluations.width()))
+            .or_insert(0) += 1;
+    }
+
+    let mut unique: Vec<(
+        u64,
+        [u8; 32],
+        RowMajorMatrix<F>,
+        std::sync::Arc<RowMajorMatrix<F>>,
+    )> = Vec::new();
+    let mut out = Vec::with_capacity(jobs.len());
+    for (domain, evaluations) in jobs {
+        let shift = F::GENERATOR / domain.shift();
+        let shift_key = shift.as_canonical_u64();
+        let shape = (shift_key, evaluations.height(), evaluations.width());
+        let may_dup = shape_counts.get(&shape).copied().unwrap_or(0) > 1;
+        let digest = may_dup.then(|| hash_matrix_canonical_words(&evaluations));
+        if let Some(digest) = digest
+            && let Some((_, _, _, shared_lde)) = unique.iter().find(|(s, d, m, _)| {
+                *s == shift_key
+                    && *d == digest
+                    && m.height() == evaluations.height()
+                    && m.width() == evaluations.width()
+                    && m.values == evaluations.values
+            })
+        {
+            if crate::cuda::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] deduplicated shared host LDE: height={}->{} width={}",
+                    evaluations.height(),
+                    evaluations.height() << log_blowup,
+                    evaluations.width(),
+                );
+            }
+            out.push(std::sync::Arc::clone(shared_lde));
+            continue;
+        }
+        let lde = if let Some(lde) = dft.try_coset_lde_batch_host(&evaluations, log_blowup, shift) {
+            lde
+        } else {
+            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None).0
+        };
+        let shared = std::sync::Arc::new(lde);
+        if let Some(digest) = digest {
+            unique.push((shift_key, digest, evaluations, std::sync::Arc::clone(&shared)));
+        }
+        out.push(shared);
+    }
+    out
 }
 
 pub(crate) trait CudaFriMmcs<Val, Challenge: Send + Sync + Clone>: Mmcs<Challenge> {
@@ -1207,9 +1296,8 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             );
             return self.mmcs.commit_cuda_spillable(ldes);
         }
-        let ldes: Vec<RowMajorMatrix<Goldilocks>> =
-            host_coset_lde_jobs_sequential(&self.dft, evaluations, log_blowup);
-        self.mmcs.commit_cpu_storage(ldes)
+        let ldes = host_coset_lde_jobs_sequential_shared(&self.dft, evaluations, log_blowup);
+        self.mmcs.commit_shared_host_storage(ldes)
     }
 }
 
@@ -1841,9 +1929,9 @@ where
                 return committed;
             }
             let ldes = tracing::info_span!("cuda/host_lde_fallback")
-                .in_scope(|| host_coset_lde_jobs_sequential(dft, evaluations, log_blowup));
+                .in_scope(|| host_coset_lde_jobs_sequential_shared(dft, evaluations, log_blowup));
             return tracing::info_span!("cuda/cpu_mmcs_fallback")
-                .in_scope(|| self.mmcs.commit_cpu_storage(ldes));
+                .in_scope(|| self.mmcs.commit_shared_host_storage(ldes));
         }
         if source_cells >= 10_000_000 {
             for (domain, evals) in &evaluations {
@@ -3648,15 +3736,33 @@ mod tests {
                     .to_row_major_matrix()
             })
             .collect_vec();
-        let actual = host_coset_lde_jobs_sequential(&dft, jobs, 2);
+        let actual = host_coset_lde_jobs_sequential(&dft, jobs.clone(), 2);
         assert_eq!(actual, expected);
-        for matrix in actual {
+        for matrix in &actual {
             assert!(matrix.values.iter().all(|&value| {
                 // SAFETY: Goldilocks is transparent over a u64; inspect
                 // physical storage without a canonicalizing accessor.
                 let raw = unsafe { core::mem::transmute::<Goldilocks, u64>(value) };
                 raw < Goldilocks::ORDER_U64
             }));
+        }
+
+        // Duplicate inputs must share a single Arc-backed LDE and produce
+        // bit-for-bit identical commitments and openings to unshared CPU storage.
+        let dup_jobs = vec![jobs[0].clone(), jobs[1].clone(), jobs[0].clone()];
+        let shared = host_coset_lde_jobs_sequential_shared(&dft, dup_jobs, 2);
+        assert!(std::sync::Arc::ptr_eq(&shared[0], &shared[2]));
+        assert!(!std::sync::Arc::ptr_eq(&shared[0], &shared[1]));
+        let mmcs = CudaMmcs::new_plain(0, 0);
+        let unshared = vec![actual[0].clone(), actual[1].clone(), actual[0].clone()];
+        let (exp_cap, exp_data) = mmcs.commit_cpu_storage(unshared);
+        let (got_cap, got_data) = mmcs.commit_shared_host_storage(shared);
+        assert_eq!(got_cap, exp_cap);
+        for idx in [0usize, 3, 17, 128] {
+            let exp_open = mmcs.open_batch(idx, &exp_data);
+            let got_open = mmcs.open_batch(idx, &got_data);
+            assert_eq!(got_open.opened_values, exp_open.opened_values);
+            assert_eq!(got_open.opening_proof, exp_open.opening_proof);
         }
     }
 

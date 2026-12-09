@@ -258,34 +258,46 @@ fn release_device_traces<M>(
 /// is the cheapest headroom there is: the generator rebuilds it from host
 /// seeds on demand, whereas an evicted LDE must be materialized and uploaded
 /// again.
+///
+/// Only called when `allow_generator_release` is true (never during pass-1
+/// graph-path lookup), so every generator cache in `data` is safe to release,
+/// including on a protected LDE whose codeword values remain resident.
 fn release_generator_caches<M>(
     device_id: i32,
     data: &CudaMmcsData<M>,
-    protected_index: Option<usize>,
     target_free_bytes: usize,
 ) -> usize {
     let mut free_bytes = super::device_memory_info(device_id).0;
     let CudaMmcsData::Hybrid { resident, .. } = data else {
         return free_bytes;
     };
-    for (index, lde) in resident.iter().enumerate() {
+    for lde in resident.iter().flatten() {
         if free_bytes >= target_free_bytes {
             break;
         }
-        if protected_index == Some(index) {
-            continue;
-        }
-        let Some(lde) = lde else { continue };
         if !lde.has_generator() {
             continue;
         }
         lde.release_generator_device();
         free_bytes = super::device_memory_info(device_id).0;
+        // Prefetch-backed generators shed a staged next-shard image before the
+        // active shard's resident record; if headroom is still short on a
+        // single-generator batch, issue one second release to reclaim the
+        // resident record as well.
+        if free_bytes < target_free_bytes && lde.has_releasable_resident_generator() {
+            lde.release_generator_device();
+            free_bytes = super::device_memory_info(device_id).0;
+        }
     }
     free_bytes
 }
 
-fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Option<&Path>) {
+fn evict_hybrid_resident<M>(
+    data: &CudaMmcsData<M>,
+    index: usize,
+    spill_dir: Option<&Path>,
+    release_generator: bool,
+) {
     let CudaMmcsData::Hybrid {
         resident,
         resident_active,
@@ -319,7 +331,9 @@ fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Opt
     // SAFETY: admission transitions run between proving stages, when no CUDA
     // operation can access this LDE or its trace.
     unsafe { lde.release_values() };
-    lde.release_generator_device();
+    if release_generator {
+        lde.release_generator_device();
+    }
     super::witness::record_lde_spill(
         lde.device_id,
         lde.height() * lde.width() * size_of::<Goldilocks>(),
@@ -1176,6 +1190,26 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         target_free_bytes: usize,
         protected_index: Option<usize>,
         phase: &'static str,
+    ) -> usize {
+        self.ensure_device_headroom_with_policy(
+            data,
+            target_free_bytes,
+            protected_index,
+            true,
+            phase,
+        )
+    }
+
+    /// Like [`Self::ensure_device_headroom`], with explicit control over
+    /// whether Tier-2/Tier-3 reclamation may invoke
+    /// [`CudaLde::release_generator_device`].
+    fn ensure_device_headroom_with_policy<M: Matrix<T>>(
+        &self,
+        data: &Self::ProverData<M>,
+        target_free_bytes: usize,
+        protected_index: Option<usize>,
+        allow_generator_release: bool,
+        phase: &'static str,
     ) -> usize;
 
     /// Selects spill candidates across all supplied commitments instead of
@@ -1366,18 +1400,18 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
         }
     }
 
-    fn ensure_device_headroom<M: Matrix<Goldilocks>>(
+    fn ensure_device_headroom_with_policy<M: Matrix<Goldilocks>>(
         &self,
         data: &Self::ProverData<M>,
         target_free_bytes: usize,
         protected_index: Option<usize>,
+        allow_generator_release: bool,
         phase: &'static str,
     ) -> usize {
         let (mut free_bytes, _) = super::device_memory_info(self.device_id);
         if super::memory_diagnostics_enabled() {
             eprintln!(
-                "[multi-stark/cuda] {phase} admission start: target={} free={}",
-                target_free_bytes, free_bytes
+                "[multi-stark/cuda] {phase} admission start: target={target_free_bytes} free={free_bytes} allow_generator_release={allow_generator_release}"
             );
         }
         if free_bytes >= target_free_bytes {
@@ -1393,15 +1427,16 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             }
             return free_bytes;
         }
-        free_bytes =
-            release_generator_caches(self.device_id, data, protected_index, target_free_bytes);
-        if free_bytes >= target_free_bytes {
-            if super::memory_diagnostics_enabled() {
-                eprintln!(
-                    "[multi-stark/cuda] {phase} admitted after releasing generator caches: free={free_bytes}"
-                );
+        if allow_generator_release {
+            free_bytes = release_generator_caches(self.device_id, data, target_free_bytes);
+            if free_bytes >= target_free_bytes {
+                if super::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] {phase} admitted after releasing generator caches: free={free_bytes}"
+                    );
+                }
+                return free_bytes;
             }
-            return free_bytes;
         }
         let mut candidates = hybrid_resident_candidates(data, protected_index);
         while free_bytes < target_free_bytes && !candidates.is_empty() {
@@ -1422,7 +1457,12 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 .map(|(position, _)| position)
                 .unwrap();
             let (index, cells, _) = candidates.swap_remove(candidate);
-            evict_hybrid_resident(data, index, self.spill_dir.as_deref());
+            evict_hybrid_resident(
+                data,
+                index,
+                self.spill_dir.as_deref(),
+                allow_generator_release,
+            );
             // Eviction is a synchronous device release. Re-read the allocator
             // instead of inferring availability from logical matrix sizes:
             // CUDA allocation granularity and per-thread memory pools make a
@@ -1466,8 +1506,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             }
         }
         for data in data {
-            measured_free_bytes =
-                release_generator_caches(self.device_id, data, None, target_free_bytes);
+            measured_free_bytes = release_generator_caches(self.device_id, data, target_free_bytes);
             if measured_free_bytes >= target_free_bytes {
                 if super::memory_diagnostics_enabled() {
                     eprintln!(
@@ -1520,7 +1559,12 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 .map(|(position, _)| position)
                 .unwrap();
             let (data_index, matrix_index, cells, host_ready) = candidates.swap_remove(candidate);
-            evict_hybrid_resident(data[data_index], matrix_index, self.spill_dir.as_deref());
+            evict_hybrid_resident(
+                data[data_index],
+                matrix_index,
+                self.spill_dir.as_deref(),
+                true,
+            );
             // `release_values` synchronously frees this exact payload. CUDA's
             // free-memory counters advance at allocator granularity, however,
             // so requiring `cudaMemGetInfo` to reflect every small release can

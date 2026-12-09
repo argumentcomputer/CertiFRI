@@ -1478,20 +1478,28 @@ impl CudaLde {
         }
     }
 
-    /// Device bytes regenerating this LDE's trace may allocate: its
-    /// generator's releasable state, whether or not it is resident now, since
-    /// admission can release it before the regeneration runs, plus one write
-    /// workspace. Zero while the trace is on the device or without a
-    /// generator.
+    /// Device bytes regenerating this LDE's trace will allocate now: one write
+    /// workspace plus the generator's releasable state when that state is not
+    /// currently resident on the device. Zero while the trace is on the device
+    /// or without a generator.
     pub(crate) fn regeneration_bytes(&self) -> usize {
         if self.has_device_trace() {
             return 0;
         }
         self.generator().map_or(0, |generator| {
-            generator
-                .device_state_bytes()
-                .saturating_add(generator.device_workspace_bytes())
+            crate::witness::generator_regeneration_bytes(
+                false,
+                generator.device_state_resident(),
+                generator.device_state_bytes(),
+                generator.device_workspace_bytes(),
+            )
         })
+    }
+
+    /// Whether the attached generator currently holds releasable device state.
+    pub(crate) fn has_releasable_resident_generator(&self) -> bool {
+        self.generator()
+            .is_some_and(|g| g.device_state_bytes() > 0 && g.device_state_resident())
     }
 
     fn generator(&self) -> Option<&Generator> {

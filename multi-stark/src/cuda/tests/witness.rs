@@ -29,6 +29,7 @@ struct SharedState {
     bytes: usize,
     resident: std::sync::Mutex<Option<CudaLde>>,
     releases: std::sync::atomic::AtomicUsize,
+    restores: std::sync::atomic::AtomicUsize,
 }
 
 impl SharedState {
@@ -37,6 +38,7 @@ impl SharedState {
             bytes,
             resident: std::sync::Mutex::new(None),
             releases: std::sync::atomic::AtomicUsize::new(0),
+            restores: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 }
@@ -126,6 +128,9 @@ impl TraceGenerator<Goldilocks> for HostRows {
             let mut resident = state.resident.lock().unwrap();
             if resident.is_none() {
                 *resident = Some(device_allocation(state.bytes));
+                state
+                    .restores
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
         let _workspace = device_allocation(WRITER_WORKSPACE);
@@ -246,7 +251,26 @@ fn generated_sources_commit_like_host_matrices() {
                     "matrix {index}: device trace residency"
                 );
                 // A released trace regenerates through its generator, which
-                // may first have to restore the shared state.
+                // only needs its workspace while the shared state stays
+                // resident on the device.
+                let regeneration = if keep_traces == Some(false) && generated(index) {
+                    WRITER_WORKSPACE
+                } else {
+                    0
+                };
+                assert_eq!(data.regeneration_bytes(index), regeneration);
+            }
+            // Releasing the shared state makes regeneration account for
+            // restoring it again (and makes the next generated commitment
+            // restore it).
+            data.resident(0)
+                .into_iter()
+                .chain(data.resident(1))
+                .for_each(CudaLde::release_generator_device);
+            for (index, _) in shapes.iter().enumerate() {
+                if data.resident(index).is_none() {
+                    continue;
+                }
                 let regeneration = if keep_traces == Some(false) && generated(index) {
                     STATE + WRITER_WORKSPACE
                 } else {
@@ -254,12 +278,6 @@ fn generated_sources_commit_like_host_matrices() {
                 };
                 assert_eq!(data.regeneration_bytes(index), regeneration);
             }
-            // Releasing the shared state makes the next generated commitment
-            // restore it.
-            data.resident(0)
-                .into_iter()
-                .chain(data.resident(1))
-                .for_each(CudaLde::release_generator_device);
         }
     }
     assert!(state.releases.load(std::sync::atomic::Ordering::Relaxed) > 0);
@@ -354,6 +372,201 @@ fn generated_traces_prove_identically_under_lookup_pressure() {
     assert_eq!(
         bincode::serde::encode_to_vec(&proof, bincode::config::standard()).unwrap(),
         bincode::serde::encode_to_vec(&expected, bincode::config::standard()).unwrap()
+    );
+}
+
+/// Regression test for the heavy-shard lookup double-count and mid-shard
+/// shared-generator eviction loop:
+/// 1. With a large resident shared generator and 1× device traces already
+///    released, `regeneration_bytes` must not double-count resident state,
+///    so lookup admission admits cleanly with zero generator releases/re-uploads
+///    even when `free < target + state_bytes`.
+/// 2. Under real pass-1 `"lookup"` pressure (`allow_generator_release = false`),
+///    unprotected LDEs spill without evicting the shared generator.
+/// 3. Post-lookup admission (`"quotient"`) still reclaims the dead generator
+///    cache cleanly — even while `protected_index` keeps its LDE resident.
+#[test]
+#[ignore = "requires exclusive access to a CUDA device: fills most of its memory"]
+fn generated_traces_avoid_mid_shard_thrash_and_release_post_lookup() {
+    use crate::cuda::mmcs::CudaCommitMmcs;
+    use crate::expr::Expr;
+    use crate::lookup::Lookup;
+    use crate::system::{CircuitInputs, System, SystemWitness};
+    use crate::witness::PreparedWitness;
+    use std::sync::atomic::Ordering;
+
+    let device = configured_device();
+    let config = GoldilocksBlake3Config::with_device(
+        CommitmentParameters {
+            log_blowup: 1,
+            cap_height: 0,
+        },
+        FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 1,
+            num_queries: 8,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 0,
+        },
+        Some(device),
+    );
+    let inputs = [false, true].map(|pull| {
+        let args = vec![Expr::main(0), Expr::main_next(1)];
+        CircuitInputs {
+            main_width: 2,
+            lookups: vec![if pull {
+                Lookup::pull(Expr::constant(Goldilocks::ONE), args)
+            } else {
+                Lookup::push(Expr::constant(Goldilocks::ONE), args)
+            }],
+            ..Default::default()
+        }
+    });
+    let (system, key) = System::new(config, inputs);
+    let height: usize = 1 << 20;
+    let trace = RowMajorMatrix::new(
+        (0..2 * height)
+            .map(|index| Goldilocks::from_u64(index as u64 * 0x9e37_79b9))
+            .collect(),
+        2,
+    );
+    let traces = vec![trace.clone(), trace];
+    let no_claims: &[&[Goldilocks]] = &[];
+    let host = SystemWitness::from_stage_1(traces.clone(), &system);
+    let lookups = host.lookups.clone();
+    let expected = system.prove_multiple_claims(&key, no_claims, host);
+
+    let (_, total) = device_memory_info(device);
+    let state_bytes = (total / 16).next_power_of_two();
+
+    // Part 1: Resident shared generator in the double-count danger zone
+    // (`target < free < target + state_bytes`) must prove with 0 releases and
+    // 1 total upload (stage-1 only), producing a byte-identical proof.
+    let state = SharedState::new(state_bytes);
+    let witness = PreparedWitness {
+        traces: traces
+            .iter()
+            .map(|trace| {
+                TraceSource::Generated(Arc::new(HostRows::new(
+                    trace.clone(),
+                    Some(Arc::clone(&state)),
+                )))
+            })
+            .collect(),
+        lookups: lookups.clone(),
+    };
+    let stage_1 = system.prove_stage_1(witness);
+    assert_eq!(state.restores.load(Ordering::Relaxed), 1);
+    assert_eq!(state.releases.load(Ordering::Relaxed), 0);
+    for index in 0..2 {
+        let lde = stage_1.stage_1_trace_data.resident(index).unwrap();
+        // SAFETY: commitment is complete and nothing reads the trace until
+        // the lookups regenerate it.
+        unsafe { lde.release_trace() };
+        assert_eq!(
+            stage_1.stage_1_trace_data.regeneration_bytes(index),
+            WRITER_WORKSPACE,
+            "resident shared state must not be double-counted for circuit {index}"
+        );
+    }
+    let target_free = (total / 64).saturating_add(state_bytes / 2);
+    let mut ballast = Vec::new();
+    loop {
+        let free = device_memory_info(device).0;
+        let remaining = free.saturating_sub(target_free);
+        if remaining < 4 << 20 {
+            break;
+        }
+        let chunk = (remaining / 2 + 1).next_power_of_two().min(1 << 30);
+        ballast.push(device_allocation(chunk));
+    }
+    let free_before_prove = device_memory_info(device).0;
+    assert!(
+        free_before_prove < (total / 64).saturating_add(state_bytes),
+        "ballast must place free memory ({free_before_prove}) below the double-counted threshold"
+    );
+    let proof = system.prove_committed(&key, no_claims, stage_1);
+    drop(ballast);
+    assert_eq!(
+        state.releases.load(Ordering::Relaxed),
+        0,
+        "lookup admission must not evict resident shared generator when actual job fits"
+    );
+    assert_eq!(
+        state.restores.load(Ordering::Relaxed),
+        1,
+        "shared generator must not be re-uploaded during lookup"
+    );
+    system.verify_multiple_claims(no_claims, &proof).unwrap();
+    assert_eq!(
+        bincode::serde::encode_to_vec(&proof, bincode::config::standard()).unwrap(),
+        bincode::serde::encode_to_vec(&expected, bincode::config::standard()).unwrap()
+    );
+
+    // Part 2: Under real pass-1 lookup pressure, `allow_generator_release = false`
+    // spills unprotected LDEs while keeping the shared generator resident;
+    // post-lookup `"quotient"` admission then reclaims the shared generator even
+    // when `protected_index` keeps its LDE resident.
+    let state2 = SharedState::new(state_bytes);
+    let witness2 = PreparedWitness {
+        traces: traces
+            .into_iter()
+            .map(|trace| {
+                TraceSource::Generated(Arc::new(HostRows::new(trace, Some(Arc::clone(&state2)))))
+            })
+            .collect(),
+        lookups,
+    };
+    let stage_1 = system.prove_stage_1(witness2);
+    for index in 0..2 {
+        let lde = stage_1.stage_1_trace_data.resident(index).unwrap();
+        // SAFETY: commitment is complete and no CUDA operation reads the trace.
+        unsafe { lde.release_trace() };
+    }
+    let pcs: &crate::types::InnerPcs = system.config.pcs();
+    let free_before_pass1 = device_memory_info(device).0;
+    let _ = pcs.mmcs.ensure_device_headroom_with_policy(
+        &stage_1.stage_1_trace_data,
+        free_before_pass1.saturating_add(16 << 20),
+        Some(0),
+        false,
+        "lookup",
+    );
+    assert_eq!(
+        state2.releases.load(Ordering::Relaxed),
+        0,
+        "pass-1 lookup eviction must not release the shared generator"
+    );
+    assert!(stage_1.stage_1_trace_data.resident(0).is_some());
+    assert!(stage_1.stage_1_trace_data.resident(1).is_none());
+    assert_eq!(
+        stage_1.stage_1_trace_data.regeneration_bytes(0),
+        WRITER_WORKSPACE
+    );
+
+    let free_before_quotient = device_memory_info(device).0;
+    let free_after_quotient = pcs.mmcs.ensure_device_headroom(
+        &stage_1.stage_1_trace_data,
+        free_before_quotient.saturating_add(state_bytes / 2),
+        Some(0),
+        "quotient",
+    );
+    assert_eq!(
+        state2.releases.load(Ordering::Relaxed),
+        1,
+        "post-lookup quotient admission must reclaim the shared generator cache"
+    );
+    assert!(
+        stage_1.stage_1_trace_data.resident(0).is_some(),
+        "protected LDE values must stay resident while its dead generator cache is reclaimed"
+    );
+    assert_eq!(
+        stage_1.stage_1_trace_data.regeneration_bytes(0),
+        state_bytes + WRITER_WORKSPACE
+    );
+    assert!(
+        free_after_quotient > free_before_quotient,
+        "reclaiming generator cache must increase free device memory"
     );
 }
 

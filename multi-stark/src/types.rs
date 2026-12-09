@@ -1760,6 +1760,74 @@ where
     Some((commitment, data, intermediates))
 }
 
+#[cfg(any(feature = "cuda", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LookupAdmission {
+    graph_path: bool,
+    temporary_bytes: usize,
+    target_bytes: usize,
+    free_bytes: usize,
+}
+
+/// Runs two-pass lookup headroom admission:
+/// - Pass 1 protects `protected_index` and preserves resident generator caches
+///   while the current or any remaining job uses the graph path, preventing
+///   mid-shard PCIe eviction/re-upload thrashing across circuits sharing one
+///   device record.
+/// - Pass 2 (only when pass 1 cannot meet `target`) drops protection and allows
+///   generator cache release, re-evaluating `admits_graph` and `target_for`
+///   until `free_bytes >= target` or no further reclamation can change the
+///   budget.
+#[cfg(any(feature = "cuda", test))]
+fn admit_lookup_job(
+    protected_index: usize,
+    total_device_bytes: usize,
+    remaining_graph_jobs: bool,
+    mut admits_graph: impl FnMut() -> bool,
+    mut target_for: impl FnMut(bool) -> (usize, usize),
+    mut ensure_headroom: impl FnMut(usize, Option<usize>, bool) -> usize,
+) -> Option<LookupAdmission> {
+    let mut graph_path = admits_graph();
+    let (mut temporary_bytes, mut target_bytes) = target_for(graph_path);
+    if target_bytes > total_device_bytes {
+        return None;
+    }
+    let allow_pass1_generator_release = crate::witness::lookup_pass1_allow_generator_release(
+        graph_path,
+        Some(protected_index),
+        remaining_graph_jobs,
+    );
+    let mut free_bytes = ensure_headroom(
+        target_bytes,
+        Some(protected_index),
+        allow_pass1_generator_release,
+    );
+    while free_bytes < target_bytes {
+        let before_graph = graph_path;
+        let before_target = target_bytes;
+        free_bytes = ensure_headroom(target_bytes, None, true);
+        graph_path = admits_graph();
+        (temporary_bytes, target_bytes) = target_for(graph_path);
+        if free_bytes >= target_bytes {
+            break;
+        }
+        if target_bytes > total_device_bytes
+            || (graph_path == before_graph && target_bytes <= before_target)
+        {
+            break;
+        }
+    }
+    if free_bytes < target_bytes {
+        return None;
+    }
+    Some(LookupAdmission {
+        graph_path,
+        temporary_bytes,
+        target_bytes,
+        free_bytes,
+    })
+}
+
 #[cfg(feature = "cuda")]
 fn cuda_accelerated_lookup_commit<EF>(
     dft: &CudaDft,
@@ -2123,9 +2191,38 @@ where
                     .saturating_add(total_device_bytes / 64),
             )
         };
-        let mut graph_path = admits_graph();
-        let (mut temporary_bytes, mut target) = target_for(graph_path);
-        if target > total_device_bytes {
+        let remaining_graph_jobs =
+            lookup_jobs[job_cursor..]
+                .iter()
+                .any(|&(idx, _, _, graph_temp, _)| {
+                    graph_temp.is_some()
+                        && inputs[idx]
+                            .stage_1
+                            .0
+                            .has_resident_with_trace(inputs[idx].stage_1.1)
+                });
+        let Some(LookupAdmission {
+            graph_path,
+            temporary_bytes,
+            target_bytes: target,
+            free_bytes,
+        }) = admit_lookup_job(
+            input.stage_1.1,
+            total_device_bytes,
+            remaining_graph_jobs,
+            admits_graph,
+            target_for,
+            |target, protected_index, allow_generator_release| {
+                mmcs.ensure_device_headroom_with_policy(
+                    input.stage_1.0,
+                    target,
+                    protected_index,
+                    allow_generator_release,
+                    "lookup",
+                )
+            },
+        )
+        else {
             if mmcs.spill_dir().is_some() {
                 drop(results);
                 return cuda_spilled_lookup_commit(
@@ -2139,32 +2236,7 @@ where
                 );
             }
             return None;
-        }
-        let mut free_bytes =
-            mmcs.ensure_device_headroom(input.stage_1.0, target, Some(input.stage_1.1), "lookup");
-        if free_bytes < target {
-            free_bytes = mmcs.ensure_device_headroom(input.stage_1.0, target, None, "lookup");
-            graph_path = admits_graph();
-            (temporary_bytes, target) = target_for(graph_path);
-            if free_bytes < target {
-                free_bytes = mmcs.ensure_device_headroom(input.stage_1.0, target, None, "lookup");
-            }
-        }
-        if free_bytes < target {
-            if mmcs.spill_dir().is_some() {
-                drop(results);
-                return cuda_spilled_lookup_commit(
-                    dft,
-                    mmcs,
-                    log_blowup,
-                    inputs,
-                    lookup_challenge,
-                    fingerprint_challenge,
-                    accumulator,
-                );
-            }
-            return None;
-        }
+        };
         if crate::cuda::memory_diagnostics_enabled() {
             eprintln!(
                 "[multi-stark/cuda] lookup job {index}: graph={graph_path} output={output_bytes} temporary={temporary_bytes} target={target} free={free_bytes}"
@@ -6346,5 +6418,306 @@ mod pcs_ref_gen {
         ch.observe(g(0x0a0b0c0d01020304));
         ch.observe(g(0x0000000000000002));
         assert_eq!(CanSampleBits::<usize>::sample_bits(&mut ch, 20), 458922);
+    }
+
+    #[test]
+    fn lookup_admission_avoids_double_count_and_mid_shard_thrash() {
+        use std::cell::RefCell;
+
+        const GIB: usize = 1usize << 30;
+        const TOTAL: usize = 96 * GIB;
+        const STATE: usize = 24 * GIB;
+        const OUTPUT: usize = GIB;
+        const GRAPH_TEMP: usize = GIB;
+        const RESERVE: usize = TOTAL / 64;
+
+        struct MockDevice {
+            free: usize,
+            has_1x: [bool; 2],
+            lde_resident: [bool; 2],
+            lde_bytes: [usize; 2],
+            state_resident: bool,
+            generator_releases: usize,
+            lde_evictions: usize,
+            pass1_allow_generator_release: Option<bool>,
+        }
+
+        let run_mock = |dev: &RefCell<MockDevice>,
+                        target: usize,
+                        protected: Option<usize>,
+                        allow_gen_release: bool|
+         -> usize {
+            let mut d = dev.borrow_mut();
+            if d.pass1_allow_generator_release.is_none() {
+                d.pass1_allow_generator_release = Some(allow_gen_release);
+            }
+            if d.free >= target {
+                return d.free;
+            }
+            // Tier 1: release unprotected 1x traces.
+            for idx in 0..2 {
+                if d.free >= target {
+                    return d.free;
+                }
+                if protected == Some(idx) || !d.has_1x[idx] {
+                    continue;
+                }
+                d.has_1x[idx] = false;
+                d.free += 200 << 20;
+            }
+            if d.free >= target {
+                return d.free;
+            }
+            // Tier 2: release shared generator cache only if allowed.
+            if allow_gen_release && d.state_resident {
+                d.state_resident = false;
+                d.generator_releases += 1;
+                d.free += STATE;
+                if d.free >= target {
+                    return d.free;
+                }
+            }
+            // Tier 3: evict unprotected LDEs; release generator only if allowed.
+            for idx in 0..2 {
+                if d.free >= target {
+                    return d.free;
+                }
+                if protected == Some(idx) || !d.lde_resident[idx] {
+                    continue;
+                }
+                d.lde_resident[idx] = false;
+                d.lde_evictions += 1;
+                d.free += d.lde_bytes[idx];
+                if allow_gen_release && d.state_resident {
+                    d.state_resident = false;
+                    d.generator_releases += 1;
+                    d.free += STATE;
+                }
+            }
+            d.free
+        };
+
+        // Case 1: Heavy leaf shard regime (22 GiB free, 24 GiB resident generator,
+        // 1x traces already released, compiled writer workspace = 0). Must admit
+        // immediately without double-counting STATE or releasing the generator.
+        let dev = RefCell::new(MockDevice {
+            free: 22 * GIB,
+            has_1x: [false, false],
+            lde_resident: [true, true],
+            lde_bytes: [2 * GIB, 2 * GIB],
+            state_resident: true,
+            generator_releases: 0,
+            lde_evictions: 0,
+            pass1_allow_generator_release: None,
+        });
+        let admitted = admit_lookup_job(
+            0,
+            TOTAL,
+            true,
+            || true,
+            |graph| {
+                let d = dev.borrow();
+                let regen = crate::witness::generator_regeneration_bytes(
+                    d.has_1x[0],
+                    d.state_resident,
+                    STATE,
+                    0,
+                );
+                let temp = if graph { GRAPH_TEMP + regen } else { 0 };
+                (temp, OUTPUT + temp + RESERVE)
+            },
+            |target, protected, allow| run_mock(&dev, target, protected, allow),
+        )
+        .expect("heavy leaf job should admit without double-count");
+        assert!(admitted.graph_path);
+        assert_eq!(admitted.temporary_bytes, GRAPH_TEMP);
+        let d = dev.borrow();
+        assert_eq!(d.pass1_allow_generator_release, Some(false));
+        assert_eq!(d.generator_releases, 0);
+        assert_eq!(d.lde_evictions, 0);
+        assert!(d.state_resident);
+        drop(d);
+
+        // Case 2: Genuine pass-1 pressure where spilling another circuit's LDE
+        // restores headroom. Must keep the shared generator resident (both Tier 2
+        // and Tier 3 must respect `allow_generator_release == false`).
+        let dev = RefCell::new(MockDevice {
+            free: 2 * GIB,
+            has_1x: [false, false],
+            lde_resident: [true, true],
+            lde_bytes: [2 * GIB, 2 * GIB],
+            state_resident: true,
+            generator_releases: 0,
+            lde_evictions: 0,
+            pass1_allow_generator_release: None,
+        });
+        let admitted = admit_lookup_job(
+            0,
+            TOTAL,
+            true,
+            || true,
+            |graph| {
+                let d = dev.borrow();
+                let regen = crate::witness::generator_regeneration_bytes(
+                    d.has_1x[0],
+                    d.state_resident,
+                    STATE,
+                    0,
+                );
+                let temp = if graph { GRAPH_TEMP + regen } else { 0 };
+                (temp, OUTPUT + temp + RESERVE)
+            },
+            |target, protected, allow| run_mock(&dev, target, protected, allow),
+        )
+        .expect("spilling another LDE should admit without generator release");
+        assert!(admitted.graph_path);
+        let d = dev.borrow();
+        assert_eq!(d.pass1_allow_generator_release, Some(false));
+        assert_eq!(d.generator_releases, 0);
+        assert_eq!(d.lde_evictions, 1);
+        assert!(d.lde_resident[0]);
+        assert!(!d.lde_resident[1]);
+        assert!(d.state_resident);
+        drop(d);
+
+        // Case 3: Non-graph job (e.g. 0-lookup circuit) must STILL preserve shared
+        // generators when later graph jobs remain, and allow release once none remain.
+        for remaining_graph in [true, false] {
+            let dev = RefCell::new(MockDevice {
+                free: GIB,
+                has_1x: [false, false],
+                lde_resident: [true, true],
+                lde_bytes: [2 * GIB, 2 * GIB],
+                state_resident: true,
+                generator_releases: 0,
+                lde_evictions: 0,
+                pass1_allow_generator_release: None,
+            });
+            let admitted = admit_lookup_job(
+                0,
+                TOTAL,
+                remaining_graph,
+                || false,
+                |_| (0, OUTPUT + RESERVE),
+                |target, protected, allow| run_mock(&dev, target, protected, allow),
+            )
+            .expect("direct lookup job should admit");
+            assert!(!admitted.graph_path);
+            let d = dev.borrow();
+            assert_eq!(d.pass1_allow_generator_release, Some(!remaining_graph));
+            if remaining_graph {
+                assert_eq!(d.generator_releases, 0);
+                assert!(d.state_resident);
+                assert_eq!(d.lde_evictions, 1);
+            } else {
+                assert_eq!(d.generator_releases, 1);
+                assert!(!d.state_resident);
+                assert_eq!(d.lde_evictions, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_admission_pass2_recomputes_target_across_trace_and_generator_release() {
+        use std::cell::RefCell;
+
+        const MIB: usize = 1usize << 20;
+        const GIB: usize = 1usize << 30;
+        const TOTAL: usize = 96 * GIB;
+        const STATE: usize = 3 * GIB;
+        const WORKSPACE: usize = 2 * MIB;
+        const BASE_TARGET: usize = 1600 * MIB;
+
+        // Tests the 2-step pass-2 cascade:
+        // 1. Pass 1 cannot reach BASE_TARGET (1600 MiB) from 1401 MiB.
+        // 2. Pass 2 iter 1 frees protected circuit 0's 200 MiB 1x trace ->
+        //    1601 MiB >= 1600 MiB, stopping before Tier 2; target increases to
+        //    1602 MiB (WORKSPACE) because circuit 0 now regenerates.
+        // 3. Pass 2 iter 2 frees STATE (3 GiB) -> 4673 MiB >= 1602 MiB; target
+        //    increases to 1602 MiB + 3 GiB = 4674 MiB because state is no longer
+        //    resident!
+        // 4. Pass 2 iter 3 evicts circuit 0's LDE: admits if that crosses 4674 MiB,
+        //    or returns None (never an under-budgeted admission!) if it does not.
+        for (lde0_bytes, expect_admitted) in [(32 * MIB, true), (MIB / 2, false)] {
+            struct CascadeDevice {
+                free: usize,
+                has_1x_0: bool,
+                state_resident: bool,
+                lde0_resident: bool,
+                lde0_bytes: usize,
+                releases: usize,
+            }
+
+            let dev = RefCell::new(CascadeDevice {
+                free: 1401 * MIB,
+                has_1x_0: true,
+                state_resident: true,
+                lde0_resident: true,
+                lde0_bytes,
+                releases: 0,
+            });
+
+            let result = admit_lookup_job(
+                0,
+                TOTAL,
+                false,
+                || true,
+                |graph| {
+                    assert!(graph);
+                    let d = dev.borrow();
+                    let regen = crate::witness::generator_regeneration_bytes(
+                        d.has_1x_0,
+                        d.state_resident,
+                        STATE,
+                        WORKSPACE,
+                    );
+                    (regen, BASE_TARGET + regen)
+                },
+                |target, protected, allow_gen_release| {
+                    let mut d = dev.borrow_mut();
+                    if d.free >= target {
+                        return d.free;
+                    }
+                    if protected != Some(0) && d.has_1x_0 {
+                        d.has_1x_0 = false;
+                        d.free += 200 * MIB;
+                        if d.free >= target {
+                            return d.free;
+                        }
+                    }
+                    if allow_gen_release && d.state_resident {
+                        d.state_resident = false;
+                        d.releases += 1;
+                        d.free += STATE;
+                        if d.free >= target {
+                            return d.free;
+                        }
+                    }
+                    if protected != Some(0) && d.lde0_resident {
+                        d.lde0_resident = false;
+                        d.free += d.lde0_bytes;
+                    }
+                    d.free
+                },
+            );
+
+            let d = dev.borrow();
+            assert!(!d.has_1x_0);
+            assert!(!d.state_resident);
+            assert_eq!(d.releases, 1);
+            assert!(!d.lde0_resident);
+            let final_target = BASE_TARGET + STATE + WORKSPACE;
+            if expect_admitted {
+                let adm = result.expect("should admit once post-release target fits");
+                assert_eq!(adm.target_bytes, final_target);
+                assert!(adm.free_bytes >= adm.target_bytes);
+            } else {
+                assert!(
+                    result.is_none(),
+                    "must reject under-budgeted admission after generator release"
+                );
+                assert!(d.free < final_target);
+            }
+        }
     }
 }

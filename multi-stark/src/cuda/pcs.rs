@@ -441,6 +441,28 @@ where
         .collect()
 }
 
+/// Computes host-resident bit-reversed coset LDEs sequentially on the primary
+/// GPU (1-shot or column-panel streamed) when the primary GPU is idle.
+fn host_coset_lde_jobs_sequential<F, Dft>(
+    dft: &Dft,
+    jobs: Vec<(TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>)>,
+    log_blowup: usize,
+) -> Vec<RowMajorMatrix<F>>
+where
+    F: TwoAdicField + PrimeField64,
+    Dft: CudaPcsDft<F>,
+{
+    jobs.into_iter()
+        .map(|(domain, evaluations)| {
+            let shift = F::GENERATOR / domain.shift();
+            if let Some(lde) = dft.try_coset_lde_batch_host(&evaluations, log_blowup, shift) {
+                return lde;
+            }
+            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None).0
+        })
+        .collect()
+}
+
 pub(crate) trait CudaFriMmcs<Val, Challenge: Send + Sync + Clone>: Mmcs<Challenge> {
     fn commit_cuda_fri(
         &self,
@@ -1185,14 +1207,8 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             );
             return self.mmcs.commit_cuda_spillable(ldes);
         }
-        let ldes: Vec<RowMajorMatrix<Goldilocks>> = host_coset_lde_jobs(
-            &self.dft,
-            evaluations.into_iter().enumerate().collect(),
-            log_blowup,
-        )
-        .into_iter()
-        .map(|(_, lde)| lde)
-        .collect();
+        let ldes: Vec<RowMajorMatrix<Goldilocks>> =
+            host_coset_lde_jobs_sequential(&self.dft, evaluations, log_blowup);
         self.mmcs.commit_cpu_storage(ldes)
     }
 }
@@ -1824,16 +1840,8 @@ where
                 }
                 return committed;
             }
-            let ldes = tracing::info_span!("cuda/host_lde_fallback").in_scope(|| {
-                host_coset_lde_jobs(
-                    dft,
-                    evaluations.into_iter().enumerate().collect(),
-                    log_blowup,
-                )
-                .into_iter()
-                .map(|(_, lde)| lde)
-                .collect()
-            });
+            let ldes = tracing::info_span!("cuda/host_lde_fallback")
+                .in_scope(|| host_coset_lde_jobs_sequential(dft, evaluations, log_blowup));
             return tracing::info_span!("cuda/cpu_mmcs_fallback")
                 .in_scope(|| self.mmcs.commit_cpu_storage(ldes));
         }
@@ -3610,6 +3618,46 @@ mod tests {
             })
             .collect_vec();
         assert_eq!(host_coset_lde_jobs(&dft, jobs, 2), expected);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn sequential_host_lde_jobs_match_serial_transforms() {
+        let dft = CudaDft::new(0).with_auxiliary_devices(&[]);
+        let jobs = (0..16)
+            .map(|index| {
+                let log_height = 12 + index % 3;
+                let width = 1 + index % 4;
+                let domain = TwoAdicMultiplicativeCoset::new(
+                    Goldilocks::from_usize(1 + index % 5),
+                    log_height,
+                )
+                .unwrap();
+                let values = (0..(1 << log_height) * width)
+                    .map(|i| Goldilocks::from_usize(i + index))
+                    .collect();
+                (domain, RowMajorMatrix::new(values, width))
+            })
+            .collect_vec();
+        let expected = jobs
+            .iter()
+            .map(|(domain, matrix)| {
+                let cpu = Radix2DitParallel::<Goldilocks>::default();
+                cpu.coset_lde_batch(matrix.clone(), 2, Goldilocks::GENERATOR / domain.shift())
+                    .bit_reverse_rows()
+                    .to_row_major_matrix()
+            })
+            .collect_vec();
+        let actual = host_coset_lde_jobs_sequential(&dft, jobs, 2);
+        assert_eq!(actual, expected);
+        for matrix in actual {
+            assert!(matrix.values.iter().all(|&value| {
+                // SAFETY: Goldilocks is transparent over a u64; inspect
+                // physical storage without a canonicalizing accessor.
+                let raw = unsafe { core::mem::transmute::<Goldilocks, u64>(value) };
+                raw < Goldilocks::ORDER_U64
+            }));
+        }
     }
 
     #[test]

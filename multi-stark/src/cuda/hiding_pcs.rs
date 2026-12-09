@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use itertools::Itertools;
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{Mmcs, OpenedValues, Pcs, PeriodicLdeTable};
-use p3_dft::{Radix2DFTSmallBatch, Radix2DitParallel, TwoAdicSubgroupDft};
+use p3_dft::{Radix2DFTSmallBatch, TwoAdicSubgroupDft};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
-    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, PrimeField64,
-    TwoAdicField, dot_product,
+    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, TwoAdicField, dot_product,
 };
 use p3_fri::verifier::FriError;
 use p3_fri::{
@@ -720,20 +719,13 @@ where
         {
             let dft = &self.dft;
             let ldes: Vec<RowMajorMatrix<Goldilocks>> = prepared
-                .into_par_iter()
+                .into_iter()
                 .map(|(domain, evals)| {
                     let shift = Goldilocks::GENERATOR / domain.shift();
                     if let Some(lde) = dft.try_coset_lde_batch_host(&evals, added_bits, shift) {
                         return lde;
                     }
-                    let cpu = Radix2DitParallel::<Goldilocks>::default();
-                    let mut lde = cpu
-                        .coset_lde_batch(evals, added_bits, shift)
-                        .bit_reverse_rows();
-                    lde.values.par_iter_mut().for_each(|v| {
-                        *v = Goldilocks::from_u64(v.as_canonical_u64());
-                    });
-                    lde
+                    dft.coset_lde_to_host(&evals, added_bits, shift, None).0
                 })
                 .collect();
             return self.mmcs.commit_cpu_with_seed(ldes, salt_seed);

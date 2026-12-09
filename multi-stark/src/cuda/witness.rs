@@ -1018,24 +1018,28 @@ pub(super) fn construct_bounded<EF: ExtensionField<Val>>(
         // matrix exceeds total available + evictable VRAM (for example beside a
         // large resident preprocessed commitment), compute it directly on host
         // without unnecessarily evicting prior matrices.
-        let evictable_lde_bytes: usize = resident
-            .iter()
-            .zip(&host)
-            .filter_map(|(slot, h)| {
-                h.is_none()
-                    .then(|| {
-                        slot.as_ref().map(|lde| {
-                            lde.height()
-                                .saturating_mul(lde.width())
-                                .saturating_mul(size_of::<Val>())
+        let evictable_lde_bytes = |resident: &[Option<CudaLde>],
+                                   host: &[Option<RowMajorMatrix<Val>>]|
+         -> usize {
+            resident
+                .iter()
+                .zip(host)
+                .filter_map(|(slot, h)| {
+                    h.is_none()
+                        .then(|| {
+                            slot.as_ref().map(|lde| {
+                                lde.height()
+                                    .saturating_mul(lde.width())
+                                    .saturating_mul(size_of::<Val>())
+                            })
                         })
-                    })
-                    .flatten()
-            })
-            .sum();
+                        .flatten()
+                })
+                .sum()
+        };
         let can_fit_on_device = device_memory_info(device)
             .0
-            .saturating_add(evictable_lde_bytes)
+            .saturating_add(evictable_lde_bytes(&resident, &host))
             >= needed;
         if can_fit_on_device {
             for index in 0..resident.len() {
@@ -1051,30 +1055,39 @@ pub(super) fn construct_bounded<EF: ExtensionField<Val>>(
         }
         if !can_fit_on_device || device_memory_info(device).0 < needed {
             use super::pcs::CudaPcsDft;
-            use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
-            use p3_field::PrimeCharacteristicRing;
-            use p3_matrix::bitrev::BitReversibleMatrix;
-            use rayon::prelude::*;
 
             let is_host = matches!(source, TraceSource::Host(_));
+            let height = source.height();
             let matrix = source.materialize();
-            let (cpu_lde, retained_matrix) =
+            let host_lde =
                 if let Some(lde) = pcs.dft.try_coset_lde_batch_host(&matrix, blowup, shift) {
-                    (lde, is_host.then_some(matrix))
+                    lde
                 } else {
-                    let retained_matrix = is_host.then(|| matrix.clone());
-                    let cpu = Radix2DitParallel::<Val>::default();
-                    let mut lde = cpu
-                        .coset_lde_batch(matrix, blowup, shift)
-                        .bit_reverse_rows();
-                    lde.values.par_iter_mut().for_each(|v| {
-                        *v = Val::from_u64(v.as_canonical_u64());
-                    });
-                    (lde, retained_matrix)
+                    // Evict only enough resident LDEs to fit at least one
+                    // column panel on GPU before falling back to host CPU NTT.
+                    if let Some(min_panel) = pcs.dft.min_panel_host_lde_bytes(height, blowup, shift)
+                        && device_memory_info(device).0 < min_panel
+                        && device_memory_info(device)
+                            .0
+                            .saturating_add(evictable_lde_bytes(&resident, &host))
+                            >= min_panel
+                    {
+                        for index in 0..resident.len() {
+                            if device_memory_info(device).0 >= min_panel {
+                                break;
+                            }
+                            if host[index].is_none()
+                                && let Some(lde) = resident[index].as_ref()
+                            {
+                                host[index] = Some(spill_lde(lde));
+                            }
+                        }
+                    }
+                    pcs.dft.coset_lde_to_host(&matrix, blowup, shift, None).0
                 };
             resident.push(None);
-            host.push(Some(cpu_lde));
-            retained.push(retained_matrix);
+            host.push(Some(host_lde));
+            retained.push(is_host.then_some(matrix));
             continue;
         }
         pcs.dft

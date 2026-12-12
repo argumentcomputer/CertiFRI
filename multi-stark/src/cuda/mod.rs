@@ -6834,11 +6834,43 @@ pub(crate) fn resident_keep_budget(device_id: i32) -> (usize, usize) {
     (keep_budget, reserve)
 }
 
-/// Evaluates stage-1 witness traces at `point` using device-resident
-/// barycentric interpolation for generated traces (`height >= 1024`),
-/// caching one `CudaFriWorkspace` per distinct `(height, shift)` within the
-/// shard and falling back cleanly to portable CPU evaluation on host traces,
-/// tiny traces, or generator errors.
+struct BatchPinsCache {
+    key: (i32, usize, u64, Vec<u64>),
+    workspaces: std::collections::HashMap<(usize, u64), (CudaFriWorkspace, Vec<Goldilocks>)>,
+}
+
+std::thread_local! {
+    static BATCH_PINS_CACHE: std::cell::RefCell<Option<Option<BatchPinsCache>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard enabling per-thread [`CudaFriWorkspace`] reuse across all
+/// unretained shards of a single [`crate::system::MultiStark::batch_pins`]
+/// call. Dropping the guard immediately frees every cached workspace before
+/// Round 2 starts so zero VRAM is retained past pinning.
+pub(crate) struct BatchPinsCacheGuard {
+    prev: Option<Option<BatchPinsCache>>,
+}
+
+impl Drop for BatchPinsCacheGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        BATCH_PINS_CACHE.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+pub(crate) fn enter_batch_pins_cache_scope() -> BatchPinsCacheGuard {
+    let prev = BATCH_PINS_CACHE.with(|cell| cell.borrow_mut().replace(None));
+    BatchPinsCacheGuard { prev }
+}
+
+/// Evaluates generated stage-1 witness traces at `point` on `device_id`,
+/// reusing one [`CudaFriWorkspace`] per `(height, shift)` across circuits in a
+/// shard (and across shards inside [`enter_batch_pins_cache_scope`]) and
+/// falling back cleanly to portable CPU evaluation on host traces, tiny traces,
+/// or generator errors.
 pub(crate) fn evaluate_generated_pins_cuda<EF>(
     device_id: i32,
     traces: &[crate::witness::TraceSource<Goldilocks>],
@@ -6877,86 +6909,128 @@ where
     };
     let point_flat =
         <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(&point).to_vec();
-    let mut workspaces: HashMap<(usize, u64), (CudaFriWorkspace, Vec<Goldilocks>)> = HashMap::new();
+    let cache_key = (
+        device_id,
+        ext_degree,
+        raw_u64(ext_w),
+        point_flat.iter().map(|&v| raw_u64(v)).collect::<Vec<u64>>(),
+    );
 
-    let pins = traces
-        .iter()
-        .zip(shifts)
-        .zip(fixed)
-        .map(|((trace, &shift), fixed_row)| {
-            let mut row = fixed_row.clone().unwrap_or_default();
-            match trace {
-                crate::witness::TraceSource::Host(matrix) => {
-                    row.extend(crate::pinning::evaluate_columns(matrix, shift, point));
-                }
-                crate::witness::TraceSource::Generated(generator) => {
-                    let height = generator.height();
-                    let width = generator.width();
-                    if height >= MIN_GPU_PIN_ROWS && width > 0 {
-                        let key = (height, raw_u64(shift));
-                        let (ws, scale_flat) = workspaces.entry(key).or_insert_with(|| {
-                            let log_n = log2_strict_usize(height);
-                            let g = Goldilocks::two_adic_generator(log_n);
-                            let mut coset = Vec::with_capacity(height);
-                            let mut cur = shift;
-                            for _ in 0..height {
-                                coset.push(cur);
-                                cur *= g;
-                            }
-                            let ws = CudaFriWorkspace::new(
-                                device_id,
-                                &point_flat,
-                                &[height],
-                                &coset,
-                                ext_w,
-                                ext_degree,
-                            );
-                            let shift_pow_n = shift.exp_power_of_2(log_n);
-                            let factor = (point.exp_power_of_2(log_n) - EF::from(shift_pow_n))
-                                * EF::from(
-                                    (Goldilocks::from_usize(height) * shift_pow_n).inverse(),
+    let eval_with = |workspaces: &mut HashMap<
+        (usize, u64),
+        (CudaFriWorkspace, Vec<Goldilocks>),
+    >| {
+        traces
+            .iter()
+            .zip(shifts)
+            .zip(fixed)
+            .map(|((trace, &shift), fixed_row)| {
+                let mut row = fixed_row.clone().unwrap_or_default();
+                match trace {
+                    crate::witness::TraceSource::Host(matrix) => {
+                        row.extend(crate::pinning::evaluate_columns(matrix, shift, point));
+                    }
+                    crate::witness::TraceSource::Generated(generator) => {
+                        let height = generator.height();
+                        let width = generator.width();
+                        if height >= MIN_GPU_PIN_ROWS && width > 0 {
+                            let key = (height, raw_u64(shift));
+                            let (ws, scale_flat) = workspaces.entry(key).or_insert_with(|| {
+                                let log_n = log2_strict_usize(height);
+                                let g = Goldilocks::two_adic_generator(log_n);
+                                let mut coset = vec![Goldilocks::ZERO; height];
+                                const COSET_CHUNK: usize = 1 << 14;
+                                if height >= COSET_CHUNK * 2 {
+                                    coset.par_chunks_mut(COSET_CHUNK).enumerate().for_each(
+                                        |(index, chunk)| {
+                                            let mut cur =
+                                                shift * g.exp_u64((index * COSET_CHUNK) as u64);
+                                            for value in chunk {
+                                                *value = cur;
+                                                cur *= g;
+                                            }
+                                        },
+                                    );
+                                } else {
+                                    let mut cur = shift;
+                                    for value in &mut coset {
+                                        *value = cur;
+                                        cur *= g;
+                                    }
+                                }
+                                let ws = CudaFriWorkspace::new(
+                                    device_id,
+                                    &point_flat,
+                                    &[height],
+                                    &coset,
+                                    ext_w,
+                                    ext_degree,
                                 );
-                            let sf =
-                                <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(
-                                    &factor,
-                                )
-                                .to_vec();
-                            (ws, sf)
-                        });
-                        match ws.interpolate_generated(
-                            generator.as_ref(),
-                            height,
-                            &[0usize],
-                            scale_flat,
-                            ext_w,
-                        ) {
-                            Ok(flat) => {
-                                row.extend(flat.chunks_exact(ext_degree).map(|c| {
-                                    EF::from_basis_coefficients_slice(c).expect("extension element")
-                                }));
+                                let shift_pow_n = shift.exp_power_of_2(log_n);
+                                let factor = (point.exp_power_of_2(log_n) - EF::from(shift_pow_n))
+                                    * EF::from(
+                                        (Goldilocks::from_usize(height) * shift_pow_n).inverse(),
+                                    );
+                                let sf =
+                                    <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(
+                                        &factor,
+                                    )
+                                    .to_vec();
+                                (ws, sf)
+                            });
+                            match ws.interpolate_generated(
+                                generator.as_ref(),
+                                height,
+                                &[0usize],
+                                scale_flat,
+                                ext_w,
+                            ) {
+                                Ok(flat) => {
+                                    row.extend(flat.chunks_exact(ext_degree).map(|c| {
+                                        EF::from_basis_coefficients_slice(c)
+                                            .expect("extension element")
+                                    }));
+                                }
+                                Err(_) => {
+                                    row.extend(crate::pinning::evaluate_generated(
+                                        generator.as_ref(),
+                                        shift,
+                                        point,
+                                        crate::pinning::PIN_TILE_CELLS,
+                                    ));
+                                }
                             }
-                            Err(_) => {
-                                row.extend(crate::pinning::evaluate_generated(
-                                    generator.as_ref(),
-                                    shift,
-                                    point,
-                                    crate::pinning::PIN_TILE_CELLS,
-                                ));
-                            }
+                        } else {
+                            row.extend(crate::pinning::evaluate_generated(
+                                generator.as_ref(),
+                                shift,
+                                point,
+                                crate::pinning::PIN_TILE_CELLS,
+                            ));
                         }
-                    } else {
-                        row.extend(crate::pinning::evaluate_generated(
-                            generator.as_ref(),
-                            shift,
-                            point,
-                            crate::pinning::PIN_TILE_CELLS,
-                        ));
                     }
                 }
+                row
+            })
+            .collect()
+    };
+
+    let pins = BATCH_PINS_CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if let Some(slot) = guard.as_mut() {
+            let needs_reset = slot.as_ref().is_none_or(|c| c.key != cache_key);
+            if needs_reset {
+                *slot = Some(BatchPinsCache {
+                    key: cache_key,
+                    workspaces: HashMap::new(),
+                });
             }
-            row
-        })
-        .collect();
+            eval_with(&mut slot.as_mut().expect("initialized").workspaces)
+        } else {
+            let mut local = HashMap::new();
+            eval_with(&mut local)
+        }
+    });
     Some(pins)
 }
 

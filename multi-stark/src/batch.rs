@@ -1205,6 +1205,8 @@ where
         T: Into<crate::witness::PreparedWitness<Val<SC>>>,
     {
         let _g = tracing::info_span!("stark/batch_pins").entered();
+        #[cfg(feature = "cuda")]
+        let _pin_cache_guard = crate::cuda::enter_batch_pins_cache_scope();
         let fixed = self.fixed_values_for(
             key,
             preamble.headers.iter().map(|h| h.active.as_slice()),

@@ -12,17 +12,25 @@ import CertiFri.Shape
 import CertiFri.TensorBatching
 import CertiFri.Verifier
 import CertiFri.MultiArity
+import CertiFri.MultiArityFast
 import CertiFri.Pcs
 import CertiFri.Stark.Graph
 import CertiFri.Stark.Logup
 import CertiFri.Stark.System
 import CertiFri.Stark.Verifier
 import CertiFri.Stark.Pinned
+import CertiFri.Stark.PinnedWeak
+import CertiFri.Stark.VerifierWeak
 import CertiFri.Stark.Admissible
+import CertiFri.Stark.AdmissibleZk
+import CertiFri.Stark.QuotientFits
 import CertiFri.Stark.Statement
 import CertiFri.Stark.VerifierZk
 import CertiFri.Stark.ConstraintsPlain
 import CertiFri.Stark.LookupChannels
+import CertiFri.Stark.BalanceField
+import CertiFri.Stark.PrefixChannels
+import CertiFri.Stark.StatementExact
 
 /-!
 # CertiFri

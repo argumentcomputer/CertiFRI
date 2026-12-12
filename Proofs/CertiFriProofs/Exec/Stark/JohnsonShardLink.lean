@@ -304,8 +304,9 @@ private theorem getD_map_mapJ {α β : Type} (φ : α → β) (ms : Array (Array
   | some a => rfl
 
 omit [TwoAdicOps F] in
-private theorem shapeOk_activeJ {InputProof CommitProof : Type}
-    {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) {ci pos : ℕ}
+/-- `shapeOk_activeJ`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+private theorem shapeOk_activeJWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type}
+    {proof : Proof F EF D InputProof CommitProof} (h : shapeOkWith qlog sys proof = true) {ci pos : ℕ}
     (hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
     ci < sys.circuits.size ∧
       (sys.preprocessedCommit = none → sys.preprocessedIndices.getD ci none = none) ∧
@@ -317,7 +318,7 @@ private theorem shapeOk_activeJ {InputProof CommitProof : Type}
       rowsOk (proof.quotientOpened.getD pos #[]) 1
         ((sys.circuits.getD ci default).quotientDegree *
           ExtensionOps.degree (F := F) (EF := EF)) = true := by
-  rw [Stark.shapeOk] at h
+  rw [Stark.shapeOkWith] at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, -⟩, -⟩, hcommit⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hact⟩ := h
   have hact' := List.all_eq_true.mp hact (ci, pos) hp
@@ -340,6 +341,22 @@ private theorem shapeOk_activeJ {InputProof CommitProof : Type}
   · rcases (Bool.or_eq_true _ _).mp hpre with hn | hr
     · exact absurd (Option.isNone_iff_eq_none.mp hn) hsome
     · exact hr
+
+omit [TwoAdicOps F] in
+private theorem shapeOk_activeJ {InputProof CommitProof : Type}
+    {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) {ci pos : ℕ}
+    (hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx) :
+    ci < sys.circuits.size ∧
+      (sys.preprocessedCommit = none → sys.preprocessedIndices.getD ci none = none) ∧
+      rowsOk (proof.stage1Opened.getD pos #[]) 2 (sys.circuits.getD ci default).mainWidth = true ∧
+      rowsOk (proof.stage2Opened.getD pos #[]) 2 (sys.circuits.getD ci default).stage2Width = true ∧
+      (sys.preprocessedIndices.getD ci none ≠ none →
+        rowsOk (preprocessedRows sys proof ci) 2
+          (sys.circuits.getD ci default).preprocessedWidth = true) ∧
+      rowsOk (proof.quotientOpened.getD pos #[]) 1
+        ((sys.circuits.getD ci default).quotientDegree *
+          ExtensionOps.degree (F := F) (EF := EF)) = true :=
+  shapeOk_activeJWith (qlog := Stark.quotientLog) (h := h) (hp := hp)
 
 private theorem openingClaims_tracesJ {InputProof CommitProof : Type} (sys : System F D)
     (proof : Proof F EF D InputProof CommitProof) (ζ : EF) {ci pos : ℕ}
@@ -446,14 +463,10 @@ private theorem circWord_quot_eqJ {com : Compiled.Committed K D}
     omega
   simp only [circWord, h1, h2, h3, ↓reduceIte, Nat.add_sub_cancel_left]
 
-set_option maxHeartbeats 400000 in
-/-- **The shard-wide Johnson link (`ShardZFailJ → ClaimsFailJoint`).**
-If `ShardZFailJ` holds (every shard-wide `w12 + qw` tuple in the pullback Johnson ball fails the
-check at `ζ` for some active circuit), while `constraintsOk`, `zetaOk`, and `OffCosets` hold, then
-the opening claims fail jointly (`ClaimsFailJoint`). -/
-theorem claimsFailJoint_of_shardZFailJ [Inhabited D] {InputProof CommitProof : Type}
+/-- `claimsFailJoint_of_shardZFailJ`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem claimsFailJoint_of_shardZFailJWith {qlog : Stark.Circuit F → ℕ} [Inhabited D] {InputProof CommitProof : Type}
     {θ : ℝ} {com : Compiled.Committed K D} (hfixed : sys.FixedOk)
-    (proof : Proof F EF D InputProof CommitProof) (hshape : shapeOk sys proof = true)
+    (proof : Proof F EF D InputProof CommitProof) (hshape : shapeOkWith qlog sys proof = true)
     (β γ acc0 α ζ : EF)
     (hcheck : constraintsOk sys proof β γ acc0 α ζ = true) (hzeta : zetaOk proof ζ = true)
     (htwo : logMaxHeight sys.fri.logBlowup
@@ -486,8 +499,8 @@ theorem claimsFailJoint_of_shardZFailJ [Inhabited D] {InputProof CommitProof : T
   set H := logMaxHeight sys.fri.logBlowup shape
   have hsh : claimShape (openingClaims sys proof ζ) = shape := by
     dsimp only [shape]
-    rw [claimShape_openingClaims sys proof hshape ζ, M.degree_eq]
-  have huni := widthsUniform_openingClaims sys proof hshape ζ
+    rw [claimShape_openingClaimsWith sys proof hshape ζ, M.degree_eq]
+  have huni := (widthsUniform_openingClaimsWith (qlog := qlog)) sys proof hshape ζ
   have hpoint : ∀ r ∈ claimRefs sys.fri.logBlowup shape,
       M.ext.toModel ((claimPoints (openingClaims sys proof ζ)).getD r.pointIdx 0) ∉
         M.coset r.logHeight := by
@@ -549,7 +562,7 @@ theorem claimsFailJoint_of_shardZFailJ [Inhabited D] {InputProof CommitProof : T
     set pos := i.val
     have hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx :=
       getElem_mem_zipIdx (activeIndices proof.active) i
-    obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := shapeOk_activeJ hshape hp
+    obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := (shapeOk_activeJWith (qlog := qlog)) hshape hp
     obtain ⟨⟨ms0, hb0, hm0⟩, ⟨ms1, hb1, hm1⟩, ms2, hb2, hm2⟩ := openingClaims_tracesJ sys proof ζ hp
     have hqw : (sys.circuits.getD ci default).quotientDegree *
         ExtensionOps.degree (F := F) (EF := EF) = qwOf M (sys.circuits.getD ci default) := by
@@ -624,7 +637,7 @@ theorem claimsFailJoint_of_shardZFailJ [Inhabited D] {InputProof CommitProof : T
   set pos := i.val
   have hp : (ci, pos) ∈ (activeIndices proof.active).zipIdx :=
     getElem_mem_zipIdx (activeIndices proof.active) i
-  obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := shapeOk_activeJ hshape hp
+  obtain ⟨hci, hnoCommit, hrows1, hrows2, hrowsPre, hrowsQ⟩ := (shapeOk_activeJWith (qlog := qlog)) hshape hp
   obtain ⟨⟨ms0, hb0, hm0⟩, ⟨ms1, hb1, hm1⟩, ms2, hb2, hm2⟩ := openingClaims_tracesJ sys proof ζ hp
   have hktwo : proof.logDegrees.getD pos 0 + sys.fri.logBlowup ≤
       TwoAdicOps.twoAdicity (F := F) :=
@@ -719,6 +732,42 @@ theorem claimsFailJoint_of_shardZFailJ [Inhabited D] {InputProof CommitProof : T
   dsimp only at hzi
   rw [hpub] at hzi
   exact hzi key
+
+/-- **The shard-wide Johnson link (`ShardZFailJ → ClaimsFailJoint`).**
+If `ShardZFailJ` holds (every shard-wide `w12 + qw` tuple in the pullback Johnson ball fails the
+check at `ζ` for some active circuit), while `constraintsOk`, `zetaOk`, and `OffCosets` hold, then
+the opening claims fail jointly (`ClaimsFailJoint`). -/
+theorem claimsFailJoint_of_shardZFailJ [Inhabited D] {InputProof CommitProof : Type}
+    {θ : ℝ} {com : Compiled.Committed K D} (hfixed : sys.FixedOk)
+    (proof : Proof F EF D InputProof CommitProof) (hshape : shapeOk sys proof = true)
+    (β γ acc0 α ζ : EF)
+    (hcheck : constraintsOk sys proof β γ acc0 α ζ = true) (hzeta : zetaOk proof ζ = true)
+    (htwo : logMaxHeight sys.fri.logBlowup
+      (starkShape sys M.extData.d proof.active proof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F))
+    (hfinal : ∀ m ∈ (starkShape sys M.extData.d proof.active proof.logDegrees).flatten,
+      sys.fri.logFinalHeight ≤ m.logDegree + sys.fri.logBlowup)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ)
+    (hoff : OffCosets M sys proof.active proof.logDegrees (M.ext.toModel ζ))
+    (hfail : ShardZFailJ M sys θ com proof.active proof.logDegrees proof.stage1Commit
+      proof.stage2Commit proof.quotientCommit (M.ext.toModel β) (M.ext.toModel γ)
+      (M.ext.toModel acc0) (proof.intermediateAccumulators.map M.ext.toModel) (M.ext.toModel α)
+      (M.ext.toModel ζ)) :
+    ClaimsFailJoint
+      (modelParams M.toFieldModel sys.fri
+        (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).ldt
+      (modelParams M.toFieldModel sys.fri
+        (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).shift θ
+      ((modelParams M.toFieldModel sys.fri
+        (starkShape sys M.extData.d proof.active proof.logDegrees)
+        (M.wellFormed sys.fri _ htwo)).claims
+        (view M.toFieldModel sys.fri (starkShape sys M.extData.d proof.active proof.logDegrees)
+          (firstMessage ((openingClaims sys proof ζ).map (·.commitment))
+            (claimPoints (openingClaims sys proof ζ)) (claimValues (openingClaims sys proof ζ))))
+        com) :=
+  claimsFailJoint_of_shardZFailJWith (qlog := Stark.quotientLog) (hfixed := hfixed) (proof := proof) (hshape := hshape) (β := β) (γ := γ) (acc0 := acc0) (α := α) (ζ := ζ) (hcheck := hcheck) (hzeta := hzeta) (htwo := htwo) (hfinal := hfinal) (hθρ := hθρ) (hoff := hoff) (hfail := hfail)
 
 end ShardLink
 

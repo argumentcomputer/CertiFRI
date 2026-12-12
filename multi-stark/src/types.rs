@@ -35,8 +35,17 @@ use crate::cuda::CudaDft;
 use crate::cuda::pcs::CudaPcsDft;
 pub use crate::p3_adapter::challenger::DomainChallenger;
 pub use crate::p3_adapter::domain::{CosetDomain, DomainMappedPcs};
+pub use crate::p3_adapter::domain_blake2b::{
+    Blake2b512Compression, Blake2b512V7Challenger, Blake2bDomain, Commitment64, Digest64,
+    DomainBlake2b512, GoldilocksBlake2b512V7Config, GoldilocksV7Config, V7_EP1_COMMIT_PARAMS,
+    V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
+};
 pub use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
 pub use crate::p3_adapter::fri_batching::FriBatching;
+pub use crate::p3_adapter::v7_zk::{
+    GoldilocksBlake2b512V7ZkConfig, GoldilocksV7ZkConfig, V7_ZK_LEAF_SALT_BYTES,
+    V7_ZK_RANDOMIZER_WIDTH,
+};
 use crate::traits::ExtensionModulus;
 
 pub type Val = Goldilocks;
@@ -44,8 +53,10 @@ pub type PackedVal = <Val as Field>::Packing;
 pub type ExtVal = BinomialExtensionField<Val, 2>;
 pub type ExtVal2 = BinomialExtensionField<Val, 2>;
 pub type ExtVal3 = CubicTrinomialExtensionField<Val>;
+pub type ExtVal5 = BinomialExtensionField<Val, 5>;
 pub type PackedExtVal = <ExtVal as ExtensionField<Val>>::ExtensionPacking;
 pub type PackedExtVal3 = <ExtVal3 as ExtensionField<Val>>::ExtensionPacking;
+pub type PackedExtVal5 = <ExtVal5 as ExtensionField<Val>>::ExtensionPacking;
 pub type Challenger = Blake3Challenger;
 
 /// Forwarding challenger wrapper that makes proof-of-work grinding
@@ -608,6 +619,128 @@ struct CudaQuotientJob<'a> {
     constraint_count: usize,
 }
 
+/// Quotient-domain rows of recomputed LDEs that do not fit on the device,
+/// regenerated into host memory and kept while later quotient jobs read them.
+#[cfg(feature = "cuda")]
+#[derive(Default)]
+struct QuotientHostPrefixes {
+    prefixes: Vec<(crate::cuda::recompute::RecomputeLde, RowMajorMatrix<Val>)>,
+}
+
+/// Where a quotient job reads one of its committed matrices from.
+#[cfg(feature = "cuda")]
+enum QuotientSourceSlot<'a> {
+    Committed(&'a ProverData, usize),
+    Device(crate::cuda::CudaLde),
+    Host(usize),
+}
+
+#[cfg(feature = "cuda")]
+impl QuotientHostPrefixes {
+    /// Runs `f` on the main, stage-2 and preprocessed sources of `input`
+    /// over its first `quotient_size` LDE rows. Stored matrices are read as
+    /// committed. A recomputed matrix regenerates those rows on the device
+    /// when they fit beside `reserve` free bytes and into host memory
+    /// otherwise; host rows are kept for the jobs in `later` that read the
+    /// same LDE and dropped once none does.
+    fn with_sources<'a, R>(
+        &mut self,
+        mmcs: &Mmcs,
+        input: &CudaQuotientJob<'a>,
+        later: &[&CudaQuotientJob<'_>],
+        reserve: usize,
+        f: impl FnOnce(
+            crate::cuda::mmcs::CudaMatrixSource<'_>,
+            crate::cuda::mmcs::CudaMatrixSource<'_>,
+            Option<crate::cuda::mmcs::CudaMatrixSource<'_>>,
+        ) -> R,
+    ) -> R {
+        use crate::cuda::mmcs::{CudaCommitMmcs, CudaMatrixSource};
+        use p3_matrix::Matrix as _;
+        let quotient_size = input.quotient_domain.size();
+        fn sources_of<'b>(
+            mmcs: &Mmcs,
+            job: &CudaQuotientJob<'b>,
+        ) -> Vec<&'b crate::cuda::recompute::RecomputeLde> {
+            use crate::cuda::mmcs::CudaCommitMmcs;
+            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
+                .into_iter()
+                .flatten()
+                .filter_map(|(data, index)| mmcs.recompute_source(data, index))
+                .collect()
+        }
+        let needed = sources_of(mmcs, input);
+        let later_sources = later
+            .iter()
+            .flat_map(|job| sources_of(mmcs, job))
+            .collect::<Vec<_>>();
+        self.prefixes.retain(|(cached, prefix)| {
+            prefix.height() == quotient_size
+                && needed
+                    .iter()
+                    .chain(&later_sources)
+                    .any(|source| source.same_lde(cached))
+        });
+        let mut slot = |(data, index): (&'a ProverData, usize)| -> QuotientSourceSlot<'a> {
+            let Some(source) = mmcs.recompute_source(data, index) else {
+                return QuotientSourceSlot::Committed(data, index);
+            };
+            if let Some(position) = self
+                .prefixes
+                .iter()
+                .position(|(cached, _)| cached.same_lde(source))
+            {
+                return QuotientSourceSlot::Host(position);
+            }
+            let free = crate::cuda::device_memory_info(mmcs.cuda_device_id()).0;
+            if let Some(lde) = source.prefix_resident(quotient_size, free.saturating_sub(reserve)) {
+                return QuotientSourceSlot::Device(lde);
+            }
+            let started = std::time::Instant::now();
+            let prefix = source.prefix_host(quotient_size);
+            if crate::cuda::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] quotient source regenerated to host: rows={quotient_size} width={} {:.3}s",
+                    source.width(),
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            self.prefixes.push((source.clone(), prefix));
+            QuotientSourceSlot::Host(self.prefixes.len() - 1)
+        };
+        let main = slot(input.stage_1);
+        let stage2 = slot(input.stage_2);
+        let preprocessed = input.preprocessed.map(&mut slot);
+        let prefixes = &self.prefixes;
+        let with_slot =
+            |slot: &QuotientSourceSlot<'_>, f: &mut dyn FnMut(CudaMatrixSource<'_>)| match slot {
+                QuotientSourceSlot::Committed(data, index) => {
+                    mmcs.with_matrix_source(data, *index, f);
+                }
+                QuotientSourceSlot::Device(lde) => f(CudaMatrixSource::Resident(lde)),
+                QuotientSourceSlot::Host(position) => {
+                    f(CudaMatrixSource::Host(&prefixes[*position].1));
+                }
+            };
+        let mut f = Some(f);
+        let mut out = None;
+        with_slot(&main, &mut |main| {
+            with_slot(&stage2, &mut |stage2| match &preprocessed {
+                None => {
+                    let f = f.take().expect("quotient sources visited once");
+                    out = Some(f(main, stage2, None));
+                }
+                Some(preprocessed) => with_slot(preprocessed, &mut |preprocessed| {
+                    let f = f.take().expect("quotient sources visited once");
+                    out = Some(f(main, stage2, Some(preprocessed)));
+                }),
+            });
+        });
+        crate::cuda::synchronize_calling_stream(mmcs.cuda_device_id());
+        out.expect("quotient sources visited")
+    }
+}
+
 #[cfg(feature = "cuda")]
 fn cuda_spilled_quotient_commit<EF>(
     dft: &CudaDft,
@@ -923,11 +1056,334 @@ where
     Some(out)
 }
 
+/// Commits the quotient keeping each circuit's quotient chunks only as their
+/// evaluations over the trace coset, regenerating the committed LDE from
+/// them whenever it is read, for quotients whose LDEs fit neither on the
+/// device nor in host memory. Returns `None` when the device cannot hold one
+/// job's evaluation, so the caller falls back to the portable quotient.
+#[cfg(feature = "cuda")]
+fn cuda_recompute_quotient_commit<'a, EF>(
+    dft: &CudaDft,
+    mmcs: &Mmcs,
+    log_blowup: usize,
+    inputs: &[CudaQuotientJob<'a>],
+    alpha: EF,
+) -> Option<(Commitment, ProverData)>
+where
+    EF: TwoAdicField + ExtensionField<Val> + crate::traits::ExtensionOf<Val>,
+{
+    use crate::cuda::mmcs::CudaCommitMmcs;
+    use crate::cuda::recompute::{CommittedLde, RecomputeLde};
+    use p3_matrix::Matrix as _;
+    use p3_matrix::bitrev::BitReversibleMatrix as _;
+
+    let started = std::time::Instant::now();
+    let device_id = mmcs.cuda_device_id();
+    let (ext_degree, ext_w) = cuda_ext_params::<EF>();
+    let (_, reserve) = crate::cuda::resident_keep_budget(device_id);
+    let mut host_prefixes = QuotientHostPrefixes::default();
+    // Quotient-domain prefixes of regenerated sources kept on the device
+    // while this or a later job reads them, such as a preprocessed table that
+    // several circuits share: one transform and one trace upload each,
+    // rather than one per coset block and job. A prefix serves any job whose
+    // quotient domain is no longer than it.
+    let mut device_prefixes: Vec<(RecomputeLde, crate::cuda::CudaLde)> = Vec::new();
+    let mut ldes = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        let job_started = std::time::Instant::now();
+        let quotient_size = input.quotient_domain.size();
+        let quotient_degree = input.circuit.quotient_degree();
+        let trace_height = quotient_size / quotient_degree;
+        let quotient_buf = quotient_size
+            .saturating_mul(ext_degree)
+            .saturating_mul(size_of::<Val>());
+        let selectors_buf = quotient_size.saturating_mul(4 * size_of::<Val>());
+        let quotient_plan = dft.forward_plan(quotient_size, ext_degree);
+        let chunks_bytes = trace_height
+            .saturating_mul(quotient_degree * ext_degree)
+            .saturating_mul(size_of::<Val>());
+        let eval_needed = |staging_cap: usize| {
+            quotient_buf
+                .saturating_add(selectors_buf.max(quotient_plan.scratch_bytes()))
+                .saturating_add(chunks_bytes)
+                .saturating_add(staging_cap.saturating_mul(2))
+                .saturating_add(reserve)
+        };
+        let mut staging_cap = 256usize << 20;
+        let target = eval_needed(staging_cap);
+        mmcs.ensure_device_headroom(input.stage_1.0, target, Some(input.stage_1.1), "quotient");
+        mmcs.ensure_device_headroom(input.stage_2.0, target, Some(input.stage_2.1), "quotient");
+        if let Some((data, matrix)) = input.preprocessed {
+            mmcs.ensure_device_headroom(data, target, Some(matrix), "quotient");
+        }
+        let free_now = crate::cuda::device_memory_info(device_id).0;
+        if free_now < eval_needed(staging_cap) {
+            staging_cap = 32usize << 20;
+            if free_now < eval_needed(staging_cap) {
+                return None;
+            }
+        }
+
+        let selectors = cuda_coset_selectors(input.trace_domain, input.quotient_domain);
+        let mut powers = Vec::with_capacity(input.constraint_count);
+        let mut power = <EF as PrimeCharacteristicRing>::ONE;
+        for _ in 0..input.constraint_count {
+            powers.push(power);
+            power *= alpha;
+        }
+        powers.reverse();
+        let mut alpha_flat = Vec::with_capacity(ext_degree * input.constraint_count);
+        for coordinate in 0..ext_degree {
+            alpha_flat.extend(powers.iter().map(|value| {
+                <EF as BasedVectorSpace<Val>>::as_basis_coefficients_slice(value)[coordinate]
+            }));
+        }
+        let n = Val::from_usize(trace_height);
+        let generator = Val::two_adic_generator(trace_height.ilog2() as usize);
+        let normalization = (n * generator).inverse();
+        let delta: Vec<Val> = (0..ext_degree)
+            .map(|c| {
+                (input.lookup_publics[3 * ext_degree + c]
+                    - input.lookup_publics[2 * ext_degree + c])
+                    * normalization
+            })
+            .collect();
+        let next_step = quotient_size / trace_height;
+
+        let block_source = |(data, matrix): (&'a ProverData, usize)| {
+            if let Some(source) = mmcs.recompute_source(data, matrix) {
+                Some(crate::cuda::QuotientBlockSource::Regenerated(source))
+            } else {
+                mmcs.resident_matrix(data, matrix)
+                    .map(crate::cuda::QuotientBlockSource::Resident)
+            }
+        };
+        let block_sources = (
+            block_source(input.stage_1),
+            block_source(input.stage_2),
+            input.preprocessed.map(block_source),
+        );
+        let regenerated = match block_sources {
+            (Some(main), Some(stage2), None | Some(Some(_))) => {
+                let preprocessed = block_sources.2.flatten();
+                let held = crate::cuda::quotient_regenerated_block_bytes(
+                    &[Some(main), Some(stage2), preprocessed]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>(),
+                );
+                let needed = eval_needed(0).saturating_add(held);
+                if crate::cuda::device_memory_info(device_id).0 < needed {
+                    for (data, matrix) in
+                        [Some(input.stage_1), Some(input.stage_2), input.preprocessed]
+                            .into_iter()
+                            .flatten()
+                    {
+                        mmcs.ensure_device_headroom(data, needed, Some(matrix), "quotient");
+                    }
+                }
+                #[cfg(test)]
+                let forced_prefixes =
+                    crate::cuda::recompute::FORCE_HOST_PREFIXES.with(std::cell::Cell::get);
+                #[cfg(not(test))]
+                let forced_prefixes = false;
+                (!forced_prefixes && crate::cuda::device_memory_info(device_id).0 >= needed)
+                    .then_some((main, stage2, preprocessed))
+            }
+            _ => None,
+        };
+        let reads = |job: &CudaQuotientJob<'a>, cached: &RecomputeLde| {
+            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
+                .into_iter()
+                .flatten()
+                .any(|(data, matrix)| {
+                    mmcs.recompute_source(data, matrix)
+                        .is_some_and(|source| source.same_lde(cached))
+                })
+        };
+        // A prefix this job reads but too short for its quotient domain is
+        // dropped rather than held beside the longer one built below.
+        device_prefixes.retain(|(cached, prefix)| {
+            (prefix.height() >= quotient_size || !reads(input, cached))
+                && inputs[index..].iter().any(|job| reads(job, cached))
+        });
+        #[cfg(test)]
+        let blocks_only = crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let blocks_only = false;
+        if let Some((main, stage2, preprocessed)) = regenerated
+            && !blocks_only
+        {
+            let sources = [Some(main), Some(stage2), preprocessed]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            let needed = eval_needed(0)
+                .saturating_add(crate::cuda::quotient_regenerated_block_bytes(&sources));
+            for source in sources {
+                if let crate::cuda::QuotientBlockSource::Regenerated(source) = source
+                    && !device_prefixes.iter().any(|(cached, prefix)| {
+                        cached.same_lde(source) && prefix.height() >= quotient_size
+                    })
+                {
+                    let free = crate::cuda::device_memory_info(device_id).0;
+                    if let Some(prefix) =
+                        source.prefix_resident(quotient_size, free.saturating_sub(needed))
+                    {
+                        device_prefixes.push((source.clone(), prefix));
+                    }
+                }
+            }
+        }
+        fn prefixed<'b>(
+            source: crate::cuda::QuotientBlockSource<'b>,
+            prefixes: &'b [(RecomputeLde, crate::cuda::CudaLde)],
+            quotient_size: usize,
+        ) -> crate::cuda::QuotientBlockSource<'b> {
+            match source {
+                crate::cuda::QuotientBlockSource::Regenerated(regenerated) => prefixes
+                    .iter()
+                    .find(|(cached, prefix)| {
+                        cached.same_lde(regenerated) && prefix.height() >= quotient_size
+                    })
+                    .map_or(source, |(_, prefix)| {
+                        crate::cuda::QuotientBlockSource::Resident(prefix)
+                    }),
+                resident @ crate::cuda::QuotientBlockSource::Resident(_) => resident,
+            }
+        }
+        let regenerated = regenerated.map(|(main, stage2, preprocessed)| {
+            (
+                prefixed(main, &device_prefixes, quotient_size),
+                prefixed(stage2, &device_prefixes, quotient_size),
+                preprocessed.map(|source| prefixed(source, &device_prefixes, quotient_size)),
+            )
+        });
+        // Each coset block regenerates from the whole trace: keep regenerated
+        // traces on the device for the job when they fit beside its blocks.
+        let holds = regenerated
+            .as_ref()
+            .map_or_else(Vec::new, |(main, stage2, preprocessed)| {
+                let sources = [Some(*main), Some(*stage2), *preprocessed]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                let needed = eval_needed(0)
+                    .saturating_add(crate::cuda::quotient_regenerated_block_bytes(&sources));
+                sources
+                    .into_iter()
+                    .filter_map(|source| match source {
+                        crate::cuda::QuotientBlockSource::Regenerated(source) => {
+                            let free = crate::cuda::device_memory_info(device_id).0;
+                            source.hold_device_trace(free.saturating_sub(needed))
+                        }
+                        crate::cuda::QuotientBlockSource::Resident(_) => None,
+                    })
+                    .collect::<Vec<_>>()
+            });
+        let later = inputs[index + 1..].iter().collect::<Vec<_>>();
+        let transformed = if let Some((main, stage2, preprocessed)) = regenerated {
+            crate::cuda::quotient_eval_regenerated(
+                dft,
+                &input.circuit.graph,
+                preprocessed,
+                main,
+                stage2,
+                input.lookup_publics,
+                selectors,
+                &alpha_flat,
+                &delta,
+                ext_w,
+                ext_degree,
+                quotient_size,
+                next_step,
+                input.circuit.lookup_group_size,
+            )
+        } else {
+            host_prefixes.with_sources(
+                mmcs,
+                input,
+                &later,
+                eval_needed(staging_cap),
+                |main, stage2, preprocessed| {
+                    crate::cuda::quotient_eval_blocks(
+                        dft,
+                        &input.circuit.graph,
+                        preprocessed,
+                        main,
+                        stage2,
+                        input.lookup_publics,
+                        selectors,
+                        &alpha_flat,
+                        &delta,
+                        ext_w,
+                        ext_degree,
+                        quotient_size,
+                        next_step,
+                        input.circuit.lookup_group_size,
+                        staging_cap,
+                        true,
+                    )
+                    .0
+                    .expect("forward_transform=true returns transformed CudaLde")
+                },
+            )
+        };
+        // With no added bits, the committed LDE's chunk panel is its first
+        // trace-height rows: the chunks over the trace coset `g·H`, in
+        // bit-reversed order. Over `H` that trace is the polynomial
+        // `c(g·x)`, whose LDE with shift one is the committed LDE.
+        let evaluated = job_started.elapsed();
+        let chunks = crate::cuda::quotient_slice_panel_lde(
+            dft,
+            &transformed,
+            quotient_degree,
+            trace_height,
+            0,
+            quotient_degree,
+            0,
+        );
+        drop(transformed);
+        let trace = chunks
+            .to_row_major_matrix()
+            .bit_reverse_rows()
+            .to_row_major_matrix();
+        drop(chunks);
+        let held_traces = holds.len();
+        ldes.push(CommittedLde::Recompute(RecomputeLde::new(
+            dft.clone(),
+            std::sync::Arc::new(trace),
+            Val::ONE,
+            log_blowup,
+        )));
+        if crate::cuda::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] recomputed quotient job {index} complete: {:.3}s (evaluate {:.3}s, held traces {held_traces})",
+                job_started.elapsed().as_secs_f64(),
+                evaluated.as_secs_f64()
+            );
+        }
+    }
+    drop(host_prefixes);
+    let merkle_started = std::time::Instant::now();
+    let out = mmcs.commit_recompute_storage(ldes);
+    if crate::cuda::memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] recomputed quotient commit: mats={} merkle={:.3}s total={:.3}s",
+            inputs.len(),
+            merkle_started.elapsed().as_secs_f64(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    Some(out)
+}
+
 #[cfg(feature = "cuda")]
 fn cuda_accelerated_quotient_commit<EF>(
     dft: &CudaDft,
     mmcs: &Mmcs,
     log_blowup: usize,
+    storage: crate::cuda::LdeStorage,
     inputs: &[CudaQuotientJob<'_>],
     alpha: EF,
 ) -> Option<(Commitment, ProverData)>
@@ -954,6 +1410,46 @@ where
     }
     let (ext_degree, ext_w) = cuda_ext_params::<EF>();
     let (_, total_device_bytes) = crate::cuda::device_memory_info(mmcs.cuda_device_id());
+    if mmcs.spill_dir().is_none()
+        && match storage {
+            crate::cuda::LdeStorage::Stored => false,
+            crate::cuda::LdeStorage::Recompute => true,
+            crate::cuda::LdeStorage::Auto => {
+                // Without a spill directory the quotient LDEs must stay on
+                // the device. Regenerate them instead when they could never
+                // fit there, or when a source is itself regenerated: its
+                // quotient-domain rows are then regenerated one coset block
+                // at a time on the device.
+                let output_bytes: usize = inputs
+                    .iter()
+                    .map(|input| {
+                        let quotient_degree = input.circuit.quotient_degree();
+                        let trace_height = input.quotient_domain.size() / quotient_degree;
+                        (trace_height << log_blowup)
+                            .saturating_mul(quotient_degree * ext_degree)
+                            .saturating_mul(size_of::<Val>())
+                    })
+                    .sum();
+                let (keep_budget, _) = crate::cuda::resident_keep_budget(mmcs.cuda_device_id());
+                let sources_recomputed = inputs.iter().any(|input| {
+                    [Some(input.stage_1), Some(input.stage_2), input.preprocessed]
+                        .into_iter()
+                        .flatten()
+                        .any(|(data, matrix)| mmcs.recompute_source(data, matrix).is_some())
+                });
+                let exceeds_domain = inputs.iter().any(|input| {
+                    let trace_height =
+                        input.quotient_domain.size() / input.circuit.quotient_degree();
+                    crate::cuda::recompute::lde_exceeds_ntt_domain(trace_height, log_blowup)
+                });
+                sources_recomputed
+                    || exceeds_domain
+                    || (output_bytes > keep_budget && output_bytes > total_device_bytes / 2)
+            }
+        }
+    {
+        return cuda_recompute_quotient_commit(dft, mmcs, log_blowup, inputs, alpha);
+    }
     if mmcs.spill_dir().is_some() {
         let total_output: usize = inputs
             .iter()
@@ -1251,7 +1747,10 @@ where
         remaining_jobs = quotient_jobs;
     }
 
-    for (index, output_bytes, kernel_workspace, constant_bytes, _, lde_height) in remaining_jobs {
+    let mut host_prefixes = QuotientHostPrefixes::default();
+    for (position, &(index, output_bytes, kernel_workspace, constant_bytes, _, lde_height)) in
+        remaining_jobs.iter().enumerate()
+    {
         let job_started = std::time::Instant::now();
         let input = &inputs[index];
         let current_staging = || staging_bytes(input);
@@ -1336,18 +1835,11 @@ where
                         )
                     }
                 };
-            mmcs.with_matrix_source(input.stage_1.0, input.stage_1.1, |main| {
-                mmcs.with_matrix_source(input.stage_2.0, input.stage_2.1, |stage2| {
-                    match input.preprocessed {
-                        Some((data, index)) => {
-                            mmcs.with_matrix_source(data, index, |preprocessed| {
-                                evaluate(main, stage2, Some(preprocessed))
-                            })
-                        }
-                        None => evaluate(main, stage2, None),
-                    }
-                })
-            })
+            let later = remaining_jobs[position + 1..]
+                .iter()
+                .map(|&(later, ..)| &inputs[later])
+                .collect::<Vec<_>>();
+            host_prefixes.with_sources(mmcs, input, &later, target, evaluate)
         };
         ldes[index] = Some(lde);
         if crate::cuda::memory_diagnostics_enabled() {
@@ -1582,7 +2074,7 @@ where
                 TraceBacking::Owned(mmcs.committed_trace(s1_data, s1_idx, log_blowup))
             };
             let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                if let Some(pp) = circuit.preprocessed.as_ref() {
+                if let Some(pp) = circuit.preprocessed.as_deref() {
                     Some(TraceBacking::Borrowed(pp))
                 } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                     if let Some(sp) = prep_data.spilled_original_trace(prep_idx) {
@@ -1749,11 +2241,90 @@ where
     Some((commitment, data, intermediates))
 }
 
+#[cfg(any(feature = "cuda", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LookupAdmission {
+    graph_path: bool,
+    temporary_bytes: usize,
+    target_bytes: usize,
+    free_bytes: usize,
+}
+
+/// Runs two-pass lookup headroom admission:
+/// - Pass 1 protects `protected_index` and preserves resident generator caches
+///   while the current or any remaining job uses the graph path, preventing
+///   mid-shard PCIe eviction/re-upload thrashing across circuits sharing one
+///   device record.
+/// - Pass 2 (only when pass 1 cannot meet `target`) drops protection and allows
+///   generator cache release, re-evaluating `admits_graph` and `target_for`
+///   until `free_bytes >= target` or no further reclamation can change the
+///   budget.
+#[cfg(any(feature = "cuda", test))]
+fn admit_lookup_job(
+    protected_index: usize,
+    total_device_bytes: usize,
+    remaining_graph_jobs: bool,
+    mut admits_graph: impl FnMut() -> bool,
+    mut target_for: impl FnMut(bool) -> (usize, usize),
+    mut ensure_headroom: impl FnMut(usize, Option<usize>, bool) -> usize,
+) -> Option<LookupAdmission> {
+    let mut graph_path = admits_graph();
+    let (mut temporary_bytes, mut target_bytes) = target_for(graph_path);
+    if target_bytes > total_device_bytes {
+        return None;
+    }
+    let allow_pass1_generator_release = crate::witness::lookup_pass1_allow_generator_release(
+        graph_path,
+        Some(protected_index),
+        remaining_graph_jobs,
+    );
+    let mut free_bytes = ensure_headroom(
+        target_bytes,
+        Some(protected_index),
+        allow_pass1_generator_release,
+    );
+    while free_bytes < target_bytes {
+        let before_graph = graph_path;
+        let before_target = target_bytes;
+        free_bytes = ensure_headroom(target_bytes, None, true);
+        graph_path = admits_graph();
+        (temporary_bytes, target_bytes) = target_for(graph_path);
+        if free_bytes >= target_bytes {
+            break;
+        }
+        if target_bytes > total_device_bytes
+            || (graph_path == before_graph && target_bytes <= before_target)
+        {
+            break;
+        }
+    }
+    if free_bytes < target_bytes {
+        return None;
+    }
+    Some(LookupAdmission {
+        graph_path,
+        temporary_bytes,
+        target_bytes,
+        free_bytes,
+    })
+}
+
+/// Lookup jobs, by any thread, evaluated by the graph kernel over resident
+/// stage-one traces.
+#[cfg(all(feature = "cuda", test))]
+pub(crate) static LOOKUP_GRAPH_JOBS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 #[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
 fn cuda_accelerated_lookup_commit<EF>(
     dft: &CudaDft,
     mmcs: &Mmcs,
     log_blowup: usize,
+    lde_storage: crate::cuda::recompute::LdeStorage,
+    commit_traces: &dyn Fn(
+        Vec<crate::cuda::pcs::CommitEvaluation>,
+    ) -> Option<(Commitment, ProverData)>,
     inputs: &[CudaLookupJob<'_>],
     lookup_challenge: EF,
     fingerprint_challenge: EF,
@@ -1771,10 +2342,37 @@ where
                 .is_some_and(|(d, idx)| mmcs.spilled_matrices(d)[idx].is_some())
             || (!input.lookup_values.is_materialized()
                 && (!input.stage_1.0.has_resident_with_trace(input.stage_1.1)
-                    || input
-                        .preprocessed
-                        .is_some_and(|(d, idx)| d.resident_with_host_trace(idx).is_none())))
+                    || input.preprocessed.is_some_and(|(d, idx)| {
+                        d.resident_with_trace_or(idx, input.circuit.preprocessed.as_deref())
+                            .is_none()
+                    })))
     });
+    if any_spilled_or_nonresident_streaming && crate::cuda::memory_diagnostics_enabled() {
+        for (index, input) in inputs.iter().enumerate() {
+            let (data, position) = input.stage_1;
+            let main_spilled = mmcs.spilled_matrices(data)[position].is_some();
+            let prep_spilled = input
+                .preprocessed
+                .is_some_and(|(d, idx)| mmcs.spilled_matrices(d)[idx].is_some());
+            let main_trace = data.has_resident_with_trace(position);
+            let prep_trace = input.preprocessed.is_none_or(|(d, idx)| {
+                d.resident_with_trace_or(idx, input.circuit.preprocessed.as_deref())
+                    .is_some()
+            });
+            if main_spilled || prep_spilled || !main_trace || !prep_trace {
+                eprintln!(
+                    "[multi-stark/cuda] lookup device path bypassed by job {index}: main_spilled={main_spilled} prep_spilled={prep_spilled} materialized={} main_trace={main_trace} {} prep_trace={prep_trace} prep={}",
+                    input.lookup_values.is_materialized(),
+                    data.resident_trace_diagnostics(position),
+                    input.preprocessed.map_or_else(
+                        || "none".into(),
+                        |(d, idx)| format!("{idx}:{}", d.resident_trace_diagnostics(idx)),
+                    ),
+                );
+                break;
+            }
+        }
+    }
     if any_spilled_or_nonresident_streaming {
         return cuda_spilled_lookup_commit(
             dft,
@@ -1816,6 +2414,34 @@ where
             );
         }
     }
+    // When the LDEs need not stay on the device, each job leaves only its 1x
+    // trace, which is copied to the host and committed through the recompute
+    // tier: the device holds one job's trace at a time, never all the LDEs.
+    let traces_only = mmcs.spill_dir().is_none()
+        && match lde_storage {
+            crate::cuda::recompute::LdeStorage::Stored => false,
+            crate::cuda::recompute::LdeStorage::Recompute => true,
+            crate::cuda::recompute::LdeStorage::Auto => {
+                let full_output: usize = inputs
+                    .iter()
+                    .map(|input| {
+                        let (height, num_lookups, _, _, _) = input.lookup_values.cuda_parts();
+                        let groups = num_lookups
+                            .div_ceil(input.circuit.lookup_group_size.max(1))
+                            .max(1);
+                        (height << log_blowup)
+                            .saturating_mul(ext_degree)
+                            .saturating_mul(groups)
+                            .saturating_mul(size_of::<Val>())
+                    })
+                    .sum();
+                full_output > crate::cuda::resident_keep_budget(mmcs.cuda_device_id()).0
+            }
+        };
+    let output_bits = if traces_only { 0 } else { log_blowup };
+    if traces_only && crate::cuda::memory_diagnostics_enabled() {
+        eprintln!("[multi-stark/cuda] lookup traces only: storage={lde_storage:?}");
+    }
     let mut lookup_jobs = inputs
         .iter()
         .enumerate()
@@ -1824,7 +2450,7 @@ where
             let group_size = input.circuit.lookup_group_size.max(1);
             let groups = num_lookups.div_ceil(group_size).max(1);
             let extended_height = height
-                .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))
+                .checked_shl(u32::try_from(output_bits).expect("LDE blowup exceeds u32"))
                 .unwrap_or(usize::MAX);
             let output_bytes = extended_height
                 .saturating_mul(ext_degree)
@@ -1871,12 +2497,12 @@ where
                         main_width,
                         preprocessed_width,
                         group_size,
-                        log_blowup,
+                        output_bits,
                         ext_degree,
                     )
                 })
                 .flatten();
-            let transform_bytes = if num_lookups == 0 {
+            let transform_bytes = if num_lookups == 0 || traces_only {
                 0
             } else {
                 let plan = dft.lde_plan(height, ext_degree * groups, log_blowup, Val::GENERATOR);
@@ -1940,9 +2566,10 @@ where
         });
         let result = if let Some(main) = main {
             let preprocessed = input.preprocessed.map(|(data, index)| {
-                data.resident_with_host_trace(index).expect(
-                    "lookup graph admission requires a trace-backed resident preprocessed LDE",
-                )
+                data.resident_with_trace_or(index, input.circuit.preprocessed.as_deref())
+                    .expect(
+                        "lookup graph admission requires a trace-backed resident preprocessed LDE",
+                    )
             });
             crate::cuda::lookup_graph_scan_resident(
                 dft,
@@ -1955,7 +2582,7 @@ where
                 gamma,
                 ext_w,
                 ext_degree,
-                log_blowup,
+                output_bits,
             )
             .map(|(lde, total)| (lde, total, true))
         } else if cooperative {
@@ -1972,7 +2599,7 @@ where
                 gamma,
                 ext_w,
                 ext_degree,
-                log_blowup,
+                output_bits,
                 move |rows| {
                     pool.install(|| {
                         values.cuda_stage_2_deltas::<EF>(
@@ -1998,10 +2625,14 @@ where
                 gamma,
                 ext_w,
                 ext_degree,
-                log_blowup,
+                output_bits,
             );
             Some((lde, total, num_lookups != 0))
         };
+        #[cfg(test)]
+        if main.is_some() && result.is_some() {
+            LOOKUP_GRAPH_JOBS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         // SAFETY: evaluation is synchronous and complete, while the retained
         // matrix remains owned by the prover data. A generator's device cache
         // stays: admission releases it under memory pressure, and later lookups
@@ -2017,6 +2648,12 @@ where
     const PARALLEL_LOOKUP_MAX_BATCH: usize = 16;
 
     let mut results = (0..inputs.len()).map(|_| None).collect::<Vec<_>>();
+    let mut traces: Vec<Option<(RowMajorMatrix<Val>, Vec<Val>)>> =
+        (0..inputs.len()).map(|_| None).collect();
+    let to_host = |result: (crate::cuda::CudaLde, Vec<Val>, bool)| {
+        let (lde, total, _) = result;
+        (lde.to_row_major_matrix(), total)
+    };
     let mut job_cursor = 0usize;
     while job_cursor < lookup_jobs.len() {
         // Tail of small graph-path lookup jobs: run up to 4 concurrent
@@ -2037,9 +2674,10 @@ where
                 && out_bytes.saturating_add(graph_temp) <= SMALL_PARALLEL_LOOKUP_BYTES
                 && input.stage_1.0.has_resident_with_trace(input.stage_1.1)
                 && input.stage_1.0.regeneration_bytes(input.stage_1.1) == 0
-                && input
-                    .preprocessed
-                    .is_none_or(|(data, matrix)| data.resident_with_host_trace(matrix).is_some());
+                && input.preprocessed.is_none_or(|(data, matrix)| {
+                    data.resident_with_trace_or(matrix, input.circuit.preprocessed.as_deref())
+                        .is_some()
+                });
             if !eligible {
                 break;
             }
@@ -2064,7 +2702,11 @@ where
                     },
                 );
                 for (idx, res) in outputs {
-                    results[idx] = Some(res?);
+                    if traces_only {
+                        traces[idx] = Some(to_host(res?));
+                    } else {
+                        results[idx] = Some(res?);
+                    }
                 }
                 if crate::cuda::memory_diagnostics_enabled() {
                     eprintln!(
@@ -2091,9 +2733,10 @@ where
         let admits_graph = || {
             graph_temporary_bytes.is_some()
                 && input.stage_1.0.has_resident_with_trace(input.stage_1.1)
-                && input
-                    .preprocessed
-                    .is_none_or(|(data, matrix)| data.resident_with_host_trace(matrix).is_some())
+                && input.preprocessed.is_none_or(|(data, matrix)| {
+                    data.resident_with_trace_or(matrix, input.circuit.preprocessed.as_deref())
+                        .is_some()
+                })
         };
         // A graph lookup over a trace no longer on the device regenerates it,
         // which can re-upload generator state that admission released.
@@ -2112,9 +2755,38 @@ where
                     .saturating_add(total_device_bytes / 64),
             )
         };
-        let mut graph_path = admits_graph();
-        let (mut temporary_bytes, mut target) = target_for(graph_path);
-        if target > total_device_bytes {
+        let remaining_graph_jobs =
+            lookup_jobs[job_cursor..]
+                .iter()
+                .any(|&(idx, _, _, graph_temp, _)| {
+                    graph_temp.is_some()
+                        && inputs[idx]
+                            .stage_1
+                            .0
+                            .has_resident_with_trace(inputs[idx].stage_1.1)
+                });
+        let Some(LookupAdmission {
+            graph_path,
+            temporary_bytes,
+            target_bytes: target,
+            free_bytes,
+        }) = admit_lookup_job(
+            input.stage_1.1,
+            total_device_bytes,
+            remaining_graph_jobs,
+            admits_graph,
+            target_for,
+            |target, protected_index, allow_generator_release| {
+                mmcs.ensure_device_headroom_with_policy(
+                    input.stage_1.0,
+                    target,
+                    protected_index,
+                    allow_generator_release,
+                    "lookup",
+                )
+            },
+        )
+        else {
             if mmcs.spill_dir().is_some() {
                 drop(results);
                 return cuda_spilled_lookup_commit(
@@ -2128,32 +2800,7 @@ where
                 );
             }
             return None;
-        }
-        let mut free_bytes =
-            mmcs.ensure_device_headroom(input.stage_1.0, target, Some(input.stage_1.1), "lookup");
-        if free_bytes < target {
-            free_bytes = mmcs.ensure_device_headroom(input.stage_1.0, target, None, "lookup");
-            graph_path = admits_graph();
-            (temporary_bytes, target) = target_for(graph_path);
-            if free_bytes < target {
-                free_bytes = mmcs.ensure_device_headroom(input.stage_1.0, target, None, "lookup");
-            }
-        }
-        if free_bytes < target {
-            if mmcs.spill_dir().is_some() {
-                drop(results);
-                return cuda_spilled_lookup_commit(
-                    dft,
-                    mmcs,
-                    log_blowup,
-                    inputs,
-                    lookup_challenge,
-                    fingerprint_challenge,
-                    accumulator,
-                );
-            }
-            return None;
-        }
+        };
         if crate::cuda::memory_diagnostics_enabled() {
             eprintln!(
                 "[multi-stark/cuda] lookup job {index}: graph={graph_path} output={output_bytes} temporary={temporary_bytes} target={target} free={free_bytes}"
@@ -2184,17 +2831,43 @@ where
             crate::system::compute_lookup_values_with_fixed(
                 input.circuit,
                 &trace,
-                input.circuit.preprocessed.as_ref().or(fixed.as_ref()),
+                input.circuit.preprocessed.as_deref().or(fixed.as_ref()),
             )
         });
         let values = materialized.as_ref().unwrap_or(input.lookup_values);
-        results[index] = Some(evaluate(input, values, graph_path, cooperative)?);
+        let result = evaluate(input, values, graph_path, cooperative)?;
+        if traces_only {
+            traces[index] = Some(to_host(result));
+        } else {
+            results[index] = Some(result);
+        }
         if crate::cuda::memory_diagnostics_enabled() {
             eprintln!(
                 "[multi-stark/cuda] lookup job {index} complete: {:.3}s",
                 job_started.elapsed().as_secs_f64()
             );
         }
+    }
+    if traces_only {
+        let mut evaluations = Vec::with_capacity(traces.len());
+        let mut intermediates = Vec::with_capacity(traces.len());
+        for trace in traces {
+            let (trace, total) = trace.expect("lookup job did not run");
+            accumulator += EF::from_basis_coefficients_slice(&total)?;
+            intermediates.push(accumulator);
+            let domain = p3_field::coset::TwoAdicMultiplicativeCoset::new(
+                Val::ONE,
+                p3_util::log2_strict_usize(p3_matrix::Matrix::height(&trace)),
+            )
+            .expect("lookup trace height is a power of two");
+            evaluations.push((domain, trace));
+        }
+        if let Some(first) = inputs.first() {
+            first.stage_1.0.release_original_traces();
+            first.stage_1.0.release_all_device_traces();
+        }
+        let (commitment, data) = commit_traces(evaluations)?;
+        return Some((commitment, data, intermediates));
     }
     // Phase B: batch in-place coset LDEs across all scanned lookup traces
     // sharing the same 1× height.
@@ -2311,18 +2984,6 @@ fn cuda_worker_count(variable: &str, numerator: usize, denominator: usize) -> us
 }
 
 #[cfg(feature = "cuda")]
-pub(crate) fn cuda_stage1_worker_count(prioritize_deferred: bool) -> usize {
-    std::env::var("MULTI_STARK_CUDA_DEFERRED_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&threads| threads != 0)
-        .unwrap_or_else(|| {
-            let (numerator, denominator) = if prioritize_deferred { (5, 8) } else { (3, 8) };
-            cuda_worker_count("MULTI_STARK_CUDA_STAGE1_THREADS", numerator, denominator)
-        })
-}
-
-#[cfg(feature = "cuda")]
 pub(crate) fn cuda_lookup_worker_count() -> usize {
     cuda_worker_count("MULTI_STARK_CUDA_LOOKUP_THREADS", 1, 4)
 }
@@ -2384,6 +3045,15 @@ impl GoldilocksBlake3Config {
     /// Disables disk spilling (forces in-memory / VRAM-only LDE storage).
     pub fn without_disk_spill(mut self) -> Self {
         self.pcs.inner_mut().set_spill_dir(None);
+        self
+    }
+
+    /// Sets where preprocessed LDEs that do not fit on the device are kept
+    /// when disk spilling is off, overriding `MULTI_STARK_LDE_STORAGE`.
+    /// Proofs are byte-identical under every choice.
+    #[cfg(feature = "cuda")]
+    pub fn with_lde_storage(mut self, storage: crate::cuda::LdeStorage) -> Self {
+        self.pcs.inner_mut().set_lde_storage(Some(storage));
         self
     }
 
@@ -2594,17 +3264,22 @@ impl ProofConfig for GoldilocksBlake3Config {
             Item = (crate::config::Domain<Self>, RowMajorMatrix<Val>, bool),
         >,
     ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
-        if self.spill_dir().is_some() {
-            return self.pcs.commit_streaming_with_originals(evaluations);
-        }
-        let evals: Vec<_> = evaluations.map(|(d, m, _)| (d, m)).collect();
-        if evals.is_empty() {
-            None
-        } else {
-            Some(<InnerPcs as PcsTrait<ExtVal, Challenger>>::commit(
-                &self.pcs, evals,
-            ))
-        }
+        self.pcs
+            .commit_streaming_with_originals_recomputable(evaluations)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_preprocessed_shared(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                std::sync::Arc<RowMajorMatrix<Val>>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        self.pcs.commit_shared_with_originals(evaluations)
     }
 
     #[cfg(feature = "cuda")]
@@ -2739,6 +3414,23 @@ impl ProofConfig for GoldilocksBlake3Config {
         Some(crate::cuda::device_memory_info(self.pcs.dft.device_id()).0)
     }
 
+    #[cfg(feature = "cuda")]
+    fn accelerated_witness_pins(
+        &self,
+        traces: &[crate::witness::TraceSource<Val>],
+        shifts: &[Val],
+        fixed: &[Option<Vec<ExtVal>>],
+        point: ExtVal,
+    ) -> Option<crate::pinning::ShardPins<ExtVal>> {
+        crate::cuda::evaluate_generated_pins_cuda(
+            self.pcs.dft.device_id(),
+            traces,
+            shifts,
+            fixed,
+            point,
+        )
+    }
+
     #[cfg(not(feature = "cuda"))]
     fn commit_preprocessed(
         &self,
@@ -2866,7 +3558,7 @@ impl ProofConfig for GoldilocksBlake3Config {
                 };
 
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(spilled) = prep_data.spilled_original_trace(prep_idx) {
@@ -3074,6 +3766,7 @@ impl ProofConfig for GoldilocksBlake3Config {
             &self.pcs.dft,
             &self.pcs.mmcs,
             self.log_blowup,
+            self.pcs.lde_storage(),
             &jobs,
             alpha,
         )
@@ -3104,6 +3797,14 @@ impl ProofConfig for GoldilocksBlake3Config {
             &self.pcs.dft,
             &self.pcs.mmcs,
             self.log_blowup,
+            self.pcs.lde_storage(),
+            &|evaluations| {
+                self.pcs.commit_streaming_with_originals_recomputable(
+                    &mut evaluations
+                        .into_iter()
+                        .map(|(domain, trace)| (domain, trace, false)),
+                )
+            },
             &jobs,
             lookup_challenge,
             fingerprint_challenge,
@@ -3156,6 +3857,10 @@ impl CudaPcsDft<Val> for CudaDft {
     ) -> usize {
         if width == 0 {
             return 0;
+        }
+        // A transform beyond sppark's compiled domain cannot run at all.
+        if p3_util::log2_strict_usize(height) + added_bits > crate::cuda::sppark::max_log_domain() {
+            return usize::MAX;
         }
         let plan = self.lde_plan(height, width, added_bits, shift);
         plan.scratch_bytes().saturating_add(plan.constant_bytes())
@@ -3222,6 +3927,10 @@ impl CudaPcsDft<Val> for CudaDft {
         unique_leaf_hash: Option<(Blake3Domain, Option<&[u8; 32]>)>,
     ) -> (RowMajorMatrix<Val>, Option<Vec<[u8; 32]>>) {
         self.coset_lde_to_host(matrix, added_bits, shift, unique_leaf_hash)
+    }
+
+    fn lde_to_host(&self, lde: &crate::cuda::CudaLde) -> RowMajorMatrix<Val> {
+        lde.to_row_major_matrix()
     }
 }
 
@@ -3378,6 +4087,28 @@ where
     batch_row_budget: Option<BatchRowBudget>,
 }
 
+/// The largest log height of a low-degree extension under a `v6`
+/// configuration without stage-1 pinning: `2^31`, one below the two-adicity
+/// of Goldilocks. The one-shard soundness theorems of the unpinned verifier
+/// (CertiFRI, `unpinnedMaxLogLdeHeight`) bound the opening error through the
+/// Johnson list size, which grows with the evaluation domain; with log blowup
+/// `2` and binary folding, and at the ultra-compact `EP1` parameters that bound
+/// reaches 128 bits only for domains of at most `2^31` points. With pinning,
+/// the row budgets bound a batch instead and the cap is the two-adicity.
+pub const V6_UNPINNED_MAX_LOG_LDE_HEIGHT: usize = 31;
+
+/// The largest log trace height of a `v6` configuration: the two-adicity
+/// minus `log_blowup` with stage-1 pinning,
+/// [`V6_UNPINNED_MAX_LOG_LDE_HEIGHT`] minus `log_blowup` without.
+pub const fn v6_max_log_degree(log_blowup: usize, stage_1_pinning: bool) -> usize {
+    let lde = if stage_1_pinning {
+        Val::TWO_ADICITY
+    } else {
+        V6_UNPINNED_MAX_LOG_LDE_HEIGHT
+    };
+    lde.saturating_sub(log_blowup)
+}
+
 /// The `v6` challenger seed: the tag `multi-stark/v6`, then as little-endian
 /// `u64`s the extension degree, the modulus tag and its parameter, the FRI
 /// batching tag and the seven commitment and FRI parameters. With stage-1
@@ -3527,7 +4258,7 @@ where
             fri_batching,
             false,
         );
-        let max_log_degree = Val::TWO_ADICITY - commitment_parameters.log_blowup;
+        let max_log_degree = v6_max_log_degree(commitment_parameters.log_blowup, false);
         let max_quotient_degree = 1 << commitment_parameters.log_blowup;
         Self {
             pcs: V6Pcs::new(pcs, commitment_parameters, fri_parameters),
@@ -3549,6 +4280,7 @@ where
     /// Meant for systems proved in batches of several circuits or shards.
     pub fn with_stage_1_pinning(mut self, enabled: bool) -> Self {
         self.stage_1_pinning = enabled;
+        self.max_log_degree = v6_max_log_degree(self.log_blowup, enabled);
         self.challenger_seed = build_v6_challenger_seed::<EF>(
             self.commitment_parameters,
             self.fri_parameters,
@@ -3618,6 +4350,18 @@ where
     /// Disables disk spilling (forces in-memory / VRAM-only LDE storage).
     pub fn without_disk_spill(mut self) -> Self {
         self.pcs.inner_mut().inner_mut().set_spill_dir(None);
+        self
+    }
+
+    /// Sets where preprocessed LDEs that do not fit on the device are kept
+    /// when disk spilling is off, overriding `MULTI_STARK_LDE_STORAGE`.
+    /// Proofs are byte-identical under every choice.
+    #[cfg(feature = "cuda")]
+    pub fn with_lde_storage(mut self, storage: crate::cuda::LdeStorage) -> Self {
+        self.pcs
+            .inner_mut()
+            .inner_mut()
+            .set_lde_storage(Some(storage));
         self
     }
 
@@ -3865,7 +4609,7 @@ where
                 };
 
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(spilled) = prep_data.spilled_original_trace(prep_idx) {
@@ -4047,20 +4791,29 @@ where
             Item = (crate::config::Domain<Self>, RowMajorMatrix<Val>, bool),
         >,
     ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
-        if self.spill_dir().is_some() {
-            let mut inner_evals =
-                evaluations.map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x));
-            return self
-                .pcs
-                .inner()
-                .commit_streaming_with_originals(&mut inner_evals);
-        }
-        let evals: Vec<_> = evaluations.map(|(d, m, _)| (d, m)).collect();
-        if evals.is_empty() {
-            None
-        } else {
-            Some(<V6InnerPcs<EF> as PcsTrait<EF, DomainChallenger<EF>>>::commit(&self.pcs, evals))
-        }
+        let mut inner_evals =
+            evaluations.map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x));
+        self.pcs
+            .inner()
+            .commit_streaming_with_originals_recomputable(&mut inner_evals)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_preprocessed_shared(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                std::sync::Arc<RowMajorMatrix<Val>>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        let mut inner_evals =
+            evaluations.map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x));
+        self.pcs
+            .inner()
+            .commit_shared_with_originals(&mut inner_evals)
     }
 
     #[cfg(feature = "cuda")]
@@ -4204,6 +4957,23 @@ where
     }
 
     #[cfg(feature = "cuda")]
+    fn accelerated_witness_pins(
+        &self,
+        traces: &[crate::witness::TraceSource<Val>],
+        shifts: &[Val],
+        fixed: &[Option<Vec<EF>>],
+        point: EF,
+    ) -> Option<crate::pinning::ShardPins<EF>> {
+        crate::cuda::evaluate_generated_pins_cuda(
+            self.pcs.inner().dft.device_id(),
+            traces,
+            shifts,
+            fixed,
+            point,
+        )
+    }
+
+    #[cfg(feature = "cuda")]
     fn accelerated_quotient_values(
         &self,
         circuit: &crate::system::Circuit<Val>,
@@ -4249,7 +5019,14 @@ where
             })
             .collect();
         let inner = self.pcs.inner();
-        cuda_accelerated_quotient_commit(&inner.dft, &inner.mmcs, self.log_blowup, &jobs, alpha)
+        cuda_accelerated_quotient_commit(
+            &inner.dft,
+            &inner.mmcs,
+            self.log_blowup,
+            inner.lde_storage(),
+            &jobs,
+            alpha,
+        )
     }
 
     #[cfg(feature = "cuda")]
@@ -4274,6 +5051,14 @@ where
             &inner.dft,
             &inner.mmcs,
             self.log_blowup,
+            inner.lde_storage(),
+            &|evaluations| {
+                inner.commit_streaming_with_originals_recomputable(
+                    &mut evaluations
+                        .into_iter()
+                        .map(|(domain, trace)| (domain, trace, false)),
+                )
+            },
             &jobs,
             lookup_challenge,
             fingerprint_challenge,
@@ -4329,6 +5114,23 @@ pub type V6ZkPcs<EF> = crate::p3_adapter::pcs::FriPcs<
     V6ZkExtMmcs<EF>,
     V6ZkInnerPcs<EF>,
 >;
+
+/// The largest log height of the first evaluation domain of a `v6-zk` proof:
+/// `2^31`, one below the two-adicity of Goldilocks. The soundness theorems of
+/// the hiding verifier (CertiFRI, `ZkKey.toSystem`) bound the opening error
+/// through the Johnson list size, which grows with the evaluation domain; at
+/// the ultra-compact `EP1` parameters that bound reaches 128 bits only for
+/// domains of at most `2^31` points.
+pub const V6_ZK_MAX_LOG_LDE_HEIGHT: usize = 31;
+
+/// The largest log trace height of a `v6-zk` configuration. A hiding trace of
+/// `2^k` rows is committed as columns of degree below `2^(k + 1)` on a domain
+/// of `2^(k + 1 + log_blowup)` points, so the cap is
+/// [`V6_ZK_MAX_LOG_LDE_HEIGHT`] `- 1 - log_blowup`; `None` when `log_blowup`
+/// leaves no room.
+pub const fn v6_zk_max_log_degree(log_blowup: usize) -> Option<usize> {
+    V6_ZK_MAX_LOG_LDE_HEIGHT.checked_sub(1 + log_blowup)
+}
 
 /// Protocol `v6-zk` zero-knowledge Goldilocks/BLAKE3 configuration over the
 /// degree-3 cubic trinomial extension $\mathbb{F}_{p^3} = \mathbb{F}_p[X]/(X^3 - X - 1)$
@@ -4472,8 +5274,7 @@ where
             EF::D,
             fri_parameters.max_log_arity,
         );
-        let max_log_degree = Val::TWO_ADICITY
-            .checked_sub(1 + commitment_parameters.log_blowup)
+        let max_log_degree = v6_zk_max_log_degree(commitment_parameters.log_blowup)
             .expect("log_blowup exceeds field two-adicity");
         assert!(
             min_log_degree <= max_log_degree,
@@ -5020,7 +5821,7 @@ where
                 };
 
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(spilled) = prep_data.spilled_original_trace(prep_idx) {
@@ -5499,7 +6300,7 @@ where
                     )
                 };
                 let prep_backing = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                    if let Some(pp) = circuit.preprocessed.as_ref() {
+                    if let Some(pp) = circuit.preprocessed.as_deref() {
                         Some(TraceBacking::Borrowed(pp))
                     } else if let Some((prep_data, prep_idx)) = input.preprocessed {
                         if let Some(sp) = prep_data.spilled_original_trace(prep_idx) {
@@ -6296,5 +7097,306 @@ mod pcs_ref_gen {
         ch.observe(g(0x0a0b0c0d01020304));
         ch.observe(g(0x0000000000000002));
         assert_eq!(CanSampleBits::<usize>::sample_bits(&mut ch, 20), 458922);
+    }
+
+    #[test]
+    fn lookup_admission_avoids_double_count_and_mid_shard_thrash() {
+        use std::cell::RefCell;
+
+        const GIB: usize = 1usize << 30;
+        const TOTAL: usize = 96 * GIB;
+        const STATE: usize = 24 * GIB;
+        const OUTPUT: usize = GIB;
+        const GRAPH_TEMP: usize = GIB;
+        const RESERVE: usize = TOTAL / 64;
+
+        struct MockDevice {
+            free: usize,
+            has_1x: [bool; 2],
+            lde_resident: [bool; 2],
+            lde_bytes: [usize; 2],
+            state_resident: bool,
+            generator_releases: usize,
+            lde_evictions: usize,
+            pass1_allow_generator_release: Option<bool>,
+        }
+
+        let run_mock = |dev: &RefCell<MockDevice>,
+                        target: usize,
+                        protected: Option<usize>,
+                        allow_gen_release: bool|
+         -> usize {
+            let mut d = dev.borrow_mut();
+            if d.pass1_allow_generator_release.is_none() {
+                d.pass1_allow_generator_release = Some(allow_gen_release);
+            }
+            if d.free >= target {
+                return d.free;
+            }
+            // Tier 1: release unprotected 1x traces.
+            for idx in 0..2 {
+                if d.free >= target {
+                    return d.free;
+                }
+                if protected == Some(idx) || !d.has_1x[idx] {
+                    continue;
+                }
+                d.has_1x[idx] = false;
+                d.free += 200 << 20;
+            }
+            if d.free >= target {
+                return d.free;
+            }
+            // Tier 2: release shared generator cache only if allowed.
+            if allow_gen_release && d.state_resident {
+                d.state_resident = false;
+                d.generator_releases += 1;
+                d.free += STATE;
+                if d.free >= target {
+                    return d.free;
+                }
+            }
+            // Tier 3: evict unprotected LDEs; release generator only if allowed.
+            for idx in 0..2 {
+                if d.free >= target {
+                    return d.free;
+                }
+                if protected == Some(idx) || !d.lde_resident[idx] {
+                    continue;
+                }
+                d.lde_resident[idx] = false;
+                d.lde_evictions += 1;
+                d.free += d.lde_bytes[idx];
+                if allow_gen_release && d.state_resident {
+                    d.state_resident = false;
+                    d.generator_releases += 1;
+                    d.free += STATE;
+                }
+            }
+            d.free
+        };
+
+        // Case 1: Heavy leaf shard regime (22 GiB free, 24 GiB resident generator,
+        // 1x traces already released, compiled writer workspace = 0). Must admit
+        // immediately without double-counting STATE or releasing the generator.
+        let dev = RefCell::new(MockDevice {
+            free: 22 * GIB,
+            has_1x: [false, false],
+            lde_resident: [true, true],
+            lde_bytes: [2 * GIB, 2 * GIB],
+            state_resident: true,
+            generator_releases: 0,
+            lde_evictions: 0,
+            pass1_allow_generator_release: None,
+        });
+        let admitted = admit_lookup_job(
+            0,
+            TOTAL,
+            true,
+            || true,
+            |graph| {
+                let d = dev.borrow();
+                let regen = crate::witness::generator_regeneration_bytes(
+                    d.has_1x[0],
+                    d.state_resident,
+                    STATE,
+                    0,
+                );
+                let temp = if graph { GRAPH_TEMP + regen } else { 0 };
+                (temp, OUTPUT + temp + RESERVE)
+            },
+            |target, protected, allow| run_mock(&dev, target, protected, allow),
+        )
+        .expect("heavy leaf job should admit without double-count");
+        assert!(admitted.graph_path);
+        assert_eq!(admitted.temporary_bytes, GRAPH_TEMP);
+        let d = dev.borrow();
+        assert_eq!(d.pass1_allow_generator_release, Some(false));
+        assert_eq!(d.generator_releases, 0);
+        assert_eq!(d.lde_evictions, 0);
+        assert!(d.state_resident);
+        drop(d);
+
+        // Case 2: Genuine pass-1 pressure where spilling another circuit's LDE
+        // restores headroom. Must keep the shared generator resident (both Tier 2
+        // and Tier 3 must respect `allow_generator_release == false`).
+        let dev = RefCell::new(MockDevice {
+            free: 2 * GIB,
+            has_1x: [false, false],
+            lde_resident: [true, true],
+            lde_bytes: [2 * GIB, 2 * GIB],
+            state_resident: true,
+            generator_releases: 0,
+            lde_evictions: 0,
+            pass1_allow_generator_release: None,
+        });
+        let admitted = admit_lookup_job(
+            0,
+            TOTAL,
+            true,
+            || true,
+            |graph| {
+                let d = dev.borrow();
+                let regen = crate::witness::generator_regeneration_bytes(
+                    d.has_1x[0],
+                    d.state_resident,
+                    STATE,
+                    0,
+                );
+                let temp = if graph { GRAPH_TEMP + regen } else { 0 };
+                (temp, OUTPUT + temp + RESERVE)
+            },
+            |target, protected, allow| run_mock(&dev, target, protected, allow),
+        )
+        .expect("spilling another LDE should admit without generator release");
+        assert!(admitted.graph_path);
+        let d = dev.borrow();
+        assert_eq!(d.pass1_allow_generator_release, Some(false));
+        assert_eq!(d.generator_releases, 0);
+        assert_eq!(d.lde_evictions, 1);
+        assert!(d.lde_resident[0]);
+        assert!(!d.lde_resident[1]);
+        assert!(d.state_resident);
+        drop(d);
+
+        // Case 3: Non-graph job (e.g. 0-lookup circuit) must STILL preserve shared
+        // generators when later graph jobs remain, and allow release once none remain.
+        for remaining_graph in [true, false] {
+            let dev = RefCell::new(MockDevice {
+                free: GIB,
+                has_1x: [false, false],
+                lde_resident: [true, true],
+                lde_bytes: [2 * GIB, 2 * GIB],
+                state_resident: true,
+                generator_releases: 0,
+                lde_evictions: 0,
+                pass1_allow_generator_release: None,
+            });
+            let admitted = admit_lookup_job(
+                0,
+                TOTAL,
+                remaining_graph,
+                || false,
+                |_| (0, OUTPUT + RESERVE),
+                |target, protected, allow| run_mock(&dev, target, protected, allow),
+            )
+            .expect("direct lookup job should admit");
+            assert!(!admitted.graph_path);
+            let d = dev.borrow();
+            assert_eq!(d.pass1_allow_generator_release, Some(!remaining_graph));
+            if remaining_graph {
+                assert_eq!(d.generator_releases, 0);
+                assert!(d.state_resident);
+                assert_eq!(d.lde_evictions, 1);
+            } else {
+                assert_eq!(d.generator_releases, 1);
+                assert!(!d.state_resident);
+                assert_eq!(d.lde_evictions, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_admission_pass2_recomputes_target_across_trace_and_generator_release() {
+        use std::cell::RefCell;
+
+        const MIB: usize = 1usize << 20;
+        const GIB: usize = 1usize << 30;
+        const TOTAL: usize = 96 * GIB;
+        const STATE: usize = 3 * GIB;
+        const WORKSPACE: usize = 2 * MIB;
+        const BASE_TARGET: usize = 1600 * MIB;
+
+        // Tests the 2-step pass-2 cascade:
+        // 1. Pass 1 cannot reach BASE_TARGET (1600 MiB) from 1401 MiB.
+        // 2. Pass 2 iter 1 frees protected circuit 0's 200 MiB 1x trace ->
+        //    1601 MiB >= 1600 MiB, stopping before Tier 2; target increases to
+        //    1602 MiB (WORKSPACE) because circuit 0 now regenerates.
+        // 3. Pass 2 iter 2 frees STATE (3 GiB) -> 4673 MiB >= 1602 MiB; target
+        //    increases to 1602 MiB + 3 GiB = 4674 MiB because state is no longer
+        //    resident!
+        // 4. Pass 2 iter 3 evicts circuit 0's LDE: admits if that crosses 4674 MiB,
+        //    or returns None (never an under-budgeted admission!) if it does not.
+        for (lde0_bytes, expect_admitted) in [(32 * MIB, true), (MIB / 2, false)] {
+            struct CascadeDevice {
+                free: usize,
+                has_1x_0: bool,
+                state_resident: bool,
+                lde0_resident: bool,
+                lde0_bytes: usize,
+                releases: usize,
+            }
+
+            let dev = RefCell::new(CascadeDevice {
+                free: 1401 * MIB,
+                has_1x_0: true,
+                state_resident: true,
+                lde0_resident: true,
+                lde0_bytes,
+                releases: 0,
+            });
+
+            let result = admit_lookup_job(
+                0,
+                TOTAL,
+                false,
+                || true,
+                |graph| {
+                    assert!(graph);
+                    let d = dev.borrow();
+                    let regen = crate::witness::generator_regeneration_bytes(
+                        d.has_1x_0,
+                        d.state_resident,
+                        STATE,
+                        WORKSPACE,
+                    );
+                    (regen, BASE_TARGET + regen)
+                },
+                |target, protected, allow_gen_release| {
+                    let mut d = dev.borrow_mut();
+                    if d.free >= target {
+                        return d.free;
+                    }
+                    if protected != Some(0) && d.has_1x_0 {
+                        d.has_1x_0 = false;
+                        d.free += 200 * MIB;
+                        if d.free >= target {
+                            return d.free;
+                        }
+                    }
+                    if allow_gen_release && d.state_resident {
+                        d.state_resident = false;
+                        d.releases += 1;
+                        d.free += STATE;
+                        if d.free >= target {
+                            return d.free;
+                        }
+                    }
+                    if protected != Some(0) && d.lde0_resident {
+                        d.lde0_resident = false;
+                        d.free += d.lde0_bytes;
+                    }
+                    d.free
+                },
+            );
+
+            let d = dev.borrow();
+            assert!(!d.has_1x_0);
+            assert!(!d.state_resident);
+            assert_eq!(d.releases, 1);
+            assert!(!d.lde0_resident);
+            let final_target = BASE_TARGET + STATE + WORKSPACE;
+            if expect_admitted {
+                let adm = result.expect("should admit once post-release target fits");
+                assert_eq!(adm.target_bytes, final_target);
+                assert!(adm.free_bytes >= adm.target_bytes);
+            } else {
+                assert!(
+                    result.is_none(),
+                    "must reject under-budgeted admission after generator release"
+                );
+                assert!(d.free < final_target);
+            }
+        }
     }
 }

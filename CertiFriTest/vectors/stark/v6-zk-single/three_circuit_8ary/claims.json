@@ -1,0 +1,22 @@
+{
+  "description": "3 circuits active, heights 256, 128, 512, with the boundary mask; folding by eight",
+  "claims": [[1, 1, 1]],
+  "active": "111",
+  "log_degrees": [8, 7, 9],
+  "log_blowup": 2,
+  "cap_height": 0,
+  "log_final_poly_len": 2,
+  "max_log_arity": 3,
+  "num_queries": 8,
+  "commit_proof_of_work_bits": 0,
+  "query_proof_of_work_bits": 4,
+  "randomizer_width": 4,
+  "min_log_degree": 7,
+  "num_circuits": 3,
+  "system_bytes_len": 339,
+  "proof_bytes_len": 26411,
+  "claims_bytes_len": 40,
+  "system_digest": "d8fc5ecd8accb96c3f649630c2040a03b2d6e4a21560378b5eea6ebf31e35e85",
+  "claims_digest": "c2ee0262d5602c28c5a761f5bda6c11600496ef78b4dfa60448f4f90efb9b5c3",
+  "proof_digest": "cca23f6a19cafa3ec5fd2c7b15bceb93ab993233514053825092a1fdccaa19fa"
+}

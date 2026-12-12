@@ -254,15 +254,13 @@ section UnpruneMulti
 variable (M : StarkModel F EF K) (sys : System F D) (hcap : 0 < sys.fri.maxLogArity)
 
 omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
-/-- **Restoring the pruned paths of an accepted shard of the pinned verifier with variable-arity
-folding.** If the checks of a shard after the shared challenges accept a proof with pruned paths
-against an oracle `f`, at the challenges of the chain of the shard, then the experiment's
-restoration of its paths succeeds (for any hash oracle with the hasher of `f`), and the restored
-proof passes the same checks with Merkle paths. -/
-theorem unprune_checkPinnedMulti (hfixed : sys.FixedOk)
+/-- `unprune_checkPinnedMulti`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem unprune_checkPinnedMultiWith {qlog : Circuit F → ℕ}
+    (hfixed : sys.FixedOk)
     (f : ∀ x, STAns F EF D K fslots slots width x)
     (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D)) (m0 pm mid : RawMsg F EF D)
-    (pins : Array (Array EF)) (hshape : Stark.shapeOk sys pproof = true)
+    (pins : Array (Array EF)) (hshape : Stark.shapeOkWith qlog sys pproof = true)
     (hpins : shardPinsOk sys pproof.active pins = true) (β γ acc z0 : EF) (s : UStateTensor F EF D)
     (hz0 : z0 = Function.surjInv M.surj
       (answer f (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
@@ -312,13 +310,14 @@ theorem unprune_checkPinnedMulti (hfixed : sys.FixedOk)
       (mid ++ secondMessage pproof) = _
     rw [hlast 2, hγ]; rfl
   have h4 : ms 4 = [.digest pproof.quotientCommit] := rfl
-  have h5 : ms (4 + 1) = (claimValues (openingClaimsPinned sys pproof ζ z0 pins)).toList.map .ext := by
+  have h5 : ms (4 + 1) =
+    (claimValues (openingClaimsPinned sys pproof ζ z0 pins)).toList.map .ext := by
     show List.map Observation.ext (claimValues (openingClaimsPinned sys (pproof.withPaths #[] #[])
       (rep M (tLastField (fsTranscriptA f next 5)))
       (rep M (tFieldAt (chalsOf (fsTranscriptA f next 5)) 0)) pins)).toList = _
     rw [hlast 4, hz0']; rfl
   have hsh : claimShape (openingClaimsPinned sys pproof ζ z0 pins) = shape := by
-    rw [claimShape_openingClaimsPinned sys pproof hshape hfixed ζ z0 pins hpins, ← M.degree_eq]
+    rw [(claimShape_openingClaimsPinnedWith (qlog := qlog)) sys pproof hshape hfixed ζ z0 pins hpins, ← M.degree_eq]
   have hC : ∀ i < arities.length,
       ms (4 + 1 + 1 + i) = .digest (pproof.openingProof.commitPhaseCommits.getD i default) ::
         (if sys.fri.commitPowBits = 0 then []
@@ -347,9 +346,9 @@ theorem unprune_checkPinnedMulti (hfixed : sys.FixedOk)
   rw [hαs, hζs] at hc
   have hact_ne : ¬ (activeIndices pproof.active).isEmpty := by
     have h := hshape
-    simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp only [Stark.shapeOkWith, Bool.and_eq_true, Bool.not_eq_true'] at h
     exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
-  have hne := claimValues_openingClaimsPinned_ne_nil sys pproof hshape
+  have hne := claimValues_openingClaimsPinned_ne_nilWith (qlog := qlog) sys pproof hshape
     (M.degree_eq ▸ M.extData.d_pos) ζ z0 pins
   have hpos : 0 < tensorNumChallenges (maxWidth (claimShape (openingClaimsPinned
       sys pproof ζ z0 pins))) + tensorNumChallenges (maxOpeningsPerHeight sys.fri.logBlowup
@@ -494,6 +493,53 @@ theorem unprune_checkPinnedMulti (hfixed : sys.FixedOk)
       rw [hch_w]
       exact hwu
 
+omit [DecidableEq K] [DecidableEq F] [DecidableEq EF] in
+/-- **Restoring the pruned paths of an accepted shard of the pinned verifier with variable-arity
+folding.** If the checks of a shard after the shared challenges accept a proof with pruned paths
+against an oracle `f`, at the challenges of the chain of the shard, then the experiment's
+restoration of its paths succeeds (for any hash oracle with the hasher of `f`), and the restored
+proof passes the same checks with Merkle paths. -/
+theorem unprune_checkPinnedMulti (hfixed : sys.FixedOk)
+    (f : ∀ x, STAns F EF D K fslots slots width x)
+    (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D)) (m0 pm mid : RawMsg F EF D)
+    (pins : Array (Array EF)) (hshape : Stark.shapeOk sys pproof = true)
+    (hpins : shardPinsOk sys pproof.active pins = true) (β γ acc z0 : EF) (s : UStateTensor F EF D)
+    (hz0 : z0 = Function.surjInv M.surj
+      (answer f (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+        (fsTranscriptA f (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j))
+          0).field)
+    (hγ : γ = Function.surjInv M.surj
+      (answer f (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+        (fsTranscriptA f (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j))
+          2).field)
+    (hs : UAtTensor (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+      (fsTranscriptA f (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) s 3
+      (.ext γ :: mid) false 0 0)
+    (hcheck : checkAfterChallengesPinned true
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf f)))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf f))) (uChallengerTensor f M.toFieldModel) sys
+      pproof s β γ acc z0 pins = true) :
+    ∃ (htwo : logMaxHeight sys.fri.logBlowup
+        (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees) ≤
+          TwoAdicOps.twoAdicity (F := F))
+      (inPaths comPaths : Array (Array (List D))),
+      (∀ g : ∀ x, HashOnlyAnswer K D x, hasherOf g = hasherOf f →
+        (restorePinnedPathsMultiHashM M sys hcap pproof pins htwo
+          (fsTranscriptA f (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins)
+            (5 + ((modelParamsMulti M.toFieldModel sys.fri
+              (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees)
+              (scheduleOfShape sys.fri
+                (starkShapePinned sys M.extData.d pproof.active pproof.logDegrees))
+              (M.wellFormed sys.fri _ htwo) (scheduleOfShape_pos hcap)
+              (scheduleOfShape_sum_le hcap)).rounds + 2)))).run g = some (inPaths, comPaths)) ∧
+      checkAfterChallengesPinned true (merkleMmcs (inputHasher M.toFieldModel (hasherOf f)))
+        (merkleMmcs (friHasher M.toFieldModel (hasherOf f))) (uChallengerTensor f M.toFieldModel)
+        sys (pproof.withPaths inPaths comPaths) s β γ acc z0 pins = true :=
+  unprune_checkPinnedMultiWith (qlog := Stark.quotientLog) (hfixed := hfixed) (f := f)
+    (pproof := pproof) (m0 := m0) (pm := pm) (mid := mid) (pins := pins) (hshape := hshape)
+    (hpins := hpins) (β := β) (γ := γ) (acc := acc) (z0 := z0) (s := s) (hz0 := hz0) (hγ := hγ)
+    (hs := hs) (hcheck := hcheck) ..
+
 end UnpruneMulti
 
 /-! ## One shard in a good log -/
@@ -502,19 +548,15 @@ section ShardSpongeMulti
 
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (θ : ℝ) (B : Bounds)
 
-/-- **Johnson-regime deterministic pruned sponge shard soundness under pinning, variable arity.**
-As `shard_goodPinnedBinSponge`: in a good log for a state function `P` implying the pinned state
-function with the variable-arity opening protocol, an accepted shard of the pinned verifier with
-`multiArity`, whose computation in the experiment ran in a prefix of the log, has, for every
-active circuit, a tuple of its Johnson ball under the committed rows of the log that takes the
-claimed values at `z₀` and satisfies every constraint; its trace domains exist in the field; and
-its logical chain is in state `P` (`PinnedTranscript`). -/
-theorem shard_goodPinnedMultiSponge (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (hfixed : sys.FixedOk)
+/-- `shard_goodPinnedMultiSponge`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem shard_goodPinnedMultiSpongeWith {qlog : Circuit F → ℕ}
+    (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk) (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
     (hP : ∀ msgs chals, P msgs chals →
-      sdoomedPinnedL M sys V θ B (pinPcsMulti M sys θ) msgs chals)
+      sdoomedPinnedLWith qlog M sys V θ B (pinPcsMulti M sys θ) msgs chals)
     (hnil : P [] [])
     (hgood : GoodLogSponge P s₀ (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
@@ -535,7 +577,7 @@ theorem shard_goodPinnedMultiSponge (hcap : 0 < sys.fri.maxLogArity) (V : Varian
     (hlogs : hdr.logDegrees = pproof.logDegrees)
     (hdig : pproof.stage1Commit ∈ digestsIn m0)
     (hdigFixed : ∀ c, sys.preprocessedCommit = some c → c ∈ digestsIn m0)
-    (hshape : Stark.shapeOk sys pproof = true) (s : UStateTensor F EF D)
+    (hshape : Stark.shapeOkWith qlog sys pproof = true) (s : UStateTensor F EF D)
     (hz0 : z0 = Function.surjInv M.surj
       (answer (spongeToFS s₀ f) (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0
         pm mid pins j (fsTranscriptA (spongeToFS s₀ f)
@@ -566,7 +608,8 @@ theorem shard_goodPinnedMultiSponge (hcap : 0 < sys.fri.maxLogArity) (V : Varian
         TwoAdicOps.twoAdicity (F := F) ∧
       PinnedTranscript P m0 pm l (M.ext.toModel z0) (M.ext.toModel β) (M.ext.toModel γ) := by
   obtain ⟨htwo, inPaths, comPaths, hrestRun, hcheckUnp⟩ :=
-    unprune_checkPinnedMulti M sys hcap hfixed (spongeToFS s₀ f) pproof m0 pm mid pins hshape hpins
+    unprune_checkPinnedMultiWith (qlog := qlog) M sys hcap hfixed
+    (spongeToFS s₀ f) pproof m0 pm mid pins hshape hpins
       β γ acc z0 s hz0 hγ hs hcheck
   have hnextEq := withPaths_nextMsgPinned (fslots := fslots) (slots := slots) (width := width)
     M sys true pproof m0 pm mid pins inPaths comPaths
@@ -669,7 +712,7 @@ theorem shard_goodPinnedMultiSponge (hcap : 0 < sys.fri.maxLogArity) (V : Varian
     obtain ⟨act, stage1, logs, claims⟩ := hdr
     dsimp only at hactive hstage1 hlogs hacc
     subst hactive hstage1 hlogs
-    have hres := shard_goodPinnedMulti_of_doomedL M sys hcap V θ B hfixed hheightOk hθρ hθ1
+    have hres := shard_goodPinnedMulti_of_doomedLWith (qlog := qlog) M sys hcap V θ B hfixed hheightOk hθρ hθ1
       (projHashLog_prefix hl₁) hcol_h (projHashFun_of_dlookup hl₁ hf)
       (hasherOf_spongeToFS s₀ f).symm proofU m0 mid hmid hdec hpre
       (ms := ms) (claims := claims) (by rw [h3]; exact hhdr) (y := pm) (by rw [h3]; exact hy)
@@ -756,6 +799,78 @@ theorem shard_goodPinnedMultiSponge (hcap : 0 < sys.fri.maxLogArity) (V : Varian
       exact (Function.surjInv_eq M.surj _).symm
     · rw [hfieldF 2 (by omega), hγ]
       exact (Function.surjInv_eq M.surj _).symm
+
+/-- **Johnson-regime deterministic pruned sponge shard soundness under pinning, variable arity.**
+As `shard_goodPinnedBinSponge`: in a good log for a state function `P` implying the pinned state
+function with the variable-arity opening protocol, an accepted shard of the pinned verifier with
+`multiArity`, whose computation in the experiment ran in a prefix of the log, has, for every
+active circuit, a tuple of its Johnson ball under the committed rows of the log that takes the
+claimed values at `z₀` and satisfies every constraint; its trace domains exist in the field; and
+its logical chain is in state `P` (`PinnedTranscript`). -/
+theorem shard_goodPinnedMultiSponge (hcap : 0 < sys.fri.maxLogArity) (V : Variant F EF D) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    {l : Log (STAnsSponge F EF D K fslots slots width)}
+    {P : List (IMsg F EF D K) → List (UTensorAns K fslots slots width) → Prop}
+    (hP : ∀ msgs chals, P msgs chals →
+      sdoomedPinnedL M sys V θ B (pinPcsMulti M sys θ) msgs chals)
+    (hnil : P [] [])
+    (hgood : GoodLogSponge P s₀ (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
+    {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y)
+    (pproof : Proof F EF D (PrunedPaths D) (PrunedPaths D)) (m0 pm mid : RawMsg F EF D)
+    (pins : Array (Array EF))
+    (hm0 : (digestsIn m0).length ≤ B.shards + 1) (hpm : digestsIn pm = [])
+    (hmid : ∀ o ∈ mid, ∃ a : F, o = .base a)
+    {l₀ l₁ : Log (STAnsSponge F EF D K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardCompPinnedMultiSponge s₀ M sys B pproof m0 pm mid pins) l₀ b l₁)
+    (hl₁ : l₁ <+: l)
+    {pre : BatchPreamble F D} (hdec : V.dec0 m0 = some pre) (hpre : PreOk sys B pre)
+    (β γ acc z0 : EF) {hdr : ShardHeader F D}
+    (hhdr : pre.headers[V.shard (.ext γ :: (mid ++ secondMessage pproof))]? = some hdr)
+    (hy : (pinsOf sys pre pm).getD (V.shard (.ext γ :: (mid ++ secondMessage pproof))) #[] = pins)
+    (hpins : shardPinsOk sys pproof.active pins = true)
+    (hactive : hdr.active = pproof.active) (hstage1 : hdr.stage1Commit = pproof.stage1Commit)
+    (hlogs : hdr.logDegrees = pproof.logDegrees)
+    (hdig : pproof.stage1Commit ∈ digestsIn m0)
+    (hdigFixed : ∀ c, sys.preprocessedCommit = some c → c ∈ digestsIn m0)
+    (hshape : Stark.shapeOk sys pproof = true) (s : UStateTensor F EF D)
+    (hz0 : z0 = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0
+        pm mid pins j (fsTranscriptA (spongeToFS s₀ f)
+          (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 0).field)
+    (hβ : β = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0
+        pm mid pins j (fsTranscriptA (spongeToFS s₀ f)
+          (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 1).field)
+    (hγ : γ = Function.surjInv M.surj
+      (answer (spongeToFS s₀ f) (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0
+        pm mid pins j (fsTranscriptA (spongeToFS s₀ f)
+          (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) 2).field)
+    (hs : UAtTensor (fun j => nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins j
+      (fsTranscriptA (spongeToFS s₀ f)
+        (nextMsgPinned true M sys (pproof.withPaths #[] #[]) m0 pm mid pins) j)) s 3
+      (.ext γ :: mid) false 0 0)
+    (hacc : acc = (claimsAccumulator β γ hdr.claims).2)
+    (hcheck : checkAfterChallengesPinned true
+      (prunedMmcs (inputHasher M.toFieldModel (hasherOf (spongeToFS s₀ f))))
+      (prunedMmcs (friHasher M.toFieldModel (hasherOf (spongeToFS s₀ f))))
+      (uChallengerTensor (spongeToFS s₀ f) M.toFieldModel) sys pproof s β γ acc z0 pins = true) :
+    ¬ ConstraintFailJW M sys (PinOk sys (M.ext.toModel z0) (pinVals M pins)) θ
+        (M.baseRows (spongeCommittedRow l)) pproof.active pproof.logDegrees
+        pproof.stage1Commit pproof.stage2Commit pproof.quotientCommit (M.ext.toModel β)
+        (M.ext.toModel γ) (M.ext.toModel acc)
+        (pproof.intermediateAccumulators.map M.ext.toModel) ∧
+      logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d pproof.active pproof.logDegrees) ≤
+        TwoAdicOps.twoAdicity (F := F) ∧
+      PinnedTranscript P m0 pm l (M.ext.toModel z0) (M.ext.toModel β) (M.ext.toModel γ) :=
+  shard_goodPinnedMultiSpongeWith (qlog := Stark.quotientLog) (hcap := hcap) (V := V)
+    (hfixed := hfixed) (hheightOk := hheightOk) (hθρ := hθρ) (hθ1 := hθ1) (hP := hP) (hnil := hnil)
+    (hgood := hgood) (hf := hf) (pproof := pproof) (m0 := m0) (pm := pm) (mid := mid) (pins := pins)
+    (hm0 := hm0) (hpm := hpm) (hmid := hmid) (hout := hout) (hl₁ := hl₁) (hdec := hdec)
+    (hpre := hpre) (β := β) (γ := γ) (acc := acc) (z0 := z0) (hhdr := hhdr) (hy := hy)
+    (hpins := hpins) (hactive := hactive) (hstage1 := hstage1) (hlogs := hlogs) (hdig := hdig)
+    (hdigFixed := hdigFixed) (hshape := hshape) (s := s) (hz0 := hz0) (hβ := hβ) (hγ := hγ)
+    (hs := hs) (hacc := hacc) (hcheck := hcheck)
 
 end ShardSpongeMulti
 

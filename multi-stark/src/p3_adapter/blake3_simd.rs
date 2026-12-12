@@ -873,7 +873,7 @@ pub(crate) fn hash_raw_rows_salted_uninit(
 }
 
 /// Hashes `out.len()` rows formed by concatenating the corresponding row slices
-/// across `blocks` plus the on-the-fly derived 16-byte leaf salt.
+/// across `blocks` plus the on-the-fly derived leaf salt.
 pub(crate) fn hash_raw_multi_rows_salted_uninit(
     blocks: &[(Vec<u8>, usize)],
     height: usize,
@@ -985,7 +985,7 @@ pub(crate) fn hash_raw_multi_rows_salted(
 }
 
 /// Hashes `out.len()` rows starting at `start_row` across one or more in-memory
-/// Goldilocks matrices (`Matrix<Val>`) with an on-the-fly derived 16-byte leaf
+/// Goldilocks matrices (`Matrix<Val>`) with an on-the-fly derived leaf
 /// salt appended to each leaf message.
 pub(crate) fn hash_matrix_rows_salted_uninit<M: Matrix<Val>>(
     matrices: &[&M],

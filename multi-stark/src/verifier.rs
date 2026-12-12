@@ -237,6 +237,7 @@ impl<SC: ProofConfig> System<SC> {
             VerificationError::InvalidSystem;
             "a system with stage-1 pinning is proved in batches"
         );
+        let _timer = crate::prover::PhaseTimer::start("verify");
         // first, verify the proof shape (also validates the activation bitmap)
         let quotient_degrees = self.verify_shape(proof)?;
 

@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use itertools::Itertools;
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{Mmcs, OpenedValues, Pcs, PeriodicLdeTable};
-use p3_dft::{Radix2DFTSmallBatch, Radix2DitParallel, TwoAdicSubgroupDft};
+use p3_dft::{Radix2DFTSmallBatch, TwoAdicSubgroupDft};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
-    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, PrimeField64,
-    TwoAdicField, dot_product,
+    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, TwoAdicField, dot_product,
 };
 use p3_fri::verifier::FriError;
 use p3_fri::{
@@ -720,21 +719,13 @@ where
         {
             let dft = &self.dft;
             let ldes: Vec<RowMajorMatrix<Goldilocks>> = prepared
-                .into_par_iter()
+                .into_iter()
                 .map(|(domain, evals)| {
                     let shift = Goldilocks::GENERATOR / domain.shift();
                     if let Some(lde) = dft.try_coset_lde_batch_host(&evals, added_bits, shift) {
                         return lde;
                     }
-                    let cpu = Radix2DitParallel::<Goldilocks>::default();
-                    let mut lde = cpu
-                        .coset_lde_batch(evals, added_bits, shift)
-                        .bit_reverse_rows()
-                        .to_row_major_matrix();
-                    lde.values.par_iter_mut().for_each(|v| {
-                        *v = Goldilocks::from_u64(v.as_canonical_u64());
-                    });
-                    lde
+                    dft.coset_lde_to_host(&evals, added_bits, shift, None).0
                 })
                 .collect();
             return self.mmcs.commit_cpu_with_seed(ldes, salt_seed);
@@ -927,7 +918,7 @@ where
             let width = bitrev.width();
             return RowMajorMatrixCow::new(Cow::Owned(bitrev.values), width).bit_reverse_rows();
         }
-        let lde = self.mmcs.get_matrices(prover_data)[idx];
+        let lde = self.mmcs.get_matrix(prover_data, idx);
         if domain.shift() == Goldilocks::GENERATOR && lde.height() >= domain.size() {
             return lde.split_rows(domain.size()).0.as_cow().bit_reverse_rows();
         }
@@ -1763,7 +1754,6 @@ where
             .zip(dimensions.iter())
             .map(|((data, points), round_dims)| {
                 let spilled_mats = self.mmcs.spilled_matrices(data);
-                let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Goldilocks>>> = None;
                 points
                     .iter()
                     .zip(round_dims.iter())
@@ -1786,9 +1776,7 @@ where
                             }
                             return evals_per_point;
                         }
-                        let mats =
-                            host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                        let mat = mats[mat_idx].as_view();
+                        let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                         let (low_coset, _) = mat.split_rows(h);
                         points_for_mat
                             .iter()
@@ -1844,7 +1832,6 @@ where
                 .zip(all_opened_values.iter())
         {
             let spilled_mats = self.mmcs.spilled_matrices(data);
-            let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Goldilocks>>> = None;
             for (mat_idx, (((points_for_mat, dims), openings_for_mat), spilled_mat)) in points
                 .iter()
                 .zip(round_dims.iter())
@@ -1906,8 +1893,7 @@ where
                         }
                     }
                 } else {
-                    let mats = host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                    let mat = mats[mat_idx].as_view();
+                    let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                     let mat_compressed = mat
                         .rowwise_packed_dot_product::<Challenge>(&packed_col_weights)
                         .collect::<Vec<_>>();

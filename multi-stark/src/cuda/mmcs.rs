@@ -8,8 +8,9 @@ use p3_maybe_rayon::prelude::*;
 use p3_merkle_tree::{MerkleTreeError, MerkleTreeMmcs, PrunedMerklePaths};
 use p3_symmetric::{CryptographicHasher, MerkleCap};
 
+use super::recompute::{CommittedLde, RecomputeLde, RecomputeTier};
 use super::{
-    CudaLde, CudaMixedMerkleTree, TruncatedMerkleTree, mixed_lde_open_row,
+    CudaDft, CudaLde, CudaMixedMerkleTree, TruncatedMerkleTree, mixed_lde_open_row,
     mixed_lde_open_row_at_height, mixed_lde_open_rows, mixed_lde_open_rows_at_height,
 };
 use crate::p3_adapter::blake3_simd;
@@ -19,8 +20,9 @@ use crate::p3_adapter::cap::{
 use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
 use crate::p3_adapter::spill::{
     MerkleDigests, STREAM_BLOCK_BYTES, SpillPackWriter, SpilledMatrix,
-    build_merkle_digests_from_height_hashes,
+    build_merkle_digests_from_height_hashes, build_merkle_digests_from_height_hashes_above,
 };
+use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_symmetric::{CompressionFunctionFromHasher, SerializingHasher};
 
 type DomainCompressionFunction = CompressionFunctionFromHasher<DomainBlake3, 2, 32>;
@@ -115,6 +117,7 @@ impl HybridMerkleTree {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum CudaMmcsData<M> {
     Cpu(CpuData<M>),
     Hybrid {
@@ -123,12 +126,15 @@ pub enum CudaMmcsData<M> {
         resident_active: Vec<std::sync::atomic::AtomicBool>,
         materialize: Box<dyn Fn(&CudaLde) -> M + Send + Sync>,
         materialize_spilled: Box<dyn Fn(&SpilledMatrix) -> M + Send + Sync>,
-        committed_matrices: Vec<std::sync::OnceLock<M>>,
+        committed_matrices: Vec<std::sync::OnceLock<std::sync::Arc<M>>>,
         spilled_matrices: Vec<std::sync::OnceLock<SpilledMatrix>>,
         deferred_matrices: Vec<DeferredWorker<M>>,
         dimensions: Vec<Dimensions>,
         retained_traces: Vec<Option<M>>,
         spilled_traces: std::sync::Mutex<Vec<Option<SpilledMatrix>>>,
+        // Matrices with neither a resident, host nor spilled LDE are
+        // regenerated from their trace here.
+        recompute: RecomputeTier<M>,
         tree: HybridMerkleTree,
     },
     Cuda {
@@ -143,29 +149,35 @@ pub enum CudaMmcsData<M> {
 }
 
 fn hybrid_matrix<'a, M>(
-    matrices: &'a [std::sync::OnceLock<M>],
+    matrices: &'a [std::sync::OnceLock<std::sync::Arc<M>>],
     deferred: &[DeferredWorker<M>],
+    recompute: &RecomputeTier<M>,
     index: usize,
 ) -> &'a M {
-    matrices[index].get_or_init(|| {
-        let started = std::time::Instant::now();
-        let matrix = deferred[index]
-            .as_ref()
-            .expect("hybrid matrix has neither storage nor deferred computation")
-            .lock()
-            .expect("deferred matrix lock poisoned")
-            .take()
-            .expect("deferred matrix worker already consumed")
-            .join()
-            .expect("deferred matrix worker panicked");
-        if super::memory_diagnostics_enabled() {
-            eprintln!(
-                "[multi-stark/cuda] waited for deferred matrix {index}: {:.3}s",
-                started.elapsed().as_secs_f64()
-            );
-        }
-        matrix
-    })
+    matrices[index]
+        .get_or_init(|| {
+            if let Some(matrix) = recompute.materialize(index) {
+                return std::sync::Arc::new(matrix);
+            }
+            let started = std::time::Instant::now();
+            let matrix = deferred[index]
+                .as_ref()
+                .expect("hybrid matrix has neither storage nor deferred computation")
+                .lock()
+                .expect("deferred matrix lock poisoned")
+                .take()
+                .expect("deferred matrix worker already consumed")
+                .join()
+                .expect("deferred matrix worker panicked");
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] waited for deferred matrix {index}: {:.3}s",
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            std::sync::Arc::new(matrix)
+        })
+        .as_ref()
 }
 
 fn hybrid_resident_candidates<M>(
@@ -182,6 +194,7 @@ fn hybrid_resident_candidates<M>(
     else {
         return Vec::new();
     };
+    let mut seen_handles = std::collections::HashSet::new();
     resident
         .iter()
         .enumerate()
@@ -190,14 +203,24 @@ fn hybrid_resident_candidates<M>(
                 return None;
             }
             let lde = lde.as_ref()?;
-            resident_active[index]
-                .load(std::sync::atomic::Ordering::Acquire)
-                .then_some((
-                    index,
-                    lde.height().saturating_mul(lde.width()),
-                    committed_matrices[index].get().is_some()
-                        || spilled_matrices[index].get().is_some(),
-                ))
+            if !resident_active[index].load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            // Do not evict a handle shared with the protected index.
+            if let Some(p) = protected_index
+                && resident[p].as_ref().is_some_and(|pl| pl.ptr_eq(lde))
+            {
+                return None;
+            }
+            if !seen_handles.insert(lde.raw_handle()) {
+                return None;
+            }
+            Some((
+                index,
+                lde.height().saturating_mul(lde.width()),
+                committed_matrices[index].get().is_some()
+                    || spilled_matrices[index].get().is_some(),
+            ))
         })
         .collect()
 }
@@ -221,6 +244,7 @@ fn release_device_traces<M>(
     else {
         return free_bytes;
     };
+    let mut seen_handles = std::collections::HashSet::new();
     let mut candidates: Vec<(usize, usize)> = resident
         .iter()
         .enumerate()
@@ -229,10 +253,18 @@ fn release_device_traces<M>(
                 return None;
             }
             let lde = lde.as_ref()?;
+            if let Some(p) = protected_index
+                && resident[p].as_ref().is_some_and(|pl| pl.ptr_eq(lde))
+            {
+                return None;
+            }
             if !lde.has_device_trace() {
                 return None;
             }
             if !lde.has_generator() && retained_traces[index].is_none() {
+                return None;
+            }
+            if !seen_handles.insert(lde.raw_handle()) {
                 return None;
             }
             Some((index, lde.height().saturating_mul(lde.width())))
@@ -258,40 +290,54 @@ fn release_device_traces<M>(
 /// is the cheapest headroom there is: the generator rebuilds it from host
 /// seeds on demand, whereas an evicted LDE must be materialized and uploaded
 /// again.
+///
+/// Only called when `allow_generator_release` is true (never during pass-1
+/// graph-path lookup), so every generator cache in `data` is safe to release,
+/// including on a protected LDE whose codeword values remain resident.
 fn release_generator_caches<M>(
     device_id: i32,
     data: &CudaMmcsData<M>,
-    protected_index: Option<usize>,
     target_free_bytes: usize,
 ) -> usize {
     let mut free_bytes = super::device_memory_info(device_id).0;
     let CudaMmcsData::Hybrid { resident, .. } = data else {
         return free_bytes;
     };
-    for (index, lde) in resident.iter().enumerate() {
+    for lde in resident.iter().flatten() {
         if free_bytes >= target_free_bytes {
             break;
         }
-        if protected_index == Some(index) {
-            continue;
-        }
-        let Some(lde) = lde else { continue };
         if !lde.has_generator() {
             continue;
         }
         lde.release_generator_device();
         free_bytes = super::device_memory_info(device_id).0;
+        // Prefetch-backed generators shed a staged next-shard image before the
+        // active shard's resident record; if headroom is still short on a
+        // single-generator batch, issue one second release to reclaim the
+        // resident record as well.
+        if free_bytes < target_free_bytes && lde.has_releasable_resident_generator() {
+            lde.release_generator_device();
+            free_bytes = super::device_memory_info(device_id).0;
+        }
     }
     free_bytes
 }
 
-fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Option<&Path>) {
+fn evict_hybrid_resident<M>(
+    data: &CudaMmcsData<M>,
+    index: usize,
+    spill_dir: Option<&Path>,
+    release_generator: bool,
+) {
     let CudaMmcsData::Hybrid {
         resident,
         resident_active,
         materialize,
         committed_matrices,
         spilled_matrices,
+        retained_traces,
+        recompute,
         ..
     } = data
     else {
@@ -300,7 +346,34 @@ fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Opt
     let lde = resident[index]
         .as_ref()
         .expect("hybrid resident matrix is missing its LDE");
-    if committed_matrices[index].get().is_none() && spilled_matrices[index].get().is_none() {
+    // Collect every slot sharing this Arc-backed CudaLde so we materialize or
+    // spill once and deactivate all aliases before releasing the device buffer.
+    let shared_slots: Vec<usize> = if lde.is_shared() {
+        resident
+            .iter()
+            .enumerate()
+            .filter_map(|(j, slot)| slot.as_ref().is_some_and(|o| o.ptr_eq(lde)).then_some(j))
+            .collect()
+    } else {
+        vec![index]
+    };
+    let needs_backing = shared_slots
+        .iter()
+        .any(|&j| committed_matrices[j].get().is_none() && spilled_matrices[j].get().is_none());
+    let dropped = needs_backing && {
+        let trace = shared_slots
+            .iter()
+            .find_map(|&j| retained_traces[j].as_ref());
+        recompute.drop_evicted(&shared_slots, trace, lde)
+    };
+    if dropped && super::memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] evicted matrix {index} to its trace: height={} width={}",
+            lde.height(),
+            lde.width()
+        );
+    }
+    if needs_backing && !dropped {
         let matrix_bytes = lde
             .height()
             .saturating_mul(lde.width())
@@ -311,20 +384,33 @@ fn evict_hybrid_resident<M>(data: &CudaMmcsData<M>, index: usize, spill_dir: Opt
             let mut pack = SpillPackWriter::create(dir);
             let spilled = lde.spill_to_pack(&mut pack);
             pack.flush();
-            let _ = spilled_matrices[index].set(spilled);
+            for &j in &shared_slots {
+                let _ = spilled_matrices[j].set(spilled.clone());
+            }
         } else {
-            committed_matrices[index].get_or_init(|| materialize(lde));
+            let shared = shared_slots
+                .iter()
+                .find_map(|&j| committed_matrices[j].get().cloned())
+                .unwrap_or_else(|| std::sync::Arc::new(materialize(lde)));
+            for &j in &shared_slots {
+                committed_matrices[j].get_or_init(|| std::sync::Arc::clone(&shared));
+            }
         }
     }
     // SAFETY: admission transitions run between proving stages, when no CUDA
-    // operation can access this LDE or its trace.
+    // operation can access this LDE or its trace; all sharing slots are
+    // deactivated below before returning.
     unsafe { lde.release_values() };
-    lde.release_generator_device();
+    if release_generator {
+        lde.release_generator_device();
+    }
     super::witness::record_lde_spill(
         lde.device_id,
         lde.height() * lde.width() * size_of::<Goldilocks>(),
     );
-    resident_active[index].store(false, std::sync::atomic::Ordering::Release);
+    for j in shared_slots {
+        resident_active[j].store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl<M> CudaMmcsData<M> {
@@ -393,7 +479,67 @@ impl<M> CudaMmcsData<M> {
     }
 }
 
+impl<M> CudaMmcsData<M> {
+    #[cfg(test)]
+    pub(crate) const fn has_truncated_tree(&self) -> bool {
+        matches!(
+            self,
+            Self::Hybrid {
+                tree: HybridMerkleTree::Truncated(_),
+                ..
+            }
+        )
+    }
+
+    /// The source regenerating matrix `index`, when the commitment keeps no
+    /// resident, host or spilled copy of its LDE.
+    pub(crate) fn recompute_source(&self, index: usize) -> Option<&RecomputeLde> {
+        match self {
+            Self::Hybrid {
+                recompute,
+                committed_matrices,
+                ..
+            } => recompute
+                .get(index)
+                .filter(|_| committed_matrices[index].get().is_none()),
+            Self::Cpu(_) | Self::Cuda { .. } => None,
+        }
+    }
+}
+
 impl CudaMmcsData<RowMajorMatrix<Goldilocks>> {
+    /// Why matrix `index` does or does not serve its trace from the device,
+    /// for diagnostics.
+    pub(crate) fn resident_trace_diagnostics(&self, index: usize) -> String {
+        match self {
+            Self::Hybrid {
+                resident,
+                resident_active,
+                retained_traces,
+                committed_matrices,
+                ..
+            } => {
+                let lde = resident.get(index).and_then(Option::as_ref);
+                format!(
+                    "hybrid(resident={} active={:?} device_trace={:?} generator={:?} retained={:?} host_lde={:?} recompute={})",
+                    lde.is_some(),
+                    resident_active
+                        .get(index)
+                        .map(|active| active.load(std::sync::atomic::Ordering::Acquire)),
+                    lde.map(CudaLde::has_device_trace),
+                    lde.map(CudaLde::has_generator),
+                    retained_traces.get(index).map(Option::is_some),
+                    committed_matrices
+                        .get(index)
+                        .map(|cell| cell.get().is_some()),
+                    self.recompute_source(index).is_some(),
+                )
+            }
+            Self::Cuda { resident, .. } => format!("cuda(resident={})", index < resident.len()),
+            Self::Cpu(_) => "cpu".into(),
+        }
+    }
+
     /// Whether [`Self::resident_with_trace`] returns an LDE for this matrix,
     /// without attaching anything. A hybrid LDE qualifies while its values are
     /// resident, and after a spill as long as it can regenerate its trace from
@@ -418,6 +564,9 @@ impl CudaMmcsData<RowMajorMatrix<Goldilocks>> {
                 retained_traces,
                 ..
             } => {
+                if self.recompute_source(index).is_some() {
+                    return true;
+                }
                 let Some(Some(lde)) = resident.get(index) else {
                     return false;
                 };
@@ -452,10 +601,35 @@ impl CudaMmcsData<RowMajorMatrix<Goldilocks>> {
     /// LDE, so it is safe on data shared across concurrent proofs, such as a
     /// preprocessed commitment. Returns `None` unless the trace is available
     /// on the device or as that host copy.
+    /// [`Self::resident_with_host_trace`], falling back to `trace` as the
+    /// host trace of a resident LDE that keeps none of its own, such as a
+    /// preprocessed table its circuit holds. `trace` must be the matrix
+    /// committed at `index`.
+    pub(crate) fn resident_with_trace_or<'a>(
+        &'a self,
+        index: usize,
+        trace: Option<&'a RowMajorMatrix<Goldilocks>>,
+    ) -> Option<(&'a CudaLde, Option<&'a RowMajorMatrix<Goldilocks>>)> {
+        if let Some(found) = self.resident_with_host_trace(index) {
+            return Some(found);
+        }
+        let trace = trace?;
+        let lde = match self {
+            Self::Cuda { resident, .. } => resident.get(index)?,
+            Self::Hybrid { resident, .. } => resident.get(index)?.as_ref()?,
+            Self::Cpu(_) => return None,
+        };
+        (trace.width() == lde.width && trace.height() > 0 && lde.height() % trace.height() == 0)
+            .then_some((lde, Some(trace)))
+    }
+
     pub(crate) fn resident_with_host_trace(
         &self,
         index: usize,
     ) -> Option<(&CudaLde, Option<&RowMajorMatrix<Goldilocks>>)> {
+        if let Some(source) = self.recompute_source(index) {
+            return Some((source.trace_view(), Some(&**source.trace())));
+        }
         let (lde, host) = match self {
             Self::Cuda {
                 resident,
@@ -481,6 +655,9 @@ impl CudaMmcsData<RowMajorMatrix<Goldilocks>> {
     }
 
     pub(crate) fn resident_with_trace(&self, index: usize) -> Option<&CudaLde> {
+        if let Some(source) = self.recompute_source(index) {
+            return Some(source.trace_view());
+        }
         match self {
             Self::Cuda {
                 resident,
@@ -644,12 +821,14 @@ fn hybrid_max_height(dimensions: &[Dimensions]) -> usize {
         .unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hybrid_open_row<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[std::sync::atomic::AtomicBool],
-    matrices: &[std::sync::OnceLock<M>],
+    matrices: &[std::sync::OnceLock<std::sync::Arc<M>>],
     spilled: &[std::sync::OnceLock<SpilledMatrix>],
     deferred: &[DeferredWorker<M>],
+    recompute: &RecomputeTier<M>,
     dimensions: &[Dimensions],
     index: usize,
 ) -> Vec<Vec<Goldilocks>> {
@@ -670,6 +849,12 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
     } else {
         Vec::new().into_iter()
     };
+    let mut recomputed = recomputed_rows(
+        recompute,
+        (0..dimensions.len()).filter(|&matrix_index| matrices[matrix_index].get().is_none()),
+        dimensions.len(),
+        |source| vec![index >> (max_height.trailing_zeros() - source.height().trailing_zeros())],
+    );
     resident
         .iter()
         .zip(resident_active)
@@ -680,8 +865,10 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
             } else if let Some(sp) = spilled[matrix_index].get() {
                 let row = index >> (max_height.trailing_zeros() - sp.height().trailing_zeros());
                 sp.read_row(row)
+            } else if let Some(mut rows) = recomputed[matrix_index].take() {
+                rows.pop().expect("one recomputed row")
             } else {
-                let matrix = hybrid_matrix(matrices, deferred, matrix_index);
+                let matrix = hybrid_matrix(matrices, deferred, recompute, matrix_index);
                 let row = index >> (max_height.trailing_zeros() - matrix.height().trailing_zeros());
                 matrix.row(row).unwrap().into_iter().collect()
             }
@@ -689,12 +876,48 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
         .collect()
 }
 
+/// Rows of every recomputed matrix in `selected`, for the row indices
+/// `rows_of(source)` gives at its own height. Matrices regenerated from one
+/// shared LDE share one regeneration.
+fn recomputed_rows<M>(
+    recompute: &RecomputeTier<M>,
+    selected: impl IntoIterator<Item = usize>,
+    count: usize,
+    rows_of: impl Fn(&RecomputeLde) -> Vec<usize>,
+) -> Vec<Option<Vec<Vec<Goldilocks>>>> {
+    let mut out: Vec<Option<Vec<Vec<Goldilocks>>>> = (0..count).map(|_| None).collect();
+    let selected: Vec<usize> = selected
+        .into_iter()
+        .filter(|&index| recompute.get(index).is_some())
+        .collect();
+    for (position, &index) in selected.iter().enumerate() {
+        if out[index].is_some() {
+            continue;
+        }
+        let source = recompute.get(index).expect("selected recomputed matrix");
+        let values = source.rows(&rows_of(source));
+        for &other in &selected[position + 1..] {
+            if out[other].is_none()
+                && recompute
+                    .get(other)
+                    .is_some_and(|candidate| candidate.same_lde(source))
+            {
+                out[other] = Some(values.clone());
+            }
+        }
+        out[index] = Some(values);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn hybrid_open_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[std::sync::atomic::AtomicBool],
-    matrices: &[std::sync::OnceLock<M>],
+    matrices: &[std::sync::OnceLock<std::sync::Arc<M>>],
     spilled: &[std::sync::OnceLock<SpilledMatrix>],
     deferred: &[DeferredWorker<M>],
+    recompute: &RecomputeTier<M>,
     dimensions: &[Dimensions],
     indices: &[usize],
 ) -> Vec<Vec<Vec<Goldilocks>>> {
@@ -721,6 +944,18 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
             .collect::<Vec<_>>()
             .into_iter()
     };
+    let mut recomputed: Vec<Option<std::vec::IntoIter<Vec<Goldilocks>>>> = recomputed_rows(
+        recompute,
+        (0..dimensions.len()).filter(|&matrix_index| matrices[matrix_index].get().is_none()),
+        dimensions.len(),
+        |source| {
+            let shift = max_height.trailing_zeros() - source.height().trailing_zeros();
+            indices.iter().map(|&index| index >> shift).collect()
+        },
+    )
+    .into_iter()
+    .map(|rows| rows.map(IntoIterator::into_iter))
+    .collect();
     indices
         .iter()
         .map(|&index| {
@@ -736,8 +971,10 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
                         let row =
                             index >> (max_height.trailing_zeros() - sp.height().trailing_zeros());
                         sp.read_row(row)
+                    } else if let Some(rows) = recomputed[matrix_index].as_mut() {
+                        rows.next().expect("one recomputed row per index")
                     } else {
-                        let matrix = hybrid_matrix(matrices, deferred, matrix_index);
+                        let matrix = hybrid_matrix(matrices, deferred, recompute, matrix_index);
                         let row = index
                             >> (max_height.trailing_zeros() - matrix.height().trailing_zeros());
                         matrix.row(row).unwrap().into_iter().collect()
@@ -755,9 +992,10 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
 pub(crate) fn hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[std::sync::atomic::AtomicBool],
-    matrices: &[std::sync::OnceLock<M>],
+    matrices: &[std::sync::OnceLock<std::sync::Arc<M>>],
     spilled: &[std::sync::OnceLock<SpilledMatrix>],
     deferred: &[DeferredWorker<M>],
+    recompute: &RecomputeTier<M>,
     dimensions: &[Dimensions],
     leaf_domain: Blake3Domain,
     height: usize,
@@ -796,6 +1034,19 @@ pub(crate) fn hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
         mixed_lde_open_rows_at_height(active_ldes, height, rows)
     };
 
+    let recomputed = recomputed_rows(
+        recompute,
+        group
+            .iter()
+            .zip(&gpu_slot)
+            .filter(|&(&index, slot)| {
+                slot.is_none() && spilled[index].get().is_none() && matrices[index].get().is_none()
+            })
+            .map(|(&index, _)| index),
+        dimensions.len(),
+        |_| rows.to_vec(),
+    );
+
     let mut per_row_vals: Vec<Vec<Goldilocks>> = Vec::with_capacity(rows.len());
     for (row_pos, &row) in rows.iter().enumerate() {
         let mut concat = Vec::with_capacity(total_width);
@@ -804,8 +1055,10 @@ pub(crate) fn hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
                 concat.extend_from_slice(&gpu_rows[row_pos][slot]);
             } else if let Some(sp) = spilled[matrix_index].get() {
                 concat.extend_from_slice(&sp.read_row(row));
+            } else if let Some(recomputed) = &recomputed[matrix_index] {
+                concat.extend_from_slice(&recomputed[row_pos]);
             } else {
-                let matrix = hybrid_matrix(matrices, deferred, matrix_index);
+                let matrix = hybrid_matrix(matrices, deferred, recompute, matrix_index);
                 concat.extend(matrix.row(row).unwrap());
             }
         }
@@ -817,6 +1070,151 @@ pub(crate) fn hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
         .into_par_iter()
         .map(|vals| hasher.hash_iter(vals))
         .collect()
+}
+
+/// Leaf digests of a height group of `h`-row host matrices, packing each
+/// distinct `Arc` once per row block.
+fn hash_shared_host_height_group(
+    matrices: &[&std::sync::Arc<RowMajorMatrix<Goldilocks>>],
+    h: usize,
+    leaf_domain: Blake3Domain,
+) -> Vec<[u8; 32]> {
+    let total_row_bytes: usize = matrices
+        .iter()
+        .map(|matrix| matrix.width() * size_of::<Goldilocks>())
+        .sum();
+    let block_rows = (STREAM_BLOCK_BYTES / total_row_bytes.max(size_of::<u64>()))
+        .clamp(1, 1 << 14)
+        .min(h.max(1));
+    // SAFETY: `hash_raw_multi_rows_uninit` initializes every element of `dst`.
+    unsafe {
+        blake3_simd::alloc_and_fill_digests(h, h, |dst| {
+            for start in (0..h).step_by(block_rows) {
+                let n_rows = (h - start).min(block_rows);
+                let mut packed_cache: Vec<(usize, Vec<u8>)> = Vec::new();
+                let blocks: Vec<(Vec<u8>, usize)> = matrices
+                    .iter()
+                    .map(|matrix| {
+                        let row_bytes = matrix.width() * size_of::<Goldilocks>();
+                        let ptr = std::sync::Arc::as_ptr(matrix) as usize;
+                        let raw = if let Some((_, existing)) =
+                            packed_cache.iter().find(|(p, _)| *p == ptr)
+                        {
+                            existing.clone()
+                        } else {
+                            let bytes = pack_host_matrix_rows(matrix, start, n_rows);
+                            packed_cache.push((ptr, bytes.clone()));
+                            bytes
+                        };
+                        (raw, row_bytes)
+                    })
+                    .collect();
+                blake3_simd::hash_raw_multi_rows_uninit(
+                    &blocks,
+                    &mut dst[start..start + n_rows],
+                    leaf_domain,
+                );
+            }
+        })
+    }
+}
+
+impl CudaMmcs {
+    /// Commits LDEs that are each either kept in host memory or regenerated
+    /// from their trace on demand. All matrices of one height must be kept
+    /// the same way.
+    pub(crate) fn commit_recompute_storage(
+        &self,
+        ldes: Vec<CommittedLde>,
+    ) -> (
+        MerkleCap<Goldilocks, [u8; 32]>,
+        CudaMmcsData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        let count = ldes.len();
+        let dimensions: Vec<Dimensions> = ldes.iter().map(CommittedLde::dimensions).collect();
+        let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+        let leaf_domain = self.leaf_domain;
+        let row_count = heights.iter().copied().max().expect("No matrices given?");
+        let drop_levels = TruncatedMerkleTree::choose_drop_levels(
+            row_count,
+            self.cap_height,
+            super::recompute::recompute_tree_bytes(),
+        );
+        let digests = build_merkle_digests_from_height_hashes_above(
+            &heights,
+            |h, group| {
+                let stored: Vec<&std::sync::Arc<RowMajorMatrix<Goldilocks>>> = group
+                    .iter()
+                    .filter_map(|&idx| match &ldes[idx] {
+                        CommittedLde::Stored(matrix) => Some(matrix),
+                        CommittedLde::Recompute(_) => None,
+                    })
+                    .collect();
+                if stored.len() == group.len() {
+                    return hash_shared_host_height_group(&stored, h, leaf_domain);
+                }
+                assert!(
+                    stored.is_empty(),
+                    "a Merkle height group mixes stored and recomputed LDEs"
+                );
+                let sources: Vec<&RecomputeLde> = group
+                    .iter()
+                    .filter_map(|&idx| match &ldes[idx] {
+                        CommittedLde::Recompute(source) => Some(source),
+                        CommittedLde::Stored(_) => None,
+                    })
+                    .collect();
+                super::recompute::hash_height_group(&sources, leaf_domain)
+            },
+            self.compress_domain(),
+            drop_levels,
+        );
+        // Openings rehash the dropped subtrees from regenerated rows.
+        let tree = if drop_levels == 0 {
+            HybridMerkleTree::Host(digests)
+        } else {
+            HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
+                &digests,
+                row_count,
+                drop_levels,
+                dimensions.clone(),
+                self.is_domain_v6(),
+            ))
+        };
+        let commitment = tree.cap(self.cap_height);
+        let mut committed_matrices = Vec::with_capacity(count);
+        let mut sources = Vec::with_capacity(count);
+        for lde in ldes {
+            let cell = std::sync::OnceLock::new();
+            match lde {
+                CommittedLde::Stored(matrix) => {
+                    cell.set(matrix).expect("fresh shared host matrix cell");
+                    sources.push(None);
+                }
+                CommittedLde::Recompute(source) => sources.push(Some(source)),
+            }
+            committed_matrices.push(cell);
+        }
+        (
+            commitment,
+            CudaMmcsData::Hybrid {
+                resident: (0..count).map(|_| None).collect(),
+                resident_active: (0..count)
+                    .map(|_| std::sync::atomic::AtomicBool::new(false))
+                    .collect(),
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices,
+                spilled_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+                recompute: RecomputeTier::new(sources, Box::new(RecomputeLde::materialize)),
+                deferred_matrices: (0..count).map(|_| None).collect(),
+                dimensions,
+                retained_traces: (0..count).map(|_| None).collect(),
+                spilled_traces: std::sync::Mutex::new(Vec::new()),
+                tree,
+            },
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -872,6 +1270,54 @@ impl CudaMmcs {
         Self::with_device_and_domain(cpu, cap_height, Blake3Domain::MerkleLeaf, device_id)
     }
 
+    /// Materializes and returns only matrix `index`, leaving sibling spilled
+    /// matrices untouched on disk.
+    pub(crate) fn get_matrix<'a, M: Matrix<Goldilocks>>(
+        &self,
+        prover_data: &'a CudaMmcsData<M>,
+        index: usize,
+    ) -> &'a M {
+        match prover_data {
+            CudaMmcsData::Cpu(data) => self.cpu.get_matrices(data)[index],
+            CudaMmcsData::Hybrid {
+                resident,
+                resident_active,
+                materialize,
+                materialize_spilled,
+                committed_matrices,
+                spilled_matrices,
+                deferred_matrices,
+                recompute,
+                ..
+            } => {
+                if resident[index].is_some()
+                    && resident_active[index].load(std::sync::atomic::Ordering::Acquire)
+                {
+                    committed_matrices[index]
+                        .get_or_init(|| {
+                            std::sync::Arc::new(materialize(resident[index].as_ref().unwrap()))
+                        })
+                        .as_ref()
+                } else if let Some(sp) = spilled_matrices[index].get() {
+                    committed_matrices[index]
+                        .get_or_init(|| std::sync::Arc::new(materialize_spilled(sp)))
+                        .as_ref()
+                } else {
+                    hybrid_matrix(committed_matrices, deferred_matrices, recompute, index)
+                }
+            }
+            CudaMmcsData::Cuda {
+                committed_matrices,
+                materialize,
+                ..
+            } => &committed_matrices.get_or_init(|| {
+                materialize
+                    .as_ref()
+                    .expect("CUDA matrices have no materializer")()
+            })[index],
+        }
+    }
+
     /// The stage-one trace of committed matrix `index`, for evaluating the
     /// lookups a shape-only witness omitted: the retained host trace when
     /// the commitment kept one, otherwise rebuilt from the committed LDE,
@@ -893,6 +1339,7 @@ impl CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 retained_traces,
                 ..
             } => {
@@ -901,6 +1348,10 @@ impl CudaMmcs {
                 }
                 if let Some(trace) = &retained_traces[index] {
                     return trace.clone();
+                }
+                if let Some(source) = recompute.get(index) {
+                    assert_eq!(source.log_blowup(), log_blowup);
+                    return (**source.trace()).clone();
                 }
                 if let Some(lde) = committed_matrices[index].get() {
                     return trace_from_lde(lde, log_blowup);
@@ -916,7 +1367,7 @@ impl CudaMmcs {
                     return trace_from_lde(&prefix, 0);
                 }
                 trace_from_lde(
-                    hybrid_matrix(committed_matrices, deferred_matrices, index),
+                    hybrid_matrix(committed_matrices, deferred_matrices, recompute, index),
                     log_blowup,
                 )
             }
@@ -1176,6 +1627,26 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         target_free_bytes: usize,
         protected_index: Option<usize>,
         phase: &'static str,
+    ) -> usize {
+        self.ensure_device_headroom_with_policy(
+            data,
+            target_free_bytes,
+            protected_index,
+            true,
+            phase,
+        )
+    }
+
+    /// Like [`Self::ensure_device_headroom`], with explicit control over
+    /// whether Tier-2/Tier-3 reclamation may invoke
+    /// [`CudaLde::release_generator_device`].
+    fn ensure_device_headroom_with_policy<M: Matrix<T>>(
+        &self,
+        data: &Self::ProverData<M>,
+        target_free_bytes: usize,
+        protected_index: Option<usize>,
+        allow_generator_release: bool,
+        phase: &'static str,
     ) -> usize;
 
     /// Selects spill candidates across all supplied commitments instead of
@@ -1199,6 +1670,12 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         data: &'a Self::ProverData<RowMajorMatrix<T>>,
     ) -> Vec<Option<&'a SpilledMatrix>>;
 
+    fn get_matrix<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+    ) -> &'a RowMajorMatrix<T>;
+
     fn commit_cuda_mixed_spilled(
         &self,
         resident: Vec<Option<CudaLde>>,
@@ -1220,6 +1697,43 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         &self,
         data: &Self::ProverData<RowMajorMatrix<T>>,
         index: usize,
+        f: impl FnOnce(CudaMatrixSource<'_>) -> R,
+    ) -> R;
+
+    /// The source regenerating matrix `index`, when the commitment keeps its
+    /// LDE only as a trace.
+    fn recompute_source<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+    ) -> Option<&'a RecomputeLde>;
+
+    /// For a matrix whose LDE is kept only as a trace: that trace, and the
+    /// shift of the coset it is evaluated over.
+    fn recompute_trace<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+    ) -> Option<(&'a RowMajorMatrix<T>, T)>;
+
+    /// For a matrix whose LDE is kept only as a trace: the first `rows` rows
+    /// of its LDE, regenerated into host memory.
+    fn recompute_prefix_host(
+        &self,
+        data: &Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+        rows: usize,
+    ) -> Option<RowMajorMatrix<T>>;
+
+    /// [`Self::with_matrix_source`] for readers of only the first `rows`
+    /// rows. A recomputed matrix regenerates just those rows: on the device
+    /// when they fit in `device_budget` bytes, in host memory otherwise.
+    fn with_matrix_source_rows<R>(
+        &self,
+        data: &Self::ProverData<RowMajorMatrix<T>>,
+        index: usize,
+        rows: usize,
+        device_budget: usize,
         f: impl FnOnce(CudaMatrixSource<'_>) -> R,
     ) -> R;
 
@@ -1268,11 +1782,62 @@ pub trait CudaCommitMmcs<T: Send + Sync + Clone>: Mmcs<T> {
         &self,
         ldes: Vec<RowMajorMatrix<T>>,
     ) -> (Self::Commitment, Self::ProverData<RowMajorMatrix<T>>);
+
+    fn commit_shared_host_storage(
+        &self,
+        ldes: Vec<std::sync::Arc<RowMajorMatrix<T>>>,
+    ) -> (Self::Commitment, Self::ProverData<RowMajorMatrix<T>>);
+
+    /// Commits keeping regenerable LDEs only as their traces when `storage`
+    /// regenerates part of the batch and `dft` can regenerate them;
+    /// otherwise hands the evaluations back.
+    #[allow(clippy::type_complexity)]
+    fn try_commit_recomputable(
+        &self,
+        dft: &dyn std::any::Any,
+        log_blowup: usize,
+        storage: super::recompute::LdeStorage,
+        evaluations: Vec<(TwoAdicMultiplicativeCoset<T>, RowMajorMatrix<T>)>,
+    ) -> Result<
+        (Self::Commitment, Self::ProverData<RowMajorMatrix<T>>),
+        Vec<(TwoAdicMultiplicativeCoset<T>, RowMajorMatrix<T>)>,
+    >
+    where
+        T: p3_field::TwoAdicField,
+    {
+        let _ = (dft, log_blowup, storage);
+        Err(evaluations)
+    }
 }
 
 impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
     fn cuda_device_id(&self) -> i32 {
         self.device_id
+    }
+
+    fn try_commit_recomputable(
+        &self,
+        dft: &dyn std::any::Any,
+        log_blowup: usize,
+        storage: super::recompute::LdeStorage,
+        evaluations: Vec<(
+            TwoAdicMultiplicativeCoset<Goldilocks>,
+            RowMajorMatrix<Goldilocks>,
+        )>,
+    ) -> Result<
+        (
+            Self::Commitment,
+            Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        ),
+        Vec<(
+            TwoAdicMultiplicativeCoset<Goldilocks>,
+            RowMajorMatrix<Goldilocks>,
+        )>,
+    > {
+        let Some(dft) = dft.downcast_ref::<CudaDft>() else {
+            return Err(evaluations);
+        };
+        super::pcs::try_commit_recomputable(dft, self, log_blowup, storage, evaluations)
     }
 
     fn spill_dir(&self) -> Option<&Path> {
@@ -1346,6 +1911,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 ..
             } => {
                 let active = resident_active
@@ -1355,6 +1921,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 active
                     || committed_matrices[index].get().is_some()
                     || spilled_matrices[index].get().is_some()
+                    || recompute.get(index).is_some()
                     || deferred_matrices[index].as_ref().is_some_and(|worker| {
                         worker
                             .lock()
@@ -1366,18 +1933,18 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
         }
     }
 
-    fn ensure_device_headroom<M: Matrix<Goldilocks>>(
+    fn ensure_device_headroom_with_policy<M: Matrix<Goldilocks>>(
         &self,
         data: &Self::ProverData<M>,
         target_free_bytes: usize,
         protected_index: Option<usize>,
+        allow_generator_release: bool,
         phase: &'static str,
     ) -> usize {
         let (mut free_bytes, _) = super::device_memory_info(self.device_id);
         if super::memory_diagnostics_enabled() {
             eprintln!(
-                "[multi-stark/cuda] {phase} admission start: target={} free={}",
-                target_free_bytes, free_bytes
+                "[multi-stark/cuda] {phase} admission start: target={target_free_bytes} free={free_bytes} allow_generator_release={allow_generator_release}"
             );
         }
         if free_bytes >= target_free_bytes {
@@ -1393,15 +1960,16 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             }
             return free_bytes;
         }
-        free_bytes =
-            release_generator_caches(self.device_id, data, protected_index, target_free_bytes);
-        if free_bytes >= target_free_bytes {
-            if super::memory_diagnostics_enabled() {
-                eprintln!(
-                    "[multi-stark/cuda] {phase} admitted after releasing generator caches: free={free_bytes}"
-                );
+        if allow_generator_release {
+            free_bytes = release_generator_caches(self.device_id, data, target_free_bytes);
+            if free_bytes >= target_free_bytes {
+                if super::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] {phase} admitted after releasing generator caches: free={free_bytes}"
+                    );
+                }
+                return free_bytes;
             }
-            return free_bytes;
         }
         let mut candidates = hybrid_resident_candidates(data, protected_index);
         while free_bytes < target_free_bytes && !candidates.is_empty() {
@@ -1422,7 +1990,12 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 .map(|(position, _)| position)
                 .unwrap();
             let (index, cells, _) = candidates.swap_remove(candidate);
-            evict_hybrid_resident(data, index, self.spill_dir.as_deref());
+            evict_hybrid_resident(
+                data,
+                index,
+                self.spill_dir.as_deref(),
+                allow_generator_release,
+            );
             // Eviction is a synchronous device release. Re-read the allocator
             // instead of inferring availability from logical matrix sizes:
             // CUDA allocation granularity and per-thread memory pools make a
@@ -1466,8 +2039,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             }
         }
         for data in data {
-            measured_free_bytes =
-                release_generator_caches(self.device_id, data, None, target_free_bytes);
+            measured_free_bytes = release_generator_caches(self.device_id, data, target_free_bytes);
             if measured_free_bytes >= target_free_bytes {
                 if super::memory_diagnostics_enabled() {
                     eprintln!(
@@ -1520,7 +2092,12 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 .map(|(position, _)| position)
                 .unwrap();
             let (data_index, matrix_index, cells, host_ready) = candidates.swap_remove(candidate);
-            evict_hybrid_resident(data[data_index], matrix_index, self.spill_dir.as_deref());
+            evict_hybrid_resident(
+                data[data_index],
+                matrix_index,
+                self.spill_dir.as_deref(),
+                true,
+            );
             // `release_values` synchronously frees this exact payload. CUDA's
             // free-memory counters advance at allocator granularity, however,
             // so requiring `cudaMemGetInfo` to reflect every small release can
@@ -1577,6 +2154,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 ..
             } => resident
                 .iter()
@@ -1585,10 +2163,19 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 .map(|(index, (resident, active))| {
                     let is_res =
                         resident.is_some() && active.load(std::sync::atomic::Ordering::Acquire);
-                    if is_res || spilled_matrices[index].get().is_some() {
+                    if is_res
+                        || spilled_matrices[index].get().is_some()
+                        || (recompute.get(index).is_some()
+                            && committed_matrices[index].get().is_none())
+                    {
                         None
                     } else {
-                        Some(hybrid_matrix(committed_matrices, deferred_matrices, index))
+                        Some(hybrid_matrix(
+                            committed_matrices,
+                            deferred_matrices,
+                            recompute,
+                            index,
+                        ))
                     }
                 })
                 .collect(),
@@ -1624,6 +2211,14 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
         }
     }
 
+    fn get_matrix<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+    ) -> &'a RowMajorMatrix<Goldilocks> {
+        Self::get_matrix(self, data, index)
+    }
+
     fn with_resident_matrix<R>(
         &self,
         data: &Self::ProverData<RowMajorMatrix<Goldilocks>>,
@@ -1639,6 +2234,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 resident_active,
                 committed_matrices,
                 deferred_matrices,
+                recompute,
                 ..
             } => {
                 let resident = resident
@@ -1648,7 +2244,8 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                     let lde = resident.as_ref().expect("active hybrid matrix has no LDE");
                     f(lde)
                 } else {
-                    let matrix = hybrid_matrix(committed_matrices, deferred_matrices, index);
+                    let matrix =
+                        hybrid_matrix(committed_matrices, deferred_matrices, recompute, index);
                     if super::memory_diagnostics_enabled() {
                         let (free_bytes, _) = super::device_memory_info(self.device_id);
                         eprintln!(
@@ -1682,6 +2279,72 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
         }
     }
 
+    fn recompute_source<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+    ) -> Option<&'a RecomputeLde> {
+        data.recompute_source(index)
+    }
+
+    fn recompute_trace<'a>(
+        &self,
+        data: &'a Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+    ) -> Option<(&'a RowMajorMatrix<Goldilocks>, Goldilocks)> {
+        data.recompute_source(index).map(|source| {
+            (
+                &**source.trace(),
+                <Goldilocks as p3_field::Field>::GENERATOR / source.shift(),
+            )
+        })
+    }
+
+    fn recompute_prefix_host(
+        &self,
+        data: &Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+        rows: usize,
+    ) -> Option<RowMajorMatrix<Goldilocks>> {
+        data.recompute_source(index)
+            .map(|source| source.prefix_host(rows))
+    }
+
+    fn with_matrix_source_rows<R>(
+        &self,
+        data: &Self::ProverData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+        rows: usize,
+        device_budget: usize,
+        f: impl FnOnce(CudaMatrixSource<'_>) -> R,
+    ) -> R {
+        let Some(source) = data.recompute_source(index) else {
+            return self.with_matrix_source(data, index, f);
+        };
+        let started = std::time::Instant::now();
+        if let Some(lde) = source.prefix_resident(rows, device_budget) {
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] recomputed LDE prefix {index} on device: rows={rows} width={} {:.3}s",
+                    source.width(),
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            let out = f(CudaMatrixSource::Resident(&lde));
+            super::synchronize_calling_stream(self.device_id);
+            return out;
+        }
+        let host = source.prefix_host(rows);
+        if super::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] recomputed LDE prefix {index} to host: rows={rows} width={} budget={device_budget} {:.3}s",
+                source.width(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        f(CudaMatrixSource::Host(&host))
+    }
+
     fn with_matrix_source<R>(
         &self,
         data: &Self::ProverData<RowMajorMatrix<Goldilocks>>,
@@ -1700,6 +2363,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 ..
             } => {
                 if resident_active
@@ -1718,6 +2382,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                     f(CudaMatrixSource::Host(hybrid_matrix(
                         committed_matrices,
                         deferred_matrices,
+                        recompute,
                         index,
                     )))
                 }
@@ -1770,6 +2435,57 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
     ) {
         let (commitment, data) = self.cpu.commit(ldes);
         (commitment, CudaMmcsData::Cpu(data))
+    }
+
+    fn commit_shared_host_storage(
+        &self,
+        ldes: Vec<std::sync::Arc<RowMajorMatrix<Goldilocks>>>,
+    ) -> (
+        Self::Commitment,
+        Self::ProverData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        let count = ldes.len();
+        let dimensions: Vec<Dimensions> = ldes.iter().map(|m| m.dimensions()).collect();
+        let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+        let leaf_domain = self.leaf_domain;
+        let digests = build_merkle_digests_from_height_hashes(
+            &heights,
+            |h, group| {
+                let matrices: Vec<&std::sync::Arc<RowMajorMatrix<Goldilocks>>> =
+                    group.iter().map(|&idx| &ldes[idx]).collect();
+                hash_shared_host_height_group(&matrices, h, leaf_domain)
+            },
+            self.compress_domain(),
+        );
+        let tree = HybridMerkleTree::Host(digests);
+        let commitment = tree.cap(self.cap_height);
+        let committed_matrices = ldes
+            .into_iter()
+            .map(|matrix| {
+                let cell = std::sync::OnceLock::new();
+                cell.set(matrix).expect("fresh shared host matrix cell");
+                cell
+            })
+            .collect();
+        (
+            commitment,
+            CudaMmcsData::Hybrid {
+                resident: (0..count).map(|_| None).collect(),
+                resident_active: (0..count)
+                    .map(|_| std::sync::atomic::AtomicBool::new(false))
+                    .collect(),
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices,
+                spilled_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+                recompute: RecomputeTier::default(),
+                deferred_matrices: (0..count).map(|_| None).collect(),
+                dimensions,
+                retained_traces: (0..count).map(|_| None).collect(),
+                spilled_traces: std::sync::Mutex::new(Vec::new()),
+                tree,
+            },
+        )
     }
 
     fn retain_matrices(
@@ -1996,7 +2712,8 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             .map(|matrix| {
                 let cell = std::sync::OnceLock::new();
                 if let Some(matrix) = matrix {
-                    cell.set(matrix).expect("fresh hybrid matrix cell");
+                    cell.set(std::sync::Arc::new(matrix))
+                        .expect("fresh hybrid matrix cell");
                 }
                 cell
             })
@@ -2019,6 +2736,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 materialize_spilled: Box::new(SpilledMatrix::read_all),
                 committed_matrices,
                 spilled_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+                recompute: RecomputeTier::default(),
                 deferred_matrices,
                 dimensions,
                 retained_traces,
@@ -2180,7 +2898,8 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
             .map(|matrix| {
                 let cell = std::sync::OnceLock::new();
                 if let Some(matrix) = matrix {
-                    cell.set(matrix).expect("fresh hybrid matrix cell");
+                    cell.set(std::sync::Arc::new(matrix))
+                        .expect("fresh hybrid matrix cell");
                 }
                 cell
             })
@@ -2208,6 +2927,7 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 materialize_spilled: Box::new(SpilledMatrix::read_all),
                 committed_matrices,
                 spilled_matrices: spilled_cells,
+                recompute: RecomputeTier::default(),
                 deferred_matrices: (0..count).map(|_| None).collect(),
                 dimensions,
                 retained_traces,
@@ -2419,6 +3139,7 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 dimensions,
                 tree,
                 ..
@@ -2429,6 +3150,7 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                     committed_matrices,
                     spilled_matrices,
                     deferred_matrices,
+                    recompute,
                     dimensions,
                     index,
                 ),
@@ -2439,6 +3161,7 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                         committed_matrices,
                         spilled_matrices,
                         deferred_matrices,
+                        recompute,
                         dimensions,
                         self.leaf_domain,
                         height,
@@ -2467,6 +3190,7 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 ..
             } => resident
                 .iter()
@@ -2476,11 +3200,16 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                         && resident_active[index].load(std::sync::atomic::Ordering::Acquire)
                     {
                         committed_matrices[index]
-                            .get_or_init(|| materialize(resident.as_ref().unwrap()))
+                            .get_or_init(|| {
+                                std::sync::Arc::new(materialize(resident.as_ref().unwrap()))
+                            })
+                            .as_ref()
                     } else if let Some(sp) = spilled_matrices[index].get() {
-                        committed_matrices[index].get_or_init(|| materialize_spilled(sp))
+                        committed_matrices[index]
+                            .get_or_init(|| std::sync::Arc::new(materialize_spilled(sp)))
+                            .as_ref()
                     } else {
-                        hybrid_matrix(committed_matrices, deferred_matrices, index)
+                        hybrid_matrix(committed_matrices, deferred_matrices, recompute, index)
                     }
                 })
                 .collect(),
@@ -2552,19 +3281,13 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                 committed_matrices,
                 spilled_matrices,
                 deferred_matrices,
+                recompute,
                 dimensions,
                 tree,
                 ..
             } => {
-                let opened_values = hybrid_open_rows(
-                    resident,
-                    resident_active,
-                    committed_matrices,
-                    spilled_matrices,
-                    deferred_matrices,
-                    dimensions,
-                    indices,
-                );
+                // The proof first: regenerated rows rehashed for it include
+                // the opened rows, which recomputed LDEs then serve again.
                 let opening_proof =
                     tree.open_pruned_siblings_with(indices, self.cap_height, |height, rows| {
                         hybrid_hash_height_rows(
@@ -2573,12 +3296,23 @@ impl Mmcs<Goldilocks> for CudaMmcs {
                             committed_matrices,
                             spilled_matrices,
                             deferred_matrices,
+                            recompute,
                             dimensions,
                             self.leaf_domain,
                             height,
                             rows,
                         )
                     });
+                let opened_values = hybrid_open_rows(
+                    resident,
+                    resident_active,
+                    committed_matrices,
+                    spilled_matrices,
+                    deferred_matrices,
+                    recompute,
+                    dimensions,
+                    indices,
+                );
                 (opened_values, opening_proof)
             }
             CudaMmcsData::Cuda { resident, tree, .. } => {
@@ -2932,7 +3666,7 @@ mod tests {
             let active: Vec<std::sync::atomic::AtomicBool> = (0..count)
                 .map(|_| std::sync::atomic::AtomicBool::new(true))
                 .collect();
-            let committed: Vec<std::sync::OnceLock<RowMajorMatrix<Goldilocks>>> =
+            let committed: Vec<std::sync::OnceLock<std::sync::Arc<RowMajorMatrix<Goldilocks>>>> =
                 (0..count).map(|_| std::sync::OnceLock::new()).collect();
             let spilled: Vec<std::sync::OnceLock<SpilledMatrix>> =
                 (0..count).map(|_| std::sync::OnceLock::new()).collect();
@@ -2945,6 +3679,7 @@ mod tests {
                     &committed,
                     &spilled,
                     &deferred,
+                    &RecomputeTier::default(),
                     &dimensions,
                     mmcs.leaf_domain(),
                     h,
@@ -2959,6 +3694,7 @@ mod tests {
                 materialize_spilled: Box::new(SpilledMatrix::read_all),
                 committed_matrices: committed,
                 spilled_matrices: spilled,
+                recompute: RecomputeTier::default(),
                 deferred_matrices: deferred,
                 dimensions: dimensions.clone(),
                 retained_traces: (0..count).map(|_| None).collect(),
@@ -3003,7 +3739,6 @@ mod tests {
             Challenger, CommitmentParameters, ExtVal, FriParameters, GoldilocksBlake3Config,
         };
         use crate::witness::TraceSource;
-        use p3_field::coset::TwoAdicMultiplicativeCoset;
         use p3_util::log2_strict_usize;
 
         let config = GoldilocksBlake3Config::with_device(

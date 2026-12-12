@@ -29,7 +29,9 @@ use std::vec::Vec;
 use itertools::Itertools;
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Mmcs, OpenedValues, Pcs, PeriodicLdeTable};
-use p3_dft::{Radix2DFTSmallBatch, Radix2DitParallel, TwoAdicSubgroupDft};
+#[cfg(test)]
+use p3_dft::Radix2DitParallel;
+use p3_dft::{Radix2DFTSmallBatch, TwoAdicSubgroupDft};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
     BasedVectorSpace, ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing,
@@ -243,6 +245,9 @@ pub trait CudaPcsDft<T: TwoAdicField>: TwoAdicSubgroupDft<T> + Send + Sync + 'st
         shift: T,
         unique_leaf_hash: Option<(Blake3Domain, Option<&[u8; 32]>)>,
     ) -> (RowMajorMatrix<T>, Option<Vec<[u8; 32]>>);
+
+    /// Copies a resident device LDE directly to host RAM.
+    fn lde_to_host(&self, lde: &CudaLde) -> RowMajorMatrix<T>;
 }
 
 use p3_fri::{
@@ -406,8 +411,10 @@ fn select_gpu_items(
     (selected, gpu_bytes, gpu_work)
 }
 
+#[cfg(test)]
 type CosetLdeJob<F> = (usize, (TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>));
 
+#[cfg(test)]
 fn host_coset_lde_jobs<F, Dft>(
     dft: &Dft,
     jobs: Vec<CosetLdeJob<F>>,
@@ -416,7 +423,8 @@ fn host_coset_lde_jobs<F, Dft>(
 where
     F: TwoAdicField + PrimeField64,
     Dft: CudaPcsDft<F>,
-    Radix2DitParallel<F>: TwoAdicSubgroupDft<F>,
+    Radix2DitParallel<F>:
+        TwoAdicSubgroupDft<F, Evaluations = BitReversedMatrixView<RowMajorMatrix<F>>>,
 {
     jobs.into_par_iter()
         .map(|(index, (domain, evaluations))| {
@@ -431,14 +439,411 @@ where
             }
             let mut lde = cpu
                 .coset_lde_batch(evaluations, log_blowup, shift)
-                .bit_reverse_rows()
-                .to_row_major_matrix();
+                .bit_reverse_rows();
             lde.values.par_iter_mut().for_each(|value| {
                 *value = F::from_u64(value.as_canonical_u64());
             });
             (index, lde)
         })
         .collect()
+}
+
+/// Computes host-resident bit-reversed coset LDEs sequentially on the primary
+/// GPU (1-shot or column-panel streamed) when the primary GPU is idle.
+#[cfg(test)]
+fn host_coset_lde_jobs_sequential<F, Dft>(
+    dft: &Dft,
+    jobs: Vec<(TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>)>,
+    log_blowup: usize,
+) -> Vec<RowMajorMatrix<F>>
+where
+    F: TwoAdicField + PrimeField64,
+    Dft: CudaPcsDft<F>,
+{
+    jobs.into_iter()
+        .map(|(domain, evaluations)| {
+            let shift = F::GENERATOR / domain.shift();
+            if let Some(lde) = dft.try_coset_lde_batch_host(&evaluations, log_blowup, shift) {
+                return lde;
+            }
+            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None)
+                .0
+        })
+        .collect()
+}
+
+fn hash_matrix_canonical_words<F: PrimeField64>(matrix: &RowMajorMatrix<F>) -> [u8; 32] {
+    const CHUNK_ELEMS: usize = 1 << 16;
+    let chunk_digests: Vec<[u8; 32]> = matrix
+        .values
+        .par_chunks(CHUNK_ELEMS)
+        .map(|chunk| {
+            let mut hasher = blake3::Hasher::new();
+            for value in chunk {
+                hasher.update(&value.as_canonical_u64().to_le_bytes());
+            }
+            *hasher.finalize().as_bytes()
+        })
+        .collect();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(matrix.height() as u64).to_le_bytes());
+    hasher.update(&(matrix.width() as u64).to_le_bytes());
+    for digest in &chunk_digests {
+        hasher.update(digest);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Computes host-resident bit-reversed coset LDEs sequentially on the primary
+/// GPU while sharing a single `Arc<RowMajorMatrix<F>>` across identical
+/// `(shift, matrix)` inputs.
+fn host_coset_lde_jobs_sequential_shared<F, Dft>(
+    dft: &Dft,
+    jobs: Vec<(TwoAdicMultiplicativeCoset<F>, RowMajorMatrix<F>)>,
+    log_blowup: usize,
+) -> Vec<std::sync::Arc<RowMajorMatrix<F>>>
+where
+    F: TwoAdicField + PrimeField64,
+    Dft: CudaPcsDft<F>,
+{
+    let mut shape_counts: std::collections::HashMap<(u64, usize, usize), usize> =
+        std::collections::HashMap::new();
+    for (domain, evaluations) in &jobs {
+        let shift_key = (F::GENERATOR / domain.shift()).as_canonical_u64();
+        *shape_counts
+            .entry((shift_key, evaluations.height(), evaluations.width()))
+            .or_insert(0) += 1;
+    }
+
+    type UniqueMatrix<F> = (
+        u64,
+        [u8; 32],
+        RowMajorMatrix<F>,
+        std::sync::Arc<RowMajorMatrix<F>>,
+    );
+    let mut unique: Vec<UniqueMatrix<F>> = Vec::new();
+    let mut out = Vec::with_capacity(jobs.len());
+    for (domain, evaluations) in jobs {
+        let shift = F::GENERATOR / domain.shift();
+        let shift_key = shift.as_canonical_u64();
+        let shape = (shift_key, evaluations.height(), evaluations.width());
+        let may_dup = shape_counts.get(&shape).copied().unwrap_or(0) > 1;
+        let digest = may_dup.then(|| hash_matrix_canonical_words(&evaluations));
+        if let Some(digest) = digest
+            && let Some((_, _, _, shared_lde)) = unique.iter().find(|(s, d, m, _)| {
+                *s == shift_key
+                    && *d == digest
+                    && m.height() == evaluations.height()
+                    && m.width() == evaluations.width()
+                    && m.values == evaluations.values
+            })
+        {
+            if crate::cuda::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] deduplicated shared host LDE: height={}->{} width={}",
+                    evaluations.height(),
+                    evaluations.height() << log_blowup,
+                    evaluations.width(),
+                );
+            }
+            out.push(std::sync::Arc::clone(shared_lde));
+            continue;
+        }
+        let lde = if let Some(lde) = dft.try_coset_lde_batch_host(&evaluations, log_blowup, shift) {
+            lde
+        } else {
+            dft.coset_lde_to_host(&evaluations, log_blowup, shift, None)
+                .0
+        };
+        let shared = std::sync::Arc::new(lde);
+        if let Some(digest) = digest {
+            unique.push((
+                shift_key,
+                digest,
+                evaluations,
+                std::sync::Arc::clone(&shared),
+            ));
+        }
+        out.push(shared);
+    }
+    out
+}
+
+/// A recomputed matrix's share of the FRI reduction at one height: for each
+/// opening, its inverse-denominator offset, reduced opened value and batching
+/// offset, flattened to base-field coordinates.
+type RecomputedReduction<'a> = (
+    &'a super::recompute::RecomputeLde,
+    usize,
+    Vec<(usize, Vec<Goldilocks>, Vec<Goldilocks>)>,
+);
+
+/// Barycentric evaluations of a recomputed LDE at the points described by
+/// `unknown` (inverse-denominator offset and scale per point): one row of
+/// opened values per point. The first trace-height rows of the LDE are the
+/// trace coset the weights refer to, so only those rows are regenerated, in
+/// column panels sized to the free device memory.
+fn interpolate_recomputed<Val, Challenge>(
+    workspace: &mut CudaFriWorkspace,
+    source: &super::recompute::RecomputeLde,
+    unknown: &[(usize, Vec<Goldilocks>)],
+    ext_degree: usize,
+    ext_w: Goldilocks,
+) -> Vec<Vec<Challenge>>
+where
+    Val: PrimeField64,
+    Challenge: ExtensionField<Val>,
+{
+    let mut evaluated: Vec<Vec<Challenge>> = unknown
+        .iter()
+        .map(|_| Vec::with_capacity(source.width()))
+        .collect();
+    if unknown.is_empty() {
+        return evaluated;
+    }
+    let polynomial_height = source.trace_height();
+    source.for_each_panel(0, 0, |_, lde| {
+        let mut tasks = CudaInterpolationTasks::new(ext_degree);
+        for (position, (inv_offset, scale)) in unknown.iter().enumerate() {
+            tasks.push(
+                lde,
+                polynomial_height,
+                *inv_offset,
+                position * lde.width(),
+                scale,
+            );
+        }
+        let values = workspace.interpolate(&tasks, unknown.len() * lde.width(), ext_w);
+        for (row, chunk) in evaluated
+            .iter_mut()
+            .zip(values.chunks_exact(lde.width() * ext_degree))
+        {
+            row.extend(
+                chunk
+                    .chunks_exact(ext_degree)
+                    .map(ext_from_goldilocks::<Val, Challenge>),
+            );
+        }
+    });
+    evaluated
+}
+
+/// Adds the FRI reductions of recomputed LDEs to `reduced`. Each LDE is
+/// regenerated in column panels of its largest row blocks. The reduction is
+/// linear in the columns: every panel reduces against the column weights
+/// from its first column, and only the first panel subtracts the reduced
+/// opened values.
+/// Matrices regenerated from one shared LDE share its panels.
+fn reduce_recomputed(
+    workspace: &mut CudaFriWorkspace,
+    reduced: &mut [Option<CudaReducedOpening>],
+    jobs: &[RecomputedReduction<'_>],
+    col_weights_flat: &[Goldilocks],
+    ext_degree: usize,
+    ext_w: Goldilocks,
+) {
+    // Matrices whose LDEs share a height, a trace height and a shift reduce
+    // together: their LDEs are one linear map of their traces.
+    let mut handled = vec![false; jobs.len()];
+    for first in 0..jobs.len() {
+        if handled[first] {
+            continue;
+        }
+        let (lead, log_height, _) = &jobs[first];
+        let group = (first..jobs.len())
+            .filter(|&member| {
+                let (source, member_log_height, _) = &jobs[member];
+                !handled[member]
+                    && member_log_height == log_height
+                    && source.trace_height() == lead.trace_height()
+                    && source.shift() == lead.shift()
+            })
+            .collect_vec();
+        for &member in &group {
+            handled[member] = true;
+        }
+        if !reduce_combined(
+            workspace,
+            reduced,
+            jobs,
+            &group,
+            col_weights_flat,
+            ext_degree,
+            ext_w,
+        ) {
+            reduce_regenerated(
+                workspace,
+                reduced,
+                jobs,
+                &group,
+                col_weights_flat,
+                ext_degree,
+                ext_w,
+            );
+        }
+    }
+}
+
+/// Reduces `group` (matrices of one LDE map) through one transform per
+/// opening point of the alpha-combined traces rather than one per column:
+/// `Σ offset · (y − Σ_c w_c M_c(X))` over the matrices opened at a point is
+/// minus the LDE of `Σ offset · (Σ_c w_c T_c − y)`, since the LDE is linear
+/// and leaves constants unchanged. Returns false, doing nothing, when the
+/// combined columns do not fit on the device.
+fn reduce_combined(
+    workspace: &mut CudaFriWorkspace,
+    reduced: &mut [Option<CudaReducedOpening>],
+    jobs: &[RecomputedReduction<'_>],
+    group: &[usize],
+    col_weights_flat: &[Goldilocks],
+    ext_degree: usize,
+    ext_w: Goldilocks,
+) -> bool {
+    #[cfg(test)]
+    if super::recompute::FORCE_COLUMN_REDUCTION.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    let lead = jobs[group[0]].0;
+    let log_height = jobs[group[0]].1;
+    let mut slot_offsets: Vec<usize> = Vec::new();
+    let mut unique: Vec<(&super::recompute::RecomputeLde, Vec<super::CombineTerm<'_>>)> =
+        Vec::new();
+    for &member in group {
+        let (source, _, entries) = &jobs[member];
+        let position = unique
+            .iter()
+            .position(|(candidate, _)| candidate.same_lde(source))
+            .unwrap_or_else(|| {
+                unique.push((source, Vec::new()));
+                unique.len() - 1
+            });
+        for (inv_offset, y, offset) in entries {
+            let slot = slot_offsets
+                .iter()
+                .position(|candidate| candidate == inv_offset)
+                .unwrap_or_else(|| {
+                    slot_offsets.push(*inv_offset);
+                    slot_offsets.len() - 1
+                });
+            unique[position]
+                .1
+                .push(super::CombineTerm { slot, offset, y });
+        }
+    }
+    if slot_offsets.is_empty() {
+        return true;
+    }
+    let trace_height = lead.trace_height();
+    let combined_bytes = slot_offsets
+        .len()
+        .saturating_mul(trace_height)
+        .saturating_mul(ext_degree * size_of::<Goldilocks>());
+    let max_width = unique
+        .iter()
+        .map(|(source, _)| source.width())
+        .max()
+        .unwrap_or(0);
+    let staging_bytes = (trace_height * max_width * size_of::<Goldilocks>()).min(512 << 20);
+    let (free, _) = super::device_memory_info(lead.device_id());
+    if combined_bytes
+        .saturating_add(staging_bytes)
+        .saturating_add(super::minimum_free_bytes())
+        > free
+    {
+        return false;
+    }
+    if super::memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] FRI reduction from combined traces: matrices={} points={} trace_height={trace_height} lde_height={}",
+            unique.len(),
+            slot_offsets.len(),
+            lead.height(),
+        );
+    }
+    let traces = unique
+        .into_iter()
+        .map(|(source, terms)| (&**source.trace(), terms))
+        .collect_vec();
+    let combined = super::fri_combine_traces(
+        lead.device_id(),
+        ext_degree,
+        ext_w,
+        &traces,
+        col_weights_flat,
+        slot_offsets.len(),
+    );
+    drop(traces);
+    let mut basis = vec![Goldilocks::ZERO; ext_degree * ext_degree];
+    for coordinate in 0..ext_degree {
+        basis[coordinate * ext_degree + coordinate] = Goldilocks::ONE;
+    }
+    let zero_y = vec![Goldilocks::ZERO; ext_degree];
+    let mut one = vec![Goldilocks::ZERO; ext_degree];
+    one[0] = Goldilocks::ONE;
+    for (matrix, &inv_offset) in combined.into_iter().zip(&slot_offsets) {
+        let source = lead.with_trace(matrix);
+        let added_bits = source.max_added_bits();
+        let block_rows = trace_height << added_bits;
+        for block in 0..source.height() / block_rows {
+            source.for_each_panel(added_bits, block, |start, lde| {
+                let mut tasks = CudaReductionTasks::new(ext_degree);
+                let target = reduced[log_height]
+                    .as_mut()
+                    .expect("reduced opening allocated");
+                tasks.push_rows(target, lde, block * block_rows, inv_offset, &zero_y, &one);
+                workspace.reduce(&tasks, &basis[start * ext_degree..], ext_w);
+            });
+        }
+    }
+    true
+}
+
+/// Reduces `group` from regenerated row blocks of every column.
+fn reduce_regenerated(
+    workspace: &mut CudaFriWorkspace,
+    reduced: &mut [Option<CudaReducedOpening>],
+    jobs: &[RecomputedReduction<'_>],
+    group: &[usize],
+    col_weights_flat: &[Goldilocks],
+    ext_degree: usize,
+    ext_w: Goldilocks,
+) {
+    let zero_y = vec![Goldilocks::ZERO; ext_degree];
+    let mut handled = vec![false; jobs.len()];
+    for &first in group {
+        if handled[first] {
+            continue;
+        }
+        let source = jobs[first].0;
+        let members = group
+            .iter()
+            .copied()
+            .filter(|&member| !handled[member] && jobs[member].0.same_lde(source))
+            .collect_vec();
+        for &member in &members {
+            handled[member] = true;
+        }
+        let added_bits = source.max_added_bits();
+        let block_rows = source.trace_height() << added_bits;
+        for block in 0..source.height() / block_rows {
+            source.for_each_panel(added_bits, block, |start, lde| {
+                let mut tasks = CudaReductionTasks::new(ext_degree);
+                for &member in &members {
+                    let (_, log_height, entries) = &jobs[member];
+                    let target = reduced[*log_height]
+                        .as_mut()
+                        .expect("reduced opening allocated");
+                    for (inv_offset, y, offset) in entries {
+                        let y = if start == 0 { y } else { &zero_y };
+                        tasks.push_rows(target, lde, block * block_rows, *inv_offset, y, offset);
+                    }
+                }
+                if !tasks.is_empty() {
+                    workspace.reduce(&tasks, &col_weights_flat[start * ext_degree..], ext_w);
+                }
+            });
+        }
+    }
 }
 
 pub(crate) trait CudaFriMmcs<Val, Challenge: Send + Sync + Clone>: Mmcs<Challenge> {
@@ -518,6 +923,7 @@ pub struct CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmcs> {
     pub(crate) fri: FriParameters<FriMmcs>,
     pub(crate) batching: FriBatching,
     pub(crate) spill_dir: Option<PathBuf>,
+    pub(crate) lde_storage: Option<super::recompute::LdeStorage>,
     _phantom: PhantomData<Val>,
 }
 
@@ -773,6 +1179,13 @@ where
 }
 
 impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmcs> {
+    /// Where recomputable commitments keep LDEs that do not fit on the
+    /// device.
+    pub(crate) fn lde_storage(&self) -> super::recompute::LdeStorage {
+        self.lde_storage
+            .unwrap_or_else(super::recompute::lde_storage_from_env)
+    }
+
     pub const fn new(dft: Dft, mmcs: InputMmcs, fri: FriParameters<FriMmcs>) -> Self {
         Self {
             dft,
@@ -780,6 +1193,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
             fri,
             batching: FriBatching::Horner,
             spill_dir: None,
+            lde_storage: None,
             _phantom: PhantomData,
         }
     }
@@ -802,6 +1216,12 @@ impl<Dft, FriMmcs> CudaTwoAdicFriPcs<Goldilocks, Dft, CudaMmcs, FriMmcs> {
     pub fn set_spill_dir(&mut self, spill_dir: Option<PathBuf>) {
         self.mmcs.set_spill_dir(spill_dir.clone());
         self.spill_dir = spill_dir;
+    }
+
+    /// Overrides where recomputable commitments keep LDEs that do not fit on
+    /// the device; `None` follows `MULTI_STARK_LDE_STORAGE` (default `auto`).
+    pub fn set_lde_storage(&mut self, storage: Option<super::recompute::LdeStorage>) {
+        self.lde_storage = storage;
     }
 }
 
@@ -828,6 +1248,105 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             ),
         >,
     ) -> Option<CudaCommitOutput> {
+        self.commit_streaming_with_originals_storage(
+            evaluations,
+            super::recompute::LdeStorage::Stored,
+        )
+    }
+
+    /// [`Self::commit_streaming_with_originals`] for commitments whose LDEs
+    /// may be regenerated from their traces instead of being stored when
+    /// they do not fit on the device and no disk spill is configured (see
+    /// [`super::recompute::LDE_STORAGE_ENV`]).
+    pub(crate) fn commit_streaming_with_originals_recomputable(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                TwoAdicMultiplicativeCoset<Goldilocks>,
+                RowMajorMatrix<Goldilocks>,
+                bool,
+            ),
+        >,
+    ) -> Option<CudaCommitOutput> {
+        self.commit_streaming_with_originals_storage(evaluations, self.lde_storage())
+    }
+
+    /// [`Self::commit_streaming_with_originals_recomputable`] over shared
+    /// matrices. Without a spill directory, regenerated LDEs keep the shared
+    /// traces themselves, so identical matrices and the circuits holding them
+    /// share one copy; a matrix whose LDE is not regenerated is copied.
+    pub(crate) fn commit_shared_with_originals(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                TwoAdicMultiplicativeCoset<Goldilocks>,
+                std::sync::Arc<RowMajorMatrix<Goldilocks>>,
+                bool,
+            ),
+        >,
+    ) -> Option<CudaCommitOutput> {
+        let storage = self.lde_storage();
+        let owned = |items: Vec<(_, std::sync::Arc<RowMajorMatrix<Goldilocks>>, bool)>| {
+            items
+                .into_iter()
+                .map(|(domain, matrix, retain_1x)| {
+                    (domain, std::sync::Arc::unwrap_or_clone(matrix), retain_1x)
+                })
+                .collect::<Vec<_>>()
+        };
+        let items: Vec<_> = evaluations.collect();
+        if items.is_empty() {
+            return None;
+        }
+        if self.spill_dir.is_some() {
+            return self
+                .commit_streaming_with_originals_storage(&mut owned(items).into_iter(), storage);
+        }
+        let retain = items
+            .iter()
+            .map(|(_, _, retain_1x)| *retain_1x)
+            .collect_vec();
+        let shared = items
+            .iter()
+            .map(|(domain, matrix, _)| (*domain, std::sync::Arc::clone(matrix)))
+            .collect();
+        match try_commit_shared(&self.dft, &self.mmcs, self.fri.log_blowup, storage, shared) {
+            Ok((commit, mut data)) => {
+                // A regenerated matrix serves its trace from its source; any
+                // other matrix whose 1x trace lookups read keeps a copy.
+                let keep = (0..items.len())
+                    .map(|index| retain[index] && data.recompute_source(index).is_none())
+                    .collect_vec();
+                if let CudaMmcsData::Hybrid {
+                    retained_traces, ..
+                } = &mut data
+                {
+                    for (index, slot) in retained_traces.iter_mut().enumerate() {
+                        if keep[index] && slot.is_none() {
+                            *slot = Some((*items[index].1).clone());
+                        }
+                    }
+                }
+                Some((commit, data))
+            }
+            Err(shared) => {
+                drop(shared);
+                self.commit_streaming_with_originals_storage(&mut owned(items).into_iter(), storage)
+            }
+        }
+    }
+
+    pub(crate) fn commit_streaming_with_originals_storage(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                TwoAdicMultiplicativeCoset<Goldilocks>,
+                RowMajorMatrix<Goldilocks>,
+                bool,
+            ),
+        >,
+        storage: super::recompute::LdeStorage,
+    ) -> Option<CudaCommitOutput> {
         let Some(dir) = self.spill_dir.as_deref() else {
             // Without a spill directory, fall back to the standard CUDA commit
             // path (keeping retained 1× traces when requested).
@@ -846,7 +1365,7 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             if items.is_empty() {
                 return None;
             }
-            let (commit, mut data) = self.commit_batch_without_spill(items);
+            let (commit, mut data) = self.commit_batch_without_spill(items, storage);
             if any_retained {
                 if let CudaMmcsData::Hybrid {
                     retained_traces, ..
@@ -889,6 +1408,8 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
         let mut retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>> = Vec::new();
         let mut first_idx_for_height: std::collections::HashMap<usize, Option<usize>> =
             std::collections::HashMap::new();
+        let mut seen_dedup: std::collections::HashMap<(usize, usize, u64, [u8; 32]), usize> =
+            std::collections::HashMap::new();
         let mut resident_bytes = 0usize;
         let mut tier1_count = 0usize;
         let mut tier2_count = 0usize;
@@ -916,6 +1437,69 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
                     false
                 }
             };
+
+            let dedup_key = super::dedup_matrix_key(shift, &evals);
+            if let Some(key) = dedup_key
+                && let Some(&first) = seen_dedup.get(&key)
+            {
+                if resident[first].is_none()
+                    && host_matrices[first].is_none()
+                    && spilled[first].is_none()
+                    && !pending_resident.is_empty()
+                {
+                    pending_resident.flush_into(&self.dft, log_blowup, &mut resident);
+                }
+                if retain_1x {
+                    if let Some(sp) = spilled_traces[first].as_ref() {
+                        spilled_traces.push(Some(sp.clone()));
+                        retained_traces.push(None);
+                    } else if let Some(rt) = retained_traces[first].as_ref() {
+                        spilled_traces.push(None);
+                        retained_traces.push(Some(rt.clone()));
+                    } else {
+                        let trace_bytes = height
+                            .saturating_mul(width)
+                            .saturating_mul(size_of::<Goldilocks>());
+                        if trace_bytes > (64 << 20) || trace_bytes > keep_budget {
+                            let writer =
+                                orig_pack.get_or_insert_with(|| SpillPackWriter::create(dir));
+                            spilled_traces.push(Some(writer.append_matrix(&evals)));
+                            retained_traces.push(None);
+                        } else {
+                            spilled_traces.push(None);
+                            retained_traces.push(Some(evals.clone()));
+                        }
+                    }
+                } else {
+                    spilled_traces.push(None);
+                    retained_traces.push(None);
+                }
+                if let Some(lde) = resident[first].as_ref() {
+                    resident.push(Some(lde.clone()));
+                    host_matrices.push(None);
+                    spilled.push(None);
+                    prehashed.push(None);
+                    tier1_count += 1;
+                    continue;
+                } else if let Some(sp) = spilled[first].as_ref() {
+                    resident.push(None);
+                    host_matrices.push(None);
+                    spilled.push(Some(sp.clone()));
+                    prehashed.push(None);
+                    tier3_count += 1;
+                    continue;
+                } else if let Some(hm) = host_matrices[first].as_ref() {
+                    resident.push(None);
+                    host_matrices.push(Some(hm.clone()));
+                    spilled.push(None);
+                    prehashed.push(None);
+                    tier2_count += 1;
+                    continue;
+                }
+            }
+            if let Some(key) = dedup_key {
+                seen_dedup.insert(key, idx);
+            }
 
             if retain_1x {
                 let trace_bytes = height
@@ -1056,10 +1640,12 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             TwoAdicMultiplicativeCoset<Goldilocks>,
             RowMajorMatrix<Goldilocks>,
         )>,
+        storage: super::recompute::LdeStorage,
     ) -> (
         MerkleCap<Goldilocks, [u8; 32]>,
         CudaMmcsData<RowMajorMatrix<Goldilocks>>,
     ) {
+        use super::recompute::LdeStorage;
         let log_blowup = self.fri.log_blowup;
         let device_id = self.mmcs.cuda_device_id();
         let source_cells: usize = evaluations
@@ -1098,12 +1684,17 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             .map(|(_, m)| m.height() << log_blowup)
             .max()
             .unwrap_or(0);
-        if lde_bytes
-            .saturating_add(max_trace_bytes)
-            .saturating_add(max_workspace)
-            .saturating_add(max_lde_height.saturating_mul(96))
-            .saturating_add(min_free)
-            <= initial_free
+        let exceeds_domain = evaluations
+            .iter()
+            .any(|(_, m)| super::recompute::lde_exceeds_ntt_domain(m.height(), log_blowup));
+        if storage != LdeStorage::Recompute
+            && !exceeds_domain
+            && lde_bytes
+                .saturating_add(max_trace_bytes)
+                .saturating_add(max_workspace)
+                .saturating_add(max_lde_height.saturating_mul(96))
+                .saturating_add(min_free)
+                <= initial_free
         {
             let batch_temp_cap = initial_free
                 .saturating_sub(lde_bytes)
@@ -1120,16 +1711,256 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             );
             return self.mmcs.commit_cuda_spillable(ldes);
         }
-        let ldes: Vec<RowMajorMatrix<Goldilocks>> = host_coset_lde_jobs(
+        let evaluations = match try_commit_recomputable(
             &self.dft,
-            evaluations.into_iter().enumerate().collect(),
+            &self.mmcs,
             log_blowup,
-        )
-        .into_iter()
-        .map(|(_, lde)| lde)
-        .collect();
-        self.mmcs.commit_cpu_storage(ldes)
+            storage,
+            evaluations,
+        ) {
+            Ok(committed) => return committed,
+            Err(evaluations) => evaluations,
+        };
+        let ldes = host_coset_lde_jobs_sequential_shared(&self.dft, evaluations, log_blowup);
+        self.mmcs.commit_shared_host_storage(ldes)
     }
+
+    /// Commits keeping regenerable LDEs only as their traces, when no disk
+    /// spill is configured and the storage policy regenerates at least one
+    /// LDE height of the batch; otherwise hands the evaluations back.
+    pub(crate) fn try_commit_recomputable(
+        &self,
+        evaluations: Vec<CommitEvaluation>,
+    ) -> Result<CudaCommitOutput, Vec<CommitEvaluation>> {
+        try_commit_recomputable(
+            &self.dft,
+            &self.mmcs,
+            self.fri.log_blowup,
+            self.lde_storage(),
+            evaluations,
+        )
+    }
+}
+
+pub(crate) type CommitEvaluation = (
+    TwoAdicMultiplicativeCoset<Goldilocks>,
+    RowMajorMatrix<Goldilocks>,
+);
+
+/// Commits keeping regenerable LDEs only as their traces, when no disk spill
+/// is configured and `storage` regenerates at least one LDE height of the
+/// batch; otherwise hands the evaluations back.
+pub(crate) fn try_commit_recomputable(
+    dft: &CudaDft,
+    mmcs: &CudaMmcs,
+    log_blowup: usize,
+    storage: super::recompute::LdeStorage,
+    evaluations: Vec<CommitEvaluation>,
+) -> Result<CudaCommitOutput, Vec<CommitEvaluation>> {
+    if storage == super::recompute::LdeStorage::Stored || mmcs.spill_dir().is_some() {
+        return Err(evaluations);
+    }
+    let shared = evaluations
+        .into_iter()
+        .map(|(domain, matrix)| (domain, std::sync::Arc::new(matrix)))
+        .collect();
+    try_commit_shared(dft, mmcs, log_blowup, storage, shared).map_err(|shared| {
+        shared
+            .into_iter()
+            .map(|(domain, matrix)| (domain, std::sync::Arc::unwrap_or_clone(matrix)))
+            .collect()
+    })
+}
+
+/// A matrix to commit that may be shared with other owners, such as the
+/// circuits keeping a preprocessed table or identical circuits.
+pub(crate) type SharedEvaluation = (
+    TwoAdicMultiplicativeCoset<Goldilocks>,
+    std::sync::Arc<RowMajorMatrix<Goldilocks>>,
+);
+
+/// [`try_commit_recomputable`] over shared matrices: regenerated LDEs keep
+/// the shared traces rather than copies of them.
+pub(crate) fn try_commit_shared(
+    dft: &CudaDft,
+    mmcs: &CudaMmcs,
+    log_blowup: usize,
+    storage: super::recompute::LdeStorage,
+    evaluations: Vec<SharedEvaluation>,
+) -> Result<CudaCommitOutput, Vec<SharedEvaluation>> {
+    if storage == super::recompute::LdeStorage::Stored || mmcs.spill_dir().is_some() {
+        return Err(evaluations);
+    }
+    let duplicate_of = duplicate_matrices(&evaluations);
+    let recompute_heights =
+        recompute_lde_heights(dft, log_blowup, &evaluations, &duplicate_of, storage);
+    if recompute_heights.is_empty() {
+        return Err(evaluations);
+    }
+    Ok(commit_recomputable(
+        dft,
+        mmcs,
+        log_blowup,
+        evaluations,
+        &duplicate_of,
+        &recompute_heights,
+    ))
+}
+
+/// The LDE heights whose matrices `storage` regenerates instead of storing:
+/// every height the device can regenerate under `recompute`, and under
+/// `auto` the large ones when the distinct stored LDEs would crowd host
+/// memory.
+fn recompute_lde_heights(
+    dft: &CudaDft,
+    log_blowup: usize,
+    evaluations: &[SharedEvaluation],
+    duplicate_of: &[Option<usize>],
+    storage: super::recompute::LdeStorage,
+) -> std::collections::BTreeSet<usize> {
+    use super::recompute::{AUTO_MIN_RECOMPUTE_LDE_HEIGHT, LdeStorage};
+    let (_, total_device_bytes) = super::device_memory_info(dft.device_id());
+    let mut supported: std::collections::BTreeMap<usize, bool> = std::collections::BTreeMap::new();
+    for (domain, matrix) in evaluations {
+        let lde_height = matrix.height() << log_blowup;
+        let shift = Goldilocks::GENERATOR / domain.shift();
+        let regenerable = matrix.width() > 0
+            && CudaDft::supports_cuda_coset_lde(
+                matrix.height(),
+                matrix.width(),
+                super::recompute::max_added_bits(matrix.height(), log_blowup),
+            )
+            && super::recompute::RecomputeLde::panel_fits_device(
+                dft,
+                matrix.height(),
+                log_blowup,
+                shift,
+                total_device_bytes / 2,
+            );
+        *supported.entry(lde_height).or_insert(true) &= regenerable;
+    }
+    // An LDE too tall for one transform exists only in row blocks.
+    let exceeds_domain = |lde_height: usize| {
+        super::recompute::lde_exceeds_ntt_domain(lde_height >> log_blowup, log_blowup)
+    };
+    let candidates = supported
+        .into_iter()
+        .filter(|&(lde_height, regenerable)| {
+            regenerable
+                && (storage == LdeStorage::Recompute
+                    || lde_height >= AUTO_MIN_RECOMPUTE_LDE_HEIGHT
+                    || exceeds_domain(lde_height))
+        })
+        .map(|(lde_height, _)| lde_height)
+        .collect::<std::collections::BTreeSet<_>>();
+    if storage == LdeStorage::Auto && !candidates.iter().any(|&height| exceeds_domain(height)) {
+        let distinct_lde_bytes: usize = evaluations
+            .iter()
+            .zip(duplicate_of)
+            .filter(|(_, duplicate)| duplicate.is_none())
+            .map(|((_, matrix), _)| {
+                (matrix.height() << log_blowup)
+                    .saturating_mul(matrix.width())
+                    .saturating_mul(size_of::<Goldilocks>())
+            })
+            .sum();
+        if !super::recompute::auto_prefers_recompute(distinct_lde_bytes) {
+            return std::collections::BTreeSet::new();
+        }
+    }
+    candidates
+}
+
+/// Commits keeping the LDEs of `recompute_heights` as regenerable traces and
+/// every other LDE in host memory, sharing one trace or LDE among identical
+/// matrices.
+fn commit_recomputable(
+    dft: &CudaDft,
+    mmcs: &CudaMmcs,
+    log_blowup: usize,
+    evaluations: Vec<SharedEvaluation>,
+    duplicate_of: &[Option<usize>],
+    recompute_heights: &std::collections::BTreeSet<usize>,
+) -> CudaCommitOutput {
+    use super::recompute::{CommittedLde, RecomputeLde};
+    let started = std::time::Instant::now();
+    let mut ldes: Vec<CommittedLde> = Vec::with_capacity(evaluations.len());
+    let mut recomputed = 0usize;
+    for ((domain, matrix), duplicate) in evaluations.into_iter().zip(duplicate_of) {
+        if let Some(first) = *duplicate {
+            ldes.push(match &ldes[first] {
+                CommittedLde::Stored(lde) => CommittedLde::Stored(std::sync::Arc::clone(lde)),
+                CommittedLde::Recompute(source) => CommittedLde::Recompute(source.clone()),
+            });
+            continue;
+        }
+        let shift = Goldilocks::GENERATOR / domain.shift();
+        if recompute_heights.contains(&(matrix.height() << log_blowup)) {
+            recomputed += 1;
+            ldes.push(CommittedLde::Recompute(RecomputeLde::new(
+                dft.clone(),
+                matrix,
+                shift,
+                log_blowup,
+            )));
+        } else {
+            let lde = dft
+                .try_coset_lde_batch_host(&matrix, log_blowup, shift)
+                .unwrap_or_else(|| dft.coset_lde_to_host(&matrix, log_blowup, shift, None).0);
+            ldes.push(CommittedLde::Stored(std::sync::Arc::new(lde)));
+        }
+    }
+    let out = mmcs.commit_recompute_storage(ldes);
+    if super::memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] recompute-tier commit: matrices={} distinct_recomputed={recomputed} heights={recompute_heights:?} {:.3}s",
+            duplicate_of.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    out
+}
+
+/// For each matrix, the first earlier matrix with identical values and LDE
+/// shift, whose LDE it can share.
+fn duplicate_matrices(evaluations: &[SharedEvaluation]) -> Vec<Option<usize>> {
+    let key = |(domain, matrix): &SharedEvaluation| {
+        (
+            (Goldilocks::GENERATOR / domain.shift()).as_canonical_u64(),
+            matrix.height(),
+            matrix.width(),
+        )
+    };
+    let mut shape_counts: std::collections::HashMap<(u64, usize, usize), usize> =
+        std::collections::HashMap::new();
+    for item in evaluations {
+        *shape_counts.entry(key(item)).or_insert(0) += 1;
+    }
+    type Shape = (u64, usize, usize);
+    let mut seen: Vec<(Shape, [u8; 32], usize)> = Vec::new();
+    evaluations
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let shape = key(item);
+            if shape_counts[&shape] < 2 {
+                return None;
+            }
+            if let Some(&(_, _, first)) = seen.iter().find(|(candidate, _, first)| {
+                *candidate == shape && std::sync::Arc::ptr_eq(&evaluations[*first].1, &item.1)
+            }) {
+                return Some(first);
+            }
+            let digest = crate::system::matrix_content_digest(&*item.1);
+            if let Some(&(_, _, first)) = seen.iter().find(|(candidate, candidate_digest, _)| {
+                *candidate == shape && *candidate_digest == digest
+            }) {
+                return Some(first);
+            }
+            seen.push((shape, digest, index));
+            None
+        })
+        .collect()
 }
 
 /// The Prover Data associated to a commitment to a collection of matrices
@@ -1201,15 +2032,38 @@ where
         evaluations: impl IntoIterator<Item = (Self::Domain, RowMajorMatrix<Val>)>,
     ) -> (Self::Commitment, Self::ProverData) {
         let evaluations: Vec<_> = evaluations.into_iter().collect();
+        let mut seen_dedup: std::collections::HashMap<(usize, usize, u64, [u8; 32]), usize> =
+            std::collections::HashMap::new();
+        let mut canonical: Vec<Option<usize>> = Vec::with_capacity(evaluations.len());
+        for (idx, (domain, matrix)) in evaluations.iter().enumerate() {
+            let shift = Val::GENERATOR / domain.shift();
+            if let Some(key) = super::dedup_matrix_key(shift, matrix) {
+                if let Some(&first) = seen_dedup.get(&key) {
+                    canonical.push(Some(first));
+                } else {
+                    seen_dedup.insert(key, idx);
+                    canonical.push(None);
+                }
+            } else {
+                canonical.push(None);
+            }
+        }
+        let has_duplicates = canonical.iter().any(Option::is_some);
         let source_cells = evaluations
             .iter()
-            .map(|(_, matrix)| matrix.height() * matrix.width())
+            .enumerate()
+            .filter(|(i, _)| canonical[*i].is_none())
+            .map(|(_, (_, matrix))| matrix.height() * matrix.width())
             .sum::<usize>();
         let dft = &self.dft;
         let log_blowup = self.fri.log_blowup;
         let transform_workspaces: Vec<_> = evaluations
             .iter()
-            .map(|(domain, matrix)| {
+            .enumerate()
+            .map(|(i, (domain, matrix))| {
+                if canonical[i].is_some() {
+                    return 0;
+                }
                 dft.coset_lde_workspace_bytes(
                     matrix.height(),
                     matrix.width(),
@@ -1297,12 +2151,40 @@ where
                 );
             }
         }
-        if lde_bytes
+        let fits_device = lde_bytes
             .saturating_add(max_trace_bytes)
             .saturating_add(minimum_free)
             .saturating_add(max_transform_workspace)
-            > initial_free
-        {
+            <= initial_free;
+        let exceeds_domain = evaluations.iter().any(|(_, matrix)| {
+            super::recompute::lde_exceeds_ntt_domain(matrix.height(), log_blowup)
+        });
+        let evaluations = match self.lde_storage() {
+            super::recompute::LdeStorage::Recompute => {
+                match self.mmcs.try_commit_recomputable(
+                    &self.dft,
+                    log_blowup,
+                    super::recompute::LdeStorage::Recompute,
+                    evaluations,
+                ) {
+                    Ok(committed) => return committed,
+                    Err(evaluations) => evaluations,
+                }
+            }
+            super::recompute::LdeStorage::Auto if !fits_device || exceeds_domain => {
+                match self.mmcs.try_commit_recomputable(
+                    &self.dft,
+                    log_blowup,
+                    super::recompute::LdeStorage::Auto,
+                    evaluations,
+                ) {
+                    Ok(committed) => return committed,
+                    Err(evaluations) => evaluations,
+                }
+            }
+            _ => evaluations,
+        };
+        if !fits_device {
             let max_lde_height = evaluations
                 .iter()
                 .map(|(_, matrix)| matrix.height() << log_blowup)
@@ -1499,202 +2381,174 @@ where
                         remaining_cpu_jobs.push((index, evaluation));
                     }
                 }
-                // All host LDE work shares one bounded pool. Keeping the
-                // urgent same-height matrices, deferred materialization, and
-                // remaining CPU matrices on separate Rayon pools can
-                // oversubscribe a many-core host early, then strand cores once
-                // only a large deferred matrix remains.
-                // A large durable set must be evicted in later stages, which
-                // naturally gives deferred CPU transforms more overlap. Keep
-                // those transforms narrower so they do not starve the GPU's
-                // host-memory traffic. When little remains resident, use more
-                // cores to prevent a deferred transform becoming the quotient
-                // critical path.
-                let prioritize_deferred = durable_bytes < total_bytes / 4;
-                let stage1_threads = crate::types::cuda_stage1_worker_count(prioritize_deferred);
-                let stage1_pool =
-                    std::sync::Arc::new(crate::types::cuda_host_pool("stage1-lde", stage1_threads));
-                let cpu_started = std::time::Instant::now();
-                let (aux_results, transient_results) = std::thread::scope(|scope| {
-                    let aux_pool = std::sync::Arc::clone(&stage1_pool);
-                    let cpu_task = scope.spawn(move || {
-                        aux_pool
-                            .install(|| host_coset_lde_jobs(dft, transient_aux_jobs, log_blowup))
-                    });
-                    let transient_started = std::time::Instant::now();
-                    let transient_results = if transient_jobs.is_empty() {
-                        Vec::new()
-                    } else {
-                        let transient_output_bytes: usize = transient_jobs
-                            .iter()
-                            .map(|(_, (_, evals))| {
-                                (evals.height() << log_blowup)
-                                    .saturating_mul(evals.width())
-                                    .saturating_mul(size_of::<Val>())
-                            })
-                            .sum();
-                        let (free_now, _) =
-                            crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
-                        let transient_temp_cap = free_now
-                            .saturating_sub(transient_output_bytes)
-                            .saturating_sub(minimum_free)
-                            .min(1usize << 30);
-                        let refs: Vec<_> = transient_jobs
-                            .iter()
-                            .map(|(_, (domain, evals))| (*domain, evals))
-                            .collect();
-                        let ldes = batch_resident_ldes_by_shape_refs(
-                            dft,
-                            &refs,
-                            log_blowup,
-                            true,
-                            transient_temp_cap,
-                            None,
-                        );
-                        transient_jobs
-                            .into_iter()
-                            .zip(ldes)
-                            .map(|((index, (domain, evals)), lde)| (index, lde, (domain, evals)))
-                            .collect_vec()
-                    };
-                    if crate::cuda::memory_diagnostics_enabled() && !transient_results.is_empty() {
-                        eprintln!(
-                            "[multi-stark/cuda] stage1 transient GPU LDE: {:.3}s",
-                            transient_started.elapsed().as_secs_f64()
-                        );
-                    }
-                    (cpu_task.join().unwrap(), transient_results)
-                });
-
+                // Compute host-bound LDEs sequentially on GPU (1-shot or
+                // column-panel streamed) and copy transient device LDEs back
+                // to host directly instead of recomputing them with parallel
+                // CPU NTT workers.
+                let host_started = std::time::Instant::now();
                 let mut host_matrices = (0..matrix_count).map(|_| None).collect_vec();
-                for (index, lde) in aux_results {
+                for (index, (domain, evals)) in transient_aux_jobs {
+                    let shift = Val::GENERATOR / domain.shift();
+                    let lde = dft
+                        .try_coset_lde_batch_host(&evals, log_blowup, shift)
+                        .unwrap_or_else(|| {
+                            dft.coset_lde_to_host(&evals, log_blowup, shift, None).0
+                        });
                     host_matrices[index] = Some(lde);
                 }
-                let mut transient_ldes = (0..matrix_count).map(|_| None).collect_vec();
-                let mut deferred_matrices = (0..matrix_count).map(|_| None).collect_vec();
-                for (index, lde, (domain, evaluations)) in transient_results {
-                    let dimensions = p3_matrix::Dimensions {
-                        width: evaluations.width(),
-                        height: evaluations.height() << log_blowup,
-                    };
-                    let pool = std::sync::Arc::clone(&stage1_pool);
-                    let deferred_dft = (*dft).clone();
-                    let worker = std::thread::spawn(move || {
-                        pool.install(|| {
-                            host_coset_lde_jobs(
-                                &deferred_dft,
-                                vec![(index, (domain, evaluations))],
-                                log_blowup,
-                            )
-                            .pop()
-                            .expect("deferred LDE worker returned no matrix")
-                            .1
-                        })
-                    });
-                    transient_ldes[index] = Some(lde);
-                    deferred_matrices[index] = Some((dimensions, worker));
-                }
-                if crate::cuda::memory_diagnostics_enabled() {
-                    let deferred_count = deferred_matrices
+
+                let transient_started = std::time::Instant::now();
+                let transient_results = if transient_jobs.is_empty() {
+                    Vec::new()
+                } else {
+                    let transient_output_bytes: usize = transient_jobs
                         .iter()
-                        .filter(|matrix| matrix.is_some())
-                        .count();
-                    eprintln!(
-                        "[multi-stark/cuda] stage1 deferred host LDE workers: {deferred_count} matrices on {stage1_threads} threads"
+                        .map(|(_, (_, evals))| {
+                            (evals.height() << log_blowup)
+                                .saturating_add(evals.height())
+                                .saturating_mul(evals.width())
+                                .saturating_mul(size_of::<Val>())
+                        })
+                        .sum();
+                    let (free_now, _) = crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                    let transient_temp_cap = free_now
+                        .saturating_sub(transient_output_bytes)
+                        .saturating_sub(minimum_free)
+                        .min(1usize << 30);
+                    let refs: Vec<_> = transient_jobs
+                        .iter()
+                        .map(|(_, (domain, evals))| (*domain, evals))
+                        .collect();
+                    let ldes = batch_resident_ldes_by_shape_refs(
+                        dft,
+                        &refs,
+                        log_blowup,
+                        true,
+                        transient_temp_cap,
+                        None,
                     );
+                    transient_jobs
+                        .into_iter()
+                        .zip(ldes)
+                        .map(|((index, _), lde)| (index, lde))
+                        .collect_vec()
+                };
+                if crate::cuda::memory_diagnostics_enabled() && !transient_results.is_empty() {
+                    eprintln!(
+                        "[multi-stark/cuda] stage1 transient GPU LDE: {:.3}s",
+                        transient_started.elapsed().as_secs_f64()
+                    );
+                }
+
+                let mut transient_ldes = (0..matrix_count).map(|_| None).collect_vec();
+                for (index, lde) in transient_results {
+                    transient_ldes[index] = Some(lde);
                 }
                 let mut host_digest_groups = Vec::new();
                 let mut prehashed_heights = std::collections::BTreeSet::new();
-
-                let (cpu_results, durable_results) = std::thread::scope(|scope| {
-                    let remaining_pool = std::sync::Arc::clone(&stage1_pool);
-                    let cpu_task = scope.spawn(move || {
-                        remaining_pool
-                            .install(|| host_coset_lde_jobs(dft, remaining_cpu_jobs, log_blowup))
-                    });
-                    if let Some(height) = transient_height {
-                        let indices = &height_indices[&height];
-                        let resident_refs = indices
-                            .iter()
-                            .map(|&index| transient_ldes[index].as_ref())
-                            .collect_vec();
-                        let host_refs = indices
-                            .iter()
-                            .map(|&index| {
-                                transient_ldes[index]
-                                    .is_none()
-                                    .then(|| host_matrices[index].as_ref().unwrap())
-                            })
-                            .collect_vec();
-                        let hash_started = std::time::Instant::now();
-                        let digests = self
-                            .mmcs
-                            .hash_cuda_hybrid_height_group(&resident_refs, &host_refs);
-                        let lde_height = height << log_blowup;
-                        prehashed_heights.insert(lde_height);
-                        host_digest_groups.push((lde_height, digests));
-                        if crate::cuda::memory_diagnostics_enabled() {
-                            eprintln!(
-                                "[multi-stark/cuda] stage1 transient group hash: {:.3}s",
-                                hash_started.elapsed().as_secs_f64()
-                            );
-                        }
-                    }
-                    // The transient LDEs have supplied their digest frontier.
-                    // Drop them before admitting the durable resident set.
-                    drop(transient_ldes);
-                    let durable_started = std::time::Instant::now();
-                    let durable_results = {
-                        let durable_total_bytes: usize = durable_jobs
-                            .iter()
-                            .map(|(_, (_, evals))| {
-                                (evals.height() << log_blowup)
-                                    .saturating_add(evals.height())
-                                    .saturating_mul(evals.width())
-                                    .saturating_mul(size_of::<Val>())
-                            })
-                            .sum();
-                        let (free_now, _) =
-                            crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
-                        let durable_temp_cap = free_now
-                            .saturating_sub(durable_total_bytes)
-                            .saturating_sub(minimum_free)
-                            .min(1usize << 30);
-                        let refs: Vec<_> = durable_jobs
-                            .iter()
-                            .map(|(_, (domain, evals))| (*domain, evals))
-                            .collect();
-                        let ldes = batch_resident_ldes_by_shape_refs(
-                            dft,
-                            &refs,
-                            log_blowup,
-                            false,
-                            durable_temp_cap,
-                            None,
-                        );
-                        durable_jobs
-                            .into_iter()
-                            .zip(ldes)
-                            .map(|((index, (_, evals)), lde)| (index, lde, evals))
-                            .collect_vec()
-                    };
+                if let Some(height) = transient_height {
+                    let indices = &height_indices[&height];
+                    let resident_refs = indices
+                        .iter()
+                        .map(|&index| transient_ldes[index].as_ref())
+                        .collect_vec();
+                    let host_refs = indices
+                        .iter()
+                        .map(|&index| {
+                            transient_ldes[index]
+                                .is_none()
+                                .then(|| host_matrices[index].as_ref().unwrap())
+                        })
+                        .collect_vec();
+                    let hash_started = std::time::Instant::now();
+                    let digests = self
+                        .mmcs
+                        .hash_cuda_hybrid_height_group(&resident_refs, &host_refs);
+                    let lde_height = height << log_blowup;
+                    prehashed_heights.insert(lde_height);
+                    host_digest_groups.push((lde_height, digests));
                     if crate::cuda::memory_diagnostics_enabled() {
                         eprintln!(
-                            "[multi-stark/cuda] stage1 durable GPU LDE: {:.3}s",
-                            durable_started.elapsed().as_secs_f64()
+                            "[multi-stark/cuda] stage1 transient group hash: {:.3}s",
+                            hash_started.elapsed().as_secs_f64()
                         );
                     }
-                    (cpu_task.join().unwrap(), durable_results)
-                });
-                for (index, lde) in cpu_results {
+                }
+                // Copy each transient device LDE to host and release its VRAM
+                // before admitting remaining host-bound and durable matrices.
+                let copy_started = std::time::Instant::now();
+                let mut copied_transient = 0usize;
+                for (index, slot) in transient_ldes.into_iter().enumerate() {
+                    if let Some(lde) = slot {
+                        host_matrices[index] = Some(dft.lde_to_host(&lde));
+                        copied_transient += 1;
+                        drop(lde);
+                    }
+                }
+                if crate::cuda::memory_diagnostics_enabled() && copied_transient > 0 {
+                    eprintln!(
+                        "[multi-stark/cuda] stage1 transient D2H copy: {copied_transient} matrices in {:.3}s",
+                        copy_started.elapsed().as_secs_f64()
+                    );
+                }
+
+                for (index, (domain, evals)) in remaining_cpu_jobs {
+                    let shift = Val::GENERATOR / domain.shift();
+                    let lde = dft
+                        .try_coset_lde_batch_host(&evals, log_blowup, shift)
+                        .unwrap_or_else(|| {
+                            dft.coset_lde_to_host(&evals, log_blowup, shift, None).0
+                        });
                     host_matrices[index] = Some(lde);
                 }
                 if crate::cuda::memory_diagnostics_enabled() {
                     eprintln!(
                         "[multi-stark/cuda] stage1 host LDE: {:.3}s",
-                        cpu_started.elapsed().as_secs_f64()
+                        host_started.elapsed().as_secs_f64()
                     );
                 }
+
+                let durable_started = std::time::Instant::now();
+                let durable_results = {
+                    let durable_total_bytes: usize = durable_jobs
+                        .iter()
+                        .map(|(_, (_, evals))| {
+                            (evals.height() << log_blowup)
+                                .saturating_add(evals.height())
+                                .saturating_mul(evals.width())
+                                .saturating_mul(size_of::<Val>())
+                        })
+                        .sum();
+                    let (free_now, _) = crate::cuda::device_memory_info(self.mmcs.cuda_device_id());
+                    let durable_temp_cap = free_now
+                        .saturating_sub(durable_total_bytes)
+                        .saturating_sub(minimum_free)
+                        .min(1usize << 30);
+                    let refs: Vec<_> = durable_jobs
+                        .iter()
+                        .map(|(_, (domain, evals))| (*domain, evals))
+                        .collect();
+                    let ldes = batch_resident_ldes_by_shape_refs(
+                        dft,
+                        &refs,
+                        log_blowup,
+                        false,
+                        durable_temp_cap,
+                        None,
+                    );
+                    durable_jobs
+                        .into_iter()
+                        .zip(ldes)
+                        .map(|((index, (_, evals)), lde)| (index, lde, evals))
+                        .collect_vec()
+                };
+                if crate::cuda::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] stage1 durable GPU LDE: {:.3}s",
+                        durable_started.elapsed().as_secs_f64()
+                    );
+                }
+                let deferred_matrices = (0..matrix_count).map(|_| None).collect_vec();
 
                 let mut resident = (0..matrix_count).map(|_| None).collect_vec();
                 let mut retained_traces = (0..matrix_count).map(|_| None).collect_vec();
@@ -1736,18 +2590,10 @@ where
                 }
                 return committed;
             }
-            let ldes = tracing::info_span!("cuda/host_lde_fallback").in_scope(|| {
-                host_coset_lde_jobs(
-                    dft,
-                    evaluations.into_iter().enumerate().collect(),
-                    log_blowup,
-                )
-                .into_iter()
-                .map(|(_, lde)| lde)
-                .collect()
-            });
+            let ldes = tracing::info_span!("cuda/host_lde_fallback")
+                .in_scope(|| host_coset_lde_jobs_sequential_shared(dft, evaluations, log_blowup));
             return tracing::info_span!("cuda/cpu_mmcs_fallback")
-                .in_scope(|| self.mmcs.commit_cpu_storage(ldes));
+                .in_scope(|| self.mmcs.commit_shared_host_storage(ldes));
         }
         if source_cells >= 10_000_000 {
             for (domain, evals) in &evaluations {
@@ -1778,15 +2624,44 @@ where
         }
         // Group same-(height, shift) matrices into batched GPU NTT/LDE calls,
         // avoiding hundreds of serial per-matrix launches and sync barriers.
+        // Duplicate identical matrices share a single Arc-backed CudaLde.
         let parallel_waves = (source_cells >= 10_000_000).then_some(wave_size);
-        let ldes = batch_resident_ldes_by_shape(
-            dft,
-            &evaluations,
-            log_blowup,
-            release_traces_during_construction,
-            workspace_budget,
-            parallel_waves,
-        );
+        let ldes = if !has_duplicates {
+            batch_resident_ldes_by_shape(
+                dft,
+                &evaluations,
+                log_blowup,
+                release_traces_during_construction,
+                workspace_budget,
+                parallel_waves,
+            )
+        } else {
+            let unique_indices: Vec<usize> = (0..evaluations.len())
+                .filter(|&i| canonical[i].is_none())
+                .collect();
+            let unique_refs: Vec<(Self::Domain, &RowMajorMatrix<Val>)> = unique_indices
+                .iter()
+                .map(|&i| (evaluations[i].0, &evaluations[i].1))
+                .collect();
+            let unique_ldes = batch_resident_ldes_by_shape_refs(
+                dft,
+                &unique_refs,
+                log_blowup,
+                release_traces_during_construction,
+                workspace_budget,
+                parallel_waves,
+            );
+            let mut slot_by_orig: Vec<Option<usize>> = vec![None; evaluations.len()];
+            for (pos, &orig_idx) in unique_indices.iter().enumerate() {
+                slot_by_orig[orig_idx] = Some(pos);
+            }
+            (0..evaluations.len())
+                .map(|i| {
+                    let src = canonical[i].unwrap_or(i);
+                    unique_ldes[slot_by_orig[src].expect("missing unique LDE slot")].clone()
+                })
+                .collect()
+        };
         // Preserve enough device headroom for lookup, quotient, and FRI
         // allocations. Spill the largest retained traces first, deriving the
         // policy from this device rather than a 96-GiB development machine.
@@ -1805,6 +2680,7 @@ where
         let mut by_size = evaluations
             .iter()
             .enumerate()
+            .filter(|(index, _)| canonical[*index].is_none())
             .map(|(index, (_, matrix))| {
                 (
                     index,
@@ -1927,7 +2803,30 @@ where
             return RowMajorMatrixCow::new(Cow::Owned(result.values), result_width)
                 .bit_reverse_rows();
         }
-        let lde = self.mmcs.get_matrices(prover_data)[idx];
+        if let Some((trace, trace_shift)) = self.mmcs.recompute_trace(prover_data, idx) {
+            let lde_height = trace.height() << self.fri.log_blowup;
+            if domain.shift() == Val::GENERATOR && lde_height >= domain.size() {
+                let mut prefix = self
+                    .mmcs
+                    .recompute_prefix_host(prover_data, idx, domain.size().max(trace.height()))
+                    .expect("recomputed matrix has a trace");
+                let width = prefix.width();
+                prefix.values.truncate(domain.size() * width);
+                return RowMajorMatrixCow::new(Cow::Owned(prefix.values), width).bit_reverse_rows();
+            }
+            let mut coeffs = self.dft.coset_idft_batch(trace.clone(), trace_shift);
+            let width = coeffs.width();
+            coeffs.values.resize(domain.size() * width, Val::ZERO);
+            let result = self
+                .dft
+                .coset_dft_batch(coeffs, domain.shift())
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            let result_width = result.width();
+            return RowMajorMatrixCow::new(Cow::Owned(result.values), result_width)
+                .bit_reverse_rows();
+        }
+        let lde = self.mmcs.get_matrix(prover_data, idx);
         if domain.shift() == Val::GENERATOR && lde.height() >= domain.size() {
             return lde.split_rows(domain.size()).0.as_cow().bit_reverse_rows();
         }
@@ -2433,13 +3332,34 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .sum::<usize>();
-            let fri_workspace_bytes = inverse_elements
+            // The reduced openings live through both phases of the open. The
+            // reduction phase adds the workspace (denominators, coset,
+            // interpolation scratch) and one regenerated panel of the largest
+            // recomputed LDE; the workspace is dropped before folding, which
+            // adds the committed FRI codewords and their trees.
+            let reduced_bytes = reduced_elements.saturating_mul(ext_degree * size_of::<Val>());
+            let max_recompute_panel = commitment_data_with_opening_points
+                .iter()
+                .zip(dimensions.iter())
+                .flat_map(|((data, _), round_dimensions)| {
+                    (0..round_dimensions.len()).filter_map(|index| {
+                        self.mmcs
+                            .recompute_source(data, index)
+                            .map(|source| source.panel_device_bytes(1, source.max_added_bits()))
+                    })
+                })
+                .max()
+                .unwrap_or(0);
+            let reduction_phase_bytes = inverse_elements
                 .saturating_mul(ext_degree * size_of::<Val>())
                 .saturating_add(cuda_max_height.saturating_mul(size_of::<Val>()))
                 .saturating_add(max_inverse_elements.saturating_mul(ext_degree * size_of::<Val>()))
-                .saturating_add(reduced_elements.saturating_mul(ext_degree * size_of::<Val>()))
-                .saturating_add(cuda_max_height.saturating_mul(ext_degree * size_of::<Val>() + 96))
-                .saturating_add(STREAM_BLOCK_BYTES)
+                .saturating_add(max_recompute_panel)
+                .saturating_add(STREAM_BLOCK_BYTES);
+            let folding_phase_bytes =
+                cuda_max_height.saturating_mul(ext_degree * size_of::<Val>() + 96);
+            let fri_workspace_bytes = reduced_bytes
+                .saturating_add(reduction_phase_bytes.max(folding_phase_bytes))
                 .saturating_add(total_device_bytes / 64);
             let admission_started = std::time::Instant::now();
             let admission_data = commitment_data_with_opening_points
@@ -2458,8 +3378,18 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                     fri_workspace_bytes.saturating_add(crate::cuda::minimum_free_bytes()),
                 );
             }
+            #[cfg(test)]
+            let free_after_admission =
+                if super::recompute::FAIL_FRI_ADMISSION.load(std::sync::atomic::Ordering::SeqCst) {
+                    0
+                } else {
+                    free_after_admission
+                };
+            // The host fallback below would materialize every recomputed LDE
+            // in full, so recomputed inputs always take the streamed path.
             if free_after_admission
                 >= fri_workspace_bytes.saturating_add(crate::cuda::minimum_free_bytes())
+                || max_recompute_panel > 0
             {
                 for &(point, log_height) in &point_logs {
                     inv_offsets.insert(point, inverse_count);
@@ -2694,6 +3624,78 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                                     .collect_vec()
                                             }
                                             .into_iter();
+                                            return Some(
+                                                known_rows
+                                                    .into_iter()
+                                                    .map(|row| {
+                                                        row.map_or_else(
+                                                            || {
+                                                                evaluated.next().expect(
+                                                                "one evaluation per unknown point",
+                                                            )
+                                                            },
+                                                            <[Challenge]>::to_vec,
+                                                        )
+                                                    })
+                                                    .collect_vec(),
+                                            );
+                                        }
+                                        if let Some(source) =
+                                            self.mmcs.recompute_source(data, matrix_index)
+                                        {
+                                            if points.is_empty() {
+                                                return Some(Vec::new());
+                                            }
+                                            assert_eq!(source.height(), dims.height);
+                                            assert_eq!(source.width(), dims.width);
+                                            let polynomial_height = source.trace_height();
+                                            let log_polynomial_height =
+                                                log2_strict_usize(polynomial_height);
+                                            let shift_power = Val::GENERATOR
+                                                .exp_power_of_2(log_polynomial_height);
+                                            let known_rows: Vec<Option<&[Challenge]>> = (0..points
+                                                .len())
+                                                .map(|point_idx| {
+                                                    crate::traits::known_opening(
+                                                        known,
+                                                        round_idx,
+                                                        matrix_index,
+                                                        point_idx,
+                                                    )
+                                                })
+                                                .collect();
+                                            let mut unknown: Vec<(usize, Vec<Goldilocks>)> =
+                                                Vec::new();
+                                            for (point_idx, &point) in points.iter().enumerate() {
+                                                if known_rows[point_idx].is_some() {
+                                                    continue;
+                                                }
+                                                let scale = (point
+                                                    .exp_power_of_2(log_polynomial_height)
+                                                    - shift_power)
+                                                    * (Val::from_usize(polynomial_height)
+                                                        * shift_power)
+                                                        .inverse();
+                                                let (scale_buf, d) =
+                                                    ext_to_goldilocks::<Val, Challenge>(
+                                                        scale, ext_degree,
+                                                    );
+                                                unknown.push((
+                                                    *inv_offsets.get(&point).unwrap(),
+                                                    scale_buf[..d].to_vec(),
+                                                ));
+                                            }
+                                            let evaluated = interpolate_recomputed::<
+                                                Val,
+                                                Challenge,
+                                            >(
+                                                &mut workspace,
+                                                source,
+                                                &unknown,
+                                                ext_degree,
+                                                ext_w,
+                                            );
+                                            let mut evaluated = evaluated.into_iter();
                                             return Some(
                                                 known_rows
                                                     .into_iter()
@@ -2973,6 +3975,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                         let mut reduced: [Option<CudaReducedOpening>; 33] =
                             core::array::from_fn(|_| None);
                         let mut reduction_tasks = CudaReductionTasks::new(ext_degree);
+                        let mut recomputed_reductions: Vec<RecomputedReduction<'_>> = Vec::new();
                         for (
                             ((((data, points), round_dimensions), openings_round), offsets_round),
                             spilled_mats,
@@ -3038,6 +4041,41 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                     );
                                     continue;
                                 }
+                                if let Some(source) = self.mmcs.recompute_source(data, matrix_index)
+                                {
+                                    let log_height = log2_strict_usize(dims.height);
+                                    reduced[log_height].get_or_insert_with(|| {
+                                        CudaReducedOpening::new_with_degree(
+                                            device_id,
+                                            dims.height,
+                                            ext_degree,
+                                        )
+                                    });
+                                    let entries = points
+                                        .iter()
+                                        .zip(openings)
+                                        .zip(offsets)
+                                        .map(|((&point, values), &offset)| {
+                                            let reduced_y: Challenge = dot_product(
+                                                col_weights.iter().copied(),
+                                                values.iter().copied(),
+                                            );
+                                            let (y_buf, d) = ext_to_goldilocks::<Val, Challenge>(
+                                                reduced_y, ext_degree,
+                                            );
+                                            let (off_buf, _) = ext_to_goldilocks::<Val, Challenge>(
+                                                offset, ext_degree,
+                                            );
+                                            (
+                                                *inv_offsets.get(&point).unwrap(),
+                                                y_buf[..d].to_vec(),
+                                                off_buf[..d].to_vec(),
+                                            )
+                                        })
+                                        .collect_vec();
+                                    recomputed_reductions.push((source, log_height, entries));
+                                    continue;
+                                }
                                 if !self.mmcs.is_matrix_cuda_resident(data, matrix_index) {
                                     continue;
                                 }
@@ -3076,6 +4114,14 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                         if !reduction_tasks.is_empty() {
                             workspace.reduce(&reduction_tasks, &col_weights_flat, ext_w);
                         }
+                        reduce_recomputed(
+                            &mut workspace,
+                            &mut reduced,
+                            &recomputed_reductions,
+                            &col_weights_flat,
+                            ext_degree,
+                            ext_w,
+                        );
                         let gpu_seconds = gpu_started.elapsed().as_secs_f64();
                         let cpu_reduced = cpu_reduced.join().unwrap();
                         (cpu_reduced, reduced, gpu_seconds)
@@ -3155,7 +4201,6 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
             .enumerate()
             .map(|(round_idx, ((data, points), round_dims))| {
                 let spilled_mats = self.mmcs.spilled_matrices(data);
-                let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Val>>> = None;
                 points
                     .iter()
                     .zip(round_dims.iter())
@@ -3213,9 +4258,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                 })
                                 .collect_vec();
                         }
-                        let mats =
-                            host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                        let mat = mats[mat_idx].as_view();
+                        let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                         let (low_coset, _) = mat.split_rows(h);
                         points_for_mat
                             .iter()
@@ -3274,7 +4317,6 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                 .zip(all_opened_values.iter())
         {
             let spilled_mats = self.mmcs.spilled_matrices(data);
-            let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Val>>> = None;
             for (mat_idx, (((points_for_mat, dims), openings_for_mat), spilled_mat)) in points
                 .iter()
                 .zip(round_dims.iter())
@@ -3335,8 +4377,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                         }
                     }
                 } else {
-                    let mats = host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                    let mat = mats[mat_idx].as_view();
+                    let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                     let mat_compressed = mat
                         .rowwise_packed_dot_product::<Challenge>(&packed_col_weights)
                         .collect::<Vec<_>>();
@@ -3497,6 +4538,64 @@ mod tests {
             })
             .collect_vec();
         assert_eq!(host_coset_lde_jobs(&dft, jobs, 2), expected);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn sequential_host_lde_jobs_match_serial_transforms() {
+        let dft = CudaDft::new(0).with_auxiliary_devices(&[]);
+        let jobs = (0..16)
+            .map(|index| {
+                let log_height = 12 + index % 3;
+                let width = 1 + index % 4;
+                let domain = TwoAdicMultiplicativeCoset::new(
+                    Goldilocks::from_usize(1 + index % 5),
+                    log_height,
+                )
+                .unwrap();
+                let values = (0..(1 << log_height) * width)
+                    .map(|i| Goldilocks::from_usize(i + index))
+                    .collect();
+                (domain, RowMajorMatrix::new(values, width))
+            })
+            .collect_vec();
+        let expected = jobs
+            .iter()
+            .map(|(domain, matrix)| {
+                let cpu = Radix2DitParallel::<Goldilocks>::default();
+                cpu.coset_lde_batch(matrix.clone(), 2, Goldilocks::GENERATOR / domain.shift())
+                    .bit_reverse_rows()
+                    .to_row_major_matrix()
+            })
+            .collect_vec();
+        let actual = host_coset_lde_jobs_sequential(&dft, jobs.clone(), 2);
+        assert_eq!(actual, expected);
+        for matrix in &actual {
+            assert!(matrix.values.iter().all(|&value| {
+                // SAFETY: Goldilocks is transparent over a u64; inspect
+                // physical storage without a canonicalizing accessor.
+                let raw = unsafe { core::mem::transmute::<Goldilocks, u64>(value) };
+                raw < Goldilocks::ORDER_U64
+            }));
+        }
+
+        // Duplicate inputs must share a single Arc-backed LDE and produce
+        // bit-for-bit identical commitments and openings to unshared CPU storage.
+        let dup_jobs = vec![jobs[0].clone(), jobs[1].clone(), jobs[0].clone()];
+        let shared = host_coset_lde_jobs_sequential_shared(&dft, dup_jobs, 2);
+        assert!(std::sync::Arc::ptr_eq(&shared[0], &shared[2]));
+        assert!(!std::sync::Arc::ptr_eq(&shared[0], &shared[1]));
+        let mmcs = CudaMmcs::new_plain(0, 0);
+        let unshared = vec![actual[0].clone(), actual[1].clone(), actual[0].clone()];
+        let (exp_cap, exp_data) = mmcs.commit_cpu_storage(unshared);
+        let (got_cap, got_data) = mmcs.commit_shared_host_storage(shared);
+        assert_eq!(got_cap, exp_cap);
+        for idx in [0usize, 3, 17, 128] {
+            let exp_open = mmcs.open_batch(idx, &exp_data);
+            let got_open = mmcs.open_batch(idx, &got_data);
+            assert_eq!(got_open.opened_values, exp_open.opened_values);
+            assert_eq!(got_open.opening_proof, exp_open.opening_proof);
+        }
     }
 
     #[test]

@@ -41,11 +41,12 @@ private theorem exists_value_matrixOpeningT (k : ℕ) (ζ : EF) {rows : Array (A
     exact ⟨⟨ζ, r⟩, List.mem_cons_self, r[0]'(by omega), Array.getElem_mem_toList _⟩
 
 omit [Inhabited D] in
-private theorem claimValues_openingClaims_ne_nilT {InputProof CommitProof : Type}
+/-- `claimValues_openingClaims_ne_nilT`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+private theorem claimValues_openingClaims_ne_nilTWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type}
     (sys : System F D) (proof : Proof F EF D InputProof CommitProof)
-    (hshape : Stark.shapeOk sys proof = true) (hd : 0 < ExtensionOps.degree (F := F) (EF := EF))
+    (hshape : Stark.shapeOkWith qlog sys proof = true) (hd : 0 < ExtensionOps.degree (F := F) (EF := EF))
     (ζ : EF) : (claimValues (openingClaims sys proof ζ)).toList ≠ [] := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true] at hshape
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true] at hshape
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hne⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hall⟩ := hshape
   cases hact : activeIndices proof.active with
   | nil => rw [hact] at hne; cases hne
@@ -63,6 +64,13 @@ private theorem claimValues_openingClaims_ne_nilT {InputProof CommitProof : Type
       exact List.mem_append_left _
         (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))
     · exact List.mem_map.mpr ⟨(ci, 0), hp, rfl⟩
+
+omit [Inhabited D] in
+private theorem claimValues_openingClaims_ne_nilT {InputProof CommitProof : Type}
+    (sys : System F D) (proof : Proof F EF D InputProof CommitProof)
+    (hshape : Stark.shapeOk sys proof = true) (hd : 0 < ExtensionOps.degree (F := F) (EF := EF))
+    (ζ : EF) : (claimValues (openingClaims sys proof ζ)).toList ≠ [] :=
+  claimValues_openingClaims_ne_nilTWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof) (hshape := hshape) (hd := hd) (ζ := ζ)
 
 end ValuesTensor
 
@@ -106,10 +114,10 @@ theorem lookupChallenges_ufreeTensor (m0 : RawMsg F EF D) {ms : ℕ → RawMsg F
   exact ⟨hβ, hγ, a1'.observe_next f M.toFieldModel _⟩
 
 omit [DecidableEq K] in
-/-- **The checks after the lookup challenges for `checkAfterChallengesTensor`.** -/
-theorem checkAfterChallengesTensor_ufreeTensor (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
+/-- `checkAfterChallengesTensor_ufreeTensor`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem checkAfterChallengesTensor_ufreeTensorWith {qlog : Stark.Circuit F → ℕ} (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
     (sys : System F D) (proof : Proof F EF D inputMmcs.MultiProof friMmcs.MultiProof)
-    (hshape : Stark.shapeOk sys proof = true) {ms : ℕ → RawMsg F EF D}
+    (hshape : Stark.shapeOkWith qlog sys proof = true) {ms : ℕ → RawMsg F EF D}
     {s : UStateTensor F EF D} {cur : RawMsg F EF D} (β γ acc : EF)
     (hs : UAtTensor ms s 2 cur false 0 0)
     (h2 : ms 2 = cur ++ secondMessage proof) (h3 : ms 3 = [.digest proof.quotientCommit])
@@ -187,7 +195,7 @@ theorem checkAfterChallengesTensor_ufreeTensor (inputMmcs : Mmcs F D) (friMmcs :
   have hne : (claimValues (openingClaims sys proof
       (Function.surjInv M.surj (answer f ms 3).field))).toList.map
         (Observation.ext (F := F) (D := D)) ≠ [] := fun h0 =>
-    claimValues_openingClaims_ne_nilT sys proof hshape (M.degree_eq ▸ M.extData.d_pos) _
+    (claimValues_openingClaims_ne_nilTWith (qlog := qlog)) sys proof hshape (M.degree_eq ▸ M.extData.d_pos) _
       (List.map_eq_nil_iff.mp h0)
   have a4 := a3'.observeAll_next f M.toFieldModel hne
   have a4' : UAtTensor ms _ 4 (ms 4) false 0 0 :=
@@ -199,19 +207,80 @@ theorem checkAfterChallengesTensor_ufreeTensor (inputMmcs : Mmcs F D) (friMmcs :
     exact (Nat.two_pow_pos _).ne'
   have hact_ne : ¬ (activeIndices proof.active).isEmpty := by
     have h := hshape
-    simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp only [Stark.shapeOkWith, Bool.and_eq_true, Bool.not_eq_true'] at h
     exact Bool.eq_false_iff.mp h.1.1.1.1.1.1.1.1.1.2
   have hpos : 0 < tensorNumChallenges (maxWidth (claimShape (openingClaims sys proof
       (Function.surjInv M.surj (answer f ms 3).field)))) +
       tensorNumChallenges (maxOpeningsPerHeight sys.fri.logBlowup (claimShape (openingClaims sys
         proof (Function.surjInv M.surj (answer f ms 3).field)))) := by
-    rw [claimShape_openingClaims sys proof hshape, ← M.degree_eq]
+    rw [claimShape_openingClaimsWith sys proof hshape, ← M.degree_eq]
     exact pos_tensorChallenges_starkShape sys M.extData.d hact_ne proof.logDegrees
   obtain ⟨tcol, topen, tcolW, topenW, tβ, tpow, tidx⟩ :=
     transcriptTailTensor_ufreeTensor f M.toFieldModel sys.fri
       (claimShape (openingClaims sys proof (Function.surjInv M.surj (answer f ms 3).field)))
       proof.openingProof 4 a4' hpos hC hF hfinal
   exact ⟨hz, hc, hu, hsh, _, rfl, hw, tcol, topen, tcolW, topenW, tβ, tpow, tidx⟩
+
+omit [DecidableEq K] in
+/-- **The checks after the lookup challenges for `checkAfterChallengesTensor`.** -/
+theorem checkAfterChallengesTensor_ufreeTensor (inputMmcs : Mmcs F D) (friMmcs : Mmcs EF D)
+    (sys : System F D) (proof : Proof F EF D inputMmcs.MultiProof friMmcs.MultiProof)
+    (hshape : Stark.shapeOk sys proof = true) {ms : ℕ → RawMsg F EF D}
+    {s : UStateTensor F EF D} {cur : RawMsg F EF D} (β γ acc : EF)
+    (hs : UAtTensor ms s 2 cur false 0 0)
+    (h2 : ms 2 = cur ++ secondMessage proof) (h3 : ms 3 = [.digest proof.quotientCommit])
+    (h4 : ms 4 = (claimValues (openingClaims sys proof
+      (Function.surjInv M.surj (answer f ms 3).field))).toList.map .ext)
+    (hC : ∀ i < numRounds sys.fri (claimShape (openingClaims sys proof
+        (Function.surjInv M.surj (answer f ms 3).field))),
+      ms (5 + i) = .digest (proof.openingProof.commitPhaseCommits.getD i default) ::
+        (if sys.fri.commitPowBits = 0 then []
+          else [.base (proof.openingProof.commitPowWitnesses.getD i 0)]))
+    (hF : ms (5 + numRounds sys.fri (claimShape (openingClaims sys proof
+        (Function.surjInv M.surj (answer f ms 3).field)))) =
+      finalMessage (numRounds sys.fri (claimShape (openingClaims sys proof
+          (Function.surjInv M.surj (answer f ms 3).field)))) proof.openingProof.finalPoly ++
+        (if sys.fri.queryPowBits = 0 then [] else [.base proof.openingProof.queryPowWitness]))
+    (h : checkAfterChallengesTensor inputMmcs friMmcs (uChallengerTensor f M.toFieldModel) sys
+      proof s β γ acc = true) :
+    let ζ := Function.surjInv M.surj (answer f ms 3).field
+    let sh := claimShape (openingClaims sys proof ζ)
+    zetaOk proof ζ = true ∧
+      constraintsOk sys proof β γ acc (Function.surjInv M.surj (answer f ms 2).field) ζ = true ∧
+      widthsUniform (openingClaims sys proof ζ) = true ∧
+      Fri.shapeOk sys.fri sh ((openingClaims sys proof ζ).map (·.commitment))
+        (claimPoints (openingClaims sys proof ζ)) (claimValues (openingClaims sys proof ζ))
+        proof.openingProof = true ∧
+      ∃ ch : TensorChallenges EF,
+        ch = transcriptFromTensor (uChallengerTensor f M.toFieldModel)
+          (mainChallenges (uChallengerTensor f M.toFieldModel) s proof).state sys.fri sh
+          (claimValues (openingClaims sys proof ζ)) proof.openingProof ∧
+        verifyWithTensor inputMmcs friMmcs sys.fri sh
+          ((openingClaims sys proof ζ).map (·.commitment))
+          (claimPoints (openingClaims sys proof ζ)) (claimValues (openingClaims sys proof ζ))
+          proof.openingProof ch = true ∧
+        ch.schedule.colChallenges =
+          ((List.range (tensorNumChallenges (maxWidth sh))).map fun k =>
+            Function.surjInv M.surj ((answer f ms 4).fieldAt k)).toArray ∧
+        ch.schedule.openChallenges =
+          ((List.range (tensorNumChallenges (maxOpeningsPerHeight sys.fri.logBlowup sh))).map fun k =>
+            Function.surjInv M.surj ((answer f ms 4).fieldAt
+              (tensorNumChallenges (maxWidth sh) + k))).toArray ∧
+        ch.schedule.colWeights = tensorWeights ch.schedule.colChallenges (maxWidth sh) ∧
+        ch.schedule.openWeights = tensorWeights ch.schedule.openChallenges
+          (maxOpeningsPerHeight sys.fri.logBlowup sh) ∧
+        ch.betas = ((List.range (numRounds sys.fri sh)).map fun i =>
+          Function.surjInv M.surj (answer f ms (5 + i)).field).toArray ∧
+        (ch.powOk = true →
+          (sys.fri.commitPowBits ≠ 0 → ∀ i < numRounds sys.fri sh,
+            (answer f ms (5 + i)).bits 0 sys.fri.commitPowBits = 0) ∧
+          (sys.fri.queryPowBits ≠ 0 →
+            (answer f ms (5 + numRounds sys.fri sh)).bits 0 sys.fri.queryPowBits = 0)) ∧
+        ch.indices = ((List.range sys.fri.numQueries).map fun t =>
+          (answer f ms (5 + numRounds sys.fri sh)).bits
+            (t + if sys.fri.queryPowBits = 0 then 0 else 1)
+            (logMaxHeight sys.fri.logBlowup sh)).toArray :=
+  checkAfterChallengesTensor_ufreeTensorWith (qlog := Stark.quotientLog) (inputMmcs := inputMmcs) (friMmcs := friMmcs) (sys := sys) (proof := proof) (hshape := hshape) (β := β) (γ := γ) (acc := acc) (hs := hs) (h2 := h2) (h3 := h3) (h4 := h4) (hC := hC) (hF := hF) (h := h) (M := M) (f := f)
 
 end ChallengesTensor
 

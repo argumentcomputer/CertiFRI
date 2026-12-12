@@ -19,3 +19,9 @@ path = ".."
 
 [[lean_lib]]
 name = "CertiFriProofs"
+
+# Theorems' runnable hypotheses evaluated on the test fixtures; imports the
+# root package's test library, so it is not part of the default target.
+[[lean_lib]]
+name = "CertiFriProofsFixtures"
+roots = ["CertiFriProofs.Audit128.CompleteFinalFixtures", "CertiFriProofs.Audit128.CompleteWitness"]

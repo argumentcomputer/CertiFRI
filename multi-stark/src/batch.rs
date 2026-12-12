@@ -1000,6 +1000,7 @@ impl<SC: StarkGenericConfig> System<SC> {
         Com<SC>: PartialEq,
         SC::Challenger: Clone,
     {
+        let _timer = crate::prover::PhaseTimer::start("verify_batch");
         let BatchProof {
             preamble,
             proofs,
@@ -1141,6 +1142,7 @@ where
     where
         SC::Challenger: Clone,
     {
+        let _timer = crate::prover::PhaseTimer::start("batch_shard");
         let pin = match transcript.pin_point {
             Some(point) => {
                 let (values, from_commitment) = pins
@@ -1203,6 +1205,8 @@ where
         T: Into<crate::witness::PreparedWitness<Val<SC>>>,
     {
         let _g = tracing::info_span!("stark/batch_pins").entered();
+        #[cfg(feature = "cuda")]
+        let _pin_cache_guard = crate::cuda::enter_batch_pins_cache_scope();
         let fixed = self.fixed_values_for(
             key,
             preamble.headers.iter().map(|h| h.active.as_slice()),
@@ -2346,6 +2350,31 @@ mod tests {
                 regenerated.to_bytes().unwrap(),
                 retained.to_bytes().unwrap()
             );
+        }
+
+        #[test]
+        fn unpinned_traces_are_capped_below_the_two_adicity() {
+            use crate::types::{V6_UNPINNED_MAX_LOG_LDE_HEIGHT, v6_max_log_degree};
+            assert_eq!(V6_UNPINNED_MAX_LOG_LDE_HEIGHT, 31);
+            assert_eq!(v6_max_log_degree(2, false), 29);
+            assert_eq!(v6_max_log_degree(4, false), 27);
+            assert_eq!(v6_max_log_degree(2, true), 30);
+            assert_eq!(v6_max_log_degree(4, true), 28);
+            assert_eq!(v6(false).max_log_degree(), 30);
+            assert_eq!(v6(true).max_log_degree(), 31);
+            assert_eq!(v6(true).with_stage_1_pinning(false).max_log_degree(), 30);
+
+            let (system, key) = byte_system(v6(false));
+            let batch = system.prove_batch(&key, shards(&system), vec![]);
+            system.verify_batch(&batch).unwrap();
+            let cap = system.config.max_log_degree();
+            assert!(cap < v6(true).max_log_degree());
+            let mut tall = batch.preamble.clone();
+            tall.headers[0].log_degrees[0] = u8::try_from(cap + 1).unwrap();
+            assert!(matches!(
+                system.verify_batch_shard(&tall, &[], 0, &batch.proofs[0]),
+                Err(VerificationError::BatchShapeMismatch)
+            ));
         }
 
         #[test]

@@ -416,8 +416,10 @@ impl ProverKeyCache {
         ) {
             Ok(Some((mut loaded_circuits, preprocessed_indices, commit, data, _loaded_orig))) => {
                 if retain_preprocessed {
+                    let mut shared_prep = Vec::new();
                     for (circuit, mat) in loaded_circuits.iter_mut().zip(preprocessed_mats) {
-                        circuit.preprocessed = mat;
+                        circuit.preprocessed = mat
+                            .map(|m| crate::system::share_preprocessed_matrix(&mut shared_prep, m));
                     }
                 }
                 let system = System {
@@ -426,6 +428,7 @@ impl ProverKeyCache {
                     preprocessed_commit: commit,
                     preprocessed_indices,
                     vk_digest,
+                    vk_digest_64: [0u8; 64],
                 };
                 return (
                     system,
@@ -570,10 +573,13 @@ impl ProverKeyCache {
         ) {
             Ok(Some((mut circuits, preprocessed_indices, commit, data, loaded_orig))) => {
                 if retain_preprocessed {
+                    let mut shared_prep = Vec::new();
                     let mut orig_iter = loaded_orig.into_iter();
                     for (circuit, slot) in circuits.iter_mut().zip(&preprocessed_indices) {
                         if slot.is_some() {
-                            circuit.preprocessed = orig_iter.next().flatten();
+                            circuit.preprocessed = orig_iter.next().flatten().map(|m| {
+                                crate::system::share_preprocessed_matrix(&mut shared_prep, m)
+                            });
                         }
                     }
                 }
@@ -587,6 +593,7 @@ impl ProverKeyCache {
                     preprocessed_commit: commit,
                     preprocessed_indices,
                     vk_digest,
+                    vk_digest_64: [0u8; 64],
                 };
                 return (
                     system,
@@ -1488,6 +1495,8 @@ where
         ProtocolVersion::V5 => 5,
         ProtocolVersion::V6 => 6,
         ProtocolVersion::V6Zk => 7,
+        ProtocolVersion::V7 => 8,
+        ProtocolVersion::V7Zk => 9,
     };
     h.update(&[version_tag]);
     hash_u64(&mut h, <SC::Challenge as ExtensionOf<Val>>::D);
@@ -2760,7 +2769,7 @@ fn recompute_cuda_ldes_from_orig(
     lde_matrices: &[CachedMatrixEntry],
 ) -> io::Result<(
     Vec<Option<CudaLde>>,
-    Vec<OnceLock<RowMajorMatrix<Val>>>,
+    Vec<OnceLock<Arc<RowMajorMatrix<Val>>>>,
     Vec<OnceLock<SpilledMatrix>>,
     Vec<Dimensions>,
 )> {
@@ -2773,16 +2782,46 @@ fn recompute_cuda_ldes_from_orig(
 
     let mut lde_pack: Option<SpillPackWriter> = None;
     let mut resident: Vec<Option<CudaLde>> = Vec::with_capacity(count);
-    let mut committed_matrices: Vec<OnceLock<RowMajorMatrix<Val>>> = Vec::with_capacity(count);
+    let mut committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Val>>>> = Vec::with_capacity(count);
     let mut spilled_matrices: Vec<OnceLock<SpilledMatrix>> = Vec::with_capacity(count);
     let mut dimensions: Vec<Dimensions> = Vec::with_capacity(count);
     let mut resident_bytes = 0usize;
     let mut pending_resident = PendingResidentLdeBatch::new();
+    let mut seen_orig: std::collections::HashMap<(u64, u64, u64), usize> =
+        std::collections::HashMap::new();
 
     for (idx, (orig_entry_opt, lde_entry)) in orig_matrices.iter().zip(lde_matrices).enumerate() {
         let orig_entry = orig_entry_opt.as_ref().ok_or_else(|| {
             invalid_data("compact cache missing 1x original trace for CUDA LDE recomputation")
         })?;
+        let orig_key = (orig_entry.offset, orig_entry.height, orig_entry.width);
+        if let Some(&first) = seen_orig.get(&orig_key) {
+            if resident[first].is_none()
+                && committed_matrices[first].get().is_none()
+                && spilled_matrices[first].get().is_none()
+                && !pending_resident.is_empty()
+            {
+                pending_resident.flush_into(dft, added_bits, &mut resident);
+            }
+            dimensions.push(dimensions[first]);
+            let host_cell = OnceLock::new();
+            let spilled_cell = OnceLock::new();
+            if let Some(lde) = resident[first].as_ref() {
+                resident.push(Some(lde.clone()));
+            } else if let Some(sp) = spilled_matrices[first].get() {
+                let _ = spilled_cell.set(sp.clone());
+                resident.push(None);
+            } else if let Some(hm) = committed_matrices[first].get() {
+                let _ = host_cell.set(Arc::clone(hm));
+                resident.push(None);
+            } else {
+                resident.push(None);
+            }
+            committed_matrices.push(host_cell);
+            spilled_matrices.push(spilled_cell);
+            continue;
+        }
+        seen_orig.insert(orig_key, idx);
         let sp_orig = entry_to_spilled_matrix(Arc::clone(orig_file), orig_entry)?;
         let evals = sp_orig.read_all();
         let height = evals.height();
@@ -2852,7 +2891,7 @@ fn recompute_cuda_ldes_from_orig(
             }
             if config_spill_dir.is_none() && host_spill_headroom(device_id, lde_bytes) {
                 let (host_mat, _) = dft.coset_lde_to_host(&evals, added_bits, shift, None);
-                let _ = host_cell.set(host_mat);
+                let _ = host_cell.set(Arc::new(host_mat));
                 resident.push(None);
             } else {
                 let writer = lde_pack.get_or_insert_with(|| SpillPackWriter::create(spill_dir));
@@ -2908,6 +2947,10 @@ where
         } => {
             let count = resident.len();
             lde_matrices.reserve(count);
+            let mut written_handles: std::collections::HashMap<
+                *const std::ffi::c_void,
+                CachedMatrixEntry,
+            > = std::collections::HashMap::new();
             for i in 0..count {
                 if let Some(writer) = &mut lde_writer {
                     if let Some(sp) = spilled_matrices[i].get() {
@@ -2915,7 +2958,13 @@ where
                     } else if resident_active[i].load(Ordering::Acquire)
                         && let Some(lde) = resident[i].as_ref()
                     {
-                        lde_matrices.push(write_cuda_lde(writer, lde, &mut scratch)?);
+                        if let Some(prev) = written_handles.get(&lde.raw_handle()) {
+                            lde_matrices.push(prev.clone());
+                        } else {
+                            let entry = write_cuda_lde(writer, lde, &mut scratch)?;
+                            written_handles.insert(lde.raw_handle(), entry.clone());
+                            lde_matrices.push(entry);
+                        }
                     } else if let Some(mat) = committed_matrices[i].get() {
                         lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
                     } else {
@@ -2945,8 +2994,18 @@ where
                         lde_matrices.push(write_host_matrix(writer, mat, &mut scratch)?);
                     }
                 } else {
+                    let mut written_handles: std::collections::HashMap<
+                        *const std::ffi::c_void,
+                        CachedMatrixEntry,
+                    > = std::collections::HashMap::new();
                     for lde in resident.iter() {
-                        lde_matrices.push(write_cuda_lde(writer, lde, &mut scratch)?);
+                        if let Some(prev) = written_handles.get(&lde.raw_handle()) {
+                            lde_matrices.push(prev.clone());
+                        } else {
+                            let entry = write_cuda_lde(writer, lde, &mut scratch)?;
+                            written_handles.insert(lde.raw_handle(), entry.clone());
+                            lde_matrices.push(entry);
+                        }
                     }
                 }
             } else {
@@ -3143,7 +3202,7 @@ fn load_cuda_mmcs(
                 let host_cell = OnceLock::new();
                 let spilled_cell = OnceLock::new();
                 if loaded.load_in_memory {
-                    let _ = host_cell.set(sp.read_all());
+                    let _ = host_cell.set(Arc::new(sp.read_all()));
                 } else {
                     let _ = spilled_cell.set(sp);
                 }
@@ -3186,6 +3245,7 @@ fn load_cuda_mmcs(
         materialize_spilled: Box::new(SpilledMatrix::read_all),
         committed_matrices,
         spilled_matrices,
+        recompute: crate::cuda::recompute::RecomputeTier::default(),
         deferred_matrices: (0..count).map(|_| None).collect(),
         dimensions,
         retained_traces,
@@ -3382,7 +3442,7 @@ fn load_cuda_hiding(
                 let host_cell = OnceLock::new();
                 let spilled_cell = OnceLock::new();
                 if loaded.load_in_memory {
-                    let _ = host_cell.set(sp.read_all());
+                    let _ = host_cell.set(Arc::new(sp.read_all()));
                 } else {
                     let _ = spilled_cell.set(sp);
                 }

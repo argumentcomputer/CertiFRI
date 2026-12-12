@@ -70,6 +70,10 @@ impl<F, EF, Challenger, Dft: Default, ValMmcs, ChallengeMmcs, Inner>
         self.fri_parameters
     }
 
+    pub(crate) fn inner(&self) -> &Inner {
+        &self.inner
+    }
+
     pub(crate) fn inner_mut(&mut self) -> &mut Inner {
         &mut self.inner
     }

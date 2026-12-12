@@ -148,12 +148,9 @@ def shapePoints (shape : ClaimShape) (ζ : EF) : Array EF :=
       if p = 0 then ζ else nextPoint (F := F) m.logDegree ζ).toArray
 
 omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] in
-/-- What the shape check says about the numbers of opened rows: the bitmap has
-one bit per circuit, the fixed trace of an inactive circuit is opened on one
-row, and for an active circuit the main trace and the lookup trace are opened
-on two rows, the quotient on one and the fixed trace on two. -/
-private theorem shapeOk_rows {InputProof CommitProof : Type} {sys : System F D}
-    {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) :
+/-- `shapeOk_rows`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+private theorem shapeOk_rowsWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type} {sys : System F D}
+    {proof : Proof F EF D InputProof CommitProof} (h : shapeOkWith qlog sys proof = true) :
     proof.active.size = sys.circuits.size ∧
     (∀ ci < sys.circuits.size, proof.active.getD ci false = false →
       (sys.preprocessedIndices.getD ci none).isNone = false →
@@ -163,7 +160,7 @@ private theorem shapeOk_rows {InputProof CommitProof : Type} {sys : System F D}
       (proof.quotientOpened.getD p.2 #[]).size = 1 ∧
       ((sys.preprocessedIndices.getD p.1 none).isNone = false →
         (preprocessedRows sys proof p.1).size = 2) := by
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, rowsOk, Bool.or_eq_true,
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, rowsOk, Bool.or_eq_true,
     beq_iff_eq, decide_eq_true_eq, List.mem_range] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, hin⟩, hact⟩ := h
   refine ⟨hsize, fun ci hci ha hp => ?_, fun p hp => ?_⟩
@@ -179,6 +176,24 @@ private theorem shapeOk_rows {InputProof CommitProof : Type} {sys : System F D}
     · rw [hpre] at h3
       exact absurd h3 (by simp)
     · exact h3.1
+
+omit [TwoAdicOps F] [Inhabited D] [DecidableEq D] in
+/-- What the shape check says about the numbers of opened rows: the bitmap has
+one bit per circuit, the fixed trace of an inactive circuit is opened on one
+row, and for an active circuit the main trace and the lookup trace are opened
+on two rows, the quotient on one and the fixed trace on two. -/
+private theorem shapeOk_rows {InputProof CommitProof : Type} {sys : System F D}
+    {proof : Proof F EF D InputProof CommitProof} (h : shapeOk sys proof = true) :
+    proof.active.size = sys.circuits.size ∧
+    (∀ ci < sys.circuits.size, proof.active.getD ci false = false →
+      (sys.preprocessedIndices.getD ci none).isNone = false →
+      (preprocessedRows sys proof ci).size = 1) ∧
+    ∀ p ∈ (activeIndices proof.active).zipIdx,
+      (proof.stage1Opened.getD p.2 #[]).size = 2 ∧ (proof.stage2Opened.getD p.2 #[]).size = 2 ∧
+      (proof.quotientOpened.getD p.2 #[]).size = 1 ∧
+      ((sys.preprocessedIndices.getD p.1 none).isNone = false →
+        (preprocessedRows sys proof p.1).size = 2) :=
+  shapeOk_rowsWith (qlog := Stark.quotientLog) (h := h)
 
 omit [FieldOps EF] in
 /-- The opening points of a matrix opened at as many points as it has rows. -/
@@ -206,10 +221,9 @@ private theorem points_traces (act : List ℕ) (logDegrees : Array ℕ) (width :
   exact points_matrixOpening _ _ _ (by rw [List.length_map, List.length_range, h p hp])
 
 omit [Inhabited D] [DecidableEq D] in
-/-- The opening points of the fixed traces of a proof that passes the shape
-check are those of their shapes. -/
-private theorem points_fixed {InputProof CommitProof : Type} (sys : System F D)
-    (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+/-- `points_fixed`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+private theorem points_fixedWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOkWith qlog sys proof = true) (ζ : EF) :
     (((List.range sys.circuits.size).filterMap fun ci =>
       if (sys.preprocessedIndices.getD ci none).isNone then none
       else
@@ -225,7 +239,7 @@ private theorem points_fixed {InputProof CommitProof : Type} (sys : System F D)
       (fixedShapes sys (activeIndices proof.active) proof.logDegrees).flatMap fun m =>
         (List.range m.numPoints).map fun p =>
           if p = 0 then ζ else nextPoint (F := F) m.logDegree ζ := by
-  obtain ⟨hsize, hin, hact⟩ := shapeOk_rows h
+  obtain ⟨hsize, hin, hact⟩ := (shapeOk_rowsWith (qlog := qlog)) h
   rw [fixedShapes, List.flatMap_def, List.flatMap_def, List.map_filterMap, List.map_filterMap]
   congr 1
   refine List.filterMap_congr fun ci hci => ?_
@@ -256,14 +270,35 @@ private theorem points_fixed {InputProof CommitProof : Type} (sys : System F D)
       rfl
 
 omit [Inhabited D] [DecidableEq D] in
-/-- The opening points of a proof that passes the shape check are those of its
-shape. -/
-theorem claimPoints_openingClaims {InputProof CommitProof : Type} (sys : System F D)
+/-- The opening points of the fixed traces of a proof that passes the shape
+check are those of their shapes. -/
+private theorem points_fixed {InputProof CommitProof : Type} (sys : System F D)
     (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+    (((List.range sys.circuits.size).filterMap fun ci =>
+      if (sys.preprocessedIndices.getD ci none).isNone then none
+      else
+        match (activeIndices proof.active).idxOf? ci with
+        | some pos =>
+          some (matrixOpening (proof.logDegrees.getD pos 0)
+            [ζ, nextPoint (F := F) (proof.logDegrees.getD pos 0) ζ]
+            (preprocessedRows sys proof ci))
+        | none =>
+          some (matrixOpening (Nat.log2 (sys.circuits.getD ci default).preprocessedHeight)
+            [ζ] (preprocessedRows sys proof ci))).flatMap fun m =>
+        m.points.toList.map (·.point)) =
+      (fixedShapes sys (activeIndices proof.active) proof.logDegrees).flatMap fun m =>
+        (List.range m.numPoints).map fun p =>
+          if p = 0 then ζ else nextPoint (F := F) m.logDegree ζ :=
+  points_fixedWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof) (h := h) (ζ := ζ)
+
+omit [Inhabited D] [DecidableEq D] in
+/-- `claimPoints_openingClaims`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem claimPoints_openingClaimsWith {qlog : Stark.Circuit F → ℕ} {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOkWith qlog sys proof = true) (ζ : EF) :
     claimPoints (openingClaims sys proof ζ) =
       shapePoints (F := F) (starkShape sys (ExtensionOps.degree (F := F) (EF := EF)) proof.active
         proof.logDegrees) ζ := by
-  obtain ⟨-, -, hact⟩ := shapeOk_rows h
+  obtain ⟨-, -, hact⟩ := (shapeOk_rowsWith (qlog := qlog)) h
   have h1 := points_traces (F := F) (activeIndices proof.active) proof.logDegrees
     (fun ci => (sys.circuits.getD ci default).mainWidth) 2 ζ proof.stage1Opened
     fun p hp => (hact p hp).1
@@ -274,7 +309,7 @@ theorem claimPoints_openingClaims {InputProof CommitProof : Type} (sys : System 
     (fun ci => (sys.circuits.getD ci default).quotientDegree *
       ExtensionOps.degree (F := F) (EF := EF)) 1 ζ proof.quotientOpened
     fun p hp => (hact p hp).2.2.1
-  have h4 := points_fixed sys proof h ζ
+  have h4 := (points_fixedWith (qlog := qlog)) sys proof h ζ
   rw [claimPoints, shapePoints, openingClaims, starkShape]
   congr 1
   cases sys.preprocessedCommit with
@@ -286,6 +321,16 @@ theorem claimPoints_openingClaims {InputProof CommitProof : Type} (sys : System 
     simp only [Array.toList_append, List.flatMap_append, List.flatMap_cons, List.flatMap_nil]
     rw [← h1, ← h2, ← h3, ← h4]
     rfl
+
+omit [Inhabited D] [DecidableEq D] in
+/-- The opening points of a proof that passes the shape check are those of its
+shape. -/
+theorem claimPoints_openingClaims {InputProof CommitProof : Type} (sys : System F D)
+    (proof : Proof F EF D InputProof CommitProof) (h : shapeOk sys proof = true) (ζ : EF) :
+    claimPoints (openingClaims sys proof ζ) =
+      shapePoints (F := F) (starkShape sys (ExtensionOps.degree (F := F) (EF := EF)) proof.active
+        proof.logDegrees) ζ :=
+  claimPoints_openingClaimsWith (qlog := Stark.quotientLog) (sys := sys) (proof := proof) (h := h) (ζ := ζ)
 
 /-! ## The lookup messages of a preamble -/
 

@@ -1747,6 +1747,12 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
             );
             return self.mmcs.commit_cuda_spillable(ldes);
         }
+        if super::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] stage commit off the resident path: storage={storage:?} exceeds_domain={exceeds_domain} lde={lde_bytes} trace={max_trace_bytes} workspace={max_workspace} min_free={min_free} free={initial_free} reserved={}",
+                super::reserved_device_bytes(device_id),
+            );
+        }
         let evaluations = match try_commit_recomputable(
             &self.dft,
             &self.mmcs,

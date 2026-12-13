@@ -1087,6 +1087,7 @@ where
                 drop(_g);
                 result
             } else {
+                let host_started = timers.then(std::time::Instant::now);
                 let (stage_2_traces, intermediate_accumulators) = self.host_lookup_traces(
                     key,
                     &stage_1_trace_data,
@@ -1161,6 +1162,12 @@ where
                 };
                 let (commitment, data) = pcs.commit(evaluations);
                 drop(_g);
+                if let Some(started) = host_started {
+                    eprintln!(
+                        "[multi-stark/phase] stage2 on the host: {:.3}s active={num_active}",
+                        started.elapsed().as_secs_f64()
+                    );
+                }
                 (commitment, data, intermediate_accumulators)
             };
         challenger.observe_commitment(stage_2_trace_commit.clone());

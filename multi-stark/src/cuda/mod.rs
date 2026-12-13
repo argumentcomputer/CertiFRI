@@ -7048,6 +7048,19 @@ pub(crate) fn device_memory_info(device_id: i32) -> (usize, usize) {
     )
 }
 
+/// `(free, total, reserved)` device bytes on `device_id`: what the driver and
+/// the allocation pool report free and in total, and what the live
+/// [`DeviceMemoryReservation`]s hold back from admission.
+#[must_use]
+pub fn device_memory_snapshot(device_id: i32) -> (usize, usize, usize) {
+    let mut free_bytes = 0;
+    let mut total_bytes = 0;
+    let status =
+        unsafe { multi_stark_cuda_memory_info(device_id, &mut free_bytes, &mut total_bytes) };
+    check_cuda(status, "CUDA device initialization");
+    (free_bytes, total_bytes, reserved_device_bytes(device_id))
+}
+
 fn device_reservations() -> &'static std::sync::Mutex<std::collections::BTreeMap<i32, usize>> {
     static RESERVATIONS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::BTreeMap<i32, usize>>,
@@ -7126,8 +7139,18 @@ impl Drop for DeviceMemoryReservation {
 /// Memory held by live buffers is unaffected. Call it once proving is done and
 /// before another process or a different backend needs the devices.
 pub fn release_device_memory() {
+    let before = memory_diagnostics_enabled().then(|| {
+        let device = configured_device();
+        (device, device_memory_snapshot(device))
+    });
     let status = unsafe { multi_stark_cuda_release_memory() };
     check_cuda(status, "CUDA memory release");
+    if let Some((device, (free_before, _, reserved_before))) = before {
+        let (free, total, reserved) = device_memory_snapshot(device);
+        eprintln!(
+            "[multi-stark/cuda] release device {device}: free {free_before} -> {free} of {total} B, reserved {reserved_before} -> {reserved} B"
+        );
+    }
 }
 
 /// Device bytes admission keeps free beyond what a phase needs:
@@ -7474,7 +7497,9 @@ pub(crate) fn host_spill_headroom(device_id: i32, needed_bytes: usize) -> bool {
     needed_bytes <= usable && needed_bytes <= total / 2
 }
 
-pub(crate) fn memory_diagnostics_enabled() -> bool {
+/// Whether `MULTI_STARK_CUDA_MEMORY_LOG` asks for device-memory diagnostics.
+#[must_use]
+pub fn memory_diagnostics_enabled() -> bool {
     std::env::var_os("MULTI_STARK_CUDA_MEMORY_LOG").is_some()
 }
 

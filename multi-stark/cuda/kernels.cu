@@ -12898,9 +12898,19 @@ extern "C" int multi_stark_cuda_blake3_grind(
     return static_cast<int>(status);
 }
 
+// Per-thread stack size the release restores: the CUDA default.
+constexpr size_t RELEASED_STACK_BYTES = 1024;
+
 // Return what the default pool retains (see `retain_default_pool`) on every
 // visible device to the driver, once each device's queued work completes, so
 // another process or a later stage can allocate it. Live allocations stay.
+//
+// The local-memory reservation goes too. The driver grows it to the largest
+// per-thread stack frame any launched kernel needs times every thread the
+// device can hold, and never shrinks it on its own: one trace writer with a
+// 94 KB frame keeps about 27 GB of a 188-SM device reserved for the rest of
+// the process. Lowering the stack limit back to the default frees it; the
+// next launch that needs a deeper stack grows it again.
 extern "C" int multi_stark_cuda_release_memory() {
     int count = 0;
     cudaError_t status = cudaGetDeviceCount(&count);
@@ -12908,6 +12918,16 @@ extern "C" int multi_stark_cuda_release_memory() {
         cudaMemPool_t pool = nullptr;
         status = cudaSetDevice(device_id);
         if (status == cudaSuccess) status = cudaDeviceSynchronize();
+        if (status == cudaSuccess) {
+            size_t stack_bytes = 0;
+            if (cudaDeviceGetLimit(&stack_bytes, cudaLimitStackSize) == cudaSuccess &&
+                stack_bytes > RELEASED_STACK_BYTES) {
+                // A refused shrink only leaves the reservation in place.
+                if (cudaDeviceSetLimit(cudaLimitStackSize, RELEASED_STACK_BYTES) != cudaSuccess) {
+                    (void)cudaGetLastError();
+                }
+            }
+        }
         if (status == cudaSuccess) status = cudaDeviceGetDefaultMemPool(&pool, device_id);
         if (status == cudaSuccess) status = cudaMemPoolTrimTo(pool, 0);
     }

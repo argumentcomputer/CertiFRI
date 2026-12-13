@@ -2335,6 +2335,7 @@ where
 {
     use crate::cuda::mmcs::CudaCommitMmcs;
 
+    let lookup_started = std::time::Instant::now();
     let any_spilled_or_nonresident_streaming = inputs.iter().any(|input| {
         mmcs.spilled_matrices(input.stage_1.0)[input.stage_1.1].is_some()
             || input
@@ -2373,7 +2374,12 @@ where
             }
         }
     }
-    if any_spilled_or_nonresident_streaming {
+    // Without a spill directory nothing is spilled, and the spilled commit
+    // declines; a shape-only job whose trace left the device then takes the
+    // direct path below, which reads its lookup values back from the
+    // committed trace, so one such job does not send every circuit of the
+    // shard to the host.
+    if any_spilled_or_nonresident_streaming && mmcs.spill_dir().is_some() {
         return cuda_spilled_lookup_commit(
             dft,
             mmcs,
@@ -2866,7 +2872,15 @@ where
             first.stage_1.0.release_original_traces();
             first.stage_1.0.release_all_device_traces();
         }
+        let commit_started = std::time::Instant::now();
         let (commitment, data) = commit_traces(evaluations)?;
+        if crate::cuda::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] lookup traces-only commit: {:.3}s (jobs {:.3}s)",
+                commit_started.elapsed().as_secs_f64(),
+                commit_started.duration_since(lookup_started).as_secs_f64(),
+            );
+        }
         return Some((commitment, data, intermediates));
     }
     // Phase B: batch in-place coset LDEs across all scanned lookup traces

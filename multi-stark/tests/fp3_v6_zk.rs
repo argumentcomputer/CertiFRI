@@ -1336,3 +1336,178 @@ fn v6_zk_multi_arity_8ary_rejects_256_row_preprocessed_at_setup() {
     };
     let _ = System::new(config, [prep_256]);
 }
+
+/// Full Protocol `v6-zk` (`GoldilocksBlake3V6ZkConfig`, `ExtVal3`, Tensor
+/// batching) prove + verify + serialize/deserialize round-trips at
+/// `log_blowup = 5` (blowup 32), `max_log_arity = 3`, for `num_queries` in
+/// `{44, 45, 47}`, covering single-circuit and multi-circuit + preprocessed +
+/// lookup + mismatched-height systems.
+#[test]
+fn v6_zk_log_blowup_5_single_and_multi_circuit_roundtrip() {
+    use multi_stark::p3_adapter::fri_batching::{
+        BALANCED_TENSOR_HTENSOR_CAP_EXP, default_tensor_htensor_cap_exp,
+    };
+    use multi_stark::types::v6_zk_max_log_degree;
+
+    assert_eq!(v6_zk_max_log_degree(5), Some(25));
+    let comm = CommitmentParameters {
+        log_blowup: 5,
+        cap_height: 0,
+    };
+
+    let single_rows = 512usize;
+    let (single_traces, single_claims) = build_single_circuit_witness(single_rows, 777, 19);
+    let single_claim_refs: Vec<&[Val]> = single_claims.iter().map(Vec::as_slice).collect();
+
+    // Multi-circuit with preprocessed tables, cross-circuit lookups, ExtExpr,
+    // and mismatched heights (512 and 1024, both >= 2^min_zk_log_degree(47, 3, 3)).
+    let n_small = 512usize;
+    let n_big = 1024usize;
+    let build_multi_lb5 = || {
+        // Circuit 0: 512-row preprocessed ROM (`prep[0] = 0..511`), pulled by circuits 1 & 2.
+        let rom_prep =
+            RowMajorMatrix::new((0..u32::try_from(n_small).unwrap()).map(f).collect(), 1);
+        let mut rom_mults = vec![0u32; n_small];
+
+        // Circuit 1: 512-row worker with preprocessed table, cubic ExtExpr, and lookup push.
+        let work_prep = RowMajorMatrix::new(
+            (0..u32::try_from(n_small).unwrap())
+                .map(|r| f(r + 1))
+                .collect(),
+            1,
+        );
+        let mut work_vals = Vec::with_capacity(n_small * 4);
+        for row in 0..n_small {
+            let key = (row * 7 + 3) % n_small;
+            rom_mults[key] += 1;
+            let k = f(u32::try_from(key).unwrap());
+            let p = f(u32::try_from(row + 1).unwrap());
+            let sq = k * k;
+            work_vals.extend([k, p, sq, sq + p]);
+        }
+
+        // Circuit 2: 1024-row mismatched-height worker pulling & pushing ROM values.
+        let mut big_vals = Vec::with_capacity(n_big * 3);
+        for row in 0..n_big {
+            let key = (row * 11 + 5) % n_small;
+            rom_mults[key] += 1;
+            let k = f(u32::try_from(key).unwrap());
+            let y = f(u32::try_from(row + 17).unwrap());
+            big_vals.extend([k, y, k * y + f(1)]);
+        }
+
+        let rom_trace = RowMajorMatrix::new(rom_mults.into_iter().map(f).collect(), 1);
+        let inputs = vec![
+            CircuitInputs {
+                main_width: 1,
+                preprocessed: Some(rom_prep),
+                constraints: vec![],
+                ext_constraints: vec![],
+                lookups: vec![Lookup::pull(
+                    Expr::main(0),
+                    vec![Expr::constant(f(10)), Expr::preprocessed(0)],
+                )],
+                lookup_group_size: 1,
+            },
+            CircuitInputs {
+                main_width: 4,
+                preprocessed: Some(work_prep),
+                constraints: vec![
+                    Expr::main(2) - Expr::main(0) * Expr::main(0),
+                    Expr::main(3) - Expr::main(2) - Expr::preprocessed(0),
+                ],
+                ext_constraints: vec![
+                    ExtExpr::from(Expr::main(0))
+                        * ExtExpr::Coords(vec![
+                            Expr::main(0),
+                            Expr::main(1),
+                            Expr::preprocessed(0),
+                        ])
+                        - ExtExpr::Coords(vec![
+                            Expr::main(2),
+                            Expr::main(0) * Expr::main(1),
+                            Expr::main(0) * Expr::preprocessed(0),
+                        ]),
+                ],
+                lookups: vec![Lookup::push(
+                    Expr::constant(f(1)),
+                    vec![Expr::constant(f(10)), Expr::main(0)],
+                )],
+                lookup_group_size: 2,
+            },
+            CircuitInputs {
+                main_width: 3,
+                preprocessed: None,
+                constraints: vec![
+                    Expr::main(2) - Expr::main(0) * Expr::main(1) - Expr::constant(f(1)),
+                ],
+                ext_constraints: vec![],
+                lookups: vec![Lookup::push(
+                    Expr::constant(f(1)),
+                    vec![Expr::constant(f(10)), Expr::main(0)],
+                )],
+                lookup_group_size: 2,
+            },
+        ];
+        let traces = vec![
+            rom_trace,
+            RowMajorMatrix::new(work_vals, 4),
+            RowMajorMatrix::new(big_vals, 3),
+        ];
+        (inputs, traces)
+    };
+    let (multi_inputs_proto, multi_traces) = build_multi_lb5();
+    drop(multi_inputs_proto);
+    let multi_claim_refs: [&[Val]; 0] = [];
+
+    for num_queries in [44usize, 45, 47] {
+        assert_eq!(min_zk_log_degree(num_queries, 3, 3), 9);
+        assert_eq!(
+            default_tensor_htensor_cap_exp(5, num_queries),
+            BALANCED_TENSOR_HTENSOR_CAP_EXP
+        );
+        let fri = FriParameters {
+            log_final_poly_len: 8,
+            max_log_arity: 3,
+            num_queries,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 0,
+        };
+
+        // Single-circuit round-trip.
+        let (sys, key) = System::new(
+            GoldilocksBlake3V6ZkConfig::new(comm, fri),
+            single_circuit_private_sum_inputs(single_rows),
+        );
+        let proof = sys.prove_multiple_claims(
+            &key,
+            &single_claim_refs,
+            SystemWitness::from_stage_1(single_traces.clone(), &sys),
+        );
+        sys.verify_multiple_claims(&single_claim_refs, &proof)
+            .unwrap_or_else(|e| {
+                panic!("v6-zk lb=5 q={num_queries} single-circuit verify failed: {e:?}")
+            });
+        let bytes = proof.to_bytes().unwrap();
+        let decoded = Proof::<GoldilocksBlake3V6ZkConfig>::from_bytes(&bytes).unwrap();
+        sys.verify_multiple_claims(&single_claim_refs, &decoded)
+            .unwrap();
+
+        // Multi-circuit + preprocessed + cross-circuit lookups + mismatched heights round-trip.
+        let (multi_inputs, _) = build_multi_lb5();
+        let (msys, mkey) = System::new(GoldilocksBlake3V6ZkConfig::new(comm, fri), multi_inputs);
+        let mproof = msys.prove_multiple_claims(
+            &mkey,
+            &multi_claim_refs,
+            SystemWitness::from_stage_1(multi_traces.clone(), &msys),
+        );
+        msys.verify_multiple_claims(&multi_claim_refs, &mproof)
+            .unwrap_or_else(|e| {
+                panic!("v6-zk lb=5 q={num_queries} multi-circuit verify failed: {e:?}")
+            });
+        let mbytes = mproof.to_bytes().unwrap();
+        let mdecoded = Proof::<GoldilocksBlake3V6ZkConfig>::from_bytes(&mbytes).unwrap();
+        msys.verify_multiple_claims(&multi_claim_refs, &mdecoded)
+            .unwrap();
+    }
+}

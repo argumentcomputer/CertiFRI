@@ -287,6 +287,10 @@ pub struct RecomputeLde {
     trace: Arc<RowMajorMatrix<Goldilocks>>,
     shift: Goldilocks,
     log_blowup: usize,
+    /// When `true`, `trace` stores polynomial coefficients already scaled by
+    /// `Goldilocks::GENERATOR^r` rather than evaluations on the trace subgroup,
+    /// so regeneration runs only a scaled forward NTT without an IDFT.
+    shifted_coeffs: bool,
     dft: CudaDft,
     // The rows the last call to `rows` regenerated, shared by clones: an
     // opening asks for the rows Merkle subtrees are rehashed from, then for
@@ -322,6 +326,7 @@ impl std::fmt::Debug for RecomputeLde {
             .field("width", &self.width())
             .field("shift", &self.shift)
             .field("log_blowup", &self.log_blowup)
+            .field("shifted_coeffs", &self.shifted_coeffs)
             .finish_non_exhaustive()
     }
 }
@@ -341,21 +346,53 @@ impl RecomputeLde {
             trace,
             shift,
             log_blowup,
+            shifted_coeffs: false,
             dft,
             recent_rows: Arc::default(),
         }
     }
 
-    /// The LDE of another trace of this one's height, under the same shift
-    /// and blowup.
+    /// Creates a recomputable LDE from polynomial coefficients already shifted
+    /// by `Goldilocks::GENERATOR^r` (`row r` holds `g^r · a_r`). Each coset row
+    /// block runs a forward bit-reversed NTT after multiplying row `r` by the
+    /// block's relative coset shift `δ_k^r`, skipping the inverse NTT entirely.
+    pub(crate) fn from_shifted_coeffs(
+        dft: CudaDft,
+        shifted_coeffs: Arc<RowMajorMatrix<Goldilocks>>,
+        log_blowup: usize,
+    ) -> Self {
+        assert!(shifted_coeffs.height().is_power_of_two());
+        assert!(shifted_coeffs.width() > 0);
+        Self {
+            trace_view: Arc::default(),
+            device_trace: Arc::default(),
+            trace: shifted_coeffs,
+            shift: Goldilocks::GENERATOR,
+            log_blowup,
+            shifted_coeffs: true,
+            dft,
+            recent_rows: Arc::default(),
+        }
+    }
+
+    pub(crate) fn is_shifted_coeffs(&self) -> bool {
+        self.shifted_coeffs
+    }
+
+    /// The LDE of another trace (or shifted coefficient matrix) of this one's
+    /// height, under the same shift, representation, and blowup.
     pub(crate) fn with_trace(&self, trace: RowMajorMatrix<Goldilocks>) -> Self {
         assert_eq!(trace.height(), self.trace_height());
-        Self::new(
-            self.dft.clone(),
-            Arc::new(trace),
-            self.shift,
-            self.log_blowup,
-        )
+        if self.shifted_coeffs {
+            Self::from_shifted_coeffs(self.dft.clone(), Arc::new(trace), self.log_blowup)
+        } else {
+            Self::new(
+                self.dft.clone(),
+                Arc::new(trace),
+                self.shift,
+                self.log_blowup,
+            )
+        }
     }
 
     pub(crate) fn trace(&self) -> &Arc<RowMajorMatrix<Goldilocks>> {
@@ -365,6 +402,10 @@ impl RecomputeLde {
     /// A handle serving the trace, without LDE values, to kernels that read
     /// only the trace, such as the lookup graph.
     pub(crate) fn trace_view(&self) -> &CudaLde {
+        assert!(
+            !self.shifted_coeffs,
+            "trace_view is only valid for evaluation-basis traces"
+        );
         self.trace_view.get_or_init(|| {
             // SAFETY: the view is dropped no later than `self.trace`.
             unsafe { CudaLde::trace_view(self.device_id(), &self.trace, self.log_blowup) }
@@ -446,6 +487,7 @@ impl RecomputeLde {
         Arc::ptr_eq(&self.trace, &other.trace)
             && self.shift == other.shift
             && self.log_blowup == other.log_blowup
+            && self.shifted_coeffs == other.shifted_coeffs
     }
 
     /// Bytes of the full LDE.
@@ -458,6 +500,15 @@ impl RecomputeLde {
     /// Device bytes, beyond the `columns`-wide output, that a transform of
     /// `columns` columns with `added_bits` added bits needs.
     fn transform_bytes(&self, columns: usize, added_bits: usize) -> usize {
+        if self.shifted_coeffs {
+            let plan = self
+                .dft
+                .forward_plan(self.trace_height() << added_bits, columns);
+            return plan
+                .scratch_bytes()
+                .saturating_add(minimum_free_bytes())
+                .saturating_add(128 << 20);
+        }
         let plan = self
             .dft
             .lde_plan(self.trace_height(), columns, added_bits, self.shift);
@@ -492,6 +543,24 @@ impl RecomputeLde {
             <= budget
     }
 
+    /// Whether a one-column panel of the largest row block of a shifted-coeff
+    /// LDE (`height` rows, `log_blowup` added bits) fits in `budget` device bytes.
+    pub(crate) fn panel_fits_device_shifted(
+        dft: &CudaDft,
+        height: usize,
+        log_blowup: usize,
+        budget: usize,
+    ) -> bool {
+        let added_bits = max_added_bits(height, log_blowup);
+        let plan = dft.forward_plan(height << added_bits, 1);
+        (height << added_bits)
+            .saturating_mul(size_of::<Goldilocks>())
+            .saturating_add(plan.scratch_bytes())
+            .saturating_add(minimum_free_bytes())
+            .saturating_add(128 << 20)
+            <= budget
+    }
+
     /// The most columns, at least one and at most `max_columns`, whose
     /// transform with `added_bits` added bits needs at most `budget` device
     /// bytes beyond its output.
@@ -515,9 +584,12 @@ impl RecomputeLde {
     /// The widest column panel of `trace_height << added_bits` rows whose
     /// regeneration fits in `budget` device bytes.
     pub(crate) fn panel_columns(&self, added_bits: usize, budget: usize) -> Option<usize> {
-        let column_bytes = (self.trace_height() << added_bits)
-            .saturating_add(self.trace_height())
-            .saturating_mul(size_of::<Goldilocks>());
+        let per_col_rows = if self.shifted_coeffs {
+            self.trace_height() << added_bits
+        } else {
+            (self.trace_height() << added_bits).saturating_add(self.trace_height())
+        };
+        let column_bytes = per_col_rows.saturating_mul(size_of::<Goldilocks>());
         let mut columns = (budget / column_bytes.max(1)).clamp(1, self.width());
         while columns > 1 && self.panel_device_bytes(columns, added_bits) > budget {
             columns = columns * 3 / 4;
@@ -539,6 +611,41 @@ impl RecomputeLde {
             added_bits <= self.max_added_bits(),
             "LDE row block exceeds the transform domain"
         );
+        let held = self
+            .device_trace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .trace
+            .clone();
+        if self.shifted_coeffs {
+            let relative_shift = block_shift(
+                Goldilocks::ONE,
+                log2_strict_usize(self.height()),
+                self.log_blowup,
+                added_bits,
+                block,
+            );
+            if let Some(trace) = &held {
+                return self.dft.shifted_coeffs_from_device_trace(
+                    trace,
+                    columns,
+                    added_bits,
+                    relative_shift,
+                );
+            }
+            let panel;
+            let matrix = if columns.start == 0 && columns.end == self.width() {
+                &*self.trace
+            } else {
+                panel = extract_column_panel(&self.trace, columns.start, columns.len());
+                &panel
+            };
+            return self.dft.shifted_coeffs_to_lde_resident_shifted(
+                matrix,
+                added_bits,
+                relative_shift,
+            );
+        }
         let shift = block_shift(
             self.shift,
             log2_strict_usize(self.height()),
@@ -546,12 +653,6 @@ impl RecomputeLde {
             added_bits,
             block,
         );
-        let held = self
-            .device_trace
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .trace
-            .clone();
         let compute = || {
             if let Some(trace) = &held {
                 return self.dft.coset_lde_from_device_trace(
@@ -630,6 +731,9 @@ impl RecomputeLde {
     /// the trace and transforms it at about `log n` multiplies per output
     /// cell, so up to `16 · 2^log_blowup` rows are interpolated.
     fn rows_from_trace(&self, indices: &[usize]) -> Option<Vec<Vec<Goldilocks>>> {
+        if self.shifted_coeffs {
+            return None;
+        }
         #[cfg(test)]
         if FORCE_REGENERATED_ROWS.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
@@ -747,6 +851,12 @@ impl RecomputeLde {
         let added_bits = self.prefix_bits(rows);
         let max_bits = self.max_added_bits();
         if added_bits <= max_bits {
+            if self.shifted_coeffs {
+                return self
+                    .dft
+                    .shifted_coeffs_to_lde_to_host(&self.trace, added_bits, None)
+                    .0;
+            }
             return self
                 .dft
                 .coset_lde_to_host(&self.trace, added_bits, self.shift, None)
@@ -913,6 +1023,30 @@ pub(crate) fn hash_height_group(
     sources: &[&RecomputeLde],
     leaf_domain: Blake3Domain,
 ) -> Vec<[u8; 32]> {
+    hash_height_group_with_salt(sources, leaf_domain, None)
+}
+
+/// Like [`hash_height_group`], appending the deterministic v6-zk leaf salt
+/// derived from `(salt_seed, total_height, global_row)` to each leaf across
+/// every coset row block.
+pub(crate) fn hash_height_group_salted(
+    sources: &[&RecomputeLde],
+    leaf_domain: Blake3Domain,
+    salt_seed: &[u8; 32],
+) -> Vec<[u8; 32]> {
+    hash_height_group_with_salt(sources, leaf_domain, Some(salt_seed))
+}
+
+enum DeviceHashMode<'a> {
+    Standard(bool),
+    ZkSalted(&'a [u8; 32]),
+}
+
+fn hash_height_group_with_salt(
+    sources: &[&RecomputeLde],
+    leaf_domain: Blake3Domain,
+    salt_seed: Option<&[u8; 32]>,
+) -> Vec<[u8; 32]> {
     assert!(!sources.is_empty(), "recompute height group is empty");
     let first = sources[0];
     let height = first.height();
@@ -941,12 +1075,21 @@ pub(crate) fn hash_height_group(
         .map(|source| source.width() * size_of::<Goldilocks>())
         .sum();
     let unique_width: usize = unique.iter().map(|source| source.width()).sum();
-    let device_domain = match leaf_domain {
-        Blake3Domain::Plain => Some(false),
-        Blake3Domain::MerkleLeaf => Some(true),
+    let device_hash = match (leaf_domain, salt_seed) {
+        (Blake3Domain::Plain, None) if row_bytes <= MAX_DEVICE_LEAF_ROW_BYTES => {
+            Some(DeviceHashMode::Standard(false))
+        }
+        (Blake3Domain::MerkleLeaf, None) if row_bytes <= MAX_DEVICE_LEAF_ROW_BYTES => {
+            Some(DeviceHashMode::Standard(true))
+        }
+        (Blake3Domain::ZkMerkleLeaf, Some(seed))
+            if row_bytes <= super::hiding_mmcs::MAX_DEVICE_LEAF_ROW_BYTES_ZK =>
+        {
+            Some(DeviceHashMode::ZkSalted(seed))
+        }
         _ => None,
     };
-    let gpu_hash = device_domain.is_some() && row_bytes <= MAX_DEVICE_LEAF_ROW_BYTES;
+    let gpu_hash = device_hash.is_some();
 
     // Device hashing keeps a whole block of every distinct LDE resident: take
     // the largest block (fewest foreign coset shifts) that fits next to the
@@ -1004,7 +1147,8 @@ pub(crate) fn hash_height_group(
     let blocks = 1usize << (log_blowup - added_bits);
     if memory_diagnostics_enabled() {
         eprintln!(
-            "[multi-stark/cuda] recompute commit hash: height={height} unique_width={unique_width} row_bytes={row_bytes} block_rows={block_rows} blocks={blocks} gpu_hash={gpu_hash} held_traces={} free={free}",
+            "[multi-stark/cuda] recompute commit hash: height={height} unique_width={unique_width} row_bytes={row_bytes} block_rows={block_rows} blocks={blocks} gpu_hash={gpu_hash} salted={} held_traces={} free={free}",
+            salt_seed.is_some(),
             holds.len()
         );
     }
@@ -1049,13 +1193,24 @@ pub(crate) fn hash_height_group(
                 .flat_map(|&slot| panels[slot].iter().map(Some))
                 .collect();
             let host: Vec<Option<&RowMajorMatrix<Goldilocks>>> = vec![None; resident.len()];
-            CudaMixedMerkleTree::hash_hybrid_height_group_into(
-                device_id,
-                &resident,
-                &host,
-                device_domain.expect("device leaf domain"),
-                out,
-            );
+            match device_hash.as_ref().expect("device leaf domain") {
+                DeviceHashMode::Standard(domain_v6) => {
+                    CudaMixedMerkleTree::hash_hybrid_height_group_into(
+                        device_id, &resident, &host, *domain_v6, out,
+                    );
+                }
+                DeviceHashMode::ZkSalted(seed) => {
+                    CudaMixedMerkleTree::hash_hybrid_height_group_v6zk_range_into(
+                        device_id,
+                        &resident,
+                        &host,
+                        seed,
+                        height,
+                        block * block_rows,
+                        out,
+                    );
+                }
+            }
             hash_time += hash_started.elapsed();
         } else {
             let host_blocks: Vec<RowMajorMatrix<Goldilocks>> = unique
@@ -1089,14 +1244,26 @@ pub(crate) fn hash_height_group(
                         )
                     })
                     .collect();
-                blake3_simd::hash_raw_multi_rows(
-                    &chunk,
-                    &mut out[start..start + rows],
-                    leaf_domain,
-                );
+                if let Some(seed) = salt_seed {
+                    blake3_simd::hash_raw_multi_rows_salted(
+                        &chunk,
+                        height,
+                        block * block_rows + start,
+                        seed,
+                        &mut out[start..start + rows],
+                        leaf_domain,
+                    );
+                } else {
+                    blake3_simd::hash_raw_multi_rows(
+                        &chunk,
+                        &mut out[start..start + rows],
+                        leaf_domain,
+                    );
+                }
             }
         }
     }
+    drop(holds);
     if gpu_hash && memory_diagnostics_enabled() {
         eprintln!(
             "[multi-stark/cuda] recompute commit hash height={height}: regenerate {:.3}s, hash {:.3}s",

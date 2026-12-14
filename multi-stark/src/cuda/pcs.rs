@@ -572,7 +572,7 @@ where
 /// A recomputed matrix's share of the FRI reduction at one height: for each
 /// opening, its inverse-denominator offset, reduced opened value and batching
 /// offset, flattened to base-field coordinates.
-type RecomputedReduction<'a> = (
+pub(super) type RecomputedReduction<'a> = (
     &'a super::recompute::RecomputeLde,
     usize,
     Vec<(usize, Vec<Goldilocks>, Vec<Goldilocks>)>,
@@ -583,7 +583,7 @@ type RecomputedReduction<'a> = (
 /// opened values per point. The first trace-height rows of the LDE are the
 /// trace coset the weights refer to, so only those rows are regenerated, in
 /// column panels sized to the free device memory.
-fn interpolate_recomputed<Val, Challenge>(
+pub(super) fn interpolate_recomputed<Val, Challenge>(
     workspace: &mut CudaFriWorkspace,
     source: &super::recompute::RecomputeLde,
     unknown: &[(usize, Vec<Goldilocks>)],
@@ -634,16 +634,20 @@ where
 /// from its first column, and only the first panel subtracts the reduced
 /// opened values.
 /// Matrices regenerated from one shared LDE share its panels.
-fn reduce_recomputed(
+pub(super) fn reduce_recomputed<Val, Challenge>(
     workspace: &mut CudaFriWorkspace,
     reduced: &mut [Option<CudaReducedOpening>],
     jobs: &[RecomputedReduction<'_>],
     col_weights_flat: &[Goldilocks],
     ext_degree: usize,
     ext_w: Goldilocks,
-) {
-    // Matrices whose LDEs share a height, a trace height and a shift reduce
-    // together: their LDEs are one linear map of their traces.
+) where
+    Val: PrimeField64,
+    Challenge: ExtensionField<Val>,
+{
+    // Matrices whose LDEs share a height, a trace height, a shift, and a basis
+    // (evaluations vs shifted coefficients) reduce together: their LDEs are one
+    // linear map of their stored host matrices.
     let mut handled = vec![false; jobs.len()];
     for first in 0..jobs.len() {
         if handled[first] {
@@ -657,12 +661,13 @@ fn reduce_recomputed(
                     && member_log_height == log_height
                     && source.trace_height() == lead.trace_height()
                     && source.shift() == lead.shift()
+                    && source.is_shifted_coeffs() == lead.is_shifted_coeffs()
             })
             .collect_vec();
         for &member in &group {
             handled[member] = true;
         }
-        if !reduce_combined(
+        if !reduce_combined::<Val, Challenge>(
             workspace,
             reduced,
             jobs,
@@ -688,9 +693,10 @@ fn reduce_recomputed(
 /// opening point of the alpha-combined traces rather than one per column:
 /// `Σ offset · (y − Σ_c w_c M_c(X))` over the matrices opened at a point is
 /// minus the LDE of `Σ offset · (Σ_c w_c T_c − y)`, since the LDE is linear
-/// and leaves constants unchanged. Returns false, doing nothing, when the
-/// combined columns do not fit on the device.
-fn reduce_combined(
+/// and leaves constants unchanged (for shifted-coefficient matrices, the
+/// constant term lives at coefficient row 0 only). Returns false, doing
+/// nothing, when the combined columns do not fit on the device.
+fn reduce_combined<Val, Challenge>(
     workspace: &mut CudaFriWorkspace,
     reduced: &mut [Option<CudaReducedOpening>],
     jobs: &[RecomputedReduction<'_>],
@@ -698,14 +704,21 @@ fn reduce_combined(
     col_weights_flat: &[Goldilocks],
     ext_degree: usize,
     ext_w: Goldilocks,
-) -> bool {
+) -> bool
+where
+    Val: PrimeField64,
+    Challenge: ExtensionField<Val>,
+{
     #[cfg(test)]
     if super::recompute::FORCE_COLUMN_REDUCTION.load(std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
     let lead = jobs[group[0]].0;
     let log_height = jobs[group[0]].1;
+    let is_shifted = lead.is_shifted_coeffs();
+    let zero_y = vec![Goldilocks::ZERO; ext_degree];
     let mut slot_offsets: Vec<usize> = Vec::new();
+    let mut slot_y_acc: Vec<Challenge> = Vec::new();
     let mut unique: Vec<(&super::recompute::RecomputeLde, Vec<super::CombineTerm<'_>>)> =
         Vec::new();
     for &member in group {
@@ -723,11 +736,25 @@ fn reduce_combined(
                 .position(|candidate| candidate == inv_offset)
                 .unwrap_or_else(|| {
                     slot_offsets.push(*inv_offset);
+                    if is_shifted {
+                        slot_y_acc.push(Challenge::ZERO);
+                    }
                     slot_offsets.len() - 1
                 });
-            unique[position]
-                .1
-                .push(super::CombineTerm { slot, offset, y });
+            if is_shifted {
+                let off_ext = ext_from_goldilocks::<Val, Challenge>(offset);
+                let y_ext = ext_from_goldilocks::<Val, Challenge>(y);
+                slot_y_acc[slot] += off_ext * y_ext;
+                unique[position].1.push(super::CombineTerm {
+                    slot,
+                    offset,
+                    y: &zero_y,
+                });
+            } else {
+                unique[position]
+                    .1
+                    .push(super::CombineTerm { slot, offset, y });
+            }
         }
     }
     if slot_offsets.is_empty() {
@@ -754,7 +781,7 @@ fn reduce_combined(
     }
     if super::memory_diagnostics_enabled() {
         eprintln!(
-            "[multi-stark/cuda] FRI reduction from combined traces: matrices={} points={} trace_height={trace_height} lde_height={}",
+            "[multi-stark/cuda] FRI reduction from combined traces: matrices={} points={} trace_height={trace_height} lde_height={} shifted_coeffs={is_shifted}",
             unique.len(),
             slot_offsets.len(),
             lead.height(),
@@ -764,7 +791,7 @@ fn reduce_combined(
         .into_iter()
         .map(|(source, terms)| (&**source.trace(), terms))
         .collect_vec();
-    let combined = super::fri_combine_traces(
+    let mut combined = super::fri_combine_traces(
         lead.device_id(),
         ext_degree,
         ext_w,
@@ -773,11 +800,18 @@ fn reduce_combined(
         slot_offsets.len(),
     );
     drop(traces);
+    if is_shifted {
+        for (matrix, y_acc) in combined.iter_mut().zip(&slot_y_acc) {
+            let (buf, d) = ext_to_goldilocks::<Val, Challenge>(*y_acc, ext_degree);
+            for (dst, &src) in matrix.values.iter_mut().zip(&buf[..d]) {
+                *dst -= src;
+            }
+        }
+    }
     let mut basis = vec![Goldilocks::ZERO; ext_degree * ext_degree];
     for coordinate in 0..ext_degree {
         basis[coordinate * ext_degree + coordinate] = Goldilocks::ONE;
     }
-    let zero_y = vec![Goldilocks::ZERO; ext_degree];
     let mut one = vec![Goldilocks::ZERO; ext_degree];
     one[0] = Goldilocks::ONE;
     for (matrix, &inv_offset) in combined.into_iter().zip(&slot_offsets) {
@@ -1811,7 +1845,7 @@ pub(crate) fn try_commit_shared(
 /// every height the device can regenerate under `recompute`, and under
 /// `auto` the large ones when the distinct stored LDEs would crowd host
 /// memory.
-fn recompute_lde_heights(
+pub(super) fn recompute_lde_heights(
     dft: &CudaDft,
     log_blowup: usize,
     evaluations: &[SharedEvaluation],
@@ -1871,19 +1905,17 @@ fn recompute_lde_heights(
     candidates
 }
 
-/// Commits keeping the LDEs of `recompute_heights` as regenerable traces and
-/// every other LDE in host memory, sharing one trace or LDE among identical
-/// matrices.
-fn commit_recomputable(
+/// Builds [`CommittedLde`] entries keeping the LDEs of `recompute_heights` as
+/// regenerable traces and every other LDE in host memory, sharing one trace or
+/// LDE among identical matrices.
+pub(super) fn build_recomputable_ldes(
     dft: &CudaDft,
-    mmcs: &CudaMmcs,
     log_blowup: usize,
     evaluations: Vec<SharedEvaluation>,
     duplicate_of: &[Option<usize>],
     recompute_heights: &std::collections::BTreeSet<usize>,
-) -> CudaCommitOutput {
+) -> (Vec<super::recompute::CommittedLde>, usize) {
     use super::recompute::{CommittedLde, RecomputeLde};
-    let started = std::time::Instant::now();
     let mut ldes: Vec<CommittedLde> = Vec::with_capacity(evaluations.len());
     let mut recomputed = 0usize;
     for ((domain, matrix), duplicate) in evaluations.into_iter().zip(duplicate_of) {
@@ -1910,6 +1942,28 @@ fn commit_recomputable(
             ldes.push(CommittedLde::Stored(std::sync::Arc::new(lde)));
         }
     }
+    (ldes, recomputed)
+}
+
+/// Commits keeping the LDEs of `recompute_heights` as regenerable traces and
+/// every other LDE in host memory, sharing one trace or LDE among identical
+/// matrices.
+fn commit_recomputable(
+    dft: &CudaDft,
+    mmcs: &CudaMmcs,
+    log_blowup: usize,
+    evaluations: Vec<SharedEvaluation>,
+    duplicate_of: &[Option<usize>],
+    recompute_heights: &std::collections::BTreeSet<usize>,
+) -> CudaCommitOutput {
+    let started = std::time::Instant::now();
+    let (ldes, recomputed) = build_recomputable_ldes(
+        dft,
+        log_blowup,
+        evaluations,
+        duplicate_of,
+        recompute_heights,
+    );
     let out = mmcs.commit_recompute_storage(ldes);
     if super::memory_diagnostics_enabled() {
         eprintln!(
@@ -1923,7 +1977,7 @@ fn commit_recomputable(
 
 /// For each matrix, the first earlier matrix with identical values and LDE
 /// shift, whose LDE it can share.
-fn duplicate_matrices(evaluations: &[SharedEvaluation]) -> Vec<Option<usize>> {
+pub(super) fn duplicate_matrices(evaluations: &[SharedEvaluation]) -> Vec<Option<usize>> {
     let key = |(domain, matrix): &SharedEvaluation| {
         (
             (Goldilocks::GENERATOR / domain.shift()).as_canonical_u64(),
@@ -4114,7 +4168,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                         if !reduction_tasks.is_empty() {
                             workspace.reduce(&reduction_tasks, &col_weights_flat, ext_w);
                         }
-                        reduce_recomputed(
+                        reduce_recomputed::<Val, Challenge>(
                             &mut workspace,
                             &mut reduced,
                             &recomputed_reductions,

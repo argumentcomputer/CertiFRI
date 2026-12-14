@@ -5929,6 +5929,20 @@ __global__ void canonicalize_goldilocks(uint64_t* values, size_t count) {
     }
 }
 
+__global__ void scale_rows_by_relative_shift(uint64_t* values, size_t height,
+                                             size_t width,
+                                             uint64_t relative_shift) {
+    const size_t total = height * width;
+    for (size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         index < total;
+         index += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const size_t row = index / width;
+        const uint64_t power =
+            goldilocks_pow(relative_shift, static_cast<uint64_t>(row));
+        values[index] = goldilocks_mul(values[index], power);
+    }
+}
+
 __global__ void gather_lde_rows(uint64_t* output, const uint64_t* values,
                                 const uint64_t* rows, size_t row_count,
                                 size_t width) {
@@ -6316,9 +6330,9 @@ struct PtrDescSource {
 
 __device__ __forceinline__ void blake3_chunk_lde(
     const LeafMatrixDesc* descs, uint32_t matrix_count, size_t total_width,
-    size_t output_stride, size_t height, size_t row, size_t chunk_idx,
-    bool root, bool salted, Blake3SaltSeed seed, uint32_t output[8],
-    Blake3DomainMode domain) {
+    size_t output_stride, uint64_t salt_height, uint64_t salt_row_offset,
+    size_t row, size_t chunk_idx, bool root, bool salted, Blake3SaltSeed seed,
+    uint32_t output[8], Blake3DomainMode domain) {
     constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
     const size_t w_start = chunk_idx * CHUNK_WORDS;
     const size_t w_end =
@@ -6349,8 +6363,8 @@ __device__ __forceinline__ void blake3_chunk_lde(
 
     uint64_t salt[ZK_LEAF_SALT_WORDS] = {};
     if (salted && w_end > total_width) {
-        blake3_derive_leaf_salt(seed.words, static_cast<uint64_t>(height),
-                                static_cast<uint64_t>(row), salt);
+        blake3_derive_leaf_salt(seed.words, salt_height,
+                                salt_row_offset + static_cast<uint64_t>(row), salt);
     }
 
     uint32_t chaining_value[8];
@@ -6440,7 +6454,9 @@ template <typename DescSource>
 __global__ void blake3_hash_lde_short_t(uint8_t* digests, DescSource source,
                                         size_t total_width,
                                         size_t output_stride, size_t height,
-                                        bool salted, Blake3SaltSeed seed,
+                                        uint64_t salt_height,
+                                        uint64_t salt_row_offset, bool salted,
+                                        Blake3SaltSeed seed,
                                         Blake3DomainMode domain) {
     const LeafMatrixDesc* descs = source.ptr();
     const uint32_t matrix_count = source.len();
@@ -6448,8 +6464,9 @@ __global__ void blake3_hash_lde_short_t(uint8_t* digests, DescSource source,
     for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          row < height; row += grid_stride) {
         uint32_t output[8];
-        blake3_chunk_lde(descs, matrix_count, total_width, output_stride, height,
-                         row, 0, true, salted, seed, output, domain);
+        blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
+                         salt_height, salt_row_offset, row, 0, true, salted,
+                         seed, output, domain);
         blake3_store_digest(digests + row * 32, output);
     }
 }
@@ -6458,7 +6475,9 @@ template <typename DescSource, unsigned int GROUP_SIZE>
 __global__ void blake3_hash_lde_subwarp_t(uint8_t* digests, DescSource source,
                                           size_t total_width,
                                           size_t output_stride, size_t height,
-                                          bool salted, Blake3SaltSeed seed,
+                                          uint64_t salt_height,
+                                          uint64_t salt_row_offset, bool salted,
+                                          Blake3SaltSeed seed,
                                           Blake3DomainMode domain) {
     constexpr unsigned int GROUPS_PER_WARP = 32U / GROUP_SIZE;
     constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
@@ -6478,8 +6497,8 @@ __global__ void blake3_hash_lde_subwarp_t(uint8_t* digests, DescSource source,
         uint32_t cv[8] = {};
         if (row_valid && sub_lane < chunks) {
             blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
-                             height, row, sub_lane, chunks == 1, salted, seed,
-                             cv, domain);
+                             salt_height, salt_row_offset, row, sub_lane,
+                             chunks == 1, salted, seed, cv, domain);
         }
         blake3_reduce_wave_subwarp<GROUP_SIZE>(cv, sub_lane, chunks, true, domain);
         if (row_valid && sub_lane == 0) {
@@ -6492,7 +6511,9 @@ template <typename DescSource>
 __global__ void blake3_hash_lde_wide_t(uint8_t* digests, DescSource source,
                                        size_t total_width,
                                        size_t output_stride, size_t height,
-                                       bool salted, Blake3SaltSeed seed,
+                                       uint64_t salt_height,
+                                       uint64_t salt_row_offset, bool salted,
+                                       Blake3SaltSeed seed,
                                        Blake3DomainMode domain) {
     __shared__ uint32_t wave_stack[THREADS / 32][6][8];
     constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
@@ -6517,8 +6538,8 @@ __global__ void blake3_hash_lde_wide_t(uint8_t* digests, DescSource source,
             uint32_t cv[8] = {};
             if (lane < valid) {
                 blake3_chunk_lde(descs, matrix_count, total_width, output_stride,
-                                 height, row, base + lane, chunks == 1, salted,
-                                 seed, cv, domain);
+                                 salt_height, salt_row_offset, row, base + lane,
+                                 chunks == 1, salted, seed, cv, domain);
             }
             blake3_reduce_wave_subwarp<32>(cv, lane, valid, is_only_wave, domain);
             if (lane == 0) {
@@ -6555,7 +6576,8 @@ __global__ void blake3_hash_lde_wide_t(uint8_t* digests, DescSource source,
 template <typename DescSource>
 cudaError_t launch_blake3_lde_source(uint8_t* digests, DescSource source,
                                      size_t total_width, size_t output_stride,
-                                     size_t height, bool salted,
+                                     size_t height, uint64_t salt_height,
+                                     uint64_t salt_row_offset, bool salted,
                                      Blake3SaltSeed seed,
                                      Blake3DomainMode domain) {
     constexpr size_t CHUNK_WORDS = BLAKE3_CHUNK_BYTES / sizeof(uint64_t);
@@ -6563,37 +6585,37 @@ cudaError_t launch_blake3_lde_source(uint8_t* digests, DescSource source,
     if (chunks <= 1) {
         blake3_hash_lde_short_t<DescSource><<<blocks_for(height), THREADS, 0,
                                               cudaStreamPerThread>>>(
-            digests, source, total_width, output_stride, height, salted, seed,
-            domain);
+            digests, source, total_width, output_stride, height, salt_height,
+            salt_row_offset, salted, seed, domain);
     } else if (chunks <= 2) {
         blake3_hash_lde_subwarp_t<DescSource, 2><<<blocks_for_groups(height, 2),
                                                    THREADS, 0,
                                                    cudaStreamPerThread>>>(
-            digests, source, total_width, output_stride, height, salted, seed,
-            domain);
+            digests, source, total_width, output_stride, height, salt_height,
+            salt_row_offset, salted, seed, domain);
     } else if (chunks <= 4) {
         blake3_hash_lde_subwarp_t<DescSource, 4><<<blocks_for_groups(height, 4),
                                                    THREADS, 0,
                                                    cudaStreamPerThread>>>(
-            digests, source, total_width, output_stride, height, salted, seed,
-            domain);
+            digests, source, total_width, output_stride, height, salt_height,
+            salt_row_offset, salted, seed, domain);
     } else if (chunks <= 8) {
         blake3_hash_lde_subwarp_t<DescSource, 8><<<blocks_for_groups(height, 8),
                                                    THREADS, 0,
                                                    cudaStreamPerThread>>>(
-            digests, source, total_width, output_stride, height, salted, seed,
-            domain);
+            digests, source, total_width, output_stride, height, salt_height,
+            salt_row_offset, salted, seed, domain);
     } else if (chunks <= 16) {
         blake3_hash_lde_subwarp_t<DescSource, 16><<<blocks_for_groups(height, 16),
                                                     THREADS, 0,
                                                     cudaStreamPerThread>>>(
-            digests, source, total_width, output_stride, height, salted, seed,
-            domain);
+            digests, source, total_width, output_stride, height, salt_height,
+            salt_row_offset, salted, seed, domain);
     } else {
         blake3_hash_lde_wide_t<DescSource><<<blocks_for_groups(height, 32),
                                              THREADS, 0, cudaStreamPerThread>>>(
-            digests, source, total_width, output_stride, height, salted, seed,
-            domain);
+            digests, source, total_width, output_stride, height, salt_height,
+            salt_row_offset, salted, seed, domain);
     }
     return cudaGetLastError();
 }
@@ -6619,7 +6641,9 @@ cudaError_t launch_blake3_lde_descs(uint8_t* digests,
                                     const LeafMatrixDesc* host_descs,
                                     size_t matrix_count, size_t total_width,
                                     size_t output_stride, size_t height,
-                                    bool salted, Blake3SaltSeed seed,
+                                    uint64_t salt_height,
+                                    uint64_t salt_row_offset, bool salted,
+                                    Blake3SaltSeed seed,
                                     Blake3DomainMode domain) {
     if (matrix_count == 0) {
         return cudaErrorInvalidValue;
@@ -6631,8 +6655,8 @@ cudaError_t launch_blake3_lde_descs(uint8_t* digests,
             source.table.descs[i] = host_descs[i];
         }
         return launch_blake3_lde_source(digests, source, total_width,
-                                        output_stride, height, salted, seed,
-                                        domain);
+                                        output_stride, height, salt_height,
+                                        salt_row_offset, salted, seed, domain);
     }
     if (matrix_count > UINT32_MAX) {
         return cudaErrorInvalidValue;
@@ -6688,8 +6712,8 @@ cudaError_t launch_blake3_lde_descs(uint8_t* digests,
     if (status == cudaSuccess) {
         PtrDescSource source{device_descs, static_cast<uint32_t>(matrix_count)};
         status = launch_blake3_lde_source(digests, source, total_width,
-                                          output_stride, height, salted, seed,
-                                          domain);
+                                          output_stride, height, salt_height,
+                                          salt_row_offset, salted, seed, domain);
     }
     if (device_descs != nullptr) {
         const cudaError_t free_status = cudaFree(device_descs);
@@ -6703,7 +6727,8 @@ cudaError_t launch_blake3_lde_descs(uint8_t* digests,
 cudaError_t hash_resident_lde_group(
     uint8_t* digests, const void* const* handles, size_t handle_count,
     size_t height, Blake3DomainMode domain = Blake3DomainMode::Plain,
-    const uint8_t* salt_seed = nullptr) {
+    const uint8_t* salt_seed = nullptr, size_t salt_height = 0,
+    size_t salt_row_offset = 0) {
     const bool salted = salt_seed != nullptr;
     const size_t salt_words = salted ? ZK_LEAF_SALT_WORDS : 0;
     const size_t max_words = MAX_DEVICE_LEAF_ROW_BYTES / sizeof(uint64_t) - salt_words;
@@ -6749,9 +6774,12 @@ cudaError_t hash_resident_lde_group(
         descs[out_idx++] = {lde->values, static_cast<uint32_t>(lde->width), prefix};
         prefix += static_cast<uint32_t>(lde->width);
     }
+    const uint64_t eff_salt_height =
+        static_cast<uint64_t>(salt_height == 0 ? height : salt_height);
+    const uint64_t eff_salt_row_offset = static_cast<uint64_t>(salt_row_offset);
     const cudaError_t status = launch_blake3_lde_descs(
-        digests, descs, out_idx, total_width, output_stride, height, salted,
-        seed_words, domain);
+        digests, descs, out_idx, total_width, output_stride, height,
+        eff_salt_height, eff_salt_row_offset, salted, seed_words, domain);
     delete[] heap_buf;
     return status;
 }
@@ -6761,7 +6789,8 @@ cudaError_t hash_partitioned_lde_group(
     const uint64_t* const* host_values, const size_t* widths,
     const size_t* heights, size_t matrix_count, size_t height,
     Blake3DomainMode domain = Blake3DomainMode::Plain,
-    const uint8_t* salt_seed = nullptr) {
+    const uint8_t* salt_seed = nullptr, size_t salt_height = 0,
+    size_t salt_row_offset = 0) {
     bool has_host = false;
     bool has_resident = false;
     size_t total_width = 0;
@@ -6782,7 +6811,8 @@ cudaError_t hash_partitioned_lde_group(
     }
     if (!has_host) {
         return hash_resident_lde_group(digests, handles, matrix_count, height,
-                                       domain, salt_seed);
+                                       domain, salt_seed, salt_height,
+                                       salt_row_offset);
     }
     const bool salted = salt_seed != nullptr;
     const size_t salt_words = salted ? ZK_LEAF_SALT_WORDS : 0;
@@ -6846,10 +6876,13 @@ cudaError_t hash_partitioned_lde_group(
 
     const Blake3SaltSeed seed_words =
         salted ? load_salt_seed_host(salt_seed) : Blake3SaltSeed{};
+    const uint64_t eff_salt_height =
+        static_cast<uint64_t>(salt_height == 0 ? height : salt_height);
+    const uint64_t eff_salt_row_offset = static_cast<uint64_t>(salt_row_offset);
     if (status == cudaSuccess) {
-        status = launch_blake3_lde_descs(digests, descs, out_idx, total_width,
-                                         output_stride, height, salted,
-                                         seed_words, domain);
+        status = launch_blake3_lde_descs(
+            digests, descs, out_idx, total_width, output_stride, height,
+            eff_salt_height, eff_salt_row_offset, salted, seed_words, domain);
     }
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
@@ -7380,10 +7413,10 @@ extern "C" int multi_stark_cuda_coset_lde_from_device_1x_batch(
     return static_cast<int>(status);
 }
 
-extern "C" int multi_stark_cuda_shifted_coeffs_to_lde(
+extern "C" int multi_stark_cuda_shifted_coeffs_to_lde_shifted(
     int device_id, void** handle, const uint64_t* shifted_coeffs,
     size_t coeff_height, size_t width, size_t log_blowup,
-    const MultiStarkNttPlan* lde_plan) {
+    uint64_t relative_shift, const MultiStarkNttPlan* lde_plan) {
     if (handle == nullptr || shifted_coeffs == nullptr || lde_plan == nullptr ||
         !is_power_of_two(coeff_height) || width == 0 ||
         log_blowup >= sizeof(size_t) * 8 ||
@@ -7423,9 +7456,16 @@ extern "C" int multi_stark_cuda_shifted_coeffs_to_lde(
         }
     }
     if (status == cudaSuccess) {
-        canonicalize_goldilocks<<<blocks_for(coeff_elements), THREADS, 0,
-                                  cudaStreamPerThread>>>(
-            lde->values, coeff_elements);
+        const uint64_t shift = canonicalize_host(relative_shift);
+        if (shift == 1ULL) {
+            canonicalize_goldilocks<<<blocks_for(coeff_elements), THREADS, 0,
+                                      cudaStreamPerThread>>>(
+                lde->values, coeff_elements);
+        } else {
+            scale_rows_by_relative_shift<<<blocks_for(coeff_elements), THREADS, 0,
+                                           cudaStreamPerThread>>>(
+                lde->values, coeff_height, width, shift);
+        }
         status = cudaGetLastError();
     }
     if (status == cudaSuccess) {
@@ -7440,6 +7480,15 @@ extern "C" int multi_stark_cuda_shifted_coeffs_to_lde(
     }
     *handle = lde;
     return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_shifted_coeffs_to_lde(
+    int device_id, void** handle, const uint64_t* shifted_coeffs,
+    size_t coeff_height, size_t width, size_t log_blowup,
+    const MultiStarkNttPlan* lde_plan) {
+    return multi_stark_cuda_shifted_coeffs_to_lde_shifted(
+        device_id, handle, shifted_coeffs, coeff_height, width, log_blowup,
+        1ULL, lde_plan);
 }
 
 // Context ownership transfers only on success. Its lifetime covers trace
@@ -12110,11 +12159,14 @@ int hash_hybrid_height_group_impl(
     int device_id, uint8_t* host_digests, const void* const* lde_handles,
     const uint64_t* const* host_values, const size_t* widths,
     const size_t* heights, size_t matrix_count, size_t height,
-    Blake3DomainMode domain, const uint8_t* salt_seed = nullptr) {
+    Blake3DomainMode domain, const uint8_t* salt_seed = nullptr,
+    size_t salt_height = 0, size_t salt_row_offset = 0) {
     if (device_id < 0 || host_digests == nullptr || lde_handles == nullptr ||
         host_values == nullptr || widths == nullptr || heights == nullptr ||
         matrix_count == 0 || !is_power_of_two(height) || height > SIZE_MAX / 4 ||
-        (domain == Blake3DomainMode::V6Zk && salt_seed == nullptr)) {
+        (domain == Blake3DomainMode::V6Zk && salt_seed == nullptr) ||
+        (salt_height != 0 &&
+         (salt_height < height || salt_row_offset > salt_height - height))) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     bool has_resident = false;
@@ -12142,7 +12194,7 @@ int hash_hybrid_height_group_impl(
         status = hash_partitioned_lde_group(
             reinterpret_cast<uint8_t*>(device_digests.get()), lde_handles,
             host_values, widths, heights, matrix_count, height, domain,
-            salt_seed);
+            salt_seed, salt_height, salt_row_offset);
     }
     if (status == cudaSuccess) {
         status = cudaMemcpy(host_digests, device_digests.get(), height * 32,
@@ -12282,6 +12334,21 @@ extern "C" int multi_stark_cuda_hash_hybrid_height_group_v6zk(
     return hash_hybrid_height_group_impl(
         device_id, host_digests, lde_handles, host_values, widths, heights,
         matrix_count, height, Blake3DomainMode::V6Zk, salt_seed);
+}
+
+extern "C" int multi_stark_cuda_hash_hybrid_height_group_v6zk_range(
+    int device_id, uint8_t* host_digests, const void* const* lde_handles,
+    const uint64_t* const* host_values, const size_t* widths,
+    const size_t* heights, size_t matrix_count, size_t height,
+    const uint8_t* salt_seed, size_t total_height, size_t start_row) {
+    if (total_height == 0 || total_height < height ||
+        start_row > total_height - height) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    return hash_hybrid_height_group_impl(
+        device_id, host_digests, lde_handles, host_values, widths, heights,
+        matrix_count, height, Blake3DomainMode::V6Zk, salt_seed, total_height,
+        start_row);
 }
 
 extern "C" int multi_stark_cuda_mixed_merkle_create_from_ldes(
@@ -13254,6 +13321,90 @@ extern "C" int multi_stark_cuda_coset_lde_from_trace(
     if (gathered != nullptr) {
         if (status != cudaSuccess) (void)cudaStreamSynchronize(cudaStreamPerThread);
         cudaFree(gathered);
+    }
+    if (status != cudaSuccess) {
+        destroy_resident_lde(lde);
+        return static_cast<int>(status);
+    }
+    *handle = lde;
+    return static_cast<int>(cudaSuccess);
+}
+
+// Forward-only coset-block LDE of columns `column_start .. column_start + columns`
+// of shifted polynomial coefficients held by `trace_handle` (from
+// `multi_stark_cuda_trace_upload`). Multiplies row `r` by `relative_shift^r`
+// when `relative_shift != 1`, zero-pads to `coeff_height << added_bits`, and
+// runs a bit-reversed forward NTT.
+extern "C" int multi_stark_cuda_shifted_coeffs_from_trace(
+    int device_id, void** handle, const void* trace_handle, size_t column_start,
+    size_t columns, size_t added_bits, uint64_t relative_shift,
+    const MultiStarkNttPlan* lde_plan) {
+    const auto* source = static_cast<const ResidentLde*>(trace_handle);
+    if (handle == nullptr || source == nullptr || source->trace_values == nullptr ||
+        lde_plan == nullptr || columns == 0 ||
+        column_start > source->width || columns > source->width - column_start ||
+        added_bits >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *handle = nullptr;
+    const size_t coeff_height = source->trace_height;
+    if (!is_power_of_two(coeff_height) || coeff_height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t lde_height = coeff_height << added_bits;
+    if (!product_fits(lde_height, columns)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    ResidentLde* lde = nullptr;
+    status = create_resident_lde(&lde);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    lde->height = lde_height;
+    lde->width = columns;
+    const size_t coeff_elements = coeff_height * columns;
+    const size_t lde_elements = lde_height * columns;
+    const size_t coeff_bytes = coeff_elements * sizeof(uint64_t);
+    const size_t tail_bytes = (lde_elements - coeff_elements) * sizeof(uint64_t);
+    status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
+                        lde_elements * sizeof(uint64_t));
+    if (status == cudaSuccess && tail_bytes != 0) {
+        status = cudaMemsetAsync(lde->values + coeff_elements, 0, tail_bytes,
+                                 cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        if (columns == source->width) {
+            status = cudaMemcpyAsync(lde->values, source->trace_values, coeff_bytes,
+                                     cudaMemcpyDeviceToDevice, cudaStreamPerThread);
+        } else {
+            const unsigned threads = 256;
+            const size_t blocks =
+                std::min<size_t>((coeff_elements + threads - 1) / threads, 65535 * 8);
+            gather_trace_columns_kernel<<<static_cast<unsigned>(blocks), threads, 0,
+                                          cudaStreamPerThread>>>(
+                source->trace_values, lde->values, coeff_height, source->width,
+                column_start, columns);
+            status = cudaGetLastError();
+        }
+    }
+    if (status == cudaSuccess) {
+        const uint64_t shift = canonicalize_host(relative_shift);
+        if (shift == 1ULL) {
+            canonicalize_goldilocks<<<blocks_for(coeff_elements), THREADS, 0,
+                                      cudaStreamPerThread>>>(
+                lde->values, coeff_elements);
+        } else {
+            scale_rows_by_relative_shift<<<blocks_for(coeff_elements), THREADS, 0,
+                                           cudaStreamPerThread>>>(
+                lde->values, coeff_height, columns, shift);
+        }
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = forward_in_place(device_id, lde->values, lde_height, columns, lde_plan);
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
     }
     if (status != cudaSuccess) {
         destroy_resident_lde(lde);

@@ -5406,6 +5406,8 @@ where
         let spill = self.spill_dir().map(std::path::Path::to_path_buf);
         #[cfg(feature = "cuda")]
         let device = Some(self.pcs.inner().dft.device_id());
+        #[cfg(feature = "cuda")]
+        let lde_storage = self.pcs.inner().lde_storage;
         #[cfg(not(feature = "cuda"))]
         let device = None;
         let cfg = Self::with_options(
@@ -5415,6 +5417,11 @@ where
             self.randomizer_width,
             device,
         );
+        #[cfg(feature = "cuda")]
+        let cfg = match lde_storage {
+            Some(storage) => cfg.with_lde_storage(storage),
+            None => cfg,
+        };
         match spill {
             Some(dir) => cfg.with_disk_spill(dir),
             None => cfg.without_disk_spill(),
@@ -5426,6 +5433,8 @@ where
         let spill = self.spill_dir().map(std::path::Path::to_path_buf);
         #[cfg(feature = "cuda")]
         let device = Some(self.pcs.inner().dft.device_id());
+        #[cfg(feature = "cuda")]
+        let lde_storage = self.pcs.inner().lde_storage;
         #[cfg(not(feature = "cuda"))]
         let device = None;
         let cfg = Self::with_options(
@@ -5435,6 +5444,11 @@ where
             randomizer_width,
             device,
         );
+        #[cfg(feature = "cuda")]
+        let cfg = match lde_storage {
+            Some(storage) => cfg.with_lde_storage(storage),
+            None => cfg,
+        };
         match spill {
             Some(dir) => cfg.with_disk_spill(dir),
             None => cfg.without_disk_spill(),
@@ -5454,6 +5468,17 @@ where
     /// Disables disk spilling (forces in-memory / VRAM-only LDE storage).
     pub fn without_disk_spill(mut self) -> Self {
         self.pcs.inner_mut().inner_mut().set_spill_dir(None);
+        self
+    }
+
+    /// Sets where committed LDEs that do not fit on the device are kept when
+    /// disk spilling is off, overriding `MULTI_STARK_LDE_STORAGE`.
+    #[cfg(feature = "cuda")]
+    pub fn with_lde_storage(mut self, storage: crate::cuda::LdeStorage) -> Self {
+        self.pcs
+            .inner_mut()
+            .inner_mut()
+            .set_lde_storage(Some(storage));
         self
     }
 
@@ -5545,6 +5570,24 @@ where
             assert_eq!(trace.height(), degree);
             return Some(trace);
         }
+        #[cfg(feature = "cuda")]
+        if let Some(source) = data.recompute_source(index)
+            && !source.is_shifted_coeffs()
+        {
+            let trace = source.trace();
+            if trace.height() == degree {
+                return Some((**trace).clone());
+            }
+            if trace.height() == 2 * degree {
+                let width = trace.width();
+                let mut even = Vec::with_capacity(degree * width);
+                for row in 0..degree {
+                    let start = (2 * row) * width;
+                    even.extend_from_slice(&trace.values[start..start + width]);
+                }
+                return Some(RowMajorMatrix::new(even, width));
+            }
+        }
         let trace_domain = self.pcs.natural_domain_for_degree(degree);
         let trace = self
             .pcs
@@ -5563,6 +5606,23 @@ where
         let mut inner_evals =
             evaluations.map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x));
         self.pcs.commit_preprocessed_streaming(&mut inner_evals)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_preprocessed_shared(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                std::sync::Arc<RowMajorMatrix<Val>>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        let items: Vec<_> = evaluations
+            .map(|(domain, mat, retain_1x)| (domain.into_inner(), mat, retain_1x))
+            .collect();
+        self.pcs.inner().commit_preprocessed_shared(&items)
     }
 
     fn commit_main_streaming(
@@ -5585,7 +5645,6 @@ where
         &self,
         quotients: Vec<(crate::config::Domain<Self>, RowMajorMatrix<Val>, usize)>,
     ) -> (crate::config::Com<Self>, crate::config::PcsData<Self>) {
-        use crate::p3_adapter::pcs::lde_from_shifted_coefficients;
         use crate::p3_adapter::zk::{csprng_field_vec, shifted_quotient_slices_zk};
         use crate::traits::EvaluationDomain;
         use p3_matrix::Matrix as _;
@@ -5666,34 +5725,67 @@ where
             );
         }
 
-        let mut ldes: Vec<RowMajorMatrix<Val>> = Vec::with_capacity(quotients.len() + 1);
-        let mut max_ext_height = 0usize;
-        for (quotient_domain, evaluations, quotient_degree) in quotients {
-            let sliced = shifted_quotient_slices_zk(
-                &dft,
-                evaluations,
-                EvaluationDomain::first_point(&quotient_domain),
-                quotient_degree,
+        #[cfg(feature = "cuda")]
+        {
+            let mut shifted_mats: Vec<RowMajorMatrix<Val>> =
+                Vec::with_capacity(quotients.len() + 1);
+            let mut max_ext_height = 0usize;
+            for (quotient_domain, evaluations, quotient_degree) in quotients {
+                let sliced = shifted_quotient_slices_zk(
+                    &dft,
+                    evaluations,
+                    EvaluationDomain::first_point(&quotient_domain),
+                    quotient_degree,
+                );
+                max_ext_height = max_ext_height.max(sliced.height());
+                shifted_mats.push(sliced);
+            }
+            assert!(
+                max_ext_height > 0,
+                "commit_quotient_zk requires at least one quotient matrix"
             );
-            max_ext_height = max_ext_height.max(sliced.height());
-            ldes.push(lde_from_shifted_coefficients(&dft, sliced, self.log_blowup));
+            // Sample `W_R` uniform base-field shifted coefficient polynomials of
+            // degree `< 2 * N_max_active` and commit via CUDA / recompute tier.
+            let r_shifted = RowMajorMatrix::new(
+                csprng_field_vec(max_ext_height * self.randomizer_width),
+                self.randomizer_width,
+            );
+            shifted_mats.push(r_shifted);
+            self.pcs.inner().commit_shifted_coeffs_zk(shifted_mats, &[])
         }
-        assert!(
-            max_ext_height > 0,
-            "commit_quotient_zk requires at least one quotient matrix"
-        );
-        // Sample `W_R` uniform base-field shifted coefficient polynomials of
-        // degree `< 2 * N_max_active` and extend in one forward DFT.
-        let r_shifted = RowMajorMatrix::new(
-            csprng_field_vec(max_ext_height * self.randomizer_width),
-            self.randomizer_width,
-        );
-        ldes.push(lde_from_shifted_coefficients(
-            &dft,
-            r_shifted,
-            self.log_blowup,
-        ));
-        <V6ZkInnerPcs<EF> as PcsTrait<EF, DomainChallenger<EF>>>::commit_ldes(&self.pcs, ldes)
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            use crate::p3_adapter::pcs::lde_from_shifted_coefficients;
+            let mut ldes: Vec<RowMajorMatrix<Val>> = Vec::with_capacity(quotients.len() + 1);
+            let mut max_ext_height = 0usize;
+            for (quotient_domain, evaluations, quotient_degree) in quotients {
+                let sliced = shifted_quotient_slices_zk(
+                    &dft,
+                    evaluations,
+                    EvaluationDomain::first_point(&quotient_domain),
+                    quotient_degree,
+                );
+                max_ext_height = max_ext_height.max(sliced.height());
+                ldes.push(lde_from_shifted_coefficients(&dft, sliced, self.log_blowup));
+            }
+            assert!(
+                max_ext_height > 0,
+                "commit_quotient_zk requires at least one quotient matrix"
+            );
+            // Sample `W_R` uniform base-field shifted coefficient polynomials of
+            // degree `< 2 * N_max_active` and extend in one forward DFT.
+            let r_shifted = RowMajorMatrix::new(
+                csprng_field_vec(max_ext_height * self.randomizer_width),
+                self.randomizer_width,
+            );
+            ldes.push(lde_from_shifted_coefficients(
+                &dft,
+                r_shifted,
+                self.log_blowup,
+            ));
+            <V6ZkInnerPcs<EF> as PcsTrait<EF, DomainChallenger<EF>>>::commit_ldes(&self.pcs, ldes)
+        }
     }
 
     #[cfg(not(feature = "cuda"))]
@@ -6149,6 +6241,12 @@ where
         let mut host_matrices: Vec<Option<RowMajorMatrix<Val>>> = Vec::with_capacity(total_mats);
         let mut spilled: Vec<Option<SpilledMatrix>> = Vec::with_capacity(total_mats);
         let mut prehashed: Vec<Option<Vec<[u8; 32]>>> = Vec::with_capacity(total_mats);
+        let mut prepared_blinded: Vec<(
+            p3_field::coset::TwoAdicMultiplicativeCoset<Val>,
+            RowMajorMatrix<Val>,
+        )> = Vec::new();
+        let use_prepared_commit =
+            spill_dir.is_none() && inner.lde_storage() != crate::cuda::LdeStorage::Stored;
         let mut intermediates = Vec::with_capacity(num_active);
         let mut resident_bytes = 0usize;
         let log_blowup = self.log_blowup;
@@ -6157,6 +6255,15 @@ where
 
         let mut push_blinded_mat = |mat: &RowMajorMatrix<Val>| {
             let blinded = interleave_random_rows(mat);
+            if use_prepared_commit {
+                let domain = p3_field::coset::TwoAdicMultiplicativeCoset::new(
+                    Val::ONE,
+                    p3_util::log2_strict_usize(blinded.height()),
+                )
+                .unwrap();
+                prepared_blinded.push((domain, blinded));
+                return;
+            }
             let h = blinded.height();
             let w = blinded.width();
             let lde_height = h
@@ -6309,6 +6416,11 @@ where
                             prep_data.clone_in_memory_original_trace(prep_idx)
                         {
                             Some(TraceBacking::Owned(owned))
+                        } else if let Some(source) = prep_data.recompute_source(prep_idx)
+                            && !source.is_shifted_coeffs()
+                            && source.trace_height() == height
+                        {
+                            Some(TraceBacking::Borrowed(source.trace().as_ref()))
                         } else {
                             Some(TraceBacking::Owned(
                                 self.committed_trace(prep_data, prep_idx, height).expect(
@@ -6365,6 +6477,14 @@ where
             }
             let mask_mat = RowMajorMatrix::new(mask_values, mask_cols);
             push_blinded_mat(&mask_mat);
+        }
+        if use_prepared_commit {
+            if let Some(first) = inputs.first() {
+                first.stage_1.0.release_original_traces();
+            }
+            let (commitment, data) =
+                inner.commit_prepared_blinded_with_seed(prepared_blinded, salt_seed);
+            return Some((commitment, data, intermediates));
         }
         pending_resident.flush_into(cuda_dft, log_blowup, &mut resident);
 
@@ -6432,11 +6552,14 @@ where
             .or_insert(0) += 1;
 
         let total_mats = inputs.len() + 1;
+        let use_shifted_commit =
+            spill_dir.is_none() && inner.lde_storage() != crate::cuda::LdeStorage::Stored;
         let mut pack: Option<SpillPackWriter> = None;
         let mut resident: Vec<Option<crate::cuda::CudaLde>> = Vec::with_capacity(total_mats);
         let mut host_matrices: Vec<Option<RowMajorMatrix<Val>>> = Vec::with_capacity(total_mats);
         let mut spilled: Vec<Option<SpilledMatrix>> = Vec::with_capacity(total_mats);
         let mut prehashed: Vec<Option<Vec<[u8; 32]>>> = Vec::with_capacity(total_mats);
+        let mut shifted_mats: Vec<RowMajorMatrix<Val>> = Vec::new();
         let mut resident_bytes = 0usize;
 
         let evict_inputs_for =
@@ -6450,6 +6573,10 @@ where
 
         let mut push_shifted_coeffs =
             |sliced: RowMajorMatrix<Val>, evict_datas: &[&crate::config::PcsData<Self>]| {
+                if use_shifted_commit {
+                    shifted_mats.push(sliced);
+                    return;
+                }
                 let h = sliced.height();
                 let w = sliced.width();
                 let lde_height = h
@@ -6578,39 +6705,59 @@ where
                         })
                         .collect();
                     let next_step = quotient_size / trace_height;
-                    gpu_q_flat =
-                        mmcs.with_matrix_source(input.stage_1.0, input.stage_1.1, |main| {
-                            mmcs.with_matrix_source(input.stage_2.0, input.stage_2.1, |stage2| {
-                                let run =
-                                    |prep: Option<crate::cuda::mmcs::CudaMatrixSource<'_>>| {
-                                        crate::cuda::quotient_eval_blocks(
-                                            cuda_dft,
-                                            &circuit.graph,
-                                            prep,
-                                            main,
-                                            stage2,
-                                            &input.lookup_publics,
-                                            selectors,
-                                            &alpha_flat,
-                                            &delta,
-                                            ext_w,
-                                            ext_degree,
+                    let prefix_budget = || {
+                        crate::cuda::device_memory_info(device_id)
+                            .0
+                            .saturating_sub(eval_needed(staging_cap))
+                    };
+                    gpu_q_flat = mmcs.with_matrix_source_rows(
+                        input.stage_1.0,
+                        input.stage_1.1,
+                        quotient_size,
+                        prefix_budget(),
+                        |main| {
+                            mmcs.with_matrix_source_rows(
+                                input.stage_2.0,
+                                input.stage_2.1,
+                                quotient_size,
+                                prefix_budget(),
+                                |stage2| {
+                                    let run =
+                                        |prep: Option<crate::cuda::mmcs::CudaMatrixSource<'_>>| {
+                                            crate::cuda::quotient_eval_blocks(
+                                                cuda_dft,
+                                                &circuit.graph,
+                                                prep,
+                                                main,
+                                                stage2,
+                                                &input.lookup_publics,
+                                                selectors,
+                                                &alpha_flat,
+                                                &delta,
+                                                ext_w,
+                                                ext_degree,
+                                                quotient_size,
+                                                next_step,
+                                                circuit.lookup_group_size,
+                                                staging_cap,
+                                                false,
+                                            )
+                                            .1
+                                        };
+                                    match input.preprocessed {
+                                        Some((data, idx)) => mmcs.with_matrix_source_rows(
+                                            data,
+                                            idx,
                                             quotient_size,
-                                            next_step,
-                                            circuit.lookup_group_size,
-                                            staging_cap,
-                                            false,
-                                        )
-                                        .1
-                                    };
-                                match input.preprocessed {
-                                    Some((data, idx)) => {
-                                        mmcs.with_matrix_source(data, idx, |p| run(Some(p)))
+                                            prefix_budget(),
+                                            |p| run(Some(p)),
+                                        ),
+                                        None => run(None),
                                     }
-                                    None => run(None),
-                                }
-                            })
-                        });
+                                },
+                            )
+                        },
+                    );
                 }
             }
 
@@ -6683,11 +6830,17 @@ where
         if let Some(first) = inputs.first() {
             r_evict.push(first.stage_1.0);
             r_evict.push(first.stage_2.0);
-            if let Some((prep_data, _)) = first.preprocessed {
-                r_evict.push(prep_data);
-            }
+        }
+        if let Some(prep_data) = inputs
+            .iter()
+            .find_map(|input| input.preprocessed.map(|(data, _)| data))
+        {
+            r_evict.push(prep_data);
         }
         push_shifted_coeffs(r_shifted, &r_evict);
+        if use_shifted_commit {
+            return Some(inner.commit_shifted_coeffs_zk(shifted_mats, &r_evict));
+        }
 
         if let Some(writer) = &mut pack {
             writer.flush();

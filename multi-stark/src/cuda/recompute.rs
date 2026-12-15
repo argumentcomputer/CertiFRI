@@ -89,6 +89,36 @@ pub enum LdeStorage {
     Auto,
 }
 
+static LDE_STORAGE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn lde_storage_override() -> Option<LdeStorage> {
+    match LDE_STORAGE_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(LdeStorage::Stored),
+        2 => Some(LdeStorage::Recompute),
+        3 => Some(LdeStorage::Auto),
+        _ => None,
+    }
+}
+
+/// Temporarily overrides [`LdeStorage`] across CUDA PCS commitments for the
+/// duration of `f`.
+pub fn with_lde_storage_override<R>(storage: LdeStorage, f: impl FnOnce() -> R) -> R {
+    let encoded = match storage {
+        LdeStorage::Stored => 1,
+        LdeStorage::Recompute => 2,
+        LdeStorage::Auto => 3,
+    };
+    struct Reset(u8);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LDE_STORAGE_OVERRIDE.store(self.0, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let prev = LDE_STORAGE_OVERRIDE.swap(encoded, std::sync::atomic::Ordering::AcqRel);
+    let _reset = Reset(prev);
+    f()
+}
+
 pub(crate) fn lde_storage_from_env() -> LdeStorage {
     match std::env::var(LDE_STORAGE_ENV)
         .ok()

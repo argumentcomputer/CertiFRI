@@ -1218,7 +1218,8 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
     /// Where recomputable commitments keep LDEs that do not fit on the
     /// device.
     pub(crate) fn lde_storage(&self) -> super::recompute::LdeStorage {
-        self.lde_storage
+        super::recompute::lde_storage_override()
+            .or(self.lde_storage)
             .unwrap_or_else(super::recompute::lde_storage_from_env)
     }
 

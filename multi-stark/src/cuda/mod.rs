@@ -14,7 +14,7 @@ mod offload;
 #[doc(hidden)]
 pub mod pcs;
 pub(crate) mod recompute;
-pub use recompute::LdeStorage;
+pub use recompute::{LdeStorage, with_lde_storage_override};
 pub(crate) mod sppark;
 pub(crate) mod witness;
 

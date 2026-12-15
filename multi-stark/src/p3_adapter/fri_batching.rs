@@ -85,13 +85,14 @@ pub const fn tensor_num_challenges(count: usize) -> usize {
 pub const DEFAULT_TENSOR_HTENSOR_CAP_EXP: usize = 37;
 
 /// Proved Tier-0 `htensor` cap exponent (`<= 38`) for the `EP1 compact400KBBalanced`
-/// profile (`log_blowup >= 4`, `num_queries >= 58`, `θ = 77/256`).
+/// (`log_blowup >= 4`, `num_queries >= 58`, `θ = 77/256`) and blowup-32 (`log_blowup >= 5`,
+/// `num_queries >= 44`, `Hmax = 31`) profiles.
 pub const BALANCED_TENSOR_HTENSOR_CAP_EXP: usize = 38;
 
 /// Returns the proved Tier-0 `htensor` cap exponent for `(log_blowup, num_queries)`.
 #[inline]
 pub const fn default_tensor_htensor_cap_exp(log_blowup: usize, num_queries: usize) -> usize {
-    if log_blowup >= 4 && num_queries >= 58 {
+    if (log_blowup >= 5 && num_queries >= 44) || (log_blowup >= 4 && num_queries >= 58) {
         BALANCED_TENSOR_HTENSOR_CAP_EXP
     } else {
         DEFAULT_TENSOR_HTENSOR_CAP_EXP
@@ -1327,6 +1328,10 @@ mod tests {
         assert_eq!(default_tensor_htensor_cap_exp(2, 68), 37);
         assert_eq!(default_tensor_htensor_cap_exp(4, 55), 37);
         assert_eq!(default_tensor_htensor_cap_exp(4, 58), 38);
+        assert_eq!(default_tensor_htensor_cap_exp(5, 43), 37);
+        assert_eq!(default_tensor_htensor_cap_exp(5, 44), 38);
+        assert_eq!(default_tensor_htensor_cap_exp(5, 45), 38);
+        assert_eq!(default_tensor_htensor_cap_exp(5, 47), 38);
 
         // Tier-0 helper checks.
         assert!(tensor_htensor_within_cap(1024, 32, 22, 37));

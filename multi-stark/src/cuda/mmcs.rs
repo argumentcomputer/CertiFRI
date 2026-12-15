@@ -879,7 +879,7 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
 /// Rows of every recomputed matrix in `selected`, for the row indices
 /// `rows_of(source)` gives at its own height. Matrices regenerated from one
 /// shared LDE share one regeneration.
-fn recomputed_rows<M>(
+pub(super) fn recomputed_rows<M>(
     recompute: &RecomputeTier<M>,
     selected: impl IntoIterator<Item = usize>,
     count: usize,

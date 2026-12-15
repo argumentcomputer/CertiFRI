@@ -198,6 +198,31 @@ impl CudaDft {
                 .is_some()
     }
 
+    /// Reports whether resident / streamed GPU forward NTT from shifted
+    /// polynomial coefficients (`sppark`) supports this shape.
+    #[must_use]
+    pub(crate) fn supports_cuda_shifted_coeffs_lde(
+        coeff_height: usize,
+        width: usize,
+        added_bits: usize,
+    ) -> bool {
+        if width == 0 || !coeff_height.is_power_of_two() {
+            return false;
+        }
+        let Ok(added_bits_u32) = u32::try_from(added_bits) else {
+            return false;
+        };
+        let Some(lde_height) = coeff_height.checked_shl(added_bits_u32) else {
+            return false;
+        };
+        lde_height >= 2
+            && (lde_height.trailing_zeros() as usize) <= sppark::max_log_domain()
+            && lde_height
+                .checked_mul(width)
+                .and_then(|n| n.checked_mul(size_of::<Goldilocks>()))
+                .is_some()
+    }
+
     /// Computes a coset LDE whose bit-reversed storage remains on the GPU.
     #[must_use]
     /// `trace` held on the device, for regenerating LDE row blocks from it
@@ -673,6 +698,19 @@ impl CudaDft {
         shifted_coeffs: &RowMajorMatrix<Goldilocks>,
         log_blowup: usize,
     ) -> CudaLde {
+        self.shifted_coeffs_to_lde_resident_shifted(shifted_coeffs, log_blowup, Goldilocks::ONE)
+    }
+
+    /// Computes a resident bit-reversed LDE block directly from shifted
+    /// polynomial coefficients, scaling row `r` by `relative_shift^r` before
+    /// zero-padding to `coeff_height << added_bits` and running a forward NTT.
+    #[must_use]
+    pub(crate) fn shifted_coeffs_to_lde_resident_shifted(
+        &self,
+        shifted_coeffs: &RowMajorMatrix<Goldilocks>,
+        added_bits: usize,
+        relative_shift: Goldilocks,
+    ) -> CudaLde {
         let coeff_height = shifted_coeffs.height();
         let width = shifted_coeffs.width();
         let _span = tracing::info_span!(
@@ -680,7 +718,7 @@ impl CudaDft {
             device = self.device_id,
             coeff_height,
             width,
-            log_blowup
+            added_bits
         )
         .entered();
         Self::validate_dimensions(coeff_height, width);
@@ -689,20 +727,21 @@ impl CudaDft {
             "shifted-coeffs CUDA LDE requires at least one column"
         );
         let lde_height = coeff_height
-            .checked_shl(u32::try_from(log_blowup).expect("LDE blowup exceeds u32"))
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
             .expect("LDE height overflows usize");
         Self::validate_dimensions(lde_height, width);
         let plan = self.forward_plan(lde_height, width);
         let mut handle = core::ptr::null_mut();
         // SAFETY: `shifted_coeffs` is contiguous and live for the synchronous call.
         let status = unsafe {
-            multi_stark_cuda_shifted_coeffs_to_lde(
+            multi_stark_cuda_shifted_coeffs_to_lde_shifted(
                 self.device_id,
                 &mut handle,
                 shifted_coeffs.values.as_ptr().cast(),
                 coeff_height,
                 width,
-                log_blowup,
+                added_bits,
+                raw_u64(relative_shift),
                 plan.raw(),
             )
         };
@@ -712,6 +751,47 @@ impl CudaDft {
             NonNull::new(handle).expect("CUDA returned a null LDE handle"),
             lde_height,
             width,
+        )
+    }
+
+    /// [`Self::shifted_coeffs_to_lde_resident_shifted`] over columns `columns`
+    /// of shifted coefficients held on the device by [`Self::upload_trace`].
+    #[must_use]
+    pub(crate) fn shifted_coeffs_from_device_trace(
+        &self,
+        trace: &CudaLde,
+        columns: core::ops::Range<usize>,
+        added_bits: usize,
+        relative_shift: Goldilocks,
+    ) -> CudaLde {
+        assert!(columns.start < columns.end && columns.end <= trace.width);
+        let coeff_height = trace.height;
+        let lde_height = coeff_height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        Self::validate_dimensions(lde_height, columns.len());
+        let plan = self.forward_plan(lde_height, columns.len());
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `trace` holds device shifted coefficients of its dimensions,
+        // alive for the synchronous call; success transfers the new allocation.
+        let status = unsafe {
+            multi_stark_cuda_shifted_coeffs_from_trace(
+                self.device_id,
+                &mut handle,
+                trace.raw_handle(),
+                columns.start,
+                columns.len(),
+                added_bits,
+                raw_u64(relative_shift),
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "shifted-coefficients LDE from device trace");
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null LDE handle"),
+            lde_height,
+            columns.len(),
         )
     }
 
@@ -7795,6 +7875,35 @@ impl CudaMixedMerkleTree {
         host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
         salt_seed: &[u8; 32],
     ) -> Vec<[u8; 32]> {
+        let height = ldes.first().copied().flatten().map_or_else(
+            || host_matrices[0].map_or(0, Matrix::height),
+            CudaLde::height,
+        );
+        let mut digests = vec![[0u8; 32]; height];
+        Self::hash_hybrid_height_group_v6zk_range_into(
+            device_id,
+            ldes,
+            host_matrices,
+            salt_seed,
+            height,
+            0,
+            &mut digests,
+        );
+        digests
+    }
+
+    /// [`Self::hash_hybrid_height_group_v6zk`] over a contiguous row block
+    /// starting at global row `start_row` of a `total_height`-row LDE, writing
+    /// the salted leaf digests directly into `digests`.
+    pub(crate) fn hash_hybrid_height_group_v6zk_range_into(
+        device_id: i32,
+        ldes: &[Option<&CudaLde>],
+        host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
+        salt_seed: &[u8; 32],
+        total_height: usize,
+        start_row: usize,
+        digests: &mut [[u8; 32]],
+    ) {
         assert!(device_id >= 0, "CUDA device id must be non-negative");
         assert_device_zk_leaf_salt_bytes();
         assert_eq!(ldes.len(), host_matrices.len());
@@ -7819,6 +7928,12 @@ impl CudaMixedMerkleTree {
             heights.iter().all(|&candidate| candidate == height),
             "hybrid height group contains unequal heights"
         );
+        assert!(
+            total_height >= height && start_row <= total_height - height,
+            "v6-zk salted row range [{start_row}, {}) exceeds total_height {total_height}",
+            start_row.saturating_add(height)
+        );
+        assert_eq!(digests.len(), height, "one digest per row");
         let handles = ldes
             .iter()
             .map(|lde| lde.map_or(core::ptr::null(), CudaLde::raw_handle))
@@ -7832,11 +7947,11 @@ impl CudaMixedMerkleTree {
             .zip(host_matrices)
             .map(|(lde, matrix)| lde.map_or_else(|| matrix.unwrap().width(), CudaLde::width))
             .collect::<Vec<_>>();
-        let mut digests = vec![[0u8; 32]; height];
         // SAFETY: every pointer is backed by a matrix, CUDA handle, or stack
-        // salt seed borrowed for this synchronous call.
+        // salt seed borrowed for this synchronous call, and `digests` has
+        // exactly `height` rows.
         let status = unsafe {
-            multi_stark_cuda_hash_hybrid_height_group_v6zk(
+            multi_stark_cuda_hash_hybrid_height_group_v6zk_range(
                 device_id,
                 digests.as_mut_ptr().cast(),
                 handles.as_ptr(),
@@ -7846,10 +7961,11 @@ impl CudaMixedMerkleTree {
                 handles.len(),
                 height,
                 salt_seed.as_ptr(),
+                total_height,
+                start_row,
             )
         };
         check_cuda(status, "hybrid CUDA v6-zk height-group hashing");
-        digests
     }
 
     /// Builds a salted `v6-zk` mixed-height tree directly from resident CUDA LDEs.
@@ -8253,7 +8369,11 @@ impl CudaMixedMerkleTree {
             drop_levels,
             upper_digests,
             dimensions,
-            domain_v6,
+            compress_domain: if domain_v6 {
+                Blake3Domain::MerkleCompress
+            } else {
+                Blake3Domain::Plain
+            },
         }
     }
 }
@@ -8513,7 +8633,7 @@ pub struct TruncatedMerkleTree {
     drop_levels: usize,
     upper_digests: Vec<[u8; 32]>,
     dimensions: Vec<Dimensions>,
-    domain_v6: bool,
+    compress_domain: Blake3Domain,
 }
 
 impl TruncatedMerkleTree {
@@ -8568,7 +8688,11 @@ impl TruncatedMerkleTree {
             drop_levels,
             upper_digests,
             dimensions,
-            domain_v6,
+            compress_domain: if domain_v6 {
+                Blake3Domain::MerkleCompress
+            } else {
+                Blake3Domain::Plain
+            },
         }
     }
 
@@ -8582,6 +8706,29 @@ impl TruncatedMerkleTree {
         drop_levels: usize,
         dimensions: Vec<Dimensions>,
         domain_v6: bool,
+    ) -> Self {
+        Self::from_upper_layers_with_domain(
+            digests,
+            row_count,
+            drop_levels,
+            dimensions,
+            if domain_v6 {
+                Blake3Domain::MerkleCompress
+            } else {
+                Blake3Domain::Plain
+            },
+        )
+    }
+
+    /// [`Self::from_upper_layers`] with an explicit internal node compression
+    /// domain (e.g. [`Blake3Domain::ZkMerkleCompress`] for Protocol `v6-zk`).
+    #[must_use]
+    pub(crate) fn from_upper_layers_with_domain(
+        digests: &MerkleDigests,
+        row_count: usize,
+        drop_levels: usize,
+        dimensions: Vec<Dimensions>,
+        compress_domain: Blake3Domain,
     ) -> Self {
         assert!(
             row_count.is_power_of_two(),
@@ -8602,7 +8749,7 @@ impl TruncatedMerkleTree {
             drop_levels,
             upper_digests,
             dimensions,
-            domain_v6,
+            compress_domain,
         }
     }
 
@@ -8628,16 +8775,12 @@ impl TruncatedMerkleTree {
 
     #[inline]
     pub(crate) const fn domain_v6(&self) -> bool {
-        self.domain_v6
+        matches!(self.compress_domain, Blake3Domain::MerkleCompress)
     }
 
     #[inline]
     pub(crate) const fn compress_domain(&self) -> Blake3Domain {
-        if self.domain_v6 {
-            Blake3Domain::MerkleCompress
-        } else {
-            Blake3Domain::Plain
-        }
+        self.compress_domain
     }
 
     #[inline]
@@ -9459,13 +9602,25 @@ unsafe extern "C" {
         log_blowup: usize,
     ) -> i32;
 
-    fn multi_stark_cuda_shifted_coeffs_to_lde(
+    fn multi_stark_cuda_shifted_coeffs_to_lde_shifted(
         device_id: i32,
         handle: *mut *mut c_void,
         shifted_coeffs: *const u64,
         coeff_height: usize,
         width: usize,
         log_blowup: usize,
+        relative_shift: u64,
+        lde_plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_shifted_coeffs_from_trace(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        trace: *const c_void,
+        column_start: usize,
+        columns: usize,
+        added_bits: usize,
+        relative_shift: u64,
         lde_plan: *const RawPlan,
     ) -> i32;
 
@@ -10017,7 +10172,7 @@ unsafe extern "C" {
         host_digest_group_count: usize,
         salt_seed: *const u8,
     ) -> i32;
-    fn multi_stark_cuda_hash_hybrid_height_group_v6zk(
+    fn multi_stark_cuda_hash_hybrid_height_group_v6zk_range(
         device_id: i32,
         host_digests: *mut u8,
         lde_handles: *const *const c_void,
@@ -10027,6 +10182,8 @@ unsafe extern "C" {
         matrix_count: usize,
         height: usize,
         salt_seed: *const u8,
+        total_height: usize,
+        start_row: usize,
     ) -> i32;
     fn multi_stark_cuda_quotient_eval_device_blocks(
         device_id: i32,

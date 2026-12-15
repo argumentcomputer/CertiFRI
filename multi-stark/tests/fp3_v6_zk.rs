@@ -1345,7 +1345,7 @@ fn v6_zk_multi_arity_8ary_rejects_256_row_preprocessed_at_setup() {
 #[test]
 fn v6_zk_log_blowup_5_single_and_multi_circuit_roundtrip() {
     use multi_stark::p3_adapter::fri_batching::{
-        BALANCED_TENSOR_HTENSOR_CAP_EXP, default_tensor_htensor_cap_exp,
+        DEFAULT_TENSOR_HTENSOR_CAP_EXP, default_tensor_htensor_cap_exp,
     };
     use multi_stark::types::v6_zk_max_log_degree;
 
@@ -1464,7 +1464,7 @@ fn v6_zk_log_blowup_5_single_and_multi_circuit_roundtrip() {
         assert_eq!(min_zk_log_degree(num_queries, 3, 3), 9);
         assert_eq!(
             default_tensor_htensor_cap_exp(5, num_queries),
-            BALANCED_TENSOR_HTENSOR_CAP_EXP
+            DEFAULT_TENSOR_HTENSOR_CAP_EXP
         );
         let fri = FriParameters {
             log_final_poly_len: 8,

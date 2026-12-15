@@ -357,6 +357,12 @@ fn try_commit_shared_v6zk(
     Ok(out)
 }
 
+pub(crate) type SharedPreprocessedItem = (
+    TwoAdicMultiplicativeCoset<Goldilocks>,
+    std::sync::Arc<RowMajorMatrix<Goldilocks>>,
+    bool,
+);
+
 impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMmcs> {
     /// Commits shared public preprocessed matrices (`Arc<RowMajorMatrix>`) onto
     /// the `2N · B` LDE coset WITHOUT random rows and using the deterministic
@@ -365,11 +371,7 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
     /// handles the batch.
     pub(crate) fn commit_preprocessed_shared(
         &self,
-        items: &[(
-            TwoAdicMultiplicativeCoset<Goldilocks>,
-            std::sync::Arc<RowMajorMatrix<Goldilocks>>,
-            bool,
-        )],
+        items: &[SharedPreprocessedItem],
     ) -> Option<HidingCudaCommitOutput> {
         if items.is_empty() {
             return None;
@@ -582,7 +584,6 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
         let fits_device = all_cuda_single_shot && resident_needed <= free_bytes;
 
         let recompute_heights: std::collections::BTreeSet<usize> = match storage {
-            LdeStorage::Stored => std::collections::BTreeSet::new(),
             LdeStorage::Recompute => supported
                 .into_iter()
                 .filter_map(|(h, ok)| ok.then_some(h))
@@ -602,7 +603,7 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
                     std::collections::BTreeSet::new()
                 }
             }
-            LdeStorage::Auto => std::collections::BTreeSet::new(),
+            LdeStorage::Stored | LdeStorage::Auto => std::collections::BTreeSet::new(),
         };
 
         if !recompute_heights.is_empty() {

@@ -15,7 +15,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use p3_field::{PrimeCharacteristicRing, PrimeField64, TwoAdicField};
+use p3_field::{Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField};
 use p3_goldilocks::Goldilocks;
 use p3_matrix::{Dimensions, Matrix, dense::RowMajorMatrix};
 use p3_util::{log2_strict_usize, reverse_bits_len};

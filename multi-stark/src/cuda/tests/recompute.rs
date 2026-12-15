@@ -1135,8 +1135,7 @@ fn cuda_recompute_v6zk_salted_hashing_and_shifted_coeffs_match_cpu() {
     }
 
     // Host-hashed salted fallback path (row_bytes > MAX_DEVICE_LEAF_ROW_BYTES_ZK).
-    let wide_cols =
-        crate::cuda::hiding_mmcs::MAX_DEVICE_LEAF_ROW_BYTES_ZK / size_of::<Goldilocks>() + 8;
+    let wide_cols = hiding_mmcs::MAX_DEVICE_LEAF_ROW_BYTES_ZK / size_of::<Goldilocks>() + 8;
     let wide_trace = random_matrix(0x6cff, 32, wide_cols);
     let wide_expected = stored_lde(&wide_trace, 3, Goldilocks::GENERATOR);
     let wide_source = RecomputeLde::new(dft, Arc::new(wide_trace), Goldilocks::GENERATOR, 3);

@@ -345,6 +345,7 @@ impl<M: Matrix<Goldilocks>> CpuHidingTree<M> {
 /// or VRAM overhead).
 pub struct HidingCudaMmcsData<M>(HidingCudaMmcsDataInner<M>);
 
+#[allow(clippy::large_enum_variant)]
 enum HidingCudaMmcsDataInner<M> {
     Cpu(CpuHidingTree<M>),
     Hybrid {

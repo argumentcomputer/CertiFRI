@@ -1449,6 +1449,399 @@ theorem stdQro61_5_verifyCompactSingle_noFixed_checked
   exact (hmain s₀ fslots slots width hfslots hslots hwidth hAdvU hψ0 Q Nv hNv output).trans
     (fullCap_qrom_bound_61_5 hQ (card_pinnedSpongeAns_ge fslots slots width))
 
+/-- **Full-cap (`~61.7`-bit) Pre-Adversary Honest Classical Keygen Standard-QRO Soundness for
+Transparent 1-Shard `logBlowup = 5` Outer Compact Proofs (`verifyCompactSingleSpongeAccepts`)**
+driven directly by `P.keyChecksOneShardImported pre vkBytes T false true = true` for ANY `lb = 5`
+outer preset `pre ∈ {.balancedLb5, .fastLb5, .ultraZkLb5}` and ANY profile `P` (covering
+`claims = 1` and `claims = 4`). -/
+theorem stdQroFull_verifyCompactSingle_lb5_imported_checked
+    {P : Profile} (pre : Preset)
+    (hpre : pre = .balancedLb5 ∨ pre = .fastLb5 ∨ pre = .ultraZkLb5)
+    {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported pre vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+      CertiFri.P3.ByteLinkPinnedFixed.keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+      ∀ (s₀ : Digest) (fslots slots width : ℕ)
+        (_hfslots : fslotsBound sys 3 ≤ fslots) (_hslots : sys.fri.numQueries + 1 ≤ slots)
+        (_hwidth : 32 ≤ width)
+        {W_aux : Type} [Fintype W_aux]
+        {advU : Digest → ℕ →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux)) →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hAdvU : ∀ d j, IsUnitary (advU d j))
+        {ψ0 : QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hψ0 : IsUnitState ψ0)
+        (Q Nv : ℕ)
+        (_hNv : shardQueriesPrunedSponge sys P.bounds.toBounds 32 ≤ Nv)
+        (output : Digest →
+          SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux) →
+          ByteArray × ByteArray)
+        [∀ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+          DecidablePred (fun a =>
+            let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+            verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+              (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+              (output d a).1 (output d a).2 = true ∧
+            ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+                (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                  (output d a).1 (output d a).2).preamble)],
+        let NT := fixedRootQueries starkModel sys T
+        (1 / (Fintype.card (SingleSpongeQuery sys P.bounds.toBounds →
+            PinnedSpongeAns fslots slots width) : ℝ)) *
+          ∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+            measProb (fun a =>
+              let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+              verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+                (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+                (output d a).1 (output d a).2 = true ∧
+              ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+                  (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                    (output d a).1 (output d a).2).preamble)
+              (runWithOracle H (advU (singleFixedRootH s₀ sys T P.bounds.toBounds H))
+                (permOracleV pinnedOpY) ψ0 Q) ≤
+          24 * ((Q + Nv + 2 * NT : ℕ) : ℝ) ^ 2 / (2 : ℝ) ^ 128 +
+            96 * ((Q + Nv + 2 * NT : ℕ) : ℝ) ^ 3 / (2 : ℝ) ^ 256 +
+            2 * ((Nv + NT : ℕ) : ℝ) / (Fintype.card (PinnedSpongeAns fslots slots width) : ℝ) := by
+  obtain ⟨k, sys, hdec, hks, hw, hck, hT, hroot, hsys⟩ := keyChecksOneShardImported_spec hchk
+  obtain ⟨hfriP, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
+  obtain ⟨hC, hZ, hB, hG, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  refine ⟨k, sys, hdec, hks, CertiFri.P3.VerifyBytesUnpinnedBase.keyWith_eq_self hroot, ?_⟩
+  intro s₀ fslots slots width hfslots hslots hwidth W_aux _ advU hAdvU ψ0 hψ0 Q Nv hNv output _
+  by_cases hfriEq : sys.fri = P.fri
+  · have hlb5 : sys.fri.logBlowup = 5 := by
+      rcases hpre with rfl | rfl | rfl
+      · exact congrArg FriParams.logBlowup (hfriEq.trans (Preset.friOk_balancedLb5 hfriP))
+      · exact congrArg FriParams.logBlowup (hfriEq.trans (Preset.friOk_fastLb5 hfriP))
+      · exact congrArg FriParams.logBlowup (hfriEq.trans (Preset.friOk_ultraZkLb5 hfriP))
+    have hdeg31 : sys.maxLogDegree + sys.fri.logBlowup ≤ 31 := by
+      rw [Key.toSystem_maxLogDegree hks, hlb5]; decide
+    have hdeg5 : sys.maxLogDegree + 5 ≤ 31 := by rw [← hlb5]; exact hdeg31
+    have hmain :
+        let NT := fixedRootQueries starkModel sys T
+        (1 / (Fintype.card (SingleSpongeQuery sys P.bounds.toBounds →
+            PinnedSpongeAns fslots slots width) : ℝ)) *
+          ∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+            measProb (fun a =>
+              let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+              verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+                (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+                (output d a).1 (output d a).2 = true ∧
+              ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+                  (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                    (output d a).1 (output d a).2).preamble)
+              (runWithOracle H (advU (singleFixedRootH s₀ sys T P.bounds.toBounds H))
+                (permOracleV pinnedOpY) ψ0 Q) ≤
+          32 * ((Q + Nv + 2 * NT : ℕ) : ℝ) ^ 2 * ((3 / 4 : ℝ) / 2 ^ 128) +
+            96 * ((Q + Nv + 2 * NT : ℕ) : ℝ) ^ 3 / (2 : ℝ) ^ 256 +
+            2 * ((Nv + NT : ℕ) : ℝ) / (Fintype.card (PinnedSpongeAns fslots slots width) : ℝ) := by
+      rcases hpre with rfl | rfl | rfl
+      · have hfri : sys.fri = FriParams.compact400KBBalancedLb5 :=
+          hfriEq.trans (Preset.friOk_balancedLb5 hfriP)
+        have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+        exact compactSingle_fixedKeygen_core P s₀ k sys T (109 / 512) hw hck hks hroot hcap
+          hplain (hpl rfl) hfixed hheightOk (by omega) hs1 hN hNp (by omega)
+          (by norm_num) (by norm_num) (by rw [hlb5]; norm_num) (L := 12) (by rw [hlb5]; norm_num)
+          (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.compact400KBBalancedLb5]; omega) hwidth
+          (fun d v hs => rbrSound_pcsTensorMultiJointJ_compact400KBBalancedLb5
+            (sys.withFixedCommit d) hfri hcap hdeg5 v hs)
+          (roundErrJ1_le_128 sys P.bounds.toBounds 12 hB hG hC hZ) hT hAdvU hψ0 Q Nv hNv output
+      · have hfri : sys.fri = FriParams.compact400KBFastLb5 :=
+          hfriEq.trans (Preset.friOk_fastLb5 hfriP)
+        have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+        exact compactSingle_fixedKeygen_core P s₀ k sys T (109 / 512) hw hck hks hroot hcap
+          hplain (hpl rfl) hfixed hheightOk (by omega) hs1 hN hNp (by omega)
+          (by norm_num) (by norm_num) (by rw [hlb5]; norm_num) (L := 12) (by rw [hlb5]; norm_num)
+          (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.compact400KBFastLb5]; omega) hwidth
+          (fun d v hs => rbrSound_pcsTensorMultiJointJ_compact400KBFastLb5
+            (sys.withFixedCommit d) hfri hcap hdeg5 v hs)
+          (roundErrJ1_le_128 sys P.bounds.toBounds 12 hB hG hC hZ) hT hAdvU hψ0 Q Nv hNv output
+      · have hfri : sys.fri = FriParams.ultraCompact400KBZkLb5 :=
+          hfriEq.trans (Preset.friOk_ultraZkLb5 hfriP)
+        have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+        exact compactSingle_fixedKeygen_core P s₀ k sys T (27 / 128) hw hck hks hroot hcap
+          hplain (hpl rfl) hfixed hheightOk (by omega) hs1 hN hNp (by omega)
+          (by norm_num) (by norm_num) (by rw [hlb5]; norm_num) (L := 13) (by rw [hlb5]; norm_num)
+          (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZkLb5]; omega) hwidth
+          (fun d v hs => rbrSound_pcsTensorMultiJointJ_ultraCompact400KBZkLb5
+            (sys.withFixedCommit d) hfri hcap hdeg5 v hs)
+          (roundErrJ1_le_128 sys P.bounds.toBounds 13 hB hG hC hZ) hT hAdvU hψ0 Q Nv hNv output
+    refine hmain.trans_eq ?_; ring
+  · have hck_def : (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).check = true := by
+      rw [CertiFri.P3.VerifyBytesPinnedKeyed.keyWith_check k default (FixedKeygen.fixedRoot sys T),
+        CertiFri.P3.VerifyBytesUnpinnedBase.keyWith_eq_self hroot]
+      exact hck
+    have h0 :
+        (∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+          measProb (fun a =>
+            let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+            verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+              (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+              (output d a).1 (output d a).2 = true ∧
+            ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+                (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                  (output d a).1 (output d a).2).preamble)
+            (runWithOracle H (advU (singleFixedRootH s₀ sys T P.bounds.toBounds H))
+              (permOracleV pinnedOpY) ψ0 Q)) = 0 := by
+      refine Finset.sum_eq_zero fun H _ => ?_
+      unfold measProb sqNorm
+      refine Finset.sum_eq_zero fun a _ => ?_
+      have hne : ¬ (let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+          verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+            (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+            (output d a).1 (output d a).2 = true ∧
+          ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+              (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                (output d a).1 (output d a).2).preamble) := fun ⟨haccC, _⟩ => by
+        have hdec_d := CertiFri.P3.VerifyBytesPinnedKeyed.decodeKey_keyWith
+          (Key.wireOk_spec hw) hck_def (singleFixedRootH s₀ sys T P.bounds.toBounds H)
+        have hks_d := CertiFri.P3.VerifyBytesUnpinnedBase.toSystem_keyWith hks hroot
+          (singleFixedRootH s₀ sys T P.bounds.toBounds H)
+        exact hfriEq (verifyCompactSingleSpongeAccepts_spec hdec_d hks_d haccC).2.2.1
+      simp [proj, hne]
+    rw [h0, mul_zero]; positivity
+
+/-- **Clean `61.5`-bit corollary for `stdQroFull_verifyCompactSingle_lb5_imported_checked`**
+whenever `(Q + Nv + 2 * NT) ^ 2 ≤ 2 ^ 123`. -/
+theorem stdQro61_5_verifyCompactSingle_lb5_imported_checked
+    {P : Profile} (pre : Preset)
+    (hpre : pre = .balancedLb5 ∨ pre = .fastLb5 ∨ pre = .ultraZkLb5)
+    {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported pre vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+      CertiFri.P3.ByteLinkPinnedFixed.keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+      ∀ (s₀ : Digest) (fslots slots width : ℕ)
+        (_hfslots : fslotsBound sys 3 ≤ fslots) (_hslots : sys.fri.numQueries + 1 ≤ slots)
+        (_hwidth : 32 ≤ width)
+        {W_aux : Type} [Fintype W_aux]
+        {advU : Digest → ℕ →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux)) →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hAdvU : ∀ d j, IsUnitary (advU d j))
+        {ψ0 : QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hψ0 : IsUnitState ψ0)
+        {Q Nv : ℕ} (_hQ : (Q + Nv + 2 * fixedRootQueries starkModel sys T) ^ 2 ≤ 2 ^ 123)
+        (_hNv : shardQueriesPrunedSponge sys P.bounds.toBounds 32 ≤ Nv)
+        (output : Digest →
+          SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux) →
+          ByteArray × ByteArray)
+        [∀ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+          DecidablePred (fun a =>
+            let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+            verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+              (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+              (output d a).1 (output d a).2 = true ∧
+            ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+                (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                  (output d a).1 (output d a).2).preamble)],
+        let NT := fixedRootQueries starkModel sys T
+        (1 / (Fintype.card (SingleSpongeQuery sys P.bounds.toBounds →
+            PinnedSpongeAns fslots slots width) : ℝ)) *
+          ∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+            measProb (fun a =>
+              let d := singleFixedRootH s₀ sys T P.bounds.toBounds H
+              verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+                (encodeKey (CertiFri.P3.ByteLinkPinnedFixed.keyWith k d))
+                (output d a).1 (output d a).2 = true ∧
+              ¬ OneShardStatementHoldsFieldPlain starkModel sys T P.bounds
+                  (compactSingleOf (CertiFri.P3.ByteLinkPinnedFixed.keyWith k default).compactShape
+                    (output d a).1 (output d a).2).preamble)
+              (runWithOracle H (advU (singleFixedRootH s₀ sys T P.bounds.toBounds H))
+                (permOracleV pinnedOpY) ψ0 Q) ≤
+          (7 / 8 : ℝ) * (((Q + Nv + 2 * NT : ℝ) ^ 2) / (2 : ℝ) ^ 123) := by
+  obtain ⟨k, sys, hdec, hks, hkw, hmain⟩ :=
+    stdQroFull_verifyCompactSingle_lb5_imported_checked pre hpre hchk
+  refine ⟨k, sys, hdec, hks, hkw, ?_⟩
+  intro s₀ fslots slots width hfslots hslots hwidth W_aux _ advU hAdvU ψ0 hψ0 Q Nv hQ hNv output _
+  exact (hmain s₀ fslots slots width hfslots hslots hwidth hAdvU hψ0 Q Nv hNv output).trans
+    (fullCap_qrom_bound_61_5_fixed hQ (card_pinnedSpongeAns_ge fslots slots width))
+
+/-- **Full-cap (`~61.7`-bit) No-Fixed Standard-QRO Soundness for Transparent 1-Shard `logBlowup = 5`
+Outer Compact Proofs (`verifyCompactSingleSpongeAccepts`)** driven directly by
+`P.keyChecksOneShardNoFixed pre k true = true` for ANY `lb = 5` outer preset
+`pre ∈ {.balancedLb5, .fastLb5, .ultraZkLb5}` and ANY profile `P`. -/
+theorem stdQroFull_verifyCompactSingle_lb5_noFixed_checked
+    {P : Profile} (pre : Preset)
+    (hpre : pre = .balancedLb5 ∨ pre = .fastLb5 ∨ pre = .ultraZkLb5)
+    {vkBytes : ByteArray} {k : Key}
+    (hdec : decodeKey vkBytes = some k)
+    (hchk : P.keyChecksOneShardNoFixed pre k true = true) :
+    ∃ sys, k.toSystem = some sys ∧
+      ∀ (s₀ : Digest) (fslots slots width : ℕ)
+        (_hfslots : fslotsBound sys 3 ≤ fslots) (_hslots : sys.fri.numQueries + 1 ≤ slots)
+        (_hwidth : 32 ≤ width)
+        {W_aux : Type} [Fintype W_aux]
+        {advU : ℕ →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux)) →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hAdvU : ∀ j, IsUnitary (advU j))
+        {ψ0 : QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hψ0 : IsUnitState ψ0)
+        (Q Nv : ℕ)
+        (_hNv : shardQueriesPrunedSponge sys P.bounds.toBounds 32 ≤ Nv)
+        (output : SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux) →
+          ByteArray × ByteArray)
+        [∀ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+          DecidablePred (fun a =>
+            verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+              vkBytes (output a).1 (output a).2 = true ∧
+            ¬ OneShardStatementHoldsFieldPlain starkModel sys
+                (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+                (compactSingleOf k.compactShape (output a).1 (output a).2).preamble)],
+        (1 / (Fintype.card (SingleSpongeQuery sys P.bounds.toBounds →
+            PinnedSpongeAns fslots slots width) : ℝ)) *
+          ∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+            measProb (fun a =>
+              verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+                vkBytes (output a).1 (output a).2 = true ∧
+              ¬ OneShardStatementHoldsFieldPlain starkModel sys
+                  (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+                  (compactSingleOf k.compactShape (output a).1 (output a).2).preamble)
+              (runWithOracle H advU (permOracleV pinnedOpY) ψ0 Q) ≤
+          24 * ((Q + Nv : ℕ) : ℝ) ^ 2 / (2 : ℝ) ^ 128 +
+            96 * ((Q + Nv : ℕ) : ℝ) ^ 3 / (2 : ℝ) ^ 256 +
+            2 * (Nv : ℝ) / (Fintype.card (PinnedSpongeAns fslots slots width) : ℝ) := by
+  obtain ⟨sys, hks, hw, -, hnf, hsys⟩ := keyChecksOneShardNoFixed_spec hchk
+  obtain ⟨hfriP, hs1, hadm, hnum, -, hpl⟩ := oneShardSysOk_spec hsys
+  obtain ⟨hC, hZ, hB, hG, hN, hNp⟩ := Admissible.numericOk_sound hnum
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  refine ⟨sys, hks, ?_⟩
+  intro s₀ fslots slots width hfslots hslots hwidth W_aux _ advU hAdvU ψ0 hψ0 Q Nv hNv output _
+  by_cases hfriEq : sys.fri = P.fri
+  · have hlb5 : sys.fri.logBlowup = 5 := by
+      rcases hpre with rfl | rfl | rfl
+      · exact congrArg FriParams.logBlowup (hfriEq.trans (Preset.friOk_balancedLb5 hfriP))
+      · exact congrArg FriParams.logBlowup (hfriEq.trans (Preset.friOk_fastLb5 hfriP))
+      · exact congrArg FriParams.logBlowup (hfriEq.trans (Preset.friOk_ultraZkLb5 hfriP))
+    have hdeg31 : sys.maxLogDegree + sys.fri.logBlowup ≤ 31 := by
+      rw [Key.toSystem_maxLogDegree hks, hlb5]; decide
+    have hdeg5 : sys.maxLogDegree + 5 ≤ 31 := by rw [← hlb5]; exact hdeg31
+    have hmain :
+        (1 / (Fintype.card (SingleSpongeQuery sys P.bounds.toBounds →
+            PinnedSpongeAns fslots slots width) : ℝ)) *
+          ∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+            measProb (fun a =>
+              verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+                vkBytes (output a).1 (output a).2 = true ∧
+              ¬ OneShardStatementHoldsFieldPlain starkModel sys
+                  (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+                  (compactSingleOf k.compactShape (output a).1 (output a).2).preamble)
+              (runWithOracle H advU (permOracleV pinnedOpY) ψ0 Q) ≤
+          32 * ((Q + Nv : ℕ) : ℝ) ^ 2 * ((3 / 4 : ℝ) / 2 ^ 128) +
+            96 * ((Q + Nv : ℕ) : ℝ) ^ 3 / (2 : ℝ) ^ 256 +
+            2 * (Nv : ℝ) / (Fintype.card (PinnedSpongeAns fslots slots width) : ℝ) := by
+      rcases hpre with rfl | rfl | rfl
+      · have hfri : sys.fri = FriParams.compact400KBBalancedLb5 :=
+          hfriEq.trans (Preset.friOk_balancedLb5 hfriP)
+        have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+        exact compactSingle_noFixed_core P s₀ vkBytes k sys (109 / 512) hdec hks hw hcap
+          hplain (hpl rfl) hfixed hheightOk (by omega) hs1 hN hNp (by omega)
+          (by norm_num) (by norm_num) (by rw [hlb5]; norm_num) (L := 12) (by rw [hlb5]; norm_num)
+          (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.compact400KBBalancedLb5]; omega) hwidth
+          (fun v hs => rbrSound_pcsTensorMultiJointJ_compact400KBBalancedLb5
+            sys hfri hcap hdeg5 v hs)
+          (roundErrJ1_le_128 sys P.bounds.toBounds 12 hB hG hC hZ) hnf hAdvU hψ0 Q Nv hNv output
+      · have hfri : sys.fri = FriParams.compact400KBFastLb5 :=
+          hfriEq.trans (Preset.friOk_fastLb5 hfriP)
+        have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+        exact compactSingle_noFixed_core P s₀ vkBytes k sys (109 / 512) hdec hks hw hcap
+          hplain (hpl rfl) hfixed hheightOk (by omega) hs1 hN hNp (by omega)
+          (by norm_num) (by norm_num) (by rw [hlb5]; norm_num) (L := 12) (by rw [hlb5]; norm_num)
+          (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.compact400KBFastLb5]; omega) hwidth
+          (fun v hs => rbrSound_pcsTensorMultiJointJ_compact400KBFastLb5
+            sys hfri hcap hdeg5 v hs)
+          (roundErrJ1_le_128 sys P.bounds.toBounds 12 hB hG hC hZ) hnf hAdvU hψ0 Q Nv hNv output
+      · have hfri : sys.fri = FriParams.ultraCompact400KBZkLb5 :=
+          hfriEq.trans (Preset.friOk_ultraZkLb5 hfriP)
+        have hcap : 0 < sys.fri.maxLogArity := by rw [hfri]; decide
+        exact compactSingle_noFixed_core P s₀ vkBytes k sys (27 / 128) hdec hks hw hcap
+          hplain (hpl rfl) hfixed hheightOk (by omega) hs1 hN hNp (by omega)
+          (by norm_num) (by norm_num) (by rw [hlb5]; norm_num) (L := 13) (by rw [hlb5]; norm_num)
+          (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZkLb5]; omega) hwidth
+          (fun v hs => rbrSound_pcsTensorMultiJointJ_ultraCompact400KBZkLb5
+            sys hfri hcap hdeg5 v hs)
+          (roundErrJ1_le_128 sys P.bounds.toBounds 13 hB hG hC hZ) hnf hAdvU hψ0 Q Nv hNv output
+    refine hmain.trans_eq ?_; ring
+  · have h0 :
+        (∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+          measProb (fun a =>
+            verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+              vkBytes (output a).1 (output a).2 = true ∧
+            ¬ OneShardStatementHoldsFieldPlain starkModel sys
+                (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+                (compactSingleOf k.compactShape (output a).1 (output a).2).preamble)
+            (runWithOracle H advU (permOracleV pinnedOpY) ψ0 Q)) = 0 := by
+      refine Finset.sum_eq_zero fun H _ => ?_
+      unfold measProb sqNorm
+      refine Finset.sum_eq_zero fun a _ => ?_
+      have hne : ¬ (verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+            vkBytes (output a).1 (output a).2 = true ∧
+          ¬ OneShardStatementHoldsFieldPlain starkModel sys
+              (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+              (compactSingleOf k.compactShape (output a).1 (output a).2).preamble) := fun ⟨haccC, _⟩ =>
+        hfriEq (verifyCompactSingleSpongeAccepts_spec hdec hks haccC).2.2.1
+      simp [proj, hne]
+    rw [h0, mul_zero]; positivity
+
+/-- **Clean `61.5`-bit corollary for `stdQroFull_verifyCompactSingle_lb5_noFixed_checked`**
+whenever `(Q + Nv) ^ 2 ≤ 2 ^ 123`. -/
+theorem stdQro61_5_verifyCompactSingle_lb5_noFixed_checked
+    {P : Profile} (pre : Preset)
+    (hpre : pre = .balancedLb5 ∨ pre = .fastLb5 ∨ pre = .ultraZkLb5)
+    {vkBytes : ByteArray} {k : Key}
+    (hdec : decodeKey vkBytes = some k)
+    (hchk : P.keyChecksOneShardNoFixed pre k true = true) :
+    ∃ sys, k.toSystem = some sys ∧
+      ∀ (s₀ : Digest) (fslots slots width : ℕ)
+        (_hfslots : fslotsBound sys 3 ≤ fslots) (_hslots : sys.fri.numQueries + 1 ≤ slots)
+        (_hwidth : 32 ≤ width)
+        {W_aux : Type} [Fintype W_aux]
+        {advU : ℕ →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux)) →
+          QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hAdvU : ∀ j, IsUnitary (advU j))
+        {ψ0 : QState (SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux))}
+        (_hψ0 : IsUnitState ψ0)
+        {Q Nv : ℕ} (_hQ : (Q + Nv) ^ 2 ≤ 2 ^ 123)
+        (_hNv : shardQueriesPrunedSponge sys P.bounds.toBounds 32 ≤ Nv)
+        (output : SingleSpongeQuery sys P.bounds.toBounds × (PinnedSpongeAns fslots slots width × W_aux) →
+          ByteArray × ByteArray)
+        [∀ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+          DecidablePred (fun a =>
+            verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+              vkBytes (output a).1 (output a).2 = true ∧
+            ¬ OneShardStatementHoldsFieldPlain starkModel sys
+                (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+                (compactSingleOf k.compactShape (output a).1 (output a).2).preamble)],
+        (1 / (Fintype.card (SingleSpongeQuery sys P.bounds.toBounds →
+            PinnedSpongeAns fslots slots width) : ℝ)) *
+          ∑ H : SingleSpongeQuery sys P.bounds.toBounds → PinnedSpongeAns fslots slots width,
+            measProb (fun a =>
+              verifyCompactSingleSpongeAccepts P s₀ (singleSpongeOracle sys P.bounds.toBounds H)
+                vkBytes (output a).1 (output a).2 = true ∧
+              ¬ OneShardStatementHoldsFieldPlain starkModel sys
+                  (CertiFri.P3.VerifyBytesPinnedNoFixed.emptyTrace sys) P.bounds
+                  (compactSingleOf k.compactShape (output a).1 (output a).2).preamble)
+              (runWithOracle H advU (permOracleV pinnedOpY) ψ0 Q) ≤
+          (7 / 8 : ℝ) * (((Q + Nv : ℝ) ^ 2) / (2 : ℝ) ^ 123) := by
+  obtain ⟨sys, hks, hmain⟩ := stdQroFull_verifyCompactSingle_lb5_noFixed_checked pre hpre hdec hchk
+  refine ⟨sys, hks, ?_⟩
+  intro s₀ fslots slots width hfslots hslots hwidth W_aux _ advU hAdvU ψ0 hψ0 Q Nv hQ hNv output _
+  exact (hmain s₀ fslots slots width hfslots hslots hwidth hAdvU hψ0 Q Nv hNv output).trans
+    (fullCap_qrom_bound_61_5 hQ (card_pinnedSpongeAns_ge fslots slots width))
+
 /-- **Tightened `64.0`-bit Concrete-Bridge Standard-QRO Soundness (Pre-Adversary Honest Keygen)
 for 1-Shard Transparent `compact400KBBalanced`** (`sys.maxLogDegree ≤ 22`, `θ = 289 / 1024`,
 `L = 12`, zero static `hk`, `Q + Nv + 2 * NT ≤ 2 ^ 64`). -/

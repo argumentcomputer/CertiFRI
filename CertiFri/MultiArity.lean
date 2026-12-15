@@ -68,6 +68,39 @@ def ultraCompact400KBZk : FriParams where
   commitPowBits := 0
   queryPowBits := 30
 
+/-- Fast compact blowup-32 multi-arity FRI parameters: blowup `32` (`logBlowup = 5`),
+up to 8-ary folding (`maxLogArity = 3`), final polynomial length `256`
+(`logFinalPolyLen = 8`), `47` queries, and `24`-bit query PoW. -/
+def compact400KBFastLb5 : FriParams where
+  logBlowup := 5
+  logFinalPolyLen := 8
+  maxLogArity := 3
+  numQueries := 47
+  commitPowBits := 0
+  queryPowBits := 24
+
+/-- Balanced compact blowup-32 multi-arity FRI parameters: blowup `32` (`logBlowup = 5`),
+up to 8-ary folding (`maxLogArity = 3`), final polynomial length `256`
+(`logFinalPolyLen = 8`), `45` queries, and `28`-bit query PoW. -/
+def compact400KBBalancedLb5 : FriParams where
+  logBlowup := 5
+  logFinalPolyLen := 8
+  maxLogArity := 3
+  numQueries := 45
+  commitPowBits := 0
+  queryPowBits := 28
+
+/-- Ultra-compact blowup-32 ZK multi-arity FRI parameters: blowup `32` (`logBlowup = 5`),
+up to 8-ary folding (`maxLogArity = 3`), final polynomial length `256`
+(`logFinalPolyLen = 8`), `44` queries, and `30`-bit query PoW. -/
+def ultraCompact400KBZkLb5 : FriParams where
+  logBlowup := 5
+  logFinalPolyLen := 8
+  maxLogArity := 3
+  numQueries := 44
+  commitPowBits := 0
+  queryPowBits := 30
+
 end FriParams
 
 namespace Fri

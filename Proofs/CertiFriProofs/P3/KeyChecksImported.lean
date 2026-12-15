@@ -1,6 +1,7 @@
 import CertiFriProofs.P3.KeyChecks
 import CertiFriProofs.P3.VerifyBytesPinnedImportedField
 import CertiFriProofs.P3.VerifyBytesUnpinnedImportedField
+import CertiFriProofs.P3.UnpinnedMultiLb5
 
 /-!
 # The imported-key theorems with balance in the field, over the key checkers
@@ -82,7 +83,7 @@ theorem verifyBytesPinned_soundness_imported_plain_field_base_checked {P : Profi
   | ultraZk =>
     exact verifyBytesPinned_soundness_ep1UltraZk_imported_plain_field_base hdec hw hck hks hT
       hroot (Preset.friOk_ultraZk hfri) hadm hpin hmain hplainC default
-  | fast => exact absurd hpre (by decide)
+  | fast | balancedLb5 | ultraZkLb5 | fastLb5 => exact absurd hpre (by decide)
 
 /-- `verifyBytesPinned_soundness_v6_569_imported_plain_field_base_tight_checked`, for the shape check with any quotient-domain bound
 `qlog` (`Stark.shapeOkWith`). -/
@@ -217,6 +218,18 @@ theorem verifyBytes_oneShard_soundness_imported_plain_field_base_checkedWith {ql
   | fast =>
     exact (verifyBytes_oneShard_soundness_ep1Fast_imported_plain_field_baseWith (qlog := qlog)) hdec hw hck hks hT
       hroot hs1 (Preset.friOk_fast hfri) hadm hnum hplainC default
+  | balancedLb5 =>
+    exact (verifyBytes_oneShard_soundness_lb5_imported_plain_field_baseWith (qlog := qlog))
+      Lb5OneShardPreset.balancedLb5 hdec hw hck hks hT hroot hs1 (Preset.friOk_balancedLb5 hfri)
+      hadm hnum hplainC default
+  | ultraZkLb5 =>
+    exact (verifyBytes_oneShard_soundness_lb5_imported_plain_field_baseWith (qlog := qlog))
+      Lb5OneShardPreset.ultraZkLb5 hdec hw hck hks hT hroot hs1 (Preset.friOk_ultraZkLb5 hfri)
+      hadm hnum hplainC default
+  | fastLb5 =>
+    exact (verifyBytes_oneShard_soundness_lb5_imported_plain_field_baseWith (qlog := qlog))
+      Lb5OneShardPreset.fastLb5 hdec hw hck hks hT hroot hs1 (Preset.friOk_fastLb5 hfri)
+      hadm hnum hplainC default
 
 /-- **One-shard soundness for imported key bytes with balance in the field, over the key
 checks.** If `Profile.keyChecksOneShardImported pre vkBytes T false true` returns `true`, the bytes

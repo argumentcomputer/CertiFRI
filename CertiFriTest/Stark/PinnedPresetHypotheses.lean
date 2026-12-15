@@ -111,6 +111,9 @@ def Case.profileHypotheses (c : Case) : List (String × Bool) :=
     [("P.fri = FriParams.compact400KBBalanced", decide (P.fri = .compact400KBBalanced))]
   | .ultraZk => [("P.fri = FriParams.ultraCompact400KBZk", decide (P.fri = .ultraCompact400KBZk))]
   | .fast => [("no pinned theorem at compact400KBFast", false)]
+  | .balancedLb5 => [("no pinned theorem at compact400KBBalancedLb5", false)]
+  | .ultraZkLb5 => [("no pinned theorem at ultraCompact400KBZkLb5", false)]
+  | .fastLb5 => [("no pinned theorem at compact400KBFastLb5", false)]
 
 /-- Every hypothesis of the keyed, plain, base, knowledge and imported pinned theorems at the
 case's preset, with its value. -/

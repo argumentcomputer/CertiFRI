@@ -82,7 +82,7 @@ open CertiFriTest.Stark.CompactZk in
 
 open CertiFriTest.Stark.CompactZk in
 #guard compactFixtures.all fun (f, pre) =>
-  [HidingPreset.ultra, .balanced, .fast].all fun pre' =>
+  [HidingPreset.ultra, .balanced, .fast, .ultraLb5, .balancedLb5, .fastLb5].all fun pre' =>
     pre' == pre || !(withStatementChecks (zkProfile f)).zkKeyChecksSingleImported pre' f.system
       (tableTrace 512) false false
 
@@ -91,7 +91,7 @@ open CertiFriTest.Stark.CompactZk in
 -- profile that is not hiding or is pinned.
 open CertiFriTest.Stark.CompactZk in
 #guard compactFixtures.all fun (f, pre) =>
-  [HidingPreset.ultra, .balanced, .fast].all fun pre' =>
+  [HidingPreset.ultra, .balanced, .fast, .ultraLb5, .balancedLb5, .fastLb5].all fun pre' =>
     let P : Profile := { withStatementChecks (zkProfile f) with fri := pre'.fri }
     pre' == pre ||
       (!P.zkKeyChecksSingleImported pre' f.system (tableTrace 512) false false

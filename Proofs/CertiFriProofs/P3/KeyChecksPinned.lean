@@ -92,7 +92,7 @@ theorem verifyBytesPinned_soundness_keyed_checked {P : Profile} {pre : Preset} {
   | ultraZk =>
     exact VerifyBytesPinnedMultiKeyed.verifyBytesPinned_soundness_ep1UltraZk_keyed_checked hw hck
       hks hT (Preset.friOk_ultraZk hfri) hadm hpin hmain hkey hstmt default
-  | fast => exact absurd hpre (by decide)
+  | fast | balancedLb5 | ultraZkLb5 | fastLb5 => exact absurd hpre (by decide)
 
 /-- **Straight-line extraction for the pinned verifier and a key generated from fixed traces,
 over the key checks.** The statement of `verifyBytesPinned_knowledge_v6_569_keyed_checked_unique`,
@@ -139,7 +139,7 @@ theorem verifyBytesPinned_knowledge_keyed_unique_checked {P : Profile} {pre : Pr
   | ultraZk =>
     exact verifyBytesPinned_knowledge_ep1UltraZk_keyed_checked_unique hw hck hks hT
       (Preset.friOk_ultraZk hfri) hadm hpin hmain hkey hstmt default
-  | fast => exact absurd hpre (by decide)
+  | fast | balancedLb5 | ultraZkLb5 | fastLb5 => exact absurd hpre (by decide)
 
 /-- **Straight-line extraction with balance in the field for the pinned verifier and a key
 generated from fixed traces, over the key checks.** The statement of
@@ -185,7 +185,7 @@ theorem verifyBytesPinned_knowledgeField_keyed_unique_checked {P : Profile} {pre
   | ultraZk =>
     exact verifyBytesPinned_knowledgeField_ep1UltraZk_keyed_checked_unique hw hck hks hT
       (Preset.friOk_ultraZk hfri) hadm hpin hmain default
-  | fast => exact absurd hpre (by decide)
+  | fast | balancedLb5 | ultraZkLb5 | fastLb5 => exact absurd hpre (by decide)
 
 /-! ## Keys without fixed traces, at every pinned preset -/
 
@@ -233,7 +233,7 @@ theorem verifyBytesPinned_knowledgeField_noFixed_plain_checked {P : Profile} {pr
   | ultraZk =>
     exact verifyBytesPinned_knowledgeField_ep1UltraZk_noFixed_plain hw hck hks hnf
       (Preset.friOk_ultraZk hfri) hadm hpin hmain default hplainC
-  | fast => exact absurd hpre (by decide)
+  | fast | balancedLb5 | ultraZkLb5 | fastLb5 => exact absurd hpre (by decide)
 
 /-! ## The binary preset -/
 

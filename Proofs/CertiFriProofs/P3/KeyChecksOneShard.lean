@@ -4,6 +4,7 @@ import CertiFriProofs.P3.VerifyBytesUnpinnedKeyedField
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiKeyed
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiField
 import CertiFriProofs.P3.UnpinnedMultiFast
+import CertiFriProofs.P3.UnpinnedMultiLb5
 import CertiFriProofs.P3.VerifyBytesUnpinnedNoFixed
 import CertiFriProofs.P3.VerifyBytesUnpinnedExtractPlain
 
@@ -82,6 +83,15 @@ theorem verifyBytes_oneShard_soundness_keyed_checked {P : Profile} {pre : Preset
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_keyed hw hck hks hT hs1
       (Preset.friOk_fast hfri) hadm hnum hkey hstmt default
+  | balancedLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_keyed Lb5OneShardPreset.balancedLb5 hw hck hks hT hs1
+      (Preset.friOk_balancedLb5 hfri) hadm hnum hkey hstmt default
+  | ultraZkLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_keyed Lb5OneShardPreset.ultraZkLb5 hw hck hks hT hs1
+      (Preset.friOk_ultraZkLb5 hfri) hadm hnum hkey hstmt default
+  | fastLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_keyed Lb5OneShardPreset.fastLb5 hw hck hks hT hs1
+      (Preset.friOk_fastLb5 hfri) hadm hnum hkey hstmt default
 
 /-- **The plain statement with balance in the field for one shard and a key generated from fixed
 traces, over the key checks.** The statement of
@@ -131,6 +141,15 @@ theorem verifyBytes_oneShard_soundness_keyed_plain_field_checked {P : Profile} {
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_keyed_plain_field hw hck hks hT hs1
       (Preset.friOk_fast hfri) hadm hnum hplainC default
+  | balancedLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_keyed_plain_field Lb5OneShardPreset.balancedLb5 hw hck
+      hks hT hs1 (Preset.friOk_balancedLb5 hfri) hadm hnum hplainC default
+  | ultraZkLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_keyed_plain_field Lb5OneShardPreset.ultraZkLb5 hw hck
+      hks hT hs1 (Preset.friOk_ultraZkLb5 hfri) hadm hnum hplainC default
+  | fastLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_keyed_plain_field Lb5OneShardPreset.fastLb5 hw hck
+      hks hT hs1 (Preset.friOk_fastLb5 hfri) hadm hnum hplainC default
 
 /-- **Straight-line extraction of plain witnesses for one shard and a key generated from fixed
 traces, over the key checks.** The statement of
@@ -181,6 +200,15 @@ theorem verifyBytes_oneShard_knowledge_keyed_plain_field_checked {P : Profile} {
   | fast =>
     exact verifyBytes_oneShard_knowledge_ep1Fast_keyed_plain_field hw hck hks hT hs1
       (Preset.friOk_fast hfri) hadm hnum hplainC default
+  | balancedLb5 =>
+    exact verifyBytes_oneShard_knowledge_lb5_keyed_plain_field Lb5OneShardPreset.balancedLb5 hw hck
+      hks hT hs1 (Preset.friOk_balancedLb5 hfri) hadm hnum hplainC default
+  | ultraZkLb5 =>
+    exact verifyBytes_oneShard_knowledge_lb5_keyed_plain_field Lb5OneShardPreset.ultraZkLb5 hw hck
+      hks hT hs1 (Preset.friOk_ultraZkLb5 hfri) hadm hnum hplainC default
+  | fastLb5 =>
+    exact verifyBytes_oneShard_knowledge_lb5_keyed_plain_field Lb5OneShardPreset.fastLb5 hw hck
+      hks hT hs1 (Preset.friOk_fastLb5 hfri) hadm hnum hplainC default
 
 /-- **The plain statement with balance in the field for one shard and a key without fixed traces,
 over the key checks.** The statement of `verifyBytes_oneShard_soundness_v6_569_noFixed_plain_field`
@@ -225,6 +253,15 @@ theorem verifyBytes_oneShard_soundness_noFixed_plain_field_checked {P : Profile}
   | fast =>
     exact verifyBytes_oneShard_soundness_ep1Fast_noFixed_plain_field hw hck hks hnf hs1
       (Preset.friOk_fast hfri) hadm hnum hplainC default
+  | balancedLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_noFixed_plain_field Lb5OneShardPreset.balancedLb5 hw
+      hck hks hnf hs1 (Preset.friOk_balancedLb5 hfri) hadm hnum hplainC default
+  | ultraZkLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_noFixed_plain_field Lb5OneShardPreset.ultraZkLb5 hw
+      hck hks hnf hs1 (Preset.friOk_ultraZkLb5 hfri) hadm hnum hplainC default
+  | fastLb5 =>
+    exact verifyBytes_oneShard_soundness_lb5_noFixed_plain_field Lb5OneShardPreset.fastLb5 hw
+      hck hks hnf hs1 (Preset.friOk_fastLb5 hfri) hadm hnum hplainC default
 
 /-- **Straight-line extraction of plain witnesses for one shard and a key without fixed traces,
 over the key checks.** The statement of
@@ -271,5 +308,14 @@ theorem verifyBytes_oneShard_knowledge_noFixed_plain_field_checked {P : Profile}
   | fast =>
     exact verifyBytes_oneShard_knowledge_ep1Fast_noFixed_plain_field hw hck hks hnf hs1
       (Preset.friOk_fast hfri) hadm hnum hplainC default
+  | balancedLb5 =>
+    exact verifyBytes_oneShard_knowledge_lb5_noFixed_plain_field Lb5OneShardPreset.balancedLb5 hw
+      hck hks hnf hs1 (Preset.friOk_balancedLb5 hfri) hadm hnum hplainC default
+  | ultraZkLb5 =>
+    exact verifyBytes_oneShard_knowledge_lb5_noFixed_plain_field Lb5OneShardPreset.ultraZkLb5 hw
+      hck hks hnf hs1 (Preset.friOk_ultraZkLb5 hfri) hadm hnum hplainC default
+  | fastLb5 =>
+    exact verifyBytes_oneShard_knowledge_lb5_noFixed_plain_field Lb5OneShardPreset.fastLb5 hw
+      hck hks hnf hs1 (Preset.friOk_fastLb5 hfri) hadm hnum hplainC default
 
 end CertiFri.P3.KeyChecked

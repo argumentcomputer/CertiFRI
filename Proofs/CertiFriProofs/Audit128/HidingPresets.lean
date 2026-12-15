@@ -29,20 +29,54 @@ example : CertiFri.P3.GoldilocksExt3.ZkPreset.fast.fri = CertiFri.FriParams.comp
     CertiFri.P3.GoldilocksExt3.ZkPreset.fast.L = 8 :=
   ⟨rfl, rfl, rfl⟩
 
-/-! ## Instantiation at `compact400KBBalanced` and `compact400KBFast` -/
+example : CertiFri.P3.GoldilocksExt3.ZkPreset.ultraLb5.fri = CertiFri.FriParams.ultraCompact400KBZkLb5 ∧
+    CertiFri.P3.GoldilocksExt3.ZkPreset.ultraLb5.θ = 27 / 128 ∧
+    CertiFri.P3.GoldilocksExt3.ZkPreset.ultraLb5.L = 13 :=
+  ⟨rfl, rfl, rfl⟩
+
+example :
+    CertiFri.P3.GoldilocksExt3.ZkPreset.balancedLb5.fri = CertiFri.FriParams.compact400KBBalancedLb5 ∧
+    CertiFri.P3.GoldilocksExt3.ZkPreset.balancedLb5.θ = 109 / 512 ∧
+    CertiFri.P3.GoldilocksExt3.ZkPreset.balancedLb5.L = 12 :=
+  ⟨rfl, rfl, rfl⟩
+
+example : CertiFri.P3.GoldilocksExt3.ZkPreset.fastLb5.fri = CertiFri.FriParams.compact400KBFastLb5 ∧
+    CertiFri.P3.GoldilocksExt3.ZkPreset.fastLb5.θ = 109 / 512 ∧
+    CertiFri.P3.GoldilocksExt3.ZkPreset.fastLb5.L = 12 :=
+  ⟨rfl, rfl, rfl⟩
+
+/-! ## Instantiation at `compact400KBBalanced`, `compact400KBFast` and the `logBlowup = 5` presets -/
 
 example := @CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq
   (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.balanced)
 example := @CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq
   (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.fast)
+example := @CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.ultraLb5)
+example := @CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.balancedLb5)
+example := @CertiFri.P3.VerifyBytesZkSingleKeyed.verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.fastLb5)
 example := @CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_keyed_plain_int_base_preset_sq
   (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.balanced)
 example := @CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_keyed_plain_int_base_preset_sq
   (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.fast)
+example := @CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_keyed_plain_int_base_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.ultraLb5)
+example := @CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_keyed_plain_int_base_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.balancedLb5)
+example := @CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_keyed_plain_int_base_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.fastLb5)
 example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
   (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.balanced)
 example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
   (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.fast)
+example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.ultraLb5)
+example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.balancedLb5)
+example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
+  (pr := CertiFri.P3.GoldilocksExt3.ZkPreset.fastLb5)
 
 /-! ## Signatures and axioms -/
 
@@ -58,7 +92,7 @@ example := @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq
 /-- info: CertiFri.P3.GoldilocksExt3.ZkPreset.heights : ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset) {D : Type}
   {sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D},
   sys.fri = pr.fri →
-    sys.maxLogDegree + 5 ≤ 31 →
+    sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 →
       sys.maxLogDegree + 1 + sys.fri.logBlowup ≤ CertiFri.TwoAdicOps.twoAdicity CertiFri.P3.Goldilocks ∧
         1 < pr.θ * 2 ^ sys.fri.logBlowup -/
 #guard_msgs in
@@ -78,7 +112,7 @@ info: @CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpo
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
-            sys.maxLogDegree + 5 ≤ 31 →
+            sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 →
               B.shards = 1 →
                 ∀ {N : ℕ},
                   CertiFri.Exec.Stark.BoundsLE sys B N →
@@ -164,7 +198,7 @@ info: @CertiFri.P3.GoldilocksExt3.soundness_verifyTensorMultiArityPrunedSpongeJ1
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
-            sys.maxLogDegree + 5 ≤ 31 →
+            sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 →
               ∀ {N : ℕ},
                 CertiFri.Exec.Stark.BoundsLE sys B N →
                   N < CertiFri.P3.Goldilocks.order →
@@ -245,7 +279,7 @@ info: @CertiFri.P3.GoldilocksExt3.soundness_fixedZkBase_preset_sq : ∀ {D S : T
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
-            sys.maxLogDegree + 5 ≤ 31 →
+            sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 →
               B.shards = 1 →
                 ∀ {N : ℕ},
                   CertiFri.Exec.Stark.BoundsLE sys B N →
@@ -337,7 +371,7 @@ info: @CertiFri.P3.GoldilocksExt3.soundness_fixedZkSingleBase_preset_sq : ∀ {D
       (∀ c ∈ sys.circuits, c.LookupsPlain) →
         sys.FixedOk →
           sys.HeightOk →
-            sys.maxLogDegree + 5 ≤ 31 →
+            sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 →
               ∀ {N : ℕ},
                 CertiFri.Exec.Stark.BoundsLE sys B N →
                   N < CertiFri.P3.Goldilocks.order →
@@ -424,7 +458,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -508,7 +542,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -576,7 +610,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -646,7 +680,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -714,7 +748,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -786,7 +820,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -854,7 +888,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -926,7 +960,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -997,7 +1031,7 @@ info: @CertiFri.P3.VerifyBytesZkSound.verifyBytesZk_soundness_v6zk_oneShard_pres
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
           P.bounds.shards = 1 →
-            key.key.params.logBlowup = 4 →
+            key.key.params.logBlowup = pr.fri.logBlowup →
               0 < sys.fri.maxLogArity →
                 (∀ c ∈ sys.circuits, c.LookupsPlain) →
                   sys.FixedOk →
@@ -1072,7 +1106,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1153,7 +1187,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1218,7 +1252,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1287,7 +1321,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1352,7 +1386,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1421,7 +1455,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1489,7 +1523,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -1567,7 +1601,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -1658,7 +1692,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -1749,7 +1783,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -1841,7 +1875,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -1932,7 +1966,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -2029,7 +2063,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -2120,7 +2154,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -2217,7 +2251,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -2310,7 +2344,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
                     P.bounds.shards = 1 →
-                      k₀.key.params.logBlowup = 4 →
+                      k₀.key.params.logBlowup = pr.fri.logBlowup →
                         0 < sys.fri.maxLogArity →
                           (∀ c ∈ sys.circuits, c.LookupsPlain) →
                             sys.FixedOk →
@@ -2410,7 +2444,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -2495,7 +2529,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -2580,7 +2614,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -2667,7 +2701,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -2752,7 +2786,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -2843,7 +2877,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -2928,7 +2962,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3019,7 +3053,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3107,7 +3141,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3195,7 +3229,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -3260,7 +3294,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -3329,7 +3363,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -3394,7 +3428,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -3463,7 +3497,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -3531,7 +3565,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
     key.toSystem = some sys →
       ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
         P.fri = pr.fri →
-          key.key.params.logBlowup = 4 →
+          key.key.params.logBlowup = pr.fri.logBlowup →
             0 < sys.fri.maxLogArity →
               (∀ c ∈ sys.circuits, c.LookupsPlain) →
                 sys.FixedOk →
@@ -3608,7 +3642,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3696,7 +3730,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3786,7 +3820,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3874,7 +3908,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -3962,7 +3996,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -4057,7 +4091,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -4145,7 +4179,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -4240,7 +4274,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -4331,7 +4365,7 @@ info: @CertiFri.P3.VerifyBytesZkSingleSound.verifyBytesZkSingle_soundness_v6zk_l
               ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                 ∀ (pr : CertiFri.P3.GoldilocksExt3.ZkPreset),
                   P.fri = pr.fri →
-                    k₀.key.params.logBlowup = 4 →
+                    k₀.key.params.logBlowup = pr.fri.logBlowup →
                       0 < sys.fri.maxLogArity →
                         (∀ c ∈ sys.circuits, c.LookupsPlain) →
                           sys.FixedOk →
@@ -4422,19 +4456,22 @@ fields:
   CertiFri.P3.GoldilocksExt3.ZkPreset.fri : CertiFri.FriParams
   CertiFri.P3.GoldilocksExt3.ZkPreset.θ : ℝ
   CertiFri.P3.GoldilocksExt3.ZkPreset.L : ℕ
-  CertiFri.P3.GoldilocksExt3.ZkPreset.lb : self.fri.logBlowup = 4
+  CertiFri.P3.GoldilocksExt3.ZkPreset.lb_pos : 1 ≤ self.fri.logBlowup
+  CertiFri.P3.GoldilocksExt3.ZkPreset.lb_le : self.fri.logBlowup ≤ 30
   CertiFri.P3.GoldilocksExt3.ZkPreset.commitPow : self.fri.commitPowBits = 0
   CertiFri.P3.GoldilocksExt3.ZkPreset.queryPow : self.fri.queryPowBits ≤ 32
   CertiFri.P3.GoldilocksExt3.ZkPreset.arity : 1 < self.fri.maxLogArity
   CertiFri.P3.GoldilocksExt3.ZkPreset.θ_pos : 0 < self.θ
   CertiFri.P3.GoldilocksExt3.ZkPreset.θ_le_one : self.θ ≤ 1
-  CertiFri.P3.GoldilocksExt3.ZkPreset.gap : (1 / 2) ^ 4 < self.θ ^ 2
-  CertiFri.P3.GoldilocksExt3.ZkPreset.list : (self.θ - (1 / 2) ^ 4) / (self.θ ^ 2 - (1 / 2) ^ 4) < ↑self.L + 1
-  CertiFri.P3.GoldilocksExt3.ZkPreset.agree : 1 < self.θ * 2 ^ 4
+  CertiFri.P3.GoldilocksExt3.ZkPreset.gap : (1 / 2) ^ self.fri.logBlowup < self.θ ^ 2
+  CertiFri.P3.GoldilocksExt3.ZkPreset.list : (self.θ - (1 / 2) ^ self.fri.logBlowup) /
+        (self.θ ^ 2 - (1 / 2) ^ self.fri.logBlowup) <
+      ↑self.L + 1
+  CertiFri.P3.GoldilocksExt3.ZkPreset.agree : 1 < self.θ * 2 ^ self.fri.logBlowup
   CertiFri.P3.GoldilocksExt3.ZkPreset.rbr : ∀ {D : Type} (sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D),
       sys.fri = self.fri →
         ∀ (hcap : 0 < sys.fri.maxLogArity),
-          sys.maxLogDegree + 5 ≤ 31 →
+          sys.maxLogDegree + 1 + self.fri.logBlowup ≤ 31 →
             ∀ (prm : CertiFri.Stark.HidingParams)
               (v :
                 CertiFri.Exec.Stark.ShardView CertiFri.P3.Goldilocks CertiFri.P3.GoldilocksExt3 D CertiFri.P3.Fp3Model)
@@ -4449,15 +4486,16 @@ fields:
                     self.θ (hs.paramsMulti hcap).queries))
                 fun x => 3 / 4 / 2 ^ 128
 constructor:
-  CertiFri.P3.GoldilocksExt3.ZkPreset.mk (fri : CertiFri.FriParams) (θ : ℝ) (L : ℕ) (lb : fri.logBlowup = 4)
-    (commitPow : fri.commitPowBits = 0) (queryPow : fri.queryPowBits ≤ 32) (arity : 1 < fri.maxLogArity) (θ_pos : 0 < θ)
-    (θ_le_one : θ ≤ 1) (gap : (1 / 2) ^ 4 < θ ^ 2) (list : (θ - (1 / 2) ^ 4) / (θ ^ 2 - (1 / 2) ^ 4) < ↑L + 1)
-    (agree : 1 < θ * 2 ^ 4)
+  CertiFri.P3.GoldilocksExt3.ZkPreset.mk (fri : CertiFri.FriParams) (θ : ℝ) (L : ℕ) (lb_pos : 1 ≤ fri.logBlowup)
+    (lb_le : fri.logBlowup ≤ 30) (commitPow : fri.commitPowBits = 0) (queryPow : fri.queryPowBits ≤ 32)
+    (arity : 1 < fri.maxLogArity) (θ_pos : 0 < θ) (θ_le_one : θ ≤ 1) (gap : (1 / 2) ^ fri.logBlowup < θ ^ 2)
+    (list : (θ - (1 / 2) ^ fri.logBlowup) / (θ ^ 2 - (1 / 2) ^ fri.logBlowup) < ↑L + 1)
+    (agree : 1 < θ * 2 ^ fri.logBlowup)
     (rbr :
       ∀ {D : Type} (sys : CertiFri.Stark.System CertiFri.P3.Goldilocks D),
         sys.fri = fri →
           ∀ (hcap : 0 < sys.fri.maxLogArity),
-            sys.maxLogDegree + 5 ≤ 31 →
+            sys.maxLogDegree + 1 + fri.logBlowup ≤ 31 →
               ∀ (prm : CertiFri.Stark.HidingParams)
                 (v :
                   CertiFri.Exec.Stark.ShardView CertiFri.P3.Goldilocks CertiFri.P3.GoldilocksExt3 D

@@ -33,6 +33,12 @@ theorem fri_balanced : HidingPreset.balanced.fri = FriParams.compact400KBBalance
 
 theorem fri_fast : HidingPreset.fast.fri = FriParams.compact400KBFast := rfl
 
+theorem fri_ultraLb5 : HidingPreset.ultraLb5.fri = FriParams.ultraCompact400KBZkLb5 := rfl
+
+theorem fri_balancedLb5 : HidingPreset.balancedLb5.fri = FriParams.compact400KBBalancedLb5 := rfl
+
+theorem fri_fastLb5 : HidingPreset.fastLb5.fri = FriParams.compact400KBFastLb5 := rfl
+
 /-- The executable shape check of the fixed traces of a hiding key is `fixedTraceOkZk`. -/
 theorem fixedTraceOk_zkFixedView (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks) :
     KeyChecks.fixedTraceOk (ZkKeyChecks.zkFixedView sys) T = fixedTraceOkZk sys T :=
@@ -63,7 +69,7 @@ structure ZkImportedHyps (P : Profile) (pre : HidingPreset) (vkBytes : ByteArray
   hfix1 : ((List.range sys.circuits.size).any fun ci =>
     (sys.preprocessedIndices.getD ci none).isSome) = true
   hfriP : P.fri = pre.fri
-  hlb : k.key.params.logBlowup = 4
+  hlb : k.key.params.logBlowup = pre.fri.logBlowup
   hcap : 0 < sys.fri.maxLogArity
   hplain : ∀ c ∈ sys.circuits, c.LookupsPlain
   hfixed : sys.FixedOk

@@ -55,6 +55,13 @@ inductive Preset where
   | ultraZk
   /-- `FriParams.compact400KBFast`. -/
   | fast
+  /-- `FriParams.compact400KBBalancedLb5` (`logBlowup = 5`, `45` queries, `28`-bit query PoW). -/
+  | balancedLb5
+  /-- `FriParams.ultraCompact400KBZkLb5` (`logBlowup = 5`, `44` queries, `30`-bit query PoW),
+  on the ordinary (non-hiding) proof shape. -/
+  | ultraZkLb5
+  /-- `FriParams.compact400KBFastLb5` (`logBlowup = 5`, `47` queries, `24`-bit query PoW). -/
+  | fastLb5
   deriving Repr, DecidableEq, Inhabited
 
 namespace Preset
@@ -65,6 +72,9 @@ def listBound : Preset → Nat
   | balanced => 8
   | ultraZk => 10
   | fast => 8
+  | balancedLb5 => 12
+  | ultraZkLb5 => 13
+  | fastLb5 => 12
 
 /-- The profile has the opening-proof parameters of the preset. -/
 def friOk : Preset → Profile → Bool
@@ -74,11 +84,14 @@ def friOk : Preset → Profile → Bool
   | balanced, P => decide (P.fri = FriParams.compact400KBBalanced)
   | ultraZk, P => decide (P.fri = FriParams.ultraCompact400KBZk)
   | fast, P => decide (P.fri = FriParams.compact400KBFast)
+  | balancedLb5, P => decide (P.fri = FriParams.compact400KBBalancedLb5)
+  | ultraZkLb5, P => decide (P.fri = FriParams.ultraCompact400KBZkLb5)
+  | fastLb5, P => decide (P.fri = FriParams.compact400KBFastLb5)
 
 /-- The presets with theorems about the pinned verifier. -/
 def pinned : Preset → Bool
-  | fast => false
-  | _ => true
+  | binary | balanced | ultraZk => true
+  | _ => false
 
 end Preset
 

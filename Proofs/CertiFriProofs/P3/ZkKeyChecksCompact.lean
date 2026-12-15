@@ -60,7 +60,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_imported_field_base_preset_sq_checke
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyCompactZkBytes_soundness_v6zk_imported_field_base_preset_sq H.hdec H.hw H.hrw H.hml
-      H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed
+      H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain H.hfixed
       H.hheightOk H.hNp (zk_hB H) (zk_hG H) (zk_hC H) (zk_hZ H)
       default⟩
 
@@ -101,7 +101,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_imported_int_base_preset_sq_checked
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyCompactZkBytes_soundness_v6zk_imported_int_base_preset_sq H.hdec H.hw H.hrw H.hml
-      H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed
+      H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain H.hfixed
       H.hheightOk H.hNp (zk_hB H) (zk_hG H) (zk_hC H) (zk_hZ H) (H.hkey rfl) (H.hstmt rfl)
       default⟩
 
@@ -144,7 +144,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_imported_plain_field_base_preset_sq_
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyCompactZkBytes_soundness_v6zk_imported_plain_field_base_preset_sq H.hdec H.hw
-      H.hrw H.hml H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain
+      H.hrw H.hml H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain
       H.hfixed
       H.hheightOk H.hNp (zk_hB H) (zk_hG H) (zk_hC H) (zk_hZ H) (H.hplainC rfl)
       default⟩
@@ -187,7 +187,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_imported_plain_int_base_preset_sq_ch
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyCompactZkBytes_soundness_v6zk_imported_plain_int_base_preset_sq H.hdec H.hw
-      H.hrw H.hml H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain
+      H.hrw H.hml H.hck H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain
       H.hfixed
       H.hheightOk H.hNp (zk_hB H) (zk_hG H) (zk_hC H) (zk_hZ H) (H.hkey rfl) (H.hstmt rfl)
       (H.hplainC rfl) default⟩

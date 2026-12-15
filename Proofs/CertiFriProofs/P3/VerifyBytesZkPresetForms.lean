@@ -42,7 +42,7 @@ active circuits. -/
 theorem verifyBytesZk_soundness_v6zk_oneShard_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -73,8 +73,8 @@ theorem verifyBytesZk_soundness_v6zk_oneShard_preset_sq {P : Profile} {vkBytes :
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss c N Q := by
   intro N c SQ
   have hma := pr.multiArity hfriP
-  have htwo : sys.maxLogDegree + 5 ≤ 31 :=
-    ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+  have htwo : sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 :=
+    ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
   exact verifyBytesZk_soundness_of_ideal hk hs hma hcap hNp s₀
     (fun l f a => BatchViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
       key.hidingParams pr.θ DomainSep.saltLen l f a)
@@ -101,7 +101,7 @@ decoded preamble does not satisfy `OneShardStatementHoldsFieldZk`. Same bound. -
 theorem verifyBytesZk_oneShard_soundness_v6zk_field_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -152,7 +152,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_plain_field_preset_sq {P : Profile
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -198,7 +198,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_fieldLift_preset_sq {P : Profile} 
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -246,7 +246,7 @@ an oracle agreeing with the final log, while the decoded preamble does not satis
 theorem verifyBytesZk_oneShard_soundness_v6zk_int_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -296,7 +296,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_field_base_preset_sq {P : Profile}
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -325,7 +325,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_field_base_preset_sq {P : Profile}
               3 * ((c * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss c N Q := by
   intro N c SQ
   have hma := pr.multiArity hfriP
-  have htwo5 := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+  have htwo5 := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZk_soundness_v6zk_oneShard_preset_sq hk hs pr hfriP
       hshards1
     hlb hcap hplain hfixed hheightOk hNp hB hG hC hZ s₀
@@ -350,7 +350,7 @@ fails `OneShardStatementHoldsIntBaseZk` at the bounds of the profile. Same bound
 theorem verifyBytesZk_oneShard_soundness_v6zk_int_base_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -399,7 +399,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_plain_field_base_preset_sq {P : Pr
     {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -430,7 +430,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_plain_field_base_preset_sq {P : Pr
   intro N c SQ
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZk_oneShard_soundness_v6zk_field_base_preset_sq
@@ -450,7 +450,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_plain_int_base_preset_sq {P : Prof
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = 4)
+    (hshards1 : P.bounds.shards = 1) (hlb : key.key.params.logBlowup = pr.fri.logBlowup)
     (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
@@ -483,7 +483,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_plain_int_base_preset_sq {P : Prof
   intro N c SQ
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZk_oneShard_soundness_v6zk_int_base_preset_sq
@@ -507,7 +507,7 @@ lookup balance, charging the squeeze queries**, any number of circuits and activ
 theorem verifyBytesZkSingle_soundness_v6zk_lookups_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -536,8 +536,8 @@ theorem verifyBytesZkSingle_soundness_v6zk_lookups_preset_sq {P : Profile} {vkBy
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
   intro N SQ
   have hma := pr.multiArity hfriP
-  have htwo : sys.maxLogDegree + 5 ≤ 31 :=
-    ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+  have htwo : sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 :=
+    ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
   exact verifyBytesZkSingle_soundness_of_ideal hk hs hma hcap hNp s₀
     (fun l f a => SingleViolatesOrUnbalancedTensorPrunedSpongeJ1Zk s₀ starkModel sys
       key.hidingParams pr.θ DomainSep.saltLen l f a)
@@ -564,7 +564,7 @@ the bounds of the profile. -/
 theorem verifyBytesZkSingle_soundness_v6zk_fieldLift_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -611,7 +611,7 @@ single proof fails `OneShardStatementHoldsIntZk` at the bounds of the profile. S
 theorem verifyBytesZkSingle_soundness_v6zk_int_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -657,7 +657,7 @@ bounds of the profile. -/
 theorem verifyBytesZkSingle_soundness_v6zk_field_base_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -684,7 +684,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_field_base_preset_sq {P : Profile} {v
               3 * ((12 * (Q + N) + SQ : ℕ) : ℝ) ^ 2 / 2 ^ 257 + hybridLoss 12 N Q := by
   intro N SQ
   have hma := pr.multiArity hfriP
-  have htwo5 := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+  have htwo5 := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZkSingle_soundness_v6zk_lookups_preset_sq hk hs pr
       hfriP hlb
     hcap hplain hfixed hheightOk hNp hB hG hC hZ s₀
@@ -704,7 +704,7 @@ integer lookup balance and base-field traces, charging the squeeze queries.** Th
 theorem verifyBytesZkSingle_soundness_v6zk_int_base_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -752,7 +752,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_plain_field_base_preset_sq {P : Profi
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -781,7 +781,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_plain_field_base_preset_sq {P : Profi
   intro N SQ
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZkSingle_soundness_v6zk_field_base_preset_sq
@@ -802,7 +802,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_plain_int_base_preset_sq {P : Profile
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -833,7 +833,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_plain_int_base_preset_sq {P : Profile
   intro N SQ
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hs hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hs hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZkSingle_soundness_v6zk_int_base_preset_sq
@@ -867,7 +867,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_base_preset_sq {P : Profile}
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -933,7 +933,8 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_base_preset_sq {P : Profile}
       (hybridLoss_nonneg c (NT + N) (NT + Q))
   have hfri : sys.fri = pr.fri := hf.trans hfriP
   have hslots : pr.fri.numQueries + 1 ≤ sys.fri.numQueries + 1 := le_of_eq (by rw [hfri])
-  have htwo : sys.maxLogDegree + 5 ≤ 31 := ZkKey.maxLogDegree_add_five_le_of_toSystem hks hlb
+  have htwo : sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 :=
+    ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hks hlb pr.lb_le
   let cont : Digest × A → OracleComp (ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64)
       ((Digest × A) × Bool) := fun a =>
     batchExperimentFixedZk s₀ starkModel sys k₀.hidingParams saltEmbed hcap T fixedSaltsZk
@@ -980,7 +981,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_field_preset_sq {P : Profile
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1031,7 +1032,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_preset_sq {P : P
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1086,7 +1087,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_fieldLift_preset_sq {P : Pro
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1141,7 +1142,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_int_preset_sq {P : Profile} 
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1200,7 +1201,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_field_base_preset_sq {P : Pr
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1255,7 +1256,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_int_base_preset_sq {P : Prof
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1316,7 +1317,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_base_preset_sq {
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1351,7 +1352,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_field_base_preset_sq {
   intro N NT SQ c
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hks hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hks hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZk_oneShard_soundness_v6zk_keyed_field_base_preset_sq
@@ -1383,7 +1384,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_int_base_preset_sq {P 
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri) (hshards1 : P.bounds.shards = 1)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1420,7 +1421,7 @@ theorem verifyBytesZk_oneShard_soundness_v6zk_keyed_plain_int_base_preset_sq {P 
   intro N NT SQ c
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hks hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hks hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZk_oneShard_soundness_v6zk_keyed_int_base_preset_sq
@@ -1457,7 +1458,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_base_preset_sq {P : Profile} {k
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1524,7 +1525,8 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_base_preset_sq {P : Profile} {k
       (hybridLoss_nonneg 12 (NT + N) (NT + Q))
   have hfri : sys.fri = pr.fri := hf.trans hfriP
   have hslots : pr.fri.numQueries + 1 ≤ sys.fri.numQueries + 1 := le_of_eq (by rw [hfri])
-  have htwo : sys.maxLogDegree + 5 ≤ 31 := ZkKey.maxLogDegree_add_five_le_of_toSystem hks hlb
+  have htwo : sys.maxLogDegree + 1 + pr.fri.logBlowup ≤ 31 :=
+    ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hks hlb pr.lb_le
   let cont : Digest × A → OracleComp (ByteLinkHybrid.IdealAns 32 (sys.fri.numQueries + 1) 64)
       ((Digest × A) × Bool) := fun a =>
     experimentFixedZkSingle s₀ starkModel sys k₀.hidingParams saltEmbed hcap T fixedSaltsZk
@@ -1571,7 +1573,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_field_preset_sq {P : Profile} {
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1621,7 +1623,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_preset_sq {P : Prof
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1674,7 +1676,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_fieldLift_preset_sq {P : Profil
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1728,7 +1730,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_int_preset_sq {P : Profile} {k�
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1786,7 +1788,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_field_base_preset_sq {P : Profi
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1839,7 +1841,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_int_base_preset_sq {P : Profile
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1900,7 +1902,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq {P :
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1934,7 +1936,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_plain_field_base_preset_sq {P :
   intro N NT SQ
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hks hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hks hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZkSingle_soundness_v6zk_keyed_field_base_preset_sq
@@ -1963,7 +1965,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_plain_int_base_preset_sq {P : P
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -1999,7 +2001,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_keyed_plain_int_base_preset_sq {P : P
   intro N NT SQ
   have hma := pr.multiArity hfriP
   have htwoK : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
-    have := ZkKey.maxLogDegree_add_five_le_of_toSystem hks hlb
+    have := ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem hks hlb pr.lb_le
     show _ ≤ 32
     omega
   obtain ⟨verifyM, hv, hbound⟩ := verifyBytesZkSingle_soundness_v6zk_keyed_int_base_preset_sq

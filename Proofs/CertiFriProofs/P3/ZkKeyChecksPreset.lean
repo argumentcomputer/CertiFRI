@@ -26,6 +26,9 @@ noncomputable def _root_.CertiFri.Stark.HidingPreset.zk : HidingPreset → ZkPre
   | .ultra => ZkPreset.ultra
   | .balanced => ZkPreset.balanced
   | .fast => ZkPreset.fast
+  | .ultraLb5 => ZkPreset.ultraLb5
+  | .balancedLb5 => ZkPreset.balancedLb5
+  | .fastLb5 => ZkPreset.fastLb5
 
 theorem _root_.CertiFri.Stark.HidingPreset.zk_fri (pre : HidingPreset) : pre.zk.fri = pre.fri := by
   cases pre <;> rfl
@@ -39,6 +42,10 @@ variable {P : Profile} {pre : HidingPreset} {vkBytes : ByteArray} {k : ZkKey}
 theorem zk_hfriP (H : ZkImportedHyps P pre vkBytes k sys T balance plain) :
     P.fri = pre.zk.fri :=
   H.hfriP.trans pre.zk_fri.symm
+
+theorem zk_hlb (H : ZkImportedHyps P pre vkBytes k sys T balance plain) :
+    k.key.params.logBlowup = pre.zk.fri.logBlowup := by
+  rw [pre.zk_fri]; exact H.hlb
 
 theorem zk_hB (H : ZkImportedHyps P pre vkBytes k sys T balance plain) :
     4 * 2 ^ 128 * (pre.zk.L * (2 * itemBound sys P.bounds.toBounds)) ≤
@@ -94,7 +101,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_field_base_preset_sq_checked
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyBytesZkSingle_soundness_v6zk_imported_field_base_preset_sq H.hdec H.hw H.hrw H.hml H.hck H.hks
-      H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H) (zk_hG H)
+      H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H) (zk_hG H)
       (zk_hC H) (zk_hZ H) default⟩
 
 /-- **Soundness of the hiding single-proof verifier for imported key bytes that pass the checker
@@ -131,7 +138,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq_c
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq H.hdec H.hw H.hrw H.hml H.hck
-      H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H)
+      H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H)
       (zk_hG H) (zk_hC H) (zk_hZ H) (H.hplainC rfl) default⟩
 
 /-- **Soundness of the hiding single-proof verifier for imported key bytes that pass the checker
@@ -169,7 +176,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_preset_sq_che
   obtain ⟨k, sys, H⟩ := zkKeyChecksSingleImported_sound hchk
   exact ⟨k, sys, H.hdec, H.hks,
     verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_preset_sq H.hdec H.hw H.hrw H.hml H.hck
-      H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) H.hlb H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H)
+      H.hks H.hT H.hroot H.hfix1 pre.zk (zk_hfriP H) (zk_hlb H) H.hcap H.hplain H.hfixed H.hheightOk H.hNp (zk_hB H)
       (zk_hG H) (zk_hC H) (zk_hZ H) (H.hkey rfl) (H.hstmt rfl) (H.hplainC rfl) default⟩
 
 

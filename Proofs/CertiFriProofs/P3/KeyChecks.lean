@@ -68,6 +68,21 @@ theorem _root_.CertiFri.Stark.Preset.friOk_fast {P : Profile}
     P.fri = FriParams.compact400KBFast :=
   of_decide_eq_true h
 
+theorem _root_.CertiFri.Stark.Preset.friOk_balancedLb5 {P : Profile}
+    (h : Preset.balancedLb5.friOk P = true) :
+    P.fri = FriParams.compact400KBBalancedLb5 :=
+  of_decide_eq_true h
+
+theorem _root_.CertiFri.Stark.Preset.friOk_ultraZkLb5 {P : Profile}
+    (h : Preset.ultraZkLb5.friOk P = true) :
+    P.fri = FriParams.ultraCompact400KBZkLb5 :=
+  of_decide_eq_true h
+
+theorem _root_.CertiFri.Stark.Preset.friOk_fastLb5 {P : Profile}
+    (h : Preset.fastLb5.friOk P = true) :
+    P.fri = FriParams.compact400KBFastLb5 :=
+  of_decide_eq_true h
+
 /-- The agreement parameter `θ` of the extractors at each preset: the Johnson radius whose balls
 the extracted tuples are taken in. -/
 noncomputable def _root_.CertiFri.Stark.Preset.theta : Preset → ℝ
@@ -75,6 +90,9 @@ noncomputable def _root_.CertiFri.Stark.Preset.theta : Preset → ℝ
   | .balanced => 77 / 256
   | .ultraZk => 37 / 128
   | .fast => 79 / 256
+  | .balancedLb5 => 109 / 512
+  | .ultraZkLb5 => 27 / 128
+  | .fastLb5 => 109 / 512
 
 /-! ## The checks on the system and the profile -/
 

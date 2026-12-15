@@ -42,7 +42,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_field_base_preset_sq {P : Pr
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -95,7 +95,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_int_base_preset_sq {P : Prof
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -152,7 +152,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_field_base_preset_sq {
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -207,7 +207,7 @@ theorem verifyBytesZkSingle_soundness_v6zk_imported_plain_int_base_preset_sq {P 
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)

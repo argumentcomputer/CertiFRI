@@ -37,6 +37,12 @@ inductive HidingPreset where
   | balanced
   /-- `FriParams.compact400KBFast`. -/
   | fast
+  /-- `FriParams.ultraCompact400KBZkLb5` (`logBlowup = 5`, `44` queries, `30`-bit query PoW). -/
+  | ultraLb5
+  /-- `FriParams.compact400KBBalancedLb5` (`logBlowup = 5`, `45` queries, `28`-bit query PoW). -/
+  | balancedLb5
+  /-- `FriParams.compact400KBFastLb5` (`logBlowup = 5`, `47` queries, `24`-bit query PoW). -/
+  | fastLb5
   deriving Repr, DecidableEq, Inhabited
 
 namespace HidingPreset
@@ -46,12 +52,18 @@ def fri : HidingPreset → FriParams
   | ultra => FriParams.ultraCompact400KBZk
   | balanced => FriParams.compact400KBBalanced
   | fast => FriParams.compact400KBFast
+  | ultraLb5 => FriParams.ultraCompact400KBZkLb5
+  | balancedLb5 => FriParams.compact400KBBalancedLb5
+  | fastLb5 => FriParams.compact400KBFastLb5
 
 /-- The Johnson list bound `L` of the preset's numeric checks. -/
 def listBound : HidingPreset → Nat
   | ultra => 10
   | balanced => 8
   | fast => 8
+  | ultraLb5 => 13
+  | balancedLb5 => 12
+  | fastLb5 => 12
 
 end HidingPreset
 
@@ -78,14 +90,15 @@ def keyOk (k : ZkKey) (sys : System Goldilocks Digest) (T : FixedKeygen.FixedTra
     && hasFixed sys && k.key.preprocessedCommit == some #[KeygenZk.fixedRootZk sys T]
 
 /-- The checks of the hiding single-proof theorems on a key `k`, its system and a profile at the
-preset `pre`: the profile has the preset's opening-proof parameters, the key a blowup of `16`, the
-system folds, its lookups are plain, its fixed traces and heights pass the key checks, and it
-passes the numeric check at the preset's list bound; with `balance`, the key check of integer
-balance for one shard and the profile's statement checks; with `plain`, its zeros read no stage-2
-column and no public value. -/
+preset `pre`: the profile has the preset's opening-proof parameters, the key has the preset's
+blowup, the system folds, its lookups are plain, its fixed traces and heights pass the key checks,
+and it passes the numeric check at the preset's list bound; with `balance`, the key check of
+integer balance for one shard and the profile's statement checks; with `plain`, its zeros read no
+stage-2 column and no public value. -/
 def sysOk (P : Profile) (pre : HidingPreset) (k : ZkKey) (sys : System Goldilocks Digest)
     (balance plain : Bool) : Bool :=
-  decide (P.fri = pre.fri) && k.key.params.logBlowup == 4 && decide (0 < sys.fri.maxLogArity)
+  decide (P.fri = pre.fri) && k.key.params.logBlowup == pre.fri.logBlowup
+    && decide (0 < sys.fri.maxLogArity)
     && Admissible.lookupsPlainOk sys
     && Admissible.fixedOk sys && Admissible.heightOk sys
     && Admissible.numericOkZk Goldilocks.order 3 pre.listBound P.bounds sys

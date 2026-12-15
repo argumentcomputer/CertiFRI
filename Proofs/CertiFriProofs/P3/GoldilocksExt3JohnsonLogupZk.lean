@@ -110,6 +110,103 @@ theorem rbrSound_pcsTensorMultiJointJZk_ultraCompact400KBZk (sys : System Goldil
   exact rbrSound_pcsTensorMultiJoint_ultraCompact400KBZk_full _ _ hmax (scheduleOfShape_pos hcap)
     hsum_eq hk
 
+omit [Inhabited D] [DecidableEq D] in
+/-- **The joint opening protocol of every supported hiding shard of an
+`FriParams.ultraCompact400KBZkLb5` system (`lb = 5`, `θ = 27 / 128`)** has round errors
+`(3 / 4) / 2 ^ 128`, when the doubled traces stay within the profile (`maxLogDegree + 6 ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJointJZk_ultraCompact400KBZkLb5 (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZkLb5) (hcap : 0 < sys.fri.maxLogArity)
+    (htwo : sys.maxLogDegree + 1 + 5 ≤ 31) (prm : HidingParams)
+    (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedZk starkModel sys prm v) :
+    RbrSound ((hs.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shapeZk starkModel sys prm)))
+        (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
+          (starkTensorCoordMultiZk starkModel sys prm hs hcap) (27 / 128)
+          (hs.paramsMulti hcap).queries))
+      fun _ => (3 / 4 : ℝ) / 2 ^ 128 := by
+  refine rbrSound_pcsTensorMultiJointJZk_of_nonempty (hcap := hcap) (by positivity) (by norm_num)
+    v hs fun hne => ?_
+  have hvalid := scheduleValid_scheduleOfShape hcap hne hs.final
+  have hsum_eq := (scheduleValid_iff.mp hvalid).2.1
+  have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+  have hmax : logMaxHeight sys.fri.logBlowup (v.shapeZk starkModel sys prm) ≤ 31 :=
+    hs.height.trans (by rw [hlb]; omega)
+  have hk := hs.cap
+  cases sys
+  dsimp only at hfri
+  subst hfri
+  exact rbrSound_pcsTensorMultiJoint_ultraCompact400KBZkLb5_full _ _ hmax (scheduleOfShape_pos hcap)
+    hsum_eq hk
+
+omit [Inhabited D] [DecidableEq D] in
+/-- **The joint opening protocol of every supported hiding shard of a
+`FriParams.compact400KBBalancedLb5` system (`lb = 5`, `θ = 109 / 512`)** has round errors
+`(3 / 4) / 2 ^ 128`, when the doubled traces stay within the profile (`maxLogDegree + 6 ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJointJZk_compact400KBBalancedLb5 (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.compact400KBBalancedLb5) (hcap : 0 < sys.fri.maxLogArity)
+    (htwo : sys.maxLogDegree + 1 + 5 ≤ 31) (prm : HidingParams)
+    (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedZk starkModel sys prm v) :
+    RbrSound ((hs.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shapeZk starkModel sys prm)))
+        (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
+          (starkTensorCoordMultiZk starkModel sys prm hs hcap) (109 / 512)
+          (hs.paramsMulti hcap).queries))
+      fun _ => (3 / 4 : ℝ) / 2 ^ 128 := by
+  refine rbrSound_pcsTensorMultiJointJZk_of_nonempty (hcap := hcap) (by positivity) (by norm_num)
+    v hs fun hne => ?_
+  have hvalid := scheduleValid_scheduleOfShape hcap hne hs.final
+  have hsum_eq := (scheduleValid_iff.mp hvalid).2.1
+  have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+  have hmax : logMaxHeight sys.fri.logBlowup (v.shapeZk starkModel sys prm) ≤ 31 :=
+    hs.height.trans (by rw [hlb]; omega)
+  have hk := hs.cap
+  cases sys
+  dsimp only at hfri
+  subst hfri
+  exact rbrSound_pcsTensorMultiJoint_compact400KBBalancedLb5_full _ _ hmax
+    (scheduleOfShape_pos hcap) hsum_eq hk
+
+omit [Inhabited D] [DecidableEq D] in
+/-- **The joint opening protocol of every supported hiding shard of a
+`FriParams.compact400KBFastLb5` system (`lb = 5`, `θ = 109 / 512`)** has round errors
+`(3 / 4) / 2 ^ 128`, when the doubled traces stay within the profile (`maxLogDegree + 6 ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJointJZk_compact400KBFastLb5 (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.compact400KBFastLb5) (hcap : 0 < sys.fri.maxLogArity)
+    (htwo : sys.maxLogDegree + 1 + 5 ≤ 31) (prm : HidingParams)
+    (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedZk starkModel sys prm v) :
+    RbrSound ((hs.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shapeZk starkModel sys prm)))
+        (PcsRbr.doomedTensorMultiJoint (hs.paramsMulti hcap).ldt (hs.paramsMulti hcap).shift
+          (starkTensorCoordMultiZk starkModel sys prm hs hcap) (109 / 512)
+          (hs.paramsMulti hcap).queries))
+      fun _ => (3 / 4 : ℝ) / 2 ^ 128 := by
+  refine rbrSound_pcsTensorMultiJointJZk_of_nonempty (hcap := hcap) (by positivity) (by norm_num)
+    v hs fun hne => ?_
+  have hvalid := scheduleValid_scheduleOfShape hcap hne hs.final
+  have hsum_eq := (scheduleValid_iff.mp hvalid).2.1
+  have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+  have hmax : logMaxHeight sys.fri.logBlowup (v.shapeZk starkModel sys prm) ≤ 31 :=
+    hs.height.trans (by rw [hlb]; omega)
+  have hk := hs.cap
+  cases sys
+  dsimp only at hfri
+  subst hfri
+  exact rbrSound_pcsTensorMultiJoint_compact400KBFastLb5_full _ _ hmax
+    (scheduleOfShape_pos hcap) hsum_eq hk
+
+/-- **The system of a hiding key at `logBlowup = lb ≤ 30` satisfies the height hypothesis**
+`maxLogDegree + 1 + lb ≤ 31`: `ZkKey.toSystem` sets
+`maxLogDegree = twoAdicity - 2 - logBlowup`. -/
+theorem ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem {k : CertiFri.P3.Wire.ZkKey}
+    {sys : System Goldilocks CertiFri.P3.Digest} {lb : ℕ} (hs : k.toSystem = some sys)
+    (hlb : k.key.params.logBlowup = lb) (hlb30 : lb ≤ 30) :
+    sys.maxLogDegree + 1 + lb ≤ 31 := by
+  unfold CertiFri.P3.Wire.ZkKey.toSystem CertiFri.P3.Wire.Key.buildSystem at hs
+  split_ifs at hs
+  obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hs
+  simp only [hlb, CertiFri.P3.Wire.twoAdicity]
+  omega
+
 /-- **The system of a hiding key at `logBlowup = 4` satisfies the height hypothesis**
 `maxLogDegree + 5 ≤ 31`: `ZkKey.toSystem` sets `maxLogDegree = twoAdicity - 2 - logBlowup`. -/
 theorem ZkKey.maxLogDegree_add_five_le_of_toSystem {k : CertiFri.P3.Wire.ZkKey}

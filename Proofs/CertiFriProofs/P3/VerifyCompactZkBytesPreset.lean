@@ -30,7 +30,7 @@ adversary that outputs claims and compact bytes; the event is read through
 theorem verifyCompactZkBytes_soundness_v6zk_fieldLift_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -81,7 +81,7 @@ adversary that outputs claims and compact bytes; the event is read through
 theorem verifyCompactZkBytes_soundness_v6zk_int_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -135,7 +135,7 @@ adversary that outputs claims and compact bytes; the event is read through
 theorem verifyCompactZkBytes_soundness_v6zk_field_base_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -186,7 +186,7 @@ adversary that outputs claims and compact bytes; the event is read through
 theorem verifyCompactZkBytes_soundness_v6zk_int_base_preset_sq {P : Profile} {vkBytes : ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -240,7 +240,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_plain_field_base_preset_sq {P : Prof
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -293,7 +293,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_plain_int_base_preset_sq {P : Profil
     ByteArray}
     {key : ZkKey} {sys : System Goldilocks Digest} (hk : decodeZkKey vkBytes = some key)
     (hs : key.toSystem = some sys) (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : key.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : key.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -357,7 +357,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_field_preset_sq {P : Profile} 
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -422,7 +422,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_plain_field_preset_sq {P : Pro
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -489,7 +489,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_base_preset_sq {P : Profile} {
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -554,7 +554,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_fieldLift_preset_sq {P : Profi
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -619,7 +619,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_int_preset_sq {P : Profile} {k
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -687,7 +687,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_field_base_preset_sq {P : Prof
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -752,7 +752,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_int_base_preset_sq {P : Profil
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -821,7 +821,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_plain_field_base_preset_sq {P 
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)
@@ -890,7 +890,7 @@ theorem verifyCompactZkBytes_soundness_v6zk_keyed_plain_int_base_preset_sq {P : 
     (hfix1 : ((List.range sys.circuits.size).any fun ci =>
       (sys.preprocessedIndices.getD ci none).isSome) = true)
     (pr : ZkPreset) (hfriP : P.fri = pr.fri)
-    (hlb : k₀.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hlb : k₀.key.params.logBlowup = pr.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
     (hheightOk : sys.HeightOk)
     (hNp : Admissible.boundsMax sys P.bounds < Goldilocks.order)

@@ -794,6 +794,8 @@ import CertiFriProofs.P3.GoldilocksExt3OneShardFixedMulti
 import CertiFriProofs.P3.ByteLinkUnpinnedFixedMulti
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiKeyed
 import CertiFriProofs.P3.UnpinnedMultiFast
+import CertiFriProofs.P3.UnpinnedMultiLb5
+import CertiFriProofs.P3.CompactSingleLb5
 import CertiFriProofs.Exec.Stark.SoundnessTensorMultiSq
 import CertiFriProofs.P3.VerifyBytesUnpinnedMultiSound
 import CertiFriProofs.Exec.Stark.OneShardFieldMulti

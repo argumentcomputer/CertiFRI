@@ -1374,6 +1374,489 @@ theorem verifyCompactSingleBytes_soundness_ep1Fast_noFixed_checked_plain_field_b
     prob_le_of_min_le (hb A adv Q W hadv hload output)
       (oneShard_tight_bits_124_noFixed hw hks hs1 Q W)⟩
 
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytesWith` (`compact400KBBalancedLb5`,
+imported key, checked)** for any `qlog`. -/
+theorem verifyCompactSingleBytes_soundness_ep1BalancedLb5_checked_plain_field_base_bits_124With
+    {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {vkBytes : ByteArray}
+    {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .balancedLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOfWith (qlog := qlog) G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOfWith (qlog := qlog) P k sys T) (NT + N)
+        verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) := by
+  obtain ⟨k', sys', hdec', hks', hw, -, hT, -, hsys⟩ := keyChecksOneShardImported_spec hchk
+  obtain ⟨-, hs1, -, -, -, -⟩ := oneShardSysOk_spec hsys
+  obtain ⟨k, sys, hdec, hks, h1, h2, h3, h4, verifyM, hv, hb⟩ :=
+    verifyCompactSingleBytes_soundness_ep1BalancedLb5_checked_plain_field_base_tightWith
+      (qlog := qlog) hchk
+  have hk : k' = k := Option.some.inj (hdec'.symm.trans hdec)
+  subst k'
+  have hs : sys' = sys := Option.some.inj (hks'.symm.trans hks)
+  subst sys'
+  exact ⟨k, sys, hdec, hks, h1, h2, h3, h4, verifyM, hv, fun A adv Q W hadv hload output =>
+    prob_le_of_min_le (hb A adv Q W hadv hload output)
+      (oneShard_tight_bits_124_imported hw hks hT hs1 Q W)⟩
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytes` (`compact400KBBalancedLb5`,
+imported key, checked)**. -/
+theorem verifyCompactSingleBytes_soundness_ep1BalancedLb5_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .balancedLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOf G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOf P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOf G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1BalancedLb5_checked_plain_field_base_bits_124With
+    (qlog := Stark.quotientLog) hchk
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytesWeak` (`compact400KBBalancedLb5`,
+imported key, checked)**. -/
+theorem verifyCompactSingleBytesWeak_soundness_ep1BalancedLb5_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .balancedLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesWeakOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesWeakOf G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOfWith (qlog := fun _ => 0) P k sys T)
+        (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesWeakOf G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) :=
+  verifyCompactSingleBytes_soundness_ep1BalancedLb5_checked_plain_field_base_bits_124With
+    (qlog := fun _ => 0) hchk
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytesWith` (`ultraCompact400KBZkLb5`,
+imported key, checked)** for any `qlog`. -/
+theorem verifyCompactSingleBytes_soundness_ep1UltraZkLb5_checked_plain_field_base_bits_124With
+    {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {vkBytes : ByteArray}
+    {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .ultraZkLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOfWith (qlog := qlog) G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOfWith (qlog := qlog) P k sys T) (NT + N)
+        verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) := by
+  obtain ⟨k', sys', hdec', hks', hw, -, hT, -, hsys⟩ := keyChecksOneShardImported_spec hchk
+  obtain ⟨-, hs1, -, -, -, -⟩ := oneShardSysOk_spec hsys
+  obtain ⟨k, sys, hdec, hks, h1, h2, h3, h4, verifyM, hv, hb⟩ :=
+    verifyCompactSingleBytes_soundness_ep1UltraZkLb5_checked_plain_field_base_tightWith
+      (qlog := qlog) hchk
+  have hk : k' = k := Option.some.inj (hdec'.symm.trans hdec)
+  subst k'
+  have hs : sys' = sys := Option.some.inj (hks'.symm.trans hks)
+  subst sys'
+  exact ⟨k, sys, hdec, hks, h1, h2, h3, h4, verifyM, hv, fun A adv Q W hadv hload output =>
+    prob_le_of_min_le (hb A adv Q W hadv hload output)
+      (oneShard_tight_bits_124_imported hw hks hT hs1 Q W)⟩
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytes` (`ultraCompact400KBZkLb5`,
+imported key, checked)**. -/
+theorem verifyCompactSingleBytes_soundness_ep1UltraZkLb5_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .ultraZkLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOf G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOf P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOf G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1UltraZkLb5_checked_plain_field_base_bits_124With
+    (qlog := Stark.quotientLog) hchk
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytesWeak` (`ultraCompact400KBZkLb5`,
+imported key, checked)**. -/
+theorem verifyCompactSingleBytesWeak_soundness_ep1UltraZkLb5_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .ultraZkLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesWeakOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesWeakOf G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOfWith (qlog := fun _ => 0) P k sys T)
+        (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesWeakOf G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) :=
+  verifyCompactSingleBytes_soundness_ep1UltraZkLb5_checked_plain_field_base_bits_124With
+    (qlog := fun _ => 0) hchk
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytesWith` (`compact400KBFastLb5`,
+imported key, checked)** for any `qlog`. -/
+theorem verifyCompactSingleBytes_soundness_ep1FastLb5_checked_plain_field_base_bits_124With
+    {qlog : Stark.Circuit Goldilocks → ℕ} {P : Profile} {vkBytes : ByteArray}
+    {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .fastLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOfWith (qlog := qlog) G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOfWith (qlog := qlog) P k sys T) (NT + N)
+        verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOfWith (qlog := qlog) G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) := by
+  obtain ⟨k', sys', hdec', hks', hw, -, hT, -, hsys⟩ := keyChecksOneShardImported_spec hchk
+  obtain ⟨-, hs1, -, -, -, -⟩ := oneShardSysOk_spec hsys
+  obtain ⟨k, sys, hdec, hks, h1, h2, h3, h4, verifyM, hv, hb⟩ :=
+    verifyCompactSingleBytes_soundness_ep1FastLb5_checked_plain_field_base_tightWith
+      (qlog := qlog) hchk
+  have hk : k' = k := Option.some.inj (hdec'.symm.trans hdec)
+  subst k'
+  have hs : sys' = sys := Option.some.inj (hks'.symm.trans hks)
+  subst sys'
+  exact ⟨k, sys, hdec, hks, h1, h2, h3, h4, verifyM, hv, fun A adv Q W hadv hload output =>
+    prob_le_of_min_le (hb A adv Q W hadv hload output)
+      (oneShard_tight_bits_124_imported hw hks hT hs1 Q W)⟩
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytes` (`compact400KBFastLb5`,
+imported key, checked)**. -/
+theorem verifyCompactSingleBytes_soundness_ep1FastLb5_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .fastLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOf G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOf P k sys T) (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOf G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) := by
+  simp only [verifyCompactSingleBytesOf_eq_with, fixedSingleCheckOf_eq_with]
+  exact verifyCompactSingleBytes_soundness_ep1FastLb5_checked_plain_field_base_bits_124With
+    (qlog := Stark.quotientLog) hchk
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytesWeak` (`compact400KBFastLb5`,
+imported key, checked)**. -/
+theorem verifyCompactSingleBytesWeak_soundness_ep1FastLb5_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {T : FixedTrace Goldilocks}
+    (hchk : P.keyChecksOneShardImported .fastLb5 vkBytes T false true = true) :
+    ∃ k sys, decodeKey vkBytes = some k ∧ k.toSystem = some sys ∧
+    (keyWith k (FixedKeygen.fixedRoot sys T) = k ∧
+    (keygenBytes k sys T).run keyedDigest = encodeKey k ∧
+    (∀ {A Att : Type} (verifyM : Att → OracleComp ByteAns Bool)
+        (adv : ByteArray → OracleComp ByteAns A) (attempt : Digest × A → Att)
+        (out : (Digest × A) × Bool) (l : Log ByteAns),
+      Outcome (byteExperiment verifyM (keyedAdversary k sys T adv) attempt) [] out l →
+      (∀ x y, l.dlookup x = some y → keyedDigest x = y) → keyWith k out.1.1 = k) ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesWeakOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesWeakOf G (encodeKey k) claimsBytes compactBytes) ∧
+    let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    let NT := fixedRootQueries starkModel sys T
+    ∃ verifyM, ComputesByteVerifier (fixedSingleCheckOfWith (qlog := fun _ => 0) P k sys T)
+        (NT + N) verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesWeakOf G (encodeKey (keyWith k out.1.1))
+                  (output out.1.2).1 (output out.1.2).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys T Goldilocks.toZMod P.bounds
+                (compactSingleOf (keyWith k default).compactShape (output out.1.2).1
+                  (output out.1.2).2).preamble)
+            (byteExperiment verifyM (keyedAdversary k sys T adv)
+              fun p => (p.1, compactSingleOf (keyWith k default).compactShape (output p.2).1
+                (output p.2).2)) [] ≤
+            (((NT + Q) + (NT + N) + W : ℕ) : ℝ) / 2 ^ 124) :=
+  verifyCompactSingleBytes_soundness_ep1FastLb5_checked_plain_field_base_bits_124With
+    (qlog := fun _ => 0) hchk
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytes` (`compact400KBBalancedLb5`, no fixed
+traces, checked)**. -/
+theorem verifyCompactSingleBytes_soundness_ep1BalancedLb5_noFixed_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
+    (hchk : P.keyChecksOneShardNoFixed .balancedLb5 k true = true) :
+    ∃ sys, k.toSystem = some sys ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOf G (encodeKey k) claimsBytes compactBytes) ∧
+    (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    ∃ verifyM, ComputesByteVerifier (fun G a => P.singleCheckOf G k sys a.claims a.proof) N
+        verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOf G (encodeKey k) (output out.1).1
+                  (output out.1).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys (emptyTrace sys)
+                Goldilocks.toZMod P.bounds
+                (compactSingleOf k.compactShape (output out.1).1 (output out.1).2).preamble)
+            (byteExperiment verifyM (adv (encodeKey k))
+              fun a => compactSingleOf k.compactShape (output a).1 (output a).2) [] ≤
+            ((Q + N + W : ℕ) : ℝ) / 2 ^ 124) := by
+  obtain ⟨sys', hks', hw, -, -, hsys⟩ := keyChecksOneShardNoFixed_spec hchk
+  obtain ⟨-, hs1, -, -, -, -⟩ := oneShardSysOk_spec hsys
+  obtain ⟨sys, hks, hcongr, verifyM, hv, hb⟩ :=
+    verifyCompactSingleBytes_soundness_ep1BalancedLb5_noFixed_checked_plain_field_base_tight hdec hchk
+  have hs : sys' = sys := Option.some.inj (hks'.symm.trans hks)
+  subst sys'
+  exact ⟨sys, hks, hcongr, verifyM, hv, fun A adv Q W hadv hload output =>
+    prob_le_of_min_le (hb A adv Q W hadv hload output)
+      (oneShard_tight_bits_124_noFixed hw hks hs1 Q W)⟩
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytes` (`ultraCompact400KBZkLb5`, no fixed
+traces, checked)**. -/
+theorem verifyCompactSingleBytes_soundness_ep1UltraZkLb5_noFixed_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
+    (hchk : P.keyChecksOneShardNoFixed .ultraZkLb5 k true = true) :
+    ∃ sys, k.toSystem = some sys ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOf G (encodeKey k) claimsBytes compactBytes) ∧
+    (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    ∃ verifyM, ComputesByteVerifier (fun G a => P.singleCheckOf G k sys a.claims a.proof) N
+        verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOf G (encodeKey k) (output out.1).1
+                  (output out.1).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys (emptyTrace sys)
+                Goldilocks.toZMod P.bounds
+                (compactSingleOf k.compactShape (output out.1).1 (output out.1).2).preamble)
+            (byteExperiment verifyM (adv (encodeKey k))
+              fun a => compactSingleOf k.compactShape (output a).1 (output a).2) [] ≤
+            ((Q + N + W : ℕ) : ℝ) / 2 ^ 124) := by
+  obtain ⟨sys', hks', hw, -, -, hsys⟩ := keyChecksOneShardNoFixed_spec hchk
+  obtain ⟨-, hs1, -, -, -, -⟩ := oneShardSysOk_spec hsys
+  obtain ⟨sys, hks, hcongr, verifyM, hv, hb⟩ :=
+    verifyCompactSingleBytes_soundness_ep1UltraZkLb5_noFixed_checked_plain_field_base_tight hdec hchk
+  have hs : sys' = sys := Option.some.inj (hks'.symm.trans hks)
+  subst sys'
+  exact ⟨sys, hks, hcongr, verifyM, hv, fun A adv Q W hadv hload output =>
+    prob_le_of_min_le (hb A adv Q W hadv hload output)
+      (oneShard_tight_bits_124_noFixed hw hks hs1 Q W)⟩
+
+/-- **124-bit soundness of `Profile.verifyCompactSingleBytes` (`compact400KBFastLb5`, no fixed
+traces, checked)**. -/
+theorem verifyCompactSingleBytes_soundness_ep1FastLb5_noFixed_checked_plain_field_base_bits_124
+    {P : Profile} {vkBytes : ByteArray} {k : Key} (hdec : decodeKey vkBytes = some k)
+    (hchk : P.keyChecksOneShardNoFixed .fastLb5 k true = true) :
+    ∃ sys, k.toSystem = some sys ∧
+    (∀ (G : DomainSep.KeyedInput → Digest) (claimsBytes compactBytes : ByteArray),
+      P.verifyCompactSingleBytesOf G vkBytes claimsBytes compactBytes =
+        P.verifyCompactSingleBytesOf G (encodeKey k) claimsBytes compactBytes) ∧
+    (let N := ByteQueries.byteBatchQueries sys.fri.numQueries P.bounds.shards
+    ∃ verifyM, ComputesByteVerifier (fun G a => P.singleCheckOf G k sys a.claims a.proof) N
+        verifyM ∧
+      ∀ (A : Type) (adv : ByteArray → OracleComp ByteAns A) (Q W : ℕ),
+        (∀ vk, (adv vk).QueryBound Q) →
+        (∀ vk, (adv vk).QueryCost (transcriptLoad .v6Single 2) W) →
+        ∀ output : A → ByteArray × ByteArray,
+          prob (fun out l =>
+              (∃ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) ∧
+                P.verifyCompactSingleBytesOf G (encodeKey k) (output out.1).1
+                  (output out.1).2 = true) ∧
+              ¬ OneShardStatementHoldsFieldPlainBase starkModel sys (emptyTrace sys)
+                Goldilocks.toZMod P.bounds
+                (compactSingleOf k.compactShape (output out.1).1 (output out.1).2).preamble)
+            (byteExperiment verifyM (adv (encodeKey k))
+              fun a => compactSingleOf k.compactShape (output a).1 (output a).2) [] ≤
+            ((Q + N + W : ℕ) : ℝ) / 2 ^ 124) := by
+  obtain ⟨sys', hks', hw, -, -, hsys⟩ := keyChecksOneShardNoFixed_spec hchk
+  obtain ⟨-, hs1, -, -, -, -⟩ := oneShardSysOk_spec hsys
+  obtain ⟨sys, hks, hcongr, verifyM, hv, hb⟩ :=
+    verifyCompactSingleBytes_soundness_ep1FastLb5_noFixed_checked_plain_field_base_tight hdec hchk
+  have hs : sys' = sys := Option.some.inj (hks'.symm.trans hks)
+  subst sys'
+  exact ⟨sys, hks, hcongr, verifyM, hv, fun A adv Q W hadv hload output =>
+    prob_le_of_min_le (hb A adv Q W hadv hload output)
+      (oneShard_tight_bits_124_noFixed hw hks hs1 Q W)⟩
+
 /-! ## Earlier `cBound` security levels (123.7 bits for one-shard `QueryBound`-only theorems) -/
 
 /-- **123.7-bit one-shard soundness (`QueryBound Q` alone, all presets, imported key, checked)**

@@ -88,6 +88,12 @@ def profileHypotheses (c : Case) : List (String × Bool) :=
     [("P.fri = FriParams.compact400KBBalanced", decide (P.fri = .compact400KBBalanced))]
   | .ultraZk => [("P.fri = FriParams.ultraCompact400KBZk", decide (P.fri = .ultraCompact400KBZk))]
   | .fast => [("P.fri = FriParams.compact400KBFast", decide (P.fri = .compact400KBFast))]
+  | .balancedLb5 =>
+    [("P.fri = FriParams.compact400KBBalancedLb5", decide (P.fri = .compact400KBBalancedLb5))]
+  | .ultraZkLb5 =>
+    [("P.fri = FriParams.ultraCompact400KBZkLb5", decide (P.fri = .ultraCompact400KBZkLb5))]
+  | .fastLb5 =>
+    [("P.fri = FriParams.compact400KBFastLb5", decide (P.fri = .compact400KBFastLb5))]
 
 /-- Every hypothesis of the keyed one-shard theorems at the case's preset, with its value. -/
 def hypotheses (c : Case) : List (String × Bool) :=

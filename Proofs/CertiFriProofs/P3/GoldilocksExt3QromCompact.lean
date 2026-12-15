@@ -1877,8 +1877,9 @@ theorem stdQroFull_verifyCompactZk_imported_checked
   have hN : BoundsLE sys P.bounds.toBounds (Admissible.boundsMax sys P.bounds) := by
     obtain ⟨hc, hl, hs, hcl, hm, hlen⟩ := Admissible.le_boundsMax sys P.bounds
     exact ⟨hc, hl, hs, hcl, hm, hlen⟩
-  have hfive : sys.maxLogDegree + 5 ≤ 31 :=
-    ZkKey.maxLogDegree_add_five_le_of_toSystem H.hks H.hlb
+  have hlb30 : pre.fri.logBlowup ≤ 30 := by cases pre <;> decide
+  have hmaxLb : sys.maxLogDegree + 1 + pre.fri.logBlowup ≤ 31 :=
+    ZkKey.maxLogDegree_add_succ_lb_le_of_toSystem H.hks H.hlb hlb30
   by_cases hfriEq : sys.fri = P.fri
   · have hmain :
         let NT := fixedRootQueriesZk starkModel sys T
@@ -1906,41 +1907,95 @@ theorem stdQroFull_verifyCompactZk_imported_checked
       | ultra =>
         have hfri : sys.fri = FriParams.ultraCompact400KBZk := hfriEq.trans (H.hfriP.trans fri_ultra)
         have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+        have hmaxLb' : sys.maxLogDegree + 5 ≤ 31 := hmaxLb
         exact compactZk_fixedKeygen_core P s₀ k sys T (37 / 128) H.hw H.hrw H.hml H.hck H.hks
-          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk (by rw [hlb]; omega)
+          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk
+          (by rw [hlb]; exact hmaxLb'.trans (by decide))
           hN H.hNp (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 10)
           (by rw [hlb]; norm_num) (by positivity) (by positivity) hfslots hslots
           (by rw [hfri]; exact Nat.zero_le _)
           (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
           (fun d v hs => rbrSound_pcsTensorMultiJointJZk_ultraCompact400KBZk
-            (sys.withFixedCommit d) hfri H.hcap hfive k.hidingParams v hs)
+            (sys.withFixedCommit d) hfri H.hcap hmaxLb' k.hidingParams v hs)
           (roundErrJ1Zk_le_128 sys P.bounds.toBounds 10 H.hB H.hG H.hC H.hZ) H.hT
           hAdvU hψ0 Q Nv hNv output
       | balanced =>
         have hfri : sys.fri = FriParams.compact400KBBalanced := hfriEq.trans (H.hfriP.trans fri_balanced)
         have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+        have hmaxLb' : sys.maxLogDegree + 5 ≤ 31 := hmaxLb
         exact compactZk_fixedKeygen_core P s₀ k sys T (77 / 256) H.hw H.hrw H.hml H.hck H.hks
-          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk (by rw [hlb]; omega)
+          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk
+          (by rw [hlb]; exact hmaxLb'.trans (by decide))
           hN H.hNp (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 8)
           (by rw [hlb]; norm_num) (by positivity) (by positivity) hfslots hslots
           (by rw [hfri]; exact Nat.zero_le _)
           (by rw [hfri]; dsimp only [FriParams.compact400KBBalanced]; omega) hwidth
           (fun d v hs => rbrSound_pcsTensorMultiJointJZk_compact400KBBalanced
-            (sys.withFixedCommit d) hfri H.hcap (Nat.le_succ_of_le hfive) k.hidingParams v hs)
+            (sys.withFixedCommit d) hfri H.hcap (Nat.le_succ_of_le hmaxLb') k.hidingParams v hs)
           (roundErrJ1Zk_le_128 sys P.bounds.toBounds 8 H.hB H.hG H.hC H.hZ) H.hT
           hAdvU hψ0 Q Nv hNv output
       | fast =>
         have hfri : sys.fri = FriParams.compact400KBFast := hfriEq.trans (H.hfriP.trans fri_fast)
         have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+        have hmaxLb' : sys.maxLogDegree + 5 ≤ 31 := hmaxLb
         exact compactZk_fixedKeygen_core P s₀ k sys T (79 / 256) H.hw H.hrw H.hml H.hck H.hks
-          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk (by rw [hlb]; omega)
+          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk
+          (by rw [hlb]; exact hmaxLb'.trans (by decide))
           hN H.hNp (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 8)
           (by rw [hlb]; norm_num) (by positivity) (by positivity) hfslots hslots
           (by rw [hfri]; exact Nat.zero_le _)
           (by rw [hfri]; dsimp only [FriParams.compact400KBFast]; omega) hwidth
           (fun d v hs => rbrSound_pcsTensorMultiJointJZk_compact400KBFast
-            (sys.withFixedCommit d) hfri H.hcap (Nat.le_succ_of_le hfive) k.hidingParams v hs)
+            (sys.withFixedCommit d) hfri H.hcap (Nat.le_succ_of_le hmaxLb') k.hidingParams v hs)
           (roundErrJ1Zk_le_128 sys P.bounds.toBounds 8 H.hB H.hG H.hC H.hZ) H.hT
+          hAdvU hψ0 Q Nv hNv output
+      | ultraLb5 =>
+        have hfri : sys.fri = FriParams.ultraCompact400KBZkLb5 :=
+          hfriEq.trans (H.hfriP.trans fri_ultraLb5)
+        have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+        have hmaxLb' : sys.maxLogDegree + 1 + 5 ≤ 31 := hmaxLb
+        exact compactZk_fixedKeygen_core P s₀ k sys T (27 / 128) H.hw H.hrw H.hml H.hck H.hks
+          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk
+          (by rw [hlb]; exact hmaxLb'.trans (by decide))
+          hN H.hNp (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 13)
+          (by rw [hlb]; norm_num) (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZkLb5]; omega) hwidth
+          (fun d v hs => rbrSound_pcsTensorMultiJointJZk_ultraCompact400KBZkLb5
+            (sys.withFixedCommit d) hfri H.hcap hmaxLb' k.hidingParams v hs)
+          (roundErrJ1Zk_le_128 sys P.bounds.toBounds 13 H.hB H.hG H.hC H.hZ) H.hT
+          hAdvU hψ0 Q Nv hNv output
+      | balancedLb5 =>
+        have hfri : sys.fri = FriParams.compact400KBBalancedLb5 :=
+          hfriEq.trans (H.hfriP.trans fri_balancedLb5)
+        have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+        have hmaxLb' : sys.maxLogDegree + 1 + 5 ≤ 31 := hmaxLb
+        exact compactZk_fixedKeygen_core P s₀ k sys T (109 / 512) H.hw H.hrw H.hml H.hck H.hks
+          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk
+          (by rw [hlb]; exact hmaxLb'.trans (by decide))
+          hN H.hNp (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 12)
+          (by rw [hlb]; norm_num) (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.compact400KBBalancedLb5]; omega) hwidth
+          (fun d v hs => rbrSound_pcsTensorMultiJointJZk_compact400KBBalancedLb5
+            (sys.withFixedCommit d) hfri H.hcap hmaxLb' k.hidingParams v hs)
+          (roundErrJ1Zk_le_128 sys P.bounds.toBounds 12 H.hB H.hG H.hC H.hZ) H.hT
+          hAdvU hψ0 Q Nv hNv output
+      | fastLb5 =>
+        have hfri : sys.fri = FriParams.compact400KBFastLb5 :=
+          hfriEq.trans (H.hfriP.trans fri_fastLb5)
+        have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+        have hmaxLb' : sys.maxLogDegree + 1 + 5 ≤ 31 := hmaxLb
+        exact compactZk_fixedKeygen_core P s₀ k sys T (109 / 512) H.hw H.hrw H.hml H.hck H.hks
+          H.hroot H.hcap H.hplain (H.hplainC rfl) H.hfixed H.hheightOk
+          (by rw [hlb]; exact hmaxLb'.trans (by decide))
+          hN H.hNp (by norm_num) (by norm_num) (by rw [hlb]; norm_num) (L := 12)
+          (by rw [hlb]; norm_num) (by positivity) (by positivity) hfslots hslots
+          (by rw [hfri]; exact Nat.zero_le _)
+          (by rw [hfri]; dsimp only [FriParams.compact400KBFastLb5]; omega) hwidth
+          (fun d v hs => rbrSound_pcsTensorMultiJointJZk_compact400KBFastLb5
+            (sys.withFixedCommit d) hfri H.hcap hmaxLb' k.hidingParams v hs)
+          (roundErrJ1Zk_le_128 sys P.bounds.toBounds 12 H.hB H.hG H.hC H.hZ) H.hT
           hAdvU hψ0 Q Nv hNv output
     refine hmain.trans_eq ?_; ring
   · have hck_def : (CertiFri.P3.KeygenZk.zkKeyWith k default).check = true := by

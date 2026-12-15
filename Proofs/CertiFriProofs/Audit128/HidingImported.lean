@@ -431,7 +431,7 @@ info: @P3.VerifyBytesZkSingleImported.verifyBytesZkSingle_soundness_v6zk_importe
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -524,7 +524,7 @@ info: @P3.VerifyBytesZkSingleImported.verifyBytesZkSingle_soundness_v6zk_importe
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -623,7 +623,7 @@ info: @P3.VerifyBytesZkSingleImported.verifyBytesZkSingle_soundness_v6zk_importe
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -719,7 +719,7 @@ info: @P3.VerifyBytesZkSingleImported.verifyBytesZkSingle_soundness_v6zk_importe
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -1115,7 +1115,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_imported_fiel
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -1211,7 +1211,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_imported_int_
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -1313,7 +1313,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_imported_plai
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -1412,7 +1412,7 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_imported_plai
                   ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true →
                     ∀ (pr : P3.GoldilocksExt3.ZkPreset),
                       P.fri = pr.fri →
-                        k.key.params.logBlowup = 4 →
+                        k.key.params.logBlowup = pr.fri.logBlowup →
                           0 < sys.fri.maxLogArity →
                             (∀ c ∈ sys.circuits, c.LookupsPlain) →
                               sys.FixedOk →
@@ -1524,7 +1524,7 @@ fields:
         (sys.preprocessedIndices.getD ci none).isSome) =
       true
   CertiFri.P3.ZkKeyChecksSound.ZkImportedHyps.hfriP : P.fri = pre.fri
-  CertiFri.P3.ZkKeyChecksSound.ZkImportedHyps.hlb : k.key.params.logBlowup = 4
+  CertiFri.P3.ZkKeyChecksSound.ZkImportedHyps.hlb : k.key.params.logBlowup = pre.fri.logBlowup
   CertiFri.P3.ZkKeyChecksSound.ZkImportedHyps.hcap : 0 < sys.fri.maxLogArity
   CertiFri.P3.ZkKeyChecksSound.ZkImportedHyps.hplain : ∀ c ∈ sys.circuits, c.LookupsPlain
   CertiFri.P3.ZkKeyChecksSound.ZkImportedHyps.hfixed : sys.FixedOk
@@ -1554,7 +1554,7 @@ constructor:
     (hks : k.toSystem = some sys) (hT : Exec.Stark.fixedTraceOkZk sys T = true)
     (hroot : k.key.preprocessedCommit = some #[P3.KeygenZk.fixedRootZk sys T])
     (hfix1 : ((List.range sys.circuits.size).any fun ci => (sys.preprocessedIndices.getD ci none).isSome) = true)
-    (hfriP : P.fri = pre.fri) (hlb : k.key.params.logBlowup = 4) (hcap : 0 < sys.fri.maxLogArity)
+    (hfriP : P.fri = pre.fri) (hlb : k.key.params.logBlowup = pre.fri.logBlowup) (hcap : 0 < sys.fri.maxLogArity)
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
     (hNp : Stark.Admissible.boundsMax sys P.bounds < P3.Goldilocks.order)
     (hB :

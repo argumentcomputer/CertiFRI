@@ -2291,6 +2291,145 @@ theorem johnson_37_128_ultraCompact400KB_le {q pow : ℕ} (hq : 55 ≤ q) (hpow 
       ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 287) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
     _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 287 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
 
+/-- Query-phase soundness for `FriParams.ultraCompact400KBZkLb5` at agreement
+`θ = 27 / 128` (`lb = 5, q ≥ 44, queryPow ≥ 30`):
+`(27 / 128) ^ q / 2 ^ pow ≤ (3 / 4) / 2 ^ 128`. -/
+theorem johnson_27_128_ultraCompact400KBLb5_le {q pow : ℕ} (hq : 44 ≤ q) (hpow : 30 ≤ pow) :
+    ((27 / 128 : ℝ) ^ q) / (2 : ℝ) ^ pow ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+  have hmono_q : (27 / 128 : ℝ) ^ q ≤ (27 / 128 : ℝ) ^ 44 :=
+    pow_le_pow_of_le_one (by norm_num) (by norm_num) hq
+  have hmono_p : (2 : ℝ) ^ 30 ≤ (2 : ℝ) ^ pow := by
+    exact_mod_cast Nat.pow_le_pow_right two_pos hpow
+  have hstep1 : ((27 / 128 : ℝ) ^ q) / (2 : ℝ) ^ pow ≤ ((27 / 128 : ℝ) ^ 44) / (2 : ℝ) ^ 30 :=
+    (div_le_div_of_nonneg_right hmono_q (by positivity)).trans
+      (div_le_div_of_nonneg_left (by positivity) (by positivity) hmono_p)
+  have h27 : (27 : ℕ) ^ 44 * 4 ≤ 3 * 2 ^ 210 := by
+    have h22 : (27 : ℕ) ^ 22 * 1000 ≤ 762 * 2 ^ 105 := by norm_num
+    have hpow2 := Nat.pow_le_pow_left h22 2
+    have h762 : (762 : ℕ) ^ 2 * 4 ≤ 3 * 1000 ^ 2 := by norm_num
+    have hmul : (27 : ℕ) ^ 44 * 1000 ^ 2 * 4 ≤ 3 * 1000 ^ 2 * 2 ^ 210 := by
+      calc (27 : ℕ) ^ 44 * 1000 ^ 2 * 4
+          = ((27 ^ 22 * 1000) ^ 2) * 4 := by rw [mul_pow, ← pow_mul]
+        _ ≤ ((762 * 2 ^ 105) ^ 2) * 4 := Nat.mul_le_mul_right 4 hpow2
+        _ = (762 ^ 2 * 4) * 2 ^ 210 := by rw [mul_pow, ← pow_mul, mul_right_comm]
+        _ ≤ (3 * 1000 ^ 2) * 2 ^ 210 := Nat.mul_le_mul_right _ h762
+    refine Nat.le_of_mul_le_mul_left ?_ (show 0 < (1000 : ℕ) ^ 2 by decide)
+    calc (1000 : ℕ) ^ 2 * (27 ^ 44 * 4) = 27 ^ 44 * 1000 ^ 2 * 4 := by
+          rw [← mul_assoc, mul_comm (1000 ^ 2) (27 ^ 44)]
+      _ ≤ 3 * 1000 ^ 2 * 2 ^ 210 := hmul
+      _ = 1000 ^ 2 * (3 * 2 ^ 210) := by rw [mul_comm 3 (1000 ^ 2), mul_assoc]
+  have h44 : ((27 / 128 : ℝ) ^ 44) / (2 : ℝ) ^ 30 = (27 : ℝ) ^ 44 / (2 : ℝ) ^ 338 := by
+    rw [div_pow, div_div, show (128 : ℝ) = (2 : ℝ) ^ 7 by norm_num, ← pow_mul, ← pow_add]
+  have h338 : (2 : ℝ) ^ 338 = (2 : ℝ) ^ 210 * (2 : ℝ) ^ 128 := by rw [← pow_add]
+  refine hstep1.trans ?_
+  rw [h44, h338, div_le_div_iff₀ (by positivity) (by positivity)]
+  have h27_r : (27 : ℝ) ^ 44 * 4 ≤ 3 * (2 : ℝ) ^ 210 := by exact_mod_cast h27
+  have hdiv : (27 : ℝ) ^ 44 ≤ (3 / 4 : ℝ) * (2 : ℝ) ^ 210 := by
+    rw [div_mul_eq_mul_div, le_div_iff₀ (by norm_num : (0 : ℝ) < 4)]
+    exact h27_r
+  have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
+  calc (27 : ℝ) ^ 44 * (2 : ℝ) ^ 128
+      ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 210) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
+    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 210 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
+
+/-- Query-phase soundness for `FriParams.compact400KBBalancedLb5` at agreement
+`θ = 109 / 512` (`lb = 5, q ≥ 45, queryPow ≥ 28`):
+`(109 / 512) ^ q / 2 ^ pow ≤ (3 / 4) / 2 ^ 128`. -/
+theorem johnson_109_512_compact400KBBalancedLb5_le {q pow : ℕ} (hq : 45 ≤ q) (hpow : 28 ≤ pow) :
+    ((109 / 512 : ℝ) ^ q) / (2 : ℝ) ^ pow ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+  have hmono_q : (109 / 512 : ℝ) ^ q ≤ (109 / 512 : ℝ) ^ 45 :=
+    pow_le_pow_of_le_one (by norm_num) (by norm_num) hq
+  have hmono_p : (2 : ℝ) ^ 28 ≤ (2 : ℝ) ^ pow := by
+    exact_mod_cast Nat.pow_le_pow_right two_pos hpow
+  have hstep1 : ((109 / 512 : ℝ) ^ q) / (2 : ℝ) ^ pow ≤ ((109 / 512 : ℝ) ^ 45) / (2 : ℝ) ^ 28 :=
+    (div_le_div_of_nonneg_right hmono_q (by positivity)).trans
+      (div_le_div_of_nonneg_left (by positivity) (by positivity) hmono_p)
+  have h109 : (109 : ℕ) ^ 45 * 4 ≤ 3 * 2 ^ 305 := by
+    have h23 : (109 : ℕ) ^ 23 * 1000 ≤ 6357 * 2 ^ 153 := by norm_num
+    have h22 : (109 : ℕ) ^ 22 * 1000 ≤ 117 * 2 ^ 152 := by norm_num
+    have h45 : (109 : ℕ) ^ 45 * 1000000 ≤ 743769 * 2 ^ 305 := by
+      have hm := Nat.mul_le_mul h23 h22
+      calc (109 : ℕ) ^ 45 * 1000000 = (109 ^ 23 * 1000) * (109 ^ 22 * 1000) := by
+            rw [show 45 = 23 + 22 by decide, pow_add, show (1000000 : ℕ) = 1000 * 1000 by decide,
+              mul_mul_mul_comm]
+        _ ≤ (6357 * 2 ^ 153) * (117 * 2 ^ 152) := hm
+        _ = 743769 * 2 ^ 305 := by
+            rw [mul_mul_mul_comm, ← pow_add, show 6357 * 117 = 743769 by decide,
+              show 153 + 152 = 305 by decide]
+    have h74 : (743769 : ℕ) * 4 ≤ 3 * 1000000 := by decide
+    have hmul : (109 : ℕ) ^ 45 * 1000000 * 4 ≤ 3 * 1000000 * 2 ^ 305 := by
+      calc (109 : ℕ) ^ 45 * 1000000 * 4
+          ≤ (743769 * 2 ^ 305) * 4 := Nat.mul_le_mul_right 4 h45
+        _ = (743769 * 4) * 2 ^ 305 := by rw [mul_right_comm]
+        _ ≤ (3 * 1000000) * 2 ^ 305 := Nat.mul_le_mul_right _ h74
+    refine Nat.le_of_mul_le_mul_left ?_ (show 0 < (1000000 : ℕ) by decide)
+    calc (1000000 : ℕ) * (109 ^ 45 * 4) = 109 ^ 45 * 1000000 * 4 := by
+          rw [← mul_assoc, mul_comm 1000000 (109 ^ 45)]
+      _ ≤ 3 * 1000000 * 2 ^ 305 := hmul
+      _ = 1000000 * (3 * 2 ^ 305) := by rw [mul_comm 3 1000000, mul_assoc]
+  have h45 : ((109 / 512 : ℝ) ^ 45) / (2 : ℝ) ^ 28 = (109 : ℝ) ^ 45 / (2 : ℝ) ^ 433 := by
+    rw [div_pow, div_div, show (512 : ℝ) = (2 : ℝ) ^ 9 by norm_num, ← pow_mul, ← pow_add]
+  have h433 : (2 : ℝ) ^ 433 = (2 : ℝ) ^ 305 * (2 : ℝ) ^ 128 := by rw [← pow_add]
+  refine hstep1.trans ?_
+  rw [h45, h433, div_le_div_iff₀ (by positivity) (by positivity)]
+  have h109_r : (109 : ℝ) ^ 45 * 4 ≤ 3 * (2 : ℝ) ^ 305 := by exact_mod_cast h109
+  have hdiv : (109 : ℝ) ^ 45 ≤ (3 / 4 : ℝ) * (2 : ℝ) ^ 305 := by
+    rw [div_mul_eq_mul_div, le_div_iff₀ (by norm_num : (0 : ℝ) < 4)]
+    exact h109_r
+  have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
+  calc (109 : ℝ) ^ 45 * (2 : ℝ) ^ 128
+      ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 305) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
+    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 305 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
+
+/-- Query-phase soundness for `FriParams.compact400KBFastLb5` at agreement
+`θ = 109 / 512` (`lb = 5, q ≥ 47, queryPow ≥ 24`):
+`(109 / 512) ^ q / 2 ^ pow ≤ (3 / 4) / 2 ^ 128`. -/
+theorem johnson_109_512_compact400KBFastLb5_le {q pow : ℕ} (hq : 47 ≤ q) (hpow : 24 ≤ pow) :
+    ((109 / 512 : ℝ) ^ q) / (2 : ℝ) ^ pow ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
+  have hmono_q : (109 / 512 : ℝ) ^ q ≤ (109 / 512 : ℝ) ^ 47 :=
+    pow_le_pow_of_le_one (by norm_num) (by norm_num) hq
+  have hmono_p : (2 : ℝ) ^ 24 ≤ (2 : ℝ) ^ pow := by
+    exact_mod_cast Nat.pow_le_pow_right two_pos hpow
+  have hstep1 : ((109 / 512 : ℝ) ^ q) / (2 : ℝ) ^ pow ≤ ((109 / 512 : ℝ) ^ 47) / (2 : ℝ) ^ 24 :=
+    (div_le_div_of_nonneg_right hmono_q (by positivity)).trans
+      (div_le_div_of_nonneg_left (by positivity) (by positivity) hmono_p)
+  have h109 : (109 : ℕ) ^ 47 * 4 ≤ 3 * 2 ^ 319 := by
+    have h24 : (109 : ℕ) ^ 24 * 1000 ≤ 5413 * 2 ^ 160 := by norm_num
+    have h23 : (109 : ℕ) ^ 23 * 1000 ≤ 100 * 2 ^ 159 := by norm_num
+    have h47 : (109 : ℕ) ^ 47 * 1000000 ≤ 541300 * 2 ^ 319 := by
+      have hm := Nat.mul_le_mul h24 h23
+      calc (109 : ℕ) ^ 47 * 1000000 = (109 ^ 24 * 1000) * (109 ^ 23 * 1000) := by
+            rw [show 47 = 24 + 23 by decide, pow_add, show (1000000 : ℕ) = 1000 * 1000 by decide,
+              mul_mul_mul_comm]
+        _ ≤ (5413 * 2 ^ 160) * (100 * 2 ^ 159) := hm
+        _ = 541300 * 2 ^ 319 := by
+            rw [mul_mul_mul_comm, ← pow_add, show 5413 * 100 = 541300 by decide,
+              show 160 + 159 = 319 by decide]
+    have h54 : (541300 : ℕ) * 4 ≤ 3 * 1000000 := by decide
+    have hmul : (109 : ℕ) ^ 47 * 1000000 * 4 ≤ 3 * 1000000 * 2 ^ 319 := by
+      calc (109 : ℕ) ^ 47 * 1000000 * 4
+          ≤ (541300 * 2 ^ 319) * 4 := Nat.mul_le_mul_right 4 h47
+        _ = (541300 * 4) * 2 ^ 319 := by rw [mul_right_comm]
+        _ ≤ (3 * 1000000) * 2 ^ 319 := Nat.mul_le_mul_right _ h54
+    refine Nat.le_of_mul_le_mul_left ?_ (show 0 < (1000000 : ℕ) by decide)
+    calc (1000000 : ℕ) * (109 ^ 47 * 4) = 109 ^ 47 * 1000000 * 4 := by
+          rw [← mul_assoc, mul_comm 1000000 (109 ^ 47)]
+      _ ≤ 3 * 1000000 * 2 ^ 319 := hmul
+      _ = 1000000 * (3 * 2 ^ 319) := by rw [mul_comm 3 1000000, mul_assoc]
+  have h47 : ((109 / 512 : ℝ) ^ 47) / (2 : ℝ) ^ 24 = (109 : ℝ) ^ 47 / (2 : ℝ) ^ 447 := by
+    rw [div_pow, div_div, show (512 : ℝ) = (2 : ℝ) ^ 9 by norm_num, ← pow_mul, ← pow_add]
+  have h447 : (2 : ℝ) ^ 447 = (2 : ℝ) ^ 319 * (2 : ℝ) ^ 128 := by rw [← pow_add]
+  refine hstep1.trans ?_
+  rw [h47, h447, div_le_div_iff₀ (by positivity) (by positivity)]
+  have h109_r : (109 : ℝ) ^ 47 * 4 ≤ 3 * (2 : ℝ) ^ 319 := by exact_mod_cast h109
+  have hdiv : (109 : ℝ) ^ 47 ≤ (3 / 4 : ℝ) * (2 : ℝ) ^ 319 := by
+    rw [div_mul_eq_mul_div, le_div_iff₀ (by norm_num : (0 : ℝ) < 4)]
+    exact h109_r
+  have h128_nn : (0 : ℝ) ≤ (2 : ℝ) ^ 128 := by positivity
+  calc (109 : ℝ) ^ 47 * (2 : ℝ) ^ 128
+      ≤ ((3 / 4 : ℝ) * (2 : ℝ) ^ 319) * (2 : ℝ) ^ 128 := mul_le_mul_of_nonneg_right hdiv h128_nn
+    _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 319 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
+
 /-! ### Master Unconditional Multi-Arity Johnson Profile Schema over `GoldilocksExt3` -/
 
 /-- Exact-budget arithmetic core for 100% unconditional Johnson-regime multi-arity

@@ -2023,7 +2023,13 @@ cudaError_t choose_lookup_graph_launch(
             best_tile = tile;
         }
     }
-    if (best_tile == 0) best_tile = 32;
+    if (best_tile == 0) {
+        out->tile = 128;
+        out->block_cap = 256;
+        out->dynamic_shared = 0;
+        out->global = true;
+        return cudaSuccess;
+    }
     out->tile = best_tile;
     out->block_cap = 4096;
     out->dynamic_shared = best_tile * bytes_per_thread;

@@ -553,10 +553,14 @@ impl CudaMmcsData<RowMajorMatrix<Goldilocks>> {
                 retained_traces,
                 ..
             } => {
-                index < resident.len()
-                    && retained_traces
+                let Some(lde) = resident.get(index) else {
+                    return false;
+                };
+                lde.has_device_trace()
+                    || lde.has_generator()
+                    || retained_traces
                         .get()
-                        .is_none_or(|retained| index < retained.len())
+                        .is_some_and(|retained| index < retained.len())
             }
             Self::Hybrid {
                 resident,
@@ -670,6 +674,8 @@ impl CudaMmcsData<RowMajorMatrix<Goldilocks>> {
                     // drops after every Arc owner of `resident`. This proving
                     // path serializes attachment changes with CUDA use.
                     unsafe { lde.attach_trace(retained.get(index)?) };
+                } else if !lde.has_device_trace() && !lde.has_generator() {
+                    return None;
                 }
                 Some(lde)
             }

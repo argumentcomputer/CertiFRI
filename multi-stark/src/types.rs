@@ -2643,7 +2643,9 @@ where
         // matrix remains owned by the prover data. A generator's device cache
         // stays: admission releases it under memory pressure, and later lookups
         // over the same record would otherwise rebuild it.
-        if let Some(main) = main {
+        if let Some(main) = main
+            && input.stage_1.0.recompute_source(input.stage_1.1).is_none()
+        {
             unsafe { main.release_trace() };
         }
         result

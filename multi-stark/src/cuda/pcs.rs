@@ -816,7 +816,8 @@ where
     one[0] = Goldilocks::ONE;
     for (matrix, &inv_offset) in combined.into_iter().zip(&slot_offsets) {
         let source = lead.with_trace(matrix);
-        let added_bits = source.max_added_bits();
+        let (free, _) = super::device_memory_info(source.device_id());
+        let added_bits = source.fit_added_bits(free);
         let block_rows = trace_height << added_bits;
         for block in 0..source.height() / block_rows {
             source.for_each_panel(added_bits, block, |start, lde| {
@@ -857,7 +858,8 @@ fn reduce_regenerated(
         for &member in &members {
             handled[member] = true;
         }
-        let added_bits = source.max_added_bits();
+        let (free, _) = super::device_memory_info(source.device_id());
+        let added_bits = source.fit_added_bits(free);
         let block_rows = source.trace_height() << added_bits;
         for block in 0..source.height() / block_rows {
             source.for_each_panel(added_bits, block, |start, lde| {

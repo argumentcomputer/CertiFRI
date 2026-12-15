@@ -471,6 +471,16 @@ impl RecomputeLde {
         max_added_bits(self.trace_height(), self.log_blowup)
     }
 
+    /// Largest `added_bits <= self.max_added_bits()` for which at least one
+    /// column panel fits in `budget` free device bytes (falling back to `0`).
+    pub(crate) fn fit_added_bits(&self, budget: usize) -> usize {
+        let mut bits = self.max_added_bits();
+        while bits > 0 && self.panel_device_bytes(1, bits) > budget {
+            bits -= 1;
+        }
+        bits
+    }
+
     pub(crate) fn dimensions(&self) -> Dimensions {
         Dimensions {
             width: self.width(),
@@ -794,7 +804,7 @@ impl RecomputeLde {
                 indices.iter().copied().zip(out.iter().cloned()).collect();
             return out;
         }
-        let added_bits = self.max_added_bits();
+        let added_bits = self.fit_added_bits(device_memory_info(self.device_id()).0);
         let block_rows = self.trace_height() << added_bits;
         let mut out: Vec<Vec<Goldilocks>> = indices
             .iter()
@@ -849,7 +859,7 @@ impl RecomputeLde {
     /// The first `rows` rows of the committed LDE in host memory.
     pub(crate) fn prefix_host(&self, rows: usize) -> RowMajorMatrix<Goldilocks> {
         let added_bits = self.prefix_bits(rows);
-        let max_bits = self.max_added_bits();
+        let max_bits = self.fit_added_bits(device_memory_info(self.device_id()).0);
         if added_bits <= max_bits {
             if self.shifted_coeffs {
                 return self

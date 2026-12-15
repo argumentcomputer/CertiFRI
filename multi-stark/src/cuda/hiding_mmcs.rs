@@ -715,6 +715,31 @@ impl HidingCudaMmcs {
         }
     }
 
+    pub(crate) fn resident_matrix<'a, M>(
+        &self,
+        data: &'a HidingCudaMmcsData<M>,
+        index: usize,
+    ) -> Option<&'a CudaLde> {
+        match &data.0 {
+            HidingCudaMmcsDataInner::Cuda { resident, .. } => resident.get(index),
+            HidingCudaMmcsDataInner::Hybrid {
+                resident,
+                resident_active,
+                ..
+            } => {
+                if resident_active
+                    .get(index)
+                    .is_some_and(|a| a.load(Ordering::Acquire))
+                {
+                    resident.get(index).and_then(Option::as_ref)
+                } else {
+                    None
+                }
+            }
+            HidingCudaMmcsDataInner::Cpu(_) => None,
+        }
+    }
+
     pub(crate) fn recompute_source<'a, M>(
         &self,
         data: &'a HidingCudaMmcsData<M>,

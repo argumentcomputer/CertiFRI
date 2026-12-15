@@ -3527,7 +3527,9 @@ __global__ void evaluate_quotient_packed_t(
     const uint64_t* __restrict__ delta,
     uint64_t ext_w, size_t quotient_size, size_t next_step,
     uint64_t* __restrict__ global_scratch, size_t work_start, size_t work_count,
-    bool storage_order) {
+    bool storage_order,
+    const uint64_t* __restrict__ delta_rows = nullptr,
+    bool logup_use_first = false) {
     using Ops = ExtOps<Ext>;
     extern __shared__ uint64_t shared_values[];
     const uint32_t lane = threadIdx.x, tile = blockDim.x;
@@ -3577,6 +3579,9 @@ __global__ void evaluate_quotient_packed_t(
         const uint64_t sel_first = __ldg(selectors + sel_idx);
         const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
         const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
+        const uint64_t* const row_delta =
+            delta_rows ? (delta_rows + Ops::D * sr) : delta;
+        const uint64_t logup_sel = logup_use_first ? sel_first : sel_last;
 
         typename Ops::Acc160Type acc = Ops::acc160_zero();
         uint32_t next_root = 0;
@@ -3673,7 +3678,7 @@ __global__ void evaluate_quotient_packed_t(
                             r0, r1, r2, r3, r4, r5, r6, r7,
                             values, tile, lane,
                             lookups, lookup_count_u32, lookup_args, groups_u32,
-                            publics, s2_cur_ptr, s2_next_ptr, delta, sel_last,
+                            publics, s2_cur_ptr, s2_next_ptr, row_delta, logup_sel,
                             lookup_alpha, ext_w);
                         acc = res.acc;
                         next_lookup = res.next_lookup;
@@ -3682,7 +3687,7 @@ __global__ void evaluate_quotient_packed_t(
                             acc, next_lookup, i,
                             r0, r1, r2, r3, r4, r5, r6, r7,
                             lookups, lookup_count_u32, lookup_args, groups_u32,
-                            publics, s2_cur_ptr, s2_next_ptr, delta, sel_last,
+                            publics, s2_cur_ptr, s2_next_ptr, row_delta, logup_sel,
                             lookup_alpha, ext_w);
                         acc = res.acc;
                         r0 = res.r0; r1 = res.r1; r2 = res.r2; r3 = res.r3;
@@ -3694,7 +3699,7 @@ __global__ void evaluate_quotient_packed_t(
         }
         if (lookup_count_u32 == 0) {
             const Ext injection = Ops::canonical_scale(
-                Ops::canonical_load(delta), sel_last);
+                Ops::canonical_load(row_delta), logup_sel);
             const Ext c = Ops::canonical_add_ext(
                 Ops::canonical_sub_ext(
                     Ops::canonical_load(s2_next_ptr),
@@ -3721,7 +3726,9 @@ __global__ void evaluate_quotient_t(
     const uint64_t* __restrict__ delta,
     uint64_t ext_w, size_t quotient_size, size_t next_step,
     uint64_t* __restrict__ global_scratch, size_t work_start, size_t work_count,
-    bool storage_order) {
+    bool storage_order,
+    const uint64_t* __restrict__ delta_rows = nullptr,
+    bool logup_use_first = false) {
     using Ops = ExtOps<Ext>;
     extern __shared__ uint64_t shared_values[];
     const size_t lane = threadIdx.x, tile = blockDim.x;
@@ -3736,7 +3743,7 @@ __global__ void evaluate_quotient_t(
     const size_t total_constraints = root_count + groups * Ops::D;
     const Ext beta = lookup_count > 0 ? Ops::canonical_load(publics) : Ops::zero();
     const Ext gamma = lookup_count > 0 ? Ops::canonical_load(publics + Ops::D) : Ops::zero();
-    const Ext delta_val = Ops::canonical_load(delta);
+    const Ext const_delta_val = Ops::canonical_load(delta);
     for (size_t work_row = static_cast<size_t>(blockIdx.x) * tile + lane;
          work_row < work_count; work_row += static_cast<size_t>(gridDim.x) * tile) {
         const size_t work_index = work_start + work_row;
@@ -3766,6 +3773,10 @@ __global__ void evaluate_quotient_t(
         const uint64_t sel_first = __ldg(selectors + sel_idx);
         const uint64_t sel_last  = __ldg(selectors + quotient_size + sel_idx);
         const uint64_t sel_trans = __ldg(selectors + 2 * quotient_size + sel_idx);
+        const Ext delta_val = delta_rows
+            ? Ops::canonical_load(delta_rows + Ops::D * sr)
+            : const_delta_val;
+        const uint64_t logup_sel = logup_use_first ? sel_first : sel_last;
 
         Ext acc = Ops::zero();
         size_t next_root = 0;
@@ -3857,7 +3868,7 @@ __global__ void evaluate_quotient_t(
                             target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
                         } else {
                             const Ext injection = Ops::canonical_scale(
-                                delta_val, sel_last);
+                                delta_val, logup_sel);
                             target = Ops::canonical_add_ext(
                                 Ops::canonical_load(s2_next_ptr), injection);
                         }
@@ -3880,7 +3891,7 @@ __global__ void evaluate_quotient_t(
             }
         }
         if (lookup_count == 0) {
-            const Ext injection = Ops::canonical_scale(delta_val, sel_last);
+            const Ext injection = Ops::canonical_scale(delta_val, logup_sel);
             const Ext c = Ops::canonical_add_ext(
                 Ops::canonical_sub_ext(
                     Ops::canonical_load(s2_next_ptr),
@@ -4296,7 +4307,9 @@ cudaError_t launch_quotient_eval(
     const uint64_t* alpha, const uint64_t* delta,
     uint64_t ext_w, size_t quotient_size, size_t next_step,
     uint64_t* global_scratch, size_t work_start, size_t work_count,
-    bool storage_order) {
+    bool storage_order,
+    const uint64_t* delta_rows = nullptr,
+    bool logup_use_first = false) {
     const unsigned int grid_x = static_cast<unsigned int>(blocks);
     const unsigned int block_x = static_cast<unsigned int>(launch.tile);
     if (packed) {
@@ -4306,21 +4319,21 @@ cudaError_t launch_quotient_eval(
                 root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
                 prep, main, stage2, publics, selectors, delta,
                 ext_w, quotient_size, next_step, nullptr, work_start,
-                work_count, storage_order);
+                work_count, storage_order, delta_rows, logup_use_first);
         } else if (launch.global) {
             evaluate_quotient_packed_t<Ext, true, true><<<grid_x, block_x, 0, stream>>>(
                 output, packed_nodes, node_count, const_pool, launch.mem_slots,
                 root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
                 prep, main, stage2, publics, selectors, delta,
                 ext_w, quotient_size, next_step, global_scratch, work_start,
-                work_count, storage_order);
+                work_count, storage_order, delta_rows, logup_use_first);
         } else {
             evaluate_quotient_packed_t<Ext, false, true><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
                 output, packed_nodes, node_count, const_pool, launch.mem_slots,
                 root_alpha, lookup_alpha, lookups, lookup_count, lookup_args, group_size,
                 prep, main, stage2, publics, selectors, delta,
                 ext_w, quotient_size, next_step, nullptr, work_start,
-                work_count, storage_order);
+                work_count, storage_order, delta_rows, logup_use_first);
         }
     } else if (launch.global) {
         evaluate_quotient_t<Ext, true><<<grid_x, block_x, 0, stream>>>(
@@ -4328,14 +4341,14 @@ cudaError_t launch_quotient_eval(
             roots, root_count, lookups, lookup_count, lookup_args, group_size,
             prep, main, stage2, publics, selectors, alpha, delta,
             ext_w, quotient_size, next_step, global_scratch, work_start,
-            work_count, storage_order);
+            work_count, storage_order, delta_rows, logup_use_first);
     } else {
         evaluate_quotient_t<Ext, false><<<grid_x, block_x, launch.dynamic_shared, stream>>>(
             output, raw_nodes, node_count, raw_slot_count,
             roots, root_count, lookups, lookup_count, lookup_args, group_size,
             prep, main, stage2, publics, selectors, alpha, delta,
             ext_w, quotient_size, next_step, nullptr, work_start,
-            work_count, storage_order);
+            work_count, storage_order, delta_rows, logup_use_first);
     }
     return cudaGetLastError();
 }
@@ -9436,6 +9449,14 @@ typedef int (*QuotientDeviceBlockLoader)(
     void* context, size_t block_index,
     const void** prep_block, const void** main_block, const void** stage2_block);
 
+// Supplies, for coset block `block_index` of the quotient domain, a resident
+// LDE per source plus an optional per-row extension delta matrix (`width == D`)
+// for multi-circuit `v6-zk` boundary-mask injection.
+typedef int (*QuotientDeviceBlockLoaderZk)(
+    void* context, size_t block_index,
+    const void** prep_block, const void** main_block,
+    const void** stage2_block, const void** delta_rows_block);
+
 namespace {
 template <typename Ext>
 int quotient_eval_blocks_impl(
@@ -9454,12 +9475,15 @@ int quotient_eval_blocks_impl(
     size_t constraint_count, const uint64_t* delta, uint64_t ext_w,
     size_t quotient_size, size_t next_step, size_t max_staging_bytes,
     const MultiStarkNttPlan* quotient_plan,
-    void* device_loader_ctx = nullptr, QuotientDeviceBlockLoader device_loader = nullptr) {
+    void* device_loader_ctx = nullptr, QuotientDeviceBlockLoader device_loader = nullptr,
+    size_t device_block_rows = 0, QuotientDeviceBlockLoaderZk device_loader_zk = nullptr,
+    bool logup_use_first = false) {
     constexpr size_t D = ExtOps<Ext>::D;
     const bool want_transformed = (quotient_plan != nullptr);
-    const bool device_blocks = device_loader != nullptr;
+    const bool device_blocks = (device_loader != nullptr) || (device_loader_zk != nullptr);
     if ((want_transformed && transformed_handle == nullptr) ||
         (!want_transformed && host_values_output == nullptr) ||
+        (device_loader != nullptr && device_loader_zk != nullptr) ||
         nodes == nullptr || (root_count != 0 && roots == nullptr) ||
         publics == nullptr || alpha == nullptr || delta == nullptr || node_count == 0 ||
         slot_count == 0 || group_size == 0 || !is_power_of_two(quotient_size) ||
@@ -9475,6 +9499,16 @@ int quotient_eval_blocks_impl(
         ((preprocessed_callback || main_callback || stage2_callback) && loader == nullptr) ||
         (lookup_count != 0 && lookups == nullptr) ||
         (lookup_arg_count != 0 && lookup_args == nullptr)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t min_device_block_rows = quotient_size / next_step;
+    const size_t effective_device_block_rows =
+        (device_block_rows != 0) ? device_block_rows : min_device_block_rows;
+    if (device_blocks &&
+        (!is_power_of_two(effective_device_block_rows) ||
+         effective_device_block_rows < min_device_block_rows ||
+         effective_device_block_rows > quotient_size ||
+         (quotient_size % effective_device_block_rows) != 0)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     if (want_transformed) *transformed_handle = nullptr;
@@ -9567,8 +9601,8 @@ int quotient_eval_blocks_impl(
 
     const bool any_callback = preprocessed_callback || main_callback || stage2_callback;
     if (device_blocks) {
-        const size_t num_blocks = next_step;
-        const size_t block_rows = quotient_size / next_step;
+        const size_t block_rows = effective_device_block_rows;
+        const size_t num_blocks = quotient_size / block_rows;
         uint64_t* scratch = nullptr;
         size_t blocks = (block_rows + launch.tile - 1) / launch.tile;
         if (blocks > launch.block_cap) blocks = launch.block_cap;
@@ -9581,8 +9615,13 @@ int quotient_eval_blocks_impl(
             const void* prep_handle_block = nullptr;
             const void* main_handle_block = nullptr;
             const void* stage2_handle_block = nullptr;
-            const int load_status = device_loader(device_loader_ctx, block,
-                &prep_handle_block, &main_handle_block, &stage2_handle_block);
+            const void* delta_rows_handle_block = nullptr;
+            const int load_status = device_loader_zk
+                ? device_loader_zk(device_loader_ctx, block,
+                    &prep_handle_block, &main_handle_block,
+                    &stage2_handle_block, &delta_rows_handle_block)
+                : device_loader(device_loader_ctx, block,
+                    &prep_handle_block, &main_handle_block, &stage2_handle_block);
             if (load_status != 0) {
                 status = static_cast<cudaError_t>(load_status);
                 break;
@@ -9614,6 +9653,21 @@ int quotient_eval_blocks_impl(
             const QuotientMatrix prep = source(prep_handle_block, preprocessed_width, true);
             const QuotientMatrix main = source(main_handle_block, main_width, false);
             const QuotientMatrix stage2 = source(stage2_handle_block, stage2_width, false);
+            const uint64_t* delta_rows_ptr = nullptr;
+            if (delta_rows_handle_block != nullptr) {
+                const auto* lde = static_cast<const ResidentLde*>(delta_rows_handle_block);
+                if (lde->width != D || lde->values == nullptr ||
+                    (lde->height != block_rows && lde->height < quotient_size)) {
+                    valid = false;
+                } else {
+                    delta_rows_ptr = lde->values;
+                    if (lde->height == block_rows && block_base != 0) {
+                        delta_rows_ptr = reinterpret_cast<const uint64_t*>(
+                            reinterpret_cast<uintptr_t>(delta_rows_ptr) -
+                            block_base * D * sizeof(uint64_t));
+                    }
+                }
+            }
             if (!valid) {
                 status = cudaErrorInvalidValue;
                 break;
@@ -9624,7 +9678,7 @@ int quotient_eval_blocks_impl(
                 dn_raw, eff_nodes, eff_slots,
                 dr, root_count, dl, lookup_count, da, group_size,
                 prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
-                scratch, block_base, block_rows, true);
+                scratch, block_base, block_rows, true, delta_rows_ptr, logup_use_first);
         }
         const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
         if (status == cudaSuccess) status = synced;
@@ -9941,6 +9995,46 @@ extern "C" int multi_stark_cuda_quotient_eval_device_blocks(
             publics, public_count, coset_shift, coset_generator, trace_last,
             vanishing_start, vanishing_step, alpha, constraint_count, delta, 0,
             quotient_size, next_step, 0, quotient_plan, loader_ctx, loader);
+    }
+    return static_cast<int>(cudaErrorInvalidValue);
+}
+
+extern "C" int multi_stark_cuda_quotient_eval_device_blocks_zk(
+    int device_id, void** transformed_handle, uint64_t* host_values_output,
+    const void* nodes, size_t node_count, size_t slot_count,
+    const void* roots, size_t root_count,
+    const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
+    size_t lookup_arg_count, size_t group_size, size_t ext_degree,
+    size_t preprocessed_width, size_t main_width, size_t stage2_width,
+    void* loader_ctx, QuotientDeviceBlockLoaderZk loader,
+    const uint64_t* publics, size_t public_count,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t trace_last,
+    uint64_t vanishing_start, uint64_t vanishing_step, const uint64_t* alpha,
+    size_t constraint_count, const uint64_t* delta, uint64_t ext_w,
+    size_t quotient_size, size_t next_step, size_t device_block_rows,
+    bool logup_use_first, const MultiStarkNttPlan* quotient_plan) {
+    if (loader == nullptr) return static_cast<int>(cudaErrorInvalidValue);
+    if (ext_degree == 2) {
+        return quotient_eval_blocks_impl<Ext2>(
+            device_id, transformed_handle, host_values_output, nodes, node_count,
+            slot_count, roots, root_count, lookups, lookup_count, lookup_args,
+            lookup_arg_count, group_size, nullptr, preprocessed_width, false,
+            nullptr, main_width, false, nullptr, stage2_width, false, nullptr, nullptr,
+            publics, public_count, coset_shift, coset_generator, trace_last,
+            vanishing_start, vanishing_step, alpha, constraint_count, delta, ext_w,
+            quotient_size, next_step, 0, quotient_plan, loader_ctx, nullptr,
+            device_block_rows, loader, logup_use_first);
+    }
+    if (ext_degree == 3) {
+        return quotient_eval_blocks_impl<Ext3>(
+            device_id, transformed_handle, host_values_output, nodes, node_count,
+            slot_count, roots, root_count, lookups, lookup_count, lookup_args,
+            lookup_arg_count, group_size, nullptr, preprocessed_width, false,
+            nullptr, main_width, false, nullptr, stage2_width, false, nullptr, nullptr,
+            publics, public_count, coset_shift, coset_generator, trace_last,
+            vanishing_start, vanishing_step, alpha, constraint_count, delta, 0,
+            quotient_size, next_step, 0, quotient_plan, loader_ctx, nullptr,
+            device_block_rows, loader, logup_use_first);
     }
     return static_cast<int>(cudaErrorInvalidValue);
 }

@@ -6514,15 +6514,17 @@ where
     ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
         use crate::p3_adapter::pcs::lde_from_shifted_coefficients;
         use crate::p3_adapter::spill::{SpillPackWriter, SpilledMatrix};
-        use crate::p3_adapter::zk::{csprng_field_vec, random_seed, shifted_quotient_slices_zk};
+        use crate::p3_adapter::zk::{
+            csprng_field_vec, random_seed, shifted_quotient_slices_zk,
+            shifted_quotient_slices_zk_from_storage,
+        };
         use crate::traits::{EvaluationDomain, Pcs as _, flatten_to_base};
         use p3_matrix::Matrix as _;
 
         let spill_dir = self.spill_dir();
-        let can_gpu_eval_any = inputs.iter().any(|input| {
-            input.zk_boundary_mask.is_none()
-                && crate::cuda::quotient_graph_supported(&input.circuit.graph)
-        });
+        let can_gpu_eval_any = inputs
+            .iter()
+            .any(|input| crate::cuda::quotient_graph_supported(&input.circuit.graph));
         if spill_dir.is_none() && !can_gpu_eval_any {
             return None;
         }
@@ -6646,84 +6648,399 @@ where
                 }
             };
 
+        // Recover the blinded accumulator-mask trace `M_blinded` on `H_{2 * min_height}`
+        // once across all active circuits (zero-copy when `mask` is recomputable).
+        let mask_blinded: Option<std::borrow::Cow<'_, RowMajorMatrix<Val>>> = inputs
+            .iter()
+            .find_map(|input| input.zk_boundary_mask)
+            .map(|mask| {
+                if let Some(src) = mask.data.recompute_source(mask.matrix_index)
+                    && !src.is_shifted_coeffs()
+                    && src.shift() == Val::GENERATOR
+                {
+                    std::borrow::Cow::Borrowed(src.trace().as_ref())
+                } else {
+                    use p3_dft::TwoAdicSubgroupDft as _;
+                    use p3_matrix::bitrev::BitReversibleMatrix as _;
+                    let dims = mmcs.matrix_dimensions(mask.data)[mask.matrix_index];
+                    let poly_height = dims.height >> log_blowup;
+                    let prefix_bitrev: RowMajorMatrix<Val> = if let Some(sp) =
+                        mmcs.spilled_matrices(mask.data)[mask.matrix_index]
+                    {
+                        sp.read_rows(0, poly_height)
+                    } else if let Some(lde) = mmcs.resident_matrix(mask.data, mask.matrix_index) {
+                        let full = lde.to_row_major_matrix();
+                        full.split_rows(poly_height).0.to_row_major_matrix()
+                    } else {
+                        let host = mmcs.get_matrix(mask.data, mask.matrix_index);
+                        host.split_rows(poly_height).0.to_row_major_matrix()
+                    };
+                    let prefix_natural = prefix_bitrev
+                        .as_view()
+                        .bit_reverse_rows()
+                        .to_row_major_matrix();
+                    let coeffs = cpu_dft.coset_idft_batch(prefix_natural, Val::GENERATOR);
+                    let blinded = cpu_dft
+                        .coset_dft_batch(coeffs, Val::ONE)
+                        .to_row_major_matrix();
+                    std::borrow::Cow::Owned(blinded)
+                }
+            });
+
         for input in inputs {
             let circuit = input.circuit;
             let q_zk = circuit.quotient_degree_for(true);
             let quotient_size = input.quotient_domain.size();
             let trace_height = input.trace_domain.size();
+            let block_rows = 2 * trace_height;
+            let next_step = quotient_size / trace_height;
+            let log_block_rows = p3_util::log2_strict_usize(block_rows);
 
+            let mut gpu_sliced: Option<RowMajorMatrix<Val>> = None;
             let mut gpu_q_flat: Option<RowMajorMatrix<Val>> = None;
-            if input.zk_boundary_mask.is_none()
-                && crate::cuda::quotient_graph_supported(&circuit.graph)
-            {
+
+            if crate::cuda::quotient_graph_supported(&circuit.graph) {
                 let quotient_buf = quotient_size
                     .saturating_mul(ext_degree)
                     .saturating_mul(size_of::<Val>());
                 let selectors_buf = quotient_size.saturating_mul(4 * size_of::<Val>());
-                let mut staging_cap = 256usize << 20;
-                let eval_needed = |cap: usize| {
-                    quotient_buf
-                        .saturating_add(selectors_buf)
-                        .saturating_add(cap.saturating_mul(2))
-                        .saturating_add(reserve)
-                };
-                evict_inputs_for(eval_needed(staging_cap), input);
-                let free_now = crate::cuda::device_memory_info(device_id).0;
-                let admitted = if free_now >= eval_needed(staging_cap) {
-                    true
+                let can_gpu_forward = p3_util::log2_strict_usize(quotient_size)
+                    <= crate::cuda::recompute::max_ntt_log();
+                let forward_scratch = if can_gpu_forward {
+                    cuda_dft
+                        .forward_plan(quotient_size, ext_degree)
+                        .scratch_bytes()
                 } else {
-                    staging_cap = 32usize << 20;
-                    free_now >= eval_needed(staging_cap)
+                    0
                 };
-                if admitted {
-                    let selectors = cuda_coset_selectors(
-                        input.trace_domain.into_inner(),
-                        input.quotient_domain.into_inner(),
-                    );
-                    let mut powers = Vec::with_capacity(input.constraint_count);
-                    let mut power = <EF as PrimeCharacteristicRing>::ONE;
-                    for _ in 0..input.constraint_count {
-                        powers.push(power);
-                        power *= alpha;
+
+                // Build per-circuit effective boundary-mask trace `D_eff` on
+                // `H_{2 * min_height}` when `zk_boundary_mask` is active.
+                let d_eff_lde = input.zk_boundary_mask.and_then(|mask| {
+                    let mb = mask_blinded.as_deref()?;
+                    let m = mb.height();
+                    if block_rows < m || !block_rows.is_multiple_of(m) || quotient_size < m {
+                        return None;
                     }
-                    powers.reverse();
-                    let mut alpha_flat = Vec::with_capacity(ext_degree * input.constraint_count);
-                    for coordinate in 0..ext_degree {
-                        alpha_flat.extend(powers.iter().map(|value| {
-                            <EF as BasedVectorSpace<Val>>::as_basis_coefficients_slice(value)
-                                [coordinate]
-                        }));
-                    }
-                    let n = Val::from_usize(trace_height);
-                    let generator = Val::two_adic_generator(trace_height.ilog2() as usize);
-                    let normalization = (n * generator).inverse();
-                    let delta: Vec<Val> = (0..ext_degree)
-                        .map(|c| {
-                            (input.lookup_publics[3 * ext_degree + c]
-                                - input.lookup_publics[2 * ext_degree + c])
-                                * normalization
+                    let mask_width = mb.width();
+                    let inv_n = Val::from_usize(trace_height).inverse();
+                    let d_tilde: Vec<Val> = (0..ext_degree)
+                        .map(|k| {
+                            input.lookup_publics[3 * ext_degree + k]
+                                - input.lookup_publics[2 * ext_degree + k]
                         })
                         .collect();
-                    let next_step = quotient_size / trace_height;
-                    let prefix_budget = || {
-                        crate::cuda::device_memory_info(device_id)
-                            .0
-                            .saturating_sub(eval_needed(staging_cap))
-                    };
-                    gpu_q_flat = mmcs.with_matrix_source_rows(
-                        input.stage_1.0,
-                        input.stage_1.1,
+                    let mut d_eff_values = vec![Val::ZERO; m * ext_degree];
+                    d_eff_values
+                        .par_chunks_mut(ext_degree)
+                        .enumerate()
+                        .for_each(|(r, dst)| {
+                            let row = &mb.values[r * mask_width..(r + 1) * mask_width];
+                            for (k, (&dt, out)) in d_tilde.iter().zip(dst.iter_mut()).enumerate() {
+                                let mut v = dt;
+                                if mask.active_pos + 1 < mask.num_active {
+                                    v -= row[mask.active_pos * ext_degree + k];
+                                }
+                                if mask.active_pos > 0 {
+                                    v += row[(mask.active_pos - 1) * ext_degree + k];
+                                }
+                                *out = v * inv_n;
+                            }
+                        });
+                    let log_blowup_d =
+                        p3_util::log2_strict_usize(quotient_size) - p3_util::log2_strict_usize(m);
+                    let lde = crate::cuda::recompute::RecomputeLde::new(
+                        cuda_dft.clone(),
+                        std::sync::Arc::new(RowMajorMatrix::new(d_eff_values, ext_degree)),
+                        Val::GENERATOR,
+                        log_blowup_d,
+                    );
+                    let added_bits_d = log_block_rows - p3_util::log2_strict_usize(m);
+                    (added_bits_d <= lde.max_added_bits()).then_some(lde)
+                });
+
+                fn resolve_block_source<'a>(
+                    mmcs: &ZkMmcs,
+                    (data, idx): (
+                        &'a crate::cuda::hiding_mmcs::HidingCudaMmcsData<RowMajorMatrix<Val>>,
+                        usize,
+                    ),
+                    quotient_size: usize,
+                    block_rows: usize,
+                    log_block_rows: usize,
+                ) -> Option<crate::cuda::QuotientBlockSource<'a>> {
+                    if let Some(src) = mmcs.recompute_source(data, idx) {
+                        let compatible = !src.is_shifted_coeffs()
+                            && src.shift() == Val::GENERATOR
+                            && src.height() >= quotient_size
+                            && block_rows >= src.trace_height()
+                            && block_rows.is_multiple_of(src.trace_height())
+                            && (log_block_rows - p3_util::log2_strict_usize(src.trace_height()))
+                                <= src.max_added_bits();
+                        compatible.then_some(crate::cuda::QuotientBlockSource::Regenerated(src))
+                    } else if let Some(lde) = mmcs.resident_matrix(data, idx)
+                        && lde.height() >= quotient_size
+                    {
+                        Some(crate::cuda::QuotientBlockSource::Resident(lde))
+                    } else {
+                        None
+                    }
+                }
+
+                let mask_ready = input.zk_boundary_mask.is_none() || d_eff_lde.is_some();
+                let pre_check_bytes = if mask_ready {
+                    let s_main = resolve_block_source(
+                        mmcs,
+                        input.stage_1,
                         quotient_size,
-                        prefix_budget(),
-                        |main| {
-                            mmcs.with_matrix_source_rows(
-                                input.stage_2.0,
-                                input.stage_2.1,
-                                quotient_size,
-                                prefix_budget(),
-                                |stage2| {
-                                    let run =
-                                        |prep: Option<crate::cuda::mmcs::CudaMatrixSource<'_>>| {
+                        block_rows,
+                        log_block_rows,
+                    );
+                    let s_s2 = resolve_block_source(
+                        mmcs,
+                        input.stage_2,
+                        quotient_size,
+                        block_rows,
+                        log_block_rows,
+                    );
+                    let s_prep = input.preprocessed.map(|p| {
+                        resolve_block_source(mmcs, p, quotient_size, block_rows, log_block_rows)
+                    });
+                    match (s_main, s_s2, s_prep) {
+                        (Some(m), Some(s2), None | Some(Some(_))) => {
+                            let all_srcs: Vec<_> = [
+                                Some(m),
+                                Some(s2),
+                                s_prep.flatten(),
+                                d_eff_lde
+                                    .as_ref()
+                                    .map(crate::cuda::QuotientBlockSource::Regenerated),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                            Some(crate::cuda::quotient_regenerated_block_bytes_for(
+                                &all_srcs, block_rows,
+                            ))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(block_bytes) = pre_check_bytes {
+                    let needed_with_fwd = quotient_buf
+                        .saturating_add(selectors_buf.max(forward_scratch))
+                        .saturating_add(block_bytes)
+                        .saturating_add(reserve);
+                    let needed_no_fwd = quotient_buf
+                        .saturating_add(selectors_buf)
+                        .saturating_add(block_bytes)
+                        .saturating_add(reserve);
+                    evict_inputs_for(needed_with_fwd, input);
+                    let free_now = crate::cuda::device_memory_info(device_id).0;
+                    // Re-resolve after eviction so any evicted resident source
+                    // reflects its updated storage state.
+                    let s_main = resolve_block_source(
+                        mmcs,
+                        input.stage_1,
+                        quotient_size,
+                        block_rows,
+                        log_block_rows,
+                    );
+                    let s_s2 = resolve_block_source(
+                        mmcs,
+                        input.stage_2,
+                        quotient_size,
+                        block_rows,
+                        log_block_rows,
+                    );
+                    let s_prep = input.preprocessed.map(|p| {
+                        resolve_block_source(mmcs, p, quotient_size, block_rows, log_block_rows)
+                    });
+                    if let (Some(main), Some(stage2), None | Some(Some(_))) = (s_main, s_s2, s_prep)
+                    {
+                        let prep = s_prep.flatten();
+                        let delta_rows = d_eff_lde
+                            .as_ref()
+                            .map(crate::cuda::QuotientBlockSource::Regenerated);
+                        let all_srcs: Vec<_> = [Some(main), Some(stage2), prep, delta_rows]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        let refreshed_block_bytes =
+                            crate::cuda::quotient_regenerated_block_bytes_for(
+                                &all_srcs, block_rows,
+                            );
+                        let req_fwd = quotient_buf
+                            .saturating_add(selectors_buf.max(forward_scratch))
+                            .saturating_add(refreshed_block_bytes)
+                            .saturating_add(reserve);
+                        let req_no_fwd = quotient_buf
+                            .saturating_add(selectors_buf)
+                            .saturating_add(refreshed_block_bytes)
+                            .saturating_add(reserve);
+                        let use_gpu_forward = can_gpu_forward && free_now >= req_fwd;
+                        if use_gpu_forward || free_now >= req_no_fwd.min(needed_no_fwd) {
+                            let eval_req = if use_gpu_forward { req_fwd } else { req_no_fwd };
+                            // Hold regenerated traces on device across the `q_zk`
+                            // blocks when VRAM headroom permits.
+                            let holds: Vec<_> = all_srcs
+                                .iter()
+                                .filter_map(|source| match source {
+                                    crate::cuda::QuotientBlockSource::Regenerated(src) => {
+                                        let free = crate::cuda::device_memory_info(device_id).0;
+                                        src.hold_device_trace(free.saturating_sub(eval_req))
+                                    }
+                                    crate::cuda::QuotientBlockSource::Resident(_) => None,
+                                })
+                                .collect();
+                            let selectors = cuda_coset_selectors(
+                                input.trace_domain.into_inner(),
+                                input.quotient_domain.into_inner(),
+                            );
+                            let mut powers = Vec::with_capacity(input.constraint_count);
+                            let mut power = <EF as PrimeCharacteristicRing>::ONE;
+                            for _ in 0..input.constraint_count {
+                                powers.push(power);
+                                power *= alpha;
+                            }
+                            powers.reverse();
+                            let mut alpha_flat =
+                                Vec::with_capacity(ext_degree * input.constraint_count);
+                            for coordinate in 0..ext_degree {
+                                alpha_flat.extend(powers.iter().map(|value| {
+                                    <EF as BasedVectorSpace<Val>>::as_basis_coefficients_slice(
+                                        value,
+                                    )[coordinate]
+                                }));
+                            }
+                            let logup_use_first = delta_rows.is_some();
+                            let delta: Vec<Val> = if logup_use_first {
+                                vec![Val::ZERO; ext_degree]
+                            } else {
+                                let n = Val::from_usize(trace_height);
+                                let generator =
+                                    Val::two_adic_generator(trace_height.ilog2() as usize);
+                                let normalization = (n * generator).inverse();
+                                (0..ext_degree)
+                                    .map(|c| {
+                                        (input.lookup_publics[3 * ext_degree + c]
+                                            - input.lookup_publics[2 * ext_degree + c])
+                                            * normalization
+                                    })
+                                    .collect()
+                            };
+                            let job_started = std::time::Instant::now();
+                            let (transformed, host_evals) =
+                                crate::cuda::quotient_eval_regenerated_zk(
+                                    cuda_dft,
+                                    &circuit.graph,
+                                    prep,
+                                    main,
+                                    stage2,
+                                    delta_rows,
+                                    &input.lookup_publics,
+                                    selectors,
+                                    &alpha_flat,
+                                    &delta,
+                                    ext_w,
+                                    ext_degree,
+                                    quotient_size,
+                                    next_step,
+                                    block_rows,
+                                    logup_use_first,
+                                    circuit.lookup_group_size,
+                                    use_gpu_forward,
+                                );
+                            drop(holds);
+                            if let Some(transformed) = transformed {
+                                let storage = transformed.to_row_major_matrix();
+                                drop(transformed);
+                                gpu_sliced =
+                                    Some(shifted_quotient_slices_zk_from_storage(&storage, q_zk));
+                                drop(storage);
+                            } else {
+                                gpu_q_flat = host_evals;
+                            }
+                            if crate::cuda::memory_diagnostics_enabled() {
+                                eprintln!(
+                                    "[multi-stark/cuda] v6-zk regenerated quotient job complete: rows={quotient_size} mask={logup_use_first} gpu_fwd={use_gpu_forward} {:.3}s",
+                                    job_started.elapsed().as_secs_f64()
+                                );
+                            }
+                        }
+                    }
+                }
+
+                if gpu_sliced.is_none() && gpu_q_flat.is_none() && input.zk_boundary_mask.is_none()
+                {
+                    let mut staging_cap = 256usize << 20;
+                    let eval_needed = |cap: usize| {
+                        quotient_buf
+                            .saturating_add(selectors_buf)
+                            .saturating_add(cap.saturating_mul(2))
+                            .saturating_add(reserve)
+                    };
+                    evict_inputs_for(eval_needed(staging_cap), input);
+                    let free_now = crate::cuda::device_memory_info(device_id).0;
+                    let admitted = if free_now >= eval_needed(staging_cap) {
+                        true
+                    } else {
+                        staging_cap = 32usize << 20;
+                        free_now >= eval_needed(staging_cap)
+                    };
+                    if admitted {
+                        let selectors = cuda_coset_selectors(
+                            input.trace_domain.into_inner(),
+                            input.quotient_domain.into_inner(),
+                        );
+                        let mut powers = Vec::with_capacity(input.constraint_count);
+                        let mut power = <EF as PrimeCharacteristicRing>::ONE;
+                        for _ in 0..input.constraint_count {
+                            powers.push(power);
+                            power *= alpha;
+                        }
+                        powers.reverse();
+                        let mut alpha_flat =
+                            Vec::with_capacity(ext_degree * input.constraint_count);
+                        for coordinate in 0..ext_degree {
+                            alpha_flat.extend(powers.iter().map(|value| {
+                                <EF as BasedVectorSpace<Val>>::as_basis_coefficients_slice(value)
+                                    [coordinate]
+                            }));
+                        }
+                        let n = Val::from_usize(trace_height);
+                        let generator = Val::two_adic_generator(trace_height.ilog2() as usize);
+                        let normalization = (n * generator).inverse();
+                        let delta: Vec<Val> = (0..ext_degree)
+                            .map(|c| {
+                                (input.lookup_publics[3 * ext_degree + c]
+                                    - input.lookup_publics[2 * ext_degree + c])
+                                    * normalization
+                            })
+                            .collect();
+                        let prefix_budget = || {
+                            crate::cuda::device_memory_info(device_id)
+                                .0
+                                .saturating_sub(eval_needed(staging_cap))
+                        };
+                        gpu_q_flat = mmcs.with_matrix_source_rows(
+                            input.stage_1.0,
+                            input.stage_1.1,
+                            quotient_size,
+                            prefix_budget(),
+                            |main| {
+                                mmcs.with_matrix_source_rows(
+                                    input.stage_2.0,
+                                    input.stage_2.1,
+                                    quotient_size,
+                                    prefix_budget(),
+                                    |stage2| {
+                                        let run = |prep: Option<
+                                            crate::cuda::mmcs::CudaMatrixSource<'_>,
+                                        >| {
                                             crate::cuda::quotient_eval_blocks(
                                                 cuda_dft,
                                                 &circuit.graph,
@@ -6744,77 +7061,82 @@ where
                                             )
                                             .1
                                         };
-                                    match input.preprocessed {
-                                        Some((data, idx)) => mmcs.with_matrix_source_rows(
-                                            data,
-                                            idx,
-                                            quotient_size,
-                                            prefix_budget(),
-                                            |p| run(Some(p)),
-                                        ),
-                                        None => run(None),
-                                    }
-                                },
-                            )
-                        },
-                    );
+                                        match input.preprocessed {
+                                            Some((data, idx)) => mmcs.with_matrix_source_rows(
+                                                data,
+                                                idx,
+                                                quotient_size,
+                                                prefix_budget(),
+                                                |p| run(Some(p)),
+                                            ),
+                                            None => run(None),
+                                        }
+                                    },
+                                )
+                            },
+                        );
+                    }
                 }
             }
 
-            let quotient_flat = gpu_q_flat.unwrap_or_else(|| {
-                let preprocessed_evals = input.preprocessed.map(|(data, idx)| {
-                    self.pcs
-                        .get_evaluations_on_domain(data, idx, input.quotient_domain)
+            let sliced = if let Some(sliced) = gpu_sliced {
+                sliced
+            } else {
+                let quotient_flat = gpu_q_flat.unwrap_or_else(|| {
+                    let preprocessed_evals = input.preprocessed.map(|(data, idx)| {
+                        self.pcs
+                            .get_evaluations_on_domain(data, idx, input.quotient_domain)
+                    });
+                    let stage_1_evals = self.pcs.get_evaluations_on_domain(
+                        input.stage_1.0,
+                        input.stage_1.1,
+                        input.quotient_domain,
+                    );
+                    let stage_2_evals = self.pcs.get_evaluations_on_domain(
+                        input.stage_2.0,
+                        input.stage_2.1,
+                        input.quotient_domain,
+                    );
+                    let mask_evals_owned = input.zk_boundary_mask.map(|mask| {
+                        (
+                            self.pcs.get_evaluations_on_domain(
+                                mask.data,
+                                mask.matrix_index,
+                                input.quotient_domain,
+                            ),
+                            mask.active_pos,
+                            mask.num_active,
+                        )
+                    });
+                    let mask_ref = mask_evals_owned
+                        .as_ref()
+                        .map(|(evals, active_pos, num_active)| (evals, *active_pos, *num_active));
+                    let q_vals = crate::prover::quotient_values::<Self>(
+                        circuit,
+                        &input.lookup_publics,
+                        input.trace_domain,
+                        input.quotient_domain,
+                        &preprocessed_evals,
+                        &stage_1_evals,
+                        &stage_2_evals,
+                        mask_ref,
+                        alpha,
+                        input.constraint_count,
+                    );
+                    drop(mask_evals_owned);
+                    drop(preprocessed_evals);
+                    drop(stage_1_evals);
+                    drop(stage_2_evals);
+                    flatten_to_base::<Val, EF>(RowMajorMatrix::new_col(q_vals))
                 });
-                let stage_1_evals = self.pcs.get_evaluations_on_domain(
-                    input.stage_1.0,
-                    input.stage_1.1,
-                    input.quotient_domain,
-                );
-                let stage_2_evals = self.pcs.get_evaluations_on_domain(
-                    input.stage_2.0,
-                    input.stage_2.1,
-                    input.quotient_domain,
-                );
-                let mask_evals_owned = input.zk_boundary_mask.map(|mask| {
-                    (
-                        self.pcs.get_evaluations_on_domain(
-                            mask.data,
-                            mask.matrix_index,
-                            input.quotient_domain,
-                        ),
-                        mask.active_pos,
-                        mask.num_active,
-                    )
-                });
-                let mask_ref = mask_evals_owned
-                    .as_ref()
-                    .map(|(evals, active_pos, num_active)| (evals, *active_pos, *num_active));
-                let q_vals = crate::prover::quotient_values::<Self>(
-                    circuit,
-                    &input.lookup_publics,
-                    input.trace_domain,
-                    input.quotient_domain,
-                    &preprocessed_evals,
-                    &stage_1_evals,
-                    &stage_2_evals,
-                    mask_ref,
-                    alpha,
-                    input.constraint_count,
-                );
-                drop(mask_evals_owned);
-                drop(preprocessed_evals);
-                drop(stage_1_evals);
-                drop(stage_2_evals);
-                flatten_to_base::<Val, EF>(RowMajorMatrix::new_col(q_vals))
-            });
 
-            let sliced = shifted_quotient_slices_zk(
-                cpu_dft,
-                quotient_flat,
-                EvaluationDomain::first_point(&input.quotient_domain),
-                q_zk,
-            );
+                shifted_quotient_slices_zk(
+                    cpu_dft,
+                    quotient_flat,
+                    EvaluationDomain::first_point(&input.quotient_domain),
+                    q_zk,
+                )
+            };
             let mut evict_datas = vec![input.stage_1.0, input.stage_2.0];
             if let Some((prep_data, _)) = input.preprocessed {
                 evict_datas.push(prep_data);

@@ -241,8 +241,25 @@ where
         F::GENERATOR,
         "quotient domain shift must equal the LDE shift for the scalings to cancel"
     );
-    let ext_degree = quotient_evals.width();
-    let big_height = quotient_evals.height();
+    let storage = dft
+        .dft_batch(quotient_evals)
+        .bit_reverse_rows()
+        .to_row_major_matrix();
+    shifted_quotient_slices_zk_from_storage(&storage, quotient_degree)
+}
+
+/// Telescoping half-stride ZK quotient slicing from the bit-reversed forward
+/// DFT storage of `Q(X)` on `GENERATOR * H_{2N * q_zk}` (as produced either by
+/// CPU `dft_batch(quotient_evals).bit_reverse_rows()` or GPU `forward_in_place`).
+pub(crate) fn shifted_quotient_slices_zk_from_storage<F: TwoAdicField + Ord>(
+    storage: &RowMajorMatrix<F>,
+    quotient_degree: usize,
+) -> RowMajorMatrix<F>
+where
+    Val: Into<F>,
+{
+    let ext_degree = storage.width();
+    let big_height = storage.height();
     let log_big_height = log2_strict_usize(big_height);
     let num_slices = 2 * quotient_degree;
     assert!(
@@ -251,11 +268,6 @@ where
     );
     let n = big_height / num_slices;
     let width = num_slices * ext_degree;
-
-    let storage = dft
-        .dft_batch(quotient_evals)
-        .bit_reverse_rows()
-        .to_row_major_matrix();
     let n_inv = F::ONE.div_2exp_u64(u64::try_from(log_big_height).expect("log height exceeds u64"));
     let gen_n = F::GENERATOR.exp_u64(u64::try_from(n).expect("trace height exceeds u64"));
     let weight_step = gen_n.inverse();

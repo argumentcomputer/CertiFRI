@@ -4798,6 +4798,255 @@ pub(crate) fn quotient_eval_regenerated(
     )
 }
 
+struct QuotientDeviceLoaderZkState<'a> {
+    sources: [Option<QuotientBlockSource<'a>>; 4],
+    added_bits: [usize; 4],
+    blocks: [Option<CudaLde>; 4],
+}
+
+unsafe extern "C" fn quotient_device_block_loader_zk_cb(
+    ctx: *mut c_void,
+    block_index: usize,
+    prep_out: *mut *const c_void,
+    main_out: *mut *const c_void,
+    stage2_out: *mut *const c_void,
+    delta_rows_out: *mut *const c_void,
+) -> i32 {
+    // SAFETY: `ctx` is the state `quotient_eval_regenerated_zk` passes, live
+    // and unaliased for the duration of the call that invokes this loader.
+    let state = unsafe { &mut *ctx.cast::<QuotientDeviceLoaderZkState<'_>>() };
+    // Release every block from the previous iteration before allocating any new
+    // block, then regenerate widest-first so the largest transient transform
+    // workspace runs with maximum free VRAM.
+    state.blocks = [None, None, None, None];
+    let mut order = [0usize, 1, 2, 3];
+    order.sort_by_key(|&idx| {
+        core::cmp::Reverse(state.sources[idx].map_or(0, QuotientBlockSource::width))
+    });
+    let mut handles = [core::ptr::null::<c_void>(); 4];
+    for idx in order {
+        handles[idx] = match state.sources[idx] {
+            None => core::ptr::null(),
+            Some(QuotientBlockSource::Resident(lde)) => lde.raw_handle(),
+            Some(QuotientBlockSource::Regenerated(source)) => {
+                let regenerated =
+                    source.block_panel(state.added_bits[idx], block_index, 0..source.width());
+                let handle = regenerated.raw_handle();
+                state.blocks[idx] = Some(regenerated);
+                handle
+            }
+        };
+    }
+    // SAFETY: the CUDA caller passes valid output pointers.
+    unsafe {
+        *prep_out = handles[0];
+        *main_out = handles[1];
+        *stage2_out = handles[2];
+        *delta_rows_out = handles[3];
+    }
+    0
+}
+
+/// Device bytes [`quotient_eval_regenerated_zk`] holds at once besides the
+/// evaluation's own buffers: one `block_rows`-row coset block of every
+/// regenerated source plus the largest transient transform workspace.
+pub(crate) fn quotient_regenerated_block_bytes_for(
+    sources: &[QuotientBlockSource<'_>],
+    block_rows: usize,
+) -> usize {
+    let log_block_rows = log2_strict_usize(block_rows);
+    let mut held = 0usize;
+    let mut transient = 0usize;
+    for source in sources {
+        if let QuotientBlockSource::Regenerated(source) = source {
+            let added_bits =
+                log_block_rows.saturating_sub(log2_strict_usize(source.trace_height()));
+            let block = block_rows
+                .saturating_mul(source.width())
+                .saturating_mul(size_of::<Goldilocks>());
+            held = held.saturating_add(block);
+            transient = transient.max(
+                source
+                    .panel_device_bytes(source.width(), added_bits)
+                    .saturating_sub(block),
+            );
+        }
+    }
+    held.saturating_add(transient)
+}
+
+/// `v6-zk` regenerated-block quotient evaluation supporting arbitrary
+/// power-of-two `block_rows` (`2 * trace_height` for blinded `v6-zk` traces),
+/// per-source `added_bits`, optional per-row boundary-mask delta LDE
+/// (`delta_rows`), and `logup_use_first` (`is_first_row` wrap selector for
+/// multi-circuit ZK).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quotient_eval_regenerated_zk(
+    dft: &CudaDft,
+    graph: &ConstraintGraph<Goldilocks>,
+    preprocessed: Option<QuotientBlockSource<'_>>,
+    main: QuotientBlockSource<'_>,
+    stage2: QuotientBlockSource<'_>,
+    delta_rows: Option<QuotientBlockSource<'_>>,
+    publics: &[Goldilocks],
+    selectors: CudaCosetSelectors,
+    alpha: &[Goldilocks],
+    delta: &[Goldilocks],
+    ext_w: Goldilocks,
+    ext_degree: usize,
+    quotient_size: usize,
+    next_step: usize,
+    block_rows: usize,
+    logup_use_first: bool,
+    group_size: usize,
+    forward_transform: bool,
+) -> (Option<CudaLde>, Option<RowMajorMatrix<Goldilocks>>) {
+    let _span = tracing::info_span!(
+        "cuda/quotient_eval_regenerated_zk",
+        device = dft.device_id,
+        quotient_size,
+        next_step,
+        block_rows,
+        logup_use_first,
+        forward_transform,
+    )
+    .entered();
+    assert!(quotient_graph_supported(graph));
+    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!((1..=8).contains(&group_size));
+    assert!(publics.len() >= 2 * ext_degree);
+    assert_eq!(delta.len(), ext_degree);
+    assert!(quotient_size.is_power_of_two());
+    assert!(next_step.is_power_of_two() && next_step <= quotient_size);
+    let min_block_rows = quotient_size / next_step;
+    assert!(
+        block_rows.is_power_of_two()
+            && block_rows >= min_block_rows
+            && block_rows <= quotient_size
+            && quotient_size.is_multiple_of(block_rows),
+        "invalid ZK quotient block_rows {block_rows} for quotient_size={quotient_size} next_step={next_step}"
+    );
+    let log_block_rows = log2_strict_usize(block_rows);
+    let sources = [preprocessed, Some(main), Some(stage2), delta_rows];
+    let mut added_bits = [0usize; 4];
+    for (idx, source) in sources.into_iter().enumerate() {
+        let Some(source) = source else {
+            continue;
+        };
+        if idx == 3 {
+            assert_eq!(source.width(), ext_degree);
+        }
+        match source {
+            QuotientBlockSource::Resident(lde) => assert!(lde.height() >= quotient_size),
+            QuotientBlockSource::Regenerated(src) => {
+                assert!(
+                    block_rows >= src.trace_height()
+                        && block_rows.is_multiple_of(src.trace_height()),
+                    "regenerated source height {} incompatible with block_rows {block_rows}",
+                    src.trace_height()
+                );
+                let bits = log_block_rows - log2_strict_usize(src.trace_height());
+                assert!(
+                    bits <= src.max_added_bits(),
+                    "regenerated source added_bits {bits} exceeds max_added_bits {}",
+                    src.max_added_bits()
+                );
+                assert!(src.height() >= quotient_size);
+                added_bits[idx] = bits;
+            }
+        }
+    }
+    if memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] v6-zk quotient from regenerated blocks: rows={quotient_size} blocks={} block_rows={block_rows} mask={} gpu_fwd={forward_transform}",
+            quotient_size / block_rows,
+            delta_rows.is_some(),
+        );
+    }
+    let plan = encode_quotient_plan(graph, group_size, ext_degree);
+    let constraint_count = alpha.len() / ext_degree;
+    let quotient_plan = forward_transform.then(|| dft.forward_plan(quotient_size, ext_degree));
+    let mut state = QuotientDeviceLoaderZkState {
+        sources,
+        added_bits,
+        blocks: [None, None, None, None],
+    };
+    let mut transformed_handle = core::ptr::null_mut();
+    let mut host_values = if forward_transform {
+        Vec::new()
+    } else {
+        vec![Goldilocks::ZERO; quotient_size * ext_degree]
+    };
+    let host_out_ptr = if forward_transform {
+        core::ptr::null_mut()
+    } else {
+        host_values.as_mut_ptr().cast()
+    };
+    // SAFETY: every pointer refers to a live buffer of the stated length,
+    // and `state` outlives the call, which invokes the loader synchronously.
+    let status = unsafe {
+        multi_stark_cuda_quotient_eval_device_blocks_zk(
+            dft.device_id,
+            if forward_transform {
+                &mut transformed_handle
+            } else {
+                core::ptr::null_mut()
+            },
+            host_out_ptr,
+            plan.nodes.as_ptr().cast(),
+            plan.nodes.len(),
+            plan.slot_count,
+            plan.roots.as_ptr().cast(),
+            plan.roots.len(),
+            plan.lookups.as_ptr().cast(),
+            plan.lookups.len(),
+            plan.args.as_ptr(),
+            plan.args.len(),
+            group_size,
+            ext_degree,
+            preprocessed.map_or(0, QuotientBlockSource::width),
+            main.width(),
+            stage2.width(),
+            (&mut state as *mut QuotientDeviceLoaderZkState<'_>).cast(),
+            quotient_device_block_loader_zk_cb,
+            publics.as_ptr().cast(),
+            publics.len(),
+            raw_u64(selectors.coset_shift),
+            raw_u64(selectors.coset_generator),
+            raw_u64(selectors.trace_last),
+            raw_u64(selectors.vanishing_start),
+            raw_u64(selectors.vanishing_step),
+            alpha.as_ptr().cast(),
+            constraint_count,
+            delta.as_ptr().cast(),
+            raw_u64(ext_w),
+            quotient_size,
+            next_step,
+            block_rows,
+            logup_use_first,
+            quotient_plan
+                .as_ref()
+                .map_or(core::ptr::null(), |p| p.raw() as *const RawPlan),
+        )
+    };
+    drop(state);
+    check_cuda(status, "CUDA v6-zk regenerated-block quotient evaluation");
+    if forward_transform {
+        (
+            Some(CudaLde::from_raw(
+                dft.device_id,
+                NonNull::new(transformed_handle)
+                    .expect("CUDA returned a null transformed quotient"),
+                quotient_size,
+                ext_degree,
+            )),
+            None,
+        )
+    } else {
+        (None, Some(RowMajorMatrix::new(host_values, ext_degree)))
+    }
+}
+
 /// Extracts quotient slice panel `[chunk_start .. chunk_start + chunk_count)`
 /// from a forward-transformed GPU quotient buffer and runs its forward NTT to
 /// `trace_height << log_blowup` rows.
@@ -10224,6 +10473,50 @@ unsafe extern "C" {
         ext_w: u64,
         quotient_size: usize,
         next_step: usize,
+        quotient_plan: *const RawPlan,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_eval_device_blocks_zk(
+        device_id: i32,
+        transformed_handle: *mut *mut c_void,
+        host_values_output: *mut u64,
+        nodes: *const c_void,
+        node_count: usize,
+        slot_count: usize,
+        roots: *const c_void,
+        root_count: usize,
+        lookups: *const c_void,
+        lookup_count: usize,
+        lookup_args: *const u32,
+        lookup_arg_count: usize,
+        group_size: usize,
+        ext_degree: usize,
+        preprocessed_width: usize,
+        main_width: usize,
+        stage2_width: usize,
+        loader_ctx: *mut c_void,
+        loader: unsafe extern "C" fn(
+            *mut c_void,
+            usize,
+            *mut *const c_void,
+            *mut *const c_void,
+            *mut *const c_void,
+            *mut *const c_void,
+        ) -> i32,
+        publics: *const u64,
+        public_count: usize,
+        coset_shift: u64,
+        coset_generator: u64,
+        trace_last: u64,
+        vanishing_start: u64,
+        vanishing_step: u64,
+        alpha: *const u64,
+        constraint_count: usize,
+        delta: *const u64,
+        ext_w: u64,
+        quotient_size: usize,
+        next_step: usize,
+        device_block_rows: usize,
+        logup_use_first: bool,
         quotient_plan: *const RawPlan,
     ) -> i32;
     fn multi_stark_cuda_quotient_eval_blocks(

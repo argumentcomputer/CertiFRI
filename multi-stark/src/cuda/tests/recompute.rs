@@ -1629,3 +1629,427 @@ fn cuda_recompute_v6zk_full_prove_verify_lb4_and_lb5() {
 
     crate::cuda::recompute::RECOMPUTE_TREE_BYTES_OVERRIDE.with(|b| b.set(None));
 }
+
+/// Verifies bit-exact parity between `quotient_eval_regenerated_zk` (both raw
+/// evaluations and GPU `forward_transform = true`) and CPU `quotient_values`
+/// across a 3-circuit mismatched-height `v6-zk` system with cross-circuit
+/// non-zero lookups (so `d_tilde != 0` and `mask != 0` simultaneously), both
+/// with and without lookups/preprocessed columns, and exercises end-to-end
+/// `Recompute` / `Auto` / `Stored` prove+verify over `Fp^3` and `Fp^2` at
+/// `lb = 4` and `lb = 5`.
+#[test]
+fn cuda_recompute_v6zk_multicircuit_quotient_matches_cpu() {
+    use crate::config::ProofConfig as _;
+    use crate::p3_adapter::zk::interleave_random_rows;
+    use crate::system::SystemWitness;
+    use crate::traits::{EvaluationDomain, Pcs as _, flatten_to_base};
+    use crate::types::{ExtVal3, GoldilocksBlake3V6ZkConfig, GoldilocksBlake3V6ZkFp2Config};
+    use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft as _};
+    use p3_field::{BasedVectorSpace, Field, PrimeCharacteristicRing};
+    use p3_matrix::bitrev::BitReversibleMatrix as _;
+    use p3_util::log2_strict_usize;
+
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let dft = CudaDft::new(device);
+    let cpu_dft = Radix2DitParallel::<Goldilocks>::default();
+
+    let n_small = 512usize;
+    let n_big = 1024usize;
+    let build_cross_lookup_system = || {
+        let mut prep_small = Vec::with_capacity(n_small * 2);
+        let mut main_0 = Vec::with_capacity(n_small * 3);
+        let mut main_1 = Vec::with_capacity(n_small * 3);
+        for row in 0..n_small {
+            let a = Goldilocks::from_usize(row + 1);
+            let b = Goldilocks::from_usize(2 * row + 5);
+            prep_small.extend([a, b]);
+            main_0.extend([a, b, a * b]);
+            main_1.extend([a, b, a * a * a]);
+        }
+        let prep_small = RowMajorMatrix::new(prep_small, 2);
+
+        // Circuit 2 (height 2 * n_small) pulls every value pushed by circuit 0
+        // on even rows (multiplicity 1) and 0 on odd rows, yielding non-zero
+        // intermediate accumulators across all 3 circuits.
+        let mut main_2 = Vec::with_capacity(n_big * 3);
+        for row in 0..n_big {
+            let src = row / 2;
+            let a = Goldilocks::from_usize(src + 1);
+            let b = Goldilocks::from_usize(2 * src + 5);
+            let mult = if row % 2 == 0 {
+                Goldilocks::ONE
+            } else {
+                Goldilocks::ZERO
+            };
+            main_2.extend([a, b, mult]);
+        }
+
+        let inputs = vec![
+            // pos = 0: has preprocessed + push lookup (delta != 0)
+            CircuitInputs {
+                main_width: 3,
+                preprocessed: Some(prep_small.clone()),
+                constraints: vec![
+                    Expr::main(0) - Expr::preprocessed(0),
+                    Expr::main(2) - Expr::main(0) * Expr::main(1),
+                ],
+                lookups: vec![Lookup::push(
+                    Expr::constant(Goldilocks::ONE),
+                    vec![Expr::main(0), Expr::preprocessed(1)],
+                )],
+                lookup_group_size: 2,
+                ..Default::default()
+            },
+            // pos = 1: has preprocessed + NO lookups (tests lookup_count == 0 wrap path) + deg-3 constraint
+            CircuitInputs {
+                main_width: 3,
+                preprocessed: Some(prep_small),
+                constraints: vec![
+                    Expr::main(0) - Expr::preprocessed(0),
+                    Expr::main(2) - Expr::main(0) * Expr::main(0) * Expr::main(0),
+                ],
+                ..Default::default()
+            },
+            // pos = 2: NO preprocessed + pull lookup + taller height (`n_big = 2 * n_small`)
+            CircuitInputs {
+                main_width: 3,
+                preprocessed: None,
+                constraints: vec![
+                    Expr::main(2) * (Expr::main(2) - Expr::constant(Goldilocks::ONE)),
+                ],
+                lookups: vec![Lookup::pull(
+                    Expr::main(2),
+                    vec![Expr::main(0), Expr::main(1)],
+                )],
+                lookup_group_size: 1,
+                ..Default::default()
+            },
+        ];
+        let traces = vec![
+            RowMajorMatrix::new(main_0, 3),
+            RowMajorMatrix::new(main_1, 3),
+            RowMajorMatrix::new(main_2, 3),
+        ];
+        (inputs, traces)
+    };
+
+    // 1. Direct row-for-row parity check of `quotient_eval_regenerated_zk`
+    //    (both `forward_transform = false` and `true`) vs CPU `quotient_values`.
+    {
+        let (inputs, traces) = build_cross_lookup_system();
+        let log_blowup = 5usize;
+        let comm = CommitmentParameters {
+            log_blowup,
+            cap_height: 0,
+        };
+        let fri = FriParameters {
+            log_final_poly_len: 8,
+            max_log_arity: 3,
+            num_queries: 44,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 0,
+        };
+        let config =
+            GoldilocksBlake3V6ZkConfig::with_device(comm, fri, FriBatching::Tensor, Some(device))
+                .without_disk_spill()
+                .with_lde_storage(LdeStorage::Recompute);
+        let (system, _key) = System::new(config, inputs);
+        let witness = SystemWitness::from_stage_1(traces.clone(), &system);
+        let circuits = &system.circuits;
+        let num_active = circuits.len();
+        let beta = ExtVal3::from_basis_coefficients_slice(&[
+            Goldilocks::from_u64(17),
+            Goldilocks::from_u64(29),
+            Goldilocks::from_u64(43),
+        ])
+        .unwrap();
+        let gamma = ExtVal3::from_basis_coefficients_slice(&[
+            Goldilocks::from_u64(59),
+            Goldilocks::from_u64(71),
+            Goldilocks::from_u64(89),
+        ])
+        .unwrap();
+        let alpha = ExtVal3::from_basis_coefficients_slice(&[
+            Goldilocks::from_u64(101),
+            Goldilocks::from_u64(131),
+            Goldilocks::from_u64(157),
+        ])
+        .unwrap();
+        let ext_d = 3usize;
+        let min_height = n_small;
+
+        let mut acc = ExtVal3::ZERO;
+        let mut s2_blinded = Vec::new();
+        let mut intermediates = Vec::new();
+        let mu_base = crate::p3_adapter::zk::csprng_field_vec((num_active - 1) * ext_d);
+        for (pos, (circuit, lookup_vals)) in circuits.iter().zip(&witness.lookups).enumerate() {
+            let (mut s2_ext, delta) = if circuit.graph.lookups.is_empty() {
+                (
+                    RowMajorMatrix::new(vec![ExtVal3::ZERO; traces[pos].height()], 1),
+                    ExtVal3::ZERO,
+                )
+            } else {
+                lookup_vals.stage_2_trace(circuit.lookup_group_size, beta, &gamma)
+            };
+            acc += delta;
+            let n = s2_ext.height();
+            let w = s2_ext.width();
+            for r in 0..n {
+                for c in 0..w {
+                    s2_ext.values[r * w + c] += delta;
+                }
+            }
+            if pos + 1 < num_active {
+                let mu = ExtVal3::from_basis_coefficients_slice(
+                    &mu_base[pos * ext_d..(pos + 1) * ext_d],
+                )
+                .unwrap();
+                intermediates.push(acc + mu);
+            } else {
+                intermediates.push(acc);
+            }
+            let s2_base = flatten_to_base::<Goldilocks, ExtVal3>(s2_ext);
+            s2_blinded.push(interleave_random_rows(&s2_base));
+        }
+
+        let mask_cols = (num_active - 1) * ext_d;
+        let mut mask_vals = Vec::with_capacity(min_height * mask_cols);
+        mask_vals.extend_from_slice(&mu_base);
+        mask_vals.extend(crate::p3_adapter::zk::csprng_field_vec(
+            (min_height - 1) * mask_cols,
+        ));
+        let mask_blinded = interleave_random_rows(&RowMajorMatrix::new(mask_vals, mask_cols));
+        let pcs = system.config.pcs();
+
+        let mut prev_acc = ExtVal3::ZERO;
+        for (pos, ((circuit, trace), &next_acc)) in
+            circuits.iter().zip(&traces).zip(&intermediates).enumerate()
+        {
+            let trace_height = trace.height();
+            let q_zk = circuit.quotient_degree_for(true);
+            let trace_domain = pcs.natural_domain_for_degree(trace_height);
+            let quotient_domain =
+                EvaluationDomain::create_disjoint_domain(&trace_domain, 2 * trace_height * q_zk);
+            let quotient_size = EvaluationDomain::size(&quotient_domain);
+            let block_rows = 2 * trace_height;
+            let next_step = quotient_size / trace_height;
+            let mut lookup_publics = Vec::new();
+            for ef in [beta, gamma, prev_acc, next_acc] {
+                lookup_publics.extend_from_slice(ef.as_basis_coefficients_slice());
+            }
+
+            let main_blinded = interleave_random_rows(trace);
+            let main_lde = RecomputeLde::new(
+                dft.clone(),
+                Arc::new(main_blinded.clone()),
+                Goldilocks::GENERATOR,
+                log_blowup,
+            );
+            let s2_lde = RecomputeLde::new(
+                dft.clone(),
+                Arc::new(s2_blinded[pos].clone()),
+                Goldilocks::GENERATOR,
+                log_blowup,
+            );
+            let prep_lde = circuit.preprocessed.as_ref().map(|p| {
+                RecomputeLde::new(
+                    dft.clone(),
+                    Arc::clone(p),
+                    Goldilocks::GENERATOR,
+                    log_blowup + 1,
+                )
+            });
+
+            // Build `d_eff_lde`.
+            let m = mask_blinded.height();
+            let inv_n = Goldilocks::from_usize(trace_height).inverse();
+            let mut d_eff = Vec::with_capacity(m * ext_d);
+            for r in 0..m {
+                let row = &mask_blinded.values[r * mask_cols..(r + 1) * mask_cols];
+                for k in 0..ext_d {
+                    let mut v = lookup_publics[3 * ext_d + k] - lookup_publics[2 * ext_d + k];
+                    if pos + 1 < num_active {
+                        v -= row[pos * ext_d + k];
+                    }
+                    if pos > 0 {
+                        v += row[(pos - 1) * ext_d + k];
+                    }
+                    d_eff.push(v * inv_n);
+                }
+            }
+            let d_eff_lde = RecomputeLde::new(
+                dft.clone(),
+                Arc::new(RowMajorMatrix::new(d_eff, ext_d)),
+                Goldilocks::GENERATOR,
+                log2_strict_usize(quotient_size) - log2_strict_usize(m),
+            );
+
+            // Compute CPU reference `quotient_values` on `quotient_domain`.
+            let eval_on_q = |mat: &RowMajorMatrix<Goldilocks>| {
+                let added = log2_strict_usize(quotient_size) - log2_strict_usize(mat.height());
+                let bitrev = cpu_dft
+                    .coset_lde_batch(mat.clone(), added, Goldilocks::GENERATOR)
+                    .bit_reverse_rows()
+                    .to_row_major_matrix();
+                p3_matrix::dense::RowMajorMatrixCow::new(
+                    std::borrow::Cow::Owned(bitrev.values),
+                    mat.width(),
+                )
+                .bit_reverse_rows()
+            };
+            let prep_evals = circuit.preprocessed.as_deref().map(eval_on_q);
+            let main_evals = eval_on_q(&main_blinded);
+            let s2_evals = eval_on_q(&s2_blinded[pos]);
+            let mask_evals = eval_on_q(&mask_blinded);
+            let cpu_q = crate::prover::quotient_values::<GoldilocksBlake3V6ZkConfig>(
+                circuit,
+                &lookup_publics,
+                trace_domain,
+                quotient_domain,
+                &prep_evals,
+                &main_evals,
+                &s2_evals,
+                Some((&mask_evals, pos, num_active)),
+                alpha,
+                circuit.constraint_count(),
+            );
+            let cpu_q_flat = flatten_to_base::<Goldilocks, ExtVal3>(RowMajorMatrix::new_col(cpu_q));
+
+            // Prepare GPU inputs.
+            let selectors = CudaCosetSelectors {
+                coset_shift: EvaluationDomain::first_point(&quotient_domain),
+                coset_generator: Goldilocks::two_adic_generator(log2_strict_usize(quotient_size)),
+                trace_last: Goldilocks::two_adic_generator(log2_strict_usize(trace_height))
+                    .inverse(),
+                vanishing_start: EvaluationDomain::first_point(&quotient_domain)
+                    .exp_u64(trace_height as u64),
+                vanishing_step: Goldilocks::two_adic_generator(log2_strict_usize(quotient_size))
+                    .exp_u64(trace_height as u64),
+            };
+            let mut powers: Vec<ExtVal3> =
+                alpha.powers().take(circuit.constraint_count()).collect();
+            powers.reverse();
+            let mut alpha_flat = Vec::with_capacity(ext_d * circuit.constraint_count());
+            for c in 0..ext_d {
+                alpha_flat.extend(powers.iter().map(|v| {
+                    <ExtVal3 as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(v)[c]
+                }));
+            }
+            let dummy_delta = [Goldilocks::ZERO; 3];
+
+            let (_, gpu_raw) = quotient_eval_regenerated_zk(
+                &dft,
+                &circuit.graph,
+                prep_lde.as_ref().map(QuotientBlockSource::Regenerated),
+                QuotientBlockSource::Regenerated(&main_lde),
+                QuotientBlockSource::Regenerated(&s2_lde),
+                Some(QuotientBlockSource::Regenerated(&d_eff_lde)),
+                &lookup_publics,
+                selectors,
+                &alpha_flat,
+                &dummy_delta,
+                Goldilocks::ZERO,
+                ext_d,
+                quotient_size,
+                next_step,
+                block_rows,
+                true,
+                circuit.lookup_group_size,
+                false,
+            );
+            let gpu_raw = gpu_raw.expect("forward_transform=false returns raw matrix");
+            assert_eq!(
+                gpu_raw, cpu_q_flat,
+                "GPU raw multi-circuit v6-zk quotient must match CPU bit-for-bit on circuit {pos}"
+            );
+
+            let (gpu_fwd, _) = quotient_eval_regenerated_zk(
+                &dft,
+                &circuit.graph,
+                prep_lde.as_ref().map(QuotientBlockSource::Regenerated),
+                QuotientBlockSource::Regenerated(&main_lde),
+                QuotientBlockSource::Regenerated(&s2_lde),
+                Some(QuotientBlockSource::Regenerated(&d_eff_lde)),
+                &lookup_publics,
+                selectors,
+                &alpha_flat,
+                &dummy_delta,
+                Goldilocks::ZERO,
+                ext_d,
+                quotient_size,
+                next_step,
+                block_rows,
+                true,
+                circuit.lookup_group_size,
+                true,
+            );
+            let gpu_storage = gpu_fwd
+                .expect("forward_transform=true returns CudaLde")
+                .to_row_major_matrix();
+            let cpu_storage = cpu_dft
+                .dft_batch(cpu_q_flat)
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            assert_eq!(
+                gpu_storage, cpu_storage,
+                "GPU forward-transformed multi-circuit v6-zk quotient must match CPU bit-for-bit on circuit {pos}"
+            );
+
+            prev_acc = next_acc;
+        }
+    }
+
+    // 2. End-to-end multi-circuit cross-lookup prove+verify across Recompute,
+    //    Auto, and Stored for both Fp^3 and Fp^2 at lb=4 and lb=5.
+    for (log_blowup, num_queries) in [(4usize, 55usize), (5, 44)] {
+        let comm = CommitmentParameters {
+            log_blowup,
+            cap_height: 0,
+        };
+        let fri = FriParameters {
+            log_final_poly_len: 8,
+            max_log_arity: 3,
+            num_queries,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 0,
+        };
+        for storage in [LdeStorage::Recompute, LdeStorage::Auto, LdeStorage::Stored] {
+            let (inputs, traces) = build_cross_lookup_system();
+            let config = GoldilocksBlake3V6ZkConfig::with_device(
+                comm,
+                fri,
+                FriBatching::Tensor,
+                Some(device),
+            )
+            .without_disk_spill()
+            .with_lde_storage(storage);
+            let (system, key) = System::new_without_preprocessed(config, inputs);
+            let proof = system.prove_multiple_claims_streaming(&key, &[], traces);
+            system
+                .verify_multiple_claims(&[], &proof)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "v6-zk Fp^3 cross-lookup verify failed (lb={log_blowup}, {storage:?}): {e:?}"
+                    )
+                });
+        }
+
+        let (inputs_fp2, traces_fp2) = build_cross_lookup_system();
+        let config_fp2 = GoldilocksBlake3V6ZkFp2Config::with_device(
+            comm,
+            fri,
+            FriBatching::Tensor,
+            Some(device),
+        )
+        .without_disk_spill()
+        .with_lde_storage(LdeStorage::Recompute);
+        let (system_fp2, key_fp2) = System::new_without_preprocessed(config_fp2, inputs_fp2);
+        let proof_fp2 = system_fp2.prove_multiple_claims_streaming(&key_fp2, &[], traces_fp2);
+        system_fp2
+            .verify_multiple_claims(&[], &proof_fp2)
+            .unwrap_or_else(|e| {
+                panic!("v6-zk Fp^2 cross-lookup verify failed (lb={log_blowup}): {e:?}")
+            });
+    }
+}

@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use itertools::Itertools;
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{Mmcs, OpenedValues, Pcs, PeriodicLdeTable};
-use p3_dft::{Radix2DFTSmallBatch, Radix2DitParallel, TwoAdicSubgroupDft};
+use p3_dft::{Radix2DFTSmallBatch, TwoAdicSubgroupDft};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
-    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, PrimeField64,
-    TwoAdicField, dot_product,
+    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, TwoAdicField, dot_product,
 };
 use p3_fri::verifier::FriError;
 use p3_fri::{
@@ -62,6 +61,7 @@ pub struct HidingCudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmcs> {
     pub(crate) fri: FriParameters<FriMmcs>,
     pub(crate) batching: FriBatching,
     pub(crate) spill_dir: Option<PathBuf>,
+    pub(crate) lde_storage: Option<super::recompute::LdeStorage>,
     _phantom: PhantomData<Val>,
 }
 
@@ -73,6 +73,7 @@ impl<Val, Dft, InputMmcs, FriMmcs> HidingCudaTwoAdicFriPcs<Val, Dft, InputMmcs, 
             fri,
             batching: FriBatching::Horner,
             spill_dir: None,
+            lde_storage: None,
             _phantom: PhantomData,
         }
     }
@@ -86,6 +87,26 @@ impl<Val, Dft, InputMmcs, FriMmcs> HidingCudaTwoAdicFriPcs<Val, Dft, InputMmcs, 
     /// Returns the configured disk-spill directory, if enabled.
     pub fn spill_dir(&self) -> Option<&Path> {
         self.spill_dir.as_deref()
+    }
+
+    /// How committed LDEs too large for the device are kept when no disk spill
+    /// is configured (`Auto` by default, or overridden via `MULTI_STARK_LDE_STORAGE`).
+    pub fn lde_storage(&self) -> super::recompute::LdeStorage {
+        self.lde_storage
+            .unwrap_or_else(super::recompute::lde_storage_from_env)
+    }
+
+    /// Overrides the host storage policy for committed LDEs when no disk spill
+    /// is configured (`None` restores the `MULTI_STARK_LDE_STORAGE` default).
+    pub fn set_lde_storage(&mut self, storage: Option<super::recompute::LdeStorage>) {
+        self.lde_storage = storage;
+    }
+
+    /// Configures the host storage policy for committed LDEs when no disk spill
+    /// is configured.
+    pub const fn with_lde_storage(mut self, storage: super::recompute::LdeStorage) -> Self {
+        self.lde_storage = Some(storage);
+        self
     }
 }
 
@@ -297,7 +318,126 @@ type HidingCudaCommitOutput = (
     HidingCudaMmcsData<RowMajorMatrix<Goldilocks>>,
 );
 
+/// Commits shared v6-zk matrices keeping regenerable LDEs as their traces under
+/// `salt_seed` when `storage` regenerates at least one LDE height; otherwise
+/// hands the evaluations back unchanged.
+fn try_commit_shared_v6zk(
+    dft: &CudaDft,
+    mmcs: &HidingCudaMmcs,
+    added_bits: usize,
+    storage: super::recompute::LdeStorage,
+    salt_seed: [u8; 32],
+    evaluations: Vec<super::pcs::SharedEvaluation>,
+) -> Result<HidingCudaCommitOutput, Vec<super::pcs::SharedEvaluation>> {
+    if storage == super::recompute::LdeStorage::Stored || mmcs.spill_dir().is_some() {
+        return Err(evaluations);
+    }
+    let duplicate_of = super::pcs::duplicate_matrices(&evaluations);
+    let recompute_heights =
+        super::pcs::recompute_lde_heights(dft, added_bits, &evaluations, &duplicate_of, storage);
+    if recompute_heights.is_empty() {
+        return Err(evaluations);
+    }
+    let started = std::time::Instant::now();
+    let (ldes, recomputed) = super::pcs::build_recomputable_ldes(
+        dft,
+        added_bits,
+        evaluations,
+        &duplicate_of,
+        &recompute_heights,
+    );
+    let out = mmcs.commit_recompute_storage_with_seed(ldes, salt_seed);
+    if super::memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] v6-zk recompute-tier commit: matrices={} distinct_recomputed={recomputed} added_bits={added_bits} heights={recompute_heights:?} {:.3}s",
+            duplicate_of.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    Ok(out)
+}
+
+pub(crate) type SharedPreprocessedItem = (
+    TwoAdicMultiplicativeCoset<Goldilocks>,
+    std::sync::Arc<RowMajorMatrix<Goldilocks>>,
+    bool,
+);
+
 impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMmcs> {
+    /// Commits shared public preprocessed matrices (`Arc<RowMajorMatrix>`) onto
+    /// the `2N · B` LDE coset WITHOUT random rows and using the deterministic
+    /// public [`preprocessed_salt_seed`]. Keeps shared `Arc` traces directly
+    /// without cloning when `LdeStorage::Recompute` (or `Auto` over large LDEs)
+    /// handles the batch.
+    pub(crate) fn commit_preprocessed_shared(
+        &self,
+        items: &[SharedPreprocessedItem],
+    ) -> Option<HidingCudaCommitOutput> {
+        if items.is_empty() {
+            return None;
+        }
+        let storage = self.lde_storage();
+        if self.spill_dir.is_none() && storage != super::recompute::LdeStorage::Stored {
+            let added_bits = self.fri.log_blowup + 1;
+            let shared: Vec<super::pcs::SharedEvaluation> = items
+                .iter()
+                .map(|(domain, matrix, _)| {
+                    assert_eq!(domain.size(), matrix.height());
+                    (*domain, std::sync::Arc::clone(matrix))
+                })
+                .collect();
+            let exceeds_domain = shared.iter().any(|(_, matrix)| {
+                super::recompute::lde_exceeds_ntt_domain(matrix.height(), added_bits)
+            });
+            let try_recompute =
+                storage == super::recompute::LdeStorage::Recompute || exceeds_domain || {
+                    let dup = super::pcs::duplicate_matrices(&shared);
+                    let distinct_lde_bytes: usize = shared
+                        .iter()
+                        .zip(&dup)
+                        .filter(|(_, d)| d.is_none())
+                        .map(|((_, m), _)| {
+                            (m.height() << added_bits)
+                                .saturating_mul(m.width())
+                                .saturating_mul(size_of::<Goldilocks>())
+                        })
+                        .sum();
+                    super::recompute::auto_prefers_recompute(distinct_lde_bytes)
+                };
+            if try_recompute
+                && let Ok((commit, data)) = try_commit_shared_v6zk(
+                    &self.dft,
+                    &self.mmcs,
+                    added_bits,
+                    storage,
+                    preprocessed_salt_seed(),
+                    shared,
+                )
+            {
+                let any_retained = items
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, (_, _, retain))| *retain && data.recompute_source(idx).is_none());
+                if any_retained {
+                    let retained = items
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, (_, mat, retain))| {
+                            (*retain && data.recompute_source(idx).is_none())
+                                .then(|| (**mat).clone())
+                        })
+                        .collect();
+                    data.set_retained_traces(retained);
+                }
+                return Some((commit, data));
+            }
+        }
+        let mut owned = items
+            .iter()
+            .map(|(domain, matrix, retain)| (*domain, (**matrix).clone(), *retain));
+        self.commit_preprocessed_streaming(&mut owned)
+    }
+
     /// Streams public preprocessed matrices onto the `2N · B` LDE coset WITHOUT
     /// random rows and using the deterministic public [`preprocessed_salt_seed`].
     pub(crate) fn commit_preprocessed_streaming(
@@ -327,6 +467,204 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
         >,
     ) -> Option<HidingCudaCommitOutput> {
         self.commit_streaming_inner(evaluations, true, random_seed())
+    }
+
+    /// Commits already-blinded (`2N`-row) matrices onto the `2N · B` LDE coset
+    /// using `salt_seed` and this PCS's configured `LdeStorage` policy (used
+    /// by GPU-accelerated Stage 2 lookup commitment when no disk spill is active).
+    pub(crate) fn commit_prepared_blinded_with_seed(
+        &self,
+        prepared: Vec<(
+            TwoAdicMultiplicativeCoset<Goldilocks>,
+            RowMajorMatrix<Goldilocks>,
+        )>,
+        salt_seed: [u8; 32],
+    ) -> HidingCudaCommitOutput {
+        self.commit_prepared_inner(prepared, self.fri.log_blowup, salt_seed)
+    }
+
+    /// Commits shifted-coefficient matrices (`row r = g^r · a_r`, height `2N`)
+    /// onto the `2N · B` LDE coset with a fresh CSPRNG `salt_seed`. Under
+    /// `LdeStorage::Recompute` or when the full LDE exceeds VRAM / sppark's
+    /// NTT domain / host RAM threshold, streams coset blocks via
+    /// `RecomputeLde::from_shifted_coeffs` without materializing the full LDE.
+    pub(crate) fn commit_shifted_coeffs_zk(
+        &self,
+        shifted_matrices: Vec<RowMajorMatrix<Goldilocks>>,
+        evict_datas: &[&HidingCudaMmcsData<RowMajorMatrix<Goldilocks>>],
+    ) -> HidingCudaCommitOutput {
+        use super::recompute::{
+            AUTO_MIN_RECOMPUTE_LDE_HEIGHT, CommittedLde, LdeStorage, RecomputeLde,
+            auto_prefers_recompute, lde_exceeds_ntt_domain, max_added_bits,
+        };
+        assert!(
+            !shifted_matrices.is_empty(),
+            "commit_shifted_coeffs_zk requires at least one matrix"
+        );
+        let log_blowup = self.fri.log_blowup;
+        let salt_seed = random_seed();
+        let storage = self.lde_storage();
+        let device_id = self.mmcs.device_id();
+        let (_, total_device_bytes) = super::device_memory_info(device_id);
+        let minimum_free = super::minimum_free_bytes();
+
+        let total_lde_bytes: usize = shifted_matrices
+            .iter()
+            .map(|mat| {
+                (mat.height() << log_blowup)
+                    .saturating_mul(mat.width())
+                    .saturating_mul(size_of::<Goldilocks>())
+            })
+            .sum();
+        let max_lde_height = shifted_matrices
+            .iter()
+            .map(|mat| mat.height() << log_blowup)
+            .max()
+            .unwrap_or(0);
+        let exceeds_domain = shifted_matrices
+            .iter()
+            .any(|mat| lde_exceeds_ntt_domain(mat.height(), log_blowup));
+
+        let mut supported: std::collections::BTreeMap<usize, bool> =
+            std::collections::BTreeMap::new();
+        let mut max_panel_bytes = 0usize;
+        for mat in &shifted_matrices {
+            let lde_height = mat.height() << log_blowup;
+            let max_bits = max_added_bits(mat.height(), log_blowup);
+            let regenerable = mat.width() > 0
+                && CudaDft::supports_cuda_shifted_coeffs_lde(mat.height(), mat.width(), max_bits)
+                && RecomputeLde::panel_fits_device_shifted(
+                    &self.dft,
+                    mat.height(),
+                    log_blowup,
+                    total_device_bytes / 2,
+                );
+            if regenerable {
+                let plan = self.dft.forward_plan(mat.height() << max_bits, 1);
+                let panel_bytes = (mat.height() << max_bits)
+                    .saturating_mul(size_of::<Goldilocks>())
+                    .saturating_add(plan.scratch_bytes())
+                    .saturating_add(128 << 20);
+                max_panel_bytes = max_panel_bytes.max(panel_bytes);
+            }
+            *supported.entry(lde_height).or_insert(true) &= regenerable;
+        }
+
+        let all_cuda_single_shot = !exceeds_domain
+            && shifted_matrices.iter().all(|mat| {
+                CudaDft::supports_cuda_shifted_coeffs_lde(mat.height(), mat.width(), log_blowup)
+            });
+        let resident_needed = if all_cuda_single_shot {
+            let max_scratch = shifted_matrices
+                .iter()
+                .map(|mat| {
+                    self.dft
+                        .forward_plan(mat.height() << log_blowup, mat.width())
+                        .scratch_bytes()
+                })
+                .max()
+                .unwrap_or(0);
+            let tree_workspace = max_lde_height.saturating_mul(96);
+            total_lde_bytes
+                .saturating_add(max_scratch.max(tree_workspace))
+                .saturating_add(minimum_free)
+        } else {
+            usize::MAX
+        };
+        let free_bytes = if storage != LdeStorage::Recompute
+            && all_cuda_single_shot
+            && !evict_datas.is_empty()
+            && resident_needed <= total_device_bytes
+        {
+            self.mmcs
+                .ensure_device_headroom_batch(evict_datas, resident_needed, "quotient_commit")
+        } else {
+            super::device_memory_info(device_id).0
+        };
+        let fits_device = all_cuda_single_shot && resident_needed <= free_bytes;
+
+        let recompute_heights: std::collections::BTreeSet<usize> = match storage {
+            LdeStorage::Recompute => supported
+                .into_iter()
+                .filter_map(|(h, ok)| ok.then_some(h))
+                .collect(),
+            LdeStorage::Auto if exceeds_domain || !fits_device => {
+                let candidates: std::collections::BTreeSet<usize> = supported
+                    .into_iter()
+                    .filter(|&(lde_height, ok)| {
+                        ok && (lde_height >= AUTO_MIN_RECOMPUTE_LDE_HEIGHT
+                            || lde_exceeds_ntt_domain(lde_height >> log_blowup, log_blowup))
+                    })
+                    .map(|(h, _)| h)
+                    .collect();
+                if exceeds_domain || auto_prefers_recompute(total_lde_bytes) {
+                    candidates
+                } else {
+                    std::collections::BTreeSet::new()
+                }
+            }
+            LdeStorage::Stored | LdeStorage::Auto => std::collections::BTreeSet::new(),
+        };
+
+        if !recompute_heights.is_empty() {
+            if !evict_datas.is_empty() && max_panel_bytes > 0 {
+                let target = max_panel_bytes.saturating_add(minimum_free);
+                self.mmcs
+                    .ensure_device_headroom_batch(evict_datas, target, "quotient_recompute");
+            }
+            let started = std::time::Instant::now();
+            let matrix_count = shifted_matrices.len();
+            let mut recomputed = 0usize;
+            let ldes: Vec<CommittedLde> = shifted_matrices
+                .into_iter()
+                .map(|mat| {
+                    let lde_height = mat.height() << log_blowup;
+                    if recompute_heights.contains(&lde_height) {
+                        recomputed += 1;
+                        CommittedLde::Recompute(RecomputeLde::from_shifted_coeffs(
+                            self.dft.clone(),
+                            std::sync::Arc::new(mat),
+                            log_blowup,
+                        ))
+                    } else {
+                        let (host_lde, _) = self
+                            .dft
+                            .shifted_coeffs_to_lde_to_host(&mat, log_blowup, None);
+                        CommittedLde::Stored(std::sync::Arc::new(host_lde))
+                    }
+                })
+                .collect();
+            let out = self
+                .mmcs
+                .commit_recompute_storage_with_seed(ldes, salt_seed);
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] v6-zk shifted-coeffs recompute commit: matrices={matrix_count} recomputed={recomputed} heights={recompute_heights:?} {:.3}s",
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            return out;
+        }
+
+        if fits_device {
+            let resident: Vec<CudaLde> = shifted_matrices
+                .iter()
+                .map(|mat| self.dft.shifted_coeffs_to_lde_resident(mat, log_blowup))
+                .collect();
+            return self
+                .mmcs
+                .commit_cuda_resident_with_seed(resident, salt_seed);
+        }
+
+        let host_ldes: Vec<RowMajorMatrix<Goldilocks>> = shifted_matrices
+            .into_iter()
+            .map(|mat| {
+                self.dft
+                    .shifted_coeffs_to_lde_to_host(&mat, log_blowup, None)
+                    .0
+            })
+            .collect();
+        self.mmcs.commit_cpu_with_seed(host_ldes, salt_seed)
     }
 
     fn commit_streaming_inner(
@@ -359,9 +697,20 @@ impl<FriMmcs> HidingCudaTwoAdicFriPcs<Goldilocks, CudaDft, HidingCudaMmcs, FriMm
             }
             let (commit, data) = self.commit_inner(items, blind_rows, salt_seed);
             if any_retained {
-                // Attach retained 1× original traces for zero-FFT lookup/trace access.
-                // (No-op for Cpu variant which has its own LDEs.)
-                data.set_retained_traces(retained);
+                // Drop redundant 1× retained copies for recomputed matrices:
+                // their 1× trace lives directly in `RecomputeLde::trace()`
+                // (even rows for blinded 2N traces, or verbatim for preprocessed).
+                let mut any_kept = false;
+                for (idx, slot) in retained.iter_mut().enumerate() {
+                    if data.recompute_source(idx).is_some() {
+                        *slot = None;
+                    } else if slot.is_some() {
+                        any_kept = true;
+                    }
+                }
+                if any_kept {
+                    data.set_retained_traces(retained);
+                }
             }
             return Some((commit, data));
         };
@@ -616,23 +965,45 @@ where
                 (domain, mat)
             })
             .collect();
+        self.commit_prepared_inner(prepared, added_bits, salt_seed)
+    }
 
+    fn commit_prepared_inner(
+        &self,
+        prepared: Vec<(
+            TwoAdicMultiplicativeCoset<Goldilocks>,
+            RowMajorMatrix<Goldilocks>,
+        )>,
+        added_bits: usize,
+        salt_seed: [u8; 32],
+    ) -> (
+        <HidingCudaMmcs as Mmcs<Goldilocks>>::Commitment,
+        <HidingCudaMmcs as Mmcs<Goldilocks>>::ProverData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        assert!(!prepared.is_empty(), "commit requires at least one matrix");
         let source_cells: usize = prepared
             .iter()
             .map(|(_, mat)| mat.height().saturating_mul(mat.width()))
             .sum();
-        let max_transform_workspace = prepared
+        let exceeds_domain = prepared
             .iter()
-            .map(|(domain, mat)| {
-                self.dft.coset_lde_workspace_bytes(
-                    mat.height(),
-                    mat.width(),
-                    added_bits,
-                    Goldilocks::GENERATOR / domain.shift(),
-                )
-            })
-            .max()
-            .unwrap_or(0);
+            .any(|(_, mat)| super::recompute::lde_exceeds_ntt_domain(mat.height(), added_bits));
+        let max_transform_workspace = if exceeds_domain {
+            usize::MAX
+        } else {
+            prepared
+                .iter()
+                .map(|(domain, mat)| {
+                    self.dft.coset_lde_workspace_bytes(
+                        mat.height(),
+                        mat.width(),
+                        added_bits,
+                        Goldilocks::GENERATOR / domain.shift(),
+                    )
+                })
+                .max()
+                .unwrap_or(0)
+        };
         let (initial_free, total_device_bytes) = super::device_memory_info(self.mmcs.device_id());
         let minimum_free = super::minimum_free_bytes();
         let lde_bytes = source_cells
@@ -666,6 +1037,11 @@ where
         let peak_workspace = max_trace_bytes
             .saturating_add(max_transform_workspace)
             .max(tree_workspace_bytes);
+        let fits_device = !exceeds_domain
+            && lde_bytes
+                .saturating_add(peak_workspace)
+                .saturating_add(minimum_free)
+                <= initial_free;
 
         if let Some(dir) = self.mmcs.spill_dir() {
             let reserve = minimum_free.saturating_add(128 << 20);
@@ -674,10 +1050,11 @@ where
                 .checked_div(4)
                 .unwrap_or(0)
                 .min(total_device_bytes / 6);
-            if lde_bytes
-                .saturating_add(peak_workspace)
-                .saturating_add(reserve)
-                > initial_free
+            if !fits_device
+                || lde_bytes
+                    .saturating_add(peak_workspace)
+                    .saturating_add(reserve)
+                    > initial_free
                 || lde_bytes > round_resident_budget
             {
                 let mut pack = SpillPackWriter::create(dir);
@@ -713,28 +1090,46 @@ where
             }
         }
 
-        if lde_bytes
-            .saturating_add(peak_workspace)
-            .saturating_add(minimum_free)
-            > initial_free
+        let prepared = if self.mmcs.spill_dir().is_none()
+            && let Some(cuda_dft) = (&self.dft as &dyn std::any::Any).downcast_ref::<CudaDft>()
         {
+            let storage = self.lde_storage();
+            let try_recompute = match storage {
+                super::recompute::LdeStorage::Recompute => true,
+                super::recompute::LdeStorage::Auto => !fits_device || exceeds_domain,
+                super::recompute::LdeStorage::Stored => false,
+            };
+            if try_recompute {
+                let shared: Vec<super::pcs::SharedEvaluation> = prepared
+                    .into_iter()
+                    .map(|(domain, mat)| (domain, std::sync::Arc::new(mat)))
+                    .collect();
+                match try_commit_shared_v6zk(
+                    cuda_dft, &self.mmcs, added_bits, storage, salt_seed, shared,
+                ) {
+                    Ok(committed) => return committed,
+                    Err(shared) => shared
+                        .into_iter()
+                        .map(|(domain, mat)| (domain, std::sync::Arc::unwrap_or_clone(mat)))
+                        .collect(),
+                }
+            } else {
+                prepared
+            }
+        } else {
+            prepared
+        };
+
+        if !fits_device {
             let dft = &self.dft;
             let ldes: Vec<RowMajorMatrix<Goldilocks>> = prepared
-                .into_par_iter()
+                .into_iter()
                 .map(|(domain, evals)| {
                     let shift = Goldilocks::GENERATOR / domain.shift();
                     if let Some(lde) = dft.try_coset_lde_batch_host(&evals, added_bits, shift) {
                         return lde;
                     }
-                    let cpu = Radix2DitParallel::<Goldilocks>::default();
-                    let mut lde = cpu
-                        .coset_lde_batch(evals, added_bits, shift)
-                        .bit_reverse_rows()
-                        .to_row_major_matrix();
-                    lde.values.par_iter_mut().for_each(|v| {
-                        *v = Goldilocks::from_u64(v.as_canonical_u64());
-                    });
-                    lde
+                    dft.coset_lde_to_host(&evals, added_bits, shift, None).0
                 })
                 .collect();
             return self.mmcs.commit_cpu_with_seed(ldes, salt_seed);
@@ -754,7 +1149,11 @@ where
         );
         if self.mmcs.spill_dir().is_some() {
             let count = ldes.len();
-            self.mmcs.commit_cuda_mixed_spilled_with_seed(
+            let shifts: Vec<Goldilocks> = prepared
+                .iter()
+                .map(|(domain, _)| Goldilocks::GENERATOR / domain.shift())
+                .collect();
+            let (commit, mut data) = self.mmcs.commit_cuda_mixed_spilled_with_seed(
                 ldes.into_iter().map(Some).collect(),
                 (0..count).map(|_| None).collect(),
                 (0..count).map(|_| None).collect(),
@@ -762,7 +1161,16 @@ where
                 Vec::new(),
                 Vec::new(),
                 salt_seed,
-            )
+            );
+            if let Some(cuda_dft) = (&self.dft as &dyn std::any::Any).downcast_ref::<CudaDft>() {
+                data.attach_evict_tier(super::recompute::evict_to_trace_tier(
+                    cuda_dft,
+                    shifts,
+                    added_bits,
+                    self.lde_storage(),
+                ));
+            }
+            (commit, data)
         } else {
             self.mmcs.commit_cuda_resident_with_seed(ldes, salt_seed)
         }
@@ -919,6 +1327,44 @@ where
                 .to_row_major_matrix();
             return self.re_evaluate_from_lde(lde_mat, poly_height, domain);
         }
+        if let Some(source) = self.mmcs.recompute_source(prover_data, idx) {
+            if domain.shift() == Goldilocks::GENERATOR
+                && domain.size() >= source.trace_height()
+                && domain.size() <= source.height()
+            {
+                let prefix = source.prefix_host(domain.size());
+                let width = prefix.width();
+                return RowMajorMatrixCow::new(Cow::Owned(prefix.values), width).bit_reverse_rows();
+            }
+            if domain.shift() == Goldilocks::ONE
+                && !source.is_shifted_coeffs()
+                && source.shift() == Goldilocks::GENERATOR
+            {
+                let trace = source.trace();
+                if trace.height() == domain.size() {
+                    let bitrev = trace.as_view().bit_reverse_rows().to_row_major_matrix();
+                    let width = bitrev.width();
+                    return RowMajorMatrixCow::new(Cow::Owned(bitrev.values), width)
+                        .bit_reverse_rows();
+                }
+                if trace.height() == 2 * domain.size() {
+                    let width = trace.width();
+                    let mut even = Vec::with_capacity(domain.size() * width);
+                    for row in 0..domain.size() {
+                        let start = (2 * row) * width;
+                        even.extend_from_slice(&trace.values[start..start + width]);
+                    }
+                    let natural = RowMajorMatrix::new(even, width);
+                    let bitrev = natural.as_view().bit_reverse_rows().to_row_major_matrix();
+                    return RowMajorMatrixCow::new(Cow::Owned(bitrev.values), width)
+                        .bit_reverse_rows();
+                }
+            }
+            let poly_height = source.trace_height();
+            let prefix = source.prefix_host(poly_height);
+            let lde_mat = prefix.as_view().bit_reverse_rows().to_row_major_matrix();
+            return self.re_evaluate_from_lde(lde_mat, poly_height, domain);
+        }
         if domain.shift() == Goldilocks::ONE
             && let Some(orig) = prover_data.clone_in_memory_original_trace(idx)
             && orig.height() == domain.size()
@@ -927,7 +1373,7 @@ where
             let width = bitrev.width();
             return RowMajorMatrixCow::new(Cow::Owned(bitrev.values), width).bit_reverse_rows();
         }
-        let lde = self.mmcs.get_matrices(prover_data)[idx];
+        let lde = self.mmcs.get_matrix(prover_data, idx);
         if domain.shift() == Goldilocks::GENERATOR && lde.height() >= domain.size() {
             return lde.split_rows(domain.size()).0.as_cow().bit_reverse_rows();
         }
@@ -1243,9 +1689,31 @@ where
                 }
             }
         }
+        let min_opened_height = openings_per_height
+            .iter()
+            .enumerate()
+            .filter_map(|(lh, &count)| (count > 0).then_some(1usize << lh))
+            .min()
+            .unwrap_or(0);
         let max_openings_per_height = openings_per_height.into_iter().max().unwrap_or(0);
         let final_fri_height = self.fri.blowup() * self.fri.final_poly_len();
-        if global_max_height > 1024 && global_max_height > final_fri_height {
+        let mut max_recompute_panel = 0usize;
+        for ((data, _), round_dims) in commitment_data_with_opening_points
+            .iter()
+            .zip(dimensions.iter())
+        {
+            for index in 0..round_dims.len() {
+                if let Some(source) = self.mmcs.recompute_source(data, index) {
+                    max_recompute_panel = max_recompute_panel
+                        .max(source.panel_device_bytes(1, source.max_added_bits()));
+                }
+            }
+        }
+        let any_recompute = max_recompute_panel > 0;
+        if (global_max_height > 1024 || any_recompute)
+            && global_max_height > final_fri_height
+            && (self.fri.log_final_poly_len == 0 || min_opened_height > final_fri_height)
+        {
             let device_id = self.mmcs.device_id();
             let (ext_degree, ext_w) = cuda_ext_degree_and_w::<Goldilocks, Challenge>();
             let point_logs = max_log.into_iter().collect_vec();
@@ -1262,19 +1730,25 @@ where
                 .sum();
             let (_, total_device_bytes) = super::device_memory_info(device_id);
             let minimum_free = super::minimum_free_bytes();
-            let fri_workspace_bytes = inverse_elements
+            // The reduced openings live through both phases of `open`. The
+            // reduction phase adds the workspace (denominators, coset,
+            // interpolation scratch) and one regenerated panel of the largest
+            // recomputed LDE; the workspace is dropped before folding, which
+            // adds the committed FRI codewords and their salted Merkle trees.
+            let reduced_bytes =
+                reduced_elements.saturating_mul(ext_degree * size_of::<Goldilocks>());
+            let reduction_phase_bytes = inverse_elements
                 .saturating_mul(ext_degree * size_of::<Goldilocks>())
                 .saturating_add(global_max_height.saturating_mul(size_of::<Goldilocks>()))
                 .saturating_add(
                     max_inverse_elements.saturating_mul(ext_degree * size_of::<Goldilocks>()),
                 )
-                .saturating_add(
-                    reduced_elements.saturating_mul(ext_degree * size_of::<Goldilocks>()),
-                )
-                .saturating_add(
-                    global_max_height.saturating_mul(ext_degree * size_of::<Goldilocks>() + 96),
-                )
-                .saturating_add(STREAM_BLOCK_BYTES)
+                .saturating_add(max_recompute_panel)
+                .saturating_add(STREAM_BLOCK_BYTES);
+            let folding_phase_bytes =
+                global_max_height.saturating_mul(ext_degree * size_of::<Goldilocks>() + 96);
+            let fri_workspace_bytes = reduced_bytes
+                .saturating_add(reduction_phase_bytes.max(folding_phase_bytes))
                 .saturating_add(total_device_bytes / 64);
             let admission_data = commitment_data_with_opening_points
                 .iter()
@@ -1285,7 +1759,18 @@ where
                 fri_workspace_bytes.saturating_add(minimum_free),
                 "fri",
             );
-            if free_after_admission >= fri_workspace_bytes.saturating_add(minimum_free) {
+            #[cfg(test)]
+            let free_after_admission =
+                if super::recompute::FAIL_FRI_ADMISSION.load(std::sync::atomic::Ordering::SeqCst) {
+                    0
+                } else {
+                    free_after_admission
+                };
+            // The host fallback below would materialize every recomputed LDE in
+            // full, so recomputed inputs always take the streamed GPU path.
+            if free_after_admission >= fri_workspace_bytes.saturating_add(minimum_free)
+                || max_recompute_panel > 0
+            {
                 let _streamed_guard = tracing::info_span!("stark/fri_streamed_zk").entered();
                 let log_global_max_height = log2_strict_usize(global_max_height);
                 let coset_gold = bit_reversed_coset::<Goldilocks>(log_global_max_height);
@@ -1310,12 +1795,34 @@ where
                     .map(|(data, _)| self.mmcs.spilled_matrices(data))
                     .collect_vec();
                 let any_cpu = cpu_round_matrices.iter().flatten().any(Option::is_some);
+                let cpu_opening_points_owned: Vec<Vec<Vec<Challenge>>> = if any_cpu {
+                    cpu_round_matrices
+                        .iter()
+                        .zip(opening_points.iter())
+                        .map(|(mats, &points)| {
+                            mats.iter()
+                                .zip(points.iter())
+                                .map(|(mat, pts)| {
+                                    if mat.is_some() {
+                                        pts.clone()
+                                    } else {
+                                        Vec::new()
+                                    }
+                                })
+                                .collect_vec()
+                        })
+                        .collect_vec()
+                } else {
+                    Vec::new()
+                };
+                let cpu_opening_points_refs: Vec<&Vec<Vec<Challenge>>> =
+                    cpu_opening_points_owned.iter().collect();
                 let (cpu_inv_denoms, mut workspace) = std::thread::scope(|scope| {
                     let cpu_task = scope.spawn(|| {
                         if any_cpu {
                             compute_inverse_denominators_for_dims(
                                 &dimensions,
-                                &opening_points,
+                                &cpu_opening_points_refs,
                                 &coset_gold,
                             )
                         } else {
@@ -1420,6 +1927,48 @@ where
                                                 })
                                                 .collect_vec(),
                                         );
+                                    }
+                                    if let Some(source) = self.mmcs.recompute_source(data, mat_idx)
+                                    {
+                                        if pts.is_empty() {
+                                            return Some(Vec::new());
+                                        }
+                                        assert_eq!(source.height(), dims.height);
+                                        assert_eq!(source.width(), dims.width);
+                                        let polynomial_height = source.trace_height();
+                                        let log_polynomial_height =
+                                            log2_strict_usize(polynomial_height);
+                                        let shift_pow = Goldilocks::GENERATOR
+                                            .exp_power_of_2(log_polynomial_height);
+                                        let unknown: Vec<(usize, Vec<Goldilocks>)> = pts
+                                            .iter()
+                                            .map(|&point| {
+                                                let scale = (point
+                                                    .exp_power_of_2(log_polynomial_height)
+                                                    - shift_pow)
+                                                    * (Goldilocks::from_usize(polynomial_height)
+                                                        * shift_pow)
+                                                        .inverse();
+                                                let (scale_buf, d) =
+                                                    ext_to_goldilocks::<Goldilocks, Challenge>(
+                                                        scale, ext_degree,
+                                                    );
+                                                (
+                                                    *inv_offsets.get(&point).unwrap(),
+                                                    scale_buf[..d].to_vec(),
+                                                )
+                                            })
+                                            .collect();
+                                        return Some(super::pcs::interpolate_recomputed::<
+                                            Goldilocks,
+                                            Challenge,
+                                        >(
+                                            &mut workspace,
+                                            source,
+                                            &unknown,
+                                            ext_degree,
+                                            ext_w,
+                                        ));
                                     }
                                     if !self.mmcs.is_matrix_cuda_resident(data, mat_idx) {
                                         return None;
@@ -1604,6 +2153,8 @@ where
                     let mut reduced: [Option<CudaReducedOpening>; 33] =
                         core::array::from_fn(|_| None);
                     let mut reduction_tasks = CudaReductionTasks::new(ext_degree);
+                    let mut recomputed_reductions: Vec<super::pcs::RecomputedReduction<'_>> =
+                        Vec::new();
                     for (
                         ((((data, points), round_dims), openings_round), offsets_round),
                         spilled_mats,
@@ -1665,6 +2216,42 @@ where
                                 );
                                 continue;
                             }
+                            if let Some(source) = self.mmcs.recompute_source(data, mat_idx) {
+                                let lh = log2_strict_usize(dims.height);
+                                reduced[lh].get_or_insert_with(|| {
+                                    CudaReducedOpening::new_with_degree(
+                                        device_id,
+                                        dims.height,
+                                        ext_degree,
+                                    )
+                                });
+                                let entries =
+                                    pts.iter()
+                                        .zip(openings)
+                                        .zip(offsets)
+                                        .map(|((&point, vals), &offset)| {
+                                            let reduced_y: Challenge = dot_product(
+                                                col_weights.iter().copied(),
+                                                vals.iter().copied(),
+                                            );
+                                            let (y_buf, d) =
+                                                ext_to_goldilocks::<Goldilocks, Challenge>(
+                                                    reduced_y, ext_degree,
+                                                );
+                                            let (off_buf, _) =
+                                                ext_to_goldilocks::<Goldilocks, Challenge>(
+                                                    offset, ext_degree,
+                                                );
+                                            (
+                                                *inv_offsets.get(&point).unwrap(),
+                                                y_buf[..d].to_vec(),
+                                                off_buf[..d].to_vec(),
+                                            )
+                                        })
+                                        .collect_vec();
+                                recomputed_reductions.push((source, lh, entries));
+                                continue;
+                            }
                             if !self.mmcs.is_matrix_cuda_resident(data, mat_idx) {
                                 continue;
                             }
@@ -1703,6 +2290,16 @@ where
                     }
                     if !reduction_tasks.is_empty() {
                         workspace.reduce(&reduction_tasks, &col_weights_flat, ext_w);
+                    }
+                    if !recomputed_reductions.is_empty() {
+                        super::pcs::reduce_recomputed::<Goldilocks, Challenge>(
+                            &mut workspace,
+                            &mut reduced,
+                            &recomputed_reductions,
+                            &col_weights_flat,
+                            ext_degree,
+                            ext_w,
+                        );
                     }
                     (cpu_task.join().unwrap(), reduced)
                 });
@@ -1763,7 +2360,6 @@ where
             .zip(dimensions.iter())
             .map(|((data, points), round_dims)| {
                 let spilled_mats = self.mmcs.spilled_matrices(data);
-                let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Goldilocks>>> = None;
                 points
                     .iter()
                     .zip(round_dims.iter())
@@ -1786,9 +2382,7 @@ where
                             }
                             return evals_per_point;
                         }
-                        let mats =
-                            host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                        let mat = mats[mat_idx].as_view();
+                        let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                         let (low_coset, _) = mat.split_rows(h);
                         points_for_mat
                             .iter()
@@ -1844,7 +2438,6 @@ where
                 .zip(all_opened_values.iter())
         {
             let spilled_mats = self.mmcs.spilled_matrices(data);
-            let mut host_mats_cache: Option<Vec<&RowMajorMatrix<Goldilocks>>> = None;
             for (mat_idx, (((points_for_mat, dims), openings_for_mat), spilled_mat)) in points
                 .iter()
                 .zip(round_dims.iter())
@@ -1906,8 +2499,7 @@ where
                         }
                     }
                 } else {
-                    let mats = host_mats_cache.get_or_insert_with(|| self.mmcs.get_matrices(data));
-                    let mat = mats[mat_idx].as_view();
+                    let mat = self.mmcs.get_matrix(data, mat_idx).as_view();
                     let mat_compressed = mat
                         .rowwise_packed_dot_product::<Challenge>(&packed_col_weights)
                         .collect::<Vec<_>>();

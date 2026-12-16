@@ -33,7 +33,8 @@ parameters of any profile with a 128-bit theorem; the test is about the
 decoders and the verifier, not about the parameters. The parameters of the
 other fixtures are given in their section below. All fixtures are written by
 `multi-stark/tests/v6_byte_fixtures.rs`; the first five are those of Ix's
-generator, byte for byte, with the pinning flag added to the key.
+generator, byte for byte, with the key in layout version `7`: the pinning flag
+added as an eighth parameter and the version raised from `6`.
 
 For each fixture the test builds a `Profile` with the key's FRI parameters and
 the batch's sizes as bounds, and checks that `Profile.verifyBytes` accepts
@@ -48,7 +49,9 @@ proof-of-work witness when no commit grinding is configured
 (`single_no_prep/nonzero_cpow`), and a valid proof for a key with parameters
 below the fixtures' (`single_no_prep/below_floor`). The pinned fixtures'
 bounds carry the exact row sums of their batches, and one row fewer in either
-row budget makes the pinned verifier reject.
+row budget makes the pinned verifier reject. Encodings of a valid proof that
+are not canonical (`noncanonical/`) and keys of layout version `6`
+(`legacy_v6_keys/`) are rejected.
 
 This is a test on a handful of proofs. Nothing is proved here.
 -/
@@ -275,10 +278,53 @@ def nonzeroCommitPow : ByteArray :=
   include_bytes "../vectors/stark/v6-bytes/single_no_prep/nonzero_cpow/proof.bin"
 
 -- At zero commit grinding the witness is neither absorbed nor checked
--- (`Challenger.checkWitness`, as Plonky3's `check_witness`), so the changed
--- proof is accepted. Ix's verifier additionally requires the witness to be
--- zero; this one, like multi-stark's, does not.
-#guard accepts (profile singleNoPrep) { singleNoPrep with proof := nonzeroCommitPow }
+-- (`Challenger.checkWitness`, as Plonky3's `check_witness`), so the STARK
+-- verifier alone accepts the changed proof; the byte-level verifier requires
+-- the witness to be `0` (`Profile.powWitnessesCanonical`), as multi-stark's
+-- does, and rejects it.
+#guard !accepts (profile singleNoPrep) { singleNoPrep with proof := nonzeroCommitPow }
+#guard match decodeKey singleNoPrep.system, decodeBatch nonzeroCommitPow with
+  | some k, some b => match k.toSystem with
+    | some sys => (profile singleNoPrep).verifyBatch (v6BatchInit k) sys b
+        && !(profile singleNoPrep).powWitnessesCanonical b
+    | none => false
+  | _, _ => false
+
+/-! ## Non-canonical encodings
+
+The files under `noncanonical` are a key without fixed traces and without
+grinding (blowup `16`, `77` queries), the claims, a valid proof, and three
+other encodings of it, each of which multi-stark's verifier rejects
+(`multi-stark/tests/v6_byte_fixtures.rs`, `noncanonical_encodings_are_rejected`):
+a commit grinding witness of `1`, a query grinding witness of `1`, and the
+fixed-trace openings as a present but empty round (`Some(vec![])`) in place of
+an absent one. The byte-level verifier rejects the same three. -/
+
+/-- The valid proof of `noncanonical`. -/
+def zeroPow : Fixture where
+  system := include_bytes "../vectors/stark/v6-bytes/noncanonical/system.bin"
+  claims := include_bytes "../vectors/stark/v6-bytes/noncanonical/claims.bin"
+  proof := include_bytes "../vectors/stark/v6-bytes/noncanonical/proof.bin"
+  bounds := ⟨1, 1, 0, 4, 0, 0⟩
+
+/-- The profile of `noncanonical`: no grinding in either phase. -/
+def zeroPowProfile : Profile :=
+  { profile zeroPow with fri := { fixtureFri with queryPowBits := 0 } }
+
+/-- The three other encodings of the proof of `noncanonical`. -/
+def noncanonicalProofs : List (String × ByteArray) :=
+  [("commit_pow", include_bytes "../vectors/stark/v6-bytes/noncanonical/commit_pow.bin"),
+   ("query_pow", include_bytes "../vectors/stark/v6-bytes/noncanonical/query_pow.bin"),
+   ("empty_prep", include_bytes "../vectors/stark/v6-bytes/noncanonical/empty_prep.bin")]
+
+#guard accepts zeroPowProfile zeroPow
+#guard noncanonicalProofs.all fun (_, p) => !accepts zeroPowProfile { zeroPow with proof := p }
+-- The grinding witnesses decode and fail `powWitnessesCanonical`; the empty
+-- round of fixed-trace openings does not decode.
+#guard noncanonicalProofs.map (fun (n, p) => (n, (decodeBatch p).map zeroPowProfile.powWitnessesCanonical)) ==
+  [("commit_pow", some false), ("query_pow", some false), ("empty_prep", none)]
+-- Present and empty differs from absent in one tag byte and an empty length.
+#guard (noncanonicalProofs.getD 2 ("", .empty)).2.size == zeroPow.proof.size + 8
 
 /-- A valid proof for the circuit of `single_no_prep` under blowup `4`, `4`
 queries, one bit of commit grinding and two bits of query grinding. -/
@@ -297,6 +343,36 @@ def belowFloorFri : FriParams :=
 -- rejected under those of the other fixtures.
 #guard accepts { profile belowFloor with fri := belowFloorFri } belowFloor
 #guard !accepts (profile belowFloor) belowFloor
+
+/-! ## Keys of layout version `6`
+
+Ix's `stark-key` wrote keys with seven `u16` parameters and no pinning flag under version `6`.
+The files under `legacy_v6_keys` are such keys, for the circuits of five fixtures, whose proofs
+are unchanged. They decode to nothing (`Wire.keyVersion` is `7`), and the verifier rejects
+them with the fixture's proof. -/
+
+/-- A `u16`, as two bytes. -/
+def u16Bytes (n : Nat) : ByteArray := ⟨(encU16 n).toArray⟩
+
+/-- The keys of layout version `6` of `grouped_prep`, `memseg_two_shard`, `prep_first`,
+`single_no_prep` and `two_shard`, with the fixtures of the same circuits. -/
+def legacyKeys : List (ByteArray × Fixture) :=
+  [(include_bytes "../vectors/stark/v6-bytes/legacy_v6_keys/grouped_prep.bin", groupedPrep),
+   (include_bytes "../vectors/stark/v6-bytes/legacy_v6_keys/memseg_two_shard.bin", memsegTwoShard),
+   (include_bytes "../vectors/stark/v6-bytes/legacy_v6_keys/prep_first.bin", prepFirst),
+   (include_bytes "../vectors/stark/v6-bytes/legacy_v6_keys/single_no_prep.bin", singleNoPrep),
+   (include_bytes "../vectors/stark/v6-bytes/legacy_v6_keys/two_shard.bin", twoShard)]
+
+#guard legacyKeys.all fun (k, _) => k[0]! == 6 && k[1]! == 0
+#guard legacyKeys.all fun (k, _) => (decodeKey k).isNone
+#guard legacyKeys.all fun (k, f) => !accepts (profile f) { f with system := k }
+-- The current key of each is the legacy key with the version raised and the flag `0` inserted
+-- after the seven parameters.
+#guard legacyKeys.all fun (k, f) =>
+  f.system == (u16Bytes keyVersion ++ k.extract 2 52 ++ u16Bytes 0 ++ k.extract 52 k.size)
+-- With only its version raised, a legacy key of one circuit has its circuit count `1` read as
+-- the pinning flag; it still fails to decode, at the circuit records.
+#guard legacyKeys.all fun (k, _) => (decodeKey (u16Bytes keyVersion ++ k.extract 2 k.size)).isNone
 
 /-! ## Stage-1 pinning
 

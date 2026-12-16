@@ -143,6 +143,46 @@ section PinnedStark
 variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
   {fslots slots width : ℕ} (B : Bounds)
 
+/-- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569With
+    {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (s₀ : D) (sys : System Goldilocks D)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 128 * (5 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 128 * (5 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 128 * (10 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q) (attempt : A → PAttemptPruned Goldilocks GoldilocksExt3 D) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchPinnedPrunedSpongeAcceptsWith qlog s₀ starkModel sys false f
+            (attempt out.1) = true ∧
+            BatchCoveredPinned sys B (attempt out.1) ∧
+            BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
+      (batchExperimentPinnedSponge s₀ starkModel sys B false adv attempt) [] ≤
+      (Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
+          (2 * Fintype.card D) :=
+  soundness_verifyBatchTensorPinnedPrunedSpongeJWith (qlog := qlog) s₀ starkModel sys (569 / 1024) B hplain
+    Fp3Model.two_ne_zero hmainW hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp) (by norm_num)
+    (by norm_num) (by rw [hbl]; norm_num) (L := 5) (by rw [hbl]; norm_num) (by positivity)
+    hfslots hslots hcommit hquery hwidth
+    (fun v hs => rbrSound_pcsTensorP_v6_569 sys hbl hqn hqpow v hs)
+    (roundErrP_le_128 sys B 5 hC hZ hβ hγ (by rw [show Nat.choose 5 2 = 10 by decide]; exact hpin))
+    (by positivity) hadv attempt
+
 /-- **Constraints, pinning and lookup balance for the pinned batch verifier at `v6`
 (`θ = 569 / 1024`, `L = 5`) over `GoldilocksExt3`**, for any number of circuits and shards within
 the bounds, with per-query error `(3 / 4) / 2 ^ 128`: the probability that
@@ -177,12 +217,51 @@ theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569 (s₀ : D) (sys : System
       (Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
         3 * ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) ^ 2 /
           (2 * Fintype.card D) :=
-  soundness_verifyBatchTensorPinnedPrunedSpongeJ s₀ starkModel sys (569 / 1024) B hplain
-    Fp3Model.two_ne_zero hmainW hfixed hheightOk hN (Fp3Model.natCast_inj_le hNp) (by norm_num)
-    (by norm_num) (by rw [hbl]; norm_num) (L := 5) (by rw [hbl]; norm_num) (by positivity)
-    hfslots hslots hcommit hquery hwidth
-    (fun v hs => rbrSound_pcsTensorP_v6_569 sys hbl hqn hqpow v hs)
-    (roundErrP_le_128 sys B 5 hC hZ hβ hγ (by rw [show Nat.choose 5 2 = 10 by decide]; exact hpin)) (by positivity) hadv attempt
+  soundness_verifyBatchPinnedPrunedSpongeJ_v6_569With (qlog := Stark.quotientLog) (s₀ := s₀)
+    (sys := sys) (hbl := hbl) (hqn := hqn) (hqpow := hqpow) (hplain := hplain) (hmainW := hmainW)
+    (hfixed := hfixed) (hheightOk := hheightOk) (hN := hN) (hNp := hNp) (hC := hC) (hZ := hZ)
+    (hβ := hβ) (hγ := hγ) (hpin := hpin) (hfslots := hfslots) (hslots := hslots)
+    (hcommit := hcommit) (hquery := hquery) (hwidth := hwidth) (hadv := hadv) (attempt := attempt)
+    ..
+
+/-- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32With
+    {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (s₀ : Digest)
+    (sys : System Goldilocks Digest)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hC : 4 * 2 ^ 128 * (5 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 128 * (5 * zetaBound sys + cosetBound sys) ≤ 3 * Goldilocks.order ^ 3)
+    (hβ : 4 * 2 ^ 128 * (2 * rowItemBound B) ≤ 3 * Goldilocks.order ^ 3)
+    (hγ : 4 * 2 ^ 128 * (2 * rowItemBound B * lenBound sys B) ≤ 3 * Goldilocks.order ^ 3)
+    (hpin : 4 * 2 ^ 128 * (10 * B.rows) ≤ 3 * Goldilocks.order ^ 3)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (hQ : 6 * (Q + B.shards * shardQueriesPinnedSponge sys B 32) ≤ 2 ^ 128)
+    (attempt : A → PAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchPinnedPrunedSpongeAcceptsWith qlog s₀ starkModel sys false f
+            (attempt out.1) = true ∧
+            BatchCoveredPinned sys B (attempt out.1) ∧
+            BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
+      (batchExperimentPinnedSponge s₀ starkModel sys B false adv attempt) [] ≤
+      ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) / 2 ^ 128 := by
+  refine le_trans (soundness_verifyBatchPinnedPrunedSpongeJ_v6_569With (qlog := qlog) B s₀ sys hbl hqn hqpow hplain
+    hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin hfslots hslots hcommit hquery hwidth hadv
+    attempt) ?_
+  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat]
+  exact Budget128.digest32_budget_nat hQ
 
 /-- **The pinned batch verifier at `v6` with the 32-byte digest (`Digest`), literal bound**:
 `≤ N / 2 ^ 128` for `N = Q + S_max · shardQueries` with `6 N ≤ 2 ^ 128`. -/
@@ -213,12 +292,13 @@ theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32 (s₀ : Digest)
             BatchCoveredPinned sys B (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B false adv attempt) [] ≤
-      ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) / 2 ^ 128 := by
-  refine le_trans (soundness_verifyBatchPinnedPrunedSpongeJ_v6_569 B s₀ sys hbl hqn hqpow hplain
-    hmainW hfixed hheightOk hN hNp hC hZ hβ hγ hpin hfslots hslots hcommit hquery hwidth hadv
-    attempt) ?_
-  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat]
-  exact Budget128.digest32_budget_nat hQ
+      ((Q + B.shards * shardQueriesPinnedSponge sys B 32 : ℕ) : ℝ) / 2 ^ 128 :=
+  soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32With (qlog := Stark.quotientLog)
+    (s₀ := s₀) (sys := sys) (hbl := hbl) (hqn := hqn) (hqpow := hqpow) (hplain := hplain)
+    (hmainW := hmainW) (hfixed := hfixed) (hheightOk := hheightOk) (hN := hN) (hNp := hNp)
+    (hC := hC) (hZ := hZ) (hβ := hβ) (hγ := hγ) (hpin := hpin) (hfslots := hfslots)
+    (hslots := hslots) (hcommit := hcommit) (hquery := hquery) (hwidth := hwidth) (hadv := hadv)
+    (hQ := hQ) (attempt := attempt) ..
 
 end PinnedStark
 
@@ -259,6 +339,40 @@ theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_checked (s₀ : D)
     (by rw [show Nat.choose 5 2 = 10 by decide] at hpin; exact hpin) hfslots hslots hcommit hquery
     hwidth hadv attempt
 
+/-- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checkedWith
+    {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (s₀ : Digest)
+    (sys : System Goldilocks Digest)
+    (hbl : sys.fri.logBlowup = 2) (hqn : 128 ≤ sys.fri.numQueries)
+    (hqpow : sys.fri.queryPowBits = 20) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 B sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (hcommit : sys.fri.commitPowBits ≤ width) (hquery : sys.fri.queryPowBits ≤ width)
+    (hwidth : 32 ≤ width) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width) A}
+    {Q : ℕ} (hadv : adv.QueryBound Q)
+    (hQ : 6 * (Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32) ≤ 2 ^ 128)
+    (attempt : A → PAttemptPruned Goldilocks GoldilocksExt3 Digest) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 Digest Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            batchPinnedPrunedSpongeAcceptsWith qlog s₀ starkModel sys false f
+            (attempt out.1) = true ∧
+            BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
+            BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
+      (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds false adv attempt) [] ≤
+      ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
+  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
+  exact soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32With (qlog := qlog) B.toBounds s₀ sys hbl hqn hqpow
+    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) (Admissible.mainWidthOk_sound hmainOk)
+    hfixed hheightOk hN hNp hC hZ hβ hγ
+    (by rw [show Nat.choose 5 2 = 10 by decide] at hpin; exact hpin) hfslots hslots hcommit hquery
+    hwidth hadv hQ attempt
+
 /-- `soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32` with the checks of an admissible
 key, the numeric check of the pinned verifier and the main-width check in place of its hypotheses on
 the system and the bounds: `≤ N / 2 ^ 128` for `6 N ≤ 2 ^ 128`. -/
@@ -282,14 +396,12 @@ theorem soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checked (s₀ :
             BatchCoveredPinned sys B.toBounds (attempt out.1) ∧
             BatchViolatesPinnedJ s₀ starkModel sys (569 / 1024) l f (attempt out.1))
       (batchExperimentPinnedSponge s₀ starkModel sys B.toBounds false adv attempt) [] ≤
-      ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 := by
-  obtain ⟨hC, hZ, hpin, hβ, hγ, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
-  obtain ⟨hfixed, hheightOk, hplain⟩ := CertiFri.Stark.System.admissible_sound hadm
-  exact soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32 B.toBounds s₀ sys hbl hqn hqpow
-    (fun c hc => hplain c (Array.mem_toList_iff.mp hc)) (Admissible.mainWidthOk_sound hmainOk)
-    hfixed hheightOk hN hNp hC hZ hβ hγ
-    (by rw [show Nat.choose 5 2 = 10 by decide] at hpin; exact hpin) hfslots hslots hcommit hquery
-    hwidth hadv hQ attempt
+      ((Q + B.shards * shardQueriesPinnedSponge sys B.toBounds 32 : ℕ) : ℝ) / 2 ^ 128 :=
+  soundness_verifyBatchPinnedPrunedSpongeJ_v6_569_digest32_checkedWith (qlog := Stark.quotientLog)
+    (s₀ := s₀) (sys := sys) (hbl := hbl) (hqn := hqn) (hqpow := hqpow) (hadm := hadm)
+    (hpinOk := hpinOk) (hmainOk := hmainOk) (hfslots := hfslots) (hslots := hslots)
+    (hcommit := hcommit) (hquery := hquery) (hwidth := hwidth) (hadv := hadv) (hQ := hQ)
+    (attempt := attempt) ..
 
 end PinnedChecked
 

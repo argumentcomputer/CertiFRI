@@ -1,4 +1,5 @@
 import CertiFri.Stark.Pinned
+import CertiFri.Stark.QuotientFits
 import CertiFriP3.GoldilocksExt3
 import CertiFriP3.Digest
 import CertiFriP3.Pruned
@@ -39,12 +40,14 @@ the claimed values at `z₀`, a `Vec<Vec<Vec<Challenge>>>` (`decodeBatchPinned`)
 without pinning nothing follows them.
 
 **The key** is the dense `v6` verifying-key format of Ix's `stark-key` crate
-(`to_bytes`, `from_bytes`): `u16` header fields, `u16` node identifiers, the
-variable's source and row packed into the node tag, small and large constants
-under distinct tags, then the preprocessed commitment and the preprocessed
-index of each circuit (`0xFFFF` for none). The eighth `u16` parameter is the
-stage-1 pinning flag, `0` or `1`; it is bound into the challenger seed. See
-`Key`.
+(`to_bytes`, `from_bytes`) in its layout version `7` (`keyVersion`): `u16`
+header fields, `u16` node identifiers, the variable's source and row packed into
+the node tag, small and large constants under distinct tags, then the
+preprocessed commitment and the preprocessed index of each circuit (`0xFFFF`
+for none). The eighth `u16` parameter is the stage-1 pinning flag, `0` or `1`;
+it is bound into the challenger seed. The layout version is not: the challenger
+seed and the digest of the circuits are those of protocol `v6` under either
+layout. See `Key`.
 
 ## Failing closed
 
@@ -55,7 +58,10 @@ Every decoder rejects (`none`):
   below `2 ^ 16` (which has a small encoding);
 * a `bool` or `Option` tag or a pinning flag other than `0` or `1`, and an
   unknown node tag;
-* a key with another protocol version, extension degree or FRI batching.
+* a round of fixed-trace openings that is present but empty, a second encoding
+  of the absent round (`preprocessedRound`);
+* a key with another layout version (`keyVersion`; the version `6` layout,
+  without the pinning flag, included), extension degree or FRI batching.
 
 A length is read as a number and the elements are then read one by one, so a
 length larger than the input fails when the input runs out; nothing is
@@ -270,7 +276,7 @@ def encodeClaims (cs : Array (Array Goldilocks)) : ByteArray := ⟨(encClaims cs
 The dense `v6` key of `stark-key`:
 
 ```text
-u16 protocol_version = 6, u16 extension_degree = 3, u16 fri_batching = 1
+u16 key_version = 7 (keyVersion), u16 extension_degree = 3, u16 fri_batching = 1
 32 bytes vk_digest
 u16 x 8  log_blowup, cap_height, log_final_poly_len, max_log_arity,
          num_queries, commit_proof_of_work_bits, query_proof_of_work_bits,
@@ -514,10 +520,16 @@ def encPrepIndex : Option Nat → List UInt8
   | none => encU16 65535
   | some i => encU16 i
 
+/-- The version of the key layout, the first `u16` of a key. Version `7` is the layout `key`
+reads: the header of version `6` with the stage-1 pinning flag as an eighth parameter. A key of
+version `6` has the circuit count where this layout has the flag; the version check rejects it
+instead of reading its fields shifted by one. -/
+def keyVersion : Nat := 7
+
 /-- A key, without its checks. -/
 def key : Decoder Key := do
   let version ← u16
-  ensure (version == 6)
+  ensure (version == keyVersion)
   let extDegree ← u16
   ensure (extDegree == 3)
   let batching ← u16
@@ -533,7 +545,7 @@ def key : Decoder Key := do
 /-- A key (`to_bytes`). The circuit count is written once; the key is expected
 to have one preprocessed index per circuit. -/
 def encKey (k : Key) : List UInt8 :=
-  encU16 6 ++ encU16 3 ++ encU16 1 ++ encDigest k.vkDigest ++ encKeyParams k.params
+  encU16 keyVersion ++ encU16 3 ++ encU16 1 ++ encDigest k.vkDigest ++ encKeyParams k.params
     ++ encU16 k.circuits.size ++ encMany encKeyCircuit k.circuits
     ++ encKeyCommit k.preprocessedCommit ++ encMany encPrepIndex k.preprocessedIndices
 
@@ -724,7 +736,13 @@ the record passes:
 * the compiler's contexts (`contextsOk`);
 * the recorded constraint degree is the larger of the degree of the roots and
   of the lookup constraints;
-* the quotient has at most `2 ^ logBlowup` chunks. -/
+* the quotient has at most `2 ^ logBlowup` chunks;
+* the quotient fits in its chunks on every trace height up to `2 ^ twoAdicity`
+  (`Graph.quotientFits`): every folded constraint has degree below
+  `(quotientDegree + 1) * n` with the transition selector counted as degree
+  one. The recorded degree counts it as zero, and a zero with two
+  transition-selector factors would otherwise pass with a quotient that does not
+  fit, rejecting every honest proof. -/
 def KeyCircuit.validate (logBlowup : Nat) (c : KeyCircuit) : Option Nat := do
   let h := c.preprocessedHeight
   if h == 0 then
@@ -740,6 +758,7 @@ def KeyCircuit.validate (logBlowup : Nat) (c : KeyCircuit) : Option Nat := do
   let userMax := c.graph.zeros.foldl (fun acc z => max acc (degrees.getD z 0)) 0
   if max userMax (c.lookupDegree degrees) != c.maxConstraintDegree then none
   if !decide (c.quotientDegree ≤ 2 ^ logBlowup) then none
+  if !c.graph.quotientFits c.quotientDegree c.lookupGroupSize twoAdicity then none
   some userMax
 
 /-- The bytes hashed into the digest of the circuits
@@ -839,14 +858,27 @@ def KeyCircuit.toCircuit (c : KeyCircuit) : Circuit Goldilocks where
   constraintCount := c.constraintCount
   maxConstraintDegree := c.maxConstraintDegree
 
-/-- **The system a key describes**, whatever its pinning flag. The largest log
-trace height is `twoAdicity - logBlowup`, as in multi-stark's `v6`
-configuration.
+/-- The largest log height of a low-degree extension of a key without stage-1
+pinning: `2 ^ 31`, one below the two-adicity of Goldilocks.
+
+The one-shard soundness theorems of the verifier without pinning bound the
+error of the opening proof through the Johnson list size, which grows with the
+evaluation domain; at the binary `v6` parameters (`logBlowup = 2`) and at
+`FriParams.ultraCompact400KBZk` that bound reaches `128` bits only for
+domains of at most `2 ^ 31` points. The trace height of such a key is
+therefore at most `2 ^ (31 - logBlowup)`; the verifier's shape check
+(`k ≤ maxLogDegree`, `k + log₂ q ≤ maxLogDegree`) rejects every taller
+trace. Keys with stage-1 pinning keep `twoAdicity - logBlowup`: their
+theorems bound the rows of a batch by the row budgets of the profile. -/
+def unpinnedMaxLogLdeHeight : Nat := 31
+
+/-- **The system a key describes**, whatever its pinning flag, with the largest
+log trace height `maxLogDegree`.
 
 The verifier here opens commitments of a single root only, so the key must
 have cap height `0`, and its preprocessed commitment, if any, exactly one
 root; otherwise there is no system. -/
-def Key.buildSystem (k : Key) : Option (System Goldilocks Digest) :=
+def Key.buildSystem (k : Key) (maxLogDegree : Nat) : Option (System Goldilocks Digest) :=
   if k.params.capHeight != 0 then none
   else
     let commit? : Option (Option Digest) :=
@@ -861,19 +893,35 @@ def Key.buildSystem (k : Key) : Option (System Goldilocks Digest) :=
         preprocessedCommit := commit
         preprocessedIndices := k.preprocessedIndices
         fri := k.params.toFriParams
-        maxLogDegree := twoAdicity - k.params.logBlowup }
+        maxLogDegree := maxLogDegree }
 
 /-- **The system of a key without stage-1 pinning**, the one the verifiers of
 `CertiFri/Stark/Verifier.lean` check batches against: none for a key with the
-pinning flag set. -/
+pinning flag set. Its largest log trace height is
+`unpinnedMaxLogLdeHeight - logBlowup`. -/
 def Key.toSystem (k : Key) : Option (System Goldilocks Digest) :=
-  if k.params.stage1Pinning then none else k.buildSystem
+  if k.params.stage1Pinning then none
+  else k.buildSystem (unpinnedMaxLogLdeHeight - k.params.logBlowup)
 
 /-- **The system of a key with stage-1 pinning**, the one the verifiers of
 `CertiFri/Stark/Pinned.lean` check batches against: none for a key without the
-pinning flag. -/
+pinning flag. Its largest log trace height is `twoAdicity - logBlowup`, as in
+multi-stark's `v6` configuration. -/
 def Key.toPinnedSystem (k : Key) : Option (System Goldilocks Digest) :=
-  if k.params.stage1Pinning then k.buildSystem else none
+  if k.params.stage1Pinning then k.buildSystem (twoAdicity - k.params.logBlowup) else none
+
+/-- The system of a key without stage-1 pinning has the largest log trace
+height `unpinnedMaxLogLdeHeight - logBlowup`. -/
+theorem Key.toSystem_maxLogDegree {k : Key} {sys : System Goldilocks Digest}
+    (h : k.toSystem = some sys) :
+    sys.maxLogDegree = unpinnedMaxLogLdeHeight - sys.fri.logBlowup := by
+  unfold Key.toSystem Key.buildSystem at h
+  split at h
+  · exact absurd h (by simp)
+  · split at h
+    · exact absurd h (by simp)
+    · obtain ⟨commit, -, rfl⟩ := Option.map_eq_some_iff.mp h
+      rfl
 
 /-! ## Batch proofs -/
 
@@ -924,10 +972,20 @@ def friProof : Decoder
 /-- Opened values of one commitment round, by matrix, point and column. -/
 def openedRound : Decoder (Array (Array (Array GoldilocksExt3))) := vec (vec (vec ext3))
 
+/-- The opened values of the fixed traces: absent (`None`), read as no
+matrices, or present with at least one matrix. `Some` of no matrices, a second
+encoding of the absent round, is rejected, as multi-stark's verifier rejects it
+(`None` exactly when the key has no fixed traces). -/
+def preprocessedRound : Decoder (Array (Array (Array GoldilocksExt3))) := do
+  let opened ← option openedRound
+  match opened with
+  | none => pure #[]
+  | some r => if r.size = 0 then fail else pure r
+
 /-- One shard proof (`Proof`): the activation bitmap, the three commitments,
 the accumulators, the log trace heights (bytes), the opening proof, and the
-opened values of the quotients, of the fixed traces (optional), of the main
-traces and of the lookup traces. -/
+opened values of the quotients, of the fixed traces (optional, nonempty when
+present: `preprocessedRound`), of the main traces and of the lookup traces. -/
 def shardProof : Decoder ShardProof := do
   let active ← vec bool
   let stage1Commit ← cap1
@@ -937,11 +995,11 @@ def shardProof : Decoder ShardProof := do
   let logDegrees ← vec u8
   let openingProof ← friProof
   let quotientOpened ← openedRound
-  let preprocessedOpened ← option openedRound
+  let preprocessedOpened ← preprocessedRound
   let stage1Opened ← openedRound
   let stage2Opened ← openedRound
   pure ⟨active, stage1Commit, stage2Commit, quotientCommit, intermediateAccumulators, logDegrees,
-    quotientOpened, preprocessedOpened.getD #[], stage1Opened, stage2Opened, openingProof⟩
+    quotientOpened, preprocessedOpened, stage1Opened, stage2Opened, openingProof⟩
 
 /-- One shard header (`ShardHeader`). -/
 def shardHeader : Decoder (ShardHeader Goldilocks Digest) := do

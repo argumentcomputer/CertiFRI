@@ -10,13 +10,16 @@ in its v5 protocol (`CertiFri/Stark/`): see
 [The multi-stark verifier](#the-multi-stark-verifier). The protocol is not
 zero-knowledge.
 
-No theorem here covers the protocol ix ships, multi-stark v6. v6 batches the
-opening claims with tensor weights (`FriBatching::Tensor`, which ix's keys
-require), while `Fri.verify` and the port batch by powers of one challenge; its
-transcript also absorbs the extension degree, a modulus tag and the
-verifying-key digest, which the port's does not; and it works over the cubic
-extension of Goldilocks, while the STARK theorems are stated over the
-quadratic one. See [TODO.md](TODO.md), section 1.
+The protocol ix ships, multi-stark v6, batches the opening claims with tensor weights
+(`FriBatching::Tensor`), absorbs the extension degree, a modulus tag and the verifying-key digest
+into its transcript, and works over the cubic extension of Goldilocks. The theorems of the first
+sections below (`Fri.verify`, the v5 port) do not cover it: they batch by powers of one challenge
+and are stated over the quadratic extension. The v6 verifiers (`Profile.verifyBytes`,
+`Profile.verifyBytesPinned` and the compact verifiers of `CertiFriP3/`) and their byte-level
+soundness theorems over the cubic extension are in
+[Tensor-batched STARK soundness](#tensor-batched-stark-soundness-v6-ep1) and
+[docs/verified-128-bit-stark-design.md](docs/verified-128-bit-stark-design.md); their statements
+are locked under `Proofs/CertiFriProofs/Audit128/`.
 
 ## Status
 
@@ -226,15 +229,23 @@ evaluation of the final polynomial (`Proofs/CertiFriProofs/Poly.lean`).
   unpacked and then checked by the certified Merkle check
   (`P3.prunedMmcs_accepts`), but the soundness theorem is stated for one path
   per query.
-- That a proof-of-work witness exists: completeness assumes the search
-  succeeded. Completeness with Plonky3's pruned Merkle proofs. Anything about
-  the Rust prover: the honest prover of the completeness theorem is a
-  mathematical definition.
+- For the FRI verifier alone, that a proof-of-work witness exists: its
+  completeness theorem assumes the search succeeded, and it is stated for one
+  Merkle path per query. The STARK-level completeness theorems
+  (`verifyBytesPinned_complete_final`, `verifyBytes_complete_final`, see
+  [the design document](docs/verified-128-bit-stark-design.md#completeness))
+  search the candidates `0, …, W − 1`, bound the probability that the search
+  fails, and open with Plonky3's pruned Merkle proofs.
+- Anything about the Rust prover: the honest prover of every completeness
+  theorem is a mathematical (noncomputable) definition.
 - An efficient extractor, binding for two openings of different shapes, and
   knowledge soundness or binding for columns on cosets too small for the
   margin above.
-- Zero knowledge. The protocol is not zero-knowledge, and multi-stark's
-  v6-zk mode is not modelled.
+- Zero knowledge of the proofs the verifiers accept. The v5 protocol is not
+  zero-knowledge. For multi-stark's v6-zk mode the hiding verifier is sound
+  (design document, G5), and `goldilocksExt3_ultraCompact400KBZk_hvzk` is
+  honest-verifier zero knowledge of an algebraic model with the challenges as
+  inputs; zero knowledge of the Fiat-Shamir proofs is not proved.
 - That the verifier accepts exactly what Plonky3's accepts. The tests compare
   the two on a few proofs.
 - The honest degree bound: an accepted claim is about a polynomial of degree at
@@ -336,16 +347,22 @@ coset; the `cosetBound` term pays for the points `ζ` where that can happen.
   an accepted proof are balanced (`soundness_verify_lookups_ud`,
   `soundness_verifyBatch_lookups_ud`, with the same bound): the public claims,
   what every circuit sends on every row of its trace, and the messages of a
-  batch are such that, for every message, its multiplicities add up to zero in
-  the field. multi-stark compiles the lookups of a circuit first and without
-  the lookup trace, so its systems meet the condition once public values are
-  kept out of lookups.
+  batch are such that, for every fingerprint polynomial `Σ m_i X^i` (a message
+  up to trailing zeros), the multiplicities of the messages with that
+  polynomial add up to zero in the field. multi-stark compiles the lookups of a
+  circuit first and without the lookup trace, so its systems meet the condition
+  once public values are kept out of lookups.
 - Balanced in the field is balanced over the integers when the multiplicities
   are integers whose absolute values add up to less than the characteristic
   (`balanced_int_of_balanced`); for multiplicities `1` and `-1`, the multiset
-  of sent messages is then the multiset of received ones
-  (`map_fpPoly_eq_of_balanced`). That the multiplicities of a circuit are such
-  integers is not proved here.
+  of the fingerprint polynomials of the sent messages is then that of the
+  received ones (`map_fpPoly_eq_of_balanced`), which is the multiset of
+  messages up to trailing zeros. That the multiplicities of a circuit are such
+  integers is not proved here. Exact cancellation of messages of different
+  lengths that agree up to trailing zeros needs an injectivity argument about
+  the message encoding (for instance, a fixed arity per channel), which a
+  consumer supplies for its own system; Ix's Aiur keys do not have fixed-arity
+  channels.
 
 **On the way.** The state function of the protocol and its round-by-round
 soundness (`rbrSound_sdoomed` in `State.lean`); the injectivity of the
@@ -390,8 +407,13 @@ bound (`PcsSound.lean`); the refinement of the executable checks
   two messages that differ by trailing zeros are the same message.
 - Anything about proofs that are not covered: more shards, claims or messages
   than the bounds.
-- Completeness of the STARK verifier, which is tested on proofs made by
-  multi-stark and not proved. Zero knowledge.
+- End-to-end completeness of the shipped hiding prover. The modeled transparent
+  prover has completeness theorems for bincode batches and both compact
+  readings. The modeled hiding bincode single prover has a conditional bound
+  on rejection. Its grinding term is bounded for each salt table. Its
+  per-circuit layout and AIR/quotient obligations remain open for the shipped
+  hiding compact proof. See [the completeness results](docs/verified-128-bit-stark-design.md#completeness).
+  Equivalence to Rust prover output remains a separate obligation.
 - The exact degree: a decoded column has degree at most `2 ^ k`, one more than
   an honest column of a trace of `2 ^ k` rows.
 - The Plonky3 instantiation, as for the commitment scheme.
@@ -449,10 +471,13 @@ locked by `#guard_msgs` in `Proofs/CertiFriProofs/Audit128.lean`.
   agree with the committed columns on a `θ`-fraction of the coset) that
   satisfies all of its constraints.
 
-  **No lookup-balance claim is made in the Johnson regime.** LogUp items range
-  over all circuits and shards, so a list-decoding union bound would cost
-  `L ^ (#circuits · S)`. Lookup balance is proved up to the unique-decoding
-  radius only.
+  **For this verifier no lookup-balance claim is made in the Johnson regime.** LogUp items
+  range over all circuits and shards, so a list-decoding union bound would cost
+  `L ^ (#circuits · S)`. The verifiers of the design document get lookup balance in the Johnson
+  regime another way: the pinned verifier (`Profile.verifyBytesPinned`) fixes the stage-1
+  columns at an out-of-domain point before the lookup challenges, which proves balance at
+  `L = 5`, `θ = 569 / 1024` (and at the 8-ary presets), and the unpinned verifier proves it for
+  one shard.
 
 ## The fields
 

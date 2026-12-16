@@ -47,5 +47,18 @@ pub trait Transcript {
             self.observe_field(<Self::F as crate::traits::Field>::from_u16(limb));
         }
     }
+    /// Absorb a 64-byte digest into the transcript (used in protocol `v7` /
+    /// `v7-zk` to bind the 512-bit `BLAKE2b-512` canonical VK digest).
+    fn observe_digest64(&mut self, digest: [u8; 64])
+    where
+        Self::F: crate::traits::Field,
+    {
+        let mut lo = [0u8; 32];
+        let mut hi = [0u8; 32];
+        lo.copy_from_slice(&digest[..32]);
+        hi.copy_from_slice(&digest[32..]);
+        self.observe_digest(lo);
+        self.observe_digest(hi);
+    }
     fn sample_challenge(&mut self) -> Self::Challenge;
 }

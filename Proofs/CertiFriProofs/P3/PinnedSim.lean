@@ -41,6 +41,20 @@ def Coupling (G : Grammar) (s₀ : Digest) (fslots slots : ℕ) [NeZero fslots] 
     ¬ ByteLinkHybrid.SpongeBad s₀ L →
     (∀ x y, L.dlookup x = some y → f x = y) → CouplingFacts .v6Batch l G s₀ f
 
+/-- `Walk`, with the shape check `shapeOkWith qlog`. -/
+def WalkWith (qlog : CertiFri.Stark.Circuit Goldilocks → ℕ)
+    (P : Profile) (key : Key) (sys : System Goldilocks Digest) (G : Grammar) (s₀ : Digest)
+    (fslots slots : ℕ) : Prop :=
+  ∀ (l : Log ByteAns) (f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x),
+    CouplingFacts .v6Batch l G s₀ f → ∀ pb : PinnedBatch,
+      P.pinnedPreambleChecks sys pb.batch = true →
+      ∀ (H₁ : MerkleHasher Goldilocks Digest) (H₂ : MerkleHasher GoldilocksExt3 Digest),
+        verifyBatchPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
+          (some (v6BatchInit key)) sys pb = true →
+        verifyBatchPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂)
+          (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
+          UStateTensor.init sys pb = true
+
 /-- **The walk statement for the grammar `G` and the binary pinned verifier.** -/
 def Walk (P : Profile) (key : Key) (sys : System Goldilocks Digest) (G : Grammar) (s₀ : Digest)
     (fslots slots : ℕ) : Prop :=
@@ -54,22 +68,33 @@ def Walk (P : Profile) (key : Key) (sys : System Goldilocks Digest) (G : Grammar
           (uChallengerTensor (spongeToFS s₀ f) GoldilocksExt3.starkModel.toFieldModel)
           UStateTensor.init sys pb = true
 
-/-- **`PinnedTranscriptSimulation` from the coupling and the walk.** -/
-theorem pinnedTranscriptSimulation_of {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+/-- `pinnedTranscriptSimulation_of`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem pinnedTranscriptSimulation_ofWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {key : Key} {sys : System Goldilocks Digest}
     (hma : P.multiArity = false) {G : Grammar} {s₀ : Digest}
-    (hcoup : Coupling G s₀ fslots slots) (hwalk : Walk P key sys G s₀ fslots slots) :
-    PinnedTranscriptSimulation P key sys s₀ fslots slots 64
+    (hcoup : Coupling G s₀ fslots slots) (hwalk : WalkWith qlog P key sys G s₀ fslots slots) :
+    PinnedTranscriptSimulationWith qlog P key sys s₀ fslots slots 64
       (ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) (G.maxDigests + 10) := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_faithful P key sys
-  refine ⟨verifyM, StrictAccepts P key sys, prefixDigest G.initBytes, hv, hfaith,
+  obtain ⟨verifyM, hv, hfaith⟩ := exists_faithfulWith (qlog := qlog) P key sys
+  refine ⟨verifyM, StrictAcceptsWith qlog P key sys, prefixDigest G.initBytes, hv, hfaith,
     ⟨simulator DigestWords.digestWords .v6Batch G s₀ (prefixDigest G.initBytes) _ _ ?_⟩⟩
   intro l st l' L pb hr hco hb hb' hacc f hf
   have hs := hacc (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
   obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
   rw [h₁, h₂, hma, Bool.and_eq_true] at hs
-  unfold batchPinnedPrunedSpongeAccepts
+  unfold batchPinnedPrunedSpongeAcceptsWith
   rw [hma]
   exact hwalk l f (hcoup l st l' L f hr hco hb hb' hf) pb hs.1 _ _ hs.2
+
+/-- **`PinnedTranscriptSimulation` from the coupling and the walk.** -/
+theorem pinnedTranscriptSimulation_of {P : Profile} {key : Key} {sys : System Goldilocks Digest}
+    (hma : P.multiArity = false) {G : Grammar} {s₀ : Digest}
+    (hcoup : Coupling G s₀ fslots slots) (hwalk : Walk P key sys G s₀ fslots slots) :
+    PinnedTranscriptSimulation P key sys s₀ fslots slots 64
+      (ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) (G.maxDigests + 10) :=
+  pinnedTranscriptSimulation_ofWith (qlog := Stark.quotientLog) (hma := hma) (hcoup := hcoup)
+    (hwalk := hwalk) ..
 
 /-- **The coupling statement holds** for every grammar whose initial bytes hold a digest, that
 reads each message from one byte string only, and that reads no round after the first from no

@@ -1,6 +1,6 @@
 //! Device main-trace generation and commitment with bounded construction workspace.
 
-use std::sync::{OnceLock, atomic::AtomicBool};
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{ExtensionMmcs, Pcs};
@@ -43,10 +43,10 @@ where
 }
 
 /// Stage-one LDEs with the per-matrix storage the Merkle tree is built over.
-struct Constructed {
-    resident: Vec<Option<CudaLde>>,
-    host: Vec<Option<RowMajorMatrix<Val>>>,
-    retained: Vec<Option<RowMajorMatrix<Val>>>,
+pub(super) struct Constructed {
+    pub(super) resident: Vec<Option<CudaLde>>,
+    pub(super) host: Vec<Option<RowMajorMatrix<Val>>>,
+    pub(super) retained: Vec<Option<RowMajorMatrix<Val>>>,
 }
 
 /// `keep_traces` overrides the memory-derived choice between the resident
@@ -172,7 +172,7 @@ where
 
 fn commit_inner<EF, Ch>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
-    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    mut evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
     keep_traces: Option<bool>,
     retain_1x: Option<&[bool]>,
     retained_tree: Option<TruncatedMerkleTree>,
@@ -217,6 +217,32 @@ where
     let all_cuda_lde_ok = evaluations
         .iter()
         .all(|(_, m)| CudaDft::supports_cuda_coset_lde(m.height(), m.width(), pcs.fri.log_blowup));
+    let shifts: Vec<Val> = evaluations
+        .iter()
+        .map(|(domain, _)| Val::GENERATOR / domain.shift())
+        .collect();
+    // An LDE too tall for one transform can only be committed from
+    // regenerated row blocks.
+    if pcs.mmcs.spill_dir().is_none()
+        && pcs.lde_storage() != super::recompute::LdeStorage::Stored
+        && evaluations
+            .iter()
+            .any(|(_, m)| super::recompute::lde_exceeds_ntt_domain(m.height(), pcs.fri.log_blowup))
+    {
+        let items = evaluations
+            .into_iter()
+            .map(|(domain, source)| (domain, source.materialize()))
+            .collect();
+        match pcs.try_commit_recomputable(items) {
+            Ok(committed) => return committed,
+            Err(items) => {
+                evaluations = items
+                    .into_iter()
+                    .map(|(domain, matrix)| (domain, TraceSource::Host(matrix)))
+                    .collect();
+            }
+        }
+    }
     if retained_tree.is_none()
         && retained_1x.is_none()
         && (retain_1x.is_none() || !all_cuda_lde_ok)
@@ -358,26 +384,34 @@ where
             })
             .max()
             .unwrap_or(0);
+        let lde_padding_slack = lde_bytes / 16;
         // Every retained trace and LDE stays resident through the tree build,
         // as on the all-host path when its batch fits beside the minimum free
         // headroom. Already-resident `Device1x` traces are accounted for in
         // `initial_free` and require zero new 1× allocations.
         let resident_footprint = peak_new_source_bytes
             .saturating_add(lde_bytes)
+            .saturating_add(lde_padding_slack)
             .saturating_add(max_workspace)
             .saturating_add(restore)
             .saturating_add(merkle_bytes)
             .saturating_add(reserve);
         (
             peak_new_source_bytes,
+            max_new_unretained_source_bytes,
             max_workspace,
             restore,
             resident_footprint,
         )
     };
     let (mut initial_free, _) = device_memory_info(device);
-    let (mut peak_source_bytes, mut max_workspace, mut restore, mut resident_footprint) =
-        compute_budget_terms(retained_1x.as_ref());
+    let (
+        mut peak_source_bytes,
+        mut max_unretained_source_bytes,
+        mut max_workspace,
+        mut restore,
+        mut resident_footprint,
+    ) = compute_budget_terms(retained_1x.as_ref());
     // Never let retained 1× traces push a shard out of the fast resident path
     // into `construct_bounded`: if dropping them restores resident admission,
     // free them immediately and re-evaluate headroom.
@@ -386,6 +420,7 @@ where
         initial_free = device_memory_info(device).0;
         (
             peak_source_bytes,
+            max_unretained_source_bytes,
             max_workspace,
             restore,
             resident_footprint,
@@ -394,6 +429,31 @@ where
     let keep_traces = keep_traces.unwrap_or(resident_footprint <= initial_free);
     if !keep_traces {
         retained_1x = None;
+    }
+    let storage = pcs.lde_storage();
+    if pcs.mmcs.spill_dir().is_none()
+        && all_cuda_lde_ok
+        && match storage {
+            super::recompute::LdeStorage::Stored => false,
+            super::recompute::LdeStorage::Recompute => true,
+            super::recompute::LdeStorage::Auto => {
+                !keep_traces && super::recompute::auto_prefers_recompute(lde_bytes)
+            }
+        }
+    {
+        let items = evaluations
+            .into_iter()
+            .map(|(domain, source)| (domain, source.materialize()))
+            .collect();
+        match pcs.try_commit_recomputable(items) {
+            Ok(committed) => return committed,
+            Err(items) => {
+                evaluations = items
+                    .into_iter()
+                    .map(|(domain, matrix)| (domain, TraceSource::Host(matrix)))
+                    .collect();
+            }
+        }
     }
     let (dev1x_mats, dev1x_bytes) = if prof {
         retained_1x.as_ref().map_or((0usize, 0usize), |batch| {
@@ -414,18 +474,20 @@ where
         mut host,
         retained,
     } = if keep_traces {
-        let batch_temp_budget = initial_free
+        let lde_padding_slack = lde_bytes / 16;
+        let wave_headroom = initial_free
             .saturating_sub(peak_source_bytes)
             .saturating_sub(lde_bytes)
+            .saturating_sub(lde_padding_slack)
             .saturating_sub(restore)
             .saturating_sub(merkle_bytes)
             .saturating_sub(reserve);
-        let wave_size = initial_free
-            .saturating_sub(peak_source_bytes)
-            .saturating_sub(lde_bytes)
-            .saturating_sub(restore)
-            .saturating_sub(reserve)
-            .checked_div(max_workspace.max(1))
+        let batch_temp_budget = wave_headroom;
+        let per_wave_bytes = max_workspace
+            .saturating_add(max_unretained_source_bytes)
+            .max(1);
+        let wave_size = wave_headroom
+            .checked_div(per_wave_bytes)
             .unwrap_or(1)
             .clamp(1, super::MAX_CONCURRENT_LDES);
         construct_resident(
@@ -448,12 +510,12 @@ where
         let spot_started = prof.then(std::time::Instant::now);
         let count = dimensions.len();
         let active: Vec<AtomicBool> = host.iter().map(|h| AtomicBool::new(h.is_none())).collect();
-        let committed: Vec<OnceLock<RowMajorMatrix<Val>>> = host
+        let committed: Vec<OnceLock<Arc<RowMajorMatrix<Val>>>> = host
             .into_iter()
             .map(|h| {
                 let cell = OnceLock::new();
                 if let Some(h) = h {
-                    cell.set(h).unwrap();
+                    cell.set(Arc::new(h)).unwrap();
                 }
                 cell
             })
@@ -468,6 +530,7 @@ where
                 &committed,
                 &spilled_matrices,
                 &deferred_matrices,
+                &super::recompute::RecomputeTier::default(),
                 &dimensions,
                 pcs.mmcs.leaf_domain(),
                 height,
@@ -523,6 +586,12 @@ where
                     ),
                     committed_matrices: committed,
                     spilled_matrices,
+                    recompute: super::recompute::evict_to_trace_tier(
+                        &pcs.dft,
+                        shifts,
+                        pcs.fri.log_blowup,
+                        pcs.lde_storage(),
+                    ),
                     deferred_matrices,
                     dimensions,
                     retained_traces: retained,
@@ -534,7 +603,13 @@ where
         // Spot-check failed (Round-2 witness disagreed with Round 1): recover
         // host matrices and fall through to build the real Merkle tree over
         // the already-computed LDEs so `batch_round_two` reports HeaderMismatch.
-        host = committed.into_iter().map(OnceLock::into_inner).collect();
+        host = committed
+            .into_iter()
+            .map(|cell| {
+                cell.into_inner()
+                    .map(|arc| Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone()))
+            })
+            .collect();
     }
 
     let merkle_started = prof.then(std::time::Instant::now);
@@ -562,8 +637,10 @@ where
         if device_memory_info(device).0 >= needed {
             break;
         }
-        if host[index].is_none() {
-            host[index] = Some(spill_lde(resident[index].as_ref().unwrap()));
+        if host[index].is_none()
+            && let Some(lde) = resident[index].as_ref()
+        {
+            host[index] = Some(spill_lde(lde));
         }
     }
     assert!(
@@ -579,8 +656,10 @@ where
     // whole and hashed on the host, like a group spilled for memory.
     spilled_heights.extend(super::mmcs::host_hashed_heights(dimensions.iter().copied()));
     for index in 0..host.len() {
-        if host[index].is_none() && spilled_heights.contains(&dimensions[index].height) {
-            let lde = resident[index].as_ref().unwrap();
+        if host[index].is_none()
+            && spilled_heights.contains(&dimensions[index].height)
+            && let Some(lde) = resident[index].as_ref()
+        {
             host[index] = Some(spill_lde(lde));
         }
     }
@@ -643,7 +722,7 @@ where
         .map(|h| {
             let cell = OnceLock::new();
             if let Some(h) = h {
-                cell.set(h).unwrap();
+                cell.set(Arc::new(h)).unwrap();
             }
             cell
         })
@@ -658,6 +737,12 @@ where
             materialize_spilled: Box::new(crate::p3_adapter::spill::SpilledMatrix::read_all),
             committed_matrices: committed,
             spilled_matrices: (0..count).map(|_| OnceLock::new()).collect(),
+            recompute: super::recompute::evict_to_trace_tier(
+                &pcs.dft,
+                shifts,
+                pcs.fri.log_blowup,
+                pcs.lde_storage(),
+            ),
             deferred_matrices: (0..count).map(|_| None).collect(),
             dimensions,
             retained_traces: retained,
@@ -706,7 +791,7 @@ fn lde_of<EF: ExtensionField<Val>>(
         TraceSource::Host(matrix) => pcs.dft.coset_lde_batch_resident(matrix, blowup, shift),
         TraceSource::Generated(generator) => {
             pcs.dft
-                .generate_coset_lde(std::sync::Arc::clone(generator), blowup, shift)
+                .generate_coset_lde(Arc::clone(generator), blowup, shift)
         }
     }
 }
@@ -877,10 +962,10 @@ fn construct_resident<EF: ExtensionField<Val>>(
             indices.iter().copied().zip(ldes).collect::<Vec<_>>()
         }
         ShapeGroup::Generated { shift, indices } => {
-            let generators: Vec<std::sync::Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
+            let generators: Vec<Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
                 .iter()
                 .map(|&idx| match &evaluations[idx].1 {
-                    TraceSource::Generated(generator) => std::sync::Arc::clone(generator),
+                    TraceSource::Generated(generator) => Arc::clone(generator),
                     TraceSource::Host(_) => unreachable!("filtered to generated traces"),
                 })
                 .collect();
@@ -960,7 +1045,7 @@ fn construct_resident<EF: ExtensionField<Val>>(
 /// Builds one LDE at a time when the batch does not fit resident. Each
 /// device trace is released after its LDE, and earlier LDEs spill to the
 /// host whenever the next one would leave less than `reserve` free.
-fn construct_bounded<EF: ExtensionField<Val>>(
+pub(super) fn construct_bounded<EF: ExtensionField<Val>>(
     pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
     evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
     reserve: usize,
@@ -993,22 +1078,87 @@ fn construct_bounded<EF: ExtensionField<Val>>(
                 if device_memory_info(device).0 >= needed {
                     break;
                 }
-                slot.as_ref().unwrap().release_generator_device();
+                if let Some(lde) = slot.as_ref() {
+                    lde.release_generator_device();
+                }
             }
         }
-        for index in 0..resident.len() {
-            if device_memory_info(device).0 >= needed {
-                break;
-            }
-            if host[index].is_none() {
-                let lde = resident[index].as_ref().unwrap();
-                host[index] = Some(spill_lde(lde));
+        // Check whether evicting every still-resident stage-1 LDE could satisfy
+        // `needed` before spilling earlier LDEs to host memory. When a single
+        // matrix exceeds total available + evictable VRAM (for example beside a
+        // large resident preprocessed commitment), compute it directly on host
+        // without unnecessarily evicting prior matrices.
+        let evictable_lde_bytes =
+            |resident: &[Option<CudaLde>], host: &[Option<RowMajorMatrix<Val>>]| -> usize {
+                resident
+                    .iter()
+                    .zip(host)
+                    .filter_map(|(slot, h)| {
+                        h.is_none()
+                            .then(|| {
+                                slot.as_ref().map(|lde| {
+                                    lde.height()
+                                        .saturating_mul(lde.width())
+                                        .saturating_mul(size_of::<Val>())
+                                })
+                            })
+                            .flatten()
+                    })
+                    .sum()
+            };
+        let can_fit_on_device = device_memory_info(device)
+            .0
+            .saturating_add(evictable_lde_bytes(&resident, &host))
+            >= needed;
+        if can_fit_on_device {
+            for index in 0..resident.len() {
+                if device_memory_info(device).0 >= needed {
+                    break;
+                }
+                if host[index].is_none()
+                    && let Some(lde) = resident[index].as_ref()
+                {
+                    host[index] = Some(spill_lde(lde));
+                }
             }
         }
-        assert!(
-            device_memory_info(device).0 >= needed,
-            "generated trace commitment exceeds device admission; reduce the shard cell budget"
-        );
+        if !can_fit_on_device || device_memory_info(device).0 < needed {
+            use super::pcs::CudaPcsDft;
+
+            let is_host = matches!(source, TraceSource::Host(_));
+            let height = source.height();
+            let matrix = source.materialize();
+            let host_lde =
+                if let Some(lde) = pcs.dft.try_coset_lde_batch_host(&matrix, blowup, shift) {
+                    lde
+                } else {
+                    // Evict only enough resident LDEs to fit at least one
+                    // column panel on GPU before falling back to host CPU NTT.
+                    if let Some(min_panel) = pcs.dft.min_panel_host_lde_bytes(height, blowup, shift)
+                        && device_memory_info(device).0 < min_panel
+                        && device_memory_info(device)
+                            .0
+                            .saturating_add(evictable_lde_bytes(&resident, &host))
+                            >= min_panel
+                    {
+                        for index in 0..resident.len() {
+                            if device_memory_info(device).0 >= min_panel {
+                                break;
+                            }
+                            if host[index].is_none()
+                                && let Some(lde) = resident[index].as_ref()
+                            {
+                                host[index] = Some(spill_lde(lde));
+                            }
+                        }
+                    }
+                    pcs.dft.coset_lde_to_host(&matrix, blowup, shift, None).0
+                };
+            resident.push(None);
+            host.push(Some(host_lde));
+            retained.push(is_host.then_some(matrix));
+            continue;
+        }
         pcs.dft
             .prepare_coset_lde_constants(source.height(), blowup, shift);
         let lde = lde_of(pcs, &domain, &source);

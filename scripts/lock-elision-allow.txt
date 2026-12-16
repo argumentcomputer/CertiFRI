@@ -1,0 +1,3 @@
+# Statement locks exempt from the elision check of scripts/check-locks.sh, one fully qualified
+# name per line, each with the reason its elided `⋯` is a proof term.
+CertiFri.Exec.Stark.shard_goodPinnedMulti_of_doomedL  # the bare `⋯` lines are the three proof arguments of `Exec.modelParamsMulti`, wrapped one per line

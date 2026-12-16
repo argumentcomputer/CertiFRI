@@ -1,0 +1,74 @@
+import CertiFriProofs.Exec.Stark.FixedFamilyZkSingle
+import CertiFriProofs.P3.GoldilocksExt3FixedZk
+
+/-!
+# The hiding single-proof verifier at `ultraCompact400KBZk` for a key generated from fixed traces
+
+Concrete instance of `soundness_fixedZkSingle_sq` (`Exec/Stark/FixedFamilyZkSingle.lean`) at the
+parameters of `P3/GoldilocksExt3ZkSingleSq.lean`: `FriParams.ultraCompact400KBZk` (blowup `16`,
+`55` queries, query proof of work `30`, folding by eight), agreement `θ = 37 / 128`, Johnson list
+bound `L = 10`, per-round error `(3 / 4) / 2 ^ 128`. The hypotheses on the system are those of
+`soundness_verifyTensorMultiArityPrunedSpongeJ1Zk_ultraCompact400KBZk_closed_sq`; none of them
+reads the commitment to the fixed traces, so they hold for every system `sys.withFixedCommit d` as
+soon as they hold for `sys`. The fixed traces pass the shape check of a hiding key
+(`fixedTraceOkZk`).
+
+## Main result
+
+* `soundness_fixedZkSingle_ultraCompact400KBZk_sq`: for an adversary with at most `Q` queries, at
+  most `Qs` of them squeeze queries, an attempt is accepted with a preamble that does not satisfy
+  `OneShardStatementHoldsFieldFixedZk` with probability at most
+  `(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ + fixedRootQueriesZk) ^ 2 / (2 |D|)`.
+-/
+
+namespace CertiFri.P3.GoldilocksExt3
+
+open CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exec.Stark
+  CertiFri.Oracle CertiFri.PcsRbr OracleComp CertiFri.P3.Exec
+
+variable {D S : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
+  {fslots slots width : ℕ} (B : Bounds)
+
+/-- **The hiding single-proof verifier at `ultraCompact400KBZk` for a key generated from the fixed
+traces `T`, charging the squeeze queries**: at most
+`(Qs + shardQ) · (3 / 4) / 2 ^ 128 + 3 (Q + shardQ + fixedRootQueriesZk) ^ 2 / (2 |D|)`. -/
+theorem soundness_fixedZkSingle_ultraCompact400KBZk_sq (s₀ : D) (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZk) (prm : HidingParams) {sw : ℕ} (ι : S → Vector Fp3Model sw)
+    (T : FixedTrace Goldilocks) (σ : ℕ → ℕ → Vector Fp3Model sw)
+    (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (hfixed : sys.FixedOk)
+    (hheightOk : sys.HeightOk) (htwo : sys.maxLogDegree + 5 ≤ 31)
+    {N : ℕ} (hN : BoundsLE sys B N) (hNp : N < Goldilocks.order)
+    (hB : 4 * 2 ^ 128 * (10 * (2 * itemBound sys B)) ≤ 3 * Goldilocks.order ^ 3)
+    (hG : 4 * 2 ^ 128 * (10 * (2 * itemBound sys B * lenBound sys B)) ≤ 3 * Goldilocks.order ^ 3)
+    (hC : 4 * 2 ^ 128 * (10 * (constraintBound sys 3 - 1)) ≤ 3 * Goldilocks.order ^ 3)
+    (hZ : 4 * 2 ^ 128 * (10 * zetaBoundZkMasked sys + cosetBoundZk sys) ≤
+      3 * Goldilocks.order ^ 3)
+    (hT : fixedTraceOkZk sys T = true)
+    (hfslots : 32 ≤ fslots) (hslots : 56 ≤ slots) (hwidth : 32 ≤ width)
+    (hcap : 0 < sys.fri.maxLogArity) {A : Type}
+    {adv : OracleComp (STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width) A}
+    {Q Qs : ℕ} (hadv : adv.QueryBound Q) (hadvS : adv.QueryBoundOn IsSqueezeQ Qs)
+    (attempt : A → D × SAttemptPrunedZk Goldilocks GoldilocksExt3 D S) :
+    prob (fun out l =>
+        ∃ f : ∀ x, STAnsSponge Goldilocks GoldilocksExt3 D Fp3Model fslots slots width x,
+          (∀ x y, l.dlookup x = some y → f x = y) ∧
+            singleFixedAcceptsZk s₀ starkModel sys prm ι T σ f (attempt out.1) = true ∧
+            SingleCoveredZk B (attempt out.1).2 ∧
+            ¬ OneShardStatementHoldsFieldFixedZk starkModel sys T (attempt out.1).2.preamble)
+      (experimentFixedZkSingle s₀ starkModel sys prm ι hcap T σ B adv attempt) [] ≤
+      (Qs + shardQueriesPrunedSponge sys B 32 : ℕ) * ((3 / 4 : ℝ) / 2 ^ 128) +
+        3 * ((Q + shardQueriesPrunedSponge sys B 32 +
+          fixedRootQueriesZk starkModel sys T : ℕ) : ℝ) ^ 2 / (2 * Fintype.card D) := by
+  have hlb : sys.fri.logBlowup = 4 := by rw [hfri]; rfl
+  exact soundness_fixedZkSingle_sq s₀ starkModel sys prm ι hcap T σ (37 / 128) B hplain
+    Fp3Model.two_ne_zero hfixed hheightOk (by rw [hlb]; exact htwo.trans (by decide))
+    hN (Fp3Model.natCast_inj_le hNp) (by norm_num) (by norm_num) (by rw [hlb]; norm_num)
+    (L := 10) (by rw [hlb]; norm_num) (by positivity) hfslots (by rw [hfri]; exact hslots)
+    (by rw [hfri]; exact Nat.zero_le _)
+    (by rw [hfri]; dsimp only [FriParams.ultraCompact400KBZk]; omega) hwidth
+    (fun d v hs =>
+      rbrSound_pcsTensorMultiJointJZk_ultraCompact400KBZk (sys.withFixedCommit d) hfri hcap htwo
+        prm v hs)
+    (roundErrJ1Zk_le_128 sys B 10 hB hG hC hZ) (by positivity) hT hadv hadvS attempt
+
+end CertiFri.P3.GoldilocksExt3

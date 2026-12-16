@@ -72,7 +72,7 @@ Mechanically pins (via `#guard_msgs` on `#check` and `#print axioms`) the
    * Salted Merkle leaf hiding in the classical ROM (`salted_leaf_rom_indistinguishable`
      with bound `≤ N_RO * L_unopened / |Salt|`, plus unindexed `RO(row || salt)`
      variant `salted_leaf_unindexed_rom_indistinguishable`), concretely instantiated
-     for 16-byte classical (`s = 128`, `DomainSep.Salt16`) and 32-byte post-quantum-margin
+     for the shipped `saltLen`-byte (`s = 8 * saltLen`, `DomainSep.Salt`) and 32-byte post-quantum-margin
      (`s = 256`, `Salt32`) salts.
    * Witness-free `v6-zk` simulator (`v6ZkAlgSimulator` / `v6ZkSimulator`), exact zero
      total-variation algebraic HVZK (`v6Zk_alg_perfect_hvzk`), full ROM HVZK
@@ -495,7 +495,7 @@ info: @Blake3Domain.v6Zk_keyWords_ne_nonZk : ∀ {d₁ d₂ : Blake3Domain},
 #check @Blake3Domain.v6Zk_keyWords_ne_nonZk
 
 /--
-info: @DomainSep.saltedRowBytes_injective : ∀ {r₁ r₂ : Array Goldilocks} {s₁ s₂ : DomainSep.Salt16},
+info: @DomainSep.saltedRowBytes_injective : ∀ {r₁ r₂ : Array Goldilocks} {s₁ s₂ : DomainSep.Salt},
   DomainSep.saltedRowBytes r₁ s₁ = DomainSep.saltedRowBytes r₂ s₂ → r₁ = r₂ ∧ s₁ = s₂
 -/
 #guard_msgs in
@@ -1692,9 +1692,9 @@ info: salt128_vs_salt256_grover_ratio_tradeoff : 1 ≤ ↑(2 ^ 64) ^ 2 * 1 / 2 ^
 #guard_msgs in
 #check @salt128_vs_salt256_grover_ratio_tradeoff
 
-/-- info: card_salt16 : Fintype.card DomainSep.Salt16 = 2 ^ 128 -/
+/-- info: card_salt : Fintype.card DomainSep.Salt = 2 ^ (8 * DomainSep.saltLen) -/
 #guard_msgs in
-#check @card_salt16
+#check @card_salt
 
 /-- info: card_salt32 : Fintype.card Salt32 = 2 ^ 256 -/
 #guard_msgs in
@@ -1789,11 +1789,11 @@ info: @goldilocksExt3_v6Zk_hvzk : ∀ {P : V6ZkParams} {L_total N_RO : ℕ} {Row
           leafRows rand ↑i = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i) →
         ∀
           (D :
-            V6ZkView Fp3Model P ch L_total Row DomainSep.Salt16 Digest opened →
-              OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest) Bool),
-          (∀ (v : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt16 Digest opened), (D v).QueryBound N_RO) →
+            V6ZkView Fp3Model P ch L_total Row DomainSep.Salt Digest opened →
+              OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest) Bool),
+          (∀ (v : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt Digest opened), (D v).QueryBound N_RO) →
             |v6ZkRealGame pub ch w depth opened leafRows D - v6ZkSimulator pub ch ⋯ depth opened openedRowsOf D| ≤
-              ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ 128
+              ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ (8 * DomainSep.saltLen)
 -/
 #guard_msgs in
 #check @goldilocksExt3_v6Zk_hvzk
@@ -1867,18 +1867,18 @@ info: goldilocksExt3_ultraCompact400KBZk_hvzk : ∀ (logTraceHeight : ℕ),
                   V6ZkView Fp3Model
                       (ultraCompact400KBZkV6Params logTraceHeight arities numMainCols numLogupCols numCircuits
                         halfQuotientSlices randomizerWidth)
-                      ch L_total Row DomainSep.Salt16 Digest64 opened →
-                    OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest64) Bool),
+                      ch L_total Row DomainSep.Salt Digest64 opened →
+                    OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest64) Bool),
                 (∀
                     (v :
                       V6ZkView Fp3Model
                         (ultraCompact400KBZkV6Params logTraceHeight arities numMainCols numLogupCols numCircuits
                           halfQuotientSlices randomizerWidth)
-                        ch L_total Row DomainSep.Salt16 Digest64 opened),
+                        ch L_total Row DomainSep.Salt Digest64 opened),
                     (D v).QueryBound N_RO) →
                   |v6ZkRealGame pub ch w depth opened leafRows D -
                         v6ZkSimulator pub ch hq1 depth opened openedRowsOf D| ≤
-                    ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ 128
+                    ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ (8 * DomainSep.saltLen)
 -/
 #guard_msgs in
 #check @goldilocksExt3_ultraCompact400KBZk_hvzk
@@ -1996,18 +1996,18 @@ info: goldilocksExt3_ultraCompact400KBZk_hvzk_logN9 : ∀ (logTraceHeight : ℕ)
                     V6ZkView Fp3Model
                         (ultraCompact400KBZkV6Params logTraceHeight arities numMainCols numLogupCols numCircuits
                           halfQuotientSlices randomizerWidth)
-                        ch L_total Row DomainSep.Salt16 Digest opened →
-                      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest) Bool),
+                        ch L_total Row DomainSep.Salt Digest opened →
+                      OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest) Bool),
                   (∀
                       (v :
                         V6ZkView Fp3Model
                           (ultraCompact400KBZkV6Params logTraceHeight arities numMainCols numLogupCols numCircuits
                             halfQuotientSlices randomizerWidth)
-                          ch L_total Row DomainSep.Salt16 Digest opened),
+                          ch L_total Row DomainSep.Salt Digest opened),
                       (D v).QueryBound N_RO) →
                     |v6ZkRealGame pub ch w depth opened leafRows D -
                           v6ZkSimulator pub ch hq1 depth opened openedRowsOf D| ≤
-                      ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ 128
+                      ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ (8 * DomainSep.saltLen)
 -/
 #guard_msgs in
 #check @goldilocksExt3_ultraCompact400KBZk_hvzk_logN9
@@ -2025,12 +2025,12 @@ info: @goldilocksExt3_v6Zk_hvzk_with_tensor4_span : ∀ {P : V6ZkParams} {L_tota
           leafRows rand ↑i = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i) →
         ∀
           (D :
-            V6ZkView Fp3Model P ch L_total Row DomainSep.Salt16 Digest opened →
-              OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt16 Digest) Bool),
-          (∀ (v : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt16 Digest opened), (D v).QueryBound N_RO) →
+            V6ZkView Fp3Model P ch L_total Row DomainSep.Salt Digest opened →
+              OracleComp (SaltedMerkleAns L_total Row DomainSep.Salt Digest) Bool),
+          (∀ (v : V6ZkView Fp3Model P ch L_total Row DomainSep.Salt Digest opened), (D v).QueryBound N_RO) →
             |v6ZkRealGame pub ch w depth opened leafRows D - v6ZkSimulator pub ch ⋯ depth opened openedRowsOf D| +
                 ↑(Nat.card { p // ¬FpSpan3 ![1, p.1, p.2, p.1 * p.2] }) / ↑(Nat.card (Fp3Model × Fp3Model)) ≤
-              ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ 128 + 1 / 2 ^ 126
+              ↑N_RO * ↑(Finset.univ \ opened).card / 2 ^ (8 * DomainSep.saltLen) + 1 / 2 ^ 126
 -/
 #guard_msgs in
 #check @goldilocksExt3_v6Zk_hvzk_with_tensor4_span
@@ -2103,9 +2103,9 @@ info: 'CertiFri.Zk.salt128_vs_salt256_grover_ratio_tradeoff' depends on axioms: 
 #guard_msgs in
 #print axioms salt128_vs_salt256_grover_ratio_tradeoff
 
-/-- info: 'CertiFri.P3.Exec.card_salt16' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'CertiFri.P3.Exec.card_salt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms card_salt16
+#print axioms card_salt
 
 /-- info: 'CertiFri.P3.Exec.card_salt32' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

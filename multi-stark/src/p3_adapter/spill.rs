@@ -894,8 +894,22 @@ impl MerkleDigests {
 #[cfg(feature = "cuda")]
 pub(crate) fn build_merkle_digests_from_height_hashes(
     heights: &[usize],
+    hash_height_group: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
+    compress_domain: Blake3Domain,
+) -> MerkleDigests {
+    build_merkle_digests_from_height_hashes_above(heights, hash_height_group, compress_domain, 0)
+}
+
+/// [`build_merkle_digests_from_height_hashes`] keeping only the digest layers
+/// from `retain_from` up: each lower layer is freed (left empty) as soon as
+/// the layer above it is built, bounding the memory a tall tree needs to the
+/// two lowest layers while it is built and the retained layers afterwards.
+#[cfg(feature = "cuda")]
+pub(crate) fn build_merkle_digests_from_height_hashes_above(
+    heights: &[usize],
     mut hash_height_group: impl FnMut(usize, &[usize]) -> Vec<[u8; 32]>,
     compress_domain: Blake3Domain,
+    retain_from: usize,
 ) -> MerkleDigests {
     assert!(!heights.is_empty(), "No matrices given?");
     let max_height = validate_reachable_heights_iter(heights.iter().copied());
@@ -941,6 +955,10 @@ pub(crate) fn build_merkle_digests_from_height_hashes(
             compress_and_inject_prehashed(prev_layer, &rows_digests, compress_domain)
         };
         arity_schedule.push(step);
+        let consumed = digest_layers.len() - 1;
+        if consumed < retain_from {
+            digest_layers[consumed] = Vec::new();
+        }
         digest_layers.push(next_digests);
     }
 

@@ -205,6 +205,114 @@ def maxOpeningsPerHeight (logBlowup : Nat) (shape : ClaimShape) : Nat :=
   let ps := pointRefs logBlowup shape
   (ps.map fun p => (ps.filter fun q => q.logHeight == p.logHeight).length).foldr max 0
 
+/-! ### Counting the opening points per height in one pass
+
+`maxOpeningsPerHeight` counts, for every opening point, the points at its
+height. The compiled verifier counts them once per height instead
+(`maxOpeningsPerHeightFast`); the two are equal (`maxOpeningsPerHeight_eq_fast`),
+and the compiler uses the second for the first (`@[csimp]`). -/
+
+/-- The number of entries of `ps` at log-height `h`. -/
+def heightCount (ps : List PointRef) (h : Nat) : Nat :=
+  (ps.filter fun q => q.logHeight == h).length
+
+/-- One step of `heightHistogram`. -/
+def heightHistogramStep (a : Array Nat) (p : PointRef) : Array Nat :=
+  a.modify p.logHeight (· + 1)
+
+/-- The number of entries of `ps` at each log-height below `bound`. -/
+def heightHistogram (bound : Nat) (ps : List PointRef) : Array Nat :=
+  ps.foldl heightHistogramStep (Array.replicate bound 0)
+
+theorem heightHistogram_aux (ps : List PointRef) (a : Array Nat) :
+    (ps.foldl heightHistogramStep a).size = a.size ∧
+      ∀ i (h : i < a.size), (ps.foldl heightHistogramStep a)[i]? = some (a[i] + heightCount ps i) := by
+  induction ps generalizing a with
+  | nil => simp [heightCount]
+  | cons p ps ih =>
+    obtain ⟨hs, hg⟩ := ih (heightHistogramStep a p)
+    refine ⟨by simpa [heightHistogramStep] using hs, fun i hi => ?_⟩
+    have hi' : i < (heightHistogramStep a p).size := by simpa [heightHistogramStep] using hi
+    rw [List.foldl_cons, hg i hi']
+    simp only [heightHistogramStep, Array.getElem_modify, heightCount, List.filter_cons]
+    by_cases hpi : p.logHeight = i
+    · subst hpi; simp; omega
+    · simp [hpi]
+
+theorem le_foldr_max_of_mem {l : List Nat} {x : Nat} (h : x ∈ l) : x ≤ l.foldr max 0 := by
+  induction l with
+  | nil => cases h
+  | cons y l ih =>
+    rw [List.foldr_cons]
+    rcases List.mem_cons.mp h with rfl | h
+    · exact Nat.le_max_left _ _
+    · exact Nat.le_trans (ih h) (Nat.le_max_right _ _)
+
+theorem foldr_max_eq_zero_or_mem (l : List Nat) : l.foldr max 0 = 0 ∨ l.foldr max 0 ∈ l := by
+  induction l with
+  | nil => exact Or.inl rfl
+  | cons y l ih =>
+    rw [List.foldr_cons]
+    rcases Nat.le_total y (l.foldr max 0) with h | h
+    · rw [Nat.max_eq_right h]
+      rcases ih with h0 | hm
+      · exact Or.inl h0
+      · exact Or.inr (List.mem_cons_of_mem _ hm)
+    · rw [Nat.max_eq_left h]; exact Or.inr List.mem_cons_self
+
+/-- `maxOpeningsPerHeight` in one pass over the opening points: count the
+points at each log-height, then take the largest count. -/
+def maxOpeningsPerHeightFast (logBlowup : Nat) (shape : ClaimShape) : Nat :=
+  let ps := pointRefs logBlowup shape
+  (heightHistogram ((ps.map (·.logHeight)).foldr max 0 + 1) ps).foldr max 0
+
+@[csimp] theorem maxOpeningsPerHeight_eq_fast :
+    @maxOpeningsPerHeight = @maxOpeningsPerHeightFast := by
+  funext logBlowup shape
+  simp only [maxOpeningsPerHeight, maxOpeningsPerHeightFast]
+  generalize pointRefs logBlowup shape = ps
+  have hcount : ∀ p : PointRef, (ps.filter fun q => q.logHeight == p.logHeight).length =
+      heightCount ps p.logHeight := fun _ => rfl
+  simp only [hcount]
+  generalize hb : (ps.map (·.logHeight)).foldr max 0 + 1 = bound
+  have hbound : ∀ p ∈ ps, p.logHeight < bound := fun p hp =>
+    hb ▸ Nat.lt_succ_of_le (le_foldr_max_of_mem (List.mem_map_of_mem hp))
+  have hcountH : ∀ i x, (heightHistogram bound ps)[i]? = some x → x = heightCount ps i := by
+    intro i x hx
+    obtain ⟨hsize, hget⟩ := heightHistogram_aux ps (Array.replicate bound 0)
+    have hi : i < (Array.replicate bound 0).size := by
+      rw [← hsize]; exact (Array.getElem?_eq_some_iff.mp hx).1
+    have := hget i hi
+    rw [heightHistogram] at hx
+    rw [hx] at this
+    simpa using this
+  rw [← Array.foldr_toList]
+  apply Nat.le_antisymm
+  · rcases foldr_max_eq_zero_or_mem (ps.map fun p => heightCount ps p.logHeight) with h0 | hm
+    · rw [h0]; exact Nat.zero_le _
+    · obtain ⟨p, hp, hx⟩ := List.mem_map.mp hm
+      rw [← hx]
+      apply le_foldr_max_of_mem
+      rw [Array.mem_toList_iff]
+      obtain ⟨hsize, hget⟩ := heightHistogram_aux ps (Array.replicate bound 0)
+      have := hget p.logHeight (by simpa using hbound p hp)
+      simp only [Array.getElem_replicate, Nat.zero_add] at this
+      exact Array.mem_of_getElem? this
+  · rcases foldr_max_eq_zero_or_mem (heightHistogram bound ps).toList with h0 | hm
+    · rw [h0]; exact Nat.zero_le _
+    · rw [Array.mem_toList_iff] at hm
+      obtain ⟨i, hi⟩ := Array.mem_iff_getElem?.mp hm
+      rw [hcountH i _ hi]
+      by_cases hc : heightCount ps i = 0
+      · rw [hc]; exact Nat.zero_le _
+      · obtain ⟨q, hq, hqi⟩ : ∃ q ∈ ps, q.logHeight = i := by
+          unfold heightCount at hc
+          obtain ⟨q, hq⟩ := List.exists_mem_of_length_pos (Nat.pos_of_ne_zero hc)
+          simp only [List.mem_filter, beq_iff_eq] at hq
+          exact ⟨q, hq.1, hq.2⟩
+        subst hqi
+        exact le_foldr_max_of_mem (List.mem_map_of_mem hq)
+
 /-! ## The challenges -/
 
 /-- The challenges of one run. -/

@@ -905,15 +905,11 @@ private theorem accIn_sizeJ (acc0 : K) (accs : Array K) :
   · next h0 => rw [Array.getElem?_eq_none (by omega)]; rfl
   · next h0 => rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega)]; rfl
 
-/-- **Residual identity for any constraint-satisfying `w12` shard tuple.**
-If `V : ShardTuple sys proof.active w12 K` satisfies every active circuit's constraints, every
-circuit has `LookupsPlain`, `(2 : K) ≠ 0`, and no item in `headerTupleItems` for `projShard01 V`
-has zero denominator at `(β, γ)`, then `M.ext.toModel (Stark.residual proof)` equals
-`lookupSum (M.ext.toModel β) (M.ext.toModel γ) (headerTupleItems M sys hdr (projShard01 V))`! -/
-theorem toModel_residual_of_shardTuple [DecidableEq D]
+/-- `toModel_residual_of_shardTuple`, for the shape check with any quotient-domain bound `qlog` (`Stark.shapeOkWith`). -/
+theorem toModel_residual_of_shardTupleWith {qlog : Stark.Circuit F → ℕ} [DecidableEq D]
     (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
     {InputProof CommitProof : Type} {proof : Proof F EF D InputProof CommitProof}
-    {hdr : ShardHeader F D} (hshape : Stark.shapeOk sys proof = true)
+    {hdr : ShardHeader F D} (hshape : Stark.shapeOkWith qlog sys proof = true)
     (hactive : hdr.active = proof.active) (hlogs : hdr.logDegrees = proof.logDegrees)
     (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := F))
     {β γ : EF} (hclaims : (claimsAccumulator β γ hdr.claims).1 = true)
@@ -934,7 +930,7 @@ theorem toModel_residual_of_shardTuple [DecidableEq D]
   dsimp only at hactive hlogs hclaims hok hne
   subst hactive hlogs
   have hsh := hshape
-  simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+  simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
     decide_eq_true_eq] at hsh
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hsize⟩, hactNe⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, haccs⟩, -⟩, -⟩ := hsh
   have hactPos : 0 < (activeIndices proof.active).length :=
@@ -969,7 +965,7 @@ theorem toModel_residual_of_shardTuple [DecidableEq D]
     have hpl : (sys.circuits.getD (activeIndices proof.active)[i] default).LookupsPlain :=
       hplain _ hcircMem
     have hdeg_le : proof.logDegrees.getD i.val 0 ≤ TwoAdicOps.twoAdicity (F := F) :=
-      (logDegree_le_of_shapeOk hshape hp).trans htwo
+      ((logDegree_le_of_shapeOkWith (qlog := qlog)) hshape hp).trans htwo
     have hg : IsPrimitiveRoot (M.gen (proof.logDegrees.getD i.val 0))
         (2 ^ proof.logDegrees.getD i.val 0) := M.generator _ hdeg_le
     have hn : ((2 ^ proof.logDegrees.getD i.val 0 : ℕ) : K) ≠ 0 := by
@@ -1015,6 +1011,33 @@ theorem toModel_residual_of_shardTuple [DecidableEq D]
   show M.ext.toModel (Stark.residual proof) = acc0K + lookupSum βK γK _
   rw [← hlast]
   exact eq_add_of_sub_eq' htel
+
+/-- **Residual identity for any constraint-satisfying `w12` shard tuple.**
+If `V : ShardTuple sys proof.active w12 K` satisfies every active circuit's constraints, every
+circuit has `LookupsPlain`, `(2 : K) ≠ 0`, and no item in `headerTupleItems` for `projShard01 V`
+has zero denominator at `(β, γ)`, then `M.ext.toModel (Stark.residual proof)` equals
+`lookupSum (M.ext.toModel β) (M.ext.toModel γ) (headerTupleItems M sys hdr (projShard01 V))`! -/
+theorem toModel_residual_of_shardTuple [DecidableEq D]
+    (hplain : ∀ c ∈ sys.circuits, c.LookupsPlain) (h2 : (2 : K) ≠ 0)
+    {InputProof CommitProof : Type} {proof : Proof F EF D InputProof CommitProof}
+    {hdr : ShardHeader F D} (hshape : Stark.shapeOk sys proof = true)
+    (hactive : hdr.active = proof.active) (hlogs : hdr.logDegrees = proof.logDegrees)
+    (htwo : sys.maxLogDegree ≤ TwoAdicOps.twoAdicity (F := F))
+    {β γ : EF} (hclaims : (claimsAccumulator β γ hdr.claims).1 = true)
+    (V : ShardTuple sys proof.active w12 K)
+    (hok : ∀ i : Fin (activeIndices proof.active).length,
+      ¬ CircCFail M sys proof.logDegrees (M.ext.toModel β) (M.ext.toModel γ)
+          (M.ext.toModel (claimsAccumulator β γ hdr.claims).2)
+          (proof.intermediateAccumulators.map M.ext.toModel)
+          ((activeIndices proof.active)[i], i.val)
+          (colsOfTuple (sys.circuits.getD (activeIndices proof.active)[i] default)
+            (qwOf M (sys.circuits.getD (activeIndices proof.active)[i] default)) (V i)))
+    (hne : ∀ it ∈ headerTupleItems M sys hdr (hactive ▸ projShard01 sys V),
+      M.ext.toModel β + (fpPoly it.2).eval (M.ext.toModel γ) ≠ 0) :
+    M.ext.toModel (Stark.residual proof) =
+      lookupSum (M.ext.toModel β) (M.ext.toModel γ)
+        (headerTupleItems M sys hdr (hactive ▸ projShard01 sys V)) :=
+  toModel_residual_of_shardTupleWith (qlog := Stark.quotientLog) (hplain := hplain) (h2 := h2) (hshape := hshape) (hactive := hactive) (hlogs := hlogs) (htwo := htwo) (hclaims := hclaims) (V := V) (hok := hok) (hne := hne)
 
 end ShardTupleResidual
 

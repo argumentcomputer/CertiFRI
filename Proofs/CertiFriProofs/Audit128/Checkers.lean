@@ -206,7 +206,7 @@ info: 'CertiFri.Stark.Admissible.fixedActiveOk_spec' depends on axioms: [propext
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.singleOk_sound
 
-/-- info: 'CertiFri.Stark.Profile.preambleOk_spec' depends on axioms: [propext] -/
+/-- info: 'CertiFri.Stark.Profile.preambleOk_spec' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.preambleOk_spec
 

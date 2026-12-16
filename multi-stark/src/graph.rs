@@ -105,6 +105,10 @@ impl<F> ExtensionParams<F> {
     }
 }
 
+/// The largest log trace height the quotient-fit check covers: the two-adicity
+/// of Goldilocks, at least that of every field multi-stark is instantiated over.
+pub const MAX_TRACE_LOG: usize = 32;
+
 /// A compiled constraint graph: the hash-consed DAG of expression nodes
 /// shared by all constraints and lookups of one circuit.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -125,6 +129,66 @@ pub struct ConstraintGraph<F> {
 }
 
 impl<F> ConstraintGraph<F> {
+    /// Whether the quotient fits in `quotient_degree` chunks on every trace
+    /// of `2^k` rows, `k ≤ max_log`, for lookups grouped `group_size` at a
+    /// time. Returns the first `k` at which it does not.
+    ///
+    /// The quotient is the folded constraints divided by `X^n − 1`; it fits
+    /// when every constraint, as a polynomial, has degree below
+    /// `(quotient_degree + 1)·n`. The degree multiples in `degrees` count
+    /// `IsTransition` as zero, but on the trace domain it is `X − g⁻¹`, of
+    /// degree one, so a constraint with two transition factors can exceed
+    /// the bound. Here columns and the first-row and last-row selectors have
+    /// degree `n − 1` and the transition selector degree one; a lookup
+    /// group's constraint is all its messages times a difference of
+    /// accumulator columns, or all messages but one times a multiplicity.
+    pub fn quotient_fits(
+        &self,
+        quotient_degree: usize,
+        group_size: usize,
+        max_log: usize,
+    ) -> Result<(), usize> {
+        for k in 0..=max_log {
+            let n = 1u128 << k;
+            let mut degs: Vec<u128> = Vec::with_capacity(self.nodes.len());
+            for node in &self.nodes {
+                let d = match *node {
+                    Node::Const(_) | Node::Public(_) => 0,
+                    Node::Var(_) | Node::IsFirstRow | Node::IsLastRow => n - 1,
+                    Node::IsTransition => 1,
+                    Node::Add(a, b) | Node::Sub(a, b) => degs[a.index()].max(degs[b.index()]),
+                    Node::Mul(a, b) => degs[a.index()].saturating_add(degs[b.index()]),
+                    Node::Neg(a) => degs[a.index()],
+                };
+                degs.push(d);
+            }
+            let cap = (quotient_degree as u128 + 1) * n;
+            if self.zeros.iter().any(|z| degs[z.index()] >= cap) {
+                return Err(k);
+            }
+            let size = group_size.max(1);
+            let groups = crate::lookup::lookup_groups(self.lookups.len(), group_size);
+            for g in 0..groups {
+                let start = (g * size).min(self.lookups.len());
+                let end = ((g + 1) * size).min(self.lookups.len());
+                let group = &self.lookups[start..end];
+                let arg_degs: Vec<u128> = group
+                    .iter()
+                    .map(|l| l.args.iter().map(|a| degs[a.index()]).max().unwrap_or(0))
+                    .collect();
+                let s: u128 = arg_degs.iter().fold(0u128, |acc, d| acc.saturating_add(*d));
+                if s.saturating_add(n - 1) >= cap {
+                    return Err(k);
+                }
+                for (l, m) in group.iter().zip(&arg_degs) {
+                    if degs[l.multiplicity.index()].saturating_add(s - m) >= cap {
+                        return Err(k);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     /// Returns `true` if any lookup expression (multiplicity or argument)
     /// reads at least one preprocessed column.
     pub fn lookup_prefix_uses_preprocessed(&self) -> bool {

@@ -433,6 +433,29 @@ def _root_.CertiFri.Stark.Profile.verifyBytesOf (P : Profile) (G : DomainSep.Key
               && P.statementAdmitted sys expected msgs
           | _, _, _ => false
 
+/-- `verifyBytesOf` with the shape check `shapeOkWith qlog`. -/
+def _root_.CertiFri.Stark.Profile.verifyBytesOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (P : Profile) (G : DomainSep.KeyedInput → Digest)
+    (vkBytes claimsBytes messagesBytes proofBytes : ByteArray) : Bool :=
+  if P.zk then false
+  else
+    match decodeKey vkBytes with
+    | none => false
+    | some key =>
+      match key.toSystem with
+      | none => false
+      | some sys =>
+        if sys.fri ≠ P.fri then false
+        else
+          match decodeClaims claimsBytes, decodeMessages messagesBytes,
+            decodeBatch proofBytes with
+          | some expected, some msgs, some b =>
+            P.preambleOk sys b
+              && (if P.multiArity then verifyBatchMultiArityOfWith (qlog := qlog) .v6Batch G (v6BatchInit key) sys b
+                else verifyBatchOfWith (qlog := qlog) .v6Batch G (v6BatchInit key) sys b)
+              && carriesStatement b expected msgs
+              && P.statementAdmitted sys expected msgs
+          | _, _, _ => false
+
 theorem _root_.CertiFri.Stark.Profile.verifyBatch_eq_keyedDigest (P : Profile)
     (init : ChallengerState) (sys : System Goldilocks Digest) (b : Batch) :
     P.verifyBatch init sys b =

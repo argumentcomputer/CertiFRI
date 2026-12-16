@@ -132,7 +132,7 @@ fn fixture<F: Field>(height: usize, fixed: bool) -> (Circuit<F>, RowMajorMatrix<
     let circuit = Circuit {
         graph,
         main_width,
-        preprocessed,
+        preprocessed: preprocessed.map(std::sync::Arc::new),
         preprocessed_width: spec.preprocessed_width,
         preprocessed_height: if fixed { height } else { 0 },
         num_lookups: 3,
@@ -194,7 +194,7 @@ fn check_row_windows<F: Field>() {
                 let actual = compute_lookup_values_range(
                     &circuit.graph,
                     &trace,
-                    circuit.preprocessed.as_ref(),
+                    circuit.preprocessed.as_deref(),
                     rows.clone(),
                 );
                 assert!(
@@ -271,6 +271,7 @@ fn witness_circuit_order_and_lookup_totals() {
         preprocessed_commit: None,
         preprocessed_indices: vec![None; 3],
         vk_digest,
+        vk_digest_64: [0u8; 64],
     };
     let expected: Vec<_> = traces
         .iter()
@@ -279,7 +280,7 @@ fn witness_circuit_order_and_lookup_totals() {
             serial_values(
                 circuit,
                 trace,
-                circuit.preprocessed.as_ref(),
+                circuit.preprocessed.as_deref(),
                 0..trace.height(),
             )
         })

@@ -27,10 +27,10 @@ open CertiFri.Oracle CertiFri.Exec CertiFri.Exec.Stark CertiFri.Stark CertiFri.F
 open Encoding ByteOracle IdealCoords TranscriptSim ByteFaithful ChainCoupling ByteTranscript
 open PinnedWalk PinnedWalkFamily
 
-/-- **The log-strict challenger and the ideal challenger agree on `z₀`, `β`, `γ`** when the
-binary pinned verifier accepts with the log-strict challenger of a log whose rounds carry the
-challenges of `f`. -/
-theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilocks Digest}
+/-- `pinned_walk_chals`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem pinned_walk_chalsWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {key : Wire.Key} {sys : System Goldilocks Digest}
     (hadm : sys.admissible = true)
     (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
     (hmainOk : Admissible.mainWidthOk sys = true)
@@ -39,7 +39,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
     (hc : CouplingFacts .v6Batch l (pinnedGrammar P key sys) s₀ f)
     (pb : Wire.PinnedBatch) (hpre : P.pinnedPreambleChecks sys pb.batch = true)
     (H₁ : MerkleHasher Goldilocks Digest) (H₂ : MerkleHasher GoldilocksExt3 Digest)
-    (hstrict : verifyBatchPinned false (prunedMmcs H₁) (prunedMmcs H₂)
+    (hstrict : verifyBatchPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂)
       (strictLog .v6Batch l) (some (v6BatchInit key)) sys pb = true) :
     (z0Of (strictLog .v6Batch l) (some (v6BatchInit key)) sys pb.batch.preamble).1 =
         (z0Of (idealChal s₀ f) UStateTensor.init sys pb.batch.preamble).1 ∧
@@ -59,7 +59,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
   rcases hz : (strictLog .v6Batch l).sampleExt
       ((strictLog .v6Batch l).observeAll (some (v6BatchInit key)) m0) with ⟨z0, _ | sz⟩
   · exfalso
-    have := hNA.verifyBatchPinned_of_z0_none false (prunedMmcs H₁) (prunedMmcs H₂)
+    have := hNA.verifyBatchPinned_of_z0_noneWith (qlog := qlog) false (prunedMmcs H₁) (prunedMmcs H₂)
       (some (v6BatchInit key)) sys pb
       (by rw [hz])
     rw [this] at hstrict
@@ -67,7 +67,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
   rcases hlc : lookupChallenges (strictLog .v6Batch l)
       ((strictLog .v6Batch l).observeAll (some sz) pm) with ⟨β, γ, _ | sγ⟩
   · exfalso
-    have := hNA.verifyBatchPinned_of_lookup_none false (prunedMmcs H₁) (prunedMmcs H₂)
+    have := hNA.verifyBatchPinned_of_lookup_noneWith (qlog := qlog) false (prunedMmcs H₁) (prunedMmcs H₂)
       (some (v6BatchInit key)) sys pb
       (by rw [hz]; exact congrArg (·.2.2) hlc)
     rw [this] at hstrict
@@ -80,14 +80,14 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
     exact hlc
   -- the strict verdict, shard by shard
   have hs := hstrict
-  have e : verifyBatchPinned false (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
+  have e : verifyBatchPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂) (strictLog .v6Batch l)
       (some (v6BatchInit key)) sys pb =
         (pre.headers.size != 0 && pre.headers.size == pb.batch.proofs.size
           && pinsOk sys pre pb.pinned
           && ((messagesAccumulator β γ
                 (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1
             && (pre.headers.toList.zip pb.batch.proofs.toList).zipIdx.all
-              (fun x => shardOkPinned false (prunedMmcs H₁) (prunedMmcs H₂)
+              (fun x => shardOkPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂)
                 (strictLog .v6Batch l) sys (some sγ) β γ z0 x.2 x.1.1 (pb.pinned.getD x.2 #[])
                 x.1.2)
             && pb.batch.proofs.foldl (fun total proof => total + residual proof)
@@ -100,7 +100,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
                 (lcOf (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre pb.pinned).2.1
                 (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1
             && (pre.headers.toList.zip pb.batch.proofs.toList).zipIdx.all
-              (fun x => shardOkPinned false (prunedMmcs H₁) (prunedMmcs H₂)
+              (fun x => shardOkPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂)
                 (strictLog .v6Batch l) sys
                 (lcOf (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre pb.pinned).2.2
                 (lcOf (strictLog .v6Batch l) (some (v6BatchInit key)) sys pre pb.pinned).1
@@ -116,19 +116,19 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
   rw [e] at hs
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hs
   obtain ⟨⟨⟨hH, hHP⟩, hpins⟩, ⟨-, hall⟩, -⟩ := hs
-  have hshard : ∀ k (hk : k < pre.headers.size), shardOkPinned false (prunedMmcs H₁)
+  have hshard : ∀ k (hk : k < pre.headers.size), shardOkPinnedWith qlog false (prunedMmcs H₁)
       (prunedMmcs H₂) (strictLog .v6Batch l) sys (some sγ) β γ z0 k pre.headers[k]
       (pb.pinned.getD k #[]) (pb.batch.proofs[k]'(by omega)) = true := fun k hk =>
     List.all_eq_true.mp hall ((pre.headers[k], pb.batch.proofs[k]'(by omega)), k)
       (mem_zip_zipIdx_of (Array.getElem?_eq_getElem hk)
       (Array.getElem?_eq_getElem (by omega)))
   have hshardFacts : ∀ k (hk : k < pre.headers.size),
-      shapeOk sys (pb.batch.proofs[k]'(by omega)) = true ∧
+      shapeOkWith qlog sys (pb.batch.proofs[k]'(by omega)) = true ∧
         pre.headers[k].active = (pb.batch.proofs[k]'(by omega)).active ∧
         pre.headers[k].logDegrees = (pb.batch.proofs[k]'(by omega)).logDegrees := by
     intro k hk
     have h := hshard k hk
-    unfold shardOkPinned at h
+    unfold shardOkPinnedWith at h
     simp only [Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨hsh, ha⟩, -⟩, hl⟩, -⟩ := h
     exact ⟨hsh, beq_iff_eq.mp ha, beq_iff_eq.mp hl⟩
@@ -137,7 +137,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
     refine ⟨hshards, fun h hm => ?_, hmsgs, hmlen⟩
     obtain ⟨k, hk, rfl⟩ := Array.getElem_of_mem hm
     obtain ⟨hsh, ha, hl⟩ := hshardFacts k hk
-    exact headerOk_of hsh ha hl (hhdr _ hm).1 (hhdr _ hm).2
+    exact headerOk_ofWith (qlog := qlog) hsh ha hl (hhdr _ hm).1 (hhdr _ hm).2
   -- the claimed values of every shard
   simp only [pinsOk, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hpins
   obtain ⟨hpsize, hpall⟩ := hpins
@@ -159,7 +159,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
     have hact_ne : (activeIndices pre.headers[0].active) ≠ [] := by
       rw [ha]
       have h := hsh
-      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      simp only [Stark.shapeOkWith, Bool.and_eq_true, Bool.not_eq_true'] at h
       intro h0'
       have := h.1.1.1.1.1.1.1.1.1.2
       rw [h0'] at this
@@ -170,7 +170,7 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
       have hmem : ci ∈ activeIndices pre.headers[0].active := by rw [hci]; exact List.mem_cons_self
       simp only [activeIndices, List.mem_filter, List.mem_range] at hmem
       have := hsh
-      simp only [Stark.shapeOk, Bool.and_eq_true, beq_iff_eq] at this
+      simp only [Stark.shapeOkWith, Bool.and_eq_true, beq_iff_eq] at this
       rw [ha] at hmem
       omega
     have hw : 0 < pinnedWidth sys ci := by
@@ -203,11 +203,11 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
   have hshape0 : claimShape claims0 = starkShapePinned sys
       (ExtensionOps.degree (F := Goldilocks) (EF := GoldilocksExt3)) pre.headers[0].active
       pre.headers[0].logDegrees := by
-    rw [claimShape_openingClaimsPinned sys proof0 hsh0 hfixed 0 z0 _ hpins0, ha0, hl0]
+    rw [(claimShape_openingClaimsPinnedWith (qlog := qlog)) sys proof0 hsh0 hfixed 0 z0 _ hpins0, ha0, hl0]
   have hok0 := roundOK_chain hN hNp key hPre hpm hpmne (β := β) (γ := γ) (Nat.zero_le _) proof0
     (Array.getElem?_eq_getElem h0) hshape0
-    (claimValues_openingClaimsPinned_ne_nil sys proof0 hsh0 (by decide) 0 z0 _)
-    (finalPoly_ne_of_shardOkPinned (hshard 0 h0))
+    (claimValues_openingClaimsPinned_ne_nilWith (qlog := qlog) sys proof0 hsh0 (by decide) 0 z0 _)
+    (finalPoly_ne_of_shardOkPinnedWith (qlog := qlog) (hshard 0 h0))
   have hsch0 := sched_chain hN hNp key hPre
     (ms := shardChain m0 pm β γ 0 proof0 claims0 sys.fri) rfl (Nat.zero_le _) rfl
     (Array.getElem?_eq_getElem h0) hshape0
@@ -222,6 +222,62 @@ theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilock
   have hγI' : (lcOf (idealChal s₀ f) UStateTensor.init sys pre pb.pinned).2.1 = γ := hγI
   rw [hz0, hlc0, hzI', hβI', hγI']
   exact ⟨rfl, rfl, rfl⟩
+
+/-- **The log-strict challenger and the ideal challenger agree on `z₀`, `β`, `γ`** when the
+binary pinned verifier accepts with the log-strict challenger of a log whose rounds carry the
+challenges of `f`. -/
+theorem pinned_walk_chals {P : Profile} {key : Wire.Key} {sys : System Goldilocks Digest}
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots)
+    (s₀ : Digest) {l : Log ByteAns} {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
+    (hc : CouplingFacts .v6Batch l (pinnedGrammar P key sys) s₀ f)
+    (pb : Wire.PinnedBatch) (hpre : P.pinnedPreambleChecks sys pb.batch = true)
+    (H₁ : MerkleHasher Goldilocks Digest) (H₂ : MerkleHasher GoldilocksExt3 Digest)
+    (hstrict : verifyBatchPinned false (prunedMmcs H₁) (prunedMmcs H₂)
+      (strictLog .v6Batch l) (some (v6BatchInit key)) sys pb = true) :
+    (z0Of (strictLog .v6Batch l) (some (v6BatchInit key)) sys pb.batch.preamble).1 =
+        (z0Of (idealChal s₀ f) UStateTensor.init sys pb.batch.preamble).1 ∧
+      (lcOf (strictLog .v6Batch l) (some (v6BatchInit key)) sys pb.batch.preamble pb.pinned).1 =
+        (lcOf (idealChal s₀ f) UStateTensor.init sys pb.batch.preamble pb.pinned).1 ∧
+      (lcOf (strictLog .v6Batch l) (some (v6BatchInit key)) sys pb.batch.preamble pb.pinned).2.1 =
+        (lcOf (idealChal s₀ f) UStateTensor.init sys pb.batch.preamble pb.pinned).2.1 :=
+  pinned_walk_chalsWith (qlog := Stark.quotientLog) (hadm := hadm) (hpinOk := hpinOk)
+    (hmainOk := hmainOk) (hfslots := hfslots) (s₀ := s₀) (hc := hc) (pb := pb) (hpre := hpre)
+    (H₁ := H₁) (H₂ := H₂) (hstrict := hstrict) ..
+
+/-- `pinnedGrammarFam_walk_chals`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem pinnedGrammarFam_walk_chalsWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {P : Profile} {key key' : Wire.Key}
+    {sys : System Goldilocks Digest}
+    (hkey : (v6BatchInit key').input = (v6BatchInit key).input)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (s₀ d : Digest) {l : Log ByteAns}
+    {f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x}
+    (hc : CouplingFacts .v6Batch l (pinnedGrammarFam P key sys) s₀ f)
+    (pb : Wire.PinnedBatch) (hpre : P.pinnedPreambleChecks (sys.withFixedCommit d) pb.batch = true)
+    (H₁ : MerkleHasher Goldilocks Digest) (H₂ : MerkleHasher GoldilocksExt3 Digest)
+    (hstrict : verifyBatchPinnedWith qlog false (prunedMmcs H₁) (prunedMmcs H₂)
+      (strictLog .v6Batch l) (some (v6BatchInit key')) (sys.withFixedCommit d) pb = true) :
+    (z0Of (strictLog .v6Batch l) (some (v6BatchInit key')) (sys.withFixedCommit d)
+        pb.batch.preamble).1 =
+        (z0Of (idealChal s₀ f) UStateTensor.init (sys.withFixedCommit d) pb.batch.preamble).1 ∧
+      (lcOf (strictLog .v6Batch l) (some (v6BatchInit key')) (sys.withFixedCommit d)
+          pb.batch.preamble pb.pinned).1 =
+        (lcOf (idealChal s₀ f) UStateTensor.init (sys.withFixedCommit d) pb.batch.preamble
+          pb.pinned).1 ∧
+      (lcOf (strictLog .v6Batch l) (some (v6BatchInit key')) (sys.withFixedCommit d)
+          pb.batch.preamble pb.pinned).2.1 =
+        (lcOf (idealChal s₀ f) UStateTensor.init (sys.withFixedCommit d) pb.batch.preamble
+          pb.pinned).2.1 := by
+  obtain ⟨-, -, -, -, -, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  exact pinned_walk_chalsWith (qlog := qlog) (sys := sys.withFixedCommit d) hadm hpinOk hmainOk hfslots s₀
+    (couplingFacts_of_agrees .v6Batch l (pinnedGrammarFam_agrees key hN hNp hkey d) hc)
+    pb hpre H₁ H₂ hstrict
 
 /-- **`z₀`, `β`, `γ` agree for the family grammar and every member of the family.** -/
 theorem pinnedGrammarFam_walk_chals {P : Profile} {key key' : Wire.Key}
@@ -247,11 +303,10 @@ theorem pinnedGrammarFam_walk_chals {P : Profile} {key key' : Wire.Key}
       (lcOf (strictLog .v6Batch l) (some (v6BatchInit key')) (sys.withFixedCommit d)
           pb.batch.preamble pb.pinned).2.1 =
         (lcOf (idealChal s₀ f) UStateTensor.init (sys.withFixedCommit d) pb.batch.preamble
-          pb.pinned).2.1 := by
-  obtain ⟨-, -, -, -, -, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
-  exact pinned_walk_chals (sys := sys.withFixedCommit d) hadm hpinOk hmainOk hfslots s₀
-    (couplingFacts_of_agrees .v6Batch l (pinnedGrammarFam_agrees key hN hNp hkey d) hc)
-    pb hpre H₁ H₂ hstrict
+          pb.pinned).2.1 :=
+  pinnedGrammarFam_walk_chalsWith (qlog := Stark.quotientLog) (hkey := hkey) (hadm := hadm)
+    (hpinOk := hpinOk) (hmainOk := hmainOk) (hfslots := hfslots) (s₀ := s₀) (d := d) (hc := hc)
+    (pb := pb) (hpre := hpre) (H₁ := H₁) (H₂ := H₂) (hstrict := hstrict) ..
 
 section Fixed
 
@@ -259,6 +314,35 @@ open CertiFri.Oracle.OracleComp ByteLinkHybrid ByteLinkPinnedFixed VerifyBytesPi
 
 variable {P : Profile} {k₀ : Wire.Key} {sys : System Goldilocks Digest}
   {T : FixedTrace Goldilocks} {fslots slots : ℕ} [NeZero fslots] [NeZero slots]
+
+/-- `byteChals_eq_pinnedChalsOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem byteChals_eq_pinnedChalsOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (hma : P.multiArity = false) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hfslots : 32 ≤ fslots) (s₀ : Digest)
+    {l st l' L} {a : Digest × Wire.PinnedBatch}
+    (hr : Reach DigestWords.digestWords .v6Batch (pinnedGrammarFam P k₀ sys) s₀ l st l')
+    (hco : CoordsOf (idealCoords fslots slots 64) L l')
+    (hb : ¬ HybridBad (prefixDigest (pinnedGrammarFam P k₀ sys).initBytes) l)
+    (hb' : ¬ SpongeBad s₀ L)
+    (hacc : FixedAcceptsWith qlog P k₀ sys T l a)
+    (f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x)
+    (hf : ∀ x y, L.dlookup x = some y → f x = y) :
+    VerifyBytesPinnedExtract.byteChals k₀ sys l a.1 a.2 =
+      pinnedChalsOf s₀ GoldilocksExt3.starkModel (sys.withFixedCommit a.1) f a.2 := by
+  obtain ⟨-, hs⟩ := hacc
+  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
+  have hs' := hs (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
+  rw [h₁, h₂, hma, Bool.and_eq_true] at hs'
+  obtain ⟨p₁, p₂, p₃⟩ := pinnedGrammarFam_props P k₀ sys
+  have hc := PinnedSim.coupling_of (s₀ := s₀) (fslots := fslots) (slots := slots) p₁ p₂ p₃
+    l st l' L f hr hco hb hb' hf
+  obtain ⟨e₁, e₂, e₃⟩ := pinnedGrammarFam_walk_chalsWith (qlog := qlog) (key' := keyWith k₀ a.1) rfl hadm hpinOk
+    hmainOk hfslots s₀ a.1 hc a.2 hs'.1 _ _ hs'.2
+  unfold byteChals
+  rw [e₁, e₂, e₃]
+  rfl
 
 /-- **The challenges read off the byte-level log are those of the field-level run**: for a key
 generated from fixed traces, in a state the transcript simulator reaches without a bad entry in
@@ -276,19 +360,10 @@ theorem byteChals_eq_pinnedChalsOf (hma : P.multiArity = false) (hadm : sys.admi
     (f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x)
     (hf : ∀ x y, L.dlookup x = some y → f x = y) :
     VerifyBytesPinnedExtract.byteChals k₀ sys l a.1 a.2 =
-      pinnedChalsOf s₀ GoldilocksExt3.starkModel (sys.withFixedCommit a.1) f a.2 := by
-  obtain ⟨-, hs⟩ := hacc
-  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
-  have hs' := hs (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
-  rw [h₁, h₂, hma, Bool.and_eq_true] at hs'
-  obtain ⟨p₁, p₂, p₃⟩ := pinnedGrammarFam_props P k₀ sys
-  have hc := PinnedSim.coupling_of (s₀ := s₀) (fslots := fslots) (slots := slots) p₁ p₂ p₃
-    l st l' L f hr hco hb hb' hf
-  obtain ⟨e₁, e₂, e₃⟩ := pinnedGrammarFam_walk_chals (key' := keyWith k₀ a.1) rfl hadm hpinOk
-    hmainOk hfslots s₀ a.1 hc a.2 hs'.1 _ _ hs'.2
-  unfold byteChals
-  rw [e₁, e₂, e₃]
-  rfl
+      pinnedChalsOf s₀ GoldilocksExt3.starkModel (sys.withFixedCommit a.1) f a.2 :=
+  byteChals_eq_pinnedChalsOfWith (qlog := Stark.quotientLog) (hma := hma) (hadm := hadm)
+    (hpinOk := hpinOk) (hmainOk := hmainOk) (hfslots := hfslots) (s₀ := s₀) (hr := hr) (hco := hco)
+    (hb := hb) (hb' := hb') (hacc := hacc) (f := f) (hf := hf) ..
 
 end Fixed
 

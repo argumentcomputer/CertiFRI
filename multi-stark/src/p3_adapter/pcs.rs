@@ -70,6 +70,10 @@ impl<F, EF, Challenger, Dft: Default, ValMmcs, ChallengeMmcs, Inner>
         self.fri_parameters
     }
 
+    pub(crate) fn inner(&self) -> &Inner {
+        &self.inner
+    }
+
     pub(crate) fn inner_mut(&mut self) -> &mut Inner {
         &mut self.inner
     }
@@ -418,6 +422,130 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Every coset row block of a bit-reversed LDE built from shifted
+    /// polynomial coefficients (`row r = g^r · a_r`) equals the forward DFT of
+    /// length `h · 2^added_bits` applied to `row r` scaled by
+    /// `δ_k^r = ω_L^{r · rev_{b-a}(k)}` — matching `lde_from_shifted_coefficients`
+    /// bit-for-bit across all blocks at `log_blowup = 4` and `5`. Also checks the
+    /// row-0 constant subtraction identity used by shifted-coeff FRI reduction.
+    #[test]
+    fn shifted_coeffs_block_decomposition_matches_full_lde_lb5() {
+        use crate::types::ExtVal3;
+        use p3_field::{BasedVectorSpace, PrimeField64};
+        use p3_util::reverse_bits_len;
+
+        let mut rng = SmallRng::seed_from_u64(0x51f7_b10c);
+        let dft = Radix2DitParallel::<Val>::default();
+
+        for log_blowup in [4usize, 5] {
+            for log_height in [1usize, 5, 6] {
+                let height = 1usize << log_height;
+                let log_lde = log_height + log_blowup;
+                let omega = Val::two_adic_generator(log_lde);
+                for width in [1usize, 3, 7] {
+                    let shifted = RowMajorMatrix::new(
+                        (0..height * width).map(|_| rng.random()).collect(),
+                        width,
+                    );
+                    let full = lde_from_shifted_coefficients(&dft, shifted.clone(), log_blowup);
+                    for added_bits in 0..=log_blowup {
+                        let log_blocks = log_blowup - added_bits;
+                        let block_rows = height << added_bits;
+                        for block in 0..(1usize << log_blocks) {
+                            let relative_shift = if block == 0 {
+                                Val::ONE
+                            } else {
+                                omega.exp_u64(reverse_bits_len(block, log_blocks) as u64)
+                            };
+                            let mut scaled = shifted.clone();
+                            if relative_shift != Val::ONE {
+                                scale_rows_by_powers(&mut scaled, relative_shift);
+                            }
+                            let block_lde = lde_from_shifted_coefficients(&dft, scaled, added_bits);
+                            let expected = &full.values
+                                [block * block_rows * width..(block + 1) * block_rows * width];
+                            assert_eq!(
+                                block_lde.values.as_slice(),
+                                expected,
+                                "lb={log_blowup} h=2^{log_height} w={width} added_bits={added_bits} block={block}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify the shifted-coeff FRI `reduce_combined` row-0 constant identity
+        // at `log_blowup = 5` over `ExtVal3`.
+        let log_blowup = 5usize;
+        let height = 32usize;
+        let width = 5usize;
+        let c0 = RowMajorMatrix::new((0..height * width).map(|_| rng.random()).collect(), width);
+        let c1 = RowMajorMatrix::new((0..height * width).map(|_| rng.random()).collect(), width);
+        let lde0 = lde_from_shifted_coefficients(&dft, c0.clone(), log_blowup);
+        let lde1 = lde_from_shifted_coefficients(&dft, c1.clone(), log_blowup);
+        let ext_rand = |rng: &mut SmallRng| {
+            ExtVal3::from_basis_coefficients_slice(&[
+                rng.random::<Val>(),
+                rng.random::<Val>(),
+                rng.random::<Val>(),
+            ])
+            .unwrap()
+        };
+        let col_weights: Vec<ExtVal3> = (0..width).map(|_| ext_rand(&mut rng)).collect();
+        let off0 = ext_rand(&mut rng);
+        let off1 = ext_rand(&mut rng);
+        let y0 = ext_rand(&mut rng);
+        let y1 = ext_rand(&mut rng);
+
+        // Combine shifted coeffs with `y = 0` on all rows, then subtract
+        // `off0 * y0 + off1 * y1` from row 0 ONLY.
+        let mut combined_values = vec![Val::ZERO; height * 3];
+        for r in 0..height {
+            let mut g0 = ExtVal3::ZERO;
+            let mut g1 = ExtVal3::ZERO;
+            for (c, &w) in col_weights.iter().enumerate() {
+                g0 += w * c0.values[r * width + c];
+                g1 += w * c1.values[r * width + c];
+            }
+            let mut acc = off0 * g0 + off1 * g1;
+            if r == 0 {
+                acc -= off0 * y0 + off1 * y1;
+            }
+            let coeffs = <ExtVal3 as BasedVectorSpace<Val>>::as_basis_coefficients_slice(&acc);
+            combined_values[r * 3..r * 3 + 3].copy_from_slice(coeffs);
+        }
+        let combined_lde = lde_from_shifted_coefficients(
+            &dft,
+            RowMajorMatrix::new(combined_values, 3),
+            log_blowup,
+        );
+        let lde_height = height << log_blowup;
+        for row in 0..lde_height {
+            let mut e0 = ExtVal3::ZERO;
+            let mut e1 = ExtVal3::ZERO;
+            for (c, &w) in col_weights.iter().enumerate() {
+                e0 += w * lde0.values[row * width + c];
+                e1 += w * lde1.values[row * width + c];
+            }
+            let expected = off0 * (e0 - y0) + off1 * (e1 - y1);
+            let got =
+                ExtVal3::from_basis_coefficients_slice(&combined_lde.values[row * 3..row * 3 + 3])
+                    .unwrap();
+            assert_eq!(
+                <ExtVal3 as BasedVectorSpace<Val>>::as_basis_coefficients_slice(&got)
+                    .iter()
+                    .map(PrimeField64::as_canonical_u64)
+                    .collect::<Vec<_>>(),
+                <ExtVal3 as BasedVectorSpace<Val>>::as_basis_coefficients_slice(&expected)
+                    .iter()
+                    .map(PrimeField64::as_canonical_u64)
+                    .collect::<Vec<_>>(),
+                "shifted-coeff combined FRI reduction mismatch at LDE row {row}"
+            );
         }
     }
 }

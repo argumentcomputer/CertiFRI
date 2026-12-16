@@ -237,6 +237,24 @@ theorem pinnedGrammarFam_agrees {N : ℕ} (hN : BoundsLE sys P.bounds.toBounds N
       rw [pinnedGrammarFam_parse_cons key _ hne, hsys j hj0]
       exact h₁
 
+/-- `pinnedGrammarFam_walk`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem pinnedGrammarFam_walkWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    {key' : Wire.Key}
+    (hkey : (v6BatchInit key').input = (v6BatchInit key).input)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true)
+    {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
+    (s₀ d : Digest) :
+    PinnedSim.WalkWith qlog P key' (sys.withFixedCommit d)
+    (pinnedGrammarFam P key sys) s₀ fslots slots := by
+  obtain ⟨-, -, -, -, -, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
+  intro l f hc pb hpre H₁ H₂ hstrict
+  exact pinned_walkWith (qlog := qlog) (sys := sys.withFixedCommit d) hadm hpinOk hmainOk hfslots hslots s₀
+    (couplingFacts_of_agrees .v6Batch l (pinnedGrammarFam_agrees key hN hNp hkey d) hc)
+    pb hpre H₁ H₂ hstrict
+
 /-- **The walk for the family grammar and every member of the family.** -/
 theorem pinnedGrammarFam_walk {key' : Wire.Key}
     (hkey : (v6BatchInit key').input = (v6BatchInit key).input)
@@ -245,12 +263,10 @@ theorem pinnedGrammarFam_walk {key' : Wire.Key}
     (hmainOk : Admissible.mainWidthOk sys = true)
     {fslots slots : ℕ} (hfslots : 32 ≤ fslots) (hslots : sys.fri.numQueries + 1 ≤ slots)
     (s₀ d : Digest) :
-    PinnedSim.Walk P key' (sys.withFixedCommit d) (pinnedGrammarFam P key sys) s₀ fslots slots := by
-  obtain ⟨-, -, -, -, -, hN, hNp⟩ := Admissible.pinningOk_sound hpinOk
-  intro l f hc pb hpre H₁ H₂ hstrict
-  exact pinned_walk (sys := sys.withFixedCommit d) hadm hpinOk hmainOk hfslots hslots s₀
-    (couplingFacts_of_agrees .v6Batch l (pinnedGrammarFam_agrees key hN hNp hkey d) hc)
-    pb hpre H₁ H₂ hstrict
+    PinnedSim.Walk P key' (sys.withFixedCommit d) (pinnedGrammarFam P key sys) s₀ fslots slots :=
+  pinnedGrammarFam_walkWith (qlog := Stark.quotientLog) (hkey := hkey) (hadm := hadm)
+    (hpinOk := hpinOk) (hmainOk := hmainOk) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀)
+    (d := d)
 
 variable (P sys)
 

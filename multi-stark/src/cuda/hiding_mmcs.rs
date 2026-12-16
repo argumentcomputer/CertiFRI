@@ -22,17 +22,18 @@ use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths};
 use p3_symmetric::MerkleCap;
 use p3_util::log2_ceil_usize;
 
-use super::mmcs::{CudaMatrixSource, HybridMerkleTree};
+use super::mmcs::{CudaMatrixSource, HybridMerkleTree, pack_host_matrix_rows, recomputed_rows};
+use super::recompute::{CommittedLde, RecomputeLde, RecomputeTier};
 use super::{
-    CudaLde, CudaMixedMerkleTree, mixed_lde_open_row, mixed_lde_open_row_at_height,
-    mixed_lde_open_rows, mixed_lde_open_rows_at_height,
+    CudaLde, CudaMixedMerkleTree, TruncatedMerkleTree, mixed_lde_open_row,
+    mixed_lde_open_row_at_height, mixed_lde_open_rows, mixed_lde_open_rows_at_height,
 };
 use crate::p3_adapter::blake3_simd;
 use crate::p3_adapter::cap::{CapValidatingMmcs, verify_merkle_cap_len_for_log_height};
 use crate::p3_adapter::domain_blake3::Blake3Domain;
 use crate::p3_adapter::spill::{
     MerkleDigests, STREAM_BLOCK_BYTES, SpillPackWriter, SpilledMatrix,
-    build_merkle_digests_from_height_hashes,
+    build_merkle_digests_from_height_hashes, build_merkle_digests_from_height_hashes_above,
 };
 use crate::p3_adapter::zk::{
     HidingBatchProof, HidingMultiProof, ZK_LEAF_SALT_BYTES, derive_leaf_salt,
@@ -40,10 +41,10 @@ use crate::p3_adapter::zk::{
     verify_hiding_multi_batch,
 };
 
-/// Maximum concatenated leaf row payload (in bytes, excluding the 16-byte leaf
-/// salt) that the device BLAKE3 leaf kernel hashes directly through its
-/// streaming CV stack (`131_070` Goldilocks columns + `2` `u64` salt words =
-/// `1 MiB`).
+/// Maximum concatenated leaf row payload (in bytes, excluding the leaf salt)
+/// that the device BLAKE3 leaf kernel hashes directly through its streaming CV
+/// stack: the row words and the `ZK_LEAF_SALT_BYTES.div_ceil(8)` words carrying
+/// the salt fit in `1 MiB`.
 pub(crate) const MAX_DEVICE_LEAF_ROW_BYTES_ZK: usize =
     super::mmcs::MAX_DEVICE_LEAF_ROW_BYTES - ZK_LEAF_SALT_BYTES;
 
@@ -344,6 +345,7 @@ impl<M: Matrix<Goldilocks>> CpuHidingTree<M> {
 /// or VRAM overhead).
 pub struct HidingCudaMmcsData<M>(HidingCudaMmcsDataInner<M>);
 
+#[allow(clippy::large_enum_variant)]
 enum HidingCudaMmcsDataInner<M> {
     Cpu(CpuHidingTree<M>),
     Hybrid {
@@ -351,8 +353,9 @@ enum HidingCudaMmcsDataInner<M> {
         resident_active: Vec<AtomicBool>,
         materialize: Box<dyn Fn(&CudaLde) -> M + Send + Sync>,
         materialize_spilled: Box<dyn Fn(&SpilledMatrix) -> M + Send + Sync>,
-        committed_matrices: Vec<OnceLock<M>>,
+        committed_matrices: Vec<OnceLock<Arc<M>>>,
         spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
+        recompute: RecomputeTier<M>,
         dimensions: Vec<Dimensions>,
         retained_traces: Mutex<Vec<Option<M>>>,
         spilled_traces: Mutex<Vec<Option<SpilledMatrix>>>,
@@ -445,6 +448,30 @@ impl<M: Clone> HidingCudaMmcsData<M> {
 }
 
 impl<M> HidingCudaMmcsData<M> {
+    pub(crate) fn recompute_source(&self, index: usize) -> Option<&RecomputeLde> {
+        match &self.0 {
+            HidingCudaMmcsDataInner::Hybrid { recompute, .. } => recompute.get(index),
+            HidingCudaMmcsDataInner::Cpu(_) | HidingCudaMmcsDataInner::Cuda { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_truncated_tree(&self) -> bool {
+        matches!(
+            &self.0,
+            HidingCudaMmcsDataInner::Hybrid {
+                tree: HybridMerkleTree::Truncated(_),
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn attach_evict_tier(&mut self, tier: RecomputeTier<M>) {
+        if let HidingCudaMmcsDataInner::Hybrid { recompute, .. } = &mut self.0 {
+            *recompute = tier;
+        }
+    }
+
     pub(crate) fn host_digests(&self) -> Option<&MerkleDigests> {
         match &self.0 {
             HidingCudaMmcsDataInner::Hybrid {
@@ -460,7 +487,7 @@ impl HidingCudaMmcsData<RowMajorMatrix<Goldilocks>> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_cached_hybrid(
         resident: Vec<Option<CudaLde>>,
-        committed_matrices: Vec<OnceLock<RowMajorMatrix<Goldilocks>>>,
+        committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Goldilocks>>>>,
         spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
         dimensions: Vec<Dimensions>,
         retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>>,
@@ -479,6 +506,7 @@ impl HidingCudaMmcsData<RowMajorMatrix<Goldilocks>> {
             materialize_spilled: Box::new(SpilledMatrix::read_all),
             committed_matrices,
             spilled_matrices,
+            recompute: RecomputeTier::default(),
             dimensions,
             retained_traces: Mutex::new(retained_traces),
             spilled_traces: Mutex::new(spilled_traces),
@@ -514,6 +542,59 @@ impl HidingCudaMmcs {
             compress_domain: Blake3Domain::ZkMerkleCompress,
             device_id,
             spill_dir: None,
+        }
+    }
+
+    /// Materializes and returns only matrix `index`, leaving sibling spilled
+    /// matrices untouched on disk.
+    pub(crate) fn get_matrix<'a, M: Matrix<Goldilocks>>(
+        &self,
+        prover_data: &'a HidingCudaMmcsData<M>,
+        index: usize,
+    ) -> &'a M {
+        match &prover_data.0 {
+            HidingCudaMmcsDataInner::Cpu(tree) => &tree.leaves[index],
+            HidingCudaMmcsDataInner::Hybrid {
+                resident,
+                resident_active,
+                materialize,
+                materialize_spilled,
+                committed_matrices,
+                spilled_matrices,
+                recompute,
+                ..
+            } => {
+                if let Some(lde) = resident[index].as_ref()
+                    && resident_active[index].load(Ordering::Acquire)
+                {
+                    committed_matrices[index]
+                        .get_or_init(|| Arc::new(materialize(lde)))
+                        .as_ref()
+                } else if let Some(spilled) = spilled_matrices[index].get() {
+                    committed_matrices[index]
+                        .get_or_init(|| Arc::new(materialize_spilled(spilled)))
+                        .as_ref()
+                } else {
+                    committed_matrices[index]
+                        .get_or_init(|| {
+                            Arc::new(
+                                recompute
+                                    .materialize(index)
+                                    .expect("hybrid host matrix missing"),
+                            )
+                        })
+                        .as_ref()
+                }
+            }
+            HidingCudaMmcsDataInner::Cuda {
+                committed_matrices,
+                materialize,
+                ..
+            } => &committed_matrices.get_or_init(|| {
+                materialize
+                    .as_ref()
+                    .expect("CUDA hiding matrices have no materializer")()
+            })[index],
         }
     }
 
@@ -634,6 +715,74 @@ impl HidingCudaMmcs {
         }
     }
 
+    pub(crate) fn resident_matrix<'a, M>(
+        &self,
+        data: &'a HidingCudaMmcsData<M>,
+        index: usize,
+    ) -> Option<&'a CudaLde> {
+        match &data.0 {
+            HidingCudaMmcsDataInner::Cuda { resident, .. } => resident.get(index),
+            HidingCudaMmcsDataInner::Hybrid {
+                resident,
+                resident_active,
+                ..
+            } => {
+                if resident_active
+                    .get(index)
+                    .is_some_and(|a| a.load(Ordering::Acquire))
+                {
+                    resident.get(index).and_then(Option::as_ref)
+                } else {
+                    None
+                }
+            }
+            HidingCudaMmcsDataInner::Cpu(_) => None,
+        }
+    }
+
+    pub(crate) fn recompute_source<'a, M>(
+        &self,
+        data: &'a HidingCudaMmcsData<M>,
+        index: usize,
+    ) -> Option<&'a RecomputeLde> {
+        data.recompute_source(index)
+    }
+
+    pub(crate) fn with_matrix_source_rows<R>(
+        &self,
+        data: &HidingCudaMmcsData<RowMajorMatrix<Goldilocks>>,
+        index: usize,
+        rows: usize,
+        device_budget: usize,
+        f: impl FnOnce(CudaMatrixSource<'_>) -> R,
+    ) -> R {
+        let Some(source) = data.recompute_source(index) else {
+            return self.with_matrix_source(data, index, f);
+        };
+        let started = std::time::Instant::now();
+        if let Some(lde) = source.prefix_resident(rows, device_budget) {
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] v6-zk recomputed LDE prefix {index} on device: rows={rows} width={} {:.3}s",
+                    source.width(),
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            let out = f(CudaMatrixSource::Resident(&lde));
+            super::synchronize_calling_stream(self.device_id);
+            return out;
+        }
+        let host = source.prefix_host(rows);
+        if super::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] v6-zk recomputed LDE prefix {index} to host: rows={rows} width={} budget={device_budget} {:.3}s",
+                source.width(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        f(CudaMatrixSource::Host(&host))
+    }
+
     pub(crate) fn cpu_matrices<'a, M: Matrix<Goldilocks>>(
         &self,
         data: &'a HidingCudaMmcsData<M>,
@@ -646,15 +795,19 @@ impl HidingCudaMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 ..
             } => (0..resident.len())
                 .map(|index| {
                     let is_active =
                         resident[index].is_some() && resident_active[index].load(Ordering::Acquire);
-                    if is_active || spilled_matrices[index].get().is_some() {
+                    if is_active
+                        || spilled_matrices[index].get().is_some()
+                        || recompute.get(index).is_some()
+                    {
                         None
                     } else {
-                        committed_matrices[index].get()
+                        committed_matrices[index].get().map(Arc::as_ref)
                     }
                 })
                 .collect(),
@@ -677,6 +830,7 @@ impl HidingCudaMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 ..
             } => {
                 if let Some(lde) = resident[index].as_ref()
@@ -686,11 +840,14 @@ impl HidingCudaMmcs {
                 } else if let Some(spilled) = spilled_matrices[index].get() {
                     f(CudaMatrixSource::Spilled(spilled))
                 } else {
-                    f(CudaMatrixSource::Host(
-                        committed_matrices[index]
-                            .get()
-                            .expect("hiding hybrid host matrix missing"),
-                    ))
+                    let matrix = committed_matrices[index].get_or_init(|| {
+                        Arc::new(
+                            recompute
+                                .materialize(index)
+                                .expect("hiding hybrid host matrix missing"),
+                        )
+                    });
+                    f(CudaMatrixSource::Host(matrix))
                 }
             }
         }
@@ -744,35 +901,67 @@ impl HidingCudaMmcs {
                 materialize,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
+                retained_traces,
                 ..
             } = &datas[data_idx].0
             {
                 let lde = resident[mat_idx]
                     .as_ref()
                     .expect("hiding hybrid resident LDE missing");
-                if committed_matrices[mat_idx].get().is_none()
-                    && spilled_matrices[mat_idx].get().is_none()
-                {
-                    let matrix_bytes = lde
-                        .height()
-                        .saturating_mul(lde.width())
-                        .saturating_mul(size_of::<Goldilocks>());
-                    if let Some(dir) = self.spill_dir.as_deref()
-                        && !super::host_spill_headroom(lde.device_id, matrix_bytes)
-                    {
-                        let mut pack = SpillPackWriter::create(dir);
-                        let sp = lde.spill_to_pack(&mut pack);
-                        pack.flush();
-                        let _ = spilled_matrices[mat_idx].set(sp);
-                    } else {
-                        committed_matrices[mat_idx].get_or_init(|| materialize(lde));
+                let shared_slots: Vec<usize> = if lde.is_shared() {
+                    resident
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, slot)| {
+                            slot.as_ref().is_some_and(|o| o.ptr_eq(lde)).then_some(j)
+                        })
+                        .collect()
+                } else {
+                    vec![mat_idx]
+                };
+                if shared_slots.iter().any(|&j| {
+                    committed_matrices[j].get().is_none() && spilled_matrices[j].get().is_none()
+                }) {
+                    let dropped = {
+                        let retained_guard = retained_traces
+                            .lock()
+                            .expect("hiding retained_traces lock poisoned");
+                        let trace = retained_guard.get(mat_idx).and_then(Option::as_ref);
+                        recompute.drop_evicted(&shared_slots, trace, lde)
+                    };
+                    if !dropped {
+                        let matrix_bytes = lde
+                            .height()
+                            .saturating_mul(lde.width())
+                            .saturating_mul(size_of::<Goldilocks>());
+                        if let Some(dir) = self.spill_dir.as_deref()
+                            && !super::host_spill_headroom(lde.device_id, matrix_bytes)
+                        {
+                            let mut pack = SpillPackWriter::create(dir);
+                            let sp = lde.spill_to_pack(&mut pack);
+                            pack.flush();
+                            for &j in &shared_slots {
+                                let _ = spilled_matrices[j].set(sp.clone());
+                            }
+                        } else {
+                            let shared = shared_slots
+                                .iter()
+                                .find_map(|&j| committed_matrices[j].get().cloned())
+                                .unwrap_or_else(|| Arc::new(materialize(lde)));
+                            for &j in &shared_slots {
+                                committed_matrices[j].get_or_init(|| Arc::clone(&shared));
+                            }
+                        }
                     }
                 }
                 // SAFETY: eviction runs between proving phases when no CUDA
-                // operation accesses this LDE.
+                // operation accesses this LDE; all sharing slots are deactivated.
                 unsafe { lde.release_values() };
                 lde.release_generator_device();
-                resident_active[mat_idx].store(false, Ordering::Release);
+                for j in shared_slots {
+                    resident_active[j].store(false, Ordering::Release);
+                }
             }
             free_bytes = super::device_memory_info(self.device_id).0;
             if super::memory_diagnostics_enabled() {
@@ -898,6 +1087,7 @@ impl HidingCudaMmcs {
                     materialize_spilled: Box::new(SpilledMatrix::read_all),
                     committed_matrices,
                     spilled_matrices: spilled_cells,
+                    recompute: RecomputeTier::default(),
                     dimensions,
                     retained_traces: Mutex::new(retained_traces),
                     spilled_traces: Mutex::new(spilled_traces),
@@ -1019,12 +1209,12 @@ impl HidingCudaMmcs {
             .iter()
             .map(|opt| AtomicBool::new(opt.is_some()))
             .collect();
-        let committed_matrices: Vec<OnceLock<RowMajorMatrix<Goldilocks>>> = host_matrices
+        let committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Goldilocks>>>> = host_matrices
             .into_iter()
             .map(|mat| {
                 let cell = OnceLock::new();
                 if let Some(mat) = mat {
-                    cell.set(mat).expect("fresh hiding host cell");
+                    cell.set(Arc::new(mat)).expect("fresh hiding host cell");
                 }
                 cell
             })
@@ -1048,6 +1238,7 @@ impl HidingCudaMmcs {
                 materialize_spilled: Box::new(SpilledMatrix::read_all),
                 committed_matrices,
                 spilled_matrices: spilled_cells,
+                recompute: RecomputeTier::default(),
                 dimensions,
                 retained_traces: Mutex::new(retained_traces),
                 spilled_traces: Mutex::new(spilled_traces),
@@ -1116,7 +1307,7 @@ impl HidingCudaMmcs {
                 .map(|mat| {
                     let cell = OnceLock::new();
                     if let Some(mat) = mat {
-                        cell.set(mat).expect("fresh hybrid matrix cell");
+                        cell.set(Arc::new(mat)).expect("fresh hybrid matrix cell");
                     }
                     cell
                 })
@@ -1131,6 +1322,7 @@ impl HidingCudaMmcs {
                     materialize_spilled: Box::new(SpilledMatrix::read_all),
                     committed_matrices,
                     spilled_matrices,
+                    recompute: RecomputeTier::default(),
                     dimensions,
                     retained_traces: Mutex::new(Vec::new()),
                     spilled_traces: Mutex::new(Vec::new()),
@@ -1226,6 +1418,157 @@ impl HidingCudaMmcs {
         }
         (commitment, data)
     }
+
+    /// Commits LDEs that are each either kept in host memory or regenerated
+    /// from their trace (or shifted coefficients) on demand under `salt_seed`.
+    /// All matrices of one height must use the same storage mode. Trees larger
+    /// than `recompute_tree_bytes()` keep only their upper layers and rehash
+    /// queried subtrees on demand under `ZkMerkleLeaf` / `ZkMerkleCompress`.
+    pub(crate) fn commit_recompute_storage_with_seed(
+        &self,
+        ldes: Vec<CommittedLde>,
+        salt_seed: [u8; 32],
+    ) -> (
+        <Self as Mmcs<Goldilocks>>::Commitment,
+        HidingCudaMmcsData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        let count = ldes.len();
+        assert!(count > 0, "No matrices given?");
+        let dimensions: Vec<Dimensions> = ldes.iter().map(CommittedLde::dimensions).collect();
+        let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+        let leaf_domain = self.leaf_domain;
+        let row_count = heights.iter().copied().max().expect("No matrices given?");
+        let drop_levels = TruncatedMerkleTree::choose_drop_levels(
+            row_count,
+            self.cap_height,
+            super::recompute::recompute_tree_bytes(),
+        );
+        let digests = build_merkle_digests_from_height_hashes_above(
+            &heights,
+            |h, group| {
+                let stored: Vec<&Arc<RowMajorMatrix<Goldilocks>>> = group
+                    .iter()
+                    .filter_map(|&idx| match &ldes[idx] {
+                        CommittedLde::Stored(matrix) => Some(matrix),
+                        CommittedLde::Recompute(_) => None,
+                    })
+                    .collect();
+                if stored.len() == group.len() {
+                    return hash_shared_host_height_group_salted(
+                        &stored,
+                        h,
+                        &salt_seed,
+                        leaf_domain,
+                    );
+                }
+                assert!(
+                    stored.is_empty(),
+                    "a v6-zk Merkle height group mixes stored and recomputed LDEs"
+                );
+                let sources: Vec<&RecomputeLde> = group
+                    .iter()
+                    .filter_map(|&idx| match &ldes[idx] {
+                        CommittedLde::Recompute(source) => Some(source),
+                        CommittedLde::Stored(_) => None,
+                    })
+                    .collect();
+                super::recompute::hash_height_group_salted(&sources, leaf_domain, &salt_seed)
+            },
+            self.compress_domain,
+            drop_levels,
+        );
+        let tree = if drop_levels == 0 {
+            HybridMerkleTree::Host(digests)
+        } else {
+            HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers_with_domain(
+                &digests,
+                row_count,
+                drop_levels,
+                dimensions.clone(),
+                self.compress_domain,
+            ))
+        };
+        let commitment = tree.cap(self.cap_height);
+        let mut committed_matrices = Vec::with_capacity(count);
+        let mut sources = Vec::with_capacity(count);
+        for lde in ldes {
+            let cell = OnceLock::new();
+            match lde {
+                CommittedLde::Stored(matrix) => {
+                    cell.set(matrix)
+                        .expect("fresh hiding shared host matrix cell");
+                    sources.push(None);
+                }
+                CommittedLde::Recompute(source) => sources.push(Some(source)),
+            }
+            committed_matrices.push(cell);
+        }
+        (
+            commitment,
+            HidingCudaMmcsData(HidingCudaMmcsDataInner::Hybrid {
+                resident: (0..count).map(|_| None).collect(),
+                resident_active: (0..count).map(|_| AtomicBool::new(false)).collect(),
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices,
+                spilled_matrices: (0..count).map(|_| OnceLock::new()).collect(),
+                recompute: RecomputeTier::new(sources, Box::new(RecomputeLde::materialize)),
+                dimensions,
+                retained_traces: Mutex::new(Vec::new()),
+                spilled_traces: Mutex::new(Vec::new()),
+                tree,
+                salt_seed,
+            }),
+        )
+    }
+}
+
+fn hash_shared_host_height_group_salted(
+    matrices: &[&Arc<RowMajorMatrix<Goldilocks>>],
+    h: usize,
+    salt_seed: &[u8; 32],
+    leaf_domain: Blake3Domain,
+) -> Vec<[u8; 32]> {
+    let total_row_bytes: usize = matrices
+        .iter()
+        .map(|matrix| matrix.width() * size_of::<Goldilocks>())
+        .sum();
+    let block_rows = (STREAM_BLOCK_BYTES / total_row_bytes.max(size_of::<u64>()))
+        .clamp(1, 1 << 14)
+        .min(h.max(1));
+    // SAFETY: `hash_raw_multi_rows_salted_uninit` initializes every element of `dst`.
+    unsafe {
+        blake3_simd::alloc_and_fill_digests(h, h, |dst| {
+            for start in (0..h).step_by(block_rows) {
+                let n_rows = (h - start).min(block_rows);
+                let mut packed_cache: Vec<(usize, Vec<u8>)> = Vec::new();
+                let blocks: Vec<(Vec<u8>, usize)> = matrices
+                    .iter()
+                    .map(|matrix| {
+                        let ptr = Arc::as_ptr(matrix) as usize;
+                        let packed = if let Some((_, cached)) =
+                            packed_cache.iter().find(|(candidate, _)| *candidate == ptr)
+                        {
+                            cached.clone()
+                        } else {
+                            let bytes = pack_host_matrix_rows(matrix, start, n_rows);
+                            packed_cache.push((ptr, bytes.clone()));
+                            bytes
+                        };
+                        (packed, matrix.width() * size_of::<Goldilocks>())
+                    })
+                    .collect();
+                blake3_simd::hash_raw_multi_rows_salted_uninit(
+                    &blocks,
+                    h,
+                    start,
+                    salt_seed,
+                    &mut dst[start..start + n_rows],
+                    leaf_domain,
+                );
+            }
+        })
+    }
 }
 
 fn hash_wide_host_groups_salted(
@@ -1252,8 +1595,9 @@ fn hash_wide_host_groups_salted(
 fn hybrid_open_row<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[AtomicBool],
-    committed_matrices: &[OnceLock<M>],
+    committed_matrices: &[OnceLock<Arc<M>>],
     spilled_matrices: &[OnceLock<SpilledMatrix>],
+    recompute: &RecomputeTier<M>,
     dimensions: &[Dimensions],
     index: usize,
 ) -> Vec<Vec<Goldilocks>> {
@@ -1274,6 +1618,18 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
     } else {
         mixed_lde_open_row_at_height(active_ldes, max_height, index).into_iter()
     };
+    let mut recomputed = recomputed_rows(
+        recompute,
+        (0..dimensions.len()).filter(|&matrix_index| {
+            let active = resident[matrix_index].is_some()
+                && resident_active[matrix_index].load(Ordering::Acquire);
+            !active
+                && spilled_matrices[matrix_index].get().is_none()
+                && committed_matrices[matrix_index].get().is_none()
+        }),
+        dimensions.len(),
+        |source| vec![index >> (log_max_height - log2_ceil_usize(source.height()))],
+    );
     resident
         .iter()
         .enumerate()
@@ -1283,6 +1639,8 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
             } else if let Some(spilled) = spilled_matrices[matrix_index].get() {
                 let row = index >> (log_max_height - log2_ceil_usize(spilled.height()));
                 spilled.read_row(row)
+            } else if let Some(mut rows) = recomputed[matrix_index].take() {
+                rows.pop().expect("one recomputed row")
             } else {
                 let matrix = committed_matrices[matrix_index]
                     .get()
@@ -1297,8 +1655,9 @@ fn hybrid_open_row<M: Matrix<Goldilocks>>(
 fn hybrid_open_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
     resident_active: &[AtomicBool],
-    committed_matrices: &[OnceLock<M>],
+    committed_matrices: &[OnceLock<Arc<M>>],
     spilled_matrices: &[OnceLock<SpilledMatrix>],
+    recompute: &RecomputeTier<M>,
     dimensions: &[Dimensions],
     indices: &[usize],
 ) -> Vec<Vec<Vec<Goldilocks>>> {
@@ -1325,6 +1684,24 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
     } else {
         mixed_lde_open_rows_at_height(active_ldes, max_height, indices).into_iter()
     };
+    let mut recomputed: Vec<Option<std::vec::IntoIter<Vec<Goldilocks>>>> = recomputed_rows(
+        recompute,
+        (0..dimensions.len()).filter(|&matrix_index| {
+            let active = resident[matrix_index].is_some()
+                && resident_active[matrix_index].load(Ordering::Acquire);
+            !active
+                && spilled_matrices[matrix_index].get().is_none()
+                && committed_matrices[matrix_index].get().is_none()
+        }),
+        dimensions.len(),
+        |source| {
+            let shift = log_max_height - log2_ceil_usize(source.height());
+            indices.iter().map(|&index| index >> shift).collect()
+        },
+    )
+    .into_iter()
+    .map(|rows| rows.map(IntoIterator::into_iter))
+    .collect();
     indices
         .iter()
         .map(|&index| {
@@ -1338,6 +1715,8 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
                     } else if let Some(spilled) = spilled_matrices[matrix_index].get() {
                         let row = index >> (log_max_height - log2_ceil_usize(spilled.height()));
                         spilled.read_row(row)
+                    } else if let Some(rows) = recomputed[matrix_index].as_mut() {
+                        rows.next().expect("one recomputed row per index")
                     } else {
                         let matrix = committed_matrices[matrix_index]
                             .get()
@@ -1347,6 +1726,104 @@ fn hybrid_open_rows<M: Matrix<Goldilocks>>(
                     }
                 })
                 .collect()
+        })
+        .collect()
+}
+
+/// Gathers `rows` across all matrices in a v6-zk hybrid commitment whose height
+/// equals `height` (in ascending matrix index order) and hashes each
+/// concatenated row with its derived leaf salt under `leaf_domain`.
+#[allow(clippy::too_many_arguments)]
+fn hybrid_hash_height_rows_salted<M: Matrix<Goldilocks>>(
+    resident: &[Option<CudaLde>],
+    resident_active: &[AtomicBool],
+    committed_matrices: &[OnceLock<Arc<M>>],
+    spilled_matrices: &[OnceLock<SpilledMatrix>],
+    recompute: &RecomputeTier<M>,
+    dimensions: &[Dimensions],
+    leaf_domain: Blake3Domain,
+    salt_seed: &[u8; 32],
+    height: usize,
+    rows: &[usize],
+) -> Vec<[u8; 32]> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let group: Vec<usize> = dimensions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, dim)| (dim.height == height).then_some(idx))
+        .collect();
+    assert!(
+        !group.is_empty(),
+        "no matrices at requested height {height}"
+    );
+    let total_width: usize = group.iter().map(|&idx| dimensions[idx].width).sum();
+
+    let mut active_ldes = Vec::new();
+    let mut gpu_slot: Vec<Option<usize>> = Vec::with_capacity(group.len());
+    for &idx in &group {
+        if let Some(lde) = resident[idx].as_ref()
+            && resident_active[idx].load(Ordering::Acquire)
+        {
+            gpu_slot.push(Some(active_ldes.len()));
+            active_ldes.push(lde);
+        } else {
+            gpu_slot.push(None);
+        }
+    }
+
+    let gpu_rows = if active_ldes.is_empty() {
+        Vec::new()
+    } else {
+        mixed_lde_open_rows_at_height(active_ldes, height, rows)
+    };
+
+    let recomputed = recomputed_rows(
+        recompute,
+        group
+            .iter()
+            .zip(&gpu_slot)
+            .filter(|&(&index, slot)| {
+                slot.is_none()
+                    && spilled_matrices[index].get().is_none()
+                    && committed_matrices[index].get().is_none()
+            })
+            .map(|(&index, _)| index),
+        dimensions.len(),
+        |_| rows.to_vec(),
+    );
+
+    let mut per_row_vals: Vec<(usize, Vec<Goldilocks>)> = Vec::with_capacity(rows.len());
+    for (row_pos, &row) in rows.iter().enumerate() {
+        let mut concat = Vec::with_capacity(total_width);
+        for (&matrix_index, &slot) in group.iter().zip(&gpu_slot) {
+            if let Some(slot) = slot {
+                concat.extend_from_slice(&gpu_rows[row_pos][slot]);
+            } else if let Some(sp) = spilled_matrices[matrix_index].get() {
+                concat.extend_from_slice(&sp.read_row(row));
+            } else if let Some(recomputed) = &recomputed[matrix_index] {
+                concat.extend_from_slice(&recomputed[row_pos]);
+            } else {
+                let matrix = committed_matrices[matrix_index]
+                    .get()
+                    .expect("hybrid host matrix missing");
+                concat.extend(matrix.row(row).unwrap());
+            }
+        }
+        per_row_vals.push((row, concat));
+    }
+
+    per_row_vals
+        .into_par_iter()
+        .map(|(row, vals)| {
+            let mut hasher = leaf_domain.hasher();
+            for elem in vals {
+                hasher.update(&elem.as_canonical_u64().to_le_bytes());
+            }
+            let salt = derive_leaf_salt(salt_seed, height, row);
+            hasher.update(&salt);
+            hasher.finalize().into()
         })
         .collect()
 }
@@ -1433,21 +1910,38 @@ impl Mmcs<Goldilocks> for HidingCudaMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 dimensions,
                 tree,
                 salt_seed,
                 ..
             } => {
                 let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+                // Open Merkle siblings first so a truncated tree's subtree
+                // regeneration warms `RecomputeLde::recent_rows` for the opened row.
+                let siblings = tree.open_siblings_with(index, self.cap_height, |height, rows| {
+                    hybrid_hash_height_rows_salted(
+                        resident,
+                        resident_active,
+                        committed_matrices,
+                        spilled_matrices,
+                        recompute,
+                        dimensions,
+                        self.leaf_domain,
+                        salt_seed,
+                        height,
+                        rows,
+                    )
+                });
                 let opened_values = hybrid_open_row(
                     resident,
                     resident_active,
                     committed_matrices,
                     spilled_matrices,
+                    recompute,
                     dimensions,
                     index,
                 );
-                let siblings = tree.open_siblings(index, self.cap_height);
                 let salts = open_hiding_batch_salts(salt_seed, &heights, index, self.cap_height);
                 BatchOpening::new(opened_values, HidingBatchProof { salts, siblings })
             }
@@ -1479,6 +1973,7 @@ impl Mmcs<Goldilocks> for HidingCudaMmcs {
                 materialize_spilled,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 ..
             } => resident
                 .iter()
@@ -1487,13 +1982,23 @@ impl Mmcs<Goldilocks> for HidingCudaMmcs {
                     if let Some(lde) = lde.as_ref()
                         && resident_active[index].load(Ordering::Acquire)
                     {
-                        committed_matrices[index].get_or_init(|| materialize(lde))
+                        committed_matrices[index]
+                            .get_or_init(|| Arc::new(materialize(lde)))
+                            .as_ref()
                     } else if let Some(spilled) = spilled_matrices[index].get() {
-                        committed_matrices[index].get_or_init(|| materialize_spilled(spilled))
+                        committed_matrices[index]
+                            .get_or_init(|| Arc::new(materialize_spilled(spilled)))
+                            .as_ref()
                     } else {
                         committed_matrices[index]
-                            .get()
-                            .expect("hybrid host matrix missing")
+                            .get_or_init(|| {
+                                Arc::new(
+                                    recompute
+                                        .materialize(index)
+                                        .expect("hybrid host matrix missing"),
+                                )
+                            })
+                            .as_ref()
                     }
                 })
                 .collect(),
@@ -1570,21 +2075,39 @@ impl Mmcs<Goldilocks> for HidingCudaMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 dimensions,
                 tree,
                 salt_seed,
                 ..
             } => {
                 let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+                // Open pruned Merkle siblings first so truncated-tree subtree
+                // regeneration warms `RecomputeLde::recent_rows` for opened rows.
+                let pruned =
+                    tree.open_pruned_siblings_with(indices, self.cap_height, |height, rows| {
+                        hybrid_hash_height_rows_salted(
+                            resident,
+                            resident_active,
+                            committed_matrices,
+                            spilled_matrices,
+                            recompute,
+                            dimensions,
+                            self.leaf_domain,
+                            salt_seed,
+                            height,
+                            rows,
+                        )
+                    });
                 let opened_values = hybrid_open_rows(
                     resident,
                     resident_active,
                     committed_matrices,
                     spilled_matrices,
+                    recompute,
                     dimensions,
                     indices,
                 );
-                let pruned = tree.open_pruned_siblings(indices, self.cap_height);
                 let salts = open_hiding_multi_salts(salt_seed, &heights, indices, self.cap_height);
                 (opened_values, HidingMultiProof { salts, pruned })
             }
@@ -1746,16 +2269,18 @@ mod tests {
     #[test]
     fn wide_height_groups_zk_leave_room_for_leaf_salt() {
         let d = |width, height| Dimensions { width, height };
-        // 131_070 Goldilocks columns + 16-byte leaf salt = exactly 1 MiB.
-        assert!(host_hashed_heights_zk([d(131_070, 8)]).is_empty());
+        // The widest device-hashed group: its row words and salt words fill 1 MiB.
+        let max_cols = crate::cuda::mmcs::MAX_DEVICE_LEAF_ROW_BYTES / size_of::<Goldilocks>()
+            - ZK_LEAF_SALT_BYTES.div_ceil(size_of::<Goldilocks>());
+        assert!(host_hashed_heights_zk([d(max_cols, 8)]).is_empty());
         assert_eq!(
-            host_hashed_heights_zk([d(131_071, 8)])
+            host_hashed_heights_zk([d(max_cols + 1, 8)])
                 .into_iter()
                 .collect::<Vec<_>>(),
             vec![8]
         );
         assert_eq!(
-            host_hashed_heights_zk([d(80_000, 16), d(51_071, 16), d(10, 4)])
+            host_hashed_heights_zk([d(80_000, 16), d(max_cols + 1 - 80_000, 16), d(10, 4)])
                 .into_iter()
                 .collect::<Vec<_>>(),
             vec![16]

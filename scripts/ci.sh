@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # The checks CI runs (.github/workflows/ci.yml), one step per argument, from any directory:
 #
-#   scripts/ci.sh lean-build    the verifier, the Plonky3 instantiation, the tests, then the
-#                               proofs, with warnings as errors (a `sorry` fails the build)
+#   scripts/ci.sh lean-build    that no Lean source sets maxHeartbeats or synthInstance.max* or
+#                               uses native_decide, sorry or implemented_by; the verifier, the
+#                               Plonky3 instantiation, the tests, then the
+#                               proofs, with warnings as errors (a `sorry` fails the build),
+#                               the fixture checks of the proofs (`CertiFriProofsFixtures`), and
+#                               that every axiom pin under Audit128/ has a statement lock
 #   scripts/ci.sh leanchecker   replay every module of CertiFri, CertiFriP3 and CertiFriProofs
 #                               in the kernel (needs lean-build)
 #   scripts/ci.sh axioms        every constant of those libraries depends only on propext,
@@ -20,10 +24,13 @@ step() {
       cd "$root"
       # The proofs must be built with the verifier's toolchain.
       cmp lean-toolchain Proofs/lean-toolchain
+      "$root/scripts/check-options.sh"
       lake build --wfail
       cd "$root/Proofs"
       lake exe cache get
       lake build --wfail
+      lake build --wfail CertiFriProofsFixtures
+      "$root/scripts/check-locks.sh"
       ;;
     leanchecker)
       # `leanchecker M` replays, in the kernel, every module whose name has `M` as a prefix,

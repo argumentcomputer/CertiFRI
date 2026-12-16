@@ -11,6 +11,10 @@ pub trait TraceGenerator<F: Field>: Send + Sync {
     fn height(&self) -> usize;
     fn width(&self) -> usize;
     /// Fill contiguous rows, wrapping at the padded height for lookup halos.
+    ///
+    /// Must remain functional even when CUDA is enabled: host fallback paths
+    /// (e.g., when a single LDE exceeds available VRAM) materialize via this
+    /// method.
     fn write_rows(&self, first: usize, output: &mut [F]);
 
     /// Fill a device tile synchronously on its owning device and calling stream.
@@ -155,5 +159,103 @@ impl<F: Field> From<crate::system::SystemWitness<F>> for PreparedWitness<F> {
             traces: witness.traces.into_iter().map(TraceSource::Host).collect(),
             lookups: witness.lookups,
         }
+    }
+}
+
+/// Device bytes regenerating a trace through its generator will allocate now:
+/// zero while the 1× device trace is already resident; otherwise the write
+/// workspace plus `device_state_bytes` only when that shared state is not
+/// currently resident on the device.
+#[cfg(any(feature = "cuda", test))]
+pub(crate) fn generator_regeneration_bytes(
+    has_device_trace: bool,
+    device_state_resident: bool,
+    device_state_bytes: usize,
+    device_workspace_bytes: usize,
+) -> usize {
+    if has_device_trace {
+        return 0;
+    }
+    let state = if device_state_resident {
+        0
+    } else {
+        device_state_bytes
+    };
+    state.saturating_add(device_workspace_bytes)
+}
+
+/// Whether pass-1 lookup headroom admission may call
+/// `release_generator_device`. Preserving resident shared generator caches
+/// while `protected_index.is_some()` and either the current job or a later job
+/// in the shard still runs the graph lookup path prevents mid-shard PCIe
+/// eviction/re-upload thrashing; pass-2 fallback (`protected_index == None`)
+/// and all post-lookup phases always allow generator reclamation.
+#[cfg(any(feature = "cuda", test))]
+pub(crate) fn lookup_pass1_allow_generator_release(
+    graph_path: bool,
+    protected_index: Option<usize>,
+    remaining_graph_jobs: bool,
+) -> bool {
+    !(protected_index.is_some() && (graph_path || remaining_graph_jobs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{generator_regeneration_bytes, lookup_pass1_allow_generator_release};
+
+    #[test]
+    fn regeneration_bytes_excludes_already_resident_generator_state() {
+        const STATE: usize = 24usize << 30;
+        const WORKSPACE: usize = 1usize << 20;
+
+        // 1× device trace resident: zero regeneration bytes regardless of generator state.
+        assert_eq!(
+            generator_regeneration_bytes(true, true, STATE, WORKSPACE),
+            0
+        );
+        assert_eq!(
+            generator_regeneration_bytes(true, false, STATE, WORKSPACE),
+            0
+        );
+
+        // No 1× device trace, shared generator state resident: never double-count STATE.
+        assert_eq!(generator_regeneration_bytes(false, true, STATE, 0), 0);
+        assert_eq!(
+            generator_regeneration_bytes(false, true, STATE, WORKSPACE),
+            WORKSPACE
+        );
+
+        // No 1× device trace, generator state released: charge STATE + WORKSPACE.
+        assert_eq!(generator_regeneration_bytes(false, false, STATE, 0), STATE);
+        assert_eq!(
+            generator_regeneration_bytes(false, false, STATE, WORKSPACE),
+            STATE + WORKSPACE
+        );
+
+        // Saturating arithmetic on extreme sizes.
+        assert_eq!(
+            generator_regeneration_bytes(false, false, usize::MAX, WORKSPACE),
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn lookup_pass1_preserves_generators_while_graph_jobs_remain() {
+        // Pass-1 protected graph job: never release shared generator caches.
+        assert!(!lookup_pass1_allow_generator_release(true, Some(0), true));
+        assert!(!lookup_pass1_allow_generator_release(true, Some(0), false));
+
+        // Pass-1 protected non-graph job (e.g., 0-lookup circuit) while later graph jobs remain:
+        // still preserve shared generator caches.
+        assert!(!lookup_pass1_allow_generator_release(false, Some(0), true));
+
+        // Pass-1 protected non-graph job with no remaining graph jobs: safe to release.
+        assert!(lookup_pass1_allow_generator_release(false, Some(0), false));
+
+        // Unprotected (pass-2 fallback or post-lookup): always allow release.
+        assert!(lookup_pass1_allow_generator_release(true, None, true));
+        assert!(lookup_pass1_allow_generator_release(true, None, false));
+        assert!(lookup_pass1_allow_generator_release(false, None, true));
+        assert!(lookup_pass1_allow_generator_release(false, None, false));
     }
 }

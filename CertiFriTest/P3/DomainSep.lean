@@ -171,8 +171,8 @@ private def multiLevelDomainVectors : Array (Blake3Domain × Nat × String) := #
 -- `v6-zk` salted leaf hashing distinguishes distinct salts on the same row and stays distinct from `v6`.
 #guard
   let row := #[Goldilocks.ofUInt64 10, Goldilocks.ofUInt64 20]
-  let saltA : DomainSep.Salt16 := ⟨1, 2, 3, 4⟩
-  let saltB : DomainSep.Salt16 := ⟨1, 2, 3, 5⟩
+  let saltA : DomainSep.Salt := ⟨Vector.ofFn fun i => i.val.toUInt8⟩
+  let saltB : DomainSep.Salt := ⟨Vector.ofFn fun i => (i.val + 1).toUInt8⟩
   hashSaltedRow row saltA != hashSaltedRow row saltB
     && hashSaltedRow row saltA != baseHasherSep.hashRows row
     && (hashSaltedRowXof48 row saltA).prefix32 == hashSaltedRow row saltA
@@ -327,8 +327,8 @@ def extMatchingRow : Array GoldilocksExt :=
 -- `v6-zk` salted `BLAKE2b-512` leaf hash and `challenger3Blake2b512` domain separation.
 #guard
   let row := #[Goldilocks.ofUInt64 7, Goldilocks.ofUInt64 11]
-  let saltA : DomainSep.Salt16 := ⟨1, 2, 3, 4⟩
-  let saltB : DomainSep.Salt16 := ⟨1, 2, 3, 5⟩
+  let saltA : DomainSep.Salt := ⟨Vector.ofFn fun i => i.val.toUInt8⟩
+  let saltB : DomainSep.Salt := ⟨Vector.ofFn fun i => (i.val + 1).toUInt8⟩
   let dA := hashSaltedRowBlake2b512 row saltA
   let dB := hashSaltedRowBlake2b512 row saltB
   let sV6 := (challenger3Blake2b512 .v6Single).observe (ChallengerState.new ByteArray.empty) (.digest dA)

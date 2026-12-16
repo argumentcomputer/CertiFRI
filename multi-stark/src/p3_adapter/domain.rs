@@ -319,6 +319,18 @@ where
     }
 
     #[inline]
+    fn commit_preprocessing(
+        &self,
+        evaluations: impl IntoIterator<Item = (Self::Domain, RowMajorMatrix<F>)>,
+    ) -> (Self::Commitment, Self::ProverData) {
+        self.inner.commit_preprocessing(
+            evaluations
+                .into_iter()
+                .map(|(domain, evals)| (domain.inner, evals)),
+        )
+    }
+
+    #[inline]
     fn get_quotient_ldes(
         &self,
         evaluations: impl IntoIterator<Item = (Self::Domain, RowMajorMatrix<F>)>,

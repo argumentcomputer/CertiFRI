@@ -567,7 +567,9 @@ proved in one shard or several, and left off for one circuit in one shard. It
 is carried
 
 * in the key, as an eighth `u16` parameter after `query_proof_of_work_bits`
-  (`0` or `1`, anything else rejected; `KeyParams.stage1Pinning`);
+  (`0` or `1`, anything else rejected; `KeyParams.stage1Pinning`), in key
+  layout version `7` (`Wire.keyVersion`); a key of layout `6`, which has no
+  flag, is rejected by its version;
 * in the challenger seed: `build_v6_challenger_seed` (and `v6Seed`) append the
   `u64` `1` after the seven parameters when it is set. Every transcript
   continues the seed with the extension degree as a `u64` (`3`), so no pinned

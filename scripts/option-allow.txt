@@ -1,0 +1,3 @@
+# Exemptions from scripts/check-options.sh: one `path: token` per line (path from the repository
+# root, token one of maxHeartbeats, synthInstance.max, native_decide, sorry, implemented_by), with
+# the reason in a comment on the line above. Empty: no Lean source is exempt.

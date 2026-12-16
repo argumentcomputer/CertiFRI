@@ -1,6 +1,7 @@
 import CertiFriTest.Stark.V6Bytes
 import CertiFri.Stark.ConstraintsPlain
 import CertiFriP3.FixedKeygen
+import CertiFriP3.KeyChecks
 
 /-!
 # The hypotheses of the keyed pinned soundness theorem on a real batch
@@ -18,9 +19,9 @@ the second with a fixed table of four rows `(i, i ^ 2)`, `i = 1, …, 4`, proved
 * The profile is `profileOf multiCircuitFri pinnedThreeShard true` with the statement checks on.
 * The claims and messages of the statement are the fixture's own.
 
-The shape check of fixed traces, `fixedTraceOk`, is defined in the proofs package
-(`Proofs/CertiFriProofs/Exec/Stark/FixedKey.lean`), which this package cannot import:
-`fixedTraceOkExec` below is a copy of its definition, specialised to Goldilocks.
+The shape check of fixed traces and the key template with a root are those of the library,
+`KeyChecks.fixedTraceOk` and `KeyChecks.keyWith` (`CertiFriP3/KeyChecks.lean`), which the proofs
+package proves equal to the definitions the theorems state (`P3/KeyChecks.lean`).
 
 The commitment of the key is also recomputed from `T` (`FixedKeygen.fixedRoot`), and the zeros of
 every circuit are checked to be plain (`Admissible.constraintsPlainOk`).
@@ -30,35 +31,7 @@ namespace CertiFriTest.Stark.StatementHypotheses
 
 open CertiFri CertiFri.Fri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
 open CertiFriTest.Stark.V6Bytes
-
-/-! ## Copies of the definitions of the proofs package -/
-
-/-- `ByteLinkPinnedFixed.keyWith`: the key template `k₀` with the commitment `d`. -/
-def keyWith (k₀ : Key) (d : Digest) : Key :=
-  { k₀ with preprocessedCommit := some #[d] }
-
-/-- The rows of the fixed trace of circuit `ci` (`Exec.Stark.fixedRows`). -/
-def fixedRowsExec (T : Array (Array (Array Goldilocks))) (ci : Nat) : Array (Array Goldilocks) :=
-  T.getD ci #[]
-
-/-- `Exec.Stark.fixedTraceOk` at Goldilocks: one fixed trace per circuit; a circuit has a
-non-empty one exactly when it has a position under the commitment, and then it has
-`preprocessedHeight` rows, a power of two whose coset, blown up, exists in the field, each of
-`preprocessedWidth` entries. -/
-def fixedTraceOkExec {D : Type} (sys : System Goldilocks D)
-    (T : Array (Array (Array Goldilocks))) : Bool :=
-  T.size == sys.circuits.size
-    && decide (sys.preprocessedIndices.size ≤ sys.circuits.size)
-    && (List.range sys.circuits.size).all fun ci =>
-      if (sys.preprocessedIndices.getD ci none).isSome then
-        (sys.circuits.getD ci default).preprocessedHeight ==
-            2 ^ Nat.log2 (sys.circuits.getD ci default).preprocessedHeight
-          && decide (Nat.log2 (sys.circuits.getD ci default).preprocessedHeight +
-              sys.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := Goldilocks))
-          && (fixedRowsExec T ci).size == (sys.circuits.getD ci default).preprocessedHeight
-          && (fixedRowsExec T ci).all fun row =>
-            row.size == (sys.circuits.getD ci default).preprocessedWidth
-      else (fixedRowsExec T ci).isEmpty
+open CertiFri.Stark.KeyChecks (keyWith fixedTraceOk oneShardBounds)
 
 /-! ## The fixture -/
 
@@ -103,7 +76,7 @@ def hypotheses : List (String × Bool) :=
     ("(keyWith k₀ default).check", (keyWith k₀ default).check),
     ("(keyWith k₀ default).toPinnedSystem = some sys",
       ((keyWith k₀ default).toPinnedSystem).isSome),
-    ("fixedTraceOk sys T", fixedTraceOkExec sys T),
+    ("fixedTraceOk sys T", fixedTraceOk sys T),
     ("sys.admissible", sys.admissible),
     ("Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys",
       Admissible.pinningOk Goldilocks.order 3 5 profile.bounds sys),
@@ -141,7 +114,7 @@ def hypotheses : List (String × Bool) :=
 
 #guard k₀.wireOk
 #guard (keyWith k₀ default).check
-#guard fixedTraceOkExec sys T
+#guard fixedTraceOk sys T
 #guard sys.admissible
 #guard Admissible.pinningOk Goldilocks.order 3 5 profile.bounds sys
 #guard Admissible.mainWidthOk sys
@@ -160,6 +133,11 @@ def hypotheses : List (String × Bool) :=
 
 #guard hypotheses.all (·.2)
 
+-- The library checkers bundle the hypotheses above: for the template and for the key bytes, whose
+-- root they recompute from `T`.
+#guard profile.keyChecksPinned .binary k₀ T true true
+#guard profile.keyChecksPinnedImported .binary pinnedThreeShard.system T true true
+
 -- The key has a circuit with a fixed trace: it is covered by the keyed theorem, not by the theorem
 -- for keys without fixed traces (`VerifyBytesPinnedNoFixed`).
 #guard !sys.preprocessedIndices.all Option.isNone
@@ -167,9 +145,9 @@ def hypotheses : List (String × Bool) :=
 -- Other fixed traces fail: the wrong table, a missing row, a wrong width, a trace for the first
 -- circuit.
 #guard keyRoot != some (FixedKeygen.fixedRoot sys (table [(1, 1), (2, 4), (3, 9), (4, 17)]))
-#guard !fixedTraceOkExec sys (table [(1, 1), (2, 4), (3, 9)])
-#guard !fixedTraceOkExec sys #[#[], #[#[g 1], #[g 2], #[g 3], #[g 4]]]
-#guard !fixedTraceOkExec sys #[#[#[g 0]], (table [(1, 1), (2, 4), (3, 9), (4, 16)])[1]!]
+#guard !fixedTraceOk sys (table [(1, 1), (2, 4), (3, 9)])
+#guard !fixedTraceOk sys #[#[], #[#[g 1], #[g 2], #[g 3], #[g 4]]]
+#guard !fixedTraceOk sys #[#[#[g 0]], (table [(1, 1), (2, 4), (3, 9), (4, 16)])[1]!]
 
 #eval hypotheses
 

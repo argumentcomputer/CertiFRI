@@ -360,3 +360,36 @@ def withCoefficients (count : Nat) : Instance :=
 #guard !accepts (withCoefficients 10)
 
 end CertiFriTest.Fri
+
+/-! ## Opening points per height
+
+`maxOpeningsPerHeight` on 512 one-column matrices opened at two points each, in
+one batch: all at log-degree `10`, half at `10` and half at `11`, and every
+height distinct. The compiled code is `maxOpeningsPerHeightFast`
+(`@[csimp]`); the definition itself is evaluated by `decide` on a small shape. -/
+
+namespace CertiFriTest.Fri.OpeningsPerHeight
+
+open CertiFri.Fri
+
+/-- 512 one-column matrices opened at two points, all at log-degree `10`. -/
+def same : ClaimShape :=
+  [(List.range 512).map fun _ => ⟨10, 1, 2⟩]
+
+/-- 512 one-column matrices opened at two points: 256 at log-degree `10`, 256 at `11`. -/
+def wide : ClaimShape :=
+  [(List.range 512).map fun i => ⟨10 + i % 2, 1, 2⟩]
+
+/-- 512 one-column matrices opened at two points, every log-degree distinct. -/
+def distinct : ClaimShape :=
+  [(List.range 512).map fun i => ⟨i, 1, 2⟩]
+
+#guard maxOpeningsPerHeight 1 same = 1024
+#guard maxOpeningsPerHeight 1 wide = 512
+#guard maxOpeningsPerHeightFast 1 wide = 512
+#guard maxOpeningsPerHeight 1 distinct = 2
+#guard maxOpeningsPerHeight 1 [[⟨10, 1, 2⟩, ⟨11, 3, 1⟩], [⟨10, 2, 3⟩]] = 5
+#guard maxOpeningsPerHeight 1 [] = 0
+example : maxOpeningsPerHeight 2 [[⟨3, 1, 2⟩, ⟨4, 3, 1⟩], [⟨3, 2, 3⟩]] = 5 := by decide
+
+end CertiFriTest.Fri.OpeningsPerHeight

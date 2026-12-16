@@ -89,6 +89,21 @@ theorem v6BatchInit_keyWith (k₀ : Key) (d : Digest) : v6BatchInit (keyWith k�
 
 variable (P : Profile) (k₀ : Key) (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks)
 
+/-- `fixedCheckOf`, with the shape check `shapeOkWith qlog`. -/
+noncomputable def fixedCheckOfWith (qlog : CertiFri.Stark.Circuit Goldilocks → ℕ) (P : Profile)
+    (k₀ : Key) (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks)
+    (G : DomainSep.KeyedInput → Digest) (a : Digest × PinnedBatch) : Bool :=
+  (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) == a.1) &&
+    P.pinnedBatchCheckOfWith qlog (keyWith k₀ a.1) (sys.withFixedCommit a.1) G a.2
+
+/-- `FixedAccepts`, with the shape check `shapeOkWith qlog`. -/
+def FixedAcceptsWith (qlog : CertiFri.Stark.Circuit Goldilocks → ℕ) (P : Profile) (k₀ : Key)
+    (sys : System Goldilocks Digest) (T : FixedTrace Goldilocks) (l : Log ByteAns)
+    (a : Digest × PinnedBatch) : Prop :=
+  (∀ G : DomainSep.KeyedInput → Digest, (∀ x y, l.dlookup x = some y → G x = y) →
+      Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1) ∧
+    StrictAcceptsWith qlog P (keyWith k₀ a.1) (sys.withFixedCommit a.1) l a.2
+
 /-- **The byte-level check of an attempt `(d, pb)` for a key generated from `T`**: `d` is the root
 of the fixed traces under the byte-level hasher of `G`, and the pinned byte-level check of the
 profile accepts `pb` for the key `keyWith k₀ d` and its system `sys.withFixedCommit d`. -/
@@ -96,6 +111,12 @@ noncomputable def fixedCheckOf (G : DomainSep.KeyedInput → Digest) (a : Digest
     Bool :=
   (Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) == a.1) &&
     P.pinnedBatchCheckOf (keyWith k₀ a.1) (sys.withFixedCommit a.1) G a.2
+
+/-- `fixedCheckOf` is `fixedCheckOfWith quotientLog`. -/
+theorem fixedCheckOf_eq_with (P : Profile) (k₀ : Key) (sys : System Goldilocks Digest)
+    (T : FixedTrace Goldilocks) :
+    fixedCheckOf P k₀ sys T = fixedCheckOfWith CertiFri.Stark.quotientLog P k₀ sys T :=
+  rfl
 
 /-- What an accepting run of the check from the log `l`, with no new query, gives: the root of the
 fixed traces under every oracle agreeing with `l` is `d`, and the pinned check accepts with the
@@ -109,21 +130,21 @@ theorem eq_of_prefix_of_prefix {α : Type} {l l' : List α} (h : l <+: l') (h' :
     l = l' :=
   h.eq_of_length (le_antisymm h.length_le h'.length_le)
 
-/-- **A computation of the byte-level check of a generated key**, with at most
-`fixedRootQueries + pinnedBatchQueries q S` queries, whose accepting runs from a log without new
-queries satisfy `FixedAccepts`. -/
-theorem exists_fixedFaithful :
+/-- `exists_fixedFaithful`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem exists_fixedFaithfulWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    :
     ∃ verifyM : Digest × PinnedBatch → OracleComp ByteAns Bool,
-      ComputesByteVerifier (fixedCheckOf P k₀ sys T)
+      ComputesByteVerifier (fixedCheckOfWith qlog P k₀ sys T)
         (fixedRootQueries starkModel sys T +
           ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
-      ∀ a l, Outcome (verifyM a) l true l → FixedAccepts P k₀ sys T l a := by
-  choose vM hv hf using fun d => exists_faithful P (keyWith k₀ d) (sys.withFixedCommit d)
+      ∀ a l, Outcome (verifyM a) l true l → FixedAcceptsWith qlog P k₀ sys T l a := by
+  choose vM hv hf using fun d => (exists_faithfulWith (qlog := qlog)) P (keyWith k₀ d) (sys.withFixedCommit d)
   refine ⟨fun a => (merkleRootComp (byteIface .v6Batch) (fixedMatsF starkModel sys T)).bind
     fun r => if r = a.1 then vM a.1 a.2 else .pure false, ⟨fun a G => ?_, fun a => ?_⟩,
     fun a l h => ?_⟩
   · rw [run_bind, run_merkleRootComp, funHasher_byteIface]
-    unfold fixedCheckOf
+    unfold fixedCheckOfWith
     by_cases hr : Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = a.1
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hr), (hv a.1).run_eq, hr, beq_self_eq_true,
         Bool.true_and]
@@ -143,11 +164,53 @@ theorem exists_fixedFaithful :
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hr)] at h₂
       exact absurd (outcome_pure.mp h₂).1 (by decide)
 
+/-- **A computation of the byte-level check of a generated key**, with at most
+`fixedRootQueries + pinnedBatchQueries q S` queries, whose accepting runs from a log without new
+queries satisfy `FixedAccepts`. -/
+theorem exists_fixedFaithful :
+    ∃ verifyM : Digest × PinnedBatch → OracleComp ByteAns Bool,
+      ComputesByteVerifier (fixedCheckOf P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      ∀ a l, Outcome (verifyM a) l true l → FixedAccepts P k₀ sys T l a :=
+  exists_fixedFaithfulWith (qlog := Stark.quotientLog) ..
+
 /-! ## The transcript simulator -/
 
 section Simulation
 
 variable {fslots slots : ℕ} [NeZero fslots] [NeZero slots]
+
+/-- `fixedSound`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem fixedSoundWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (hma : P.multiArity = false) (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∀ l st l' L a, Reach DigestWords.digestWords .v6Batch (pinnedGrammarFam P k₀ sys) s₀ l st l' →
+      CoordsOf (idealCoords fslots slots 64) L l' →
+      ¬ HybridBad (prefixDigest (pinnedGrammarFam P k₀ sys).initBytes) l → ¬ SpongeBad s₀ L →
+      FixedAcceptsWith qlog P k₀ sys T l a →
+      ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
+        (∀ x y, L.dlookup x = some y → f x = y) →
+        pinnedFixedAcceptsWith qlog s₀ starkModel sys T P.multiArity f a = true := by
+  intro l st l' L a hr hco hb hb' hacc f hf
+  obtain ⟨hroot, hs⟩ := hacc
+  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
+  have hR := hroot (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
+  rw [h₁] at hR
+  have hs' := hs (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
+  rw [h₁, h₂, hma, Bool.and_eq_true] at hs'
+  obtain ⟨p₁, p₂, p₃⟩ := pinnedGrammarFam_props P k₀ sys
+  have hc := PinnedSim.coupling_of (s₀ := s₀) (fslots := fslots) (slots := slots) p₁ p₂ p₃
+    l st l' L f hr hco hb hb' hf
+  unfold pinnedFixedAcceptsWith
+  rw [hR, beq_self_eq_true, Bool.true_and]
+  unfold batchPinnedPrunedSpongeAcceptsWith
+  rw [hma]
+  exact pinnedGrammarFam_walkWith (qlog := qlog) k₀ (key' := keyWith k₀ a.1) rfl hadm hpinOk hmainOk hfslots hslots
+    s₀ a.1 l f hc a.2 hs'.1 _ _ hs'.2
 
 /-- **The transcript simulator of the family grammar is sound for a generated key.** -/
 theorem fixedSound (hma : P.multiArity = false) (hadm : sys.admissible = true)
@@ -160,23 +223,34 @@ theorem fixedSound (hma : P.multiArity = false) (hadm : sys.admissible = true)
       FixedAccepts P k₀ sys T l a →
       ∀ f : ∀ x, ByteLinkHybrid.IdealAns fslots slots 64 x,
         (∀ x y, L.dlookup x = some y → f x = y) →
-        pinnedFixedAccepts s₀ starkModel sys T P.multiArity f a = true := by
-  intro l st l' L a hr hco hb hb' hacc f hf
-  obtain ⟨hroot, hs⟩ := hacc
-  obtain ⟨h₁, h₂⟩ := hashers_mergedOracle (s₀ := s₀) DigestWords.digestWords hr hco hf
-  have hR := hroot (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
-  rw [h₁] at hR
-  have hs' := hs (mergedOracle (sep := .v6Batch) l f) (mergedOracle_agrees l f)
-  rw [h₁, h₂, hma, Bool.and_eq_true] at hs'
-  obtain ⟨p₁, p₂, p₃⟩ := pinnedGrammarFam_props P k₀ sys
-  have hc := PinnedSim.coupling_of (s₀ := s₀) (fslots := fslots) (slots := slots) p₁ p₂ p₃
-    l st l' L f hr hco hb hb' hf
-  unfold pinnedFixedAccepts
-  rw [hR, beq_self_eq_true, Bool.true_and]
-  unfold batchPinnedPrunedSpongeAccepts
-  rw [hma]
-  exact pinnedGrammarFam_walk k₀ (key' := keyWith k₀ a.1) rfl hadm hpinOk hmainOk hfslots hslots
-    s₀ a.1 l f hc a.2 hs'.1 _ _ hs'.2
+        pinnedFixedAccepts s₀ starkModel sys T P.multiArity f a = true :=
+  fixedSoundWith (qlog := Stark.quotientLog) (k₀ := k₀) (T := T) (hma := hma) (hadm := hadm) (hpinOk := hpinOk)
+    (hmainOk := hmainOk) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀)
+
+/-- `pinnedFixedTranscriptSimulationSq`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem pinnedFixedTranscriptSimulationSqWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (hma : P.multiArity = false)
+    (hadm : sys.admissible = true)
+    (hpinOk : Admissible.pinningOk Goldilocks.order 3 5 P.bounds sys = true)
+    (hmainOk : Admissible.mainWidthOk sys = true) (hfslots : 32 ≤ fslots)
+    (hslots : sys.fri.numQueries + 1 ≤ slots) (s₀ : Digest) :
+    ∃ (verifyM : Digest × PinnedBatch → OracleComp ByteAns Bool)
+      (Accepts : Log ByteAns → Digest × PinnedBatch → Prop) (z₀ : Digest),
+      ComputesByteVerifier (fixedCheckOfWith qlog P k₀ sys T)
+        (fixedRootQueries starkModel sys T +
+          ByteQueries.pinnedBatchQueries sys.fri.numQueries P.bounds.shards) verifyM ∧
+      (∀ a l, Outcome (verifyM a) l true l → Accepts l a) ∧
+      ∃ S : IdealSimulator fslots slots 64 s₀ z₀
+        (fun f a => pinnedFixedAcceptsWith qlog s₀ starkModel sys T P.multiArity f a) Accepts
+        (P.bounds.shards + 11),
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
+  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithfulWith (qlog := qlog) P k₀ sys T
+  exact ⟨verifyM, FixedAcceptsWith qlog P k₀ sys T, prefixDigest
+    (pinnedGrammarFam P k₀ sys).initBytes, hv,
+    hfaith, simulator DigestWords.digestWords .v6Batch (pinnedGrammarFam P k₀ sys) s₀ _ _ _
+      (fixedSoundWith (qlog := qlog) P k₀ sys T hma hadm hpinOk hmainOk hfslots hslots s₀),
+    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x⟩
 
 /-- **The transcript simulator of the byte-level check of a generated key**: a computation of
 `fixedCheckOf` with at most `fixedRootQueries + pinnedBatchQueries q S` queries, and a simulator
@@ -196,12 +270,9 @@ theorem pinnedFixedTranscriptSimulationSq (hma : P.multiArity = false)
       ∃ S : IdealSimulator fslots slots 64 s₀ z₀
         (fun f a => pinnedFixedAccepts s₀ starkModel sys T P.multiArity f a) Accepts
         (P.bounds.shards + 11),
-        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 := by
-  obtain ⟨verifyM, hv, hfaith⟩ := exists_fixedFaithful P k₀ sys T
-  exact ⟨verifyM, FixedAccepts P k₀ sys T, prefixDigest (pinnedGrammarFam P k₀ sys).initBytes, hv,
-    hfaith, simulator DigestWords.digestWords .v6Batch (pinnedGrammarFam P k₀ sys) s₀ _ _ _
-      (fixedSound P k₀ sys T hma hadm hpinOk hmainOk hfslots hslots s₀),
-    fun s _ x => queryBoundOn_simStep DigestWords.digestWords .v6Batch _ s₀ s x⟩
+        ∀ s l x, (S.step s l x).QueryBoundOn (fun p => IsSqueezeQ p.1) 5 :=
+  pinnedFixedTranscriptSimulationSqWith (qlog := Stark.quotientLog) (hma := hma) (hadm := hadm)
+    (hpinOk := hpinOk) (hmainOk := hmainOk) (hfslots := hfslots) (hslots := hslots) (s₀ := s₀) ..
 
 end Simulation
 
@@ -248,6 +319,35 @@ theorem root_of_keyedExperiment {A Att : Type} {verifyM : Att → OracleComp Byt
 
 /-! ## The executable verifier on a generated key -/
 
+/-- `fixedCheckOf_of_verifyBytesPinnedOf`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem fixedCheckOf_of_verifyBytesPinnedOfWith {qlog : CertiFri.Stark.Circuit Goldilocks → ℕ}
+    (hdec : ∀ d, decodeKey (encodeKey (keyWith k₀ d)) = some (keyWith k₀ d))
+    (hsys : ∀ d, (keyWith k₀ d).toPinnedSystem = some (sys.withFixedCommit d))
+    {G : DomainSep.KeyedInput → Digest} {d : Digest}
+    (hroot : Merkle.root (baseHasherOf .v6Batch G) (fixedMatsF starkModel sys T) = d)
+    {claimsBytes messagesBytes proofBytes : ByteArray}
+    (hacc : P.verifyBytesPinnedOfWith qlog G (encodeKey (keyWith k₀ d)) claimsBytes messagesBytes
+      proofBytes = true) :
+    fixedCheckOfWith qlog P k₀ sys T G (d, pinnedBatchOf proofBytes) = true ∧
+      sys.fri = P.fri ∧ ∃ expected msgs,
+        decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs ∧
+        batchClaims (pinnedBatchOf proofBytes).batch = expected ∧
+        (pinnedBatchOf proofBytes).batch.preamble.messages = msgs ∧
+        P.statementAdmitted (sys.withFixedCommit d) expected msgs = true := by
+  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, hf, hc, hm, hb, -, hchk, hcl, hml, hadm⟩ :=
+    Profile.verifyBytesPinnedOf_acceptsWith (qlog := qlog) hacc
+  rw [hdec] at hk
+  cases hk
+  rw [hsys] at hs
+  cases hs
+  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
+  rw [hbo]
+  refine ⟨?_, hf, expected, msgs, hc, hm, hcl, hml, hadm⟩
+  unfold fixedCheckOfWith
+  rw [hroot, beq_self_eq_true, Bool.true_and]
+  exact hchk
+
 /-- **Acceptance by the executable byte-level verifier on the bytes of a generated key** is
 acceptance by `fixedCheckOf` against an oracle that hashes the fixed traces to its root, with
 the decoded statement, for a template whose keys read back and describe the members of the
@@ -265,18 +365,8 @@ theorem fixedCheckOf_of_verifyBytesPinnedOf
         decodeClaims claimsBytes = some expected ∧ decodeMessages messagesBytes = some msgs ∧
         batchClaims (pinnedBatchOf proofBytes).batch = expected ∧
         (pinnedBatchOf proofBytes).batch.preamble.messages = msgs ∧
-        P.statementAdmitted (sys.withFixedCommit d) expected msgs = true := by
-  obtain ⟨-, -, key, sys', expected, msgs, pb, hk, hs, hf, hc, hm, hb, -, hchk, hcl, hml, hadm⟩ :=
-    Profile.verifyBytesPinnedOf_accepts hacc
-  rw [hdec] at hk
-  cases hk
-  rw [hsys] at hs
-  cases hs
-  have hbo : pinnedBatchOf proofBytes = pb := by simp [pinnedBatchOf, hb]
-  rw [hbo]
-  refine ⟨?_, hf, expected, msgs, hc, hm, hcl, hml, hadm⟩
-  unfold fixedCheckOf
-  rw [hroot, beq_self_eq_true, Bool.true_and]
-  exact hchk
+        P.statementAdmitted (sys.withFixedCommit d) expected msgs = true :=
+  fixedCheckOf_of_verifyBytesPinnedOfWith (qlog := Stark.quotientLog) (hdec := hdec) (hsys := hsys)
+    (hroot := hroot) (hacc := hacc) ..
 
 end CertiFri.P3.ByteLinkPinnedFixed

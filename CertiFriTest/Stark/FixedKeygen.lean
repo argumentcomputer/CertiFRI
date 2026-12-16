@@ -16,7 +16,13 @@ key generator the proofs package identifies with the commitment of the soundness
 generated keys (`Proofs/CertiFriProofs/P3/FixedKeygenEq.lean`), and compares it with the root the
 key carries. A trace changed in one entry gives another root.
 
-This is a test on one key. Nothing is proved here.
+The same test file of multi-stark writes `fixed-keygen/synthetic_root.bin`, the root of two
+synthetic fixed traces of `2 ^ 10 × 3` and `2 ^ 8 × 2` pseudo-random entries (`syntheticEntry`);
+`fixedRoot` recomputes it from the same entries. On small traces, the rows of the transform
+(`fixedMatrix`), of the barycentric extension (`baryMatrix`) and of the entrywise Lagrange formula
+(`lagrangeMatrix`) are compared.
+
+Nothing is proved here.
 -/
 
 namespace CertiFriTest.Stark.FixedKeygen
@@ -89,5 +95,63 @@ def perturbed (r c : Nat) : FixedTrace Goldilocks :=
 
 #guard rootOf (perturbed 0 0) != rootOf pinnedThreeShardFixedTrace
 #guard rootOf (perturbed 3 1) != rootOf pinnedThreeShardFixedTrace
+
+/-! ## A synthetic key of two fixed tables -/
+
+/-- Entry `(r, c)` of the fixed trace of circuit `ci` of the synthetic key: a word wrapping in
+64 bits, reduced modulo the order (`synthetic_entry` of `multi-stark/tests/fixed_trace_fixture.rs`).
+-/
+def syntheticEntry (ci r c : Nat) : Goldilocks :=
+  let w : UInt64 := r.toUInt64 * 0x9e3779b97f4a7c15 + c.toUInt64 * 0xc2b2ae3d27d4eb4f +
+    ci.toUInt64 * 0xd6e8feb86659fd93 + r.toUInt64 * r.toUInt64
+  Goldilocks.ofNat w.toNat
+
+/-- Fixed traces of synthetic entries, of the given numbers of rows and columns. -/
+def syntheticTrace (shapes : Array (Nat × Nat)) : FixedTrace Goldilocks :=
+  shapes.mapIdx fun ci (h, w) =>
+    Array.ofFn (n := h) fun r => Array.ofFn (n := w) fun c => syntheticEntry ci r c
+
+/-- The `pinned_three_shard` system (blowup `4`) with circuits of fixed traces of the given
+shapes, each under the commitment. -/
+def syntheticSystem (shapes : Array (Nat × Nat)) : Option (System Goldilocks Digest) :=
+  pinnedThreeShardSystem.map fun sys =>
+    { sys with
+      circuits := shapes.map fun (h, w) =>
+        { (default : Circuit Goldilocks) with preprocessedWidth := w, preprocessedHeight := h }
+      preprocessedIndices := Array.ofFn (n := shapes.size) fun i => some i.val }
+
+/-- The shapes of the synthetic key of `multi-stark/tests/fixed_trace_fixture.rs`: two matrices
+of different heights under one commitment. -/
+def syntheticShapes : Array (Nat × Nat) := #[(1024, 3), (256, 2)]
+
+/-- The root multi-stark commits the synthetic fixed traces to. -/
+def syntheticRootBytes : ByteArray :=
+  include_bytes "../vectors/stark/fixed-keygen/synthetic_root.bin"
+
+-- The generated root of `2 ^ 10` and `2 ^ 8` rows is multi-stark's.
+#guard (syntheticSystem syntheticShapes).map (fixedRoot · (syntheticTrace syntheticShapes)) ==
+  Digest.ofBytes? syntheticRootBytes
+-- A trace changed in one entry gives another root.
+#guard (syntheticSystem syntheticShapes).map (fixedRoot · ((syntheticTrace syntheticShapes).modify
+    0 fun rows => rows.modify 1000 fun row => row.modify 2 (· + 1))) !=
+  Digest.ofBytes? syntheticRootBytes
+
+/-! ## The three extensions agree -/
+
+/-- The rows of the extension of circuit `ci` of the synthetic traces of `shapes` at blowup `4`,
+by `fixedMatrix`, `baryMatrix` and `lagrangeMatrix`. -/
+def extensionRows (shapes : Array (Nat × Nat)) (ci : Nat) :
+    List (Array Goldilocks) × List (Array Goldilocks) × List (Array Goldilocks) :=
+  let T := syntheticTrace shapes
+  let w := (shapes.getD ci (0, 0)).2
+  let rows (m : RowsMatrix Goldilocks) := (List.range (2 ^ m.logHeight)).map m.row
+  (rows (fixedMatrix 2 T ci w), rows (baryMatrix 2 T ci w), rows (lagrangeMatrix 2 T ci w))
+
+#guard (List.range 2).all fun ci =>
+  let (fast, bary, lagrange) := extensionRows #[(16, 2), (8, 3)] ci
+  fast == lagrange && bary == lagrange
+#guard (List.range 2).all fun ci =>
+  let (fast, bary, lagrange) := extensionRows #[(1, 2), (2, 1)] ci
+  fast == lagrange && bary == lagrange
 
 end CertiFriTest.Stark.FixedKeygen

@@ -180,6 +180,57 @@ structure PinnedBatchFacts : Prop where
     (messagesAccumulator β γ
       (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0) = true
 
+/-- `PinnedShardChecks`, with the shape check `shapeOkWith qlog`. -/
+def PinnedShardChecksWith (qlog : Circuit F → ℕ) (M : StarkModel F EF K) (sys : System F D)
+    (θ : ℝ) (com : Compiled.Committed K D) {IP CP : Type} (pre : BatchPreamble F D)
+    (proofs : Array (Proof F EF D IP CP)) (pinned : Array (Array (Array EF))) (z0 β γ : EF) :
+    Prop :=
+  ∀ (i : ℕ) (hdr : ShardHeader F D) (proof : Proof F EF D IP CP),
+    pre.headers[i]? = some hdr → proofs[i]? = some proof →
+    Stark.shapeOkWith qlog sys proof = true ∧ hdr.active = proof.active ∧
+      hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees ∧
+      (claimsAccumulator β γ hdr.claims).1 = true ∧
+      logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees)
+        ≤ TwoAdicOps.twoAdicity (F := F) ∧
+      ¬ ConstraintFailJW M sys (PinOk sys (M.ext.toModel z0) (pinVals M (pinned.getD i #[])))
+        θ com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+        proof.quotientCommit (M.ext.toModel β) (M.ext.toModel γ)
+        (M.ext.toModel (claimsAccumulator β γ hdr.claims).2)
+        (proof.intermediateAccumulators.map M.ext.toModel)
+
+/-- `PinnedBatchFacts`, with the shard checks of the shape check `shapeOkWith qlog`. -/
+structure PinnedBatchFactsWith (qlog : Circuit F → ℕ) (M : StarkModel F EF K) (sys : System F D)
+    (θ : ℝ) (com : Compiled.Committed K D) {IP CP : Type} (pre : BatchPreamble F D)
+    (proofs : Array (Proof F EF D IP CP)) (pinned : Array (Array (Array EF))) (z0 β γ : EF) :
+    Prop where
+  size : pre.headers.size = proofs.size
+  shards : PinnedShardChecksWith qlog M sys θ com pre proofs pinned z0 β γ
+  doomed : PinnedDoomed M sys com θ pre (batchPinVals M pinned)
+    [M.ext.toModel z0, M.ext.toModel β, M.ext.toModel γ]
+  msgs : (messagesAccumulator β γ
+    (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1 = true
+  zero : (proofs.foldl (fun total proof => total + Stark.residual proof)
+    (messagesAccumulator β γ
+      (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0) = true
+
+omit [Inhabited D] in
+/-- `PinnedBatchFacts` as `PinnedBatchFactsWith quotientLog`. -/
+theorem PinnedBatchFacts.toWith {M : StarkModel F EF K} {sys : System F D} {θ : ℝ}
+    {com : Compiled.Committed K D} {IP CP : Type} {pre : BatchPreamble F D}
+    {proofs : Array (Proof F EF D IP CP)} {pinned : Array (Array (Array EF))} {z0 β γ : EF}
+    (h : PinnedBatchFacts M sys θ com pre proofs pinned z0 β γ) :
+    PinnedBatchFactsWith quotientLog M sys θ com pre proofs pinned z0 β γ :=
+  ⟨h.size, h.shards, h.doomed, h.msgs, h.zero⟩
+
+omit [Inhabited D] in
+/-- `PinnedBatchFactsWith quotientLog` as `PinnedBatchFacts`. -/
+theorem PinnedBatchFacts.ofWith {M : StarkModel F EF K} {sys : System F D} {θ : ℝ}
+    {com : Compiled.Committed K D} {IP CP : Type} {pre : BatchPreamble F D}
+    {proofs : Array (Proof F EF D IP CP)} {pinned : Array (Array (Array EF))} {z0 β γ : EF}
+    (h : PinnedBatchFactsWith quotientLog M sys θ com pre proofs pinned z0 β γ) :
+    PinnedBatchFacts M sys θ com pre proofs pinned z0 β γ :=
+  ⟨h.size, h.shards, h.doomed, h.msgs, h.zero⟩
+
 variable {M sys θ com pre proofs pinned z0 β γ}
 
 omit [DecidableEq K] [Inhabited D] in
@@ -193,9 +244,11 @@ private theorem acc0_eq {β γ : EF} {hdr : ShardHeader F D}
   refine hcm.trans (congrArg _ (List.map_congr_left fun c _ => ?_))
   simp [M.base.map_one]
 
-/-- **Every pair has a candidate.** -/
-theorem exists_pinnedCand (hsz : pre.headers.size = proofs.size)
-    (hshard : PinnedShardChecks M sys θ com pre proofs pinned z0 β γ) :
+/-- `exists_pinnedCand`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem exists_pinnedCandWith {qlog : Circuit F → ℕ}
+    (hsz : pre.headers.size = proofs.size)
+    (hshard : PinnedShardChecksWith qlog M sys θ com pre proofs pinned z0 β γ) :
     ∀ q ∈ shardPairs pre, ∃ v, PinnedCand M sys com θ proofs pinned z0 β γ q v := by
   intro q hq
   obtain ⟨hh, hp⟩ := mem_shardPairs_iff.mp hq
@@ -214,6 +267,12 @@ theorem exists_pinnedCand (hsz : pre.headers.size = proofs.size)
   by_contra hv'
   exact hno ⟨v, hv, hv', hpin⟩
 
+/-- **Every pair has a candidate.** -/
+theorem exists_pinnedCand (hsz : pre.headers.size = proofs.size)
+    (hshard : PinnedShardChecks M sys θ com pre proofs pinned z0 β γ) :
+    ∀ q ∈ shardPairs pre, ∃ v, PinnedCand M sys com θ proofs pinned z0 β γ q v :=
+  exists_pinnedCandWith (qlog := Stark.quotientLog) (hsz := hsz) (hshard := hshard)
+
 /-- The stage-1 projections of one candidate per pair take the pinned values. -/
 theorem selPinned_of_pinnedCand
     {w : ℕ → (p : ℕ × ℕ) → Fin (w12 (sys.circuits.getD p.1 default)) → K[X]}
@@ -227,10 +286,12 @@ theorem selPinned_of_pinnedCand
   simp only [tupleAt, hlt, dite_true] at h
   exact h
 
-/-- **Every choice of one candidate per pair has balanced lookup messages over the batch.** -/
-theorem balanced_of_pinnedCand (h2 : (2 : K) ≠ 0)
+/-- `balanced_of_pinnedCand`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem balanced_of_pinnedCandWith {qlog : Circuit F → ℕ}
+    (h2 : (2 : K) ≠ 0)
     (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
-    (hfacts : PinnedBatchFacts M sys θ com pre proofs pinned z0 β γ)
+    (hfacts : PinnedBatchFactsWith qlog M sys θ com pre proofs pinned z0 β γ)
     (w : ℕ → (p : ℕ × ℕ) → Fin (w12 (sys.circuits.getD p.1 default)) → K[X])
     (hw : ∀ q ∈ shardPairs pre, PinnedCand M sys com θ proofs pinned z0 β γ q (w q.1 q.2.2)) :
     Balanced (batchItemsJ M sys pre fun h p => projTuple1 _ (w h p)) := by
@@ -253,7 +314,7 @@ theorem balanced_of_pinnedCand (h2 : (2 : K) ≠ 0)
     have hip : i < proofs.size := by simpa using h2
     obtain ⟨hshape, -⟩ := hshard i pre.headers[i] proofs[i] (Array.getElem?_eq_getElem hi)
       (Array.getElem?_eq_getElem hip)
-    obtain ⟨-, hpos, hsize⟩ := sizes_of_shapeOk hshape
+    obtain ⟨-, hpos, hsize⟩ := sizes_of_shapeOkWith (qlog := qlog) hshape
     simp only [List.getElem_map, List.getElem_zipIdx, Array.getElem_toList, Nat.zero_add]
     rw [toModel_residual (M := M) (by omega) (lookupSum β' γ' (claimItems M pre.headers[i].claims))]
     simp [accsOf, Array.getElem?_eq_getElem hip]
@@ -264,7 +325,7 @@ theorem balanced_of_pinnedCand (h2 : (2 : K) ≠ 0)
     obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
     obtain ⟨hshape, hactive, -⟩ := hshard _ _ _ hh hproof
     rw [hactive] at hp
-    exact hplain _ (getD_mem_circuitsJ (sizes_of_shapeOk hshape).1.le hp)
+    exact hplain _ (getD_mem_circuitsJ (sizes_of_shapeOkWith (qlog := qlog) hshape).1.le hp)
   · obtain ⟨hh, hp⟩ := mem_shardPairs_iff.mp hq
     obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
     obtain ⟨-, hactive, -, hlogs, -, htwo, -⟩ := hshard _ _ _ hh hproof
@@ -276,8 +337,18 @@ theorem balanced_of_pinnedCand (h2 : (2 : K) ≠ 0)
       rw [← Array.getElem?_toList]; exact List.mem_zipIdx_iff_getElem?.mp he
     obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
     obtain ⟨hshape, hactive, -⟩ := hshard _ _ _ hh hproof
-    rw [hactive, ← (sizes_of_shapeOk hshape).2.2]
+    rw [hactive, ← (sizes_of_shapeOkWith (qlog := qlog) hshape).2.2]
     simp [accsOf, hproof]
+
+/-- **Every choice of one candidate per pair has balanced lookup messages over the batch.** -/
+theorem balanced_of_pinnedCand (h2 : (2 : K) ≠ 0)
+    (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    (hfacts : PinnedBatchFacts M sys θ com pre proofs pinned z0 β γ)
+    (w : ℕ → (p : ℕ × ℕ) → Fin (w12 (sys.circuits.getD p.1 default)) → K[X])
+    (hw : ∀ q ∈ shardPairs pre, PinnedCand M sys com θ proofs pinned z0 β γ q (w q.1 q.2.2)) :
+    Balanced (batchItemsJ M sys pre fun h p => projTuple1 _ (w h p)) :=
+  balanced_of_pinnedCandWith (qlog := Stark.quotientLog) (h2 := h2) (hplain := hplain)
+    (hfacts := hfacts.toWith) (w := w) (hw := hw)
 
 variable (M sys θ com) in
 /-- **The stage-1 tuples of a family are the only pinned members of their balls**: for every
@@ -313,12 +384,10 @@ variable [DecidableEq D] [DecidableEq F] [DecidableEq EF] {fslots slots width : 
 
 variable (s₀ : D) (M : StarkModel F EF K) (sys : System F D) (θ : ℝ) (B : Bounds)
 
-/-- **The facts of an accepted pinned batch in a good log, deterministic (either arity).** For a
-system whose circuits have a main column each: in a good log for the state function of the
-pinned verifier, an accepted pinned batch within the bounds, whose experiment ran in the log, has
-the facts `PinnedBatchFacts` under the committed rows of the log, at the challenges `z₀`, `β`,
-`γ` of the run against `f`. -/
-theorem pinnedBatchFacts_of_good (multiArity : Bool)
+/-- `pinnedBatchFacts_of_good`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem pinnedBatchFacts_of_goodWith {qlog : Circuit F → ℕ}
+    (multiArity : Bool)
     (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
     (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
     (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
@@ -326,7 +395,7 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
     (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
     {l : Log (STAnsSponge F EF D K fslots slots width)}
     (hgood : GoodLogSponge
-      (sdoomedPinnedL M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ)) s₀
+      (sdoomedPinnedLWith qlog M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ)) s₀
       (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
     {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
     (hf : ∀ x y, l.dlookup x = some y → f x = y)
@@ -334,9 +403,9 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
     (hout : Outcome (shardsCompPinnedSponge s₀ M sys B multiArity
       (batchFirstMessage sys a.batch.preamble) (pinnedMessage a.pinned) a.pinned
         (a.batch.proofs.toList.take B.shards) 0) l₀ b l)
-    (hacc : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f a = true)
+    (hacc : batchPinnedPrunedSpongeAcceptsWith qlog s₀ M sys multiArity f a = true)
     (hcov : BatchCoveredPinned sys B a) :
-    PinnedBatchFacts M sys θ (M.baseRows (spongeCommittedRow l)) a.batch.preamble
+    PinnedBatchFactsWith qlog M sys θ (M.baseRows (spongeCommittedRow l)) a.batch.preamble
       a.batch.proofs a.pinned (pinnedChalsOf s₀ M sys f a).1 (pinnedChalsOf s₀ M sys f a).2.1
       (pinnedChalsOf s₀ M sys f a).2.2 := by
   set fFS := spongeToFS s₀ f
@@ -345,7 +414,7 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
   set m0 : RawMsg F EF D := batchFirstMessage sys pre
   set pm : RawMsg F EF D := pinnedMessage a.pinned
   have hacc' := hacc
-  simp only [batchPinnedPrunedSpongeAccepts, verifyBatchPinned,
+  simp only [batchPinnedPrunedSpongeAcceptsWith, verifyBatchPinnedWith,
     Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at hacc'
   obtain ⟨⟨⟨hne, hszb⟩, hpinsOk⟩, ⟨hmsgs, hall⟩, hzero⟩ := hacc'
   have hsz : pre.headers.size = a.batch.proofs.size := beq_iff_eq.mp hszb
@@ -355,7 +424,7 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
   -- The checks of each shard.
   have hshardOk : ∀ (i : ℕ) (hdr : ShardHeader F D)
       (proof : Proof F EF D (PrunedPaths D) (PrunedPaths D)), pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
-      shardOkPinned multiArity (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
+      shardOkPinnedWith qlog multiArity (prunedMmcs (inputHasher M.toFieldModel (hasherOf fFS)))
         (prunedMmcs (friHasher M.toFieldModel (hasherOf fFS))) chal sys
         (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
           UStateTensor.init m0)).2 pm)).2.2
@@ -371,18 +440,18 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
     exact ⟨hh, hp⟩
   have hparts : ∀ (i : ℕ) (hdr : ShardHeader F D)
       (proof : Proof F EF D (PrunedPaths D) (PrunedPaths D)), pre.headers[i]? = some hdr → a.batch.proofs[i]? = some proof →
-      Stark.shapeOk sys proof = true ∧ hdr.active = proof.active ∧
+      Stark.shapeOkWith qlog sys proof = true ∧ hdr.active = proof.active ∧
         hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees := by
     intro i hdr proof hh hp
     have h := hshardOk i hdr proof hh hp
-    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+    simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at h
     exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2⟩
   have hpre : PreOk sys B pre := by
     refine ⟨hcov.covered.shards, fun h hh => ?_, hcov.covered.messages, hcov.covered.message_len⟩
     obtain ⟨k, hk⟩ := Array.mem_iff_getElem?.mp hh
     obtain ⟨proof, hproof⟩ := hproofOf k h hk
     obtain ⟨hshape', hactive', -, hlogs'⟩ := hparts k h proof hk hproof
-    exact headerOk_of_shardOkS sys B hshape' hactive' hlogs' (hcov.covered.claims h hh).1
+    exact headerOk_of_shardOkSWith (qlog := qlog) sys B hshape' hactive' hlogs' (hcov.covered.claims h hh).1
       (hcov.covered.claims h hh).2
   have hdec := batchVariant_dec0 (EF := EF) M.base hN hcast hpre
   have hdigs := digestsIn_batchFirstMessageS (EF := EF) sys pre
@@ -395,14 +464,14 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
     obtain ⟨hshape0, hactive0, -⟩ := hparts 0 _ _ (Array.getElem?_eq_getElem h0) hproof0
     have hne0 : activeIndices proof0.active ≠ [] := by
       have h := hshape0
-      simp only [Stark.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at h
+      simp only [Stark.shapeOkWith, Bool.and_eq_true, Bool.not_eq_true'] at h
       intro hnil
       have := h.1.1.1.1.1.1.1.1.1.2
       rw [hnil] at this
       exact absurd this (by decide)
     have hact0 : proof0.active.size = sys.circuits.size := by
       have h := hshape0
-      simp only [Stark.shapeOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
+      simp only [Stark.shapeOkWith, Bool.and_eq_true, List.all_eq_true, beq_iff_eq,
         decide_eq_true_eq] at h
       exact h.1.1.1.1.1.1.1.1.1.1.2
     exact pinnedMessage_ne_nil hpinsAll (Array.getElem_mem h0) (hactive0 ▸ hact0)
@@ -433,7 +502,8 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
           (proof.intermediateAccumulators.map M.ext.toModel) ∧
         logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees)
           ≤ TwoAdicOps.twoAdicity (F := F) ∧
-        PinnedTranscript (sdoomedPinnedL M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ))
+        PinnedTranscript
+          (sdoomedPinnedLWith qlog M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ))
           m0 pm l
           (M.ext.toModel (pinnedChalsOf s₀ M sys f a).1)
           (M.ext.toModel (pinnedChalsOf s₀ M sys f a).2.1)
@@ -455,7 +525,7 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
         rw [tLastField_fsTranscriptA_S fFS next 1]; rfl)
     have hs' := hs.observe fFS M.toFieldModel (observeNat i)
     have h := hshardOk i hdr proof hh hp
-    simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+    simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨⟨⟨hshape, hactive⟩, hstage1⟩, hlogs⟩, hcl, hcheck⟩ := h
     have hshardIdx : (batchVariant (EF := EF) sys B N).shard
         (.ext (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
@@ -463,8 +533,8 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
       batchVariant_shard M.base sys B hcast _ (hi.le.trans hN.shards) _
     have hpinsP : shardPinsOk sys proof.active (a.pinned.getD i #[]) = true := by
       rw [← hactive]; exact hpinsShard i hdr hh
-    refine shard_goodPinnedSponge s₀ M sys θ B multiArity hcap (batchVariant sys B N) hfixed
-      hheightOk hθρ hθ1 (fun _ _ h => h) sdoomedPinnedL_nil hgood hf proof m0 pm [observeNat i]
+    refine shard_goodPinnedSpongeWith (qlog := qlog) s₀ M sys θ B multiArity hcap (batchVariant sys B N) hfixed
+      hheightOk hθρ hθ1 (fun _ _ h => h) (sdoomedPinnedL_nilWith (qlog := qlog)) hgood hf proof m0 pm [observeNat i]
       (a.pinned.getD i #[]) hm0 hpmd (fun o ho => ⟨_, List.mem_singleton.mp ho⟩) hcomp hl₁ hdec hpre
       (lookupChallenges chal (chal.observeAll (chal.sampleExt (chal.observeAll
         UStateTensor.init m0)).2 pm)).1
@@ -517,9 +587,40 @@ theorem pinnedBatchFacts_of_good (multiArity : Bool)
   exact ⟨hsz, fun i hdr proof hh hp => by
       obtain ⟨hshape, hactive, hstage1, hlogs⟩ := hparts i hdr proof hh hp
       have h := hshardOk i hdr proof hh hp
-      simp only [shardOkPinned, Bool.and_eq_true, beq_iff_eq] at h
+      simp only [shardOkPinnedWith, Bool.and_eq_true, beq_iff_eq] at h
       obtain ⟨hres, htwo, -⟩ := hone i hdr proof hh hp
       exact ⟨hshape, hactive, hstage1, hlogs, h.2.1, htwo, hres⟩, hd, hmsgs, hzero⟩
+
+/-- **The facts of an accepted pinned batch in a good log, deterministic (either arity).** For a
+system whose circuits have a main column each: in a good log for the state function of the
+pinned verifier, an accepted pinned batch within the bounds, whose experiment ran in the log, has
+the facts `PinnedBatchFacts` under the committed rows of the log, at the challenges `z₀`, `β`,
+`γ` of the run against `f`. -/
+theorem pinnedBatchFacts_of_good (multiArity : Bool)
+    (hcap : multiArity = true → 0 < sys.fri.maxLogArity)
+    (hfixed : sys.FixedOk) (hheightOk : sys.HeightOk) {N : ℕ} (hN : BoundsLE sys B N)
+    (hcast : ∀ a b : ℕ, a ≤ N → b ≤ N → (a : K) = (b : K) → a = b)
+    (hmainW : ∀ c ∈ sys.circuits.toList, 0 < c.mainWidth)
+    (hθρ : (1 / 2 : ℝ) ^ sys.fri.logBlowup < θ) (hθ1 : θ ≤ 1)
+    {l : Log (STAnsSponge F EF D K fslots slots width)}
+    (hgood : GoodLogSponge
+      (sdoomedPinnedL M sys (batchVariant sys B N) θ B (pinPcs multiArity M sys θ)) s₀
+      (pinnedSpongeMaxSteps B (TwoAdicOps.twoAdicity (F := F))) l)
+    {f : ∀ x, STAnsSponge F EF D K fslots slots width x}
+    (hf : ∀ x y, l.dlookup x = some y → f x = y)
+    (a : PAttemptPruned F EF D) {l₀ : Log (STAnsSponge F EF D K fslots slots width)} {b : Bool}
+    (hout : Outcome (shardsCompPinnedSponge s₀ M sys B multiArity
+      (batchFirstMessage sys a.batch.preamble) (pinnedMessage a.pinned) a.pinned
+        (a.batch.proofs.toList.take B.shards) 0) l₀ b l)
+    (hacc : batchPinnedPrunedSpongeAccepts s₀ M sys multiArity f a = true)
+    (hcov : BatchCoveredPinned sys B a) :
+    PinnedBatchFacts M sys θ (M.baseRows (spongeCommittedRow l)) a.batch.preamble
+      a.batch.proofs a.pinned (pinnedChalsOf s₀ M sys f a).1 (pinnedChalsOf s₀ M sys f a).2.1
+      (pinnedChalsOf s₀ M sys f a).2.2 :=
+  PinnedBatchFacts.ofWith <| pinnedBatchFacts_of_goodWith (qlog := Stark.quotientLog) (multiArity := multiArity) (hcap := hcap)
+    (hfixed := hfixed) (hheightOk := hheightOk) (hN := hN) (hcast := hcast) (hmainW := hmainW)
+    (hθρ := hθρ) (hθ1 := hθ1) (hgood := hgood) (hf := hf) (a := a) (hout := hout) (hacc := hacc)
+    (hcov := hcov) ..
 
 end Good
 

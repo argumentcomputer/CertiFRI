@@ -772,7 +772,7 @@ theorem rbrSound_pcsTensorJoint_johnson_v6_569_1024_full (params : FriParams) (s
       (by unfold curveListRatioBound Goldilocks.order; norm_num)
       (by unfold curveListRatioBound Goldilocks.order; norm_num)
 
-private theorem rbrSound_pcsTensorMultiJoint_johnson_log_of_profile
+theorem rbrSound_pcsTensorMultiJoint_johnson_log_of_profile
     (lb p q Rmax Lmax LJ_ub Hmax Kmax : ℕ) (params : FriParams) (shape : ClaimShape)
     (arities : List ℕ)
     (hbl : params.logBlowup = lb) (hlb : 1 ≤ lb)
@@ -1199,6 +1199,105 @@ theorem rbrSound_pcsTensorMultiJoint_ultraCompact400KBZk_full (shape : ClaimShap
       (by unfold curveListRatioBound Goldilocks.order; norm_num)
       (by unfold curveListRatioBound Goldilocks.order; norm_num)
 
+/-- **100% Unconditional 128-Bit Joint-Agreement Multi-Arity Johnson `RbrSound` for
+`FriParams.ultraCompact400KBZkLb5`** (`lb = 5`, `θ = 27 / 128`, `kCol + kOpen ≤ 32`,
+`logMaxHeight ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJoint_ultraCompact400KBZkLb5_full (shape : ClaimShape)
+    (arities : List ℕ)
+    (hmax : logMaxHeight FriParams.ultraCompact400KBZkLb5.logBlowup shape ≤ 31)
+    (hpos : ∀ a ∈ arities, 0 < a)
+    (hsum_eq : arities.sum + FriParams.ultraCompact400KBZkLb5.logFinalHeight =
+      logMaxHeight FriParams.ultraCompact400KBZkLb5.logBlowup shape)
+    (hk : tensorNumChallenges (maxWidth shape) +
+        tensorNumChallenges (maxOpeningsPerHeight
+          FriParams.ultraCompact400KBZkLb5.logBlowup shape) ≤ 32) :
+    let wf := goldilocksExt3_wellFormed FriParams.ultraCompact400KBZkLb5 shape
+      (hmax.trans (by decide))
+    let hsum : arities.sum ≤ logMaxHeight FriParams.ultraCompact400KBZkLb5.logBlowup shape := by
+      omega
+    let P := modelParamsMulti goldilocksExt3_fieldModel FriParams.ultraCompact400KBZkLb5 shape
+      arities wf hpos hsum
+    RbrSound (P.rounds + 2)
+      (grindDoomed (powBitsMulti FriParams.ultraCompact400KBZkLb5 arities)
+        (PcsRbr.doomedTensorMultiJoint P.ldt P.shift
+          (tensorCoordMulti FriParams.ultraCompact400KBZkLb5 shape arities)
+          (27 / 128) P.queries))
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 128) := by
+  simpa only [Nat.cast_ofNat] using
+    rbrSound_pcsTensorMultiJoint_johnson_log_of_profile 5 27 128 5 47 11 31 32
+      FriParams.ultraCompact400KBZkLb5 shape arities rfl (by decide) hmax (by decide) hpos hsum_eq
+      hk (by decide) (johnson_27_128_ultraCompact400KBLb5_le le_rfl le_rfl)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+
+/-- **100% Unconditional 128-Bit Joint-Agreement Multi-Arity Johnson `RbrSound` for
+`FriParams.compact400KBBalancedLb5`** (`lb = 5`, `θ = 109 / 512`, `kCol + kOpen ≤ 32`,
+`logMaxHeight ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJoint_compact400KBBalancedLb5_full (shape : ClaimShape)
+    (arities : List ℕ)
+    (hmax : logMaxHeight FriParams.compact400KBBalancedLb5.logBlowup shape ≤ 31)
+    (hpos : ∀ a ∈ arities, 0 < a)
+    (hsum_eq : arities.sum + FriParams.compact400KBBalancedLb5.logFinalHeight =
+      logMaxHeight FriParams.compact400KBBalancedLb5.logBlowup shape)
+    (hk : tensorNumChallenges (maxWidth shape) +
+        tensorNumChallenges (maxOpeningsPerHeight
+          FriParams.compact400KBBalancedLb5.logBlowup shape) ≤ 32) :
+    let wf := goldilocksExt3_wellFormed FriParams.compact400KBBalancedLb5 shape
+      (hmax.trans (by decide))
+    let hsum : arities.sum ≤ logMaxHeight FriParams.compact400KBBalancedLb5.logBlowup shape := by
+      omega
+    let P := modelParamsMulti goldilocksExt3_fieldModel FriParams.compact400KBBalancedLb5 shape
+      arities wf hpos hsum
+    RbrSound (P.rounds + 2)
+      (grindDoomed (powBitsMulti FriParams.compact400KBBalancedLb5 arities)
+        (PcsRbr.doomedTensorMultiJoint P.ldt P.shift
+          (tensorCoordMulti FriParams.compact400KBBalancedLb5 shape arities)
+          (109 / 512) P.queries))
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 128) := by
+  simpa only [Nat.cast_ofNat] using
+    rbrSound_pcsTensorMultiJoint_johnson_log_of_profile 5 109 512 5 46 11 31 32
+      FriParams.compact400KBBalancedLb5 shape arities rfl (by decide) hmax (by decide) hpos hsum_eq
+      hk (by decide) (johnson_109_512_compact400KBBalancedLb5_le le_rfl le_rfl)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+
+/-- **100% Unconditional 128-Bit Joint-Agreement Multi-Arity Johnson `RbrSound` for
+`FriParams.compact400KBFastLb5`** (`lb = 5`, `θ = 109 / 512`, `kCol + kOpen ≤ 32`,
+`logMaxHeight ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJoint_compact400KBFastLb5_full (shape : ClaimShape)
+    (arities : List ℕ)
+    (hmax : logMaxHeight FriParams.compact400KBFastLb5.logBlowup shape ≤ 31)
+    (hpos : ∀ a ∈ arities, 0 < a)
+    (hsum_eq : arities.sum + FriParams.compact400KBFastLb5.logFinalHeight =
+      logMaxHeight FriParams.compact400KBFastLb5.logBlowup shape)
+    (hk : tensorNumChallenges (maxWidth shape) +
+        tensorNumChallenges (maxOpeningsPerHeight
+          FriParams.compact400KBFastLb5.logBlowup shape) ≤ 32) :
+    let wf := goldilocksExt3_wellFormed FriParams.compact400KBFastLb5 shape
+      (hmax.trans (by decide))
+    let hsum : arities.sum ≤ logMaxHeight FriParams.compact400KBFastLb5.logBlowup shape := by
+      omega
+    let P := modelParamsMulti goldilocksExt3_fieldModel FriParams.compact400KBFastLb5 shape
+      arities wf hpos hsum
+    RbrSound (P.rounds + 2)
+      (grindDoomed (powBitsMulti FriParams.compact400KBFastLb5 arities)
+        (PcsRbr.doomedTensorMultiJoint P.ldt P.shift
+          (tensorCoordMulti FriParams.compact400KBFastLb5 shape arities)
+          (109 / 512) P.queries))
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 128) := by
+  simpa only [Nat.cast_ofNat] using
+    rbrSound_pcsTensorMultiJoint_johnson_log_of_profile 5 109 512 5 46 11 31 32
+      FriParams.compact400KBFastLb5 shape arities rfl (by decide) hmax (by decide) hpos hsum_eq
+      hk (by decide) (johnson_109_512_compact400KBFastLb5_le le_rfl le_rfl)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+      (by unfold curveListRatioBound Goldilocks.order; norm_num)
+
 end JointPcsGoldilocks
 
 /-! ## 3. Numeric `roundErrJ1 ≤ (3 / 4) / 2 ^ 128` and Supported-Shard Joint PCS Corollaries -/
@@ -1336,6 +1435,87 @@ theorem rbrSound_pcsTensorMultiJointJ_ultraCompact400KBZk (sys : System Goldiloc
   subst hfri
   exact rbrSound_pcsTensorMultiJoint_ultraCompact400KBZk_full _ _ hmax (scheduleOfShape_pos hcap)
     hsum_eq hk
+
+omit [Inhabited D] [DecidableEq D] in
+/-- Joint multi-arity tensor PCS bound for every Johnson-supported
+`FriParams.ultraCompact400KBZkLb5` shard (`θ = 27 / 128`, `maxLogDegree + 5 ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJointJ_ultraCompact400KBZkLb5 (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.ultraCompact400KBZkLb5) (hcap : 0 < sys.fri.maxLogArity)
+    (htwo : sys.maxLogDegree + 5 ≤ 31)
+    (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedJ starkModel sys v) :
+    RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape starkModel sys)))
+        (PcsRbr.doomedTensorMultiJoint (hs.sup.paramsMulti hcap).ldt
+          (hs.sup.paramsMulti hcap).shift (starkTensorCoordMulti starkModel sys hs.sup hcap)
+          (27 / 128) (hs.sup.paramsMulti hcap).queries))
+      fun _ => (3 / 4 : ℝ) / 2 ^ 128 := by
+  refine rbrSound_pcsTensorMultiJointJ_of_nonempty (hcap := hcap) (by positivity) (by norm_num) v hs
+    fun hne => ?_
+  have hvalid := scheduleValid_scheduleOfShape hcap hne hs.sup.final
+  have hsum_eq := (scheduleValid_iff.mp hvalid).2.1
+  have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+  have hmax : logMaxHeight sys.fri.logBlowup (v.shape starkModel sys) ≤ 31 :=
+    hs.sup.height.trans (by rw [hlb]; exact htwo)
+  have hk := hs.cap
+  cases sys
+  dsimp only at hfri
+  subst hfri
+  exact rbrSound_pcsTensorMultiJoint_ultraCompact400KBZkLb5_full _ _ hmax (scheduleOfShape_pos hcap)
+    hsum_eq hk
+
+omit [Inhabited D] [DecidableEq D] in
+/-- Joint multi-arity tensor PCS bound for every Johnson-supported
+`FriParams.compact400KBBalancedLb5` shard (`θ = 109 / 512`, `maxLogDegree + 5 ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJointJ_compact400KBBalancedLb5 (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.compact400KBBalancedLb5) (hcap : 0 < sys.fri.maxLogArity)
+    (htwo : sys.maxLogDegree + 5 ≤ 31)
+    (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedJ starkModel sys v) :
+    RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape starkModel sys)))
+        (PcsRbr.doomedTensorMultiJoint (hs.sup.paramsMulti hcap).ldt
+          (hs.sup.paramsMulti hcap).shift (starkTensorCoordMulti starkModel sys hs.sup hcap)
+          (109 / 512) (hs.sup.paramsMulti hcap).queries))
+      fun _ => (3 / 4 : ℝ) / 2 ^ 128 := by
+  refine rbrSound_pcsTensorMultiJointJ_of_nonempty (hcap := hcap) (by positivity) (by norm_num) v hs
+    fun hne => ?_
+  have hvalid := scheduleValid_scheduleOfShape hcap hne hs.sup.final
+  have hsum_eq := (scheduleValid_iff.mp hvalid).2.1
+  have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+  have hmax : logMaxHeight sys.fri.logBlowup (v.shape starkModel sys) ≤ 31 :=
+    hs.sup.height.trans (by rw [hlb]; exact htwo)
+  have hk := hs.cap
+  cases sys
+  dsimp only at hfri
+  subst hfri
+  exact rbrSound_pcsTensorMultiJoint_compact400KBBalancedLb5_full _ _ hmax
+    (scheduleOfShape_pos hcap) hsum_eq hk
+
+omit [Inhabited D] [DecidableEq D] in
+/-- Joint multi-arity tensor PCS bound for every Johnson-supported
+`FriParams.compact400KBFastLb5` shard (`θ = 109 / 512`, `maxLogDegree + 5 ≤ 31`). -/
+theorem rbrSound_pcsTensorMultiJointJ_compact400KBFastLb5 (sys : System Goldilocks D)
+    (hfri : sys.fri = FriParams.compact400KBFastLb5) (hcap : 0 < sys.fri.maxLogArity)
+    (htwo : sys.maxLogDegree + 5 ≤ 31)
+    (v : ShardView Goldilocks GoldilocksExt3 D Fp3Model) (hs : SupportedJ starkModel sys v) :
+    RbrSound ((hs.sup.paramsMulti hcap).rounds + 2)
+      (grindDoomed (powBitsMulti sys.fri (scheduleOfShape sys.fri (v.shape starkModel sys)))
+        (PcsRbr.doomedTensorMultiJoint (hs.sup.paramsMulti hcap).ldt
+          (hs.sup.paramsMulti hcap).shift (starkTensorCoordMulti starkModel sys hs.sup hcap)
+          (109 / 512) (hs.sup.paramsMulti hcap).queries))
+      fun _ => (3 / 4 : ℝ) / 2 ^ 128 := by
+  refine rbrSound_pcsTensorMultiJointJ_of_nonempty (hcap := hcap) (by positivity) (by norm_num) v hs
+    fun hne => ?_
+  have hvalid := scheduleValid_scheduleOfShape hcap hne hs.sup.final
+  have hsum_eq := (scheduleValid_iff.mp hvalid).2.1
+  have hlb : sys.fri.logBlowup = 5 := by rw [hfri]; rfl
+  have hmax : logMaxHeight sys.fri.logBlowup (v.shape starkModel sys) ≤ 31 :=
+    hs.sup.height.trans (by rw [hlb]; exact htwo)
+  have hk := hs.cap
+  cases sys
+  dsimp only at hfri
+  subst hfri
+  exact rbrSound_pcsTensorMultiJoint_compact400KBFastLb5_full _ _ hmax
+    (scheduleOfShape_pos hcap) hsum_eq hk
 
 end JohnsonLogupHelpers
 

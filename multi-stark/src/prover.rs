@@ -295,12 +295,40 @@ pub(crate) struct PinMismatch {
 
 /// Whether opt-in per-phase prover timing logs are enabled via
 /// `MULTI_STARK_PHASE_TIMERS` or `MULTI_STARK_CUDA_MEMORY_LOG`.
-fn phase_timers_enabled() -> bool {
+pub(crate) fn phase_timers_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var_os("MULTI_STARK_PHASE_TIMERS").is_some()
             || std::env::var_os("MULTI_STARK_CUDA_MEMORY_LOG").is_some()
     })
+}
+
+/// Logs the wall time of a prover step outside the per-shard phases when
+/// dropped, if phase timers are enabled.
+pub(crate) struct PhaseTimer {
+    name: &'static str,
+    started: Option<std::time::Instant>,
+}
+
+impl PhaseTimer {
+    pub(crate) fn start(name: &'static str) -> Self {
+        Self {
+            name,
+            started: phase_timers_enabled().then(std::time::Instant::now),
+        }
+    }
+}
+
+impl Drop for PhaseTimer {
+    fn drop(&mut self) {
+        if let Some(started) = self.started {
+            eprintln!(
+                "[multi-stark/phase] {}: {:.3}s",
+                self.name,
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
 }
 
 /// Observes length-prefixed claims: the claim count, then each claim's
@@ -435,7 +463,7 @@ where
                     // back from the preprocessed commitment when it is needed.
                     let owned_prep;
                     let prep_ref = if circuit.graph.lookup_prefix_uses_preprocessed() {
-                        if let Some(pp) = circuit.preprocessed.as_ref() {
+                        if let Some(pp) = circuit.preprocessed.as_deref() {
                             Some(pp)
                         } else {
                             let (prep_data, prep_idx) = key
@@ -556,6 +584,7 @@ where
             !self.config.stage_1_pinning(),
             "a system with stage-1 pinning is proved in batches: use prove_one_shard"
         );
+        let _timer = PhaseTimer::start("prove_committed");
         let mut challenger = self
             .config
             .initialise_challenger_for_mode(crate::config::TranscriptMode::Single);
@@ -872,6 +901,7 @@ where
         I: IntoIterator,
         I::Item: Into<crate::witness::TraceSource<Val<SC>>>,
     {
+        let _timer = PhaseTimer::start("stage1_streaming");
         let pcs = self.config.pcs();
         let is_zk = self.config.is_zk();
         let min_log_degree = self.config.min_log_degree();
@@ -1535,6 +1565,15 @@ where
             })
             .collect();
         AlphaTable::Degree3(triples)
+    } else if ext_d == 5 {
+        let quints: Vec<[Val<SC>; 5]> = alpha_powers
+            .iter()
+            .map(|x| {
+                let coords = x.as_basis_coefficients_slice();
+                [coords[0], coords[1], coords[2], coords[3], coords[4]]
+            })
+            .collect();
+        AlphaTable::Degree5(quints)
     } else {
         let decomposed: Vec<Vec<Val<SC>>> = (0..ext_d)
             .map(|i| {
@@ -1616,7 +1655,7 @@ where
         .graph
         .validated()
         .expect("constraint graph is not topologically ordered");
-    let accs_len = if ext_d == 2 || ext_d == 3 { 0 } else { ext_d };
+    let accs_len = if matches!(ext_d, 2 | 3 | 5) { 0 } else { ext_d };
 
     const PACKS_PER_CHUNK: usize = 16;
     let chunk_rows = PACKS_PER_CHUNK * width;
@@ -1668,6 +1707,7 @@ where
 enum AlphaTable<F> {
     Degree2(Vec<[F; 2]>),
     Degree3(Vec<[F; 3]>),
+    Degree5(Vec<[F; 5]>),
     Generic(Vec<Vec<F>>),
 }
 
@@ -1836,6 +1876,35 @@ fn eval_quotient_pack<SC>(
                 1 => acc1,
                 _ => acc2,
             })
+        }
+        AlphaTable::Degree5(alpha_quints) => {
+            let mut acc = circuit
+                .graph
+                .fold_constraints_d5(&scratch.buf, alpha_quints);
+            let mut idx = circuit.graph.zeros.len();
+            crate::lookup::for_each_logup_constraint_value(
+                &circuit.graph.lookups,
+                &scratch.buf,
+                &scratch.s2_cur,
+                &scratch.s2_next,
+                publics_packed,
+                delta_scaled,
+                logup_selector,
+                ext_modulus,
+                ext_degree,
+                circuit.lookup_group_size,
+                |val| {
+                    let quint = alpha_quints[idx];
+                    acc[0] += val * quint[0];
+                    acc[1] += val * quint[1];
+                    acc[2] += val * quint[2];
+                    acc[3] += val * quint[3];
+                    acc[4] += val * quint[4];
+                    idx += 1;
+                },
+            );
+            debug_assert_eq!(idx, constraint_count);
+            PackedChallenge::<SC>::from_basis_coefficients_fn(|coeff_idx| acc[coeff_idx])
         }
         AlphaTable::Generic(decomposed_alpha_powers) => {
             scratch.accs.fill(PackedVal::<SC>::ZERO);

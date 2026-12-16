@@ -171,3 +171,66 @@ fn pinned_three_shard_fixed_trace() {
     assert_eq!(&key[root_start - 3..root_start], &[1, 1, 0]);
     assert_eq!(&key[root_start..root_end], &roots[0][..]);
 }
+
+/// Entry `(row, col)` of the fixed trace of circuit `circuit` of
+/// [`synthetic_system`]: a pseudo-random word, wrapping in 64 bits, reduced
+/// modulo the order. The Lean test computes the same entries.
+fn synthetic_entry(circuit: u64, row: u64, col: u64) -> Val {
+    Val::from_u64(
+        row.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(col.wrapping_mul(0xc2b2_ae3d_27d4_eb4f))
+            .wrapping_add(circuit.wrapping_mul(0xd6e8_feb8_6659_fd93))
+            .wrapping_add(row.wrapping_mul(row)),
+    )
+}
+
+/// The fixed (height, width) of the circuits of [`synthetic_system`].
+const SYNTHETIC_SHAPES: [(usize, usize); 2] = [(1 << 10, 3), (1 << 8, 2)];
+
+/// Two circuits with fixed traces of `2^10 × 3` and `2^8 × 2` synthetic
+/// entries ([`synthetic_entry`]), at the multi-circuit profile with stage-1
+/// pinning: the commitment holds two matrices of different heights.
+fn synthetic_system() -> System<Config> {
+    let circuits = SYNTHETIC_SHAPES
+        .iter()
+        .enumerate()
+        .map(|(ci, &(height, width))| {
+            let values = (0..height as u64)
+                .flat_map(|r| (0..width as u64).map(move |c| synthetic_entry(ci as u64, r, c)))
+                .collect();
+            CircuitInputs {
+                main_width: 1,
+                preprocessed: Some(RowMajorMatrix::new(values, width)),
+                constraints: vec![
+                    Expr::main(0) * Expr::preprocessed(0) - Expr::main(0) * Expr::preprocessed(0),
+                ],
+                ..Default::default()
+            }
+        });
+    System::new(multi_circuit_pinned(), circuits).0
+}
+
+/// The root of the commitment to the synthetic fixed traces, which
+/// `CertiFriTest/Stark/FixedKeygen.lean` recomputes with `FixedKeygen.fixedRoot`, is
+/// `fixed-keygen/synthetic_root.bin` (written under `CERTIFRI_REGEN_FIXTURES`).
+#[test]
+fn synthetic_fixed_root() {
+    let system = synthetic_system();
+    assert_eq!(system.preprocessed_indices, vec![Some(0), Some(1)]);
+    for (circuit, &(height, width)) in system.circuits.iter().zip(&SYNTHETIC_SHAPES) {
+        let trace = circuit.preprocessed.as_ref().expect("a fixed trace");
+        assert_eq!((trace.height(), trace.width()), (height, width));
+    }
+    let roots = system
+        .preprocessed_commit
+        .as_ref()
+        .expect("a preprocessed commitment")
+        .roots();
+    assert_eq!(roots.len(), 1);
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../CertiFriTest/vectors/stark/fixed-keygen");
+    if std::env::var_os("CERTIFRI_REGEN_FIXTURES").is_some() {
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    write_or_compare(&dir.join("synthetic_root.bin"), &roots[0][..]);
+}

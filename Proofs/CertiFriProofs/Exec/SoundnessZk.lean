@@ -22,11 +22,11 @@ What this module proves over `GoldilocksExt3` (`Fp3Model`, `p^3 ≈ 2^192`) and
 64-byte RFC 7693 `BLAKE2b-512` (`Digest64`):
 
 1. **Salted Merkle leaf binding & classical ROM soundness preservation:**
-   * `salted_merkle_binding_of_no_collision`: 16-byte leaf salting (`Salt16`,
-     `ZK_LEAF_SALT_BYTES = 16`) preserves collision-resistance Merkle binding
+   * `salted_merkle_binding_of_no_collision`: leaf salting (`DomainSep.Salt`,
+     `ZK_LEAF_SALT_BYTES = DomainSep.saltLen`) preserves collision-resistance Merkle binding
      identically on `(row, salt)` pairs.
    * `salted_sponge_soundness_le`: in the classical `SpongeCommitted` ROM with
-     leaf domain `T × Salt16`, the incremental sponge binding bound retains the
+     leaf domain `T × DomainSep.Salt`, the incremental sponge binding bound retains the
      exact prefactor `c = 3 / 2` (`3 * N ^ 2 / (2 * |D|)`) with **zero**
      classical collision-bound degradation (`255.71b` classical for `Digest64`;
      `127.71b` classical for 32-byte `BLAKE3-256`).
@@ -97,7 +97,7 @@ def evalMerklePath {D : Type} (compress : D → D → D) : ℕ → D → List D 
     let next := if idx % 2 = 0 then compress acc sib else compress sib acc
     evalMerklePath compress (idx / 2) next rest
 
-/-- A collision-free Merkle tree with 16-byte salted leaves `(row, salt)` is
+/-- A collision-free Merkle tree with salted leaves `(row, salt)` is
 strictly binding on BOTH `row` and `salt`: two valid openings at the same leaf
 index against the same root must agree on both the row and the salt (unless a
 leaf-hash or internal-node hash collision occurred). -/
@@ -141,11 +141,11 @@ theorem salted_merkle_binding_of_no_collision {Row Salt D : Type}
   have hpair := hLeafInj hd
   exact ⟨congrArg Prod.fst hpair, congrArg Prod.snd hpair⟩
 
-/-- **ROM binding & soundness preservation under 16-byte leaf salting (`c = 3 / 2`):**
+/-- **ROM binding & soundness preservation under leaf salting (`c = 3 / 2`):**
 instantiating `SpongeCommitted.prob_spongeExperiment_bind_committedRow_le` on the
-salted leaf type `T × DomainSep.Salt16` preserves the exact incremental-sponge
+salted leaf type `T × DomainSep.Salt` preserves the exact incremental-sponge
 soundness and collision bound with prefactor `3 / 2` (`3 * N ^ 2 / (2 * |D|)`),
-incurring **zero** security degradation from 16-byte leaf salting. -/
+incurring **zero** security degradation from leaf salting. -/
 theorem salted_sponge_soundness_le
     {Msg Msg₂ T D : Type} {Chal : ℕ → Type}
     [DecidableEq Msg] [DecidableEq T] [DecidableEq D] [Fintype D] [Nonempty D]
@@ -156,20 +156,20 @@ theorem salted_sponge_soundness_le
     (hnil : doomed 0 .nil)
     {stepDigestsOf : ℕ → Msg → List D} {M : ℕ} (hM3 : M ≤ 3)
     (hM : ∀ i < r, ∀ m, (stepDigestsOf i m).length ≤ M)
-    {read : ℕ → Msg → (D → Array Dimensions → ℕ → ℕ → Option (Array (T × DomainSep.Salt16))) → Msg₂}
+    {read : ℕ → Msg → (D → Array Dimensions → ℕ → ℕ → Option (Array (T × DomainSep.Salt))) → Msg₂}
     (hread : ∀ j m c c', (∀ root ∈ stepDigestsOf j m, c root = c' root) →
       read j m c = read j m c')
     {α β : Type}
-    {adv : OracleComp (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt16) D) α}
+    {adv : OracleComp (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt) D) α}
     {Q : ℕ} (hadv : adv.QueryBound Q)
     (msgs : α → ℕ → Msg)
     {rest : α × Transcript Msg Chal r × D →
-      OracleComp (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt16) D) β}
+      OracleComp (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt) D) β}
     {R : ℕ} (hrest : ∀ out, (rest out).QueryBound R)
-    {E : β → Log (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt16) D) → Prop}
+    {E : β → Log (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt) D) → Prop}
     (hE : ∀ (out : α × Transcript Msg Chal r × D)
-      (l : Log (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt16) D))
-      (b : β) (l' : Log (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt16) D)),
+      (l : Log (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt) D))
+      (b : β) (l' : Log (SpongeMerkleAnswer Msg Chal (T × DomainSep.Salt) D)),
       Outcome (CertiFri.Oracle.spongeExperiment s₀ r adv msgs) [] out l →
       Outcome (rest out) l b l' → E b l' →
       ¬ HasBad (JointHit s₀ stepDigestsOf r) l' →
@@ -177,7 +177,7 @@ theorem salted_sponge_soundness_le
     prob E ((CertiFri.Oracle.spongeExperiment s₀ r adv msgs).bind rest) [] ≤
       (Q + r + R) * εmax + 3 * ((Q : ℝ) + r + R) ^ 2 / (2 * Fintype.card D) :=
   prob_spongeExperiment_bind_committedRow_le
-    (T := T × DomainSep.Salt16) (D := D)
+    (T := T × DomainSep.Salt) (D := D)
     hsound hε h0 hnil hM3 hM hread hadv msgs hrest hE
 
 /-- **Concrete `v6-zk` BLAKE3 `derive_key` salted-leaf domain soundness:**
@@ -186,7 +186,7 @@ into BLAKE3 compression inputs, is disjoint from internal 2-to-1 Merkle nodes
 and Fiat–Shamir transcripts, and is strictly separated from plain `v5` and
 non-ZK `v6` invocations. -/
 theorem v6Zk_saltedLeaf_injective_and_disjoint
-    (row₁ row₂ : Array Goldilocks) (salt₁ salt₂ : DomainSep.Salt16)
+    (row₁ row₂ : Array Goldilocks) (salt₁ salt₂ : DomainSep.Salt)
     (l r : Digest) (l48 r48 : Digest48) (msg : ByteArray) :
     (DomainSep.v6ZkSingle.saltedLeafInput row₁ salt₁ =
         DomainSep.v6ZkSingle.saltedLeafInput row₂ salt₂ →
@@ -213,7 +213,7 @@ salted leaf inputs under `DomainSepBlake2b512.v6ZkSingle` are jointly injective 
 `(row, salt)` and strictly disjoint from 64B 1-block internal nodes (`node64Input`),
 transcript invocations, plain unpersonalized `BLAKE2b-512`, and non-ZK `v6` leaves. -/
 theorem v6Zk_saltedLeaf_blake2b512_injective_and_disjoint
-    (row₁ row₂ : Array Goldilocks) (salt₁ salt₂ : DomainSep.Salt16)
+    (row₁ row₂ : Array Goldilocks) (salt₁ salt₂ : DomainSep.Salt)
     (l64 r64 : Digest64) (msg : ByteArray) :
     (DomainSepBlake2b512.v6ZkSingle.saltedLeafInput row₁ salt₁ =
         DomainSepBlake2b512.v6ZkSingle.saltedLeafInput row₂ salt₂ →

@@ -396,7 +396,7 @@ theorem key_inverts : Inverts key encKey Key.WireOk := by
     subst hi
     exact h.indices i ho
   simp only [key, encKey, List.append_assoc,
-    bind_enc u16_inverts (show (6 : Nat) < 65536 by decide),
+    bind_enc u16_inverts (show keyVersion < 65536 by decide),
     bind_enc u16_inverts (show (3 : Nat) < 65536 by decide),
     bind_enc u16_inverts (show (1 : Nat) < 65536 by decide),
     beq_self_eq_true, ensure_true_bind,

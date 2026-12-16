@@ -138,23 +138,17 @@ noncomputable def batchPinVals (M : StarkModel F EF K) (pinned : Array (Array (A
     (h : ℕ) (p : ℕ × ℕ) (i : ℕ) : K :=
   pinVals M (pinned.getD h #[]) p.2 i
 
-/-- **One witness for constraints, pinning and balance, from the checks of a pinned batch.**
-Take a system whose circuits have plain lookups, characteristic not two, and a batch whose every
-proof passes the shape check, agrees with its header, has trace domains in the field and passes the
-check of its public claims, and whose every active circuit has a tuple of its Johnson ball that
-takes the shard's pinned values at `z0` and satisfies every constraint (`¬ ConstraintFailJW` with
-`PinOk`). If the pinned lookup state survived `z0`, `β`, `γ` and the verifier's checks on the
-batch messages and the residuals pass, then there is one tuple per pair, in its Johnson ball,
-satisfying every constraint of its circuit and taking the pinned values at `z0`, such that the
-messages of the whole batch read off these tuples are balanced. -/
-theorem exists_balanced_of_pinnedChecks {M : StarkModel F EF K} {sys : System F D} {θ : ℝ}
+/-- `exists_balanced_of_pinnedChecks`, for the shape check with any quotient-domain bound
+`qlog` (`Stark.shapeOkWith`). -/
+theorem exists_balanced_of_pinnedChecksWith {qlog : Circuit F → ℕ}
+    {M : StarkModel F EF K} {sys : System F D} {θ : ℝ}
     (h2 : (2 : K) ≠ 0) (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
     {com : Compiled.Committed K D} {IP CP : Type} {pre : BatchPreamble F D}
     {proofs : Array (Proof F EF D IP CP)} (pinned : Array (Array (Array EF)))
     (hsz : pre.headers.size = proofs.size) {z0 β γ : EF}
     (hshard : ∀ (i : ℕ) (hdr : ShardHeader F D) (proof : Proof F EF D IP CP),
       pre.headers[i]? = some hdr → proofs[i]? = some proof →
-      Stark.shapeOk sys proof = true ∧ hdr.active = proof.active ∧
+      Stark.shapeOkWith qlog sys proof = true ∧ hdr.active = proof.active ∧
         hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees ∧
         (claimsAccumulator β γ hdr.claims).1 = true ∧
         logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees)
@@ -259,7 +253,7 @@ theorem exists_balanced_of_pinnedChecks {M : StarkModel F EF K} {sys : System F 
     have hip : i < proofs.size := by simpa using h2
     obtain ⟨hshape, -⟩ := hshard i pre.headers[i] proofs[i] (Array.getElem?_eq_getElem hi)
       (Array.getElem?_eq_getElem hip)
-    obtain ⟨-, hpos, hsize⟩ := sizes_of_shapeOk hshape
+    obtain ⟨-, hpos, hsize⟩ := sizes_of_shapeOkWith (qlog := qlog) hshape
     simp only [List.getElem_map, List.getElem_zipIdx, Array.getElem_toList, Nat.zero_add]
     rw [toModel_residual (M := M) (by omega) (lookupSum β' γ' (claimItems M pre.headers[i].claims))]
     simp [accsOf, Array.getElem?_eq_getElem hip]
@@ -270,7 +264,7 @@ theorem exists_balanced_of_pinnedChecks {M : StarkModel F EF K} {sys : System F 
     obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
     obtain ⟨hshape, hactive, -⟩ := hshard _ _ _ hh hproof
     rw [hactive] at hp
-    exact hplain _ (getD_mem_circuitsJ (sizes_of_shapeOk hshape).1.le hp)
+    exact hplain _ (getD_mem_circuitsJ (sizes_of_shapeOkWith (qlog := qlog) hshape).1.le hp)
   · obtain ⟨hh, hp⟩ := mem_shardPairs_iff.mp hq
     obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
     obtain ⟨-, hactive, -, hlogs, -, htwo, -⟩ := hshard _ _ _ hh hproof
@@ -282,9 +276,57 @@ theorem exists_balanced_of_pinnedChecks {M : StarkModel F EF K} {sys : System F 
       rw [← Array.getElem?_toList]; exact List.mem_zipIdx_iff_getElem?.mp he
     obtain ⟨proof, hproof⟩ := hproofOf _ _ hh
     obtain ⟨hshape, hactive, -⟩ := hshard _ _ _ hh hproof
-    rw [hactive, ← (sizes_of_shapeOk hshape).2.2]
+    rw [hactive, ← (sizes_of_shapeOkWith (qlog := qlog) hshape).2.2]
     simp [accsOf, hproof]
 
+/-- **One witness for constraints, pinning and balance, from the checks of a pinned batch.**
+Take a system whose circuits have plain lookups, characteristic not two, and a batch whose every
+proof passes the shape check, agrees with its header, has trace domains in the field and passes the
+check of its public claims, and whose every active circuit has a tuple of its Johnson ball that
+takes the shard's pinned values at `z0` and satisfies every constraint (`¬ ConstraintFailJW` with
+`PinOk`). If the pinned lookup state survived `z0`, `β`, `γ` and the verifier's checks on the
+batch messages and the residuals pass, then there is one tuple per pair, in its Johnson ball,
+satisfying every constraint of its circuit and taking the pinned values at `z0`, such that the
+messages of the whole batch read off these tuples are balanced. -/
+theorem exists_balanced_of_pinnedChecks {M : StarkModel F EF K} {sys : System F D} {θ : ℝ}
+    (h2 : (2 : K) ≠ 0) (hplain : ∀ c ∈ sys.circuits.toList, c.LookupsPlain)
+    {com : Compiled.Committed K D} {IP CP : Type} {pre : BatchPreamble F D}
+    {proofs : Array (Proof F EF D IP CP)} (pinned : Array (Array (Array EF)))
+    (hsz : pre.headers.size = proofs.size) {z0 β γ : EF}
+    (hshard : ∀ (i : ℕ) (hdr : ShardHeader F D) (proof : Proof F EF D IP CP),
+      pre.headers[i]? = some hdr → proofs[i]? = some proof →
+      Stark.shapeOk sys proof = true ∧ hdr.active = proof.active ∧
+        hdr.stage1Commit = proof.stage1Commit ∧ hdr.logDegrees = proof.logDegrees ∧
+        (claimsAccumulator β γ hdr.claims).1 = true ∧
+        logMaxHeight sys.fri.logBlowup (starkShape sys M.extData.d proof.active proof.logDegrees)
+          ≤ TwoAdicOps.twoAdicity (F := F) ∧
+        ¬ ConstraintFailJW M sys (PinOk sys (M.ext.toModel z0) (pinVals M (pinned.getD i #[])))
+          θ com proof.active proof.logDegrees proof.stage1Commit proof.stage2Commit
+          proof.quotientCommit (M.ext.toModel β) (M.ext.toModel γ)
+          (M.ext.toModel (claimsAccumulator β γ hdr.claims).2)
+          (proof.intermediateAccumulators.map M.ext.toModel))
+    (hd : PinnedDoomed M sys com θ pre (batchPinVals M pinned)
+      [M.ext.toModel z0, M.ext.toModel β, M.ext.toModel γ])
+    (hmsgs : (messagesAccumulator β γ
+      (pre.messages.toList.map fun m => (m.args, m.multiplicity))).1 = true)
+    (hzero : (proofs.foldl (fun total proof => total + Stark.residual proof)
+      (messagesAccumulator β γ
+        (pre.messages.toList.map fun m => (m.args, m.multiplicity))).2 == 0) = true) :
+    ∃ w : ℕ → (p : ℕ × ℕ) → Fin (w12 (sys.circuits.getD p.1 default)) → K[X],
+      (∀ q ∈ shardPairs pre,
+        InBall M sys com q.2.1.active q.2.1.logDegrees q.2.1.stage1Commit (stage2Of proofs q.1)
+            (quotOf proofs q.1) θ q.2.2 (w q.1 q.2.2) ∧
+          ¬ CircCFail M sys q.2.1.logDegrees (M.ext.toModel β) (M.ext.toModel γ)
+            (lookupSum (M.ext.toModel β) (M.ext.toModel γ) (claimItems M q.2.1.claims))
+            (accsOf M proofs q.1) q.2.2
+            (colsOfTuple (sys.circuits.getD q.2.2.1 default)
+              (qwOf M (sys.circuits.getD q.2.2.1 default)) (w q.1 q.2.2))) ∧
+        SelPinned sys pre (M.ext.toModel z0) (batchPinVals M pinned)
+          (fun h p => projTuple1 _ (w h p)) ∧
+        Balanced (batchItemsJ M sys pre fun h p => projTuple1 _ (w h p)) :=
+  exists_balanced_of_pinnedChecksWith (qlog := Stark.quotientLog) (h2 := h2) (hplain := hplain)
+    (pinned := pinned) (hsz := hsz) (hshard := hshard) (hd := hd) (hmsgs := hmsgs) (hzero := hzero)
+    ..
 
 end Batch
 

@@ -1,6 +1,7 @@
 import CertiFri.Stark.Verifier
 import CertiFriP3.Pruned
 import CertiFriProofs.P3.EncodingInjective
+import CertiFri.Stark.VerifierWeak
 
 /-!
 # The `v6` verifier against a byte-level oracle
@@ -74,6 +75,14 @@ def verifyBatchOf (sep : DomainSep) (G : DomainSep.KeyedInput → Digest) (init 
   Stark.verifyBatchTensor (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
     (challengerOf sep G) init sys batch
 
+/-- `verifyBatchOf` with the shape check `shapeOkWith qlog`. -/
+def verifyBatchOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (sep : DomainSep) (G : DomainSep.KeyedInput → Digest) (init : ChallengerState)
+    (sys : Stark.System Goldilocks Digest)
+    (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) : Bool :=
+  Stark.verifyBatchTensorWith qlog (prunedMmcs (baseHasherOf sep G)) (prunedMmcs (ext3HasherOf sep G))
+    (challengerOf sep G) init sys batch
+
 /-- The multi-arity tensor-batched multi-shard STARK verifier with pruned
 Merkle proofs, with keyed BLAKE3 answered by `G`. -/
 def verifyBatchMultiArityOf (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
@@ -81,6 +90,14 @@ def verifyBatchMultiArityOf (sep : DomainSep) (G : DomainSep.KeyedInput → Dige
     (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
       (PrunedPaths Digest)) : Bool :=
   Stark.verifyBatchTensorMultiArity (prunedMmcs (baseHasherOf sep G))
+    (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys batch
+
+/-- `verifyBatchMultiArityOf` with the shape check `shapeOkWith qlog`. -/
+def verifyBatchMultiArityOfWith (qlog : Stark.Circuit Goldilocks → ℕ) (sep : DomainSep) (G : DomainSep.KeyedInput → Digest)
+    (init : ChallengerState) (sys : Stark.System Goldilocks Digest)
+    (batch : Stark.BatchProof Goldilocks GoldilocksExt3 Digest (PrunedPaths Digest)
+      (PrunedPaths Digest)) : Bool :=
+  Stark.verifyBatchTensorMultiArityWith qlog (prunedMmcs (baseHasherOf sep G))
     (prunedMmcs (ext3HasherOf sep G)) (challengerOf sep G) init sys batch
 
 /-- The byte-level verifier of batches of at most `S` shards: a batch with more

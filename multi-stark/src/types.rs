@@ -1216,6 +1216,27 @@ where
                 .saturating_add(staging_cap.saturating_mul(2))
                 .saturating_add(reserve)
         };
+        let reads = |job: &CudaQuotientJob<'a>, cached: &RecomputeLde| {
+            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
+                .into_iter()
+                .flatten()
+                .any(|(data, matrix)| {
+                    mmcs.recompute_source(data, matrix)
+                        .is_some_and(|source| source.same_lde(cached))
+                })
+        };
+        // A prefix this job reads but too short for its quotient domain is
+        // dropped rather than held beside the longer one built below.
+        device_prefixes.retain(|(cached, prefix)| {
+            (prefix.height() >= quotient_size || !reads(input, cached))
+                && inputs[index..].iter().any(|job| reads(job, cached))
+        });
+        shared_trace_holds.retain(|(cached, _)| {
+            !device_prefixes
+                .iter()
+                .any(|(prefixed, prefix)| prefixed.same_lde(cached) && prefix.height() >= quotient_size)
+                && inputs[index..].iter().any(|job| reads(job, cached))
+        });
         let mut staging_cap = 256usize << 20;
         let target = eval_needed(staging_cap);
         mmcs.ensure_device_headroom(input.stage_1.0, target, Some(input.stage_1.1), "quotient");
@@ -1223,9 +1244,17 @@ where
         if let Some((data, matrix)) = input.preprocessed {
             mmcs.ensure_device_headroom(data, target, Some(matrix), "quotient");
         }
-        let free_now = crate::cuda::device_memory_info(device_id).0;
+        let mut free_now = crate::cuda::device_memory_info(device_id).0;
         if free_now < eval_needed(staging_cap) {
             staging_cap = 32usize << 20;
+            if free_now < eval_needed(staging_cap) && !shared_trace_holds.is_empty() {
+                shared_trace_holds.clear();
+                free_now = crate::cuda::device_memory_info(device_id).0;
+            }
+            if free_now < eval_needed(staging_cap) && !device_prefixes.is_empty() {
+                device_prefixes.clear();
+                free_now = crate::cuda::device_memory_info(device_id).0;
+            }
             if free_now < eval_needed(staging_cap) {
                 return None;
             }
@@ -1257,27 +1286,6 @@ where
             .collect();
         let next_step = quotient_size / trace_height;
 
-        let reads = |job: &CudaQuotientJob<'a>, cached: &RecomputeLde| {
-            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
-                .into_iter()
-                .flatten()
-                .any(|(data, matrix)| {
-                    mmcs.recompute_source(data, matrix)
-                        .is_some_and(|source| source.same_lde(cached))
-                })
-        };
-        // A prefix this job reads but too short for its quotient domain is
-        // dropped rather than held beside the longer one built below.
-        device_prefixes.retain(|(cached, prefix)| {
-            (prefix.height() >= quotient_size || !reads(input, cached))
-                && inputs[index..].iter().any(|job| reads(job, cached))
-        });
-        shared_trace_holds.retain(|(cached, _)| {
-            !device_prefixes
-                .iter()
-                .any(|(prefixed, prefix)| prefixed.same_lde(cached) && prefix.height() >= quotient_size)
-                && inputs[index..].iter().any(|job| reads(job, cached))
-        });
         let has_prefix = |prefixes: &[(RecomputeLde, crate::cuda::CudaLde)],
                           source: &RecomputeLde| {
             prefixes

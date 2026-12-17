@@ -1984,14 +1984,13 @@ pub(crate) fn hash_header_only_height_group_device(
         let mut held_count = 0usize;
         let prehold_started = std::time::Instant::now();
         if !force_in_place && log_blowup > 0 {
-            let mut held_budget = free_before
-                .saturating_sub(min_block_bytes)
-                .saturating_sub(256 << 20);
+            let reserve = min_block_bytes.saturating_add(256 << 20);
             for (shift, source) in items {
                 let item_bytes = trace_height
                     .saturating_mul(source.width())
                     .saturating_mul(size_of::<Goldilocks>());
-                if item_bytes > held_budget {
+                let (free_now, _) = device_memory_info(device_id);
+                if item_bytes > free_now.saturating_sub(reserve) {
                     held_traces.push(None);
                     continue;
                 }
@@ -2008,7 +2007,6 @@ pub(crate) fn hash_header_only_height_group_device(
                     crate::witness::TraceSource::Host(matrix) => dft.upload_trace(matrix),
                 };
                 dft.trace_to_shifted_coeffs_in_place(&dev_trace, *shift);
-                held_budget = held_budget.saturating_sub(item_bytes);
                 held_count += 1;
                 held_traces.push(Some(dev_trace));
             }

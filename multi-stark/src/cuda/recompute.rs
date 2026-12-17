@@ -763,7 +763,16 @@ impl RecomputeLde {
     /// Device bytes, beyond the `columns`-wide output, that a transform of
     /// `columns` columns with `added_bits` added bits needs.
     fn transform_bytes(&self, columns: usize, added_bits: usize) -> usize {
-        if self.shifted_coeffs {
+        let (has_device_hold, held_shifted) = if self.shifted_coeffs {
+            (true, true)
+        } else {
+            let slot = self
+                .device_trace
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (slot.trace.is_some(), slot.shifted)
+        };
+        if held_shifted {
             let plan = self
                 .dft
                 .forward_plan(self.trace_height() << added_bits, columns);
@@ -775,11 +784,13 @@ impl RecomputeLde {
         let plan = self
             .dft
             .lde_plan(self.trace_height(), columns, added_bits, self.shift);
-        // Full-width `added_bits == 0` transforms run in place on the output
-        // buffer (when unheld) or read directly from the resident device trace
-        // without a gather buffer (when held/device-backed).
-        let extra_trace_bytes = if columns == self.width()
-            && (self.is_device_backed() || self.uses_in_place_zero_blowup(columns, added_bits))
+        let device_resident = self.is_device_backed() || has_device_hold;
+        // Unheld `added_bits == 0` transforms run in place on the output buffer
+        // at any panel width; full-width resident transforms read directly from
+        // the device trace without a gather buffer.
+        let extra_trace_bytes = if (!device_resident
+            && self.uses_in_place_zero_blowup(columns, added_bits))
+            || (columns == self.width() && device_resident)
         {
             0
         } else {
@@ -1435,6 +1446,16 @@ pub(crate) fn hash_height_group_device(
             .max()
             .unwrap_or(0)
     };
+    // Reserve full-width transform scratch when sizing partial holds so
+    // `transform_columns` does not fragment unheld traces into narrow
+    // host-extracted panels.
+    let full_width_scratch = |bits: usize| {
+        unique
+            .iter()
+            .map(|source| source.transform_bytes(source.width(), bits))
+            .max()
+            .unwrap_or(0)
+    };
     let fits = |bits: usize, held: usize| {
         block_output_bytes(bits)
             .saturating_add(single_col_bytes(bits))
@@ -1465,7 +1486,7 @@ pub(crate) fn hash_height_group_device(
                 .filter(|&bits| fits(bits, 0))
                 .min_by_key(|&bits| {
                     let reserve = block_output_bytes(bits)
-                        .saturating_add(single_col_bytes(bits))
+                        .saturating_add(full_width_scratch(bits))
                         .saturating_add(minimum_free_bytes())
                         .saturating_add(256 << 20);
                     let mut rem = free_after_out.saturating_sub(reserve);
@@ -1495,7 +1516,11 @@ pub(crate) fn hash_height_group_device(
     let holds: Vec<DeviceTraceHold> = if log_blowup > 0 && host_trace_bytes > 0 && added_bits < log_blowup {
         let reserve = out_digest_bytes
             .saturating_add(block_output_bytes(added_bits))
-            .saturating_add(single_col_bytes(added_bits))
+            .saturating_add(if held_bits.is_some() {
+                single_col_bytes(added_bits)
+            } else {
+                full_width_scratch(added_bits)
+            })
             .saturating_add(minimum_free_bytes())
             .saturating_add(if held_bits.is_some() { 0 } else { 256 << 20 });
         unique

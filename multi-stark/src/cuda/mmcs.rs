@@ -1484,6 +1484,51 @@ impl CudaMmcs {
                 >= tree_vram_needed.saturating_add(total_digest_bytes);
         let mut slots: Vec<Option<crate::witness::TraceSource<Goldilocks>>> =
             evaluations.into_iter().map(|(_, s)| Some(s)).collect();
+        let materialize_and_release =
+            |group: &[usize], slots: &mut [Option<crate::witness::TraceSource<Goldilocks>>]| {
+                let mut generated_handles = Vec::new();
+                let sources: Vec<RecomputeLde> = group
+                    .iter()
+                    .map(|&idx| {
+                        let source = slots[idx].take().expect("source present");
+                        if let crate::witness::TraceSource::Generated(ref g) = source
+                            && g.device_state_bytes() > 0
+                        {
+                            generated_handles.push(std::sync::Arc::clone(g));
+                        }
+                        RecomputeLde::new(
+                            dft.clone(),
+                            source.materialize_arc(),
+                            shifts[idx],
+                            log_blowup,
+                        )
+                    })
+                    .collect();
+                // Release generator device caches once this height group is in host
+                // RAM so the recompute hasher does not fall back to CPU hashing for
+                // lack of VRAM. Two passes handle generators that shed a prefetched
+                // next-shard image before the active resident image.
+                for g in generated_handles
+                    .iter()
+                    .map(std::sync::Arc::as_ref)
+                    .chain(slots.iter().flatten().filter_map(|slot| match slot {
+                        crate::witness::TraceSource::Generated(g)
+                            if g.device_state_bytes() > 0 =>
+                        {
+                            Some(g.as_ref())
+                        }
+                        _ => None,
+                    }))
+                {
+                    for _ in 0..2 {
+                        if !g.device_state_resident() {
+                            break;
+                        }
+                        g.release_device(self.device_id);
+                    }
+                }
+                sources
+            };
         let tree = if use_device_digests {
             let mut dev_digest_groups: Vec<(usize, super::CudaDigests)> =
                 Vec::with_capacity(groups_by_height.len());
@@ -1499,16 +1544,7 @@ impl CudaMmcs {
                     self.leaf_domain,
                 )
                 .unwrap_or_else(|| {
-                    let sources: Vec<RecomputeLde> = group
-                        .iter()
-                        .map(|&idx| {
-                            let mat = slots[idx]
-                                .take()
-                                .expect("source present")
-                                .materialize_arc();
-                            RecomputeLde::new(dft.clone(), mat, shifts[idx], log_blowup)
-                        })
-                        .collect();
+                    let sources = materialize_and_release(&group, &mut slots);
                     let refs: Vec<&RecomputeLde> = sources.iter().collect();
                     super::recompute::hash_height_group_device(&refs, self.leaf_domain)
                         .unwrap_or_else(|| {
@@ -1586,16 +1622,7 @@ impl CudaMmcs {
                     self.leaf_domain,
                 )
                 .unwrap_or_else(|| {
-                    let sources: Vec<RecomputeLde> = group
-                        .iter()
-                        .map(|&idx| {
-                            let mat = slots[idx]
-                                .take()
-                                .expect("source present")
-                                .materialize_arc();
-                            RecomputeLde::new(dft.clone(), mat, shifts[idx], log_blowup)
-                        })
-                        .collect();
+                    let sources = materialize_and_release(&group, &mut slots);
                     let refs: Vec<&RecomputeLde> = sources.iter().collect();
                     super::recompute::hash_height_group(&refs, self.leaf_domain)
                 });

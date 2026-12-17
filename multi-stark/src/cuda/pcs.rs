@@ -578,6 +578,69 @@ pub(super) type RecomputedReduction<'a> = (
     Vec<(usize, Vec<Goldilocks>, Vec<Goldilocks>)>,
 );
 
+/// Evaluates an evaluation-basis recomputed trace directly on the GPU over its
+/// trace coset `d_shift * H` without coset NTTs, reusing a held 1× device trace
+/// when resident or streaming the host trace in double-buffered chunks.
+fn interpolate_recomputed_direct<Val, Challenge>(
+    source: &super::recompute::RecomputeLde,
+    unknown_points: &[Challenge],
+    ext_degree: usize,
+    ext_w: Goldilocks,
+) -> Option<Vec<Vec<Challenge>>>
+where
+    Val: TwoAdicField + PrimeField64,
+    Challenge: ExtensionField<Val>,
+{
+    if source.is_shifted_coeffs() || (ext_degree != 2 && ext_degree != 3) {
+        return None;
+    }
+    if unknown_points.is_empty() {
+        return Some(Vec::new());
+    }
+    let n = source.trace_height();
+    let width = source.width();
+    let log_n = log2_strict_usize(n);
+    // `source`'s 1× trace holds evaluations on `d_shift * H` where
+    // `source.shift() = GENERATOR / d_shift`. Evaluating at `z` equals
+    // evaluating the subgroup trace at `z / d_shift = z * source.shift() / GENERATOR`.
+    let rel_scale =
+        Val::from_u64((source.shift() * Goldilocks::GENERATOR.inverse()).as_canonical_u64());
+    let inv_n = Val::from_usize(n).inverse();
+    let mut scales = Vec::with_capacity(unknown_points.len());
+    let mut points_flat = Vec::with_capacity(unknown_points.len() * ext_degree);
+    for &point in unknown_points {
+        let rel = point * rel_scale;
+        let vanishing = rel.exp_power_of_2(log_n) - Challenge::ONE;
+        if vanishing == Challenge::ZERO {
+            return None;
+        }
+        scales.push(vanishing * inv_n);
+        let (buf, d) = ext_to_goldilocks::<Val, Challenge>(rel, ext_degree);
+        points_flat.extend_from_slice(&buf[..d]);
+    }
+    let held_raw = source.raw_device_trace();
+    let host_trace = held_raw.is_none().then(|| &**source.trace());
+    let sums = super::barycentric_ext_sums(
+        source.device_id(),
+        ext_degree,
+        ext_w,
+        held_raw.as_deref(),
+        host_trace,
+        &points_flat,
+    );
+    Some(
+        sums.chunks_exact(width * ext_degree)
+            .zip(scales)
+            .map(|(point_vals, scale)| {
+                point_vals
+                    .chunks_exact(ext_degree)
+                    .map(|coords| ext_from_goldilocks::<Val, Challenge>(coords) * scale)
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 /// Barycentric evaluations of a recomputed LDE at the points described by
 /// `unknown` (inverse-denominator offset and scale per point): one row of
 /// opened values per point. The first trace-height rows of the LDE are the
@@ -761,16 +824,26 @@ where
         return true;
     }
     let trace_height = lead.trace_height();
+    let held_raw: Vec<Option<std::sync::Arc<CudaLde>>> = unique
+        .iter()
+        .map(|(source, _)| source.raw_device_trace())
+        .collect();
+    let max_unheld_width = unique
+        .iter()
+        .zip(&held_raw)
+        .filter(|((_, terms), held)| !terms.is_empty() && held.is_none())
+        .map(|((source, _), _)| source.width())
+        .max()
+        .unwrap_or(0);
+    let staging_bytes = if max_unheld_width == 0 {
+        0
+    } else {
+        (trace_height * max_unheld_width * size_of::<Goldilocks>()).min(256 << 20) * 2
+    };
     let combined_bytes = slot_offsets
         .len()
         .saturating_mul(trace_height)
         .saturating_mul(ext_degree * size_of::<Goldilocks>());
-    let max_width = unique
-        .iter()
-        .map(|(source, _)| source.width())
-        .max()
-        .unwrap_or(0);
-    let staging_bytes = (trace_height * max_width * size_of::<Goldilocks>()).min(512 << 20);
     let (free, _) = super::device_memory_info(lead.device_id());
     if combined_bytes
         .saturating_add(staging_bytes)
@@ -789,7 +862,11 @@ where
     }
     let traces = unique
         .into_iter()
-        .map(|(source, terms)| (&**source.trace(), terms))
+        .zip(&held_raw)
+        .map(|((source, terms), held)| {
+            let host = held.is_none().then(|| &**source.trace());
+            (held.as_deref(), host, terms)
+        })
         .collect_vec();
     let mut combined = super::fri_combine_traces(
         lead.device_id(),
@@ -800,6 +877,7 @@ where
         slot_offsets.len(),
     );
     drop(traces);
+    drop(held_raw);
     if is_shifted {
         for (matrix, y_acc) in combined.iter_mut().zip(&slot_y_acc) {
             let (buf, d) = ext_to_goldilocks::<Val, Challenge>(*y_acc, ext_degree);
@@ -1770,18 +1848,52 @@ impl<FriMmcs> CudaTwoAdicFriPcs<Goldilocks, CudaDft, CudaMmcs, FriMmcs> {
 
     /// Commits keeping regenerable LDEs only as their traces, when no disk
     /// spill is configured and the storage policy regenerates at least one
-    /// LDE height of the batch; otherwise hands the evaluations back.
-    pub(crate) fn try_commit_recomputable(
+    /// LDE height of the batch, reusing a retained [`super::TruncatedMerkleTree`]
+    /// when present so Round 2 skips LDE construction and Merkle hashing after
+    /// a fast spot check.
+    pub(crate) fn try_commit_recomputable_shared_with_retained(
         &self,
-        evaluations: Vec<CommitEvaluation>,
-    ) -> Result<CudaCommitOutput, Vec<CommitEvaluation>> {
-        try_commit_recomputable(
+        shared: Vec<SharedEvaluation>,
+        retained_tree: Option<super::TruncatedMerkleTree>,
+    ) -> Result<CudaCommitOutput, (Vec<SharedEvaluation>, Option<super::TruncatedMerkleTree>)> {
+        let storage = self.lde_storage();
+        if storage == super::recompute::LdeStorage::Stored || self.mmcs.spill_dir().is_some() {
+            return Err((shared, retained_tree));
+        }
+        let duplicate_of = duplicate_matrices(&shared);
+        let recompute_heights = recompute_lde_heights(
             &self.dft,
-            &self.mmcs,
             self.fri.log_blowup,
-            self.lde_storage(),
-            evaluations,
-        )
+            &shared,
+            &duplicate_of,
+            storage,
+        );
+        if recompute_heights.is_empty() {
+            return Err((shared, retained_tree));
+        }
+        let started = std::time::Instant::now();
+        let (ldes, recomputed) = build_recomputable_ldes(
+            &self.dft,
+            self.fri.log_blowup,
+            shared,
+            &duplicate_of,
+            &recompute_heights,
+        );
+        let reused = retained_tree.is_some();
+        let out = match retained_tree {
+            Some(truncated) => self
+                .mmcs
+                .commit_recompute_with_retained_tree(ldes, truncated),
+            None => self.mmcs.commit_recompute_storage(ldes),
+        };
+        if super::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] recompute-tier commit: matrices={} distinct_recomputed={recomputed} reused_tree={reused} heights={recompute_heights:?} {:.3}s",
+                duplicate_of.len(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        Ok(out)
     }
 }
 
@@ -1984,6 +2096,38 @@ fn commit_recomputable(
     out
 }
 
+/// Fast content sample for [`duplicate_matrices`]: only matrices matching both
+/// shape and edge/interior sample words pay for a full BLAKE3 content digest.
+fn matrix_sample_key(matrix: &RowMajorMatrix<Goldilocks>) -> [u64; 16] {
+    let vals = &matrix.values;
+    let n = vals.len();
+    let mut key = [0u64; 16];
+    if n == 0 {
+        return key;
+    }
+    for (slot, &idx) in key.iter_mut().zip(&[
+        0,
+        1.min(n - 1),
+        2.min(n - 1),
+        3.min(n - 1),
+        n / 8,
+        n / 4,
+        (3 * n) / 8,
+        n / 2,
+        (5 * n) / 8,
+        (3 * n) / 4,
+        (7 * n) / 8,
+        n.saturating_sub(5),
+        n.saturating_sub(4),
+        n.saturating_sub(3),
+        n.saturating_sub(2),
+        n - 1,
+    ]) {
+        *slot = vals[idx].as_canonical_u64();
+    }
+    key
+}
+
 /// For each matrix, the first earlier matrix with identical values and LDE
 /// shift, whose LDE it can share.
 pub(super) fn duplicate_matrices(evaluations: &[SharedEvaluation]) -> Vec<Option<usize>> {
@@ -1992,21 +2136,22 @@ pub(super) fn duplicate_matrices(evaluations: &[SharedEvaluation]) -> Vec<Option
             (Goldilocks::GENERATOR / domain.shift()).as_canonical_u64(),
             matrix.height(),
             matrix.width(),
+            matrix_sample_key(matrix),
         )
     };
-    let mut shape_counts: std::collections::HashMap<(u64, usize, usize), usize> =
+    let mut sample_counts: std::collections::HashMap<(u64, usize, usize, [u64; 16]), usize> =
         std::collections::HashMap::new();
     for item in evaluations {
-        *shape_counts.entry(key(item)).or_insert(0) += 1;
+        *sample_counts.entry(key(item)).or_insert(0) += 1;
     }
-    type Shape = (u64, usize, usize);
-    let mut seen: Vec<(Shape, [u8; 32], usize)> = Vec::new();
+    type SampleShape = (u64, usize, usize, [u64; 16]);
+    let mut seen: Vec<(SampleShape, [u8; 32], usize)> = Vec::new();
     evaluations
         .iter()
         .enumerate()
         .map(|(index, item)| {
             let shape = key(item);
-            if shape_counts[&shape] < 2 {
+            if sample_counts[&shape] < 2 {
                 return None;
             }
             if let Some(&(_, _, first)) = seen.iter().find(|(candidate, _, first)| {
@@ -3454,6 +3599,48 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                 >= fri_workspace_bytes.saturating_add(crate::cuda::minimum_free_bytes())
                 || max_recompute_panel > 0
             {
+                // Greedily hold the largest evaluation-basis 1× recompute
+                // traces in spare VRAM across FRI interpolation, trace
+                // combination, and query openings so each trace crosses PCIe
+                // at most once instead of three times.
+                let mut _fri_trace_holds: Vec<super::recompute::DeviceTraceHold> = Vec::new();
+                if max_recompute_panel > 0 {
+                    let min_free = crate::cuda::minimum_free_bytes();
+                    let panel_net = max_recompute_panel.saturating_sub(min_free);
+                    let reduction_net = reduction_phase_bytes
+                        .saturating_sub(max_recompute_panel)
+                        .saturating_add(panel_net);
+                    let hold_reserve = reduced_bytes
+                        .saturating_add(reduction_net.max(folding_phase_bytes))
+                        .saturating_add(min_free)
+                        .saturating_add(1usize << 30);
+                    let mut candidates: Vec<&super::recompute::RecomputeLde> = Vec::new();
+                    for (data, round_points) in commitment_data_with_opening_points {
+                        for (matrix_index, points) in round_points.iter().enumerate() {
+                            if points.is_empty() {
+                                continue;
+                            }
+                            if let Some(source) = self.mmcs.recompute_source(data, matrix_index)
+                                && !source.is_shifted_coeffs()
+                                && !source.is_device_backed()
+                                && source.trace_bytes() >= (64usize << 10)
+                                && !candidates.iter().any(|existing| existing.same_lde(source))
+                            {
+                                candidates.push(source);
+                            }
+                        }
+                    }
+                    candidates.sort_unstable_by_key(|s| core::cmp::Reverse(s.trace_bytes()));
+                    for source in candidates {
+                        let (free_now, _) = crate::cuda::device_memory_info(device_id);
+                        let budget = free_now.saturating_sub(hold_reserve);
+                        if source.trace_bytes() <= budget
+                            && let Some(hold) = source.hold_raw_device_trace(budget)
+                        {
+                            _fri_trace_holds.push(hold);
+                        }
+                    }
+                }
                 for &(point, log_height) in &point_logs {
                     inv_offsets.insert(point, inverse_count);
                     let (buf, d) = ext_to_goldilocks::<Val, Challenge>(point, ext_degree);
@@ -3727,12 +3914,14 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                                     )
                                                 })
                                                 .collect();
+                                            let mut unknown_points: Vec<Challenge> = Vec::new();
                                             let mut unknown: Vec<(usize, Vec<Goldilocks>)> =
                                                 Vec::new();
                                             for (point_idx, &point) in points.iter().enumerate() {
                                                 if known_rows[point_idx].is_some() {
                                                     continue;
                                                 }
+                                                unknown_points.push(point);
                                                 let scale = (point
                                                     .exp_power_of_2(log_polynomial_height)
                                                     - shift_power)
@@ -3748,16 +3937,24 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                                     scale_buf[..d].to_vec(),
                                                 ));
                                             }
-                                            let evaluated = interpolate_recomputed::<
+                                            let evaluated = interpolate_recomputed_direct::<
                                                 Val,
                                                 Challenge,
                                             >(
-                                                &mut workspace,
                                                 source,
-                                                &unknown,
+                                                &unknown_points,
                                                 ext_degree,
                                                 ext_w,
-                                            );
+                                            )
+                                            .unwrap_or_else(|| {
+                                                interpolate_recomputed::<Val, Challenge>(
+                                                    &mut workspace,
+                                                    source,
+                                                    &unknown,
+                                                    ext_degree,
+                                                    ext_w,
+                                                )
+                                            });
                                             let mut evaluated = evaluated.into_iter();
                                             return Some(
                                                 known_rows

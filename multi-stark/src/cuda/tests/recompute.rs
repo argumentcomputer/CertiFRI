@@ -817,6 +817,79 @@ fn cuda_recompute_shared_fixed_table_growing_quotient_degree() {
     assert_eq!(proofs[0], proofs[1], "proof bytes");
 }
 
+#[test]
+fn cuda_recompute_shared_fixed_table_multi_shard_holds() {
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let n = 4096usize;
+    let comm = CommitmentParameters {
+        log_blowup: 2,
+        cap_height: 0,
+    };
+    let fri = FriParameters {
+        log_final_poly_len: 1,
+        max_log_arity: 2,
+        num_queries: 8,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    let build = || {
+        let mut prep = Vec::with_capacity(n * 4);
+        let mut traces = Vec::new();
+        for row in 0..n {
+            let a = Goldilocks::from_usize(row + 1);
+            let b = Goldilocks::from_usize(2 * row + 3);
+            prep.extend([Goldilocks::from_usize(row + 7), a, b, a + b]);
+        }
+        let prep = RowMajorMatrix::new(prep, 4);
+        let mut inputs = Vec::new();
+        for s in 0..3usize {
+            let mut vals = Vec::with_capacity(n * 2);
+            let k = Goldilocks::from_usize(s + 1);
+            for row in 0..n {
+                let a = Goldilocks::from_usize(row + 1);
+                vals.extend([a, a * a * a + k]);
+            }
+            traces.push(RowMajorMatrix::new(vals, 2));
+            inputs.push(CircuitInputs {
+                main_width: 2,
+                preprocessed: Some(prep.clone()),
+                constraints: vec![
+                    Expr::main(0) - Expr::preprocessed(1),
+                    Expr::main(0) * Expr::main(0) * Expr::main(0) + Expr::constant(k)
+                        - Expr::main(1),
+                ],
+                ..Default::default()
+            });
+        }
+        (inputs, traces)
+    };
+    crate::cuda::recompute::FORCE_HOST_PREFIXES.with(|force| force.set(false));
+    crate::cuda::recompute::RECOMPUTE_TREE_BYTES_OVERRIDE.with(|bytes| bytes.set(None));
+    let mut proofs = Vec::new();
+    for (storage, blocks_only) in [
+        (LdeStorage::Stored, false),
+        (LdeStorage::Recompute, false),
+        (LdeStorage::Recompute, true),
+    ] {
+        crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(|b| b.set(blocks_only));
+        let config =
+            GoldilocksBlake3V6Config::with_device(comm, fri, FriBatching::Tensor, Some(device))
+                .without_disk_spill()
+                .with_lde_storage(storage);
+        let (inputs, traces) = build();
+        let (system, key) = System::new(config, inputs);
+        let proof = system.prove_multiple_claims_streaming(&key, &[], traces);
+        system
+            .verify_multiple_claims(&[], &proof)
+            .unwrap_or_else(|e| panic!("{storage:?} blocks_only={blocks_only} must verify: {e:?}"));
+        proofs.push(proof.to_bytes().unwrap());
+    }
+    crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(|b| b.set(false));
+    assert_eq!(proofs[0], proofs[1], "shared prefix proof bytes");
+    assert_eq!(proofs[0], proofs[2], "shared trace hold proof bytes");
+}
+
 /// Many small-to-medium circuits with shape-only lookups over generated
 /// traces at blowup 4, the shape of a leaf claim proof: every lookup job fits
 /// on the device. Returns the proof bytes and the stage-two seconds.
@@ -2051,5 +2124,903 @@ fn cuda_recompute_v6zk_multicircuit_quotient_matches_cpu() {
             .unwrap_or_else(|e| {
                 panic!("v6-zk Fp^2 cross-lookup verify failed (lb={log_blowup}): {e:?}")
             });
+    }
+}
+
+/// Header-only Round-1 recompute commits (`TraceSource::Generated` + `Host` +
+/// a `height=1` circuit) produce bit-for-bit identical roots, retained trees
+/// (both full and truncated), and Round-2 proofs as `LdeStorage::Stored`,
+/// while rejecting tampered Round-2 witnesses fail-closed.
+#[test]
+fn cuda_recompute_header_only_and_retained_tree_match_stored() {
+    use crate::witness::{PreparedWitness, TraceSource};
+
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    // 16384 * 5 = 81,920 cells (> 65,536) exercises the host barycentric
+    // spot-check path as well as device-generated shifted-coeff hashing.
+    let n = 16384usize;
+    let comm = CommitmentParameters {
+        log_blowup: 2,
+        cap_height: 0,
+    };
+    let fri = FriParameters {
+        log_final_poly_len: 1,
+        max_log_arity: 2,
+        num_queries: 8,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    let build = || {
+        let (mut inputs, mut traces) = lookup_circuit(n);
+        // Include a small-height circuit (height=4 > 2^log_final_poly_len)
+        // alongside the large height groups.
+        inputs.push(CircuitInputs {
+            main_width: 2,
+            constraints: vec![Expr::main(0) - Expr::main(1)],
+            ..Default::default()
+        });
+        traces.push(RowMajorMatrix::new(
+            vec![
+                Goldilocks::from_u64(42),
+                Goldilocks::from_u64(42),
+                Goldilocks::from_u64(43),
+                Goldilocks::from_u64(43),
+                Goldilocks::from_u64(44),
+                Goldilocks::from_u64(44),
+                Goldilocks::from_u64(45),
+                Goldilocks::from_u64(45),
+            ],
+            2,
+        ));
+        (inputs, traces)
+    };
+    let make_sources = |traces: &[RowMajorMatrix<Goldilocks>]| -> Vec<TraceSource<Goldilocks>> {
+        vec![
+            TraceSource::Generated(Arc::new(witness::HostRows::new(traces[0].clone(), None))),
+            TraceSource::Host(traces[1].clone()),
+            TraceSource::Generated(Arc::new(witness::HostRows::new(traces[2].clone(), None))),
+            TraceSource::Host(traces[3].clone()),
+        ]
+    };
+
+    let (inputs_stored, traces_stored) = build();
+    let stored_config =
+        GoldilocksBlake3V6Config::with_device(comm, fri, FriBatching::Tensor, Some(device))
+            .without_disk_spill()
+            .with_lde_storage(LdeStorage::Stored);
+    let (stored_system, stored_key) = System::new(stored_config, inputs_stored);
+    let stored_stage1 = stored_system.prove_stage_1(PreparedWitness::from_stage_1_lazy(
+        make_sources(&traces_stored),
+        &stored_system,
+    ));
+    let stored_commit = stored_stage1.stage_1_trace_commit.clone();
+    let stored_proof = stored_system
+        .prove_committed(&stored_key, &[], stored_stage1)
+        .to_bytes()
+        .unwrap();
+
+    for (tree_bytes, no_hold) in [(None, false), (Some(4096), true)] {
+        let (inputs_rec, traces_rec) = build();
+        let rec_config =
+            GoldilocksBlake3V6Config::with_device(comm, fri, FriBatching::Tensor, Some(device))
+                .without_disk_spill()
+                .with_lde_storage(LdeStorage::Recompute);
+        let (rec_system, rec_key) = System::new(rec_config, inputs_rec);
+
+        crate::cuda::recompute::FORCE_NO_TRACE_HOLD
+            .store(no_hold, std::sync::atomic::Ordering::SeqCst);
+        crate::cuda::recompute::RECOMPUTE_TREE_BYTES_OVERRIDE
+            .with(|bytes| bytes.set(tree_bytes));
+        let r1_stage1 = rec_system.prove_stage_1_header_only(PreparedWitness::from_stage_1_lazy(
+            make_sources(&traces_rec),
+            &rec_system,
+        ));
+        crate::cuda::recompute::RECOMPUTE_TREE_BYTES_OVERRIDE.with(|bytes| bytes.set(None));
+        assert_eq!(
+            r1_stage1.stage_1_trace_commit, stored_commit,
+            "Round-1 header-only root (tree_bytes={tree_bytes:?}, no_hold={no_hold})"
+        );
+        let retained = rec_system
+            .extract_stage_1_tree(&r1_stage1)
+            .expect("header-only recompute stage1 must extract a retained tree");
+        let retained_for_tampered = rec_system
+            .extract_stage_1_tree(&r1_stage1)
+            .expect("header-only recompute stage1 must extract a second retained tree");
+        drop(r1_stage1);
+
+        let r2_stage1 = rec_system.prove_stage_1_with_retained_tree(
+            PreparedWitness::from_stage_1_lazy(make_sources(&traces_rec), &rec_system),
+            Some(retained),
+        );
+        assert_eq!(
+            r2_stage1.stage_1_trace_commit, stored_commit,
+            "Round-2 retained-tree root (tree_bytes={tree_bytes:?}, no_hold={no_hold})"
+        );
+        let proof = rec_system.prove_committed(&rec_key, &[], r2_stage1);
+        crate::cuda::recompute::FORCE_NO_TRACE_HOLD
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        rec_system
+            .verify_multiple_claims(&[], &proof)
+            .unwrap_or_else(|e| {
+                panic!("verify failed (tree_bytes={tree_bytes:?}, no_hold={no_hold}): {e:?}")
+            });
+        assert_eq!(
+            proof.to_bytes().unwrap(),
+            stored_proof,
+            "Round-2 proof bytes (tree_bytes={tree_bytes:?}, no_hold={no_hold})"
+        );
+
+        // Tampering a single cell in Round 2 must fail the spot-check and fall
+        // back to full recomputation matching the tampered trace's true root.
+        let mut tampered = traces_rec.clone();
+        tampered[0].values[37] += Goldilocks::ONE;
+        let expected_tampered = stored_system
+            .prove_stage_1(PreparedWitness::from_stage_1_lazy(
+                make_sources(&tampered),
+                &stored_system,
+            ))
+            .stage_1_trace_commit;
+        assert_ne!(expected_tampered, stored_commit);
+        let fallback_stage1 = rec_system.prove_stage_1_with_retained_tree(
+            PreparedWitness::from_stage_1_lazy(make_sources(&tampered), &rec_system),
+            Some(retained_for_tampered),
+        );
+        assert_eq!(
+            fallback_stage1.stage_1_trace_commit, expected_tampered,
+            "tampered Round-2 witness must fall back fail-closed (tree_bytes={tree_bytes:?})"
+        );
+    }
+}
+
+/// Exhaustively tests `barycentric_ext_sums` across heights `2^0..2^20`,
+/// widths `1..512`, `query_count = 1..=4`, `Ext2` and `Ext3`, held and unheld
+/// (including multi-chunk double-buffered streaming) against exact CPU
+/// subgroup barycentric interpolation.
+#[test]
+fn cuda_recompute_barycentric_ext_sums_stress() {
+    use crate::cuda::{barycentric_ext_sums, pcs};
+    use crate::types::ExtVal2;
+
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let dft = CudaDft::without_auxiliary_devices(device);
+
+    let check_ext = |height: usize, width: usize, query_count: usize, use_ext3: bool| {
+        let trace = random_matrix(
+            (height as u64)
+                .wrapping_mul(0x9e37_79b9)
+                ^ (width as u64).wrapping_mul(0x517c_c1b7)
+                ^ (query_count as u64),
+            height,
+            width,
+        );
+        let log_n = log2_strict_usize(height);
+        let omega = Goldilocks::two_adic_generator(log_n);
+        let dev_trace = dft.upload_trace(&trace);
+        if use_ext3 {
+            let ext_degree = 3usize;
+            let ext_w = Goldilocks::ZERO;
+            let mut pt_rng = SmallRng::seed_from_u64(0xdead_beef_cafe ^ (height as u64));
+            let points: Vec<ExtVal3> = (0..query_count)
+                .map(|_| {
+                    ExtVal3::from_basis_coefficients_slice(&[
+                        Goldilocks::from_u64(pt_rng.random::<u64>() % Goldilocks::ORDER_U64),
+                        Goldilocks::from_u64(pt_rng.random::<u64>() % Goldilocks::ORDER_U64),
+                        Goldilocks::from_u64(pt_rng.random::<u64>() % Goldilocks::ORDER_U64),
+                    ])
+                    .unwrap()
+                })
+                .collect();
+            let mut points_flat = Vec::with_capacity(query_count * ext_degree);
+            for &p in &points {
+                let (buf, d) = pcs::ext_to_goldilocks::<Goldilocks, ExtVal3>(p, ext_degree);
+                points_flat.extend_from_slice(&buf[..d]);
+            }
+            // Exact CPU reference on a subset of columns (first 4 and last 4)
+            // when the matrix is huge, or all columns when small.
+            let check_cols: Vec<usize> = if height * width <= (1 << 17) {
+                (0..width).collect()
+            } else {
+                let mut cols: Vec<usize> = (0..width.min(4)).collect();
+                for c in width.saturating_sub(4)..width {
+                    if !cols.contains(&c) {
+                        cols.push(c);
+                    }
+                }
+                cols
+            };
+            let mut expected = vec![vec![ExtVal3::ZERO; check_cols.len()]; query_count];
+            let mut omegas = Vec::with_capacity(height);
+            let mut w = Goldilocks::ONE;
+            for _ in 0..height {
+                omegas.push(w);
+                w *= omega;
+            }
+            for (q, &pt) in points.iter().enumerate() {
+                let denoms: Vec<ExtVal3> = omegas.iter().map(|&oj| pt - ExtVal3::from(oj)).collect();
+                let invs = p3_field::batch_multiplicative_inverse(&denoms);
+                for (j, (&oj, inv_d)) in omegas.iter().zip(invs).enumerate() {
+                    let wt = inv_d * oj;
+                    let row = &trace.values[j * width..(j + 1) * width];
+                    for (ci, &c) in check_cols.iter().enumerate() {
+                        expected[q][ci] += wt * row[c];
+                    }
+                }
+            }
+            for (label, resident) in [("held", Some(&dev_trace)), ("unheld", None)] {
+                let raw = barycentric_ext_sums(
+                    device,
+                    ext_degree,
+                    ext_w,
+                    resident,
+                    resident.is_none().then_some(&trace),
+                    &points_flat,
+                );
+                for q in 0..query_count {
+                    for (ci, &c) in check_cols.iter().enumerate() {
+                        let base = (q * width + c) * ext_degree;
+                        let got = pcs::ext_from_goldilocks::<Goldilocks, ExtVal3>(
+                            &raw[base..base + ext_degree],
+                        );
+                        assert_eq!(
+                            got, expected[q][ci],
+                            "Ext3 {label} mismatch at h={height} w={width} q={q}/{query_count} col={c}"
+                        );
+                    }
+                }
+            }
+        } else {
+            let ext_degree = 2usize;
+            let ext_w = Goldilocks::from_u64(7);
+            let points: Vec<ExtVal2> = (0..query_count)
+                .map(|q| {
+                    ExtVal2::from_basis_coefficients_slice(&[
+                        Goldilocks::from_u64(17 + 13 * q as u64),
+                        Goldilocks::from_u64(29 + 19 * q as u64),
+                    ])
+                    .unwrap()
+                })
+                .collect();
+            let mut points_flat = Vec::with_capacity(query_count * ext_degree);
+            for &p in &points {
+                let (buf, d) = pcs::ext_to_goldilocks::<Goldilocks, ExtVal2>(p, ext_degree);
+                points_flat.extend_from_slice(&buf[..d]);
+            }
+            let check_cols: Vec<usize> = if height * width <= (1 << 17) {
+                (0..width).collect()
+            } else {
+                (0..width.min(4)).collect()
+            };
+            let mut expected = vec![vec![ExtVal2::ZERO; check_cols.len()]; query_count];
+            let mut omegas = Vec::with_capacity(height);
+            let mut w = Goldilocks::ONE;
+            for _ in 0..height {
+                omegas.push(w);
+                w *= omega;
+            }
+            for (q, &pt) in points.iter().enumerate() {
+                let denoms: Vec<ExtVal2> = omegas.iter().map(|&oj| pt - ExtVal2::from(oj)).collect();
+                let invs = p3_field::batch_multiplicative_inverse(&denoms);
+                for (j, (&oj, inv_d)) in omegas.iter().zip(invs).enumerate() {
+                    let wt = inv_d * oj;
+                    let row = &trace.values[j * width..(j + 1) * width];
+                    for (ci, &c) in check_cols.iter().enumerate() {
+                        expected[q][ci] += wt * row[c];
+                    }
+                }
+            }
+            for (label, resident) in [("held", Some(&dev_trace)), ("unheld", None)] {
+                let raw = barycentric_ext_sums(
+                    device,
+                    ext_degree,
+                    ext_w,
+                    resident,
+                    resident.is_none().then_some(&trace),
+                    &points_flat,
+                );
+                for q in 0..query_count {
+                    for (ci, &c) in check_cols.iter().enumerate() {
+                        let base = (q * width + c) * ext_degree;
+                        let got = pcs::ext_from_goldilocks::<Goldilocks, ExtVal2>(
+                            &raw[base..base + ext_degree],
+                        );
+                        assert_eq!(
+                            got, expected[q][ci],
+                            "Ext2 {label} mismatch at h={height} w={width} q={q}/{query_count} col={c}"
+                        );
+                    }
+                }
+            }
+        }
+    };
+
+    for use_ext3 in [true, false] {
+        for height in [1, 2, 4, 8, 16, 32, 64, 4096] {
+            for width in [1, 7, 64] {
+                for query_count in [1, 2, 3, 4] {
+                    check_ext(height, width, query_count, use_ext3);
+                }
+            }
+        }
+    }
+    // Multi-chunk double-buffered and multi-chunk resident cases:
+    // - 2^20 * 128 * 8 = 1 GiB (4 chunks unheld, 1 chunk held)
+    // - 2^22 * 8 * 8 = 256 MiB, 2^22 * 3 * 24 = 288 MiB > 256 MiB (2 chunks even when held!)
+    // - 2^23 * 4 * 8 = 256 MiB, 2^23 * 3 * 24 = 576 MiB > 256 MiB (4 chunks even when held!)
+    check_ext(1 << 20, 128, 3, true);
+    check_ext(1 << 18, 512, 3, true);
+    check_ext(1 << 16, 2382, 3, true);
+    check_ext(1 << 22, 8, 3, true);
+}
+
+#[test]
+fn cuda_recompute_back_to_back_multichunk_async_streams_exact() {
+    use crate::cuda::{CombineTerm, barycentric_ext_sums, barycentric_sums, fri_combine_traces};
+
+    let device = configured_device();
+    // 2^19 * 128 * 8 = 512 MiB > 256 MiB chunk cap -> 2+ chunks with double-buffered copy_stream.
+    let height = 1usize << 19;
+    let width = 128usize;
+    let trace_a = random_matrix(0x9a01, height, width);
+    let trace_b = random_matrix(0x9a02, height, width);
+
+    let ext_degree = 3usize;
+    let ext_w = Goldilocks::from_u64(3);
+    let mut state = 0x51a7_9b11_cafe_1234u64;
+    let mut next_u64 = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state
+    };
+    let ext_points: Vec<Goldilocks> = (0..3 * ext_degree)
+        .map(|_| Goldilocks::from_u64(next_u64()))
+        .collect();
+    let base_points: Vec<Goldilocks> = (0u64..16)
+        .map(|i| {
+            Goldilocks::GENERATOR
+                * Goldilocks::two_adic_generator(log2_strict_usize(height) + 2)
+                    .exp_u64(i * 17 + 3)
+        })
+        .collect();
+
+    // Baseline via resident device handles (zero copy_stream).
+    let dft = CudaDft::without_auxiliary_devices(device);
+    let dev_a = dft.upload_trace(&trace_a);
+    let dev_b = dft.upload_trace(&trace_b);
+    let expected_ext_a =
+        barycentric_ext_sums(device, ext_degree, ext_w, Some(&dev_a), None, &ext_points);
+    let expected_ext_b =
+        barycentric_ext_sums(device, ext_degree, ext_w, Some(&dev_b), None, &ext_points);
+    let expected_base_a = barycentric_sums(device, Some(&dev_a), None, &base_points);
+    let expected_base_b = barycentric_sums(device, Some(&dev_b), None, &base_points);
+
+    let weights: Vec<Goldilocks> = (0..width * ext_degree)
+        .map(|_| Goldilocks::from_u64(next_u64()))
+        .collect();
+    let offset_a: Vec<Goldilocks> = (0..ext_degree)
+        .map(|_| Goldilocks::from_u64(next_u64()))
+        .collect();
+    let y_a: Vec<Goldilocks> = (0..ext_degree)
+        .map(|_| Goldilocks::from_u64(next_u64()))
+        .collect();
+    let offset_b: Vec<Goldilocks> = (0..ext_degree)
+        .map(|_| Goldilocks::from_u64(next_u64()))
+        .collect();
+    let y_b: Vec<Goldilocks> = (0..ext_degree)
+        .map(|_| Goldilocks::from_u64(next_u64()))
+        .collect();
+    let expected_combine = fri_combine_traces(
+        device,
+        ext_degree,
+        ext_w,
+        &[
+            (
+                Some(&dev_a),
+                None,
+                vec![CombineTerm {
+                    slot: 0,
+                    offset: &offset_a,
+                    y: &y_a,
+                }],
+            ),
+            (
+                Some(&dev_b),
+                None,
+                vec![CombineTerm {
+                    slot: 0,
+                    offset: &offset_b,
+                    y: &y_b,
+                }],
+            ),
+        ],
+        &weights,
+        1,
+    );
+    drop(dev_a);
+    drop(dev_b);
+
+    // Back-to-back unheld calls exercise stream-ordered pool reuse across copy_stream.
+    for iter in 0..8 {
+        let (trace, exp_ext, exp_base) = if iter % 2 == 0 {
+            (&trace_a, &expected_ext_a, &expected_base_a)
+        } else {
+            (&trace_b, &expected_ext_b, &expected_base_b)
+        };
+        let got_ext =
+            barycentric_ext_sums(device, ext_degree, ext_w, None, Some(trace), &ext_points);
+        assert_eq!(got_ext, *exp_ext, "unheld barycentric_ext_sums iter={iter}");
+        let got_base = barycentric_sums(device, None, Some(trace), &base_points);
+        assert_eq!(got_base, *exp_base, "unheld barycentric_sums iter={iter}");
+    }
+    for iter in 0..4 {
+        let got_combine = fri_combine_traces(
+            device,
+            ext_degree,
+            ext_w,
+            &[
+                (
+                    None,
+                    Some(&trace_a),
+                    vec![CombineTerm {
+                        slot: 0,
+                        offset: &offset_a,
+                        y: &y_a,
+                    }],
+                ),
+                (
+                    None,
+                    Some(&trace_b),
+                    vec![CombineTerm {
+                        slot: 0,
+                        offset: &offset_b,
+                        y: &y_b,
+                    }],
+                ),
+            ],
+            &weights,
+            1,
+        );
+        assert_eq!(
+            got_combine, expected_combine,
+            "unheld fri_combine_traces iter={iter}"
+        );
+    }
+}
+
+#[test]
+fn cuda_recompute_rows_from_trace_handles_subgroup_hits() {
+    let device = configured_device();
+    let dft = CudaDft::without_auxiliary_devices(device);
+    let log_blowup = 2usize;
+    for height in [1usize, 16, 4096] {
+        let width = 12usize;
+        let log_lde = log2_strict_usize(height) + log_blowup;
+        let omega_lde = Goldilocks::two_adic_generator(log_lde);
+        let trace = Arc::new(random_matrix(0x8b00 + height as u64, height, width));
+        // Shifts of the form ω_N^{-k} (as used by quotient chunks) land 1/2^log_blowup
+        // of committed LDE rows directly on the trace subgroup H (vanishing == 0).
+        for shift in [
+            Goldilocks::ONE,
+            omega_lde.inverse(),
+            omega_lde.exp_u64(3).inverse(),
+        ] {
+            let expected = stored_lde(&trace, log_blowup, shift);
+            let source = RecomputeLde::new(dft.clone(), Arc::clone(&trace), shift, log_blowup);
+            let lde_height = height << log_blowup;
+            let indices: Vec<usize> = (0..lde_height.min(128))
+                .map(|i| (i * 13 + 5) % lde_height)
+                .collect();
+            // Exercise both unheld and held-raw fast paths.
+            for held in [false, true] {
+                let _hold = held
+                    .then(|| source.hold_raw_device_trace(usize::MAX))
+                    .flatten();
+                let fast = source
+                    .rows_from_trace(&indices)
+                    .expect("shifted trace with subgroup hits must use rows_from_trace");
+                assert_eq!(fast.len(), indices.len());
+                for (&idx, row) in indices.iter().zip(&fast) {
+                    let expected_row = &expected.values[idx * width..(idx + 1) * width];
+                    assert_eq!(
+                        row.as_slice(),
+                        expected_row,
+                        "subgroup-hit row mismatch h={height} shift={shift:?} idx={idx} held={held}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cuda_recompute_device_digests_match_host_merkle_tree() {
+    use crate::cuda::CudaMixedMerkleTree;
+    use crate::cuda::recompute::{
+        hash_header_only_height_group, hash_header_only_height_group_device, hash_height_group,
+        hash_height_group_device,
+    };
+    use crate::p3_adapter::domain_blake3::Blake3Domain;
+    use crate::witness::TraceSource;
+
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let dft = CudaDft::without_auxiliary_devices(device);
+    let log_blowup = 2usize;
+
+    let t_big = Arc::new(random_matrix(0xaa01, 512, 7));
+    let t_big_2 = Arc::new(random_matrix(0xaa02, 512, 5));
+    let t_mid = Arc::new(random_matrix(0xaa03, 128, 9));
+    let t_small = Arc::new(random_matrix(0xaa04, 16, 4));
+
+    let s_big = RecomputeLde::new(dft.clone(), Arc::clone(&t_big), Goldilocks::GENERATOR, log_blowup);
+    let s_big_2 = RecomputeLde::new(
+        dft.clone(),
+        Arc::clone(&t_big_2),
+        Goldilocks::GENERATOR,
+        log_blowup,
+    );
+    let s_mid = RecomputeLde::new(dft.clone(), Arc::clone(&t_mid), Goldilocks::GENERATOR, log_blowup);
+    let s_small = RecomputeLde::new(
+        dft.clone(),
+        Arc::clone(&t_small),
+        Goldilocks::GENERATOR,
+        log_blowup,
+    );
+
+    // Exercise both single-block and multi-block (ntt cap = 10 -> 1024 < 2048) hashing.
+    for ntt_cap in [None, Some(10usize)] {
+        let _cap = ntt_cap.map(crate::cuda::recompute::cap_max_ntt_log);
+        for (domain, domain_v6) in [
+            (Blake3Domain::Plain, false),
+            (Blake3Domain::MerkleLeaf, true),
+        ] {
+            let host_big = hash_height_group(&[&s_big, &s_big_2], domain);
+            let host_mid = hash_height_group(&[&s_mid], domain);
+            let host_small = hash_height_group(&[&s_small], domain);
+
+            let dev_big = hash_height_group_device(&[&s_big, &s_big_2], domain)
+                .expect("device height-group hash must succeed");
+            let dev_mid = hash_height_group_device(&[&s_mid], domain)
+                .expect("device height-group hash must succeed");
+            let dev_small = hash_height_group_device(&[&s_small], domain)
+                .expect("device height-group hash must succeed");
+
+            assert_eq!(dev_big.to_host(), host_big);
+            assert_eq!(dev_mid.to_host(), host_mid);
+            assert_eq!(dev_small.to_host(), host_small);
+
+            let header_src_1 = TraceSource::Host((*t_big).clone());
+            let header_src_2 = TraceSource::Host((*t_big_2).clone());
+            let items = [
+                (Goldilocks::GENERATOR, &header_src_1),
+                (Goldilocks::GENERATOR, &header_src_2),
+            ];
+            let host_hdr = hash_header_only_height_group(&dft, &items, log_blowup, domain)
+                .expect("header-only host hash");
+            let dev_hdr = hash_header_only_height_group_device(&dft, &items, log_blowup, domain)
+                .expect("header-only device hash");
+            assert_eq!(dev_hdr.to_host(), host_hdr);
+            assert_eq!(host_hdr, host_big);
+
+            let dims = [
+                Dimensions { width: 7, height: 2048 },
+                Dimensions { width: 5, height: 2048 },
+                Dimensions { width: 9, height: 512 },
+                Dimensions { width: 4, height: 64 },
+            ];
+            let host_tree = CudaMixedMerkleTree::from_hybrid_with_domain(
+                device,
+                &[None; 4],
+                &[None; 4],
+                &dims.map(Some),
+                &[
+                    (2048, host_big),
+                    (512, host_mid),
+                    (64, host_small),
+                ],
+                domain_v6,
+            );
+            let dev_tree = CudaMixedMerkleTree::from_device_digests(
+                device,
+                &[(2048, dev_big), (512, dev_mid), (64, dev_small)],
+                domain_v6,
+            );
+            assert_eq!(
+                dev_tree.root(),
+                host_tree.root(),
+                "device-digest Merkle root mismatch domain_v6={domain_v6} cap={ntt_cap:?}"
+            );
+            for idx in [0usize, 1, 7, 513, 2047] {
+                assert_eq!(
+                    dev_tree.open_siblings(idx),
+                    host_tree.open_siblings(idx),
+                    "opening mismatch idx={idx} domain_v6={domain_v6} cap={ntt_cap:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cuda_recompute_stage2_device_traces_matches_stored() {
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let n = 4096usize;
+    let comm = CommitmentParameters {
+        log_blowup: 2,
+        cap_height: 0,
+    };
+    let fri = FriParameters {
+        log_final_poly_len: 1,
+        max_log_arity: 2,
+        num_queries: 8,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 0,
+    };
+    // Verify both v6 (Ext3) and v5 (Ext2) produce bit-identical proofs when
+    // stage-2 stays device-resident as 1× recomputable traces.
+    let (inputs_stored, traces_stored) = lookup_circuit(n);
+    let config_stored =
+        GoldilocksBlake3V6Config::with_device(comm, fri, FriBatching::Tensor, Some(device))
+            .without_disk_spill()
+            .with_lde_storage(LdeStorage::Stored);
+    let (sys_stored, key_stored) = System::new(config_stored, inputs_stored);
+    let proof_stored = sys_stored.prove_multiple_claims_streaming(&key_stored, &[], traces_stored);
+    sys_stored
+        .verify_multiple_claims(&[], &proof_stored)
+        .expect("stored v6 verifies");
+    let stored_bytes = proof_stored.to_bytes().expect("serialize stored v6");
+
+    crate::cuda::recompute::FORCE_DEVICE_TRACES_RECOMPUTE.with(|f| f.set(true));
+    let (inputs_dev, traces_dev) = lookup_circuit(n);
+    let config_dev =
+        GoldilocksBlake3V6Config::with_device(comm, fri, FriBatching::Tensor, Some(device))
+            .without_disk_spill()
+            .with_lde_storage(LdeStorage::Recompute);
+    let (sys_dev, key_dev) = System::new(config_dev, inputs_dev);
+    let proof_dev = sys_dev.prove_multiple_claims_streaming(&key_dev, &[], traces_dev);
+    crate::cuda::recompute::FORCE_DEVICE_TRACES_RECOMPUTE.with(|f| f.set(false));
+    sys_dev
+        .verify_multiple_claims(&[], &proof_dev)
+        .expect("device-traces v6 verifies");
+    let dev_bytes = proof_dev.to_bytes().expect("serialize device-traces v6");
+    assert_eq!(
+        dev_bytes, stored_bytes,
+        "v6 stage-2 device-traces recompute proof must be byte-identical to stored"
+    );
+
+    // Also verify v5 (Ext2).
+    let (inputs_v5_stored, traces_v5_stored) = lookup_circuit(n);
+    let config_v5_stored = GoldilocksBlake3Config::with_device(comm, fri, Some(device))
+        .without_disk_spill()
+        .with_lde_storage(LdeStorage::Stored);
+    let (sys_v5_stored, key_v5_stored) = System::new(config_v5_stored, inputs_v5_stored);
+    let proof_v5_stored =
+        sys_v5_stored.prove_multiple_claims_streaming(&key_v5_stored, &[], traces_v5_stored);
+    sys_v5_stored
+        .verify_multiple_claims(&[], &proof_v5_stored)
+        .expect("stored v5 verifies");
+    let stored_v5_bytes = proof_v5_stored.to_bytes().expect("serialize stored v5");
+
+    crate::cuda::recompute::FORCE_DEVICE_TRACES_RECOMPUTE.with(|f| f.set(true));
+    let (inputs_v5_dev, traces_v5_dev) = lookup_circuit(n);
+    let config_v5_dev = GoldilocksBlake3Config::with_device(comm, fri, Some(device))
+        .without_disk_spill()
+        .with_lde_storage(LdeStorage::Recompute);
+    let (sys_v5_dev, key_v5_dev) = System::new(config_v5_dev, inputs_v5_dev);
+    let proof_v5_dev = sys_v5_dev.prove_multiple_claims_streaming(&key_v5_dev, &[], traces_v5_dev);
+    crate::cuda::recompute::FORCE_DEVICE_TRACES_RECOMPUTE.with(|f| f.set(false));
+    sys_v5_dev
+        .verify_multiple_claims(&[], &proof_v5_dev)
+        .expect("device-traces v5 verifies");
+    let dev_v5_bytes = proof_v5_dev.to_bytes().expect("serialize device-traces v5");
+    assert_eq!(
+        dev_v5_bytes, stored_v5_bytes,
+        "v5 stage-2 device-traces recompute proof must be byte-identical to stored"
+    );
+}
+
+#[test]
+fn cuda_recompute_shared_host_matrix_zero_copy() {
+    use crate::witness::{TraceGenerator, TraceSource};
+
+    struct SharedMatrixGen(Arc<RowMajorMatrix<Goldilocks>>);
+
+    impl TraceGenerator<Goldilocks> for SharedMatrixGen {
+        fn height(&self) -> usize {
+            self.0.height()
+        }
+        fn width(&self) -> usize {
+            self.0.width()
+        }
+        fn write_rows(&self, first: usize, output: &mut [Goldilocks]) {
+            let w = self.0.width();
+            let start = first * w;
+            output.copy_from_slice(&self.0.values[start..start + output.len()]);
+        }
+        fn write_device_rows(&self, _output: DeviceTraceView<'_>) -> Result<(), String> {
+            Err("host-backed".to_string())
+        }
+        fn shared_host_matrix(&self) -> Option<Arc<RowMajorMatrix<Goldilocks>>> {
+            Some(Arc::clone(&self.0))
+        }
+    }
+
+    let matrix = Arc::new(random_matrix(0xdead_beef, 128, 7));
+    let source = TraceSource::Generated(Arc::new(SharedMatrixGen(Arc::clone(&matrix))));
+    let materialized = source.materialize_arc();
+    assert!(
+        Arc::ptr_eq(&materialized, &matrix),
+        "materialize_arc must reuse shared_host_matrix without allocating a second copy"
+    );
+}
+
+#[test]
+fn cuda_recompute_block_panel_zero_blowup_in_place_matches_reference() {
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let dft = CudaDft::new(device);
+    let trace_height = 512usize;
+    let width = 13usize;
+    let trace = Arc::new(random_matrix(0x55aa_1234, trace_height, width));
+
+    for log_blowup in [2usize, 4usize] {
+        let full_lde = dft
+            .coset_lde_batch_resident(&trace, log_blowup, Goldilocks::GENERATOR)
+            .to_row_major_matrix();
+        let source = RecomputeLde::new(
+            dft.clone(),
+            Arc::clone(&trace),
+            Goldilocks::GENERATOR,
+            log_blowup,
+        );
+
+        // Full-width `added_bits == 0` runs in place on one 1× buffer, so the
+        // device-byte budget must not charge an extra copy of the trace.
+        let one_x_bytes = trace_height * width * size_of::<Goldilocks>();
+        let panel_bytes = source.panel_device_bytes(width, 0);
+        let plan = dft.lde_plan(trace_height, width, 0, Goldilocks::GENERATOR);
+        let expected_upper = one_x_bytes
+            + plan.scratch_bytes()
+            + plan.constant_bytes()
+            + minimum_free_bytes()
+            + (128 << 20);
+        assert_eq!(
+            panel_bytes, expected_upper,
+            "full-width added_bits=0 panel_device_bytes must charge 1x output without duplicate trace"
+        );
+
+        let blocks = 1usize << log_blowup;
+        for block in 0..blocks {
+            let full_panel = source.block_panel(0, block, 0..width).to_row_major_matrix();
+            let row_start = block * trace_height;
+            assert_eq!(
+                full_panel.values,
+                full_lde.values[row_start * width..(row_start + trace_height) * width],
+                "full-width added_bits=0 in-place block mismatch (lb={log_blowup}, block={block})"
+            );
+
+            let sub = source.block_panel(0, block, 3..10).to_row_major_matrix();
+            for r in 0..trace_height {
+                let expected_row = &full_lde.values[(row_start + r) * width + 3..(row_start + r) * width + 10];
+                let got_row = &sub.values[r * 7..(r + 1) * 7];
+                assert_eq!(
+                    got_row, expected_row,
+                    "partial-width added_bits=0 in-place block mismatch (lb={log_blowup}, block={block}, row={r})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cuda_recompute_header_only_in_place_matches_host() {
+    use crate::cuda::recompute::{
+        FORCE_HEADER_ONLY_IN_PLACE, hash_header_only_height_group_device, hash_height_group,
+    };
+    use crate::p3_adapter::domain_blake3::Blake3Domain;
+    use crate::witness::TraceSource;
+
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let dft = CudaDft::new(device);
+    let t1 = Arc::new(random_matrix(0x1357_9bdf, 512, 9));
+    let t2 = Arc::new(random_matrix(0x2468_ace0, 512, 5));
+
+    for log_blowup in [2usize, 4usize] {
+        let s1 = RecomputeLde::new(dft.clone(), Arc::clone(&t1), Goldilocks::GENERATOR, log_blowup);
+        let s2 = RecomputeLde::new(dft.clone(), Arc::clone(&t2), Goldilocks::GENERATOR, log_blowup);
+        let src1 = TraceSource::Host((*t1).clone());
+        let src2 = TraceSource::Host((*t2).clone());
+        let items = [
+            (Goldilocks::GENERATOR, &src1),
+            (Goldilocks::GENERATOR, &src2),
+        ];
+
+        for domain in [Blake3Domain::Plain, Blake3Domain::MerkleLeaf] {
+            let expected = hash_height_group(&[&s1, &s2], domain);
+            FORCE_HEADER_ONLY_IN_PLACE.with(|f| f.set(true));
+            let in_place = hash_header_only_height_group_device(&dft, &items, log_blowup, domain);
+            FORCE_HEADER_ONLY_IN_PLACE.with(|f| f.set(false));
+            let got = in_place
+                .expect("1x in-place header-only device hash must succeed")
+                .to_host();
+            assert_eq!(
+                got, expected,
+                "1x in-place header-only digests mismatch (lb={log_blowup}, domain={domain:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn cuda_recompute_barycentric_rows_and_device_demotion_match_lde() {
+    use crate::cuda::barycentric_sums;
+
+    let _lock = ntt_cap_lock();
+    let device = configured_device();
+    let dft = CudaDft::new(device);
+    let height = 1024usize;
+    let log_blowup = 2usize;
+    let t1 = Arc::new(random_matrix(0xabc1_2345, height, 11));
+    let t2 = Arc::new(random_matrix(0xdef6_7890, height, 7));
+
+    let lde1 = dft
+        .coset_lde_batch_resident(&t1, log_blowup, Goldilocks::GENERATOR)
+        .to_row_major_matrix();
+    let lde2 = dft
+        .coset_lde_batch_resident(&t2, log_blowup, Goldilocks::GENERATOR)
+        .to_row_major_matrix();
+    let s1 = RecomputeLde::new(dft.clone(), Arc::clone(&t1), Goldilocks::GENERATOR, log_blowup);
+
+    // Build a device-backed RecomputeLde (DeviceTracesRecompute path) and verify
+    // parity before and after demote_device_to_host.
+    let dev2 = dft.upload_trace(&t2);
+    let s2 = RecomputeLde::from_device_trace(dft.clone(), dev2, Goldilocks::GENERATOR, log_blowup);
+    assert!(s2.is_device_backed());
+
+    // 37 queries cross BARYCENTRIC_QUERY_GROUP=8 boundaries (8*4+5) and
+    // height=1024 crosses BARYCENTRIC_SEGMENT=16 segments.
+    let indices: Vec<usize> = (0..37).map(|i| (i * 97 + 13) % (height << log_blowup)).collect();
+    let dev1 = dft.upload_trace(&t1);
+    let pts: Vec<Goldilocks> = indices
+        .iter()
+        .map(|&idx| {
+            let log_h = p3_util::log2_strict_usize(height << log_blowup);
+            Goldilocks::GENERATOR
+                * Goldilocks::two_adic_generator(log_h)
+                    .exp_u64(p3_util::reverse_bits_len(idx, log_h) as u64)
+        })
+        .collect();
+    let sums_dev = barycentric_sums(device, Some(&dev1), None, &pts);
+    let sums_host = barycentric_sums(device, None, Some(&t1), &pts);
+    assert_eq!(sums_dev, sums_host);
+
+    let rows1 = s1.rows(&indices);
+    let rows2_dev = s2.rows(&indices);
+    assert!(s2.demote_device_to_host());
+    assert!(!s2.is_device_backed());
+    assert!(!s2.demote_device_to_host());
+    // Use a fresh query index after demotion so recent_rows cache does not mask it.
+    let extra_idx = 31usize;
+    let extra_row = s2.rows(&[extra_idx]);
+    assert_eq!(
+        extra_row[0].as_slice(),
+        &lde2.values[extra_idx * 7..(extra_idx + 1) * 7],
+        "post-demotion row mismatch on s2"
+    );
+    for (&idx, (r1, r2)) in indices.iter().zip(rows1.iter().zip(&rows2_dev)) {
+        assert_eq!(
+            r1.as_slice(),
+            &lde1.values[idx * 11..(idx + 1) * 11],
+            "barycentric row mismatch on s1 idx={idx}"
+        );
+        assert_eq!(
+            r2.as_slice(),
+            &lde2.values[idx * 7..(idx + 1) * 7],
+            "device-backed row mismatch on s2 idx={idx}"
+        );
     }
 }

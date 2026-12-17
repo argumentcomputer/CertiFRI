@@ -886,6 +886,88 @@ fn gpu_generated_pins_match_cpu_ext2_and_ext3() {
 }
 
 #[test]
+#[ignore = "requires a CUDA GPU; verifies GPU host and shared_host_matrix barycentric pinning matches CPU bit-for-bit"]
+fn gpu_host_and_shared_pins_match_cpu_ext2_and_ext3() {
+    use crate::pinning::evaluate_columns;
+    use crate::types::{ExtVal, ExtVal3, Val};
+    use crate::witness::TraceGenerator;
+    use p3_field::{Field, PrimeCharacteristicRing};
+
+    struct SharedHostGen(Arc<RowMajorMatrix<Val>>);
+    impl TraceGenerator<Val> for SharedHostGen {
+        fn height(&self) -> usize {
+            self.0.height()
+        }
+        fn width(&self) -> usize {
+            self.0.width()
+        }
+        fn write_rows(&self, _: usize, _: &mut [Val]) {
+            panic!("GPU shared_host_matrix path should not fall back to CPU write_rows");
+        }
+        fn write_device_rows(&self, _: DeviceTraceView<'_>) -> Result<(), String> {
+            Err("shared_host_matrix fast path should bypass write_device_rows".into())
+        }
+        fn shared_host_matrix(&self) -> Option<Arc<RowMajorMatrix<Val>>> {
+            Some(Arc::clone(&self.0))
+        }
+    }
+
+    let mats: Vec<RowMajorMatrix<Val>> = [
+        (1usize << 8, 9usize),   // below MIN_GPU_PIN_ROWS (CPU fallback)
+        (1usize << 10, 17usize), // Host GPU path
+        (1usize << 12, 67usize), // Host GPU path (non-trivial shift)
+        (1usize << 12, 23usize), // Generated + shared_host_matrix fast path
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(k, (h, w))| {
+        let values: Vec<Val> = (0..h * w)
+            .map(|i| {
+                Val::from_u64(
+                    ((i as u64)
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(k as u64 * 31 + 17))
+                        % 0xffff_ffff_0000_0001,
+                )
+            })
+            .collect();
+        RowMajorMatrix::new(values, w)
+    })
+    .collect();
+    let traces: Vec<TraceSource<Val>> = vec![
+        TraceSource::Host(mats[0].clone()),
+        TraceSource::Host(mats[1].clone()),
+        TraceSource::Host(mats[2].clone()),
+        TraceSource::Generated(Arc::new(SharedHostGen(Arc::new(mats[3].clone())))),
+    ];
+    let shifts = vec![Val::ONE, Val::ONE, Val::GENERATOR, Val::GENERATOR];
+
+    let _pin_scope = enter_batch_pins_cache_scope();
+
+    let z2 = ExtVal::new([Val::from_u64(13), Val::from_u64(97)]);
+    let fixed2: Vec<Option<Vec<ExtVal>>> =
+        vec![None, Some(vec![ExtVal::from_u64(5)]), None, Some(vec![ExtVal::from_u64(7)])];
+    let gpu2 = evaluate_generated_pins_cuda(0, &traces, &shifts, &fixed2, z2)
+        .expect("GPU Ext2 host+shared pins");
+    for (idx, ((m, &shift), f)) in mats.iter().zip(&shifts).zip(&fixed2).enumerate() {
+        let mut cpu = f.clone().unwrap_or_default();
+        cpu.extend(evaluate_columns(m, shift, z2));
+        assert_eq!(gpu2[idx], cpu, "Ext2 host/shared GPU pin mismatch at circuit {idx}");
+    }
+
+    let z3 = ExtVal3::new([Val::from_u64(11), Val::from_u64(24), Val::from_u64(37)]);
+    let fixed3: Vec<Option<Vec<ExtVal3>>> =
+        vec![Some(vec![ExtVal3::from_u64(9)]), None, None, Some(vec![ExtVal3::from_u64(3)])];
+    let gpu3 = evaluate_generated_pins_cuda(0, &traces, &shifts, &fixed3, z3)
+        .expect("GPU Ext3 host+shared pins");
+    for (idx, ((m, &shift), f)) in mats.iter().zip(&shifts).zip(&fixed3).enumerate() {
+        let mut cpu = f.clone().unwrap_or_default();
+        cpu.extend(evaluate_columns(m, shift, z3));
+        assert_eq!(gpu3[idx], cpu, "Ext3 host/shared GPU pin mismatch at circuit {idx}");
+    }
+}
+
+#[test]
 #[ignore = "requires a CUDA GPU; verifies shared Arc CudaLde deduplication matches CPU bit-for-bit"]
 fn gpu_dedup_identical_matrices_match_cpu() {
     use crate::p3_adapter::fri_batching::FriBatching;

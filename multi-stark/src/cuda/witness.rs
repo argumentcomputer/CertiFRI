@@ -62,7 +62,7 @@ where
         + CanObserve<MerkleCap<Val, [u8; 32]>>
         + GrindingChallenger<Witness = Val>,
 {
-    commit_inner::<EF, Ch>(pcs, evaluations, keep_traces, None, None, None)
+    commit_inner::<EF, Ch>(pcs, evaluations, keep_traces, None, None, None, false)
 }
 
 /// Commits stage-1 traces while honoring per-matrix `retain_1x` hints so
@@ -80,7 +80,24 @@ where
         + GrindingChallenger<Witness = Val>,
 {
     assert_eq!(evaluations.len(), retain_1x.len());
-    commit_inner::<EF, Ch>(pcs, evaluations, None, Some(retain_1x), None, None)
+    commit_inner::<EF, Ch>(pcs, evaluations, None, Some(retain_1x), None, None, false)
+}
+
+/// Commits round-one header-only stage-1 traces that will be dropped after
+/// header and optional truncated Merkle tree extraction.
+pub(crate) fn commit_header_only<EF, Ch>(
+    pcs: &CudaTwoAdicFriPcs<Val, CudaDft, CudaMmcs, ExtensionMmcs<Val, EF, CudaMmcs>>,
+    evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
+    retain_1x: &[bool],
+) -> (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>)
+where
+    EF: ExtensionField<Val>,
+    Ch: FieldChallenger<Val>
+        + CanObserve<MerkleCap<Val, [u8; 32]>>
+        + GrindingChallenger<Witness = Val>,
+{
+    assert_eq!(evaluations.len(), retain_1x.len());
+    commit_inner::<EF, Ch>(pcs, evaluations, None, Some(retain_1x), None, None, true)
 }
 
 type WitnessEval = (TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>);
@@ -167,6 +184,7 @@ where
         Some(retain_1x),
         retained_tree,
         validated_1x,
+        false,
     ))
 }
 
@@ -175,8 +193,9 @@ fn commit_inner<EF, Ch>(
     mut evaluations: Vec<(TwoAdicMultiplicativeCoset<Val>, TraceSource<Val>)>,
     keep_traces: Option<bool>,
     retain_1x: Option<&[bool]>,
-    retained_tree: Option<TruncatedMerkleTree>,
+    mut retained_tree: Option<TruncatedMerkleTree>,
     mut retained_1x: Option<RetainedDevice1xBatch>,
+    header_only: bool,
 ) -> (MerkleCap<Val, [u8; 32]>, CudaMmcsData<RowMajorMatrix<Val>>)
 where
     EF: ExtensionField<Val>,
@@ -229,16 +248,42 @@ where
             .iter()
             .any(|(_, m)| super::recompute::lde_exceeds_ntt_domain(m.height(), pcs.fri.log_blowup))
     {
+        let mut generated_handles = Vec::new();
         let items = evaluations
             .into_iter()
-            .map(|(domain, source)| (domain, source.materialize()))
+            .map(|(domain, source)| {
+                if let TraceSource::Generated(ref g) = source
+                    && g.device_state_bytes() > 0
+                {
+                    generated_handles.push(Arc::clone(g));
+                }
+                (domain, source.materialize_arc())
+            })
             .collect();
-        match pcs.try_commit_recomputable(items) {
+        // Release generator device caches (such as a GPU `DeviceRecord`) once
+        // all generated traces for this shard are materialized in host RAM so
+        // they do not pin VRAM across stage-2, quotient, and FRI. Two passes
+        // handle generators that shed a prefetched next-shard image before the
+        // active resident image.
+        let release_device_id = pcs.dft.device_id();
+        for g in &generated_handles {
+            for _ in 0..2 {
+                if !g.device_state_resident() {
+                    break;
+                }
+                g.release_device(release_device_id);
+            }
+        }
+        drop(generated_handles);
+        match pcs.try_commit_recomputable_shared_with_retained(items, retained_tree.take()) {
             Ok(committed) => return committed,
-            Err(items) => {
+            Err((items, tree)) => {
+                retained_tree = tree;
                 evaluations = items
                     .into_iter()
-                    .map(|(domain, matrix)| (domain, TraceSource::Host(matrix)))
+                    .map(|(domain, matrix)| {
+                        (domain, TraceSource::Host(Arc::unwrap_or_clone(matrix)))
+                    })
                     .collect();
             }
         }
@@ -441,16 +486,49 @@ where
             }
         }
     {
+        if header_only && retained_tree.is_none() {
+            return pcs.mmcs.commit_recompute_header_only(
+                &pcs.dft,
+                evaluations,
+                pcs.fri.log_blowup,
+            );
+        }
+        let mut generated_handles = Vec::new();
         let items = evaluations
             .into_iter()
-            .map(|(domain, source)| (domain, source.materialize()))
+            .map(|(domain, source)| {
+                if let TraceSource::Generated(ref g) = source
+                    && g.device_state_bytes() > 0
+                {
+                    generated_handles.push(Arc::clone(g));
+                }
+                (domain, source.materialize_arc())
+            })
             .collect();
-        match pcs.try_commit_recomputable(items) {
+        // Release generator device caches (such as a GPU `DeviceRecord`) once
+        // all generated traces for this shard are materialized in host RAM so
+        // they do not pin VRAM across stage-2, quotient, and FRI. Two passes
+        // handle generators that shed a prefetched next-shard image before the
+        // active resident image.
+        let release_device_id = pcs.dft.device_id();
+        for g in &generated_handles {
+            for _ in 0..2 {
+                if !g.device_state_resident() {
+                    break;
+                }
+                g.release_device(release_device_id);
+            }
+        }
+        drop(generated_handles);
+        match pcs.try_commit_recomputable_shared_with_retained(items, retained_tree.take()) {
             Ok(committed) => return committed,
-            Err(items) => {
+            Err((items, tree)) => {
+                retained_tree = tree;
                 evaluations = items
                     .into_iter()
-                    .map(|(domain, matrix)| (domain, TraceSource::Host(matrix)))
+                    .map(|(domain, matrix)| {
+                        (domain, TraceSource::Host(Arc::unwrap_or_clone(matrix)))
+                    })
                     .collect();
             }
         }

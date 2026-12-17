@@ -501,6 +501,21 @@ pub trait ProofConfig {
         }
     }
 
+    /// Commits stage-1 traces in round one when the resulting commitment is
+    /// used only for its header and optional Merkle tree extraction before
+    /// being dropped, allowing backends to skip host trace retention.
+    fn commit_main_header_only(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (Domain<Self>, crate::witness::TraceSource<Val<Self>>, bool),
+        >,
+    ) -> Option<(Com<Self>, PcsData<Self>)>
+    where
+        Self: Sized,
+    {
+        self.commit_main_streaming(evaluations)
+    }
+
     /// Extracts a compact representation of `data`'s stage-1 Merkle tree to
     /// retain across a multi-shard batch barrier under
     /// [`crate::batch::Retention::Regenerate`]. Returns `None` by default.

@@ -855,6 +855,13 @@ where
                     false,
                 ),
             }
+        } else if header_only && !keep_all_1x && !keep_host_1x {
+            (
+                self.config
+                    .commit_main_header_only(&mut evaluations)
+                    .expect("cannot prove with every circuit deactivated (all traces empty)"),
+                false,
+            )
         } else {
             (
                 self.config

@@ -834,6 +834,42 @@ extern "C" int multi_stark_sppark_coset_lde(int device, const uint64_t* trace, u
     return caught_cuda_status(device);
 }
 
+extern "C" int multi_stark_sppark_shifted_coeffs(int device, uint64_t* values,
+                                                 const MultiStarkNttPlan* plan,
+                                                 const uint64_t* shift_powers) noexcept try {
+    const size_t height = plan->height, width = plan->width, columns = plan->columns;
+    const size_t a_stride = padded_column_stride(height);
+    if (plan->extended_height != height || columns == 0 || !shift_powers ||
+        plan->scratch_bytes < 2 * columns * a_stride * sizeof(uint64_t)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const unsigned log_height = log2_exact(height);
+    cudaError_t status = cudaSetDevice(device);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    uint64_t* scratch = nullptr;
+    status = cudaMallocAsync(reinterpret_cast<void**>(&scratch), plan->scratch_bytes, cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    uint64_t* a = scratch;
+    uint64_t* b = scratch + columns * a_stride;
+    int result = 0;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
+        result = static_cast<int>(gather_panel(values, height, width, first, count, a_stride, a));
+        if (result == 0) result = transform_columns(device, a, log_height, 1, 1, count, a_stride, plan->inverse_group);
+        if (result == 0) {
+            result = static_cast<int>(launch_shift_columns(
+                a, a_stride, shift_powers, height, log_height, height, a_stride, b, count));
+        }
+        if (result == 0)
+            result = static_cast<int>(scatter_panel(b, height, a_stride, width, first, count, values));
+    }
+    const cudaError_t freed = cudaFreeAsync(scratch, cudaStreamPerThread);
+    if (result == 0) result = static_cast<int>(freed);
+    return result;
+} catch (...) {
+    return caught_cuda_status(device);
+}
+
 extern "C" int multi_stark_sppark_coset_lde_group(int device,
                                                   const MultiStarkLdeGroupItem* host_items,
                                                   size_t item_count,

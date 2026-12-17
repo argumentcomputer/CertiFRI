@@ -1081,6 +1081,110 @@ where
     let device_id = mmcs.cuda_device_id();
     let (ext_degree, ext_w) = cuda_ext_params::<EF>();
     let (_, reserve) = crate::cuda::resident_keep_budget(device_id);
+    let any_exceeds_domain = inputs.iter().any(|input| {
+        let trace_height = input.quotient_domain.size() / input.circuit.quotient_degree();
+        crate::cuda::recompute::lde_exceeds_ntt_domain(trace_height, log_blowup)
+    });
+    let total_quotient_lde_bytes: usize = inputs
+        .iter()
+        .map(|input| {
+            let quotient_degree = input.circuit.quotient_degree();
+            let trace_height = input.quotient_domain.size() / quotient_degree;
+            (trace_height << log_blowup)
+                .saturating_mul(quotient_degree * ext_degree)
+                .saturating_mul(size_of::<Val>())
+        })
+        .sum();
+    let max_lde_height: usize = inputs
+        .iter()
+        .map(|input| {
+            let trace_height = input.quotient_domain.size() / input.circuit.quotient_degree();
+            trace_height << log_blowup
+        })
+        .max()
+        .unwrap_or(0);
+    let max_panel_scratch: usize = if any_exceeds_domain {
+        usize::MAX
+    } else {
+        inputs
+            .iter()
+            .map(|input| {
+                let quotient_degree = input.circuit.quotient_degree();
+                let trace_height = input.quotient_domain.size() / quotient_degree;
+                let lde_height = trace_height << log_blowup;
+                let plan = dft.forward_plan(lde_height, quotient_degree * ext_degree);
+                let quotient_buf = input
+                    .quotient_domain
+                    .size()
+                    .saturating_mul(ext_degree)
+                    .saturating_mul(size_of::<Val>());
+                plan.scratch_bytes().saturating_add(quotient_buf)
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    let max_eval_overhead: usize = inputs
+        .iter()
+        .map(|input| {
+            let quotient_size = input.quotient_domain.size();
+            let quotient_degree = input.circuit.quotient_degree();
+            let trace_height = quotient_size / quotient_degree;
+            let quotient_buf = quotient_size
+                .saturating_mul(ext_degree)
+                .saturating_mul(size_of::<Val>());
+            let selectors_buf = quotient_size.saturating_mul(4 * size_of::<Val>());
+            let quotient_plan = dft.forward_plan(quotient_size, ext_degree);
+            let chunks_bytes = trace_height
+                .saturating_mul(quotient_degree * ext_degree)
+                .saturating_mul(size_of::<Val>());
+            quotient_buf
+                .saturating_add(selectors_buf.max(quotient_plan.scratch_bytes()))
+                .saturating_add(chunks_bytes)
+                .saturating_add(reserve)
+                .saturating_add(2usize << 30)
+        })
+        .max()
+        .unwrap_or(0);
+    let max_regenerated_block_bytes: usize = inputs
+        .iter()
+        .map(|input| {
+            let sources: Vec<crate::cuda::QuotientBlockSource<'_>> =
+                [Some(input.stage_1), Some(input.stage_2), input.preprocessed]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(data, matrix)| {
+                        mmcs.recompute_source(data, matrix)
+                            .map(crate::cuda::QuotientBlockSource::Regenerated)
+                    })
+                    .collect();
+            crate::cuda::quotient_regenerated_block_bytes(&sources)
+        })
+        .max()
+        .unwrap_or(0);
+    let resident_tree_bytes = max_lde_height.saturating_mul(96);
+    let (free_initial, _) = crate::cuda::device_memory_info(device_id);
+    #[cfg(test)]
+    let force_recompute_output =
+        crate::cuda::recompute::FORCE_HOST_PREFIXES.with(std::cell::Cell::get)
+            || crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let force_recompute_output = false;
+    // Keep all quotient LDEs resident on GPU when they fit alongside the Merkle
+    // tree, panel transform scratch, worst-case regenerated block + evaluation
+    // overhead, and FRI headroom, avoiding D2H/H2D round trips and CPU bit-reversal.
+    let keep_resident = !force_recompute_output
+        && !any_exceeds_domain
+        && total_quotient_lde_bytes
+            .saturating_add(resident_tree_bytes)
+            .saturating_add(max_regenerated_block_bytes)
+            .saturating_add(
+                max_panel_scratch
+                    .saturating_add(reserve)
+                    .saturating_add(4usize << 30)
+                    .max(max_eval_overhead),
+            )
+            <= free_initial;
+    let mut remaining_resident_bytes = total_quotient_lde_bytes;
     let mut host_prefixes = QuotientHostPrefixes::default();
     // Quotient-domain prefixes of regenerated sources kept on the device
     // while this or a later job reads them, such as a preprocessed table that
@@ -1088,7 +1192,10 @@ where
     // rather than one per coset block and job. A prefix serves any job whose
     // quotient domain is no longer than it.
     let mut device_prefixes: Vec<(RecomputeLde, crate::cuda::CudaLde)> = Vec::new();
-    let mut ldes = Vec::with_capacity(inputs.len());
+    let mut shared_trace_holds: Vec<(RecomputeLde, crate::cuda::recompute::DeviceTraceHold)> =
+        Vec::new();
+    let mut ldes = Vec::with_capacity(if keep_resident { 0 } else { inputs.len() });
+    let mut resident_ldes = Vec::with_capacity(if keep_resident { inputs.len() } else { 0 });
     for (index, input) in inputs.iter().enumerate() {
         let job_started = std::time::Instant::now();
         let quotient_size = input.quotient_domain.size();
@@ -1150,6 +1257,33 @@ where
             .collect();
         let next_step = quotient_size / trace_height;
 
+        let reads = |job: &CudaQuotientJob<'a>, cached: &RecomputeLde| {
+            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
+                .into_iter()
+                .flatten()
+                .any(|(data, matrix)| {
+                    mmcs.recompute_source(data, matrix)
+                        .is_some_and(|source| source.same_lde(cached))
+                })
+        };
+        // A prefix this job reads but too short for its quotient domain is
+        // dropped rather than held beside the longer one built below.
+        device_prefixes.retain(|(cached, prefix)| {
+            (prefix.height() >= quotient_size || !reads(input, cached))
+                && inputs[index..].iter().any(|job| reads(job, cached))
+        });
+        shared_trace_holds.retain(|(cached, _)| {
+            !device_prefixes
+                .iter()
+                .any(|(prefixed, prefix)| prefixed.same_lde(cached) && prefix.height() >= quotient_size)
+                && inputs[index..].iter().any(|job| reads(job, cached))
+        });
+        let has_prefix = |prefixes: &[(RecomputeLde, crate::cuda::CudaLde)],
+                          source: &RecomputeLde| {
+            prefixes
+                .iter()
+                .any(|(cached, prefix)| cached.same_lde(source) && prefix.height() >= quotient_size)
+        };
         let block_source = |(data, matrix): (&'a ProverData, usize)| {
             if let Some(source) = mmcs.recompute_source(data, matrix) {
                 Some(crate::cuda::QuotientBlockSource::Regenerated(source))
@@ -1166,20 +1300,46 @@ where
         let regenerated = match block_sources {
             (Some(main), Some(stage2), None | Some(Some(_))) => {
                 let preprocessed = block_sources.2.flatten();
-                let held = crate::cuda::quotient_regenerated_block_bytes(
-                    &[Some(main), Some(stage2), preprocessed]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>(),
-                );
-                let needed = eval_needed(0).saturating_add(held);
-                if crate::cuda::device_memory_info(device_id).0 < needed {
-                    for (data, matrix) in
-                        [Some(input.stage_1), Some(input.stage_2), input.preprocessed]
+                let unprefixed_block_bytes =
+                    |prefixes: &[(RecomputeLde, crate::cuda::CudaLde)]| {
+                        let active: Vec<_> = [Some(main), Some(stage2), preprocessed]
                             .into_iter()
                             .flatten()
+                            .filter(|s| match s {
+                                crate::cuda::QuotientBlockSource::Regenerated(r) => {
+                                    !has_prefix(prefixes, r)
+                                }
+                                crate::cuda::QuotientBlockSource::Resident(_) => true,
+                            })
+                            .collect();
+                        crate::cuda::quotient_regenerated_block_bytes(&active)
+                    };
+                let mut needed = eval_needed(0)
+                    .saturating_add(unprefixed_block_bytes(&device_prefixes))
+                    .saturating_add(2usize << 30);
+                if crate::cuda::device_memory_info(device_id).0 < needed {
+                    if !shared_trace_holds.is_empty() {
+                        shared_trace_holds.clear();
+                    }
+                    if crate::cuda::device_memory_info(device_id).0 < needed
+                        && !device_prefixes.is_empty()
                     {
-                        mmcs.ensure_device_headroom(data, needed, Some(matrix), "quotient");
+                        device_prefixes.clear();
+                        needed = eval_needed(0)
+                            .saturating_add(unprefixed_block_bytes(&device_prefixes))
+                            .saturating_add(2usize << 30);
+                    }
+                    if crate::cuda::device_memory_info(device_id).0 < needed {
+                        for (data, matrix) in
+                            [Some(input.stage_1), Some(input.stage_2), input.preprocessed]
+                                .into_iter()
+                                .flatten()
+                        {
+                            mmcs.ensure_device_headroom(data, needed, Some(matrix), "quotient");
+                        }
+                    }
+                    if crate::cuda::device_memory_info(device_id).0 < needed {
+                        mmcs.ensure_device_headroom(input.stage_2.0, needed, None, "quotient");
                     }
                 }
                 #[cfg(test)]
@@ -1192,21 +1352,6 @@ where
             }
             _ => None,
         };
-        let reads = |job: &CudaQuotientJob<'a>, cached: &RecomputeLde| {
-            [Some(job.stage_1), Some(job.stage_2), job.preprocessed]
-                .into_iter()
-                .flatten()
-                .any(|(data, matrix)| {
-                    mmcs.recompute_source(data, matrix)
-                        .is_some_and(|source| source.same_lde(cached))
-                })
-        };
-        // A prefix this job reads but too short for its quotient domain is
-        // dropped rather than held beside the longer one built below.
-        device_prefixes.retain(|(cached, prefix)| {
-            (prefix.height() >= quotient_size || !reads(input, cached))
-                && inputs[index..].iter().any(|job| reads(job, cached))
-        });
         #[cfg(test)]
         let blocks_only = crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(std::cell::Cell::get);
         #[cfg(not(test))]
@@ -1218,18 +1363,41 @@ where
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            let needed = eval_needed(0)
-                .saturating_add(crate::cuda::quotient_regenerated_block_bytes(&sources));
-            for source in sources {
-                if let crate::cuda::QuotientBlockSource::Regenerated(source) = source
-                    && !device_prefixes.iter().any(|(cached, prefix)| {
-                        cached.same_lde(source) && prefix.height() >= quotient_size
-                    })
+            let resident_reserve = if keep_resident {
+                remaining_resident_bytes
+                    .saturating_add(resident_tree_bytes)
+                    .saturating_add(4usize << 30)
+            } else {
+                0
+            };
+            // Only cache quotient-domain prefixes for sources shared with a later job
+            // (e.g. a shared preprocessed table), and exclude the source's own block
+            // bytes since promotion replaces its regenerated block with the prefix.
+            for source in &sources {
+                if let crate::cuda::QuotientBlockSource::Regenerated(source) = *source
+                    && !has_prefix(&device_prefixes, source)
+                    && inputs[index + 1..].iter().any(|job| reads(job, source))
                 {
+                    let other_sources: Vec<_> = sources
+                        .iter()
+                        .copied()
+                        .filter(|other| match *other {
+                            crate::cuda::QuotientBlockSource::Regenerated(r) => {
+                                !r.same_lde(source) && !has_prefix(&device_prefixes, r)
+                            }
+                            crate::cuda::QuotientBlockSource::Resident(_) => true,
+                        })
+                        .collect();
+                    let needed = eval_needed(0)
+                        .saturating_add(crate::cuda::quotient_regenerated_block_bytes(
+                            &other_sources,
+                        ))
+                        .saturating_add(resident_reserve);
                     let free = crate::cuda::device_memory_info(device_id).0;
                     if let Some(prefix) =
                         source.prefix_resident(quotient_size, free.saturating_sub(needed))
                     {
+                        shared_trace_holds.retain(|(cached, _)| !cached.same_lde(source));
                         device_prefixes.push((source.clone(), prefix));
                     }
                 }
@@ -1260,7 +1428,8 @@ where
             )
         });
         // Each coset block regenerates from the whole trace: keep regenerated
-        // traces on the device for the job when they fit beside its blocks.
+        // traces on the device for the job (and across later jobs for shared
+        // sources whose quotient-domain prefix did not fit).
         let holds = regenerated
             .as_ref()
             .map_or_else(Vec::new, |(main, stage2, preprocessed)| {
@@ -1270,16 +1439,26 @@ where
                     .collect::<Vec<_>>();
                 let needed = eval_needed(0)
                     .saturating_add(crate::cuda::quotient_regenerated_block_bytes(&sources));
-                sources
-                    .into_iter()
-                    .filter_map(|source| match source {
-                        crate::cuda::QuotientBlockSource::Regenerated(source) => {
-                            let free = crate::cuda::device_memory_info(device_id).0;
-                            source.hold_device_trace(free.saturating_sub(needed))
+                let mut job_holds = Vec::new();
+                for source in sources {
+                    if let crate::cuda::QuotientBlockSource::Regenerated(source) = source {
+                        if shared_trace_holds
+                            .iter()
+                            .any(|(cached, _)| cached.same_lde(source))
+                        {
+                            continue;
                         }
-                        crate::cuda::QuotientBlockSource::Resident(_) => None,
-                    })
-                    .collect::<Vec<_>>()
+                        let free = crate::cuda::device_memory_info(device_id).0;
+                        if let Some(hold) = source.hold_device_trace(free.saturating_sub(needed)) {
+                            if inputs[index + 1..].iter().any(|job| reads(job, source)) {
+                                shared_trace_holds.push((source.clone(), hold));
+                            } else {
+                                job_holds.push(hold);
+                            }
+                        }
+                    }
+                }
+                job_holds
             });
         let later = inputs[index + 1..].iter().collect::<Vec<_>>();
         let transformed = if let Some((main, stage2, preprocessed)) = regenerated {
@@ -1334,42 +1513,78 @@ where
         // bit-reversed order. Over `H` that trace is the polynomial
         // `c(g·x)`, whose LDE with shift one is the committed LDE.
         let evaluated = job_started.elapsed();
-        let chunks = crate::cuda::quotient_slice_panel_lde(
-            dft,
-            &transformed,
-            quotient_degree,
-            trace_height,
-            0,
-            quotient_degree,
-            0,
-        );
-        drop(transformed);
-        let trace = chunks
-            .to_row_major_matrix()
-            .bit_reverse_rows()
-            .to_row_major_matrix();
-        drop(chunks);
         let held_traces = holds.len();
-        ldes.push(CommittedLde::Recompute(RecomputeLde::new(
-            dft.clone(),
-            std::sync::Arc::new(trace),
-            Val::ONE,
-            log_blowup,
-        )));
+        drop(holds);
+        if keep_resident {
+            let lde_height = trace_height << log_blowup;
+            let lde_bytes = lde_height
+                .saturating_mul(quotient_degree * ext_degree)
+                .saturating_mul(size_of::<Val>());
+            let slice_plan = dft.forward_plan(lde_height, quotient_degree * ext_degree);
+            let slice_needed = lde_bytes
+                .saturating_add(slice_plan.scratch_bytes())
+                .saturating_add(reserve);
+            if crate::cuda::device_memory_info(device_id).0 < slice_needed {
+                shared_trace_holds.clear();
+                if crate::cuda::device_memory_info(device_id).0 < slice_needed {
+                    device_prefixes.clear();
+                }
+            }
+            let lde = crate::cuda::quotient_slice_panel_lde(
+                dft,
+                &transformed,
+                quotient_degree,
+                trace_height,
+                0,
+                quotient_degree,
+                log_blowup,
+            );
+            drop(transformed);
+            remaining_resident_bytes = remaining_resident_bytes.saturating_sub(lde_bytes);
+            resident_ldes.push(lde);
+        } else {
+            let chunks = crate::cuda::quotient_slice_panel_lde(
+                dft,
+                &transformed,
+                quotient_degree,
+                trace_height,
+                0,
+                quotient_degree,
+                0,
+            );
+            drop(transformed);
+            let trace = chunks
+                .to_row_major_matrix()
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            drop(chunks);
+            ldes.push(CommittedLde::Recompute(RecomputeLde::new(
+                dft.clone(),
+                std::sync::Arc::new(trace),
+                Val::ONE,
+                log_blowup,
+            )));
+        }
         if crate::cuda::memory_diagnostics_enabled() {
             eprintln!(
-                "[multi-stark/cuda] recomputed quotient job {index} complete: {:.3}s (evaluate {:.3}s, held traces {held_traces})",
+                "[multi-stark/cuda] recomputed quotient job {index} complete: {:.3}s (evaluate {:.3}s, held traces {held_traces}, resident={keep_resident})",
                 job_started.elapsed().as_secs_f64(),
                 evaluated.as_secs_f64()
             );
         }
     }
+    drop(shared_trace_holds);
+    drop(device_prefixes);
     drop(host_prefixes);
     let merkle_started = std::time::Instant::now();
-    let out = mmcs.commit_recompute_storage(ldes);
+    let out = if keep_resident {
+        mmcs.commit_cuda_spillable(resident_ldes)
+    } else {
+        mmcs.commit_recompute_storage(ldes)
+    };
     if crate::cuda::memory_diagnostics_enabled() {
         eprintln!(
-            "[multi-stark/cuda] recomputed quotient commit: mats={} merkle={:.3}s total={:.3}s",
+            "[multi-stark/cuda] recomputed quotient commit: mats={} resident={keep_resident} merkle={:.3}s total={:.3}s",
             inputs.len(),
             merkle_started.elapsed().as_secs_f64(),
             started.elapsed().as_secs_f64()
@@ -2420,13 +2635,134 @@ where
             );
         }
     }
-    // When the LDEs need not stay on the device, each job leaves only its 1x
-    // trace, which is copied to the host and committed through the recompute
-    // tier: the device holds one job's trace at a time, never all the LDEs.
-    let traces_only = mmcs.spill_dir().is_none()
-        && match lde_storage {
-            crate::cuda::recompute::LdeStorage::Stored => false,
-            crate::cuda::recompute::LdeStorage::Recompute => true,
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum LookupOutputMode {
+        ResidentLde,
+        DeviceTracesRecompute,
+        HostTracesOnly,
+    }
+    // Keep stage-2 LDEs resident on GPU for small shards where they leave
+    // abundant VRAM for quotient + FRI. For large recompute shards, keep the
+    // 1× lookup traces device-resident as recomputable LDEs (1/4 the VRAM,
+    // zero host copy) so quotient stays resident and FRI holds more stage-1
+    // traces; fall back to host traces-only when VRAM is tighter or an LDE
+    // exceeds sppark's NTT domain.
+    let output_mode = if mmcs.spill_dir().is_some() {
+        LookupOutputMode::ResidentLde
+    } else {
+        match lde_storage {
+            crate::cuda::recompute::LdeStorage::Stored => LookupOutputMode::ResidentLde,
+            crate::cuda::recompute::LdeStorage::Recompute => {
+                #[cfg(test)]
+                let force_host_traces_only =
+                    crate::cuda::recompute::FORCE_HOST_PREFIXES.with(std::cell::Cell::get)
+                        || crate::cuda::recompute::QUOTIENT_BLOCKS_ONLY.with(std::cell::Cell::get);
+                #[cfg(not(test))]
+                let force_host_traces_only = false;
+                #[cfg(test)]
+                let force_device_traces_recompute =
+                    crate::cuda::recompute::FORCE_DEVICE_TRACES_RECOMPUTE
+                        .with(std::cell::Cell::get);
+                #[cfg(not(test))]
+                let force_device_traces_recompute = false;
+                let exceeds_domain = inputs.iter().any(|input| {
+                    let (height, ..) = input.lookup_values.cuda_parts();
+                    crate::cuda::recompute::lde_exceeds_ntt_domain(height, log_blowup)
+                });
+                if force_host_traces_only || exceeds_domain {
+                    LookupOutputMode::HostTracesOnly
+                } else {
+                    let mut full_output = 0usize;
+                    let mut trace_output = 0usize;
+                    let mut max_lde_height = 0usize;
+                    let mut max_circuit_s1_s2_bytes = 0usize;
+                    let mut max_quotient_regen_block = 0usize;
+                    let mut trace_bytes_by_height: std::collections::BTreeMap<usize, usize> =
+                        std::collections::BTreeMap::new();
+                    for input in inputs {
+                        let (height, num_lookups, _, _, _) = input.lookup_values.cuda_parts();
+                        let groups = num_lookups
+                            .div_ceil(input.circuit.lookup_group_size.max(1))
+                            .max(1);
+                        let row_bytes = ext_degree
+                            .saturating_mul(groups)
+                            .saturating_mul(size_of::<Val>());
+                        let s2_trace_bytes = height.saturating_mul(row_bytes);
+                        let s2_lde_bytes = (height << log_blowup).saturating_mul(row_bytes);
+                        full_output = full_output.saturating_add(s2_lde_bytes);
+                        trace_output = trace_output.saturating_add(s2_trace_bytes);
+                        max_lde_height = max_lde_height.max(height << log_blowup);
+                        let entry = trace_bytes_by_height.entry(height).or_default();
+                        *entry = entry.saturating_add(s2_trace_bytes);
+                        let s1_block = input
+                            .stage_1
+                            .0
+                            .recompute_source(input.stage_1.1)
+                            .map_or(0, |s| s.panel_device_bytes(s.width(), 0));
+                        let prep_trace_bytes = input.preprocessed.map_or(0, |(data, idx)| {
+                            data.recompute_source(idx)
+                                .map_or(0, |s| s.trace_bytes())
+                        });
+                        let quotient_degree = input.circuit.quotient_degree();
+                        let quotient_size = height.saturating_mul(quotient_degree);
+                        let eval_overhead = quotient_size
+                            .saturating_mul(ext_degree.saturating_add(4))
+                            .saturating_mul(size_of::<Val>())
+                            .saturating_add(
+                                height
+                                    .saturating_mul(quotient_degree * ext_degree)
+                                    .saturating_mul(size_of::<Val>()),
+                            )
+                            .saturating_add(2usize << 30);
+                        max_circuit_s1_s2_bytes =
+                            max_circuit_s1_s2_bytes.max(s2_lde_bytes.saturating_add(s1_block));
+                        max_quotient_regen_block = max_quotient_regen_block.max(
+                            s1_block
+                                .saturating_add(s2_trace_bytes)
+                                .saturating_add(prep_trace_bytes)
+                                .saturating_add(eval_overhead),
+                        );
+                    }
+                    let max_group_trace_bytes = trace_bytes_by_height
+                        .into_values()
+                        .max()
+                        .unwrap_or(0);
+                    let tree_bytes = max_lde_height.saturating_mul(96);
+                    let (keep_budget, reserve) =
+                        crate::cuda::resident_keep_budget(mmcs.cuda_device_id());
+                    let free_vram = crate::cuda::device_memory_info(mmcs.cuda_device_id()).0;
+                    let device_traces_fit = log_blowup > 0
+                        && trace_output
+                            .saturating_add(max_group_trace_bytes)
+                            .saturating_add(max_lde_height.saturating_mul(128))
+                            .saturating_add(reserve)
+                            .saturating_add(2usize << 30)
+                            <= free_vram
+                        && trace_output
+                            .saturating_add(max_quotient_regen_block)
+                            .saturating_add(reserve)
+                            <= free_vram;
+                    let resident_fits_comfortably = !force_device_traces_recompute
+                        && full_output <= keep_budget
+                        && full_output <= free_vram / 3
+                        && max_circuit_s1_s2_bytes
+                            .saturating_add(tree_bytes)
+                            .saturating_add(4usize << 30)
+                            <= free_vram
+                        && full_output
+                            .saturating_add(tree_bytes)
+                            .saturating_add(reserve)
+                            .saturating_add(free_vram / 4)
+                            <= free_vram;
+                    if resident_fits_comfortably {
+                        LookupOutputMode::ResidentLde
+                    } else if device_traces_fit {
+                        LookupOutputMode::DeviceTracesRecompute
+                    } else {
+                        LookupOutputMode::HostTracesOnly
+                    }
+                }
+            }
             crate::cuda::recompute::LdeStorage::Auto => {
                 let full_output: usize = inputs
                     .iter()
@@ -2441,12 +2777,25 @@ where
                             .saturating_mul(size_of::<Val>())
                     })
                     .sum();
-                full_output > crate::cuda::resident_keep_budget(mmcs.cuda_device_id()).0
+                if full_output > crate::cuda::resident_keep_budget(mmcs.cuda_device_id()).0 {
+                    LookupOutputMode::HostTracesOnly
+                } else {
+                    LookupOutputMode::ResidentLde
+                }
             }
-        };
-    let output_bits = if traces_only { 0 } else { log_blowup };
-    if traces_only && crate::cuda::memory_diagnostics_enabled() {
-        eprintln!("[multi-stark/cuda] lookup traces only: storage={lde_storage:?}");
+        }
+    };
+    let traces_only = output_mode == LookupOutputMode::HostTracesOnly;
+    let device_traces_recompute = output_mode == LookupOutputMode::DeviceTracesRecompute;
+    let output_bits = if output_mode == LookupOutputMode::ResidentLde {
+        log_blowup
+    } else {
+        0
+    };
+    if output_mode != LookupOutputMode::ResidentLde && crate::cuda::memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] lookup output mode={output_mode:?}: storage={lde_storage:?}"
+        );
     }
     let mut lookup_jobs = inputs
         .iter()
@@ -2508,7 +2857,7 @@ where
                     )
                 })
                 .flatten();
-            let transform_bytes = if num_lookups == 0 || traces_only {
+            let transform_bytes = if num_lookups == 0 || output_bits == 0 {
                 0
             } else {
                 let plan = dft.lde_plan(height, ext_degree * groups, log_blowup, Val::GENERATOR);
@@ -2879,6 +3228,38 @@ where
         if crate::cuda::memory_diagnostics_enabled() {
             eprintln!(
                 "[multi-stark/cuda] lookup traces-only commit: {:.3}s (jobs {:.3}s)",
+                commit_started.elapsed().as_secs_f64(),
+                commit_started.duration_since(lookup_started).as_secs_f64(),
+            );
+        }
+        return Some((commitment, data, intermediates));
+    }
+    if device_traces_recompute {
+        if let Some(first) = inputs.first() {
+            first.stage_1.0.release_original_traces();
+            first.stage_1.0.release_all_device_traces();
+        }
+        let mut recompute_ldes = Vec::with_capacity(results.len());
+        let mut intermediates = Vec::with_capacity(inputs.len());
+        for result in results {
+            let (mut dev_trace, total, _) = result.expect("lookup job did not run");
+            accumulator += EF::from_basis_coefficients_slice(&total)?;
+            intermediates.push(accumulator);
+            dev_trace.promote_values_to_trace();
+            recompute_ldes.push(crate::cuda::recompute::CommittedLde::Recompute(
+                crate::cuda::recompute::RecomputeLde::from_device_trace(
+                    dft.clone(),
+                    dev_trace,
+                    Val::GENERATOR,
+                    log_blowup,
+                ),
+            ));
+        }
+        let commit_started = std::time::Instant::now();
+        let (commitment, data) = mmcs.commit_recompute_storage(recompute_ldes);
+        if crate::cuda::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] lookup device-traces recompute commit: {:.3}s (jobs {:.3}s)",
                 commit_started.elapsed().as_secs_f64(),
                 commit_started.duration_since(lookup_started).as_secs_f64(),
             );
@@ -3322,6 +3703,36 @@ impl ProofConfig for GoldilocksBlake3Config {
         } else {
             Some(
                 crate::cuda::witness::commit_streaming::<ExtVal, Challenger>(
+                    &self.pcs,
+                    evals,
+                    &retain_flags,
+                ),
+            )
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_main_header_only(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                crate::witness::TraceSource<Val>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        if self.spill_dir().is_some() {
+            return self.commit_main_streaming(evaluations);
+        }
+        let (evals, retain_flags): (Vec<_>, Vec<bool>) = evaluations
+            .map(|(domain, trace, retain_1x)| ((domain, trace), retain_1x))
+            .unzip();
+        if evals.is_empty() {
+            None
+        } else {
+            Some(
+                crate::cuda::witness::commit_header_only::<ExtVal, Challenger>(
                     &self.pcs,
                     evals,
                     &retain_flags,
@@ -4859,6 +5270,33 @@ where
             None
         } else {
             Some(crate::cuda::witness::commit_streaming::<
+                EF,
+                DomainChallenger<EF>,
+            >(self.pcs.inner(), inner_evals, &retain_flags))
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn commit_main_header_only(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                crate::witness::TraceSource<Val>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        if self.spill_dir().is_some() {
+            return self.commit_main_streaming(evaluations);
+        }
+        let (inner_evals, retain_flags): (Vec<_>, Vec<bool>) = evaluations
+            .map(|(domain, trace, retain_1x)| ((domain.into_inner(), trace), retain_1x))
+            .unzip();
+        if inner_evals.is_empty() {
+            None
+        } else {
+            Some(crate::cuda::witness::commit_header_only::<
                 EF,
                 DomainChallenger<EF>,
             >(self.pcs.inner(), inner_evals, &retain_flags))

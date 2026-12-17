@@ -17,6 +17,21 @@ pub trait TraceGenerator<F: Field>: Send + Sync {
     /// method.
     fn write_rows(&self, first: usize, output: &mut [F]);
 
+    /// Fill contiguous rows into an uninitialized slice, avoiding a prior
+    /// zero-initialization pass over large host buffers. Implementations must
+    /// initialize every element of `output` before returning.
+    fn write_rows_uninit(&self, first: usize, output: &mut [core::mem::MaybeUninit<F>]) {
+        for slot in output.iter_mut() {
+            slot.write(F::ZERO);
+        }
+        // SAFETY: every element in `output` was initialized above, and
+        // `MaybeUninit<F>` has the same layout as `F`.
+        let init = unsafe {
+            core::slice::from_raw_parts_mut(output.as_mut_ptr().cast::<F>(), output.len())
+        };
+        self.write_rows(first, init);
+    }
+
     /// Fill a device tile synchronously on its owning device and calling stream.
     #[cfg(feature = "cuda")]
     fn write_device_rows(&self, output: crate::cuda::DeviceTraceView<'_>) -> Result<(), String>;
@@ -51,6 +66,13 @@ pub trait TraceGenerator<F: Field>: Send + Sync {
     /// that regenerates rows from them. Tiles must still be served afterwards.
     #[cfg(feature = "cuda")]
     fn release_device(&self, _device_id: i32) {}
+
+    /// Returns an existing shared host matrix backing this generator, allowing
+    /// recompute-tier commitments to reuse the `Arc` without allocating a
+    /// second host copy.
+    fn shared_host_matrix(&self) -> Option<Arc<RowMajorMatrix<F>>> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -78,15 +100,29 @@ impl<F: Field> TraceSource<F> {
         match self {
             Self::Host(m) => m,
             Self::Generated(g) => {
-                let mut values = vec![
-                    F::ZERO;
-                    g.height()
-                        .checked_mul(g.width())
-                        .expect("trace size overflow")
-                ];
-                g.write_rows(0, &mut values);
+                let len = g
+                    .height()
+                    .checked_mul(g.width())
+                    .expect("trace size overflow");
+                let mut values: Vec<F> = Vec::with_capacity(len);
+                g.write_rows_uninit(0, &mut values.spare_capacity_mut()[..len]);
+                // SAFETY: `write_rows_uninit` initialized every element of `0..len`.
+                unsafe {
+                    values.set_len(len);
+                }
                 RowMajorMatrix::new(values, g.width())
             }
+        }
+    }
+
+    /// Materializes this source into an `Arc<RowMajorMatrix<F>>`, reusing the
+    /// generator's shared host matrix without copying when available.
+    pub fn materialize_arc(self) -> Arc<RowMajorMatrix<F>> {
+        match self {
+            Self::Host(m) => Arc::new(m),
+            Self::Generated(g) => g
+                .shared_host_matrix()
+                .unwrap_or_else(|| Arc::new(Self::Generated(g).materialize())),
         }
     }
 }

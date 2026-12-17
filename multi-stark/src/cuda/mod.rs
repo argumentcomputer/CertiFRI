@@ -14,7 +14,7 @@ mod offload;
 #[doc(hidden)]
 pub mod pcs;
 pub(crate) mod recompute;
-pub use recompute::{LdeStorage, with_lde_storage_override};
+pub use recompute::{LdeStorage, effective_lde_storage, with_lde_storage_override};
 pub(crate) mod sppark;
 pub(crate) mod witness;
 
@@ -247,6 +247,55 @@ impl CudaDft {
             trace.height(),
             trace.width(),
         )
+    }
+
+    /// Populates a 1× trace directly into device memory using `generator`,
+    /// avoiding host allocation and PCIe round trips.
+    /// Allocates a 1× device buffer and populates it directly from a trace
+    /// generator without materializing the trace in host RAM. Returns `None`
+    /// if device allocation or tile generation fails so the caller can fall
+    /// back to host materialization.
+    pub(crate) fn try_generate_device_trace(&self, generator: &Generator) -> Option<CudaLde> {
+        let height = generator.height();
+        let width = generator.width();
+        if height == 0 || width == 0 {
+            return None;
+        }
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `generator` stays live across the synchronous call and
+        // `write_generated_trace` only borrows it as `&Generator`.
+        let status = unsafe {
+            multi_stark_cuda_trace_generate(
+                self.device_id,
+                &mut handle,
+                height,
+                width,
+                core::ptr::from_ref::<Generator>(generator)
+                    .cast_mut()
+                    .cast(),
+                write_generated_trace,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        NonNull::new(handle).map(|ptr| CudaLde::from_raw(self.device_id, ptr, height, width))
+    }
+
+    /// Converts a held 1× evaluation-basis device trace in place into
+    /// natural-order shifted polynomial coefficients `a_r · shift^r`.
+    pub(crate) fn trace_to_shifted_coeffs_in_place(&self, trace: &CudaLde, shift: Goldilocks) {
+        let plan = self.lde_plan(trace.height, trace.width, 0, shift);
+        // SAFETY: `trace` holds a live device 1× buffer owned exclusively by
+        // the caller during this synchronous in-place transform.
+        let status = unsafe {
+            multi_stark_cuda_trace_to_shifted_coeffs(
+                self.device_id,
+                trace.handle.as_ptr(),
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "trace to shifted coeffs");
     }
 
     /// [`Self::coset_lde_batch_resident`] over columns `columns` of a trace
@@ -1684,6 +1733,19 @@ unsafe extern "C" {
     fn multi_stark_cuda_lde_has_device_trace(handle: *const c_void) -> bool;
     fn multi_stark_cuda_lde_has_generator(handle: *const c_void) -> bool;
     fn multi_stark_cuda_lde_generator_context(handle: *const c_void) -> *mut c_void;
+    fn multi_stark_cuda_trace_generate(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        height: usize,
+        width: usize,
+        context: *mut c_void,
+        writer: unsafe extern "C" fn(*mut c_void, i32, *mut u64, usize, usize) -> i32,
+    ) -> i32;
+    fn multi_stark_cuda_trace_to_shifted_coeffs(
+        device_id: i32,
+        trace_handle: *mut c_void,
+        plan: *const RawPlan,
+    ) -> i32;
 }
 
 struct CudaLdeHandle {
@@ -2010,6 +2072,23 @@ impl CudaLde {
     #[must_use]
     pub(crate) const fn width(&self) -> usize {
         self.width
+    }
+
+    /// Reclassifies a 1× resident buffer in `values` as the handle's 1×
+    /// evaluation-basis device trace without copying device memory.
+    pub(crate) fn promote_values_to_trace(&mut self) {
+        // SAFETY: `&mut self` guarantees exclusive access to the live handle.
+        let status = unsafe { multi_stark_cuda_lde_promote_values_to_trace(self.handle.as_ptr()) };
+        check_cuda(status, "promote 1x LDE to device trace");
+    }
+
+    /// Reclassifies a 1× device trace in `trace_values` as the handle's
+    /// `values` buffer without copying device memory, enabling in-place
+    /// `added_bits == 0` coset transforms.
+    pub(crate) fn demote_trace_to_values(&mut self) {
+        // SAFETY: `&mut self` guarantees exclusive access to the live handle.
+        let status = unsafe { multi_stark_cuda_lde_demote_trace_to_values(self.handle.as_ptr()) };
+        check_cuda(status, "demote 1x device trace to LDE values");
     }
 
     /// Copies the bit-reversed committed storage to a host matrix when the
@@ -4644,22 +4723,32 @@ unsafe extern "C" fn quotient_device_block_loader_cb(
     // SAFETY: `ctx` is the state `quotient_eval_regenerated` passes, live
     // and unaliased for the duration of the call that invokes this loader.
     let state = unsafe { &mut *ctx.cast::<QuotientDeviceLoaderState<'_>>() };
-    let outputs = [prep_out, main_out, stage2_out];
-    for ((source, block), output) in state.sources.iter().zip(&mut state.blocks).zip(outputs) {
-        // Drop the previous block before regenerating the next one.
-        *block = None;
-        let handle = match source {
+    // Release every block from the previous iteration before allocating any
+    // new block, then regenerate widest-first so the largest transient
+    // transform workspace runs with maximum free VRAM.
+    state.blocks = [None, None, None];
+    let mut order = [0usize, 1, 2];
+    order.sort_by_key(|&idx| {
+        core::cmp::Reverse(state.sources[idx].map_or(0, QuotientBlockSource::width))
+    });
+    let mut handles = [core::ptr::null::<c_void>(); 3];
+    for idx in order {
+        handles[idx] = match state.sources[idx] {
             None => core::ptr::null(),
             Some(QuotientBlockSource::Resident(lde)) => lde.raw_handle(),
             Some(QuotientBlockSource::Regenerated(source)) => {
                 let regenerated = source.block_panel(0, block_index, 0..source.width());
                 let handle = regenerated.raw_handle();
-                *block = Some(regenerated);
+                state.blocks[idx] = Some(regenerated);
                 handle
             }
         };
-        // SAFETY: the CUDA caller passes valid output pointers.
-        unsafe { *output = handle };
+    }
+    // SAFETY: the CUDA caller passes valid output pointers.
+    unsafe {
+        *prep_out = handles[0];
+        *main_out = handles[1];
+        *stage2_out = handles[2];
     }
     0
 }
@@ -5786,7 +5875,7 @@ impl CudaFriWorkspace {
             ));
         }
 
-        const PIN_GPU_CHUNK_BYTES: usize = 64 << 20;
+        const PIN_GPU_CHUNK_BYTES: usize = 128 << 20;
         let row_bytes = width.saturating_mul(size_of::<u64>()).max(size_of::<u64>());
         let chunk_rows = (PIN_GPU_CHUNK_BYTES / row_bytes).clamp(1, polynomial_height);
 
@@ -5877,6 +5966,113 @@ impl CudaFriWorkspace {
         if fin_st != 0 {
             return Err(format!(
                 "chunked generated interp finish failed: CUDA error {fin_st}"
+            ));
+        }
+        Ok(output)
+    }
+
+    /// Streams rows `0..matrix.height()` of a host matrix in bounded 128 MiB
+    /// chunks into GPU memory and computes exact barycentric evaluations at
+    /// `inv_offsets`/`scales_flat`.
+    pub(crate) fn interpolate_host_matrix(
+        &mut self,
+        matrix: &RowMajorMatrix<Goldilocks>,
+        inv_offsets: &[usize],
+        scales_flat: &[Goldilocks],
+        ext_w: Goldilocks,
+    ) -> Result<Vec<Goldilocks>, String> {
+        let num_points = inv_offsets.len();
+        let polynomial_height = matrix.height();
+        let width = matrix.width();
+        assert_eq!(scales_flat.len(), num_points * self.ext_degree);
+        if num_points == 0 || width == 0 || polynomial_height == 0 {
+            return Ok(Vec::new());
+        }
+        let output_count = num_points * width;
+        let status = unsafe {
+            multi_stark_cuda_fri_chunk_interp_begin(
+                self.device_id,
+                self.handle.as_ptr(),
+                output_count,
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "chunked host interp begin failed: CUDA error {status}"
+            ));
+        }
+
+        const PIN_HOST_CHUNK_BYTES: usize = 128 << 20;
+        let row_bytes = width.saturating_mul(size_of::<u64>()).max(size_of::<u64>());
+        let chunk_rows = (PIN_HOST_CHUNK_BYTES / row_bytes).clamp(1, polynomial_height);
+
+        let mut row_start = 0usize;
+        while row_start < polynomial_height {
+            let row_count = (polynomial_height - row_start).min(chunk_rows);
+            let slice = &matrix.values[row_start * width..(row_start + row_count) * width];
+            let add_st = match self.ext_degree {
+                2 => unsafe {
+                    multi_stark_cuda_fri_chunk_interp_add(
+                        self.device_id,
+                        self.handle.as_ptr(),
+                        slice.as_ptr().cast(),
+                        width,
+                        row_start,
+                        row_count,
+                        inv_offsets.as_ptr(),
+                        num_points,
+                    )
+                },
+                3 => unsafe {
+                    multi_stark_cuda_fri_chunk_interp_add_ext3(
+                        self.device_id,
+                        self.handle.as_ptr(),
+                        slice.as_ptr().cast(),
+                        width,
+                        row_start,
+                        row_count,
+                        inv_offsets.as_ptr(),
+                        num_points,
+                    )
+                },
+                _ => unreachable!(),
+            };
+            if add_st != 0 {
+                return Err(format!(
+                    "chunked host interp add failed: CUDA error {add_st}"
+                ));
+            }
+            row_start += row_count;
+        }
+
+        let mut output = vec![Goldilocks::ZERO; output_count * self.ext_degree];
+        let fin_st = match self.ext_degree {
+            2 => unsafe {
+                multi_stark_cuda_fri_chunk_interp_finish(
+                    self.device_id,
+                    self.handle.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    width,
+                    scales_flat.as_ptr().cast(),
+                    num_points,
+                    raw_u64(ext_w),
+                )
+            },
+            3 => unsafe {
+                multi_stark_cuda_fri_chunk_interp_finish_ext3(
+                    self.device_id,
+                    self.handle.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    width,
+                    scales_flat.as_ptr().cast(),
+                    num_points,
+                )
+            },
+            _ => unreachable!(),
+        };
+        if fin_st != 0 {
+            return Err(format!(
+                "chunked host interp finish failed: CUDA error {fin_st}"
             ));
         }
         Ok(output)
@@ -6920,29 +7116,39 @@ pub(crate) fn bounded_parallel_map<T: Sync, R: Send>(
 /// Every point must lie outside that subgroup.
 pub(crate) fn barycentric_sums(
     device_id: i32,
-    trace: &RowMajorMatrix<Goldilocks>,
+    resident: Option<&CudaLde>,
+    trace: Option<&RowMajorMatrix<Goldilocks>>,
     points: &[Goldilocks],
 ) -> Vec<Vec<Goldilocks>> {
-    let height = trace.height();
-    let width = trace.width();
+    let (height, width) = match (resident, trace) {
+        (Some(dev), _) => (dev.height(), dev.width()),
+        (None, Some(mat)) => (mat.height(), mat.width()),
+        (None, None) => panic!("barycentric_sums requires a resident or host trace"),
+    };
     if points.is_empty() {
         return Vec::new();
     }
     let omega = Goldilocks::two_adic_generator(log2_strict_usize(height));
+    let omega_inv = omega.inverse();
     let raw_points: Vec<u64> = points.iter().map(|x| x.as_canonical_u64()).collect();
     let mut out = vec![0u64; points.len() * width];
-    // SAFETY: `trace` is a live contiguous `height × width` matrix of
-    // Goldilocks words, the point and output buffers match `points.len()`,
-    // and the call completes before returning.
+    let resident_ptr = resident.map_or(core::ptr::null(), CudaLde::raw_handle);
+    let trace_ptr = trace.map_or(core::ptr::null(), |m| m.values.as_ptr().cast());
+    // SAFETY: either `resident` is a live 1× device trace or `trace` is a live
+    // contiguous `height × width` matrix of Goldilocks words, the point and
+    // output buffers match `points.len()`, and the call completes before
+    // returning.
     let status = unsafe {
         multi_stark_cuda_barycentric_sums(
             device_id,
-            trace.values.as_ptr().cast(),
+            resident_ptr,
+            trace_ptr,
             height,
             width,
             raw_points.as_ptr(),
             raw_points.len(),
             omega.as_canonical_u64(),
+            omega_inv.as_canonical_u64(),
             out.as_mut_ptr(),
         )
     };
@@ -6950,6 +7156,56 @@ pub(crate) fn barycentric_sums(
     out.chunks_exact(width)
         .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
         .collect()
+}
+
+/// Evaluates `Σ_j trace[j, c] · ω^j / (x_q − ω^j)` on the GPU for extension
+/// points `points_flat` (`query_count * ext_degree` base-field coordinates),
+/// reading from `resident` when already held on device or streaming `trace` in
+/// double-buffered chunks. Returns `query_count * width * ext_degree` words.
+pub(crate) fn barycentric_ext_sums(
+    device_id: i32,
+    ext_degree: usize,
+    ext_w: Goldilocks,
+    resident: Option<&CudaLde>,
+    trace: Option<&RowMajorMatrix<Goldilocks>>,
+    points_flat: &[Goldilocks],
+) -> Vec<Goldilocks> {
+    assert_eq!(points_flat.len() % ext_degree, 0);
+    let query_count = points_flat.len() / ext_degree;
+    let (height, width) = match (resident, trace) {
+        (Some(dev), _) => (dev.height(), dev.width()),
+        (None, Some(mat)) => (mat.height(), mat.width()),
+        (None, None) => panic!("barycentric_ext_sums requires a resident or host trace"),
+    };
+    if query_count == 0 {
+        return Vec::new();
+    }
+    let omega = Goldilocks::two_adic_generator(log2_strict_usize(height));
+    let raw_points: Vec<u64> = points_flat.iter().map(|x| x.as_canonical_u64()).collect();
+    let mut out = vec![0u64; query_count * width * ext_degree];
+    let resident_ptr = resident.map_or(core::ptr::null(), CudaLde::raw_handle);
+    let trace_ptr = trace.map_or(core::ptr::null(), |m| m.values.as_ptr().cast());
+    // SAFETY: either `resident` is a live 1× device trace or `trace` is a live
+    // contiguous `height × width` matrix of Goldilocks words, `raw_points` has
+    // `query_count * ext_degree` words, and the synchronous call completes
+    // before returning.
+    let status = unsafe {
+        multi_stark_cuda_barycentric_ext_sums(
+            device_id,
+            ext_degree,
+            raw_u64(ext_w),
+            resident_ptr,
+            trace_ptr,
+            height,
+            width,
+            raw_points.as_ptr(),
+            query_count,
+            omega.as_canonical_u64(),
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "extension barycentric LDE openings");
+    out.into_iter().map(Goldilocks::new).collect()
 }
 
 /// One term of [`fri_combine_traces`]: a matrix's contribution
@@ -6969,21 +7225,38 @@ pub(crate) fn fri_combine_traces(
     device_id: i32,
     ext_degree: usize,
     ext_w: Goldilocks,
-    traces: &[(&RowMajorMatrix<Goldilocks>, Vec<CombineTerm<'_>>)],
+    traces: &[(
+        Option<&CudaLde>,
+        Option<&RowMajorMatrix<Goldilocks>>,
+        Vec<CombineTerm<'_>>,
+    )],
     weights: &[Goldilocks],
     slot_count: usize,
 ) -> Vec<RowMajorMatrix<Goldilocks>> {
     assert!(!traces.is_empty() && slot_count > 0);
     assert_eq!(weights.len() % ext_degree, 0);
-    let height = traces[0].0.height();
-    assert!(traces.iter().all(|(trace, _)| trace.height() == height));
+    let shape_of = |(resident, trace, _): &(
+        Option<&CudaLde>,
+        Option<&RowMajorMatrix<Goldilocks>>,
+        Vec<CombineTerm<'_>>,
+    )| match (resident, trace) {
+        (Some(dev), _) => (dev.height(), dev.width()),
+        (None, Some(mat)) => (mat.height(), mat.width()),
+        (None, None) => panic!("fri_combine_traces entry requires a resident or host trace"),
+    };
+    let height = shape_of(&traces[0]).0;
+    assert!(traces.iter().all(|entry| shape_of(entry).0 == height));
+    let resident_handles: Vec<*const c_void> = traces
+        .iter()
+        .map(|(resident, _, _)| resident.map_or(core::ptr::null(), CudaLde::raw_handle))
+        .collect();
     let pointers: Vec<*const u64> = traces
         .iter()
-        .map(|(trace, _)| trace.values.as_ptr().cast())
+        .map(|(_, trace, _)| trace.map_or(core::ptr::null(), |m| m.values.as_ptr().cast()))
         .collect();
-    let widths: Vec<usize> = traces.iter().map(|(trace, _)| trace.width()).collect();
-    let term_counts: Vec<usize> = traces.iter().map(|(_, terms)| terms.len()).collect();
-    let terms = traces.iter().flat_map(|(_, terms)| terms);
+    let widths: Vec<usize> = traces.iter().map(|entry| shape_of(entry).1).collect();
+    let term_counts: Vec<usize> = traces.iter().map(|(_, _, terms)| terms.len()).collect();
+    let terms = traces.iter().flat_map(|(_, _, terms)| terms);
     let slots: Vec<usize> = terms.clone().map(|term| term.slot).collect();
     let mut offsets: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
     let mut ys: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
@@ -6995,8 +7268,10 @@ pub(crate) fn fri_combine_traces(
     }
     let mut out = vec![0u64; slot_count * height * ext_degree];
     // SAFETY: every trace is a live contiguous matrix of its listed width and
-    // `height` rows, the term arrays hold `term_counts` entries in total with
-    // `ext_degree` coordinates each, and the call completes before returning.
+    // `height` rows (and any non-null `resident_handles[m]` is a live 1×
+    // device trace of the same shape), the term arrays hold `term_counts`
+    // entries in total with `ext_degree` coordinates each, and the call
+    // completes before returning.
     let status = unsafe {
         multi_stark_cuda_fri_combine_traces(
             device_id,
@@ -7004,6 +7279,7 @@ pub(crate) fn fri_combine_traces(
             raw_u64(ext_w),
             height,
             traces.len(),
+            resident_handles.as_ptr(),
             pointers.as_ptr(),
             widths.as_ptr(),
             weights.as_ptr().cast(),
@@ -7218,11 +7494,11 @@ pub(crate) fn enter_batch_pins_cache_scope() -> BatchPinsCacheGuard {
     BatchPinsCacheGuard { prev }
 }
 
-/// Evaluates generated stage-1 witness traces at `point` on `device_id`,
-/// reusing one [`CudaFriWorkspace`] per `(height, shift)` across circuits in a
-/// shard (and across shards inside [`enter_batch_pins_cache_scope`]) and
-/// falling back cleanly to portable CPU evaluation on host traces, tiny traces,
-/// or generator errors.
+/// Evaluates stage-1 witness traces (both host-resident and generated) at
+/// `point` on `device_id`, reusing one [`CudaFriWorkspace`] per `(height, shift)`
+/// across circuits in a shard (and across shards inside
+/// [`enter_batch_pins_cache_scope`]) and falling back cleanly to portable CPU
+/// evaluation on tiny traces or GPU/generator errors.
 pub(crate) fn evaluate_generated_pins_cuda<EF>(
     device_id: i32,
     traces: &[crate::witness::TraceSource<Goldilocks>],
@@ -7233,7 +7509,7 @@ pub(crate) fn evaluate_generated_pins_cuda<EF>(
 where
     EF: crate::traits::ExtensionOf<Goldilocks> + p3_field::BasedVectorSpace<Goldilocks>,
 {
-    use p3_field::{BasedVectorSpace, Field, TwoAdicField};
+    use p3_field::BasedVectorSpace;
     use std::collections::HashMap;
 
     const MIN_GPU_PIN_ROWS: usize = 1 << 10;
@@ -7241,14 +7517,10 @@ where
     if ext_degree != 2 && ext_degree != 3 {
         return None;
     }
-    let has_eligible_generated = traces.iter().any(|t| {
-        matches!(
-            t,
-            crate::witness::TraceSource::Generated(g)
-                if g.height() >= MIN_GPU_PIN_ROWS && g.width() > 0
-        )
-    });
-    if !has_eligible_generated {
+    let has_eligible = traces
+        .iter()
+        .any(|t| t.height() >= MIN_GPU_PIN_ROWS && t.width() > 0);
+    if !has_eligible {
         return None;
     }
 
@@ -7268,6 +7540,61 @@ where
         point_flat.iter().map(|&v| raw_u64(v)).collect::<Vec<u64>>(),
     );
 
+    fn get_workspace<'a, EF>(
+        workspaces: &'a mut HashMap<(usize, u64), (CudaFriWorkspace, Vec<Goldilocks>)>,
+        device_id: i32,
+        point: EF,
+        point_flat: &[Goldilocks],
+        ext_w: Goldilocks,
+        ext_degree: usize,
+        height: usize,
+        shift: Goldilocks,
+    ) -> &'a mut (CudaFriWorkspace, Vec<Goldilocks>)
+    where
+        EF: crate::traits::ExtensionOf<Goldilocks> + BasedVectorSpace<Goldilocks>,
+    {
+        use p3_field::{BasedVectorSpace, Field, TwoAdicField};
+        let key = (height, raw_u64(shift));
+        workspaces.entry(key).or_insert_with(|| {
+            let log_n = log2_strict_usize(height);
+            let g = Goldilocks::two_adic_generator(log_n);
+            let mut coset = vec![Goldilocks::ZERO; height];
+            const COSET_CHUNK: usize = 1 << 14;
+            if height >= COSET_CHUNK * 2 {
+                coset
+                    .par_chunks_mut(COSET_CHUNK)
+                    .enumerate()
+                    .for_each(|(index, chunk)| {
+                        let mut cur = shift * g.exp_u64((index * COSET_CHUNK) as u64);
+                        for value in chunk {
+                            *value = cur;
+                            cur *= g;
+                        }
+                    });
+            } else {
+                let mut cur = shift;
+                for value in &mut coset {
+                    *value = cur;
+                    cur *= g;
+                }
+            }
+            let ws = CudaFriWorkspace::new(
+                device_id,
+                point_flat,
+                &[height],
+                &coset,
+                ext_w,
+                ext_degree,
+            );
+            let shift_pow_n = shift.exp_power_of_2(log_n);
+            let factor = (point.exp_power_of_2(log_n) - EF::from(shift_pow_n))
+                * EF::from((Goldilocks::from_usize(height) * shift_pow_n).inverse());
+            let sf =
+                <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(&factor).to_vec();
+            (ws, sf)
+        })
+    }
+
     let eval_with = |workspaces: &mut HashMap<
         (usize, u64),
         (CudaFriWorkspace, Vec<Goldilocks>),
@@ -7280,63 +7607,62 @@ where
                 let mut row = fixed_row.clone().unwrap_or_default();
                 match trace {
                     crate::witness::TraceSource::Host(matrix) => {
-                        row.extend(crate::pinning::evaluate_columns(matrix, shift, point));
+                        let height = matrix.height();
+                        let width = matrix.width();
+                        if height >= MIN_GPU_PIN_ROWS && width > 0 {
+                            let (ws, scale_flat) = get_workspace(
+                                workspaces,
+                                device_id,
+                                point,
+                                &point_flat,
+                                ext_w,
+                                ext_degree,
+                                height,
+                                shift,
+                            );
+                            match ws.interpolate_host_matrix(matrix, &[0usize], scale_flat, ext_w) {
+                                Ok(flat) => {
+                                    row.extend(flat.chunks_exact(ext_degree).map(|c| {
+                                        EF::from_basis_coefficients_slice(c)
+                                            .expect("extension element")
+                                    }));
+                                }
+                                Err(_) => {
+                                    row.extend(crate::pinning::evaluate_columns(
+                                        matrix, shift, point,
+                                    ));
+                                }
+                            }
+                        } else {
+                            row.extend(crate::pinning::evaluate_columns(matrix, shift, point));
+                        }
                     }
                     crate::witness::TraceSource::Generated(generator) => {
                         let height = generator.height();
                         let width = generator.width();
                         if height >= MIN_GPU_PIN_ROWS && width > 0 {
-                            let key = (height, raw_u64(shift));
-                            let (ws, scale_flat) = workspaces.entry(key).or_insert_with(|| {
-                                let log_n = log2_strict_usize(height);
-                                let g = Goldilocks::two_adic_generator(log_n);
-                                let mut coset = vec![Goldilocks::ZERO; height];
-                                const COSET_CHUNK: usize = 1 << 14;
-                                if height >= COSET_CHUNK * 2 {
-                                    coset.par_chunks_mut(COSET_CHUNK).enumerate().for_each(
-                                        |(index, chunk)| {
-                                            let mut cur =
-                                                shift * g.exp_u64((index * COSET_CHUNK) as u64);
-                                            for value in chunk {
-                                                *value = cur;
-                                                cur *= g;
-                                            }
-                                        },
-                                    );
-                                } else {
-                                    let mut cur = shift;
-                                    for value in &mut coset {
-                                        *value = cur;
-                                        cur *= g;
-                                    }
-                                }
-                                let ws = CudaFriWorkspace::new(
-                                    device_id,
-                                    &point_flat,
-                                    &[height],
-                                    &coset,
-                                    ext_w,
-                                    ext_degree,
-                                );
-                                let shift_pow_n = shift.exp_power_of_2(log_n);
-                                let factor = (point.exp_power_of_2(log_n) - EF::from(shift_pow_n))
-                                    * EF::from(
-                                        (Goldilocks::from_usize(height) * shift_pow_n).inverse(),
-                                    );
-                                let sf =
-                                    <EF as BasedVectorSpace<Goldilocks>>::as_basis_coefficients_slice(
-                                        &factor,
-                                    )
-                                    .to_vec();
-                                (ws, sf)
-                            });
-                            match ws.interpolate_generated(
-                                generator.as_ref(),
-                                height,
-                                &[0usize],
-                                scale_flat,
+                            let (ws, scale_flat) = get_workspace(
+                                workspaces,
+                                device_id,
+                                point,
+                                &point_flat,
                                 ext_w,
-                            ) {
+                                ext_degree,
+                                height,
+                                shift,
+                            );
+                            let res = if let Some(shared) = generator.shared_host_matrix() {
+                                ws.interpolate_host_matrix(&shared, &[0usize], scale_flat, ext_w)
+                            } else {
+                                ws.interpolate_generated(
+                                    generator.as_ref(),
+                                    height,
+                                    &[0usize],
+                                    scale_flat,
+                                    ext_w,
+                                )
+                            };
+                            match res {
                                 Ok(flat) => {
                                     row.extend(flat.chunks_exact(ext_degree).map(|c| {
                                         EF::from_basis_coefficients_slice(c)
@@ -7696,6 +8022,76 @@ impl Drop for CudaMerkleTree {
 
 /// Device-resident digest tree for Plonky3's mixed-height binary MMCS layout.
 #[doc(hidden)]
+/// Device-resident buffer of `height` 32-byte Merkle leaf digests.
+pub(crate) struct CudaDigests {
+    device_id: i32,
+    handle: NonNull<c_void>,
+    height: usize,
+}
+
+// SAFETY: CUDA digest buffers are referenced only via synchronized C FFI calls
+// that select `device_id` before use, and destroyed exclusively on `Drop`.
+unsafe impl Send for CudaDigests {}
+unsafe impl Sync for CudaDigests {}
+
+impl CudaDigests {
+    pub(crate) fn new(device_id: i32, height: usize) -> Self {
+        assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert!(height.is_power_of_two());
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: synchronous FFI call returning an owned handle on success.
+        let status = unsafe { multi_stark_cuda_digests_create(device_id, &mut handle, height) };
+        check_cuda(status, "allocate CUDA device digests");
+        Self {
+            device_id,
+            handle: NonNull::new(handle).expect("CUDA returned a null digests handle"),
+            height,
+        }
+    }
+
+    pub(crate) fn from_host(device_id: i32, digests: &[[u8; 32]]) -> Self {
+        assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert!(digests.len().is_power_of_two());
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `digests` is live for the synchronous upload.
+        let status = unsafe {
+            multi_stark_cuda_digests_from_host(
+                device_id,
+                &mut handle,
+                digests.as_ptr().cast(),
+                digests.len(),
+            )
+        };
+        check_cuda(status, "upload host digests to CUDA");
+        Self {
+            device_id,
+            handle: NonNull::new(handle).expect("CUDA returned a null digests handle"),
+            height: digests.len(),
+        }
+    }
+
+    pub(crate) fn to_host(&self) -> Vec<[u8; 32]> {
+        let mut out = vec![[0u8; 32]; self.height];
+        // SAFETY: `out` has `self.height * 32` bytes and `self.handle` is live.
+        let status = unsafe {
+            multi_stark_cuda_digests_to_host(
+                self.device_id,
+                self.handle.as_ptr(),
+                out.as_mut_ptr().cast(),
+            )
+        };
+        check_cuda(status, "download CUDA device digests");
+        out
+    }
+}
+
+impl Drop for CudaDigests {
+    fn drop(&mut self) {
+        // SAFETY: `self.handle` is uniquely owned and freed once on drop.
+        let _ = unsafe { multi_stark_cuda_digests_destroy(self.device_id, self.handle.as_ptr()) };
+    }
+}
+
 pub struct CudaMixedMerkleTree {
     device_id: i32,
     handle: NonNull<c_void>,
@@ -7805,6 +8201,113 @@ impl CudaMixedMerkleTree {
             }
         };
         check_cuda(status, "hybrid CUDA height-group hashing");
+    }
+
+    /// Hashes a hybrid height group directly into device buffer `digests`
+    /// starting at `row_offset` without copying digests to host memory.
+    pub(crate) fn hash_hybrid_height_group_into_device(
+        device_id: i32,
+        digests: &CudaDigests,
+        row_offset: usize,
+        ldes: &[Option<&CudaLde>],
+        host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
+        domain_v6: bool,
+    ) {
+        assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert_eq!(digests.device_id, device_id);
+        assert_eq!(ldes.len(), host_matrices.len());
+        assert!(!ldes.is_empty(), "hybrid height group is empty");
+        assert!(
+            ldes.iter().flatten().all(|lde| lde.device_id == device_id),
+            "hybrid height group spans CUDA devices"
+        );
+        let heights = ldes
+            .iter()
+            .zip(host_matrices)
+            .map(|(lde, matrix)| lde.map_or_else(|| matrix.unwrap().height(), CudaLde::height))
+            .collect::<Vec<_>>();
+        let height = heights[0];
+        assert!(
+            heights.iter().all(|&candidate| candidate == height),
+            "hybrid height group contains unequal heights"
+        );
+        assert!(row_offset + height <= digests.height);
+        let handles = ldes
+            .iter()
+            .map(|lde| lde.map_or(core::ptr::null(), CudaLde::raw_handle))
+            .collect::<Vec<_>>();
+        let host_values = host_matrices
+            .iter()
+            .map(|matrix| matrix.map_or(core::ptr::null(), |matrix| matrix.values.as_ptr().cast()))
+            .collect::<Vec<_>>();
+        let widths = ldes
+            .iter()
+            .zip(host_matrices)
+            .map(|(lde, matrix)| lde.map_or_else(|| matrix.unwrap().width(), CudaLde::width))
+            .collect::<Vec<_>>();
+        // SAFETY: `digests` and every resident/host input remain live for this
+        // synchronous call, and `[row_offset .. row_offset + height]` is in bounds.
+        let status = unsafe {
+            multi_stark_cuda_hash_hybrid_height_group_device(
+                device_id,
+                digests.handle.as_ptr(),
+                row_offset,
+                handles.as_ptr(),
+                host_values.as_ptr(),
+                widths.as_ptr(),
+                heights.as_ptr(),
+                handles.len(),
+                height,
+                i32::from(domain_v6),
+            )
+        };
+        check_cuda(status, "hybrid CUDA device height-group hashing");
+    }
+
+    /// Builds a mixed-height Merkle tree directly from per-height device leaf
+    /// digest buffers without host round-trips.
+    #[must_use]
+    pub(crate) fn from_device_digests(
+        device_id: i32,
+        groups: &[(usize, CudaDigests)],
+        domain_v6: bool,
+    ) -> Self {
+        assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert!(!groups.is_empty(), "mixed Merkle tree has no digest groups");
+        assert!(
+            groups
+                .iter()
+                .all(|(h, d)| d.device_id == device_id && d.height == *h),
+            "device digest group height or device mismatch"
+        );
+        let handles: Vec<*const c_void> = groups
+            .iter()
+            .map(|(_, d)| d.handle.as_ptr().cast_const())
+            .collect();
+        let heights: Vec<usize> = groups.iter().map(|(h, _)| *h).collect();
+        let max_height = heights.iter().copied().max().unwrap();
+        let mut handle = core::ptr::null_mut();
+        let mut root = [0u8; 32];
+        // SAFETY: all device digest handles remain live for this synchronous
+        // call; the returned tree owns its allocated digest levels.
+        let status = unsafe {
+            multi_stark_cuda_mixed_merkle_create_from_device_digests(
+                device_id,
+                &mut handle,
+                root.as_mut_ptr(),
+                handles.as_ptr(),
+                heights.as_ptr(),
+                groups.len(),
+                i32::from(domain_v6),
+            )
+        };
+        check_cuda(status, "device-digest CUDA mixed Merkle tree creation");
+        Self {
+            device_id,
+            handle: NonNull::new(handle).expect("CUDA returned a null mixed Merkle tree handle"),
+            row_count: max_height,
+            root,
+        }
     }
 
     /// Builds a mixed-height tree from row groups ordered by descending,
@@ -8888,7 +9391,13 @@ pub(crate) fn configured_stage1_tree_cap_bytes() -> usize {
             .trim()
             .parse::<usize>()
             .expect("MULTI_STARK_STAGE1_TREE_CAP_BYTES must be a non-negative integer"),
-        Err(_) => DEFAULT_STAGE1_TREE_CAP_BYTES,
+        Err(_) => {
+            if effective_lde_storage() == LdeStorage::Recompute {
+                2usize << 30
+            } else {
+                DEFAULT_STAGE1_TREE_CAP_BYTES
+            }
+        }
     }
 }
 
@@ -9084,6 +9593,25 @@ impl TruncatedMerkleTree {
         let start = self.upper_offset(level);
         let len = self.row_count >> level;
         p3_symmetric::MerkleCap::new(self.upper_digests[start..start + len].to_vec())
+    }
+
+    #[must_use]
+    pub(crate) fn truncate_to(&self, cap_height: usize, max_bytes: usize) -> Self {
+        let new_drop = Self::choose_drop_levels(self.row_count, cap_height, max_bytes)
+            .max(self.drop_levels);
+        if new_drop == self.drop_levels {
+            return self.clone();
+        }
+        let base_count = self.row_count >> new_drop;
+        let digest_count = 2 * base_count - 1;
+        let start = self.upper_digests.len() - digest_count;
+        Self {
+            row_count: self.row_count,
+            drop_levels: new_drop,
+            upper_digests: self.upper_digests[start..].to_vec(),
+            dimensions: self.dimensions.clone(),
+            compress_domain: self.compress_domain,
+        }
     }
 
     #[inline]
@@ -9754,6 +10282,7 @@ unsafe extern "C" {
         ext_w: u64,
         height: usize,
         matrix_count: usize,
+        resident_handles: *const *const c_void,
         traces: *const *const u64,
         widths: *const usize,
         weights: *const u64,
@@ -9768,6 +10297,22 @@ unsafe extern "C" {
 
     fn multi_stark_cuda_barycentric_sums(
         device_id: i32,
+        resident_handle: *const c_void,
+        trace: *const u64,
+        height: usize,
+        width: usize,
+        points: *const u64,
+        query_count: usize,
+        omega: u64,
+        omega_inv: u64,
+        out: *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_barycentric_ext_sums(
+        device_id: i32,
+        ext_degree: usize,
+        ext_w: u64,
+        resident_handle: *const c_void,
         trace: *const u64,
         height: usize,
         width: usize,
@@ -9918,6 +10463,8 @@ unsafe extern "C" {
         handle: *const c_void,
         output: *mut u64,
     ) -> i32;
+    fn multi_stark_cuda_lde_promote_values_to_trace(handle: *mut c_void) -> i32;
+    fn multi_stark_cuda_lde_demote_trace_to_values(handle: *mut c_void) -> i32;
     fn multi_stark_cuda_lde_copy_rows_to_host(
         device_id: i32,
         handle: *const c_void,
@@ -10415,6 +10962,44 @@ unsafe extern "C" {
         heights: *const usize,
         matrix_count: usize,
         height: usize,
+    ) -> i32;
+    fn multi_stark_cuda_digests_create(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        height: usize,
+    ) -> i32;
+    fn multi_stark_cuda_digests_from_host(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        host_digests: *const u8,
+        height: usize,
+    ) -> i32;
+    fn multi_stark_cuda_digests_destroy(device_id: i32, handle: *mut c_void) -> i32;
+    fn multi_stark_cuda_digests_to_host(
+        device_id: i32,
+        handle: *const c_void,
+        out: *mut u8,
+    ) -> i32;
+    fn multi_stark_cuda_hash_hybrid_height_group_device(
+        device_id: i32,
+        digests_handle: *mut c_void,
+        row_offset: usize,
+        lde_handles: *const *const c_void,
+        host_values: *const *const u64,
+        widths: *const usize,
+        heights: *const usize,
+        matrix_count: usize,
+        height: usize,
+        domain_v6: i32,
+    ) -> i32;
+    fn multi_stark_cuda_mixed_merkle_create_from_device_digests(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        root: *mut u8,
+        digest_handles: *const *const c_void,
+        digest_heights: *const usize,
+        group_count: usize,
+        domain_v6: i32,
     ) -> i32;
     fn multi_stark_cuda_fri_merkle_create_v6(
         device_id: i32,

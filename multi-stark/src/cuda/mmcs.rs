@@ -64,30 +64,6 @@ impl HybridMerkleTree {
         }
     }
 
-    pub(crate) fn open_siblings(&self, index: usize, cap_height: usize) -> Vec<[u8; 32]> {
-        match self {
-            Self::Device(tree) => tree.open_siblings(index),
-            Self::Host(digests) => digests.open_single_proof(index, cap_height),
-            Self::Truncated(_) => {
-                unreachable!("truncated Merkle trees require open_siblings_with")
-            }
-        }
-    }
-
-    pub(crate) fn open_pruned_siblings(
-        &self,
-        indices: &[usize],
-        cap_height: usize,
-    ) -> PrunedMerklePaths<u8, 32> {
-        match self {
-            Self::Device(tree) => tree.open_pruned_siblings(indices),
-            Self::Host(digests) => digests.open_multi_proof(indices, cap_height),
-            Self::Truncated(_) => {
-                unreachable!("truncated Merkle trees require open_pruned_siblings_with")
-            }
-        }
-    }
-
     pub(crate) fn open_siblings_with(
         &self,
         index: usize,
@@ -324,6 +300,51 @@ fn release_generator_caches<M>(
     free_bytes
 }
 
+/// Demotes device-backed 1× recompute traces (such as stage-2 lookup traces
+/// held via `DeviceTracesRecompute`) to host RAM, largest first, until at
+/// least `target_free_bytes` of device memory are free.
+fn release_recompute_device_traces<M>(
+    device_id: i32,
+    data: &CudaMmcsData<M>,
+    protected_index: Option<usize>,
+    target_free_bytes: usize,
+) -> usize {
+    let mut free_bytes = super::device_memory_info(device_id).0;
+    let CudaMmcsData::Hybrid { recompute, .. } = data else {
+        return free_bytes;
+    };
+    let protected = protected_index.and_then(|idx| recompute.get(idx));
+    let mut candidates: Vec<(&RecomputeLde, usize)> = Vec::new();
+    for index in 0..recompute.len() {
+        if protected_index == Some(index) {
+            continue;
+        }
+        let Some(source) = recompute.get(index) else {
+            continue;
+        };
+        if !source.is_device_backed() {
+            continue;
+        }
+        if protected.is_some_and(|p| p.same_lde(source)) {
+            continue;
+        }
+        if candidates.iter().any(|(existing, _)| existing.same_lde(source)) {
+            continue;
+        }
+        candidates.push((source, source.trace_bytes()));
+    }
+    candidates.sort_unstable_by_key(|&(_, bytes)| core::cmp::Reverse(bytes));
+    for (source, _) in candidates {
+        if free_bytes >= target_free_bytes {
+            break;
+        }
+        if source.demote_device_to_host() {
+            free_bytes = super::device_memory_info(device_id).0;
+        }
+    }
+    free_bytes
+}
+
 fn evict_hybrid_resident<M>(
     data: &CudaMmcsData<M>,
     index: usize,
@@ -485,9 +506,9 @@ impl<M> CudaMmcsData<M> {
         matches!(
             self,
             Self::Hybrid {
-                tree: HybridMerkleTree::Truncated(_),
+                tree: HybridMerkleTree::Truncated(truncated),
                 ..
-            }
+            } if truncated.drop_levels() > 0
         )
     }
 
@@ -896,21 +917,25 @@ pub(super) fn recomputed_rows<M>(
         .into_iter()
         .filter(|&index| recompute.get(index).is_some())
         .collect();
-    for (position, &index) in selected.iter().enumerate() {
-        if out[index].is_some() {
+    let mut done = vec![false; selected.len()];
+    for (pos, &index) in selected.iter().enumerate() {
+        if done[pos] {
             continue;
         }
         let source = recompute.get(index).expect("selected recomputed matrix");
-        let values = source.rows(&rows_of(source));
-        for &other in &selected[position + 1..] {
-            if out[other].is_none()
+        let indices = rows_of(source);
+        let values = source.rows(&indices);
+        for (other_pos, &other) in selected.iter().enumerate().skip(pos + 1) {
+            if !done[other_pos]
                 && recompute
                     .get(other)
                     .is_some_and(|candidate| candidate.same_lde(source))
             {
+                done[other_pos] = true;
                 out[other] = Some(values.clone());
             }
         }
+        done[pos] = true;
         out[index] = Some(values);
     }
     out
@@ -1146,46 +1171,141 @@ impl CudaMmcs {
             self.cap_height,
             super::recompute::recompute_tree_bytes(),
         );
-        let digests = build_merkle_digests_from_height_hashes_above(
-            &heights,
-            |h, group| {
-                let stored: Vec<&std::sync::Arc<RowMajorMatrix<Goldilocks>>> = group
+        let hash_group = |h: usize, group: &[usize]| -> Vec<[u8; 32]> {
+            let stored: Vec<&std::sync::Arc<RowMajorMatrix<Goldilocks>>> = group
+                .iter()
+                .filter_map(|&idx| match &ldes[idx] {
+                    CommittedLde::Stored(matrix) => Some(matrix),
+                    CommittedLde::Recompute(_) => None,
+                })
+                .collect();
+            if stored.len() == group.len() {
+                return hash_shared_host_height_group(&stored, h, leaf_domain);
+            }
+            assert!(
+                stored.is_empty(),
+                "a Merkle height group mixes stored and recomputed LDEs"
+            );
+            let sources: Vec<&RecomputeLde> = group
+                .iter()
+                .filter_map(|&idx| match &ldes[idx] {
+                    CommittedLde::Recompute(source) => Some(source),
+                    CommittedLde::Stored(_) => None,
+                })
+                .collect();
+            super::recompute::hash_height_group(&sources, leaf_domain)
+        };
+        let tree_vram_needed = row_count
+            .saturating_mul(64)
+            .saturating_add(super::minimum_free_bytes())
+            .saturating_add(128 << 20);
+        let mut groups_by_height: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (idx, &h) in heights.iter().enumerate() {
+            groups_by_height.entry(h).or_default().push(idx);
+        }
+        let total_digest_bytes: usize = groups_by_height
+            .keys()
+            .fold(0usize, |acc, &h| acc.saturating_add(h.saturating_mul(32)));
+        let can_gpu_tree = heights.iter().all(|h| h.is_power_of_two())
+            && row_count <= usize::MAX / 96
+            && super::device_memory_info(self.device_id).0
+                >= tree_vram_needed.saturating_add(total_digest_bytes);
+        let tree = if can_gpu_tree {
+            let mut dev_digest_groups: Vec<(usize, super::CudaDigests)> =
+                Vec::with_capacity(groups_by_height.len());
+            for (h, group) in groups_by_height.into_iter().rev() {
+                let all_recompute = group
                     .iter()
-                    .filter_map(|&idx| match &ldes[idx] {
-                        CommittedLde::Stored(matrix) => Some(matrix),
-                        CommittedLde::Recompute(_) => None,
-                    })
-                    .collect();
-                if stored.len() == group.len() {
-                    return hash_shared_host_height_group(&stored, h, leaf_domain);
-                }
-                assert!(
-                    stored.is_empty(),
-                    "a Merkle height group mixes stored and recomputed LDEs"
+                    .all(|&idx| matches!(&ldes[idx], CommittedLde::Recompute(_)));
+                let dev_digests = if all_recompute {
+                    let sources: Vec<&RecomputeLde> = group
+                        .iter()
+                        .map(|&idx| match &ldes[idx] {
+                            CommittedLde::Recompute(source) => source,
+                            CommittedLde::Stored(_) => unreachable!(),
+                        })
+                        .collect();
+                    super::recompute::hash_height_group_device(&sources, leaf_domain)
+                } else {
+                    None
+                };
+                let dev_digests = dev_digests.unwrap_or_else(|| {
+                    let host_digests = hash_group(h, &group);
+                    assert_eq!(host_digests.len(), h);
+                    super::CudaDigests::from_host(self.device_id, &host_digests)
+                });
+                dev_digest_groups.push((h, dev_digests));
+            }
+            if super::device_memory_info(self.device_id).0 >= tree_vram_needed {
+                let dev_tree = CudaMixedMerkleTree::from_device_digests(
+                    self.device_id,
+                    &dev_digest_groups,
+                    self.is_domain_v6(),
                 );
-                let sources: Vec<&RecomputeLde> = group
-                    .iter()
-                    .filter_map(|&idx| match &ldes[idx] {
-                        CommittedLde::Recompute(source) => Some(source),
-                        CommittedLde::Stored(_) => None,
-                    })
-                    .collect();
-                super::recompute::hash_height_group(&sources, leaf_domain)
-            },
-            self.compress_domain(),
-            drop_levels,
-        );
-        // Openings rehash the dropped subtrees from regenerated rows.
-        let tree = if drop_levels == 0 {
-            HybridMerkleTree::Host(digests)
+                drop(dev_digest_groups);
+                if drop_levels == 0
+                    && self.cap_height == 0
+                    && row_count.saturating_mul(64) <= (4usize << 30)
+                {
+                    HybridMerkleTree::Device(dev_tree)
+                } else {
+                    let truncated = dev_tree.extract_truncated(
+                        dimensions.clone(),
+                        self.cap_height,
+                        super::recompute::recompute_tree_bytes(),
+                        self.is_domain_v6(),
+                    );
+                    drop(dev_tree);
+                    HybridMerkleTree::Truncated(truncated)
+                }
+            } else {
+                let mut prehashed: std::collections::HashMap<usize, Vec<[u8; 32]>> =
+                    dev_digest_groups
+                        .into_iter()
+                        .map(|(h, d)| (h, d.to_host()))
+                        .collect();
+                let digests = build_merkle_digests_from_height_hashes_above(
+                    &heights,
+                    |h, _| {
+                        prehashed
+                            .remove(&h)
+                            .expect("prehashed height group missing")
+                    },
+                    self.compress_domain(),
+                    drop_levels,
+                );
+                if drop_levels == 0 {
+                    HybridMerkleTree::Host(digests)
+                } else {
+                    HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
+                        &digests,
+                        row_count,
+                        drop_levels,
+                        dimensions.clone(),
+                        self.is_domain_v6(),
+                    ))
+                }
+            }
         } else {
-            HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
-                &digests,
-                row_count,
+            let digests = build_merkle_digests_from_height_hashes_above(
+                &heights,
+                hash_group,
+                self.compress_domain(),
                 drop_levels,
-                dimensions.clone(),
-                self.is_domain_v6(),
-            ))
+            );
+            // Openings rehash the dropped subtrees from regenerated rows.
+            if drop_levels == 0 {
+                HybridMerkleTree::Host(digests)
+            } else {
+                HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
+                    &digests,
+                    row_count,
+                    drop_levels,
+                    dimensions.clone(),
+                    self.is_domain_v6(),
+                ))
+            }
         };
         let commitment = tree.cap(self.cap_height);
         let mut committed_matrices = Vec::with_capacity(count);
@@ -1213,6 +1333,321 @@ impl CudaMmcs {
                 committed_matrices,
                 spilled_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
                 recompute: RecomputeTier::new(sources, Box::new(RecomputeLde::materialize)),
+                deferred_matrices: (0..count).map(|_| None).collect(),
+                dimensions,
+                retained_traces: (0..count).map(|_| None).collect(),
+                spilled_traces: std::sync::Mutex::new(Vec::new()),
+                tree,
+            },
+        )
+    }
+
+    /// Commits recomputable LDEs while reusing a retained [`TruncatedMerkleTree`]
+    /// verified by a fast multi-height spot check, falling back to full
+    /// [`Self::commit_recompute_storage`] if any checked row disagrees.
+    pub(crate) fn commit_recompute_with_retained_tree(
+        &self,
+        ldes: Vec<CommittedLde>,
+        truncated: TruncatedMerkleTree,
+    ) -> (
+        MerkleCap<Goldilocks, [u8; 32]>,
+        CudaMmcsData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        let count = ldes.len();
+        let dimensions: Vec<Dimensions> = ldes.iter().map(CommittedLde::dimensions).collect();
+        let fallback_ldes = ldes.clone();
+        let resident: Vec<Option<CudaLde>> = (0..count).map(|_| None).collect();
+        let resident_active: Vec<std::sync::atomic::AtomicBool> = (0..count)
+            .map(|_| std::sync::atomic::AtomicBool::new(false))
+            .collect();
+        let mut committed_matrices = Vec::with_capacity(count);
+        let mut sources = Vec::with_capacity(count);
+        for lde in ldes {
+            let cell = std::sync::OnceLock::new();
+            match lde {
+                CommittedLde::Stored(matrix) => {
+                    cell.set(matrix).expect("fresh shared host matrix cell");
+                    sources.push(None);
+                }
+                CommittedLde::Recompute(source) => sources.push(Some(source)),
+            }
+            committed_matrices.push(cell);
+        }
+        let spilled_matrices: Vec<std::sync::OnceLock<SpilledMatrix>> =
+            (0..count).map(|_| std::sync::OnceLock::new()).collect();
+        let deferred_matrices: Vec<DeferredWorker<RowMajorMatrix<Goldilocks>>> =
+            (0..count).map(|_| None).collect();
+        let recompute = RecomputeTier::new(sources, Box::new(RecomputeLde::materialize));
+        let spot_ok = truncated.dimensions() == dimensions.as_slice()
+            && truncated.domain_v6() == self.is_domain_v6()
+            && truncated.drop_levels() <= truncated.levels().saturating_sub(self.cap_height)
+            && truncated.verify_spot_check(|height, rows| {
+                hybrid_hash_height_rows(
+                    &resident,
+                    &resident_active,
+                    &committed_matrices,
+                    &spilled_matrices,
+                    &deferred_matrices,
+                    &recompute,
+                    &dimensions,
+                    self.leaf_domain,
+                    height,
+                    rows,
+                )
+            });
+        if spot_ok {
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] recompute stage1 reused retained truncated Merkle tree: rows={} drop_levels={}",
+                    truncated.row_count(),
+                    truncated.drop_levels(),
+                );
+            }
+            let commitment = truncated.cap(self.cap_height);
+            return (
+                commitment,
+                CudaMmcsData::Hybrid {
+                    resident,
+                    resident_active,
+                    materialize: Box::new(CudaLde::to_row_major_matrix),
+                    materialize_spilled: Box::new(SpilledMatrix::read_all),
+                    committed_matrices,
+                    spilled_matrices,
+                    recompute,
+                    deferred_matrices: (0..count).map(|_| None).collect(),
+                    dimensions,
+                    retained_traces: (0..count).map(|_| None).collect(),
+                    spilled_traces: std::sync::Mutex::new(Vec::new()),
+                    tree: HybridMerkleTree::Truncated(truncated),
+                },
+            );
+        }
+        self.commit_recompute_storage(fallback_ldes)
+    }
+
+    /// Commits round-one header-only stage-1 traces in recompute mode directly
+    /// from GPU-generated 1× traces when each height group fits in VRAM,
+    /// falling back to host materialization per height group when needed.
+    pub(crate) fn commit_recompute_header_only(
+        &self,
+        dft: &CudaDft,
+        evaluations: Vec<(
+            TwoAdicMultiplicativeCoset<Goldilocks>,
+            crate::witness::TraceSource<Goldilocks>,
+        )>,
+        log_blowup: usize,
+    ) -> (
+        MerkleCap<Goldilocks, [u8; 32]>,
+        CudaMmcsData<RowMajorMatrix<Goldilocks>>,
+    ) {
+        use p3_field::Field as _;
+
+        let started = std::time::Instant::now();
+        let count = evaluations.len();
+        let blowup_u32 = u32::try_from(log_blowup).expect("LDE blowup exceeds u32");
+        let dimensions: Vec<Dimensions> = evaluations
+            .iter()
+            .map(|(_, source)| Dimensions {
+                width: source.width(),
+                height: source
+                    .height()
+                    .checked_shl(blowup_u32)
+                    .expect("LDE height overflow"),
+            })
+            .collect();
+        let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+        let row_count = heights.iter().copied().max().expect("No matrices given?");
+        let drop_levels = TruncatedMerkleTree::choose_drop_levels(
+            row_count,
+            self.cap_height,
+            super::recompute::recompute_tree_bytes(),
+        );
+        let shifts: Vec<Goldilocks> = evaluations
+            .iter()
+            .map(|(domain, _)| Goldilocks::GENERATOR / domain.shift())
+            .collect();
+        let mut groups_by_height: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (idx, &h) in heights.iter().enumerate() {
+            groups_by_height.entry(h).or_default().push(idx);
+        }
+        let total_digest_bytes: usize = groups_by_height
+            .keys()
+            .fold(0usize, |acc, &h| acc.saturating_add(h.saturating_mul(32)));
+        let tree_vram_needed = row_count
+            .saturating_mul(64)
+            .saturating_add(super::minimum_free_bytes())
+            .saturating_add(128 << 20);
+        let use_device_digests = heights.iter().all(|h| h.is_power_of_two())
+            && row_count <= usize::MAX / 96
+            && super::device_memory_info(self.device_id).0
+                >= tree_vram_needed.saturating_add(total_digest_bytes);
+        let mut slots: Vec<Option<crate::witness::TraceSource<Goldilocks>>> =
+            evaluations.into_iter().map(|(_, s)| Some(s)).collect();
+        let tree = if use_device_digests {
+            let mut dev_digest_groups: Vec<(usize, super::CudaDigests)> =
+                Vec::with_capacity(groups_by_height.len());
+            for (h, group) in groups_by_height.into_iter().rev() {
+                let group_refs: Vec<(Goldilocks, &crate::witness::TraceSource<Goldilocks>)> = group
+                    .iter()
+                    .map(|&idx| (shifts[idx], slots[idx].as_ref().expect("source present")))
+                    .collect();
+                let dev_digests = super::recompute::hash_header_only_height_group_device(
+                    dft,
+                    &group_refs,
+                    log_blowup,
+                    self.leaf_domain,
+                )
+                .unwrap_or_else(|| {
+                    let sources: Vec<RecomputeLde> = group
+                        .iter()
+                        .map(|&idx| {
+                            let mat = slots[idx]
+                                .take()
+                                .expect("source present")
+                                .materialize_arc();
+                            RecomputeLde::new(dft.clone(), mat, shifts[idx], log_blowup)
+                        })
+                        .collect();
+                    let refs: Vec<&RecomputeLde> = sources.iter().collect();
+                    super::recompute::hash_height_group_device(&refs, self.leaf_domain)
+                        .unwrap_or_else(|| {
+                            let host = super::recompute::hash_height_group(&refs, self.leaf_domain);
+                            super::CudaDigests::from_host(self.device_id, &host)
+                        })
+                });
+                for &idx in &group {
+                    slots[idx] = None;
+                }
+                dev_digest_groups.push((h, dev_digests));
+            }
+            if super::device_memory_info(self.device_id).0 >= tree_vram_needed {
+                let dev_tree = CudaMixedMerkleTree::from_device_digests(
+                    self.device_id,
+                    &dev_digest_groups,
+                    self.is_domain_v6(),
+                );
+                drop(dev_digest_groups);
+                if drop_levels == 0
+                    && self.cap_height == 0
+                    && row_count.saturating_mul(64) <= (4usize << 30)
+                {
+                    HybridMerkleTree::Device(dev_tree)
+                } else {
+                    let truncated = dev_tree.extract_truncated(
+                        dimensions.clone(),
+                        self.cap_height,
+                        super::recompute::recompute_tree_bytes(),
+                        self.is_domain_v6(),
+                    );
+                    drop(dev_tree);
+                    HybridMerkleTree::Truncated(truncated)
+                }
+            } else {
+                let mut prehashed: std::collections::HashMap<usize, Vec<[u8; 32]>> =
+                    dev_digest_groups
+                        .into_iter()
+                        .map(|(h, d)| (h, d.to_host()))
+                        .collect();
+                let digests = build_merkle_digests_from_height_hashes_above(
+                    &heights,
+                    |h, _| {
+                        prehashed
+                            .remove(&h)
+                            .expect("prehashed height group missing")
+                    },
+                    self.compress_domain(),
+                    drop_levels,
+                );
+                if drop_levels == 0 {
+                    HybridMerkleTree::Host(digests)
+                } else {
+                    HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
+                        &digests,
+                        row_count,
+                        drop_levels,
+                        dimensions.clone(),
+                        self.is_domain_v6(),
+                    ))
+                }
+            }
+        } else {
+            let mut host_digest_groups: Vec<(usize, Vec<[u8; 32]>)> =
+                Vec::with_capacity(groups_by_height.len());
+            for (h, group) in groups_by_height.into_iter().rev() {
+                let group_refs: Vec<(Goldilocks, &crate::witness::TraceSource<Goldilocks>)> = group
+                    .iter()
+                    .map(|&idx| (shifts[idx], slots[idx].as_ref().expect("source present")))
+                    .collect();
+                let digests = super::recompute::hash_header_only_height_group(
+                    dft,
+                    &group_refs,
+                    log_blowup,
+                    self.leaf_domain,
+                )
+                .unwrap_or_else(|| {
+                    let sources: Vec<RecomputeLde> = group
+                        .iter()
+                        .map(|&idx| {
+                            let mat = slots[idx]
+                                .take()
+                                .expect("source present")
+                                .materialize_arc();
+                            RecomputeLde::new(dft.clone(), mat, shifts[idx], log_blowup)
+                        })
+                        .collect();
+                    let refs: Vec<&RecomputeLde> = sources.iter().collect();
+                    super::recompute::hash_height_group(&refs, self.leaf_domain)
+                });
+                for &idx in &group {
+                    slots[idx] = None;
+                }
+                assert_eq!(digests.len(), h);
+                host_digest_groups.push((h, digests));
+            }
+            let mut prehashed: std::collections::HashMap<usize, Vec<[u8; 32]>> =
+                host_digest_groups.into_iter().collect();
+            let digests = build_merkle_digests_from_height_hashes_above(
+                &heights,
+                |h, _| {
+                    prehashed
+                        .remove(&h)
+                        .expect("prehashed height group missing")
+                },
+                self.compress_domain(),
+                drop_levels,
+            );
+            if drop_levels == 0 {
+                HybridMerkleTree::Host(digests)
+            } else {
+                HybridMerkleTree::Truncated(TruncatedMerkleTree::from_upper_layers(
+                    &digests,
+                    row_count,
+                    drop_levels,
+                    dimensions.clone(),
+                    self.is_domain_v6(),
+                ))
+            }
+        };
+        if super::memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] header-only recompute commit: matrices={count} {:.3}s",
+                started.elapsed().as_secs_f64()
+            );
+        }
+        let commitment = tree.cap(self.cap_height);
+        (
+            commitment,
+            CudaMmcsData::Hybrid {
+                resident: (0..count).map(|_| None).collect(),
+                resident_active: (0..count)
+                    .map(|_| std::sync::atomic::AtomicBool::new(false))
+                    .collect(),
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+                spilled_matrices: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+                recompute: RecomputeTier::default(),
                 deferred_matrices: (0..count).map(|_| None).collect(),
                 dimensions,
                 retained_traces: (0..count).map(|_| None).collect(),
@@ -1482,7 +1917,9 @@ impl CudaMmcs {
                     max_bytes,
                     self.is_domain_v6(),
                 )),
-                HybridMerkleTree::Truncated(truncated) => Some(truncated.clone()),
+                HybridMerkleTree::Truncated(truncated) => {
+                    Some(truncated.truncate_to(self.cap_height, max_bytes))
+                }
             },
             CudaMmcsData::Cuda { resident, tree, .. } => {
                 let dimensions = resident
@@ -1578,8 +2015,14 @@ impl CudaMmcs {
     ) -> Vec<Option<RowMajorMatrix<Goldilocks>>> {
         match data {
             CudaMmcsData::Hybrid {
-                retained_traces, ..
-            } => retained_traces.iter_mut().map(Option::take).collect(),
+                retained_traces,
+                recompute,
+                ..
+            } => retained_traces
+                .iter_mut()
+                .enumerate()
+                .map(|(idx, slot)| slot.take().or_else(|| recompute.take_source_trace(idx)))
+                .collect(),
             CudaMmcsData::Cuda {
                 retained_traces, ..
             } => retained_traces
@@ -1977,6 +2420,16 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 return free_bytes;
             }
         }
+        free_bytes =
+            release_recompute_device_traces(self.device_id, data, protected_index, target_free_bytes);
+        if free_bytes >= target_free_bytes {
+            if super::memory_diagnostics_enabled() {
+                eprintln!(
+                    "[multi-stark/cuda] {phase} admitted after demoting recompute device traces: free={free_bytes}"
+                );
+            }
+            return free_bytes;
+        }
         let mut candidates = hybrid_resident_candidates(data, protected_index);
         while free_bytes < target_free_bytes && !candidates.is_empty() {
             let deficit_cells = target_free_bytes
@@ -2050,6 +2503,18 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                 if super::memory_diagnostics_enabled() {
                     eprintln!(
                         "[multi-stark/cuda] {phase} batch admitted after releasing generator caches: free={measured_free_bytes}"
+                    );
+                }
+                return measured_free_bytes;
+            }
+        }
+        for data in data {
+            measured_free_bytes =
+                release_recompute_device_traces(self.device_id, data, None, target_free_bytes);
+            if measured_free_bytes >= target_free_bytes {
+                if super::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] {phase} batch admitted after demoting recompute device traces: free={measured_free_bytes}"
                     );
                 }
                 return measured_free_bytes;

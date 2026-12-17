@@ -1009,7 +1009,7 @@ impl CudaDft {
         }
         let cpu = Radix2DitParallel::<Goldilocks>::default();
         let mut padded = shifted_coeffs.clone();
-        padded.pad_to_height(lde_height, Goldilocks::ZERO);
+        crate::hugepage::pad_matrix_to_height(&mut padded, lde_height, Goldilocks::ZERO);
         let lde = cpu
             .dft_batch(padded)
             .bit_reverse_rows()
@@ -1137,8 +1137,12 @@ impl CudaDft {
                             "[multi-stark/cuda] panel-streamed coset LDE -> host RAM: height={height}->{lde_height} width={width} panel_cols={panel_cols} free={free_bytes}"
                         );
                     }
-                    let mut out =
-                        RowMajorMatrix::new(Goldilocks::zero_vec(lde_height * width), width);
+                    let mut out = RowMajorMatrix::new(
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+                            lde_height * width,
+                        ),
+                        width,
+                    );
                     for col_start in (0..width).step_by(panel_cols) {
                         let count = (width - col_start).min(panel_cols);
                         let sub = extract_column_panel(matrix, col_start, count);
@@ -1229,8 +1233,12 @@ impl CudaDft {
                             "[multi-stark/cuda] panel-streamed shifted-coeff LDE -> host RAM: height={coeff_height}->{lde_height} width={width} panel_cols={panel_cols} free={free_bytes}"
                         );
                     }
-                    let mut out =
-                        RowMajorMatrix::new(Goldilocks::zero_vec(lde_height * width), width);
+                    let mut out = RowMajorMatrix::new(
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+                            lde_height * width,
+                        ),
+                        width,
+                    );
                     for col_start in (0..width).step_by(panel_cols) {
                         let count = (width - col_start).min(panel_cols);
                         let sub = extract_column_panel(shifted_coeffs, col_start, count);
@@ -1244,7 +1252,7 @@ impl CudaDft {
         }
         let cpu = Radix2DitParallel::<Goldilocks>::default();
         let mut padded = shifted_coeffs.clone();
-        padded.pad_to_height(lde_height, Goldilocks::ZERO);
+        crate::hugepage::pad_matrix_to_height(&mut padded, lde_height, Goldilocks::ZERO);
         let mut lde = cpu
             .dft_batch(padded)
             .bit_reverse_rows()
@@ -1287,7 +1295,7 @@ pub(crate) fn scatter_lde_panel_rows(
     }
     let row_bytes = count.saturating_mul(size_of::<u64>()).max(size_of::<u64>());
     let chunk_rows = (CHUNK_BYTES / row_bytes).clamp(1, height);
-    let mut chunk_buf = vec![0u64; chunk_rows * count];
+    let mut chunk_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * count);
     for row_start in (0..height).step_by(chunk_rows) {
         let n_rows = (height - row_start).min(chunk_rows);
         let slice = &mut chunk_buf[..n_rows * count];
@@ -1323,7 +1331,7 @@ pub(crate) fn extract_column_panel(
 ) -> RowMajorMatrix<Goldilocks> {
     let height = matrix.height();
     let width = matrix.width();
-    let mut values = Goldilocks::zero_vec(height * count);
+    let mut values = crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(height * count);
     if height >= 1024 {
         values
             .par_chunks_exact_mut(count)
@@ -2017,7 +2025,9 @@ impl CudaLde {
     #[must_use]
     pub(crate) fn to_row_major_matrix(&self) -> RowMajorMatrix<Goldilocks> {
         let len = self.height * self.width;
-        let mut storage = Vec::<core::mem::MaybeUninit<Goldilocks>>::with_capacity(len);
+        let mut storage = crate::hugepage::alloc_hugepage_vec_with_capacity::<
+            core::mem::MaybeUninit<Goldilocks>,
+        >(len);
         // SAFETY: the CUDA copy below initializes every byte before the storage
         // is converted to `Vec<Goldilocks>`. On failure it remains a safely
         // droppable vector of `MaybeUninit` values.
@@ -2090,8 +2100,8 @@ impl CudaLde {
         let width = self.width;
         let height = self.height;
         pack.append_streamed_panel(height, width, |sink| {
-            let mut cur_buf = vec![0u64; chunk_rows * width];
-            let mut next_buf = vec![0u64; chunk_rows * width];
+            let mut cur_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * width);
+            let mut next_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * width);
             let first_rows = height.min(chunk_rows);
             if first_rows == 0 {
                 return;
@@ -3600,7 +3610,8 @@ pub(crate) fn constraint_graph_roots(
     assert!(next_step <= quotient_size);
     let nodes = encode_constraint_node_slice(&graph.nodes);
     let roots: Vec<u32> = graph.zeros.iter().map(|root| root.0).collect();
-    let mut output = Goldilocks::zero_vec(quotient_size * roots.len());
+    let mut output =
+        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(quotient_size * roots.len());
     let status = unsafe {
         multi_stark_cuda_constraint_graph(
             main.device_id,
@@ -3670,7 +3681,8 @@ pub(crate) fn quotient_values_resident(
             ext_degree * plan.lookups.len().div_ceil(group_size)
         };
     assert_eq!(alpha.len(), ext_degree * expected_constraints);
-    let mut output = Goldilocks::zero_vec(ext_degree * quotient_size);
+    let mut output =
+        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(ext_degree * quotient_size);
     let preprocessed_ptr = preprocessed.map_or(core::ptr::null(), CudaLde::raw_handle);
     let status = match ext_degree {
         2 => unsafe {
@@ -4412,7 +4424,7 @@ unsafe extern "C" fn quotient_block_loader_cb(
             Some(mmcs::CudaMatrixSource::Spilled(spilled)) => {
                 let elems = state.block_rows * spilled.width();
                 if buf.len() != elems {
-                    buf.resize(elems, 0);
+                    *buf = crate::hugepage::alloc_hugepage_zeroed_u64(elems);
                 }
                 spilled.read_u64_rows_into(start_row, state.block_rows, buf);
                 buf.as_ptr()
@@ -4499,7 +4511,7 @@ pub(crate) fn quotient_eval_blocks(
     let mut host_values = if forward_transform {
         Vec::new()
     } else {
-        Goldilocks::zero_vec(quotient_size * ext_degree)
+        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(quotient_size * ext_degree)
     };
     let host_ptr = if forward_transform {
         core::ptr::null_mut()
@@ -4975,7 +4987,7 @@ pub(crate) fn quotient_eval_regenerated_zk(
     let mut host_values = if forward_transform {
         Vec::new()
     } else {
-        vec![Goldilocks::ZERO; quotient_size * ext_degree]
+        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(quotient_size * ext_degree)
     };
     let host_out_ptr = if forward_transform {
         core::ptr::null_mut()
@@ -5576,7 +5588,9 @@ impl CudaFriWorkspace {
         output_count: usize,
         ext_w: Goldilocks,
     ) -> Vec<Goldilocks> {
-        let mut output = vec![Goldilocks::ZERO; output_count * self.ext_degree];
+        let mut output = crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+            output_count * self.ext_degree,
+        );
         let status = match (self.ext_degree, tasks) {
             (2, CudaInterpolationTasks::Ext2(tasks)) => unsafe {
                 multi_stark_cuda_fri_interpolate_batch(
@@ -5670,8 +5684,8 @@ impl CudaFriWorkspace {
         const FRI_STREAM_CHUNK_BYTES: usize = 128 << 20;
         let row_bytes = spilled.row_bytes().max(size_of::<u64>());
         let chunk_rows = (FRI_STREAM_CHUNK_BYTES / row_bytes).clamp(1, polynomial_height.max(1));
-        let mut cur_buf = vec![0u64; chunk_rows * width];
-        let mut next_buf = vec![0u64; chunk_rows * width];
+        let mut cur_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * width);
+        let mut next_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * width);
         let first_rows = polynomial_height.min(chunk_rows);
         spilled.read_u64_rows_into(0, first_rows, &mut cur_buf[..first_rows * width]);
         let mut cur_start = 0usize;
@@ -5726,7 +5740,9 @@ impl CudaFriWorkspace {
             cur_rows = next_rows;
         }
 
-        let mut output = vec![Goldilocks::ZERO; output_count * self.ext_degree];
+        let mut output = crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+            output_count * self.ext_degree,
+        );
         let status = match self.ext_degree {
             2 => unsafe {
                 multi_stark_cuda_fri_chunk_interp_finish(
@@ -5849,7 +5865,9 @@ impl CudaFriWorkspace {
             row_start += row_count;
         }
 
-        let mut output = vec![Goldilocks::ZERO; output_count * self.ext_degree];
+        let mut output = crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+            output_count * self.ext_degree,
+        );
         let fin_st = match self.ext_degree {
             2 => unsafe {
                 multi_stark_cuda_fri_chunk_interp_finish(
@@ -5911,8 +5929,8 @@ impl CudaFriWorkspace {
         let alpha_count = col_weights_flat.len() / self.ext_degree;
         let row_bytes = spilled.row_bytes().max(size_of::<u64>());
         let chunk_rows = (FRI_STREAM_CHUNK_BYTES / row_bytes).clamp(1, height.max(1));
-        let mut cur_buf = vec![0u64; chunk_rows * width];
-        let mut next_buf = vec![0u64; chunk_rows * width];
+        let mut cur_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * width);
+        let mut next_buf = crate::hugepage::alloc_hugepage_zeroed_u64(chunk_rows * width);
         let first_rows = height.min(chunk_rows);
         spilled.read_u64_rows_into(0, first_rows, &mut cur_buf[..first_rows * width]);
         let mut cur_start = 0usize;
@@ -6818,7 +6836,8 @@ impl TwoAdicSubgroupDft<Goldilocks> for CudaDft {
             return BitReversalPerm::new_view(RowMajorMatrix::new(Vec::new(), width));
         }
         if height == 1 {
-            let mut values = Vec::with_capacity(extended_height * width);
+            let mut values =
+                crate::hugepage::alloc_hugepage_vec_with_capacity(extended_height * width);
             for _ in 0..extended_height {
                 values.extend_from_slice(&matrix.values);
             }
@@ -6829,7 +6848,8 @@ impl TwoAdicSubgroupDft<Goldilocks> for CudaDft {
         }
 
         let plan = self.lde_plan(height, width, added_bits, shift);
-        let mut output = Goldilocks::zero_vec(extended_height * width);
+        let mut output =
+            crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(extended_height * width);
 
         // SAFETY: the input/output and cached tables have the exact lengths
         // implied by the dimensions, their Goldilocks storage is u64-compatible,
@@ -6993,7 +7013,7 @@ pub(crate) fn fri_combine_traces(
         offsets.extend(term.offset.iter().map(PrimeField64::as_canonical_u64));
         ys.extend(term.y.iter().map(PrimeField64::as_canonical_u64));
     }
-    let mut out = vec![0u64; slot_count * height * ext_degree];
+    let mut out = crate::hugepage::alloc_hugepage_zeroed_u64(slot_count * height * ext_degree);
     // SAFETY: every trace is a live contiguous matrix of its listed width and
     // `height` rows, the term arrays hold `term_counts` entries in total with
     // `ext_degree` coordinates each, and the call completes before returning.
@@ -7528,7 +7548,7 @@ pub fn blake3_hash_rows(device_id: i32, messages: &[u8], message_bytes: usize) -
     if message_count == 0 {
         return Vec::new();
     }
-    let mut digests = vec![[0u8; 32]; message_count];
+    let mut digests = crate::hugepage::alloc_hugepage_zeroed_digests(message_count);
     // SAFETY: the input has `message_count` complete fixed-width rows, the
     // output has one 32-byte digest per row, and the call is synchronous.
     let status = unsafe {
@@ -7693,7 +7713,7 @@ impl CudaMixedMerkleTree {
             || host_matrices[0].map_or(0, Matrix::height),
             CudaLde::height,
         );
-        let mut digests = vec![[0u8; 32]; height];
+        let mut digests = crate::hugepage::alloc_hugepage_zeroed_digests(height);
         Self::hash_hybrid_height_group_into(
             device_id,
             ldes,
@@ -8128,7 +8148,7 @@ impl CudaMixedMerkleTree {
             || host_matrices[0].map_or(0, Matrix::height),
             CudaLde::height,
         );
-        let mut digests = vec![[0u8; 32]; height];
+        let mut digests = crate::hugepage::alloc_hugepage_zeroed_digests(height);
         Self::hash_hybrid_height_group_v6zk_range_into(
             device_id,
             ldes,
@@ -8599,7 +8619,7 @@ impl CudaMixedMerkleTree {
             TruncatedMerkleTree::choose_drop_levels(self.row_count, cap_height, max_bytes);
         let base_count = self.row_count >> drop_levels;
         let digest_count = 2 * base_count - 1;
-        let mut upper_digests = vec![[0u8; 32]; digest_count];
+        let mut upper_digests = crate::hugepage::alloc_hugepage_zeroed_digests(digest_count);
         // SAFETY: `self.handle` is live and `upper_digests` holds exactly
         // `2 * (row_count >> drop_levels) - 1` 32-byte digests.
         let status = unsafe {
@@ -8927,7 +8947,8 @@ impl TruncatedMerkleTree {
         );
         let drop_levels = Self::choose_drop_levels(row_count, cap_height, max_bytes);
         let base_count = row_count >> drop_levels;
-        let mut upper_digests = Vec::with_capacity(2 * base_count - 1);
+        let mut upper_digests =
+            crate::hugepage::alloc_hugepage_vec_with_capacity(2 * base_count - 1);
         for layer in &digests.digest_layers[drop_levels..] {
             upper_digests.extend_from_slice(layer);
         }
@@ -8988,7 +9009,8 @@ impl TruncatedMerkleTree {
             "TruncatedMerkleTree requires a binary Merkle tree"
         );
         let base_count = row_count >> drop_levels;
-        let mut upper_digests = Vec::with_capacity(2 * base_count - 1);
+        let mut upper_digests =
+            crate::hugepage::alloc_hugepage_vec_with_capacity(2 * base_count - 1);
         for layer in &digests.digest_layers[drop_levels..] {
             upper_digests.extend_from_slice(layer);
         }

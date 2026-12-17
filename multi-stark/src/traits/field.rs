@@ -108,7 +108,7 @@ pub trait Field:
     }
 
     fn zero_vec(len: usize) -> Vec<Self> {
-        vec![Self::ZERO; len]
+        crate::hugepage::alloc_hugepage_vec(Self::ZERO, len)
     }
 }
 

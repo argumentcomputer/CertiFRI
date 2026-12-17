@@ -237,7 +237,7 @@ pub(crate) fn shifted_quotient_slices<F: TwoAdicField + Ord>(
         .take(quotient_degree)
         .map(|w| w * n_inv)
         .collect();
-    let mut values = F::zero_vec(n * width);
+    let mut values = crate::hugepage::alloc_hugepage_p3_zero_vec(n * width);
     values
         .par_chunks_mut(width)
         .enumerate()
@@ -294,7 +294,7 @@ pub(crate) fn lde_from_shifted_coefficients<F: TwoAdicField + Ord>(
     log_blowup: usize,
 ) -> RowMajorMatrix<F> {
     let height = coefficients.height();
-    coefficients.pad_to_height(height << log_blowup, F::ZERO);
+    crate::hugepage::pad_matrix_to_height(&mut coefficients, height << log_blowup, F::ZERO);
     dft.dft_batch(coefficients)
         .bit_reverse_rows()
         .to_row_major_matrix()

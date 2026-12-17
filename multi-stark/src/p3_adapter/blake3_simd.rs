@@ -167,7 +167,7 @@ pub(crate) unsafe fn alloc_and_fill_digests(
     fill: impl FnOnce(&mut [MaybeUninit<[u8; 32]>]),
 ) -> Vec<[u8; 32]> {
     debug_assert!(active <= padded);
-    let mut vec: Vec<[u8; 32]> = Vec::with_capacity(padded);
+    let mut vec: Vec<[u8; 32]> = crate::hugepage::alloc_hugepage_vec_with_capacity(padded);
     let spare = &mut vec.spare_capacity_mut()[..padded];
     fill(&mut spare[..active]);
     for slot in &mut spare[active..padded] {

@@ -476,8 +476,12 @@ impl<F: Field> Circuit<F> {
             hash_definitions,
             merged_table_height: None,
         };
-        let mut successors = vec![0; layout.main_height * compiled.width];
-        let mut endpoints = vec![(usize::MAX, usize::MAX); compiled.circuit.num_values()];
+        let mut successors = vec![0usize; layout.main_height * compiled.width];
+        crate::hugepage::advise_hugepage_slice(&successors);
+        let mut endpoints = crate::hugepage::alloc_hugepage_vec(
+            (usize::MAX, usize::MAX),
+            compiled.circuit.num_values(),
+        );
         let mut wires = vec![compiled.circuit.zero; compiled.width];
         for row in 0..layout.main_height {
             compiled.layout_wires(row, &mut wires);
@@ -507,7 +511,7 @@ impl<F: Field> Circuit<F> {
         let cells = layout.main_height * width;
         let fixed_len = layout.main_height * fixed_width;
 
-        let mut wires = vec![self.zero; cells];
+        let mut wires = crate::hugepage::alloc_hugepage_vec(self.zero, cells);
         let mut fixed = F::zero_vec(fixed_len);
         if layout.main_heights.len() > 1 {
             // A fixed indicator, not a witness-controlled activation flag.
@@ -566,7 +570,8 @@ impl<F: Field> Circuit<F> {
 
         // Build each value's cycle in physical order using just its first and
         // last occurrence. No per-value heap allocations or stored cell lists.
-        let mut endpoints = vec![(usize::MAX, usize::MAX); self.num_values()];
+        let mut endpoints =
+            crate::hugepage::alloc_hugepage_vec((usize::MAX, usize::MAX), self.num_values());
         for (cell, value) in wires.iter().enumerate() {
             let row = cell / width;
             let col = cell % width;

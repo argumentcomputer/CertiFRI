@@ -2871,7 +2871,10 @@ impl CudaCommitMmcs<Goldilocks> for CudaMmcs {
                                             pack_host_matrix_rows(mat, start, n_rows)
                                         } else {
                                             let lde = resident[idx].as_ref().unwrap();
-                                            let mut words = vec![0u64; n_rows * lde.width()];
+                                            let mut words =
+                                                crate::hugepage::alloc_hugepage_zeroed_u64(
+                                                    n_rows * lde.width(),
+                                                );
                                             lde.copy_rows_to_host(start, n_rows, &mut words);
                                             pack_u64_words_canonical_le(&words)
                                         };
@@ -3019,7 +3022,7 @@ pub(crate) fn pack_host_matrix_rows(
 ) -> Vec<u8> {
     let width = mat.width();
     let elems = &mat.values[start_row * width..(start_row + num_rows) * width];
-    let mut out = vec![0u8; elems.len() * size_of::<u64>()];
+    let mut out = crate::hugepage::alloc_hugepage_zeroed_u8(elems.len() * size_of::<u64>());
     if elems.len() >= 4096 {
         out.par_chunks_exact_mut(8)
             .zip(elems.par_iter())
@@ -3035,7 +3038,7 @@ pub(crate) fn pack_host_matrix_rows(
 }
 
 pub(crate) fn pack_u64_words_canonical_le(words: &[u64]) -> Vec<u8> {
-    let mut out = vec![0u8; size_of_val(words)];
+    let mut out = crate::hugepage::alloc_hugepage_zeroed_u8(size_of_val(words));
     if words.len() >= 4096 {
         out.par_chunks_exact_mut(8)
             .zip(words.par_iter())

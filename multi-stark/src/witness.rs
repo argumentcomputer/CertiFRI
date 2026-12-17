@@ -78,12 +78,11 @@ impl<F: Field> TraceSource<F> {
         match self {
             Self::Host(m) => m,
             Self::Generated(g) => {
-                let mut values = vec![
-                    F::ZERO;
+                let mut values = F::zero_vec(
                     g.height()
                         .checked_mul(g.width())
-                        .expect("trace size overflow")
-                ];
+                        .expect("trace size overflow"),
+                );
                 g.write_rows(0, &mut values);
                 RowMajorMatrix::new(values, g.width())
             }

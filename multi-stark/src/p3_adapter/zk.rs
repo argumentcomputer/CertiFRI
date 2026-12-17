@@ -113,7 +113,7 @@ pub fn csprng_field_vec(count: usize) -> Vec<Val> {
 /// Deterministic expansion helper behind [`csprng_field_vec`].
 pub(crate) fn csprng_field_vec_from_seed(seed: &[u8; 32], count: usize) -> Vec<Val> {
     const CHUNK_ELEMS: usize = 4096;
-    let mut out = vec![Val::ZERO; count];
+    let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(count);
     let fill_chunk = |chunk_idx: usize, dst: &mut [Val]| {
         let mut hasher = blake3::Hasher::new_keyed(seed);
         hasher.update(
@@ -191,7 +191,7 @@ pub fn interleave_random_rows(mat: &RowMajorMatrix<Val>) -> RowMajorMatrix<Val> 
         return RowMajorMatrix::new(Vec::new(), 0);
     }
     let rand_vals = csprng_field_vec(height * width);
-    let mut out = vec![Val::ZERO; 2 * height * width];
+    let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(2 * height * width);
     out.par_chunks_mut(2 * width)
         .enumerate()
         .for_each(|(r, pair)| {
@@ -284,7 +284,7 @@ where
     let rand_base = csprng_field_vec(num_blinders * n * ext_degree);
     let tilde_rho: Vec<F> = rand_base.into_iter().map(Into::into).collect();
 
-    let mut values = F::zero_vec(2 * n * width);
+    let mut values = crate::hugepage::alloc_hugepage_p3_zero_vec(2 * n * width);
     let (low_rows, high_rows) = values.split_at_mut(n * width);
 
     low_rows

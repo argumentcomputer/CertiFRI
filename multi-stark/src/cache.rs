@@ -1785,7 +1785,7 @@ fn load_and_verify_merkle(path: &Path, meta: &CachedPreprocessedMeta) -> io::Res
     let mut hasher = blake3::Hasher::new_derive_key(MERKLE_HASH_DOMAIN);
     let mut digest_layers = Vec::with_capacity(num_layers);
     for layer_len in layer_lens {
-        let mut layer = vec![[0u8; 32]; layer_len];
+        let mut layer = crate::hugepage::alloc_hugepage_zeroed_digests(layer_len);
         reader.read_exact(layer.as_flattened_mut())?;
         hasher.update(layer.as_flattened());
         digest_layers.push(layer);

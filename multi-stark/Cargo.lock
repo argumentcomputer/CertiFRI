@@ -476,6 +476,7 @@ dependencies = [
  "criterion",
  "getrandom",
  "itertools 0.14.0",
+ "libc",
  "p3-air",
  "p3-baby-bear",
  "p3-blake3",

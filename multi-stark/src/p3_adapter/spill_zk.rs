@@ -1507,7 +1507,9 @@ where
                 let _guard = debug_span!("reduce matrix quotient", dims = %dim).entered();
 
                 let reduced_opening_for_log_height = reduced_openings[log_height]
-                    .get_or_insert_with(|| <EF as PrimeCharacteristicRing>::zero_vec(dim.height));
+                    .get_or_insert_with(|| {
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<EF>(dim.height)
+                    });
                 debug_assert_eq!(reduced_opening_for_log_height.len(), dim.height);
 
                 let mut point_params = Vec::with_capacity(points_for_mat.len());

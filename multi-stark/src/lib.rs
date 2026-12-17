@@ -10,6 +10,7 @@ pub use cuda::pcs as cuda_pcs;
 pub mod eval;
 pub mod expr;
 pub mod graph;
+pub(crate) mod hugepage;
 pub mod lookup;
 pub mod p3_adapter;
 pub mod pinning;

@@ -693,7 +693,7 @@ impl SpilledMatrix {
         let byte_len = num_rows
             .checked_mul(self.row_bytes())
             .expect("spilled read byte length overflow");
-        let mut buf = vec![0u8; byte_len];
+        let mut buf = crate::hugepage::alloc_hugepage_zeroed_u8(byte_len);
         self.read_raw_rows_into(start_row, num_rows, &mut buf);
         buf
     }
@@ -749,10 +749,11 @@ fn bytes_to_goldilocks(raw: &[u8]) -> Vec<Val> {
     let (chunks, remainder) = raw.as_chunks::<8>();
     debug_assert!(remainder.is_empty());
     if chunks.len() >= 4096 {
-        chunks
-            .par_iter()
-            .map(|&chunk| Goldilocks::new(u64::from_le_bytes(chunk)))
-            .collect()
+        let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(chunks.len());
+        out.par_iter_mut()
+            .zip(chunks.par_iter())
+            .for_each(|(dst, &chunk)| *dst = Goldilocks::new(u64::from_le_bytes(chunk)));
+        out
     } else {
         chunks
             .iter()
@@ -2529,7 +2530,9 @@ impl<Dft, FriMmcs> SpillableTwoAdicFriPcs<Dft, FriMmcs> {
                 let _guard = debug_span!("reduce matrix quotient", dims = %dim).entered();
 
                 let reduced_opening_for_log_height = reduced_openings[log_height]
-                    .get_or_insert_with(|| <EF as PrimeCharacteristicRing>::zero_vec(dim.height));
+                    .get_or_insert_with(|| {
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<EF>(dim.height)
+                    });
                 debug_assert_eq!(reduced_opening_for_log_height.len(), dim.height);
 
                 let mut point_params = Vec::with_capacity(points_for_mat.len());
@@ -2659,7 +2662,7 @@ impl<Dft: TwoAdicSubgroupDft<Val>, FriMmcs> SpillableTwoAdicFriPcs<Dft, FriMmcs>
 pub(crate) fn build_bitrev_coset(log_size: usize) -> Vec<Val> {
     let size = 1usize << log_size;
     let g = Val::two_adic_generator(log_size);
-    let mut coset = Val::zero_vec(size);
+    let mut coset = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(size);
     const CHUNK: usize = 4096;
     if size <= CHUNK {
         let mut cur = Val::GENERATOR;
@@ -2738,7 +2741,7 @@ fn goldilocks_quadratic_inverse_denominators<EF: ExtensionField<Val>>(
 
     let pw = PackedVal::WIDTH;
     let packs_per_chunk = CHUNK / pw;
-    let mut out = EF::zero_vec(coset.len());
+    let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<EF>(coset.len());
 
     let process_chunk = |scratch: &mut NormScratch, x_chunk: &[Val], out_chunk: &mut [EF]| {
         let (x_packed, x_tail) = PackedVal::pack_slice_with_suffix(x_chunk);
@@ -2838,7 +2841,7 @@ fn goldilocks_cubic_trinomial_inverse_denominators<EF: ExtensionField<Val>>(
 
     let pw = PackedVal::WIDTH;
     let packs_per_chunk = CHUNK / pw;
-    let mut out = EF::zero_vec(coset.len());
+    let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<EF>(coset.len());
 
     let process_chunk = |scratch: &mut CubicNormScratch, x_chunk: &[Val], out_chunk: &mut [EF]| {
         let (x_packed, x_tail) = PackedVal::pack_slice_with_suffix(x_chunk);

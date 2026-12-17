@@ -268,7 +268,7 @@ macro_rules! impl_field_via_p3 {
 
             #[inline]
             fn zero_vec(len: usize) -> Vec<Self> {
-                p3_field::PrimeCharacteristicRing::zero_vec(len)
+                $crate::hugepage::alloc_hugepage_p3_zero_vec(len)
             }
         }
     };

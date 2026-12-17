@@ -1088,13 +1088,13 @@ impl<F: Field> LookupValues<F> {
         let zero = <EF as Algebra<EF>>::ZERO;
         if self.num_lookups == 0 || self.height == 0 {
             return (
-                RowMajorMatrix::new(vec![zero; self.height * num_slots], num_slots),
+                RowMajorMatrix::new(EF::zero_vec(self.height * num_slots), num_slots),
                 zero,
             );
         }
 
         let chunk_rows = stage_2_chunk_rows(self.height, self.num_lookups);
-        let mut vec = vec![zero; self.height * num_slots];
+        let mut vec = EF::zero_vec(self.height * num_slots);
         let mut running = zero;
 
         let one = <EF as Algebra<EF>>::ONE;
@@ -1103,7 +1103,7 @@ impl<F: Field> LookupValues<F> {
             let num_chunk_messages = n_rows * self.num_lookups;
             let chunk_mults = &self.multiplicities
                 [row_start * self.num_lookups..(row_start + n_rows) * self.num_lookups];
-            let mut messages = vec![one; num_chunk_messages];
+            let mut messages = crate::hugepage::alloc_hugepage_vec(one, num_chunk_messages);
             messages
                 .par_chunks_exact_mut(self.num_lookups)
                 .zip(chunk_mults.par_chunks_exact(self.num_lookups))
@@ -1199,9 +1199,8 @@ fn batch_inverse_masked<F: Field, EF: ExtensionOf<F>>(
 ) -> Vec<EF> {
     debug_assert_eq!(messages.len(), multiplicities.len());
     const CHUNK: usize = 1 << 10;
-    let zero = <EF as Algebra<EF>>::ZERO;
     let one = <EF as Algebra<EF>>::ONE;
-    let mut out = vec![zero; messages.len()];
+    let mut out = EF::zero_vec(messages.len());
     out.par_chunks_mut(CHUNK)
         .zip(messages.par_chunks(CHUNK))
         .zip(multiplicities.par_chunks(CHUNK))
@@ -1411,7 +1410,7 @@ where
     let zero = <EF as Algebra<EF>>::ZERO;
     if num_lookups == 0 || height == 0 {
         return (
-            RowMajorMatrix::new(vec![zero; height * num_slots], num_slots),
+            RowMajorMatrix::new(EF::zero_vec(height * num_slots), num_slots),
             zero,
         );
     }
@@ -1423,7 +1422,7 @@ where
     );
 
     let chunk_rows = stage_2_chunk_rows(height, num_lookups);
-    let mut vec = vec![zero; height * num_slots];
+    let mut vec = EF::zero_vec(height * num_slots);
     let mut running = zero;
     let empty: [F; 0] = [];
     let graph = circuit
@@ -1444,7 +1443,7 @@ where
 
         let one = <EF as Algebra<EF>>::ONE;
         let mut multiplicities = F::zero_vec(n_rows * num_lookups);
-        let mut messages = vec![one; n_rows * num_lookups];
+        let mut messages = crate::hugepage::alloc_hugepage_vec(one, n_rows * num_lookups);
 
         multiplicities
             .par_chunks_exact_mut(num_lookups)
@@ -1591,7 +1590,8 @@ impl LookupValues<p3_goldilocks::Goldilocks> {
         let inverses = crate::traits::batch_inverse(&messages);
         drop(messages);
         let count = (rows.end - rows.start) * slots;
-        let mut flat = vec![p3_goldilocks::Goldilocks::ZERO; count * d];
+        let mut flat =
+            crate::hugepage::alloc_hugepage_p3_zero_vec::<p3_goldilocks::Goldilocks>(count * d);
         flat.par_chunks_mut(d).enumerate().for_each(|(index, dst)| {
             let local_row = index / slots;
             let slot = index % slots;

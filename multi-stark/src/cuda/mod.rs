@@ -6800,6 +6800,9 @@ fn lookup_graph_lde_resident_inner(
         },
         _ => unreachable!(),
     };
+    if status == 2 {
+        return None;
+    }
     check_cuda(status, "resident CUDA graph lookup LDE");
     let total = (0..ext_degree)
         .map(|c| tail[c] + tail[ext_degree + c])

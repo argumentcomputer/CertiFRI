@@ -11067,6 +11067,7 @@ int lookup_graph_lde_impl(int device_id,void** output_handle,uint64_t* total,
     if (status == cudaSuccess) status = synced;
     if(status==cudaSuccess)*output_handle=lde;else destroy_resident_lde(lde);
     cudaFree(prep_chunk);cudaFree(trace_chunk);cudaFree(scratch);cudaFree(work_slab);cudaFree(metadata);
+    if (status != cudaSuccess) (void)cudaGetLastError();
     return static_cast<int>(status);
 }
 

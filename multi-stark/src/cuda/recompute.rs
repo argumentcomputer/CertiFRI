@@ -1928,6 +1928,22 @@ fn barycentric_sums_host(
         .collect()
 }
 
+fn header_only_generator_bytes(
+    items: &[(Goldilocks, &crate::witness::TraceSource<Goldilocks>)],
+) -> (usize, usize) {
+    let mut max_state = 0usize;
+    let mut max_workspace = 0usize;
+    for (_, s) in items {
+        if let crate::witness::TraceSource::Generated(generator) = s {
+            if !generator.device_state_resident() {
+                max_state = max_state.max(generator.device_state_bytes());
+            }
+            max_workspace = max_workspace.max(generator.device_workspace_bytes());
+        }
+    }
+    (max_state, max_workspace)
+}
+
 /// Hashes one height group directly from device-generated 1× traces into a
 /// device-resident [`CudaDigests`] buffer without materializing traces or leaf
 /// digests in host RAM. Returns `None` when the height group cannot be hashed
@@ -1972,27 +1988,12 @@ pub(crate) fn hash_header_only_height_group_device(
         })
         .max()
         .unwrap_or(0);
-    let max_gen_workspace = items
-        .iter()
-        .filter_map(|(_, s)| match s {
-            crate::witness::TraceSource::Generated(generator) => {
-                let state_bytes = if generator.device_state_resident() {
-                    0
-                } else {
-                    generator.device_state_bytes()
-                };
-                Some(
-                    generator
-                        .device_workspace_bytes()
-                        .saturating_add(state_bytes),
-                )
-            }
-            crate::witness::TraceSource::Host(_) => None,
-        })
-        .max()
-        .unwrap_or(0);
+    // Uploaded generator state stays resident while subsequent in-place NTTs
+    // run; only the per-call launch workspace overlaps exclusively with scratch.
+    let (max_gen_state, max_gen_workspace) = header_only_generator_bytes(items);
     let min_block_bytes = trace_bytes
         .saturating_add(out_digest_bytes)
+        .saturating_add(max_gen_state)
         .saturating_add(max_in_place_scratch.max(max_gen_workspace))
         .saturating_add(minimum_free_bytes())
         .saturating_add(128 << 20);
@@ -2066,6 +2067,11 @@ pub(crate) fn hash_header_only_height_group_device(
                 panel.demote_trace_to_values();
                 gen_time += gen_started.elapsed();
                 let b_shift = block_shift(*shift, log_height, log_blowup, 0, block);
+                let plan = dft.lde_plan(trace_height, panel.width(), 0, b_shift);
+                let scratch_needed = plan.scratch_bytes().saturating_add(plan.constant_bytes());
+                if device_memory_info(device_id).0 < scratch_needed {
+                    return None;
+                }
                 let ntt_started = std::time::Instant::now();
                 if b_shift == *shift {
                     dft.coset_lde_in_place_batch(&[&panel], trace_height, 0, b_shift, usize::MAX);
@@ -2218,27 +2224,10 @@ pub(crate) fn hash_header_only_height_group(
         })
         .max()
         .unwrap_or(0);
-    let max_gen_workspace = items
-        .iter()
-        .filter_map(|(_, s)| match s {
-            crate::witness::TraceSource::Generated(generator) => {
-                let state_bytes = if generator.device_state_resident() {
-                    0
-                } else {
-                    generator.device_state_bytes()
-                };
-                Some(
-                    generator
-                        .device_workspace_bytes()
-                        .saturating_add(state_bytes),
-                )
-            }
-            crate::witness::TraceSource::Host(_) => None,
-        })
-        .max()
-        .unwrap_or(0);
+    let (max_gen_state, max_gen_workspace) = header_only_generator_bytes(items);
     let min_block_bytes = trace_bytes
         .saturating_add(trace_height.saturating_mul(32))
+        .saturating_add(max_gen_state)
         .saturating_add(max_in_place_scratch.max(max_gen_workspace))
         .saturating_add(minimum_free_bytes())
         .saturating_add(128 << 20);

@@ -1349,7 +1349,8 @@ where
                 }
                 if trace.height() == 2 * domain.size() {
                     let width = trace.width();
-                    let mut even = Vec::with_capacity(domain.size() * width);
+                    let mut even =
+                        crate::hugepage::alloc_hugepage_vec_with_capacity(domain.size() * width);
                     for row in 0..domain.size() {
                         let start = (2 * row) * width;
                         even.extend_from_slice(&trace.values[start..start + width]);
@@ -2126,8 +2127,11 @@ where
                                     continue;
                                 }
                                 let lh = log2_strict_usize(dims.height);
-                                let target = reduced[lh]
-                                    .get_or_insert_with(|| vec![Challenge::ZERO; dims.height]);
+                                let target = reduced[lh].get_or_insert_with(|| {
+                                    crate::hugepage::alloc_hugepage_p3_zero_vec::<Challenge>(
+                                        dims.height,
+                                    )
+                                });
                                 let compressed = mat
                                     .rowwise_packed_dot_product::<Challenge>(&packed_col_weights)
                                     .collect::<Vec<_>>();
@@ -2307,7 +2311,8 @@ where
                 for (lh, cpu_values) in cpu_reduced.into_iter().enumerate() {
                     if let Some(cpu_values) = cpu_values {
                         let count = cpu_values.len();
-                        let mut flat = Vec::with_capacity(count * ext_degree);
+                        let mut flat =
+                            crate::hugepage::alloc_hugepage_vec_with_capacity(count * ext_degree);
                         for value in cpu_values {
                             let (buf, d) =
                                 ext_to_goldilocks::<Goldilocks, Challenge>(value, ext_degree);
@@ -2450,7 +2455,9 @@ where
                 }
                 let log_height = log2_strict_usize(dims.height);
                 let reduced_opening_for_log_height = reduced_openings[log_height]
-                    .get_or_insert_with(|| vec![Challenge::ZERO; dims.height]);
+                    .get_or_insert_with(|| {
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Challenge>(dims.height)
+                    });
                 let mut point_params = Vec::with_capacity(points_for_mat.len());
                 for (&point, openings) in points_for_mat.iter().zip(openings_for_mat) {
                     let alpha_pow_offset = match &schedule {

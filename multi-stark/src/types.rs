@@ -952,8 +952,10 @@ where
                     host_matrices[index] = Some(panel_lde.to_row_major_matrix());
                     drop(panel_lde);
                 } else {
-                    let mut out =
-                        RowMajorMatrix::new(Val::zero_vec(lde_height * full_width), full_width);
+                    let mut out = RowMajorMatrix::new(
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(lde_height * full_width),
+                        full_width,
+                    );
                     let mut chunk_start = 0usize;
                     while chunk_start < quotient_degree {
                         let cc = (quotient_degree - chunk_start).min(panel_chunks);

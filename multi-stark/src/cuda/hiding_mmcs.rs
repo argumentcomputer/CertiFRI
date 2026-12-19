@@ -1163,7 +1163,9 @@ impl HidingCudaMmcs {
                                         (sp.read_raw_rows(row_start, n_rows), row_bytes)
                                     } else if let Some(mat) = host_matrices[i].as_ref() {
                                         let width = mat.width();
-                                        let mut raw = vec![0u8; n_rows * row_bytes];
+                                        let mut raw = crate::hugepage::alloc_hugepage_zeroed_u8(
+                                            n_rows * row_bytes,
+                                        );
                                         let slice = &mat.values
                                             [row_start * width..(row_start + n_rows) * width];
                                         for (chunk, elem) in
@@ -1173,9 +1175,13 @@ impl HidingCudaMmcs {
                                         }
                                         (raw, row_bytes)
                                     } else if let Some(lde) = resident[i].as_ref() {
-                                        let mut words = vec![0u64; n_rows * lde.width()];
+                                        let mut words = crate::hugepage::alloc_hugepage_zeroed_u64(
+                                            n_rows * lde.width(),
+                                        );
                                         lde.copy_rows_to_host(row_start, n_rows, &mut words);
-                                        let mut raw = vec![0u8; n_rows * row_bytes];
+                                        let mut raw = crate::hugepage::alloc_hugepage_zeroed_u8(
+                                            n_rows * row_bytes,
+                                        );
                                         for (chunk, &w) in
                                             raw.as_chunks_mut::<8>().0.iter_mut().zip(words.iter())
                                         {

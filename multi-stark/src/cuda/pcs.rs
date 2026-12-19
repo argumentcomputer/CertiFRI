@@ -984,7 +984,7 @@ pub(super) fn bit_reversed_coset<Val: TwoAdicField + PrimeField64>(
     assert_eq!(to_gold(Val::two_adic_generator(log_height)), generator);
     assert_eq!(to_gold(Val::GENERATOR), shift);
     let size = 1usize << log_height;
-    let mut coset = vec![Goldilocks::ZERO; size];
+    let mut coset = crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(size);
     const CHUNK: usize = 1 << 14;
     coset
         .par_chunks_mut(CHUNK)
@@ -2872,7 +2872,11 @@ where
             }
             let mut coeffs = self.dft.coset_idft_batch(trace.clone(), trace_shift);
             let width = coeffs.width();
-            coeffs.values.resize(domain.size() * width, Val::ZERO);
+            if domain.size() > coeffs.height() {
+                crate::hugepage::pad_matrix_to_height(&mut coeffs, domain.size(), Val::ZERO);
+            } else {
+                coeffs.values.truncate(domain.size() * width);
+            }
             let result = self
                 .dft
                 .coset_dft_batch(coeffs, domain.shift())
@@ -4000,8 +4004,11 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                                         continue;
                                     }
                                     let log_height = log2_strict_usize(dims.height);
-                                    let target = reduced[log_height]
-                                        .get_or_insert_with(|| vec![Challenge::ZERO; dims.height]);
+                                    let target = reduced[log_height].get_or_insert_with(|| {
+                                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Challenge>(
+                                            dims.height,
+                                        )
+                                    });
                                     let compressed = matrix
                                         .rowwise_packed_dot_product::<Challenge>(
                                             &packed_col_weights,
@@ -4187,7 +4194,8 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                 for (log_height, cpu_values) in cpu_reduced.into_iter().enumerate() {
                     if let Some(cpu_values) = cpu_values {
                         let count = cpu_values.len();
-                        let mut flat = Vec::with_capacity(count * ext_degree);
+                        let mut flat =
+                            crate::hugepage::alloc_hugepage_vec_with_capacity(count * ext_degree);
                         for value in cpu_values {
                             let (buf, d) = ext_to_goldilocks::<Val, Challenge>(value, ext_degree);
                             flat.extend_from_slice(&buf[..d]);
@@ -4385,7 +4393,9 @@ impl<Val, Dft, InputMmcs, FriMmcs> CudaTwoAdicFriPcs<Val, Dft, InputMmcs, FriMmc
                 }
                 let log_height = log2_strict_usize(dims.height);
                 let reduced_opening_for_log_height = reduced_openings[log_height]
-                    .get_or_insert_with(|| vec![Challenge::ZERO; dims.height]);
+                    .get_or_insert_with(|| {
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Challenge>(dims.height)
+                    });
                 let mut point_params = Vec::with_capacity(points_for_mat.len());
                 for (&point, openings) in points_for_mat.iter().zip(openings_for_mat) {
                     let alpha_pow_offset = match &schedule {
@@ -4475,10 +4485,15 @@ pub(super) fn read_spilled_rows_as<Val: PrimeField64>(
     if width == 0 || num_rows == 0 {
         return RowMajorMatrix::new(Vec::new(), width);
     }
-    let mut words = vec![0u64; num_rows * width];
+    let mut words = crate::hugepage::alloc_hugepage_zeroed_u64(num_rows * width);
     spilled.read_u64_rows_into(start_row, num_rows, &mut words);
     let values = if words.len() >= 4096 {
-        words.into_par_iter().map(Val::from_u64).collect()
+        let mut values = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(words.len());
+        values
+            .par_iter_mut()
+            .zip(words.par_iter())
+            .for_each(|(dst, &w)| *dst = Val::from_u64(w));
+        values
     } else {
         words.into_iter().map(Val::from_u64).collect()
     };
@@ -4510,7 +4525,11 @@ pub(super) fn compute_inverse_denominators_for_dims<
         .into_iter()
         .map(|(z, log_height)| {
             let count = 1usize << log_height;
-            let diffs: Vec<EF> = coset[..count].par_iter().map(|&x| z - x).collect();
+            let mut diffs = crate::hugepage::alloc_hugepage_p3_zero_vec::<EF>(count);
+            diffs
+                .par_iter_mut()
+                .zip(coset[..count].par_iter())
+                .for_each(|(dst, &x)| *dst = z - x);
             (z, batch_multiplicative_inverse(&diffs))
         })
         .collect()

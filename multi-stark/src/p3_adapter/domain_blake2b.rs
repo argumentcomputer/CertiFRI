@@ -1021,7 +1021,9 @@ where
                 let dim = dims[mat_idx];
                 let log_height = log2_strict_usize(dim.height);
                 let reduced_opening_for_log_height = reduced_openings[log_height]
-                    .get_or_insert_with(|| <EF as PrimeCharacteristicRing>::zero_vec(dim.height));
+                    .get_or_insert_with(|| {
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<EF>(dim.height)
+                    });
 
                 let mut point_params = Vec::with_capacity(points_for_mat.len());
                 for (&point, openings) in points_for_mat.iter().zip(openings_for_mat) {

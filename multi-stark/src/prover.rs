@@ -443,10 +443,7 @@ where
                 let degree = 1 << log_degrees[position];
                 let (trace, delta) = if circuit.graph.lookups.is_empty() {
                     (
-                        RowMajorMatrix::new(
-                            vec![<SC::Challenge as Algebra<SC::Challenge>>::ZERO; degree],
-                            1,
-                        ),
+                        RowMajorMatrix::new(<SC::Challenge as Field>::zero_vec(degree), 1),
                         <SC::Challenge as Algebra<SC::Challenge>>::ZERO,
                     )
                 } else {
@@ -1659,7 +1656,7 @@ where
 
     const PACKS_PER_CHUNK: usize = 16;
     let chunk_rows = PACKS_PER_CHUNK * width;
-    let mut out = vec![<SC::Challenge as Algebra<SC::Challenge>>::ZERO; quotient_size];
+    let mut out = <SC::Challenge as Field>::zero_vec(quotient_size);
 
     out.par_chunks_mut(chunk_rows).enumerate().for_each_init(
         || QuotientScratch {

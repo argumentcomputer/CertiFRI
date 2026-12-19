@@ -36,6 +36,9 @@ p3-merkle-tree = { git = "https://github.com/Plonky3/Plonky3", rev = "3152b14a89
 p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "3152b14a89067c83775a8076cc262ffc48a1fd7c" }
 p3-util = { git = "https://github.com/Plonky3/Plonky3", rev = "3152b14a89067c83775a8076cc262ffc48a1fd7c" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 # The CUDA transform engine. The fork supplies column batching, borrowed
 # streams and a runtime compatible with the Lean executable's C++ linkage.
 [dependencies.sppark]

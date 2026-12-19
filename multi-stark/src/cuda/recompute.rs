@@ -874,7 +874,10 @@ impl RecomputeLde {
         }
         let width = self.width();
         let block_len = (self.trace_height() << max_bits) * width;
-        let mut out = RowMajorMatrix::new(Goldilocks::zero_vec(rows * width), width);
+        let mut out = RowMajorMatrix::new(
+            crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(rows * width),
+            width,
+        );
         for (block, values) in out.values.chunks_exact_mut(block_len).enumerate() {
             self.for_each_panel(max_bits, block, |start, lde| {
                 scatter_lde_panel_rows(values, width, lde, start);
@@ -1163,7 +1166,7 @@ fn hash_height_group_with_salt(
         );
     }
 
-    let mut digests = vec![[0u8; 32]; height];
+    let mut digests = crate::hugepage::alloc_hugepage_zeroed_digests(height);
     let mut regenerate_time = std::time::Duration::ZERO;
     let mut hash_time = std::time::Duration::ZERO;
     for block in 0..blocks {
@@ -1227,7 +1230,9 @@ fn hash_height_group_with_salt(
                 .iter()
                 .map(|source| {
                     let mut block_matrix = RowMajorMatrix::new(
-                        Goldilocks::zero_vec(block_rows * source.width()),
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+                            block_rows * source.width(),
+                        ),
                         source.width(),
                     );
                     source.for_each_panel(added_bits, block, |start, lde| {

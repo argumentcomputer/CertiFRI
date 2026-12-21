@@ -251,7 +251,7 @@ fun P k₀ verifyM Valid l =>
 #print CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted
 
 /--
-info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted

@@ -343,7 +343,7 @@ theorem At.sampleIndices {s : FreeState F EF D} {i k : ℕ} (h : At ms s i (ms i
     obtain ⟨hv, hs⟩ := h.sampleBits_query P bits f m (by intro h0; split at hk <;> omega) b
     have hj : k - (if bits i = 0 then 0 else 1) = j := by omega
     rw [hj] at hv
-    rw [Challenger.sampleIndices, hv, ih hs (j + 1) (by omega), List.range_succ_eq_map,
+    rw [Challenger.sampleIndices]; dsimp only []; rw [hv, ih hs (j + 1) (by omega), List.range_succ_eq_map,
       List.map_cons, List.map_map]
     refine congrArg₂ _ rfl (List.map_congr_left fun t _ => ?_)
     rw [Function.comp_apply, Nat.add_right_comm, Nat.add_assoc]
@@ -379,7 +379,7 @@ theorem commitPhase_free [Inhabited D] (cpb : ℕ) (commits : Array D) (witnesse
       (hms r (Nat.lt_succ_self r)) (hbits r (Nat.lt_succ_self r))
     obtain ⟨hv, h3⟩ := h2.sampleExt P bits f m
     refine ⟨?_, fun hok i hi => ?_, _, h3⟩
-    · rw [commitPhase, hβ, hv, List.push_toArray, List.range_succ, List.map_append,
+    · rw [commitPhase]; dsimp only []; rw [hβ, hv, List.push_toArray, List.range_succ, List.map_append,
         List.map_singleton]
     · rw [commitPhase] at hok
       obtain ⟨hok₁, hok₂⟩ := Bool.and_eq_true_iff.mp hok

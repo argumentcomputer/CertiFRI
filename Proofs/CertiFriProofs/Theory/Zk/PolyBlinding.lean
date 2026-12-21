@@ -522,7 +522,7 @@ noncomputable def polyOfFinLin (b : ℕ) : (Fin b → K) →ₗ[K] K[X] where
     split_ifs <;> simp
   map_smul' c r := by
     ext m
-    simp only [coeff_smul, coeff_polyOfFin, Pi.smul_apply, smul_eq_mul, RingHom.id_apply]
+    simp only [AddMonoidAlgebra.coeff_smul_apply, coeff_polyOfFin, Pi.smul_apply, smul_eq_mul, RingHom.id_apply]
     split_ifs <;> simp
 
 /-- Multi-point evaluation of degree-`< b` polynomials at `xs : Fin k → K` as a `K`-linear map. -/

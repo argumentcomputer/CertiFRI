@@ -61,7 +61,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.roundErrJZk_le_128
 
-/-- info: 'CertiFri.Exec.Stark.hidingMmcs_prunedMmcs_binding' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.hidingMmcs_prunedMmcs_binding' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.hidingMmcs_prunedMmcs_binding
 
@@ -81,7 +81,7 @@ info: 'CertiFri.P3.GoldilocksExt3.prob_not_goodLogZk_ultraCompact400KBZk' depend
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.prob_not_goodLogZk_ultraCompact400KBZk
 
-/-- info: 'CertiFri.P3.Exec.zkGuardrails_trace_height_ge' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Exec.zkGuardrails_trace_height_ge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Exec.zkGuardrails_trace_height_ge
 

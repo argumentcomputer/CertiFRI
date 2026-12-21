@@ -36,7 +36,7 @@ info: @P3.KeyChecked.fixedTraceOk_eq : ∀ {D : Type} (sys : Stark.System P3.Gol
 #check @CertiFri.P3.KeyChecked.fixedTraceOk_eq
 
 /--
-info: 'CertiFri.P3.KeyChecked.fixedTraceOk_eq' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.fixedTraceOk_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.fixedTraceOk_eq
@@ -63,7 +63,7 @@ info: @P3.KeyChecked.oneShardBalanceKeyOk_eq : ∀ {D : Type} (sys : Stark.Syste
 #check @CertiFri.P3.KeyChecked.oneShardBalanceKeyOk_eq
 
 /--
-info: 'CertiFri.P3.KeyChecked.oneShardBalanceKeyOk_eq' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.oneShardBalanceKeyOk_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.oneShardBalanceKeyOk_eq
@@ -78,7 +78,7 @@ info: @Stark.Preset.friOk_binary : ∀ {P : Stark.Profile},
 #check @CertiFri.Stark.Preset.friOk_binary
 
 /--
-info: 'CertiFri.Stark.Preset.friOk_binary' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Preset.friOk_binary' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Preset.friOk_binary
@@ -138,7 +138,7 @@ info: @P3.KeyChecked.pinnedSysOk_spec : ∀ {P : Stark.Profile} {pre : Stark.Pre
 #check @CertiFri.P3.KeyChecked.pinnedSysOk_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.pinnedSysOk_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.pinnedSysOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.pinnedSysOk_spec
@@ -159,7 +159,7 @@ info: @P3.KeyChecked.oneShardSysOk_spec : ∀ {P : Stark.Profile} {pre : Stark.P
 #check @CertiFri.P3.KeyChecked.oneShardSysOk_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.oneShardSysOk_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.oneShardSysOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.oneShardSysOk_spec
@@ -178,7 +178,7 @@ info: @P3.KeyChecked.keyChecksPinned_spec : ∀ {P : Stark.Profile} {pre : Stark
 #check @CertiFri.P3.KeyChecked.keyChecksPinned_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.keyChecksPinned_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.keyChecksPinned_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.keyChecksPinned_spec
@@ -200,7 +200,7 @@ info: @P3.KeyChecked.keyChecksPinnedImported_spec : ∀ {P : Stark.Profile} {pre
 #check @CertiFri.P3.KeyChecked.keyChecksPinnedImported_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.keyChecksPinnedImported_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.keyChecksPinnedImported_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.keyChecksPinnedImported_spec
@@ -220,7 +220,7 @@ info: @P3.KeyChecked.keyChecksPinnedNoFixed_spec : ∀ {P : Stark.Profile} {pre 
 #check @CertiFri.P3.KeyChecked.keyChecksPinnedNoFixed_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.keyChecksPinnedNoFixed_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.keyChecksPinnedNoFixed_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.keyChecksPinnedNoFixed_spec
@@ -239,7 +239,7 @@ info: @P3.KeyChecked.keyChecksOneShard_spec : ∀ {P : Stark.Profile} {pre : Sta
 #check @CertiFri.P3.KeyChecked.keyChecksOneShard_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.keyChecksOneShard_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.keyChecksOneShard_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.keyChecksOneShard_spec
@@ -261,7 +261,7 @@ info: @P3.KeyChecked.keyChecksOneShardImported_spec : ∀ {P : Stark.Profile} {p
 #check @CertiFri.P3.KeyChecked.keyChecksOneShardImported_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.keyChecksOneShardImported_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.keyChecksOneShardImported_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.keyChecksOneShardImported_spec
@@ -281,7 +281,7 @@ info: @P3.KeyChecked.keyChecksOneShardNoFixed_spec : ∀ {P : Stark.Profile} {pr
 #check @CertiFri.P3.KeyChecked.keyChecksOneShardNoFixed_spec
 
 /--
-info: 'CertiFri.P3.KeyChecked.keyChecksOneShardNoFixed_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecked.keyChecksOneShardNoFixed_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecked.keyChecksOneShardNoFixed_spec

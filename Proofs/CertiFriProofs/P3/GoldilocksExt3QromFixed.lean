@@ -90,6 +90,7 @@ theorem bound_61_of_61_5_fixed {Q Nv NT : ℕ} (hQ : Q + Nv + 2 * NT ≤ 2 ^ 61)
     rw [heq]
     nlinarith [div_nonneg hnn (by positivity : (0 : ℝ) ≤ (2 : ℝ) ^ 123)]
 
+set_option maxRecDepth 4000 in
 /-- Strict `< 1` from `(7 / 8) * (M^2 / 2^123)` when `M^2 ≤ 2^123`. -/
 theorem sub_one_of_61_5_fixed {Q Nv NT : ℕ} (hQ : (Q + Nv + 2 * NT) ^ 2 ≤ 2 ^ 123) :
     (7 / 8 : ℝ) * (((Q + Nv + 2 * NT : ℝ) ^ 2) / (2 : ℝ) ^ 123) < 1 := by
@@ -99,6 +100,7 @@ theorem sub_one_of_61_5_fixed {Q Nv NT : ℕ} (hQ : (Q + Nv + 2 * NT) ^ 2 ≤ 2 
     simpa only [Nat.cast_pow, Nat.cast_add, Nat.cast_mul, Nat.cast_ofNat] using this
   linarith
 
+set_option maxRecDepth 4000 in
 /-- Tightened `64.0`-bit reduction with pre-adversary keygen cost `NT`:
 `32 * M^2 * εmax + 96 * M^3 / 2^256 + 2 * (Nv + NT) / cardY ≤ (7 / 8) * (M / 2^64)^2`
 for `M = Q + Nv + 2 * NT ≤ 2^64`, `εmax ≤ (3 / 4) / 2^133`, `2^256 ≤ cardY`. -/
@@ -152,6 +154,7 @@ theorem qrom64_bound_7_8_fixed {εmax : ℝ} {Q Nv NT : ℕ} {cardY : ℝ}
             mul_le_mul_of_nonneg_right (by norm_num) (sq_nonneg _)
   linarith
 
+set_option maxRecDepth 4000 in
 theorem sub_one_of_64_fixed {Q Nv NT : ℕ} (hQ : Q + Nv + 2 * NT ≤ 2 ^ 64) :
     (7 / 8 : ℝ) * (((Q + Nv + 2 * NT : ℝ) / 2 ^ 64) ^ 2) < 1 := by
   have hle : (Q + Nv + 2 * NT : ℝ) / 2 ^ 64 ≤ 1 := by
@@ -457,6 +460,7 @@ theorem stdQro61_verifyBatchTensorPinned_v6_fixedKeygen_uncond_checked
     hadm hpinOk hmainOk hkey hT hfslots hslots hcommit hquery hwidth hAdvU hψ0
     (bound_61_of_61_5_fixed hQ).1 hNv attempt).trans (bound_61_of_61_5_fixed hQ).2
 
+set_option maxRecDepth 4000 in
 /-- Strict sub-unit (`< 1`) `61.5`-bit corollary for full-cap inner `v6` pre-adversary honest
 classical keygen. -/
 theorem stdQro61_5_verifyBatchTensorPinned_v6_fixedKeygen_uncond_checked_sub_one
@@ -781,6 +785,7 @@ theorem stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_fixedKeygen_uncond_chec
     hadm hpinOk hmainOk hkey hT hfslots hslots hwidth hAdvU hψ0 Q Nv hNv attempt).trans
     (fullCap_qrom_bound_61_5_fixed hQ (card_pinnedSpongeAns_ge fslots slots width))
 
+set_option maxRecDepth 4000 in
 /-- Strict sub-unit (`< 1`) `61.5`-bit corollary for full-cap EP1 `compact400KBBalanced`
 pre-adversary honest classical keygen. -/
 theorem stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_fixedKeygen_uncond_checked_sub_one
@@ -1010,6 +1015,7 @@ theorem stdQro64_verifyBatchTensorPinned_v6_fixedKeygen_uncond_checked
     hkey hT hAdvU hψ0 Q Nv hNv attempt
   exact hmain.trans (qrom64_bound_7_8_fixed le_rfl hQ (card_pinnedSpongeAns_ge fslots slots width))
 
+set_option maxRecDepth 4000 in
 /-- Strict sub-unit (`< 1`) `64.0`-bit corollary for inner `v6` pre-adversary honest classical
 keygen (`BatchLogDegLE 23`, `Q + Nv + 2 * NT ≤ 2^64`). -/
 theorem stdQro64_verifyBatchTensorPinned_v6_fixedKeygen_uncond_checked_sub_one

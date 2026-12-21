@@ -1526,6 +1526,7 @@ noncomputable def singleFixedRootZkH {fslots slots width : ℕ}
   Merkle.root (funHasher spongeIface (singleZkSpongeOracle sys prm sw B H))
     (fixedTreeZk starkModel sys T σ)
 
+set_option maxRecDepth 4000 in
 /-- **Unconditional Pre-Adversary Honest Classical Hiding Keygen Standard-QRO Soundness for
 1-Shard Hiding (`v6-zk`) Single Proofs (`stdQro_verifySingleMultiZk_fixedKeygen_concrete_uncond`)**:
 models honest classical keygen running `d_H := singleFixedRootZkH sys T prm σ B.toBounds H`

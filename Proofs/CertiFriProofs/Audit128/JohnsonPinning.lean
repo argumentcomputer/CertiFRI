@@ -35,7 +35,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.fractionLE_pinFail1
 
-/-- info: 'CertiFri.Exec.Stark.length_shardPairs_le' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.length_shardPairs_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.length_shardPairs_le
 

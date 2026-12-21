@@ -22,7 +22,7 @@ info: @Zk.RootSetup.fixedOpeningMats : {D : Type} →
 #check @CertiFri.Zk.RootSetup.fixedOpeningMats
 
 /--
-info: 'CertiFri.Zk.RootSetup.fixedOpeningMats' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Zk.RootSetup.fixedOpeningMats' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Zk.RootSetup.fixedOpeningMats
@@ -69,7 +69,7 @@ info: Zk.RootSetup.fixLayB_withFixedCommit : ∀ (pub : P3.ByteZk.SinglePublic) 
 #check @CertiFri.Zk.RootSetup.fixLayB_withFixedCommit
 
 /--
-info: 'CertiFri.Zk.RootSetup.fixLayB_withFixedCommit' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Zk.RootSetup.fixLayB_withFixedCommit' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Zk.RootSetup.fixLayB_withFixedCommit

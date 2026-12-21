@@ -494,7 +494,7 @@ private theorem monic_vanishing {n : ℕ} (hn : n ≠ 0) : (X ^ n - 1 : K[X]).Mo
 
 /-- The vanishing polynomial of a domain of order `n` has degree `n`. -/
 private theorem natDegree_vanishing (n : ℕ) : (X ^ n - 1 : K[X]).natDegree = n := by
-  simpa using natDegree_X_pow_sub_C (n := n) (r := (1 : K))
+  simpa using natDegree_X_pow_sub_C (n := n) (a := (1 : K))
 
 /-- A polynomial that vanishes on the `n` powers of a primitive `n`-th root of
 unity is the vanishing polynomial times its quotient by it. -/

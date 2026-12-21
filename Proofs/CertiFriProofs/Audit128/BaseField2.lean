@@ -1769,7 +1769,9 @@ info: @P3.VerifyBytesPinnedExtractBase.fri_of_verifyBytesPinnedOf : ∀ {P : Sta
 #check @CertiFri.P3.VerifyBytesPinnedExtractBase.fri_of_verifyBytesPinnedOf
 
 /--
-info: 'CertiFri.P3.VerifyBytesPinnedExtractBase.fri_of_verifyBytesPinnedOf' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesPinnedExtractBase.fri_of_verifyBytesPinnedOf' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedExtractBase.fri_of_verifyBytesPinnedOf
@@ -2846,6 +2848,7 @@ info: @P3.VerifyBytesPinnedExtractNoFixedBase.fri_of_verifyBytesPinnedOf_key : �
 
 /--
 info: 'CertiFri.P3.VerifyBytesPinnedExtractNoFixedBase.fri_of_verifyBytesPinnedOf_key' depends on axioms: [propext,
+ Classical.choice,
  Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
@@ -4118,7 +4121,9 @@ info: @P3.VerifyBytesUnpinnedBase.twoAdic_of_toSystem_preOk : ∀ {k : P3.Wire.K
 #check @CertiFri.P3.VerifyBytesUnpinnedBase.twoAdic_of_toSystem_preOk
 
 /--
-info: 'CertiFri.P3.VerifyBytesUnpinnedBase.twoAdic_of_toSystem_preOk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesUnpinnedBase.twoAdic_of_toSystem_preOk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedBase.twoAdic_of_toSystem_preOk
@@ -4163,7 +4168,9 @@ info: @P3.VerifyBytesUnpinnedBase.statementOk_of_verifyBytesOf : ∀ {P : Stark.
 #check @CertiFri.P3.VerifyBytesUnpinnedBase.statementOk_of_verifyBytesOf
 
 /--
-info: 'CertiFri.P3.VerifyBytesUnpinnedBase.statementOk_of_verifyBytesOf' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesUnpinnedBase.statementOk_of_verifyBytesOf' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedBase.statementOk_of_verifyBytesOf
@@ -4839,7 +4846,7 @@ info: @P3.VerifyBytesUnpinnedBase.verifyBytesOf_congr_key : ∀ {P : Stark.Profi
 #check @CertiFri.P3.VerifyBytesUnpinnedBase.verifyBytesOf_congr_key
 
 /--
-info: 'CertiFri.P3.VerifyBytesUnpinnedBase.verifyBytesOf_congr_key' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesUnpinnedBase.verifyBytesOf_congr_key' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedBase.verifyBytesOf_congr_key
@@ -4868,7 +4875,7 @@ info: @P3.VerifyBytesUnpinnedBase.toSystem_keyWith : ∀ {k : P3.Wire.Key} {sys 
 #check @CertiFri.P3.VerifyBytesUnpinnedBase.toSystem_keyWith
 
 /--
-info: 'CertiFri.P3.VerifyBytesUnpinnedBase.toSystem_keyWith' depends on axioms: [propext]
+info: 'CertiFri.P3.VerifyBytesUnpinnedBase.toSystem_keyWith' depends on axioms: [propext, Classical.choice]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesUnpinnedBase.toSystem_keyWith

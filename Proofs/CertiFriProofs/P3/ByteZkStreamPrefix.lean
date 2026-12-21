@@ -465,10 +465,10 @@ theorem lawZ (M : ℕ) :
       (l.length + (3 * ChallengerState.rejectionFuel : ℕ)) / 2 ^ 256 ≤
       (N3 : ℝ) * (M + N3) / 2 ^ 256 := by
     apply div_le_div_of_nonneg_right _ (by norm_num)
-    have : (l.length : ℝ) ≤ M := by exact_mod_cast hlen
-    have : (0 : ℝ) ≤ ((3 * ChallengerState.rejectionFuel : ℕ) : ℝ) := Nat.cast_nonneg _
+    have h1 : (l.length : ℝ) ≤ M := by exact_mod_cast hlen
+    have h2 : (0 : ℝ) ≤ ((3 * ChallengerState.rejectionFuel : ℕ) : ℝ) := Nat.cast_nonneg _
     unfold N3
-    nlinarith
+    exact mul_le_mul_of_nonneg_left (add_le_add_left h1 _) h2
   beta_reduce at hd
   linarith
 
@@ -724,15 +724,15 @@ theorem lawS (M C1 : ℕ) :
   have hm : (((C1 + kOpen) * N3 : ℕ) : ℝ) * (l.length + (((C1 + kOpen) * N3 : ℕ) : ℝ)) /
       2 ^ 256 ≤ (((C1 + kOpen) * N3 : ℕ) : ℝ) * (M + (((C1 + kOpen) * N3 : ℕ) : ℝ)) / 2 ^ 256 := by
     apply div_le_div_of_nonneg_right _ (by norm_num)
-    have : (l.length : ℝ) ≤ M := by exact_mod_cast hlen
-    have : (0 : ℝ) ≤ (((C1 + kOpen) * N3 : ℕ) : ℝ) := Nat.cast_nonneg _
-    nlinarith
+    have h1 : (l.length : ℝ) ≤ M := by exact_mod_cast hlen
+    have h2 : (0 : ℝ) ≤ (((C1 + kOpen) * N3 : ℕ) : ℝ) := Nat.cast_nonneg _
+    exact mul_le_mul_of_nonneg_left (add_le_add_left h1 _) h2
   have hRj := rejectProb_nonneg ChallengerState.rejectionFuel
   have hk2 : ((k : ℝ) + 2) ≤ (C1 : ℝ) := by exact_mod_cast (show k + 2 ≤ C1 by omega)
   have hRm : 3 * ((k : ℝ) + 2 + kOpen) * rejectProb ChallengerState.rejectionFuel ≤
       3 * ((C1 + kOpen : ℕ) : ℝ) * rejectProb ChallengerState.rejectionFuel := by
     push_cast
-    nlinarith
+    exact mul_le_mul_of_nonneg_right (by linarith only [hk2]) hRj
   linarith
 
 end LawSched

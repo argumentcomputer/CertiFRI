@@ -64,10 +64,10 @@ theorem lawDraw {M : ℕ} {s : ChallengerState} {l : Log ByteAns} (hout : s.outp
       (l.length + (3 * ChallengerState.rejectionFuel : ℕ)) / 2 ^ 256 ≤
       (N3 : ℝ) * (M + N3) / 2 ^ 256 := by
     apply div_le_div_of_nonneg_right _ (by norm_num)
-    have : (l.length : ℝ) ≤ M := by exact_mod_cast hlen
-    have : (0 : ℝ) ≤ ((3 * ChallengerState.rejectionFuel : ℕ) : ℝ) := Nat.cast_nonneg _
+    have h1 : (l.length : ℝ) ≤ M := by exact_mod_cast hlen
+    have h2 : (0 : ℝ) ≤ ((3 * ChallengerState.rejectionFuel : ℕ) : ℝ) := Nat.cast_nonneg _
     unfold N3
-    nlinarith
+    exact mul_le_mul_of_nonneg_left (add_le_add_left h1 _) h2
   beta_reduce at hd
   unfold deltaZ
   linarith

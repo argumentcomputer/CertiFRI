@@ -35,11 +35,11 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.okReads_pinOk
 
-/-- info: 'CertiFri.Exec.Stark.forget_starkShapePinned' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.forget_starkShapePinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.forget_starkShapePinned
 
-/-- info: 'CertiFri.Exec.Stark.logMaxHeight_starkShapePinned' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.logMaxHeight_starkShapePinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.logMaxHeight_starkShapePinned
 
@@ -71,7 +71,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.exists_balanced_of_pinnedChecks
 
-/-- info: 'CertiFri.Exec.Stark.two_final_of_verifyClaims' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.two_final_of_verifyClaims' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.two_final_of_verifyClaims
 
@@ -79,7 +79,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.exists_balanced_of_verifyBatchPinned
 
-/-- info: 'CertiFri.Exec.Stark.pinnedMessage_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.pinnedMessage_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.pinnedMessage_injective
 
@@ -135,7 +135,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.pinnedDoomed_congr
 
-/-- info: 'CertiFri.Exec.Stark.pinnedMessage_ne_nil' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.pinnedMessage_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.pinnedMessage_ne_nil
 
@@ -153,7 +153,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.pinningOk_sound
 
-/-- info: 'CertiFri.Stark.Admissible.mainWidthOk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.mainWidthOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.mainWidthOk_sound
 
@@ -207,7 +207,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.pinPcsStep_multi
 
-/-- info: 'CertiFri.Exec.Stark.starkShapePinned_flatten_ne_nil' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.starkShapePinned_flatten_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.starkShapePinned_flatten_ne_nil
 
@@ -385,11 +385,11 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_oneShardTensorMultiArityPinnedPrunedSpongeJ_ultraCompact400KBZk_digest32_checked
 
-/-- info: 'CertiFri.Stark.Admissible.rowBudgetOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.rowBudgetOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.rowBudgetOk_spec
 
-/-- info: 'CertiFri.Stark.Admissible.rowBudgetOk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.rowBudgetOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.rowBudgetOk_sound
 
@@ -397,15 +397,15 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.rowItemBound_eq
 
-/-- info: 'CertiFri.Stark.Admissible.pinningOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.pinningOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.pinningOk_spec
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_oneShard' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_oneShard' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinned_oneShard
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_covered' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_covered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinned_covered
 

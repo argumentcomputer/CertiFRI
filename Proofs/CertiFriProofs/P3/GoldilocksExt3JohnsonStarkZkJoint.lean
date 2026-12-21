@@ -26,6 +26,7 @@ section JohnsonJointZk
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- **Every round error of the state function of any number of circuits is at most
 `(3 / 4) / 2 ^ 128`** over `GoldilocksExt3`, provided the Johnson list bound `L` times the

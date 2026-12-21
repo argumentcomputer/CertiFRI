@@ -30,11 +30,11 @@ import CertiFriProofs.P3.VerifyCompactZkBytesImported
 
 namespace CertiFri.Audit128.CompactCodec
 
-/-- info: 'CertiFri.P3.Wire.decodeCompactV6_canonical' depends on axioms: [propext] -/
+/-- info: 'CertiFri.P3.Wire.decodeCompactV6_canonical' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.decodeCompactV6_canonical
 
-/-- info: 'CertiFri.P3.Wire.decodeBatch_encodeBatch' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Wire.decodeBatch_encodeBatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.decodeBatch_encodeBatch
 
@@ -5332,11 +5332,11 @@ info: @P3.VerifyCompactBytes.verifyCompactBytes_soundness_ep1Fast_noFixed_plain_
 
 /-! ## The hiding compact format -/
 
-/-- info: 'CertiFri.P3.Wire.decodeCompactV6Zk_canonical' depends on axioms: [propext] -/
+/-- info: 'CertiFri.P3.Wire.decodeCompactV6Zk_canonical' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.decodeCompactV6Zk_canonical
 
-/-- info: 'CertiFri.P3.CompactZkTransfer.zkSingleOf_zkOutput' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.CompactZkTransfer.zkSingleOf_zkOutput' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.CompactZkTransfer.zkSingleOf_zkOutput
 
@@ -7223,7 +7223,9 @@ info: @P3.VerifyCompactZkBytes.verifyCompactZkBytes_soundness_v6zk_keyed_plain_i
 
 /-! ## Hiding compact proofs for imported keys -/
 
-/-- info: 'CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytesOf_congr_key' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytesOf_congr_key' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyCompactZkBytes.verifyCompactZkBytesOf_congr_key
 

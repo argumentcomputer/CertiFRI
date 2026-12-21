@@ -1958,7 +1958,7 @@ info: Stark.Profile.zkKeyChecksSingleImported : Stark.Profile →
 #check @CertiFri.Stark.Profile.zkKeyChecksSingleImported
 
 /--
-info: 'CertiFri.Stark.Profile.zkKeyChecksSingleImported' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.zkKeyChecksSingleImported' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.zkKeyChecksSingleImported
@@ -1971,7 +1971,7 @@ info: Stark.ZkKeyChecks.keyOk : P3.Wire.ZkKey →
 #check @CertiFri.Stark.ZkKeyChecks.keyOk
 
 /--
-info: 'CertiFri.Stark.ZkKeyChecks.keyOk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.ZkKeyChecks.keyOk' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.ZkKeyChecks.keyOk
@@ -1984,7 +1984,7 @@ info: Stark.ZkKeyChecks.sysOk : Stark.Profile →
 #check @CertiFri.Stark.ZkKeyChecks.sysOk
 
 /--
-info: 'CertiFri.Stark.ZkKeyChecks.sysOk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.ZkKeyChecks.sysOk' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.ZkKeyChecks.sysOk

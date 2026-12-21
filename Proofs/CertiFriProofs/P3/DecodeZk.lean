@@ -204,7 +204,6 @@ theorem avg_tensorWeight_eq_zero_le {kOpen : ℕ} (o : Fin (2 ^ kOpen)) :
       avg (fun r : Fin kOpen → Fp3Model => ind (r b = 0)) = 1 / (Goldilocks.order : ℝ) ^ 3 := by
     intro b
     rw [avg_apply_eval_fun b (fun x : Fp3Model => ind (x = 0)), avg_ind, card_fp3Model_real]
-    congr 2
     rw [Finset.filter_eq' Finset.univ (0 : Fp3Model)]
     simp
   simp only [hone, Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
@@ -558,7 +557,7 @@ theorem mem_range_of_pow_eq_one {ζ : Fp3Model} {k : ℕ} (hk : k ≤ 32) (h : �
     rw [hpk, pow_succ, pow_mul, h, one_pow, one_mul]
   by_contra hζ
   have hP0 : (X ^ Goldilocks.order - X : Fp3Model[X]) ≠ 0 :=
-    FiniteField.X_pow_card_sub_X_ne_zero Fp3Model hp1
+    Polynomial.X_pow_sub_X_ne_zero (R := Fp3Model) hp1
   have hroot : ∀ x : Fp3Model, x ^ Goldilocks.order = x →
       x ∈ (X ^ Goldilocks.order - X : Fp3Model[X]).roots.toFinset := by
     intro x hx
@@ -579,7 +578,7 @@ theorem mem_range_of_pow_eq_one {ζ : Fp3Model} {k : ℕ} (hk : k ≤ 32) (h : �
   rw [Finset.card_insert_of_notMem hnot, card_range_algebraMap_fp3Model] at h1
   have h2 : (X ^ Goldilocks.order - X : Fp3Model[X]).roots.toFinset.card ≤ Goldilocks.order :=
     (Multiset.toFinset_card_le _).trans ((card_roots' _).trans
-      (FiniteField.X_pow_card_sub_X_natDegree_eq Fp3Model hp1).le)
+      (Polynomial.natDegree_X_pow_sub_X (R := Fp3Model) hp1).le)
   omega
 
 theorem toZMod_generator : Goldilocks.toZMod Goldilocks.generator = 7 := by

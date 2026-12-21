@@ -312,7 +312,7 @@ its runs are never fresh. -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.MaskFloor.maskCountP_of_check_shape
 
-/-- info: 'CertiFri.Zk.WholeProof.keygenTableOf_nonT_nil' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Zk.WholeProof.keygenTableOf_nonT_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Zk.WholeProof.keygenTableOf_nonT_nil
 

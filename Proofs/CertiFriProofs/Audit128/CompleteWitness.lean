@@ -400,6 +400,7 @@ theorem collisionBound_le_sq (Q : ℕ) : collisionBound Q ≤ (Q : ℝ) ^ 2 / 2 
 theorem inv_two_pow_le {a b : ℕ} (h : a ≤ b) : (1 : ℝ) / 2 ^ b ≤ 1 / 2 ^ a :=
   one_div_le_one_div_of_le (by positivity) (pow_le_pow_right₀ (by norm_num) h)
 
+set_option maxRecDepth 4000 in
 theorem rejE_le : rejE ≤ 1 / 2 ^ 200 := by
   have h := ChallengerUniform.rejectProb_rejectionFuel_lt
   rw [div_pow, one_pow, ← pow_mul] at h

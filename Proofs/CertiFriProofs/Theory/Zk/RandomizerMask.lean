@@ -152,7 +152,7 @@ theorem resEvalLin_injective {ζ : K} {m : ℕ} {xs : Fin m → F} (hd : 2 ≤ f
     have hlt := natDegree_polyOfFin_lt (by omega) r
     omega
   funext k
-  have := congrArg (fun p => coeff p k.val) hp0
+  have := congrArg (fun p => p.coeff k.val) hp0
   simpa [coeff_polyOfFin] using this
 
 theorem resEvalLin_bijective {ζ : K} {m : ℕ} {xs : Fin m → F} (hd : 2 ≤ finrank F K)
@@ -287,7 +287,7 @@ theorem maskSplit_bijective {ζ : K} {m : ℕ} {xs : Fin m → F} (hd : 2 ≤ fi
       rw [← modByMonic_add_div (polyOfFin r) (maskModulus ζ xs),
         ← modByMonic_add_div (polyOfFin r') (maskModulus ζ xs), hres, hquot]
     funext k
-    have := congrArg (fun p => coeff p k.val) hp
+    have := congrArg (fun p => p.coeff k.val) hp
     simpa [coeff_polyOfFin] using this
   · rintro ⟨o, T⟩
     obtain ⟨r₀, hr₀⟩ := (resEvalLin_bijective hd hζ hxs).2 o
@@ -359,7 +359,7 @@ noncomputable def maskJointLin (ζ : K) {m : ℕ} (xs : Fin m → F) {W : ℕ} (
       unfold maskCoeff
       rw [Finset.smul_sum]
       refine Finset.sum_congr rfl fun j _ => ?_
-      rw [Pi.smul_apply, polyOfFin_smul', smul_divByMonic, coeff_smul, smul_eq_mul, map_mul,
+      rw [Pi.smul_apply, polyOfFin_smul', smul_divByMonic, AddMonoidAlgebra.coeff_smul_apply, smul_eq_mul, map_mul,
         Algebra.smul_def]
       ring
 

@@ -111,11 +111,11 @@ namespace CertiFri.Audit128.Completeness
 #guard_msgs in
 #print axioms CertiFri.Stark.Model.fractionLE_challengesBad_pointBad
 
-/-- info: 'CertiFri.P3.Wire.decodeBatchPinned_encodeBatchPinned' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Wire.decodeBatchPinned_encodeBatchPinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Wire.decodeBatchPinned_encodeBatchPinned
 
-/-- info: 'CertiFri.P3.Wire.decodeBatch_encodeBatch' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Wire.decodeBatch_encodeBatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Wire.decodeBatch_encodeBatch
 

@@ -25,7 +25,7 @@ info: @Stark.Profile.powWitnessCanonicalZk_iff : ∀ {P : Stark.Profile} {p : P3
 #check @CertiFri.Stark.Profile.powWitnessCanonicalZk_iff
 
 /--
-info: 'CertiFri.Stark.Profile.powWitnessCanonicalZk_iff' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.powWitnessCanonicalZk_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.powWitnessCanonicalZk_iff
@@ -40,7 +40,7 @@ info: @Stark.Profile.powWitnessCanonicalZk_eq_false : ∀ {P : Stark.Profile} {p
 #check @CertiFri.Stark.Profile.powWitnessCanonicalZk_eq_false
 
 /--
-info: 'CertiFri.Stark.Profile.powWitnessCanonicalZk_eq_false' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.powWitnessCanonicalZk_eq_false' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.powWitnessCanonicalZk_eq_false
@@ -57,7 +57,7 @@ info: @Stark.Profile.preambleChecksZk_spec : ∀ {P : Stark.Profile} {sys : Star
 #check @CertiFri.Stark.Profile.preambleChecksZk_spec
 
 /--
-info: 'CertiFri.Stark.Profile.preambleChecksZk_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.preambleChecksZk_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.preambleChecksZk_spec
@@ -71,7 +71,9 @@ info: @Stark.Profile.singleCheckZkOf_powWitnessCanonicalZk : ∀ {P : Stark.Prof
 #check @CertiFri.Stark.Profile.singleCheckZkOf_powWitnessCanonicalZk
 
 /--
-info: 'CertiFri.Stark.Profile.singleCheckZkOf_powWitnessCanonicalZk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.singleCheckZkOf_powWitnessCanonicalZk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.singleCheckZkOf_powWitnessCanonicalZk
@@ -85,7 +87,9 @@ info: @P3.HidingCanonical.batchCheckZkOf_powWitnessCanonicalZk : ∀ {P : Stark.
 #check @CertiFri.P3.HidingCanonical.batchCheckZkOf_powWitnessCanonicalZk
 
 /--
-info: 'CertiFri.P3.HidingCanonical.batchCheckZkOf_powWitnessCanonicalZk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.batchCheckZkOf_powWitnessCanonicalZk' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.batchCheckZkOf_powWitnessCanonicalZk
@@ -102,7 +106,9 @@ info: @P3.HidingCanonical.verifyBytesZkSingleOf_rejects_nonzero_pow : ∀ {P : S
 #check @CertiFri.P3.HidingCanonical.verifyBytesZkSingleOf_rejects_nonzero_pow
 
 /--
-info: 'CertiFri.P3.HidingCanonical.verifyBytesZkSingleOf_rejects_nonzero_pow' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.verifyBytesZkSingleOf_rejects_nonzero_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.verifyBytesZkSingleOf_rejects_nonzero_pow
@@ -121,7 +127,9 @@ info: @P3.HidingCanonical.verifyBytesZkOf_rejects_nonzero_pow : ∀ {P : Stark.P
 #check @CertiFri.P3.HidingCanonical.verifyBytesZkOf_rejects_nonzero_pow
 
 /--
-info: 'CertiFri.P3.HidingCanonical.verifyBytesZkOf_rejects_nonzero_pow' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.verifyBytesZkOf_rejects_nonzero_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.verifyBytesZkOf_rejects_nonzero_pow
@@ -140,7 +148,9 @@ info: @P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_pow : ∀ {P : 
 #check @CertiFri.P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_pow
 
 /--
-info: 'CertiFri.P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_pow' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_pow
@@ -157,7 +167,9 @@ info: @P3.HidingCanonical.verifyBytesZkSingle_rejects_nonzero_pow : ∀ {P : Sta
 #check @CertiFri.P3.HidingCanonical.verifyBytesZkSingle_rejects_nonzero_pow
 
 /--
-info: 'CertiFri.P3.HidingCanonical.verifyBytesZkSingle_rejects_nonzero_pow' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.verifyBytesZkSingle_rejects_nonzero_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.verifyBytesZkSingle_rejects_nonzero_pow
@@ -175,7 +187,9 @@ info: @P3.HidingCanonical.verifyBytesZk_rejects_nonzero_pow : ∀ {P : Stark.Pro
 #check @CertiFri.P3.HidingCanonical.verifyBytesZk_rejects_nonzero_pow
 
 /--
-info: 'CertiFri.P3.HidingCanonical.verifyBytesZk_rejects_nonzero_pow' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.verifyBytesZk_rejects_nonzero_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.verifyBytesZk_rejects_nonzero_pow
@@ -193,7 +207,9 @@ info: @P3.HidingCanonical.verifyCompactZkBytes_rejects_nonzero_pow : ∀ {P : St
 #check @CertiFri.P3.HidingCanonical.verifyCompactZkBytes_rejects_nonzero_pow
 
 /--
-info: 'CertiFri.P3.HidingCanonical.verifyCompactZkBytes_rejects_nonzero_pow' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HidingCanonical.verifyCompactZkBytes_rejects_nonzero_pow' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HidingCanonical.verifyCompactZkBytes_rejects_nonzero_pow
@@ -226,6 +242,7 @@ info: @P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_commitPow_prese
 
 /--
 info: 'CertiFri.P3.HidingCanonical.verifyCompactZkBytesOf_rejects_nonzero_commitPow_preset' depends on axioms: [propext,
+ Classical.choice,
  Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in

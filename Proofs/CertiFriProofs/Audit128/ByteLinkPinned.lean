@@ -28,7 +28,7 @@ namespace CertiFri.Audit128.ByteLinkPinned
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedOf_keyedDigest
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytesPinnedOf_accepts' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesPinnedOf_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedOf_accepts
 

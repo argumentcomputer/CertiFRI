@@ -28,11 +28,11 @@ namespace CertiFri.Audit128.FlatHasher
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.FieldModel.leafWidth_pos
 
-/-- info: 'CertiFri.Exec.friHasher_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.friHasher_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.friHasher_eq
 
-/-- info: 'CertiFri.Exec.verifyOpenings_flatMap' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.verifyOpenings_flatMap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.verifyOpenings_flatMap
 
@@ -40,11 +40,11 @@ namespace CertiFri.Audit128.FlatHasher
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Checks.verifyOpenings_friHasher
 
-/-- info: 'CertiFri.Exec.Checks.commitDims_modelParams' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Checks.commitDims_modelParams' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Checks.commitDims_modelParams
 
-/-- info: 'CertiFri.Exec.Stark.restorePaths_friHasher' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.restorePaths_friHasher' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.restorePaths_friHasher
 

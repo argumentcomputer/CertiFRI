@@ -307,6 +307,7 @@ theorem prob_not_hs_powCheckMO (bits fuel : ℕ) (hs : GoodS s l)
 noncomputable def epsX (m : ℕ) : ℝ :=
   3 * rejectProb (ChallengerState.rejectionFuel - 3) + (N3 : ℝ) * (m + N3) / 2 ^ 256
 
+set_option maxRecDepth 4000 in
 /-- **A folding challenge after a proof of work ends outside the invariant** with probability at
 most `qBnd extQ m + epsX m`. -/
 theorem prob_not_goodS_beta (hs : GoodS s l)
@@ -373,6 +374,7 @@ theorem schedEx_nonneg (T m : ℕ) : 0 ≤ schedEx T m := by
     div_nonneg (mul_nonneg (Nat.cast_nonneg _) (by positivity)) (by norm_num)
   linarith
 
+set_option maxRecDepth 4000 in
 theorem schedEx_mono {K T m m' : ℕ} (hK : K ≤ T) (hm : m ≤ m') :
     3 * (K : ℝ) * rejectProb ChallengerState.rejectionFuel +
         ((K * N3 : ℕ) : ℝ) * (m + ((K * N3 : ℕ) : ℝ)) / 2 ^ 256 ≤ schedEx T m' := by
@@ -549,6 +551,7 @@ section Fri
 variable {nF H L : ℕ} (pk : ProvingKey) (alg : HidingAlg) (claims : Claims) (fuel : ℕ)
   (l₀ : Log ByteAns)
 
+set_option maxRecDepth 4000 in
 /-- The schedule after a STARK run in the invariant: fresh at `qBnd (TS extQ) m`, ending outside
 the invariant with probability at most `qBnd (TS extQ) m + schedEx TS m`. -/
 theorem fri_hsched {h LS NN TS : ℕ} (hT : StarkTreesOk alg H L h LS NN)
@@ -577,17 +580,27 @@ theorem fri_hsched {h LS NN TS : ℕ} (hT : StarkTreesOk alg H L h LS NN)
       k + 2 := ⟨tensorNumChallenges (maxWidth (claimShape (friClaims pk alg a.1.1))) - 2, by omega⟩
   have hout : (friSchedState pk alg a.1.1).output = [] :=
     obs3_output_ne_nil (by simpa using hne) _
-  refine (prob_le_add_of_outcome (E₁ := fun r l' => ¬ AE .v6ZkSingle r.1.2 l')
-    (E₂ := fun r _ => r.1.2.exhausted = true) fun r l' ho hn => ?_).trans
-    (add_le_add ((prob_not_AE_scheduleO _ (by omega) hI.he).trans (qBnd_mono2 hN hl₁)) ?_)
-  · by_cases hx : r.1.2.exhausted = true
+  have hb1 : prob (fun r l' => ¬ AE .v6ZkSingle r.1.2 l') (withCount (friSchedO pk alg a.1.1)) l₁ ≤
+      qBnd (TS * extQ) (l₀.length + (3 * treeQ h + 4 * extQ)) :=
+    (prob_not_AE_scheduleO _ (by omega) hI.he).trans (qBnd_mono2 hN hl₁)
+  have hb2 : prob (fun r _ => r.1.2.exhausted = true) (withCount (friSchedO pk alg a.1.1)) l₁ ≤
+      schedEx TS (l₀.length + (3 * treeQ h + 4 * extQ)) := by
+    refine (prob_withCount_fst (fun (r : TensorSchedule Ext × ChallengerState) _ =>
+      r.2.exhausted = true) _ _).trans_le ?_
+    exact (prob_scheduleO_exhausted_le _ _ k hk hout hI.2.1 hI.1.fresh).trans
+      (schedEx_mono (by omega) hl₁)
+  have hstep : ∀ {α : Type} {c : OracleComp ByteAns α} {E E₁ E₂ : α → Log ByteAns → Prop},
+      (∀ r l', Outcome c l₁ r l' → E r l' → E₁ r l' ∨ E₂ r l') →
+      prob E c l₁ ≤ prob E₁ c l₁ + prob E₂ c l₁ := fun h => prob_le_add_of_outcome h
+  have hcov : prob (fun sch l' => ¬ GoodS sch.1.2 l') (withCount (friSchedO pk alg a.1.1)) l₁ ≤
+      prob (fun r l' => ¬ AE .v6ZkSingle r.1.2 l') (withCount (friSchedO pk alg a.1.1)) l₁ +
+      prob (fun r _ => r.1.2.exhausted = true) (withCount (friSchedO pk alg a.1.1)) l₁ := by
+    refine hstep fun r l' ho hn => ?_
+    by_cases hx : r.1.2.exhausted = true
     · exact Or.inr hx
     · exact Or.inl fun hA => hn ⟨Or.resolve_right hA hx, by simpa using hx,
         (inp_scheduleO .v6ZkSingle (outcome_of_withCount ho)).len32 hI.2.2⟩
-  · refine (prob_withCount_fst (fun (r : TensorSchedule Ext × ChallengerState) _ =>
-      r.2.exhausted = true) _ _).trans_le ?_
-    refine (prob_scheduleO_exhausted_le _ _ k hk hout hI.2.1 hI.1.fresh).trans ?_
-    exact schedEx_mono (by omega) hl₁
+  exact hcov.trans (add_le_add hb1 hb2)
 
 /-- The total log budget of the FRI part. -/
 def friM (m h hF TS nR fuel : ℕ) : ℕ :=

@@ -16,7 +16,7 @@ and what acceptance by the byte-level verifier of a profile says
 
 namespace CertiFri.Audit128
 
-/-- info: 'CertiFri.Stark.Admissible.numericOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.numericOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.numericOk_spec
 
@@ -26,11 +26,11 @@ info: 'CertiFri.Stark.Admissible.le_boundsMax' depends on axioms: [propext, Clas
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.le_boundsMax
 
-/-- info: 'CertiFri.Stark.Admissible.batchCoveredOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.batchCoveredOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.batchCoveredOk_spec
 
-/-- info: 'CertiFri.Stark.Admissible.fixedOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.fixedOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.fixedOk_spec
 
@@ -39,16 +39,16 @@ info: 'CertiFri.Stark.Admissible.le_boundsMax' depends on axioms: [propext, Clas
 #print axioms CertiFri.Stark.Admissible.heightOk_spec
 
 /--
-info: 'CertiFri.Stark.Admissible.circuitLookupsPlainOk_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Admissible.circuitLookupsPlainOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.circuitLookupsPlainOk_spec
 
-/-- info: 'CertiFri.Stark.Admissible.lookupsPlainOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.lookupsPlainOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.lookupsPlainOk_spec
 
-/-- info: 'CertiFri.Stark.Admissible.admissible_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.admissible_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.admissible_spec
 
@@ -56,7 +56,7 @@ info: 'CertiFri.Stark.Admissible.circuitLookupsPlainOk_spec' depends on axioms: 
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.constraintBound_eq
 
-/-- info: 'CertiFri.Stark.Admissible.zetaBound_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.zetaBound_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.zetaBound_eq
 
@@ -85,12 +85,12 @@ info: 'CertiFri.Stark.Profile.numericOk_sound' depends on axioms: [propext, Clas
 #print axioms CertiFri.Stark.Profile.numericOk_sound
 
 /--
-info: 'CertiFri.Stark.Admissible.batchCoveredOk_sound' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Admissible.batchCoveredOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.batchCoveredOk_sound
 
-/-- info: 'CertiFri.Stark.Admissible.fixedOk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.fixedOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.fixedOk_sound
 
@@ -98,23 +98,23 @@ info: 'CertiFri.Stark.Admissible.batchCoveredOk_sound' depends on axioms: [prope
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.heightOk_sound
 
-/-- info: 'CertiFri.Stark.Admissible.nodeIsPlain_iff' depends on axioms: [propext] -/
+/-- info: 'CertiFri.Stark.Admissible.nodeIsPlain_iff' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.nodeIsPlain_iff
 
 /--
-info: 'CertiFri.Stark.Admissible.circuitLookupsPlainOk_sound' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Admissible.circuitLookupsPlainOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.circuitLookupsPlainOk_sound
 
 /--
-info: 'CertiFri.Stark.Admissible.lookupsPlainOk_sound' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Admissible.lookupsPlainOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.lookupsPlainOk_sound
 
-/-- info: 'CertiFri.Stark.System.admissible_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.System.admissible_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.System.admissible_sound
 
@@ -176,21 +176,21 @@ info: 'CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpo
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorMultiArityPrunedSpongeJ_ultraCompact400KBZk_checked
 
-/-- info: 'CertiFri.Stark.Admissible.openingOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.openingOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.openingOk_spec
 
-/-- info: 'CertiFri.Stark.Admissible.singleOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.singleOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.singleOk_spec
 
 /--
-info: 'CertiFri.Stark.Admissible.fixedActiveOk_spec' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Admissible.fixedActiveOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.fixedActiveOk_spec
 
-/-- info: 'CertiFri.Stark.Admissible.maxWidthBound_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.maxWidthBound_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.maxWidthBound_eq
 
@@ -198,33 +198,33 @@ info: 'CertiFri.Stark.Admissible.fixedActiveOk_spec' depends on axioms: [propext
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.maxOpeningsBound_eq
 
-/-- info: 'CertiFri.Stark.Admissible.openingOk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.openingOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.openingOk_sound
 
-/-- info: 'CertiFri.Stark.Admissible.singleOk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.singleOk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.singleOk_sound
 
-/-- info: 'CertiFri.Stark.Profile.preambleOk_spec' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.preambleOk_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.preambleOk_spec
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytes_eq_true' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytes_eq_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytes_eq_true
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytes_fixedActive' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytes_fixedActive' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytes_fixedActive
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytes_zk' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytes_zk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytes_zk
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytes_covered' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytes_covered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytes_covered
 

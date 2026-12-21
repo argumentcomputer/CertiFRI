@@ -237,9 +237,11 @@ theorem acceptProb_le (n : Nat) : acceptProb n ≤ 1 / order := by
 `2 ^ (-8192)`. -/
 theorem rejectProb_rejectionFuel_lt :
     rejectProb ChallengerState.rejectionFuel < (1 / 2 ^ 32) ^ 256 := by
-  rw [rejectProb_eq, ChallengerState.rejectionFuel, rejectRate]
-  apply pow_lt_pow_left₀ _ (by positivity) (by norm_num)
-  rw [div_lt_div_iff₀ (by positivity) (by positivity)]
-  norm_num
+  rw [rejectProb_eq, ChallengerState.rejectionFuel]
+  have hne : (256 : ℕ) ≠ 0 := by decide
+  have hr : rejectRate < 1 / 2 ^ 32 := by rw [rejectRate]; norm_num [order]
+  have h0 : 0 ≤ rejectRate := by rw [rejectRate]; norm_num [order]
+  generalize (256 : ℕ) = n at hne ⊢
+  exact pow_lt_pow_left₀ hr h0 hne
 
 end CertiFri.P3.ChallengerUniform

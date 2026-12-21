@@ -82,6 +82,7 @@ theorem tensorNumChallenges_le_of_le_pow {n k : ℕ} (h : n ≤ 2 ^ k) :
     have hlog : Nat.log2 (n - 1) < k := (Nat.log2_lt (by omega)).mpr hlt
     omega
 
+set_option maxRecDepth 4000 in
 /-- **Concrete 128-bit unconditional `GoldilocksExt3` Tensor batching theorem:**
 for ANY width `W ≤ 2 ^ 16` (`≤ 65,536` columns), ANY opening count `M ≤ 2 ^ 16`
 (up to **4.29 billion** claims!), ANY evaluation domain `|D| ≤ 2 ^ 32`, and
@@ -105,7 +106,7 @@ theorem goldilocksExt3_tensor2DMCA_ud_128 (D : Finset Fp3Model) (d W M : ℕ)
       (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
     have hnum : ((Fri.tensorNumChallenges W + Fri.tensorNumChallenges M : ℕ) : ℝ) *
         ((1 + (3 / 8 : ℝ)) * D.card) ≤ 32 * ((11 / 8 : ℝ) * (2 : ℝ) ^ 32) := by
-      have h1 : (1 + (3 / 8 : ℝ)) * D.card ≤ (11 / 8 : ℝ) * (2 : ℝ) ^ 32 := by nlinarith
+      have h1 : (1 + (3 / 8 : ℝ)) * D.card ≤ (11 / 8 : ℝ) * (2 : ℝ) ^ 32 := by linarith
       exact mul_le_mul hkSum h1 (by positivity) (by norm_num)
     have hdiv : ((Fri.tensorNumChallenges W + Fri.tensorNumChallenges M : ℕ) : ℝ) *
         (((1 + (3 / 8 : ℝ)) * D.card) / ((Goldilocks.order : ℝ) ^ 3)) ≤
@@ -124,6 +125,7 @@ theorem goldilocksExt3_tensor2DMCA_ud_128 (D : Finset Fp3Model) (d W M : ℕ)
   obtain ⟨bad, hbad_card, hbad⟩ := hbase u
   refine ⟨bad, hbad_card.trans (mul_le_mul_of_nonneg_right herr (Nat.cast_nonneg _)), hbad⟩
 
+set_option maxRecDepth 4000 in
 /-- **Johnson-regime `Tensor2DMCA` over `GoldilocksExt3` (`Fp3Model`)** under
 `BatchedLineListCA Fp3Model T`, at agreement `θ = 65 / 128` (`logBlowup = 2`). -/
 theorem goldilocksExt3_tensor2DMCA_johnson_128 {T : ℕ → ℕ → ℕ → ℕ → ℕ}

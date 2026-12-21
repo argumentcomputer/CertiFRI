@@ -55,7 +55,7 @@ theorem mem_range_of_pow_card_eq_self {ρ : K} (h : ρ ^ Fintype.card F = ρ) :
     ρ ∈ (algebraMap F K).range := by
   classical
   have hq1 : 1 < Fintype.card F := Fintype.one_lt_card
-  have hne := FiniteField.X_pow_card_sub_X_ne_zero K hq1
+  have hne := Polynomial.X_pow_sub_X_ne_zero (R := K) hq1
   set S := (X ^ Fintype.card F - X : K[X]).roots.toFinset with hS
   have himg : Finset.univ.image (algebraMap F K) ⊆ S := by
     intro x hx
@@ -67,7 +67,7 @@ theorem mem_range_of_pow_card_eq_self {ρ : K} (h : ρ ^ Fintype.card F = ρ) :
     calc S.card ≤ Multiset.card (X ^ Fintype.card F - X : K[X]).roots :=
           Multiset.toFinset_card_le _
       _ ≤ (X ^ Fintype.card F - X : K[X]).natDegree := card_roots' _
-      _ = Fintype.card F := FiniteField.X_pow_card_sub_X_natDegree_eq K hq1
+      _ = Fintype.card F := Polynomial.natDegree_X_pow_sub_X (R := K) hq1
   have heq := Finset.eq_of_subset_of_card_le himg hcard
   have hρS : ρ ∈ S := by
     rw [hS, Multiset.mem_toFinset, mem_roots hne, IsRoot.def]

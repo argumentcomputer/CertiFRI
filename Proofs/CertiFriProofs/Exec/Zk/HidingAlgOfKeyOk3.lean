@@ -55,7 +55,7 @@ theorem claims_three (pk : ProvingKey) (sr : StarkRun) (op : Opened) {cm : Diges
     List.getElem?_toArray, List.getElem?_cons_zero, Option.some.injEq, CommitmentOpening.mk.injEq,
     true_and]
   congr 1
-  refine Eq.trans (List.filterMap_congr fun x _ => ?_)
+  refine Eq.trans (List.filterMap_congr rfl fun x _ => ?_)
     ((filterMap_ite_none (fun ci => (pk.pub.sys.preprocessedIndices.getD ci none).isNone)
       (fixedMO pk sr op) _).trans ?_)
   · split

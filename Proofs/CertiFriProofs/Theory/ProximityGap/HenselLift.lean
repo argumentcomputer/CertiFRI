@@ -286,8 +286,7 @@ noncomputable def divXInner (p : (F[X])[X]) : (F[X])[X] :=
 
 theorem eval0_add_X_mul_divXInner (p : (F[X])[X]) :
     C (p.eval 0) + X * divXInner p = p := by
-  apply Polynomial.ext
-  intro i
+  refine AddMonoidAlgebra.ext_iff.mpr (Finsupp.ext fun i => ?_)
   cases i with
   | zero =>
     simp [Polynomial.coeff_zero_eq_eval_zero]
@@ -295,19 +294,19 @@ theorem eval0_add_X_mul_divXInner (p : (F[X])[X]) :
     rw [Polynomial.coeff_add, Polynomial.coeff_C_succ, zero_add, Polynomial.coeff_X_mul]
     unfold divXInner
     rw [Polynomial.finsetSum_coeff]
-    simp_rw [Polynomial.coeff_monomial]
+    simp_rw [Polynomial.coeff_monomial, Finsupp.single_apply]
     by_cases hi : i < p.natDegree
     · rw [Finset.sum_eq_single i]
       · simp
       · intro b _ hne
-        simp [hne]
+        simp [hne.symm]
       · intro hmem; exact absurd (Finset.mem_range.mpr hi) hmem
     · rw [Finset.sum_eq_zero]
       · exact (Polynomial.coeff_eq_zero_of_natDegree_lt (by omega)).symm
       · intro b hb
         have hlt : b < p.natDegree := Finset.mem_range.mp hb
         have hne : b ≠ i := by omega
-        simp [hne]
+        simp [hne.symm]
 
 /-- `R_hi` satisfies `R(Z, X, Y) = C (R₀(Z, Y)) + X * R_hi(Z, X, Y)` in `((F[Z])[X])[Y]`. -/
 noncomputable def RHi (R : ((F[X])[X])[X]) : ((F[X])[X])[X] :=
@@ -315,14 +314,11 @@ noncomputable def RHi (R : ((F[X])[X])[X]) : ((F[X])[X])[X] :=
 
 theorem R_eq_evalX0_add_X_mul_RHi (R : ((F[X])[X])[X]) :
     R = (evalX0 R).map C + (C X) * RHi R := by
-  apply Polynomial.ext
-  intro j
-  apply Polynomial.ext
-  intro i
+  refine AddMonoidAlgebra.ext_iff.mpr (Finsupp.ext fun j => AddMonoidAlgebra.ext_iff.mpr (Finsupp.ext fun i => ?_))
   rw [Polynomial.coeff_add, Polynomial.coeff_map, Polynomial.coeff_C_mul]
   unfold RHi evalX0
   rw [Polynomial.coeff_map, Polynomial.finsetSum_coeff]
-  simp_rw [Polynomial.coeff_monomial]
+  simp_rw [Polynomial.coeff_monomial, Finsupp.single_apply]
   by_cases hj : j ≤ R.natDegree
   · have hmem : j ∈ Finset.range (R.natDegree + 1) := Finset.mem_range.mpr (by omega)
     rw [Finset.sum_eq_single j]
@@ -330,7 +326,7 @@ theorem R_eq_evalX0_add_X_mul_RHi (R : ((F[X])[X])[X]) :
       exact (congrArg (fun q : (F[X])[X] => q.coeff i)
         (eval0_add_X_mul_divXInner (R.coeff j))).symm
     · intro b _ hne
-      simp [hne]
+      simp [hne.symm]
     · intro hnm; exact absurd hmem hnm
   · have hR0 : R.coeff j = 0 := Polynomial.coeff_eq_zero_of_natDegree_lt (by omega)
     rw [Finset.sum_eq_zero]
@@ -338,7 +334,7 @@ theorem R_eq_evalX0_add_X_mul_RHi (R : ((F[X])[X])[X]) :
     · intro b hb
       have hlt : b < R.natDegree + 1 := Finset.mem_range.mp hb
       have hne : b ≠ j := by omega
-      simp [hne]
+      simp [hne.symm]
 
 /-- Second-order Taylor remainder of `f : A[Y]` around `y : A` with increment `δ : A`:
 `f(y + δ) = f(y) + f'(y) * δ + δ ^ 2 * taylorTail2 f y δ`. -/
@@ -494,7 +490,7 @@ theorem polyTDegLE_C {a : (F[X])[X]} {M : ℕ} (ha : a.natDegree ≤ M) : PolyTD
 
 theorem polyTDegLE_monomial {a : (F[X])[X]} {M : ℕ} (n : ℕ) (ha : a.natDegree ≤ M) :
     PolyTDegLE M (monomial n a) := fun k => by
-  rw [Polynomial.coeff_monomial]; split_ifs <;> simp [ha]
+  rw [Polynomial.coeff_monomial, Finsupp.single_apply]; split_ifs <;> simp [ha]
 
 theorem polyTDegLE_add {M : ℕ} {P Q : ((F[X])[X])[X]}
     (hP : PolyTDegLE M P) (hQ : PolyTDegLE M Q) : PolyTDegLE M (P + Q) := fun k => by
@@ -587,9 +583,9 @@ theorem weightedZDeg_scaleXToTX {D₀ : F[X]} {B_p B_C : ℕ} {p : (F[X])[X]}
     (hD₀ : D₀.natDegree ≤ B_C) (hp : ∀ q, (p.coeff q).natDegree ≤ B_p) :
     WeightedZDeg B_p B_C (scaleXToTX D₀ p) :=
   weightedZDeg_sum _ _ fun q _ k => by
-    rw [Polynomial.coeff_monomial]
+    rw [Polynomial.coeff_monomial, Finsupp.single_apply]
     split_ifs with hqk
-    · subst hqk
+    · rw [hqk]
       refine coeffDegLE_C ?_
       exact (Polynomial.natDegree_mul_le).trans
         (Nat.add_le_add (hp q) ((Polynomial.natDegree_pow_le).trans
@@ -719,7 +715,7 @@ theorem henselCoeff_deg_bounds {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {D₀ : F[
       -- Now prove the `Z`-degree bound `CoeffDegLE ((2 * (i + 1) - 1) * B_C)`.
       have hG_Z : WeightedZDeg B_C B_C (∑ s ∈ Finset.Ico 1 (i + 1), monomial (s - 1) (b s)) :=
         weightedZDeg_sum _ _ fun s hs k => by
-          rw [Polynomial.coeff_monomial]
+          rw [Polynomial.coeff_monomial, Finsupp.single_apply]
           split_ifs with hsk
           · have hs1 : 1 ≤ s := (Finset.mem_Ico.mp hs).1
             have hslt : s < i + 1 := (Finset.mem_Ico.mp hs).2
@@ -842,7 +838,7 @@ theorem henselCoeff_deg_bounds {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {D₀ : F[
               unfold divXInner
               rw [Polynomial.finsetSum_coeff]
               refine Polynomial.natDegree_sum_le_of_forall_le _ _ fun r _ => ?_
-              rw [Polynomial.coeff_monomial]
+              rw [Polynomial.coeff_monomial, Finsupp.single_apply]
               split_ifs
               · exact hRdegZ j (r + 1)
               · simp
@@ -1004,7 +1000,7 @@ theorem henselCoeff_evalZT_eq {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {Δ₀ : F[
           rw [Polynomial.coeff_add, Polynomial.coeff_C_succ, zero_add, Polynomial.coeff_C_mul,
             Polynomial.coeff_X_mul, mapEvalZT, Polynomial.coe_mapRingHom, Polynomial.coeff_map,
             Polynomial.finsetSum_coeff]
-          simp_rw [Polynomial.coeff_monomial]
+          simp_rw [Polynomial.coeff_monomial, Finsupp.single_apply]
           by_cases hk : k + 1 ≤ i
           · have hmem : k + 1 ∈ Finset.Ico 1 (i + 1) := Finset.mem_Ico.mpr ⟨by omega, by omega⟩
             rw [Finset.sum_eq_single (k + 1)]
@@ -1017,7 +1013,7 @@ theorem henselCoeff_evalZT_eq {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {Δ₀ : F[
             · intro b hb hne
               have hb1 : 1 ≤ b := (Finset.mem_Ico.mp hb).1
               have hne' : b - 1 ≠ k := by omega
-              simp [hne']
+              simp [hne'.symm]
             · intro hnm; exact absurd hmem hnm
           · rw [ite_eq_right hk, Finset.sum_eq_zero]
             · simp
@@ -1025,7 +1021,7 @@ theorem henselCoeff_evalZT_eq {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {Δ₀ : F[
               have hb1 : 1 ≤ b := (Finset.mem_Ico.mp hb).1
               have hb2 : b < i + 1 := (Finset.mem_Ico.mp hb).2
               have hne' : b - 1 ≠ k := by omega
-              simp [hne']
+              simp [hne'.symm]
       -- Therefore `p_sc - y_β` vanishes on degrees `0 .. i`, so `p_sc = y_β + X^(i+1) * Q_hi`!
       have hps_diff : ∀ s ≤ i, (p_sc - y_β).coeff s = 0 := by
         intro s hs
@@ -1038,13 +1034,13 @@ theorem henselCoeff_evalZT_eq {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {Δ₀ : F[
           rw [Polynomial.coeff_add, Polynomial.coeff_X_pow_mul']
           by_cases hs : i + 1 ≤ s
           · rw [ite_eq_left hs, Polynomial.finsetSum_coeff]
-            simp_rw [Polynomial.coeff_monomial]
+            simp_rw [Polynomial.coeff_monomial, Finsupp.single_apply]
             have hsub : s - (i + 1) + (i + 1) = s := Nat.sub_add_cancel hs
             by_cases hlt : s - (i + 1) < p_sc.natDegree + 1
             · rw [Finset.sum_eq_single (s - (i + 1))]
               · rw [ite_eq_left rfl, hsub, Polynomial.coeff_sub]
                 ring
-              · intro b _ hne; simp [hne]
+              · intro b _ hne; simp [hne.symm]
               · intro hnm; exact absurd (Finset.mem_range.mpr hlt) hnm
             · rw [Finset.sum_eq_zero]
               · have hp0s : p_sc.coeff s = 0 :=
@@ -1054,14 +1050,14 @@ theorem henselCoeff_evalZT_eq {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {Δ₀ : F[
               · intro b hb
                 have hblt : b < p_sc.natDegree + 1 := Finset.mem_range.mp hb
                 have hne : b ≠ s - (i + 1) := by omega
-                simp [hne]
+                simp [hne.symm]
           · rw [ite_eq_right hs, add_zero, hy_β_coeff s, ite_eq_left (by omega)]
         · rw [Polynomial.finsetSum_coeff]
-          simp_rw [Polynomial.coeff_monomial]
+          simp_rw [Polynomial.coeff_monomial, Finsupp.single_apply]
           rw [Finset.sum_eq_single 0]
           · rw [ite_eq_left rfl, zero_add, Polynomial.coeff_sub, hy_β_coeff (i + 1),
               ite_eq_right (by omega), sub_zero]
-          · intro b _ hne; simp [hne]
+          · intro b _ hne; simp [hne.symm]
           · intro hnm; exact absurd (Finset.mem_range.mpr (Nat.zero_lt_succ _)) hnm
       obtain ⟨Q_hi, hQ_hi, hQ0⟩ := hps_eq
       -- Evaluate `evalZR β R` at `X ↦ d₀^2 * X` and `Y ↦ p_sc` (= 0)!
@@ -1187,7 +1183,7 @@ theorem henselCoeff_evalZT_eq {R : ((F[X])[X])[X]} {H W : (F[X])[X]} {Δ₀ : F[
             have hb0_map : mapEvalZT β u (C (henselCoeff R H W D₀ 0)) = C u := by
               rw [henselCoeff_zero, mapEvalZT, Polynomial.coe_mapRingHom, Polynomial.map_C, evalZT_X]
             rw [hXG_map]
-            congr 1
+            refine congrArg (XG_β ^ 2 * ·) ?_
             unfold taylorTail2
             have hR0T_map : ((evalX0 R).map (C.comp C)).map (mapEvalZT β u) =
                 ((evalX0 R).map (Polynomial.evalRingHom β)).map C := by
@@ -1320,13 +1316,14 @@ theorem henselScaledPoly_eval (b : ℕ → (F[X])[X]) (D₀ : F[X]) (d : ℕ)
         if k = s then (D₀.eval β) ^ (2 * d) * p.coeff s else 0 := by
     intro k hk
     have hklt : k < d := Finset.mem_range.mp hk
-    rw [Polynomial.coe_mapRingHom, Polynomial.map_monomial, Polynomial.coeff_monomial]
-    split_ifs with hks
+    rw [Polynomial.coe_mapRingHom, Polynomial.map_monomial, Polynomial.coeff_monomial, Finsupp.single_apply]
+    by_cases hks : k = s
     · subst hks
-      rw [map_mul, evalZT_C, Polynomial.eval_pow, hb k hklt, ← mul_assoc, ← pow_add]
+      rw [ite_eq_left rfl, ite_eq_left rfl, map_mul, evalZT_C, Polynomial.eval_pow, hb k hklt,
+        ← mul_assoc, ← pow_add]
       have hle : henselExp k ≤ 2 * d := by unfold henselExp; split_ifs <;> omega
       rw [Nat.sub_add_cancel hle]
-    · rfl
+    · rw [ite_eq_right (Ne.symm hks), ite_eq_right hks]
   rw [Finset.sum_congr rfl hterm]
   by_cases hs : s < d
   · rw [Finset.sum_eq_single s]
@@ -1395,7 +1392,7 @@ theorem henselResidualCoeff_degZ_le {R : ((F[X])[X])[X]} {H : (F[X])[X]}
     unfold henselScaledPoly
     rw [Polynomial.finsetSum_coeff]
     refine coeffDegLE_sum _ _ fun s hs => ?_
-    rw [Polynomial.coeff_monomial]
+    rw [Polynomial.coeff_monomial, Finsupp.single_apply]
     split_ifs with hsk
     · have hslt : s < d := Finset.mem_range.mp hs
       have hle : henselExp s ≤ 2 * d := by unfold henselExp; split_ifs <;> omega

@@ -1528,7 +1528,7 @@ private theorem sampleIndices_tensor {s : FreeState F EF D} {i k : ℕ}
       sampleBits_query_tensor P W M firstLen bits f m h (by intro h0; split at hk <;> omega) b
     have hj : k - (if bits i = 0 then 0 else 1) = j := by omega
     rw [hj] at hv
-    rw [Challenger.sampleIndices, hv, ih hs (j + 1) (by omega), List.range_succ_eq_map,
+    rw [Challenger.sampleIndices]; dsimp only []; rw [hv, ih hs (j + 1) (by omega), List.range_succ_eq_map,
       List.map_cons, List.map_map]
     refine congrArg₂ _ rfl (List.map_congr_left fun t _ => ?_)
     rw [Function.comp_apply, Nat.add_right_comm, Nat.add_assoc]
@@ -1560,7 +1560,7 @@ private theorem commitPhase_free_tensor [Inhabited D] (cpb : ℕ) (commits : Arr
       cpb (witnesses.getD r 0) (hms r (Nat.lt_succ_self r)) (hbits r (Nat.lt_succ_self r))
     obtain ⟨hv, h3⟩ := sampleExt_pos P W M firstLen bits f m h2 (Nat.succ_ne_zero r)
     refine ⟨?_, fun hok i hi => ?_, _, h3, Or.inl (Nat.succ_pos _)⟩
-    · rw [commitPhase, hβ, hv, List.push_toArray, List.range_succ, List.map_append,
+    · rw [commitPhase]; dsimp only []; rw [hβ, hv, List.push_toArray, List.range_succ, List.map_append,
         List.map_singleton]
     · rw [commitPhase] at hok
       obtain ⟨hok₁, hok₂⟩ := Bool.and_eq_true_iff.mp hok

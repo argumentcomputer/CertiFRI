@@ -1208,7 +1208,7 @@ info: @P3.Wire.encodeKey_of_decodeKey : ∀ {b : ByteArray} {k : P3.Wire.Key},
 #check @CertiFri.P3.Wire.encodeKey_of_decodeKey
 
 /--
-info: 'CertiFri.P3.Wire.encodeKey_of_decodeKey' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Wire.encodeKey_of_decodeKey' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.encodeKey_of_decodeKey
@@ -1221,7 +1221,7 @@ info: @P3.Wire.decodeKey_injective : ∀ {a b : ByteArray} {k : P3.Wire.Key},
 #check @CertiFri.P3.Wire.decodeKey_injective
 
 /--
-info: 'CertiFri.P3.Wire.decodeKey_injective' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Wire.decodeKey_injective' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.decodeKey_injective
@@ -1234,7 +1234,7 @@ info: @P3.Wire.encodeZkKey_of_decodeZkKey : ∀ {b : ByteArray} {k : P3.Wire.ZkK
 #check @CertiFri.P3.Wire.encodeZkKey_of_decodeZkKey
 
 /--
-info: 'CertiFri.P3.Wire.encodeZkKey_of_decodeZkKey' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Wire.encodeZkKey_of_decodeZkKey' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.encodeZkKey_of_decodeZkKey
@@ -1247,7 +1247,7 @@ info: @P3.Wire.decodeZkKey_injective : ∀ {a b : ByteArray} {k : P3.Wire.ZkKey}
 #check @CertiFri.P3.Wire.decodeZkKey_injective
 
 /--
-info: 'CertiFri.P3.Wire.decodeZkKey_injective' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Wire.decodeZkKey_injective' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.decodeZkKey_injective
@@ -1259,7 +1259,7 @@ info: @P3.Wire.encodeKey_of_run : ∀ {b : ByteArray} {k : P3.Wire.Key}, P3.Wire
 #check @CertiFri.P3.Wire.encodeKey_of_run
 
 /--
-info: 'CertiFri.P3.Wire.encodeKey_of_run' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Wire.encodeKey_of_run' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.encodeKey_of_run
@@ -1272,7 +1272,7 @@ info: @P3.Wire.encodeZkKey_of_run : ∀ {b : ByteArray} {k : P3.Wire.ZkKey},
 #check @CertiFri.P3.Wire.encodeZkKey_of_run
 
 /--
-info: 'CertiFri.P3.Wire.encodeZkKey_of_run' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Wire.encodeZkKey_of_run' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.Wire.encodeZkKey_of_run

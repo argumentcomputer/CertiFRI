@@ -593,7 +593,7 @@ theorem claimShape_openingClaimsWith {qlog : Stark.Circuit F → ℕ} {InputProo
   | some c =>
     simp only [Array.toList_append, List.map_append, List.map_cons, List.map_nil]
     rw [h1, h2, h3, List.map_filterMap, fixedShapes]
-    refine congrArg (fun x => _ ++ [x]) (List.filterMap_congr fun ci hci => ?_)
+    refine congrArg (fun x => _ ++ [x]) (List.filterMap_congr rfl fun ci hci => ?_)
     by_cases hn : (sys.preprocessedIndices.getD ci none).isNone = true
     · rw [ite_eq_left hn, ite_eq_left hn]
       rfl

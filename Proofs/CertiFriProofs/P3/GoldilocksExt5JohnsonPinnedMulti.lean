@@ -118,6 +118,7 @@ private theorem v7_ep1_query_le :
   rw [hsplit, div_mul_eq_div_div, div_self (by positivity), h262, ← div_div]
   exact div_le_div_of_nonneg_right (by norm_num) (by positivity)
 
+set_option maxRecDepth 4000 in
 /-- Sharpened `d ≥ 256` curve-list coefficient bound for Protocol `v7` Endpoint 1
 (`B = 16`, `θ = 287 / 1024`): every level with `d ≥ 256` (`logFinalPolyLen = 8`) has
 `gsMult ≤ 8` and `gsDegY ≤ 36`, hence
@@ -271,6 +272,7 @@ end CurveListFp5
 
 section MultiPcsV7Ep1
 
+set_option maxRecDepth 4000 in
 /-- **100% Unconditional Tier-2 Multi-Arity Johnson `RbrSound` for Protocol `v7` Endpoint 1**
 (`v7Ep1FriParams`, `θ = 287 / 1024`, per-round error `(3 / 4) / 2 ^ 261`) for ANY valid
 per-round folding schedule `arities` (covering 2/4/8-ary folding) and any shape with
@@ -675,6 +677,7 @@ section PinnedErrV7Ep1
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 private theorem div_card_fp5_le_261 {m : ℕ}
     (h : 4 * 2 ^ 261 * m ≤ 3 * Goldilocks.order ^ 5) :
     (m : ℝ) / Fintype.card Fp5Model ≤ (3 / 4 : ℝ) / 2 ^ 261 := by
@@ -736,6 +739,7 @@ section PinnedMultiStarkV7Ep1
 variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
   {fslots slots width : ℕ} (B : Bounds)
 
+set_option maxRecDepth 4000 in
 /-- **Constraints, pinning and lookup balance for the variable-arity pinned batch verifier at
 Protocol `v7` Endpoint 1 (`v7Ep1FriParams`, `θ = 287 / 1024`, `L = 14`) over `GoldilocksExt5`**,
 with per-query error `(3 / 4) / 2 ^ 261`: the probability that `verifyBatchTensorMultiArityPinned`
@@ -779,6 +783,7 @@ theorem soundness_verifyBatchTensorMultiArityPinnedPrunedSpongeJ_v7_ep1 (s₀ : 
     (roundErrP_v7_ep1_le_261 sys B hC hZ hβ hγ hpin)
     (by positivity) hadv attempt
 
+set_option maxRecDepth 4000 in
 /-- **Protocol `v7` Endpoint 1 with 64-byte `Digest64` (`|Digest64| = 2 ^ 512`), literal
 261-bit classical ROM bound**: `≤ N / 2 ^ 261` for all `3 * N ≤ 2 ^ 250` (in particular all
 `N ≤ 2 ^ 248`, and all `N ≤ 2 ^ 128`). -/

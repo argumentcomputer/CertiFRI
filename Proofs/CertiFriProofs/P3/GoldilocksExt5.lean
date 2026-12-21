@@ -122,7 +122,7 @@ noncomputable def quinticBinomial : Polynomial GoldilocksField :=
 
 theorem natDegree_quinticBinomial : quinticBinomial.natDegree = 5 := by
   unfold quinticBinomial
-  exact Polynomial.natDegree_X_pow_sub_C
+  exact Polynomial.natDegree_X_pow_sub_C (a := (3 : GoldilocksField))
 
 theorem monic_quinticBinomial : quinticBinomial.Monic := by
   unfold quinticBinomial

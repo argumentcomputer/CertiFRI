@@ -1357,7 +1357,7 @@ private theorem commitPhase_free [Inhabited D] (commitPowBits : ℕ) (commits : 
       (hbits r (Nat.lt_succ_self r))
     obtain ⟨hsamp, hfin⟩ := sampleExt_pos P W M firstLen bits f m (Nat.succ_ne_zero r) hchk
     refine ⟨?_, ?_, _, hfin, Or.inl (Nat.le_add_left 1 _)⟩
-    · rw [commitPhase, hbetas, hsamp, List.push_toArray, List.range_succ, List.map_append,
+    · rw [commitPhase]; dsimp only []; rw [ hbetas, hsamp, List.push_toArray, List.range_succ, List.map_append,
         List.map_singleton]
     · intro hok i hi
       simp only [commitPhase, Bool.and_eq_true] at hok
@@ -1378,7 +1378,7 @@ private theorem sampleIndices_free {s : FreeState F EF D} {i k : ℕ}
       sampleBits_query P W M firstLen bits f m h (by intro h0; split at hk <;> omega) nbits
     have hj : k - (if bits i = 0 then 0 else 1) = j := by omega
     rw [hj] at hv
-    rw [Challenger.sampleIndices, hv, ih hs (j + 1) (by omega), List.range_succ_eq_map,
+    rw [Challenger.sampleIndices]; dsimp only []; rw [ hv, ih hs (j + 1) (by omega), List.range_succ_eq_map,
       List.map_cons, List.map_map]
     refine congrArg₂ List.cons rfl (List.map_congr_left fun t _ => ?_)
     simp only [Function.comp_def]

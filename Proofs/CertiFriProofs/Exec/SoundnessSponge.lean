@@ -2098,6 +2098,7 @@ theorem two_pow_191_le_goldilocks_cube :
     nlinarith [show (1 : ℝ) ≤ 2 * (9 / 10 : ℝ) ^ 3 by norm_num]
   exact hpow.trans (pow_le_pow_left₀ (by positivity) hord 3)
 
+set_option maxRecDepth 4000 in
 /-- Concrete UD query error check for `(logBlowup = 2, numQueries = 160, queryPowBits = 20)`:
 `(5 / 8) ^ 160 / 2 ^ 20 ≤ 3 / (4 * 2 ^ 128)` (`128.49` bits of unconditional UD query soundness). -/
 theorem ud_160_pow20_le_three_quarters_128 :
@@ -2125,8 +2126,8 @@ theorem ud_160_pow20_le_three_quarters_128 :
     rw [div_pow, div_div, show (8 : ℝ) = (2 : ℝ) ^ 3 by norm_num, ← pow_mul, ← pow_add]
   have h500 : (2 : ℝ) ^ 500 = (2 : ℝ) ^ 372 * (2 : ℝ) ^ 128 := by rw [← pow_add]
   rw [h8, h500]
-  have hpos372 : (0 : ℝ) < (2 : ℝ) ^ 372 := pow_pos (by norm_num) 372
-  have hpos128 : (0 : ℝ) < (2 : ℝ) ^ 128 := pow_pos (by norm_num) 128
+  have hpos372 : (0 : ℝ) < (2 : ℝ) ^ 372 := by exact pow_pos (by norm_num) 372
+  have hpos128 : (0 : ℝ) < (2 : ℝ) ^ 128 := by exact pow_pos (by norm_num) 128
   rw [div_le_div_iff₀ (mul_pos hpos372 hpos128) hpos128]
   have hmul : (5 : ℝ) ^ 160 * 4 * (2 : ℝ) ^ 128 ≤ (3 * (2 : ℝ) ^ 372) * (2 : ℝ) ^ 128 :=
     mul_le_mul_of_nonneg_right h5r hpos128.le
@@ -2139,6 +2140,7 @@ theorem ud_160_pow20_le_three_quarters_128 :
           rw [mul_assoc, ← mul_assoc (4 : ℝ) (3 / 4 : ℝ), show (4 : ℝ) * (3 / 4 : ℝ) = 3 by norm_num]
   exact le_of_mul_le_mul_left h1 (by norm_num)
 
+set_option maxRecDepth 4000 in
 /-- **Literal `≤ N / 2 ^ 128` unconditional unique-decoding soundness** for
 `GoldilocksExt3` with 64-byte RFC 7693 `BLAKE2b-512` (`Digest64`, 512-bit
 internal state), incremental sponge chaining (`c = 3 / 2`), and
@@ -2184,7 +2186,8 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_uniqueDecoding_128
     have h63 : (2 : ℝ) ^ 63 = 8 * (2 : ℝ) ^ 60 := by
       rw [show (8 : ℝ) = (2 : ℝ) ^ 3 by norm_num, ← pow_add]
     rw [h191e, h63, div_le_div_iff₀ (by positivity) (by positivity)]
-    nlinarith [show (0 : ℝ) < (2 : ℝ) ^ 60 * (2 : ℝ) ^ 128 by positivity]
+    have hpos : (0 : ℝ) < (2 : ℝ) ^ 60 * (2 : ℝ) ^ 128 := by positivity
+    linarith [mul_le_mul_of_nonneg_right (by norm_num : (11 / 8 : ℝ) ≤ 3 / 4 * 8) hpos.le]
   have hεα : ((Fri.claimRefs params.logBlowup shape).length : ℝ) *
       ((1 + (3 / 8 : ℝ)) * (2 : ℝ) ^ Fri.logMaxHeight params.logBlowup shape) /
       ((Goldilocks.order : ℝ) ^ 3) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
@@ -2193,7 +2196,7 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_uniqueDecoding_128
       exact_mod_cast hclaims
     have hnum : ((Fri.claimRefs params.logBlowup shape).length : ℝ) *
         ((1 + (3 / 8 : ℝ)) * (2 : ℝ) ^ Fri.logMaxHeight params.logBlowup shape) ≤
-        (11 / 8 : ℝ) * (2 : ℝ) ^ 60 := by nlinarith
+        (11 / 8 : ℝ) * (2 : ℝ) ^ 60 := by linarith
     exact (div_le_div₀ (by positivity) hnum (by positivity) h191).trans h1
   have hεβ : ((1 + (3 / 8 : ℝ)) * (2 : ℝ) ^ Fri.logMaxHeight params.logBlowup shape) /
       ((Goldilocks.order : ℝ) ^ 3) / 2 ^ params.commitPowBits ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
@@ -2205,7 +2208,7 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_uniqueDecoding_128
         (11 / 8 : ℝ) * (2 : ℝ) ^ 60 := by
       have : (2 : ℝ) ^ 32 ≤ (2 : ℝ) ^ 60 := by
         exact_mod_cast Nat.pow_le_pow_right two_pos (by decide)
-      nlinarith
+      linarith
     exact (div_le_self (by positivity) hpow1).trans
       ((div_le_div₀ (by positivity) hnum (by positivity) h191).trans h1)
   have hεq : (1 - (3 / 8 : ℝ)) ^ params.numQueries / 2 ^ params.queryPowBits ≤
@@ -2230,6 +2233,7 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_uniqueDecoding_128
         add_le_add le_rfl hcol
     _ = (N : ℝ) / (2 : ℝ) ^ 128 := by ring
 
+set_option maxRecDepth 8000 in
 /-- Concrete Johnson query error check for `(logBlowup = 2, numQueries ≥ 118, queryPowBits = 20)`
 at agreement `θ = 65 / 128 = √(1/4) + 1/128`:
 `(65 / 128) ^ q / 2 ^ 20 ≤ 3 / (4 * 2 ^ 128)` (`≥ 135.3` bits of query soundness!). -/
@@ -2266,8 +2270,8 @@ theorem johnson_ge_118_pow20_le_three_quarters_128 {q : ℕ} (hq : 118 ≤ q) :
   have h846 : (2 : ℝ) ^ 846 = (2 : ℝ) ^ 718 * (2 : ℝ) ^ 128 := by rw [← pow_add]
   have h118 : ((65 / 128 : ℝ) ^ 118) / (2 : ℝ) ^ 20 ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
     rw [h128, h846]
-    have hpos718 : (0 : ℝ) < (2 : ℝ) ^ 718 := pow_pos (by norm_num) 718
-    have hpos128 : (0 : ℝ) < (2 : ℝ) ^ 128 := pow_pos (by norm_num) 128
+    have hpos718 : (0 : ℝ) < (2 : ℝ) ^ 718 := by exact pow_pos (by norm_num) 718
+    have hpos128 : (0 : ℝ) < (2 : ℝ) ^ 128 := by exact pow_pos (by norm_num) 128
     rw [div_le_div_iff₀ (mul_pos hpos718 hpos128) hpos128]
     have hmul : (65 : ℝ) ^ 118 * 4 * (2 : ℝ) ^ 128 ≤ (3 * (2 : ℝ) ^ 718) * (2 : ℝ) ^ 128 :=
       mul_le_mul_of_nonneg_right h65r hpos128.le
@@ -2333,6 +2337,7 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_johnson
     (goldilocksExt3_wellFormed params shape hmax) s₀ hca hheight hθ0 hθ1 hgap hcT0 hT
     (by rwa [hcard]) (by rwa [hcard]) hq hadv attempt
 
+set_option maxRecDepth 4000 in
 /-- **Literal `≤ N / 2 ^ 128` Johnson-regime soundness** for `GoldilocksExt3`
 with 64-byte RFC 7693 `BLAKE2b-512` (`Digest64`), incremental sponge chaining (`c = 3 / 2`),
 and `(logBlowup = 2, numQueries ≥ 118, commitPowBits = 0, queryPowBits = 20)`
@@ -2389,7 +2394,8 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_johnson_128
     have h63 : (2 : ℝ) ^ 63 = 2 * (2 : ℝ) ^ 62 := by
       rw [show (63 : ℕ) = 62 + 1 by decide, pow_succ']
     rw [h191e, h63, div_le_div_iff₀ (by positivity) (by positivity)]
-    nlinarith [show (0 : ℝ) < (2 : ℝ) ^ 62 * (2 : ℝ) ^ 128 by positivity]
+    have hpos : (0 : ℝ) < (2 : ℝ) ^ 62 * (2 : ℝ) ^ 128 := by positivity
+    linarith [mul_le_mul_of_nonneg_right (by norm_num : (1 : ℝ) ≤ 3 / 4 * 2) hpos.le]
   have hεα : ((Fri.claimRefs params.logBlowup shape).length : ℝ) *
       (cT + ((65 / 128 - (1 / 2 : ℝ) ^ params.logBlowup) /
           ((65 / 128 : ℝ) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *
@@ -2697,12 +2703,13 @@ theorem curveListCoeff_le_of_ratio {n d A B p q Rmax Lmax : ℕ}
 
 /-! ### Query-Soundness Arithmetic Lemmas for All 4 Johnson Profiles -/
 
+set_option maxRecDepth 4000 in
 private theorem pow_div_pow2_le_three_quarters_128 {a n e : ℕ}
     (ha : (a : ℕ) ^ n * 4 ≤ 3 * 2 ^ e) :
     (a : ℝ) ^ n / ((2 : ℝ) ^ e * (2 : ℝ) ^ 128) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
   have har : (a : ℝ) ^ n * 4 ≤ 3 * (2 : ℝ) ^ e := by exact_mod_cast ha
-  have hpose : (0 : ℝ) < (2 : ℝ) ^ e := pow_pos (by norm_num) e
-  have hpos128 : (0 : ℝ) < (2 : ℝ) ^ 128 := pow_pos (by norm_num) 128
+  have hpose : (0 : ℝ) < (2 : ℝ) ^ e := by exact pow_pos (by norm_num) e
+  have hpos128 : (0 : ℝ) < (2 : ℝ) ^ 128 := by exact pow_pos (by norm_num) 128
   rw [div_le_div_iff₀ (mul_pos hpose hpos128) hpos128]
   have hmul : (a : ℝ) ^ n * 4 * (2 : ℝ) ^ 128 ≤ (3 * (2 : ℝ) ^ e) * (2 : ℝ) ^ 128 :=
     mul_le_mul_of_nonneg_right har hpos128.le
@@ -2781,6 +2788,7 @@ theorem johnson_135_256_ge_118_pow20_le_three_quarters_128 {q : ℕ} (hq : 118 �
     exact pow_div_pow2_le_three_quarters_128 h135
   exact (div_le_div_of_nonneg_right hmono (by positivity)).trans hbase
 
+set_option maxRecDepth 2000 in
 /-- Native STARK Shrinker `(lb = 3, q ≥ 78, queryPow = 20)` at `θ = 19 / 50` (`128.88` query bits). -/
 theorem johnson_19_50_ge_78_pow20_le_three_quarters_128 {q : ℕ} (hq : 78 ≤ q) :
     ((19 / 50 : ℝ) ^ q) / (2 : ℝ) ^ 20 ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 128 := by
@@ -2848,6 +2856,7 @@ theorem johnson_35_128_ge_58_pow20_le_three_quarters_128 {q : ℕ} (hq : 58 ≤ 
 
 /-! ### Master Unconditional Profile Instantiation (Zero `CurveListCA` Hypothesis!) -/
 
+set_option maxRecDepth 4000 in
 /-- **Master Unconditional 128-Bit Johnson Soundness Schema over `GoldilocksExt3` (`Digest64`,
 RFC 7693 `BLAKE2b-512`):** discharges `CurveListCA Fp3Model CurveListCAProof.curveListThreshold`
 internally via `curveListCA_fp3` and bounds `curveListCoeff` across all folding rounds uniformly
@@ -3001,7 +3010,8 @@ theorem goldilocksExt3_soundness_sponge_blake2b512_johnson_of_profile
     rw [show (2 : ℝ) ^ 192 = (2 : ℝ) ^ 64 * (2 : ℝ) ^ 128 by rw [← pow_add],
       show (2 : ℝ) ^ 64 = 2 * (2 : ℝ) ^ 63 by rw [show (64 : ℕ) = 63 + 1 by decide, pow_succ'],
       div_le_div_iff₀ (by positivity) (by positivity)]
-    nlinarith [show (0 : ℝ) < (2 : ℝ) ^ 63 * (2 : ℝ) ^ 128 by positivity]
+    have hpos : (0 : ℝ) < (2 : ℝ) ^ 63 * (2 : ℝ) ^ 128 := by positivity
+    linarith [mul_le_mul_of_nonneg_right (by norm_num : (1 : ℝ) ≤ 3 / 4 * 2) hpos.le]
   -- Combined per-height factor `cT + LJ * (1 - θ) * 2^H ≤ 2^PowExp * 2^H`.
   have hcomb : cT + (((p : ℝ) / q - (1 / 2 : ℝ) ^ params.logBlowup) /
         (((p : ℝ) / q) ^ 2 - (1 / 2 : ℝ) ^ params.logBlowup)) *

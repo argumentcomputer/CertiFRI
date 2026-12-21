@@ -108,7 +108,14 @@ theorem exists_good_sample {kOpen : ℕ} (oR : Fin (2 ^ kOpen)) (hk : kOpen < Go
       (3 * Goldilocks.order + kOpen + 2) / (Goldilocks.order : ℝ) ^ 3 := by
     field_simp
   rw [key, le_div_iff₀ (by positivity), one_mul] at h
-  nlinarith
+  have hlt : 3 * (Goldilocks.order : ℝ) + kOpen + 2 < (Goldilocks.order : ℝ) ^ 3 := by
+    have hsq : 16 * (Goldilocks.order : ℝ) ≤ (Goldilocks.order : ℝ) * (Goldilocks.order : ℝ) :=
+      mul_le_mul_of_nonneg_right hq hpos.le
+    have hcb : (Goldilocks.order : ℝ) * (Goldilocks.order : ℝ) ≤ (Goldilocks.order : ℝ) ^ 3 := by
+      rw [pow_succ, sq]
+      exact le_mul_of_one_le_right (mul_nonneg hpos.le hpos.le) (by linarith only [hq])
+    linarith only [hq, hkq, hsq, hcb]
+  linarith only [h, hlt]
 
 /-- Run challenges with the given algebraic sample and no column weights. -/
 noncomputable def runOfSample {kOpen : ℕ} (s : DecodeZk.AlgSample kOpen) : RunChal :=

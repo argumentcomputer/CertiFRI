@@ -596,12 +596,12 @@ noncomputable def toTriv (k D_X L_Y D_Z : ℕ) :
       apply Polynomial.ext; intro j
       apply Polynomial.ext; intro i
       apply Polynomial.ext; intro s
-      simp only [Polynomial.coeff_smul, smul_eq_mul, Polynomial.coeff_C_mul_X_pow]
+      simp only [AddMonoidAlgebra.coeff_smul_apply, smul_eq_mul, Polynomial.coeff_C_mul_X_pow]
       by_cases hj : j = q.1.1.2
-      · simp only [hj, ↓reduceIte, Polynomial.coeff_monomial]
-        by_cases hi : q.1.1.1 = i
-        · simp only [hi, ↓reduceIte, Polynomial.coeff_monomial]
-          by_cases hs : q.1.2 = s
+      · simp only [hj, ↓reduceIte, Polynomial.coeff_monomial, Finsupp.single_apply]
+        by_cases hi : i = q.1.1.1
+        · simp only [hi, ↓reduceIte, Polynomial.coeff_monomial, Finsupp.single_apply]
+          by_cases hs : s = q.1.2
           · simp only [hs, ↓reduceIte]
           · simp only [hs, ↓reduceIte, mul_zero]
         · simp only [hi, ↓reduceIte, coeff_zero, mul_zero]
@@ -624,9 +624,9 @@ theorem coeff_coeff_coeff_toTriv (k D_X L_Y D_Z : ℕ)
       intro q _
       split_ifs with h1 h2 h2
       · subst h2; simp
-      · rw [Polynomial.coeff_monomial]
+      · rw [Polynomial.coeff_monomial, Finsupp.single_apply]
         split_ifs with h3
-        · rw [Polynomial.coeff_monomial]
+        · rw [Polynomial.coeff_monomial, Finsupp.single_apply]
           split_ifs with h4
           · exfalso; apply h2; ext <;> simp [h3, h1, h4]
           · rfl
@@ -638,9 +638,9 @@ theorem coeff_coeff_coeff_toTriv (k D_X L_Y D_Z : ℕ)
   · rw [dite_eq_right h]
     refine Finset.sum_eq_zero fun q _ => ?_
     split_ifs with h1
-    · rw [Polynomial.coeff_monomial]
+    · rw [Polynomial.coeff_monomial, Finsupp.single_apply]
       split_ifs with h2
-      · rw [Polynomial.coeff_monomial]
+      · rw [Polynomial.coeff_monomial, Finsupp.single_apply]
         split_ifs with h3
         · exfalso; apply h
           have heq : ((i, j), s) = q.1 := by ext <;> simp [h1, h2, h3]
@@ -1950,11 +1950,10 @@ theorem extract_correlated_tuple_of_pair
     rw [Polynomial.map_sum, Polynomial.sum_comp]
     refine Finset.sum_congr rfl fun k _ => ?_
     rw [Polynomial.map_mul, Polynomial.map_C, htoE_C, Polynomial.mul_comp, Polynomial.C_comp]
-    congr 1
-    rw [Polynomial.map_map]
     have hcomp_eq : toE.comp (C.comp C) = toE_F := by
       apply RingHom.ext; intro a; simp [toE_F, htoE_C]
-    rw [hcomp_eq, Polynomial.map_comp, Polynomial.map_add, Polynomial.map_X, Polynomial.map_C]
+    rw [Polynomial.map_map, hcomp_eq, Polynomial.map_comp, Polynomial.map_add, Polynomial.map_X,
+      Polynomial.map_C]
   have hdiff_E : (henselScaledPoly b D₀ d - C (C (D₀ ^ (2 * d))) * V_shift).map toE = 0 := by
     rw [Polynomial.map_sub, Polynomial.map_mul, Polynomial.map_C, htoE_C, map_pow,
       hP_E_scaled, hV_shift_E, sub_self]

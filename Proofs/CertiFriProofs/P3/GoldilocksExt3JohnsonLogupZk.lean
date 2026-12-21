@@ -45,6 +45,7 @@ section JohnsonLogupZk
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- **Every round error of the one-shard hiding state function with LogUp balance is at most
 `(3 / 4) / 2 ^ 128`** over `GoldilocksExt3`, with the `ζ` bound `zetaBoundZkMasked`. -/

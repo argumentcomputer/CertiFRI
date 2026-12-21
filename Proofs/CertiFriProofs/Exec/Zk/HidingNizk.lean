@@ -210,9 +210,10 @@ theorem hdist_hiding {C : Circuit F K d} (hC : ShapeOk C) (dec : (∀ j : Fin k,
   simp only [hreal, hsim]
   rw [avg_prod (R := Fin k → H) (R' := Rand C WR),
     avg_prod (R := Fin k → H) (R' := ∀ c : (∀ j : Fin k, Ch j), Core C (dec c))]
-  congr 1
-  funext hs
-  rw [avg_comp_eq_of_unifMass (hiding_hvzk hC hG hon) (fun v => G (Ψ hs v))]
+  refine congrArg avg (funext fun hs => ?_)
+  have hm := hiding_hvzk hC hG hon
+  have hstep := avg_comp_eq_of_unifMass hm (fun v => G (Ψ hs v))
+  rw [hstep]
   exact (avg_eval (β := fun c : (∀ j : Fin k, Ch j) => Core C (dec c)) (Fin.init cs)
     (fun core => G (Ψ hs (assemble (dec (Fin.init cs)) core)))).symm
 

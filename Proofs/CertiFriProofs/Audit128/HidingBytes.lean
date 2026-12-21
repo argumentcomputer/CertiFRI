@@ -87,7 +87,9 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.soundness_verifyBatchTensorMultiArityPrunedSpongeJ1Zk_closed
 
-/-- info: 'CertiFri.P3.GoldilocksExt3.ZkKey.maxLogDegree_add_five_le_of_toSystem' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.GoldilocksExt3.ZkKey.maxLogDegree_add_five_le_of_toSystem' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.ZkKey.maxLogDegree_add_five_le_of_toSystem
 
@@ -220,7 +222,7 @@ namespace CertiFri.Audit128
 #guard_msgs in
 #print axioms CertiFri.P3.GoldilocksExt3.soundness_verifyBatchTensorPrunedSpongeJ1ZkBin_v6_569_closed
 
-/-- info: 'CertiFri.P3.Wire.decodeZkSingle_encodeZkSingle' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Wire.decodeZkSingle_encodeZkSingle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Wire.decodeZkSingle_encodeZkSingle
 
@@ -263,11 +265,11 @@ namespace CertiFri.Audit128
 
 /-! ## The hiding numeric checks and the presets `compact400KBBalanced`, `compact400KBFast` -/
 
-/-- info: 'CertiFri.Stark.Admissible.constraintsNumericOkZk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.constraintsNumericOkZk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.constraintsNumericOkZk_sound
 
-/-- info: 'CertiFri.Stark.Admissible.numericOkZk_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Admissible.numericOkZk_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Admissible.numericOkZk_sound
 

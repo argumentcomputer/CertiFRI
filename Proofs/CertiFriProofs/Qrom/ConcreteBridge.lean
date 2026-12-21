@@ -619,7 +619,7 @@ private theorem ascend_preserves_widthsMatch {dims : List Dimensions} {h : ℕ}
         ∀ p ∈ parents, Merkle.widthsMatch dims p.rows = true := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h n ih =>
+  | ind n ih =>
     intro supplied hwn parents rem heq
     cases nodes with
     | nil =>
@@ -686,7 +686,7 @@ private theorem hashCompInRowBound_ascendM {rowMax : ℕ} {dims : List Dimension
         (ascendM (Msg := Empty) (Chal := fun _ => PUnit) dims h nodes supplied) g := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h n ih =>
+  | ind n ih =>
     intro supplied hwn
     cases nodes with
     | nil => trivial
@@ -2245,6 +2245,7 @@ theorem card_pinnedSpongeAns_ge (fslots slots width : ℕ) :
   rw [Fintype.card_prod, Nat.cast_mul, hcardD]
   nlinarith
 
+set_option maxRecDepth 4000 in
 /-- Arithmetic absorption for full-Goldilocks `ε_rbr ≤ (3 / 4) / 2 ^ 128` (`~61.7` bits):
 cleanly bounds `24 * (Q + Nv)^2 / 2^128 + 96 * (Q + Nv)^3 / 2^256 + 2 * Nv / |Y|` by
 `(7 / 8) * ((Q + Nv)^2 / 2^123)` whenever `(Q + Nv)^2 ≤ 2^123` (which holds in particular for

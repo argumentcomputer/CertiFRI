@@ -462,7 +462,7 @@ theorem claimShape_openingClaimsZk {InputProof CommitProof : Type} (hp : HidingP
   | none => rfl
   | some c =>
     simp only [List.map_cons, List.map_nil, List.map_filterMap, zkFixedShapes]
-    refine congrArg (fun x => [x]) (List.filterMap_congr fun ci hci => ?_)
+    refine congrArg (fun x => [x]) (List.filterMap_congr rfl fun ci hci => ?_)
     by_cases hn : (sys.preprocessedIndices.getD ci none).isNone = true
     · rw [ite_eq_left hn, ite_eq_left hn]
       rfl

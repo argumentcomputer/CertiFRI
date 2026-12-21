@@ -988,6 +988,9 @@ theorem coreHyb_uniform (hC : HShapeOk C) (hG : HGood C ch) :
       (fun c => baseSlice_tail_uniform_pi (hev (C.lay c))
         (fun j => sliceOf (C.N (C.lay c)) (S c) (coordPoly C.basis j
           (quot C c (accs C A₀ (masks bu.2)) (cols C t bu.1 c) (masks bu.2)))))
+  have : Nonempty (((c : Fin n) → Fin (w c) → K × K × (↥(ptSetL ch (C.lay c)) → F)) ×
+      (Fin P → (Fin d → K × (↥(MPts ch) → F)) × K)) :=
+    ⟨(fun _ _ => (0, 0, fun _ => 0), fun _ => (fun _ => (0, fun _ => 0), 0))⟩
   have h1 := isUniformPushforward_prod _ _ hcol hmask
   have h2 := isUniformPushforward_fiberwise _ _ h1 htail
   exact isUniformPushforward_prod _ _ h2 (isUniformPushforward_id (α := Opn ch × UVec ch))

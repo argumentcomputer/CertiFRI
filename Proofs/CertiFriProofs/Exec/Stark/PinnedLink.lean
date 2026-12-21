@@ -88,7 +88,7 @@ theorem forget_starkShapePinned (sys : System F D) (d : ℕ) (active : Array Boo
   have hfix : (fixedShapesPinned sys (activeIndices active) logDegrees).map shapeForget =
       (fixedShapes sys (activeIndices active) logDegrees).map shapeForget := by
     rw [fixedShapesPinned, fixedShapes, List.map_filterMap, List.map_filterMap]
-    refine List.filterMap_congr fun ci _ => ?_
+    refine List.filterMap_congr rfl fun ci _ => ?_
     split
     · rfl
     · cases (activeIndices active).idxOf? ci <;> rfl
@@ -397,7 +397,7 @@ theorem claimShape_openingClaimsPinnedWith {qlog : Circuit F → ℕ}
   | some c =>
     simp only [Array.toList_append, List.map_append, List.map_cons, List.map_nil]
     rw [← h1, ← h2, ← h3, List.map_filterMap, fixedShapesPinned]
-    refine congrArg (fun x => _ ++ [x]) (List.filterMap_congr fun ci hci => ?_)
+    refine congrArg (fun x => _ ++ [x]) (List.filterMap_congr rfl fun ci hci => ?_)
     by_cases hn : (sys.preprocessedIndices.getD ci none).isNone = true
     · rw [ite_eq_left hn, ite_eq_left hn]
       rfl

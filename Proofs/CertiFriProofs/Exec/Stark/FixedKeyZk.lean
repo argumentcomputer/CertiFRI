@@ -275,7 +275,7 @@ theorem batchDims_zkFixedShapes (M : StarkModel F EF K) {sys : System F D} {T : 
   unfold batchDims dimsOf zkFixedShapes fixedMatsZk
   rw [List.map_filterMap, List.map_filterMap]
   congr 1
-  refine List.filterMap_congr fun ci _ => ?_
+  refine List.filterMap_congr rfl fun ci _ => ?_
   by_cases hnone : (sys.preprocessedIndices.getD ci none).isNone = true
   · simp only [hnone, ↓reduceIte, Option.map_none]
   · have hfix : (sys.preprocessedIndices.getD ci none).isSome = true := by

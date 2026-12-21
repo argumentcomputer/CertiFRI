@@ -2432,6 +2432,7 @@ theorem johnson_109_512_compact400KBFastLb5_le {q pow : ℕ} (hq : 47 ≤ q) (hp
 
 /-! ### Master Unconditional Multi-Arity Johnson Profile Schema over `GoldilocksExt3` -/
 
+set_option maxRecDepth 4000 in
 /-- Exact-budget arithmetic core for 100% unconditional Johnson-regime multi-arity
 `Fri.verifyTensorWithSchedule` soundness over `GoldilocksExt3`, using the exact
 `(3 / 4) * Goldilocks.order ^ 3 / 2 ^ 128 ≈ 2 ^ 63.585` budget without `2 ^ 63` slack. -/
@@ -2721,6 +2722,7 @@ private theorem goldilocksExt3_soundnessTensorMulti_sponge_johnson_of_profile_ex
     dsimp only [N]; push_cast; ring
   rwa [← hNcast] at hmain
 
+set_option maxRecDepth 4000 in
 /-- Shared arithmetic core for 100% unconditional Johnson-regime multi-arity
 `Fri.verifyTensorWithSchedule` soundness over `GoldilocksExt3` (discharging
 `CurveListCA` internally via `curveListCA_fp3`, ZERO unproven proximity assumptions!).

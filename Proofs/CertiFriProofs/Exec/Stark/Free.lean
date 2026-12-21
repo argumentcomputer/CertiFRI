@@ -231,7 +231,7 @@ theorem UAt.sampleIndices {s : UState F EF D} {i k : ℕ} {sq : Bool}
   | zero => rfl
   | succ count ih =>
     obtain ⟨hv, hs⟩ := h.sampleBits f m b
-    rw [Challenger.sampleIndices, hv, ih hs, List.range_succ_eq_map, List.map_cons,
+    rw [Challenger.sampleIndices]; dsimp only []; rw [hv, ih hs, List.range_succ_eq_map, List.map_cons,
       List.map_map]
     refine congrArg₂ _ rfl (List.map_congr_left fun t _ => ?_)
     rw [Function.comp_apply, Nat.add_right_comm, Nat.add_assoc]
@@ -266,7 +266,7 @@ theorem commitPhase_ufree [Inhabited D] (cpb : ℕ) (commits : Array D) (witness
     obtain ⟨hv, h3⟩ := h2.sampleExt f m
     rw [← e] at h3
     refine ⟨?_, fun hok hc i hi => ?_, _, h3⟩
-    · rw [commitPhase, hβ, hv, List.push_toArray, List.range_succ, List.map_append,
+    · rw [commitPhase]; dsimp only []; rw [hβ, hv, List.push_toArray, List.range_succ, List.map_append,
         List.map_singleton]
     · rw [commitPhase] at hok
       obtain ⟨hok₁, hok₂⟩ := Bool.and_eq_true_iff.mp hok

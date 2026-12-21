@@ -322,7 +322,7 @@ theorem conjQuot_roots_card_nodup [Fintype K] (ζ : K) :
     (conjQuot F ζ).roots.card = (conjQuot F ζ).natDegree ∧ (conjQuot F ζ).roots.Nodup := by
   classical
   have hq : 1 < Fintype.card K := Fintype.one_lt_card
-  have hne : (X ^ Fintype.card K - X : K[X]) ≠ 0 := FiniteField.X_pow_card_sub_X_ne_zero K hq
+  have hne : (X ^ Fintype.card K - X : K[X]) ≠ 0 := Polynomial.X_pow_sub_X_ne_zero (R := K) hq
   have hdvd : conjQuot F ζ ∣ (X ^ Fintype.card K - X : K[X]) := by
     have h1 : minpoly F ζ ∣ (X ^ Fintype.card K - X : F[X]) :=
       minpoly.dvd F ζ (by simp [FiniteField.pow_card])
@@ -331,7 +331,7 @@ theorem conjQuot_roots_card_nodup [Fintype K] (ζ : K) :
     exact (dvd_mul_left _ _).trans h2
   have hroots := FiniteField.roots_X_pow_card_sub_X K
   have hsplitq : Splits (X ^ Fintype.card K - X : K[X]) := by
-    rw [splits_iff_card_roots, hroots, FiniteField.X_pow_card_sub_X_natDegree_eq K hq]
+    rw [splits_iff_card_roots, hroots, Polynomial.natDegree_X_pow_sub_X (R := K) hq]
     exact Finset.card_univ
   refine ⟨splits_iff_card_roots.mp (hsplitq.of_dvd hne hdvd),
     Multiset.nodup_of_le (roots.le_of_dvd hne hdvd) ?_⟩

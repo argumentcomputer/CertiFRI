@@ -97,16 +97,22 @@ theorem mul_add_le_mul_add {N e e' K : ℝ} (hN : 0 ≤ N) (he : e ≤ e') :
 `N · (3 / 4) / 2 ^ 128 + 3 N ^ 2 / (2 · 2 ^ 256) ≤ N / 2 ^ 128`. -/
 theorem digest32_budget {N : ℝ} (hN0 : 0 ≤ N) (hN : 6 * N ≤ 2 ^ 128) :
     N * ((3 / 4 : ℝ) / 2 ^ 128) + 3 * N ^ 2 / (2 * 2 ^ 256) ≤ N / 2 ^ 128 := by
-  have ht : (0 : ℝ) < 2 ^ 128 := by positivity
-  have h256 : (2 : ℝ) ^ 256 = 2 ^ 128 * 2 ^ 128 := by rw [← pow_add]
-  have hcol : 3 * N ^ 2 / (2 * 2 ^ 256) ≤ N / (4 * 2 ^ 128) := by
-    rw [div_le_div_iff₀ (by positivity) (by positivity), h256]
-    have hprod : 6 * N * (2 * N * 2 ^ 128) ≤ 2 ^ 128 * (2 * N * 2 ^ 128) :=
-      mul_le_mul_of_nonneg_right hN (by positivity)
+  have h128 : ((2 ^ 128 : ℕ) : ℝ) = (2 : ℝ) ^ 128 := by norm_cast
+  have h256 : ((2 ^ 256 : ℕ) : ℝ) = ((2 ^ 128 : ℕ) : ℝ) * ((2 ^ 128 : ℕ) : ℝ) := by
+    exact_mod_cast (by rw [← pow_add] : 2 ^ 256 = 2 ^ 128 * 2 ^ 128)
+  have h256' : ((2 ^ 256 : ℕ) : ℝ) = (2 : ℝ) ^ 256 := by norm_cast
+  rw [← h256', ← h128, h256]
+  have hN' : 6 * N ≤ ((2 ^ 128 : ℕ) : ℝ) := by rwa [h128]
+  set T : ℝ := ((2 ^ 128 : ℕ) : ℝ)
+  have ht : 0 < T := by positivity
+  have hcol : 3 * N ^ 2 / (2 * (T * T)) ≤ N / (4 * T) := by
+    rw [div_le_div_iff₀ (by positivity) (by positivity)]
+    have hprod : 6 * N * (2 * N * T) ≤ T * (2 * N * T) :=
+      mul_le_mul_of_nonneg_right hN' (by positivity)
     nlinarith [hprod]
-  calc N * ((3 / 4 : ℝ) / 2 ^ 128) + 3 * N ^ 2 / (2 * 2 ^ 256)
-      ≤ N * ((3 / 4 : ℝ) / 2 ^ 128) + N / (4 * 2 ^ 128) := add_le_add le_rfl hcol
-    _ = N / 2 ^ 128 := by field_simp; ring
+  calc N * ((3 / 4 : ℝ) / T) + 3 * N ^ 2 / (2 * (T * T))
+      ≤ N * ((3 / 4 : ℝ) / T) + N / (4 * T) := add_le_add le_rfl hcol
+    _ = N / T := by field_simp; ring
 
 /-- `digest32_budget` for a natural-number query count. -/
 theorem digest32_budget_nat {N : ℕ} (hN : 6 * N ≤ 2 ^ 128) :

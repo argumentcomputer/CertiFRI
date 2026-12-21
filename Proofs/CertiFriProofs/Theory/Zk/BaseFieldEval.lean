@@ -151,7 +151,7 @@ theorem evalLin_injective {a m : ℕ} {zs : Fin a → K} {xs : Fin m → F}
     have hlt := (natDegree_lt_iff_degree_lt hne).mpr (degree_polyOfFin_lt r)
     omega
   funext k
-  have := congrArg (fun p => coeff p k.val) hp0
+  have := congrArg (fun p => p.coeff k.val) hp0
   simpa [coeff_polyOfFin] using this
 
 /-- Padding a coefficient vector with zeros does not change the polynomial. -/

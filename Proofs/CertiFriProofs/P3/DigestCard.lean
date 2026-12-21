@@ -179,29 +179,27 @@ at `N ≤ 2 ^ 127` queries the collision bound is at most `3 / 8 < 1`
 (asymptotic threshold `2 ^ 127.71` — production 128-bit classical instantiation). -/
 theorem digest_sponge_collision_at_127 {N : ℕ} (hN : N ≤ 2 ^ 127) :
     3 * (N : ℝ) ^ 2 / (2 * Fintype.card Digest) ≤ 3 / 8 := by
-  rw [card_digest, Nat.cast_pow, Nat.cast_ofNat]
-  have hNr : (N : ℝ) ≤ (2 : ℝ) ^ 127 := by exact_mod_cast hN
-  have hsq : (N : ℝ) ^ 2 ≤ ((2 : ℝ) ^ 127) ^ 2 := by nlinarith
-  have h256 : (2 : ℝ) ^ 256 = 4 * ((2 : ℝ) ^ 127) ^ 2 := by
-    rw [← pow_mul, show (4 : ℝ) = (2 : ℝ) ^ 2 by norm_num, ← pow_add]
-  have hpos : (0 : ℝ) < ((2 : ℝ) ^ 127) ^ 2 := by positivity
-  calc 3 * (N : ℝ) ^ 2 / (2 * (2 : ℝ) ^ 256)
-      ≤ 3 * ((2 : ℝ) ^ 127) ^ 2 / (2 * (2 : ℝ) ^ 256) := by gcongr
-    _ = 3 * ((2 : ℝ) ^ 127) ^ 2 / (8 * ((2 : ℝ) ^ 127) ^ 2) := by rw [h256]; ring
-    _ = 3 / 8 := by field_simp
+  rw [card_digest]
+  have hnat : 3 * N ^ 2 * 8 ≤ 3 * 2 * 2 ^ 256 := by
+    have hsq : N ^ 2 ≤ (2 ^ 127) ^ 2 := Nat.pow_le_pow_left hN 2
+    have h256 : 2 ^ 256 = 4 * (2 ^ 127) ^ 2 := by rw [← pow_mul]; norm_num
+    omega
+  rw [div_le_div_iff₀ (by positivity) (by positivity)]
+  have hr : ((3 * N ^ 2 * 8 : ℕ) : ℝ) ≤ ((3 * 2 * 2 ^ 256 : ℕ) : ℝ) := by exact_mod_cast hnat
+  push_cast at hr ⊢
+  linarith
 
 /-- Negative control: for 32-byte `BLAKE3-256` at `N = 2 ^ 128` queries, even the
 optimal incremental-sponge collision term `3 * N ^ 2 / (2 * 2 ^ 256) = 3 / 2`
 exceeds `1` (`= N / 2 ^ 128`). -/
 theorem digest_sponge_collision_exceeds_one_at_128 :
     (1 : ℝ) < 3 * ((2 ^ 128 : ℕ) : ℝ) ^ 2 / (2 * Fintype.card Digest) := by
-  rw [card_digest, Nat.cast_pow, Nat.cast_pow, Nat.cast_ofNat]
-  have h256 : (2 : ℝ) ^ 256 = ((2 : ℝ) ^ 128) ^ 2 := by rw [← pow_mul]
-  have hpos : (0 : ℝ) < ((2 : ℝ) ^ 128) ^ 2 := by positivity
-  rw [h256]
-  have hval : 3 * ((2 : ℝ) ^ 128) ^ 2 / (2 * ((2 : ℝ) ^ 128) ^ 2) = 3 / 2 := by field_simp
-  rw [hval]
-  norm_num
+  rw [card_digest, lt_div_iff₀ (by positivity)]
+  have hnat : 1 * (2 * 2 ^ 256) < 3 * (2 ^ 128) ^ 2 := by
+    rw [show 2 ^ 256 = (2 ^ 128) ^ 2 by rw [← pow_mul]]
+    have : 0 < (2 ^ 128) ^ 2 := by positivity
+    omega
+  exact_mod_cast hnat
 
 /-- Negative control: 32-byte `BLAKE3-256` (and any hash with a 256-bit internal
 chaining value, including `BLAKE3-XOF48` and `BLAKE3-XOF64`) fails BHT quantum
@@ -209,12 +207,12 @@ collision resistance well below 128 bits (`Q = 2 ^ 86` already gives
 `Q ^ 3 / 2 ^ 256 = 4 > 1`, i.e., `85.3` bits). -/
 theorem digest_bht_quantum_collision_fails_at_86 :
     (1 : ℝ) < ((2 ^ 86 : ℕ) : ℝ) ^ 3 / Fintype.card Digest := by
-  rw [card_digest, Nat.cast_pow, Nat.cast_pow, Nat.cast_ofNat, ← pow_mul]
-  have h258 : (2 : ℝ) ^ (86 * 3) = 4 * (2 : ℝ) ^ 256 := by
-    rw [show (4 : ℝ) = (2 : ℝ) ^ 2 by norm_num, ← pow_add]
-  have hpos : (0 : ℝ) < (2 : ℝ) ^ 256 := by positivity
-  rw [h258, mul_div_cancel_right₀ _ hpos.ne']
-  norm_num
+  rw [card_digest, lt_div_iff₀ (by positivity)]
+  have hnat : 1 * 2 ^ 256 < (2 ^ 86) ^ 3 := by
+    rw [← pow_mul, show 86 * 3 = 256 + 2 by decide, pow_add]
+    have : 0 < 2 ^ 256 := by positivity
+    omega
+  exact_mod_cast hnat
 
 /-! ## 64-byte digest (`Digest64`, RFC 7693 `BLAKE2b-512`) classical collision and cardinality-ratio bounds -/
 
@@ -223,44 +221,40 @@ under incremental sponge chaining (`c = 3 / 2`), the classical collision bound
 stays `≤ 3 / 8 < 1` up to `N ≤ 2 ^ 255` (asymptotic threshold **`255.71` bits**!). -/
 theorem digest64_sponge_collision_at_255 {N : ℕ} (hN : N ≤ 2 ^ 255) :
     3 * (N : ℝ) ^ 2 / (2 * Fintype.card Digest64) ≤ 3 / 8 := by
-  rw [card_digest64, Nat.cast_pow, Nat.cast_ofNat]
-  have hNr : (N : ℝ) ≤ (2 : ℝ) ^ 255 := by exact_mod_cast hN
-  have hsq : (N : ℝ) ^ 2 ≤ ((2 : ℝ) ^ 255) ^ 2 := by nlinarith
-  have h512 : (2 : ℝ) ^ 512 = 4 * ((2 : ℝ) ^ 255) ^ 2 := by
-    rw [← pow_mul, show (4 : ℝ) = (2 : ℝ) ^ 2 by norm_num, ← pow_add]
-  have hpos : (0 : ℝ) < ((2 : ℝ) ^ 255) ^ 2 := by positivity
-  calc 3 * (N : ℝ) ^ 2 / (2 * (2 : ℝ) ^ 512)
-      ≤ 3 * ((2 : ℝ) ^ 255) ^ 2 / (2 * (2 : ℝ) ^ 512) := by gcongr
-    _ = 3 * ((2 : ℝ) ^ 255) ^ 2 / (8 * ((2 : ℝ) ^ 255) ^ 2) := by rw [h512]; ring
-    _ = 3 / 8 := by field_simp
+  rw [card_digest64]
+  have hnat : 3 * N ^ 2 * 8 ≤ 3 * 2 * 2 ^ 512 := by
+    have hsq : N ^ 2 ≤ (2 ^ 255) ^ 2 := Nat.pow_le_pow_left hN 2
+    have h512 : 2 ^ 512 = 4 * (2 ^ 255) ^ 2 := by rw [← pow_mul, show (4 : ℕ) = 2 ^ 2 from rfl, ← pow_add]
+    omega
+  rw [div_le_div_iff₀ (by positivity) (by positivity)]
+  have hr : ((3 * N ^ 2 * 8 : ℕ) : ℝ) ≤ ((3 * 2 * 2 ^ 512 : ℕ) : ℝ) := by exact_mod_cast hnat
+  push_cast at hr ⊢
+  linarith
 
 /-- For 64-byte `BLAKE2b-512` at ANY `N ≤ 2 ^ 128` queries, the incremental-sponge
 classical collision term is at most `N / (4 * 2 ^ 128)` (in fact `≤ 3 * N / 2 ^ 385`),
 leaving full headroom for literal `≤ N / 2 ^ 128` total soundness. -/
 theorem digest64_sponge_collision_le_quarter_128 {N : ℕ} (hN : N ≤ 2 ^ 128) :
     3 * (N : ℝ) ^ 2 / (2 * Fintype.card Digest64) ≤ (N : ℝ) / (4 * 2 ^ 128) := by
-  rw [card_digest64, Nat.cast_pow, Nat.cast_ofNat]
-  have hNr : (N : ℝ) ≤ (2 : ℝ) ^ 128 := by exact_mod_cast hN
-  have hN0 : (0 : ℝ) ≤ N := Nat.cast_nonneg N
-  have h512 : (2 : ℝ) ^ 512 = (2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128 * (2 : ℝ) ^ 128) := by
-    rw [← pow_add, ← pow_add]
-  have hden0 : (0 : ℝ) ≤ 2 * (2 : ℝ) ^ 512 :=
-    mul_nonneg (by norm_num) (pow_nonneg (by norm_num) 512)
-  have hstep : 3 * (2 : ℝ) ^ 128 / (2 * (2 : ℝ) ^ 512) ≤ 1 / (4 * (2 : ℝ) ^ 128) := by
-    rw [h512]
-    have hpos : (0 : ℝ) < (2 : ℝ) ^ 128 := by positivity
-    rw [div_le_div_iff₀ (by positivity) (by positivity)]
-    have hpow : (6 : ℝ) ≤ (2 : ℝ) ^ 256 := by
-      have : (6 : ℝ) ≤ (2 : ℝ) ^ 3 := by norm_num
-      exact this.trans (pow_le_pow_right₀ (by norm_num) (by decide : 3 ≤ 256))
-    nlinarith [mul_pos hpos hpos]
-  calc 3 * (N : ℝ) ^ 2 / (2 * (2 : ℝ) ^ 512)
-      = (N : ℝ) * (3 * (N : ℝ) / (2 * (2 : ℝ) ^ 512)) := by
-          rw [mul_div_assoc', sq, mul_left_comm]
-    _ ≤ (N : ℝ) * (3 * (2 : ℝ) ^ 128 / (2 * (2 : ℝ) ^ 512)) :=
-        mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right (by linarith) hden0) hN0
-    _ ≤ (N : ℝ) * (1 / (4 * (2 : ℝ) ^ 128)) := mul_le_mul_of_nonneg_left hstep hN0
-    _ = (N : ℝ) / (4 * (2 : ℝ) ^ 128) := by ring
+  rw [card_digest64]
+  have h128 : ((2 ^ 128 : ℕ) : ℝ) = (2 : ℝ) ^ 128 := by norm_cast
+  rw [← h128, div_le_div_iff₀ (by positivity) (by positivity)]
+  have hnat : 3 * N ^ 2 * (4 * 2 ^ 128) ≤ N * (2 * 2 ^ 512) := by
+    have h6 : 6 * N ≤ 2 ^ 384 := by
+      have h1 : 6 * N ≤ 6 * 2 ^ 128 := Nat.mul_le_mul_left 6 hN
+      have h2 : 6 * 2 ^ 128 ≤ 2 ^ 384 := by
+        calc 6 * 2 ^ 128 ≤ 2 ^ 3 * 2 ^ 128 := Nat.mul_le_mul_right _ (by decide)
+          _ = 2 ^ 131 := by rw [← pow_add]
+          _ ≤ 2 ^ 384 := Nat.pow_le_pow_right (by decide) (by decide)
+      exact h1.trans h2
+    calc 3 * N ^ 2 * (4 * 2 ^ 128) = N * (2 * (6 * N * 2 ^ 128)) := by ring
+      _ ≤ N * (2 * (2 ^ 384 * 2 ^ 128)) :=
+          Nat.mul_le_mul_left _ (Nat.mul_le_mul_left _ (Nat.mul_le_mul_right _ h6))
+      _ = N * (2 * 2 ^ 512) := by rw [← pow_add]
+  have hr : ((3 * N ^ 2 * (4 * 2 ^ 128) : ℕ) : ℝ) ≤ ((N * (2 * 2 ^ 512) : ℕ) : ℝ) := by
+    exact_mod_cast hnat
+  push_cast at hr ⊢
+  linarith
 
 /-- Arithmetic inequality on the generic BHT collision-ratio expression for a
 512-bit digest space (`|Digest64| = 2 ^ 512`): `Q ^ 3 / 2 ^ 512 ≤ 1 / 2 ^ 128`
@@ -269,51 +263,44 @@ security proof and **not** a 128-bit post-quantum protocol certificate (Grover
 search against FRI queries/PoW is unaffected by digest width). -/
 theorem digest64_bht_quantum_collision_at_128 {Q : ℕ} (hQ : Q ≤ 2 ^ 128) :
     (Q : ℝ) ^ 3 / Fintype.card Digest64 ≤ 1 / (2 : ℝ) ^ 128 := by
-  rw [card_digest64, Nat.cast_pow, Nat.cast_ofNat]
-  have hQr : (Q : ℝ) ≤ (2 : ℝ) ^ 128 := by exact_mod_cast hQ
-  have hQ0 : (0 : ℝ) ≤ Q := Nat.cast_nonneg Q
-  have hcube : (Q : ℝ) ^ 3 ≤ ((2 : ℝ) ^ 128) ^ 3 := pow_le_pow_left₀ hQ0 hQr 3
-  have h512 : (2 : ℝ) ^ 512 = ((2 : ℝ) ^ 128) ^ 3 * (2 : ℝ) ^ 128 := by
-    rw [← pow_mul, ← pow_add]
-  have hpos : (0 : ℝ) < ((2 : ℝ) ^ 128) ^ 3 := by positivity
-  calc (Q : ℝ) ^ 3 / (2 : ℝ) ^ 512
-      ≤ ((2 : ℝ) ^ 128) ^ 3 / (2 : ℝ) ^ 512 := by gcongr
-    _ = ((2 : ℝ) ^ 128) ^ 3 / (((2 : ℝ) ^ 128) ^ 3 * (2 : ℝ) ^ 128) := by rw [h512]
-    _ = 1 / (2 : ℝ) ^ 128 := by field_simp
+  rw [card_digest64]
+  have h128 : ((2 ^ 128 : ℕ) : ℝ) = (2 : ℝ) ^ 128 := by norm_cast
+  rw [← h128, div_le_div_iff₀ (by positivity) (by positivity)]
+  have hnat : Q ^ 3 * 2 ^ 128 ≤ 1 * 2 ^ 512 := by
+    have hcube : Q ^ 3 ≤ (2 ^ 128) ^ 3 := Nat.pow_le_pow_left hQ 3
+    calc Q ^ 3 * 2 ^ 128 ≤ (2 ^ 128) ^ 3 * 2 ^ 128 := Nat.mul_le_mul_right _ hcube
+      _ = 1 * 2 ^ 512 := by rw [one_mul, ← pow_mul, ← pow_add]
+  have hr : ((Q ^ 3 * 2 ^ 128 : ℕ) : ℝ) ≤ ((1 * 2 ^ 512 : ℕ) : ℝ) := by exact_mod_cast hnat
+  push_cast at hr ⊢
+  linarith
 
 /-- Arithmetic inequality on the generic BHT collision-ratio expression for
 `|Digest64| = 2 ^ 512`: for all `Q ≤ 2 ^ 170`, `Q ^ 3 / 2 ^ 512 ≤ 1 / 4 < 1`
 (a pure arithmetic ratio bound, not a QROM proof). -/
 theorem digest64_bht_quantum_collision_at_170 {Q : ℕ} (hQ : Q ≤ 2 ^ 170) :
     (Q : ℝ) ^ 3 / Fintype.card Digest64 ≤ 1 / 4 := by
-  rw [card_digest64, Nat.cast_pow, Nat.cast_ofNat]
-  have hQr : (Q : ℝ) ≤ (2 : ℝ) ^ 170 := by exact_mod_cast hQ
-  have hQ0 : (0 : ℝ) ≤ Q := Nat.cast_nonneg Q
-  have hcube : (Q : ℝ) ^ 3 ≤ ((2 : ℝ) ^ 170) ^ 3 := pow_le_pow_left₀ hQ0 hQr 3
-  have h512 : (2 : ℝ) ^ 512 = 4 * ((2 : ℝ) ^ 170) ^ 3 := by
-    rw [← pow_mul, show (4 : ℝ) = (2 : ℝ) ^ 2 by norm_num, ← pow_add]
-  have hpos : (0 : ℝ) < ((2 : ℝ) ^ 170) ^ 3 := by positivity
-  calc (Q : ℝ) ^ 3 / (2 : ℝ) ^ 512
-      ≤ ((2 : ℝ) ^ 170) ^ 3 / (2 : ℝ) ^ 512 := by gcongr
-    _ = ((2 : ℝ) ^ 170) ^ 3 / (4 * ((2 : ℝ) ^ 170) ^ 3) := by rw [h512]
-    _ = 1 / 4 := by field_simp
+  rw [card_digest64, div_le_div_iff₀ (by positivity) (by positivity)]
+  have hnat : Q ^ 3 * 4 ≤ 1 * 2 ^ 512 := by
+    have hcube : Q ^ 3 ≤ (2 ^ 170) ^ 3 := Nat.pow_le_pow_left hQ 3
+    have h512 : 2 ^ 512 = 4 * (2 ^ 170) ^ 3 := by rw [← pow_mul, show (4 : ℕ) = 2 ^ 2 from rfl, ← pow_add]
+    omega
+  have hr : ((Q ^ 3 * 4 : ℕ) : ℝ) ≤ ((1 * 2 ^ 512 : ℕ) : ℝ) := by exact_mod_cast hnat
+  push_cast at hr ⊢
+  linarith
 
 /-- Arithmetic inequality on the generic CNS (non-qRAM) collision-ratio
 expression for `|Digest64| = 2 ^ 512`: for all `Q ≤ 2 ^ 204`,
 `Q ^ 5 / (2 ^ 512) ^ 2 ≤ 1 / 16 < 1` (pure arithmetic, not a QROM proof). -/
 theorem digest64_cns_quantum_collision_at_204 {Q : ℕ} (hQ : Q ≤ 2 ^ 204) :
     (Q : ℝ) ^ 5 / (Fintype.card Digest64 : ℝ) ^ 2 ≤ 1 / 16 := by
-  rw [card_digest64, Nat.cast_pow, Nat.cast_ofNat]
-  have hQr : (Q : ℝ) ≤ (2 : ℝ) ^ 204 := by exact_mod_cast hQ
-  have hQ0 : (0 : ℝ) ≤ Q := Nat.cast_nonneg Q
-  have hpow5 : (Q : ℝ) ^ 5 ≤ ((2 : ℝ) ^ 204) ^ 5 := pow_le_pow_left₀ hQ0 hQr 5
-  have h1024 : ((2 : ℝ) ^ 512) ^ 2 = 16 * ((2 : ℝ) ^ 204) ^ 5 := by
-    rw [← pow_mul, ← pow_mul, show (16 : ℝ) = (2 : ℝ) ^ 4 by norm_num, ← pow_add]
-  have hpos : (0 : ℝ) < ((2 : ℝ) ^ 204) ^ 5 := by positivity
-  calc (Q : ℝ) ^ 5 / ((2 : ℝ) ^ 512) ^ 2
-      ≤ ((2 : ℝ) ^ 204) ^ 5 / ((2 : ℝ) ^ 512) ^ 2 := by gcongr
-    _ = ((2 : ℝ) ^ 204) ^ 5 / (16 * ((2 : ℝ) ^ 204) ^ 5) := by rw [h1024]
-    _ = 1 / 16 := by field_simp
+  rw [card_digest64, div_le_div_iff₀ (by positivity) (by positivity)]
+  have hnat : Q ^ 5 * 16 ≤ 1 * (2 ^ 512) ^ 2 := by
+    have hpow5 : Q ^ 5 ≤ (2 ^ 204) ^ 5 := Nat.pow_le_pow_left hQ 5
+    have h1024 : (2 ^ 512) ^ 2 = 16 * (2 ^ 204) ^ 5 := by rw [← pow_mul, ← pow_mul, show (16 : ℕ) = 2 ^ 4 from rfl, ← pow_add]
+    omega
+  have hr : ((Q ^ 5 * 16 : ℕ) : ℝ) ≤ ((1 * (2 ^ 512) ^ 2 : ℕ) : ℝ) := by exact_mod_cast hnat
+  push_cast at hr ⊢
+  linarith
 
 /-- Arithmetic identity for the generic Grover preimage ratio on a 512-bit
 digest space: `Q ^ 2 / |Digest64| = (Q / 2 ^ 256) ^ 2` (pure arithmetic on

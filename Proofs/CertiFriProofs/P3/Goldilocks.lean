@@ -542,7 +542,7 @@ private theorem toZMod_invLoop (a : Goldilocks) :
       toZMod (invLoop r0 r1 t0 t1 odd) = (toZMod a)⁻¹ := by
   intro n
   induction n using Nat.strong_induction_on with
-  | h n ih =>
+  | ind n ih =>
     intro r0 r1 t0 t1 odd hr1 hr0_pos hr0 hr1_le hbez hcong0 hcong1 hgcd hzero
     unfold invLoop
     by_cases hle : r1 ≤ 1

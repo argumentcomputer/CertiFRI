@@ -1056,6 +1056,7 @@ theorem div_card_le_133 {X : ℕ}
   push_cast at hr
   linarith
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- Every Johnson-regime round error over `GoldilocksExt3` is at most `(3 / 4) / 2 ^ 133`,
 provided `L * (constraintBound - 1)` and `L * zetaBound + cosetBound` fit under

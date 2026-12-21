@@ -676,13 +676,20 @@ theorem hvzkRom_of_hidden {U Ω Ω' : Type*} [Fintype U] [Nonempty U] [Fintype �
       (εalg + Q2 * (δ + δ')) := by
   intro s w hR D hD
   rw [avg_prod]
-  have hhid : |avg (fun u => avg (fun σ => expect accept (D (pub s u).1)
-        ((pub s u).2 ++ H s w u σ))) -
-      avg (fun u => avg (fun σ' => expect accept (D (pub s u).1)
-        ((pub s u).2 ++ H' s u σ')))| ≤ Q2 * (δ + δ') :=
-    abs_avg_sub_le fun u => abs_avg_expect_hidden_sub_avg_le (g := fun b => if b then 1 else 0)
-      (fun b => by split <;> norm_num) (fun b => by split <;> norm_num) (pub s u).2
-      (H s w u) (H' s u) hδ hδ' (hH s w hR u) (hH' s u) (hD (pub s u).1)
+  have hacc : ∀ (c : OracleComp Y Bool) (l : Log Y),
+      expect accept c l = expect (fun b _ => (if b then (1 : ℝ) else 0)) c l := fun _ _ => rfl
+  have hhid_pt : ∀ u, |avg (fun σ => expect accept (D (pub s u).1) ((pub s u).2 ++ H s w u σ)) -
+      avg (fun σ' => expect accept (D (pub s u).1) ((pub s u).2 ++ H' s u σ'))| ≤ Q2 * (δ + δ') := by
+    intro u
+    simp_rw [hacc]
+    have hD_u : (D (pub s u).1).QueryBound Q2 := hD (pub s u).1
+    have hH_u := hH s w hR u
+    have hH'_u := hH' s u
+    exact abs_avg_expect_hidden_sub_avg_le (Ω := Ω) (Ω' := Ω') (α := Bool)
+      (g := fun b => if b then (1 : ℝ) else 0)
+      (fun b => by cases b <;> norm_num) (fun b => by cases b <;> norm_num)
+      (pub s u).2 (H s w u) (H' s u) hδ hδ' hH_u hH'_u hD_u
+  have hhid := abs_avg_sub_le hhid_pt
   have := halg s w hR D hD
   calc _ ≤ _ := abs_sub_le _ (avg (fun u => avg (fun σ => expect accept (D (pub s u).1)
           ((pub s u).2 ++ H s w u σ)))) _

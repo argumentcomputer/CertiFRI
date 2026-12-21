@@ -131,6 +131,7 @@ theorem rbrSound_pcsTensorMulti_johnson (params : FriParams) (shape : ClaimShape
     arities (goldilocksExt3_wellFormed params shape hmax) hpos (by omega)
     CertiFri.P3.Exec.curveListCA_fp3 hsum_eq hθ0 hθ1 hgap hcT0 hT_batch hT_fold hα hβ hq
 
+set_option maxRecDepth 4000 in
 /-- Profile-driven 100% unconditional 128-bit Johnson `RbrSound` for multi-arity tensor FRI
 over `Fp3Model` (`εmax = (3 / 4) / 2 ^ 128`). -/
 private theorem rbrSound_pcsTensorMulti_johnson_of_profile
@@ -391,6 +392,7 @@ private theorem rbrSound_pcsTensorMulti_johnson_of_profile
   exact rbrSound_pcsTensorMulti_johnson params shape arities (hmax.trans hmax32) hpos hsum_eq
     hθ0 hθ1 hgap hcT0 hT_batch hT_fold hεα hεβ hq
 
+set_option maxRecDepth 4000 in
 /-- Profile-driven exact-budget 100% unconditional 128-bit Johnson `RbrSound` for
 multi-arity tensor FRI over `Fp3Model` (`εmax = (3 / 4) / 2 ^ 128`), using the exact
 `(3 / 4) * Goldilocks.order ^ 3 / 2 ^ 128 ≈ 2 ^ 63.585` budget without `2 ^ 63` slack. -/

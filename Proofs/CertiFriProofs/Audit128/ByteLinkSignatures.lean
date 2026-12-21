@@ -214,6 +214,7 @@ info: P3.ChallengerUniform.rejectProb_eq : ∀ (n : ℕ), P3.ChallengerUniform.r
 #guard_msgs in
 #check @CertiFri.P3.ChallengerUniform.rejectProb_eq
 
+set_option maxRecDepth 4000 in
 /--
 info: P3.ChallengerUniform.rejectProb_rejectionFuel_lt : P3.ChallengerUniform.rejectProb P3.ChallengerState.rejectionFuel <
   (1 / 2 ^ 32) ^ 256

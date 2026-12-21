@@ -153,9 +153,9 @@ theorem abs_expect_sub_expect_le {α : Type w} [∀ x, Fintype (Y x)] [∀ x, No
       have hcard : (0 : ℝ) < Fintype.card (Y x) := Nat.cast_pos.mpr Fintype.card_pos
       rw [← sub_div, ← Finset.sum_sub_distrib, abs_div, abs_of_pos hcard]
       refine div_le_div_of_nonneg_right ?_ hcard.le
-      exact (Finset.abs_sum_le_sum_abs
-        (f := fun y : Y x => expect f (k y) (l ++ [⟨x, y⟩]) - expect g (k y) (l ++ [⟨x, y⟩]))
-        Finset.univ).trans (Finset.sum_le_sum fun y _ => ih y _)
+      have htri : ∀ (F : Y x → ℝ), |∑ y : Y x, F y| ≤ ∑ y : Y x, |F y| :=
+        fun F => Finset.abs_sum_le_sum_abs F Finset.univ
+      exact (htri _).trans (Finset.sum_le_sum fun y _ => ih y _)
 
 /-- **Fundamental Identical-Until-Bad Lemma for `OracleComp`:**
 if logs `l₁, l₂` agree outside `S` and `l₂` is fresh on `S`, then any adaptive
@@ -1550,16 +1550,14 @@ theorem salted_leaf_rom_256bit {L N_RO : ℕ} {Row Digest : Type}
 classical distinguishing advantage is at most `N_RO / 2 ^ 96`. -/
 theorem salt128_advantage_le_of_leaves_le_pow32 {N_RO L_unopened : ℕ} (hL : L_unopened ≤ 2 ^ 32) :
     (N_RO : ℝ) * (L_unopened : ℝ) / (2 : ℝ) ^ 128 ≤ (N_RO : ℝ) / (2 : ℝ) ^ 96 := by
-  have hLr : (L_unopened : ℝ) ≤ (2 : ℝ) ^ 32 := by exact_mod_cast hL
-  have h128 : (2 : ℝ) ^ 128 = (2 : ℝ) ^ 32 * (2 : ℝ) ^ 96 := by rw [← pow_add]
-  rw [h128]
-  have hpos32 : (0 : ℝ) < (2 : ℝ) ^ 32 := by positivity
-  have hpos96 : (0 : ℝ) < (2 : ℝ) ^ 96 := by positivity
-  calc (N_RO : ℝ) * (L_unopened : ℝ) / ((2 : ℝ) ^ 32 * (2 : ℝ) ^ 96)
-      ≤ (N_RO : ℝ) * (2 : ℝ) ^ 32 / ((2 : ℝ) ^ 32 * (2 : ℝ) ^ 96) :=
-        div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left hLr (Nat.cast_nonneg _))
-          (mul_pos hpos32 hpos96).le
-    _ = (N_RO : ℝ) / (2 : ℝ) ^ 96 := by field_simp [hpos32.ne', hpos96.ne']
+  have h96 : ((2 ^ 96 : ℕ) : ℝ) = (2 : ℝ) ^ 96 := by norm_cast
+  have h128 : ((2 ^ 128 : ℕ) : ℝ) = (2 : ℝ) ^ 128 := by norm_cast
+  rw [← h96, ← h128, div_le_div_iff₀ (by positivity) (by positivity)]
+  have hnat : N_RO * L_unopened * 2 ^ 96 ≤ N_RO * 2 ^ 128 := by
+    calc N_RO * L_unopened * 2 ^ 96 ≤ N_RO * 2 ^ 32 * 2 ^ 96 :=
+          Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hL)
+      _ = N_RO * 2 ^ 128 := by rw [mul_assoc, ← pow_add]
+  exact_mod_cast hnat
 
 /-- Concrete numerical corollary for 32-byte (`256`-bit) salts: for any Merkle tree with
 `L_unopened ≤ 2 ^ 32` unopened leaves and any classical adversary making `N_RO ≤ 2 ^ 128`
@@ -1568,19 +1566,14 @@ even with `2 ^ 32` leaves: `N_RO * L_unopened / 2 ^ 256 ≤ N_RO / 2 ^ 224 ≤ 1
 theorem salt256_advantage_le_of_leaves_le_pow32 {N_RO L_unopened : ℕ}
     (hL : L_unopened ≤ 2 ^ 32) (hN : N_RO ≤ 2 ^ 128) :
     (N_RO : ℝ) * (L_unopened : ℝ) / (2 : ℝ) ^ 256 ≤ 1 / (2 : ℝ) ^ 96 := by
-  have hLr : (L_unopened : ℝ) ≤ (2 : ℝ) ^ 32 := by exact_mod_cast hL
-  have hNr : (N_RO : ℝ) ≤ (2 : ℝ) ^ 128 := by exact_mod_cast hN
-  have h256 : (2 : ℝ) ^ 256 = (2 : ℝ) ^ 128 * (2 : ℝ) ^ 32 * (2 : ℝ) ^ 96 := by
-    rw [← pow_add, ← pow_add]
-  rw [h256]
-  have hpos : (0 : ℝ) < (2 : ℝ) ^ 128 * (2 : ℝ) ^ 32 := by positivity
-  have hpos96 : (0 : ℝ) < (2 : ℝ) ^ 96 := by positivity
-  calc (N_RO : ℝ) * (L_unopened : ℝ) / ((2 : ℝ) ^ 128 * (2 : ℝ) ^ 32 * (2 : ℝ) ^ 96)
-      ≤ (2 : ℝ) ^ 128 * (2 : ℝ) ^ 32 / ((2 : ℝ) ^ 128 * (2 : ℝ) ^ 32 * (2 : ℝ) ^ 96) :=
-        div_le_div_of_nonneg_right
-          (mul_le_mul hNr hLr (Nat.cast_nonneg _) (by positivity))
-          (mul_pos hpos hpos96).le
-    _ = 1 / (2 : ℝ) ^ 96 := by field_simp [hpos.ne', hpos96.ne']
+  have h96 : ((2 ^ 96 : ℕ) : ℝ) = (2 : ℝ) ^ 96 := by norm_cast
+  have h256 : ((2 ^ 256 : ℕ) : ℝ) = (2 : ℝ) ^ 256 := by norm_cast
+  rw [← h96, ← h256, div_le_div_iff₀ (by positivity) (by positivity)]
+  have hnat : N_RO * L_unopened * 2 ^ 96 ≤ 1 * 2 ^ 256 := by
+    calc N_RO * L_unopened * 2 ^ 96 ≤ 2 ^ 128 * 2 ^ 32 * 2 ^ 96 :=
+          Nat.mul_le_mul_right _ (Nat.mul_le_mul hN hL)
+      _ = 1 * 2 ^ 256 := by rw [one_mul, ← pow_add, ← pow_add]
+  exact_mod_cast hnat
 
 /-- Pure cardinality-ratio tradeoff illustrating the post-quantum Grover preimage margin
 between 16-byte (`128`-bit) and 32-byte (`256`-bit) leaf salts:

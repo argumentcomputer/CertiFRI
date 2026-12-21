@@ -38,6 +38,7 @@ section JohnsonErrZk
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- **Every round error of the hiding state function is at most `(3 / 4) / 2 ^ 128`** over
 `GoldilocksExt3`, provided the Johnson list bound `L` times the constraint bound and the hiding

@@ -210,7 +210,7 @@ theorem fixedMats_eq {D : Type} (sys : System F D) (T : FixedTrace F) :
       (FixedKeygen.fixedMats sys T).map fun m => matrixMap M.base.toModel (toMatrix m) := by
   unfold fixedMats FixedKeygen.fixedMats
   rw [List.map_filterMap]
-  refine List.filterMap_congr fun ci _ => ?_
+  refine List.filterMap_congr rfl fun ci _ => ?_
   split
   · rfl
   · exact congrArg some (matrixMap_toMatrix_fixedMatrix M _ T ci _).symm

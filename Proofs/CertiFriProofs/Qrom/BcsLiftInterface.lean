@@ -171,14 +171,23 @@ theorem v7_qrom_q1_le_at_128 :
     rw [Nat.cast_pow, Nat.cast_ofNat, div_self (by positivity), one_pow]
   rwa [hone, mul_one] at h
 
+set_option maxRecDepth 4000 in
 /-- **Strict sub-unit forgery bound at `N = 2 ^ 128`.**
 Even at the full `2 ^ 128` quantum query budget, the CMS19 QROM-Q1 bound is
 at most `3 / 4 + 1 / 2 ^ 121 < 1`. -/
 theorem v7_qrom_q1_sub_one_at_128 :
     32 * ((2 ^ 128 : ℕ) : ℝ) ^ 2 * ((3 / 4 : ℝ) / 2 ^ 261) +
       128 * ((2 ^ 128 : ℕ) : ℝ) ^ 3 / (Fintype.card CertiFri.P3.Digest64 : ℝ) < 1 := by
-  refine lt_of_le_of_lt v7_qrom_q1_le_at_128 ?_
-  norm_num
+  have h := v7_qrom_q1_le_at_128
+  have hlt : ∀ {k : ℕ}, 2 < k → (3 / 4 : ℝ) + 1 / (2 : ℝ) ^ k < 1 := by
+    intro k hk
+    have hnat : 4 < 2 ^ k := Nat.pow_lt_pow_right (by decide : 1 < 2) hk
+    have h2k : (4 : ℝ) < (2 : ℝ) ^ k := by exact_mod_cast hnat
+    have h1 : 1 / (2 : ℝ) ^ k < 1 / 4 := one_div_lt_one_div_of_lt (by norm_num) h2k
+    linarith
+  have hk : (2 : ℕ) < 121 := by decide
+  generalize (121 : ℕ) = k at hk h
+  exact h.trans_lt (hlt hk)
 
 /-- **Quadratic advantage decay below 128 bits.**
 For any `s ≤ 128` and query budget `N ≤ 2 ^ (128 - s)`, the CMS19 QROM-Q1 bound
@@ -371,6 +380,7 @@ theorem v6_qrom_q1_bound_cms19 {N : ℕ} (hN : N ≤ 2 ^ 64) :
         mul_le_mul_of_nonneg_right hcoef (sq_nonneg _)
     _ = ((N : ℝ) / 2 ^ 64) ^ 2 := one_mul _
 
+set_option maxRecDepth 2000 in
 /-- **Strict sub-unit forgery bound at `N = 2 ^ 64` (CMS19 conservative constants).** -/
 theorem v6_qrom_q1_sub_one_at_64 :
     32 * ((2 ^ 64 : ℕ) : ℝ) ^ 2 * ((3 / 4 : ℝ) / 2 ^ 133) +
@@ -379,7 +389,15 @@ theorem v6_qrom_q1_sub_one_at_64 :
   have hone : (((2 ^ 64 : ℕ) : ℝ) / 2 ^ 64) ^ 2 = 1 := by
     rw [Nat.cast_pow, Nat.cast_ofNat, div_self (by positivity), one_pow]
   rw [hone, mul_one] at h
-  exact lt_of_le_of_lt h (by norm_num)
+  have hlt : ∀ {k : ℕ}, 2 < k → (3 / 4 : ℝ) + 1 / (2 : ℝ) ^ k < 1 := by
+    intro k hk
+    have hnat : 4 < 2 ^ k := Nat.pow_lt_pow_right (by decide : 1 < 2) hk
+    have h2k : (4 : ℝ) < (2 : ℝ) ^ k := by exact_mod_cast hnat
+    have h1 : 1 / (2 : ℝ) ^ k < 1 / 4 := one_div_lt_one_div_of_lt (by norm_num) h2k
+    linarith
+  have hk : (2 : ℕ) < 57 := by decide
+  generalize (57 : ℕ) = k at hk h
+  exact h.trans_lt (hlt hk)
 
 /-- **Quadratic advantage decay below 64 bits (CMS19 conservative constants).**
 For any `s ≤ 64` and `N ≤ 2 ^ (64 - s)`, the CMS19 QROM-Q1 bound is at most `1 / 2 ^ (2 * s)`. -/

@@ -1235,6 +1235,7 @@ theorem prob_ext3_exhausted_le {s : ChallengerState} {l : Log ByteAns} (hout : s
   beta_reduce at hd he
   linarith
 
+set_option maxRecDepth 4000 in
 /-- **A good draw**: from a state that hashes next with a fresh query and is not exhausted, the
 drawn state is anchored and not exhausted, except with probability `epsD m`. -/
 theorem prob_draw_bad_le {s : ChallengerState} {l : Log ByteAns} (hout : s.output = [])
@@ -1394,15 +1395,15 @@ theorem prob_sched_exhausted_le (kOpen MS C1 : ℕ) (salts : HidingSalts) (cl : 
       2 ^ 256 ≤ (((C1 + kOpen) * N3 : ℕ) : ℝ) * (MS + (((C1 + kOpen) * N3 : ℕ) : ℝ)) /
         2 ^ 256 := by
     apply div_le_div_of_nonneg_right _ (by norm_num)
-    have : (l.length : ℝ) ≤ MS := by exact_mod_cast hlen
-    have : (0 : ℝ) ≤ (((C1 + kOpen) * N3 : ℕ) : ℝ) := Nat.cast_nonneg _
-    nlinarith
+    have h1 : (l.length : ℝ) ≤ MS := by exact_mod_cast hlen
+    have h2 : (0 : ℝ) ≤ (((C1 + kOpen) * N3 : ℕ) : ℝ) := Nat.cast_nonneg _
+    exact mul_le_mul_of_nonneg_left (add_le_add_left h1 _) h2
   have hRj := rejectProb_nonneg ChallengerState.rejectionFuel
   have hk2 : ((k : ℝ) + 2) ≤ (C1 : ℝ) := by exact_mod_cast (show k + 2 ≤ C1 by omega)
   have hRm : 3 * ((k : ℝ) + 2 + kOpen) * rejectProb ChallengerState.rejectionFuel ≤
       3 * ((C1 + kOpen : ℕ) : ℝ) * rejectProb ChallengerState.rejectionFuel := by
     push_cast
-    nlinarith
+    exact mul_le_mul_of_nonneg_right (by linarith only [hk2]) hRj
   refine hc.trans ((add_le_add hi hm).trans ?_)
   rw [hz]
   unfold deltaS
@@ -1424,11 +1425,32 @@ theorem freshP_holds (fuel kOpen MS MP C1 Qc : ℕ) (hMP : MS + (C1 + kOpen) * e
   have hQ : (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z)
       (moOf pk alg x z)).QueryBound ((C1 + kOpen) * extQ) :=
     (qb_scheduleO _ _ _ _).mono (Nat.mul_le_mul_right _ (by omega))
-  refine (prob_le_add_of_outcome (E₁ := fun sched l' => ¬ AE .v6ZkSingle sched.2 l')
-    (E₂ := fun sched _ => sched.2.exhausted = true) fun sched l' ho hn => ?_).trans
-    (add_le_add ((prob_not_Q_le (det_scheduleO _ (by omega) (Or.inl (Or.inr ⟨hout, hK⟩)))
-      hQ).trans ?_) (prob_sched_exhausted_le pk alg kOpen MS C1 salts cl x z l hg'))
-  · by_cases hx : sched.2.exhausted = true
+  have hdet := det_scheduleO (sep := .v6ZkSingle) (s := sStart pk alg x z)
+    (mw := mwOf pk alg x z) (l := l) (moOf pk alg x z) (by omega) (Or.inl (Or.inr ⟨hout, hK⟩))
+  have hprob := prob_not_Q_le hdet hQ
+  have hbound : prob (fun sched l' => ¬ AE .v6ZkSingle sched.2 l')
+      (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z) (moOf pk alg x z)) l ≤
+      (((C1 + kOpen) * extQ : ℕ) : ℝ) * (((MS + (C1 + kOpen) * extQ + 1 : ℕ) : ℝ) / 2 ^ 256) := by
+    refine hprob.trans (mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right ?_ (by norm_num))
+      (Nat.cast_nonneg _))
+    exact_mod_cast (by omega : l.length + (C1 + kOpen) * extQ + 1 ≤ MS + (C1 + kOpen) * extQ + 1)
+  have hexh := prob_sched_exhausted_le pk alg kOpen MS C1 salts cl x z l hg'
+  have hfin : prob (fun sched l' => ¬ AE .v6ZkSingle sched.2 l')
+      (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z) (moOf pk alg x z)) l +
+    prob (fun sched _ => sched.2.exhausted = true)
+      (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z) (moOf pk alg x z)) l ≤
+    epsP kOpen MS C1 := add_le_add hbound hexh
+  have hcov : prob (fun sched l' => ¬ goodP pk fuel alg MP salts cl x z sched l')
+      (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z) (moOf pk alg x z)) l ≤
+    prob (fun sched l' => ¬ AE .v6ZkSingle sched.2 l')
+      (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z) (moOf pk alg x z)) l +
+    prob (fun sched _ => sched.2.exhausted = true)
+      (scheduleO .v6ZkSingle (sStart pk alg x z) (mwOf pk alg x z) (moOf pk alg x z)) l := by
+    have hstep : ∀ {α : Type} {c : OracleComp ByteAns α} {E E₁ E₂ : α → Log ByteAns → Prop},
+        (∀ r l', Outcome c l r l' → E r l' → E₁ r l' ∨ E₂ r l') →
+        prob E c l ≤ prob E₁ c l + prob E₂ c l := fun h => prob_le_add_of_outcome h
+    refine hstep fun sched l' ho hn => ?_
+    by_cases hx : sched.2.exhausted = true
     · exact Or.inr hx
     · refine Or.inl fun hAE => hn ?_
       have hA := Or.resolve_right hAE hx
@@ -1438,9 +1460,7 @@ theorem freshP_holds (fuel kOpen MS MP C1 Qc : ℕ) (hMP : MS + (C1 + kOpen) * e
       have hlen' := hc.length_le (hQc salts x z sched.1)
       exact ⟨by omega, fun _ => (hA'.observe3 _).fresh,
         fun _ _ _ => ((hA'.observe3 _).observe3 _).fresh⟩
-  · refine mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right ?_ (by norm_num))
-      (Nat.cast_nonneg _)
-    exact_mod_cast (by omega)
+  exact hcov.trans hfin
 
 /-! ## The law of the prefix and of the stream, with the freshness proved -/
 

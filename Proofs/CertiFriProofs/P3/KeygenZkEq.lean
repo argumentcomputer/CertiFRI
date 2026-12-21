@@ -77,7 +77,7 @@ theorem map_toMatrix_fixedMatsZk {D : Type} (sys : System Goldilocks D)
       (fixedMatsZkF starkModel sys T).map (matrixMap Sum.inl) := by
   rw [fixedMatsZkF, List.map_map, KeygenZk.fixedMatsZk, fixedMatsZk, List.map_filterMap,
     List.map_filterMap]
-  refine List.filterMap_congr fun ci _ => ?_
+  refine List.filterMap_congr rfl fun ci _ => ?_
   by_cases h : (sys.preprocessedIndices.getD ci none).isNone = true
   · simp only [ite_eq_left_of_eq_true _ _ (eq_true h), Option.map_none]
   · simp only [ite_eq_right_of_eq_false _ _ (eq_false h)]

@@ -534,6 +534,7 @@ theorem fp3_tensor4_span_failure_prob_le :
         div_le_div_of_nonneg_right hcast hp6
     _ = 2 / (Goldilocks.order : ℝ) ^ 2 := by field_simp [hp_pos.ne']
 
+set_option maxRecDepth 4000 in
 /-- Concrete numerical corollary: `2 / Goldilocks.order ^ 2 < 1 / 2 ^ 126`. -/
 theorem fp3_tensor4_span_failure_lt_two_neg_126 :
     (2 : ℝ) / (Goldilocks.order : ℝ) ^ 2 < 1 / (2 : ℝ) ^ 126 := by
@@ -555,6 +556,7 @@ theorem fp3_tensor4_span_failure_lt_two_neg_126 :
     rw [mul_comm, ← pow_succ]
   linarith
 
+set_option maxRecDepth 4000 in
 /-- **Constructive Negative Control for `W_R = 3` (`≥ 1 / p > 1 / 2^64` failure):**
 with only `W_R = 3` randomizer columns (`![1, r₀, r₁]`), whenever `r₁` lies in
 the 2D `GF(p)`-subspace `GF(p) + GF(p) * r₀` (at least `p^5` pairs out of `p^6`),

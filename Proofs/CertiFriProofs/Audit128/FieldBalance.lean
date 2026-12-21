@@ -131,7 +131,7 @@ info: 'CertiFri.Exec.Stark.FieldWitnessPlain.intBalancedTrim' depends on axioms:
 #print axioms CertiFri.Exec.Stark.FieldWitnessPlain.intBalancedTrim
 
 /--
-info: 'CertiFri.Stark.Model.messagesUnitOk_of_statementOk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Model.messagesUnitOk_of_statementOk' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Model.messagesUnitOk_of_statementOk

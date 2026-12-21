@@ -1135,10 +1135,10 @@ theorem abs_expect_sub_avg_stream {Z : Type*} (d0 : D) (f : Z → Log (fun _ : X
         constructor <;> linarith
       | none =>
         rw [expect_queryBind_of_fresh h, prob_queryBind_of_fresh h, hA]
-        show |avg (fun y : D => expect f (k y) (l ++ [⟨x, y⟩])) - _| ≤
-          avg (fun y : D => prob (fun _ l' => l'.length ≠ l.length + (M + 1)) (k y)
-            (l ++ [⟨x, y⟩]))
-        refine (abs_avg_sub_le_avg _ _).trans (avg_mono fun y => ?_)
+        have hstep : ∀ (F G : D → ℝ) (H : D → ℝ), (∀ y, |F y - G y| ≤ H y) →
+            |avg F - avg G| ≤ avg H := fun F G H hFG =>
+          (abs_avg_sub_le_avg F G).trans (avg_mono hFG)
+        refine hstep _ _ _ fun y => ?_
         have := ih y M (l ++ [⟨x, y⟩]) (hc y)
         have e : (l ++ [(⟨x, y⟩ : Sigma fun _ : X => D)]).length + M = l.length + (M + 1) := by
           simp only [List.length_append, List.length_singleton]

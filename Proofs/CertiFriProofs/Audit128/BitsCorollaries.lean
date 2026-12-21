@@ -48,7 +48,9 @@ info: @P3.TightBound.two_nt_add_pinnedBatchQueries_le_pow48 : ∀ {NT q S : ℕ}
 #check @CertiFri.P3.TightBound.two_nt_add_pinnedBatchQueries_le_pow48
 
 /--
-info: 'CertiFri.P3.TightBound.two_nt_add_pinnedBatchQueries_le_pow48' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.TightBound.two_nt_add_pinnedBatchQueries_le_pow48' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.TightBound.two_nt_add_pinnedBatchQueries_le_pow48
@@ -61,7 +63,7 @@ info: @P3.TightBound.two_nt_add_byteBatchQueries_le_pow48 : ∀ {NT q S : ℕ},
 #check @CertiFri.P3.TightBound.two_nt_add_byteBatchQueries_le_pow48
 
 /--
-info: 'CertiFri.P3.TightBound.two_nt_add_byteBatchQueries_le_pow48' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.TightBound.two_nt_add_byteBatchQueries_le_pow48' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.TightBound.two_nt_add_byteBatchQueries_le_pow48
@@ -76,7 +78,7 @@ info: P3.TightBound.pinnedSQ_le_two_mul_16 : ∀ (sys : Stark.System P3.Goldiloc
 #check @CertiFri.P3.TightBound.pinnedSQ_le_two_mul_16
 
 /--
-info: 'CertiFri.P3.TightBound.pinnedSQ_le_two_mul_16' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.TightBound.pinnedSQ_le_two_mul_16' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.TightBound.pinnedSQ_le_two_mul_16
@@ -92,7 +94,7 @@ info: P3.TightBound.pinnedSQ_le_binary_24 : ∀ (sys : Stark.System P3.Goldilock
 #check @CertiFri.P3.TightBound.pinnedSQ_le_binary_24
 
 /--
-info: 'CertiFri.P3.TightBound.pinnedSQ_le_binary_24' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.TightBound.pinnedSQ_le_binary_24' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.TightBound.pinnedSQ_le_binary_24
@@ -108,7 +110,7 @@ info: P3.TightBound.pinnedSQ_le_ep1_24 : ∀ (sys : Stark.System P3.Goldilocks P
 #check @CertiFri.P3.TightBound.pinnedSQ_le_ep1_24
 
 /--
-info: 'CertiFri.P3.TightBound.pinnedSQ_le_ep1_24' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.TightBound.pinnedSQ_le_ep1_24' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.TightBound.pinnedSQ_le_ep1_24
@@ -123,7 +125,7 @@ info: P3.TightBound.unpinnedSQ_le_two_mul : ∀ (sys : Stark.System P3.Goldilock
 #check @CertiFri.P3.TightBound.unpinnedSQ_le_two_mul
 
 /--
-info: 'CertiFri.P3.TightBound.unpinnedSQ_le_two_mul' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.TightBound.unpinnedSQ_le_two_mul' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.TightBound.unpinnedSQ_le_two_mul

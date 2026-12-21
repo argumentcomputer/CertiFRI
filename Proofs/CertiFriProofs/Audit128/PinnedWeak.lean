@@ -29,7 +29,7 @@ info: @Stark.quotientLog : {F : Type} → Stark.Circuit F → ℕ
 #check @CertiFri.Stark.quotientLog
 
 /--
-info: 'CertiFri.Stark.quotientLog' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.quotientLog' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.quotientLog
@@ -44,7 +44,7 @@ info: @Stark.shapeOkWith : {F EF D InputProof CommitProof : Type} →
 #check @CertiFri.Stark.shapeOkWith
 
 /--
-info: 'CertiFri.Stark.shapeOkWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.shapeOkWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.shapeOkWith
@@ -58,7 +58,7 @@ info: @Stark.shapeOkWeak : {F EF D InputProof CommitProof : Type} →
 #check @CertiFri.Stark.shapeOkWeak
 
 /--
-info: 'CertiFri.Stark.shapeOkWeak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.shapeOkWeak' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.shapeOkWeak
@@ -90,7 +90,7 @@ info: @Stark.shardOkPinnedWith : {σ F EF D : Type} →
 #check @CertiFri.Stark.shardOkPinnedWith
 
 /--
-info: 'CertiFri.Stark.shardOkPinnedWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.shardOkPinnedWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.shardOkPinnedWith
@@ -116,7 +116,7 @@ info: @Stark.verifyBatchPinnedWith : {σ F EF D : Type} →
 #check @CertiFri.Stark.verifyBatchPinnedWith
 
 /--
-info: 'CertiFri.Stark.verifyBatchPinnedWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.verifyBatchPinnedWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.verifyBatchPinnedWith
@@ -140,7 +140,7 @@ info: @Stark.verifyBatchPinnedWeak : {σ F EF D : Type} →
 #check @CertiFri.Stark.verifyBatchPinnedWeak
 
 /--
-info: 'CertiFri.Stark.verifyBatchPinnedWeak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.verifyBatchPinnedWeak' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.verifyBatchPinnedWeak
@@ -162,7 +162,7 @@ info: @Stark.verifyBatchTensorPinnedWeak : {σ F EF D : Type} →
 #check @CertiFri.Stark.verifyBatchTensorPinnedWeak
 
 /--
-info: 'CertiFri.Stark.verifyBatchTensorPinnedWeak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.verifyBatchTensorPinnedWeak' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.verifyBatchTensorPinnedWeak
@@ -184,7 +184,7 @@ info: @Stark.verifyBatchTensorMultiArityPinnedWeak : {σ F EF D : Type} →
 #check @CertiFri.Stark.verifyBatchTensorMultiArityPinnedWeak
 
 /--
-info: 'CertiFri.Stark.verifyBatchTensorMultiArityPinnedWeak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.verifyBatchTensorMultiArityPinnedWeak' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.verifyBatchTensorMultiArityPinnedWeak
@@ -197,7 +197,7 @@ info: Stark.Profile.verifyBatchPinnedWith : (Stark.Circuit P3.Goldilocks → ℕ
 #check @CertiFri.Stark.Profile.verifyBatchPinnedWith
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBatchPinnedWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBatchPinnedWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBatchPinnedWith
@@ -210,7 +210,7 @@ info: Stark.Profile.verifyBytesPinnedWith : (Stark.Circuit P3.Goldilocks → ℕ
 #check @CertiFri.Stark.Profile.verifyBytesPinnedWith
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinnedWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinnedWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedWith
@@ -223,7 +223,7 @@ info: Stark.Profile.verifyBatchPinnedWeak : Stark.Profile →
 #check @CertiFri.Stark.Profile.verifyBatchPinnedWeak
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBatchPinnedWeak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBatchPinnedWeak' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBatchPinnedWeak
@@ -235,7 +235,7 @@ info: Stark.Profile.verifyBytesPinnedWeak : Stark.Profile → ByteArray → Byte
 #check @CertiFri.Stark.Profile.verifyBytesPinnedWeak
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinnedWeak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinnedWeak' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedWeak
@@ -249,7 +249,7 @@ info: @Stark.shapeOk_eq_shapeOkWith : ∀ {F EF D InputProof CommitProof : Type}
 #check @CertiFri.Stark.shapeOk_eq_shapeOkWith
 
 /--
-info: 'CertiFri.Stark.shapeOk_eq_shapeOkWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.shapeOk_eq_shapeOkWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.shapeOk_eq_shapeOkWith
@@ -263,7 +263,7 @@ info: @Stark.shapeOkWeak_eq_shapeOkWith : ∀ {F EF D InputProof CommitProof : T
 #check @CertiFri.Stark.shapeOkWeak_eq_shapeOkWith
 
 /--
-info: 'CertiFri.Stark.shapeOkWeak_eq_shapeOkWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.shapeOkWeak_eq_shapeOkWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.shapeOkWeak_eq_shapeOkWith
@@ -282,7 +282,7 @@ info: @Stark.shardOkPinned_eq_with : ∀ {σ F EF D : Type} [inst : FieldOps F] 
 #check @CertiFri.Stark.shardOkPinned_eq_with
 
 /--
-info: 'CertiFri.Stark.shardOkPinned_eq_with' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.shardOkPinned_eq_with' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.shardOkPinned_eq_with
@@ -299,7 +299,7 @@ info: @Stark.verifyBatchPinned_eq_with : ∀ {σ F EF D : Type} [inst : FieldOps
 #check @CertiFri.Stark.verifyBatchPinned_eq_with
 
 /--
-info: 'CertiFri.Stark.verifyBatchPinned_eq_with' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.verifyBatchPinned_eq_with' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.verifyBatchPinned_eq_with
@@ -313,7 +313,7 @@ info: Stark.Profile.verifyBatchPinned_eq_with : ∀ (P : Stark.Profile) (init : 
 #check @CertiFri.Stark.Profile.verifyBatchPinned_eq_with
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBatchPinned_eq_with' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBatchPinned_eq_with' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBatchPinned_eq_with
@@ -328,7 +328,7 @@ info: Stark.Profile.verifyBytesPinned_eq_with : ∀ (P : Stark.Profile)
 #check @CertiFri.Stark.Profile.verifyBytesPinned_eq_with
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinned_eq_with' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinned_eq_with' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinned_eq_with
@@ -344,7 +344,7 @@ info: @Exec.Stark.shapeOkWith_mono : ∀ {F EF D InputProof CommitProof : Type} 
 #check @CertiFri.Exec.Stark.shapeOkWith_mono
 
 /--
-info: 'CertiFri.Exec.Stark.shapeOkWith_mono' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Exec.Stark.shapeOkWith_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.shapeOkWith_mono
@@ -359,7 +359,7 @@ info: @Exec.Stark.shapeOkWeak_of_shapeOkWith : ∀ {F EF D InputProof CommitProo
 #check @CertiFri.Exec.Stark.shapeOkWeak_of_shapeOkWith
 
 /--
-info: 'CertiFri.Exec.Stark.shapeOkWeak_of_shapeOkWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Exec.Stark.shapeOkWeak_of_shapeOkWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.shapeOkWeak_of_shapeOkWith
@@ -373,7 +373,7 @@ info: @Exec.Stark.shapeOkWeak_of_shapeOk : ∀ {F EF D InputProof CommitProof : 
 #check @CertiFri.Exec.Stark.shapeOkWeak_of_shapeOk
 
 /--
-info: 'CertiFri.Exec.Stark.shapeOkWeak_of_shapeOk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Exec.Stark.shapeOkWeak_of_shapeOk' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.shapeOkWeak_of_shapeOk
@@ -395,7 +395,7 @@ info: @Exec.Stark.shardOkPinnedWith_mono : ∀ {σ F EF D : Type} [inst : FieldO
 #check @CertiFri.Exec.Stark.shardOkPinnedWith_mono
 
 /--
-info: 'CertiFri.Exec.Stark.shardOkPinnedWith_mono' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Exec.Stark.shardOkPinnedWith_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.shardOkPinnedWith_mono
@@ -414,7 +414,7 @@ info: @Exec.Stark.verifyBatchPinnedWith_mono : ∀ {σ F EF D : Type} [inst : Fi
 #check @CertiFri.Exec.Stark.verifyBatchPinnedWith_mono
 
 /--
-info: 'CertiFri.Exec.Stark.verifyBatchPinnedWith_mono' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Exec.Stark.verifyBatchPinnedWith_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.verifyBatchPinnedWith_mono
@@ -431,7 +431,9 @@ info: @Exec.Stark.verifyBatchPinnedWeak_of_verifyBatchPinned : ∀ {σ F EF D : 
 #check @CertiFri.Exec.Stark.verifyBatchPinnedWeak_of_verifyBatchPinned
 
 /--
-info: 'CertiFri.Exec.Stark.verifyBatchPinnedWeak_of_verifyBatchPinned' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Exec.Stark.verifyBatchPinnedWeak_of_verifyBatchPinned' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Exec.Stark.verifyBatchPinnedWeak_of_verifyBatchPinned
@@ -444,7 +446,7 @@ info: Stark.Profile.verifyBytesPinnedOfWith : (Stark.Circuit P3.Goldilocks → �
 #check @CertiFri.Stark.Profile.verifyBytesPinnedOfWith
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinnedOfWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinnedOfWith' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedOfWith
@@ -472,7 +474,7 @@ info: Stark.Profile.verifyBytesPinnedWeakOf : Stark.Profile →
 #check @CertiFri.Stark.Profile.verifyBytesPinnedWeakOf
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinnedWeakOf' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinnedWeakOf' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedWeakOf
@@ -486,7 +488,7 @@ info: Stark.Profile.pinnedBatchCheckWeakOf : Stark.Profile →
 #check @CertiFri.Stark.Profile.pinnedBatchCheckWeakOf
 
 /--
-info: 'CertiFri.Stark.Profile.pinnedBatchCheckWeakOf' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.pinnedBatchCheckWeakOf' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.pinnedBatchCheckWeakOf
@@ -518,7 +520,7 @@ info: @Stark.Profile.verifyBatchPinnedWith_mono : ∀ {qlog qlog' : Stark.Circui
 #check @CertiFri.Stark.Profile.verifyBatchPinnedWith_mono
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBatchPinnedWith_mono' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBatchPinnedWith_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBatchPinnedWith_mono
@@ -534,7 +536,7 @@ info: @Stark.Profile.verifyBytesPinnedWith_mono : ∀ {qlog qlog' : Stark.Circui
 #check @CertiFri.Stark.Profile.verifyBytesPinnedWith_mono
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinnedWith_mono' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinnedWith_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedWith_mono
@@ -549,7 +551,9 @@ info: @Stark.Profile.verifyBytesPinnedWeak_of_verifyBytesPinned : ∀ {P : Stark
 #check @CertiFri.Stark.Profile.verifyBytesPinnedWeak_of_verifyBytesPinned
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinnedWeak_of_verifyBytesPinned' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinnedWeak_of_verifyBytesPinned' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinnedWeak_of_verifyBytesPinned
@@ -1643,7 +1647,9 @@ info: @P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak : ∀ {P : St
 #check @CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak
 
 /--
-info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedWeak.verifyBytesPinnedOf_congr_key_weak
@@ -1920,7 +1926,9 @@ fun qlog P k₀ verifyM Valid l =>
 #print CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith
 
 /--
-info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAcceptedWith
@@ -1937,7 +1945,9 @@ info: P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with : ∀ (P : Stark
 #check @CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with
 
 /--
-info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.VerifyBytesPinnedExtractSim.LogInvalidAccepted_eq_with

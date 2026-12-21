@@ -76,7 +76,7 @@ info: @Stark.Model.intLift_not_unique_of_odd : ∀ {K : Type u_1} {α : Type u_2
 #check @CertiFri.Stark.Model.intLift_not_unique_of_odd
 
 /--
-info: 'CertiFri.Stark.Model.intLift_not_unique_of_odd' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Model.intLift_not_unique_of_odd' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Model.intLift_not_unique_of_odd

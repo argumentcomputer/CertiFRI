@@ -300,12 +300,12 @@ info: 'CertiFri.Stark.Circuit.recvMult_of_rolesOk' depends on axioms: [propext, 
 #print axioms CertiFri.Stark.Circuit.recvMult_of_rolesOk
 
 /--
-info: 'CertiFri.Stark.Model.lookupRecv_eq_false_of_multWeightOk' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Model.lookupRecv_eq_false_of_multWeightOk' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Model.lookupRecv_eq_false_of_multWeightOk
 
-/-- info: 'CertiFri.Stark.Model.map_snd_batchMsgsT' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Model.map_snd_batchMsgsT' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Model.map_snd_batchMsgsT
 
@@ -367,7 +367,7 @@ info: 'CertiFri.Stark.Model.nodup_receivers_circuitMsgsT' depends on axioms: [pr
 #guard_msgs in
 #print axioms CertiFri.Stark.Model.nodup_receivers_circuitMsgsT
 
-/-- info: 'CertiFri.Exec.Stark.constLift_unitWeight' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Exec.Stark.constLift_unitWeight' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.constLift_unitWeight
 

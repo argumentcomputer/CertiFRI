@@ -87,6 +87,7 @@ end CurveListFp5
 
 section V7InnerPcs
 
+set_option maxRecDepth 4000 in
 private theorem pow_div_pow2_le_three_quarters_261 {a n e : ℕ}
     (ha : a ^ n * 4 ≤ 3 * 2 ^ e) :
     (a : ℝ) ^ n / ((2 : ℝ) ^ e * (2 : ℝ) ^ 261) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
@@ -616,6 +617,7 @@ section PinnedErr
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 private theorem div_card_le_261 {n : ℕ}
     (hn : 4 * 2 ^ 261 * n ≤ 3 * Goldilocks.order ^ 5) :
     (n : ℝ) / Fintype.card Fp5Model ≤ (3 / 4 : ℝ) / 2 ^ 261 := by
@@ -631,6 +633,7 @@ private theorem div_card_le_261 {n : ℕ}
   generalize (2 : ℝ) ^ 261 = T at h ⊢
   linarith
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- Every Johnson-regime shard round error over `GoldilocksExt5` is at most `(3 / 4) / 2 ^ 261`,
 under the exact integer hypotheses on `L * (constraintBound sys 5 - 1)` and
@@ -713,6 +716,7 @@ section PinnedStark
 variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
   {fslots slots width : ℕ} (B : Bounds)
 
+set_option maxRecDepth 4000 in
 /-- For 64-byte `Digest64` (`|Digest64| = 2 ^ 512`), whenever `6 * N ≤ 2 ^ 251` (in particular
 for every 128-bit budget `N ≤ 2 ^ 128`), the classical incremental-sponge collision term is at
 most `N / (4 * 2 ^ 261)`. -/

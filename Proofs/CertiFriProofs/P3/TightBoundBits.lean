@@ -115,6 +115,7 @@ theorem bitsCore_le (hε : 0 ≤ ε) (ha : 0 ≤ a) (hρ : 0 ≤ ρ) (hX0 : 0 �
   rw [e]
   nlinarith [h1', h2, h3, h4, h5, hK'X, h6]
 
+set_option maxRecDepth 4000 in
 /-- **Bits in the work, abstractly.** Under the hypotheses of `bitsCore_le` and `sq ≤ r X0`,
 `min 1 (polynomial) ≤ d X / 2 ^ 128` when the two numeric conditions `hA` (for `X ≤ G`, where
 `sq ≤ r X`) and `hB` (for `G < X < 2 ^ 128 / d`, where `sq ≤ r B X / G`) hold. -/
@@ -444,6 +445,7 @@ theorem cBoundE_le_six_of {ε r a ρ B Xk : ℝ} (S NT N SQ Q : ℕ) (hε : 0 �
     have h2 : (NT : ℝ) ≤ ((NT + (NT + N) : ℕ) : ℝ) := by exact_mod_cast (by omega)
     nlinarith
 
+set_option maxRecDepth 4000 in
 /-- **123.7 bits in `M₀` of the earlier bound at one shard** (`c = 12`), for every per-round error
 `ε ≤ 1 / 2 ^ 128`: `min 1 (cBoundE ε …) ≤ M₀ / 2 ^ 123.7`. -/
 theorem cBound_bits_123_7 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' : ε ≤ 1 / 2 ^ 128)
@@ -460,6 +462,7 @@ theorem cBound_bits_123_7 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' 
   refine h.trans (mul_div_le_div_two_rpow (lam := 123.7) 10 1237 (by norm_num) (Nat.cast_nonneg _)
     (by norm_num) (by norm_num) (by norm_num))
 
+set_option maxRecDepth 4000 in
 /-- **117.4 bits in `M₀` of the earlier bound up to `2 ^ 10` shards**, `ε ≤ 1 / 2 ^ 128`. -/
 theorem cBound_bits_117_4 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' : ε ≤ 1 / 2 ^ 128)
     (hS : S ≤ 2 ^ 10) (hN : NT + (NT + N) ≤ 2 ^ 48) (hSQ : SQ ≤ 2 * (NT + (NT + N))) :
@@ -475,6 +478,7 @@ theorem cBound_bits_117_4 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' 
   refine h.trans (mul_div_le_div_two_rpow (lam := 117.4) 5 587 (by norm_num) (Nat.cast_nonneg _)
     (by norm_num) (by norm_num) (by norm_num))
 
+set_option maxRecDepth 4000 in
 /-- **111.4 bits in `M₀` of the earlier bound up to `2 ^ 16` shards**, `ε ≤ 1 / 2 ^ 128`. -/
 theorem cBound_bits_111_4 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' : ε ≤ 1 / 2 ^ 128)
     (hS : S ≤ 2 ^ 16) (hN : NT + (NT + N) ≤ 2 ^ 48) (hSQ : SQ ≤ 2 * (NT + (NT + N))) :
@@ -490,6 +494,7 @@ theorem cBound_bits_111_4 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' 
   refine h.trans (mul_div_le_div_two_rpow (lam := 111.4) 5 557 (by norm_num) (Nat.cast_nonneg _)
     (by norm_num) (by norm_num) (by norm_num))
 
+set_option maxRecDepth 4000 in
 /-- **103.4 bits in `M₀` of the earlier bound up to `2 ^ 24` shards**, `ε ≤ 1 / 2 ^ 128`. -/
 theorem cBound_bits_103_4 {ε : ℝ} (S NT N SQ Q : ℕ) (hε : 0 ≤ ε) (hε' : ε ≤ 1 / 2 ^ 128)
     (hS : S ≤ 2 ^ 24) (hN : NT + (NT + N) ≤ 2 ^ 48) (hSQ : SQ ≤ 40 * (NT + (NT + N))) :

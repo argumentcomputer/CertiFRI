@@ -84,11 +84,11 @@ namespace CertiFri.Audit128.StatementBound
 #guard_msgs in
 #print axioms CertiFri.Exec.Stark.hstep_doomedAll
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_eq_true' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesPinned_eq_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinned_eq_true
 
-/-- info: 'CertiFri.P3.Wire.decodeMessages_encodeMessages' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Wire.decodeMessages_encodeMessages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Wire.decodeMessages_encodeMessages
 

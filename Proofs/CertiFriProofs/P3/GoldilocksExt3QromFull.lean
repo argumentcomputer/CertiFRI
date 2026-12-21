@@ -136,6 +136,7 @@ private theorem bound_61_of_61_5 {Q Nv : ℕ} (hQ : Q + Nv ≤ 2 ^ 61) :
     rw [heq]
     nlinarith [div_nonneg hnn (by positivity : (0 : ℝ) ≤ (2 : ℝ) ^ 123)]
 
+set_option maxRecDepth 8000 in
 private theorem sub_one_of_61_5 {Q Nv : ℕ} (hQ : (Q + Nv) ^ 2 ≤ 2 ^ 123) :
     (7 / 8 : ℝ) * (((Q + Nv : ℝ) ^ 2) / (2 : ℝ) ^ 123) < 1 := by
   have hle : ((Q + Nv : ℝ) ^ 2) / (2 : ℝ) ^ 123 ≤ 1 := by
@@ -295,6 +296,7 @@ theorem stdQro61_5_verifyBatchTensorPinned_v6_uncond_checked
     hfslots hslots hcommit hquery hwidth hAdvU hψ0 Q Nv hNv attempt).trans
     (fullCap_qrom_bound_61_5 hQ (card_pinnedSpongeAns_ge fslots slots width))
 
+set_option maxRecDepth 8000 in
 /-- **Clean `61`-bit corollary (`≤ ((Q + Nv) / 2 ^ 61) ^ 2`) for full-cap inner `v6`**. -/
 theorem stdQro61_verifyBatchTensorPinned_v6_uncond_checked
     (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
@@ -335,6 +337,7 @@ theorem stdQro61_verifyBatchTensorPinned_v6_uncond_checked
     hfslots hslots hcommit hquery hwidth hAdvU hψ0 (bound_61_of_61_5 hQ).1 hNv attempt).trans
     (bound_61_of_61_5 hQ).2
 
+set_option maxRecDepth 4000 in
 /-- Strict sub-unit (`< 1`) `61.5`-bit corollary for full-cap inner `v6`. -/
 theorem stdQro61_5_verifyBatchTensorPinned_v6_uncond_checked_sub_one
     (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
@@ -519,6 +522,7 @@ theorem stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_uncond_checked
     hfslots hslots hwidth hAdvU hψ0 Q Nv hNv attempt).trans
     (fullCap_qrom_bound_61_5 hQ (card_pinnedSpongeAns_ge fslots slots width))
 
+set_option maxRecDepth 8000 in
 /-- **Clean `61`-bit corollary (`≤ ((Q + Nv) / 2 ^ 61) ^ 2`) for full-cap EP1 Balanced**. -/
 theorem stdQro61_verifyBatchTensorMultiArityPinned_ep1_uncond_checked
     (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)
@@ -556,6 +560,7 @@ theorem stdQro61_verifyBatchTensorMultiArityPinned_ep1_uncond_checked
     hfslots hslots hwidth hAdvU hψ0 (bound_61_of_61_5 hQ).1 hNv attempt).trans
     (bound_61_of_61_5 hQ).2
 
+set_option maxRecDepth 4000 in
 /-- Strict sub-unit (`< 1`) `61.5`-bit corollary for full-cap EP1 Balanced. -/
 theorem stdQro61_5_verifyBatchTensorMultiArityPinned_ep1_uncond_checked_sub_one
     (s₀ : Digest) (sys : System Goldilocks Digest) (B : BatchBounds)

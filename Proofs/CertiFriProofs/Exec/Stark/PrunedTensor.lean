@@ -236,7 +236,7 @@ theorem queryBound_ascendM (dims : List Dimensions) (h : ℕ) :
       (ascendM (Msg := Msg) (Chal := Chal) dims h nodes supplied).QueryBound (3 * nodes.length) := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h n ih =>
+  | ind n ih =>
     intro supplied
     cases nodes with
     | nil => simp [ascendM]
@@ -294,7 +294,7 @@ private theorem ascend_length_le (H : MerkleHasher T D) (dims : List Dimensions)
       parents.length ≤ nodes.length := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h n ih =>
+  | ind n ih =>
     intro supplied parents rem heq
     cases nodes with
     | nil =>
@@ -515,7 +515,7 @@ private lemma ascend_transport (ht : RowTransport φ H₁ H₂ dims₁ dims₂) 
           (fun ps => (ps.1.map (mapNode φ), ps.2)) := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h n ih =>
+  | ind n ih =>
     intro supplied
     cases nodes with
     | nil => simp [Pruned.ascend]

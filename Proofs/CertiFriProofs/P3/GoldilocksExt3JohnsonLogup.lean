@@ -1306,6 +1306,7 @@ section JohnsonLogupHelpers
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- **Numeric round bound for single-shard Johnson STARK + LogUp balance over `GoldilocksExt3`.**
 Every round error (including Round 0 `β` and Round 1 `γ` LogUp Schwartz–Zippel union-bounded over

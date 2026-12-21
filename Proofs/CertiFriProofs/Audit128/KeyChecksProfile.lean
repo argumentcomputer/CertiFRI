@@ -67,7 +67,7 @@ info: @P3.KeyChecksProfile.toPinnedSystem_params : ∀ {k : P3.Wire.Key} {sys : 
 #check @CertiFri.P3.KeyChecksProfile.toPinnedSystem_params
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.toPinnedSystem_params' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.toPinnedSystem_params' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.toPinnedSystem_params
@@ -80,7 +80,7 @@ info: @P3.KeyChecksProfile.toSystem_params : ∀ {k : P3.Wire.Key} {sys : Stark.
 #check @CertiFri.P3.KeyChecksProfile.toSystem_params
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.toSystem_params' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.toSystem_params' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.toSystem_params
@@ -94,7 +94,7 @@ info: @P3.KeyChecksProfile.zkToSystem_params : ∀ {k : P3.Wire.ZkKey} {sys : St
 #check @CertiFri.P3.KeyChecksProfile.zkToSystem_params
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.zkToSystem_params' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.zkToSystem_params' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.zkToSystem_params
@@ -159,7 +159,7 @@ info: @P3.KeyChecksProfile.verifyBytesPinnedWith_of_gate : ∀ {P : Stark.Profil
 #check @CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_gate
@@ -184,7 +184,7 @@ info: @P3.KeyChecksProfile.verifyBytes_of_gate : ∀ {P : Stark.Profile} {vkByte
 #check @CertiFri.P3.KeyChecksProfile.verifyBytes_of_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.verifyBytes_of_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.verifyBytes_of_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.verifyBytes_of_gate
@@ -205,7 +205,9 @@ info: @P3.KeyChecksProfile.verifyCompactSingleBytes_of_gate : ∀ {P : Stark.Pro
 #check @CertiFri.P3.KeyChecksProfile.verifyCompactSingleBytes_of_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.verifyCompactSingleBytes_of_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.verifyCompactSingleBytes_of_gate' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.verifyCompactSingleBytes_of_gate
@@ -226,7 +228,7 @@ info: @P3.KeyChecksProfile.verifyBytesZkSingleOf_of_gate : ∀ {P : Stark.Profil
 #check @CertiFri.P3.KeyChecksProfile.verifyBytesZkSingleOf_of_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.verifyBytesZkSingleOf_of_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.verifyBytesZkSingleOf_of_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.verifyBytesZkSingleOf_of_gate
@@ -245,7 +247,7 @@ info: @P3.KeyChecksProfile.keyChecksPinned_gate : ∀ {P : Stark.Profile} {pre :
 #check @CertiFri.P3.KeyChecksProfile.keyChecksPinned_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinned_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinned_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksPinned_gate
@@ -263,7 +265,7 @@ info: @P3.KeyChecksProfile.keyChecksPinnedImported_gate : ∀ {P : Stark.Profile
 #check @CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_gate
@@ -282,7 +284,7 @@ info: @P3.KeyChecksProfile.keyChecksPinnedNoFixed_gate : ∀ {P : Stark.Profile}
 #check @CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_gate
@@ -301,7 +303,7 @@ info: @P3.KeyChecksProfile.keyChecksOneShard_gate : ∀ {P : Stark.Profile} {pre
 #check @CertiFri.P3.KeyChecksProfile.keyChecksOneShard_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShard_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShard_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksOneShard_gate
@@ -319,7 +321,7 @@ info: @P3.KeyChecksProfile.keyChecksOneShardImported_gate : ∀ {P : Stark.Profi
 #check @CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_gate
@@ -338,7 +340,7 @@ info: @P3.KeyChecksProfile.keyChecksOneShardNoFixed_gate : ∀ {P : Stark.Profil
 #check @CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_gate
@@ -356,7 +358,7 @@ info: @P3.KeyChecksProfile.zkKeyChecksSingleImported_gate : ∀ {P : Stark.Profi
 #check @CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_gate
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_gate' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_gate' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_gate
@@ -373,7 +375,7 @@ info: @P3.KeyChecksProfile.keyChecksPinned_profile : ∀ {P : Stark.Profile} {pr
 #check @CertiFri.P3.KeyChecksProfile.keyChecksPinned_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinned_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinned_profile' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksPinned_profile
@@ -392,7 +394,9 @@ info: @P3.KeyChecksProfile.keyChecksPinnedImported_profile : ∀ {P : Stark.Prof
 #check @CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_profile' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksPinnedImported_profile
@@ -409,7 +413,7 @@ info: @P3.KeyChecksProfile.keyChecksPinnedNoFixed_profile : ∀ {P : Stark.Profi
 #check @CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_profile' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksPinnedNoFixed_profile
@@ -426,7 +430,7 @@ info: @P3.KeyChecksProfile.keyChecksOneShard_profile : ∀ {P : Stark.Profile} {
 #check @CertiFri.P3.KeyChecksProfile.keyChecksOneShard_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShard_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShard_profile' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksOneShard_profile
@@ -445,7 +449,9 @@ info: @P3.KeyChecksProfile.keyChecksOneShardImported_profile : ∀ {P : Stark.Pr
 #check @CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_profile' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksOneShardImported_profile
@@ -462,7 +468,9 @@ info: @P3.KeyChecksProfile.keyChecksOneShardNoFixed_profile : ∀ {P : Stark.Pro
 #check @CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_profile' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.keyChecksOneShardNoFixed_profile
@@ -484,7 +492,9 @@ info: @P3.KeyChecksProfile.zkKeyChecksSingleImported_profile : ∀ {P : Stark.Pr
 #check @CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_profile
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_profile' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_profile' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.zkKeyChecksSingleImported_profile
@@ -544,7 +554,9 @@ info: @P3.KeyChecksProfile.verifyBytesPinnedWith_of_keyChecksPinnedImported : �
 #check @CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_keyChecksPinnedImported
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_keyChecksPinnedImported' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_keyChecksPinnedImported' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.verifyBytesPinnedWith_of_keyChecksPinnedImported
@@ -645,7 +657,9 @@ info: @P3.KeyChecksProfile.verifyBytes_of_keyChecksOneShardImported : ∀ {P : S
 #check @CertiFri.P3.KeyChecksProfile.verifyBytes_of_keyChecksOneShardImported
 
 /--
-info: 'CertiFri.P3.KeyChecksProfile.verifyBytes_of_keyChecksOneShardImported' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.KeyChecksProfile.verifyBytes_of_keyChecksOneShardImported' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.KeyChecksProfile.verifyBytes_of_keyChecksOneShardImported
@@ -701,6 +715,7 @@ info: @P3.KeyChecksProfile.verifyBytesZkSingleOf_of_zkKeyChecksSingleImported : 
 
 /--
 info: 'CertiFri.P3.KeyChecksProfile.verifyBytesZkSingleOf_of_zkKeyChecksSingleImported' depends on axioms: [propext,
+ Classical.choice,
  Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
@@ -716,7 +731,7 @@ info: Stark.Profile.verifyBytesPinned_eq_with : ∀ (P : Stark.Profile)
 #check @CertiFri.Stark.Profile.verifyBytesPinned_eq_with
 
 /--
-info: 'CertiFri.Stark.Profile.verifyBytesPinned_eq_with' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.Stark.Profile.verifyBytesPinned_eq_with' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesPinned_eq_with

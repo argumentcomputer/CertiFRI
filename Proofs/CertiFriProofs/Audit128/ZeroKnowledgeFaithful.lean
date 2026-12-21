@@ -232,7 +232,7 @@ info: P3.ZkSizeChecks.compactLossShapeB_iff : ∀ (sys : Stark.System P3.Goldilo
 #check @CertiFri.P3.ZkSizeChecks.compactLossShapeB_iff
 
 /--
-info: 'CertiFri.P3.ZkSizeChecks.compactLossShapeB_iff' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.ZkSizeChecks.compactLossShapeB_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ZkSizeChecks.compactLossShapeB_iff

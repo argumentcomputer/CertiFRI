@@ -239,6 +239,7 @@ end Sponge
 def AnswerIs (z : Digest) (l : Log ByteAns) : Prop :=
   ∃ e ∈ l, e.2 = z
 
+set_option maxRecDepth 4000 in
 /-- **Some answer is a fixed digest with probability at most `n / 2 ^ 256`** after a computation
 with at most `n` queries. -/
 theorem prob_answerIs_le (z : Digest) {α : Type} {c : OracleComp ByteAns α} {n : ℕ}

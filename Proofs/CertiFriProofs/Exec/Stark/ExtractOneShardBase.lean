@@ -61,7 +61,7 @@ theorem card_filter_shift_pow_le (A : Finset K) (gap : ℕ) (c : K) :
       ≤ P.roots.toFinset.card := Finset.card_le_card hsub
     _ ≤ Multiset.card P.roots := Multiset.toFinset_card_le _
     _ ≤ P.natDegree := card_roots' P
-    _ = 2 ^ gap := natDegree_X_pow_sub_C
+    _ = 2 ^ gap := natDegree_X_pow_sub_C _
 
 omit [DecidableEq D] [DecidableEq F] [DecidableEq EF] in
 /-- **Every member of the shard ball under base-field rows has base-field coefficients**, on

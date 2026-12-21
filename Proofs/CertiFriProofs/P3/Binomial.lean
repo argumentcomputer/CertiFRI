@@ -51,14 +51,20 @@ theorem irreducible_two (hw : ¬ IsSquare w) : Irreducible (X ^ 2 - C w : k[X]) 
 /-- `X^4 - w` is irreducible when neither `w` nor `-w` is a square. -/
 theorem irreducible_four (hw : ¬ IsSquare w) (hw' : ¬ IsSquare (-w)) :
     Irreducible (X ^ 4 - C w : k[X]) := by
-  refine X_pow_mul_sub_C_irreducible (n := 2) (m := 2) (irreducible_two hw) fun E _ _ x hx => ?_
-  have hx' : IsIntegral k x := not_not.mp fun h => by
-    simpa only [degree_zero, degree_X_pow_sub_C two_pos,
-      WithBot.natCast_ne_bot] using congr_arg degree (hx.symm.trans (dite_eq_right h))
+  refine irreducible_X_pow_mul_sub_C (n := 2) (m := 2) (irreducible_two hw) ?_
+  have : Fact (Irreducible (X ^ 2 - C w : k[X])) := ⟨irreducible_two hw⟩
+  let f : k[X] := X ^ 2 - C w
+  let pb := AdjoinRoot.powerBasis (show f ≠ 0 from (monic_X_pow_sub_C w (by decide)).ne_zero)
+  have hmon : f.Monic := monic_X_pow_sub_C w (by decide)
+  have hx_eval : aeval pb.gen f = 0 := by
+    change aeval (AdjoinRoot.root f) f = 0
+    rw [AdjoinRoot.aeval_eq, AdjoinRoot.mk_self]
+  have hmin : minpoly k pb.gen = f :=
+    (minpoly.eq_of_irreducible_of_monic (irreducible_two hw) hx_eval hmon).symm
   refine irreducible_two fun ⟨b, hb⟩ => hw' ⟨Algebra.norm k b, ?_⟩
-  rw [← map_mul, ← hb, ← IntermediateField.adjoin.powerBasis_gen hx',
-    Algebra.PowerBasis.norm_gen_eq_coeff_zero_minpoly]
-  simp [IntermediateField.minpoly_gen, hx]
+  rw [← map_mul, ← hb, show AdjoinRoot.root (X ^ 2 - C w) = pb.gen from rfl,
+    Algebra.PowerBasis.norm_gen_eq_coeff_zero_minpoly pb, hmin]
+  simp [pb, f, AdjoinRoot.powerBasis_dim]
 
 /-- The degree of an irreducible binomial is positive. -/
 theorem degree_pos (h : Irreducible (X ^ d - C w : k[X])) : 0 < d := by

@@ -371,7 +371,7 @@ theorem sq_lt_two_mul_card_monomialPairs {k : ℕ} (hk : 1 ≤ k) (D_X : ℕ) :
 
 private theorem smul_biv (a : K) (Q : (K[X])[X]) : a • Q = C (C a) * Q := by
   ext j i
-  simp [Polynomial.coeff_smul]
+  simp
 
 /-- Build a bivariate polynomial from a coefficient assignment on `monomialPairs k D_X L_Y`. -/
 noncomputable def toBiv (k D_X L_Y : ℕ) :
@@ -403,7 +403,7 @@ theorem coeff_toBiv (k D_X L_Y : ℕ) (c : monomialPairs k D_X L_Y → K) (i j :
       intro p _
       split_ifs with h1 h2 h2
       · subst h2; simp
-      · rw [coeff_monomial]
+      · rw [coeff_monomial, Finsupp.single_apply]
         split_ifs with h3
         · exfalso; apply h2; ext <;> simp [h3, h1]
         · rfl
@@ -414,9 +414,9 @@ theorem coeff_toBiv (k D_X L_Y : ℕ) (c : monomialPairs k D_X L_Y → K) (i j :
   · rw [dite_eq_right h]
     refine Finset.sum_eq_zero fun p _ => ?_
     split_ifs with h1
-    · rw [coeff_monomial]
+    · rw [coeff_monomial, Finsupp.single_apply]
       split_ifs with h2
-      · exfalso; apply h; rw [← h2, h1]; exact p.2
+      · exfalso; apply h; rw [h2, h1]; exact p.2
       · rfl
     · simp
 

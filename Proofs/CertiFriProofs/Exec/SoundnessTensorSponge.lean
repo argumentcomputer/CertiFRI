@@ -2267,6 +2267,7 @@ theorem goldilocksExt3_soundnessTensor_sponge_blake2b512_uniqueDecoding
     (goldilocksExt3_wellFormed params shape hmax) s₀ hheight hδ hrate
     (by rwa [hcard]) (by rwa [hcard]) hq hadv attempt
 
+set_option maxRecDepth 4000 in
 private theorem tensor_ud_alpha_le_three_quarters_128
     (params : FriParams) (shape : ClaimShape)
     (hmax : Fri.logMaxHeight params.logBlowup shape ≤ 32)
@@ -2304,6 +2305,7 @@ private theorem tensor_ud_alpha_le_three_quarters_128
   rw [← mul_assoc (3 / 4 : ℝ) ((2 : ℝ) ^ 63)]
   exact mul_le_mul_of_nonneg_right hconst hpos128.le
 
+set_option maxRecDepth 4000 in
 private theorem tensor_ud_beta_le_three_quarters_128
     (params : FriParams) (shape : ClaimShape)
     (hmax : Fri.logMaxHeight params.logBlowup shape ≤ 32) :
@@ -2476,6 +2478,7 @@ theorem johnson_569_1024_ge_128_pow20_le_three_quarters_128 {q : ℕ} (hq : 128 
       _ = (3 / 4 : ℝ) * ((2 : ℝ) ^ 1172 * (2 : ℝ) ^ 128) := mul_assoc _ _ _
   exact (div_le_div_of_nonneg_right hmono (by positivity)).trans hbase
 
+set_option maxRecDepth 4000 in
 /-- Shared exact-budget arithmetic core for unconditional Johnson-regime
 `Fri.verifyTensor` soundness over `GoldilocksExt3` (discharging `CurveListCA`
 internally via `curveListCA_fp3`, with zero unproven proximity assumptions and
@@ -2732,6 +2735,7 @@ private theorem goldilocksExt3_soundnessTensor_sponge_johnson_of_profile_exact_a
     dsimp only [N]; push_cast; ring
   rwa [← hNcast] at hmain
 
+set_option maxRecDepth 4000 in
 /-- Shared arithmetic core for unconditional Johnson-regime `Fri.verifyTensor`
 soundness over `GoldilocksExt3` (discharging `CurveListCA` internally via
 `curveListCA_fp3`, with zero unproven proximity assumptions). -/

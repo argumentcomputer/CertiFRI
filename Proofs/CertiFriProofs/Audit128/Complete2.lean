@@ -961,7 +961,7 @@ info: @P3.HonestCompact.compactShape_eq : ∀ {key : P3.Wire.Key} {sys : Stark.S
 #check @CertiFri.P3.HonestCompact.compactShape_eq
 
 /--
-info: 'CertiFri.P3.HonestCompact.compactShape_eq' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.HonestCompact.compactShape_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.HonestCompact.compactShape_eq

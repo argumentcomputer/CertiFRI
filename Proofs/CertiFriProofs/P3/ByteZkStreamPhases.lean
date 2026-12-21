@@ -468,6 +468,7 @@ theorem drawTest_le_one (hg1 : ∀ y, g y ≤ 1) (r : GoldilocksExt3 × Challeng
   unfold drawTest
   split <;> exact hg1 _
 
+set_option maxRecDepth 8000 in
 /-- The draw from the last three words of a digest, against a log whose queries are among `K`. -/
 theorem powDraw_le (hg0 : ∀ y, 0 ≤ g y) (hg1 : ∀ y, g y ≤ 1) (K : List DomainSep.KeyedInput)
     (L : ℕ) (d : Digest) (l' : Log ByteAns) (hK : ∀ x ∈ l'.keys, x ∈ K) (hlen : l'.length ≤ L) :
@@ -507,6 +508,7 @@ theorem avg_fail_mul (c : ℝ) :
     avg_const_mul', avg_one_sub, mul_comm]
   rfl
 
+set_option maxRecDepth 8000 in
 /-- **The search from candidate `w ≥ 1` with `f` candidates left, then the draw**, with the first
 candidate's digest `d₀` in the log: the fallback reads `d₀`. -/
 theorem powComp_le (hs : s.exhausted = false) (hb : bits ≠ 0) (hg0 : ∀ y, 0 ≤ g y)
@@ -597,8 +599,16 @@ theorem powComp_le (hs : s.exhausted = false) (hb : bits ≠ 0) (hg0 : ∀ y, 0 
     unfold powBound
     rw [pow_succ]
     push_cast
-    nlinarith [mul_nonneg ha0 (mul_nonneg (Nat.cast_nonneg (α := ℝ) f) hebad)]
+    have hf0 : (0 : ℝ) ≤ (f : ℝ) * powEbad (powKeys sep fuel s l₀) :=
+      mul_nonneg (Nat.cast_nonneg _) hebad
+    have hmul : (1 - passProb bits) * ((f : ℝ) * powEbad (powKeys sep fuel s l₀)) ≤
+        (f : ℝ) * powEbad (powKeys sep fuel s l₀) :=
+      mul_le_of_le_one_left hf0 (by linarith only [ha0])
+    have hring : (passProb bits + (1 - passProb bits) * (1 - (1 - passProb bits) ^ f)) *
+        powIb g + (1 - passProb bits) * (1 - passProb bits) ^ f * powIb g = powIb g := by ring
+    linarith only [e3, hmul, hebad, hring]
 
+set_option maxRecDepth 8000 in
 /-- **The extension draw after the proof-of-work check**, at the shipped fuel, with candidate
 queries that are pairwise distinct and fresh in the log. -/
 theorem powExt3_le (hs : s.exhausted = false) (hg0 : ∀ y, 0 ≤ g y) (hg1 : ∀ y, g y ≤ 1)
@@ -679,7 +689,8 @@ theorem powExt3_le (hs : s.exhausted = false) (hg0 : ∀ y, 0 ≤ g y) (hg1 : �
           expect_queryBind_of_lookup (hlk d)]
         have := powDraw_le sep g hg0 hg1 _ (l₀.length + (f + 1) + 1) d _ (hK' d)
           (by simp only [List.length_append, List.length_singleton]; omega)
-        nlinarith
+        simp only [sub_self, mul_zero, add_zero, zero_mul, one_mul]
+        exact this
       · rw [ite_eq_right hc, ind_of_not hc]
         have hfr' : ∀ v, 1 ≤ v → v < 1 + f →
             (l₀ ++ [(⟨powKey sep s 0, d⟩ : Sigma ByteAns)]).dlookup (powKey sep s v) = none := by
@@ -691,7 +702,23 @@ theorem powExt3_le (hs : s.exhausted = false) (hg0 : ∀ y, 0 ≤ g y) (hg1 : �
           (by omega) (hlk d) hfr' (hK' d)
           (by simp only [List.length_append, List.length_singleton]; omega)
         unfold powBound at this
-        nlinarith
+        have hmul : (1 - passProb bits) ^ f * ind (sep.transcriptInput d.toBytes ∈ powKeys sep (f + 1) s l₀) ≤
+            ind (sep.transcriptInput d.toBytes ∈ powKeys sep (f + 1) s l₀) :=
+          mul_le_of_le_one_left hb0 hqf
+        have hrew : (0 + (1 - passProb bits) ^ f * (1 - 0)) * powJ g d +
+            powEB (List.length l₀ + (f + 1) + 1) +
+            (1 - 0) * ((1 - (1 - passProb bits) ^ f) * powIb g + ↑f * powEbad (powKeys sep (f + 1) s l₀)) +
+            ind (sep.transcriptInput d.toBytes ∈ powKeys sep (f + 1) s l₀) =
+          (1 - (1 - passProb bits) ^ f) * powIb g + (1 - passProb bits) ^ f * powJ g d +
+            powEB (List.length l₀ + (f + 1) + 1) + ↑f * powEbad (powKeys sep (f + 1) s l₀) +
+            ind (sep.transcriptInput d.toBytes ∈ powKeys sep (f + 1) s l₀) := by ring
+        have hrew2 : (1 - (1 - passProb bits) ^ f) * powIb g +
+            (1 - passProb bits) ^ f * (powJ g d + ind (sep.transcriptInput d.toBytes ∈ powKeys sep (f + 1) s l₀)) +
+            powEB (List.length l₀ + (f + 1) + 1) + ↑f * powEbad (powKeys sep (f + 1) s l₀) =
+          (1 - (1 - passProb bits) ^ f) * powIb g + (1 - passProb bits) ^ f * powJ g d +
+            powEB (List.length l₀ + (f + 1) + 1) + ↑f * powEbad (powKeys sep (f + 1) s l₀) +
+            (1 - passProb bits) ^ f * ind (sep.transcriptInput d.toBytes ∈ powKeys sep (f + 1) s l₀) := by ring
+        exact this.trans (by linarith only [hmul, hrew, hrew2])
     refine (avg_mono hpt).trans ?_
     rw [avg_add, avg_add, avg_add,
       avg_word0_mul_powJ g (fun w => ind (w.toNat % 2 ^ bits = 0) +
@@ -705,8 +732,16 @@ theorem powExt3_le (hs : s.exhausted = false) (hg0 : ∀ y, 0 ≤ g y) (hg1 : �
     rw [hpass]
     unfold powIb
     push_cast
-    nlinarith [mul_nonneg hq0 (mul_nonneg (Nat.cast_nonneg (α := ℝ) f) hebad),
-      mul_nonneg ha0 (mul_nonneg (Nat.cast_nonneg (α := ℝ) f) hebad)]
+    have hf0 : (0 : ℝ) ≤ (f : ℝ) * powEbad (powKeys sep (f + 1) s l₀) :=
+      mul_nonneg (Nat.cast_nonneg _) hebad
+    have hmul : (1 - passProb bits) * ((f : ℝ) * powEbad (powKeys sep (f + 1) s l₀)) ≤
+        (f : ℝ) * powEbad (powKeys sep (f + 1) s l₀) :=
+      mul_le_of_le_one_left hf0 (by linarith only [ha0])
+    have hring : (passProb bits + (1 - passProb bits) ^ f * (1 - passProb bits)) *
+        ideal g (ext3W ChallengerState.rejectionFuel) +
+        (1 - passProb bits) * ((1 - (1 - passProb bits) ^ f) * ideal g (ext3W ChallengerState.rejectionFuel)) =
+        ideal g (ext3W ChallengerState.rejectionFuel) := by ring
+    linarith only [e3, hmul, hebad, hring]
 
 end PowMain
 /-! ## The law of many byte extension draws -/

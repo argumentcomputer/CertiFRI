@@ -43,6 +43,7 @@ section JohnsonLookupErr
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- **The round errors with the lookup rounds over `GoldilocksExt3`.** Every
 round error `roundErrJB` is at most `(3 / 4) / 2 ^ 128`, provided `L` times the

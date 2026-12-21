@@ -57,23 +57,23 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.baseHasherSep_compress
 
-/-- info: 'CertiFri.P3.Encoding.blake3Transcript_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.blake3Transcript_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.blake3Transcript_eq
 
-/-- info: 'CertiFri.P3.Encoding.HashCall.input_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.HashCall.input_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.HashCall.input_injective
 
-/-- info: 'CertiFri.P3.Encoding.leafInput_rowBytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.leafInput_rowBytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.leafInput_rowBytes_injective
 
-/-- info: 'CertiFri.P3.Encoding.leafInput_ext3RowBytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.leafInput_ext3RowBytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.leafInput_ext3RowBytes_injective
 
-/-- info: 'CertiFri.P3.Encoding.pushBytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.pushBytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.pushBytes_injective
 
@@ -81,7 +81,7 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs in
 #print axioms CertiFri.P3.Goldilocks.ofCanonical?_val
 
-/-- info: 'CertiFri.P3.Encoding.rowBytes_zero_eq_pairBytes' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.rowBytes_zero_eq_pairBytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.rowBytes_zero_eq_pairBytes
 
@@ -89,19 +89,19 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.baseHasherSep_flatten3
 
-/-- info: 'CertiFri.P3.Encoding.obs3Bytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.obs3Bytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.obs3Bytes_injective
 
-/-- info: 'CertiFri.P3.Encoding.observeAll3_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.observeAll3_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.observeAll3_eq
 
-/-- info: 'CertiFri.P3.Encoding.obs3ListBytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.obs3ListBytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.obs3ListBytes_injective
 
-/-- info: 'CertiFri.P3.Encoding.obs3ListBytes_base_ext_eq_digest' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Encoding.obs3ListBytes_base_ext_eq_digest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.Encoding.obs3ListBytes_base_ext_eq_digest
 
@@ -123,11 +123,11 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs in
 #print axioms CertiFri.P3.ChallengerUniform.card_preimage
 
-/-- info: 'CertiFri.P3.ChallengerUniform.sampleBaseWith_fst' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ChallengerUniform.sampleBaseWith_fst' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ChallengerUniform.sampleBaseWith_fst
 
-/-- info: 'CertiFri.P3.ChallengerUniform.sampleBaseWith_of_exhausted' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ChallengerUniform.sampleBaseWith_of_exhausted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ChallengerUniform.sampleBaseWith_of_exhausted
 
@@ -153,11 +153,11 @@ namespace CertiFri.Audit128.ByteLink
 
 /-! ## Rejection sampling, probabilities (`P3/ChallengerUniform.lean`) -/
 
-/-- info: 'CertiFri.P3.ChallengerUniform.run_rejectM' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ChallengerUniform.run_rejectM' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ChallengerUniform.run_rejectM
 
-/-- info: 'CertiFri.P3.ChallengerUniform.sampleBaseWith_eq_run' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ChallengerUniform.sampleBaseWith_eq_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ChallengerUniform.sampleBaseWith_eq_run
 
@@ -187,7 +187,7 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs in
 #print axioms CertiFri.P3.ByteOracle.verifyBatchOf_keyedDigest
 
-/-- info: 'CertiFri.P3.ByteOracle.leafInput_ne_flatten3_embed' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteOracle.leafInput_ne_flatten3_embed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.P3.ByteOracle.leafInput_ne_flatten3_embed
 
@@ -251,7 +251,7 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.FailClosed.verifyFromTensor_strict_none
 
-/-- info: 'CertiFri.P3.FailClosed.tailAfterSchedule_strict_of_none' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.FailClosed.tailAfterSchedule_strict_of_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.FailClosed.tailAfterSchedule_strict_of_none
 
@@ -279,15 +279,15 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteLink.exists_computesVerifyBatchMultiArityBounded
 
-/-- info: 'CertiFri.P3.ByteTranscript.obs3ListBytes_append_inj' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteTranscript.obs3ListBytes_append_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.obs3ListBytes_append_inj
 
-/-- info: 'CertiFri.P3.ByteTranscript.stepInput_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteTranscript.stepInput_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.stepInput_injective
 
-/-- info: 'CertiFri.P3.ByteTranscript.observeAll_input' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteTranscript.observeAll_input' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.observeAll_input
 
@@ -303,7 +303,7 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.prob_byteExperiment_digestCollision_le
 
-/-- info: 'CertiFri.P3.ByteTranscript.batchFirstMessage_kinds' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteTranscript.batchFirstMessage_kinds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.batchFirstMessage_kinds
 
@@ -311,7 +311,7 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.secondMessage_kinds
 
-/-- info: 'CertiFri.P3.ByteTranscript.finalMessageMulti_kinds' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.ByteTranscript.finalMessageMulti_kinds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.ByteTranscript.finalMessageMulti_kinds
 
@@ -359,7 +359,7 @@ namespace CertiFri.Audit128.ByteLink
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesOf_keyedDigest
 
-/-- info: 'CertiFri.Stark.Profile.verifyBytesOf_accepts' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Stark.Profile.verifyBytesOf_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.Stark.Profile.verifyBytesOf_accepts
 

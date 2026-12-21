@@ -6778,6 +6778,7 @@ theorem stdQro_verifyBatchPinned_uncond_of_pinPcsStep
       _ ≤ _ := hbad
   exact hrec.trans (add_le_add hco_le le_rfl)
 
+set_option maxRecDepth 4000 in
 /-- Absorption of Zhandry's `2 * Nv / |Y|` recording error alongside the `C₁ = 32, C₂ = 96`
 compressed-oracle bound over 32-byte `Digest` (`|Y| ≥ 2 ^ 256`, `εmax ≤ (3 / 4) / 2 ^ 133`,
 `Q + Nv ≤ 2 ^ 64`) into `(7 / 8) * ((Q + Nv) / 2 ^ 64) ^ 2`. -/

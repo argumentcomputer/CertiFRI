@@ -213,6 +213,7 @@ theorem run_verifyOpeningM (root : D) (dims : Array Dimensions) (index : ℕ)
       = Merkle.verifyOpening (hasherOf f) root dims index rows path := by
   unfold verifyOpeningM
   rw [Merkle.verifyOpening]
+  dsimp only []
   split
   · next hshape =>
     rw [run_bind, run_bind, run_groupDigestM, run_climbM, run_pure, hshape, Bool.true_and]

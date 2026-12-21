@@ -31,6 +31,7 @@ open CertiFri.Stark CertiFri.Stark.Model CertiFri.Fri CertiFri.Exec CertiFri.Exe
 variable {D : Type} [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D]
   {fslots slots width : ℕ}
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] [Fintype D] [Nonempty D] in
 /-- **The round errors of the refined single-shard state function at `v6`**: those of
 `roundErrJ1_le_128`, plus at most `1 / 2 ^ 150` for the separation of the stage-1 ball at the

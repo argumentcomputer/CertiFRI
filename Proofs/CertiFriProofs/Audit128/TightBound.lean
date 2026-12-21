@@ -27,7 +27,7 @@ import CertiFriProofs.P3.VerifyBytesPinnedExtractTight
 
 namespace CertiFri.Audit128.TightBound
 
-/-- info: 'CertiFri.Oracle.OracleComp.queryBound_simulate_of_cost' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Oracle.OracleComp.queryBound_simulate_of_cost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Oracle.OracleComp.queryBound_simulate_of_cost
 

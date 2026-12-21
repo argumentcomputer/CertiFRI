@@ -585,6 +585,7 @@ section ShardJoint133
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
 omit [Inhabited D] [DecidableEq D] in
+set_option maxRecDepth 4000 in
 /-- Numeric round-error bound for single-shard transparent STARK + LogUp at `(3 / 4) / 2 ^ 133`. -/
 theorem roundErrJ1_le_133 (sys : System Goldilocks D) (B : Bounds) (L : ℕ)
     (hB : 4 * 2 ^ 133 * (L * (2 * itemBound sys B)) ≤ 3 * Goldilocks.order ^ 3)
@@ -619,6 +620,7 @@ theorem roundErrJ1_le_133 (sys : System Goldilocks D) (B : Bounds) (L : ℕ)
   · exact le_rfl
 
 omit [Inhabited D] [DecidableEq D] in
+set_option maxRecDepth 4000 in
 /-- Numeric round-error bound for single-shard hiding STARK + LogUp at `(3 / 4) / 2 ^ 133`. -/
 theorem roundErrJ1Zk_le_133 (sys : System Goldilocks D) (B : Bounds) (L : ℕ)
     (hB : 4 * 2 ^ 133 * (L * (2 * itemBound sys B)) ≤ 3 * Goldilocks.order ^ 3)

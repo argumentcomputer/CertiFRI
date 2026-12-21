@@ -73,7 +73,7 @@ theorem ascend_rows (H : MerkleHasher T D) (h : ℕ) :
         ∀ n ∈ ps.1, ∃ m ∈ nodes, n.rows = m.rows := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h k ih =>
+  | ind k ih =>
     intro supplied ps hps n hn'
     match nodes, supplied with
     | [], supplied =>
@@ -123,7 +123,7 @@ theorem ascend_congr (h : ℕ) :
         Pruned.ascend H₁ dims h nodes supplied = Pruned.ascend H₂ dims h nodes supplied := by
   intro nodes
   induction hn : nodes.length using Nat.strong_induction_on generalizing nodes with
-  | h k ih =>
+  | ind k ih =>
     intro supplied hg
     match nodes, supplied with
     | [], _ => simp [Pruned.ascend]

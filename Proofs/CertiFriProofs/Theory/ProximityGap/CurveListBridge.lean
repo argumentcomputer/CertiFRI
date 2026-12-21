@@ -175,17 +175,17 @@ theorem coeff_coeff_clearDenomBiv (Q : ((RatFunc F)[X])[X]) (j i : ℕ) :
   classical
   unfold clearDenomBiv
   rw [Polynomial.finsetSum_coeff]
-  simp only [Polynomial.coeff_monomial]
+  simp only [Polynomial.coeff_monomial, Finsupp.single_apply]
   by_cases hj : j ∈ Q.support
-  · rw [Finset.sum_ite_eq' Q.support j, ite_eq_left hj, Polynomial.finsetSum_coeff]
-    simp only [Polynomial.coeff_monomial]
+  · rw [Finset.sum_ite_eq Q.support j, ite_eq_left hj, Polynomial.finsetSum_coeff]
+    simp only [Polynomial.coeff_monomial, Finsupp.single_apply]
     by_cases hi : i ∈ (Q.coeff j).support
-    · rw [Finset.sum_ite_eq' (Q.coeff j).support i, ite_eq_left hi]
-    · rw [Finset.sum_ite_eq' (Q.coeff j).support i, ite_eq_right hi]
+    · rw [Finset.sum_ite_eq (Q.coeff j).support i, ite_eq_left hi]
+    · rw [Finset.sum_ite_eq (Q.coeff j).support i, ite_eq_right hi]
       have hzero : (Q.coeff j).coeff i = 0 := by
         simpa [Polynomial.mem_support_iff] using hi
       rw [hzero, RatFunc.num_zero, zero_mul]
-  · rw [Finset.sum_ite_eq' Q.support j, ite_eq_right hj, coeff_zero]
+  · rw [Finset.sum_ite_eq Q.support j, ite_eq_right hj, coeff_zero]
     have hzero : Q.coeff j = 0 := by
       simpa [Polynomial.mem_support_iff] using hj
     rw [hzero, coeff_zero, RatFunc.num_zero, zero_mul]

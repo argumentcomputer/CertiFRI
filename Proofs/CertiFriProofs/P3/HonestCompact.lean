@@ -377,7 +377,7 @@ theorem batchWidths_eq (hw : shardWitnessOk sys w = true) :
     have hcsz : (sysCompactShape sys).circuits.size = sys.circuits.size := by
       simp [sysCompactShape]
     rw [List.map_filterMap, ← filterMap_ite_eq, hcsz]
-    refine List.filterMap_congr fun ci hci => ?_
+    refine List.filterMap_congr rfl fun ci hci => ?_
     have hci' := List.mem_range.mp hci
     rw [circuit_sysCompactShape sys hci']
     cases (sys.preprocessedIndices.getD ci none).isSome <;> rfl
@@ -783,7 +783,7 @@ theorem compactFits_shardSkeleton {key : Key} (hs : key.toSystem = some sys)
         have hcsz : (sysCompactShape sys).circuits.size = sys.circuits.size := by
           simp [sysCompactShape]
         rw [← filterMap_ite_eq, hcsz]
-        refine List.filterMap_congr fun ci hci => ?_
+        refine List.filterMap_congr rfl fun ci hci => ?_
         rw [circuit_sysCompactShape sys (List.mem_range.mp hci)]
         rfl
       rw [hps]

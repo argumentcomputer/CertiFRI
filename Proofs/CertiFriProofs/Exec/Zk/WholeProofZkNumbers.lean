@@ -395,6 +395,7 @@ theorem zkLoss_fast_le {lg q nRd TS C1 kOpen fuel nF B hfix Q1 Q2 : ℕ} {εL : 
 
 /-! ## The salt length as a checked choice -/
 
+set_option maxRecDepth 4000 in
 /-- **A salt term is below `2^-128` per unit** once `8 · saltLen` covers `128` bits plus the
 numerator: from `X · 2^128 ≤ 2^(8N)` and `N ≤ s`. -/
 theorem saltTerm_le {X N s : ℕ} (hX : X * 2 ^ 128 ≤ 2 ^ (8 * N)) (hN : N ≤ s) {Q : ℝ}

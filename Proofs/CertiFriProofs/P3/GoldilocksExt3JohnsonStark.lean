@@ -38,6 +38,7 @@ section JohnsonErr
 
 variable {D : Type} [Inhabited D] [DecidableEq D]
 
+set_option maxRecDepth 4000 in
 omit [Inhabited D] [DecidableEq D] in
 /-- **Lemma E (numeric).** Every Johnson-regime round error over `GoldilocksExt3` is at most
 `(3 / 4) / 2 ^ 128`, provided the Johnson list bound `L` times the constraint bound and the

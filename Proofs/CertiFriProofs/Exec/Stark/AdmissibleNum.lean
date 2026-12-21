@@ -19,11 +19,13 @@ theorem mul_div_card_le_128 {L x p d card : ℕ} (h : 4 * 2 ^ 128 * (L * x) ≤ 
     (hcard : card = p ^ d) (hpos : 0 < card) :
     (L : ℝ) * ((x : ℝ) / card) ≤ (3 / 4 : ℝ) / 2 ^ 128 := by
   have hP : (0 : ℝ) < (card : ℝ) := by exact_mod_cast hpos
-  have hT : (0 : ℝ) < (2 : ℝ) ^ 128 := by positivity
-  rw [mul_div_assoc', div_le_div_iff₀ hP hT]
+  have hT : (0 : ℝ) < ((2 ^ 128 : ℕ) : ℝ) := by positivity
+  have hTeq : ((2 ^ 128 : ℕ) : ℝ) = (2 : ℝ) ^ 128 := by norm_cast
+  rw [← hTeq, mul_div_assoc', div_le_div_iff₀ hP hT]
   have h' : ((4 * 2 ^ 128 * (L * x) : ℕ) : ℝ) ≤ ((3 * card : ℕ) : ℝ) := by
     rw [hcard]; exact_mod_cast h
-  push_cast at h'
+  rw [Nat.cast_mul, Nat.cast_mul, Nat.cast_mul] at h'
+  norm_num at h' ⊢
   linarith
 
 /-- `mul_div_card_le_128` with no list: a round of `x` bad points. -/

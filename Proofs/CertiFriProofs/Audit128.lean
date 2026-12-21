@@ -101,6 +101,7 @@ theorem negControl_fp2_below_128 :
   unfold Goldilocks.order
   norm_num
 
+set_option maxRecDepth 4000 in
 /-- Negative control 2: `(logBlowup = 2, numQueries = 100, queryPowBits = 20)`
 strictly FAILS 128-bit unique-decoding soundness (`(5/8)^100 / 2^20 > 1 / 2^128`). -/
 theorem negControl_ud_100_pow20_fails_128 :
@@ -223,6 +224,7 @@ info: goldilocksExt3_tensor2DMCA_ud_128 : ∀ (D : Finset Fp3Model) (d W M : ℕ
 #guard_msgs in
 #check @negControl_fp2_below_128
 
+set_option maxRecDepth 4000 in
 /-- info: negControl_ud_100_pow20_fails_128 : 1 / 2 ^ 128 < (5 / 8) ^ 100 / 2 ^ 20 -/
 #guard_msgs in
 #check @negControl_ud_100_pow20_fails_128
@@ -307,59 +309,59 @@ example (params : FriParams) (shape : ClaimShape)
 
 /-! ## Strict Axiom Audits (`#guard_msgs` + `#print axioms`) -/
 
-/-- info: 'CertiFri.P3.Blake2b.kat_empty_hex' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b.kat_empty_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b.kat_empty_hex
 
-/-- info: 'CertiFri.P3.Blake2b.kat_abc_hex' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b.kat_abc_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b.kat_abc_hex
 
-/-- info: 'CertiFri.P3.Blake2b.kat_exact128_hex' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b.kat_exact128_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b.kat_exact128_hex
 
-/-- info: 'CertiFri.P3.Blake2b.kat_hashPair64_exact128' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b.kat_hashPair64_exact128' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b.kat_hashPair64_exact128
 
-/-- info: 'CertiFri.P3.Blake2b.kat_multi129_hex' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b.kat_multi129_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b.kat_multi129_hex
 
-/-- info: 'CertiFri.P3.Blake2b.kat_personal_abc_hex' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b.kat_personal_abc_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b.kat_personal_abc_hex
 
-/-- info: 'CertiFri.P3.Blake2b512Domain.initState_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b512Domain.initState_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b512Domain.initState_injective
 
-/-- info: 'CertiFri.P3.Blake2b512Domain.v6Zk_initState_ne_nonZk' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Blake2b512Domain.v6Zk_initState_ne_nonZk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Blake2b512Domain.v6Zk_initState_ne_nonZk
 
-/-- info: 'CertiFri.P3.DomainSepBlake2b512.node64Input_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.DomainSepBlake2b512.node64Input_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms DomainSepBlake2b512.node64Input_injective
 
-/-- info: 'CertiFri.P3.v6MerkleLeafKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6MerkleLeafKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6MerkleLeafKey_eq
 
-/-- info: 'CertiFri.P3.v6MerkleCompressKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6MerkleCompressKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6MerkleCompressKey_eq
 
-/-- info: 'CertiFri.P3.v6TranscriptSingleKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6TranscriptSingleKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6TranscriptSingleKey_eq
 
-/-- info: 'CertiFri.P3.v6TranscriptBatchKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6TranscriptBatchKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6TranscriptBatchKey_eq
 
-/-- info: 'CertiFri.P3.v6VkKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6VkKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6VkKey_eq
 
@@ -545,6 +547,7 @@ info: fp3_tensor4_span_failure_prob_le : ↑(Nat.card { p // ¬FpSpan3 ![1, p.1,
 #guard_msgs in
 #check @fp3_tensor4_span_failure_prob_le
 
+set_option maxRecDepth 4000 in
 /-- info: fp3_tensor4_span_failure_lt_two_neg_126 : 2 / ↑Goldilocks.order ^ 2 < 1 / 2 ^ 126 -/
 #guard_msgs in
 #check @fp3_tensor4_span_failure_lt_two_neg_126
@@ -582,35 +585,35 @@ info: goldilocksExt3_zk_tensor2DMCA_ud_128 : ∀ (D : Finset Fp3Model) (d W_orig
 #guard_msgs in
 #check @zkProfileJohnsonLb4_ok
 
-/-- info: 'CertiFri.P3.v6ZkMerkleLeafKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6ZkMerkleLeafKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6ZkMerkleLeafKey_eq
 
-/-- info: 'CertiFri.P3.v6ZkMerkleCompressKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6ZkMerkleCompressKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6ZkMerkleCompressKey_eq
 
-/-- info: 'CertiFri.P3.v6ZkTranscriptSingleKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6ZkTranscriptSingleKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6ZkTranscriptSingleKey_eq
 
-/-- info: 'CertiFri.P3.v6ZkTranscriptBatchKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6ZkTranscriptBatchKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6ZkTranscriptBatchKey_eq
 
-/-- info: 'CertiFri.P3.v6ZkVkKey_eq' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.v6ZkVkKey_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6ZkVkKey_eq
 
-/-- info: 'CertiFri.P3.Blake3Domain.v6Zk_keyWords_ne_nonZk' depends on axioms: [propext] -/
+/-- info: 'CertiFri.P3.Blake3Domain.v6Zk_keyWords_ne_nonZk' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in
 #print axioms Blake3Domain.v6Zk_keyWords_ne_nonZk
 
-/-- info: 'CertiFri.P3.DomainSep.saltedRowBytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.DomainSep.saltedRowBytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms DomainSep.saltedRowBytes_injective
 
-/-- info: 'CertiFri.P3.DomainSep.saltedExt3RowBytes_injective' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.DomainSep.saltedExt3RowBytes_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms DomainSep.saltedExt3RowBytes_injective
 
@@ -624,12 +627,14 @@ info: 'CertiFri.P3.Exec.salted_merkle_binding_of_no_collision' depends on axioms
 #guard_msgs in
 #print axioms salted_sponge_soundness_le
 
-/-- info: 'CertiFri.P3.Exec.v6Zk_saltedLeaf_injective_and_disjoint' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.Exec.v6Zk_saltedLeaf_injective_and_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms v6Zk_saltedLeaf_injective_and_disjoint
 
 /--
-info: 'CertiFri.P3.Exec.v6Zk_saltedLeaf_blake2b512_injective_and_disjoint' depends on axioms: [propext, Quot.sound]
+info: 'CertiFri.P3.Exec.v6Zk_saltedLeaf_blake2b512_injective_and_disjoint' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in
 #print axioms v6Zk_saltedLeaf_blake2b512_injective_and_disjoint
@@ -1286,11 +1291,11 @@ example (shape : ClaimShape) (arities : List ℕ)
   goldilocksExt3_ultraCompact400KBZk_sponge_blake2b512 shape arities hmax hpos hsum_eq htensor
     s₀ hadv hN attempt
 
-/-- info: 'CertiFri.Fri.scheduleValid_scheduleOfShape' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Fri.scheduleValid_scheduleOfShape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Fri.scheduleValid_scheduleOfShape
 
-/-- info: 'CertiFri.Fri.scheduleOfShape_binary' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.Fri.scheduleOfShape_binary' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CertiFri.Fri.scheduleOfShape_binary
 

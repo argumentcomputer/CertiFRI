@@ -49,11 +49,11 @@ theorem coeff_comp_C_mul_X (P : K[X]) (a : K) (n : ℕ) :
   | add p q hp hq => rw [add_comp, coeff_add, coeff_add, hp, hq, mul_add]
   | monomial k b =>
     rw [monomial_comp, mul_pow, ← C_pow, ← mul_assoc, ← C_mul, coeff_C_mul_X_pow,
-      coeff_monomial]
+      coeff_monomial, Finsupp.single_apply]
     by_cases h : n = k
     · subst h
       simp [mul_comm]
-    · rw [ite_eq_right h, ite_eq_right (Ne.symm h), mul_zero]
+    · rw [ite_eq_right h, ite_eq_right h, mul_zero]
 
 /-- The coefficient `n` of the fold of arity `m`: `Σ_{j<m} γ ^ j · P_{m n + j}`. -/
 theorem coeff_foldPoly {m : ℕ} (hm : 0 < m) (γ : K) (P : K[X]) (n : ℕ) :
@@ -63,11 +63,11 @@ theorem coeff_foldPoly {m : ℕ} (hm : 0 < m) (γ : K) (P : K[X]) (n : ℕ) :
     rw [map_add, coeff_add, hp, hq, ← Finset.sum_add_distrib]
     simp only [coeff_add, mul_add]
   | monomial k a =>
-    rw [Zk.foldPoly_monomial, coeff_monomial]
-    simp only [coeff_monomial]
-    by_cases h : k / m = n
+    rw [Zk.foldPoly_monomial, coeff_monomial, Finsupp.single_apply]
+    simp only [coeff_monomial, Finsupp.single_apply]
+    by_cases h : n = k / m
     · rw [ite_eq_left h, Finset.sum_eq_single (⟨k % m, Nat.mod_lt _ hm⟩ : Fin m)]
-      · have hk : m * n + k % m = k := by rw [← h]; exact Nat.div_add_mod k m
+      · have hk : m * n + k % m = k := by rw [h]; exact Nat.div_add_mod k m
         rw [hk, ite_eq_left rfl]
       · intro j _ hj
         rw [ite_eq_right, mul_zero]
@@ -82,7 +82,7 @@ theorem coeff_foldPoly {m : ℕ} (hm : 0 < m) (γ : K) (P : K[X]) (n : ℕ) :
       refine (Finset.sum_eq_zero fun j _ => ?_).symm
       rw [ite_eq_right, mul_zero]
       intro hk
-      exact h ((Nat.div_mod_unique hm).mpr ⟨by omega, j.isLt⟩ : k / m = n ∧ k % m = j.val).1
+      exact h ((Nat.div_mod_unique hm).mpr ⟨by omega, j.isLt⟩ : k / m = n ∧ k % m = j.val).1.symm
 
 /-- **Folding a rescaled polynomial**: `fold_β(P(t · X)) = fold_{β t}(P)(t ^ m · X)`. -/
 theorem foldPolyArity_comp {m : ℕ} (hm : 0 < m) (β t : K) (P : K[X]) :

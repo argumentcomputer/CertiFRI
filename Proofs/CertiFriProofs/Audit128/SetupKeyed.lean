@@ -395,7 +395,7 @@ keyed-family form.
 #guard_msgs (whitespace := lax) in
 #check @CertiFri.P3.SetupKeyed.PinnedFamilySoundTight.setup
 
-/-- info: 'CertiFri.P3.SetupKeyed.queryBound_afterSetup' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.SetupKeyed.queryBound_afterSetup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.SetupKeyed.queryBound_afterSetup
 
@@ -407,7 +407,7 @@ keyed-family form.
 #guard_msgs (whitespace := lax) in
 #check @CertiFri.P3.SetupKeyed.queryBound_afterSetup
 
-/-- info: 'CertiFri.P3.SetupKeyed.queryBound_pairSetup' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.SetupKeyed.queryBound_pairSetup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.SetupKeyed.queryBound_pairSetup
 
@@ -434,7 +434,7 @@ keyed-family form.
 #guard_msgs (whitespace := lax) in
 #check @CertiFri.P3.SetupKeyed.queryBound_setupKeyedAdversary
 
-/-- info: 'CertiFri.P3.SetupKeyed.queryCost_setup' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'CertiFri.P3.SetupKeyed.queryCost_setup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms CertiFri.P3.SetupKeyed.queryCost_setup
 

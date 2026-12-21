@@ -242,7 +242,7 @@ private theorem points_fixedWith {qlog : Stark.Circuit F → ℕ} {InputProof Co
   obtain ⟨hsize, hin, hact⟩ := (shapeOk_rowsWith (qlog := qlog)) h
   rw [fixedShapes, List.flatMap_def, List.flatMap_def, List.map_filterMap, List.map_filterMap]
   congr 1
-  refine List.filterMap_congr fun ci hci => ?_
+  refine List.filterMap_congr rfl fun ci hci => ?_
   by_cases hpre : (sys.preprocessedIndices.getD ci none).isNone = true
   · rw [ite_eq_left hpre, ite_eq_left hpre]
     rfl

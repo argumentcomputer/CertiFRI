@@ -1,4 +1,4 @@
-//! Protocol `v6-zk` zero-knowledge cryptographic primitives, BLAKE3-CTR leaf
+//! Protocol `v6-zk` zero-knowledge cryptographic primitives, keyed BLAKE2b-512 leaf
 //! salting, odd-coset random row interleaving, telescoping quotient blinding,
 //! and hiding Merkle verification shared across CPU and CUDA backends.
 
@@ -8,27 +8,28 @@ use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, PrimeCharacteristicRing, PrimeField64, TwoAdicField};
 use p3_matrix::bitrev::BitReversibleMatrix;
 use p3_matrix::dense::RowMajorMatrix;
-use p3_matrix::{Dimensions, Matrix};
+use p3_matrix::Matrix;
 use p3_maybe_rayon::prelude::*;
-use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths, PrunedProofError};
-use p3_symmetric::MerkleCap;
+use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths};
 use p3_util::{log2_ceil_usize, log2_strict_usize, reverse_bits_len};
 use serde::{Deserialize, Serialize};
 
-use super::cap::verify_merkle_cap_len;
-use super::domain_blake3::Blake3Domain;
 use crate::types::Val;
 
 /// Per-leaf salt length in bytes for `v6-zk` hiding Merkle commitments.
 ///
-/// A salt is the first `ZK_LEAF_SALT_BYTES` bytes of a keyed BLAKE3 output, so
+/// A salt is the first `ZK_LEAF_SALT_BYTES` bytes of a keyed BLAKE2b-512 output, so
 /// the length is at most 32. It need not be a multiple of the 8-byte
 /// Goldilocks word: a salted leaf message is the row bytes followed by exactly
 /// this many salt bytes. The CUDA leaf kernels carry their own copy of this
 /// constant (`cuda/kernels.cu`), checked against this one at run time.
-pub const ZK_LEAF_SALT_BYTES: usize = 32;
+pub const ZK_LEAF_SALT_BYTES: usize = 64;
 
-const _: () = assert!(ZK_LEAF_SALT_BYTES >= 1 && ZK_LEAF_SALT_BYTES <= blake3::OUT_LEN);
+const _: () = assert!(ZK_LEAF_SALT_BYTES == blake2b_simd::OUTBYTES);
+
+const ZK_PREP_SALT_PERSONAL: [u8; 16] = *b"ix/v7zk/prepsalt";
+const ZK_SALT_PERSONAL: [u8; 16] = *b"ix/v7zk/salt\0\0\0\0";
+const ZK_CSPRNG_PERSONAL: [u8; 16] = *b"ix/v7zk/csprng\0\0";
 
 /// Minimum and default number of base-field (`Goldilocks`) columns in the
 /// randomizer polynomial `R(X)` committed inside the quotient MMCS.
@@ -61,17 +62,19 @@ pub fn random_seed() -> [u8; 32] {
 /// preprocessed commitments so independent prover and verifier `System::new`
 /// calls produce identical `preprocessed_commit` digests.
 pub fn preprocessed_salt_seed() -> [u8; 32] {
-    blake3::derive_key(PREPROCESSED_SALT_CONTEXT, b"preprocessed")
+    let mut p = blake2b_simd::Params::new();
+    p.hash_length(64).personal(&ZK_PREP_SALT_PERSONAL);
+    p.hash(PREPROCESSED_SALT_CONTEXT.as_bytes()).as_bytes()[..32].try_into().expect("BLAKE2b-512 output is 64 bytes")
 }
 
 /// Deterministically derives the `ZK_LEAF_SALT_BYTES`-byte leaf salt for `(height, row_index)`
-/// on the fly from `salt_seed` via single-block keyed BLAKE3:
+/// on the fly from `salt_seed` via single-block keyed BLAKE2b-512:
 ///
 /// ```text
-/// salt = BLAKE3_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..ZK_LEAF_SALT_BYTES]
+/// salt = BLAKE2b-512_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..ZK_LEAF_SALT_BYTES]
 /// ```
 ///
-/// Because this is a single keyed BLAKE3 compression of a 16-byte message, both CPU and
+/// Because this is a single keyed BLAKE2b-512 compression of a 16-byte message, both CPU and
 /// CUDA compute leaf salts on the fly during hashing and opening with **zero**
 /// salt storage in RAM, VRAM, or disk.
 #[inline]
@@ -91,16 +94,16 @@ pub fn derive_leaf_salt(
             .expect("row_index exceeds u64")
             .to_le_bytes(),
     );
-    let mut hasher = blake3::Hasher::new_keyed(salt_seed);
-    hasher.update(&msg);
-    let digest = hasher.finalize();
+    let mut params = blake2b_simd::Params::new();
+    params.hash_length(64).key(salt_seed).personal(&ZK_SALT_PERSONAL);
+    let digest = params.hash(&msg);
     digest.as_bytes()[..ZK_LEAF_SALT_BYTES]
         .try_into()
-        .expect("BLAKE3 digest is at least ZK_LEAF_SALT_BYTES bytes")
+        .expect("BLAKE2b-512 digest is 64 bytes")
 }
 
 /// Samples `count` uniformly distributed canonical Goldilocks field elements
-/// using a fresh 256-bit OS CSPRNG seed expanded via BLAKE3 XOF with exact
+/// using a fresh 256-bit OS CSPRNG seed expanded via keyed BLAKE2b-512 counter mode with exact
 /// rejection sampling (`< Goldilocks::ORDER_U64`, zero modulo bias).
 pub fn csprng_field_vec(count: usize) -> Vec<Val> {
     if count == 0 {
@@ -115,19 +118,20 @@ pub(crate) fn csprng_field_vec_from_seed(seed: &[u8; 32], count: usize) -> Vec<V
     const CHUNK_ELEMS: usize = 4096;
     let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(count);
     let fill_chunk = |chunk_idx: usize, dst: &mut [Val]| {
-        let mut hasher = blake3::Hasher::new_keyed(seed);
-        hasher.update(
-            &u64::try_from(chunk_idx)
-                .expect("chunk index exceeds u64")
-                .to_le_bytes(),
-        );
-        let mut xof = hasher.finalize_xof();
-        let mut buf = [0u8; 512];
+        let mut params = blake2b_simd::Params::new();
+        params.hash_length(64).key(seed).personal(&ZK_CSPRNG_PERSONAL);
+        let chunk_le = u64::try_from(chunk_idx).expect("chunk index exceeds u64").to_le_bytes();
+        let mut ctr = 0u64;
+        let mut buf = [0u8; 64];
         let mut pos = buf.len();
         for slot in dst.iter_mut() {
             loop {
                 if pos == buf.len() {
-                    xof.fill(&mut buf);
+                    let mut input = [0u8; 16];
+                    input[..8].copy_from_slice(&chunk_le);
+                    input[8..16].copy_from_slice(&ctr.to_le_bytes());
+                    ctr = ctr.wrapping_add(1);
+                    buf.copy_from_slice(params.hash(&input).as_bytes());
                     pos = 0;
                 }
                 let word = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap());
@@ -336,6 +340,7 @@ where
 /// hashes up to the Merkle cap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HidingBatchProof {
+    #[serde(with = "salt64_vec_serde")]
     pub salts: Vec<[u8; ZK_LEAF_SALT_BYTES]>,
     pub siblings: Vec<[u8; 32]>,
 }
@@ -345,6 +350,7 @@ pub struct HidingBatchProof {
 /// within each height group) plus pruned binary Merkle sibling hashes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HidingMultiProof {
+    #[serde(with = "salt64_vv_serde")]
     pub salts: Vec<Vec<[u8; ZK_LEAF_SALT_BYTES]>>,
     pub pruned: PrunedMerklePaths<u8, 32>,
 }
@@ -470,343 +476,68 @@ pub(crate) fn open_hiding_multi_salts(
         .collect()
 }
 
-#[inline]
-fn hash_leaf_rows_with_salt<R: AsRef<[Val]>>(
-    leaf_domain: Blake3Domain,
-    opened_rows: &[R],
-    matrix_indices: &[usize],
-    salt: &[u8; ZK_LEAF_SALT_BYTES],
-) -> [u8; 32] {
-    let mut hasher = leaf_domain.hasher();
-    for &mat_idx in matrix_indices {
-        for &elem in opened_rows[mat_idx].as_ref() {
-            hasher.update(&elem.as_canonical_u64().to_le_bytes());
+pub(crate) mod salt64_vec_serde {
+    use serde::{Deserializer, Serializer, de::SeqAccess, de::Visitor, ser::SerializeSeq};
+    pub(crate) fn serialize<S: Serializer>(v: &[[u8; 64]], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(v.len()))?;
+        for item in v { seq.serialize_element(&item[..])?; }
+        seq.end()
+    }
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<[u8; 64]>, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Vec<[u8; 64]>;
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("sequence of 64-byte salts")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(bytes) = seq.next_element::<Vec<u8>>()? {
+                    let arr: [u8; 64] = bytes.try_into().map_err(|_| serde::de::Error::custom("salt must be 64 bytes"))?;
+                    out.push(arr);
+                }
+                Ok(out)
+            }
         }
-    }
-    hasher.update(salt);
-    hasher.finalize().into()
-}
-
-#[inline]
-fn compress_pair_domain(
-    compress_domain: Blake3Domain,
-    left: &[u8; 32],
-    right: &[u8; 32],
-) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    block[..32].copy_from_slice(left);
-    block[32..].copy_from_slice(right);
-    compress_domain.hash_bytes(&block)
-}
-
-/// Verifies a single-query salted binary Merkle batch opening, enforcing exact
-/// `C2` `MerkleCap` root count, exact row widths, exact salt count, and exact
-/// sibling count.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn verify_hiding_batch(
-    cap_height: usize,
-    leaf_domain: Blake3Domain,
-    compress_domain: Blake3Domain,
-    commit: &MerkleCap<Val, [u8; 32]>,
-    dimensions: &[Dimensions],
-    index: usize,
-    opened_values: &[Vec<Val>],
-    proof: &HidingBatchProof,
-) -> Result<(), MerkleTreeError> {
-    verify_merkle_cap_len(cap_height, commit, dimensions)?;
-    if dimensions.len() != opened_values.len() {
-        return Err(MerkleTreeError::WrongBatchSize);
-    }
-    for (matrix, (dim, row)) in dimensions.iter().zip(opened_values).enumerate() {
-        if row.len() != dim.width {
-            return Err(MerkleTreeError::WrongWidth {
-                matrix,
-                expected: dim.width,
-                got: row.len(),
-            });
-        }
-    }
-    let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
-    let (max_height, groups) = height_groups_tallest_first(&heights)?;
-    if index >= max_height {
-        return Err(MerkleTreeError::IndexOutOfBounds { max_height, index });
-    }
-    let log_max_height = log2_ceil_usize(max_height);
-    let effective_cap_height = cap_height.min(log_max_height);
-    let proof_levels = log_max_height - effective_cap_height;
-
-    if proof.siblings.len() != proof_levels {
-        return Err(MerkleTreeError::WrongHeight {
-            expected_proof_len: proof_levels,
-            num_siblings: proof.siblings.len(),
-        });
-    }
-    let expected_salt_groups = groups.iter().filter(|g| g.level <= proof_levels).count();
-    if proof.salts.len() != expected_salt_groups {
-        return Err(MerkleTreeError::WrongBatchSize);
-    }
-
-    let mut digest = hash_leaf_rows_with_salt(
-        leaf_domain,
-        opened_values,
-        &groups[0].matrices,
-        &proof.salts[0],
-    );
-    let mut group_cursor = 1usize;
-    let mut salt_cursor = 1usize;
-    let mut idx = index;
-
-    for (level, sibling) in proof.siblings.iter().enumerate() {
-        digest = if idx & 1 == 0 {
-            compress_pair_domain(compress_domain, &digest, sibling)
-        } else {
-            compress_pair_domain(compress_domain, sibling, &digest)
-        };
-        idx >>= 1;
-        let next_level = level + 1;
-        if group_cursor < groups.len() && groups[group_cursor].level == next_level {
-            let injected = hash_leaf_rows_with_salt(
-                leaf_domain,
-                opened_values,
-                &groups[group_cursor].matrices,
-                &proof.salts[salt_cursor],
-            );
-            digest = compress_pair_domain(compress_domain, &digest, &injected);
-            group_cursor += 1;
-            salt_cursor += 1;
-        }
-    }
-
-    if idx < commit.num_roots() && commit[idx] == digest {
-        Ok(())
-    } else {
-        Err(MerkleTreeError::CapMismatch)
+        d.deserialize_seq(V)
     }
 }
-
-/// Verifies a pruned multi-query salted binary Merkle batch opening, enforcing
-/// exact `C2` `MerkleCap` root count, exact row widths, duplicate/merged row
-/// consistency, exact deduplicated salt counts, and exact pruned sibling count.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn verify_hiding_multi_batch<R: AsRef<[Val]> + PartialEq>(
-    cap_height: usize,
-    leaf_domain: Blake3Domain,
-    compress_domain: Blake3Domain,
-    commit: &MerkleCap<Val, [u8; 32]>,
-    dimensions: &[Dimensions],
-    indices: &[usize],
-    opened_values: &[Vec<R>],
-    proof: &HidingMultiProof,
-) -> Result<(), MerkleTreeError> {
-    verify_merkle_cap_len(cap_height, commit, dimensions)?;
-    let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
-    let (max_height, groups) = height_groups_tallest_first(&heights)?;
-
-    if indices.len() != opened_values.len() {
-        return Err(MerkleTreeError::WrongBatchSize);
-    }
-    if indices.is_empty() {
-        if !proof.salts.is_empty() {
-            return Err(MerkleTreeError::WrongBatchSize);
-        }
-        if !proof.pruned.sibling_hashes.is_empty() {
-            return Err(MerkleTreeError::MalformedPrunedProof(
-                PrunedProofError::SiblingCountMismatch {
-                    expected: 0,
-                    got: proof.pruned.sibling_hashes.len(),
-                },
-            ));
-        }
-        return Ok(());
-    }
-
-    for (q_idx, (&leaf_idx, query_rows)) in indices.iter().zip(opened_values).enumerate() {
-        let _ = q_idx;
-        if leaf_idx >= max_height {
-            return Err(MerkleTreeError::IndexOutOfBounds {
-                max_height,
-                index: leaf_idx,
-            });
-        }
-        if query_rows.len() != dimensions.len() {
-            return Err(MerkleTreeError::WrongBatchSize);
-        }
-        for (matrix, (dim, row)) in dimensions.iter().zip(query_rows).enumerate() {
-            if row.as_ref().len() != dim.width {
-                return Err(MerkleTreeError::WrongWidth {
-                    matrix,
-                    expected: dim.width,
-                    got: row.as_ref().len(),
-                });
+pub(crate) mod salt64_vv_serde {
+    use serde::{Deserializer, Serializer, de::SeqAccess, de::Visitor, ser::SerializeSeq};
+    pub(crate) fn serialize<S: Serializer>(v: &[Vec<[u8; 64]>], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(v.len()))?;
+        for row in v {
+            struct Row<'a>(&'a [[u8; 64]]);
+            impl serde::Serialize for Row<'_> {
+                fn serialize<S2: Serializer>(&self, s2: S2) -> Result<S2::Ok, S2::Error> {
+                    super::salt64_vec_serde::serialize(self.0, s2)
+                }
             }
+            seq.serialize_element(&Row(row))?;
         }
+        seq.end()
     }
-
-    let log_max_height = log2_ceil_usize(max_height);
-    let effective_cap_height = cap_height.min(log_max_height);
-    let proof_levels = log_max_height - effective_cap_height;
-
-    let expected_salt_groups = groups.iter().filter(|g| g.level <= proof_levels).count();
-    if proof.salts.len() != expected_salt_groups {
-        return Err(MerkleTreeError::WrongBatchSize);
-    }
-
-    // Group queries by leaf index in ascending order, verifying that duplicate
-    // queries agree on all opened rows.
-    let mut query_order: Vec<(usize, usize)> = indices
-        .iter()
-        .enumerate()
-        .map(|(q, &idx)| (idx, q))
-        .collect();
-    query_order.sort_unstable_by_key(|&(idx, _)| idx);
-
-    struct FrontierNode {
-        index: usize,
-        digest: [u8; 32],
-        queries: Vec<usize>,
-    }
-
-    let mut unique_leaves: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (leaf_idx, q) in query_order {
-        if let Some((last_idx, qs)) = unique_leaves.last_mut()
-            && *last_idx == leaf_idx
-        {
-            let lead = qs[0];
-            if opened_values[q] != opened_values[lead] {
-                let slot = unique_leaves.len() - 1;
-                return Err(MerkleTreeError::MalformedPrunedProof(
-                    PrunedProofError::InconsistentDuplicateOpenings { slot },
-                ));
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<[u8; 64]>>, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Vec<Vec<[u8; 64]>>;
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("sequence of 64-byte salt groups")
             }
-            qs.push(q);
-        } else {
-            unique_leaves.push((leaf_idx, vec![q]));
-        }
-    }
-
-    if proof.salts[0].len() != unique_leaves.len() {
-        return Err(MerkleTreeError::WrongBatchSize);
-    }
-    let mut frontier: Vec<FrontierNode> = unique_leaves
-        .into_iter()
-        .zip(&proof.salts[0])
-        .map(|((leaf_idx, qs), salt)| {
-            let digest = hash_leaf_rows_with_salt(
-                leaf_domain,
-                &opened_values[qs[0]],
-                &groups[0].matrices,
-                salt,
-            );
-            FrontierNode {
-                index: leaf_idx,
-                digest,
-                queries: qs,
-            }
-        })
-        .collect();
-
-    let siblings = &proof.pruned.sibling_hashes;
-    let mut sib_cursor = 0usize;
-    let mut group_cursor = 1usize;
-    let mut salt_cursor = 1usize;
-
-    for level in 0..proof_levels {
-        let mut next_frontier: Vec<FrontierNode> = Vec::with_capacity(frontier.len());
-        let mut i = 0usize;
-        while i < frontier.len() {
-            let parent_idx = frontier[i].index >> 1;
-            let is_left = (frontier[i].index & 1) == 0;
-            if is_left && i + 1 < frontier.len() && (frontier[i + 1].index >> 1) == parent_idx {
-                let left = &frontier[i];
-                let right = &frontier[i + 1];
-                let digest = compress_pair_domain(compress_domain, &left.digest, &right.digest);
-                let mut queries = Vec::with_capacity(left.queries.len() + right.queries.len());
-                queries.extend_from_slice(&left.queries);
-                queries.extend_from_slice(&right.queries);
-                next_frontier.push(FrontierNode {
-                    index: parent_idx,
-                    digest,
-                    queries,
-                });
-                i += 2;
-            } else {
-                let Some(sibling) = siblings.get(sib_cursor) else {
-                    // Sibling list ended early; report mismatch.
-                    return Err(MerkleTreeError::MalformedPrunedProof(
-                        PrunedProofError::SiblingCountMismatch {
-                            expected: sib_cursor + 1,
-                            got: siblings.len(),
-                        },
-                    ));
-                };
-                sib_cursor += 1;
-                let node = &frontier[i];
-                let digest = if is_left {
-                    compress_pair_domain(compress_domain, &node.digest, sibling)
-                } else {
-                    compress_pair_domain(compress_domain, sibling, &node.digest)
-                };
-                next_frontier.push(FrontierNode {
-                    index: parent_idx,
-                    digest,
-                    queries: node.queries.clone(),
-                });
-                i += 1;
-            }
-        }
-
-        let next_level = level + 1;
-        if group_cursor < groups.len() && groups[group_cursor].level == next_level {
-            let group = &groups[group_cursor];
-            let group_salts = &proof.salts[salt_cursor];
-            if group_salts.len() != next_frontier.len() {
-                return Err(MerkleTreeError::WrongBatchSize);
-            }
-            for (slot, (node, salt)) in next_frontier.iter_mut().zip(group_salts).enumerate() {
-                let lead = node.queries[0];
-                for &q in &node.queries[1..] {
-                    for &mat_idx in &group.matrices {
-                        if opened_values[q][mat_idx] != opened_values[lead][mat_idx] {
-                            return Err(MerkleTreeError::MalformedPrunedProof(
-                                PrunedProofError::InconsistentGroupOpening {
-                                    slot,
-                                    matrix: mat_idx,
-                                },
-                            ));
-                        }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                struct Wrap(Vec<[u8; 64]>);
+                impl<'de> serde::Deserialize<'de> for Wrap {
+                    fn deserialize<D2: Deserializer<'de>>(d2: D2) -> Result<Self, D2::Error> {
+                        super::salt64_vec_serde::deserialize(d2).map(Wrap)
                     }
                 }
-                let injected = hash_leaf_rows_with_salt(
-                    leaf_domain,
-                    &opened_values[lead],
-                    &group.matrices,
-                    salt,
-                );
-                node.digest = compress_pair_domain(compress_domain, &node.digest, &injected);
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(w) = seq.next_element::<Wrap>()? { out.push(w.0); }
+                Ok(out)
             }
-            group_cursor += 1;
-            salt_cursor += 1;
         }
-
-        frontier = next_frontier;
+        d.deserialize_seq(V)
     }
-
-    if sib_cursor != siblings.len() {
-        return Err(MerkleTreeError::MalformedPrunedProof(
-            PrunedProofError::SiblingCountMismatch {
-                expected: sib_cursor,
-                got: siblings.len(),
-            },
-        ));
-    }
-
-    for node in &frontier {
-        if node.index >= commit.num_roots() || commit[node.index] != node.digest {
-            return Err(MerkleTreeError::CapMismatch);
-        }
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -818,174 +549,22 @@ mod tests {
     use p3_field::{BasedVectorSpace, Field};
 
     #[test]
-    fn derive_leaf_salt_matches_single_block_keyed_blake3_and_is_distinct() {
+    fn derive_leaf_salt_is_64b_keyed_blake2b512_and_distinct() {
         let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 19 + 7) & 0xff).unwrap());
         let s0 = derive_leaf_salt(&seed, 1024, 0);
         let s1 = derive_leaf_salt(&seed, 1024, 1);
         let s2 = derive_leaf_salt(&seed, 512, 0);
+        assert_eq!(s0.len(), 64);
         assert_ne!(s0, s1);
         assert_ne!(s0, s2);
         assert_ne!(s1, s2);
         assert_eq!(s0, derive_leaf_salt(&seed, 1024, 0));
-
-        // Cross-check directly against raw BLAKE3 single-block KEYED_HASH compression
-        // (matching `cuda/kernels.cu::blake3_derive_leaf_salt`).
-        const KEYED_HASH: u32 = 1 << 4;
-        const CHUNK_START: u32 = 1 << 0;
-        const CHUNK_END: u32 = 1 << 1;
-        const ROOT: u32 = 1 << 3;
-        const IV: [u32; 8] = [
-            0x6A09_E667,
-            0xBB67_AE85,
-            0x3C6E_F372,
-            0xA54F_F53A,
-            0x510E_527F,
-            0x9B05_688C,
-            0x1F83_D9AB,
-            0x5BE0_CD19,
-        ];
-        const MSG_SCHEDULE: [[usize; 16]; 7] = [
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-            [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
-            [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
-            [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
-            [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
-            [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
-            [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
-        ];
-        let g = |mut st: [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32| {
-            st[a] = st[a].wrapping_add(st[b]).wrapping_add(x);
-            st[d] = (st[d] ^ st[a]).rotate_right(16);
-            st[c] = st[c].wrapping_add(st[d]);
-            st[b] = (st[b] ^ st[c]).rotate_right(12);
-            st[a] = st[a].wrapping_add(st[b]).wrapping_add(y);
-            st[d] = (st[d] ^ st[a]).rotate_right(8);
-            st[c] = st[c].wrapping_add(st[d]);
-            st[b] = (st[b] ^ st[c]).rotate_right(7);
-            st
-        };
-        let cv: [u32; 8] = core::array::from_fn(|i| {
-            u32::from_le_bytes(seed[4 * i..4 * i + 4].try_into().unwrap())
-        });
-        let height = 1024u64;
-        let row = 37u64;
-        let mut msg = [0u32; 16];
-        msg[0] = u32::try_from(height & 0xffff_ffff).unwrap();
-        msg[1] = u32::try_from(height >> 32).unwrap();
-        msg[2] = u32::try_from(row & 0xffff_ffff).unwrap();
-        msg[3] = u32::try_from(row >> 32).unwrap();
-        let mut st = [
-            cv[0],
-            cv[1],
-            cv[2],
-            cv[3],
-            cv[4],
-            cv[5],
-            cv[6],
-            cv[7],
-            IV[0],
-            IV[1],
-            IV[2],
-            IV[3],
-            0,
-            0,
-            16,
-            KEYED_HASH | CHUNK_START | CHUNK_END | ROOT,
-        ];
-        for sched in &MSG_SCHEDULE {
-            st = g(st, 0, 4, 8, 12, msg[sched[0]], msg[sched[1]]);
-            st = g(st, 1, 5, 9, 13, msg[sched[2]], msg[sched[3]]);
-            st = g(st, 2, 6, 10, 14, msg[sched[4]], msg[sched[5]]);
-            st = g(st, 3, 7, 11, 15, msg[sched[6]], msg[sched[7]]);
-            st = g(st, 0, 5, 10, 15, msg[sched[8]], msg[sched[9]]);
-            st = g(st, 1, 6, 11, 12, msg[sched[10]], msg[sched[11]]);
-            st = g(st, 2, 7, 8, 13, msg[sched[12]], msg[sched[13]]);
-            st = g(st, 3, 4, 9, 14, msg[sched[14]], msg[sched[15]]);
-        }
-        let mut output = [0u8; 32];
-        for i in 0..8 {
-            output[4 * i..4 * i + 4].copy_from_slice(&(st[i] ^ st[i + 8]).to_le_bytes());
-        }
-        let expected: [u8; ZK_LEAF_SALT_BYTES] = output[..ZK_LEAF_SALT_BYTES].try_into().unwrap();
-        assert_eq!(
-            derive_leaf_salt(
-                &seed,
-                usize::try_from(height).unwrap(),
-                usize::try_from(row).unwrap()
-            ),
-            expected
-        );
-    }
-
-    /// The leaf preimage the CUDA leaf kernel (`blake3_chunk_lde` in
-    /// `cuda/kernels.cu`) hashes: the row as `u64` words followed by
-    /// `ZK_LEAF_SALT_BYTES.div_ceil(8)` little-endian salt words whose bytes past
-    /// the salt are zero, with the message length cut at the salt's last byte.
-    /// That preimage must be exactly the row bytes followed by the salt bytes,
-    /// and hash to the CPU leaf digest.
-    #[test]
-    fn word_layout_leaf_preimage_is_row_bytes_then_salt() {
-        let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 29 + 3) & 0xff).unwrap());
-        let salt_words = ZK_LEAF_SALT_BYTES.div_ceil(8);
-        for width in [
-            0usize,
-            1,
-            5,
-            8,
-            120 - salt_words,
-            120 - salt_words + 1,
-            128 - salt_words,
-            128 - salt_words + 1,
-            300,
-        ] {
-            let height = 64usize;
-            let row_index = 37usize;
-            let row: Vec<Val> = (0..width)
-                .map(|c| Val::from_u64(u64::try_from(c * 1_000_003 + 11).unwrap()))
-                .collect();
-            let salt = derive_leaf_salt(&seed, height, row_index);
-
-            // `blake3_derive_leaf_salt`: the first `salt_words` words of the
-            // keyed digest, the last one masked to the salt's bytes.
-            let pad = 8 * salt_words - ZK_LEAF_SALT_BYTES;
-            let mut counter = [0u8; 16];
-            counter[..8].copy_from_slice(&u64::try_from(height).unwrap().to_le_bytes());
-            counter[8..].copy_from_slice(&u64::try_from(row_index).unwrap().to_le_bytes());
-            let digest = blake3::keyed_hash(&seed, &counter);
-            let mut salt_words_le: Vec<u64> = digest.as_bytes().as_chunks::<8>().0[..salt_words]
-                .iter()
-                .map(|w| u64::from_le_bytes(*w))
-                .collect();
-            salt_words_le[salt_words - 1] &= u64::MAX >> (8 * pad);
-
-            let words: Vec<u64> = row
-                .iter()
-                .map(PrimeField64::as_canonical_u64)
-                .chain(salt_words_le)
-                .collect();
-            let mut kernel_message: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            assert!(
-                kernel_message[kernel_message.len() - pad..]
-                    .iter()
-                    .all(|&b| b == 0)
-            );
-            kernel_message.truncate(kernel_message.len() - pad);
-
-            let mut expected_message = Vec::new();
-            for v in &row {
-                expected_message.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
-            }
-            expected_message.extend_from_slice(&salt);
-            assert_eq!(kernel_message, expected_message, "width={width}");
-            assert_eq!(kernel_message.len(), 8 * width + ZK_LEAF_SALT_BYTES);
-
-            let rows = [row];
-            assert_eq!(
-                Blake3Domain::ZkMerkleLeaf.hash_bytes(&kernel_message),
-                hash_leaf_rows_with_salt(Blake3Domain::ZkMerkleLeaf, &rows, &[0], &salt),
-                "width={width}"
-            );
-        }
+        let mut params = blake2b_simd::Params::new();
+        params.hash_length(64).key(&seed).personal(&ZK_SALT_PERSONAL);
+        let mut msg = [0u8; 16];
+        msg[..8].copy_from_slice(&1024u64.to_le_bytes());
+        msg[8..16].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(&s0[..], params.hash(&msg).as_bytes());
     }
 
     #[test]

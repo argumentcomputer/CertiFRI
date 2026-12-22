@@ -52,7 +52,8 @@ use crate::p3_adapter::cap::{
 use crate::p3_adapter::domain::DomainMappedPcs;
 use crate::p3_adapter::domain_blake2b::{
     Blake2b512V7Challenger, Blake2bDomain, Commitment64, Digest64, V7_EP1_COMMIT_PARAMS,
-    V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS, bytes_to_digest64,
+    V7_DEFAULT_BATCH_ROW_BUDGET, V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
+    V7_INNER_LB4_COMMIT_PARAMS, V7_INNER_LB4_FRI_PARAMS, bytes_to_digest64,
 };
 use crate::p3_adapter::fri_batching::{
     FriBatching, FriBatchingSchedule, pack_ext_weights, verify_fri_with_batching,
@@ -67,7 +68,10 @@ use crate::types::{CommitmentParameters, ExtVal5, FriParameters, Val};
 
 /// Per-leaf salt length in bytes (256 bits = 32 bytes) for Protocol `v7-zk`
 /// post-quantum hiding Merkle commitments.
-pub const V7_ZK_LEAF_SALT_BYTES: usize = 32;
+pub const V7_ZK_LEAF_SALT_BYTES: usize = 64;
+
+/// Default `fixed_outer_shape` enforcement for Protocol `v7-zk` (`F9 02`).
+pub const V7_ZK_FIXED_OUTER_SHAPE: bool = true;
 
 /// Default and minimum number of base-field (`Goldilocks`) columns in the
 /// randomizer polynomial `R(X)` merged into `quotient_chunks` under `v7-zk`
@@ -188,6 +192,7 @@ pub fn v7_csprng_field_vec(count: usize) -> Vec<Val> {
 /// Single-query hiding Merkle proof with 256-bit leaf salts and 512-bit digests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V7HidingBatchProof {
+    #[serde(with = "crate::p3_adapter::zk::salt64_vec_serde")]
     pub salts: Vec<[u8; V7_ZK_LEAF_SALT_BYTES]>,
     pub siblings: Vec<Digest64>,
 }
@@ -195,6 +200,7 @@ pub struct V7HidingBatchProof {
 /// Pruned multi-query hiding Merkle proof with 256-bit leaf salts and 512-bit digests.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct V7HidingMultiProof {
+    #[serde(with = "crate::p3_adapter::zk::salt64_vv_serde")]
     pub salts: Vec<Vec<[u8; V7_ZK_LEAF_SALT_BYTES]>>,
     pub pruned: PrunedMerklePaths<u64, 8>,
 }
@@ -1252,11 +1258,14 @@ where
     randomizer_width: usize,
     stage_1_pinning: bool,
     batch_row_budget: Option<BatchRowBudget>,
+    fixed_outer_shape: bool,
 }
 
 /// Canonical Protocol `v7-zk` STARK configuration (`Goldilocks^5 = Fp[X]/(X^5 - 3)`
 /// + 256-bit salted `BLAKE2b-512` + `W_R = 8` randomizer + Stage-1 pinning).
 pub type GoldilocksBlake2b512V7ZkConfig = GoldilocksV7ZkConfig<ExtVal5>;
+/// Protocol `v7-zk` configuration over `Goldilocks^6 = Fp[X]/(X^6 - 7)`.
+pub type GoldilocksBlake2b512V7ZkFp6Config = GoldilocksV7ZkConfig<crate::p3_adapter::fp6::ExtVal6>;
 
 impl<EF> GoldilocksV7ZkConfig<EF>
 where
@@ -1315,13 +1324,29 @@ where
             max_quotient_degree: 1usize << commitment_params.log_blowup,
             randomizer_width,
             stage_1_pinning: true,
-            batch_row_budget: None,
+            batch_row_budget: Some(V7_DEFAULT_BATCH_ROW_BUDGET),
+            fixed_outer_shape: V7_ZK_FIXED_OUTER_SHAPE,
         }
     }
 
     /// Canonical Protocol `v7-zk` inner-layer preset: `(lb=3, q=174, qpow=28)`.
     pub fn inner_default() -> Self {
         Self::new(V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS)
+    }
+
+    pub fn inner_lb4_default() -> Self {
+        Self::new(V7_INNER_LB4_COMMIT_PARAMS, V7_INNER_LB4_FRI_PARAMS)
+    }
+
+    #[inline]
+    pub const fn fixed_outer_shape(&self) -> bool {
+        self.fixed_outer_shape
+    }
+
+    #[must_use]
+    pub const fn with_fixed_outer_shape(mut self, enabled: bool) -> Self {
+        self.fixed_outer_shape = enabled;
+        self
     }
 
     /// Canonical Protocol `v7-zk` Endpoint 1 preset: `(lb=4, q=130, qpow=28, 8-ary, lfp=8)`.
@@ -1356,6 +1381,7 @@ where
             seed.extend_from_slice(&w.as_canonical_u64().to_le_bytes());
         }
         seed.push(u8::from(self.stage_1_pinning));
+        seed.push(u8::from(self.fixed_outer_shape));
         for v in [
             self.commitment_params.log_blowup,
             self.commitment_params.cap_height,
@@ -1527,6 +1553,18 @@ mod tests {
 
     #[test]
     fn v7_zk_single_multishard_hiding_and_tamper() {
+        assert_eq!(V7_ZK_LEAF_SALT_BYTES, 64);
+        assert!(V7_ZK_FIXED_OUTER_SHAPE);
+        let default_zk = GoldilocksBlake2b512V7ZkConfig::ep1_default();
+        assert!(default_zk.fixed_outer_shape());
+        assert_eq!(default_zk.fri_params.num_queries, 136);
+        assert_eq!(default_zk.batch_row_budget().unwrap().rows, 1_000);
+        let lb4_zk = GoldilocksBlake2b512V7ZkConfig::inner_lb4_default();
+        assert_eq!(lb4_zk.commitment_params.log_blowup, 4);
+        assert_eq!(lb4_zk.fri_params.num_queries, 140);
+        let fp6_zk = GoldilocksBlake2b512V7ZkFp6Config::ep1_default();
+        assert!(fp6_zk.fixed_outer_shape());
+        assert_eq!(fp6_zk.batch_row_budget().unwrap().rows, 1_000);
         let c0 = CircuitInputs {
             main_width: 4,
             preprocessed: None,

@@ -477,6 +477,7 @@ dependencies = [
  "getrandom",
  "itertools 0.14.0",
  "libc",
+ "num-bigint",
  "p3-air",
  "p3-baby-bear",
  "p3-blake3",

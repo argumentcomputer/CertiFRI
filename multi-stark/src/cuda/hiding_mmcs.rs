@@ -31,14 +31,14 @@ use super::{
 use crate::p3_adapter::blake3_simd;
 use crate::p3_adapter::cap::{CapValidatingMmcs, verify_merkle_cap_len_for_log_height};
 use crate::p3_adapter::domain_blake3::Blake3Domain;
+use crate::p3_adapter::spill_zk::{verify_hiding_batch, verify_hiding_multi_batch};
 use crate::p3_adapter::spill::{
     MerkleDigests, STREAM_BLOCK_BYTES, SpillPackWriter, SpilledMatrix,
     build_merkle_digests_from_height_hashes, build_merkle_digests_from_height_hashes_above,
 };
 use crate::p3_adapter::zk::{
     HidingBatchProof, HidingMultiProof, ZK_LEAF_SALT_BYTES, derive_leaf_salt,
-    open_hiding_batch_salts, open_hiding_multi_salts, random_seed, verify_hiding_batch,
-    verify_hiding_multi_batch,
+    open_hiding_batch_salts, open_hiding_multi_salts, random_seed,
 };
 
 /// Maximum concatenated leaf row payload (in bytes, excluding the leaf salt)

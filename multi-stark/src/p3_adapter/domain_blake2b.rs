@@ -85,7 +85,23 @@ pub const V7_INNER_COMMIT_PARAMS: CommitmentParameters = CommitmentParameters {
 pub const V7_INNER_FRI_PARAMS: FriParameters = FriParameters {
     log_final_poly_len: 0,
     max_log_arity: 1,
-    num_queries: 174,
+    num_queries: 185,
+    commit_proof_of_work_bits: 0,
+    query_proof_of_work_bits: 28,
+};
+
+/// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 commitment parameters.
+pub const V7_INNER_LB4_COMMIT_PARAMS: CommitmentParameters = CommitmentParameters {
+    log_blowup: 4,
+    cap_height: 0,
+};
+
+/// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 FRI parameters:
+/// binary folding (`max_log_arity = 1`), constant final polynomial, `num_queries = 140`, `qpow = 28`.
+pub const V7_INNER_LB4_FRI_PARAMS: FriParameters = FriParameters {
+    log_final_poly_len: 0,
+    max_log_arity: 1,
+    num_queries: 140,
     commit_proof_of_work_bits: 0,
     query_proof_of_work_bits: 28,
 };
@@ -97,15 +113,24 @@ pub const V7_EP1_COMMIT_PARAMS: CommitmentParameters = CommitmentParameters {
     cap_height: 0,
 };
 
-/// Canonical Protocol `v7` Endpoint 1 FRI parameters (128-bit QROM-Q1 even at
-/// conservative CMS19 `C1 = 32, C2 = 128`): 8-ary folding (`max_log_arity = 3`),
-/// `log_final_poly_len = 8`, `num_queries = 130`, `query_proof_of_work_bits = 28`.
+/// Canonical Protocol `v7` Endpoint 1 CDHZ25 FRI parameters: 8-ary folding
+/// (`max_log_arity = 3`), `log_final_poly_len = 8`, `num_queries = 136`,
+/// `query_proof_of_work_bits = 28`.
 pub const V7_EP1_FRI_PARAMS: FriParameters = FriParameters {
     log_final_poly_len: 8,
     max_log_arity: 3,
-    num_queries: 130,
+    num_queries: 136,
     commit_proof_of_work_bits: 0,
     query_proof_of_work_bits: 28,
+};
+
+/// Maximum `batch_row_budget` permitted by Protocol `v7` / `v7-zk` (`<= 1,000`).
+pub const V7_MAX_BATCH_ROW_BUDGET: u128 = 1_000;
+
+/// Default Protocol `v7` / `v7-zk` `BatchRowBudget` (`rows <= 1,000, lookup_rows <= 1,000`).
+pub const V7_DEFAULT_BATCH_ROW_BUDGET: BatchRowBudget = BatchRowBudget {
+    rows: V7_MAX_BATCH_ROW_BUDGET,
+    lookup_rows: V7_MAX_BATCH_ROW_BUDGET,
 };
 
 /// Domain-separation roles for RFC 7693 `BLAKE2b-512` in Protocol `v7` / `v7-zk`.
@@ -411,7 +436,11 @@ impl<EF> Blake2b512V7Challenger<EF> {
     /// Creates a fresh Protocol `v7` challenger seeded with `seed` under the
     /// specified `(absorb_domain, squeeze_domain)` pair.
     pub fn new(seed: &[u8], absorb_domain: Blake2bDomain, squeeze_domain: Blake2bDomain) -> Self {
-        let state = absorb_domain.hash_bytes(seed);
+        let mut init_msg = Vec::with_capacity(72 + seed.len());
+        init_msg.extend_from_slice(&0u64.to_le_bytes());
+        init_msg.extend_from_slice(&[0u8; 64]);
+        init_msg.extend_from_slice(seed);
+        let state = absorb_domain.hash_bytes(&init_msg);
         Self {
             absorb_domain,
             squeeze_domain,
@@ -450,13 +479,14 @@ impl<EF> Blake2b512V7Challenger<EF> {
         if !self.dirty {
             return;
         }
+        let next_round = self.round_id.wrapping_add(1);
         let mut st = self.absorb_domain.state();
-        st.update(&self.round_id.to_le_bytes());
+        st.update(&next_round.to_le_bytes());
         st.update(&self.state);
         st.update(&self.absorb_buf);
         let h = st.finalize();
         self.state.copy_from_slice(h.as_bytes());
-        self.round_id = self.round_id.wrapping_add(1);
+        self.round_id = next_round;
         self.absorb_buf.clear();
         self.dirty = false;
         self.squeeze_ctr = 0;
@@ -586,11 +616,11 @@ impl<EF: Clone + Send + Sync> GrindingChallenger for Blake2b512V7Challenger<EF> 
         let mask = (1u64 << bits) - 1;
         // Pre-compute the absorb prefix state: `round_id || state || absorb_buf`
         // so each candidate `w` only hashes the final 8 bytes + 1 squeeze call.
+        let next_round_le = self.round_id.wrapping_add(1).to_le_bytes();
         let mut base_absorb = self.absorb_domain.state();
-        base_absorb.update(&self.round_id.to_le_bytes());
+        base_absorb.update(&next_round_le);
         base_absorb.update(&self.state);
         base_absorb.update(&self.absorb_buf);
-        let next_round_le = self.round_id.wrapping_add(1).to_le_bytes();
         let squeeze_dom = self.squeeze_domain;
 
         let window = v7_grind_window(bits);
@@ -1151,6 +1181,8 @@ where
 /// Canonical Protocol `v7` post-quantum STARK configuration:
 /// `Goldilocks^5` (`X^5 - 3`) + `BLAKE2b-512` + `FriBatching::Tensor` + Stage-1 pinning.
 pub type GoldilocksBlake2b512V7Config = GoldilocksV7Config<ExtVal5>;
+/// Protocol `v7` post-quantum STARK configuration over `Goldilocks^6 = Fp[X]/(X^6 - 7)`.
+pub type GoldilocksBlake2b512V7Fp6Config = GoldilocksV7Config<crate::p3_adapter::fp6::ExtVal6>;
 
 impl<EF> GoldilocksV7Config<EF>
 where
@@ -1192,7 +1224,7 @@ where
             max_log_degree: Val::TWO_ADICITY - commitment_params.log_blowup,
             max_quotient_degree: 1usize << commitment_params.log_blowup,
             stage_1_pinning: true,
-            batch_row_budget: None,
+            batch_row_budget: Some(V7_DEFAULT_BATCH_ROW_BUDGET),
         }
     }
 
@@ -1200,6 +1232,11 @@ where
     /// `(lb=3, q=174, cpow=0, qpow=28, max_log_arity=1, lfp=0, cap=0)`, pinned.
     pub fn inner_default() -> Self {
         Self::new(V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS)
+    }
+
+    /// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 preset `(4, 140)`.
+    pub fn inner_lb4_default() -> Self {
+        Self::new(V7_INNER_LB4_COMMIT_PARAMS, V7_INNER_LB4_FRI_PARAMS)
     }
 
     /// Canonical Protocol `v7` Endpoint 1 preset:
@@ -1533,6 +1570,100 @@ mod tests {
         sys_ep1
             .verify_one_shard(&[], &proof_ep1)
             .expect("v7 multi-arity pinned verify");
+    }
+
+
+    #[test]
+    fn v7_cdhz25_params_budget_and_fp6_roundtrip() {
+        use crate::p3_adapter::fp6::ExtVal6;
+        assert_eq!(V7_INNER_COMMIT_PARAMS.log_blowup, 3);
+        assert_eq!(V7_INNER_FRI_PARAMS.num_queries, 185);
+        assert_eq!(V7_INNER_LB4_COMMIT_PARAMS.log_blowup, 4);
+        assert_eq!(V7_INNER_LB4_FRI_PARAMS.num_queries, 140);
+        assert_eq!(V7_EP1_COMMIT_PARAMS.log_blowup, 4);
+        assert_eq!(V7_EP1_FRI_PARAMS.num_queries, 136);
+        assert_eq!(V7_MAX_BATCH_ROW_BUDGET, 1_000);
+        assert_eq!(V7_DEFAULT_BATCH_ROW_BUDGET.rows, 1_000);
+        let cfg = GoldilocksBlake2b512V7Fp6Config::inner_default();
+        assert_eq!(cfg.batch_row_budget().unwrap().rows, 1_000);
+        let cfg_lb4 = GoldilocksBlake2b512V7Config::inner_lb4_default();
+        assert_eq!(cfg_lb4.commitment_params().log_blowup, 4);
+        assert_eq!(cfg_lb4.fri_params().num_queries, 140);
+
+        // Adaptive transcript vector for cross-checking Lean `CertiFriP3/V7Transcript.lean` & `Ix/Cert/V7/Transcript.lean`:
+        let mut c = Blake2b512V7Challenger::<ExtVal6>::new(
+            b"ix-v7-parity-seed",
+            Blake2bDomain::V7TranscriptAbsorbBatch,
+            Blake2bDomain::V7TranscriptSqueezeBatch,
+        );
+        let (s0, r0) = c.current_state_after_flush();
+        assert_eq!(r0, 0);
+        c.observe_field(Val::from_u64(42));
+        let (s1, r1) = c.current_state_after_flush();
+        assert_eq!(r1, 1);
+        let ch: ExtVal6 = c.sample_challenge();
+        let ch_bytes: Vec<u8> = ch.0
+            .iter()
+            .flat_map(|v| v.as_canonical_u64().to_le_bytes())
+            .collect();
+        // Cross-checked bit-for-bit against `Ix.Cert.V7.Transcript` (`Tests/Ix/Crypto/CertiFriV7.lean`).
+        assert_eq!(
+            hex(&s0),
+            "158eedc2c2957beecfa46b2c667a021a62b527e294daf76018c8ddfd2a0ef3d651321716b1f62e790fc9b3e3a37b1a51f38bd58994a452b51c0eb4d2203f00be"
+        );
+        assert_eq!(
+            hex(&s1),
+            "1ed06ba1f0f9533ac1cbc7c35156fa35c529a43a9a8a08d25ff3a5cc7c259ad59cfdf2e3a729d719d0937cbad3eb71b950c077104165385f40124b02f8549d01"
+        );
+        assert_eq!(
+            hex(&ch_bytes),
+            "6022cddfd8b11dae5b307cd2a45b5474f0a64f4478e416d23c1b762d947c0c74c04b078bc16e1d442adb62f8f90bc265"
+        );
+        assert_ne!(s0, s1);
+
+        // Quick ExtVal6 prove/verify roundtrip (2-circuit AIR)
+        let h = 64usize;
+        let c0 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ONE),
+                args: vec![Expr::main(0), Expr::main(2)],
+            }],
+            lookup_group_size: 2,
+        };
+        let c1 = CircuitInputs {
+            main_width: 2,
+            preprocessed: None,
+            constraints: vec![],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                args: vec![Expr::main(0), Expr::main(1)],
+            }],
+            lookup_group_size: 2,
+        };
+        let mut v0 = Vec::with_capacity(h * 4);
+        let mut v1 = Vec::with_capacity(h * 2);
+        for r in 0..h {
+            let a = Val::from_u64((r as u64) + 3);
+            let b = Val::from_u64((r as u64) * 5 + 7);
+            let ab = a * b;
+            v0.extend_from_slice(&[a, b, ab, Val::ZERO]);
+            v1.extend_from_slice(&[a, ab]);
+        }
+        let traces = vec![RowMajorMatrix::new(v0, 4), RowMajorMatrix::new(v1, 2)];
+        let cfg6 = GoldilocksBlake2b512V7Fp6Config::new(
+            CommitmentParameters { log_blowup: 3, cap_height: 0 },
+            FriParameters { log_final_poly_len: 0, max_log_arity: 1, num_queries: 16, commit_proof_of_work_bits: 0, query_proof_of_work_bits: 8 },
+        );
+        let (sys6, pk6) = System::new(cfg6, vec![c0, c1]);
+        let w6 = SystemWitness::from_stage_1(traces, &sys6);
+        let s1_6 = sys6.prove_stage_1(w6);
+        let p6 = sys6.prove_one_shard(&pk6, &[], s1_6).expect("v7 fp6 prove");
+        sys6.verify_one_shard(&[], &p6).expect("v7 fp6 verify");
     }
 
     fn hex(bytes: &[u8]) -> String {

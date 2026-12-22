@@ -25,7 +25,7 @@ use p3_commit::{BatchOpening, BatchOpeningRef, Mmcs, OpenedValues, Pcs, Periodic
 use p3_dft::TwoAdicSubgroupDft;
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
-    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, TwoAdicField, dot_product,
+    ExtensionField, Field, PackedFieldExtension, PrimeCharacteristicRing, PrimeField64, TwoAdicField, dot_product,
 };
 use p3_fri::verifier::FriError;
 use p3_fri::{
@@ -38,7 +38,7 @@ use p3_matrix::dense::{RowMajorMatrix, RowMajorMatrixCow};
 use p3_matrix::interpolation::{Interpolate, compute_adjusted_weights};
 use p3_matrix::{Dimensions, Matrix};
 use p3_maybe_rayon::prelude::*;
-use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths};
+use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths, PrunedProofError};
 use p3_symmetric::MerkleCap;
 use p3_util::linear_map::LinearMap;
 use p3_util::{log2_ceil_usize, log2_strict_usize};
@@ -58,10 +58,11 @@ use super::spill::{
     compute_inverse_denominators_from_dims, interpolate_spilled_coset, padded_len_binary,
     validate_reachable_heights_iter,
 };
+use super::cap::verify_merkle_cap_len;
 use super::zk::{
     HidingBatchProof, HidingMultiProof, interleave_random_rows, open_hiding_batch_salts,
-    open_hiding_multi_salts, preprocessed_salt_seed, random_seed, verify_hiding_batch,
-    verify_hiding_multi_batch,
+    ZK_LEAF_SALT_BYTES, height_groups_tallest_first, open_hiding_multi_salts,
+    preprocessed_salt_seed, random_seed,
 };
 use crate::traits::ExtensionOf;
 use crate::types::Val;
@@ -1711,6 +1712,346 @@ impl<Dft: TwoAdicSubgroupDft<Val>, FriMmcs> HidingSpillableTwoAdicFriPcs<Dft, Fr
         let result_width = result.width();
         RowMajorMatrixCow::new(Cow::Owned(result.values), result_width).bit_reverse_rows()
     }
+}
+
+
+#[inline]
+fn hash_leaf_rows_with_salt<R: AsRef<[Val]>>(
+    leaf_domain: Blake3Domain,
+    opened_rows: &[R],
+    matrix_indices: &[usize],
+    salt: &[u8; ZK_LEAF_SALT_BYTES],
+) -> [u8; 32] {
+    let mut hasher = leaf_domain.hasher();
+    for &mat_idx in matrix_indices {
+        for &elem in opened_rows[mat_idx].as_ref() {
+            hasher.update(&elem.as_canonical_u64().to_le_bytes());
+        }
+    }
+    hasher.update(salt);
+    hasher.finalize().into()
+}
+
+#[inline]
+fn compress_pair_domain(
+    compress_domain: Blake3Domain,
+    left: &[u8; 32],
+    right: &[u8; 32],
+) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    block[..32].copy_from_slice(left);
+    block[32..].copy_from_slice(right);
+    compress_domain.hash_bytes(&block)
+}
+
+/// Verifies a single-query salted binary Merkle batch opening, enforcing exact
+/// `C2` `MerkleCap` root count, exact row widths, exact salt count, and exact
+/// sibling count.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_hiding_batch(
+    cap_height: usize,
+    leaf_domain: Blake3Domain,
+    compress_domain: Blake3Domain,
+    commit: &MerkleCap<Val, [u8; 32]>,
+    dimensions: &[Dimensions],
+    index: usize,
+    opened_values: &[Vec<Val>],
+    proof: &HidingBatchProof,
+) -> Result<(), MerkleTreeError> {
+    verify_merkle_cap_len(cap_height, commit, dimensions)?;
+    if dimensions.len() != opened_values.len() {
+        return Err(MerkleTreeError::WrongBatchSize);
+    }
+    for (matrix, (dim, row)) in dimensions.iter().zip(opened_values).enumerate() {
+        if row.len() != dim.width {
+            return Err(MerkleTreeError::WrongWidth {
+                matrix,
+                expected: dim.width,
+                got: row.len(),
+            });
+        }
+    }
+    let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+    let (max_height, groups) = height_groups_tallest_first(&heights)?;
+    if index >= max_height {
+        return Err(MerkleTreeError::IndexOutOfBounds { max_height, index });
+    }
+    let log_max_height = log2_ceil_usize(max_height);
+    let effective_cap_height = cap_height.min(log_max_height);
+    let proof_levels = log_max_height - effective_cap_height;
+
+    if proof.siblings.len() != proof_levels {
+        return Err(MerkleTreeError::WrongHeight {
+            expected_proof_len: proof_levels,
+            num_siblings: proof.siblings.len(),
+        });
+    }
+    let expected_salt_groups = groups.iter().filter(|g| g.level <= proof_levels).count();
+    if proof.salts.len() != expected_salt_groups {
+        return Err(MerkleTreeError::WrongBatchSize);
+    }
+
+    let mut digest = hash_leaf_rows_with_salt(
+        leaf_domain,
+        opened_values,
+        &groups[0].matrices,
+        &proof.salts[0],
+    );
+    let mut group_cursor = 1usize;
+    let mut salt_cursor = 1usize;
+    let mut idx = index;
+
+    for (level, sibling) in proof.siblings.iter().enumerate() {
+        digest = if idx & 1 == 0 {
+            compress_pair_domain(compress_domain, &digest, sibling)
+        } else {
+            compress_pair_domain(compress_domain, sibling, &digest)
+        };
+        idx >>= 1;
+        let next_level = level + 1;
+        if group_cursor < groups.len() && groups[group_cursor].level == next_level {
+            let injected = hash_leaf_rows_with_salt(
+                leaf_domain,
+                opened_values,
+                &groups[group_cursor].matrices,
+                &proof.salts[salt_cursor],
+            );
+            digest = compress_pair_domain(compress_domain, &digest, &injected);
+            group_cursor += 1;
+            salt_cursor += 1;
+        }
+    }
+
+    if idx < commit.num_roots() && commit[idx] == digest {
+        Ok(())
+    } else {
+        Err(MerkleTreeError::CapMismatch)
+    }
+}
+
+/// Verifies a pruned multi-query salted binary Merkle batch opening, enforcing
+/// exact `C2` `MerkleCap` root count, exact row widths, duplicate/merged row
+/// consistency, exact deduplicated salt counts, and exact pruned sibling count.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_hiding_multi_batch<R: AsRef<[Val]> + PartialEq>(
+    cap_height: usize,
+    leaf_domain: Blake3Domain,
+    compress_domain: Blake3Domain,
+    commit: &MerkleCap<Val, [u8; 32]>,
+    dimensions: &[Dimensions],
+    indices: &[usize],
+    opened_values: &[Vec<R>],
+    proof: &HidingMultiProof,
+) -> Result<(), MerkleTreeError> {
+    verify_merkle_cap_len(cap_height, commit, dimensions)?;
+    let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
+    let (max_height, groups) = height_groups_tallest_first(&heights)?;
+
+    if indices.len() != opened_values.len() {
+        return Err(MerkleTreeError::WrongBatchSize);
+    }
+    if indices.is_empty() {
+        if !proof.salts.is_empty() {
+            return Err(MerkleTreeError::WrongBatchSize);
+        }
+        if !proof.pruned.sibling_hashes.is_empty() {
+            return Err(MerkleTreeError::MalformedPrunedProof(
+                PrunedProofError::SiblingCountMismatch {
+                    expected: 0,
+                    got: proof.pruned.sibling_hashes.len(),
+                },
+            ));
+        }
+        return Ok(());
+    }
+
+    for (q_idx, (&leaf_idx, query_rows)) in indices.iter().zip(opened_values).enumerate() {
+        let _ = q_idx;
+        if leaf_idx >= max_height {
+            return Err(MerkleTreeError::IndexOutOfBounds {
+                max_height,
+                index: leaf_idx,
+            });
+        }
+        if query_rows.len() != dimensions.len() {
+            return Err(MerkleTreeError::WrongBatchSize);
+        }
+        for (matrix, (dim, row)) in dimensions.iter().zip(query_rows).enumerate() {
+            if row.as_ref().len() != dim.width {
+                return Err(MerkleTreeError::WrongWidth {
+                    matrix,
+                    expected: dim.width,
+                    got: row.as_ref().len(),
+                });
+            }
+        }
+    }
+
+    let log_max_height = log2_ceil_usize(max_height);
+    let effective_cap_height = cap_height.min(log_max_height);
+    let proof_levels = log_max_height - effective_cap_height;
+
+    let expected_salt_groups = groups.iter().filter(|g| g.level <= proof_levels).count();
+    if proof.salts.len() != expected_salt_groups {
+        return Err(MerkleTreeError::WrongBatchSize);
+    }
+
+    // Group queries by leaf index in ascending order, verifying that duplicate
+    // queries agree on all opened rows.
+    let mut query_order: Vec<(usize, usize)> = indices
+        .iter()
+        .enumerate()
+        .map(|(q, &idx)| (idx, q))
+        .collect();
+    query_order.sort_unstable_by_key(|&(idx, _)| idx);
+
+    struct FrontierNode {
+        index: usize,
+        digest: [u8; 32],
+        queries: Vec<usize>,
+    }
+
+    let mut unique_leaves: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (leaf_idx, q) in query_order {
+        if let Some((last_idx, qs)) = unique_leaves.last_mut()
+            && *last_idx == leaf_idx
+        {
+            let lead = qs[0];
+            if opened_values[q] != opened_values[lead] {
+                let slot = unique_leaves.len() - 1;
+                return Err(MerkleTreeError::MalformedPrunedProof(
+                    PrunedProofError::InconsistentDuplicateOpenings { slot },
+                ));
+            }
+            qs.push(q);
+        } else {
+            unique_leaves.push((leaf_idx, vec![q]));
+        }
+    }
+
+    if proof.salts[0].len() != unique_leaves.len() {
+        return Err(MerkleTreeError::WrongBatchSize);
+    }
+    let mut frontier: Vec<FrontierNode> = unique_leaves
+        .into_iter()
+        .zip(&proof.salts[0])
+        .map(|((leaf_idx, qs), salt)| {
+            let digest = hash_leaf_rows_with_salt(
+                leaf_domain,
+                &opened_values[qs[0]],
+                &groups[0].matrices,
+                salt,
+            );
+            FrontierNode {
+                index: leaf_idx,
+                digest,
+                queries: qs,
+            }
+        })
+        .collect();
+
+    let siblings = &proof.pruned.sibling_hashes;
+    let mut sib_cursor = 0usize;
+    let mut group_cursor = 1usize;
+    let mut salt_cursor = 1usize;
+
+    for level in 0..proof_levels {
+        let mut next_frontier: Vec<FrontierNode> = Vec::with_capacity(frontier.len());
+        let mut i = 0usize;
+        while i < frontier.len() {
+            let parent_idx = frontier[i].index >> 1;
+            let is_left = (frontier[i].index & 1) == 0;
+            if is_left && i + 1 < frontier.len() && (frontier[i + 1].index >> 1) == parent_idx {
+                let left = &frontier[i];
+                let right = &frontier[i + 1];
+                let digest = compress_pair_domain(compress_domain, &left.digest, &right.digest);
+                let mut queries = Vec::with_capacity(left.queries.len() + right.queries.len());
+                queries.extend_from_slice(&left.queries);
+                queries.extend_from_slice(&right.queries);
+                next_frontier.push(FrontierNode {
+                    index: parent_idx,
+                    digest,
+                    queries,
+                });
+                i += 2;
+            } else {
+                let Some(sibling) = siblings.get(sib_cursor) else {
+                    // Sibling list ended early; report mismatch.
+                    return Err(MerkleTreeError::MalformedPrunedProof(
+                        PrunedProofError::SiblingCountMismatch {
+                            expected: sib_cursor + 1,
+                            got: siblings.len(),
+                        },
+                    ));
+                };
+                sib_cursor += 1;
+                let node = &frontier[i];
+                let digest = if is_left {
+                    compress_pair_domain(compress_domain, &node.digest, sibling)
+                } else {
+                    compress_pair_domain(compress_domain, sibling, &node.digest)
+                };
+                next_frontier.push(FrontierNode {
+                    index: parent_idx,
+                    digest,
+                    queries: node.queries.clone(),
+                });
+                i += 1;
+            }
+        }
+
+        let next_level = level + 1;
+        if group_cursor < groups.len() && groups[group_cursor].level == next_level {
+            let group = &groups[group_cursor];
+            let group_salts = &proof.salts[salt_cursor];
+            if group_salts.len() != next_frontier.len() {
+                return Err(MerkleTreeError::WrongBatchSize);
+            }
+            for (slot, (node, salt)) in next_frontier.iter_mut().zip(group_salts).enumerate() {
+                let lead = node.queries[0];
+                for &q in &node.queries[1..] {
+                    for &mat_idx in &group.matrices {
+                        if opened_values[q][mat_idx] != opened_values[lead][mat_idx] {
+                            return Err(MerkleTreeError::MalformedPrunedProof(
+                                PrunedProofError::InconsistentGroupOpening {
+                                    slot,
+                                    matrix: mat_idx,
+                                },
+                            ));
+                        }
+                    }
+                }
+                let injected = hash_leaf_rows_with_salt(
+                    leaf_domain,
+                    &opened_values[lead],
+                    &group.matrices,
+                    salt,
+                );
+                node.digest = compress_pair_domain(compress_domain, &node.digest, &injected);
+            }
+            group_cursor += 1;
+            salt_cursor += 1;
+        }
+
+        frontier = next_frontier;
+    }
+
+    if sib_cursor != siblings.len() {
+        return Err(MerkleTreeError::MalformedPrunedProof(
+            PrunedProofError::SiblingCountMismatch {
+                expected: sib_cursor,
+                got: siblings.len(),
+            },
+        ));
+    }
+
+    for node in &frontier {
+        if node.index >= commit.num_roots() || commit[node.index] != node.digest {
+            return Err(MerkleTreeError::CapMismatch);
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

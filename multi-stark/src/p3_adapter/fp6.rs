@@ -504,7 +504,6 @@ impl P3Algebra<ExtVal6> for PackedExtVal6 {}
 impl P3Algebra<PackedVal> for PackedExtVal6 {}
 impl P3Algebra<Val> for PackedExtVal6 {}
 
-#[cfg(any(all(target_arch = "x86_64", any(target_feature = "avx2", target_feature = "avx512f")), all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "wasm32", target_feature = "simd128")))]
 impl BasedVectorSpace<PackedVal> for PackedExtVal6 {
     const DIMENSION: usize = 6;
     #[inline]

@@ -38,9 +38,9 @@ pub use crate::p3_adapter::domain::{CosetDomain, DomainMappedPcs};
 pub use crate::p3_adapter::domain_blake2b::{
     Blake2b512Compression, Blake2b512V7Challenger, Blake2bDomain, Commitment64, Digest64,
     DomainBlake2b512, GoldilocksBlake2b512V7Config, GoldilocksBlake2b512V7Fp6Config,
-    GoldilocksV7Config, V7_DEFAULT_BATCH_ROW_BUDGET, V7_EP1_COMMIT_PARAMS, V7_EP1_FRI_PARAMS,
-    V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS, V7_INNER_LB4_COMMIT_PARAMS,
-    V7_INNER_LB4_FRI_PARAMS, V7_MAX_BATCH_ROW_BUDGET,
+    GoldilocksV7Config, V7_EP1_COMMIT_PARAMS, V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS,
+    V7_INNER_FRI_PARAMS, V7_INNER_LB4_COMMIT_PARAMS, V7_INNER_LB4_FRI_PARAMS,
+    V7_MAX_BATCH_SHARDS_FP5, V7_MAX_BATCH_SHARDS_FP6,
 };
 pub use crate::p3_adapter::domain_blake3::{Blake3Domain, DomainBlake3};
 pub use crate::p3_adapter::fri_batching::FriBatching;

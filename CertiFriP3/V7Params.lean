@@ -8,7 +8,7 @@ and `Ix.Cert.V7.Params` bit-for-bit:
 * Goldilocks degree-5 (`X^5 - 3`) and degree-6 (`X^6 - 7`) extensions
 * `BLAKE2b-512` 64-byte digests & 64-byte keyed ZK salts
 * `CDHZ25` inner `(3, 185)` / `(4, 140)` and EP-1 `(4, 136)` (`qpow = 28`)
-* `batch_row_budget <= 1,000`
+* `num_shards (Fp^5) <= 1,000`
 * `fixed_outer_shape = true` for `v7-128-zk`
 -/
 
@@ -36,7 +36,7 @@ def ep1Lb4Params : Cdhz25Params :=
   { logBlowup := 4, numQueries := 136, commitPowBits := 0, queryPowBits := 28,
     maxLogArity := 3, logFinalPolyLen := 8, capHeight := 0 }
 
-def maxBatchRowBudget : Nat := 1000
+def maxBatchShardsFp5 : Nat := 1000
 def zkLeafSaltBytes : Nat := 64
 def zkFixedOuterShape : Bool := true
 

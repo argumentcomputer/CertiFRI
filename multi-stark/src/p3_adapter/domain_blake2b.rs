@@ -124,14 +124,11 @@ pub const V7_EP1_FRI_PARAMS: FriParameters = FriParameters {
     query_proof_of_work_bits: 28,
 };
 
-/// Maximum `batch_row_budget` permitted by Protocol `v7` / `v7-zk` (`<= 1,000`).
-pub const V7_MAX_BATCH_ROW_BUDGET: u128 = 1_000;
+/// Maximum number of batch shards permitted by Protocol `v7` / `v7-zk` on `Fp^5` (`CDHZ25`).
+pub const V7_MAX_BATCH_SHARDS_FP5: usize = 1_000;
 
-/// Default Protocol `v7` / `v7-zk` `BatchRowBudget` (`rows <= 1,000, lookup_rows <= 1,000`).
-pub const V7_DEFAULT_BATCH_ROW_BUDGET: BatchRowBudget = BatchRowBudget {
-    rows: V7_MAX_BATCH_ROW_BUDGET,
-    lookup_rows: V7_MAX_BATCH_ROW_BUDGET,
-};
+/// Maximum number of batch shards permitted by Protocol `v7` / `v7-zk` on `Fp^6` (`CDHZ25`).
+pub const V7_MAX_BATCH_SHARDS_FP6: usize = 4_096;
 
 /// Domain-separation roles for RFC 7693 `BLAKE2b-512` in Protocol `v7` / `v7-zk`.
 ///
@@ -1224,7 +1221,7 @@ where
             max_log_degree: Val::TWO_ADICITY - commitment_params.log_blowup,
             max_quotient_degree: 1usize << commitment_params.log_blowup,
             stage_1_pinning: true,
-            batch_row_budget: Some(V7_DEFAULT_BATCH_ROW_BUDGET),
+            batch_row_budget: None,
         }
     }
 
@@ -1582,10 +1579,11 @@ mod tests {
         assert_eq!(V7_INNER_LB4_FRI_PARAMS.num_queries, 140);
         assert_eq!(V7_EP1_COMMIT_PARAMS.log_blowup, 4);
         assert_eq!(V7_EP1_FRI_PARAMS.num_queries, 136);
-        assert_eq!(V7_MAX_BATCH_ROW_BUDGET, 1_000);
-        assert_eq!(V7_DEFAULT_BATCH_ROW_BUDGET.rows, 1_000);
+        assert_eq!(V7_MAX_BATCH_SHARDS_FP5, 1_000);
+        assert_eq!(V7_MAX_BATCH_SHARDS_FP6, 4_096);
         let cfg = GoldilocksBlake2b512V7Fp6Config::inner_default();
-        assert_eq!(cfg.batch_row_budget().unwrap().rows, 1_000);
+        assert_eq!(cfg.commitment_params().log_blowup, 3);
+        assert_eq!(cfg.fri_params().num_queries, 185);
         let cfg_lb4 = GoldilocksBlake2b512V7Config::inner_lb4_default();
         assert_eq!(cfg_lb4.commitment_params().log_blowup, 4);
         assert_eq!(cfg_lb4.fri_params().num_queries, 140);

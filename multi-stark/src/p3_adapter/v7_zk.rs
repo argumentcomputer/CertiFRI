@@ -52,7 +52,7 @@ use crate::p3_adapter::cap::{
 use crate::p3_adapter::domain::DomainMappedPcs;
 use crate::p3_adapter::domain_blake2b::{
     Blake2b512V7Challenger, Blake2bDomain, Commitment64, Digest64, V7_EP1_COMMIT_PARAMS,
-    V7_DEFAULT_BATCH_ROW_BUDGET, V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
+    V7_EP1_FRI_PARAMS, V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS,
     V7_INNER_LB4_COMMIT_PARAMS, V7_INNER_LB4_FRI_PARAMS, bytes_to_digest64,
 };
 use crate::p3_adapter::fri_batching::{
@@ -1324,7 +1324,7 @@ where
             max_quotient_degree: 1usize << commitment_params.log_blowup,
             randomizer_width,
             stage_1_pinning: true,
-            batch_row_budget: Some(V7_DEFAULT_BATCH_ROW_BUDGET),
+            batch_row_budget: None,
             fixed_outer_shape: V7_ZK_FIXED_OUTER_SHAPE,
         }
     }
@@ -1558,13 +1558,11 @@ mod tests {
         let default_zk = GoldilocksBlake2b512V7ZkConfig::ep1_default();
         assert!(default_zk.fixed_outer_shape());
         assert_eq!(default_zk.fri_params.num_queries, 136);
-        assert_eq!(default_zk.batch_row_budget().unwrap().rows, 1_000);
         let lb4_zk = GoldilocksBlake2b512V7ZkConfig::inner_lb4_default();
         assert_eq!(lb4_zk.commitment_params.log_blowup, 4);
         assert_eq!(lb4_zk.fri_params.num_queries, 140);
         let fp6_zk = GoldilocksBlake2b512V7ZkFp6Config::ep1_default();
         assert!(fp6_zk.fixed_outer_shape());
-        assert_eq!(fp6_zk.batch_row_budget().unwrap().rows, 1_000);
         let c0 = CircuitInputs {
             main_width: 4,
             preprocessed: None,

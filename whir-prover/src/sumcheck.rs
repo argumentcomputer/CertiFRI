@@ -384,6 +384,26 @@ pub struct ZookMaskPoly {
 }
 
 impl ZookMaskPoly {
+    /// Constructs a `ZookMaskPoly` from an explicit flat coefficient slice of length
+    /// `1 + num_vars * degree` (used by `hop4_air` to derive `g_air` directly from
+    /// the WHIR-committed masking polynomial `g_ext[N .. N + 1 + d*m]`).
+    pub fn from_flat_slice(num_vars: usize, degree: usize, slice: &[Ext5]) -> Self {
+        assert_eq!(slice.len(), 1 + num_vars * degree);
+        let g0 = slice[0];
+        let coeffs = (0..num_vars)
+            .map(|j| {
+                let base = 1 + j * degree;
+                slice[base..base + degree].to_vec()
+            })
+            .collect();
+        Self {
+            num_vars,
+            degree,
+            g0,
+            coeffs,
+        }
+    }
+
     /// Draws a fresh CSPRNG-seeded separable masking polynomial of degree `degree`
     /// in `num_vars` variables.
     pub fn sample_csprng(num_vars: usize, degree: usize) -> Self {

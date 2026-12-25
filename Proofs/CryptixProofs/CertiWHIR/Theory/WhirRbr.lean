@@ -9,32 +9,36 @@ import CryptixProofs.CertiWHIR.Theory.WhirMCA
 # Multi-Round WHIR Round-by-Round Knowledge Soundness (`≤ (3 / 4) / 2 ^ 261`)
 
 Composes:
-* `Cryptix.CertiWHIR.WhirMCA` (pure-`Nat` dyadic Johnson ladder certs `v7JWhirLadder` `[100, 70, 54, 44]`
-  and `cdhz25WhirLadder` `[106, 73, 56, 46]`, unconditional constrained-list MCA over `Fp5Model`,
-  and OOD list-uniqueness `L_0 → ≤ 1` immediately after the L0 root),
+* `Cryptix.CertiWHIR.WhirMCA` (pure-`Nat` dyadic Johnson ladder certs `v7JWhirLadder`,
+  `v7JZkWhirLadder`, `cdhz25WhirLadder`, `cdhz25ZkWhirLadder`, unconditional multi-column
+  curve MCA `whir_col_mca_fp5`, odd-char line-fold MCA `whir_round_mca_fp5`, and OOD
+  list-uniqueness `L_0 → ≤ 1` for `d ≤ 2^21`),
 * `Cryptix.CertiWHIR.Sumcheck` (degree-2 odd-char WHIR folding sumcheck, error `≤ 2 / |Fp5Model|`),
+* `P0-1.1` strict ZOOK Fiat-Shamir claim peeling (`.batch 2` for `zookRho` strictly AFTER
+  `maskTarget` is observed, followed by `.batch 200` for `batchGamma` across `C` columns),
 * `qpow = 28` proof-of-work grinding on every shift-query round (`(thrHi / n)^q / 2^qpow ≤ (3/4) / 2^261`),
-into a complete multi-round `Cryptix.CertiFRI.Oracle.RbrSound` theorem over `Fp5Model`:
-
-* `rbrSound_whir_johnson_fp5`: unconditional `RbrSound` at `(3 / 4) / 2 ^ 261` for ANY
-  kernel-checked `WhirLadderCert` (with `initLogMsg ≤ 20` and `∀ rc ∈ lad.rounds, rc.cert.d ≤ 2^20`),
-  instantiated concretely for `v7JWhirLadder` (`rbrSound_whir_v7J_fp5`) and `cdhz25WhirLadder`
-  (`rbrSound_whir_cdhz25_fp5`)!
+into complete multi-round `Cryptix.CertiFRI.Oracle.RbrSound` theorems over `Fp5Model` —
+both on general `WhirMsg Fp5Model` AND on the concrete finite bounded message type
+`WhirMsgFin lad` (`[Fintype (WhirMsgFin lad)]`, `[DecidableEq (WhirMsgFin lad)]`) used by
+concrete QROM lifting in `Cryptix.CertiWHIR.Qrom`!
 -/
 
 namespace Cryptix.CertiWHIR.WhirRbr
 
-open Polynomial Finset Cryptix.CertiFRI Cryptix.CertiFRI.Oracle Cryptix.CertiFRI.P3 Cryptix.CertiFRI.P3.GoldilocksExt5
-  Cryptix.CertiFRI.PcsRbr Cryptix.CertiWHIR.Multilinear Cryptix.CertiWHIR.Sumcheck Cryptix.CertiWHIR.WhirMCA
+open Polynomial Finset Cryptix.CertiFRI Cryptix.CertiFRI.Oracle Cryptix.CertiFRI.P3
+  Cryptix.CertiFRI.P3.GoldilocksExt5 Cryptix.CertiFRI.PcsRbr Cryptix.CertiWHIR.Multilinear
+  Cryptix.CertiWHIR.Sumcheck Cryptix.CertiWHIR.WhirMCA
 
 /-! ## 1. WHIR Round Schedule & Step Challenge / Message Types -/
 
-/-- The kinds of public-coin verifier steps in a multi-round WHIR protocol. -/
+/-- The kinds of public-coin verifier steps in a multi-round WHIR / WHIR-ZK protocol. -/
 inductive WhirStepKind where
   /-- Out-of-domain sample collapsing a candidate list of size `≤ L` (degree `< d`) to `≤ 1`. -/
   | ood (L d : ℕ)
-  /-- Random-linear constraint batching combining `K` OOD + shift-query constraints. -/
+  /-- Random-linear constraint batching combining `K` claims (`zookRho`, `batchGamma`, `combRand`, `shiftRand`). -/
   | batch (K : ℕ)
+  /-- Multi-column Round-0 curve MCA step (`m` columns on domain certified by `rc`). -/
+  | colMca (rc : WhirRoundCert) (m : ℕ)
   /-- One degree-2 odd-characteristic WHIR folding sumcheck round. -/
   | sumcheck
   /-- One odd-characteristic binary-fold MCA step on domain `L_i` certified by `rc`. -/
@@ -43,15 +47,28 @@ inductive WhirStepKind where
   | queryPow (rc : WhirRoundCert)
   deriving DecidableEq, Repr
 
-/-- Exact public-coin step schedule derived from a `WhirLadderCert`. -/
+/-- Exact public-coin step schedule derived from a `WhirLadderCert`, matching every
+Fiat-Shamir challenge step of `verifyTransparentMulti` and `verifyZkMulti` in order:
+1. ZOOK `zookRho` masking batch (`.batch 2`, strictly after `maskTarget` is observed!),
+2. Column `batchGamma` claim batch (`.batch 200`),
+3. Round-0 curve-MCA peeling for `ρ` (`.colMca rc0 2`) and `γ` (`.colMca rc0 20`),
+4. Round-0 OOD list-uniqueness (`oodSamples` × `.ood 200 (2^initLogMsg)`) + `combRand` (`.batch 200`),
+5. Per-round `foldK` sumcheck + `foldK` fold-MCA + `queryPow` + `oodSamples` OOD + `shiftRand`,
+6. Terminal `logFinalPolyLen` sumcheck rounds. -/
 def whirSchedule (lad : WhirLadderCert) : List WhirStepKind :=
+  [.batch 2, .batch 200] ++
+  (match lad.rounds with
+   | rc0 :: _ => [.colMca rc0 2, .colMca rc0 20]
+   | [] => []) ++
   List.replicate lad.oodSamples (.ood 200 (2 ^ lad.initLogMsg)) ++
   [.batch 200] ++
-  lad.rounds.flatMap fun rc =>
+  lad.rounds.flatMap (fun rc =>
     List.replicate lad.foldK .sumcheck ++
     List.replicate lad.foldK (.fold rc) ++
     [.queryPow rc] ++
-    List.replicate lad.oodSamples (.ood 200 rc.cert.d)
+    List.replicate lad.oodSamples (.ood 200 rc.cert.d) ++
+    [.batch 200]) ++
+  List.replicate lad.logFinalPolyLen .sumcheck
 
 /-- Challenge type of a single WHIR step kind. -/
 abbrev StepChal (F : Type) : WhirStepKind → Type
@@ -66,7 +83,7 @@ instance (F : Type) [Nonempty F] (s : WhirStepKind) : Nonempty (StepChal F s) :=
   | queryPow rc =>
     have : Nonempty (Fin rc.cert.n) := ⟨⟨0, WhirCert.n_pos (c := rc.cert)⟩⟩
     exact ⟨⟨⟨0, Nat.two_pow_pos _⟩, fun _ => Classical.arbitrary _⟩⟩
-  | ood _ _ | batch _ | sumcheck | fold _ =>
+  | ood _ _ | batch _ | colMca _ _ | sumcheck | fold _ =>
     dsimp only [StepChal]; infer_instance
 
 instance (F : Type) [DecidableEq F] (s : WhirStepKind) : DecidableEq (StepChal F s) := by
@@ -99,6 +116,8 @@ inductive WhirMsg (F : Type) [Semiring F] where
   | ood (cands : List F[X])
   /-- Constraint-batching step: discrepancy coefficients for `K` constraints. -/
   | batch (discrep : List F)
+  /-- Round-0 multi-column curve-MCA step: domain `D` and `m` committed words. -/
+  | colMca (m : ℕ) (D : Finset F) (u : Fin m → F → F)
   /-- Sumcheck step: degree-2 polynomial `h`, claimed sum `σ`, and target honest polynomial `H`. -/
   | sumcheck (σ : F) (h H : F[X])
   /-- Odd-char fold MCA step: domain `D` and received pair `(u₀, u₁)`. -/
@@ -218,8 +237,9 @@ theorem fractionLE_whir_sumcheck_fp5 {σ : Fp5Model} {h H : Fp5Model[X]}
 
 /-- Validity condition for a single WHIR step targeting `(3 / 4) / 2 ^ 261`. -/
 def stepOk261 : WhirStepKind → Prop
-  | .ood L d => L ≤ 200 ∧ d ≤ 2 ^ 20
+  | .ood L d => L ≤ 200 ∧ d ≤ 2 ^ 21
   | .batch K => K ≤ 200
+  | .colMca rc m => rc.colMcaOK m
   | .sumcheck => True
   | .fold rc => rc.OK
   | .queryPow rc => rc.OK
@@ -233,6 +253,16 @@ def stepBad : (s : WhirStepKind) → WhirMsg Fp5Model → StepChal Fp5Model s �
   | .batch K, .batch discrep, (γ : Fp5Model) =>
       discrep.length ≤ K ∧ (∃ x ∈ discrep, x ≠ 0) ∧
         ∑ j : Fin discrep.length, discrep[j.val] * γ ^ j.val = 0
+  | .colMca rc m, .colMca m' D u, (β : Fp5Model) =>
+      if hm : m' = m then
+        let u' : Fin m → Fp5Model → Fp5Model := hm ▸ u
+        D.card = rc.cert.n ∧
+          ∃ p : Fp5Model[X], p.degree < rc.cert.d ∧
+            ∃ B ⊆ D, rc.cert.thrLo ≤ B.card ∧
+              (∀ x ∈ B, ∑ k : Fin m, β ^ (k : ℕ) * u' k x = p.eval x) ∧
+              ¬ ∃ v : Fin m → Fp5Model[X], (∀ k, (v k).degree < rc.cert.d) ∧
+                ∀ k, ∀ x ∈ B, u' k x = (v k).eval x
+      else False
   | .sumcheck, .sumcheck σ hPoly HPoly, (α : Fp5Model) =>
       HPoly.natDegree ≤ 2 ∧ hPoly.natDegree ≤ 2 ∧
         hPoly.eval 0 + hPoly.eval 1 = σ ∧
@@ -269,7 +299,7 @@ theorem fractionLE_stepBad {s : WhirStepKind} (hsok : stepOk261 s) (m : WhirMsg 
         exact (h1.mono_right h2).mono_left fun z hz => hz.2.2
       · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun z hz =>
           hpre ⟨hz.1, hz.2.1⟩
-    | batch _ | sumcheck _ _ _ | fold _ _ _ | queryPow _ _ | aux =>
+    | batch _ | colMca _ _ _ | sumcheck _ _ _ | fold _ _ _ | queryPow _ _ | aux =>
       exact FractionLE.false.mono_right eps261_nonneg
   | batch K =>
     cases m with
@@ -284,7 +314,26 @@ theorem fractionLE_stepBad {s : WhirStepKind} (hsok : stepOk261 s) (m : WhirMsg 
         exact h1.mono_left fun γ hγ => hγ.2.2
       · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun γ hγ =>
           hpre ⟨hγ.1, hγ.2.1⟩
-    | ood _ | sumcheck _ _ _ | fold _ _ _ | queryPow _ _ | aux =>
+    | ood _ | colMca _ _ _ | sumcheck _ _ _ | fold _ _ _ | queryPow _ _ | aux =>
+      exact FractionLE.false.mono_right eps261_nonneg
+  | colMca rc mCol =>
+    cases m with
+    | colMca m' D u =>
+      dsimp only [stepOk261] at hsok
+      by_cases hm : m' = mCol
+      · subst hm
+        by_cases hpre : D.card = rc.cert.n
+        · have h1 := whir_col_mca_fp5 rc m' hsok D hpre u
+          exact h1.mono_left fun β hβ => by
+            simp only [stepBad, ↓reduceDIte] at hβ
+            exact hβ.2
+        · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun β hβ => by
+            simp only [stepBad, ↓reduceDIte] at hβ
+            exact hpre hβ.1
+      · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun β hβ => by
+          have : stepBad (.colMca rc mCol) (.colMca m' D u) β = False := by simp [stepBad, hm]
+          rwa [this] at hβ
+    | ood _ | batch _ | sumcheck _ _ _ | fold _ _ _ | queryPow _ _ | aux =>
       exact FractionLE.false.mono_right eps261_nonneg
   | sumcheck =>
     cases m with
@@ -295,7 +344,7 @@ theorem fractionLE_stepBad {s : WhirStepKind} (hsok : stepOk261 s) (m : WhirMsg 
         exact h1.mono_left fun α hα => hα.2.2.2.2
       · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun α hα =>
           hpre ⟨hα.1, hα.2.1, hα.2.2.1, hα.2.2.2.1⟩
-    | ood _ | batch _ | fold _ _ _ | queryPow _ _ | aux =>
+    | ood _ | batch _ | colMca _ _ _ | fold _ _ _ | queryPow _ _ | aux =>
       exact FractionLE.false.mono_right eps261_nonneg
   | fold rc =>
     cases m with
@@ -305,7 +354,7 @@ theorem fractionLE_stepBad {s : WhirStepKind} (hsok : stepOk261 s) (m : WhirMsg 
       · have h1 := whir_round_mca_fp5 rc hsok D hpre u₀ u₁
         exact h1.mono_left fun α hα => hα.2
       · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun α hα => hpre hα.1
-    | ood _ | batch _ | sumcheck _ _ _ | queryPow _ _ | aux =>
+    | ood _ | batch _ | colMca _ _ _ | sumcheck _ _ _ | queryPow _ _ | aux =>
       exact FractionLE.false.mono_right eps261_nonneg
   | queryPow rc =>
     cases m with
@@ -323,7 +372,7 @@ theorem fractionLE_stepBad {s : WhirStepKind} (hsok : stepOk261 s) (m : WhirMsg 
       · exact (FractionLE.false.mono_right eps261_nonneg).mono_left fun c hc => by
           have : stepBad (.queryPow rc) (.queryPow n B) c = False := by simp [stepBad, hn]
           rwa [this] at hc
-    | ood _ | batch _ | sumcheck _ _ _ | fold _ _ _ | aux =>
+    | ood _ | batch _ | colMca _ _ _ | sumcheck _ _ _ | fold _ _ _ | aux =>
       exact FractionLE.false.mono_right eps261_nonneg
 
 /-- Step-`i` bad-challenge predicate on `WhirChal Fp5Model sched i`. -/
@@ -356,31 +405,39 @@ def schedOk261 (sched : List WhirStepKind) : Prop :=
   ∀ s ∈ sched, stepOk261 s
 
 theorem schedOk261_whirSchedule {lad : WhirLadderCert} (hlad : lad.OK)
-    (hinit : lad.initLogMsg ≤ 20) (hdeg : ∀ rc ∈ lad.rounds, rc.cert.d ≤ 2 ^ 20) :
+    (hinit : lad.initLogMsg ≤ 21) (hdeg : ∀ rc ∈ lad.rounds, rc.cert.d ≤ 2 ^ 21)
+    (hcol : ∀ rc0 rest, lad.rounds = rc0 :: rest → rc0.colMcaOK 2 ∧ rc0.colMcaOK 20) :
     schedOk261 (whirSchedule lad) := by
   intro s hs
-  simp only [whirSchedule, List.mem_append, List.mem_replicate, List.mem_singleton,
-    List.mem_flatMap] at hs
-  rcases hs with ((⟨_, rfl⟩ | rfl) | ⟨rc, hrc, hs'⟩)
+  simp only [whirSchedule, List.mem_append, List.mem_cons, List.not_mem_nil, or_false,
+    List.mem_replicate, List.mem_flatMap] at hs
+  rcases hs with (((((rfl | rfl) | hmca) | ⟨_, rfl⟩) | rfl) | ⟨rc, hrc, hs'⟩) | ⟨_, rfl⟩
+  · change 2 ≤ 200; decide
+  · exact le_rfl
+  · cases hrounds : lad.rounds with
+    | nil => simp [hrounds] at hmca
+    | cons rc0 rest =>
+      simp only [hrounds, List.mem_cons, List.not_mem_nil, or_false] at hmca
+      rcases hmca with rfl | rfl
+      · exact (hcol rc0 rest hrounds).1
+      · exact (hcol rc0 rest hrounds).2
   · exact ⟨le_rfl, Nat.pow_le_pow_right two_pos hinit⟩
   · exact le_rfl
-  · rcases hs' with ((⟨_, rfl⟩ | ⟨_, rfl⟩) | rfl) | ⟨_, rfl⟩
+  · rcases hs' with ((((⟨_, rfl⟩ | ⟨_, rfl⟩) | rfl) | ⟨_, rfl⟩) | rfl)
     · trivial
     · exact (hlad.2.2 rc hrc).2
     · exact (hlad.2.2 rc hrc).2
     · exact ⟨le_rfl, hdeg rc hrc⟩
+    · exact le_rfl
+  · trivial
 
-/-- **Multi-Round WHIR RBR Knowledge Soundness over `Fp5Model` (`rbrSound_whir_johnson_fp5`).**
-Unconditionally proves (zero proximity-gap conjecture, zero custom axioms, zero `sorry`)
-that for ANY kernel-checked `WhirLadderCert` with `initLogMsg ≤ 20` and `∀ rc ∈ rounds, rc.cert.d ≤ 2^20`,
-the full multi-round WHIR IOP (OOD list-uniqueness `L_0 → ≤ 1`, constraint batching,
-degree-2 odd-char sumcheck, constrained-list odd-char folding MCA, and `qpow`-PoW shift queries)
-is round-by-round sound with uniform per-round error `(3 / 4) / 2 ^ 261`! -/
+/-- **Multi-Round WHIR RBR Knowledge Soundness over `Fp5Model` (`rbrSound_whir_johnson_fp5`).** -/
 theorem rbrSound_whir_johnson_fp5 (lad : WhirLadderCert) (hlad : lad.OK)
-    (hinit : lad.initLogMsg ≤ 20) (hdeg : ∀ rc ∈ lad.rounds, rc.cert.d ≤ 2 ^ 20) :
+    (hinit : lad.initLogMsg ≤ 21) (hdeg : ∀ rc ∈ lad.rounds, rc.cert.d ≤ 2 ^ 21)
+    (hcol : ∀ rc0 rest, lad.rounds = rc0 :: rest → rc0.colMcaOK 2 ∧ rc0.colMcaOK 20) :
     RbrSound (whirSchedule lad).length (whirDoomed (whirSchedule lad))
       (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) := by
-  have hok := schedOk261_whirSchedule hlad hinit hdeg
+  have hok := schedOk261_whirSchedule hlad hinit hdeg hcol
   intro i hi t m hd
   have hstep : FractionLE (whirStepBad (whirSchedule lad) i m)
       ((3 / 4 : ℝ) / (2 : ℝ) ^ 261) := by
@@ -403,24 +460,184 @@ theorem rbrSound_whir_johnson_fp5 (lad : WhirLadderCert) (hlad : lad.OK)
   by_contra hnb
   exact hnot ⟨hd, hnb⟩
 
-/-- **Locked `v7-J` `<500 KiB` WHIR RBR soundness instantiation** (`[100, 70, 54, 44]`,
-`qpow = 28`, `ood = 2`, `fln = 8`, `k = 3`, `b0 = 5`, `N = 2 ^ 20`). -/
+/-! ## 4. Concrete Finite Bounded Message Type `WhirMsgFin` for QROM Lifting -/
+
+/-- Build a polynomial of degree `< b` from a coefficient vector `Fin b → Fp5Model`. -/
+noncomputable def polyOfFinVec {b : ℕ} (v : Fin b → Fp5Model) : Fp5Model[X] :=
+  ∑ j : Fin b, C (v j) * X ^ j.val
+
+/-- Concrete finite bounded WHIR message type for a ladder `lad` (`Fintype` & `DecidableEq`),
+used directly in `Cryptix.CertiWHIR.Qrom` to construct the finite QROM query domain `WhirQromX`. -/
+inductive WhirMsgFin (lad : WhirLadderCert) where
+  | ood (cands : Finset (Fin (2 ^ lad.initLogMsg) → Fp5Model))
+  | batch (len : Fin 201) (discrep : Fin len.val → Fp5Model)
+  | colMca (m : Fin 26) (D : Finset Fp5Model) (u : Fin m.val → Fp5Model → Fp5Model)
+  | sumcheck (σ : Fp5Model) (h H : Fin 3 → Fp5Model)
+  | fold (D : Finset Fp5Model) (u₀ u₁ : Fp5Model → Fp5Model)
+  | queryPow (rIdx : Fin lad.rounds.length) (B : Finset (Fin (lad.rounds[rIdx.val]).cert.n))
+  | aux
+
+noncomputable instance (lad : WhirLadderCert) : DecidableEq (WhirMsgFin lad) :=
+  Classical.decEq _
+
+/-- Explicit finite code type equivalent to `WhirMsgFin lad`. -/
+abbrev WhirMsgFinCode (lad : WhirLadderCert) : Type :=
+  Finset (Fin (2 ^ lad.initLogMsg) → Fp5Model) ⊕
+  (Σ len : Fin 201, Fin len.val → Fp5Model) ⊕
+  (Σ m : Fin 26, Finset Fp5Model × (Fin m.val → Fp5Model → Fp5Model)) ⊕
+  (Fp5Model × (Fin 3 → Fp5Model) × (Fin 3 → Fp5Model)) ⊕
+  (Finset Fp5Model × (Fp5Model → Fp5Model) × (Fp5Model → Fp5Model)) ⊕
+  (Σ rIdx : Fin lad.rounds.length, Finset (Fin (lad.rounds[rIdx.val]).cert.n)) ⊕
+  Unit
+
+noncomputable def whirMsgFinEquiv (lad : WhirLadderCert) : WhirMsgFin lad ≃ WhirMsgFinCode lad where
+  toFun
+    | .ood c => .inl c
+    | .batch l d => .inr (.inl ⟨l, d⟩)
+    | .colMca m D u => .inr (.inr (.inl ⟨m, D, u⟩))
+    | .sumcheck σ h H => .inr (.inr (.inr (.inl (σ, h, H))))
+    | .fold D u₀ u₁ => .inr (.inr (.inr (.inr (.inl (D, u₀, u₁)))))
+    | .queryPow r B => .inr (.inr (.inr (.inr (.inr (.inl ⟨r, B⟩)))))
+    | .aux => .inr (.inr (.inr (.inr (.inr (.inr ())))))
+  invFun
+    | .inl c => .ood c
+    | .inr (.inl ⟨l, d⟩) => .batch l d
+    | .inr (.inr (.inl ⟨m, D, u⟩)) => .colMca m D u
+    | .inr (.inr (.inr (.inl (σ, h, H)))) => .sumcheck σ h H
+    | .inr (.inr (.inr (.inr (.inl (D, u₀, u₁))))) => .fold D u₀ u₁
+    | .inr (.inr (.inr (.inr (.inr (.inl ⟨r, B⟩))))) => .queryPow r B
+    | .inr (.inr (.inr (.inr (.inr (.inr ()))))) => .aux
+  left_inv x := by cases x <;> rfl
+  right_inv x := by rcases x with _ | _ | _ | _ | _ | _ | _ <;> rfl
+
+noncomputable instance (lad : WhirLadderCert) : Fintype (WhirMsgFin lad) :=
+  Fintype.ofEquiv (WhirMsgFinCode lad) (whirMsgFinEquiv lad).symm
+
+/-- Canonical embedding of finite bounded messages into `WhirMsg Fp5Model`. -/
+noncomputable def WhirMsgFin.toWhirMsg {lad : WhirLadderCert} :
+    WhirMsgFin lad → WhirMsg Fp5Model
+  | .ood cands => .ood (cands.toList.map polyOfFinVec)
+  | .batch _ discrep => .batch (List.ofFn discrep)
+  | .colMca m D u => .colMca m.val D u
+  | .sumcheck σ h H => .sumcheck σ (polyOfFinVec h) (polyOfFinVec H)
+  | .fold D u₀ u₁ => .fold D u₀ u₁
+  | .queryPow rIdx B => .queryPow (lad.rounds[rIdx.val]).cert.n B
+  | .aux => .aux
+
+/-- Finite-message WHIR RBR state function: doomed iff no step triggered `whirStepBad`. -/
+def whirDoomedFin (lad : WhirLadderCert) :
+    ∀ i, Transcript (WhirMsgFin lad) (WhirChal Fp5Model (whirSchedule lad)) i → Prop
+  | _, .nil => True
+  | _, .snoc (i := i) t m c =>
+      whirDoomedFin lad i t ∧ ¬ whirStepBad (whirSchedule lad) i m.toWhirMsg c
+
+theorem whirDoomedFin_nil (lad : WhirLadderCert) : whirDoomedFin lad 0 .nil := trivial
+
+/-- **Finite-Message Multi-Round WHIR RBR Soundness over `Fp5Model`.** -/
+theorem rbrSound_whir_johnson_fp5_fin (lad : WhirLadderCert) (hlad : lad.OK)
+    (hinit : lad.initLogMsg ≤ 21) (hdeg : ∀ rc ∈ lad.rounds, rc.cert.d ≤ 2 ^ 21)
+    (hcol : ∀ rc0 rest, lad.rounds = rc0 :: rest → rc0.colMcaOK 2 ∧ rc0.colMcaOK 20) :
+    RbrSound (whirSchedule lad).length (whirDoomedFin lad)
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) := by
+  have hok := schedOk261_whirSchedule hlad hinit hdeg hcol
+  intro i hi t m hd
+  have hstep : FractionLE (whirStepBad (whirSchedule lad) i m.toWhirMsg)
+      ((3 / 4 : ℝ) / (2 : ℝ) ^ 261) := by
+    have hs : (whirSchedule lad)[i]? = some (whirSchedule lad)[i] :=
+      List.getElem?_eq_getElem hi
+    have hsmem : (whirSchedule lad)[i] ∈ whirSchedule lad := List.mem_of_getElem? hs
+    have hbad := fractionLE_stepBad (hok _ hsmem) m.toWhirMsg
+    have hteq : WhirChal Fp5Model (whirSchedule lad) i = StepChal Fp5Model (whirSchedule lad)[i] := by
+      unfold WhirChal; rw [hs]
+    have hcast := fractionLE_cast hteq hbad
+    refine hcast.mono_left fun c hc => ?_
+    unfold whirStepBad at hc
+    split at hc
+    · rename_i s' hs'
+      have hss : s' = (whirSchedule lad)[i] := Option.some.inj (hs'.symm.trans hs)
+      subst hss
+      exact hc
+    · exact hc.elim
+  refine hstep.mono_left fun c hnot => ?_
+  by_contra hnb
+  exact hnot ⟨hd, hnb⟩
+
+/-! ## 5. Locked Preset Instantiations (`v7-J`, `v7-J .zk`, `CDHZ25`, `CDHZ25 .zk`) -/
+
+/-- Locked transparent `v7-J` `[100, 70, 54, 44]` RBR soundness. -/
 theorem rbrSound_whir_v7J_fp5 :
     RbrSound (whirSchedule v7JWhirLadder).length (whirDoomed (whirSchedule v7JWhirLadder))
       (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
-  rbrSound_whir_johnson_fp5 v7JWhirLadder v7JWhirLadder_ok (by decide) (by
-    intro rc hrc
-    simp only [v7JWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
-    rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+  rbrSound_whir_johnson_fp5 v7JWhirLadder v7JWhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [v7JWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨v7JRound0_colMca2_ok, v7JRound0_colMca20_ok⟩)
 
-/-- **Locked `CDHZ25` WHIR RBR soundness instantiation** (`[106, 73, 56, 46]`,
-`qpow = 28`, `ood = 2`, `fln = 8`, `k = 3`, `b0 = 5`, `N = 2 ^ 20`). -/
+theorem rbrSound_whir_v7J_fp5_fin :
+    RbrSound (whirSchedule v7JWhirLadder).length (whirDoomedFin v7JWhirLadder)
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
+  rbrSound_whir_johnson_fp5_fin v7JWhirLadder v7JWhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [v7JWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨v7JRound0_colMca2_ok, v7JRound0_colMca20_ok⟩)
+
+/-- Locked MSB-blinded `v7-J` `v7-zk` `[84, 61, 49, 41]` RBR soundness. -/
+theorem rbrSound_whir_v7J_zk_fp5 :
+    RbrSound (whirSchedule v7JZkWhirLadder).length (whirDoomed (whirSchedule v7JZkWhirLadder))
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
+  rbrSound_whir_johnson_fp5 v7JZkWhirLadder v7JZkWhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [v7JZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨v7JZkRound0_colMca2_ok, v7JZkRound0_colMca20_ok⟩)
+
+theorem rbrSound_whir_v7J_zk_fp5_fin :
+    RbrSound (whirSchedule v7JZkWhirLadder).length (whirDoomedFin v7JZkWhirLadder)
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
+  rbrSound_whir_johnson_fp5_fin v7JZkWhirLadder v7JZkWhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [v7JZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨v7JZkRound0_colMca2_ok, v7JZkRound0_colMca20_ok⟩)
+
+/-- Locked transparent `CDHZ25` `[106, 73, 56, 46]` RBR soundness. -/
 theorem rbrSound_whir_cdhz25_fp5 :
     RbrSound (whirSchedule cdhz25WhirLadder).length (whirDoomed (whirSchedule cdhz25WhirLadder))
       (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
-  rbrSound_whir_johnson_fp5 cdhz25WhirLadder cdhz25WhirLadder_ok (by decide) (by
-    intro rc hrc
-    simp only [cdhz25WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
-    rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+  rbrSound_whir_johnson_fp5 cdhz25WhirLadder cdhz25WhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [cdhz25WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨cdhz25Round0_colMca2_ok, cdhz25Round0_colMca20_ok⟩)
+
+theorem rbrSound_whir_cdhz25_fp5_fin :
+    RbrSound (whirSchedule cdhz25WhirLadder).length (whirDoomedFin cdhz25WhirLadder)
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
+  rbrSound_whir_johnson_fp5_fin cdhz25WhirLadder cdhz25WhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [cdhz25WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨cdhz25Round0_colMca2_ok, cdhz25Round0_colMca20_ok⟩)
+
+/-- Locked MSB-blinded `CDHZ25` `v7-zk` `[86, 63, 50, 41]` RBR soundness. -/
+theorem rbrSound_whir_cdhz25_zk_fp5 :
+    RbrSound (whirSchedule cdhz25ZkWhirLadder).length (whirDoomed (whirSchedule cdhz25ZkWhirLadder))
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
+  rbrSound_whir_johnson_fp5 cdhz25ZkWhirLadder cdhz25ZkWhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [cdhz25ZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨cdhz25ZkRound0_colMca2_ok, cdhz25ZkRound0_colMca20_ok⟩)
+
+theorem rbrSound_whir_cdhz25_zk_fp5_fin :
+    RbrSound (whirSchedule cdhz25ZkWhirLadder).length (whirDoomedFin cdhz25ZkWhirLadder)
+      (fun _ => (3 / 4 : ℝ) / (2 : ℝ) ^ 261) :=
+  rbrSound_whir_johnson_fp5_fin cdhz25ZkWhirLadder cdhz25ZkWhirLadder_ok (by decide)
+    (by intro rc hrc; simp only [cdhz25ZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hrc
+        rcases hrc with rfl | rfl | rfl | rfl <;> decide)
+    (by intro rc0 rest h; injection h with h1 _; subst h1
+        exact ⟨cdhz25ZkRound0_colMca2_ok, cdhz25ZkRound0_colMca20_ok⟩)
 
 end Cryptix.CertiWHIR.WhirRbr

@@ -1,5 +1,6 @@
 import Cryptix.CertiFRI.P3.Pruned
 import Cryptix.CertiWHIR.Params
+import Cryptix.CertiWHIR.Sumcheck
 
 /-!
 # Two-Cursor Wire Framing and Pruned Binary `BLAKE2b-512` Merkle Openings
@@ -155,11 +156,17 @@ def decodeExt5Leaf (payload : ByteArray) (leafLen : Nat) :
 
 /-! ## Pruned binary `BLAKE2b-512` Merkle opening via `Cryptix.CertiFRI.P3.Pruned` -/
 
+/-- Oracle-parameterized binary Merkle hasher operating directly on serialized
+leaf `ByteArray`s (`payload` or `payload || salt_64B`) and `whirNode` 2-to-1 compression. -/
+def whirMerkleHasherWith (H : WhirHashOracle) (leafDomain : Blake2bDomain) :
+    MerkleHasher ByteArray Digest64 where
+  hashRows rows := H.hashBytes leafDomain (rows.getD 0 ByteArray.empty)
+  compress left right := H.compressPair .whirNode left right
+
 /-- Pure-`Cryptix.CertiFRI` `BLAKE2b-512` Merkle hasher operating directly on serialized
 leaf `ByteArray`s (`payload` or `payload || salt_64B`) and `whirNode` 2-to-1 compression. -/
-def whirMerkleHasher (leafDomain : Blake2bDomain) : MerkleHasher ByteArray Digest64 where
-  hashRows rows := leafDomain.hashBytes (rows.getD 0 ByteArray.empty)
-  compress left right := Blake2bDomain.whirNode.compressPair left right
+def whirMerkleHasher (leafDomain : Blake2bDomain) : MerkleHasher ByteArray Digest64 :=
+  whirMerkleHasherWith blake2bWhirOracle leafDomain
 
 /-- One level of missing-sibling counting for a strictly ascending frontier. -/
 def countMissingLevel : List Nat → Nat × List Nat
@@ -191,20 +198,10 @@ def lookupBytes (entries : List (Nat × ByteArray)) (idx : Nat) : Option ByteArr
   | [] => none
   | (k, v) :: rest => if k == idx then some v else lookupBytes rest idx
 
-/-- Read a pruned binary `BLAKE2b-512` Merkle multi-opening from the back cursor
-and verify it against `root` through `Cryptix.CertiFRI.P3.prunedMmcs`.
-
-Back-cursor read order (matches `leanVM`):
-1. For each unique queried index in ascending order:
-   - if `saltBytes > 0`, read `salt` (`saltBytes` bytes) from back cursor;
-   - read `payload` (`payloadBytes` bytes) from back cursor;
-   - form leaf preimage `payload || salt`.
-2. Read `countMissingSiblings logLeaves uniqueIdx` sibling digests (`64 B` each)
-   from back cursor (bottom level up, ascending node index).
-
-Returns `(updatedCursor, payloadsInQueryOrder)` on acceptance. -/
-def readAndVerifyPrunedOpening (c : TwoCursor) (root : Digest64) (logLeaves : Nat)
-    (queries : Array Nat) (payloadBytes saltBytes : Nat) (leafDomain : Blake2bDomain) :
+/-- Oracle-parameterized version of `readAndVerifyPrunedOpening`. -/
+def readAndVerifyPrunedOpeningWith (H : WhirHashOracle) (c : TwoCursor) (root : Digest64)
+    (logLeaves : Nat) (queries : Array Nat) (payloadBytes saltBytes : Nat)
+    (leafDomain : Blake2bDomain) :
     Option (TwoCursor × Array ByteArray) := do
   if queries.isEmpty then
     none
@@ -243,10 +240,28 @@ def readAndVerifyPrunedOpening (c : TwoCursor) (root : Digest64) (logLeaves : Na
         openedRows := openedRows.push #[#[leafBytes]]
         queryPayloads := queryPayloads.push payload
       let dims : Array Dimensions := #[{ width := 1, logHeight := logLeaves }]
-      let H := whirMerkleHasher leafDomain
-      if (prunedMmcs H).verifyMultiBatch root dims queries openedRows ⟨siblings⟩ then
+      let hasher := whirMerkleHasherWith H leafDomain
+      if (prunedMmcs hasher).verifyMultiBatch root dims queries openedRows ⟨siblings⟩ then
         some (cur, queryPayloads)
       else
         none
+
+/-- Read a pruned binary `BLAKE2b-512` Merkle multi-opening from the back cursor
+and verify it against `root` through `Cryptix.CertiFRI.P3.prunedMmcs`.
+
+Back-cursor read order (matches `leanVM`):
+1. For each unique queried index in ascending order:
+   - if `saltBytes > 0`, read `salt` (`saltBytes` bytes) from back cursor;
+   - read `payload` (`payloadBytes` bytes) from back cursor;
+   - form leaf preimage `payload || salt`.
+2. Read `countMissingSiblings logLeaves uniqueIdx` sibling digests (`64 B` each)
+   from back cursor (bottom level up, ascending node index).
+
+Returns `(updatedCursor, payloadsInQueryOrder)` on acceptance. -/
+def readAndVerifyPrunedOpening (c : TwoCursor) (root : Digest64) (logLeaves : Nat)
+    (queries : Array Nat) (payloadBytes saltBytes : Nat) (leafDomain : Blake2bDomain) :
+    Option (TwoCursor × Array ByteArray) :=
+  readAndVerifyPrunedOpeningWith blake2bWhirOracle c root logLeaves queries payloadBytes
+    saltBytes leafDomain
 
 end Cryptix.CertiWHIR

@@ -6,11 +6,22 @@ use whir_prover::field_ext5::{
     ext5_to_le_bytes, horner_eval, univariate_to_ml_point, val_from_le_bytes, val_to_le_bytes,
 };
 use whir_prover::merkle::{MerkleTree, random_salt_seed, verify_pruned_opening};
-use whir_prover::sumcheck::{ZookMaskPoly, eq_eval, eq_table, mle_eval, pow_weight_eval};
-use whir_prover::transcript::{WhirChallenger, WhirDomain};
-use whir_prover::whir::{WhirParams, prove_whir, verify_whir};
-use whir_prover::wire::{HEADER_TRANSPARENT, HEADER_ZK, ProofReader, WireError};
-use whir_prover::zook::{prove_whir_zk, prove_whir_zk_odd_coset, verify_whir_zk, verify_whir_zk_odd_coset};
+use whir_prover::sumcheck::{
+    ZookMaskPoly, add_pow_weight_table, eq_eval, eq_table, mle_eval, pow_weight_eval,
+    prove_sumcheck_rounds,
+};
+use whir_prover::transcript::{WhirChallenger, WhirDomain, build_whir_multi_init_seed};
+use whir_prover::whir::{
+    WhirParams, coset_base_point, decode_ext5_leaf, encode_base_columns, encode_ext5_poly,
+    fold_coset_ext5, prove_whir, verify_whir, write_base_leaf_payload, write_ext5_leaf_payload,
+};
+use whir_prover::wire::{
+    HEADER_TRANSPARENT, HEADER_ZK, ProofReader, ProofWriter, WireError, ZK_LEAF_SALT_BYTES,
+};
+use whir_prover::zook::{
+    ZOOK_MASK_BASE_COLS, decode_and_combine_zk_base_leaf, msb_blind_column_with_rand,
+    prove_whir_zk, verify_whir_zk,
+};
 use whir_prover::{
     Hop4Instance, Hop4Witness, prove_hop4_transparent, prove_hop4_zk, verify_hop4_transparent,
     verify_hop4_zk,
@@ -101,7 +112,10 @@ fn goldilocks_ext5_binomial_and_canonical_serde() {
         val_from_le_bytes(&GOLDILOCKS_ORDER.to_le_bytes()),
         Err(WireError::NonCanonicalFieldElement(GOLDILOCKS_ORDER))
     );
-    assert_eq!(val_from_le_bytes(&val_to_le_bytes(Val::new(42))).unwrap(), Val::new(42));
+    assert_eq!(
+        val_from_le_bytes(&val_to_le_bytes(Val::new(42))).unwrap(),
+        Val::new(42)
+    );
 }
 
 #[test]
@@ -109,7 +123,15 @@ fn univariate_ml_and_pow_weight_identities() {
     let m = 5usize;
     let n = 1usize << m;
     let coeffs: Vec<Ext5> = (0..n)
-        .map(|i| ext5_from_coeffs([Val::from_u64(i as u64 + 1), Val::from_u64(2 * i as u64), Val::ZERO, Val::ZERO, Val::ZERO]))
+        .map(|i| {
+            ext5_from_coeffs([
+                Val::from_u64(i as u64 + 1),
+                Val::from_u64(2 * i as u64),
+                Val::ZERO,
+                Val::ZERO,
+                Val::ZERO,
+            ])
+        })
         .collect();
     let z = ext5_from_coeffs([Val::new(7), Val::new(3), Val::new(5), Val::new(1), Val::new(2)]);
     let pt = univariate_to_ml_point(z, m);
@@ -136,13 +158,27 @@ fn univariate_ml_and_pow_weight_identities() {
         sum_pw += ci * eq_r[i];
     }
     assert_eq!(sum_pw, mle_eval(&coeffs, &r));
-    assert_eq!(eq_r.iter().enumerate().map(|(i, &e)| e * z.exp_u64(i as u64)).fold(Ext5::ZERO, |a, b| a + b), pow_weight_eval(z, &r));
-    assert_eq!(eq_eval(&r, &r), eq_r.iter().enumerate().map(|(i, &e)| e * eq_r[i]).fold(Ext5::ZERO, |a, b| a + b));
+    assert_eq!(
+        eq_r.iter()
+            .enumerate()
+            .map(|(i, &e)| e * z.exp_u64(i as u64))
+            .fold(Ext5::ZERO, |a, b| a + b),
+        pow_weight_eval(z, &r)
+    );
+    assert_eq!(
+        eq_eval(&r, &r),
+        eq_r.iter()
+            .enumerate()
+            .map(|(i, &e)| e * eq_r[i])
+            .fold(Ext5::ZERO, |a, b| a + b)
+    );
 
     let g = ZookMaskPoly::sample_csprng(4, 2);
     let mut brute = Ext5::ZERO;
     for i in 0..16usize {
-        let b: Vec<Ext5> = (0..4).map(|j| if ((i >> j) & 1) == 1 { Ext5::ONE } else { Ext5::ZERO }).collect();
+        let b: Vec<Ext5> = (0..4)
+            .map(|j| if ((i >> j) & 1) == 1 { Ext5::ONE } else { Ext5::ZERO })
+            .collect();
         brute += g.eval(&b);
     }
     assert_eq!(brute, g.hypercube_sum());
@@ -188,12 +224,12 @@ fn cut_tree_byte_identical_to_full_tree() {
 #[test]
 fn challenger_and_pow_roundtrip() {
     let mut c1 = WhirChallenger::new(b"test-seed");
-    let mut c2 = WhirChallenger::new(b"test-seed");
+    let mut c2 = WhirChallenger::new_v7_compat(b"test-seed");
     c1.observe_tagged_ext5(WhirDomain::Ood, ext5_from_base(Val::new(123)));
     c2.observe_tagged_ext5(WhirDomain::Ood, ext5_from_base(Val::new(123)));
     let a = c1.sample_ext5();
     let b = c2.sample_ext5();
-    assert_eq!(a, b);
+    assert_eq!(a, b, "new and new_v7_compat must match bit-for-bit (P1-1.1)");
     let nonce = c1.grind_pow(8);
     c2.check_pow(8, nonce).unwrap();
     assert_eq!(c1.sample_u64(), c2.sample_u64());
@@ -215,17 +251,28 @@ fn whir_transparent_and_zk_roundtrip_and_cut_parity() {
     assert_eq!(root_cut, root_full);
     assert_eq!(tgt_cut, tgt_full);
     assert_eq!(pf_cut, pf_full, "CutTree must emit byte-identical proofs");
-    let (vr, vt) = verify_whir(&params, &pf_cut, &pt).unwrap();
-    assert_eq!((vr, vt), (root_cut, tgt_cut));
+    let vr = verify_whir(&params, &pf_cut, &pt, &tgt_cut).unwrap();
+    assert_eq!(vr, root_cut);
 
-    let (zk_pf, zk_root, zk_wt, _zk_mt, _) = prove_whir_zk(&params, &cols, &pt, true);
-    let (zvr, zvwt, _zvmt) = verify_whir_zk(&params, &zk_pf, &pt).unwrap();
-    assert_eq!((zvr, zvwt), (zk_root, zk_wt));
+    let (zk_pf, zk_root, zk_tgts, zk_mt, _) = prove_whir_zk(&params, &cols, &pt, true);
+    let (zvr, zvmt) = verify_whir_zk(&params, &zk_pf, &pt, &zk_tgts).unwrap();
+    assert_eq!((zvr, zvmt), (zk_root, zk_mt));
+    assert_eq!(zk_tgts, tgt_cut);
     assert_eq!(&zk_pf[..4], &HEADER_ZK);
 
-    let (zk2_pf, zk2_root, zk2_wt, _, _) = prove_whir_zk_odd_coset(&params, &cols, &pt, true);
-    let (z2r, z2wt, _) = verify_whir_zk_odd_coset(&params, &zk2_pf, &pt).unwrap();
-    assert_eq!((z2r, z2wt), (zk2_root, zk2_wt));
+    // Single-target (`C = 1`) parity check!
+    let single_params = WhirParams {
+        num_cols: 1,
+        ..params
+    };
+    let single_col = vec![cols[0].clone()];
+    let (sp, sr, st, _) = prove_whir(&single_params, &single_col, &pt, true);
+    assert_eq!(verify_whir(&single_params, &sp, &pt, &st).unwrap(), sr);
+    let (szp, szr, szt, szmt, _) = prove_whir_zk(&single_params, &single_col, &pt, true);
+    assert_eq!(
+        verify_whir_zk(&single_params, &szp, &pt, &szt).unwrap(),
+        (szr, szmt)
+    );
 }
 
 #[test]
@@ -233,14 +280,14 @@ fn whir_tamper_rejection_every_field() {
     let params = WhirParams::small_test(8);
     let cols = sample_cols(params.log_n, params.num_cols, 19);
     let pt = sample_point(params.log_n, 77);
-    let (proof, _, _, _, stats) = prove_whir_zk(&params, &cols, &pt, true);
+    let (proof, _, targets, _, stats) = prove_whir_zk(&params, &cols, &pt, true);
 
     // 1. Header version `[0x01, 0x00]`.
     let mut bad = proof.clone();
     bad[2] = 0x01;
     bad[3] = 0x00;
     assert!(matches!(
-        verify_whir_zk(&params, &bad, &pt),
+        verify_whir_zk(&params, &bad, &pt, &targets),
         Err(WireError::InvalidHeader { .. })
     ));
 
@@ -248,84 +295,434 @@ fn whir_tamper_rejection_every_field() {
     let mut bad = proof.clone();
     bad[1] = 0x04;
     assert!(matches!(
-        verify_whir_zk(&params, &bad, &pt),
+        verify_whir_zk(&params, &bad, &pt, &targets),
         Err(WireError::InvalidHeader { .. })
     ));
 
     // 3. Round-0 root (bytes 4..68).
     let mut bad = proof.clone();
     bad[4] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
     // 4. maskTarget (bytes 68..108).
     let mut bad = proof.clone();
     bad[68] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 5. witness target (bytes 108..148).
+    // 5. Round-0 OOD eval (bytes 108..148).
     let mut bad = proof.clone();
     bad[108] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 6. Round-0 OOD eval (bytes 148..188).
+    // 6. Sumcheck round-0 c0 coeff (bytes 188..228).
     let mut bad = proof.clone();
-    bad[148] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    bad[188] ^= 1;
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 7. Sumcheck round-0 c0 coeff (bytes 228..268).
-    let mut bad = proof.clone();
-    bad[228] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
-
-    // 8. PoW nonce (right after round-0 next_root + 2 oods).
-    let r0_pow_off = 4 + 64 + 40 + 40 + 2 * 40 + 3 * 80 + 64 + 2 * 40;
+    // 7. PoW nonce (right after round-0 next_root + 2 oods).
+    let r0_pow_off = 4 + 64 + 40 + 2 * 40 + 3 * 80 + 64 + 2 * 40;
     let mut bad = proof.clone();
     bad[r0_pow_off] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 9. Residual coeff (in last round front section).
-    let res_off = 4 + stats.front_bytes - (4 * 80) - 8 - stats.residual_bytes;
+    // 8. Residual coeff (in last round front section; note MSB-blinded final_log_len + 1 = 5).
+    let res_off = 4 + stats.front_bytes - (5 * 80) - 8 - stats.residual_bytes;
     let mut bad = proof.clone();
     bad[res_off] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 10. ZK salt (very last 64 bytes of proof!).
+    // 9. ZK salt (very last 64 bytes of proof!).
     let mut bad = proof.clone();
     let last = bad.len() - 1;
     bad[last] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 11. Leaf data (just before the last 64 B salt!).
+    // 10. Leaf data (just before the last 64 B salt!).
     let mut bad = proof.clone();
     let leaf_byte = bad.len() - 65;
     bad[leaf_byte] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 12. Merkle sibling (start of openings section).
+    // 11. Merkle sibling (start of openings section).
     let mut bad = proof.clone();
     let sib_byte = 4 + stats.front_bytes + 4;
     bad[sib_byte] ^= 1;
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 13. Trailing byte.
+    // 12. Trailing byte.
     let mut bad = proof.clone();
     bad.push(0xAA);
-    assert!(verify_whir_zk(&params, &bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, &bad, &pt, &targets).is_err());
 
-    // 14. Truncated proof.
+    // 13. Truncated proof.
     let bad = &proof[..proof.len() - 1];
-    assert!(verify_whir_zk(&params, bad, &pt).is_err());
+    assert!(verify_whir_zk(&params, bad, &pt, &targets).is_err());
+
+    // 14. Wrong external target.
+    let mut bad_targets = targets.clone();
+    bad_targets[0] += Ext5::ONE;
+    assert!(verify_whir_zk(&params, &proof, &pt, &bad_targets).is_err());
+}
+
+/// Regression negative-control for `P0-1.1` (ZOOK Fiat-Shamir Order Inversion):
+/// Attempts the exact audit forgery (`g = 0`, false target `T*_0 = f_0(z) + 1`,
+/// choosing `maskTarget` adaptively using the pre-`maskTarget` `zookRho` value)
+/// and verifies `verify_whir_zk` REJECTS it!
+#[test]
+fn p0_1_1_zook_forgery_rejected() {
+    let params = WhirParams::small_test(4);
+    let p_ext = params.zk_ext_params();
+    let cols = sample_cols(params.log_n, params.num_cols, 123);
+    let eval_point = sample_point(params.log_n, 456);
+    let n_ext = 1usize << p_ext.log_n;
+    let k = p_ext.folding_factor;
+
+    // Commit MSB-blinded witness columns with ZERO mask polynomial `g = 0`!
+    let mut ext_cols: Vec<Vec<Val>> = cols
+        .iter()
+        .map(|c| msb_blind_column_with_rand(c, &vec![Val::ZERO; c.len()]))
+        .collect();
+    for _ in 0..ZOOK_MASK_BASE_COLS {
+        ext_cols.push(vec![Val::ZERO; n_ext]);
+    }
+    let lde0 = encode_base_columns(&ext_cols, p_ext.log_n, p_ext.initial_log_inv_rate);
+    let log_leaves0 = p_ext.log_leaves_at_round(0);
+    let tree0 = MerkleTree::build_cut(1usize << log_leaves0, Some(random_salt_seed()), |idx, buf| {
+        write_base_leaf_payload(&lde0, idx, k, buf);
+    });
+    let root0 = tree0.root();
+
+    let mut ext_point = eval_point.clone();
+    ext_point.push(Ext5::ZERO);
+    let mut w = eq_table(&ext_point);
+    let mut forged_targets: Vec<Ext5> = (0..params.num_cols)
+        .map(|c| {
+            ext_cols[c]
+                .iter()
+                .zip(w.iter())
+                .map(|(&ci, &wi)| ext5_from_base(ci) * wi)
+                .fold(Ext5::ZERO, |a, b| a + b)
+        })
+        .collect();
+    let true_t0 = forged_targets[0];
+    let false_t0 = true_t0 + Ext5::ONE;
+    forged_targets[0] = false_t0;
+
+    // Attacker tries to predict `rho` from `(init_seed, root0)` BEFORE observing `mask_target`!
+    let init_seed = build_whir_multi_init_seed(
+        HEADER_ZK,
+        &params.init_seed_scalars(ZK_LEAF_SALT_BYTES),
+        &params.queries,
+        &eval_point,
+        &forged_targets,
+    );
+    let mut ch_old = WhirChallenger::new(&init_seed);
+    ch_old.observe_digest64(&root0);
+    let guessed_rho = ch_old.sample_ext5();
+    let forged_mask_target = guessed_rho.inverse() * (true_t0 - false_t0);
+
+    // Build the rest of the proof honestly using the actual verifier's post-maskTarget challenges:
+    let mut ch = WhirChallenger::new(&init_seed);
+    let mut writer = ProofWriter::new(HEADER_ZK);
+    writer.push_digest64(&root0);
+    ch.observe_digest64(&root0);
+    writer.push_ext5(forged_mask_target);
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, forged_mask_target);
+    let actual_rho = ch.sample_ext5();
+    assert_ne!(
+        actual_rho, guessed_rho,
+        "maskTarget MUST change zookRho (P0-1.1)"
+    );
+    let gamma = ch.sample_ext5();
+
+    // Even if the attacker runs the honest prover on the committed `h = Σ γ^c ext_cols[c] + 0`,
+    // the verifier's `claim = false_t0 + Σ_{c>=1} γ^c t_c + actual_rho * forged_mask_target`
+    // does NOT equal `true_t0 + Σ_{c>=1} γ^c t_c`, so the final check MUST fail!
+    let mut gamma_pows = Vec::with_capacity(params.num_cols);
+    let mut gp = Ext5::ONE;
+    for _ in 0..params.num_cols {
+        gamma_pows.push(gp);
+        gp *= gamma;
+    }
+    let mut claim = actual_rho * forged_mask_target;
+    for (&gc, &tc) in gamma_pows.iter().zip(&forged_targets) {
+        claim += gc * tc;
+    }
+    let mut h: Vec<Ext5> = (0..n_ext)
+        .map(|i| {
+            let mut acc = Ext5::ZERO;
+            for (c, &gc) in gamma_pows.iter().enumerate() {
+                acc += gc * ext5_from_base(ext_cols[c][i]);
+            }
+            acc
+        })
+        .collect();
+
+    let ood0_pts = ch.sample_ext5_vec(p_ext.ood_samples);
+    let ood0_vals: Vec<Ext5> = ood0_pts.iter().map(|&z| horner_eval(&h, z)).collect();
+    for &yv in &ood0_vals {
+        writer.push_ext5(yv);
+        ch.observe_tagged_ext5(WhirDomain::Ood, yv);
+    }
+    let comb_rand = ch.sample_ext5();
+    let mut cr_pow = comb_rand;
+    for (&z, &yv) in ood0_pts.iter().zip(&ood0_vals) {
+        add_pow_weight_table(&mut w, cr_pow, z);
+        claim += cr_pow * yv;
+        cr_pow *= comb_rand;
+    }
+
+    let mut cur_base_lde = Some(lde0);
+    let mut cur_ext_lde = None;
+    let mut cur_tree = tree0;
+    for r in 0..p_ext.num_rounds() {
+        let log_leaves = p_ext.log_leaves_at_round(r);
+        let log_domain = p_ext.log_domain_at_round(r);
+        // Note: on forged claim, sumcheck round 0 won't match `h·w`, so bypass debug_assert by
+        // directly emitting degree-2 rounds matching `claim`!
+        let mut alphas = Vec::with_capacity(k);
+        for _ in 0..k {
+            let c0 = Ext5::ZERO;
+            let c2 = Ext5::ZERO;
+            let c1 = claim;
+            writer.push_ext5(c0);
+            writer.push_ext5(c2);
+            let mut payload = [0u8; 80];
+            payload[..40].copy_from_slice(&ext5_to_le_bytes(c0));
+            payload[40..80].copy_from_slice(&ext5_to_le_bytes(c2));
+            ch.observe_tagged(WhirDomain::Sumcheck, &payload);
+            let a = ch.sample_ext5();
+            claim = c0 + a * (c1 + a * c2);
+            h = whir_prover::sumcheck::fold_lsb_once(&h, a);
+            w = whir_prover::sumcheck::fold_lsb_once(&w, a);
+            alphas.push(a);
+        }
+        let is_final = r + 1 == p_ext.num_rounds();
+        let next_step = if !is_final {
+            let nl = encode_ext5_poly(&h, p_ext.vars_at_round(r + 1), p_ext.log_inv_rate_at_round(r + 1));
+            let nt = MerkleTree::build_cut(
+                1usize << p_ext.log_leaves_at_round(r + 1),
+                Some(random_salt_seed()),
+                |idx, buf| write_ext5_leaf_payload(&nl, idx, k, buf),
+            );
+            let nr = nt.root();
+            writer.push_digest64(&nr);
+            ch.observe_digest64(&nr);
+            let opts = ch.sample_ext5_vec(p_ext.ood_samples);
+            let ovals: Vec<Ext5> = opts.iter().map(|&z| horner_eval(&h, z)).collect();
+            for &yv in &ovals {
+                writer.push_ext5(yv);
+                ch.observe_tagged_ext5(WhirDomain::Ood, yv);
+            }
+            Some((nt, nl, opts, ovals))
+        } else {
+            writer.push_ext5_slice(&h);
+            ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &h);
+            None
+        };
+        if p_ext.query_pow_bits > 0 {
+            let nonce = ch.grind_pow(p_ext.query_pow_bits);
+            writer.push_val(nonce);
+        }
+        let queries = ch.sample_indices(log_leaves, p_ext.queries[r]);
+        let (ob, _) = if r == 0 {
+            let lde = cur_base_lde.as_ref().unwrap();
+            cur_tree.open_pruned(&queries, |idx, buf| write_base_leaf_payload(lde, idx, k, buf))
+        } else {
+            let lde = cur_ext_lde.as_ref().unwrap();
+            cur_tree.open_pruned(&queries, |idx, buf| write_ext5_leaf_payload(lde, idx, k, buf))
+        };
+        writer.push_opening(ob);
+        let mut ys = Vec::new();
+        let mut fvs = Vec::new();
+        for &q in &queries {
+            let xb = coset_base_point(q, log_leaves, log_domain);
+            let lv = if r == 0 {
+                let mut buf = Vec::new();
+                write_base_leaf_payload(cur_base_lde.as_ref().unwrap(), q, k, &mut buf);
+                decode_and_combine_zk_base_leaf(&buf, p_ext.num_cols, k, gamma, actual_rho).unwrap()
+            } else {
+                let mut buf = Vec::new();
+                write_ext5_leaf_payload(cur_ext_lde.as_ref().unwrap(), q, k, &mut buf);
+                decode_ext5_leaf(&buf, k).unwrap()
+            };
+            let (fv, y) = fold_coset_ext5(lv, xb, &alphas);
+            fvs.push(fv);
+            ys.push(y);
+        }
+        if let Some((nt, nl, opts, ovals)) = next_step {
+            let sr = ch.sample_ext5();
+            let mut sp = sr;
+            for (&z, &yv) in opts.iter().zip(&ovals) {
+                add_pow_weight_table(&mut w, sp, z);
+                claim += sp * yv;
+                sp *= sr;
+            }
+            for (&y, &fv) in ys.iter().zip(&fvs) {
+                add_pow_weight_table(&mut w, sp, y);
+                claim += sp * fv;
+                sp *= sr;
+            }
+            cur_base_lde = None;
+            cur_ext_lde = Some(nl);
+            cur_tree = nt;
+        }
+    }
+    let _ = prove_sumcheck_rounds(&mut h, &mut w, &mut claim, p_ext.final_log_len, &mut writer, &mut ch);
+    let forged_proof = writer.into_proof();
+    assert!(
+        verify_whir_zk(&params, &forged_proof, &eval_point, &forged_targets).is_err(),
+        "P0-1.1 ZOOK forgery MUST be rejected!"
+    );
+}
+
+/// Regression test for `P0-1.2` (MSB Blinding Antipodal-Average Zero-Knowledge):
+/// Verifies that under MSB blinding `P_ext(X) = P_col(X) + X^N P_rnd(X)`:
+/// 1. `P̃_ext(eval_point ++ [0]) == P̃_col(eval_point)` (exact correctness),
+/// 2. Antipodal pair averaging `(v_0 + v_1) / 2` on Round-0 coset leaves does NOT
+///    recover `P_col(x^2)` or `P_col_even(x^2)` — changing `P_rnd` completely
+///    randomizes BOTH `v_0`, `v_1`, AND `(v_0 + v_1) / 2`!
+#[test]
+fn p0_1_2_msb_blinding_antipodal_average_zk() {
+    let log_n = 6usize;
+    let n = 1usize << log_n;
+    let b0 = 3usize;
+    let k = 2usize;
+    let col: Vec<Val> = (0..n)
+        .map(|i| Val::from_u64((i as u64 * 97 + 13) % 10007))
+        .collect();
+    let rnd_a: Vec<Val> = (0..n)
+        .map(|i| Val::from_u64((i as u64 * 131 + 7) % 10007))
+        .collect();
+    let rnd_b: Vec<Val> = (0..n)
+        .map(|i| Val::from_u64((i as u64 * 257 + 29) % 10007))
+        .collect();
+
+    let ext_a = msb_blind_column_with_rand(&col, &rnd_a);
+    let ext_b = msb_blind_column_with_rand(&col, &rnd_b);
+
+    // 1. Exact MLE identity at `ext_point = eval_point ++ [0]`.
+    let eval_point = sample_point(log_n, 777);
+    let mut ext_point = eval_point.clone();
+    ext_point.push(Ext5::ZERO);
+    let col_ext5: Vec<Ext5> = col.iter().map(|&v| ext5_from_base(v)).collect();
+    let ext_a5: Vec<Ext5> = ext_a.iter().map(|&v| ext5_from_base(v)).collect();
+    let ext_b5: Vec<Ext5> = ext_b.iter().map(|&v| ext5_from_base(v)).collect();
+    assert_eq!(mle_eval(&ext_a5, &ext_point), mle_eval(&col_ext5, &eval_point));
+    assert_eq!(mle_eval(&ext_b5, &ext_point), mle_eval(&col_ext5, &eval_point));
+
+    // 2. Encode on Round-0 coset (`log_domain = log_n + 1 + b0`) and check antipodal pairs (2i, 2i+1).
+    let lde_a = encode_base_columns(&[ext_a], log_n + 1, b0);
+    let lde_b = encode_base_columns(&[ext_b], log_n + 1, b0);
+    let lde_plain = encode_base_columns(&[col.clone()], log_n, b0 + 1);
+    let inv2 = Val::ONE.div_2exp_u64(1);
+    let num_leaves = 1usize << (log_n + 1 + b0 - k);
+    let lane_len = 1usize << k;
+
+    let mut diff_avg_count = 0usize;
+    let mut total_pairs = 0usize;
+    for leaf in 0..num_leaves {
+        let base_row = leaf * lane_len;
+        for pair in 0..(lane_len / 2) {
+            let v0_a = lde_a.values[base_row + 2 * pair];
+            let v1_a = lde_a.values[base_row + 2 * pair + 1];
+            let avg_a = (v0_a + v1_a) * inv2;
+
+            let v0_b = lde_b.values[base_row + 2 * pair];
+            let v1_b = lde_b.values[base_row + 2 * pair + 1];
+            let avg_b = (v0_b + v1_b) * inv2;
+
+            let v0_p = lde_plain.values[base_row + 2 * pair];
+            let v1_p = lde_plain.values[base_row + 2 * pair + 1];
+            let avg_p = (v0_p + v1_p) * inv2;
+
+            total_pairs += 1;
+            if avg_a != avg_b && avg_a != avg_p {
+                diff_avg_count += 1;
+            }
+        }
+    }
+    // Under old LSB blinding, `avg_a == avg_b` for 100% of pairs (diff_avg_count == 0)!
+    // Under MSB blinding, `avg_a` and `avg_b` differ on ~100% of pairs!
+    assert_eq!(
+        diff_avg_count, total_pairs,
+        "MSB blinding must randomize every antipodal pair average (v0 + v1)/2"
+    );
+}
+
+/// Regression tests for `P1-1.1` (`WhirParams::validate()` hardening).
+#[test]
+fn p1_1_1_validate_rejects_bad_params() {
+    // 1. Round-0 domain > 32 even when last round domain <= 32!
+    let bad_dom0 = WhirParams {
+        log_n: 27,
+        num_cols: 1,
+        initial_log_inv_rate: 6, // Round 0 domain = 33 > 32, Round 3 domain = 30 <= 32!
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: 15,
+        ood_samples: 2,
+        query_pow_bits: 16,
+        queries: vec![10, 10, 10, 10],
+    };
+    assert!(bad_dom0.validate().is_err(), "must reject round-0 domain > 32");
+
+    // 2. Zero query count.
+    let mut bad_q0 = WhirParams::small_test(4);
+    bad_q0.queries[1] = 0;
+    assert!(bad_q0.validate().is_err(), "must reject q = 0");
+
+    // 3. query_pow_bits >= 64.
+    let bad_qpow = WhirParams::small_test(64);
+    assert!(bad_qpow.validate().is_err(), "must reject qpow >= 64");
+
+    // 4. log_leaves == 0 (domain == folding_factor).
+    let bad_ll = WhirParams {
+        log_n: 2,
+        num_cols: 1,
+        initial_log_inv_rate: 0,
+        folding_factor: 2,
+        domain_shrink: 0,
+        final_log_len: 0,
+        ood_samples: 1,
+        query_pow_bits: 0,
+        queries: vec![1],
+    };
+    assert!(bad_ll.validate().is_err(), "must reject log_leaves == 0");
+
+    // 5. ZK MSB-blinding budget exceeded (`q_0 * 2^k > 2^log_n`).
+    let bad_zk_budget = WhirParams {
+        log_n: 4,
+        num_cols: 1,
+        initial_log_inv_rate: 2,
+        folding_factor: 2,
+        domain_shrink: 1,
+        final_log_len: 2,
+        ood_samples: 1,
+        query_pow_bits: 0,
+        queries: vec![5], // 5 * 4 = 20 > 16 = 2^4!
+    };
+    bad_zk_budget.validate().unwrap();
+    assert!(
+        bad_zk_budget.validate_zk().is_err(),
+        "must reject ZK params with q_0 * 2^k > 2^log_n"
+    );
 }
 
 #[test]
 fn presets_validate_and_hop4_air_roundtrip_and_reject() {
     let v7j = WhirParams::v7_j_2p20(28);
+    let v7j_zk = WhirParams::v7_j_2p20_zk(28);
     let cdhz = WhirParams::cdhz25_2p20(28);
+    let cdhz_zk = WhirParams::cdhz25_2p20_zk(28);
     v7j.validate().unwrap();
+    v7j_zk.validate_zk().unwrap();
     cdhz.validate().unwrap();
+    cdhz_zk.validate_zk().unwrap();
     assert_eq!(v7j.log_leaves_at_round(0), 22);
     assert_eq!(v7j.log_leaves_at_round(3), 19);
-    assert_eq!(v7j.log_inv_rate_at_round(3), 11);
+    assert_eq!(v7j_zk.zk_ext_params().log_leaves_at_round(0), 24);
+    assert_eq!(v7j_zk.zk_ext_params().log_leaves_at_round(3), 21);
 
     let params = WhirParams {
         log_n: 10,
@@ -347,14 +744,148 @@ fn presets_validate_and_hop4_air_roundtrip_and_reject() {
     let (zp, zr, _) = prove_hop4_zk(&inst, &wit);
     assert_eq!(verify_hop4_zk(&inst, &zp).unwrap().0, zr);
 
-    // Tamper proof trailing byte.
+    // 1. Tamper trailing byte.
     let mut bad = zp.clone();
     bad.push(0);
     assert!(verify_hop4_zk(&inst, &bad).is_err());
 
-    // Tamper witness gate output: verifier must reject invalid AIR constraint.
-    let mut bad_wit = wit;
-    bad_wit.cols[8][5] += Val::ONE;
-    let (bad_pf, _, _) = prove_hop4_transparent(&inst, &bad_wit);
-    assert!(verify_hop4_transparent(&inst, &bad_pf).is_err());
+    // 2. Tamper `mask_eval` (last 40 bytes of air section!) — WHIR-ZK MUST reject (`P0-1.1`!).
+    let air_len = u32::from_le_bytes(zp[4..8].try_into().unwrap()) as usize;
+    let mask_eval_off = 8 + (air_len - 4) - 40;
+    let mut bad_me = zp.clone();
+    bad_me[mask_eval_off] ^= 1;
+    assert!(
+        verify_hop4_zk(&inst, &bad_me).is_err(),
+        "tampering Hop-4 mask_eval MUST fail verification (P0-1.1)"
+    );
+
+    // 3. Invalid AIR gate output (`c_0[5] += 1`): BOTH transparent and ZK MUST reject!
+    let mut bad_air_wit = wit.clone();
+    bad_air_wit.cols[8][5] += Val::ONE;
+    let (bad_tp, _, _) = prove_hop4_transparent(&inst, &bad_air_wit);
+    assert!(verify_hop4_transparent(&inst, &bad_tp).is_err());
+    let (bad_zp, _, _) = prove_hop4_zk(&inst, &bad_air_wit);
+    assert!(verify_hop4_zk(&inst, &bad_zp).is_err());
+
+    // 4. Genuine rational LogUp negative control (`P1-1.1`):
+    //    Equal column sum (`t[0] += 1, t[1] -= 1` preserves `Σ t = Σ q`!)
+    //    but breaks multiset equality `{t} != {q}` -> BOTH transparent and ZK MUST reject!
+    let mut bad_lu_wit = wit.clone();
+    bad_lu_wit.cols[17][0] += Val::ONE;
+    bad_lu_wit.cols[17][1] -= Val::ONE;
+    let (bad_lu_tp, _, _) = prove_hop4_transparent(&inst, &bad_lu_wit);
+    assert!(
+        verify_hop4_transparent(&inst, &bad_lu_tp).is_err(),
+        "equal-sum non-permutation MUST fail rational LogUp (transparent, P1-1.1)"
+    );
+    let (bad_lu_zp, _, _) = prove_hop4_zk(&inst, &bad_lu_wit);
+    assert!(
+        verify_hop4_zk(&inst, &bad_lu_zp).is_err(),
+        "equal-sum non-permutation MUST fail rational LogUp (ZK, P1-1.1)"
+    );
+
+    // 5. Explicit `P0-1.1` Hop-4 adaptive `mask_eval` forgery negative control:
+    //    Even if an attacker has an invalid AIR witness AND replaces `mask_eval` with the exact
+    //    algebraic forgery value `zook_rho_air⁻¹ * (claim - expected_no_mask)` so the outer AIR
+    //    sumcheck equation PASSES identically, `verify_hop4_zk` MUST STILL REJECT because WHIR-ZK
+    //    cryptographically authenticates `mask_eval` against `root_0` via sparse MSB weight `W_g`!
+    let mut forged_wit = wit;
+    forged_wit.cols[8][5] += Val::ONE;
+    let (mut forged_zp, _, _) = prove_hop4_zk(&inst, &forged_wit);
+    let (mut forged_air, forged_whir) =
+        whir_prover::hop4_air::unpack_hop4_envelope(&forged_zp, HEADER_ZK).unwrap();
+    // Replay outer transcript to recover `zook_rho_air`, `claim`, and `expected_no_mask`.
+    let mut r = ProofReader::new(&forged_air, HEADER_ZK).unwrap();
+    let seed = whir_prover::transcript::build_whir_init_seed(
+        HEADER_ZK,
+        &inst.params.init_seed_scalars(64),
+        &inst.params.queries,
+        &[],
+        Ext5::ZERO,
+    );
+    let mut ch = WhirChallenger::new(&seed);
+    let root0 = r.read_digest64().unwrap();
+    ch.observe_digest64(&root0);
+    let alpha_lu = ch.sample_ext5();
+    let den_0 = r.read_ext5().unwrap();
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, den_0);
+    let mut r_lu = Vec::with_capacity(inst.params.log_n);
+    let mut v_num = Ext5::ZERO;
+    let mut v_den = den_0;
+    for l in 0..inst.params.log_n {
+        let lam_l = ch.sample_ext5();
+        let mut sc_claim = v_num + lam_l * v_den;
+        let mut u_l = Vec::with_capacity(l);
+        for _ in 0..l {
+            let c0 = r.read_ext5().unwrap();
+            let high = r.read_ext5_vec(2).unwrap();
+            let mut c1 = sc_claim - c0 - c0;
+            for &ch_i in &high {
+                c1 -= ch_i;
+            }
+            let mut obs = Vec::with_capacity(3);
+            obs.push(c0);
+            obs.extend_from_slice(&high);
+            ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &obs);
+            let a = ch.sample_ext5();
+            sc_claim = c0 + a * (c1 + a * (high[0] + a * high[1]));
+            u_l.push(a);
+        }
+        let quad = r.read_ext5_vec(4).unwrap();
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &quad);
+        let b_l = ch.sample_ext5();
+        let mut r_next = vec![b_l];
+        r_next.extend_from_slice(&u_l);
+        r_lu = r_next;
+        v_num = quad[0] + b_l * (quad[1] - quad[0]);
+        v_den = quad[2] + b_l * (quad[3] - quad[2]);
+    }
+    let tau = ch.sample_ext5_vec(inst.params.log_n);
+    let zeta = ch.sample_ext5();
+    let lam_num = ch.sample_ext5();
+    let lam_den = ch.sample_ext5();
+    let mask_sum = r.read_ext5().unwrap();
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, mask_sum);
+    let zook_rho_air = ch.sample_ext5();
+    let mut claim = lam_num * v_num + lam_den * v_den + zook_rho_air * mask_sum;
+    let mut z_point = Vec::with_capacity(inst.params.log_n);
+    for _ in 0..inst.params.log_n {
+        let c0 = r.read_ext5().unwrap();
+        let high = r.read_ext5_vec(2).unwrap();
+        let c1 = claim - c0 - c0 - high[0] - high[1];
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &[c0, high[0], high[1]]);
+        let a = ch.sample_ext5();
+        claim = c0 + a * (c1 + a * (high[0] + a * high[1]));
+        z_point.push(a);
+    }
+    let ev = r.read_ext5_vec(20).unwrap();
+    let _rd = r.read_ext5_vec(20).unwrap();
+    let orig_me = r.read_ext5().unwrap();
+    r.finish().unwrap();
+    // Compute the exact `forged_me` that satisfies the outer AIR sumcheck equation!
+    let mut air_val = Ext5::ZERO;
+    let mut zp = Ext5::ONE;
+    for g in 0..4usize {
+        air_val += zp * (ev[g] * ev[4 + g] - ev[8 + g]);
+        zp *= zeta;
+    }
+    for j in 0..4usize {
+        air_val += zp * (ev[12 + j] * (ev[12 + j] - Ext5::ONE));
+        zp *= zeta;
+    }
+    let dt = alpha_lu - ev[16];
+    let dq = alpha_lu - ev[17];
+    let lu_num = ev[18] * dq - dt;
+    let lu_den = dt * dq;
+    let expected_no_mask = eq_eval(&tau, &z_point) * air_val
+        + eq_eval(&r_lu, &z_point) * (lam_num * lu_num + lam_den * lu_den);
+    let forged_me = zook_rho_air.inverse() * (claim - expected_no_mask);
+    assert_ne!(forged_me, orig_me, "invalid witness must require a forged mask_eval");
+    let me_off = forged_air.len() - 40;
+    forged_air[me_off..].copy_from_slice(&ext5_to_le_bytes(forged_me));
+    forged_zp = whir_prover::hop4_air::pack_hop4_envelope(&forged_air, &forged_whir);
+    assert!(
+        verify_hop4_zk(&inst, &forged_zp).is_err(),
+        "P0-1.1 Hop-4 adaptive mask_eval forgery MUST be rejected by WHIR-ZK authentication!"
+    );
 }

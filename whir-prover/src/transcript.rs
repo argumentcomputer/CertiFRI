@@ -95,7 +95,7 @@ impl WhirDomain {
 
 /// Fixed-state chained-absorb / counter-mode-squeeze Fiat-Shamir challenger
 /// matching `Cryptix.CertiFRI.P3.V7.V7Challenger` (`Cryptix/CertiFRI/P3/V7Transcript.lean`):
-/// - `state_0 = H(WHIR_TX_INIT, 0_u64_le || 0^64 || seed)`
+/// - `state_0 = H(WHIR_ABSORB,  0_u64_le || 0^64 || seed)` (where `seed = H(WHIR_TX_INIT, ...)`)
 /// - `state'  = H(WHIR_ABSORB,  round'_u64_le || state || pending)` on flush
 /// - `out     = H(WHIR_SQUEEZE, round_u64_le || state || squeeze_ctr_u64_le)`
 #[derive(Clone, Debug)]
@@ -111,7 +111,10 @@ pub struct WhirChallenger {
 impl WhirChallenger {
     /// Matches `Cryptix.CertiFRI.P3.V7.V7Challenger.init seed .whirAbsorb .whirSqueeze`
     /// bit-for-bit (`state_0 = H(WHIR_ABSORB, 0_u64_le || 0^64 || seed)`).
-    pub fn new_v7_compat(seed: &[u8]) -> Self {
+    ///
+    /// Note (`P1-1.1` fix): `new` and `new_v7_compat` are identical so both single-target
+    /// and multi-target proofs use the single-`TxInit` Lean `V7Challenger.init` schedule.
+    pub fn new(seed: &[u8]) -> Self {
         let mut msg = Vec::with_capacity(72 + seed.len());
         msg.extend_from_slice(&0u64.to_le_bytes());
         msg.extend_from_slice(&[0u8; 64]);
@@ -127,20 +130,10 @@ impl WhirChallenger {
         }
     }
 
-    pub fn new(seed: &[u8]) -> Self {
-        let mut msg = Vec::with_capacity(72 + seed.len());
-        msg.extend_from_slice(&0u64.to_le_bytes());
-        msg.extend_from_slice(&[0u8; 64]);
-        msg.extend_from_slice(seed);
-        let state = WhirDomain::TxInit.hash_bytes(&msg);
-        Self {
-            state,
-            round_id: 0,
-            pending: Vec::new(),
-            squeeze_ctr: 0,
-            out_words: [0u64; 8],
-            out_pos: 8,
-        }
+    /// Backwards-compatible alias for [`WhirChallenger::new`].
+    #[inline]
+    pub fn new_v7_compat(seed: &[u8]) -> Self {
+        Self::new(seed)
     }
 
     #[inline]

@@ -103,8 +103,26 @@ def roundDomain (p : WhirParams) (r : Nat) : Nat :=
 def roundLeaves (p : WhirParams) (r : Nat) : Nat :=
   p.roundDomain r - p.foldingFactor
 
-/-- Basic structural validity check for a WHIR ladder. -/
+/-- MSB-blinded polynomial parameters (`P_ext(X) = P_col(X) + X^N P_rnd(X)`):
+adds 1 MSB hypercube variable (`logNumRows + 1`, `logFinalPolyLen + 1`) while keeping
+the same folding factor, round count, initial blowup, and query counts. -/
+def zkExtParams (p : WhirParams) : WhirParams :=
+  { p with
+    logNumRows := p.logNumRows + 1
+    logFinalPolyLen := p.logFinalPolyLen + 1 }
+
+/-- Active WHIR ladder parameters executed by the verifier core:
+identical to `p` in transparent mode, and `p.zkExtParams` (MSB-blinded) in ZK mode. -/
+def activeParams (p : WhirParams) : WhirParams :=
+  match p.mode with
+  | .transparent => p
+  | .zk => p.zkExtParams
+
+/-- Structural validity check for a WHIR ladder (including MSB-blinded active domain
+bounds, `0 < roundLeaves < 63`, `q > 0`, `qpow < 64`, and ZK blinding budget
+`q_0 * 2^k ≤ 2^m`). -/
 def shapeValid (p : WhirParams) : Bool :=
+  let pAct := p.activeParams
   p.capHeight == 0 &&
   p.numCols > 0 &&
   p.foldingFactor > 0 &&
@@ -113,11 +131,14 @@ def shapeValid (p : WhirParams) : Bool :=
   p.logNumRows == p.logFinalPolyLen + p.numRounds * p.foldingFactor &&
   p.queryPowBits < 64 &&
   p.queries.all (· > 0) &&
+  pAct.roundDomain 0 <= 32 &&
+  (List.range pAct.numRounds).all (fun r =>
+    0 < pAct.roundLeaves r && pAct.roundLeaves r < 63) &&
   (match p.mode with
    | .transparent => p.zkSaltBytes == 0
-   | .zk => p.zkSaltBytes == 64) &&
-  p.roundDomain (p.numRounds - 1) <= 32 &&
-  p.roundDomain 0 <= 32
+   | .zk =>
+     p.zkSaltBytes == 64 &&
+     p.queries.headD 0 * (2 ^ p.foldingFactor) <= 2 ^ p.logNumRows)
 
 /-- Serialize `p` into a canonical little-endian domain-separation byte sequence
 bound into `whirTranscriptInit`. -/
@@ -139,19 +160,39 @@ end WhirParams
 
 /-! ## Locked 128-bit PQ presets (`N = 2^20`, `k = 3`, `domainShrink = 1`, `fln = 8`, `qpow = 28`) -/
 
-/-- Locked `v7-J` `N=2^20, C=20, b0=5, k=3` preset (`[100, 70, 54, 44]`). -/
+/-- Locked `v7-J` `N=2^20, C=20, k=3` preset:
+* `.transparent`: `b0 = 5`, queries `[100, 70, 54, 44]`
+* `.zk` (MSB-blinded `m_ext = 21`, `fln_ext = 9`): `b0 = 6`, queries `[84, 61, 49, 41]`
+  (keeps full Hop-4 + GKR LogUp `v7-zk` proof `< 500 KiB` and passes full 20-col MCA!). -/
 def v7JParams (mode : WhirMode := .transparent) : WhirParams :=
-  { logNumRows := 20, numCols := 20, logBlowup0 := 5, foldingFactor := 3,
-    domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
-    zkSaltBytes := mode.defaultSaltBytes, queries := [100, 70, 54, 44],
-    mode := mode, capHeight := 0 }
+  match mode with
+  | .transparent =>
+    { logNumRows := 20, numCols := 20, logBlowup0 := 5, foldingFactor := 3,
+      domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
+      zkSaltBytes := 0, queries := [100, 70, 54, 44],
+      mode := .transparent, capHeight := 0 }
+  | .zk =>
+    { logNumRows := 20, numCols := 20, logBlowup0 := 6, foldingFactor := 3,
+      domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
+      zkSaltBytes := 64, queries := [84, 61, 49, 41],
+      mode := .zk, capHeight := 0 }
 
-/-- Locked `CDHZ25` `N=2^20, C=20, b0=5, k=3` preset (`[106, 73, 56, 46]`). -/
+/-- Locked `CDHZ25` `N=2^20, C=20, k=3` preset:
+* `.transparent`: `b0 = 5`, queries `[106, 73, 56, 46]`
+* `.zk` (MSB-blinded `m_ext = 21`, `fln_ext = 9`): `b0 = 6`, queries `[86, 63, 50, 41]`
+  (keeps full Hop-4 + GKR LogUp `v7-zk` proof `< 500 KiB`!). -/
 def cdhz25Params (mode : WhirMode := .transparent) : WhirParams :=
-  { logNumRows := 20, numCols := 20, logBlowup0 := 5, foldingFactor := 3,
-    domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
-    zkSaltBytes := mode.defaultSaltBytes, queries := [106, 73, 56, 46],
-    mode := mode, capHeight := 0 }
+  match mode with
+  | .transparent =>
+    { logNumRows := 20, numCols := 20, logBlowup0 := 5, foldingFactor := 3,
+      domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
+      zkSaltBytes := 0, queries := [106, 73, 56, 46],
+      mode := .transparent, capHeight := 0 }
+  | .zk =>
+    { logNumRows := 20, numCols := 20, logBlowup0 := 6, foldingFactor := 3,
+      domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
+      zkSaltBytes := 64, queries := [86, 63, 50, 41],
+      mode := .zk, capHeight := 0 }
 
 /-- Locked `v7-J` `N=2^20, C=10, b0=4, k=3` preset (`[120, 80, 60, 48]`). -/
 def v7JC10B4Params (mode : WhirMode := .transparent) : WhirParams :=
@@ -274,17 +315,19 @@ structure WhirParamCert where
 
 namespace WhirParamCert
 
-/-- Verify the entire `WhirParamCert` against its ladder geometry and per-round
-dyadic Johnson + query soundness bounds in pure `Nat` arithmetic. -/
+/-- Verify the entire `WhirParamCert` against its active ladder geometry
+(`p.activeParams`: transparent `p`, or MSB-blinded `p.zkExtParams` in ZK mode) and
+per-round dyadic Johnson + query soundness bounds in pure `Nat` arithmetic. -/
 def checkOK (cert : WhirParamCert) : Bool :=
   let p := cert.params
+  let pAct := p.activeParams
   p.shapeValid &&
   cert.rounds.length == p.numRounds &&
   (List.range p.numRounds).all fun r =>
     match cert.rounds[r]?, p.queries[r]? with
     | some rc, some qr =>
-      rc.kappa == p.roundVars r &&
-      rc.logInvRate == p.roundBlowup r &&
+      rc.kappa == pAct.roundVars r &&
+      rc.logInvRate == pAct.roundBlowup r &&
       rc.numQueries == qr &&
       rc.queryPowBits == p.queryPowBits &&
       rc.checkOK
@@ -292,36 +335,61 @@ def checkOK (cert : WhirParamCert) : Bool :=
 
 end WhirParamCert
 
-/-- Kernel-certified `v7-J` `[100, 70, 54, 44]` ladder at `(3/4) / 2^261` (`qpow = 28`). -/
+/-- Kernel-certified `v7-J` ladder at `(3/4) / 2^261` (`qpow = 28`):
+* `.transparent`: `κ = [20, 17, 14, 11]`, `R = [5, 7, 9, 11]`, `q = [100, 70, 54, 44]`
+* `.zk` (MSB-blinded): `κ = [21, 18, 15, 12]`, `R = [6, 8, 10, 12]`, `q = [84, 61, 49, 41]`. -/
 def v7JCert (mode : WhirMode := .transparent) : WhirParamCert where
   params := v7JParams mode
-  rounds := [
-    ⟨20, 5,  45164, 194367939316, 100, 28, 261, 3, 4⟩,
-    ⟨17, 7,  22532,  97183645270,  70, 28, 261, 3, 4⟩,
-    ⟨14, 9,  12136,  48590525066,  54, 28, 261, 3, 4⟩,
-    ⟨11, 11,  6722,  24290071633,  44, 28, 261, 3, 4⟩
-  ]
+  rounds := match mode with
+    | .transparent => [
+        ⟨20, 5,  45164, 194367939316, 100, 28, 261, 3, 4⟩,
+        ⟨17, 7,  22532,  97183645270,  70, 28, 261, 3, 4⟩,
+        ⟨14, 9,  12136,  48590525066,  54, 28, 261, 3, 4⟩,
+        ⟨11, 11,  6722,  24290071633,  44, 28, 261, 3, 4⟩
+      ]
+    | .zk => [
+        ⟨21, 6,  85000, 137438920703,  84, 28, 261, 3, 4⟩,
+        ⟨18, 8,  33505,  68719345663,  61, 28, 261, 3, 4⟩,
+        ⟨15, 10, 23342,  34359214075,  49, 28, 261, 3, 4⟩,
+        ⟨12, 12, 15545,  17177771903,  41, 28, 261, 3, 4⟩
+      ]
 
-/-- Kernel-certified `CDHZ25` `[106, 73, 56, 46]` ladder at `(3/4) / 2^261` (`qpow = 28`). -/
+/-- Kernel-certified `CDHZ25` ladder at `(3/4) / 2^261` (`qpow = 28`):
+* `.transparent`: `κ = [20, 17, 14, 11]`, `R = [5, 7, 9, 11]`, `q = [106, 73, 56, 46]`
+* `.zk` (MSB-blinded): `κ = [21, 18, 15, 12]`, `R = [6, 8, 10, 12]`, `q = [86, 63, 50, 41]`. -/
 def cdhz25Cert (mode : WhirMode := .transparent) : WhirParamCert where
   params := cdhz25Params mode
-  rounds := [
-    ⟨20, 5, 85050, 194367939316, 106, 28, 261, 3, 4⟩,
-    ⟨17, 7, 43247,  97183645270,  73, 28, 261, 3, 4⟩,
-    ⟨14, 9, 23974,  48590525066,  56, 28, 261, 3, 4⟩,
-    ⟨11, 11, 15919, 24290071633,  46, 28, 261, 3, 4⟩
-  ]
+  rounds := match mode with
+    | .transparent => [
+        ⟨20, 5, 85050, 194367939316, 106, 28, 261, 3, 4⟩,
+        ⟨17, 7, 43247,  97183645270,  73, 28, 261, 3, 4⟩,
+        ⟨14, 9, 23974,  48590525066,  56, 28, 261, 3, 4⟩,
+        ⟨11, 11, 15919, 24290071633,  46, 28, 261, 3, 4⟩
+      ]
+    | .zk => [
+        ⟨21, 6, 114896, 137438920703, 86, 28, 261, 3, 4⟩,
+        ⟨18, 8,  59476,  68719345663, 63, 28, 261, 3, 4⟩,
+        ⟨15, 10, 33883,  34359214075, 50, 28, 261, 3, 4⟩,
+        ⟨12, 12, 15545,  17177771903, 41, 28, 261, 3, 4⟩
+      ]
 
 /-- Kernel-certified `v7-J` `N=2^20, C=10, b0=4, k=3` `[120, 80, 60, 48]` ladder
 at `(3/4) / 2^261` (`qpow = 28`). -/
 def v7JC10B4Cert (mode : WhirMode := .transparent) : WhirParamCert where
   params := v7JC10B4Params mode
-  rounds := [
-    ⟨20, 4, 20326, 274877775871, 120, 28, 261, 3, 4⟩,
-    ⟨17, 6, 15392, 137438429182,  80, 28, 261, 3, 4⟩,
-    ⟨14, 8, 10364,  68717379551,  60, 28, 261, 3, 4⟩,
-    ⟨11, 10,  6554, 34351348735,  48, 28, 261, 3, 4⟩
-  ]
+  rounds := match mode with
+    | .transparent => [
+        ⟨20, 4, 20326, 274877775871, 120, 28, 261, 3, 4⟩,
+        ⟨17, 6, 15392, 137438429182,  80, 28, 261, 3, 4⟩,
+        ⟨14, 8, 10364,  68717379551,  60, 28, 261, 3, 4⟩,
+        ⟨11, 10,  6554, 34351348735,  48, 28, 261, 3, 4⟩
+      ]
+    | .zk => [
+        ⟨21, 4, 40652, 274877841407, 120, 28, 261, 3, 4⟩,
+        ⟨18, 6, 30783, 137438691327,  80, 28, 261, 3, 4⟩,
+        ⟨15, 8, 20724,  68718428151,  60, 28, 261, 3, 4⟩,
+        ⟨12, 10, 13091, 34355543807,  48, 28, 261, 3, 4⟩
+      ]
 
 theorem v7JCert_transparent_ok : (v7JCert .transparent).checkOK = true := by decide +kernel
 theorem v7JCert_zk_ok : (v7JCert .zk).checkOK = true := by decide +kernel

@@ -1,7 +1,7 @@
-import CertiFriP3.VerifyBytes
-import CertiFri.Stark.BalanceField
-import CertiFri.Stark.PrefixChannels
-import CertiFri.Stark.StatementExact
+import Cryptix.CertiFRI.P3.VerifyBytes
+import Cryptix.CertiFRI.Stark.BalanceField
+import Cryptix.CertiFRI.Stark.PrefixChannels
+import Cryptix.CertiFRI.Stark.StatementExact
 
 /-!
 # The lookup-balance checks on a key file
@@ -30,7 +30,7 @@ shard, `2 ^ 17` messages, messages up to the longest lookup, and the row budgets
 `3 p ^ 3 / 2 ^ 130`.
 -/
 
-open CertiFri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
+open Cryptix.CertiFRI Cryptix.CertiFRI.Stark Cryptix.CertiFRI.P3 Cryptix.CertiFRI.P3.Wire
 
 abbrev G := Goldilocks
 abbrev Sig := Array (Option G)

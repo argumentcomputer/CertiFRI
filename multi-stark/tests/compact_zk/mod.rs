@@ -3,7 +3,7 @@
 //! A copy of `encode_v6_zk` / `decode_v6_zk` and their layout from Ix's
 //! `crates/stark-shrinker/src/compact_codec.rs` (`CODEC_VERSION = 1`), which
 //! depend on multi-stark types only. The fixtures of the Lean decoder
-//! (`CertiFriP3/CompactZk.lean`) are written with it.
+//! (`Cryptix/CertiFRI/P3/CompactZk.lean`) are written with it.
 
 use multi_stark::{
     config::ProofConfig,

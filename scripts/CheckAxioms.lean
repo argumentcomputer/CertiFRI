@@ -1,6 +1,5 @@
-import CertiFri
-import CertiFriP3
-import CertiFriProofs
+import Cryptix
+import CryptixProofs
 
 /-!
 # Axiom check
@@ -8,7 +7,7 @@ import CertiFriProofs
 Run from `Proofs/`, after `lake build`, with `lake env lean ../scripts/CheckAxioms.lean`
 (`scripts/ci.sh axioms` does this).
 
-Every constant declared in a module of `CertiFri`, `CertiFriP3` or `CertiFriProofs` must depend
+Every constant declared in a module of `Cryptix` or `CryptixProofs` must depend
 on no axiom other than `propext`, `Classical.choice` and `Quot.sound`. Dependencies are followed
 through types, values, proofs, constructors and recursor rules, across the whole environment
 (Mathlib and the core library included). This excludes `sorry` (`sorryAx`), `native_decide`
@@ -19,13 +18,13 @@ The canary below is an axiom of this file and a theorem that uses it. The check 
 the traversal finds that dependency, so it cannot pass by finding nothing.
 -/
 
-axiom CertiFriAxiomCheck.canary : True
+axiom CryptixAxiomCheck.canary : True
 
-theorem CertiFriAxiomCheck.canaryUse : True := CertiFriAxiomCheck.canary
+theorem CryptixAxiomCheck.canaryUse : True := CryptixAxiomCheck.canary
 
 open Lean
 
-namespace CertiFriAxiomCheck
+namespace CryptixAxiomCheck
 
 /-- The constants a constant refers to: its type, its value or proof, its constructors or its
 inductive type, and its recursor rules. -/
@@ -43,11 +42,11 @@ def deps : ConstantInfo → Array Name
 def allowed : Array Name := #[``propext, ``Classical.choice, ``Quot.sound]
 
 /-- The checked libraries, as module-name prefixes. -/
-def libraries : Array Name := #[`CertiFri, `CertiFriP3, `CertiFriProofs]
+def libraries : Array Name := #[`Cryptix, `CryptixProofs]
 
-end CertiFriAxiomCheck
+end CryptixAxiomCheck
 
-open CertiFriAxiomCheck in
+open CryptixAxiomCheck in
 run_meta do
   let env ← getEnv
   let kenv := env.checked.get
@@ -73,7 +72,7 @@ run_meta do
           seen := seen.insert d
           todo := todo.push d
           reach := reach.insert d ((reach.getD d #[]).push a)
-  unless (reach.getD ``CertiFriAxiomCheck.canaryUse #[]).contains ``CertiFriAxiomCheck.canary do
+  unless (reach.getD ``CryptixAxiomCheck.canaryUse #[]).contains ``CryptixAxiomCheck.canary do
     throwError "axiom check: the canary dependency was not found; the traversal is broken"
   let mut mods := 0
   let mut consts := 0

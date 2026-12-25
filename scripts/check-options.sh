@@ -11,7 +11,7 @@ allow=$root/scripts/option-allow.txt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$root"
-git ls-files -z -- 'CertiFri*.lean' 'CertiFri/*.lean' 'CertiFriP3/*.lean' 'CertiFriTest/*.lean' \
+git ls-files -z -- 'Cryptix.lean' 'Cryptix/*.lean' 'CryptixTest.lean' 'CryptixTest/*.lean' \
     'Proofs/*.lean' |
   LC_ALL=C xargs -0 -r awk -f "$root/scripts/check-options.awk" > "$work/found"
 { [ -e "$allow" ] && sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allow" |

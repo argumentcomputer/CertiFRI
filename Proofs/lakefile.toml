@@ -1,9 +1,9 @@
-# The mathematical model of the verifier and the theorems about it. Mathlib is
+# The mathematical model and security theorems for `cryptix`. Mathlib is
 # confined to this package; its release matches the toolchain in
 # `lean-toolchain`, which must stay equal to the root package's.
-name = "certifri-proofs"
-version = "0.1.0"
-defaultTargets = ["CertiFriProofs"]
+name = "cryptix-proofs"
+version = "0.6.0"
+defaultTargets = ["CryptixProofs"]
 allowNonModules = true
 
 [leanOptions]
@@ -15,19 +15,14 @@ git = "https://github.com/leanprover-community/mathlib4"
 rev = "v4.37.1"
 
 [[require]]
-name = "certifri"
+name = "cryptix"
 path = ".."
 
 [[lean_lib]]
-name = "CertiFriProofs"
-
-# Isolated WHIR mathematical proofs library; kept outside defaultTargets so
-# building CertiWhirProofs never triggers rebuilding CertiFriProofs.
-[[lean_lib]]
-name = "CertiWhirProofs"
+name = "CryptixProofs"
 
 # Theorems' runnable hypotheses evaluated on the test fixtures; imports the
 # root package's test library, so it is not part of the default target.
 [[lean_lib]]
-name = "CertiFriProofsFixtures"
-roots = ["CertiFriProofs.Audit128.CompleteFinalFixtures", "CertiFriProofs.Audit128.CompleteWitness"]
+name = "CryptixProofsFixtures"
+roots = ["CryptixProofs.CertiFRI.Audit128.CompleteFinalFixtures", "CryptixProofs.CertiFRI.Audit128.CompleteWitness"]

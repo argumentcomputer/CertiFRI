@@ -1,7 +1,7 @@
 //! Protocol `v7` (128-bit Post-Quantum QROM-Q1) cryptographic primitives:
 //!
 //! - Pure RFC 7693 `BLAKE2b-512` (512-bit internal state, 64-byte `[u64; 8]`
-//!   little-endian digests matching `CertiFri.P3.Digest64`), domain-separated
+//!   little-endian digests matching `Cryptix.CertiFRI.P3.Digest64`), domain-separated
 //!   via RFC 7693's 16-byte `personal` parameter block (zero extra message
 //!   bytes, keeping every 128-byte 2-to-1 Merkle node a single compression).
 //! - Fixed-state chained-absorb / counter-mode-squeeze Fiat-Shamir challenger
@@ -65,7 +65,7 @@ use crate::traits::{ExtensionModulus, ExtensionOf, Transcript};
 use crate::types::{CommitmentParameters, ExtVal5, FriParameters, Val};
 
 /// 64-byte `BLAKE2b-512` Merkle digest as 8 little-endian `u64` words,
-/// matching `CertiFri.P3.Digest64` (`|Digest64| = 2^512`).
+/// matching `Cryptix.CertiFRI.P3.Digest64` (`|Digest64| = 2^512`).
 pub type Digest64 = [u64; 8];
 
 /// 64-byte `BLAKE2b-512` Merkle cap commitment.
@@ -1382,7 +1382,7 @@ mod tests {
 
     #[test]
     fn blake2b512_rfc7693_kats() {
-        // Exact 6 KAT vectors matching `CertiFriP3/Blake2b.lean`.
+        // Exact 6 KAT vectors matching `Cryptix/CertiFRI/P3/Blake2b.lean`.
         let k0 = Blake2bDomain::Plain.hash_bytes(b"");
         assert_eq!(
             hex(&k0),
@@ -1588,7 +1588,7 @@ mod tests {
         assert_eq!(cfg_lb4.commitment_params().log_blowup, 4);
         assert_eq!(cfg_lb4.fri_params().num_queries, 140);
 
-        // Adaptive transcript vector for cross-checking Lean `CertiFriP3/V7Transcript.lean` & `Ix/Cert/V7/Transcript.lean`:
+        // Adaptive transcript vector for cross-checking Lean `Cryptix/CertiFRI/P3/V7Transcript.lean` & `Ix/Cert/V7/Transcript.lean`:
         let mut c = Blake2b512V7Challenger::<ExtVal6>::new(
             b"ix-v7-parity-seed",
             Blake2bDomain::V7TranscriptAbsorbBatch,

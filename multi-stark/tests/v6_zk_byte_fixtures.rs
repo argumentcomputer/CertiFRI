@@ -1,5 +1,5 @@
 //! The `v6-zk` byte fixtures of the Lean hiding verifier
-//! (`CertiFriTest/vectors/stark/v6-zk-bytes`): hiding verifying keys
+//! (`CryptixTest/CertiFRI/vectors/stark/v6-zk-bytes`): hiding verifying keys
 //! (`system.bin`), expected claims (`claims.bin`), expected batch messages
 //! (`messages.bin`) and hiding batch proofs (`proof.bin`), with a description
 //! of how each was made (`claims.json`).
@@ -213,7 +213,7 @@ fn messages_bytes(messages: &[BatchMessage<Config>]) -> Vec<u8> {
 /* ---------------------------------------------------------------------- */
 
 fn fixture_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../CertiFriTest/vectors/stark/v6-zk-bytes")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../CryptixTest/CertiFRI/vectors/stark/v6-zk-bytes")
 }
 
 fn regenerating() -> bool {

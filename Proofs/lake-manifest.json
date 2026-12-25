@@ -5,7 +5,7 @@
     {
       "type": "path",
       "scope": "",
-      "name": "certifri",
+      "name": "cryptix",
       "manifestFile": "lake-manifest.json",
       "inherited": false,
       "dir": "..",
@@ -121,7 +121,7 @@
       "configFile": "lakefile.toml"
     }
   ],
-  "name": "\u00abcertifri-proofs\u00bb",
+  "name": "\u00abcryptix-proofs\u00bb",
   "lakeDir": ".lake",
   "fixedToolchain": false
 }

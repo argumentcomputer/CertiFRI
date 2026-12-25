@@ -2,12 +2,12 @@
 # The checks CI runs (.github/workflows/ci.yml), one step per argument, from any directory:
 #
 #   scripts/ci.sh lean-build    that no Lean source sets maxHeartbeats or synthInstance.max* or
-#                               uses native_decide, sorry or implemented_by; the verifier, the
-#                               Plonky3 instantiation, the tests, then the
-#                               proofs, with warnings as errors (a `sorry` fails the build),
-#                               the fixture checks of the proofs (`CertiFriProofsFixtures`), and
+#                               uses native_decide, sorry or implemented_by; Cryptix and
+#                               CryptixTest, then CryptixProofs (CertiFRI + CertiWHIR),
+#                               with warnings as errors (a `sorry` fails the build),
+#                               the fixture checks of the proofs (`CryptixProofsFixtures`), and
 #                               that every axiom pin under Audit128/ has a statement lock
-#   scripts/ci.sh leanchecker   replay every module of CertiFri, CertiFriP3 and CertiFriProofs
+#   scripts/ci.sh leanchecker   replay every module of Cryptix and CryptixProofs
 #                               in the kernel (needs lean-build)
 #   scripts/ci.sh axioms        every constant of those libraries depends only on propext,
 #                               Classical.choice and Quot.sound (needs lean-build)
@@ -25,11 +25,12 @@ step() {
       # The proofs must be built with the verifier's toolchain.
       cmp lean-toolchain Proofs/lean-toolchain
       "$root/scripts/check-options.sh"
-      lake build --wfail
+      lake build --wfail Cryptix CryptixTest
       cd "$root/Proofs"
       lake exe cache get
-      lake build --wfail
-      lake build --wfail CertiFriProofsFixtures
+      lake build --wfail CryptixProofs.CertiWHIR
+      lake build --wfail CryptixProofs.CertiFRI
+      lake build --wfail CryptixProofsFixtures
       "$root/scripts/check-locks.sh"
       ;;
     leanchecker)
@@ -39,7 +40,7 @@ step() {
       # thread peaked at 7 GB, four at 30 GB. Hence one thread unless LEANCHECKER_THREADS is set.
       cd "$root/Proofs"
       LEAN_NUM_THREADS="${LEANCHECKER_THREADS:-1}" lake env leanchecker --verbose \
-        CertiFri CertiFriP3 CertiFriProofs
+        Cryptix CryptixProofs
       ;;
     axioms)
       cd "$root/Proofs"

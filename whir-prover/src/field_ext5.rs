@@ -1,5 +1,5 @@
 //! Goldilocks base field (`p = 2^64 - 2^32 + 1`), quintic binomial extension
-//! `GoldilocksExt5 = Fp[X]/(X^5 - 3)` matching `CertiFriP3/GoldilocksExt5.lean`
+//! `GoldilocksExt5 = Fp[X]/(X^5 - 3)` matching `Cryptix/CertiFRI/P3/GoldilocksExt5.lean`
 //! bit-for-bit, and 64-byte `BLAKE2b-512` digests (`Digest64`).
 
 use p3_field::extension::BinomialExtensionField;
@@ -15,18 +15,18 @@ pub type Val = Goldilocks;
 pub type Ext5 = BinomialExtensionField<Goldilocks, 5>;
 
 /// 64-byte `BLAKE2b-512` digest stored as 8 little-endian `u64` words,
-/// matching `CertiFri.P3.Digest64`.
+/// matching `Cryptix.CertiFRI.P3.Digest64`.
 pub type Digest64 = [u64; 8];
 
 /// Canonical Goldilocks prime modulus `p = 2^64 - 2^32 + 1`.
 pub const GOLDILOCKS_ORDER: u64 = 0xFFFF_FFFF_0000_0001;
 
 /// Multiplicative coset generator `g = 7` of Goldilocks (matches Plonky3
-/// `Val::GENERATOR` and `CertiFriP3`).
+/// `Val::GENERATOR` and `Cryptix.CertiFRI.P3`).
 pub const GOLDILOCKS_GENERATOR: u64 = 7;
 
 /// Primitive 5th root of unity `ζ = 3^((p-1)/5) mod p` in Goldilocks,
-/// matching `CertiFri.P3.GoldilocksExt5.zeta1`.
+/// matching `Cryptix.CertiFRI.P3.GoldilocksExt5.zeta1`.
 pub const EXT5_ZETA1: u64 = 1_041_288_259_238_279_555;
 
 /// Serialized byte length of a canonical `Val` (`8` LE bytes).

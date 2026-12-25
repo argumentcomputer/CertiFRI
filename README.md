@@ -1,4 +1,48 @@
-# certifri
+# Cryptix
+
+Unified Mathlib-free verified cryptography and proof-system library (`v0.6.0`).
+Only the verifiers and core primitives are certified in Lean; the Rust provers
+(`multi-stark/` and `whir-prover/`) are ordinary Rust crates until `Ix 0.7` adds
+`IxCC` GPU/PTX backends.
+
+## Naming Policy
+
+- **`Cryptix.Certi<Algorithm>`** for formally verified implementations of
+  existing published algorithms/protocols: `Cryptix.CertiFRI` (incl.
+  `Cryptix.CertiFRI.P3`), `Cryptix.CertiWHIR`, `Cryptix.CertiBlake2b`,
+  `Cryptix.CertiXChaCha20`.
+- **Novel names** strictly for genuine algorithmic/protocol novelty:
+  `Cryptix.B2M16`, `Cryptix.Hcbpt512`, `Cryptix.BlackQuartz`.
+- No dot in repo or package name: `Cryptix` / `cryptix` / `cryptix-proofs`.
+
+## Package Layout
+
+| Path | Contents |
+| --- | --- |
+| `Cryptix.lean` | Top-level Mathlib-free umbrella (`Cryptix.CertiFRI`, `Cryptix.CertiFRI.P3`, `Cryptix.CertiWHIR`, `Cryptix.CertiBlake2b`, `Cryptix.B2M16`, `Cryptix.Hcbpt512`, `Cryptix.BlackQuartz`, `Cryptix.CertiXChaCha20`). |
+| `Cryptix/CertiFRI/` | Certified FRI verifier and multi-stark verifier (`Stark/`), plus Plonky3 instantiation (`P3/`). |
+| `Cryptix/CertiWHIR/` | Executable WHIR / WHIR-ZK (ZOOK) verifier and certified dyadic Johnson bounds. |
+| `Cryptix/CertiBlake2b.lean` | Full RFC 7693 `BLAKE2b-512` (`outLen`, `key`, `salt[0..16]`, `personal[0..16]`) + frozen `/v1` `DomainTag` registry with kernel-checked disjointness against all 15 `CertiFRI` v7 and 10 `CertiWHIR` `ix/whir/*` tags. |
+| `Cryptix/B2M16.lean` | 16 KiB `BLAKE2b-512` streaming Merkle tree and `E9 08` outboard verifier (default wire version `[0x00, 0x06]`). |
+| `Cryptix/Hcbpt512.lean` | 512-bit hash-addressed compressed binary Patricia trie and `F8 40`/`F8 41`/`F8 42` proof codecs. |
+| `Cryptix/BlackQuartz/` | Cat-5 stateless hash-based signatures (`SLH-DSA-BLAKE2b-256s` `F9 20` and `SLH-DSA-SHAKE-256s` `F9 21`). |
+| `Cryptix/CertiXChaCha20.lean` | Key-committing `CMT-4` `XChaCha20-BLAKE2b-512` AEAD (`EA 09`). |
+| `CryptixTest/` | Executable KATs, Plonky3/multi-stark/WHIR reference-vector checks, negative controls, and primitive checks (`Primitives.lean`). |
+| `Proofs/` | Separate Lake package (`cryptix-proofs`) confining `mathlib @ v4.37.1`; exports `CryptixProofs.CertiFRI`, `CryptixProofs.CertiWHIR`, and `CryptixProofsFixtures`. |
+| `multi-stark/` | Rust GPU/CPU STARK prover crate (kept intact under crate name `multi-stark` until `Ix 0.7` adds `IxCC` GPU/PTX backends). |
+| `whir-prover/` | Rust WHIR / WHIR-ZK reference prover crate (kept intact under crate name `whir-prover` until `Ix 0.7` adds `IxCC` GPU/PTX backends). |
+| `plonky3/` | Submodule: Plonky3 at `3152b14a`. |
+
+```sh
+lake build --wfail Cryptix CryptixTest
+(cd Proofs && lake build --wfail CryptixProofs.CertiWHIR && lake build --wfail CryptixProofs.CertiFRI)
+./scripts/check-locks.sh && ./scripts/check-options.sh
+(cd Proofs && lake env lean ../scripts/CheckAxioms.lean)
+```
+
+---
+
+## CertiFRI Details (migrated from `certifri`)
 
 A FRI polynomial commitment verifier in Lean 4, with a proof of soundness.
 Only the verifier is certified. The prover is an ordinary Rust program.
@@ -6,7 +50,7 @@ Only the verifier is certified. The prover is an ordinary Rust program.
 The protocol is Plonky3's `TwoAdicFriPcs` at revision `3152b14a`, the revision
 the Rust prover pins, with folding by two. The theorems are about the
 commitment scheme and about the verifier of the STARK built on it, multi-stark
-in its v5 protocol (`CertiFri/Stark/`): see
+in its v5 protocol (`Cryptix/CertiFRI/Stark/`): see
 [The multi-stark verifier](#the-multi-stark-verifier). The protocol is not
 zero-knowledge.
 
@@ -563,8 +607,8 @@ Plonky3 prover serializes is not written.
 ## Benchmark
 
 ```sh
-(cd CertiFriTest/vectors/fri && cargo run --release -- --bench /tmp/bench 200)  # Plonky3's verifier
-lake exe certifri-bench /tmp/bench/bench-16.json 50                             # this verifier, compiled
+(cd CryptixTest/CertiFRI/vectors/fri && cargo run --release -- --bench /tmp/bench 200)  # Plonky3's verifier
+lake exe cryptix-bench /tmp/bench/bench-16.json 50                                        # this verifier, compiled
 ```
 
 Both verify the same proofs (blowup 4, 100 queries, 16 bits of grinding), on

@@ -1,6 +1,6 @@
 //! Unified `BLAKE2b-512` 16-byte `personal` domain tags (`ix/whir/*`) and
 //! chained-absorb / counter-mode-squeeze Fiat-Shamir challenger matching
-//! `CertiFriP3/V7Transcript.lean` bit-for-bit.
+//! `Cryptix/CertiFRI/P3/V7Transcript.lean` bit-for-bit.
 
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use rayon::prelude::*;
@@ -41,7 +41,7 @@ impl WhirDomain {
         Self::Shift,
     ];
 
-    /// Exact 16-byte RFC 7693 `personal` tag string matching `CertiFriP3/V7Transcript.lean`.
+    /// Exact 16-byte RFC 7693 `personal` tag string matching `Cryptix/CertiFRI/P3/V7Transcript.lean`.
     #[inline]
     pub const fn personal(self) -> [u8; 16] {
         match self {
@@ -94,7 +94,7 @@ impl WhirDomain {
 }
 
 /// Fixed-state chained-absorb / counter-mode-squeeze Fiat-Shamir challenger
-/// matching `CertiFri.P3.V7.V7Challenger` (`CertiFriP3/V7Transcript.lean`):
+/// matching `Cryptix.CertiFRI.P3.V7.V7Challenger` (`Cryptix/CertiFRI/P3/V7Transcript.lean`):
 /// - `state_0 = H(WHIR_TX_INIT, 0_u64_le || 0^64 || seed)`
 /// - `state'  = H(WHIR_ABSORB,  round'_u64_le || state || pending)` on flush
 /// - `out     = H(WHIR_SQUEEZE, round_u64_le || state || squeeze_ctr_u64_le)`
@@ -109,7 +109,7 @@ pub struct WhirChallenger {
 }
 
 impl WhirChallenger {
-    /// Matches `CertiFri.P3.V7.V7Challenger.init seed .whirAbsorb .whirSqueeze`
+    /// Matches `Cryptix.CertiFRI.P3.V7.V7Challenger.init seed .whirAbsorb .whirSqueeze`
     /// bit-for-bit (`state_0 = H(WHIR_ABSORB, 0_u64_le || 0^64 || seed)`).
     pub fn new_v7_compat(seed: &[u8]) -> Self {
         let mut msg = Vec::with_capacity(72 + seed.len());
@@ -340,7 +340,7 @@ pub fn build_whir_init_seed(
     WhirDomain::TxInit.hash_bytes(&buf)
 }
 
-/// Builds the exact `initSeed` matching `CertiWhir.initWhirChallengerMulti`:
+/// Builds the exact `initSeed` matching `Cryptix.CertiWHIR.initWhirChallengerMulti`:
 /// `WHIR_TX_INIT.hashBytes(header4 || u64le(logN, C, b0, k, shrink, fln, ood, qpow, saltBytes, nRounds) || queries_u64le || evalPoint_ext5le || targets_ext5le)`.
 pub fn build_whir_multi_init_seed(
     header: [u8; 4],

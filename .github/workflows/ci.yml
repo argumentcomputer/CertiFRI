@@ -36,9 +36,9 @@ jobs:
           auto-config: false
           use-github-cache: false
           use-mathlib-cache: false
-      - name: Build CertiFri, CertiFriP3, CertiFriTest and the proofs (--wfail)
+      - name: Build Cryptix, CryptixTest, and CryptixProofs (--wfail)
         run: scripts/ci.sh lean-build
-      - name: Replay CertiFri, CertiFriP3 and CertiFriProofs in the kernel (leanchecker)
+      - name: Replay Cryptix and CryptixProofs in the kernel (leanchecker)
         run: scripts/ci.sh leanchecker
       - name: Axiom check
         run: scripts/ci.sh axioms

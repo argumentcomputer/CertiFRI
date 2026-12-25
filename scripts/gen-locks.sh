@@ -2,7 +2,7 @@
 # Writes an audit file of signature locks: for every constant named in NAMES (one fully qualified
 # name per line), a `#guard_msgs in #check @name` of its statement, or for a predicate or an
 # inductive type a `#guard_msgs in #print name` of its body. The expected messages are produced by
-# running the same commands in the same scope (`namespace CertiFri.Audit128`), so the file builds
+# running the same commands in the same scope (`namespace Cryptix.CertiFRI.Audit128`), so the file builds
 # exactly when no locked statement has changed. Run from anywhere; needs the modules built.
 # Statements print with deep terms shown (`pp.deepTerms`) and an unlimited step budget, so a lock
 # fixes the whole statement; the only elisions left are proof terms (`pp.proofs` is off, so that a
@@ -25,7 +25,7 @@ gen=$work/Gen.lean
 {
   for m in "$@"; do echo "import $m"; done
   echo
-  echo "namespace CertiFri.Audit128"
+  echo "namespace Cryptix.CertiFRI.Audit128"
   echo
   echo "set_option pp.deepTerms true"
   echo "set_option pp.maxSteps 10000000"
@@ -75,7 +75,7 @@ gen=$work/Gen.lean
 EOF
   echo "  IO.FS.writeFile \"$work/body\" out"
   echo
-  echo "end CertiFri.Audit128"
+  echo "end Cryptix.CertiFRI.Audit128"
 } > "$gen"
 cd "$root/Proofs"
 lake env lean "$gen"
@@ -84,12 +84,12 @@ lake env lean "$gen"
   echo
   cat "$header"
   echo
-  echo "namespace CertiFri.Audit128"
+  echo "namespace Cryptix.CertiFRI.Audit128"
   echo
   echo "set_option pp.deepTerms true"
   echo "set_option pp.maxSteps 10000000"
   echo
   cat "$work/body"
-  echo "end CertiFri.Audit128"
+  echo "end Cryptix.CertiFRI.Audit128"
 } > "$out"
 echo "wrote $out ($(grep -c '^#guard_msgs' "$out") locks)"

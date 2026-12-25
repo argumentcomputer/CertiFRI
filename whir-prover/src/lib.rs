@@ -3,7 +3,7 @@
 //!
 //! Includes:
 //! - Exact `BLAKE2b-512` 16-byte `personal` domain tags (`ix/whir/*`) matching
-//!   `CertiFriP3/V7Transcript.lean` and `CertiWhir`.
+//!   `Cryptix/CertiFRI/P3/V7Transcript.lean` and `Cryptix.CertiWHIR`.
 //! - Two-cursor wire framing (`[0xF9, 0x04, 0x00, 0x06]` transparent and
 //!   `[0xF9, 0x05, 0x00, 0x06]` hiding `v7-whir-128-zk`).
 //! - Pruned binary `BLAKE2b-512` Merkle trees (`cap_height = 0`) with a

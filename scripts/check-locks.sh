@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Every constant whose axioms an audit file under Proofs/CertiFriProofs/Audit128/ pins
+# Every constant whose axioms an audit file under Proofs/CryptixProofs/CertiFRI/Audit128/ pins
 # (`#print axioms name`) also has a statement lock in one of those files: `#check @name` for a
 # theorem, or `#print name` for the body of a definition. Prints every pinned name without a lock
 # that is not in scripts/lock-allow.txt, and fails if there is one. Reads the sources only; the
 # locks themselves are checked by building the audit files.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-dir=$root/Proofs/CertiFriProofs/Audit128
+dir=$root/Proofs/CryptixProofs/CertiFRI/Audit128
 allow=$root/scripts/lock-allow.txt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

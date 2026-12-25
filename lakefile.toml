@@ -1,46 +1,30 @@
-# The executable verifier. It has no dependency beyond the Lean toolchain, so a
-# consumer can `require certifri` without inheriting Mathlib. Everything that
-# needs Mathlib (the mathematical model, refinement and security theorems)
-# lives in the separate package under `Proofs/`.
-name = "certifri"
-version = "0.1.0"
-defaultTargets = ["CertiFri", "CertiFriP3", "CertiFriTest"]
+# Cryptix — Unified Mathlib-Free Verified Cryptography & Proof-System Library.
+# All Mathlib-dependent models, refinements, and security theorems live in the
+# separate `Proofs/` package (`cryptix-proofs`).
+name = "cryptix"
+version = "0.6.0"
+defaultTargets = ["Cryptix", "CryptixTest"]
+allowNonModules = true
 
 [leanOptions]
 autoImplicit = false
 
 [[lean_lib]]
-name = "CertiFri"
+name = "Cryptix"
 
-# The Plonky3 instantiation of the verifier's primitives: the fields, BLAKE3,
-# the challenger, proof decoding. Tested against Plonky3; the laws of the
-# fields are proved in `Proofs/`.
+# Executable checks, KATs, and negative controls against reference code.
+# Built by default so that any failing `#guard` fails the build.
 [[lean_lib]]
-name = "CertiFriP3"
+name = "CryptixTest"
 
-# Executable checks against reference code. Not part of the verifier; built by
-# default so that a failing check fails the build.
-[[lean_lib]]
-name = "CertiFriTest"
-
-# Mathlib-free executable WHIR / WHIR-ZK (ZOOK) verifier and dyadic Johnson
-# parameter certificates. Isolated from `defaultTargets` so existing CertiFri
-# builds are unchanged.
-[[lean_lib]]
-name = "CertiWhir"
-
-# Self-contained round-trip and negative-control tests for `CertiWhir`.
-[[lean_lib]]
-name = "CertiWhirTest"
-
-# Times the verifier, as compiled code, on a vector written by
-# `CertiFriTest/vectors/fri`. Not built by default.
+# Times the CertiFRI verifier, as compiled code, on a vector written by
+# `CryptixTest/CertiFRI/vectors/fri`. Not built by default.
 [[lean_exe]]
-name = "certifri-bench"
-root = "CertiFriTest.Bench"
+name = "cryptix-bench"
+root = "CryptixTest.CertiFRI.Bench"
 
 # Times the commitment to fixed traces (`FixedKeygen.fixedRoot`), as compiled
 # code, on synthetic traces. Not built by default.
 [[lean_exe]]
-name = "certifri-fixedkeygen-bench"
-root = "CertiFriTest.BenchFixedKeygen"
+name = "cryptix-fixedkeygen-bench"
+root = "CryptixTest.CertiFRI.BenchFixedKeygen"

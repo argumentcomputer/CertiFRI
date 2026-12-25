@@ -1,5 +1,5 @@
 //! The fixed traces of the `pinned_three_shard` key of the Lean verifier's
-//! `v6` byte fixtures (`CertiFriTest/vectors/stark/v6-bytes`).
+//! `v6` byte fixtures (`CryptixTest/CertiFRI/vectors/stark/v6-bytes`).
 //!
 //! The test builds the two-circuit system of `v6_byte_fixtures.rs` at the
 //! multi-circuit profile with stage-1 pinning, writes the fixed traces the
@@ -7,7 +7,7 @@
 //! `CERTIFRI_REGEN_FIXTURES` (and otherwise requires the file to hold them),
 //! and checks that the circuit digest and the root of the preprocessed
 //! commitment are the ones in the checked-in key `system.bin`. The Lean test
-//! `CertiFriTest/Stark/FixedKeygen.lean` recomputes that root from
+//! `CryptixTest/CertiFRI/Stark/FixedKeygen.lean` recomputes that root from
 //! `fixed_trace.bin`.
 //!
 //! `fixed_trace.bin` holds little-endian `u64` words: the number of circuits,
@@ -128,7 +128,7 @@ fn fixed_trace_bytes(system: &System<Config>) -> Vec<u8> {
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../CertiFriTest/vectors/stark/v6-bytes/pinned_three_shard")
+        .join("../CryptixTest/CertiFRI/vectors/stark/v6-bytes/pinned_three_shard")
 }
 
 /// Writes `bytes` to `path` under `CERTIFRI_REGEN_FIXTURES`, and otherwise
@@ -211,7 +211,7 @@ fn synthetic_system() -> System<Config> {
 }
 
 /// The root of the commitment to the synthetic fixed traces, which
-/// `CertiFriTest/Stark/FixedKeygen.lean` recomputes with `FixedKeygen.fixedRoot`, is
+/// `CryptixTest/CertiFRI/Stark/FixedKeygen.lean` recomputes with `FixedKeygen.fixedRoot`, is
 /// `fixed-keygen/synthetic_root.bin` (written under `CERTIFRI_REGEN_FIXTURES`).
 #[test]
 fn synthetic_fixed_root() {
@@ -228,7 +228,7 @@ fn synthetic_fixed_root() {
         .roots();
     assert_eq!(roots.len(), 1);
     let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../CertiFriTest/vectors/stark/fixed-keygen");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../CryptixTest/CertiFRI/vectors/stark/fixed-keygen");
     if std::env::var_os("CERTIFRI_REGEN_FIXTURES").is_some() {
         std::fs::create_dir_all(&dir).unwrap();
     }

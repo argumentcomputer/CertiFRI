@@ -1,5 +1,5 @@
 //! The `v6` byte fixtures of the Lean verifier
-//! (`CertiFriTest/vectors/stark/v6-bytes`): verifying keys (`system.bin`),
+//! (`CryptixTest/CertiFRI/vectors/stark/v6-bytes`): verifying keys (`system.bin`),
 //! expected claims (`claims.bin`) and batch proofs (`proof.bin`), with a
 //! description of how each was made (`claims.json`).
 //!
@@ -12,7 +12,7 @@
 //! soundness theorems.
 //!
 //! The key is the dense `v6` format of Ix's `stark-key` crate in layout
-//! version [`KEY_VERSION`], as the Lean decoder (`CertiFriP3/Wire.lean`)
+//! version [`KEY_VERSION`], as the Lean decoder (`Cryptix/CertiFRI/P3/Wire.lean`)
 //! reads it: `u16` header fields (the layout version, the extension degree,
 //! the FRI batching), the digest of the circuits, eight `u16` parameters (the
 //! seven commitment and FRI parameters, then the stage-1 pinning flag, `0` or
@@ -48,7 +48,7 @@ const KEY_VERSION: u16 = 7;
 /// the 32-byte digest, eight `u16` parameters.
 const KEY_HEADER_LEN: usize = 3 * 2 + 32 + 8 * 2;
 
-/// The header checks of the key decoder (`CertiFriP3/Wire.lean`, `key`):
+/// The header checks of the key decoder (`Cryptix/CertiFRI/P3/Wire.lean`, `key`):
 /// the layout version, the extension degree, the FRI batching and the
 /// pinning flag. Returns the flag.
 fn key_header(bytes: &[u8]) -> Result<bool, String> {
@@ -229,7 +229,7 @@ fn claims_bytes(claims: &[Vec<Val>]) -> Vec<u8> {
 /* ---------------------------------------------------------------------- */
 
 fn fixture_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../CertiFriTest/vectors/stark/v6-bytes")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../CryptixTest/CertiFRI/vectors/stark/v6-bytes")
 }
 
 /// Writes `bytes` to `path` under `CERTIFRI_REGEN_FIXTURES`, and otherwise

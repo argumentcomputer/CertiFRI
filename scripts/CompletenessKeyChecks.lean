@@ -1,6 +1,6 @@
-import CertiFriP3.VerifyBytes
-import CertiFri.Stark.ConstraintsPlain
-import CertiFri.Stark.QuotientFits
+import Cryptix.CertiFRI.P3.VerifyBytes
+import Cryptix.CertiFRI.Stark.ConstraintsPlain
+import Cryptix.CertiFRI.Stark.QuotientFits
 
 /-!
 # The key-level hypotheses of completeness, on key files
@@ -19,7 +19,7 @@ A key file written with the version number `6` and the pinning flag (the layout 
 repository before the version number became `7`) is read with the version number `7`.
 -/
 
-open CertiFri CertiFri.Stark CertiFri.P3 CertiFri.P3.Wire
+open Cryptix.CertiFRI Cryptix.CertiFRI.Stark Cryptix.CertiFRI.P3 Cryptix.CertiFRI.P3.Wire
 
 /-- The position of a fixed trace counted among the circuits before it that have one. -/
 def rankOf (sys : System Goldilocks Digest) (ci : Nat) : Nat :=

@@ -2,25 +2,36 @@
 //! `whir-prover` (`N = 2^20`, `C = 20` base-field columns, `k = 3`, `fln = 8`,
 //! `qpow = 28`, `v7-J` & `CDHZ25` `< 500 KiB` in BOTH transparent and `v7-zk`!).
 //!
-//! ## Security upgrades closing `P0-1.1`, `P0-1.2`, and `P1-1.1`:
+//! ## Security guarantees (closes `P0-1.1`, `P0-1.2`, `P1-1.1`, and `P0-1.A`):
 //! 1. **Commit `root_0` FIRST:** all `C = 20` witness columns (MSB-blinded in ZK
 //!    mode, together with the 5 base columns of `g_ext`) are committed in `root_0`
 //!    and absorbed into the Hop-4 transcript BEFORE sampling any LogUp (`α_lu`) or
 //!    AIR (`τ, ζ`) challenges.
-//! 2. **Genuine GKR Rational LogUp (`P1-1.1`):** proves
-//!    `Σ_{x ∈ {0,1}^m} (1 / (α_lu - q(x)) - m(x) / (α_lu - t(x))) = 0` with
-//!    `∏_x (α_lu - q(x))(α_lu - t(x)) != 0` via a binary fractional-addition GKR
-//!    tree whose leaf claims `(num_m(r_lu), den_m(r_lu))` fold directly into the
-//!    degree-3 outer AIR sumcheck (zero extra columns, zero extra trees!).
-//! 3. **Authenticated Outer AIR ZOOK Mask (`P0-1.1`):**
-//!    In ZK mode, the `1 + 3m` coefficients of the outer AIR ZOOK mask `g_air` are
-//!    taken directly from `g_ext[N .. N + 1 + 3m]` committed in `root_0`.
-//!    `mask_sum = g_air.hypercube_sum()` is absorbed STRICTLY BEFORE squeezing
-//!    `zook_rho_air`, and `mask_eval = g_air(z_point)` is cryptographically
-//!    authenticated by WHIR-ZK via the sparse MSB-half linear weight `W_g(z_point)`
-//!    (zero extra columns, zero extra Merkle trees, exact `tvDist = 0` ZK!).
+//! 2. **Genuine GKR Rational LogUp (`P1-1.1`) + Exact `tvDist = 0` ZK-GKR (`P0-1.A`):**
+//!    - Proves `Σ_{x ∈ {0,1}^m} (1 / (α_lu - q(x)) - m(x) / (α_lu - t(x))) = 0` with
+//!      `∏_x (α_lu - q(x))(α_lu - t(x)) != 0` via a binary fractional-addition GKR tree.
+//!    - In ZK mode (`prove_hop4_zk`), ZERO raw witness data is revealed anywhere in
+//!      `air_section`:
+//!      * `α_lu ∉ Fp` is checked (so `α_lu - q(x) ≠ 0` and `α_lu - t(x) ≠ 0` holds
+//!        unconditionally for all base-field `q, t` without exposing raw `den_0`);
+//!      * `v_den_0 = (1 - y_0) * den_0 + y_0 * r_{d,0}` is uniformly blinded (`tvDist = 0`);
+//!      * Every GKR layer `l ∈ [0, m)` lifts to an `(l + 1)`-round degree-3 sumcheck
+//!        over `(x_0..x_{l-1}, y)` masked by a fresh ZOOK polynomial `G_l` committed
+//!        inside `g_ext[N .. 2N]` (`root_0`), emitting ONLY uniformly blinded layer
+//!        quads `[n̂0, n̂1, d̂0, d̂1] = (1 - y_{l+1}) * raw + y_{l+1} * fresh_r`;
+//!      * All mask spillover terms `y_l * (R_num,l + λ_l R_den,l)` cancel via committed
+//!        `offset_l = ∑ G_l - spill_l`, and all `2m + 2` linear functionals on `g_ext`
+//!        are batched under random `η` and cryptographically authenticated inside
+//!        WHIR-ZK via ONE `ExtraMaskOpening` (zero extra columns, zero extra trees!).
+//! 3. **Exact `tvDist = 0` Outer AIR Sumcheck (`P0-1.A`):**
+//!    In ZK mode, the outer AIR + LogUp-leaf sumcheck runs over all `m + 1` variables
+//!    `(x_0..x_{m-1}, x_m)` with `(1 - x_m)` selecting the witness half (`x_m = 0`),
+//!    masked by committed `g_air` in `g_ext`. At the final challenge `z_ext = (z_lo, z_m)`,
+//!    ONLY the MSB-blinded evaluations `col_evals_ext[c] = P̃_{c,ext}(z_lo, z_m) =
+//!    (1 - z_m) * P̃_c(z_lo) + z_m * R̃_c(z_lo)` are transmitted and opened directly by
+//!    WHIR-ZK at `(z_lo, z_m)` — raw unblinded `P̃_c(z_lo)` is NEVER transmitted!
 
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use rayon::prelude::*;
 
 use crate::field_ext5::{Digest64, Ext5, Val, ext5_from_base};
@@ -56,6 +67,12 @@ impl Hop4Witness {
     /// equality (`t(x) = q(x xor 1)` permutation), multiplicity `m(x) = 1`, and
     /// auxiliary check `h(x) = q(x) + d_0(x)`.
     pub fn generate_valid(log_n: usize, num_cols: usize) -> Self {
+        Self::generate_valid_with_seed(log_n, num_cols, 0)
+    }
+
+    /// Generates a valid deterministic `C = 20, N = 2^log_n` witness parameterized
+    /// by `seed` (producing distinct secret columns & lookup multisets for distinct seeds).
+    pub fn generate_valid_with_seed(log_n: usize, num_cols: usize, seed: u64) -> Self {
         assert_eq!(num_cols, 20, "Hop-4 prototype uses C = 20 columns");
         let n = 1usize << log_n;
         let mut cols: Vec<Vec<Val>> = (0..20).map(|_| vec![Val::ZERO; n]).collect();
@@ -84,12 +101,27 @@ impl Hop4Witness {
         let c_arr = [&mut c0[0], &mut c1[0], &mut c2[0], &mut c3[0]];
         let d_arr = [&mut d0[0], &mut d1[0], &mut d2[0], &mut d3[0]];
 
+        let salt_a = seed.wrapping_mul(101);
+        let salt_b = seed.wrapping_mul(211);
+        let salt_d = seed.wrapping_mul(307);
         for i in 0..n {
             let x = i as u64;
             for k in 0..4 {
-                let ak = Val::from_u64(x.wrapping_mul(17 + k as u64).wrapping_add(3));
-                let bk = Val::from_u64(x.wrapping_mul(31 + k as u64).wrapping_add(7));
-                let dk = Val::from_u64(x.wrapping_mul(13 + k as u64).wrapping_add(11));
+                let ak = Val::from_u64(
+                    x.wrapping_mul(17 + k as u64)
+                        .wrapping_add(3)
+                        .wrapping_add(salt_a),
+                );
+                let bk = Val::from_u64(
+                    x.wrapping_mul(31 + k as u64)
+                        .wrapping_add(7)
+                        .wrapping_add(salt_b),
+                );
+                let dk = Val::from_u64(
+                    x.wrapping_mul(13 + k as u64)
+                        .wrapping_add(11)
+                        .wrapping_add(salt_d),
+                );
                 a_arr[k][i] = ak;
                 b_arr[k][i] = bk;
                 d_arr[k][i] = dk;
@@ -144,6 +176,15 @@ fn eval_logup_leaf(vals: &[Ext5; 20], alpha_lu: Ext5) -> (Ext5, Ext5) {
     (num, den)
 }
 
+/// Returns `true` iff `x ∈ Ext5` lies in the prime base field `Fp` (`c1..c4 == 0`).
+/// When `alpha_lu ∉ Fp`, `alpha_lu - v != 0` holds unconditionally for every base-field
+/// witness element `v ∈ Fp`, guaranteeing `den_0 != 0` without revealing `den_0`.
+#[inline]
+fn is_base_field_ext5(x: Ext5) -> bool {
+    let s = BasedVectorSpace::<Val>::as_basis_coefficients_slice(&x);
+    s[1] == Val::ZERO && s[2] == Val::ZERO && s[3] == Val::ZERO && s[4] == Val::ZERO
+}
+
 /// Builds the binary GKR rational-addition tree over `N = 2^log_n` leaves:
 /// - `layers_num[log_n][x] = (α - t[x]) - m[x] * (α - q[x])`
 /// - `layers_den[log_n][x] = (α - q[x]) * (α - t[x])`
@@ -194,9 +235,13 @@ fn build_gkr_logup_tree(
     (layers_num, layers_den)
 }
 
-/// Proves the `log_n`-layer binary GKR Rational LogUp reduction from `(0, den_0)`
-/// at layer 0 down to `(v_num, v_den)` at leaf point `r_lu` (length `log_n`).
-fn prove_gkr_logup(
+/* ============================================================================
+ * Transparent GKR Rational LogUp & Outer AIR Sumcheck
+ * ============================================================================ */
+
+/// Proves the transparent `log_n`-layer binary GKR Rational LogUp reduction from
+/// `(0, den_0)` at layer 0 down to `(v_num, v_den)` at leaf point `r_lu`.
+fn prove_gkr_logup_transparent(
     q_col: &[Val],
     t_col: &[Val],
     m_col: &[Val],
@@ -243,62 +288,9 @@ fn prove_gkr_logup(
             let mut u_l = Vec::with_capacity(l);
             let mut cur_len = len;
             for _ in 0..l {
-                let pairs = cur_len / 2;
-                let evals = if pairs >= 2048 {
-                    (0..pairs)
-                        .into_par_iter()
-                        .map(|p| {
-                            let eq0 = eq_l[2 * p];
-                            let deq = eq_l[2 * p + 1] - eq0;
-                            let en0 = e_num[2 * p];
-                            let den_e = e_num[2 * p + 1] - en0;
-                            let on0 = o_num[2 * p];
-                            let don = o_num[2 * p + 1] - on0;
-                            let ed0 = e_den[2 * p];
-                            let ded = e_den[2 * p + 1] - ed0;
-                            let od0 = o_den[2 * p];
-                            let dod = o_den[2 * p + 1] - od0;
-                            let mut acc = [Ext5::ZERO; 4];
-                            for t in 0..4usize {
-                                let tf = ext5_from_base(Val::from_u64(t as u64));
-                                let eqt = eq0 + deq * tf;
-                                let ent = en0 + den_e * tf;
-                                let ont = on0 + don * tf;
-                                let edt = ed0 + ded * tf;
-                                let odt = od0 + dod * tf;
-                                acc[t] = eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
-                            }
-                            acc
-                        })
-                        .reduce(
-                            || [Ext5::ZERO; 4],
-                            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
-                        )
-                } else {
-                    let mut sum = [Ext5::ZERO; 4];
-                    for p in 0..pairs {
-                        let eq0 = eq_l[2 * p];
-                        let deq = eq_l[2 * p + 1] - eq0;
-                        let en0 = e_num[2 * p];
-                        let den_e = e_num[2 * p + 1] - en0;
-                        let on0 = o_num[2 * p];
-                        let don = o_num[2 * p + 1] - on0;
-                        let ed0 = e_den[2 * p];
-                        let ded = e_den[2 * p + 1] - ed0;
-                        let od0 = o_den[2 * p];
-                        let dod = o_den[2 * p + 1] - od0;
-                        for t in 0..4usize {
-                            let tf = ext5_from_base(Val::from_u64(t as u64));
-                            let eqt = eq0 + deq * tf;
-                            let ent = en0 + den_e * tf;
-                            let ont = on0 + don * tf;
-                            let edt = ed0 + ded * tf;
-                            let odt = od0 + dod * tf;
-                            sum[t] += eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
-                        }
-                    }
-                    sum
-                };
+                let evals = eval_gkr_layer_round(
+                    &eq_l, &e_num, &o_num, &e_den, &o_den, lam_l, cur_len / 2,
+                );
                 let coeffs = interpolate_small_nodes(&evals);
                 let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
                 claim = next_claim;
@@ -331,9 +323,75 @@ fn prove_gkr_logup(
     (r_cur, v_num, v_den)
 }
 
-/// Verifies the `log_n`-layer binary GKR Rational LogUp proof and returns
-/// `(r_lu, v_num, v_den)` claimed at the leaf layer.
-fn verify_gkr_logup(
+/// Evaluates one degree-3 GKR fractional-addition sumcheck round at `t = 0, 1, 2, 3`.
+fn eval_gkr_layer_round(
+    eq_l: &[Ext5],
+    e_num: &[Ext5],
+    o_num: &[Ext5],
+    e_den: &[Ext5],
+    o_den: &[Ext5],
+    lam_l: Ext5,
+    pairs: usize,
+) -> [Ext5; 4] {
+    if pairs >= 2048 {
+        (0..pairs)
+            .into_par_iter()
+            .map(|p| {
+                let eq0 = eq_l[2 * p];
+                let deq = eq_l[2 * p + 1] - eq0;
+                let en0 = e_num[2 * p];
+                let den_e = e_num[2 * p + 1] - en0;
+                let on0 = o_num[2 * p];
+                let don = o_num[2 * p + 1] - on0;
+                let ed0 = e_den[2 * p];
+                let ded = e_den[2 * p + 1] - ed0;
+                let od0 = o_den[2 * p];
+                let dod = o_den[2 * p + 1] - od0;
+                let mut acc = [Ext5::ZERO; 4];
+                for t in 0..4usize {
+                    let tf = ext5_from_base(Val::from_u64(t as u64));
+                    let eqt = eq0 + deq * tf;
+                    let ent = en0 + den_e * tf;
+                    let ont = on0 + don * tf;
+                    let edt = ed0 + ded * tf;
+                    let odt = od0 + dod * tf;
+                    acc[t] = eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
+                }
+                acc
+            })
+            .reduce(
+                || [Ext5::ZERO; 4],
+                |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+            )
+    } else {
+        let mut sum = [Ext5::ZERO; 4];
+        for p in 0..pairs {
+            let eq0 = eq_l[2 * p];
+            let deq = eq_l[2 * p + 1] - eq0;
+            let en0 = e_num[2 * p];
+            let den_e = e_num[2 * p + 1] - en0;
+            let on0 = o_num[2 * p];
+            let don = o_num[2 * p + 1] - on0;
+            let ed0 = e_den[2 * p];
+            let ded = e_den[2 * p + 1] - ed0;
+            let od0 = o_den[2 * p];
+            let dod = o_den[2 * p + 1] - od0;
+            for t in 0..4usize {
+                let tf = ext5_from_base(Val::from_u64(t as u64));
+                let eqt = eq0 + deq * tf;
+                let ent = en0 + den_e * tf;
+                let ont = on0 + don * tf;
+                let edt = ed0 + ded * tf;
+                let odt = od0 + dod * tf;
+                sum[t] += eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
+            }
+        }
+        sum
+    }
+}
+
+/// Verifies the transparent `log_n`-layer binary GKR Rational LogUp proof.
+fn verify_gkr_logup_transparent(
     log_n: usize,
     reader: &mut ProofReader<'_>,
     ch: &mut WhirChallenger,
@@ -385,58 +443,31 @@ fn verify_gkr_logup(
     Ok((r_cur, v_num, v_den))
 }
 
-/// Computes `⟨W_g(z_point), ext_col⟩` using ONLY the upper MSB half `ext_col[n .. n + 1 + 3*m]`.
-fn compute_sparse_weight_dot_base(ext_col: &[Val], z_point: &[Ext5]) -> Ext5 {
-    let m = z_point.len();
-    let n = 1usize << m;
-    assert_eq!(ext_col.len(), 2 * n);
-    let mut acc = ext5_from_base(ext_col[n]);
-    for (j, &zj) in z_point.iter().enumerate() {
-        let mut zp = zj;
-        for e in 0..3usize {
-            acc += zp * ext5_from_base(ext_col[n + 1 + 3 * j + e]);
-            zp *= zj;
-        }
-    }
-    acc
-}
-
-/// Result of running the outer Hop-4 GKR-LogUp + AIR sumcheck prover.
-struct OuterAirProveResult {
+struct OuterAirTransparentProveResult {
     z_point: Vec<Ext5>,
-    r_dots: Option<[Ext5; 20]>,
-    mask_eval: Option<Ext5>,
     air_section: Vec<u8>,
 }
 
-/// Runs the outer Hop-4 GKR Rational LogUp + degree-3 AIR sumcheck prover,
-/// bound strictly to the pre-committed `root0` (and in ZK mode deriving `g_air`
-/// directly from `zk_oracle.ext_cols[20..25][N .. N + 1 + 3*m]`).
-fn run_hop4_outer_prove(
+fn run_hop4_outer_prove_transparent(
     params: &WhirParams,
     cols: &[Vec<Val>],
     root0: &Digest64,
-    zk_oracle: Option<&CommittedZkOracle>,
-) -> OuterAirProveResult {
-    let zk = zk_oracle.is_some();
-    let header = if zk { HEADER_ZK } else { HEADER_TRANSPARENT };
+) -> OuterAirTransparentProveResult {
     let init_seed = build_whir_init_seed(
-        header,
-        &params.init_seed_scalars(if zk { 64 } else { 0 }),
+        HEADER_TRANSPARENT,
+        &params.init_seed_scalars(0),
         &params.queries,
         &[],
         Ext5::ZERO,
     );
     let mut ch = WhirChallenger::new(&init_seed);
-    let mut writer = ProofWriter::new(header);
+    let mut writer = ProofWriter::new(HEADER_TRANSPARENT);
 
-    // 1. Bind `root0` FIRST before squeezing any LogUp / AIR challenges!
     writer.push_digest64(root0);
     ch.observe_digest64(root0);
 
-    // 2. Genuine GKR Rational LogUp (`∑ 1/(α - q(x)) - m(x)/(α - t(x)) = 0`).
     let alpha_lu = ch.sample_ext5();
-    let (r_lu, v_num, v_den) = prove_gkr_logup(
+    let (r_lu, v_num, v_den) = prove_gkr_logup_transparent(
         &cols[16],
         &cols[17],
         &cols[18],
@@ -446,87 +477,36 @@ fn run_hop4_outer_prove(
         &mut ch,
     );
 
-    // 3. Outer AIR + LogUp-leaf combined degree-3 sumcheck challenges.
     let tau = ch.sample_ext5_vec(params.log_n);
     let zeta = ch.sample_ext5();
     let lam_num = ch.sample_ext5();
     let lam_den = ch.sample_ext5();
 
-    // 4. Optional ZOOK mask `g_air` derived from `g_ext[N .. N + 1 + 3*m]` committed in `root0`!
-    //    STRICT P0-1.1 ORDER: absorb `mask_sum` BEFORE squeezing `zook_rho_air`!
     let n = 1usize << params.log_n;
-    let (zook_rho_air, mask_poly) = if let Some(oracle) = zk_oracle {
-        let mask_len = 1 + 3 * params.log_n;
-        assert!(mask_len <= n, "need 1 + 3*log_n <= 2^log_n for MSB-half g_air");
-        let slice: Vec<Ext5> = (0..mask_len)
-            .map(|i| oracle.mask_coeff(params.num_cols, n + i))
-            .collect();
-        let g = ZookMaskPoly::from_flat_slice(params.log_n, 3, &slice);
-        let mask_sum = g.hypercube_sum();
-        writer.push_ext5(mask_sum);
-        ch.observe_tagged_ext5(WhirDomain::Sumcheck, mask_sum);
-        let rho = ch.sample_ext5();
-        (rho, Some(g))
-    } else {
-        (Ext5::ZERO, None)
-    };
-
     let mut eq_tau = eq_table(&tau);
     let mut eq_rlu = eq_table(&r_lu);
     let mut cur_cols: Vec<Vec<Ext5>> = cols
         .par_iter()
         .map(|col| col.iter().map(|&v| ext5_from_base(v)).collect())
         .collect();
-    let mut claim = lam_num * v_num
-        + lam_den * v_den
-        + match &mask_poly {
-            Some(g) => zook_rho_air * g.hypercube_sum(),
-            None => Ext5::ZERO,
-        };
+    let mut claim = lam_num * v_num + lam_den * v_den;
 
     let mut z_point = Vec::with_capacity(params.log_n);
     let mut cur_len = n;
-    for j in 0..params.log_n {
+    for _ in 0..params.log_n {
         let pairs = cur_len / 2;
-        let evals = (0..pairs)
-            .into_par_iter()
-            .map(|p| {
-                let mut acc = [Ext5::ZERO; 4];
-                let e0 = eq_tau[2 * p];
-                let de = eq_tau[2 * p + 1] - e0;
-                let l0 = eq_rlu[2 * p];
-                let dl = eq_rlu[2 * p + 1] - l0;
-                let mut c0 = [Ext5::ZERO; 20];
-                let mut dc = [Ext5::ZERO; 20];
-                for c in 0..20 {
-                    c0[c] = cur_cols[c][2 * p];
-                    dc[c] = cur_cols[c][2 * p + 1] - c0[c];
-                }
-                for t in 0..4usize {
-                    let tf = ext5_from_base(Val::from_u64(t as u64));
-                    let et = e0 + de * tf;
-                    let lt = l0 + dl * tf;
-                    let mut ct = [Ext5::ZERO; 20];
-                    for c in 0..20 {
-                        ct[c] = c0[c] + dc[c] * tf;
-                    }
-                    let air_val = eval_hop4_constraints(&ct, zeta);
-                    let (lu_num, lu_den) = eval_logup_leaf(&ct, alpha_lu);
-                    acc[t] = et * air_val + lt * (lam_num * lu_num + lam_den * lu_den);
-                }
-                acc
-            })
-            .reduce(
-                || [Ext5::ZERO; 4],
-                |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
-            );
-        let mut coeffs = interpolate_small_nodes(&evals);
-        if let Some(g) = &mask_poly {
-            let gp = g.round_poly(j, &z_point);
-            for d in 0..=3 {
-                coeffs[d] += zook_rho_air * gp[d];
-            }
-        }
+        let evals = eval_air_outer_round(
+            &eq_tau,
+            &eq_rlu,
+            &cur_cols,
+            zeta,
+            alpha_lu,
+            lam_num,
+            lam_den,
+            Ext5::ONE,
+            pairs,
+        );
+        let coeffs = interpolate_small_nodes(&evals);
         let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
         claim = next_claim;
         z_point.push(alpha);
@@ -546,49 +526,72 @@ fn run_hop4_outer_prove(
     }
     ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &col_evals);
 
-    let (r_dots, mask_eval) = if let (Some(oracle), Some(g)) = (zk_oracle, &mask_poly) {
-        let mut rd = [Ext5::ZERO; 20];
-        for c in 0..20 {
-            rd[c] = compute_sparse_weight_dot_base(&oracle.ext_cols[c], &z_point);
-            writer.push_ext5(rd[c]);
-        }
-        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &rd);
-        let me = g.eval(&z_point);
-        writer.push_ext5(me);
-        ch.observe_tagged_ext5(WhirDomain::Sumcheck, me);
-        (Some(rd), Some(me))
-    } else {
-        (None, None)
-    };
-
-    OuterAirProveResult {
+    OuterAirTransparentProveResult {
         z_point,
-        r_dots,
-        mask_eval,
         air_section: writer.into_proof(),
     }
 }
 
-/// Verified outputs from the outer Hop-4 GKR-LogUp + AIR sumcheck section.
-struct OuterAirVerifyResult {
+#[allow(clippy::too_many_arguments)]
+fn eval_air_outer_round(
+    eq_tau: &[Ext5],
+    eq_rlu: &[Ext5],
+    cur_cols: &[Vec<Ext5>],
+    zeta: Ext5,
+    alpha_lu: Ext5,
+    lam_num: Ext5,
+    lam_den: Ext5,
+    lu_scale: Ext5,
+    pairs: usize,
+) -> [Ext5; 4] {
+    (0..pairs)
+        .into_par_iter()
+        .map(|p| {
+            let mut acc = [Ext5::ZERO; 4];
+            let e0 = eq_tau[2 * p];
+            let de = eq_tau[2 * p + 1] - e0;
+            let l0 = eq_rlu[2 * p];
+            let dl = eq_rlu[2 * p + 1] - l0;
+            let mut c0 = [Ext5::ZERO; 20];
+            let mut dc = [Ext5::ZERO; 20];
+            for c in 0..20 {
+                c0[c] = cur_cols[c][2 * p];
+                dc[c] = cur_cols[c][2 * p + 1] - c0[c];
+            }
+            for t in 0..4usize {
+                let tf = ext5_from_base(Val::from_u64(t as u64));
+                let et = e0 + de * tf;
+                let lt = l0 + dl * tf;
+                let mut ct = [Ext5::ZERO; 20];
+                for c in 0..20 {
+                    ct[c] = c0[c] + dc[c] * tf;
+                }
+                let air_val = eval_hop4_constraints(&ct, zeta);
+                let (lu_num, lu_den) = eval_logup_leaf(&ct, alpha_lu);
+                acc[t] = et * air_val + lu_scale * lt * (lam_num * lu_num + lam_den * lu_den);
+            }
+            acc
+        })
+        .reduce(
+            || [Ext5::ZERO; 4],
+            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+        )
+}
+
+struct OuterAirTransparentVerifyResult {
     root0: Digest64,
     z_point: Vec<Ext5>,
     col_evals: [Ext5; 20],
-    r_dots: Option<[Ext5; 20]>,
-    mask_eval: Option<Ext5>,
 }
 
-/// Verifies the outer Hop-4 GKR Rational LogUp + AIR sumcheck section.
-fn run_hop4_outer_verify(
+fn run_hop4_outer_verify_transparent(
     params: &WhirParams,
     air_bytes: &[u8],
-    zk: bool,
-) -> Result<OuterAirVerifyResult, WireError> {
-    let header = if zk { HEADER_ZK } else { HEADER_TRANSPARENT };
-    let mut reader = ProofReader::new(air_bytes, header)?;
+) -> Result<OuterAirTransparentVerifyResult, WireError> {
+    let mut reader = ProofReader::new(air_bytes, HEADER_TRANSPARENT)?;
     let init_seed = build_whir_init_seed(
-        header,
-        &params.init_seed_scalars(if zk { 64 } else { 0 }),
+        HEADER_TRANSPARENT,
+        &params.init_seed_scalars(0),
         &params.queries,
         &[],
         Ext5::ZERO,
@@ -599,23 +602,14 @@ fn run_hop4_outer_verify(
     ch.observe_digest64(&root0);
 
     let alpha_lu = ch.sample_ext5();
-    let (r_lu, v_num, v_den) = verify_gkr_logup(params.log_n, &mut reader, &mut ch)?;
+    let (r_lu, v_num, v_den) = verify_gkr_logup_transparent(params.log_n, &mut reader, &mut ch)?;
 
     let tau = ch.sample_ext5_vec(params.log_n);
     let zeta = ch.sample_ext5();
     let lam_num = ch.sample_ext5();
     let lam_den = ch.sample_ext5();
 
-    // STRICT P0-1.1 ORDER: read & observe `mask_sum` BEFORE squeezing `zook_rho_air`!
-    let (zook_rho_air, mut claim) = if zk {
-        let mask_sum = reader.read_ext5()?;
-        ch.observe_tagged_ext5(WhirDomain::Sumcheck, mask_sum);
-        let rho = ch.sample_ext5();
-        (rho, lam_num * v_num + lam_den * v_den + rho * mask_sum)
-    } else {
-        (Ext5::ZERO, lam_num * v_num + lam_den * v_den)
-    };
-
+    let mut claim = lam_num * v_num + lam_den * v_den;
     let mut z_point = Vec::with_capacity(params.log_n);
     for _ in 0..params.log_n {
         let (alpha, next_claim) = recv_sumcheck_poly(3, claim, &mut reader, &mut ch)?;
@@ -627,42 +621,803 @@ fn run_hop4_outer_verify(
     ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &eval_vec);
     let mut col_evals = [Ext5::ZERO; 20];
     col_evals.copy_from_slice(&eval_vec);
-
-    let (r_dots, mask_eval) = if zk {
-        let rd_vec = reader.read_ext5_vec(20)?;
-        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &rd_vec);
-        let mut rd = [Ext5::ZERO; 20];
-        rd.copy_from_slice(&rd_vec);
-        let me = reader.read_ext5()?;
-        ch.observe_tagged_ext5(WhirDomain::Sumcheck, me);
-        (Some(rd), Some(me))
-    } else {
-        (None, None)
-    };
     reader.finish()?;
 
     let eq_tau_z = eq_eval(&tau, &z_point);
     let eq_rlu_z = eq_eval(&r_lu, &z_point);
     let air_val = eval_hop4_constraints(&col_evals, zeta);
     let (lu_num, lu_den) = eval_logup_leaf(&col_evals, alpha_lu);
-    let mask_term = match mask_eval {
-        Some(me) => zook_rho_air * me,
-        None => Ext5::ZERO,
-    };
-    let expected =
-        eq_tau_z * air_val + eq_rlu_z * (lam_num * lu_num + lam_den * lu_den) + mask_term;
+    let expected = eq_tau_z * air_val + eq_rlu_z * (lam_num * lu_num + lam_den * lu_den);
     if expected != claim {
         return Err(WireError::Hop4ConstraintMismatch);
     }
 
-    Ok(OuterAirVerifyResult {
+    Ok(OuterAirTransparentVerifyResult {
         root0,
         z_point,
         col_evals,
-        r_dots,
-        mask_eval,
     })
 }
+
+/* ============================================================================
+ * Exact `tvDist = 0` Zero-Knowledge Hop-4 GKR-LogUp + Outer AIR (`P0-1.A` Fix)
+ * ============================================================================ */
+
+/// Deterministic slot allocation inside the MSB half `g_ext[N .. N + total_slots]`
+/// of the WHIR-ZK committed masking polynomial `g_ext` (`root_0`):
+/// - `[0]`: `r_{d,0}` (blinds `den_0` at layer 0)
+/// - `[1 + 4*(l-1) .. +4]` (`1 <= l <= m`): `[rn0, rn1, rd0, rd1]` blinding quad for layer `l`
+/// - `gkr_poly_off(l)` (`0 <= l < m`): `1 + 3*(l+1)` coeffs of degree-3 ZOOK mask `G_l`
+/// - `air_poly_off()`: `1 + 3*(m+1)` coeffs of degree-3 ZOOK mask `g_air`
+///
+/// Total slots: `250` at `m = 10` (`<= 1024`), `795` at `m = 20` (`<= 1,048,576`).
+#[derive(Clone, Copy, Debug)]
+struct Hop4ZkMaskLayout {
+    m: usize,
+}
+
+impl Hop4ZkMaskLayout {
+    #[inline]
+    fn new(log_n: usize) -> Self {
+        Self { m: log_n }
+    }
+
+    #[inline]
+    fn r_d0_off(&self) -> usize {
+        0
+    }
+
+    #[inline]
+    fn quad_off(&self, l: usize) -> usize {
+        debug_assert!(1 <= l && l <= self.m);
+        1 + 4 * (l - 1)
+    }
+
+    #[inline]
+    fn gkr_poly_off(&self, l: usize) -> usize {
+        debug_assert!(l < self.m);
+        1 + 4 * self.m + l + 3 * (l * (l + 1) / 2)
+    }
+
+    #[inline]
+    fn air_poly_off(&self) -> usize {
+        1 + 4 * self.m + self.m + 3 * (self.m * (self.m + 1) / 2)
+    }
+
+    #[inline]
+    fn total_slots(&self) -> usize {
+        self.air_poly_off() + 1 + 3 * (self.m + 1)
+    }
+}
+
+/// Validates Hop-4 ZK parameter budgets (Round-0 blinding + MSB-half `g_ext` mask slots
+/// + `10` extra `Fp`-linear functionals for `col_evals_ext` and `r_dots` on `P_{c,rnd}`).
+fn validate_hop4_zk_params(params: &WhirParams) -> Result<Hop4ZkMaskLayout, WireError> {
+    params.validate_zk()?;
+    let n = 1usize << params.log_n;
+    let layout = Hop4ZkMaskLayout::new(params.log_n);
+    if layout.total_slots() > n {
+        return Err(WireError::InvalidParams(
+            "Hop-4 ZK mask layout exceeds 2^log_n MSB slots",
+        ));
+    }
+    let r0_fp_functionals = (params.queries[0] as u128)
+        .checked_mul(1u128 << params.folding_factor)
+        .and_then(|v| v.checked_add(10))
+        .ok_or(WireError::InvalidParams("Hop-4 ZK blinding budget overflow"))?;
+    if r0_fp_functionals > (n as u128) {
+        return Err(WireError::InvalidParams(
+            "Hop-4 ZK blinding budget violated: q_0 * 2^k + 10 > 2^log_n",
+        ));
+    }
+    Ok(layout)
+}
+
+fn add_zook_sum_weights(w_slots: &mut [Ext5], poly_off: usize, num_vars: usize, scale: Ext5) {
+    debug_assert!(num_vars >= 1);
+    let two_m = ext5_from_base(Val::from_u64(1u64 << num_vars));
+    let two_m1 = ext5_from_base(Val::from_u64(1u64 << (num_vars - 1)));
+    w_slots[poly_off] += scale * two_m;
+    let coeff_count = 3 * num_vars;
+    let s1 = scale * two_m1;
+    for i in 1..=coeff_count {
+        w_slots[poly_off + i] += s1;
+    }
+}
+
+fn add_zook_eval_weights(w_slots: &mut [Ext5], poly_off: usize, point: &[Ext5], scale: Ext5) {
+    w_slots[poly_off] += scale;
+    for (j, &pj) in point.iter().enumerate() {
+        let mut zp = pj;
+        for e in 0..3usize {
+            w_slots[poly_off + 1 + 3 * j + e] += scale * zp;
+            zp *= pj;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_layer_rand_weights(
+    w_slots: &mut [Ext5],
+    layout: Hop4ZkMaskLayout,
+    l: usize,
+    r_l: &[Ext5],
+    y_l: Ext5,
+    lam_num: Ext5,
+    lam_den: Ext5,
+    scale: Ext5,
+) {
+    if l == 0 {
+        w_slots[layout.r_d0_off()] += scale * y_l * lam_den;
+    } else {
+        let b = r_l[0];
+        let omb = Ext5::ONE - b;
+        let qoff = layout.quad_off(l);
+        let sy = scale * y_l;
+        w_slots[qoff] += sy * lam_num * omb;
+        w_slots[qoff + 1] += sy * lam_num * b;
+        w_slots[qoff + 2] += sy * lam_den * omb;
+        w_slots[qoff + 3] += sy * lam_den * b;
+    }
+}
+
+struct GkrZkLayerRecord {
+    r_l: Vec<Ext5>,
+    y_l: Ext5,
+    lam_l: Ext5,
+    offset_l: Ext5,
+    u_l: Vec<Ext5>,
+    y_next: Ext5,
+    g_eval_l: Ext5,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_hop4_zk_mask_batch(
+    layout: Hop4ZkMaskLayout,
+    gkr_records: &[GkrZkLayerRecord],
+    r_lu: &[Ext5],
+    y_m: Ext5,
+    lam_num: Ext5,
+    lam_den: Ext5,
+    offset_air: Ext5,
+    z_ext: &[Ext5],
+    mask_eval_air: Ext5,
+    eta: Ext5,
+) -> (Vec<Ext5>, Ext5) {
+    let mut w_slots = vec![Ext5::ZERO; layout.total_slots()];
+    let mut mask_comb = Ext5::ZERO;
+    let mut eta_pow = Ext5::ONE;
+
+    for (l, rec) in gkr_records.iter().enumerate() {
+        // 1. `offset_l = G_l.hypercube_sum() - y_l * (R_num,l(r_l) + lam_l * R_den,l(r_l))`
+        add_zook_sum_weights(&mut w_slots, layout.gkr_poly_off(l), l + 1, eta_pow);
+        add_layer_rand_weights(
+            &mut w_slots,
+            layout,
+            l,
+            &rec.r_l,
+            rec.y_l,
+            Ext5::ONE,
+            rec.lam_l,
+            -eta_pow,
+        );
+        mask_comb += eta_pow * rec.offset_l;
+        eta_pow *= eta;
+
+        // 2. `g_eval_l = G_l(u_l ++ [y_next])`
+        let mut pt_l = Vec::with_capacity(l + 1);
+        pt_l.extend_from_slice(&rec.u_l);
+        pt_l.push(rec.y_next);
+        add_zook_eval_weights(&mut w_slots, layout.gkr_poly_off(l), &pt_l, eta_pow);
+        mask_comb += eta_pow * rec.g_eval_l;
+        eta_pow *= eta;
+    }
+
+    // 3. `offset_air = g_air.hypercube_sum() - y_m * (lam_num * R_num,m(r_lu) + lam_den * R_den,m(r_lu))`
+    add_zook_sum_weights(&mut w_slots, layout.air_poly_off(), layout.m + 1, eta_pow);
+    add_layer_rand_weights(
+        &mut w_slots,
+        layout,
+        layout.m,
+        r_lu,
+        y_m,
+        lam_num,
+        lam_den,
+        -eta_pow,
+    );
+    mask_comb += eta_pow * offset_air;
+    eta_pow *= eta;
+
+    // 4. `mask_eval_air = g_air(z_ext)`
+    add_zook_eval_weights(&mut w_slots, layout.air_poly_off(), z_ext, eta_pow);
+    mask_comb += eta_pow * mask_eval_air;
+
+    (w_slots, mask_comb)
+}
+
+#[inline]
+fn read_oracle_quad(
+    oracle: &CommittedZkOracle,
+    num_cols: usize,
+    n: usize,
+    qoff: usize,
+) -> [Ext5; 4] {
+    [
+        oracle.mask_coeff(num_cols, n + qoff),
+        oracle.mask_coeff(num_cols, n + qoff + 1),
+        oracle.mask_coeff(num_cols, n + qoff + 2),
+        oracle.mask_coeff(num_cols, n + qoff + 3),
+    ]
+}
+
+fn read_oracle_zook_poly(
+    oracle: &CommittedZkOracle,
+    num_cols: usize,
+    n: usize,
+    poly_off: usize,
+    num_vars: usize,
+) -> ZookMaskPoly {
+    let len = 1 + 3 * num_vars;
+    let slice: Vec<Ext5> = (0..len)
+        .map(|i| oracle.mask_coeff(num_cols, n + poly_off + i))
+        .collect();
+    ZookMaskPoly::from_flat_slice(num_vars, 3, &slice)
+}
+
+/// Proves the exact `tvDist = 0` ZK `log_n`-layer binary GKR Rational LogUp reduction:
+/// - NEVER reveals raw `den_0`, raw GKR sumcheck polynomials, or raw `[n0, n1, d0, d1]` quads!
+/// - Every layer's sumcheck is masked by committed `G_l` in `g_ext`, and every layer's quad
+///   is blinded at a random `y_{l+1}` by fresh committed `(rn0, rn1, rd0, rd1)` in `g_ext`.
+#[allow(clippy::too_many_arguments)]
+fn prove_gkr_logup_zk(
+    q_col: &[Val],
+    t_col: &[Val],
+    m_col: &[Val],
+    log_n: usize,
+    num_cols: usize,
+    alpha_lu: Ext5,
+    oracle: &CommittedZkOracle,
+    layout: Hop4ZkMaskLayout,
+    writer: &mut ProofWriter,
+    ch: &mut WhirChallenger,
+) -> (Vec<Ext5>, Ext5, Ext5, Ext5, Vec<GkrZkLayerRecord>) {
+    assert!(
+        !is_base_field_ext5(alpha_lu),
+        "alpha_lu unexpectedly landed in base field Fp"
+    );
+    let n = 1usize << log_n;
+    let (layers_num, layers_den) = build_gkr_logup_tree(q_col, t_col, m_col, log_n, alpha_lu);
+
+    let y_0 = ch.sample_ext5();
+    let r_d0 = oracle.mask_coeff(num_cols, n + layout.r_d0_off());
+    let mut v_num = Ext5::ZERO;
+    let mut v_den = fold_pair(layers_den[0][0], r_d0, y_0);
+    writer.push_ext5(v_den);
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, v_den);
+
+    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n);
+    let mut y_cur = y_0;
+    let mut records = Vec::with_capacity(log_n);
+
+    for l in 0..log_n {
+        let lam_l = ch.sample_ext5();
+        let g_l = read_oracle_zook_poly(oracle, num_cols, n, layout.gkr_poly_off(l), l + 1);
+        let spill_l = if l == 0 {
+            y_0 * lam_l * r_d0
+        } else {
+            let [rn0, rn1, rd0, rd1] = read_oracle_quad(oracle, num_cols, n, layout.quad_off(l));
+            let b = r_cur[0];
+            y_cur * (fold_pair(rn0, rn1, b) + lam_l * fold_pair(rd0, rd1, b))
+        };
+        let offset_l = g_l.hypercube_sum() - spill_l;
+        writer.push_ext5(offset_l);
+        ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_l);
+
+        let mut claim = (v_num + lam_l * v_den) + offset_l;
+        let scale_l = Ext5::ONE - y_cur;
+
+        let (u_l, eq_val, n0, n1, d0, d1) = if l == 0 {
+            (
+                Vec::new(),
+                Ext5::ONE,
+                layers_num[1][0],
+                layers_num[1][1],
+                layers_den[1][0],
+                layers_den[1][1],
+            )
+        } else {
+            let len = 1usize << l;
+            let mut eq_l = eq_table(&r_cur);
+            let mut e_num = Vec::with_capacity(len);
+            let mut o_num = Vec::with_capacity(len);
+            let mut e_den = Vec::with_capacity(len);
+            let mut o_den = Vec::with_capacity(len);
+            for i in 0..len {
+                e_num.push(layers_num[l + 1][2 * i]);
+                o_num.push(layers_num[l + 1][2 * i + 1]);
+                e_den.push(layers_den[l + 1][2 * i]);
+                o_den.push(layers_den[l + 1][2 * i + 1]);
+            }
+
+            let mut u_l = Vec::with_capacity(l);
+            let mut cur_len = len;
+            for j in 0..l {
+                let raw_evals = eval_gkr_layer_round(
+                    &eq_l, &e_num, &o_num, &e_den, &o_den, lam_l, cur_len / 2,
+                );
+                let scaled_evals = [
+                    scale_l * raw_evals[0],
+                    scale_l * raw_evals[1],
+                    scale_l * raw_evals[2],
+                    scale_l * raw_evals[3],
+                ];
+                let mut coeffs = interpolate_small_nodes(&scaled_evals);
+                let gp = g_l.round_poly(j, &u_l);
+                for d in 0..=3 {
+                    coeffs[d] += gp[d];
+                }
+                let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
+                claim = next_claim;
+                u_l.push(alpha);
+                eq_l = fold_lsb_once(&eq_l, alpha);
+                e_num = fold_lsb_once(&e_num, alpha);
+                o_num = fold_lsb_once(&o_num, alpha);
+                e_den = fold_lsb_once(&e_den, alpha);
+                o_den = fold_lsb_once(&o_den, alpha);
+                cur_len /= 2;
+            }
+            (u_l, eq_l[0], e_num[0], o_num[0], e_den[0], o_den[0])
+        };
+
+        // Extra blinding variable `y` round (`j = l`):
+        let [rn0, rn1, rd0, rd1] = read_oracle_quad(oracle, num_cols, n, layout.quad_off(l + 1));
+        let mut evals_y = [Ext5::ZERO; 4];
+        for t in 0..4usize {
+            let tf = ext5_from_base(Val::from_u64(t as u64));
+            let n0t = fold_pair(n0, rn0, tf);
+            let n1t = fold_pair(n1, rn1, tf);
+            let d0t = fold_pair(d0, rd0, tf);
+            let d1t = fold_pair(d1, rd1, tf);
+            evals_y[t] = scale_l
+                * eq_val
+                * (Ext5::ONE - tf)
+                * ((n0t * d1t + n1t * d0t) + lam_l * (d0t * d1t));
+        }
+        let mut coeffs_y = interpolate_small_nodes(&evals_y);
+        let gp_y = g_l.round_poly(l, &u_l);
+        for d in 0..=3 {
+            coeffs_y[d] += gp_y[d];
+        }
+        let (y_next, claim_end) = send_sumcheck_poly(&coeffs_y, claim, writer, ch);
+
+        let hn0 = fold_pair(n0, rn0, y_next);
+        let hn1 = fold_pair(n1, rn1, y_next);
+        let hd0 = fold_pair(d0, rd0, y_next);
+        let hd1 = fold_pair(d1, rd1, y_next);
+        let blinded_quad = [hn0, hn1, hd0, hd1];
+        for &v in &blinded_quad {
+            writer.push_ext5(v);
+        }
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &blinded_quad);
+
+        let gate_end = scale_l
+            * eq_val
+            * (Ext5::ONE - y_next)
+            * ((hn0 * hd1 + hn1 * hd0) + lam_l * (hd0 * hd1));
+        let g_eval_l = claim_end - gate_end;
+        #[cfg(debug_assertions)]
+        {
+            let mut pt_l = u_l.clone();
+            pt_l.push(y_next);
+            let true_ge = g_l.eval(&pt_l);
+            // Note: negative-control tests intentionally pass invalid witnesses where
+            // `layers_num[0][0] != 0`, so `g_eval_l` only matches `true_ge` on valid witnesses.
+            if layers_num[0][0] == Ext5::ZERO {
+                debug_assert_eq!(g_eval_l, true_ge, "ZK-GKR layer {l} mask eval mismatch");
+            }
+        }
+
+        records.push(GkrZkLayerRecord {
+            r_l: r_cur.clone(),
+            y_l: y_cur,
+            lam_l,
+            offset_l,
+            u_l: u_l.clone(),
+            y_next,
+            g_eval_l,
+        });
+
+        let b_l = ch.sample_ext5();
+        let mut r_next = Vec::with_capacity(l + 1);
+        r_next.push(b_l);
+        r_next.extend_from_slice(&u_l);
+        r_cur = r_next;
+        y_cur = y_next;
+        v_num = fold_pair(hn0, hn1, b_l);
+        v_den = fold_pair(hd0, hd1, b_l);
+    }
+
+    (r_cur, y_cur, v_num, v_den, records)
+}
+
+/// Verifies the ZK `log_n`-layer binary GKR Rational LogUp transcript and collects
+/// the `2 * log_n` mask functional claims (`offset_l`, `g_eval_l`) to be authenticated
+/// against `g_ext` committed in `root_0` via WHIR-ZK.
+fn verify_gkr_logup_zk(
+    log_n: usize,
+    alpha_lu: Ext5,
+    reader: &mut ProofReader<'_>,
+    ch: &mut WhirChallenger,
+) -> Result<(Vec<Ext5>, Ext5, Ext5, Ext5, Vec<GkrZkLayerRecord>), WireError> {
+    if is_base_field_ext5(alpha_lu) {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
+    let y_0 = ch.sample_ext5();
+    if y_0 == Ext5::ONE {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
+    let mut v_num = Ext5::ZERO;
+    let mut v_den = reader.read_ext5()?;
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, v_den);
+
+    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n);
+    let mut y_cur = y_0;
+    let mut records = Vec::with_capacity(log_n);
+
+    for l in 0..log_n {
+        let lam_l = ch.sample_ext5();
+        let offset_l = reader.read_ext5()?;
+        ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_l);
+
+        let mut claim = (v_num + lam_l * v_den) + offset_l;
+        let mut u_l = Vec::with_capacity(l);
+        for _ in 0..l {
+            let (alpha, next_claim) = recv_sumcheck_poly(3, claim, reader, ch)?;
+            claim = next_claim;
+            u_l.push(alpha);
+        }
+        let (y_next, claim_end) = recv_sumcheck_poly(3, claim, reader, ch)?;
+        if y_next == Ext5::ONE {
+            return Err(WireError::Hop4ConstraintMismatch);
+        }
+
+        let quad = reader.read_ext5_vec(4)?;
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &quad);
+        let (hn0, hn1, hd0, hd1) = (quad[0], quad[1], quad[2], quad[3]);
+
+        let eq_v = if l == 0 {
+            Ext5::ONE
+        } else {
+            eq_eval(&r_cur, &u_l)
+        };
+        let gate_end = (Ext5::ONE - y_cur)
+            * eq_v
+            * (Ext5::ONE - y_next)
+            * ((hn0 * hd1 + hn1 * hd0) + lam_l * (hd0 * hd1));
+        let g_eval_l = claim_end - gate_end;
+
+        records.push(GkrZkLayerRecord {
+            r_l: r_cur.clone(),
+            y_l: y_cur,
+            lam_l,
+            offset_l,
+            u_l: u_l.clone(),
+            y_next,
+            g_eval_l,
+        });
+
+        let b_l = ch.sample_ext5();
+        let mut r_next = Vec::with_capacity(l + 1);
+        r_next.push(b_l);
+        r_next.extend_from_slice(&u_l);
+        r_cur = r_next;
+        y_cur = y_next;
+        v_num = fold_pair(hn0, hn1, b_l);
+        v_den = fold_pair(hd0, hd1, b_l);
+    }
+
+    Ok((r_cur, y_cur, v_num, v_den, records))
+}
+
+struct OuterAirZkProveResult {
+    z_lo: Vec<Ext5>,
+    z_m: Ext5,
+    msb_weights: Vec<Ext5>,
+    r_dots: [Ext5; 20],
+    mask_comb: Ext5,
+    air_section: Vec<u8>,
+}
+
+fn run_hop4_outer_prove_zk(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    oracle: &CommittedZkOracle,
+    layout: Hop4ZkMaskLayout,
+) -> OuterAirZkProveResult {
+    let root0 = &oracle.root0;
+    let init_seed = build_whir_init_seed(
+        HEADER_ZK,
+        &params.init_seed_scalars(64),
+        &params.queries,
+        &[],
+        Ext5::ZERO,
+    );
+    let mut ch = WhirChallenger::new(&init_seed);
+    let mut writer = ProofWriter::new(HEADER_ZK);
+
+    // 1. Bind `root0` FIRST before squeezing any LogUp / AIR challenges!
+    writer.push_digest64(root0);
+    ch.observe_digest64(root0);
+
+    // 2. Exact `tvDist = 0` ZK-GKR Rational LogUp (`P0-1.A` Leak 1 closed!).
+    let alpha_lu = ch.sample_ext5();
+    let (r_lu, y_m, v_num, v_den, gkr_records) = prove_gkr_logup_zk(
+        &cols[16],
+        &cols[17],
+        &cols[18],
+        params.log_n,
+        params.num_cols,
+        alpha_lu,
+        oracle,
+        layout,
+        &mut writer,
+        &mut ch,
+    );
+
+    // 3. Outer `(m + 1)`-round AIR + LogUp-leaf sumcheck challenges.
+    let tau = ch.sample_ext5_vec(params.log_n);
+    let zeta = ch.sample_ext5();
+    let lam_num = ch.sample_ext5();
+    let lam_den = ch.sample_ext5();
+
+    let n = 1usize << params.log_n;
+    let g_air = read_oracle_zook_poly(oracle, params.num_cols, n, layout.air_poly_off(), params.log_n + 1);
+    let [rn0_m, rn1_m, rd0_m, rd1_m] =
+        read_oracle_quad(oracle, params.num_cols, n, layout.quad_off(params.log_n));
+    let spill_air = y_m
+        * (lam_num * fold_pair(rn0_m, rn1_m, r_lu[0]) + lam_den * fold_pair(rd0_m, rd1_m, r_lu[0]));
+    let offset_air = g_air.hypercube_sum() - spill_air;
+    writer.push_ext5(offset_air);
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_air);
+
+    let mut eq_tau = eq_table(&tau);
+    let mut eq_rlu = eq_table(&r_lu);
+    let mut cur_cols: Vec<Vec<Ext5>> = cols
+        .par_iter()
+        .map(|col| col.iter().map(|&v| ext5_from_base(v)).collect())
+        .collect();
+    let scale_m = Ext5::ONE - y_m;
+    let mut claim = (lam_num * v_num + lam_den * v_den) + offset_air;
+
+    // Rounds `0..m-1`: witness half (`x_m = 0`) is the only non-zero half of `(1 - x_m)`.
+    let mut z_lo = Vec::with_capacity(params.log_n);
+    let mut cur_len = n;
+    for j in 0..params.log_n {
+        let evals = eval_air_outer_round(
+            &eq_tau,
+            &eq_rlu,
+            &cur_cols,
+            zeta,
+            alpha_lu,
+            lam_num,
+            lam_den,
+            scale_m,
+            cur_len / 2,
+        );
+        let mut coeffs = interpolate_small_nodes(&evals);
+        let gp = g_air.round_poly(j, &z_lo);
+        for d in 0..=3 {
+            coeffs[d] += gp[d];
+        }
+        let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
+        claim = next_claim;
+        z_lo.push(alpha);
+
+        eq_tau = fold_lsb_once(&eq_tau, alpha);
+        eq_rlu = fold_lsb_once(&eq_rlu, alpha);
+        cur_cols.par_iter_mut().for_each(|col| {
+            *col = fold_lsb_once(col, alpha);
+        });
+        cur_len /= 2;
+    }
+
+    let eq_tau_z = eq_tau[0];
+    let eq_rlu_z = eq_rlu[0];
+    let mut p_evals = [Ext5::ZERO; 20];
+    for c in 0..20 {
+        p_evals[c] = cur_cols[c][0];
+    }
+
+    // Compute random-half evaluations `R̃_c(z_lo)` for the extra MSB round `j = m`!
+    let eq_zlo = eq_table(&z_lo);
+    let mut r_evals = [Ext5::ZERO; 20];
+    for c in 0..20 {
+        r_evals[c] = oracle.ext_cols[c][n..2 * n]
+            .par_iter()
+            .zip(eq_zlo.par_iter())
+            .map(|(&v, &e)| ext5_from_base(v) * e)
+            .reduce(|| Ext5::ZERO, |a, b| a + b);
+    }
+
+    // Extra MSB blinding round `j = m` (`x_m` variable):
+    let mut evals_m = [Ext5::ZERO; 4];
+    for t in 0..4usize {
+        let tf = ext5_from_base(Val::from_u64(t as u64));
+        let mut ct = [Ext5::ZERO; 20];
+        for c in 0..20 {
+            ct[c] = fold_pair(p_evals[c], r_evals[c], tf);
+        }
+        let air_val = eval_hop4_constraints(&ct, zeta);
+        let (lu_num, lu_den) = eval_logup_leaf(&ct, alpha_lu);
+        evals_m[t] = (Ext5::ONE - tf)
+            * (eq_tau_z * air_val + scale_m * eq_rlu_z * (lam_num * lu_num + lam_den * lu_den));
+    }
+    let mut coeffs_m = interpolate_small_nodes(&evals_m);
+    let gp_m = g_air.round_poly(params.log_n, &z_lo);
+    for d in 0..=3 {
+        coeffs_m[d] += gp_m[d];
+    }
+    let (z_m, claim_air_end) = send_sumcheck_poly(&coeffs_m, claim, &mut writer, &mut ch);
+
+    // Emit ONLY MSB-blinded evaluations `P̃_{c,ext}(z_lo, z_m)` (`P0-1.A` Leak 2 closed!).
+    let mut col_evals_ext = [Ext5::ZERO; 20];
+    for c in 0..20 {
+        col_evals_ext[c] = fold_pair(p_evals[c], r_evals[c], z_m);
+        writer.push_ext5(col_evals_ext[c]);
+    }
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &col_evals_ext);
+
+    let air_val_ext = eval_hop4_constraints(&col_evals_ext, zeta);
+    let (lu_num_ext, lu_den_ext) = eval_logup_leaf(&col_evals_ext, alpha_lu);
+    let expected_no_mask = (Ext5::ONE - z_m)
+        * (eq_tau_z * air_val_ext
+            + scale_m * eq_rlu_z * (lam_num * lu_num_ext + lam_den * lu_den_ext));
+    let mask_eval_air = claim_air_end - expected_no_mask;
+
+    let mut z_ext = Vec::with_capacity(params.log_n + 1);
+    z_ext.extend_from_slice(&z_lo);
+    z_ext.push(z_m);
+
+    // Batch ALL `2m + 2` mask linear functionals under random `η` and compute `r_dots[0..20]`.
+    let eta = ch.sample_ext5();
+    let (msb_weights, mask_comb) = build_hop4_zk_mask_batch(
+        layout,
+        &gkr_records,
+        &r_lu,
+        y_m,
+        lam_num,
+        lam_den,
+        offset_air,
+        &z_ext,
+        mask_eval_air,
+        eta,
+    );
+
+    let mut r_dots = [Ext5::ZERO; 20];
+    for c in 0..20 {
+        let mut acc = Ext5::ZERO;
+        for (off, &wt) in msb_weights.iter().enumerate() {
+            acc += wt * ext5_from_base(oracle.ext_cols[c][n + off]);
+        }
+        r_dots[c] = acc;
+        writer.push_ext5(r_dots[c]);
+    }
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &r_dots);
+
+    OuterAirZkProveResult {
+        z_lo,
+        z_m,
+        msb_weights,
+        r_dots,
+        mask_comb,
+        air_section: writer.into_proof(),
+    }
+}
+
+struct OuterAirZkVerifyResult {
+    root0: Digest64,
+    z_lo: Vec<Ext5>,
+    z_m: Ext5,
+    col_evals_ext: [Ext5; 20],
+    msb_weights: Vec<Ext5>,
+    r_dots: [Ext5; 20],
+    mask_comb: Ext5,
+}
+
+fn run_hop4_outer_verify_zk(
+    params: &WhirParams,
+    air_bytes: &[u8],
+    layout: Hop4ZkMaskLayout,
+) -> Result<OuterAirZkVerifyResult, WireError> {
+    let mut reader = ProofReader::new(air_bytes, HEADER_ZK)?;
+    let init_seed = build_whir_init_seed(
+        HEADER_ZK,
+        &params.init_seed_scalars(64),
+        &params.queries,
+        &[],
+        Ext5::ZERO,
+    );
+    let mut ch = WhirChallenger::new(&init_seed);
+
+    let root0 = reader.read_digest64()?;
+    ch.observe_digest64(&root0);
+
+    let alpha_lu = ch.sample_ext5();
+    let (r_lu, y_m, v_num, v_den, gkr_records) =
+        verify_gkr_logup_zk(params.log_n, alpha_lu, &mut reader, &mut ch)?;
+
+    let tau = ch.sample_ext5_vec(params.log_n);
+    let zeta = ch.sample_ext5();
+    let lam_num = ch.sample_ext5();
+    let lam_den = ch.sample_ext5();
+
+    let offset_air = reader.read_ext5()?;
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_air);
+
+    let mut claim = (lam_num * v_num + lam_den * v_den) + offset_air;
+    let mut z_lo = Vec::with_capacity(params.log_n);
+    for _ in 0..params.log_n {
+        let (alpha, next_claim) = recv_sumcheck_poly(3, claim, &mut reader, &mut ch)?;
+        claim = next_claim;
+        z_lo.push(alpha);
+    }
+    let (z_m, claim_air_end) = recv_sumcheck_poly(3, claim, &mut reader, &mut ch)?;
+    if z_m == Ext5::ONE {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
+
+    let eval_vec = reader.read_ext5_vec(20)?;
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &eval_vec);
+    let mut col_evals_ext = [Ext5::ZERO; 20];
+    col_evals_ext.copy_from_slice(&eval_vec);
+
+    let eq_tau_z = eq_eval(&tau, &z_lo);
+    let eq_rlu_z = eq_eval(&r_lu, &z_lo);
+    let air_val_ext = eval_hop4_constraints(&col_evals_ext, zeta);
+    let (lu_num_ext, lu_den_ext) = eval_logup_leaf(&col_evals_ext, alpha_lu);
+    let expected_no_mask = (Ext5::ONE - z_m)
+        * (eq_tau_z * air_val_ext
+            + (Ext5::ONE - y_m) * eq_rlu_z * (lam_num * lu_num_ext + lam_den * lu_den_ext));
+    let mask_eval_air = claim_air_end - expected_no_mask;
+
+    let mut z_ext = Vec::with_capacity(params.log_n + 1);
+    z_ext.extend_from_slice(&z_lo);
+    z_ext.push(z_m);
+
+    let eta = ch.sample_ext5();
+    let (msb_weights, mask_comb) = build_hop4_zk_mask_batch(
+        layout,
+        &gkr_records,
+        &r_lu,
+        y_m,
+        lam_num,
+        lam_den,
+        offset_air,
+        &z_ext,
+        mask_eval_air,
+        eta,
+    );
+
+    let rd_vec = reader.read_ext5_vec(20)?;
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &rd_vec);
+    let mut r_dots = [Ext5::ZERO; 20];
+    r_dots.copy_from_slice(&rd_vec);
+    reader.finish()?;
+
+    Ok(OuterAirZkVerifyResult {
+        root0,
+        z_lo,
+        z_m,
+        col_evals_ext,
+        msb_weights,
+        r_dots,
+        mask_comb,
+    })
+}
+
+/* ============================================================================
+ * Envelope Packing & Public Hop-4 Entry Points
+ * ============================================================================ */
 
 /// Packs `(air_section, whir_proof)` into one length-prefixed envelope keeping
 /// the exact 4-byte `Ix 0.6.0` header prefix `[0xF9, 0x04|0x05, 0x00, 0x06]`.
@@ -713,7 +1468,7 @@ pub fn prove_hop4_transparent(
     let t0 = std::time::Instant::now();
     let oracle = commit_base_oracle(&instance.params, &witness.cols, true);
     let root0 = oracle.root0;
-    let outer = run_hop4_outer_prove(&instance.params, &witness.cols, &root0, None);
+    let outer = run_hop4_outer_prove_transparent(&instance.params, &witness.cols, &root0);
     let (whir_proof, whir_root0, _targets, whir_stats) =
         prove_whir_precommitted(&instance.params, &witness.cols, oracle, &outer.z_point, true);
     assert_eq!(whir_root0, root0);
@@ -736,7 +1491,7 @@ pub fn verify_hop4_transparent(
     let t0 = std::time::Instant::now();
     instance.params.validate()?;
     let (air_section, whir_proof) = unpack_hop4_envelope(proof, HEADER_TRANSPARENT)?;
-    let outer = run_hop4_outer_verify(&instance.params, &air_section, false)?;
+    let outer = run_hop4_outer_verify_transparent(&instance.params, &air_section)?;
     let whir_root0 = verify_whir_multi(
         &instance.params,
         &whir_proof,
@@ -749,30 +1504,26 @@ pub fn verify_hop4_transparent(
     Ok((outer.root0, t0.elapsed().as_secs_f64() * 1000.0))
 }
 
-/// Proves a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + GKR Rational LogUp +
-/// MSB-blinded WHIR-ZK proof (with `g_air` cryptographically authenticated inside `root_0`).
+/// Proves a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + ZK-GKR Rational LogUp +
+/// MSB-blinded WHIR-ZK proof (`P0-1.A` closed: ZERO raw witness evaluations, ZERO raw
+/// GKR `den_0` / quads / sumchecks, all `2m + 2` mask equations authenticated in `root_0`!).
 pub fn prove_hop4_zk(
     instance: &Hop4Instance,
     witness: &Hop4Witness,
 ) -> (Vec<u8>, Digest64, Hop4ProofStats) {
     let t0 = std::time::Instant::now();
+    let layout = validate_hop4_zk_params(&instance.params).expect("valid Hop-4 ZK params");
     let oracle = commit_zk_oracle(&instance.params, &witness.cols, true);
     let root0 = oracle.root0;
-    let outer = run_hop4_outer_prove(&instance.params, &witness.cols, &root0, Some(&oracle));
-    let r_dots = outer.r_dots.expect("ZK outer r_dots");
-    let mask_eval = outer.mask_eval.expect("ZK outer mask_eval");
+    let outer = run_hop4_outer_prove_zk(&instance.params, &witness.cols, &oracle, layout);
     let extra = ExtraMaskOpening {
-        r_dots: &r_dots,
-        mask_eval,
+        msb_coord: outer.z_m,
+        msb_weights: &outer.msb_weights,
+        r_dots: &outer.r_dots,
+        mask_eval: outer.mask_comb,
     };
     let (whir_proof, whir_root0, _targets, _mask_target, whir_stats) =
-        prove_whir_zk_precommitted(
-            &instance.params,
-            oracle,
-            &outer.z_point,
-            Some(extra),
-            true,
-        );
+        prove_whir_zk_precommitted(&instance.params, oracle, &outer.z_lo, Some(extra), true);
     assert_eq!(whir_root0, root0);
     let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
     let stats = Hop4ProofStats {
@@ -785,28 +1536,28 @@ pub fn prove_hop4_zk(
     (env, root0, stats)
 }
 
-/// Verifies a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + GKR Rational LogUp +
-/// MSB-blinded WHIR-ZK proof (cryptographically verifying BOTH `col_evals` and `mask_eval`
-/// against `root_0`!).
+/// Verifies a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + ZK-GKR Rational LogUp +
+/// MSB-blinded WHIR-ZK proof (cryptographically verifying BOTH blinded `col_evals_ext`
+/// and all `2m + 2` batched ZK-GKR/AIR mask equations against `root_0`!).
 pub fn verify_hop4_zk(
     instance: &Hop4Instance,
     proof: &[u8],
 ) -> Result<(Digest64, f64), WireError> {
     let t0 = std::time::Instant::now();
-    instance.params.validate_zk()?;
+    let layout = validate_hop4_zk_params(&instance.params)?;
     let (air_section, whir_proof) = unpack_hop4_envelope(proof, HEADER_ZK)?;
-    let outer = run_hop4_outer_verify(&instance.params, &air_section, true)?;
-    let r_dots = outer.r_dots.ok_or(WireError::Hop4ConstraintMismatch)?;
-    let mask_eval = outer.mask_eval.ok_or(WireError::Hop4ConstraintMismatch)?;
+    let outer = run_hop4_outer_verify_zk(&instance.params, &air_section, layout)?;
     let extra = ExtraMaskOpening {
-        r_dots: &r_dots,
-        mask_eval,
+        msb_coord: outer.z_m,
+        msb_weights: &outer.msb_weights,
+        r_dots: &outer.r_dots,
+        mask_eval: outer.mask_comb,
     };
     let (whir_root0, _mask_target) = verify_whir_zk_with_weight(
         &instance.params,
         &whir_proof,
-        &outer.z_point,
-        &outer.col_evals,
+        &outer.z_lo,
+        &outer.col_evals_ext,
         Some(extra),
     )?;
     if whir_root0 != outer.root0 {

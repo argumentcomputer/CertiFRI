@@ -39,7 +39,7 @@ pub use whir::{
 };
 pub use wire::{HEADER_TRANSPARENT, HEADER_ZK, IX_VERSION, WireError};
 pub use zook::{
-    CommittedZkOracle, ExtraMaskOpening, commit_zk_oracle, msb_blind_column,
-    msb_blind_column_with_rand, prove_whir_zk, prove_whir_zk_multi, prove_whir_zk_precommitted,
-    sparse_zook_mask_weight_eval, verify_whir_zk, verify_whir_zk_multi, verify_whir_zk_with_weight,
+    CommittedZkOracle, ExtraMaskOpening, commit_zk_oracle, eval_msb_sparse_weight,
+    msb_blind_column, msb_blind_column_with_rand, prove_whir_zk, prove_whir_zk_multi,
+    prove_whir_zk_precommitted, verify_whir_zk, verify_whir_zk_multi, verify_whir_zk_with_weight,
 };

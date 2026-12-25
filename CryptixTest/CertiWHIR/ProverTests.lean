@@ -416,13 +416,28 @@ def proofC4ZkFull : Option WhirZkProofOutput :=
     verifyMulti paramsC4Zk ep8 outCut.targets outCut.proof
   | _, _, _ => false
 
--- Unified `prove` & `proveMulti` dispatch check
-#guard match prove paramsC1Transparent colC1 ep8,
-             proveMulti paramsC4Zk colsC4 ep8 (makeSeed32 42) with
-  | some o1, some o4 =>
+-- Unified `prove` & `proveMulti` dispatch check (`P1-1.A`: explicit `Option ByteArray` seed, `Except String`)
+#guard match prove paramsC1Transparent colC1 ep8 none,
+             proveMulti paramsC4Zk colsC4 ep8 (some (makeSeed32 42)) with
+  | .ok o1, .ok o4 =>
     verify paramsC1Transparent ep8 o1.targets[0]! o1.proof &&
     verifyMulti paramsC4Zk ep8 o4.targets o4.proof
   | _, _ => false
+
+-- `P1-1.A` Negative Controls: `.zk` mode MUST fail closed (`.error`) when `zkSeed` is
+-- `none`, `ByteArray.empty`, or `< 32` bytes (never silently zero-padding to `0x00^32`!),
+-- and accept explicit `≥ 32`-byte seeds (including `64`-byte seeds).
+#guard !(proveMulti paramsC4Zk colsC4 ep8 none).isOk
+#guard !(proveMulti paramsC4Zk colsC4 ep8 (some ByteArray.empty)).isOk
+#guard !(proveMulti paramsC4Zk colsC4 ep8 (some (ByteArray.mk (Array.replicate 31 0x5A)))).isOk
+#guard !(prove paramsC1Zk colC1 ep8 none).isOk
+#guard !(prove paramsC1Zk colC1 ep8 (some ByteArray.empty)).isOk
+#guard !(prove paramsC1Zk colC1 ep8 (some (ByteArray.mk (Array.replicate 16 0xAA)))).isOk
+#guard !(proveZkMultiChecked paramsC4Zk colsC4 ep8 ByteArray.empty).isOk
+#guard !(proveZkChecked paramsC1Zk colC1 ep8 (ByteArray.mk (Array.replicate 31 0x01))).isOk
+#guard match proveMulti paramsC4Zk colsC4 ep8 (some (makeSeed32 42 ++ makeSeed32 43)) with
+  | .ok out => verifyMulti paramsC4Zk ep8 out.targets out.proof
+  | .error _ => false
 
 -- 8-ary leaf packing (`k = 3`, `C = 4`, `N = 2^9`) transparent AND ZOOK MSB-blinded round-trips!
 def colsK3C4 : Array (Array Goldilocks) := makeCols 9 4 29

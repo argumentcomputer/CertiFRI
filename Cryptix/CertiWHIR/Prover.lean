@@ -162,30 +162,70 @@ def proveTransparent (p : WhirParams) (col : Array Goldilocks)
     Option WhirProofOutput :=
   proveTransparentMulti p #[col] evalPoint useCutTree
 
-/-! ## Unified Mode-Dispatching Prover Entry Points -/
+/-! ## Unified Mode-Dispatching Prover Entry Points (`P1-1.A` Hardened) -/
+
+/-- Minimum required entropy length in bytes for ZK blinding/salt seeds (`256` bits). -/
+def minZkSeedBytes : Nat := 32
+
+/-- Validate that a caller-supplied ZK seed has at least `32` bytes (`256` bits),
+failing closed with `.error` on empty or short seeds so `.zk` mode can never silently
+fall back to a zero-entropy `0x00^32` key. -/
+def validateZkSeed (zkSeed : ByteArray) : Except String ByteArray :=
+  if zkSeed.size < minZkSeedBytes then
+    .error s!"CertiWHIR.Prover: .zk mode requires zkSeed.size >= {minZkSeedBytes} (got {zkSeed.size} bytes)"
+  else
+    .ok zkSeed
+
+/-- Checked hiding multi-column `v7-whir-128-zk` prover enforcing `masterSeed.size ≥ 32`
+(fails closed with `.error` on empty/short seeds). -/
+def proveZkMultiChecked (p : WhirParams) (cols : Array (Array Goldilocks))
+    (evalPoint : Array GoldilocksExt5) (masterSeed : ByteArray)
+    (useCutTree : Bool := true) : Except String WhirZkProofOutput := do
+  let seed ← validateZkSeed masterSeed
+  match proveZkMulti p cols evalPoint seed useCutTree with
+  | some res => .ok res
+  | none => .error "CertiWHIR.Prover.proveZkMultiChecked: invalid ZK parameters or witness shape"
+
+/-- Checked hiding single-column `v7-whir-128-zk` prover enforcing `masterSeed.size ≥ 32`. -/
+def proveZkChecked (p : WhirParams) (col : Array Goldilocks)
+    (evalPoint : Array GoldilocksExt5) (masterSeed : ByteArray)
+    (useCutTree : Bool := true) : Except String WhirZkProofOutput :=
+  proveZkMultiChecked p #[col] evalPoint masterSeed useCutTree
 
 /-- Unified mode-dispatching multi-column prover for both `.transparent` (`0x04`) and
-`.zk` (`0x05`, ZOOK + MSB blinding + `64 B` leaf salts) modes. In `.zk` mode, `zkSeed`
-seeds the deterministic `BLAKE2b-512` CSPRNG; in `.transparent` mode, `zkSeed` is ignored. -/
+`.zk` (`0x05`, ZOOK + MSB blinding + `64 B` leaf salts) modes.
+
+Requires an explicit `zkSeed : Option ByteArray` (no empty default):
+* In `.zk` mode, `zkSeed` MUST be `some seed` with `seed.size ≥ 32`; `none`, `ByteArray.empty`,
+  or any seed `< 32` bytes fails closed with `.error` (`P1-1.A`).
+* In `.transparent` mode, `zkSeed` is ignored (`none` recommended). -/
 def proveMulti (p : WhirParams) (cols : Array (Array Goldilocks))
-    (evalPoint : Array GoldilocksExt5) (zkSeed : ByteArray := ByteArray.empty)
-    (useCutTree : Bool := true) : Option WhirProofOutput :=
+    (evalPoint : Array GoldilocksExt5) (zkSeed : Option ByteArray)
+    (useCutTree : Bool := true) : Except String WhirProofOutput :=
   match p.mode with
-  | .transparent => proveTransparentMulti p cols evalPoint useCutTree
+  | .transparent =>
+    match proveTransparentMulti p cols evalPoint useCutTree with
+    | some out => .ok out
+    | none => .error "CertiWHIR.Prover.proveMulti: invalid transparent parameters or witness shape"
   | .zk => do
-    let res ← proveZkMulti p cols evalPoint zkSeed useCutTree
-    some {
-      proof := res.proof
-      root0 := res.root0
-      targets := res.targets
-      stats := res.stats
-    }
+    match zkSeed with
+    | none =>
+      .error s!"CertiWHIR.Prover.proveMulti: .zk mode requires explicit `some zkSeed` with size >= {minZkSeedBytes}"
+    | some seed =>
+      let res ← proveZkMultiChecked p cols evalPoint seed useCutTree
+      .ok {
+        proof := res.proof
+        root0 := res.root0
+        targets := res.targets
+        stats := res.stats
+      }
 
 /-- Unified mode-dispatching single-column prover for both `.transparent` (`0x04`) and
-`.zk` (`0x05`) modes. -/
+`.zk` (`0x05`) modes. Requires an explicit `zkSeed : Option ByteArray` (`some seed` with
+`seed.size ≥ 32` in `.zk` mode; fails closed with `.error` otherwise). -/
 def prove (p : WhirParams) (col : Array Goldilocks)
-    (evalPoint : Array GoldilocksExt5) (zkSeed : ByteArray := ByteArray.empty)
-    (useCutTree : Bool := true) : Option WhirProofOutput :=
+    (evalPoint : Array GoldilocksExt5) (zkSeed : Option ByteArray)
+    (useCutTree : Bool := true) : Except String WhirProofOutput :=
   proveMulti p #[col] evalPoint zkSeed useCutTree
 
 end Cryptix.CertiWHIR.Prover

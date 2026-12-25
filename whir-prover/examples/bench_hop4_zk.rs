@@ -2,7 +2,7 @@
 //! 1-tree `pre`-free Hop-4 AIR + genuine GKR Rational LogUp + WHIR / MSB-blinded WHIR-ZK:
 //! - Transparent presets (`b0 = 5`): `v7-J [100, 70, 54, 44]` & `CDHZ25 [106, 73, 56, 46]`
 //! - MSB-blinded `v7-zk` presets (`b0 = 6`, `m_ext = 21`, `fln_ext = 9`):
-//!   `v7-J [82, 61, 49, 40]` & `CDHZ25 [86, 63, 50, 41]`
+//!   `v7-J [84, 61, 49, 41]` & `CDHZ25 [86, 63, 50, 41]`
 //!
 //! Asserts BOTH `v7-J` and `CDHZ25` `v7-zk` proofs remain strictly **`< 500 KiB`**!
 

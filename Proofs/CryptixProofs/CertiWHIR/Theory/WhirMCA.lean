@@ -701,4 +701,163 @@ theorem whir_constrained_list_multifold {F : Type*} [CommRing F]
 
 end ConstrainedListMCA
 
+/-! ## 4. Unified Hash-Only QROM Per-Round Certificate Checks (`P0-1.B`) -/
+
+section FullQromCerts
+
+namespace WhirRoundCert
+
+/-- Sub-step line-MCA exceptional count after `s` halvings (`s ∈ {1, 2, 3}` for `k = 3` folding). -/
+def subLineMcaNum (r : WhirRoundCert) (s : ℕ) : ℕ :=
+  let n' := r.cert.n / 2 ^ s
+  let d' := r.cert.d / 2 ^ s
+  let A' := (r.cert.thrLo + 2 ^ s - 1) / 2 ^ s
+  CurveListCAProof.curveListThreshold n' d' A' 2 + 2 * johnsonListBound n' d' A' * (n' - A')
+
+/-- Combined sub-fold MCA + Johnson-list sumcheck check for sub-step `s ∈ {1, 2, 3}` at `(3/4)/2^261`. -/
+def subFoldOK (r : WhirRoundCert) (s : ℕ) : Prop :=
+  let n' := r.cert.n / 2 ^ s
+  let d' := r.cert.d / 2 ^ s
+  let A' := (r.cert.thrLo + 2 ^ s - 1) / 2 ^ s
+  let lj := johnsonListBound r.cert.n r.cert.d r.cert.thrLo
+  n' * (d' - 1) < A' ^ 2 ∧
+  d' ≤ A' ∧
+  4 * 2 ^ 261 * (r.subLineMcaNum s + 2 * lj) ≤ 3 * Goldilocks.order ^ 5
+
+/-- Combined Step-0 check (`colMca 2` + `colMca 20` + `20 * L_J` claim peeling) at `(3/4)/2^261`
+for a single `V7Challenger` round-1 XOF squeeze! -/
+def step0OK (r : WhirRoundCert) : Prop :=
+  r.OK ∧
+  4 * 2 ^ 261 * (r.colMcaNum 2 + r.colMcaNum 20 +
+    20 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo) ≤ 3 * Goldilocks.order ^ 5
+
+/-- Combined OOD list-uniqueness (`≤ (3/4)/2^261`) + `shiftRand` Johnson-list batching
+(`≤ (1/8)/2^261`) check for round `r`. -/
+def oodShiftOK (r : WhirRoundCert) : Prop :=
+  let lj := johnsonListBound r.cert.n r.cert.d r.cert.thrLo
+  4 * 2 ^ 261 * (lj.choose 2 * (r.cert.d - 1)) ≤ 3 * Goldilocks.order ^ 5 ∧
+  8 * 2 ^ 261 * (200 * lj) ≤ Goldilocks.order ^ 5
+
+instance (r : WhirRoundCert) (s : ℕ) : Decidable (r.subFoldOK s) := by
+  unfold subFoldOK; infer_instance
+
+instance (r : WhirRoundCert) : Decidable r.step0OK := by
+  unfold step0OK; infer_instance
+
+instance (r : WhirRoundCert) : Decidable r.oodShiftOK := by
+  unfold oodShiftOK; infer_instance
+
+set_option maxRecDepth 4000 in
+theorem step0_err_le_261 {r : WhirRoundCert} (h : r.step0OK) :
+    ((r.colMcaNum 2 + r.colMcaNum 20 +
+      20 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  have hr : (4 : ℝ) * (2 : ℝ) ^ 261 *
+      ((r.colMcaNum 2 + r.colMcaNum 20 +
+        20 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) ≤
+      3 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 261 = T at hr ⊢
+  linarith
+
+set_option maxRecDepth 4000 in
+theorem subFold_err_le_261 {r : WhirRoundCert} {s : ℕ} (h : r.subFoldOK s) :
+    ((r.subLineMcaNum s + 2 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  have hr : (4 : ℝ) * (2 : ℝ) ^ 261 *
+      ((r.subLineMcaNum s + 2 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) ≤
+      3 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.2.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 261 = T at hr ⊢
+  linarith
+
+set_option maxRecDepth 4000 in
+theorem ood_err_le_261 {r : WhirRoundCert} (h : r.oodShiftOK) :
+    (((johnsonListBound r.cert.n r.cert.d r.cert.thrLo).choose 2 * (r.cert.d - 1) : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  have hr : (4 : ℝ) * (2 : ℝ) ^ 261 *
+      (((johnsonListBound r.cert.n r.cert.d r.cert.thrLo).choose 2 * (r.cert.d - 1) : ℕ) : ℝ) ≤
+      3 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.1
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 261 = T at hr ⊢
+  linarith
+
+set_option maxRecDepth 4000 in
+theorem shift_err_le_eighth_261 {r : WhirRoundCert} (h : r.oodShiftOK) :
+    ((200 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (1 / 8 : ℝ) / (2 : ℝ) ^ 261 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  have hr : (8 : ℝ) * (2 : ℝ) ^ 261 *
+      ((200 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) ≤
+      (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 261 = T at hr ⊢
+  linarith
+
+end WhirRoundCert
+
+/-- Full unified-QROM certificate validity for a 4-round WHIR ladder. -/
+def WhirLadderCert.FullQromOK (lad : WhirLadderCert) : Prop :=
+  lad.OK ∧
+  (∀ rc0 rest, lad.rounds = rc0 :: rest → rc0.step0OK) ∧
+  ∀ r ∈ lad.rounds, r.subFoldOK 1 ∧ r.subFoldOK 2 ∧ r.subFoldOK 3 ∧ r.oodShiftOK
+
+theorem v7JRound0_step0_ok : v7JRound0.step0OK := by decide +kernel
+theorem v7JZkRound0_step0_ok : v7JZkRound0.step0OK := by decide +kernel
+theorem cdhz25Round0_step0_ok : cdhz25Round0.step0OK := by decide +kernel
+theorem cdhz25ZkRound0_step0_ok : cdhz25ZkRound0.step0OK := by decide +kernel
+
+theorem v7JWhirLadder_fullQrom_ok : v7JWhirLadder.FullQromOK := by
+  refine ⟨v7JWhirLadder_ok, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; exact v7JRound0_step0_ok
+  · intro r hr
+    simp only [v7JWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl <;>
+      exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem v7JZkWhirLadder_fullQrom_ok : v7JZkWhirLadder.FullQromOK := by
+  refine ⟨v7JZkWhirLadder_ok, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; exact v7JZkRound0_step0_ok
+  · intro r hr
+    simp only [v7JZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl <;>
+      exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem cdhz25WhirLadder_fullQrom_ok : cdhz25WhirLadder.FullQromOK := by
+  refine ⟨cdhz25WhirLadder_ok, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; exact cdhz25Round0_step0_ok
+  · intro r hr
+    simp only [cdhz25WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl <;>
+      exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem cdhz25ZkWhirLadder_fullQrom_ok : cdhz25ZkWhirLadder.FullQromOK := by
+  refine ⟨cdhz25ZkWhirLadder_ok, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; exact cdhz25ZkRound0_step0_ok
+  · intro r hr
+    simp only [cdhz25ZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl <;>
+      exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+end FullQromCerts
+
 end Cryptix.CertiWHIR.WhirMCA

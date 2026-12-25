@@ -226,62 +226,54 @@ pub fn commit_zk_oracle(
 }
 
 /// Optional extra linear-functional opening bundled into WHIR-ZK for `hop4_air`:
-/// opens the sparse weight `W_g(z_point)` supported exclusively on the MSB half
-/// (`b_m = 1`, indices `N .. N + 1 + 3*m`) against `(r_dots[0..C], mask_eval)`,
-/// cryptographically authenticating `mask_eval = g_air(z_point)` via `root_0`
-/// with zero extra columns and zero extra Merkle trees!
+/// opens the witness columns at `(eval_point, msb_coord)` (with `msb_coord != 0` in Hop-4 ZK
+/// so raw unblinded `P̃_c(eval_point)` is NEVER revealed!) AND opens an arbitrary MSB-half
+/// sparse weight `W` (supported exclusively on `b_m = 1`, indices `N .. N + msb_weights.len()`)
+/// against `(r_dots[0..C], mask_eval)`, cryptographically authenticating ALL Hop-4 ZK-GKR and
+/// outer AIR ZOOK mask equations via `root_0` with zero extra columns and zero extra Merkle trees!
 #[derive(Clone, Debug)]
 pub struct ExtraMaskOpening<'a> {
-    /// Random-half inner products `⟨W_g(z_point), ext_cols[c]⟩` (`c = 0..C`),
+    /// MSB evaluation coordinate `z_m` appended to `eval_point` (`ext_point = eval_point ++ [msb_coord]`).
+    pub msb_coord: Ext5,
+    /// Dense prefix of MSB-half weights `W[N + off]` (`off = 0..msb_weights.len()`, `len <= N`).
+    pub msb_weights: &'a [Ext5],
+    /// Random-half inner products `⟨W, ext_cols[c]⟩` (`c = 0..C`),
     /// depending ONLY on the fresh CSPRNG upper half `rnd_c` (zero witness leakage!).
     pub r_dots: &'a [Ext5],
-    /// Claimed evaluation `mask_eval = g_air(z_point) = ⟨W_g(z_point), g_ext⟩`.
+    /// Claimed mask inner product `⟨W, g_ext⟩`.
     pub mask_eval: Ext5,
 }
 
-/// Evaluates the multilinear extension of the sparse degree-3 ZOOK mask weight
-/// `W_g(z_point)` (supported on `N + 0 ↦ 1`, `N + 1 + 3*j + (e-1) ↦ z_point[j]^e`)
+/// Evaluates the multilinear extension of an MSB-half weight vector `msb_weights`
+/// (supported on indices `N + off ↦ msb_weights[off]`, `off < msb_weights.len() <= N`)
 /// at `full_point` (length `m + 1`, LSB-first, MSB bit at index `m`).
-pub fn sparse_zook_mask_weight_eval(z_point: &[Ext5], full_point: &[Ext5]) -> Ext5 {
-    let m = z_point.len();
-    assert_eq!(full_point.len(), m + 1);
-    let b_msb = full_point[m];
-    let lo = &full_point[..m];
-    let eq_idx = |idx: usize| -> Ext5 {
-        let mut prod = b_msb;
-        for (bit, &fp) in lo.iter().enumerate() {
-            prod *= if ((idx >> bit) & 1) == 1 {
-                fp
-            } else {
-                Ext5::ONE - fp
-            };
-        }
-        prod
-    };
-    let mut acc = eq_idx(0);
-    for (j, &zj) in z_point.iter().enumerate() {
-        let mut zp = zj;
-        for e in 0..3usize {
-            acc += zp * eq_idx(1 + 3 * j + e);
-            zp *= zj;
-        }
+pub fn eval_msb_sparse_weight(msb_weights: &[Ext5], full_point: &[Ext5]) -> Ext5 {
+    let m = full_point.len() - 1;
+    let n = 1usize << m;
+    assert!(msb_weights.len() <= n);
+    if msb_weights.is_empty() {
+        return Ext5::ZERO;
     }
-    acc
+    let s_bits = msb_weights.len().next_power_of_two().trailing_zeros() as usize;
+    let eq_lo = eq_table(&full_point[..s_bits]);
+    let mut hi_factor = full_point[m];
+    for &fp in &full_point[s_bits..m] {
+        hi_factor *= Ext5::ONE - fp;
+    }
+    let mut acc = Ext5::ZERO;
+    for (off, &wt) in msb_weights.iter().enumerate() {
+        acc += wt * eq_lo[off];
+    }
+    hi_factor * acc
 }
 
-/// Adds `beta * W_g(z_point)` into the length-`2*N` WHIR weight table `w`.
-fn add_sparse_zook_mask_weight_table(w: &mut [Ext5], beta: Ext5, z_point: &[Ext5]) {
-    let m = z_point.len();
-    let n = 1usize << m;
+/// Adds `beta * W` into the length-`2*N` WHIR weight table `w` on the MSB half `w[N .. N + len]`.
+fn add_msb_sparse_weight_table(w: &mut [Ext5], beta: Ext5, msb_weights: &[Ext5]) {
+    let n = w.len() / 2;
     assert_eq!(w.len(), 2 * n);
-    assert!(1 + 3 * m <= n, "need 1 + 3*log_n <= 2^log_n");
-    w[n] += beta;
-    for (j, &zj) in z_point.iter().enumerate() {
-        let mut zp = zj;
-        for e in 0..3usize {
-            w[n + 1 + 3 * j + e] += beta * zp;
-            zp *= zj;
-        }
+    assert!(msb_weights.len() <= n, "MSB mask weights exceed 2^log_n");
+    for (off, &wt) in msb_weights.iter().enumerate() {
+        w[n + off] += beta * wt;
     }
 }
 
@@ -306,10 +298,16 @@ pub fn prove_whir_zk_precommitted(
     let num_rounds = p_ext.num_rounds();
     let root0 = oracle.root0;
 
-    // MSB-blinded evaluation point: `ext_point = eval_point ++ [0]` (MSB bit = 0).
+    // MSB-blinded evaluation point: `ext_point = eval_point ++ [msb_coord]`.
+    // In standalone WHIR-ZK (`extra_mask = None`), `msb_coord = 0` (`P̃_{c,ext}(z, 0) = P̃_c(z)`).
+    // In Hop-4 ZK (`extra_mask = Some(em)`), `msb_coord = z_m != 0` so raw `P̃_c(z)` is never exposed!
+    let msb_coord = match &extra_mask {
+        Some(em) => em.msb_coord,
+        None => Ext5::ZERO,
+    };
     let mut ext_point = Vec::with_capacity(p_ext.log_n);
     ext_point.extend_from_slice(eval_point);
-    ext_point.push(Ext5::ZERO);
+    ext_point.push(msb_coord);
 
     let mut w = eq_table(&ext_point);
     // Witness targets `f̃_c(eval_point) = P̃_{c,ext}(eval_point ++ [0])` (MSB half has w[i]=0).
@@ -351,6 +349,7 @@ pub fn prove_whir_zk_precommitted(
 
     if let Some(ref em) = extra_mask {
         assert_eq!(em.r_dots.len(), params.num_cols);
+        ch.observe_tagged_ext5(WhirDomain::Sumcheck, em.msb_coord);
         ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, em.r_dots);
         ch.observe_tagged_ext5(WhirDomain::Sumcheck, em.mask_eval);
     }
@@ -380,7 +379,7 @@ pub fn prove_whir_zk_precommitted(
             extra_claim += gc * rd;
         }
         claim += beta_mask * extra_claim;
-        add_sparse_zook_mask_weight_table(&mut w, beta_mask, eval_point);
+        add_msb_sparse_weight_table(&mut w, beta_mask, em.msb_weights);
     }
 
     // Virtual combined polynomial `h_ext = (Σ γ^c P_{c,ext}) + zook_rho * g_ext`.
@@ -560,9 +559,13 @@ pub fn verify_whir_zk_with_weight(
         return Err(WireError::InvalidParams("eval_point/targets length mismatch"));
     }
     let p_ext = params.zk_ext_params();
+    let msb_coord = match &extra_mask {
+        Some(em) => em.msb_coord,
+        None => Ext5::ZERO,
+    };
     let mut ext_point = Vec::with_capacity(p_ext.log_n);
     ext_point.extend_from_slice(eval_point);
-    ext_point.push(Ext5::ZERO);
+    ext_point.push(msb_coord);
 
     let mut reader = ProofReader::new(proof, HEADER_ZK)?;
     let init_seed = build_whir_multi_init_seed(
@@ -586,6 +589,10 @@ pub fn verify_whir_zk_with_weight(
         if em.r_dots.len() != params.num_cols {
             return Err(WireError::InvalidParams("r_dots length != num_cols"));
         }
+        if em.msb_weights.len() > (1usize << params.log_n) {
+            return Err(WireError::InvalidParams("msb_weights exceeds 2^log_n"));
+        }
+        ch.observe_tagged_ext5(WhirDomain::Sumcheck, em.msb_coord);
         ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, em.r_dots);
         ch.observe_tagged_ext5(WhirDomain::Sumcheck, em.mask_eval);
     }
@@ -728,8 +735,8 @@ pub fn verify_whir_zk_with_weight(
     reader.finish()?;
     all_folds.extend_from_slice(&tail);
     let mut terminal_weight = eq_eval(&ext_point, &all_folds);
-    if extra_mask.is_some() {
-        terminal_weight += beta_mask * sparse_zook_mask_weight_eval(eval_point, &all_folds);
+    if let Some(ref em) = extra_mask {
+        terminal_weight += beta_mask * eval_msb_sparse_weight(em.msb_weights, &all_folds);
     }
     for g in &glued {
         terminal_weight += g.scalar * pow_weight_eval(g.y, &all_folds[g.fold_start..]);

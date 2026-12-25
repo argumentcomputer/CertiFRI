@@ -5,5 +5,6 @@ import CryptixProofs.CertiWHIR.Theory.WhirMCA
 import CryptixProofs.CertiWHIR.Theory.WhirRbr
 import CryptixProofs.CertiWHIR.Theory.WhirZk
 import CryptixProofs.CertiWHIR.Qrom.WhirQrom
+import CryptixProofs.CertiWHIR.Qrom.WhirNonVacuity
 import CryptixProofs.CertiWHIR.Exec.WhirRefines
 import CryptixProofs.CertiWHIR.P3.WhirExt5Sound

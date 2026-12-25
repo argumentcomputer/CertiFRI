@@ -356,4 +356,312 @@ theorem whir_zook_hvzk_advantage_256_margin {L N_RO : ℕ}
         rw [show (2 : ℝ) ^ 512 = (2 : ℝ) ^ 153 * (2 : ℝ) ^ 359 by rw [← pow_add]]
         field_simp
 
+/-! ## 3. Base-Field (`K₀ ↪ K`) MSB Blinding & Full-`2N` `g_ext` Protocol HVZK (`P1-1.B`) -/
+
+section BaseFieldFull2NHvzk
+
+/-- Index bijection `Fin N ⊕ Fin N ≃ Fin (2 * N)` splitting a `2N`-coefficient MSB-blinded
+polynomial into its lower witness half (`0..N-1`) and upper randomizer half (`N..2N-1`). -/
+def finSumEquivTwoMul (N : ℕ) : Fin N ⊕ Fin N ≃ Fin (2 * N) where
+  toFun
+    | .inl a => ⟨a.val, by omega⟩
+    | .inr b => ⟨N + b.val, by omega⟩
+  invFun j :=
+    if h : j.val < N then .inl ⟨j.val, h⟩
+    else .inr ⟨j.val - N, by omega⟩
+  left_inv x := by
+    cases x with
+    | inl a => simp [a.isLt]
+    | inr b =>
+      have hge : ¬ (N + b.val < N) := by omega
+      simp [hge]
+  right_inv j := by
+    by_cases h : j.val < N
+    · simp [h]
+    · simp only [h, ↓reduceDIte]
+      ext
+      dsimp only
+      omega
+
+/-- Lift a base-field MSB-blinded witness column `(f, r) : (Fin N → K₀) × (Fin N → K₀)`
+into a length-`2 * N` coefficient vector over the extension field `K` via `ι : K₀ →+* K`. -/
+def msbLiftCoeffs {K₀ K : Type*} [Field K₀] [Field K] (ι : K₀ →+* K)
+    {N : ℕ} (f r : Fin N → K₀) : Fin (2 * N) → K :=
+  fun j => if h : j.val < N then ι (f ⟨j.val, h⟩) else ι (r ⟨j.val - N, by omega⟩)
+
+/-- Exact evaluation preservation at `Fin.snoc z 0` (`evalPoint ++ [0]`) when witness and
+MSB randomizer live in the base field `K₀` and are embedded into extension field `K` via `ι`. -/
+theorem msbBlindVecBase_mle_extPoint {K₀ K : Type*} [Field K₀] [Field K]
+    (ι : K₀ →+* K) {m : ℕ} (f r : (Fin m → Bool) → K₀) (z : Fin m → K) :
+    mleEval (fun b => ι (msbBlindVec f r b)) (Fin.snoc z 0) =
+      mleEval (fun b => ι (f b)) z := by
+  have heq : (fun b => ι (msbBlindVec f r b)) = msbBlindVec (fun b => ι (f b)) (fun b => ι (r b)) := by
+    funext b
+    unfold msbBlindVec
+    split_ifs <;> rfl
+  rw [heq]
+  exact msbBlindVec_mle_extPoint (fun b => ι (f b)) (fun b => ι (r b)) z
+
+/-- Evaluating the `2N`-coefficient extension-field lift `polyOfFin (msbLiftCoeffs ι f r)` at an
+embedded base-field coset point `ι x` equals `ι ((msbBlindPoly N (polyOfFin f) r).eval x)`. -/
+theorem eval_polyOfFin_msbLiftCoeffs {K₀ K : Type*} [Field K₀] [Field K]
+    (ι : K₀ →+* K) {N : ℕ} (f r : Fin N → K₀) (x : K₀) :
+    (polyOfFin (msbLiftCoeffs ι f r)).eval (ι x) =
+      ι ((msbBlindPoly N (polyOfFin f) r).eval x) := by
+  rw [eval_polyOfFin]
+  rw [← Equiv.sum_comp (finSumEquivTwoMul N)]
+  rw [Fintype.sum_sum_type]
+  have hlo : ∑ a : Fin N, msbLiftCoeffs ι f r (finSumEquivTwoMul N (.inl a)) *
+        (ι x) ^ (finSumEquivTwoMul N (.inl a)).val =
+      ι ((polyOfFin f).eval x) := by
+    rw [eval_polyOfFin, map_sum]
+    refine Finset.sum_congr rfl fun a _ => ?_
+    simp [finSumEquivTwoMul, msbLiftCoeffs, a.isLt]
+  have hhi : ∑ b : Fin N, msbLiftCoeffs ι f r (finSumEquivTwoMul N (.inr b)) *
+        (ι x) ^ (finSumEquivTwoMul N (.inr b)).val =
+      ι (x ^ N * (polyOfFin r).eval x) := by
+    rw [eval_polyOfFin, map_mul, map_pow, map_sum, Finset.mul_sum]
+    refine Finset.sum_congr rfl fun b _ => ?_
+    have hge : ¬ (N + b.val < N) := by omega
+    simp only [finSumEquivTwoMul, Equiv.coe_fn_mk, msbLiftCoeffs, hge, ↓reduceDIte,
+      Nat.add_sub_cancel_left, pow_add, map_mul, map_pow]
+    ring
+  rw [hlo, hhi, ← map_add]
+  simp [msbBlindPoly, eval_add, eval_mul, eval_pow, eval_X]
+
+/-- Full `2N`-coefficient virtual combined polynomial
+`h_ext = (∑ c, γ^c * P_{c,ext}) + ρ * g_ext : Fin (2 * N) → K`, matching `ZookMsb.lean`
+and `zook.rs` with base-field MSB witness randomizers `rs : Fin C → Fin N → K₀` and
+full `2N`-coefficient extension-field ZOOK masking polynomial `g : Fin (2 * N) → K`. -/
+def combinedVirtualPoly {K₀ K : Type*} [Field K₀] [Field K] (ι : K₀ →+* K)
+    {C N : ℕ} (fs rs : Fin C → Fin N → K₀) (g : Fin (2 * N) → K) (γ ρ : K) :
+    Fin (2 * N) → K :=
+  fun j => (∑ c : Fin C, γ ^ c.val * msbLiftCoeffs ι (fs c) (rs c) j) + ρ * g j
+
+/-- Affine scaling bijection `g ↦ W + ρ • g` on `Fin (2 * N) → K` for any `ρ ≠ 0`. -/
+noncomputable def affineScaleEquiv {K : Type*} [Field K] {M : ℕ}
+    (W : Fin M → K) {ρ : K} (hρ : ρ ≠ 0) :
+    (Fin M → K) ≃ (Fin M → K) where
+  toFun g j := W j + ρ * g j
+  invFun h j := ρ⁻¹ * (h j - W j)
+  left_inv g := by
+    funext j
+    simp only [add_sub_cancel_left, ← mul_assoc, inv_mul_cancel₀ hρ, one_mul]
+  right_inv h := by
+    funext j
+    dsimp only
+    rw [← mul_assoc, mul_inv_cancel₀ hρ, one_mul, add_sub_cancel]
+
+/-- **Joint Base-Field Round-0 + Full-`2N` Combined Polynomial Uniformity (`P1-1.B` Core):**
+For `C` base-field witness columns `fs : Fin C → Fin N → K₀` blinded by independent uniform
+base-field MSB halves `rs : Fin C → Fin N → K₀` and masked by a full `2N`-coefficient uniform
+extension-field polynomial `g : Fin (2 * N) → K`, whenever `k₀ ≤ N`, `xs : Fin k₀ → K₀` are
+distinct non-zero base-field coset points, and `ρ ≠ 0`, the joint pair
+`(Round-0 base-field witness leaf matrix in K₀^{C × k₀}, full 2N combined polynomial h_ext in K^{2N})`
+is **perfectly uniform** (`IsUniformPushforward`)! -/
+theorem msb_baseField_and_combinedVirtualPoly_uniform
+    {K₀ K : Type*} [Field K₀] [Fintype K₀] [DecidableEq K₀]
+    [Field K] [Fintype K] [DecidableEq K]
+    (ι : K₀ →+* K) {C N k₀ : ℕ}
+    (fs : Fin C → Fin N → K₀) (hkN : k₀ ≤ N)
+    {xs : Fin k₀ → K₀} (hxs : Function.Injective xs) (hnz : ∀ i : Fin k₀, xs i ≠ 0)
+    (γ : K) {ρ : K} (hρ : ρ ≠ 0) :
+    IsUniformPushforward
+      (fun p : (Fin C → Fin N → K₀) × (Fin (2 * N) → K) =>
+        (fun c : Fin C => fun i : Fin k₀ =>
+            (msbBlindPoly N (polyOfFin (fs c)) (p.1 c)).eval (xs i),
+         combinedVirtualPoly ι fs p.1 p.2 γ ρ)) := by
+  refine isUniformPushforward_fiberwise
+    (fun rs : Fin C → Fin N → K₀ =>
+      fun c : Fin C => fun i : Fin k₀ =>
+        (msbBlindPoly N (polyOfFin (fs c)) (rs c)).eval (xs i))
+    (fun rs g => combinedVirtualPoly ι fs rs g γ ρ)
+    (msb_multi_col_round0_uniform (fun c => polyOfFin (fs c)) hkN hxs hnz)
+    (fun rs => ?_)
+  let W : Fin (2 * N) → K := fun j => ∑ c : Fin C, γ ^ c.val * msbLiftCoeffs ι (fs c) (rs c) j
+  exact isUniformPushforward_of_equiv (affineScaleEquiv W hρ)
+
+/-- Witness-free deterministic algebraic transcript reconstruction from `(r0Wit, hExt)` and the
+public batched claim `tW`:
+1. `r0Wit : Fin C → Fin k₀ → K₀` — Round-0 base-field witness leaves;
+2. `r0Mask : Fin k₀ → K` — Round-0 `g_ext` leaves reconstructed via
+   `ρ⁻¹ * (h_ext(ι x_i) - ∑ γ^c ι(r0Wit c i))`;
+3. `maskTarget : K` — `⟨wTarget, g_ext⟩` reconstructed via `ρ⁻¹ * (⟨wTarget, h_ext⟩ - tW)`;
+4. `rest : RestView` — arbitrary deterministic downstream view of `h_ext` (Round-0 OOD
+   evaluations, ALL sumchecks, ALL Round-`1..R-1` folded commitments/OODs/leaves, and the
+   final residual polynomial!). -/
+noncomputable def fullZkAlgebraicView
+    {K₀ K RestView : Type*} [Field K₀] [Field K]
+    (ι : K₀ →+* K) {C N k₀ : ℕ}
+    (xs : Fin k₀ → K₀) (wTarget : Fin (2 * N) → K) (tW γ ρ : K)
+    (round1ToR : (Fin (2 * N) → K) → RestView)
+    (p : (Fin C → Fin k₀ → K₀) × (Fin (2 * N) → K)) :
+    (Fin C → Fin k₀ → K₀) × (Fin k₀ → K) × K × RestView :=
+  ( p.1,
+    fun i => ρ⁻¹ * ((polyOfFin p.2).eval (ι (xs i)) -
+      ∑ c : Fin C, γ ^ c.val * ι (p.1 c i)),
+    ρ⁻¹ * ((∑ j : Fin (2 * N), wTarget j * p.2 j) - tW),
+    round1ToR p.2 )
+
+/-- Real prover's full algebraic view from `(rs, g)`:
+`(Round-0 base-field witness leaves, Round-0 g_ext leaves, maskTarget = ⟨wTarget, g_ext⟩,
+  round1ToR (h_ext))`. -/
+noncomputable def realZkAlgebraicView
+    {K₀ K RestView : Type*} [Field K₀] [Field K]
+    (ι : K₀ →+* K) {C N k₀ : ℕ}
+    (fs : Fin C → Fin N → K₀) (xs : Fin k₀ → K₀) (wTarget : Fin (2 * N) → K) (γ ρ : K)
+    (round1ToR : (Fin (2 * N) → K) → RestView)
+    (p : (Fin C → Fin N → K₀) × (Fin (2 * N) → K)) :
+    (Fin C → Fin k₀ → K₀) × (Fin k₀ → K) × K × RestView :=
+  ( fun c : Fin C => fun i : Fin k₀ =>
+      (msbBlindPoly N (polyOfFin (fs c)) (p.1 c)).eval (xs i),
+    fun i : Fin k₀ => (polyOfFin p.2).eval (ι (xs i)),
+    ∑ j : Fin (2 * N), wTarget j * p.2 j,
+    round1ToR (combinedVirtualPoly ι fs p.1 p.2 γ ρ) )
+
+/-- **Exact Factorization Identity (`realZkAlgebraicView = fullZkAlgebraicView ∘ baseAndH`):**
+Whenever `wTarget` is supported on the lower witness half (`b_m = 0`, i.e., `j ≥ N → wTarget j = 0`),
+`tW = ∑ c, γ^c * ∑ j < N, wTarget j * ι(fs c j)` is the public batched target claim, and `ρ ≠ 0`,
+the real prover's full algebraic view (base-field Round-0 witness leaves, extension-field
+Round-0 `g_ext` leaves, `maskTarget`, and ALL downstream Round-`0..R` views of `h_ext`) equals
+`fullZkAlgebraicView` composed with `(r0Wit, hExt)` identically! -/
+theorem realZkAlgebraicView_eq_comp
+    {K₀ K RestView : Type*} [Field K₀] [Field K]
+    (ι : K₀ →+* K) {C N k₀ : ℕ}
+    (fs : Fin C → Fin N → K₀) (xs : Fin k₀ → K₀) (wTarget : Fin (2 * N) → K)
+    (hwLo : ∀ j : Fin (2 * N), N ≤ j.val → wTarget j = 0)
+    (tW γ : K)
+    (htW : tW = ∑ c : Fin C, γ ^ c.val *
+      ∑ a : Fin N, wTarget ⟨a.val, by omega⟩ * ι (fs c a))
+    {ρ : K} (hρ : ρ ≠ 0)
+    (round1ToR : (Fin (2 * N) → K) → RestView) :
+    realZkAlgebraicView ι fs xs wTarget γ ρ round1ToR =
+      fullZkAlgebraicView ι xs wTarget tW γ ρ round1ToR ∘
+        (fun p : (Fin C → Fin N → K₀) × (Fin (2 * N) → K) =>
+          (fun c : Fin C => fun i : Fin k₀ =>
+              (msbBlindPoly N (polyOfFin (fs c)) (p.1 c)).eval (xs i),
+           combinedVirtualPoly ι fs p.1 p.2 γ ρ)) := by
+  funext ⟨rs, g⟩
+  simp only [realZkAlgebraicView, fullZkAlgebraicView, Function.comp_apply, Prod.mk.injEq,
+    true_and, and_true]
+  refine ⟨?_, ?_⟩
+  · funext i
+    have hpoly : (polyOfFin (combinedVirtualPoly ι fs rs g γ ρ)).eval (ι (xs i)) =
+        (∑ c : Fin C, γ ^ c.val * ι ((msbBlindPoly N (polyOfFin (fs c)) (rs c)).eval (xs i))) +
+          ρ * (polyOfFin g).eval (ι (xs i)) := by
+      simp_rw [← eval_polyOfFin_msbLiftCoeffs ι (fs _) (rs _) (xs i)]
+      simp only [eval_polyOfFin, combinedVirtualPoly]
+      have hterm : ∀ j : Fin (2 * N),
+          ((∑ c : Fin C, γ ^ c.val * msbLiftCoeffs ι (fs c) (rs c) j) + ρ * g j) *
+              (ι (xs i)) ^ j.val =
+            (∑ c : Fin C, γ ^ c.val * (msbLiftCoeffs ι (fs c) (rs c) j * (ι (xs i)) ^ j.val)) +
+              ρ * (g j * (ι (xs i)) ^ j.val) := fun j => by
+        rw [add_mul, Finset.sum_mul]
+        congr 1
+        · refine Finset.sum_congr rfl fun c _ => by ring
+        · ring
+      simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+      congr 1
+      rw [Finset.sum_comm]
+      refine Finset.sum_congr rfl fun c _ => by rw [← Finset.mul_sum]
+    rw [hpoly, add_sub_cancel_left, ← mul_assoc, inv_mul_cancel₀ hρ, one_mul]
+  · have hdot : (∑ j : Fin (2 * N), wTarget j * combinedVirtualPoly ι fs rs g γ ρ j) =
+        tW + ρ * (∑ j : Fin (2 * N), wTarget j * g j) := by
+      simp only [combinedVirtualPoly]
+      have hterm : ∀ j : Fin (2 * N),
+          wTarget j * ((∑ c : Fin C, γ ^ c.val * msbLiftCoeffs ι (fs c) (rs c) j) + ρ * g j) =
+            (∑ c : Fin C, γ ^ c.val * (wTarget j * msbLiftCoeffs ι (fs c) (rs c) j)) +
+              ρ * (wTarget j * g j) := fun j => by
+        rw [mul_add, Finset.mul_sum]
+        congr 1
+        · refine Finset.sum_congr rfl fun c _ => by ring
+        · ring
+      simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+      congr 1
+      rw [Finset.sum_comm, htW]
+      refine Finset.sum_congr rfl fun c _ => ?_
+      rw [← Finset.mul_sum]
+      congr 1
+      rw [← Equiv.sum_comp (finSumEquivTwoMul N), Fintype.sum_sum_type]
+      have hhi0 : ∑ b : Fin N, wTarget (finSumEquivTwoMul N (.inr b)) *
+            msbLiftCoeffs ι (fs c) (rs c) (finSumEquivTwoMul N (.inr b)) = 0 := by
+        refine Finset.sum_eq_zero fun b _ => ?_
+        have hge : N ≤ (finSumEquivTwoMul N (.inr b)).val := by
+          simp [finSumEquivTwoMul]
+        rw [hwLo _ hge, zero_mul]
+      rw [hhi0, add_zero]
+      refine Finset.sum_congr rfl fun a _ => ?_
+      simp [finSumEquivTwoMul, msbLiftCoeffs, a.isLt]
+    rw [hdot, add_sub_cancel_left, ← mul_assoc, inv_mul_cancel₀ hρ, one_mul]
+
+/-- **Base-Field (`K₀ ↪ K`) + Full-`2N` `g_ext` WHIR-ZK Full-Protocol HVZK (`P1-1.B` CLOSED!):**
+Matches executable `ZookMsb.lean` & `zook.rs` 1-to-1:
+1. Witness columns `fs : Fin C → Fin N → K₀` are MSB-blinded over the **base field `K₀`**
+   (`P_{c,rnd} ∈ K₀^N`) and opened at `k₀ ≤ N` distinct non-zero base-field coset points `xs`.
+2. The ZOOK masking polynomial `g_ext : Fin (2 * N) → K` has full length `2 * N` over `K`.
+3. For **ANY** deterministic downstream Round-`0..R` view `round1ToR : (Fin (2 * N) → K) → RestView`
+   of the virtual polynomial `h_ext = (∑ γ^c P_{c,ext}) + ρ · g_ext` (covering Round-0 OODs,
+   ALL sumcheck rounds, ALL Round-`1..R-1` folded commitments/OODs/leaves, and the final residual
+   polynomial), the ENTIRE algebraic view `(r0WitLeaves ∈ K₀^{C × k₀}, r0MaskLeaves ∈ K^{k₀},
+   maskTarget ∈ K, round1ToR(h_ext))` has **EXACT `tvDist = 0`** against the witness-free
+   simulator `fullZkAlgebraicView` fed uniform `(uWit, uH)`!
+4. Combined with `64 B` salted Merkle trees, total ROM HVZK distinguishing advantage is
+   `≤ N_RO * L_unopened / 2 ^ 512` (`≤ 1 / 2 ^ 359` for `L ≤ 2 ^ 25`, `N_RO ≤ 2 ^ 128`). -/
+theorem whir_zk_baseField_full_2N_hvzk
+    {K₀ K RestView : Type*}
+    [Field K₀] [Fintype K₀] [DecidableEq K₀]
+    [Field K] [Fintype K] [DecidableEq K]
+    [Fintype RestView]
+    (ι : K₀ →+* K) {C N k₀ L N_RO : ℕ} {Row Digest : Type}
+    [DecidableEq Row] [DecidableEq Digest] [Fintype Digest] [Nonempty Digest]
+    -- Base-field witness columns & Round-0 base-field coset points
+    (fs : Fin C → Fin N → K₀) (hkN : k₀ ≤ N)
+    {xs : Fin k₀ → K₀} (hxs : Function.Injective xs) (hnz : ∀ i : Fin k₀, xs i ≠ 0)
+    -- Lower-half target weight `wTarget` (e.g. `eqPoly (Fin.snoc evalPoint 0)`) & public target `tW`
+    (wTarget : Fin (2 * N) → K)
+    (hwLo : ∀ j : Fin (2 * N), N ≤ j.val → wTarget j = 0)
+    (tW γ : K)
+    (htW : tW = ∑ c : Fin C, γ ^ c.val *
+      ∑ a : Fin N, wTarget ⟨a.val, by omega⟩ * ι (fs c a))
+    {ρ : K} (hρ : ρ ≠ 0)
+    -- Arbitrary deterministic Round-0 OOD + sumcheck + Round-1..R + residual view of `h_ext`
+    (round1ToR : (Fin (2 * N) → K) → RestView)
+    -- 64-byte salted Merkle tree inputs
+    (depth : ℕ) (rows : Fin L → Row) (opened : Finset (Fin L))
+    (D : SaltedMerkleView L Row Salt64 Digest opened →
+      OracleComp (SaltedMerkleAns L Row Salt64 Digest) Bool)
+    (hD : ∀ v, (D v).QueryBound N_RO) :
+    -- (1) Exact `tvDist = 0` for the FULL base-field + `2N` `g_ext` + Round-`0..R` algebraic view!
+    tvDist
+      (realZkAlgebraicView ι fs xs wTarget γ ρ round1ToR)
+      (fullZkAlgebraicView ι xs wTarget tW γ ρ round1ToR) = 0 ∧
+    -- (2) Total ROM HVZK distinguishing advantage ≤ N_RO * L_unopened / 2 ^ 512
+    tvDist
+      (realZkAlgebraicView ι fs xs wTarget γ ρ round1ToR)
+      (fullZkAlgebraicView ι xs wTarget tW γ ρ round1ToR) +
+      |realSaltedMerkleGame depth rows opened D -
+        idealSaltedMerkleGame depth opened (fun i => rows i.1) D| ≤
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 512 := by
+  have hunif := msb_baseField_and_combinedVirtualPoly_uniform ι fs hkN hxs hnz γ hρ
+  have hmass : ∀ y : (Fin C → Fin k₀ → K₀) × (Fin (2 * N) → K),
+      unifMass
+        (fun p : (Fin C → Fin N → K₀) × (Fin (2 * N) → K) =>
+          (fun c : Fin C => fun i : Fin k₀ =>
+              (msbBlindPoly N (polyOfFin (fs c)) (p.1 c)).eval (xs i),
+           combinedVirtualPoly ι fs p.1 p.2 γ ρ)) y =
+      unifMass (id : (Fin C → Fin k₀ → K₀) × (Fin (2 * N) → K) → _) y := fun y =>
+    (hunif y).trans (isUniformPushforward_id y).symm
+  have hcomp := realZkAlgebraicView_eq_comp ι fs xs wTarget hwLo tW γ htW hρ round1ToR
+  have htv : tvDist
+      (realZkAlgebraicView ι fs xs wTarget γ ρ round1ToR)
+      (fullZkAlgebraicView ι xs wTarget tW γ ρ round1ToR) = 0 := by
+    rw [hcomp]
+    exact tvDist_comp_eq_zero_of_eq hmass (fullZkAlgebraicView ι xs wTarget tW γ ρ round1ToR)
+  have hmerkle := whir_salted_merkle_hiding_64B depth rows opened D hD
+  refine ⟨htv, ?_⟩
+  rw [htv, zero_add]
+  exact hmerkle
+
+end BaseFieldFull2NHvzk
+
 end Cryptix.CertiWHIR.WhirZk

@@ -21,6 +21,11 @@ path = ".."
 [[lean_lib]]
 name = "CertiFriProofs"
 
+# Isolated WHIR mathematical proofs library; kept outside defaultTargets so
+# building CertiWhirProofs never triggers rebuilding CertiFriProofs.
+[[lean_lib]]
+name = "CertiWhirProofs"
+
 # Theorems' runnable hypotheses evaluated on the test fixtures; imports the
 # root package's test library, so it is not part of the default target.
 [[lean_lib]]

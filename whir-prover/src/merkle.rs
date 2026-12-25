@@ -1,0 +1,420 @@
+//! Pruned binary `BLAKE2b-512` Merkle tree (`cap_height = 0`) with `leanVM`-style
+//! `CutTree` prover memory optimization (keeping only levels `>= cut` and
+//! recomputing opened leaf groups on the fly, producing byte-identical proofs)
+//! and `64 B` keyed `BLAKE2b-512` leaf salts for `v7-zk`.
+
+use std::collections::BTreeMap;
+
+use rayon::prelude::*;
+
+use crate::field_ext5::{DIGEST64_BYTES, Digest64, bytes_to_digest64, digest64_to_bytes};
+use crate::transcript::WhirDomain;
+use crate::wire::{ProofReader, WireError, ZK_LEAF_SALT_BYTES};
+
+/// Default `CutTree` level cut (`2^4 = 16` leaves per group, ~16× less Merkle RAM).
+pub const DEFAULT_CUT_LEVEL: usize = 4;
+
+/// 16-byte RFC 7693 `personal` tag matching `multi_stark::p3_adapter::v7_zk::V7_ZK_SALT_PERSONAL`.
+const ZK_SALT_PERSONAL: [u8; 16] = *b"ix/v7zk/salt\0\0\0\0";
+
+/// Draws a fresh 256-bit OS CSPRNG salt seed (never stored in proofs).
+pub fn random_salt_seed() -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).expect("OS CSPRNG unavailable for ZK salt seed");
+    seed
+}
+
+/// Derives a 64-byte leaf salt on the fly for `(num_leaves, leaf_idx)` via keyed
+/// `BLAKE2b-512(key = salt_seed, personal = "ix/v7zk/salt\0\0\0\0", num_leaves_le || leaf_idx_le)`,
+/// matching `multi_stark::p3_adapter::v7_zk::derive_v7_leaf_salt`.
+#[inline]
+pub fn derive_zk_leaf_salt(
+    salt_seed: &[u8; 32],
+    num_leaves: usize,
+    leaf_idx: usize,
+) -> [u8; ZK_LEAF_SALT_BYTES] {
+    let mut msg = [0u8; 16];
+    msg[..8].copy_from_slice(&(num_leaves as u64).to_le_bytes());
+    msg[8..16].copy_from_slice(&(leaf_idx as u64).to_le_bytes());
+    let mut p = blake2b_simd::Params::new();
+    p.hash_length(64).key(salt_seed).personal(&ZK_SALT_PERSONAL);
+    let h = p.hash(&msg);
+    let mut out = [0u8; ZK_LEAF_SALT_BYTES];
+    out.copy_from_slice(h.as_bytes());
+    out
+}
+
+/// Hashes a transparent leaf payload under `WHIR_LEAF`.
+#[inline]
+pub fn hash_leaf_transparent(payload: &[u8]) -> Digest64 {
+    WhirDomain::Leaf.hash_digest64(payload)
+}
+
+/// Hashes a hiding ZK leaf (`payload || salt_64B`) under `WHIR_ZK_LEAF` (exact #427/#430 order).
+#[inline]
+pub fn hash_leaf_zk(salt: &[u8; ZK_LEAF_SALT_BYTES], payload: &[u8]) -> Digest64 {
+    let mut st = WhirDomain::ZkLeaf.state();
+    st.update(payload);
+    st.update(salt);
+    let h = st.finalize();
+    let mut out = [0u8; DIGEST64_BYTES];
+    out.copy_from_slice(h.as_bytes());
+    bytes_to_digest64(&out)
+}
+
+/// Compresses two child digests under `WHIR_NODE`.
+#[inline]
+pub fn hash_node(left: &Digest64, right: &Digest64) -> Digest64 {
+    WhirDomain::Node.compress_pair(left, right)
+}
+
+#[inline]
+fn level_start(num_leaves: usize, level: usize) -> usize {
+    2 * num_leaves - ((2 * num_leaves) >> level)
+}
+
+/// Binary `BLAKE2b-512` Merkle tree storing levels `cut..=depth` (`cut = 0` is a
+/// full tree; `cut > 0` is a `leanVM`-style `CutTree`).
+#[derive(Clone, Debug)]
+pub struct MerkleTree {
+    num_leaves: usize,
+    depth: usize,
+    cut: usize,
+    /// Flat node array starting at level `cut` up to level `depth` (root last).
+    nodes: Vec<Digest64>,
+    /// Optional 256-bit salt seed enabling `64 B` keyed `BLAKE2b-512` leaf salts.
+    salt_seed: Option<[u8; 32]>,
+}
+
+impl MerkleTree {
+    /// Builds a `CutTree` (`cut = DEFAULT_CUT_LEVEL` for `depth >= 6`, else `0`).
+    pub fn build_cut<F>(
+        num_leaves: usize,
+        salt_seed: Option<[u8; 32]>,
+        payload_at: F,
+    ) -> Self
+    where
+        F: Fn(usize, &mut Vec<u8>) + Sync,
+    {
+        assert!(num_leaves.is_power_of_two() && num_leaves >= 1);
+        let depth = num_leaves.trailing_zeros() as usize;
+        let cut = if depth >= DEFAULT_CUT_LEVEL + 2 {
+            DEFAULT_CUT_LEVEL
+        } else {
+            0
+        };
+        Self::build_with_cut(num_leaves, cut, salt_seed, payload_at)
+    }
+
+    /// Builds a full tree (`cut = 0`, useful for `CutTree` byte-parity tests).
+    pub fn build_full<F>(
+        num_leaves: usize,
+        salt_seed: Option<[u8; 32]>,
+        payload_at: F,
+    ) -> Self
+    where
+        F: Fn(usize, &mut Vec<u8>) + Sync,
+    {
+        Self::build_with_cut(num_leaves, 0, salt_seed, payload_at)
+    }
+
+    /// Builds a Merkle tree with explicit `cut` level (`0 <= cut <= depth`).
+    pub fn build_with_cut<F>(
+        num_leaves: usize,
+        cut: usize,
+        salt_seed: Option<[u8; 32]>,
+        payload_at: F,
+    ) -> Self
+    where
+        F: Fn(usize, &mut Vec<u8>) + Sync,
+    {
+        assert!(num_leaves.is_power_of_two() && num_leaves >= 1);
+        let depth = num_leaves.trailing_zeros() as usize;
+        assert!(cut <= depth);
+
+        let cut_width = num_leaves >> cut;
+        let group_size = 1usize << cut;
+        let total_nodes = ((2 * num_leaves) >> cut) - 1;
+        let mut nodes = vec![[0u64; 8]; total_nodes];
+
+        // Parallelize leaf hashing + L1-resident climbing up to `cut`.
+        nodes[..cut_width]
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(g, dst)| {
+                let mut payload = Vec::new();
+                let mut scratch = vec![[0u64; 8]; group_size];
+                let base = g << cut;
+                for i in 0..group_size {
+                    let leaf_idx = base + i;
+                    payload.clear();
+                    payload_at(leaf_idx, &mut payload);
+                    scratch[i] = match &salt_seed {
+                        None => hash_leaf_transparent(&payload),
+                        Some(seed) => {
+                            let salt = derive_zk_leaf_salt(seed, num_leaves, leaf_idx);
+                            hash_leaf_zk(&salt, &payload)
+                        }
+                    };
+                }
+                let mut m = group_size;
+                while m > 1 {
+                    for i in 0..(m / 2) {
+                        scratch[i] = hash_node(&scratch[2 * i], &scratch[2 * i + 1]);
+                    }
+                    m /= 2;
+                }
+                *dst = scratch[0];
+            });
+
+        // Build internal layers above `cut`.
+        let cut_off = level_start(num_leaves, cut);
+        for level in cut..depth {
+            let src_start = level_start(num_leaves, level) - cut_off;
+            let dst_start = level_start(num_leaves, level + 1) - cut_off;
+            let parent_len = num_leaves >> (level + 1);
+            let (before, after) = nodes.split_at_mut(dst_start);
+            let src = &before[src_start..src_start + parent_len * 2];
+            let dst = &mut after[..parent_len];
+            if parent_len >= 1024 {
+                dst.par_iter_mut().enumerate().for_each(|(i, p)| {
+                    *p = hash_node(&src[2 * i], &src[2 * i + 1]);
+                });
+            } else {
+                for i in 0..parent_len {
+                    dst[i] = hash_node(&src[2 * i], &src[2 * i + 1]);
+                }
+            }
+        }
+
+        Self {
+            num_leaves,
+            depth,
+            cut,
+            nodes,
+            salt_seed,
+        }
+    }
+
+    #[inline]
+    pub fn root(&self) -> Digest64 {
+        *self.nodes.last().expect("non-empty tree")
+    }
+
+    #[inline]
+    pub fn num_leaves(&self) -> usize {
+        self.num_leaves
+    }
+
+    #[inline]
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    #[inline]
+    pub fn cut(&self) -> usize {
+        self.cut
+    }
+
+    #[inline]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    #[inline]
+    pub fn is_zk(&self) -> bool {
+        self.salt_seed.is_some()
+    }
+
+    #[inline]
+    fn stored_node(&self, level: usize, idx: usize) -> Digest64 {
+        debug_assert!(level >= self.cut);
+        let cut_off = level_start(self.num_leaves, self.cut);
+        self.nodes[level_start(self.num_leaves, level) - cut_off + idx]
+    }
+
+    /// Generates a pruned multi-opening serialized in **reverse verifier read
+    /// order** so [`ProofReader`] consumes it from the back cursor:
+    ///
+    /// Verifier read order (from back, matching #427/#430):
+    /// 1. For each distinct queried index ascending: `salt` (`64 B`, ZK only), then `payload`.
+    /// 2. Level by level (`0..depth`), missing siblings ascending (`64 B` each).
+    ///
+    /// Recomputes any level `< self.cut` strictly from the touched `2^cut`-leaf
+    /// groups, so output bytes are **identical** for any `cut` value.
+    pub fn open_pruned<F>(&self, queries: &[usize], payload_at: F) -> (Vec<u8>, usize)
+    where
+        F: Fn(usize, &mut Vec<u8>),
+    {
+        let mut positions = queries.to_vec();
+        positions.sort_unstable();
+        positions.dedup();
+        for &p in &positions {
+            assert!(p < self.num_leaves, "query index out of bounds");
+        }
+
+        // Recompute local subtrees below `cut` for touched groups only.
+        let mut local_groups: BTreeMap<usize, Vec<Digest64>> = BTreeMap::new();
+        if self.cut > 0 {
+            let group_size = 1usize << self.cut;
+            let mut payload = Vec::new();
+            for &p in &positions {
+                let g = p >> self.cut;
+                if local_groups.contains_key(&g) {
+                    continue;
+                }
+                let mut local = vec![[0u64; 8]; 2 * group_size - 1];
+                let base = g << self.cut;
+                for i in 0..group_size {
+                    let leaf_idx = base + i;
+                    payload.clear();
+                    payload_at(leaf_idx, &mut payload);
+                    local[i] = match &self.salt_seed {
+                        None => hash_leaf_transparent(&payload),
+                        Some(seed) => {
+                            let salt = derive_zk_leaf_salt(seed, self.num_leaves, leaf_idx);
+                            hash_leaf_zk(&salt, &payload)
+                        }
+                    };
+                }
+                for lvl in 0..self.cut {
+                    let src_start = level_start(group_size, lvl);
+                    let dst_start = level_start(group_size, lvl + 1);
+                    let width = group_size >> (lvl + 1);
+                    for i in 0..width {
+                        local[dst_start + i] =
+                            hash_node(&local[src_start + 2 * i], &local[src_start + 2 * i + 1]);
+                    }
+                }
+                local_groups.insert(g, local);
+            }
+        }
+
+        let node_at = |level: usize, idx: usize| -> Digest64 {
+            if level >= self.cut {
+                self.stored_node(level, idx)
+            } else {
+                let group_size = 1usize << self.cut;
+                let width = group_size >> level;
+                let g = idx / width;
+                let off = idx % width;
+                local_groups[&g][level_start(group_size, level) + off]
+            }
+        };
+
+        // Emit tokens in exact verifier read order, then reverse for back cursor.
+        let mut tokens: Vec<Vec<u8>> = Vec::new();
+        let mut payload = Vec::new();
+        for &p in &positions {
+            if let Some(seed) = &self.salt_seed {
+                let salt = derive_zk_leaf_salt(seed, self.num_leaves, p);
+                tokens.push(salt.to_vec());
+            }
+            payload.clear();
+            payload_at(p, &mut payload);
+            tokens.push(payload.clone());
+        }
+
+        let mut frontier = positions;
+        let mut num_siblings = 0usize;
+        for level in 0..self.depth {
+            let mut next = Vec::with_capacity(frontier.len());
+            let mut i = 0usize;
+            while i < frontier.len() {
+                let idx = frontier[i];
+                let parent = idx >> 1;
+                if (idx & 1) == 0 && i + 1 < frontier.len() && (frontier[i + 1] >> 1) == parent {
+                    next.push(parent);
+                    i += 2;
+                } else {
+                    let sib = node_at(level, idx ^ 1);
+                    tokens.push(digest64_to_bytes(&sib).to_vec());
+                    num_siblings += 1;
+                    next.push(parent);
+                    i += 1;
+                }
+            }
+            frontier = next;
+        }
+
+        let total_len: usize = tokens.iter().map(Vec::len).sum();
+        let mut out = Vec::with_capacity(total_len);
+        for tok in tokens.into_iter().rev() {
+            out.extend_from_slice(&tok);
+        }
+        (out, num_siblings)
+    }
+}
+
+/// Verifies a pruned Merkle opening from the back cursor of `reader` and returns
+/// the opened payload bytes in the exact order of `queries` (handling duplicate
+/// query indices consistently).
+pub fn verify_pruned_opening(
+    reader: &mut ProofReader<'_>,
+    root: &Digest64,
+    depth: usize,
+    queries: &[usize],
+    payload_bytes: usize,
+    zk_salted: bool,
+) -> Result<Vec<Vec<u8>>, WireError> {
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let num_leaves = 1usize << depth;
+    let mut positions = queries.to_vec();
+    positions.sort_unstable();
+    positions.dedup();
+    if *positions.last().unwrap() >= num_leaves {
+        return Err(WireError::MerkleMismatch);
+    }
+
+    let mut opened_map: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    let mut frontier: Vec<(usize, Digest64)> = Vec::with_capacity(positions.len());
+
+    for &pos in &positions {
+        let salt_opt = if zk_salted {
+            let salt_slice = reader.read_back_bytes(ZK_LEAF_SALT_BYTES)?;
+            let salt: [u8; ZK_LEAF_SALT_BYTES] = salt_slice.try_into().unwrap();
+            Some(salt)
+        } else {
+            None
+        };
+        let payload = reader.read_back_bytes(payload_bytes)?.to_vec();
+        let digest = match salt_opt {
+            Some(salt) => hash_leaf_zk(&salt, &payload),
+            None => hash_leaf_transparent(&payload),
+        };
+        opened_map.insert(pos, payload);
+        frontier.push((pos, digest));
+    }
+
+    for _level in 0..depth {
+        let mut next: Vec<(usize, Digest64)> = Vec::with_capacity(frontier.len());
+        let mut i = 0usize;
+        while i < frontier.len() {
+            let (idx, node) = frontier[i];
+            let parent = idx >> 1;
+            if (idx & 1) == 0 && i + 1 < frontier.len() && (frontier[i + 1].0 >> 1) == parent {
+                let right = frontier[i + 1].1;
+                next.push((parent, hash_node(&node, &right)));
+                i += 2;
+            } else {
+                let sib = reader.read_back_digest64()?;
+                let combined = if (idx & 1) == 0 {
+                    hash_node(&node, &sib)
+                } else {
+                    hash_node(&sib, &node)
+                };
+                next.push((parent, combined));
+                i += 1;
+            }
+        }
+        frontier = next;
+    }
+
+    if frontier.len() != 1 || frontier[0].0 != 0 || frontier[0].1 != *root {
+        return Err(WireError::MerkleMismatch);
+    }
+
+    Ok(queries.iter().map(|q| opened_map[q].clone()).collect())
+}

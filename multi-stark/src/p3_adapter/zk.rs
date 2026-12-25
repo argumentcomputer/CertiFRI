@@ -1,4 +1,4 @@
-//! Protocol `v6-zk` zero-knowledge cryptographic primitives, keyed BLAKE2b-512 leaf
+//! Protocol `v6-zk` zero-knowledge cryptographic primitives, BLAKE3-CTR leaf
 //! salting, odd-coset random row interleaving, telescoping quotient blinding,
 //! and hiding Merkle verification shared across CPU and CUDA backends.
 
@@ -18,18 +18,14 @@ use crate::types::Val;
 
 /// Per-leaf salt length in bytes for `v6-zk` hiding Merkle commitments.
 ///
-/// A salt is the first `ZK_LEAF_SALT_BYTES` bytes of a keyed BLAKE2b-512 output, so
+/// A salt is the first `ZK_LEAF_SALT_BYTES` bytes of a keyed BLAKE3 output, so
 /// the length is at most 32. It need not be a multiple of the 8-byte
 /// Goldilocks word: a salted leaf message is the row bytes followed by exactly
 /// this many salt bytes. The CUDA leaf kernels carry their own copy of this
 /// constant (`cuda/kernels.cu`), checked against this one at run time.
-pub const ZK_LEAF_SALT_BYTES: usize = 64;
+pub const ZK_LEAF_SALT_BYTES: usize = 32;
 
-const _: () = assert!(ZK_LEAF_SALT_BYTES == blake2b_simd::OUTBYTES);
-
-const ZK_PREP_SALT_PERSONAL: [u8; 16] = *b"ix/v7zk/prepsalt";
-const ZK_SALT_PERSONAL: [u8; 16] = *b"ix/v7zk/salt\0\0\0\0";
-const ZK_CSPRNG_PERSONAL: [u8; 16] = *b"ix/v7zk/csprng\0\0";
+const _: () = assert!(ZK_LEAF_SALT_BYTES >= 1 && ZK_LEAF_SALT_BYTES <= blake3::OUT_LEN);
 
 /// Minimum and default number of base-field (`Goldilocks`) columns in the
 /// randomizer polynomial `R(X)` committed inside the quotient MMCS.
@@ -62,19 +58,17 @@ pub fn random_seed() -> [u8; 32] {
 /// preprocessed commitments so independent prover and verifier `System::new`
 /// calls produce identical `preprocessed_commit` digests.
 pub fn preprocessed_salt_seed() -> [u8; 32] {
-    let mut p = blake2b_simd::Params::new();
-    p.hash_length(64).personal(&ZK_PREP_SALT_PERSONAL);
-    p.hash(PREPROCESSED_SALT_CONTEXT.as_bytes()).as_bytes()[..32].try_into().expect("BLAKE2b-512 output is 64 bytes")
+    blake3::derive_key(PREPROCESSED_SALT_CONTEXT, b"preprocessed")
 }
 
 /// Deterministically derives the `ZK_LEAF_SALT_BYTES`-byte leaf salt for `(height, row_index)`
-/// on the fly from `salt_seed` via single-block keyed BLAKE2b-512:
+/// on the fly from `salt_seed` via single-block keyed BLAKE3:
 ///
 /// ```text
-/// salt = BLAKE2b-512_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..ZK_LEAF_SALT_BYTES]
+/// salt = BLAKE3_keyed(salt_seed, height_u64_le || row_index_u64_le)[0..ZK_LEAF_SALT_BYTES]
 /// ```
 ///
-/// Because this is a single keyed BLAKE2b-512 compression of a 16-byte message, both CPU and
+/// Because this is a single keyed BLAKE3 compression of a 16-byte message, both CPU and
 /// CUDA compute leaf salts on the fly during hashing and opening with **zero**
 /// salt storage in RAM, VRAM, or disk.
 #[inline]
@@ -94,16 +88,16 @@ pub fn derive_leaf_salt(
             .expect("row_index exceeds u64")
             .to_le_bytes(),
     );
-    let mut params = blake2b_simd::Params::new();
-    params.hash_length(64).key(salt_seed).personal(&ZK_SALT_PERSONAL);
-    let digest = params.hash(&msg);
+    let mut hasher = blake3::Hasher::new_keyed(salt_seed);
+    hasher.update(&msg);
+    let digest = hasher.finalize();
     digest.as_bytes()[..ZK_LEAF_SALT_BYTES]
         .try_into()
-        .expect("BLAKE2b-512 digest is 64 bytes")
+        .expect("BLAKE3 digest is at least ZK_LEAF_SALT_BYTES bytes")
 }
 
 /// Samples `count` uniformly distributed canonical Goldilocks field elements
-/// using a fresh 256-bit OS CSPRNG seed expanded via keyed BLAKE2b-512 counter mode with exact
+/// using a fresh 256-bit OS CSPRNG seed expanded via BLAKE3 XOF with exact
 /// rejection sampling (`< Goldilocks::ORDER_U64`, zero modulo bias).
 pub fn csprng_field_vec(count: usize) -> Vec<Val> {
     if count == 0 {
@@ -118,20 +112,19 @@ pub(crate) fn csprng_field_vec_from_seed(seed: &[u8; 32], count: usize) -> Vec<V
     const CHUNK_ELEMS: usize = 4096;
     let mut out = crate::hugepage::alloc_hugepage_p3_zero_vec::<Val>(count);
     let fill_chunk = |chunk_idx: usize, dst: &mut [Val]| {
-        let mut params = blake2b_simd::Params::new();
-        params.hash_length(64).key(seed).personal(&ZK_CSPRNG_PERSONAL);
-        let chunk_le = u64::try_from(chunk_idx).expect("chunk index exceeds u64").to_le_bytes();
-        let mut ctr = 0u64;
-        let mut buf = [0u8; 64];
+        let mut hasher = blake3::Hasher::new_keyed(seed);
+        hasher.update(
+            &u64::try_from(chunk_idx)
+                .expect("chunk index exceeds u64")
+                .to_le_bytes(),
+        );
+        let mut xof = hasher.finalize_xof();
+        let mut buf = [0u8; 512];
         let mut pos = buf.len();
         for slot in dst.iter_mut() {
             loop {
                 if pos == buf.len() {
-                    let mut input = [0u8; 16];
-                    input[..8].copy_from_slice(&chunk_le);
-                    input[8..16].copy_from_slice(&ctr.to_le_bytes());
-                    ctr = ctr.wrapping_add(1);
-                    buf.copy_from_slice(params.hash(&input).as_bytes());
+                    xof.fill(&mut buf);
                     pos = 0;
                 }
                 let word = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap());
@@ -340,7 +333,6 @@ where
 /// hashes up to the Merkle cap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HidingBatchProof {
-    #[serde(with = "salt64_vec_serde")]
     pub salts: Vec<[u8; ZK_LEAF_SALT_BYTES]>,
     pub siblings: Vec<[u8; 32]>,
 }
@@ -350,7 +342,6 @@ pub struct HidingBatchProof {
 /// within each height group) plus pruned binary Merkle sibling hashes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HidingMultiProof {
-    #[serde(with = "salt64_vv_serde")]
     pub salts: Vec<Vec<[u8; ZK_LEAF_SALT_BYTES]>>,
     pub pruned: PrunedMerklePaths<u8, 32>,
 }
@@ -491,7 +482,11 @@ pub(crate) mod salt64_vec_serde {
                 f.write_str("sequence of 64-byte salts")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                // Cap preallocation from untrusted wire length prefixes to avoid
+                // `capacity overflow` panics on malformed or cross-mode input.
+                const MAX_PREALLOC_SALTS: usize = 1024;
+                let mut out =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_PREALLOC_SALTS));
                 while let Some(bytes) = seq.next_element::<Vec<u8>>()? {
                     let arr: [u8; 64] = bytes.try_into().map_err(|_| serde::de::Error::custom("salt must be 64 bytes"))?;
                     out.push(arr);
@@ -531,7 +526,10 @@ pub(crate) mod salt64_vv_serde {
                         super::salt64_vec_serde::deserialize(d2).map(Wrap)
                     }
                 }
-                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                const MAX_PREALLOC_SALT_GROUPS: usize = 64;
+                let mut out = Vec::with_capacity(
+                    seq.size_hint().unwrap_or(0).min(MAX_PREALLOC_SALT_GROUPS),
+                );
                 while let Some(w) = seq.next_element::<Wrap>()? { out.push(w.0); }
                 Ok(out)
             }
@@ -549,22 +547,202 @@ mod tests {
     use p3_field::{BasedVectorSpace, Field};
 
     #[test]
-    fn derive_leaf_salt_is_64b_keyed_blake2b512_and_distinct() {
+    fn derive_leaf_salt_matches_single_block_keyed_blake3_and_is_distinct() {
         let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 19 + 7) & 0xff).unwrap());
         let s0 = derive_leaf_salt(&seed, 1024, 0);
         let s1 = derive_leaf_salt(&seed, 1024, 1);
         let s2 = derive_leaf_salt(&seed, 512, 0);
-        assert_eq!(s0.len(), 64);
         assert_ne!(s0, s1);
         assert_ne!(s0, s2);
         assert_ne!(s1, s2);
         assert_eq!(s0, derive_leaf_salt(&seed, 1024, 0));
-        let mut params = blake2b_simd::Params::new();
-        params.hash_length(64).key(&seed).personal(&ZK_SALT_PERSONAL);
-        let mut msg = [0u8; 16];
-        msg[..8].copy_from_slice(&1024u64.to_le_bytes());
-        msg[8..16].copy_from_slice(&0u64.to_le_bytes());
-        assert_eq!(&s0[..], params.hash(&msg).as_bytes());
+
+        // Cross-check directly against raw BLAKE3 single-block KEYED_HASH compression
+        // (matching `cuda/kernels.cu::blake3_derive_leaf_salt`).
+        const KEYED_HASH: u32 = 1 << 4;
+        const CHUNK_START: u32 = 1 << 0;
+        const CHUNK_END: u32 = 1 << 1;
+        const ROOT: u32 = 1 << 3;
+        const IV: [u32; 8] = [
+            0x6A09_E667,
+            0xBB67_AE85,
+            0x3C6E_F372,
+            0xA54F_F53A,
+            0x510E_527F,
+            0x9B05_688C,
+            0x1F83_D9AB,
+            0x5BE0_CD19,
+        ];
+        const MSG_SCHEDULE: [[usize; 16]; 7] = [
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+            [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+            [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+            [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+            [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+            [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+        ];
+        let g = |mut st: [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32| {
+            st[a] = st[a].wrapping_add(st[b]).wrapping_add(x);
+            st[d] = (st[d] ^ st[a]).rotate_right(16);
+            st[c] = st[c].wrapping_add(st[d]);
+            st[b] = (st[b] ^ st[c]).rotate_right(12);
+            st[a] = st[a].wrapping_add(st[b]).wrapping_add(y);
+            st[d] = (st[d] ^ st[a]).rotate_right(8);
+            st[c] = st[c].wrapping_add(st[d]);
+            st[b] = (st[b] ^ st[c]).rotate_right(7);
+            st
+        };
+        let cv: [u32; 8] = core::array::from_fn(|i| {
+            u32::from_le_bytes(seed[4 * i..4 * i + 4].try_into().unwrap())
+        });
+        let height = 1024u64;
+        let row = 37u64;
+        let mut msg = [0u32; 16];
+        msg[0] = u32::try_from(height & 0xffff_ffff).unwrap();
+        msg[1] = u32::try_from(height >> 32).unwrap();
+        msg[2] = u32::try_from(row & 0xffff_ffff).unwrap();
+        msg[3] = u32::try_from(row >> 32).unwrap();
+        let mut st = [
+            cv[0],
+            cv[1],
+            cv[2],
+            cv[3],
+            cv[4],
+            cv[5],
+            cv[6],
+            cv[7],
+            IV[0],
+            IV[1],
+            IV[2],
+            IV[3],
+            0,
+            0,
+            16,
+            KEYED_HASH | CHUNK_START | CHUNK_END | ROOT,
+        ];
+        for sched in &MSG_SCHEDULE {
+            st = g(st, 0, 4, 8, 12, msg[sched[0]], msg[sched[1]]);
+            st = g(st, 1, 5, 9, 13, msg[sched[2]], msg[sched[3]]);
+            st = g(st, 2, 6, 10, 14, msg[sched[4]], msg[sched[5]]);
+            st = g(st, 3, 7, 11, 15, msg[sched[6]], msg[sched[7]]);
+            st = g(st, 0, 5, 10, 15, msg[sched[8]], msg[sched[9]]);
+            st = g(st, 1, 6, 11, 12, msg[sched[10]], msg[sched[11]]);
+            st = g(st, 2, 7, 8, 13, msg[sched[12]], msg[sched[13]]);
+            st = g(st, 3, 4, 9, 14, msg[sched[14]], msg[sched[15]]);
+        }
+        let mut output = [0u8; 32];
+        for i in 0..8 {
+            output[4 * i..4 * i + 4].copy_from_slice(&(st[i] ^ st[i + 8]).to_le_bytes());
+        }
+        let expected: [u8; ZK_LEAF_SALT_BYTES] = output[..ZK_LEAF_SALT_BYTES].try_into().unwrap();
+        assert_eq!(
+            derive_leaf_salt(
+                &seed,
+                usize::try_from(height).unwrap(),
+                usize::try_from(row).unwrap()
+            ),
+            expected
+        );
+    }
+
+    /// The leaf preimage the CUDA leaf kernel (`blake3_chunk_lde` in
+    /// `cuda/kernels.cu`) hashes: the row as `u64` words followed by
+    /// `ZK_LEAF_SALT_BYTES.div_ceil(8)` little-endian salt words whose bytes past
+    /// the salt are zero, with the message length cut at the salt's last byte.
+    /// That preimage must be exactly the row bytes followed by the salt bytes,
+    /// and hash to the CPU leaf digest.
+    #[test]
+    fn word_layout_leaf_preimage_is_row_bytes_then_salt() {
+        use crate::p3_adapter::domain_blake3::Blake3Domain;
+        use crate::p3_adapter::spill_zk::hash_leaf_rows_with_salt;
+        let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 29 + 3) & 0xff).unwrap());
+        let salt_words = ZK_LEAF_SALT_BYTES.div_ceil(8);
+        for width in [
+            0usize,
+            1,
+            5,
+            8,
+            120 - salt_words,
+            120 - salt_words + 1,
+            128 - salt_words,
+            128 - salt_words + 1,
+            300,
+        ] {
+            let height = 64usize;
+            let row_index = 37usize;
+            let row: Vec<Val> = (0..width)
+                .map(|c| Val::from_u64(u64::try_from(c * 1_000_003 + 11).unwrap()))
+                .collect();
+            let salt = derive_leaf_salt(&seed, height, row_index);
+
+            let pad = 8 * salt_words - ZK_LEAF_SALT_BYTES;
+            let mut counter = [0u8; 16];
+            counter[..8].copy_from_slice(&u64::try_from(height).unwrap().to_le_bytes());
+            counter[8..].copy_from_slice(&u64::try_from(row_index).unwrap().to_le_bytes());
+            let digest = blake3::keyed_hash(&seed, &counter);
+            let mut salt_words_le: Vec<u64> = digest.as_bytes().as_chunks::<8>().0[..salt_words]
+                .iter()
+                .map(|w| u64::from_le_bytes(*w))
+                .collect();
+            salt_words_le[salt_words - 1] &= u64::MAX >> (8 * pad);
+
+            let words: Vec<u64> = row
+                .iter()
+                .map(PrimeField64::as_canonical_u64)
+                .chain(salt_words_le)
+                .collect();
+            let mut kernel_message: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            assert!(
+                kernel_message[kernel_message.len() - pad..]
+                    .iter()
+                    .all(|&b| b == 0)
+            );
+            kernel_message.truncate(kernel_message.len() - pad);
+
+            let mut expected_message = Vec::new();
+            for v in &row {
+                expected_message.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
+            }
+            expected_message.extend_from_slice(&salt);
+            assert_eq!(kernel_message, expected_message, "width={width}");
+            assert_eq!(kernel_message.len(), 8 * width + ZK_LEAF_SALT_BYTES);
+
+            let rows = [row];
+            assert_eq!(
+                Blake3Domain::ZkMerkleLeaf.hash_bytes(&kernel_message),
+                hash_leaf_rows_with_salt(Blake3Domain::ZkMerkleLeaf, &rows, &[0], &salt),
+                "width={width}"
+            );
+        }
+    }
+
+    #[test]
+    fn salt64_serde_rejects_huge_length_prefix_without_panic() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct VecWrap {
+            #[serde(with = "super::salt64_vec_serde")]
+            salts: Vec<[u8; 64]>,
+        }
+        #[derive(Debug, Serialize, Deserialize)]
+        struct VvWrap {
+            #[serde(with = "super::salt64_vv_serde")]
+            salts: Vec<Vec<[u8; 64]>>,
+        }
+        let cfg = bincode::config::standard()
+            .with_little_endian()
+            .with_fixed_int_encoding();
+        let bogus = [0xffu8; 16];
+        assert!(bincode::serde::decode_from_slice::<VecWrap, _>(&bogus, cfg).is_err());
+        assert!(bincode::serde::decode_from_slice::<VvWrap, _>(&bogus, cfg).is_err());
+        // Valid 64-byte salt round-trip stays byte-identical.
+        let one = VecWrap {
+            salts: vec![[0x5au8; 64]],
+        };
+        let encoded = bincode::serde::encode_to_vec(&one, cfg).unwrap();
+        let (decoded, used) = bincode::serde::decode_from_slice::<VecWrap, _>(&encoded, cfg).unwrap();
+        assert_eq!(used, encoded.len());
+        assert_eq!(decoded.salts, one.salts);
     }
 
     #[test]

@@ -1716,7 +1716,7 @@ impl<Dft: TwoAdicSubgroupDft<Val>, FriMmcs> HidingSpillableTwoAdicFriPcs<Dft, Fr
 
 
 #[inline]
-fn hash_leaf_rows_with_salt<R: AsRef<[Val]>>(
+pub(super) fn hash_leaf_rows_with_salt<R: AsRef<[Val]>>(
     leaf_domain: Blake3Domain,
     opened_rows: &[R],
     matrix_indices: &[usize],

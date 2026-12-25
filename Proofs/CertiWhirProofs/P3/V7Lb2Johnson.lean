@@ -54,6 +54,7 @@ private theorem pow_div_pow2_le_three_quarters_261 {a n e : ℕ}
   exact le_of_mul_le_mul_left h1 (by norm_num)
 
 set_option maxRecDepth 4000 in
+set_option exponentiation.threshold 512 in
 /-- Query soundness for `v7` `lb = 2` (`θ = 573 / 1024`, `q ≥ 279`, `queryPowBits = 28`):
 `(573 / 1024) ^ q / 2 ^ 28 ≤ (3 / 4) / 2 ^ 261`. Directly covers `q = 280`! -/
 theorem johnson_573_1024_ge_279_pow28_le_three_quarters_261 {q : ℕ} (hq : 279 ≤ q) :
@@ -88,6 +89,7 @@ theorem johnson_573_1024_ge_279_pow28_le_three_quarters_261 {q : ℕ} (hq : 279 
   exact (div_le_div_of_nonneg_right hmono (by positivity)).trans hbase
 
 set_option maxRecDepth 4000 in
+set_option exponentiation.threshold 512 in
 /-- Tighter query soundness for `v7` `lb = 2` (`θ = 570 / 1024`, `q ≥ 277`, `queryPowBits = 28`,
 Johnson list bound `L = 6`). -/
 theorem johnson_570_1024_ge_277_pow28_le_three_quarters_261 {q : ℕ} (hq : 277 ≤ q) :
@@ -109,7 +111,10 @@ theorem johnson_570_1024_ge_277_pow28_le_three_quarters_261 {q : ℕ} (hq : 277 
             ring
         _ ≤ (803 * 2 ^ 632) ^ 4 * 570 * 4 :=
             Nat.mul_le_mul_right 4 (Nat.mul_le_mul_right 570 hpow)
-        _ = (803 ^ 4 * 570 * 4) * 2 ^ 2528 := by rw [mul_pow, ← pow_mul]; ring
+        _ = (803 ^ 4 * 570 * 4) * 2 ^ 2528 := by
+            have hpow2 : (2 ^ 632 : ℕ) ^ 4 = 2 ^ 2528 := by
+              rw [← pow_mul, show (632 : ℕ) * 4 = 2528 from rfl]
+            rw [mul_pow, hpow2, Nat.mul_right_comm (803 ^ 4), Nat.mul_right_comm (803 ^ 4 * 570)]
         _ ≤ (3 * 1000 ^ 4 * 2 ^ 9) * 2 ^ 2528 := Nat.mul_le_mul_right _ hfin
         _ = 3 * 1000 ^ 4 * 2 ^ 2537 := by rw [mul_assoc, ← pow_add]
     refine Nat.le_of_mul_le_mul_left ?_ (show 0 < (1000 : ℕ) ^ 4 by decide)

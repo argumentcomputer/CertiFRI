@@ -773,11 +773,41 @@ private theorem decodeVecBits_encodeVecBits (xs : List Int32) (vb tail : List Bo
         dsimp only
         rw [ih bxs hxs]
 
+/-- Branchless constant-time pre-check for Golomb-Rice compression: returns `0xFFFFFFFFFFFFFFFF`
+    iff every `x ∈ s2` satisfies `|x| ≤ 2047` and the exact compressed bitstream length
+    `∑ (9 + (|x| >>> 7))` is `≤ 8 * maxLen`, else `0`. Never runs variable-length unary loops
+    or exits early on secret coefficients. -/
+def compCanEncodeMaskCt (maxLen : Nat) (s2 : Array Int32) : UInt64 :=
+  Id.run do
+    let mut rangeOk : UInt64 := 0xFFFFFFFFFFFFFFFF
+    let mut totalBits : UInt64 := 0
+    let mut overflow : UInt64 := 0
+    for i in [0:s2.size] do
+      let u : UInt32 := (if h : i < s2.size then s2[i]'h else 0).toUInt32
+      let negMask : UInt32 := (0 : UInt32) - (u >>> (31 : UInt32))
+      let mag : UInt32 := (u ^^^ negMask) - negMask
+      let inRange := ultMask64 mag.toUInt64 (2048 : UInt64)
+      rangeOk := rangeOk &&& inRange
+      let coeffBits : UInt64 := (9 : UInt64) + ((mag >>> (7 : UInt32)).toUInt64 &&& inRange)
+      let next := totalBits + coeffBits
+      overflow := overflow ||| ultMask64 next totalBits
+      totalBits := next
+    let maxBits : UInt64 := (8 * maxLen).toUInt64
+    let lenOk := ~~~(ultMask64 maxBits totalBits)
+    return rangeOk &&& lenOk &&& (~~~overflow)
+
+/-- Constant-time boolean pre-check for Golomb-Rice compression. -/
+@[inline] def compCanEncodeCt (n maxLen : Nat) (s2 : Array Int32) : Bool :=
+  if s2.size != n then false
+  else compCanEncodeMaskCt maxLen s2 == 0xFFFFFFFFFFFFFFFF
+
 /-- Falcon / FIPS 206 Golomb-Rice compression of signed vector `s2` (`s2.size = n`)
-    into an exact `maxLen`-byte zero-padded buffer. Returns `none` if `s2.size ≠ n`,
-    any `|s2[i]| > 2047`, or the encoded bitstream exceeds `8 * maxLen` bits. -/
+    into an exact `maxLen`-byte zero-padded buffer. Runs the constant-time range and
+    bit-length pre-check (`compCanEncodeMaskCt`) FIRST so variable-length unary bit
+    packing (`encodeVecBits`/`encodeCoeffBits`) is NEVER executed on rejected candidates. -/
 def compEncode (n maxLen : Nat) (s2 : Array Int32) : Option ByteArray :=
   if s2.size != n then none
+  else if compCanEncodeMaskCt maxLen s2 != 0xFFFFFFFFFFFFFFFF then none
   else
     match encodeVecBits s2.toList with
     | none => none
@@ -805,20 +835,22 @@ theorem compEncode_size (n maxLen : Nat) (s2 : Array Int32) (out : ByteArray)
   unfold compEncode at henc
   split at henc
   · cases henc
-  · cases hvb : encodeVecBits s2.toList with
-    | none => rw [hvb] at henc; cases henc
-    | some bits =>
-      rw [hvb] at henc
-      dsimp only at henc
-      split at henc
-      · cases henc
-      · rename_i hle
-        injection henc with hout
-        subst hout
-        simp only [ByteArray.size, List.size_toArray]
-        apply packBitsToBytes_length
-        simp only [List.length_append, List.length_replicate]
-        omega
+  · split at henc
+    · cases henc
+    · cases hvb : encodeVecBits s2.toList with
+      | none => rw [hvb] at henc; cases henc
+      | some bits =>
+        rw [hvb] at henc
+        dsimp only at henc
+        split at henc
+        · cases henc
+        · rename_i hle
+          injection henc with hout
+          subst hout
+          simp only [ByteArray.size, List.size_toArray]
+          apply packBitsToBytes_length
+          simp only [List.length_append, List.length_replicate]
+          omega
 
 private theorem all_false_replicate (m : Nat) :
     (List.replicate m false).all (· == false) = true := by
@@ -839,28 +871,31 @@ theorem compDecode_compEncode (n maxLen : Nat) (s2 : Array Int32) (out : ByteArr
   · have hszEq : s2.size = n := Classical.byContradiction hsz
     have hne : (s2.size != n) = false := by simp [hszEq]
     rw [ite_eq_right (by simp [hne])] at henc
-    cases hvb : encodeVecBits s2.toList with
-    | none => rw [hvb] at henc; cases henc
-    | some bits =>
-      rw [hvb] at henc
-      dsimp only at henc
-      by_cases hgt : bits.length > 8 * maxLen
-      · rw [ite_eq_left hgt] at henc; cases henc
-      · rw [ite_eq_right hgt] at henc
-        injection henc with hout
-        unfold compDecode
-        rw [ite_eq_right (by simp [houtSz])]
-        subst hout
-        have hlen : (bits ++ List.replicate (8 * maxLen - bits.length) false).length = 8 * maxLen := by
-          simp only [List.length_append, List.length_replicate]; omega
-        rw [show (ByteArray.mk (packBitsToBytes (bits ++ List.replicate (8 * maxLen - bits.length) false)).toArray).data.toList =
-            packBitsToBytes (bits ++ List.replicate (8 * maxLen - bits.length) false) by simp]
-        rw [unpackBytesToBits_packBitsToBytes _ maxLen hlen]
-        dsimp only
-        have hnEq : s2.toList.length = n := by simpa [Array.length_toList] using hszEq
-        rw [← hnEq, decodeVecBits_encodeVecBits s2.toList bits _ hvb]
-        dsimp only
-        rw [ite_eq_left (all_false_replicate _)]
+    by_cases hct : (compCanEncodeMaskCt maxLen s2 != 0xFFFFFFFFFFFFFFFF) = true
+    · rw [ite_eq_left hct] at henc; cases henc
+    · rw [ite_eq_right hct] at henc
+      cases hvb : encodeVecBits s2.toList with
+      | none => rw [hvb] at henc; cases henc
+      | some bits =>
+        rw [hvb] at henc
+        dsimp only at henc
+        by_cases hgt : bits.length > 8 * maxLen
+        · rw [ite_eq_left hgt] at henc; cases henc
+        · rw [ite_eq_right hgt] at henc
+          injection henc with hout
+          unfold compDecode
+          rw [ite_eq_right (by simp [houtSz])]
+          subst hout
+          have hlen : (bits ++ List.replicate (8 * maxLen - bits.length) false).length = 8 * maxLen := by
+            simp only [List.length_append, List.length_replicate]; omega
+          rw [show (ByteArray.mk (packBitsToBytes (bits ++ List.replicate (8 * maxLen - bits.length) false)).toArray).data.toList =
+              packBitsToBytes (bits ++ List.replicate (8 * maxLen - bits.length) false) by simp]
+          rw [unpackBytesToBits_packBitsToBytes _ maxLen hlen]
+          dsimp only
+          have hnEq : s2.toList.length = n := by simpa [Array.length_toList] using hszEq
+          rw [← hnEq, decodeVecBits_encodeVecBits s2.toList bits _ hvb]
+          dsimp only
+          rw [ite_eq_left (all_false_replicate _)]
 
 /-! ## 4. Full Signature Envelope (`sigEncode` / `sigDecode`) -/
 

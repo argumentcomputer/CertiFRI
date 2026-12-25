@@ -59,27 +59,35 @@ def polyVecNeg (a : Array Poly) : Array Poly :=
 def scalarVecMulNTT (cHat : Poly) (vHat : Array Poly) : Array Poly :=
   vHat.map (fun p => (pointwiseMul cHat p))
 
-/-- Branchless infinity-norm check: returns `true` iff every coefficient of every
-    polynomial in `v` has `|coeff mod± q| < bound`. Never exits early. -/
-def checkNormVecLt (v : Array Poly) (bound : UInt32) : Bool :=
-  let ok := Id.run do
+/-- Branchless infinity-norm check returning `UInt32` indicator (`1` iff every coefficient
+    of every polynomial in `v` has `|coeff mod± q| < bound`, else `0`). Never exits early. -/
+def checkNormVecLtU32 (v : Array Poly) (bound : UInt32) : UInt32 :=
+  Id.run do
     let mut acc : UInt32 := 1
     for i in [0:v.size] do
       let p := if h : i < v.size then v[i]'h else Poly.zero
       for j in [0:256] do
         acc := acc &&& ctNormLtU32 (p.coeff j) bound
     return acc
-  ok == 1
 
-/-- Compute Hamming weight of hint vector `h`. -/
-def hintWeight (h : Array Poly) : Nat :=
+/-- Branchless infinity-norm check: returns `true` iff every coefficient of every
+    polynomial in `v` has `|coeff mod± q| < bound`. Never exits early. -/
+@[inline] def checkNormVecLt (v : Array Poly) (bound : UInt32) : Bool :=
+  checkNormVecLtU32 v bound == 1
+
+/-- Compute Hamming weight of hint vector `h` in fixed-width `UInt32` (no branches). -/
+def hintWeightU32 (h : Array Poly) : UInt32 :=
   Id.run do
-    let mut w : Nat := 0
+    let mut w : UInt32 := 0
     for i in [0:h.size] do
       let hi := if hlt : i < h.size then h[i]'hlt else Poly.zero
       for j in [0:256] do
-        w := w + (hi.coeff j &&& 1).toNat
+        w := w + (hi.coeff j &&& 1)
     return w
+
+/-- Compute Hamming weight of hint vector `h`. -/
+@[inline] def hintWeight (h : Array Poly) : Nat :=
+  (hintWeightU32 h).toNat
 
 /-- Encode FIPS 204 pure-mode representative prefix `M' = [0x00, |ctx|] || ctx || M`. -/
 def encodePureMessage (msg ctx : ByteArray) : Option ByteArray :=
@@ -112,7 +120,10 @@ def keygenInternal (p : Params) (xi : ByteArray) : Option (ByteArray × ByteArra
 
 /-! ## `ML-DSA.Sign_internal` (FIPS 204 Algorithm 7) -/
 
-/-- Rejection-sampling loop for FIPS 204 Algorithm 7 (`maxAttempts` bounded fuel). -/
+/-- Constant-time single-stage rejection-sampling loop for FIPS 204 Algorithm 7
+    (`maxAttempts` bounded fuel). Unconditionally computes `(z, r0, ct0, h)` and all four
+    acceptance predicates `(zOk, r0Ok, ct0Ok, hintOk)` in every iteration, combining them
+    via bitwise `&&&` into a single final acceptance decision (zero two-stage timing leak). -/
 def signLoop (p : Params)
     (aHat : Array (Array Poly)) (s1Hat s2Hat t0Hat : Array Poly)
     (mu rhoPP : ByteArray) (kappa : Nat) : Nat → Option ByteArray
@@ -130,23 +141,22 @@ def signLoop (p : Params)
     let z := polyVecAdd y cs1
     let wMinusCs2 := polyVecSub w cs2
     let r0 := wMinusCs2.map (fun poly => Array.ofFn (n := 256) fun i => lowBits (poly.coeff i.val))
-    let zOk := checkNormVecLt z (p.gamma1 - p.beta).toUInt32
-    let r0Ok := checkNormVecLt r0 (p.gamma2 - p.beta).toUInt32
-    if !zOk || !r0Ok then
-      signLoop p aHat s1Hat s2Hat t0Hat mu rhoPP (kappa + p.l) fuel
+    let ct0 := (scalarVecMulNTT cHat t0Hat).map intt
+    let negCt0 := polyVecNeg ct0
+    let wMinusCs2PlusCt0 := polyVecAdd wMinusCs2 ct0
+    let h : Array Poly := Array.ofFn (n := p.k) fun i =>
+      let pNeg := if hlt : i.val < negCt0.size then negCt0[i.val]'hlt else Poly.zero
+      let pBase := if hlt : i.val < wMinusCs2PlusCt0.size then wMinusCs2PlusCt0[i.val]'hlt else Poly.zero
+      Array.ofFn (n := 256) fun j => makeHint (pNeg.coeff j.val) (pBase.coeff j.val)
+    let zOkMask    : UInt32 := checkNormVecLtU32 z (p.gamma1 - p.beta).toUInt32
+    let r0OkMask   : UInt32 := checkNormVecLtU32 r0 (p.gamma2 - p.beta).toUInt32
+    let ct0OkMask  : UInt32 := checkNormVecLtU32 ct0 p.gamma2.toUInt32
+    let hintOkMask : UInt32 := ctGeU32 p.omega.toUInt32 (hintWeightU32 h)
+    let allOkMask  : UInt32 := zOkMask &&& r0OkMask &&& ct0OkMask &&& hintOkMask
+    if allOkMask == 1 then
+      some (sigEncode p cTilde z h)
     else
-      let ct0 := (scalarVecMulNTT cHat t0Hat).map intt
-      let ct0Ok := checkNormVecLt ct0 p.gamma2.toUInt32
-      let negCt0 := polyVecNeg ct0
-      let wMinusCs2PlusCt0 := polyVecAdd wMinusCs2 ct0
-      let h : Array Poly := Array.ofFn (n := p.k) fun i =>
-        let pNeg := if hlt : i.val < negCt0.size then negCt0[i.val]'hlt else Poly.zero
-        let pBase := if hlt : i.val < wMinusCs2PlusCt0.size then wMinusCs2PlusCt0[i.val]'hlt else Poly.zero
-        Array.ofFn (n := 256) fun j => makeHint (pNeg.coeff j.val) (pBase.coeff j.val)
-      if !ct0Ok || hintWeight h > p.omega then
-        signLoop p aHat s1Hat s2Hat t0Hat mu rhoPP (kappa + p.l) fuel
-      else
-        some (sigEncode p cTilde z h)
+      signLoop p aHat s1Hat s2Hat t0Hat mu rhoPP (kappa + p.l) fuel
 
 /-- FIPS 204 Algorithm 7: `ML-DSA.Sign_internal(sk, M', rnd)`.
     `rnd` must be exact 32 bytes (`0^32` for deterministic signing). -/

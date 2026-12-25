@@ -248,6 +248,56 @@ private def testMlDsa (p : Params) (expPk expSk expSig : Nat) (seedOff : Nat) : 
 #guard testMlDsa mlDsa65 1952 4032 3309 0x21
 #guard testMlDsa mlDsa87 2592 4896 4627 0x77
 
+-- Pass-2 P0-2.B regression: bit-identical FIPS 204 KAT digests for ML-DSA-65 & ML-DSA-87
+-- verifying constant-time `rejBoundedPoly` (oblivious compaction + branchless nibble decode)
+-- and single-stage non-early-exit `signLoop` preserve exact FIPS 204 byte outputs bit-for-bit!
+private def testMlDsaKat (p : Params) (seedOff : Nat)
+    (expPkHash expSkHash expSigDetHash expSigHedgedHash : String) : Bool :=
+  let xi := mkSeqBytes seedOff 32
+  let msg := "FIPS 204 ML-DSA test message for Cryptix".toUTF8
+  let ctx := "cryptix-ctx".toUTF8
+  let rnd := mkSeqBytes (seedOff + 41) 32
+  match keygenInternal p xi with
+  | some (pk, sk) =>
+    match signDeterministic p sk msg ByteArray.empty, sign p sk msg ctx rnd with
+    | some sigDet, some sigHedged =>
+      hexOfBytes (Cryptix.Sha3.sha3_256 pk) == expPkHash &&
+      hexOfBytes (Cryptix.Sha3.sha3_256 sk) == expSkHash &&
+      hexOfBytes (Cryptix.Sha3.sha3_256 sigDet) == expSigDetHash &&
+      hexOfBytes (Cryptix.Sha3.sha3_256 sigHedged) == expSigHedgedHash
+    | _, _ => false
+  | none => false
+
+#guard testMlDsaKat mlDsa65 0x21
+  "f049705c490a4623c00fd636d679d8a88b079d7d14e3266a8c8f588fdcab4aec"
+  "37d3ad0296a9480ebd8da3f13837d95e89a77f7306edd8482cd8a83bd2b7dd39"
+  "74e0207c22a9238a9884a8d6c910aa0d7b03603aef6c70b4c823d1949acf6312"
+  "19d04edf3c5f27a5727cee8d163d3c770eee08652fada7c050fbf4e27f6b2747"
+
+#guard testMlDsaKat mlDsa87 0x77
+  "1a9e2cafa6c9c2ee8fbd93fccc1ce03fb7e070c3eb190fb8b5ae16968f027244"
+  "15bac482b85dd8de49615d016768083e40c9cc3734a0bbabb7a93ad4210ee169"
+  "63de1bda6d72724cc88cddadcc3bd51f3a43f38892f4cfa88b4171a9b046000a"
+  "1ff46379751bd60e776cd68ebe4509193e09980a7af5c2ebef8a4ec7fc2ef426"
+
+-- Direct differential check of constant-time `rejBoundedPoly` against textbook FIPS 204 Algorithm 31
+private def rejBoundedRef (eta : Nat) (seed : ByteArray) : Poly :=
+  let bytes := Cryptix.Sha3.shake256 seed 680
+  let nibbles : List UInt32 := bytes.data.toList.flatMap fun (b : UInt8) =>
+    [(b &&& 0x0F).toUInt32, (b >>> 4).toUInt32]
+  let accepted : List UInt32 := nibbles.filterMap fun z =>
+    if eta == 2 then
+      if z < 15 then some (subModQ 2 (z % 5)) else none
+    else
+      if z < 9 then some (subModQ 4 z) else none
+  (accepted.take 256).toArray
+
+#guard
+  (List.range 8).all fun i =>
+    let s := mkSeqBytes (i * 19 + 3) 66
+    rejBoundedPoly 2 s == rejBoundedRef 2 s &&
+    rejBoundedPoly 4 s == rejBoundedRef 4 s
+
 -- Wrapper smoke checks
 #guard
   match keygen65 (mkSeqBytes 0x33 32) with
@@ -287,5 +337,6 @@ end MlDsaTests
 #print axioms Cryptix.CertiMLDSA.Ntt.power2Round_spec
 #print axioms Cryptix.CertiMLDSA.Ntt.decompose_spec
 #print axioms Cryptix.CertiMLDSA.Ntt.useHint_makeHint
+#print axioms Cryptix.CertiMLDSA.Encoding.ctDecodeBoundedNibble_spec
 
 end CryptixTest.PqNistTests

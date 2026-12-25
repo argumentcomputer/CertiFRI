@@ -270,42 +270,104 @@ def expandA (p : Params) (rho : ByteArray) : Array (Array Poly) :=
     Array.ofFn (n := p.l) fun s =>
       rejNTTPoly ((rho.push s.val.toUInt8).push r.val.toUInt8)
 
-/-- Consume nibbles from one `SHAKE256` block into `out` (FIPS 204 Algorithm 31). -/
-def rejBoundedFromBlock (eta : Nat) (blk : ByteArray) (out : Poly) (count : Nat) :
-    Nat → Nat → Poly × Nat
-  | _, 0 => (out, count)
-  | pos, fuel + 1 =>
-    if count ≥ 256 then (out, count)
-    else if h : pos < blk.size then
-      let byte := blk[pos]'h
-      let z0 := (byte &&& 0x0F).toUInt32
-      let z1 := (byte >>> 4).toUInt32
-      let (out1, c1) :=
-        if eta == 2 then
-          if z0 < 15 then (out.set! count (subModQ 2 (z0 % 5)), count + 1) else (out, count)
-        else
-          if z0 < 9 then (out.set! count (subModQ 4 z0), count + 1) else (out, count)
-      let (out2, c2) :=
-        if c1 ≥ 256 then (out1, c1)
-        else if eta == 2 then
-          if z1 < 15 then (out1.set! c1 (subModQ 2 (z1 % 5)), c1 + 1) else (out1, c1)
-        else
-          if z1 < 9 then (out1.set! c1 (subModQ 4 z1), c1 + 1) else (out1, c1)
-      rejBoundedFromBlock eta blk out2 c2 (pos + 1) fuel
-    else (out, count)
+/-- Branchless nibble decode for FIPS 204 `RejBoundedPoly` (zero `% 5` division,
+    zero secret branches). Returns `(accept ∈ {0, 1}, coeff ∈ [0, q - 1])`.
+    For `η = 2`, uses conditional subtractions `v - 5*(v ≥ 5) - 5*(v ≥ 10)` for `v < 15`.
+    For `η = 4`, accepts iff `v < 9`. -/
+@[inline] def ctDecodeBoundedNibble (eta : Nat) (v : UInt32) : UInt32 × UInt32 :=
+  if eta == 2 then
+    let accept := ctGtU32 15 v
+    let ge5    := ctGeU32 v 5
+    let ge10   := ctGeU32 v 10
+    let mod5   := v - (5 * ge5) - (5 * ge10)
+    (accept, subModQ 2 mod5)
+  else
+    let accept := ctGtU32 9 v
+    (accept, subModQ 4 v)
 
-def rejBoundedLoop (eta : Nat) (xof : XofState) (out : Poly) (count : Nat) : Nat → Poly
-  | 0 => out
-  | fuel + 1 =>
-    if count ≥ 256 then out
-    else
-      let (blk, xof') := xof.squeezeBlock
-      let (out', count') := rejBoundedFromBlock eta blk out count 0 blk.size
-      rejBoundedLoop eta xof' out' count' fuel
+/-- Constant-time order-preserving left-shift compaction network.
+    Moves every element `i < m` with `valids[i] = 1` left by `rems[i] = i - dest[i]`
+    to its exact destination `dest[i]` using ONLY fixed public array indices (`j`, `j - 2^k`)
+    and branchless `ctSelectU32`. Zero secret branches, zero secret-indexed writes. -/
+def ctCompactLeft (vals rems valids : Array UInt32) (m logSteps : Nat) : Array UInt32 :=
+  Id.run do
+    let mut v := vals
+    let mut r := rems
+    let mut ok := valids
+    for k in [0:logSteps] do
+      let s := 1 <<< k
+      let ku := k.toUInt32
+      for j in [s:m] do
+        let vj := if h : j < v.size then v[j]'h else 0
+        let rj := if h : j < r.size then r[j]'h else 0
+        let okj := if h : j < ok.size then ok[j]'h else 0
+        let move := okj &&& ((rj >>> ku) &&& 1)
+        let dst := j - s
+        let vd := if h : dst < v.size then v[dst]'h else 0
+        let rd := if h : dst < r.size then r[dst]'h else 0
+        let okd := if h : dst < ok.size then ok[dst]'h else 0
+        v := v.set! dst (ctSelectU32 move vj vd)
+        r := r.set! dst (ctSelectU32 move rj rd)
+        ok := ok.set! dst (ctSelectU32 move 1 okd)
+        ok := ok.set! j (ctSelectU32 move 0 okj)
+    return v
 
-/-- FIPS 204 Algorithm 31: `RejBoundedPoly(ρ)` (`ρ` is 66 bytes: `ρ' || le16(nonce)`). -/
+/-- Fixed number of `SHAKE256` blocks squeezed per polynomial in `RejBoundedPoly`:
+    5 blocks = 680 bytes = 1,360 nibbles (failure probability `< 2^{-580}` for `η = 4`
+    and `< 2^{-2500}` for `η = 2`, strictly secret-independent XOF squeeze count). -/
+def rejBoundedFixedBlocks : Nat := 5
+def rejBoundedNibbles : Nat := rejBoundedFixedBlocks * 136 * 2
+def rejBoundedCompactSteps : Nat := 11
+
+/-- FIPS 204 Algorithm 31: constant-time `RejBoundedPoly(ρ)` (`ρ` is 66 bytes: `ρ' || le16(nonce)`).
+    Always squeezes exact `rejBoundedFixedBlocks` (5) `SHAKE256` blocks (1,360 nibbles),
+    decodes every nibble branchlessly via `ctDecodeBoundedNibble` (zero `% 5` division),
+    and compacts the first 256 accepted coefficients into indices `[0, 256)` via
+    `ctCompactLeft` in exact FIPS 204 byte-stream order without any secret-dependent
+    branches, early XOF termination, or secret-indexed array writes. -/
 def rejBoundedPoly (eta : Nat) (seed : ByteArray) : Poly :=
-  rejBoundedLoop eta (XofState.init256 seed) Poly.zero 0 32
+  Id.run do
+    let m := rejBoundedNibbles
+    let mut xof := XofState.init256 seed
+    let mut vals : Array UInt32 := Array.replicate m 0
+    let mut rems : Array UInt32 := Array.replicate m 0
+    let mut valids : Array UInt32 := Array.replicate m 0
+    let mut idx : Nat := 0
+    let mut count : UInt32 := 0
+    for _ in [0:rejBoundedFixedBlocks] do
+      let (blk, xof') := xof.squeezeBlock
+      xof := xof'
+      for pos in [0:136] do
+        let byte := if h : pos < blk.size then blk[pos]'h else 0
+        let z0 := (byte &&& 0x0F).toUInt32
+        let z1 := (byte >>> 4).toUInt32
+        let (ok0Raw, c0) := ctDecodeBoundedNibble eta z0
+        let ok0 := ok0Raw &&& ctGtU32 256 count
+        vals := vals.set! idx c0
+        rems := rems.set! idx (idx.toUInt32 - count)
+        valids := valids.set! idx ok0
+        count := count + ok0
+        idx := idx + 1
+        let (ok1Raw, c1) := ctDecodeBoundedNibble eta z1
+        let ok1 := ok1Raw &&& ctGtU32 256 count
+        vals := vals.set! idx c1
+        rems := rems.set! idx (idx.toUInt32 - count)
+        valids := valids.set! idx ok1
+        count := count + ok1
+        idx := idx + 1
+    let compacted := ctCompactLeft vals rems valids m rejBoundedCompactSteps
+    return compacted.extract 0 256
+
+/-- Formal correctness of branchless `ctDecodeBoundedNibble` across all 16 nibble values
+    for both FIPS 204 `η = 2` (ML-DSA-87) and `η = 4` (ML-DSA-65). -/
+theorem ctDecodeBoundedNibble_spec :
+    ∀ v : Fin 16,
+      ctDecodeBoundedNibble 2 v.val.toUInt32 =
+        (if v.val < 15 then 1 else 0,
+         if v.val < 15 then subModQ 2 (v.val % 5).toUInt32 else subModQ 2 5) ∧
+      ctDecodeBoundedNibble 4 v.val.toUInt32 =
+        (if v.val < 9 then 1 else 0, subModQ 4 v.val.toUInt32) := by
+  decide
 
 /-- FIPS 204 Algorithm 33: `ExpandS(ρ')` returning `(s1, s2)`. -/
 def expandS (p : Params) (rhoPrime : ByteArray) : Array Poly × Array Poly :=

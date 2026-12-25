@@ -121,6 +121,79 @@ private def qtrC   : SoftF64 := ofBits 0x3fd0000000000000 -- 0.25
   let y2 := mul64Hi63 (fprExpmP63 halfC one) (truncUInt64 (mul ccs twoPow63))
   absDiffU64 y1 y2 ≤ 4
 
+-- Pass-2 P0-2.A regression: `berExp` `0⁻` discontinuity check (`x = -1e-16` and `-ε ∈ (-ln 2, 0)`).
+-- Must yield full `1.0 * ccs` (identical to `x = 0.0`), NOT `0.5 * ccs`!
+private def neg1e16 : SoftF64 := ofBits 0xbc9cd2b297d889bc -- -1e-16
+private def pos1e16 : SoftF64 := ofBits 0x3c9cd2b297d889bc -- +1e-16
+
+#guard berExpThreshold neg1e16 one == berExpThreshold zero one
+#guard berExpThreshold neg1e16 halfC == berExpThreshold zero halfC
+#guard berExpThreshold (neg eps53) one == berExpThreshold zero one
+#guard berExpThreshold (neg minSub) one == berExpThreshold zero one
+#guard berExpThreshold negZero one == berExpThreshold zero one
+#guard berExpThreshold (neg halfC) one == berExpThreshold zero one
+#guard berExpThreshold zero one == 0xfffffffffffffffd
+#guard berExpThreshold zero halfC == 0x7ffffffffffffffd
+#guard berExpThreshold (ofInt64 64) one == 0
+#guard berExpThreshold (ofInt64 1000) one == 0
+-- Continuous across `0`: `berExpThreshold(+1e-16)` and `berExpThreshold(-1e-16)` differ by `< 4096` ULPs out of `2^64`
+#guard absDiffU64 (berExpThreshold pos1e16 one) (berExpThreshold neg1e16 one) ≤ 4096
+-- Direct PRNG trial regression: `berExp(-1e-16, 1.0)` accepts 100/100 (NOT ~50/100!) and
+-- `berExp(-1e-16, ccs)` matches `berExp(0.0, ccs)` bit-for-bit on every trial!
+#guard
+  Id.run do
+    let mut prngNeg1 := Shake256Prng.init "berExp-0minus-reg-1".toUTF8
+    let mut prngZero1 := Shake256Prng.init "berExp-0minus-reg-1".toUTF8
+    let mut prngNegHalf := Shake256Prng.init "berExp-0minus-reg-half".toUTF8
+    let mut prngZeroHalf := Shake256Prng.init "berExp-0minus-reg-half".toUTF8
+    let mut accOne := 0
+    let mut matchAll := true
+    for _ in [0:100] do
+      let (bN1, pN1) := berExp neg1e16 one prngNeg1
+      let (bZ1, pZ1) := berExp zero one prngZero1
+      let (bNH, pNH) := berExp neg1e16 halfC prngNegHalf
+      let (bZH, pZH) := berExp zero halfC prngZeroHalf
+      if bN1 then accOne := accOne + 1
+      if bN1 != bZ1 || bNH != bZH then matchAll := false
+      prngNeg1 := pN1; prngZero1 := pZ1
+      prngNegHalf := pNH; prngZeroHalf := pZH
+    return accOne == 100 && matchAll
+
+-- Pass-2 P0-2.A regression: branchless `int32ToModQ` & `modQToCentered` exactness
+#guard
+  let samples : Array Int32 := #[
+    0, 1, -1, 127, -127, 2047, -2047, 2048, -2048, 6144, -6144, 6145, -6145,
+    12288, -12288, 12289, -12289, 24578, -24578, 123456789, -123456789,
+    2147483647, -2147483648
+  ]
+  samples.all fun x =>
+    let expected := (x.toInt % (q : Int)).toNat
+    (int32ToModQ x).toNat == expected && (barrettReduce32 x.toUInt32).toNat == x.toUInt32.toNat % q
+
+-- Exhaustive `modQToCentered` / `int32ToModQ` round-trip over all `v ∈ [0, 12288]`
+#guard
+  Id.run do
+    for v in [0:q] do
+      let vu := UInt32.ofNat v
+      if int32ToModQ (modQToCentered vu) != vu then return false
+    return true
+
+-- Pass-2 P0-2.A regression: branchless `compCanEncodeCt` exact boundary parity with `compEncode`
+#guard
+  let z16 : Array Int32 := Array.replicate 16 0
+  -- 16 zeros take 144 bits = exact 18 bytes
+  let exactFit := compCanEncodeCt 16 18 z16 && (compEncode 16 18 z16).isSome
+  let oneByteShort := !compCanEncodeCt 16 17 z16 && (compEncode 16 17 z16).isNone
+  -- Add 128 to coeff 0 -> 145 bits > 144 bits (18 bytes)
+  let oneBitOver := !compCanEncodeCt 16 18 (z16.set! 0 128) && (compEncode 16 18 (z16.set! 0 128)).isNone
+  -- Out-of-range ±2048 rejected by pre-check before unary packing
+  let outHi := !compCanEncodeCt 16 64 (z16.set! 0 2048) && (compEncode 16 64 (z16.set! 0 2048)).isNone
+  let outLo := !compCanEncodeCt 16 64 (z16.set! 0 (-2048)) && (compEncode 16 64 (z16.set! 0 (-2048))).isNone
+  -- Extreme valid ±2047 accepted
+  let extOk := compCanEncodeCt 16 64 ((z16.set! 0 2047).set! 1 (-2047)) &&
+               (compEncode 16 64 ((z16.set! 0 2047).set! 1 (-2047))).isSome
+  exactFit && oneByteShort && oneBitOver && outHi && outLo && extOk
+
 end SoftF64Tests
 
 /-! ## 2. Mod-`q` (`q = 12289`) Negacyclic NTT / INTT & Polynomial Multiplication -/
@@ -569,10 +642,20 @@ private def runFullSignVerifySuite (sk : SecretBasis) (tag : UInt8) : Bool :=
 #print axioms Cryptix.CertiFNDSA.Codec.compDecode_compEncode
 #print axioms Cryptix.CertiFNDSA.Codec.sigEncode_size
 #print axioms Cryptix.CertiFNDSA.Codec.sigDecode_s2_size
+#print axioms Cryptix.CertiFNDSA.Core.barrettReduce32_eq_mod
+#print axioms Cryptix.CertiFNDSA.Core.int32ToModQ_eq_emod
+#print axioms Cryptix.CertiFNDSA.Core.berExpThreshold_neg_eq_zero
 #print axioms Cryptix.CertiFNDSA.Core.verify_sound_norm_bound
 
 /-- Executable Falcon-512 + fndsa16 smoke runner (for standalone `lake env lean --run`). -/
 def runExecutableChecks : IO Unit := do
+  let berOk :=
+    berExpThreshold neg1e16 one == berExpThreshold zero one &&
+    berExpThreshold neg1e16 halfC == berExpThreshold zero halfC &&
+    berExpThreshold zero one == 0xfffffffffffffffd
+  IO.println s!"[berExp 0-] regression (-1e-16 -> full 1.0*ccs): {berOk}"
+  if !berOk then
+    throw (IO.userError "berExp 0- regression failed")
   let ok16 := runFullSignVerifySuite basis16 0x31
   IO.println s!"[fndsa16] full sign/verify + 7 negative controls: {ok16}"
   if !ok16 then

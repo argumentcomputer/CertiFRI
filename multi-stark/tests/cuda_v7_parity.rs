@@ -1,0 +1,637 @@
+//! Protocol `v7` (`F9 00`) & `v7-zk` (`F9 02`) CUDA specification, ABI, memory
+//! planner, and KAT parity tests.
+//!
+//! - CPU tests run unconditionally (`cargo test --release --offline`) with zero
+//!   GPU or `nvcc` dependency, pinning exact `V7CudaDomain` personal tags,
+//!   RFC 7693 `BLAKE2b-512` initial chaining words, `V7_ZK_LEAF_SALT_BYTES = 64`
+//!   keyed salt KATs, `Fp^5 = Fp[X] / (X^5 - 3)` Frobenius/inversion/FRI-fold
+//!   identities, C-ABI struct sizes/alignments/offsets, and memory-planner sizing.
+//! - `#[cfg(feature = "cuda")]` tests verify live GPU execution of `Ext5`,
+//!   `BLAKE2b-512`, `CudaV7Mmcs`, `CudaV7HidingMmcs`, `CudaGoldilocksV7Config`,
+//!   and `CudaGoldilocksV7ZkConfig` bit-for-bit against CPU `v7` / `v7-zk`.
+
+use core::mem::{align_of, offset_of, size_of};
+
+use multi_stark::p3_adapter::domain_blake2b::{Blake2bDomain, digest64_to_bytes};
+use multi_stark::p3_adapter::v7_zk::{
+    V7_ZK_LEAF_SALT_BYTES, derive_v7_leaf_salt, v7_preprocessed_salt_seed,
+};
+use multi_stark::types::{ExtVal5, Val};
+use multi_stark::v7_cuda_plan::{
+    BLAKE2B_IV, V7_CUDA_ZK_LEAF_SALT_BYTES, V7_CUDA_ZK_SALT_PERSONAL, V7_DEFAULT_HOST_WINDOW_BYTES,
+    V7_DIGEST_BYTES, V7_DIGEST_WORDS, V7_EXT5_BYTES, V7_EXT5_DEGREE, V7_EXT5_W, V7_EXT5_ZETA1,
+    V7_EXT5_ZETA2, V7_EXT5_ZETA3, V7_EXT5_ZETA4, V7_GOLDILOCKS_EPSILON, V7_GOLDILOCKS_P,
+    V7_GOLDILOCKS_TWO_INV, V7_SHORT_ROW_WORD_LIMIT, V7CommitPlacement, V7CudaDomain,
+    V7FriWorkspacePlan, V7HostWindowPlan, V7InterpolationTask, V7MemoryPlan, V7ReductionTask,
+    ext5_ref,
+};
+use p3_field::{BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField};
+use p3_matrix::Dimensions;
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
+
+fn ext5_to_words(x: ExtVal5) -> [u64; 5] {
+    let s = <ExtVal5 as BasedVectorSpace<Val>>::as_basis_coefficients_slice(&x);
+    core::array::from_fn(|i| s[i].as_canonical_u64())
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn words_to_ext5(w: [u64; 5]) -> ExtVal5 {
+    ExtVal5::from_basis_coefficients_slice(&w.map(Val::from_u64)).unwrap()
+}
+
+#[test]
+fn v7_cuda_domain_tags_and_blake2b_init_states_match_spec() {
+    assert_eq!(V7CudaDomain::ALL.len(), 15);
+    assert_eq!(V7_DIGEST_WORDS, 8);
+    assert_eq!(V7_DIGEST_BYTES, 64);
+    assert_eq!(V7_CUDA_ZK_LEAF_SALT_BYTES, 64);
+    assert_eq!(V7_CUDA_ZK_LEAF_SALT_BYTES, V7_ZK_LEAF_SALT_BYTES);
+    assert_eq!(&V7_CUDA_ZK_SALT_PERSONAL, b"ix/v7zk/salt\0\0\0\0");
+
+    // Exact table of all 15 RFC 7693 personal tags pinned against
+    // `domain_blake2b.rs` and `cuda/blake2b512.cuh`.
+    let expected: [(V7CudaDomain, Blake2bDomain, [u8; 16]); 15] = [
+        (V7CudaDomain::Plain, Blake2bDomain::Plain, [0u8; 16]),
+        (
+            V7CudaDomain::V7MerkleLeaf,
+            Blake2bDomain::V7MerkleLeaf,
+            *b"ix/v7/merkle/lf\0",
+        ),
+        (
+            V7CudaDomain::V7MerkleCompress,
+            Blake2bDomain::V7MerkleCompress,
+            *b"ix/v7/merkle/nd\0",
+        ),
+        (
+            V7CudaDomain::V7TranscriptAbsorbSingle,
+            Blake2bDomain::V7TranscriptAbsorbSingle,
+            *b"ix/v7/fs/abs/sg\0",
+        ),
+        (
+            V7CudaDomain::V7TranscriptSqueezeSingle,
+            Blake2bDomain::V7TranscriptSqueezeSingle,
+            *b"ix/v7/fs/sqz/sg\0",
+        ),
+        (
+            V7CudaDomain::V7TranscriptAbsorbBatch,
+            Blake2bDomain::V7TranscriptAbsorbBatch,
+            *b"ix/v7/fs/abs/bt\0",
+        ),
+        (
+            V7CudaDomain::V7TranscriptSqueezeBatch,
+            Blake2bDomain::V7TranscriptSqueezeBatch,
+            *b"ix/v7/fs/sqz/bt\0",
+        ),
+        (
+            V7CudaDomain::V7VerifyingKey,
+            Blake2bDomain::V7VerifyingKey,
+            *b"ix/v7/vk/digest\0",
+        ),
+        (
+            V7CudaDomain::V7ZkMerkleLeaf,
+            Blake2bDomain::V7ZkMerkleLeaf,
+            *b"ix/v7zk/mrk/lf\0\0",
+        ),
+        (
+            V7CudaDomain::V7ZkMerkleCompress,
+            Blake2bDomain::V7ZkMerkleCompress,
+            *b"ix/v7zk/mrk/nd\0\0",
+        ),
+        (
+            V7CudaDomain::V7ZkTranscriptAbsorbSingle,
+            Blake2bDomain::V7ZkTranscriptAbsorbSingle,
+            *b"ix/v7zk/abs/sg\0\0",
+        ),
+        (
+            V7CudaDomain::V7ZkTranscriptSqueezeSingle,
+            Blake2bDomain::V7ZkTranscriptSqueezeSingle,
+            *b"ix/v7zk/sqz/sg\0\0",
+        ),
+        (
+            V7CudaDomain::V7ZkTranscriptAbsorbBatch,
+            Blake2bDomain::V7ZkTranscriptAbsorbBatch,
+            *b"ix/v7zk/abs/bt\0\0",
+        ),
+        (
+            V7CudaDomain::V7ZkTranscriptSqueezeBatch,
+            Blake2bDomain::V7ZkTranscriptSqueezeBatch,
+            *b"ix/v7zk/sqz/bt\0\0",
+        ),
+        (
+            V7CudaDomain::V7ZkVerifyingKey,
+            Blake2bDomain::V7ZkVerifyingKey,
+            *b"ix/v7zk/vk/digs\0",
+        ),
+    ];
+
+    for (idx, (cuda_dom, cpu_dom, tag)) in expected.iter().enumerate() {
+        assert_eq!(cuda_dom.id(), u32::try_from(idx).unwrap());
+        assert_eq!(V7CudaDomain::from_blake2b(*cpu_dom), *cuda_dom);
+        assert_eq!(cuda_dom.personal(), *tag);
+        assert_eq!(cpu_dom.personal(), *tag);
+        let init = cuda_dom.init_state_words();
+        assert_eq!(init[0], BLAKE2B_IV[0] ^ 0x0101_0040);
+        for k in 1..6 {
+            assert_eq!(init[k], BLAKE2B_IV[k]);
+        }
+        let p6 = u64::from_le_bytes(tag[0..8].try_into().unwrap());
+        let p7 = u64::from_le_bytes(tag[8..16].try_into().unwrap());
+        assert_eq!(init[6], BLAKE2B_IV[6] ^ p6);
+        assert_eq!(init[7], BLAKE2B_IV[7] ^ p7);
+    }
+
+    // Verify keyed 64-byte salt derivation produces full 64-byte outputs matching
+    // `v7_zk::derive_v7_leaf_salt` and deterministic preprocessed seed.
+    let prep_seed = v7_preprocessed_salt_seed();
+    let s0 = derive_v7_leaf_salt(&prep_seed, 1024, 0);
+    let s1 = derive_v7_leaf_salt(&prep_seed, 1024, 1);
+    let s2 = derive_v7_leaf_salt(&prep_seed, 2048, 0);
+    assert_eq!(s0.len(), 64);
+    assert_ne!(s0, s1);
+    assert_ne!(s0, s2);
+    assert_ne!(&s0[32..64], &[0u8; 32]);
+}
+
+#[test]
+fn v7_cuda_ext5_randomized_arithmetic_and_fri_fold_parity() {
+    assert_eq!(V7_GOLDILOCKS_P, Val::ORDER_U64);
+    assert_eq!(V7_GOLDILOCKS_EPSILON, 0xffff_ffff);
+    assert_eq!(V7_EXT5_DEGREE, 5);
+    assert_eq!(V7_EXT5_BYTES, 40);
+    assert_eq!(V7_EXT5_W, 3);
+    assert_eq!(V7_EXT5_ZETA1, 1_041_288_259_238_279_555);
+    assert_eq!(V7_EXT5_ZETA2, 15_820_824_984_080_659_046);
+    assert_eq!(V7_EXT5_ZETA3, 211_587_555_138_949_697);
+    assert_eq!(V7_EXT5_ZETA4, 1_373_043_270_956_696_022);
+    assert_eq!(
+        Val::from_u64(V7_GOLDILOCKS_TWO_INV) * Val::TWO,
+        Val::ONE
+    );
+
+    let mut rng = SmallRng::seed_from_u64(0x7777_c0da_5555);
+    let rand_ext5 = |r: &mut SmallRng| -> [u64; 5] {
+        core::array::from_fn(|_| r.random::<Val>().as_canonical_u64())
+    };
+    for _ in 0..256 {
+        let a_w = rand_ext5(&mut rng);
+        let b_w = rand_ext5(&mut rng);
+        let beta_w = rand_ext5(&mut rng);
+        let a = words_to_ext5(a_w);
+        let b = words_to_ext5(b_w);
+        let beta = words_to_ext5(beta_w);
+
+        assert_eq!(ext5_ref::ext5_add(a_w, b_w), ext5_to_words(a + b));
+        assert_eq!(ext5_ref::ext5_sub(a_w, b_w), ext5_to_words(a - b));
+        assert_eq!(ext5_ref::ext5_mul(a_w, b_w), ext5_to_words(a * b));
+        assert_eq!(ext5_ref::ext5_mul(a_w, a_w), ext5_to_words(a.square()));
+        if a != ExtVal5::ZERO {
+            assert_eq!(ext5_ref::ext5_inv(a_w), ext5_to_words(a.inverse()));
+        }
+
+        // Verify FRI binary `fold_even_odd` formula over Fp^5 matches Plonky3.
+        let g_inv = Val::two_adic_generator(8).inverse();
+        let power = (Val::TWO.inverse() * g_inv.exp_u64(13)).as_canonical_u64();
+        let expected_fold =
+            (a + b) * Val::TWO.inverse() + (a - b) * beta * Val::from_u64(power);
+        assert_eq!(
+            ext5_ref::ext5_fri_fold_even_odd(a_w, b_w, beta_w, power),
+            ext5_to_words(expected_fold)
+        );
+    }
+
+    // Verify single-block 128-byte Merkle compression roundtrip and pin against
+    // the exact compiled `cuda/blake2b512.cuh` + `cuda/goldilocks_ext5.cuh` C++17 KATs.
+    let left = Blake2bDomain::V7MerkleLeaf.hash_words(b"left-leaf-v7");
+    let right = Blake2bDomain::V7MerkleLeaf.hash_words(b"right-leaf-v7");
+    let parent = Blake2bDomain::V7MerkleCompress.compress_words(&left, &right);
+    let mut raw128 = [0u8; 128];
+    raw128[..64].copy_from_slice(&digest64_to_bytes(&left));
+    raw128[64..].copy_from_slice(&digest64_to_bytes(&right));
+    assert_eq!(parent, Blake2bDomain::V7MerkleCompress.hash_words(&raw128));
+    assert_eq!(
+        hex_bytes(&digest64_to_bytes(&parent)),
+        "8aa361899cf7b4a59d6b30142a1e25b8bbc908be52829d60376f6bc2c8f10a2e20ce918f227a7ef7ccac8a24c4033a0cf45591700bb5870c9f208e4bd9e94d5b",
+        "Rust V7MerkleCompress must match compiled cuda/blake2b512.cuh bit-for-bit"
+    );
+
+    // Pin 64-byte keyed v7-zk leaf salt KAT against compiled `cuda/blake2b512.cuh`.
+    let kat_salt = derive_v7_leaf_salt(&[0x5au8; 32], 4096, 17);
+    assert_eq!(
+        hex_bytes(&kat_salt),
+        "4a421b7d83de9d120c40a76363d0c9c8899afac5c9265e5795821f198c8e68c12f36fd892fea9f3c5a6624d2ee7679335520605b322725e02350ec09d81fa9ec",
+        "Rust derive_v7_leaf_salt must match compiled cuda/blake2b512.cuh bit-for-bit"
+    );
+
+    // Pin Ext5 multiplication & inversion KATs against compiled `cuda/goldilocks_ext5.cuh`.
+    let kat_a = words_to_ext5([
+        123_456_789_u64,
+        V7_GOLDILOCKS_P - 1,
+        0xdead_beef_cafe_babe % V7_GOLDILOCKS_P,
+        42,
+        1_000_000_007,
+    ]);
+    let kat_b = words_to_ext5([
+        V7_GOLDILOCKS_P - 7,
+        987_654_321_u64,
+        0x1234_5678_9abc_def0,
+        V7_GOLDILOCKS_P - 1,
+        3,
+    ]);
+    assert_eq!(
+        ext5_to_words(kat_a * kat_b),
+        [
+            9_428_252_513_317_323_465,
+            13_124_767_011_640_383_502,
+            6_514_901_069_127_525_291,
+            10_710_309_776_889_472_884,
+            15_461_597_688_694_121_587,
+        ],
+        "Rust ExtVal5 mul must match compiled cuda/goldilocks_ext5.cuh bit-for-bit"
+    );
+    assert_eq!(
+        ext5_to_words(kat_a.inverse()),
+        [
+            6_717_622_938_971_279_210,
+            12_279_617_727_452_937_120,
+            7_997_689_789_181_158_170,
+            1_343_270_255_956_847_774,
+            13_889_497_437_719_484_277,
+        ],
+        "Rust ExtVal5 inv must match compiled cuda/goldilocks_ext5.cuh bit-for-bit"
+    );
+}
+
+#[test]
+fn v7_zk_mixed_height_salt_ordering_matches_cpu_hiding_mmcs() {
+    use multi_stark::p3_adapter::v7_zk::V7HidingFieldMmcs;
+    use p3_commit::Mmcs;
+    use p3_matrix::dense::RowMajorMatrix;
+
+    let make_mat = |h: usize, w: usize, off: u64| {
+        RowMajorMatrix::new(
+            (0..h * w)
+                .map(|i| Val::from_u64(off + (i as u64) * 19 + 5))
+                .collect(),
+            w,
+        )
+    };
+    let mats = vec![
+        make_mat(64, 11, 1),
+        make_mat(32, 7, 1000),
+        make_mat(64, 5, 2000),
+        make_mat(16, 3, 3000),
+    ];
+    let seed = [0x3cu8; 32];
+    let mmcs = V7HidingFieldMmcs::new(0);
+    let (_com, data) = mmcs.commit_with_seed(mats, seed);
+
+    // Single opening salts: tallest-first distinct heights (64, 32, 16).
+    let single = mmcs.open_batch(45, &data);
+    assert_eq!(
+        single.opening_proof.salts,
+        vec![
+            derive_v7_leaf_salt(&seed, 64, 45),
+            derive_v7_leaf_salt(&seed, 32, 45 >> 1),
+            derive_v7_leaf_salt(&seed, 16, 45 >> 2),
+        ]
+    );
+
+    // Multi-opening salts: unsorted + duplicate indices -> sorted unique parent indices per height.
+    let indices = [45usize, 3, 45, 2, 60];
+    let (_, multi) = mmcs.open_multi_batch(&indices, &data);
+    assert_eq!(multi.salts.len(), 3);
+    assert_eq!(
+        multi.salts[0],
+        [2usize, 3, 45, 60]
+            .into_iter()
+            .map(|r| derive_v7_leaf_salt(&seed, 64, r))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        multi.salts[1],
+        [1usize, 22, 30]
+            .into_iter()
+            .map(|r| derive_v7_leaf_salt(&seed, 32, r))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        multi.salts[2],
+        [0usize, 11, 15]
+            .into_iter()
+            .map(|r| derive_v7_leaf_salt(&seed, 16, r))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn v7_cuda_ffi_structs_and_memory_planner_invariants() {
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(size_of::<V7InterpolationTask>(), 72);
+        assert_eq!(align_of::<V7InterpolationTask>(), 8);
+        assert_eq!(offset_of!(V7InterpolationTask, scale), 32);
+
+        assert_eq!(size_of::<V7ReductionTask>(), 120);
+        assert_eq!(align_of::<V7ReductionTask>(), 8);
+        assert_eq!(offset_of!(V7ReductionTask, y), 32);
+        assert_eq!(offset_of!(V7ReductionTask, offset), 72);
+        assert_eq!(offset_of!(V7ReductionTask, row_start), 112);
+    }
+
+    // Blackwell / Hopper 96 GiB budget on a 2^20 x 512 trace at lb=3 (height 2^23).
+    let big_dims = [
+        Dimensions {
+            width: 512,
+            height: 1 << 23,
+        },
+        Dimensions {
+            width: 64,
+            height: 1 << 21,
+        },
+    ];
+    let g7e_plan = V7MemoryPlan::plan_commit(&big_dims, 90 << 30, 4 << 30, 512 << 20, 2 << 30);
+    assert_eq!(g7e_plan.placement, V7CommitPlacement::Resident);
+    // 64 B digests => 2 * 2^23 * 64 = 1 GiB for the binary Merkle tree.
+    assert_eq!(g7e_plan.merkle_tree_bytes, 1 << 30);
+    assert_eq!(g7e_plan.injected_scratch_bytes, 128 << 20);
+
+    // 24 GiB GPU with 8 GiB DeviceMemoryReservation cannot hold 34 GiB LDEs resident,
+    // so planner chooses HybridWindowed (tree fits easily + 32 MiB host streaming window).
+    let hybrid_plan =
+        V7MemoryPlan::plan_commit(&big_dims, 24 << 30, 8 << 30, 512 << 20, 2 << 30);
+    assert_eq!(hybrid_plan.placement, V7CommitPlacement::HybridWindowed);
+
+    // FRI workspace sizing check for Fp^5 (40 B/elem + 64 B digests).
+    let fri_plan = V7FriWorkspacePlan::plan(
+        1 << 20,
+        2 * (1 << 20),
+        (1 << 20) + (1 << 19),
+        16 << 30,
+        2 << 30,
+        256 << 20,
+    );
+    assert!(fri_plan.fits_resident);
+    assert_eq!(fri_plan.inv_denom_bytes, 2 * (1 << 20) * V7_EXT5_BYTES);
+    assert_eq!(
+        fri_plan.fold_and_tree_bytes,
+        (1 << 20) * (V7_EXT5_BYTES + 2 * V7_DIGEST_BYTES)
+    );
+
+    // Window planner threshold check.
+    let short_win = V7HostWindowPlan::plan(4096, V7_SHORT_ROW_WORD_LIMIT, V7_DEFAULT_HOST_WINDOW_BYTES, 1 << 30);
+    assert!(!short_win.uses_warp_hasher);
+    let wide_win = V7HostWindowPlan::plan(4096, V7_SHORT_ROW_WORD_LIMIT + 1, V7_DEFAULT_HOST_WINDOW_BYTES, 1 << 30);
+    assert!(wide_win.uses_warp_hasher);
+}
+
+#[cfg(feature = "cuda")]
+mod gpu_v7_tests {
+    use super::*;
+    use multi_stark::batch::ShardInput;
+    use multi_stark::cuda::v7_hiding_mmcs::CudaV7HidingMmcs;
+    use multi_stark::cuda::v7_mmcs::CudaV7Mmcs;
+    use multi_stark::cuda::v7_pcs::{
+        v7_blake2b512_hash_rows_gpu, v7_derive_zk_salts_gpu, v7_ext5_ops_gpu,
+    };
+    use multi_stark::cuda::{CudaGoldilocksV7Config, CudaGoldilocksV7ZkConfig};
+    use multi_stark::expr::Expr;
+    use multi_stark::lookup::Lookup;
+    use multi_stark::p3_adapter::domain_blake2b::{
+        Blake2b512Compression, DomainBlake2b512, GoldilocksBlake2b512V7Config, V7FieldMmcs,
+    };
+    use multi_stark::p3_adapter::v7_zk::{GoldilocksBlake2b512V7ZkConfig, V7HidingFieldMmcs};
+    use multi_stark::system::{CircuitInputs, System, SystemWitness};
+    use multi_stark::types::{CommitmentParameters, FriParameters};
+    use p3_commit::{BatchOpeningRef, Mmcs};
+    use p3_matrix::Matrix;
+    use p3_matrix::dense::RowMajorMatrix;
+    use p3_symmetric::SerializingHasher;
+
+    #[test]
+    fn gpu_v7_ext5_blake2b_and_salts_match_cpu() {
+        let mut rng = SmallRng::seed_from_u64(0xbeef_7777);
+        let left: Vec<ExtVal5> = (0..1024)
+            .map(|_| words_to_ext5(core::array::from_fn(|_| rng.random::<Val>().as_canonical_u64())))
+            .collect();
+        let right: Vec<ExtVal5> = (0..1024)
+            .map(|_| words_to_ext5(core::array::from_fn(|_| rng.random::<Val>().as_canonical_u64())))
+            .collect();
+        let (sums, diffs, prods, sqs, invs) = v7_ext5_ops_gpu(0, &left, &right);
+        for i in 0..left.len() {
+            assert_eq!(sums[i], left[i] + right[i]);
+            assert_eq!(diffs[i], left[i] - right[i]);
+            assert_eq!(prods[i], left[i] * right[i]);
+            assert_eq!(sqs[i], left[i].square());
+            if left[i] != ExtVal5::ZERO {
+                assert_eq!(invs[i], left[i].inverse());
+            }
+        }
+
+        // All 15 BLAKE2b domains across short & multi-block inputs.
+        let payload: Vec<u8> = (0..300u32).map(|x| (x.wrapping_mul(37) & 0xff) as u8).collect();
+        for dom in V7CudaDomain::ALL {
+            let cpu_dom = dom.to_blake2b();
+            let got = v7_blake2b512_hash_rows_gpu(0, &payload, payload.len(), cpu_dom);
+            assert_eq!(got[0], cpu_dom.hash_words(&payload));
+        }
+
+        // 64-byte v7-zk keyed salt derivation.
+        let seed = [0x5Au8; 32];
+        let gpu_salts = v7_derive_zk_salts_gpu(0, &seed, 4096, 17, 64);
+        for (i, salt) in gpu_salts.iter().enumerate() {
+            assert_eq!(*salt, derive_v7_leaf_salt(&seed, 4096, 17 + i));
+        }
+    }
+
+    #[test]
+    fn gpu_v7_mmcs_and_hiding_mmcs_match_cpu_short_and_wide() {
+        let make_mat = |h: usize, w: usize, off: u64| {
+            RowMajorMatrix::new(
+                (0..h * w)
+                    .map(|i| Val::from_u64(off + (i as u64) * 13 + 7))
+                    .collect(),
+                w,
+            )
+        };
+        // Mix short rows (<= 128 cols) and wide rows (> 128 cols => warp kernel) across heights!
+        let mats = vec![
+            make_mat(64, 17, 1),
+            make_mat(64, 200, 1000),
+            make_mat(32, 300, 50000),
+            make_mat(16, 9, 90000),
+        ];
+        let dims: Vec<Dimensions> = mats.iter().map(Matrix::dimensions).collect();
+
+        // 1. Transparent v7 MMCS parity.
+        let cpu_mmcs = V7FieldMmcs::new(
+            SerializingHasher::new(DomainBlake2b512::new(Blake2bDomain::V7MerkleLeaf)),
+            Blake2b512Compression::new(Blake2bDomain::V7MerkleCompress),
+            0,
+        );
+        let (cpu_com, cpu_data) = cpu_mmcs.commit(mats.clone());
+        let gpu_mmcs = CudaV7Mmcs::new(0, 0);
+        let (gpu_com, gpu_data) = gpu_mmcs.commit_host_resident(&mats);
+        assert_eq!(gpu_com, cpu_com);
+
+        let indices = [0usize, 5, 5, 31, 63];
+        let (cpu_rows, cpu_mp) = cpu_mmcs.open_multi_batch(&indices, &cpu_data);
+        let (gpu_rows, gpu_mp) = gpu_mmcs.open_multi_batch(&indices, &gpu_data);
+        assert_eq!(gpu_rows, cpu_rows);
+        assert_eq!(gpu_mp.sibling_hashes, cpu_mp.sibling_hashes);
+        cpu_mmcs
+            .verify_multi_batch(&gpu_com, &dims, &indices, &gpu_rows, &gpu_mp)
+            .expect("CPU verifier must accept GPU v7 multi-batch proof");
+
+        // 2. Hiding v7-zk MMCS parity under fixed seed.
+        let seed = [0xA5u8; 32];
+        let cpu_h = V7HidingFieldMmcs::new(0);
+        let (cpu_hcom, cpu_hdata) = cpu_h.commit_with_seed(mats.clone(), seed);
+        let gpu_h = CudaV7HidingMmcs::new(0, 0);
+        let (gpu_hcom, gpu_hdata) = gpu_h.commit_host_resident_with_seed(&mats, seed);
+        assert_eq!(gpu_hcom, cpu_hcom);
+
+        for idx in [0usize, 11, 47, 63] {
+            let cpu_o = cpu_h.open_batch(idx, &cpu_hdata);
+            let gpu_o = gpu_h.open_batch(idx, &gpu_hdata);
+            assert_eq!(gpu_o.opened_values, cpu_o.opened_values);
+            assert_eq!(gpu_o.opening_proof, cpu_o.opening_proof);
+            cpu_h
+                .verify_batch(
+                    &gpu_hcom,
+                    &dims,
+                    idx,
+                    BatchOpeningRef::new(&gpu_o.opened_values, &gpu_o.opening_proof),
+                )
+                .expect("CPU v7-zk verifier must accept GPU single opening");
+        }
+        let (cpu_hr, cpu_hmp) = cpu_h.open_multi_batch(&indices, &cpu_hdata);
+        let (gpu_hr, gpu_hmp) = gpu_h.open_multi_batch(&indices, &gpu_hdata);
+        assert_eq!(gpu_hr, cpu_hr);
+        assert_eq!(gpu_hmp.salts, cpu_hmp.salts);
+        assert_eq!(gpu_hmp.pruned.sibling_hashes, cpu_hmp.pruned.sibling_hashes);
+        cpu_h
+            .verify_multi_batch(&gpu_hcom, &dims, &indices, &gpu_hr, &gpu_hmp)
+            .expect("CPU v7-zk verifier must accept GPU multi-batch proof");
+    }
+
+    #[test]
+    fn gpu_v7_and_v7_zk_end_to_end_bit_identical_proofs() {
+        let h = 256usize;
+        let c0 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ONE),
+                args: vec![Expr::main(0), Expr::main(2)],
+            }],
+            lookup_group_size: 2,
+        };
+        let c1 = CircuitInputs {
+            main_width: 2,
+            preprocessed: None,
+            constraints: vec![],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                args: vec![Expr::main(0), Expr::main(1)],
+            }],
+            lookup_group_size: 2,
+        };
+        let mut v0 = Vec::with_capacity(h * 4);
+        let mut v1 = Vec::with_capacity(h * 2);
+        for r in 0..h {
+            let a = Val::from_u64((r as u64) + 3);
+            let b = Val::from_u64((r as u64) * 5 + 7);
+            let ab = a * b;
+            v0.extend_from_slice(&[a, b, ab, Val::ZERO]);
+            v1.extend_from_slice(&[a, ab]);
+        }
+        let traces = vec![RowMajorMatrix::new(v0, 4), RowMajorMatrix::new(v1, 2)];
+
+        // 1. Protocol v7 transparent: GPU proof bytes == CPU proof bytes bit-for-bit!
+        let cp = CommitmentParameters {
+            log_blowup: 3,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 1,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+        let (cpu_sys, cpu_pk) =
+            System::new(GoldilocksBlake2b512V7Config::new(cp, fp), vec![c0.clone(), c1.clone()]);
+        let (gpu_sys, gpu_pk) =
+            System::new(CudaGoldilocksV7Config::new(cp, fp), vec![c0.clone(), c1.clone()]);
+        assert_eq!(gpu_sys.vk_digest_64, cpu_sys.vk_digest_64);
+
+        let w_cpu = SystemWitness::from_stage_1(traces.clone(), &cpu_sys);
+        let w_gpu = SystemWitness::from_stage_1(traces.clone(), &gpu_sys);
+        let cpu_proof = cpu_sys.prove_batch(
+            &cpu_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: w_cpu,
+            }],
+            vec![],
+        );
+        let gpu_proof = gpu_sys.prove_batch(
+            &gpu_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: w_gpu,
+            }],
+            vec![],
+        );
+        let cpu_bytes = cpu_proof.to_bytes().unwrap();
+        let gpu_bytes = gpu_proof.to_bytes().unwrap();
+        assert_eq!(
+            gpu_bytes, cpu_bytes,
+            "CUDA v7 proof bytes must be 100% bit-identical to CPU v7 proof bytes"
+        );
+        gpu_sys.verify_batch(&gpu_proof).expect("GPU v7 verify");
+
+        // 2. Protocol v7-zk: GPU proof cross-verifies cleanly under CPU verifier!
+        let cp_zk = CommitmentParameters {
+            log_blowup: 4,
+            cap_height: 0,
+        };
+        let fp_zk = FriParameters {
+            log_final_poly_len: 2,
+            max_log_arity: 3,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+        let (cpu_zk_sys, _) =
+            System::new(GoldilocksBlake2b512V7ZkConfig::new(cp_zk, fp_zk), vec![c0.clone(), c1.clone()]);
+        let (gpu_zk_sys, gpu_zk_pk) =
+            System::new(CudaGoldilocksV7ZkConfig::new(cp_zk, fp_zk), vec![c0, c1]);
+        assert_eq!(gpu_zk_sys.vk_digest_64, cpu_zk_sys.vk_digest_64);
+        let w_zk = SystemWitness::from_stage_1(traces, &gpu_zk_sys);
+        let zk_proof = gpu_zk_sys.prove_batch(
+            &gpu_zk_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: w_zk,
+            }],
+            vec![],
+        );
+        gpu_zk_sys
+            .verify_batch(&zk_proof)
+            .expect("GPU v7-zk self-verify");
+        let zk_bytes = zk_proof.to_bytes().unwrap();
+        let cpu_decoded =
+            multi_stark::batch::BatchProof::<GoldilocksBlake2b512V7ZkConfig>::from_bytes(&zk_bytes)
+                .unwrap();
+        cpu_zk_sys
+            .verify_batch(&cpu_decoded)
+            .expect("CPU v7-zk verifier must accept GPU v7-zk proof bytes");
+    }
+}

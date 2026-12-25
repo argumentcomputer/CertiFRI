@@ -16,6 +16,17 @@ pub mod pcs;
 pub(crate) mod recompute;
 pub use recompute::LdeStorage;
 pub(crate) mod sppark;
+#[doc(hidden)]
+pub mod v7_hiding_mmcs;
+#[doc(hidden)]
+pub mod v7_hiding_pcs;
+#[doc(hidden)]
+pub mod v7_mmcs;
+#[doc(hidden)]
+pub mod v7_pcs;
+pub use crate::v7_cuda_plan as v7_plan;
+pub use v7_hiding_pcs::CudaGoldilocksV7ZkConfig;
+pub use v7_pcs::CudaGoldilocksV7Config;
 pub(crate) mod witness;
 
 use core::ffi::{CStr, c_char, c_void};
@@ -2011,6 +2022,11 @@ impl CudaLde {
     }
 
     #[must_use]
+    pub(crate) const fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    #[must_use]
     pub(crate) const fn height(&self) -> usize {
         self.height
     }
@@ -2884,7 +2900,7 @@ fn encode_quotient_plan_direct(
     group_size: usize,
     ext_degree: usize,
 ) -> EncodedQuotientPlan {
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(matches!(ext_degree, 2 | 3 | 5));
     assert!(group_size >= 1);
     let n = orig_nodes.len();
     if n == 0 {
@@ -3093,7 +3109,7 @@ fn encode_quotient_plan_with_target(
     ext_degree: usize,
     remat_target: Option<usize>,
 ) -> Arc<EncodedQuotientPlan> {
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(matches!(ext_degree, 2 | 3 | 5));
     assert!(group_size >= 1);
     if graph.nodes.is_empty() {
         return Arc::new(EncodedQuotientPlan {

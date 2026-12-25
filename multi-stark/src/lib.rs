@@ -7,6 +7,8 @@ pub mod cuda;
 #[cfg(feature = "cuda")]
 #[doc(hidden)]
 pub use cuda::pcs as cuda_pcs;
+#[path = "cuda/v7_plan.rs"]
+pub mod v7_cuda_plan;
 pub mod eval;
 pub mod expr;
 pub mod graph;

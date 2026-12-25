@@ -17,7 +17,19 @@ const CUDA_EXPORTS: &str = r"{
 };";
 
 fn main() {
-    for path in ["build.rs", "cuda"] {
+    for path in [
+        "build.rs",
+        "cuda",
+        "cuda/goldilocks.cuh",
+        "cuda/goldilocks_ext5.cuh",
+        "cuda/blake2b512.cuh",
+        "cuda/resident_lde_bridge.cuh",
+        "cuda/ntt.cuh",
+        "cuda/quotient_jit.cuh",
+        "cuda/kernels.cu",
+        "cuda/v7_kernels.cu",
+        "cuda/sppark_ntt.cu",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     for variable in [
@@ -58,7 +70,7 @@ fn main() {
         .expect("CUDA library directories contain a path separator");
     println!("cargo:lib_dirs={}", Path::new(&lib_dirs).display());
 
-    let objects = [
+    let sppark_objects = [
         (PathBuf::from("cuda/sppark_ntt.cu"), "sppark_ntt.o"),
         (root.join("util/all_gpus.cpp"), "sppark_all_gpus.o"),
     ]
@@ -73,6 +85,19 @@ fn main() {
             .arg(source));
         object
     });
+
+    // Compile Protocol `v7` / `v7-zk` (`BLAKE2b-512` + `Fp^5`) kernels as a
+    // dedicated object unit linked alongside `kernels.cu` into `libmulti_stark_cuda.so`.
+    let v7_object = out.join("v7_kernels.o");
+    run(compiler()
+        .args([
+            "-c",
+            "-Icuda",
+            "--compiler-options=-U_GNU_SOURCE,-D_DEFAULT_SOURCE,-D_POSIX_C_SOURCE=200809L",
+        ])
+        .arg("-o")
+        .arg(&v7_object)
+        .arg("cuda/v7_kernels.cu"));
 
     // C23 conversion redirects require newer libc symbols. sppark's units
     // retain _GNU_SOURCE because libstdc++'s <mutex> needs GNU pthread APIs.
@@ -90,7 +115,8 @@ fn main() {
         .arg("-o")
         .arg(&library)
         .arg("cuda/kernels.cu")
-        .args(objects));
+        .arg(&v7_object)
+        .args(sppark_objects));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=dylib=multi_stark_cuda");
     println!("cargo:library={}", library.display());
@@ -149,36 +175,47 @@ fn cuda_library_directories(nvcc: &OsStr) -> Vec<PathBuf> {
     vec![root.join("lib64"), root.join("targets/x86_64-linux/lib")]
 }
 
+fn is_valid_cuda_arch(arch: &str) -> bool {
+    let digits = arch
+        .strip_suffix('a')
+        .or_else(|| arch.strip_suffix('f'))
+        .unwrap_or(arch);
+    (2..=3).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit())
+}
+
 fn cuda_architectures(nvcc: &OsStr) -> Vec<String> {
     let output = command_output(nvcc, &["--list-gpu-code"]).unwrap_or_default();
-    let supported = String::from_utf8_lossy(&output);
-    let supported: Vec<_> = supported
+    let supported_text = String::from_utf8_lossy(&output);
+    let supported: Vec<&str> = supported_text
         .split_whitespace()
         .filter_map(|code| code.strip_prefix("sm_"))
-        .filter(|code| code.chars().all(|c| c.is_ascii_digit()))
+        .filter(|code| is_valid_cuda_arch(code))
         .collect();
     let selected = env::var("MULTI_STARK_CUDA_ARCHS")
         .ok()
         .or_else(detect_nvidia_architectures)
-        .expect("no NVIDIA GPU detected; set MULTI_STARK_CUDA_ARCHS for the target GPU");
-    let architectures: Vec<_> = selected
+        .expect(
+            "no NVIDIA GPU detected; set MULTI_STARK_CUDA_ARCHS for the target GPU (e.g. 80,90,120)",
+        );
+    let mut architectures: Vec<String> = selected
         .split(',')
         .map(str::trim)
         .filter(|arch| !arch.is_empty())
-        .map(str::to_owned)
+        .map(|arch| arch.strip_prefix("sm_").unwrap_or(arch).to_owned())
         .collect();
+    architectures.dedup();
     assert!(
         !architectures.is_empty(),
         "MULTI_STARK_CUDA_ARCHS must not be empty"
     );
     for arch in &architectures {
         assert!(
-            (2..=3).contains(&arch.len()) && arch.chars().all(|c| c.is_ascii_digit()),
-            "invalid CUDA architecture {arch:?}; expected numbers such as 80,90"
+            is_valid_cuda_arch(arch),
+            "invalid CUDA architecture {arch:?}; expected numbers such as 80,90,120"
         );
         assert!(
             supported.is_empty() || supported.contains(&arch.as_str()),
-            "nvcc does not support CUDA architecture sm_{arch}"
+            "nvcc does not support CUDA architecture sm_{arch} (supported: {supported:?})"
         );
     }
     architectures

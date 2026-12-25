@@ -11497,6 +11497,45 @@ extern "C" int multi_stark_cuda_lde_destroy(int device_id, void* handle) {
     return static_cast<int>(destroy_resident_lde(static_cast<ResidentLde*>(handle)));
 }
 
+extern "C" int multi_stark_cuda_lde_inspect(const void* handle,
+                                            const uint64_t** values_out,
+                                            size_t* height_out,
+                                            size_t* width_out) {
+    if (handle == nullptr || values_out == nullptr || height_out == nullptr ||
+        width_out == nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const auto* lde = static_cast<const ResidentLde*>(handle);
+    *values_out = lde->values;
+    *height_out = lde->height;
+    *width_out = lde->width;
+    return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_lde_wrap_device_buffer(int device_id,
+                                                       void** handle_out,
+                                                       uint64_t* values,
+                                                       size_t height,
+                                                       size_t width) {
+    if (handle_out == nullptr || values == nullptr || height == 0 ||
+        width == 0 || !product_fits(height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *handle_out = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    ResidentLde* lde = nullptr;
+    if (status == cudaSuccess) {
+        status = create_resident_lde(&lde);
+    }
+    if (status == cudaSuccess) {
+        lde->values = values;
+        lde->height = height;
+        lde->width = width;
+        *handle_out = lde;
+    }
+    return static_cast<int>(status);
+}
+
 extern "C" int multi_stark_cuda_lde_release_trace(int device_id,void* handle){
     if(!handle)return static_cast<int>(cudaSuccess);cudaError_t status=cudaSetDevice(device_id);
     auto* lde=static_cast<ResidentLde*>(handle);if(status==cudaSuccess&&lde->trace_values){status=cudaFree(lde->trace_values);lde->trace_values=nullptr;}

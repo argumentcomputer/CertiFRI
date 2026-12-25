@@ -23,6 +23,16 @@ name = "CertiFriP3"
 [[lean_lib]]
 name = "CertiFriTest"
 
+# Mathlib-free executable WHIR / WHIR-ZK (ZOOK) verifier and dyadic Johnson
+# parameter certificates. Isolated from `defaultTargets` so existing CertiFri
+# builds are unchanged.
+[[lean_lib]]
+name = "CertiWhir"
+
+# Self-contained round-trip and negative-control tests for `CertiWhir`.
+[[lean_lib]]
+name = "CertiWhirTest"
+
 # Times the verifier, as compiled code, on a vector written by
 # `CertiFriTest/vectors/fri`. Not built by default.
 [[lean_exe]]

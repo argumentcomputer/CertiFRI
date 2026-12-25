@@ -9,14 +9,16 @@ Protocol `v7` / `v7-zk` (`CertiFriP3.V7Transcript` and `CertiFriP3.GoldilocksExt
 1. **RFC 7693 `BLAKE2b-512` domain separation (`Blake2bDomain`):**
    * `blake2bDomain_personalBytes_size_le_16`: every tag fits in the 16-byte
      RFC 7693 §2.5 `personal` field (no silent truncation).
-   * `blake2bDomain_initState_injective`: all 15 `Blake2bDomain` variants
+   * `blake2bDomain_initState_injective`: all 25 `Blake2bDomain` variants
      produce pairwise-distinct `Digest64` initial chaining states (kernel-checked
      with pure `decide`, zero `native_decide`).
-   * `blake2bDomain_personalBytes_injective`: all 15 `personal` byte strings
+   * `blake2bDomain_personalBytes_injective`: all 25 `personal` byte strings
      are pairwise distinct.
-   * `v7_absorb_squeeze_domains_disjoint`: absorb domains are disjoint from
-     squeeze, Merkle, and verifying-key domains; `v7` domains are disjoint from
-     `v7-zk` domains; single-proof domains are disjoint from batch domains.
+   * `v7_absorb_squeeze_domains_disjoint` and `whir_domains_disjoint`: absorb
+     domains are disjoint from squeeze, Merkle, and verifying-key domains; `v7`
+     domains are disjoint from `v7-zk` domains; single-proof domains are disjoint
+     from batch domains; all 10 `ix/whir/*` domains are exact 16-byte tags and
+     pairwise disjoint from all `plain`/`v7`/`v7-zk` domains.
 2. **Fixed-width little-endian serialization injectivity:**
    * `pushU64LE_size`, `pushU64LE_injective_both`, `pushU64LE_injective`.
    * `pushDigest64_size`, `pushDigest64_injective_both`, `pushDigest64_injective`.
@@ -46,20 +48,83 @@ theorem blake2bDomain_personalBytes_size_le_16 (d : Blake2bDomain) :
     d.personalBytes.size ≤ 16 := by
   cases d <;> decide
 
-/-- All 15 `Blake2bDomain` variants produce pairwise-distinct RFC 7693
+/-- Enumeration of all 25 `Blake2bDomain` variants for fast `List.Nodup` checking. -/
+def allBlake2bDomains : List Blake2bDomain :=
+  [.plain,
+   .v7MerkleLeaf, .v7MerkleCompress,
+   .v7TranscriptAbsorbSingle, .v7TranscriptSqueezeSingle,
+   .v7TranscriptAbsorbBatch, .v7TranscriptSqueezeBatch,
+   .v7VerifyingKey,
+   .v7ZkMerkleLeaf, .v7ZkMerkleCompress,
+   .v7ZkTranscriptAbsorbSingle, .v7ZkTranscriptSqueezeSingle,
+   .v7ZkTranscriptAbsorbBatch, .v7ZkTranscriptSqueezeBatch,
+   .v7ZkVerifyingKey,
+   .whirTranscriptInit, .whirAbsorb, .whirSqueeze,
+   .whirLeaf, .whirZkLeaf, .whirNode,
+   .whirPow, .whirOod, .whirSumcheck, .whirShift]
+
+private theorem mem_allBlake2bDomains (d : Blake2bDomain) : d ∈ allBlake2bDomains := by
+  cases d <;> decide
+
+private theorem allBlake2bDomains_initState_nodup :
+    (allBlake2bDomains.map Blake2bDomain.initState).Nodup := by
+  decide
+
+private theorem inj_of_nodup_map {α β : Type} {f : α → β} :
+    ∀ {l : List α}, (l.map f).Nodup → ∀ {a b : α}, a ∈ l → b ∈ l → f a = f b → a = b
+  | [], _, _, _, ha, _, _ => nomatch ha
+  | x :: xs, hnd, a, b, ha, hb, heq => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
+    · rfl
+    · exact absurd (List.mem_map.mpr ⟨b, hb', heq.symm⟩) hnd.1
+    · exact absurd (List.mem_map.mpr ⟨a, ha', heq⟩) hnd.1
+    · exact inj_of_nodup_map hnd.2 ha' hb' heq
+
+/-- All 25 `Blake2bDomain` variants produce pairwise-distinct RFC 7693
 `BLAKE2b-512` initial chaining states (`Digest64`). -/
 theorem blake2bDomain_initState_injective :
     Function.Injective Blake2bDomain.initState := by
   intro d1 d2 h
-  cases d1 <;> cases d2
-  all_goals first | rfl | exact absurd h (by decide)
+  exact inj_of_nodup_map allBlake2bDomains_initState_nodup
+    (mem_allBlake2bDomains d1) (mem_allBlake2bDomains d2) h
 
-/-- All 15 `Blake2bDomain` variants have pairwise-distinct `personalBytes`. -/
+/-- All 25 `Blake2bDomain` variants have pairwise-distinct `personalBytes`. -/
 theorem blake2bDomain_personalBytes_injective :
     Function.Injective Blake2bDomain.personalBytes := by
   intro d1 d2 h
   apply blake2bDomain_initState_injective
   simp only [Blake2bDomain.initState, h]
+
+/-- Predicate for unified WHIR / WHIR-ZK `ix/whir/*` domains. -/
+def Blake2bDomain.isWhir : Blake2bDomain → Bool
+  | .whirTranscriptInit
+  | .whirAbsorb
+  | .whirSqueeze
+  | .whirLeaf
+  | .whirZkLeaf
+  | .whirNode
+  | .whirPow
+  | .whirOod
+  | .whirSumcheck
+  | .whirShift => true
+  | _ => false
+
+/-- Every `ix/whir/*` domain tag is exactly 16 ASCII bytes (fills the RFC 7693
+§2.5 `personal` field completely with no padding or truncation). -/
+theorem whir_personalBytes_size_eq_16 (d : Blake2bDomain) (h : d.isWhir = true) :
+    d.personalBytes.size = 16 := by
+  cases d <;> simp [Blake2bDomain.isWhir] at h <;> decide
+
+/-- Every `ix/whir/*` domain has a distinct `BLAKE2b-512` initial chaining state
+from every non-WHIR domain (`plain`, `v7`, `v7-zk`). -/
+theorem whir_domains_disjoint (d1 d2 : Blake2bDomain)
+    (h1 : d1.isWhir = true) (h2 : d2.isWhir = false) :
+    d1.initState ≠ d2.initState := by
+  intro heq
+  have hd : d1 = d2 := blake2bDomain_initState_injective heq
+  subst hd
+  simp [h2] at h1
 
 /-! ### Domain role predicates and disjointness -/
 

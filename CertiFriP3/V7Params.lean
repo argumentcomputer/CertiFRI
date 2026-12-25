@@ -54,4 +54,38 @@ theorem locked_cdhz25_ok :
     meetsCdhz25Floor ep1Lb4Params = true := by
   exact ⟨rfl, rfl, rfl⟩
 
+/-- Additive `v7` `lb=2` inner Johnson preset (`q=280, qpow=28, mla=1, lfp=0, cap=0`)
+for `<1.5x` inner prover cost (mechanized soundness target in `CertiWhirProofs`). -/
+def innerLb2JohnsonParams : Cdhz25Params :=
+  { logBlowup := 2, numQueries := 280, commitPowBits := 0, queryPowBits := 28,
+    maxLogArity := 1, logFinalPolyLen := 0, capHeight := 0 }
+
+/-- Additive `v7` `lb=2` inner `m=16` Johnson preset (`q=245, qpow=28, mla=1, lfp=0, cap=0`). -/
+def innerLb2M16Params : Cdhz25Params :=
+  { logBlowup := 2, numQueries := 245, commitPowBits := 0, queryPowBits := 28,
+    maxLogArity := 1, logFinalPolyLen := 0, capHeight := 0 }
+
+def meetsV7InnerLb2JohnsonFloor (p : Cdhz25Params) : Bool :=
+  p.capHeight == 0 &&
+  p.commitPowBits == 0 &&
+  p.queryPowBits == 28 &&
+  p.logBlowup == 2 &&
+  p.maxLogArity == 1 &&
+  p.logFinalPolyLen == 0 &&
+  p.numQueries >= 280
+
+def meetsV7InnerLb2M16Floor (p : Cdhz25Params) : Bool :=
+  p.capHeight == 0 &&
+  p.commitPowBits == 0 &&
+  p.queryPowBits == 28 &&
+  p.logBlowup == 2 &&
+  p.maxLogArity == 1 &&
+  p.logFinalPolyLen == 0 &&
+  p.numQueries >= 245
+
+theorem locked_v7_inner_lb2_ok :
+    meetsV7InnerLb2JohnsonFloor innerLb2JohnsonParams = true ∧
+    meetsV7InnerLb2M16Floor innerLb2M16Params = true := by
+  exact ⟨rfl, rfl⟩
+
 end CertiFri.P3.V7

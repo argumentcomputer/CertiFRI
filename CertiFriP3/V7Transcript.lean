@@ -7,9 +7,10 @@ import CertiFriP3.GoldilocksExt5
 Pure-Lean specification matching Rust `multi_stark::p3_adapter::domain_blake2b`
 (`Blake2bDomain` and `Blake2b512V7Challenger`) bit-for-bit:
 
-* **15 pairwise-distinct RFC 7693 16-byte `personal` domain-separation tags**
+* **25 pairwise-distinct RFC 7693 16-byte `personal` domain-separation tags**
   covering plain KATs, `v7` and `v7-zk` Merkle leaf/compress, single/batch
-  transcript absorb/squeeze, and verifying-key digests.
+  transcript absorb/squeeze, verifying-key digests, and the 10 unified `ix/whir/*`
+  WHIR / WHIR-ZK domains.
 * **Fixed-state chained-absorb / counter-mode-squeeze challenger:**
   - `state_0 = BLAKE2b-512(absorbDom, 0_u64_le || 0^64 || seed)`
   - On first squeeze after observations (`pending ≠ []`), advance `round := round + 1`,
@@ -43,6 +44,16 @@ inductive Blake2bDomain where
   | v7ZkTranscriptAbsorbBatch
   | v7ZkTranscriptSqueezeBatch
   | v7ZkVerifyingKey
+  | whirTranscriptInit
+  | whirAbsorb
+  | whirSqueeze
+  | whirLeaf
+  | whirZkLeaf
+  | whirNode
+  | whirPow
+  | whirOod
+  | whirSumcheck
+  | whirShift
   deriving DecidableEq, Repr, Inhabited
 
 /-- Exact 16-byte RFC 7693 `personal` tag string for each `Blake2bDomain`
@@ -63,6 +74,16 @@ def Blake2bDomain.personalBytes : Blake2bDomain → ByteArray
   | .v7ZkTranscriptAbsorbBatch   => "ix/v7zk/abs/bt".toUTF8
   | .v7ZkTranscriptSqueezeBatch  => "ix/v7zk/sqz/bt".toUTF8
   | .v7ZkVerifyingKey            => "ix/v7zk/vk/digs".toUTF8
+  | .whirTranscriptInit         => "ix/whir/txinit00".toUTF8
+  | .whirAbsorb                 => "ix/whir/absorb00".toUTF8
+  | .whirSqueeze                => "ix/whir/squeez00".toUTF8
+  | .whirLeaf                   => "ix/whir/leaf0000".toUTF8
+  | .whirZkLeaf                 => "ix/whir/zkleaf00".toUTF8
+  | .whirNode                   => "ix/whir/node0000".toUTF8
+  | .whirPow                    => "ix/whir/pow00000".toUTF8
+  | .whirOod                    => "ix/whir/ood00000".toUTF8
+  | .whirSumcheck               => "ix/whir/sumchk00".toUTF8
+  | .whirShift                  => "ix/whir/shift000".toUTF8
 
 /-- Precomputed initial RFC 7693 `BLAKE2b-512` chaining state for `d`. -/
 def Blake2bDomain.initState (d : Blake2bDomain) : Digest64 :=

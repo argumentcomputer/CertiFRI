@@ -13,24 +13,38 @@
 #ifndef WHIR_HD
 #define WHIR_HD __host__ __device__ __forceinline__
 #endif
+#ifndef WHIR_HD_CONSTEXPR
+#define WHIR_HD_CONSTEXPR __host__ __device__ constexpr
+#endif
 #else
 #ifndef WHIR_HD
 #define WHIR_HD inline
+#endif
+#ifndef WHIR_HD_CONSTEXPR
+#define WHIR_HD_CONSTEXPR constexpr
 #endif
 #endif
 
 namespace whir_cuda {
 
-// RFC 7693 BLAKE2b-512 initialization vector.
+// RFC 7693 BLAKE2b-512 initialization vector as scalar constexprs (safe in
+// both host and CUDA device code) plus array view for host callers.
+constexpr uint64_t BLAKE2B_IV0 = 0x6a09e667f3bcc908ULL;
+constexpr uint64_t BLAKE2B_IV1 = 0xbb67ae8584caa73bULL;
+constexpr uint64_t BLAKE2B_IV2 = 0x3c6ef372fe94f82bULL;
+constexpr uint64_t BLAKE2B_IV3 = 0xa54ff53a5f1d36f1ULL;
+constexpr uint64_t BLAKE2B_IV4 = 0x510e527fade682d1ULL;
+constexpr uint64_t BLAKE2B_IV5 = 0x9b05688c2b3e6c1fULL;
+constexpr uint64_t BLAKE2B_IV6 = 0x1f83d9abfb41bd6bULL;
+constexpr uint64_t BLAKE2B_IV7 = 0x5be0cd19137e2179ULL;
+
 constexpr uint64_t BLAKE2B_IV[8] = {
-    0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL,
-    0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
-    0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
-    0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL,
+    BLAKE2B_IV0, BLAKE2B_IV1, BLAKE2B_IV2, BLAKE2B_IV3,
+    BLAKE2B_IV4, BLAKE2B_IV5, BLAKE2B_IV6, BLAKE2B_IV7,
 };
 
 // Little-endian 64-bit word pack from 8 raw bytes (handles embedded NULs cleanly).
-constexpr uint64_t pack_le64_bytes(
+WHIR_HD_CONSTEXPR uint64_t pack_le64_bytes(
     uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3,
     uint8_t b4, uint8_t b5, uint8_t b6, uint8_t b7) {
     return static_cast<uint64_t>(b0)
@@ -49,7 +63,7 @@ struct PersonalTag {
     uint64_t hi;
 };
 
-constexpr PersonalTag make_personal(const char s[16]) {
+WHIR_HD_CONSTEXPR PersonalTag make_personal(const char s[16]) {
     return PersonalTag{
         pack_le64_bytes(
             static_cast<uint8_t>(s[0]), static_cast<uint8_t>(s[1]),
@@ -64,22 +78,37 @@ constexpr PersonalTag make_personal(const char s[16]) {
     };
 }
 
-// Exact 10 `WhirDomain` 16-byte personal tags matching `src/transcript.rs`
-// + `ZK_SALT_PERSONAL` matching `src/merkle.rs`.
-constexpr PersonalTag PERSONAL_WHIR_TX_INIT   = make_personal("ix/whir/txinit00");
-constexpr PersonalTag PERSONAL_WHIR_ABSORB    = make_personal("ix/whir/absorb00");
-constexpr PersonalTag PERSONAL_WHIR_SQUEEZE   = make_personal("ix/whir/squeez00");
-constexpr PersonalTag PERSONAL_WHIR_LEAF      = make_personal("ix/whir/leaf0000");
-constexpr PersonalTag PERSONAL_WHIR_ZK_LEAF   = make_personal("ix/whir/zkleaf00");
-constexpr PersonalTag PERSONAL_WHIR_NODE      = make_personal("ix/whir/node0000");
-constexpr PersonalTag PERSONAL_WHIR_POW       = make_personal("ix/whir/pow00000");
-constexpr PersonalTag PERSONAL_WHIR_OOD       = make_personal("ix/whir/ood00000");
-constexpr PersonalTag PERSONAL_WHIR_SUMCHECK  = make_personal("ix/whir/sumchk00");
-constexpr PersonalTag PERSONAL_WHIR_SHIFT     = make_personal("ix/whir/shift000");
-constexpr PersonalTag PERSONAL_V7ZK_SALT      = PersonalTag{
-    pack_le64_bytes('i', 'x', '/', 'v', '7', 'z', 'k', '/'),
-    pack_le64_bytes('s', 'a', 'l', 't', 0,   0,   0,   0),
-};
+// Device-safe prvalue constructors for the 10 `WhirDomain` 16-byte personal tags
+// + `ZK_SALT_PERSONAL` (avoids ODR-using host constexpr structs in device code).
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_tx_init()  { return make_personal("ix/whir/txinit00"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_absorb()   { return make_personal("ix/whir/absorb00"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_squeeze()  { return make_personal("ix/whir/squeez00"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_leaf()     { return make_personal("ix/whir/leaf0000"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_zk_leaf()  { return make_personal("ix/whir/zkleaf00"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_node()     { return make_personal("ix/whir/node0000"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_pow()      { return make_personal("ix/whir/pow00000"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_ood()      { return make_personal("ix/whir/ood00000"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_sumcheck() { return make_personal("ix/whir/sumchk00"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_whir_shift()    { return make_personal("ix/whir/shift000"); }
+WHIR_HD_CONSTEXPR PersonalTag personal_v7zk_salt() {
+    return PersonalTag{
+        pack_le64_bytes('i', 'x', '/', 'v', '7', 'z', 'k', '/'),
+        pack_le64_bytes('s', 'a', 'l', 't', 0,   0,   0,   0),
+    };
+}
+
+// Host constexpr aliases matching `src/transcript.rs` & `host_kat_test.cpp`.
+constexpr PersonalTag PERSONAL_WHIR_TX_INIT   = personal_whir_tx_init();
+constexpr PersonalTag PERSONAL_WHIR_ABSORB    = personal_whir_absorb();
+constexpr PersonalTag PERSONAL_WHIR_SQUEEZE   = personal_whir_squeeze();
+constexpr PersonalTag PERSONAL_WHIR_LEAF      = personal_whir_leaf();
+constexpr PersonalTag PERSONAL_WHIR_ZK_LEAF   = personal_whir_zk_leaf();
+constexpr PersonalTag PERSONAL_WHIR_NODE      = personal_whir_node();
+constexpr PersonalTag PERSONAL_WHIR_POW       = personal_whir_pow();
+constexpr PersonalTag PERSONAL_WHIR_OOD       = personal_whir_ood();
+constexpr PersonalTag PERSONAL_WHIR_SUMCHECK  = personal_whir_sumcheck();
+constexpr PersonalTag PERSONAL_WHIR_SHIFT     = personal_whir_shift();
+constexpr PersonalTag PERSONAL_V7ZK_SALT      = personal_v7zk_salt();
 
 // 64-byte BLAKE2b-512 digest matching Rust `Digest64 = [u64; 8]`.
 struct Digest64 {
@@ -130,14 +159,14 @@ WHIR_HD void blake2b512_compress(
     uint64_t v5  = h[5];
     uint64_t v6  = h[6];
     uint64_t v7  = h[7];
-    uint64_t v8  = BLAKE2B_IV[0];
-    uint64_t v9  = BLAKE2B_IV[1];
-    uint64_t v10 = BLAKE2B_IV[2];
-    uint64_t v11 = BLAKE2B_IV[3];
-    uint64_t v12 = BLAKE2B_IV[4] ^ t_lo;
-    uint64_t v13 = BLAKE2B_IV[5] ^ t_hi;
-    uint64_t v14 = is_last ? ~BLAKE2B_IV[6] : BLAKE2B_IV[6];
-    uint64_t v15 = BLAKE2B_IV[7];
+    uint64_t v8  = BLAKE2B_IV0;
+    uint64_t v9  = BLAKE2B_IV1;
+    uint64_t v10 = BLAKE2B_IV2;
+    uint64_t v11 = BLAKE2B_IV3;
+    uint64_t v12 = BLAKE2B_IV4 ^ t_lo;
+    uint64_t v13 = BLAKE2B_IV5 ^ t_hi;
+    uint64_t v14 = is_last ? ~BLAKE2B_IV6 : BLAKE2B_IV6;
+    uint64_t v15 = BLAKE2B_IV7;
 
     WHIR_B2B_ROUND( 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15);
     WHIR_B2B_ROUND(14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3);
@@ -168,14 +197,14 @@ WHIR_HD void blake2b512_compress(
 // `depth = 1`, `keylen` in `0..64`, 16-byte `personal` tag).
 WHIR_HD void blake2b512_init_state(uint64_t h[8], uint8_t keylen, PersonalTag personal) {
     const uint64_t p0 = 0x0000000001010040ULL | (static_cast<uint64_t>(keylen) << 8);
-    h[0] = BLAKE2B_IV[0] ^ p0;
-    h[1] = BLAKE2B_IV[1];
-    h[2] = BLAKE2B_IV[2];
-    h[3] = BLAKE2B_IV[3];
-    h[4] = BLAKE2B_IV[4];
-    h[5] = BLAKE2B_IV[5];
-    h[6] = BLAKE2B_IV[6] ^ personal.lo;
-    h[7] = BLAKE2B_IV[7] ^ personal.hi;
+    h[0] = BLAKE2B_IV0 ^ p0;
+    h[1] = BLAKE2B_IV1;
+    h[2] = BLAKE2B_IV2;
+    h[3] = BLAKE2B_IV3;
+    h[4] = BLAKE2B_IV4;
+    h[5] = BLAKE2B_IV5;
+    h[6] = BLAKE2B_IV6 ^ personal.lo;
+    h[7] = BLAKE2B_IV7 ^ personal.hi;
 }
 
 // Precomputes the post-key-block BLAKE2b-512 state for `derive_zk_leaf_salt`
@@ -184,7 +213,7 @@ WHIR_HD void blake2b512_init_state(uint64_t h[8], uint8_t keylen, PersonalTag pe
 WHIR_HD void blake2b512_prepare_zk_salt_key_state(
     const uint64_t key_words[4],
     uint64_t h_keyed_out[8]) {
-    blake2b512_init_state(h_keyed_out, 32U, PERSONAL_V7ZK_SALT);
+    blake2b512_init_state(h_keyed_out, 32U, personal_v7zk_salt());
     uint64_t m[16] = {
         key_words[0], key_words[1], key_words[2], key_words[3],
         0ULL, 0ULL, 0ULL, 0ULL,
@@ -231,7 +260,7 @@ WHIR_HD void blake2b512_derive_zk_salt(
 // Single-block 128-byte 2-to-1 Merkle node compression (`left || right`) under `WHIR_NODE`.
 WHIR_HD Digest64 blake2b512_hash_node(const Digest64& left, const Digest64& right) {
     uint64_t h[8];
-    blake2b512_init_state(h, 0U, PERSONAL_WHIR_NODE);
+    blake2b512_init_state(h, 0U, personal_whir_node());
     uint64_t m[16];
     for (int i = 0; i < 8; ++i) {
         m[i] = left.w[i];
@@ -249,7 +278,7 @@ WHIR_HD Digest64 blake2b512_hash_node(const Digest64& left, const Digest64& righ
 // Returns full Digest64 (word 0 is checked against `(1ULL << bits) - 1`).
 WHIR_HD Digest64 blake2b512_pow_hash(const uint64_t state_words[8], uint64_t nonce) {
     uint64_t h[8];
-    blake2b512_init_state(h, 0U, PERSONAL_WHIR_POW);
+    blake2b512_init_state(h, 0U, personal_whir_pow());
     uint64_t m[16] = {
         nonce,
         state_words[0], state_words[1], state_words[2], state_words[3],

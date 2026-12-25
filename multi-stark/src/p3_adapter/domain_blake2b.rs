@@ -610,6 +610,25 @@ impl<EF: Clone + Send + Sync> GrindingChallenger for Blake2b512V7Challenger<EF> 
             return w;
         }
         assert!(bits < (usize::BITS as usize));
+        #[cfg(feature = "cuda")]
+        if bits >= 16
+            && let Some(w) = crate::cuda::v7_pcs::try_v7_blake2b_grind(
+                self.absorb_domain,
+                self.squeeze_domain,
+                self.round_id.wrapping_add(1),
+                &self.state,
+                &self.absorb_buf,
+                bits,
+                Val::ORDER_U64,
+            )
+        {
+            let found = Val::new(w);
+            assert!(
+                self.check_witness(bits, found),
+                "v7 CUDA grind returned witness rejected by check_witness"
+            );
+            return found;
+        }
         let mask = (1u64 << bits) - 1;
         // Pre-compute the absorb prefix state: `round_id || state || absorb_buf`
         // so each candidate `w` only hashes the final 8 bytes + 1 squeeze call.

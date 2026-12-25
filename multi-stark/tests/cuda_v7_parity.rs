@@ -394,7 +394,7 @@ mod gpu_v7_tests {
     use multi_stark::cuda::v7_hiding_mmcs::CudaV7HidingMmcs;
     use multi_stark::cuda::v7_mmcs::CudaV7Mmcs;
     use multi_stark::cuda::v7_pcs::{
-        v7_blake2b512_hash_rows_gpu, v7_derive_zk_salts_gpu, v7_ext5_ops_gpu,
+        v7_blake2b512_hash_rows_gpu, v7_blake2b_grind_gpu, v7_derive_zk_salts_gpu, v7_ext5_ops_gpu,
     };
     use multi_stark::cuda::{CudaGoldilocksV7Config, CudaGoldilocksV7ZkConfig};
     use multi_stark::expr::Expr;
@@ -443,6 +443,56 @@ mod gpu_v7_tests {
         let gpu_salts = v7_derive_zk_salts_gpu(0, &seed, 4096, 17, 64);
         for (i, salt) in gpu_salts.iter().enumerate() {
             assert_eq!(*salt, derive_v7_leaf_salt(&seed, 4096, 17 + i));
+        }
+
+        // Smallest-witness BLAKE2b-512 PoW grinding across all tail_len regimes:
+        // prefix = 8 (round_id) + 64 (state) + absorb_buf.len()
+        //   absorb_buf len 56  -> prefix 128 (tail_len = 0, exact 1 full block)
+        //   absorb_buf len 48  -> prefix 120 (tail_len = 120, aligned single block)
+        //   absorb_buf len 49  -> prefix 121 (tail_len = 121, 2-block wrap)
+        //   absorb_buf len 52  -> prefix 124 (tail_len = 124, 2-block wrap)
+        //   absorb_buf len 55  -> prefix 127 (tail_len = 127, 2-block wrap)
+        //   absorb_buf len 200 -> prefix 272 (2 full blocks + tail_len = 16)
+        let state = [0x7Bu8; 64];
+        let bits = 12usize;
+        let mask = (1u64 << bits) - 1;
+        for (idx, buf_len) in [0usize, 13, 48, 49, 52, 55, 56, 200].into_iter().enumerate() {
+            let absorb_buf: Vec<u8> = (0..buf_len).map(|k| ((k * 29 + idx * 7) & 0xff) as u8).collect();
+            let round_id = (idx as u64) + 1;
+            let gpu_w = v7_blake2b_grind_gpu(
+                0,
+                Blake2bDomain::V7TranscriptAbsorbBatch,
+                Blake2bDomain::V7TranscriptSqueezeBatch,
+                round_id,
+                &state,
+                &absorb_buf,
+                bits,
+                Val::ORDER_U64,
+            )
+            .expect("GPU v7 BLAKE2b grind must find witness");
+            // Compute exact CPU smallest witness.
+            let next_round_le = round_id.to_le_bytes();
+            let mut base_absorb = Blake2bDomain::V7TranscriptAbsorbBatch.state();
+            base_absorb.update(&next_round_le);
+            base_absorb.update(&state);
+            base_absorb.update(&absorb_buf);
+            let cpu_w = (0u64..=gpu_w)
+                .find(|&w| {
+                    let mut st = base_absorb.clone();
+                    st.update(&w.to_le_bytes());
+                    let new_state = st.finalize();
+                    let mut sq_buf = [0u8; 80];
+                    sq_buf[..8].copy_from_slice(&next_round_le);
+                    sq_buf[8..72].copy_from_slice(new_state.as_bytes());
+                    let out = Blake2bDomain::V7TranscriptSqueezeBatch.hash_bytes(&sq_buf);
+                    let word0 = u64::from_le_bytes(out[..8].try_into().unwrap());
+                    (word0 & mask) == 0
+                })
+                .expect("CPU must find matching witness");
+            assert_eq!(
+                gpu_w, cpu_w,
+                "GPU v7 BLAKE2b PoW witness mismatch for absorb_buf len {buf_len}"
+            );
         }
     }
 

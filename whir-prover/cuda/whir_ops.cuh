@@ -75,7 +75,7 @@ WHIR_HD Digest64 hash_base_leaf_col_major(
     const size_t base_row = local_leaf_idx * lane_len;
 
     Blake2b512WordHasher hasher;
-    hasher.init(is_zk ? PERSONAL_WHIR_ZK_LEAF : PERSONAL_WHIR_LEAF);
+    hasher.init(is_zk ? personal_whir_zk_leaf() : personal_whir_leaf());
 
     for (uint32_t c = 0U; c < num_cols; ++c) {
         const uint64_t* col_ptr = lde_cm + static_cast<size_t>(c) * col_stride + base_row;
@@ -110,7 +110,7 @@ WHIR_HD Digest64 hash_ext5_leaf_col_major(
     const size_t base_row = local_leaf_idx * lane_len;
 
     Blake2b512WordHasher hasher;
-    hasher.init(is_zk ? PERSONAL_WHIR_ZK_LEAF : PERSONAL_WHIR_LEAF);
+    hasher.init(is_zk ? personal_whir_zk_leaf() : personal_whir_leaf());
 
     for (size_t u = 0; u < lane_len; ++u) {
         const size_t row = base_row + u;

@@ -43,11 +43,12 @@ use p3_util::{log2_strict_usize, reverse_slice_index_bits};
 use super::pcs::bit_reversed_coset;
 use super::v7_mmcs::{CudaV7ChallengeMmcs, CudaV7FriMmcs, CudaV7Mmcs, CudaV7MmcsData};
 use super::v7_plan::{
-    V7_DEFAULT_HOST_WINDOW_BYTES, V7_DIGEST_WORDS, V7_EXT5_DEGREE, V7CommitPlacement, V7CudaDomain,
-    V7FriWorkspacePlan, V7HostWindowPlan, V7InterpolationTask, V7MemoryPlan, V7ReductionTask,
+    BLAKE2B_IV, V7_DEFAULT_HOST_WINDOW_BYTES, V7_DIGEST_WORDS, V7_EXT5_DEGREE, V7CommitPlacement,
+    V7CudaDomain, V7FriWorkspacePlan, V7HostWindowPlan, V7InterpolationTask, V7MemoryPlan,
+    V7ReductionTask,
 };
 use super::{
-    CudaCosetSelectors, CudaDft, CudaLde, check_cuda, encode_quotient_plan,
+    CudaCosetSelectors, CudaDft, CudaLde, check_cuda, configured_device, encode_quotient_plan,
     quotient_graph_supported, raw_u64,
 };
 use crate::config::{BatchRowBudget, ProofConfig, ProtocolVersion, TranscriptMode};
@@ -238,6 +239,192 @@ unsafe extern "C" {
         quotient_size: usize,
         next_step: usize,
     ) -> i32;
+
+    fn multi_stark_cuda_has_device(device_id: i32) -> i32;
+
+    fn multi_stark_cuda_v7_blake2b_grind(
+        device_id: i32,
+        absorb_mid_h: *const u64,
+        absorb_tail_words: *const u64,
+        absorb_tail_len: u32,
+        absorb_t_lo: u64,
+        absorb_t_hi: u64,
+        squeeze_domain_id: u32,
+        next_round_id: u64,
+        base: u64,
+        count: u64,
+        mask: u64,
+        found_witness: *mut u64,
+    ) -> i32;
+}
+
+const BLAKE2B_SIGMA: [[usize; 16]; 12] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+];
+
+#[inline]
+fn b2b_g(v: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
+    v[d] = (v[d] ^ v[a]).rotate_right(32);
+    v[c] = v[c].wrapping_add(v[d]);
+    v[b] = (v[b] ^ v[c]).rotate_right(24);
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y);
+    v[d] = (v[d] ^ v[a]).rotate_right(16);
+    v[c] = v[c].wrapping_add(v[d]);
+    v[b] = (v[b] ^ v[c]).rotate_right(63);
+}
+
+fn blake2b512_compress_non_final(h: &mut [u64; 8], block: &[u8; 128], t_lo: u64, t_hi: u64) {
+    let m: [u64; 16] = core::array::from_fn(|i| {
+        u64::from_le_bytes(block[8 * i..8 * (i + 1)].try_into().unwrap())
+    });
+    let mut v = [
+        h[0],
+        h[1],
+        h[2],
+        h[3],
+        h[4],
+        h[5],
+        h[6],
+        h[7],
+        BLAKE2B_IV[0],
+        BLAKE2B_IV[1],
+        BLAKE2B_IV[2],
+        BLAKE2B_IV[3],
+        BLAKE2B_IV[4] ^ t_lo,
+        BLAKE2B_IV[5] ^ t_hi,
+        BLAKE2B_IV[6],
+        BLAKE2B_IV[7],
+    ];
+    for s in BLAKE2B_SIGMA {
+        b2b_g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+        b2b_g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+        b2b_g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+        b2b_g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+        b2b_g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+        b2b_g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+        b2b_g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+        b2b_g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+    }
+    for i in 0..8 {
+        h[i] ^= v[i] ^ v[i + 8];
+    }
+}
+
+/// Searches `[0, order)` on `device_id` for the smallest Protocol `v7`/`v7-zk`
+/// `BLAKE2b-512` proof-of-work witness matching `bits` trailing zero bits in
+/// the first squeezed `u64` word, returning `None` if no CUDA device is
+/// available or the kernel returns an error.
+#[must_use]
+pub fn v7_blake2b_grind_gpu(
+    device_id: i32,
+    absorb_domain: Blake2bDomain,
+    squeeze_domain: Blake2bDomain,
+    next_round_id: u64,
+    state: &[u8; 64],
+    absorb_buf: &[u8],
+    bits: usize,
+    order: u64,
+) -> Option<u64> {
+    if unsafe { multi_stark_cuda_has_device(device_id) } == 0 {
+        return None;
+    }
+    let mut prefix = Vec::with_capacity(8 + 64 + absorb_buf.len());
+    prefix.extend_from_slice(&next_round_id.to_le_bytes());
+    prefix.extend_from_slice(state);
+    prefix.extend_from_slice(absorb_buf);
+
+    let mut mid_h = V7CudaDomain::from_blake2b(absorb_domain).init_state_words();
+    let full_blocks = prefix.len() / 128;
+    let mut t_lo = 0u64;
+    let mut t_hi = 0u64;
+    for blk_idx in 0..full_blocks {
+        let block: &[u8; 128] = prefix[blk_idx * 128..(blk_idx + 1) * 128]
+            .try_into()
+            .unwrap();
+        let (next_lo, carry) = t_lo.overflowing_add(128);
+        t_lo = next_lo;
+        if carry {
+            t_hi = t_hi.wrapping_add(1);
+        }
+        blake2b512_compress_non_final(&mut mid_h, block, t_lo, t_hi);
+    }
+    let tail = &prefix[full_blocks * 128..];
+    let mut tail_bytes = [0u8; 128];
+    tail_bytes[..tail.len()].copy_from_slice(tail);
+    let tail_words: [u64; 16] = core::array::from_fn(|i| {
+        u64::from_le_bytes(tail_bytes[8 * i..8 * (i + 1)].try_into().unwrap())
+    });
+    let tail_len = u32::try_from(tail.len()).ok()?;
+    let squeeze_dom_id = V7CudaDomain::from_blake2b(squeeze_domain).id();
+
+    let mask = (1u64 << bits) - 1;
+    let window_shift = bits.saturating_add(2).clamp(22, 27);
+    let window = 1u64 << window_shift;
+    let mut base = 0u64;
+    while base < order {
+        let count = order.saturating_sub(base).min(window);
+        let mut found = u64::MAX;
+        // SAFETY: all slices and `found` are live for the synchronous FFI call.
+        let status = unsafe {
+            multi_stark_cuda_v7_blake2b_grind(
+                device_id,
+                mid_h.as_ptr(),
+                tail_words.as_ptr(),
+                tail_len,
+                t_lo,
+                t_hi,
+                squeeze_dom_id,
+                next_round_id,
+                base,
+                count,
+                mask,
+                &mut found,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        if found != u64::MAX {
+            return Some(found);
+        }
+        base = base.saturating_add(count);
+    }
+    None
+}
+
+/// Searches `[0, order)` on the configured CUDA device for the smallest
+/// Protocol `v7`/`v7-zk` `BLAKE2b-512` proof-of-work witness.
+pub(crate) fn try_v7_blake2b_grind(
+    absorb_domain: Blake2bDomain,
+    squeeze_domain: Blake2bDomain,
+    next_round_id: u64,
+    state: &[u8; 64],
+    absorb_buf: &[u8],
+    bits: usize,
+    order: u64,
+) -> Option<u64> {
+    v7_blake2b_grind_gpu(
+        configured_device(),
+        absorb_domain,
+        squeeze_domain,
+        next_round_id,
+        state,
+        absorb_buf,
+        bits,
+        order,
+    )
 }
 
 #[inline]
@@ -1713,7 +1900,7 @@ impl CudaGoldilocksV7Config {
     /// device (`MULTI_STARK_CUDA_DEVICE`, defaulting to `0`).
     #[must_use]
     pub fn new(commitment_params: CommitmentParameters, fri_params: FriParameters) -> Self {
-        Self::on_device(commitment_params, fri_params, super::configured_device())
+        Self::on_device(commitment_params, fri_params, configured_device())
     }
 
     /// Constructs a CUDA Protocol `v7` configuration pinned to `device_id`.

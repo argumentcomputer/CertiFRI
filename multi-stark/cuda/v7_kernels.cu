@@ -30,6 +30,35 @@
 #include "goldilocks_ext5.cuh"
 #include "resident_lde_bridge.cuh"
 
+// ============================================================================
+// ABI structs shared with Rust (`multi-stark/src/v7_cuda_plan.rs`).
+// Kept at external linkage (outside anonymous namespace) so `extern "C"`
+// functions taking `const V7InterpolationTask*` / `const V7ReductionTask*`
+// are exported with default visibility by `--version-script`.
+// ============================================================================
+
+struct V7InterpolationTask {
+    const void* lde;
+    size_t height;
+    size_t inv_offset;
+    size_t output_offset;
+    uint64_t scale[5];
+};
+static_assert(sizeof(V7InterpolationTask) == 72, "V7InterpolationTask ABI size");
+static_assert(alignof(V7InterpolationTask) == 8, "V7InterpolationTask ABI align");
+
+struct V7ReductionTask {
+    void* reduced;
+    const void* lde;
+    size_t height;
+    size_t inv_offset;
+    uint64_t y[5];
+    uint64_t offset[5];
+    size_t row_start;
+};
+static_assert(sizeof(V7ReductionTask) == 120, "V7ReductionTask ABI size");
+static_assert(alignof(V7ReductionTask) == 8, "V7ReductionTask ABI align");
+
 namespace {
 
 using namespace multi_stark_cuda::v7;
@@ -110,28 +139,6 @@ struct V7MatrixView {
     const uint64_t* values;
     size_t width;
 };
-
-struct V7InterpolationTask {
-    const void* lde;
-    size_t height;
-    size_t inv_offset;
-    size_t output_offset;
-    uint64_t scale[5];
-};
-static_assert(sizeof(V7InterpolationTask) == 72, "V7InterpolationTask ABI size");
-static_assert(alignof(V7InterpolationTask) == 8, "V7InterpolationTask ABI align");
-
-struct V7ReductionTask {
-    void* reduced;
-    const void* lde;
-    size_t height;
-    size_t inv_offset;
-    uint64_t y[5];
-    uint64_t offset[5];
-    size_t row_start;
-};
-static_assert(sizeof(V7ReductionTask) == 120, "V7ReductionTask ABI size");
-static_assert(alignof(V7ReductionTask) == 8, "V7ReductionTask ABI align");
 
 // Constraint-graph ABI structs matching `kernels.cu` and `src/cuda/mod.rs`.
 struct V7ConstraintNode {

@@ -66,13 +66,66 @@ enum class V7Blake2bDomain : uint32_t {
 
 constexpr uint32_t V7_BLAKE2B_DOMAIN_COUNT = 15U;
 
-// RFC 7693 §2.6 initialization vector IV[0..7].
+// RFC 7693 §2.6 initialization vector IV[0..7] as scalar constexprs (usable in
+// both host and CUDA device code without ODR-using a host array) plus array
+// views for host code and `__device__ __constant__` tables for dynamic device indexing.
+constexpr uint64_t BLAKE2B_IV0 = 0x6a09e667f3bcc908ULL;
+constexpr uint64_t BLAKE2B_IV1 = 0xbb67ae8584caa73bULL;
+constexpr uint64_t BLAKE2B_IV2 = 0x3c6ef372fe94f82bULL;
+constexpr uint64_t BLAKE2B_IV3 = 0xa54ff53a5f1d36f1ULL;
+constexpr uint64_t BLAKE2B_IV4 = 0x510e527fade682d1ULL;
+constexpr uint64_t BLAKE2B_IV5 = 0x9b05688c2b3e6c1fULL;
+constexpr uint64_t BLAKE2B_IV6 = 0x1f83d9abfb41bd6bULL;
+constexpr uint64_t BLAKE2B_IV7 = 0x5be0cd19137e2179ULL;
+
 constexpr uint64_t BLAKE2B_IV[8] = {
-    0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL,
-    0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
-    0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
-    0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL,
+    BLAKE2B_IV0, BLAKE2B_IV1, BLAKE2B_IV2, BLAKE2B_IV3,
+    BLAKE2B_IV4, BLAKE2B_IV5, BLAKE2B_IV6, BLAKE2B_IV7,
 };
+
+#if defined(__CUDACC__) || defined(__CUDA__)
+static __device__ __constant__ uint64_t BLAKE2B_IV_DEV[8] = {
+    BLAKE2B_IV0, BLAKE2B_IV1, BLAKE2B_IV2, BLAKE2B_IV3,
+    BLAKE2B_IV4, BLAKE2B_IV5, BLAKE2B_IV6, BLAKE2B_IV7,
+};
+
+static __device__ __constant__ uint8_t BLAKE2B_SIGMA_DEV[12][16] = {
+    { 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15},
+    {14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3},
+    {11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4},
+    { 7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8},
+    { 9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13},
+    { 2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9},
+    {12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11},
+    {13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10},
+    { 6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5},
+    {10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0},
+    { 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15},
+    {14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3},
+};
+
+static __device__ __constant__ uint8_t V7_DOMAIN_PERSONAL_DEV[V7_BLAKE2B_DOMAIN_COUNT][16] = {
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {'i','x','/','v','7','/','m','e','r','k','l','e','/','l','f',0},
+    {'i','x','/','v','7','/','m','e','r','k','l','e','/','n','d',0},
+    {'i','x','/','v','7','/','f','s','/','a','b','s','/','s','g',0},
+    {'i','x','/','v','7','/','f','s','/','s','q','z','/','s','g',0},
+    {'i','x','/','v','7','/','f','s','/','a','b','s','/','b','t',0},
+    {'i','x','/','v','7','/','f','s','/','s','q','z','/','b','t',0},
+    {'i','x','/','v','7','/','v','k','/','d','i','g','e','s','t',0},
+    {'i','x','/','v','7','z','k','/','m','r','k','/','l','f',0,0},
+    {'i','x','/','v','7','z','k','/','m','r','k','/','n','d',0,0},
+    {'i','x','/','v','7','z','k','/','a','b','s','/','s','g',0,0},
+    {'i','x','/','v','7','z','k','/','s','q','z','/','s','g',0,0},
+    {'i','x','/','v','7','z','k','/','a','b','s','/','b','t',0,0},
+    {'i','x','/','v','7','z','k','/','s','q','z','/','b','t',0,0},
+    {'i','x','/','v','7','z','k','/','v','k','/','d','i','g','s',0},
+};
+
+static __device__ __constant__ uint8_t V7_ZK_SALT_PERSONAL_DEV[16] = {
+    'i','x','/','v','7','z','k','/','s','a','l','t',0,0,0,0
+};
+#endif
 
 // RFC 7693 §2.7 message word permutation schedule SIGMA[0..11][0..15].
 constexpr uint8_t BLAKE2B_SIGMA[12][16] = {
@@ -185,14 +238,14 @@ MULTI_STARK_B2B_HD void blake2b512_init_personal(uint64_t h[8],
                                                  const uint8_t personal[16],
                                                  uint8_t key_len = 0U) {
     const uint64_t p0 = 0x01010040ULL | (static_cast<uint64_t>(key_len) << 8);
-    h[0] = BLAKE2B_IV[0] ^ p0;
-    h[1] = BLAKE2B_IV[1];
-    h[2] = BLAKE2B_IV[2];
-    h[3] = BLAKE2B_IV[3];
-    h[4] = BLAKE2B_IV[4];
-    h[5] = BLAKE2B_IV[5];
-    h[6] = BLAKE2B_IV[6] ^ b2b_load_le64(personal);
-    h[7] = BLAKE2B_IV[7] ^ b2b_load_le64(personal + 8);
+    h[0] = BLAKE2B_IV0 ^ p0;
+    h[1] = BLAKE2B_IV1;
+    h[2] = BLAKE2B_IV2;
+    h[3] = BLAKE2B_IV3;
+    h[4] = BLAKE2B_IV4;
+    h[5] = BLAKE2B_IV5;
+    h[6] = BLAKE2B_IV6 ^ b2b_load_le64(personal);
+    h[7] = BLAKE2B_IV7 ^ b2b_load_le64(personal + 8);
 }
 
 // Initializes `h[8]` for an unkeyed `V7Blake2bDomain` (out_len = 64, key_len = 0).
@@ -200,7 +253,11 @@ MULTI_STARK_B2B_HD void blake2b512_init_domain(uint64_t h[8],
                                                uint32_t domain_id) {
     const uint32_t clamped =
         domain_id < V7_BLAKE2B_DOMAIN_COUNT ? domain_id : 0U;
+#ifdef __CUDA_ARCH__
+    blake2b512_init_personal(h, V7_DOMAIN_PERSONAL_DEV[clamped], 0U);
+#else
     blake2b512_init_personal(h, V7_DOMAIN_PERSONAL[clamped], 0U);
+#endif
 }
 
 // Precomputed 8-word initial chaining state passed by value into GPU kernels
@@ -223,39 +280,39 @@ MULTI_STARK_B2B_HD void blake2b512_compress(uint64_t h[8],
                                             bool is_last) {
     uint64_t v0 = h[0], v1 = h[1], v2 = h[2], v3 = h[3];
     uint64_t v4 = h[4], v5 = h[5], v6 = h[6], v7 = h[7];
-    uint64_t v8 = BLAKE2B_IV[0];
-    uint64_t v9 = BLAKE2B_IV[1];
-    uint64_t v10 = BLAKE2B_IV[2];
-    uint64_t v11 = BLAKE2B_IV[3];
-    uint64_t v12 = BLAKE2B_IV[4] ^ t_lo;
-    uint64_t v13 = BLAKE2B_IV[5] ^ t_hi;
-    uint64_t v14 = BLAKE2B_IV[6] ^ (is_last ? 0xffffffffffffffffULL : 0ULL);
-    uint64_t v15 = BLAKE2B_IV[7];
+    uint64_t v8 = BLAKE2B_IV0;
+    uint64_t v9 = BLAKE2B_IV1;
+    uint64_t v10 = BLAKE2B_IV2;
+    uint64_t v11 = BLAKE2B_IV3;
+    uint64_t v12 = BLAKE2B_IV4 ^ t_lo;
+    uint64_t v13 = BLAKE2B_IV5 ^ t_hi;
+    uint64_t v14 = BLAKE2B_IV6 ^ (is_last ? 0xffffffffffffffffULL : 0ULL);
+    uint64_t v15 = BLAKE2B_IV7;
 
-#define MULTI_STARK_B2B_ROUND(R)                                               \
-    do {                                                                       \
-        b2b_g(v0, v4, v8,  v12, m[BLAKE2B_SIGMA[R][0]],  m[BLAKE2B_SIGMA[R][1]]);  \
-        b2b_g(v1, v5, v9,  v13, m[BLAKE2B_SIGMA[R][2]],  m[BLAKE2B_SIGMA[R][3]]);  \
-        b2b_g(v2, v6, v10, v14, m[BLAKE2B_SIGMA[R][4]],  m[BLAKE2B_SIGMA[R][5]]);  \
-        b2b_g(v3, v7, v11, v15, m[BLAKE2B_SIGMA[R][6]],  m[BLAKE2B_SIGMA[R][7]]);  \
-        b2b_g(v0, v5, v10, v15, m[BLAKE2B_SIGMA[R][8]],  m[BLAKE2B_SIGMA[R][9]]);  \
-        b2b_g(v1, v6, v11, v12, m[BLAKE2B_SIGMA[R][10]], m[BLAKE2B_SIGMA[R][11]]); \
-        b2b_g(v2, v7, v8,  v13, m[BLAKE2B_SIGMA[R][12]], m[BLAKE2B_SIGMA[R][13]]); \
-        b2b_g(v3, v4, v9,  v14, m[BLAKE2B_SIGMA[R][14]], m[BLAKE2B_SIGMA[R][15]]); \
+#define MULTI_STARK_B2B_ROUND(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15) \
+    do {                                                                                             \
+        b2b_g(v0, v4, v8,  v12, m[s0],  m[s1]);                                                      \
+        b2b_g(v1, v5, v9,  v13, m[s2],  m[s3]);                                                      \
+        b2b_g(v2, v6, v10, v14, m[s4],  m[s5]);                                                      \
+        b2b_g(v3, v7, v11, v15, m[s6],  m[s7]);                                                      \
+        b2b_g(v0, v5, v10, v15, m[s8],  m[s9]);                                                      \
+        b2b_g(v1, v6, v11, v12, m[s10], m[s11]);                                                     \
+        b2b_g(v2, v7, v8,  v13, m[s12], m[s13]);                                                     \
+        b2b_g(v3, v4, v9,  v14, m[s14], m[s15]);                                                     \
     } while (0)
 
-    MULTI_STARK_B2B_ROUND(0);
-    MULTI_STARK_B2B_ROUND(1);
-    MULTI_STARK_B2B_ROUND(2);
-    MULTI_STARK_B2B_ROUND(3);
-    MULTI_STARK_B2B_ROUND(4);
-    MULTI_STARK_B2B_ROUND(5);
-    MULTI_STARK_B2B_ROUND(6);
-    MULTI_STARK_B2B_ROUND(7);
-    MULTI_STARK_B2B_ROUND(8);
-    MULTI_STARK_B2B_ROUND(9);
-    MULTI_STARK_B2B_ROUND(10);
-    MULTI_STARK_B2B_ROUND(11);
+    MULTI_STARK_B2B_ROUND( 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15);
+    MULTI_STARK_B2B_ROUND(14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3);
+    MULTI_STARK_B2B_ROUND(11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4);
+    MULTI_STARK_B2B_ROUND( 7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8);
+    MULTI_STARK_B2B_ROUND( 9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13);
+    MULTI_STARK_B2B_ROUND( 2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9);
+    MULTI_STARK_B2B_ROUND(12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11);
+    MULTI_STARK_B2B_ROUND(13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10);
+    MULTI_STARK_B2B_ROUND( 6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5);
+    MULTI_STARK_B2B_ROUND(10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0);
+    MULTI_STARK_B2B_ROUND( 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15);
+    MULTI_STARK_B2B_ROUND(14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3);
 
 #undef MULTI_STARK_B2B_ROUND
 
@@ -283,8 +340,8 @@ __device__ __forceinline__ void blake2b512_compress_warp4(
 
     uint64_t a = h_lo;
     uint64_t b = h_hi;
-    uint64_t c = BLAKE2B_IV[sub];
-    uint64_t d = BLAKE2B_IV[sub + 4U];
+    uint64_t c = BLAKE2B_IV_DEV[sub];
+    uint64_t d = BLAKE2B_IV_DEV[sub + 4U];
     if (sub == 0U) d ^= t_lo;
     if (sub == 1U) d ^= t_hi;
     if (sub == 2U && is_last) d ^= 0xffffffffffffffffULL;
@@ -292,8 +349,8 @@ __device__ __forceinline__ void blake2b512_compress_warp4(
 #pragma unroll
     for (unsigned int r = 0; r < 12; ++r) {
         // Column half-round: lane sub runs column sub.
-        const uint64_t mx0 = m[BLAKE2B_SIGMA[r][2U * sub]];
-        const uint64_t my0 = m[BLAKE2B_SIGMA[r][2U * sub + 1U]];
+        const uint64_t mx0 = m[BLAKE2B_SIGMA_DEV[r][2U * sub]];
+        const uint64_t my0 = m[BLAKE2B_SIGMA_DEV[r][2U * sub + 1U]];
         b2b_g(a, b, c, d, mx0, my0);
 
         // Rotate rows b, c, d left by 1, 2, 3 within the 4-lane sub-warp.
@@ -302,8 +359,8 @@ __device__ __forceinline__ void blake2b512_compress_warp4(
         d = __shfl_sync(0xffffffffU, d, group | ((sub + 3U) & 3U));
 
         // Diagonal half-round: lane sub runs diagonal sub.
-        const uint64_t mx1 = m[BLAKE2B_SIGMA[r][8U + 2U * sub]];
-        const uint64_t my1 = m[BLAKE2B_SIGMA[r][8U + 2U * sub + 1U]];
+        const uint64_t mx1 = m[BLAKE2B_SIGMA_DEV[r][8U + 2U * sub]];
+        const uint64_t my1 = m[BLAKE2B_SIGMA_DEV[r][8U + 2U * sub + 1U]];
         b2b_g(a, b, c, d, mx1, my1);
 
         // Un-rotate rows b, c, d right by 1, 2, 3 back to column alignment.
@@ -349,7 +406,11 @@ struct V7ZkSaltKeyState {
 MULTI_STARK_B2B_HD V7ZkSaltKeyState blake2b512_prepare_v7_zk_salt_key(
     const uint8_t salt_seed[32]) {
     V7ZkSaltKeyState st{};
+#ifdef __CUDA_ARCH__
+    blake2b512_init_personal(st.h, V7_ZK_SALT_PERSONAL_DEV, 32U);
+#else
     blake2b512_init_personal(st.h, V7_ZK_SALT_PERSONAL, 32U);
+#endif
     uint64_t key_block[16];
     key_block[0] = b2b_load_le64(salt_seed);
     key_block[1] = b2b_load_le64(salt_seed + 8);

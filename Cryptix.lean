@@ -13,6 +13,7 @@ import Cryptix.BlackQuartz
 import Cryptix.CertiXChaCha20
 import Cryptix.CertiMLKEM
 import Cryptix.CertiMLDSA
+import Cryptix.CertiFNDSA
 
 /-!
 # Cryptix
@@ -25,7 +26,7 @@ Unified Mathlib-free verified cryptography and proof-system library (v0.6.0).
   `Cryptix.CertiFRI.P3` and pure-Lean `Cryptix.CertiFRI.Prover`),
   `Cryptix.CertiWHIR` (incl. pure-Lean `Cryptix.CertiWHIR.Prover`),
   `Cryptix.CertiBlake2b`, `Cryptix.CertiXChaCha20`, `Cryptix.CertiMLKEM`,
-  `Cryptix.CertiMLDSA`.
+  `Cryptix.CertiMLDSA`, `Cryptix.CertiFNDSA`.
 * **Novel names** strictly for genuine algorithmic/protocol novelty:
   `Cryptix.B2M16`, `Cryptix.Hcbpt512`, `Cryptix.BlackQuartz`.
 

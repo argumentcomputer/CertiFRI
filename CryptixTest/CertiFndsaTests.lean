@@ -601,5 +601,3 @@ def runExecutableChecks : IO Unit := do
   IO.println "ALL CertiFNDSA EXECUTABLE CHECKS PASSED"
 
 end CryptixTest.CertiFndsaTests
-
-def main : IO Unit := CryptixTest.CertiFndsaTests.runExecutableChecks

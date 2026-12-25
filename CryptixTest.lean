@@ -4,6 +4,7 @@ import CryptixTest.CertiWHIR
 import CryptixTest.CertiWHIR.ProverTests
 import CryptixTest.Primitives
 import CryptixTest.PqNistTests
+import CryptixTest.CertiFndsaTests
 
 /-!
 # CryptixTest

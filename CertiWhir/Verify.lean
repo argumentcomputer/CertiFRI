@@ -77,21 +77,26 @@ def sampleQueryIndices (ch : V7Challenger) (logLeaves count : Nat) :
         out := out.push (w &&& mask).toNat
       return some (cur, out)
 
-/-- Read and verify `oodSamples` out-of-domain evaluations from the front cursor,
-squeezing each univariate challenge point `z_i ∈ Fp^5` and observing `oodVal_i`
-under `Blake2bDomain.whirOod`. -/
+/-- Read and verify `oodSamples` out-of-domain evaluations from the front cursor:
+first squeezes all `count` univariate challenge points `z_i ∈ Fp^5` together
+(so every OOD point is independent of all OOD values and matches `whir-prover`
+bit-for-bit), then reads and observes all `count` `oodVal_i` values under
+`Blake2bDomain.whirOod`. -/
 def readOodSamples (cur : TwoCursor) (ch : V7Challenger) (count : Nat) :
     Option (TwoCursor × V7Challenger × Array (GoldilocksExt5 × GoldilocksExt5)) := do
   let mut c := cur
   let mut t := ch
-  let mut samples := Array.mkEmpty count
+  let mut pts := Array.mkEmpty count
   for _ in [0:count] do
     let (t1, oodPt) ← sampleChallengeExt5 t
+    t := t1
+    pts := pts.push oodPt
+  let mut samples := Array.mkEmpty count
+  for i in [0:count] do
     let (c1, oodVal) ← c.readFrontExt5
-    let t2 := observeTagged t1 .whirOod (GoldilocksExt5.pushBytes ByteArray.empty oodVal)
+    t := observeTagged t .whirOod (GoldilocksExt5.pushBytes ByteArray.empty oodVal)
     c := c1
-    t := t2
-    samples := samples.push (oodPt, oodVal)
+    samples := samples.push (pts[i]!, oodVal)
   some (c, t, samples)
 
 /-- Run `rounds` degree-2 odd-characteristic sumcheck steps (`c_1 = claim - 2*c_0 - c_2`),

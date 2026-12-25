@@ -128,4 +128,21 @@ def badBracketCert : WhirParamCert :=
 #guard !(badUnderQueriedCert.checkOK)
 #guard !(badBracketCert.checkOK)
 
+/-! ## 6. Cross-language Rust `whir-prover` → Lean `CertiWhir` KAT parity checks -/
+
+#guard rustKatTransparentProof.size == 5940
+#guard rustKatZkProof.size == 7772
+#guard verifyTransparentMulti rustKatParamsTransparent rustKatEvalPoint rustKatTargets rustKatTransparentProof
+#guard verifyZkMulti rustKatParamsZk rustKatEvalPoint rustKatTargets rustKatZkProof
+#guard !verifyTransparentMulti rustKatParamsTransparent rustKatEvalPoint rustKatTargets (flipBit rustKatTransparentProof 4)
+#guard !verifyTransparentMulti rustKatParamsTransparent rustKatEvalPoint rustKatTargets (flipBit rustKatTransparentProof (rustKatTransparentProof.size - 1))
+#guard !verifyTransparentMulti rustKatParamsTransparent rustKatEvalPoint rustKatTargets (rustKatTransparentProof.push 0x00)
+#guard !verifyTransparentMulti rustKatParamsTransparent rustKatEvalPoint rustKatTargets (setVersion0100 rustKatTransparentProof)
+#guard !verifyTransparentMulti rustKatParamsTransparent rustKatEvalPoint rustKatTargets (swapModeByte rustKatTransparentProof)
+#guard !verifyZkMulti rustKatParamsZk rustKatEvalPoint rustKatTargets (flipBit rustKatZkProof 4)
+#guard !verifyZkMulti rustKatParamsZk rustKatEvalPoint rustKatTargets (flipBit rustKatZkProof (rustKatZkProof.size - 1))
+#guard !verifyZkMulti rustKatParamsZk rustKatEvalPoint rustKatTargets (rustKatZkProof.push 0x00)
+#guard !verifyZkMulti rustKatParamsZk rustKatEvalPoint rustKatTargets (setVersion0100 rustKatZkProof)
+#guard !verifyZkMulti rustKatParamsZk rustKatEvalPoint rustKatTargets (swapModeByte rustKatZkProof)
+
 end CertiWhirTest

@@ -16,6 +16,7 @@ use p3_matrix::dense::RowMajorMatrix;
 use p3_util::reverse_bits_len;
 use rayon::prelude::*;
 
+use crate::WhirBackend;
 use crate::field_ext5::{
     Digest64, EXT5_BYTES, Ext5, GOLDILOCKS_GENERATOR, VAL_BYTES, Val, ext5_from_base,
     ext5_from_le_bytes, horner_eval, two_adic_root, val_from_le_bytes, val_to_le_bytes,
@@ -705,6 +706,35 @@ pub fn prove_whir(
         prove_whir_precommitted(params, cols, oracle, eval_point, use_cut_tree);
     stats.prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
     (proof, root0, targets, stats)
+}
+
+/// Generates a transparent `v7-whir-128` proof using the specified [`WhirBackend`].
+pub fn prove_whir_with_backend(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+    backend: WhirBackend,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, WhirProofStats) {
+    match backend {
+        WhirBackend::Cpu => prove_whir(params, cols, eval_point, use_cut_tree),
+        #[cfg(feature = "cuda")]
+        WhirBackend::Cuda => prove_whir_cuda(params, cols, eval_point, use_cut_tree),
+    }
+}
+
+/// Generates a transparent `v7-whir-128` proof on NVIDIA CUDA GPU, producing
+/// **100% bit-identical proof bytes** to [`prove_whir`].
+#[cfg(feature = "cuda")]
+pub fn prove_whir_cuda(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, WhirProofStats) {
+    crate::cuda::CudaContext::default()
+        .prove_whir(params, cols, eval_point, use_cut_tree)
+        .expect("CUDA prove_whir failed")
 }
 
 /// Proves a transparent multi-column `v7-whir-128` proof matching

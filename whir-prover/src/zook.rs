@@ -23,6 +23,7 @@ use p3_field::PrimeCharacteristicRing;
 use p3_matrix::dense::RowMajorMatrix;
 use rayon::prelude::*;
 
+use crate::WhirBackend;
 use crate::field_ext5::{
     Digest64, EXT5_BYTES, Ext5, VAL_BYTES, Val, ext5_from_base, ext5_from_coeffs, horner_eval,
     val_from_le_bytes,
@@ -762,6 +763,36 @@ pub fn prove_whir_zk(
         prove_whir_zk_precommitted(params, oracle, eval_point, None, use_cut_tree);
     stats.prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
     (proof, root0, targets, mask_target, stats)
+}
+
+/// Proves a hiding `v7-whir-128-zk` proof using the specified [`WhirBackend`].
+pub fn prove_whir_zk_with_backend(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+    backend: WhirBackend,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
+    match backend {
+        WhirBackend::Cpu => prove_whir_zk(params, cols, eval_point, use_cut_tree),
+        #[cfg(feature = "cuda")]
+        WhirBackend::Cuda => prove_whir_zk_cuda(params, cols, eval_point, use_cut_tree),
+    }
+}
+
+/// Proves a hiding `v7-whir-128-zk` proof on NVIDIA CUDA GPU, preserving MSB
+/// witness blinding (`P0-1.2`), strict ZOOK Fiat-Shamir ordering (`P0-1.1`),
+/// and `64 B` keyed `BLAKE2b-512` leaf salts.
+#[cfg(feature = "cuda")]
+pub fn prove_whir_zk_cuda(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
+    crate::cuda::CudaContext::default()
+        .prove_whir_zk(params, cols, eval_point, use_cut_tree)
+        .expect("CUDA prove_whir_zk failed")
 }
 
 /// Proves a hiding multi-column `v7-whir-128-zk` proof matching

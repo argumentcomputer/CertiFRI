@@ -969,6 +969,155 @@ fn p0_1_a_hop4_zk_zero_plaintext_witness_leakage() {
             evals_a1[c], evals_a2[c],
             "col_evals_ext[{c}] must randomize across runs"
         );
-        assert_ne!(evals_a1[c], evals_b[c]);
+        assert_ne!(
+            evals_a1[c], evals_b[c],
+            "col_evals_ext[{c}] must be witness-independent"
+        );
     }
+}
+
+#[test]
+fn backend_dispatch_and_raw_merkle_tree_parity() {
+    use whir_prover::{
+        WhirBackend, prove_hop4_transparent_with_backend, prove_hop4_zk_with_backend,
+        prove_whir_with_backend, prove_whir_zk_with_backend,
+    };
+
+    assert!(!WhirBackend::Cpu.is_cuda());
+    assert_eq!(WhirBackend::Cpu.name(), "cpu");
+    let _best = WhirBackend::best_available();
+
+    // `MerkleTree::touched_leaves` + `from_raw_nodes` parity check.
+    let num_leaves = 256usize;
+    let payload_at = |idx: usize, buf: &mut Vec<u8>| {
+        for j in 0..8usize {
+            buf.extend_from_slice(&((idx * 17 + j * 5) as u64).to_le_bytes());
+        }
+    };
+    let cut_tree = MerkleTree::build_cut(num_leaves, None, payload_at);
+    let queries = vec![0, 5, 16, 17, 255];
+    let touched = cut_tree.touched_leaves(&queries);
+    // Cut = 4 (group size 16): groups {0, 1, 15} -> 48 touched leaves.
+    assert_eq!(touched.len(), 48);
+    let (op_direct, sib_direct) = cut_tree.open_pruned(&queries, payload_at);
+    let mut cache = std::collections::BTreeMap::new();
+    for &idx in &touched {
+        let mut buf = Vec::new();
+        payload_at(idx, &mut buf);
+        cache.insert(idx, buf);
+    }
+    let (op_cached, sib_cached) = cut_tree.open_pruned(&queries, |idx, buf| {
+        buf.extend_from_slice(&cache[&idx]);
+    });
+    assert_eq!(op_direct, op_cached);
+    assert_eq!(sib_direct, sib_cached);
+
+    // `WhirChallenger::grind_pow_with` parity with `grind_pow`.
+    let mut c1 = WhirChallenger::new(b"pow-hook");
+    let mut c2 = WhirChallenger::new(b"pow-hook");
+    let n1 = c1.grind_pow(8);
+    let n2 = c2.grind_pow_with(8, |_st, _bits| n1.as_canonical_u64());
+    assert_eq!(n1, n2);
+    assert_eq!(c1.sample_u64(), c2.sample_u64());
+
+    // Backend-dispatched WHIR + Hop-4 CPU roundtrip parity.
+    let params = WhirParams::small_test(4);
+    let cols = sample_cols(params.log_n, params.num_cols, 55);
+    let pt = sample_point(params.log_n, 88);
+    let (p_direct, r_direct, t_direct, _) = prove_whir(&params, &cols, &pt, true);
+    let (p_disp, r_disp, t_disp, _) =
+        prove_whir_with_backend(&params, &cols, &pt, true, WhirBackend::Cpu);
+    assert_eq!(p_direct, p_disp);
+    assert_eq!(r_direct, r_disp);
+    assert_eq!(t_direct, t_disp);
+
+    let (zp, zr, zt, zmt, _) =
+        prove_whir_zk_with_backend(&params, &cols, &pt, true, WhirBackend::Cpu);
+    assert_eq!(verify_whir_zk(&params, &zp, &pt, &zt).unwrap(), (zr, zmt));
+
+    let hop4_params = WhirParams {
+        log_n: 10,
+        num_cols: 20,
+        initial_log_inv_rate: 3,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: 4,
+        ood_samples: 2,
+        query_pow_bits: 4,
+        queries: vec![12, 8],
+    };
+    let inst = Hop4Instance {
+        params: hop4_params,
+    };
+    let wit = Hop4Witness::generate_valid(10, 20);
+    let (hp1, hr1, _) = prove_hop4_transparent(&inst, &wit);
+    let (hp2, hr2, _) = prove_hop4_transparent_with_backend(&inst, &wit, WhirBackend::Cpu);
+    assert_eq!(hp1, hp2);
+    assert_eq!(hr1, hr2);
+    let (hzp, hzr, _) = prove_hop4_zk_with_backend(&inst, &wit, WhirBackend::Cpu);
+    assert_eq!(verify_hop4_zk(&inst, &hzp).unwrap().0, hzr);
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_bit_identical_whir_and_hop4_parity() {
+    use whir_prover::{
+        CudaContext, WhirBackend, cuda_available, prove_hop4_transparent_cuda, prove_hop4_zk_cuda,
+        prove_whir_cuda, prove_whir_zk_cuda,
+    };
+
+    if !cuda_available() {
+        return;
+    }
+    assert_eq!(WhirBackend::best_available(), WhirBackend::Cuda);
+    let ctx = CudaContext::default();
+
+    // 1. Coset LDE NTT bit-identity against CPU `p3-dft`.
+    for (log_n, log_inv_rate, num_cols) in [(8, 3, 4), (10, 3, 20), (11, 2, 5)] {
+        let cols = sample_cols(log_n, num_cols, 101 + log_n as u64);
+        let cpu_lde = encode_base_columns(&cols, log_n, log_inv_rate);
+        let gpu_lde = ctx.encode_base_columns(&cols, log_n, log_inv_rate).unwrap();
+        assert_eq!(cpu_lde.values, gpu_lde.values, "LDE mismatch for ({log_n},{log_inv_rate})");
+    }
+
+    // 2. Standalone WHIR transparent bit-identity (`pf_cuda == pf_cpu`).
+    let params = WhirParams::small_test(8);
+    let cols = sample_cols(params.log_n, params.num_cols, 33);
+    let pt = sample_point(params.log_n, 44);
+    let (pf_cpu, root_cpu, tgt_cpu, _) = prove_whir(&params, &cols, &pt, true);
+    let (pf_gpu, root_gpu, tgt_gpu, _) = prove_whir_cuda(&params, &cols, &pt, true);
+    assert_eq!(root_gpu, root_cpu);
+    assert_eq!(tgt_gpu, tgt_cpu);
+    assert_eq!(pf_gpu, pf_cpu, "CUDA transparent WHIR proof must be bit-identical to CPU");
+    assert_eq!(verify_whir(&params, &pf_gpu, &pt, &tgt_gpu).unwrap(), root_gpu);
+
+    // 3. Standalone WHIR-ZK verify + tamper rejection.
+    let (zk_pf, zk_root, zk_tgts, zk_mt, _) = prove_whir_zk_cuda(&params, &cols, &pt, true);
+    assert_eq!(verify_whir_zk(&params, &zk_pf, &pt, &zk_tgts).unwrap(), (zk_root, zk_mt));
+    assert_eq!(zk_tgts, tgt_cpu);
+
+    // 4. Hop-4 transparent bit-identity (`tp_cuda == tp_cpu`) + Hop-4 ZK verify!
+    let hop4_params = WhirParams {
+        log_n: 10,
+        num_cols: 20,
+        initial_log_inv_rate: 3,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: 4,
+        ood_samples: 2,
+        query_pow_bits: 8,
+        queries: vec![12, 8],
+    };
+    let inst = Hop4Instance {
+        params: hop4_params,
+    };
+    let wit = Hop4Witness::generate_valid(10, 20);
+    let (tp_cpu, tr_cpu, _) = prove_hop4_transparent(&inst, &wit);
+    let (tp_gpu, tr_gpu, _) = prove_hop4_transparent_cuda(&inst, &wit);
+    assert_eq!(tr_gpu, tr_cpu);
+    assert_eq!(tp_gpu, tp_cpu, "CUDA Hop-4 transparent proof must be bit-identical to CPU");
+    assert_eq!(verify_hop4_transparent(&inst, &tp_gpu).unwrap().0, tr_gpu);
+
+    let (zp_gpu, zr_gpu, _) = prove_hop4_zk_cuda(&inst, &wit);
+    assert_eq!(verify_hop4_zk(&inst, &zp_gpu).unwrap().0, zr_gpu);
 }

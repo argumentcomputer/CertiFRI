@@ -5,9 +5,16 @@ edition = "2024"
 authors = ["Argument Engineering <engineering@argument.xyz>"]
 license = "MIT OR Apache-2.0"
 rust-version = "1.98"
+links = "whir_prover_cuda"
 
 # Standalone package: don't get absorbed by an enclosing workspace checkout.
 [workspace]
+
+[features]
+# Default builds are 100% CPU-only with zero `nvcc` / CUDA toolkit dependency.
+default = []
+# Opt-in NVIDIA CUDA backend compiling `cuda/whir_kernels.cu` via `build.rs`.
+cuda = []
 
 [dependencies]
 blake2b_simd = "1"

@@ -196,6 +196,72 @@ impl MerkleTree {
         }
     }
 
+    /// Constructs a [`MerkleTree`] directly from precomputed flat `CutTree` nodes
+    /// (e.g., computed on GPU by the CUDA backend), preserving identical `open_pruned`
+    /// and root semantics.
+    pub fn from_raw_nodes(
+        num_leaves: usize,
+        cut: usize,
+        nodes: Vec<Digest64>,
+        salt_seed: Option<[u8; 32]>,
+    ) -> Self {
+        assert!(num_leaves.is_power_of_two() && num_leaves >= 1);
+        let depth = num_leaves.trailing_zeros() as usize;
+        assert!(cut <= depth);
+        let expected_nodes = ((2 * num_leaves) >> cut) - 1;
+        assert_eq!(
+            nodes.len(),
+            expected_nodes,
+            "MerkleTree::from_raw_nodes length mismatch"
+        );
+        Self {
+            num_leaves,
+            depth,
+            cut,
+            nodes,
+            salt_seed,
+        }
+    }
+
+    /// Returns the sorted, deduplicated list of leaf indices whose payloads will
+    /// be requested by [`Self::open_pruned`] for `queries` (including all siblings
+    /// in touched `2^cut`-leaf groups when `cut > 0`).
+    pub fn touched_leaves(&self, queries: &[usize]) -> Vec<usize> {
+        let mut positions = queries.to_vec();
+        positions.sort_unstable();
+        positions.dedup();
+        for &p in &positions {
+            assert!(p < self.num_leaves, "query index out of bounds");
+        }
+        if self.cut == 0 {
+            return positions;
+        }
+        let group_size = 1usize << self.cut;
+        let mut groups: Vec<usize> = positions.iter().map(|&p| p >> self.cut).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        let mut leaves = Vec::with_capacity(groups.len() * group_size);
+        for g in groups {
+            let base = g << self.cut;
+            for i in 0..group_size {
+                leaves.push(base + i);
+            }
+        }
+        leaves
+    }
+
+    /// Returns the default `CutTree` cut level selected for `num_leaves`.
+    #[inline]
+    pub fn default_cut_for(num_leaves: usize) -> usize {
+        assert!(num_leaves.is_power_of_two() && num_leaves >= 1);
+        let depth = num_leaves.trailing_zeros() as usize;
+        if depth >= DEFAULT_CUT_LEVEL + 2 {
+            DEFAULT_CUT_LEVEL
+        } else {
+            0
+        }
+    }
+
     #[inline]
     pub fn root(&self) -> Digest64 {
         *self.nodes.last().expect("non-empty tree")

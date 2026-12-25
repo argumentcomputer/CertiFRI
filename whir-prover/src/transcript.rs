@@ -284,6 +284,34 @@ impl WhirChallenger {
         Val::new(found)
     }
 
+    /// Pluggable smallest-witness PoW grinding (used by the CUDA backend to run
+    /// `WHIR_POW` grinding on GPU while preserving exact transcript absorption).
+    pub fn grind_pow_with<F>(&mut self, bits: usize, finder: F) -> Val
+    where
+        F: FnOnce(&[u8; 64], usize) -> u64,
+    {
+        self.flush_if_pending();
+        if bits == 0 {
+            return Val::ZERO;
+        }
+        assert!(bits < 64);
+        let mask = (1u64 << bits) - 1;
+        let state = self.state;
+        let found = finder(&state, bits);
+        assert!(
+            found < GOLDILOCKS_ORDER,
+            "PoW finder returned non-canonical nonce {found}"
+        );
+        let pow_hash = Self::pow_hash_for_state(&state, found);
+        assert_eq!(
+            pow_hash[0] & mask,
+            0,
+            "PoW finder returned nonce failing {bits}-bit mask"
+        );
+        self.observe_digest64(&pow_hash);
+        Val::new(found)
+    }
+
     /// Verifies a `bits`-bit PoW witness and observes `powHash` on success.
     pub fn check_pow(&mut self, bits: usize, nonce: Val) -> Result<(), WireError> {
         self.flush_if_pending();

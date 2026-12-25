@@ -109,6 +109,24 @@ pub struct WhirChallenger {
 }
 
 impl WhirChallenger {
+    /// Matches `CertiFri.P3.V7.V7Challenger.init seed .whirAbsorb .whirSqueeze`
+    /// bit-for-bit (`state_0 = H(WHIR_ABSORB, 0_u64_le || 0^64 || seed)`).
+    pub fn new_v7_compat(seed: &[u8]) -> Self {
+        let mut msg = Vec::with_capacity(72 + seed.len());
+        msg.extend_from_slice(&0u64.to_le_bytes());
+        msg.extend_from_slice(&[0u8; 64]);
+        msg.extend_from_slice(seed);
+        let state = WhirDomain::Absorb.hash_bytes(&msg);
+        Self {
+            state,
+            round_id: 0,
+            pending: Vec::new(),
+            squeeze_ctr: 0,
+            out_words: [0u64; 8],
+            out_pos: 8,
+        }
+    }
+
     pub fn new(seed: &[u8]) -> Self {
         let mut msg = Vec::with_capacity(72 + seed.len());
         msg.extend_from_slice(&0u64.to_le_bytes());
@@ -319,5 +337,33 @@ pub fn build_whir_init_seed(
         buf.extend_from_slice(&ext5_to_le_bytes(z));
     }
     buf.extend_from_slice(&ext5_to_le_bytes(target));
+    WhirDomain::TxInit.hash_bytes(&buf)
+}
+
+/// Builds the exact `initSeed` matching `CertiWhir.initWhirChallengerMulti`:
+/// `WHIR_TX_INIT.hashBytes(header4 || u64le(logN, C, b0, k, shrink, fln, ood, qpow, saltBytes, nRounds) || queries_u64le || evalPoint_ext5le || targets_ext5le)`.
+pub fn build_whir_multi_init_seed(
+    header: [u8; 4],
+    scalars_u64: &[u64],
+    queries: &[usize],
+    eval_point: &[Ext5],
+    targets: &[Ext5],
+) -> [u8; 64] {
+    let mut buf = Vec::with_capacity(
+        4 + scalars_u64.len() * 8 + queries.len() * 8 + (eval_point.len() + targets.len()) * 40,
+    );
+    buf.extend_from_slice(&header);
+    for &s in scalars_u64 {
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    for &q in queries {
+        buf.extend_from_slice(&(q as u64).to_le_bytes());
+    }
+    for &z in eval_point {
+        buf.extend_from_slice(&ext5_to_le_bytes(z));
+    }
+    for &t in targets {
+        buf.extend_from_slice(&ext5_to_le_bytes(t));
+    }
     WhirDomain::TxInit.hash_bytes(&buf)
 }

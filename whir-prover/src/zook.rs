@@ -36,7 +36,9 @@ use crate::sumcheck::{
     add_pow_weight_table, eq_eval, eq_table, mle_eval, pow_weight_eval, prove_sumcheck_rounds,
     verify_sumcheck_rounds,
 };
-use crate::transcript::{WhirChallenger, WhirDomain, build_whir_init_seed};
+use crate::transcript::{
+    WhirChallenger, WhirDomain, build_whir_init_seed, build_whir_multi_init_seed,
+};
 use crate::whir::{
     WhirParams, WhirProofStats, coset_base_point, decode_ext5_leaf, encode_base_columns,
     encode_ext5_poly, fold_coset_ext5, write_base_leaf_payload, write_ext5_leaf_payload,
@@ -682,4 +684,392 @@ fn verify_whir_zk_impl(
         return Err(WireError::TerminalMismatch);
     }
     Ok((root0, witness_target, mask_target))
+}
+
+/// Proves a hiding multi-column `v7-whir-128-zk` proof matching
+/// `CertiWhir.verifyZkMulti` **bit-for-bit** (single combined Round-0 `C+5`
+/// tree, `64 B` leaf salts, ZOOK `maskTarget`, `V7Challenger.init` via `whirAbsorb`).
+pub fn prove_whir_zk_multi(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5) {
+    params.validate().expect("valid WhirParams");
+    assert_eq!(cols.len(), params.num_cols);
+    assert_eq!(eval_point.len(), params.log_n);
+    let n = 1usize << params.log_n;
+    let k = params.folding_factor;
+    let num_rounds = params.num_rounds();
+
+    let mut w = eq_table(eval_point);
+    let targets: Vec<Ext5> = cols
+        .iter()
+        .map(|col| {
+            col.par_iter()
+                .zip(w.par_iter())
+                .map(|(&ci, &wi)| ext5_from_base(ci) * wi)
+                .reduce(|| Ext5::ZERO, |a, b| a + b)
+        })
+        .collect();
+
+    let mut witness_cols = cols.to_vec();
+    for _ in 0..ZOOK_MASK_BASE_COLS {
+        witness_cols.push(csprng_val_vec(n));
+    }
+
+    let lde0 = encode_base_columns(&witness_cols, params.log_n, params.initial_log_inv_rate);
+    let log_leaves0 = params.log_leaves_at_round(0);
+    let salt_seed0 = random_salt_seed();
+    let tree0 = if use_cut_tree {
+        MerkleTree::build_cut(1usize << log_leaves0, Some(salt_seed0), |idx, buf| {
+            write_base_leaf_payload(&lde0, idx, k, buf);
+        })
+    } else {
+        MerkleTree::build_full(1usize << log_leaves0, Some(salt_seed0), |idx, buf| {
+            write_base_leaf_payload(&lde0, idx, k, buf);
+        })
+    };
+    let root0 = tree0.root();
+
+    let init_seed = build_whir_multi_init_seed(
+        HEADER_ZK,
+        &params.init_seed_scalars(ZK_LEAF_SALT_BYTES),
+        &params.queries,
+        eval_point,
+        &targets,
+    );
+    let mut ch = WhirChallenger::new_v7_compat(&init_seed);
+    let mut writer = ProofWriter::new(HEADER_ZK);
+
+    writer.push_digest64(&root0);
+    ch.observe_digest64(&root0);
+    let zook_rho = ch.sample_ext5();
+
+    let mask_target: Ext5 = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let g_i = ext5_from_coeffs([
+                witness_cols[params.num_cols][i],
+                witness_cols[params.num_cols + 1][i],
+                witness_cols[params.num_cols + 2][i],
+                witness_cols[params.num_cols + 3][i],
+                witness_cols[params.num_cols + 4][i],
+            ]);
+            g_i * w[i]
+        })
+        .reduce(|| Ext5::ZERO, |a, b| a + b);
+    writer.push_ext5(mask_target);
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, mask_target);
+
+    let gamma = ch.sample_ext5();
+    let mut gamma_pows = Vec::with_capacity(params.num_cols);
+    let mut gp = Ext5::ONE;
+    for _ in 0..params.num_cols {
+        gamma_pows.push(gp);
+        gp *= gamma;
+    }
+    let mut claim = zook_rho * mask_target;
+    for (&gc, &tc) in gamma_pows.iter().zip(&targets) {
+        claim += gc * tc;
+    }
+    let mut h: Vec<Ext5> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let mut acc = Ext5::ZERO;
+            for (c, &gc) in gamma_pows.iter().enumerate() {
+                acc += gc * ext5_from_base(witness_cols[c][i]);
+            }
+            let g_i = ext5_from_coeffs([
+                witness_cols[params.num_cols][i],
+                witness_cols[params.num_cols + 1][i],
+                witness_cols[params.num_cols + 2][i],
+                witness_cols[params.num_cols + 3][i],
+                witness_cols[params.num_cols + 4][i],
+            ]);
+            acc + zook_rho * g_i
+        })
+        .collect();
+    drop(witness_cols);
+
+    let ood0_pts = ch.sample_ext5_vec(params.ood_samples);
+    let ood0_vals: Vec<Ext5> = ood0_pts.par_iter().map(|&z| horner_eval(&h, z)).collect();
+    for &yv in &ood0_vals {
+        writer.push_ext5(yv);
+        ch.observe_tagged_ext5(WhirDomain::Ood, yv);
+    }
+    let comb_rand = ch.sample_ext5();
+    let mut cr_pow = comb_rand;
+    for (&z, &yv) in ood0_pts.iter().zip(&ood0_vals) {
+        add_pow_weight_table(&mut w, cr_pow, z);
+        claim += cr_pow * yv;
+        cr_pow *= comb_rand;
+    }
+
+    let mut cur_base_lde: Option<RowMajorMatrix<Val>> = Some(lde0);
+    let mut cur_ext_lde: Option<RowMajorMatrix<Val>> = None;
+    let mut cur_tree = tree0;
+
+    for r in 0..num_rounds {
+        let log_leaves = params.log_leaves_at_round(r);
+        let log_domain = params.log_domain_at_round(r);
+        let alphas = prove_sumcheck_rounds(&mut h, &mut w, &mut claim, k, &mut writer, &mut ch);
+        let is_final = r + 1 == num_rounds;
+        let next_step = if !is_final {
+            let next_m = params.vars_at_round(r + 1);
+            let next_b = params.log_inv_rate_at_round(r + 1);
+            let next_log_leaves = params.log_leaves_at_round(r + 1);
+            let next_lde = encode_ext5_poly(&h, next_m, next_b);
+            let salt_seed_r = random_salt_seed();
+            let next_tree = if use_cut_tree {
+                MerkleTree::build_cut(1usize << next_log_leaves, Some(salt_seed_r), |idx, buf| {
+                    write_ext5_leaf_payload(&next_lde, idx, k, buf);
+                })
+            } else {
+                MerkleTree::build_full(1usize << next_log_leaves, Some(salt_seed_r), |idx, buf| {
+                    write_ext5_leaf_payload(&next_lde, idx, k, buf);
+                })
+            };
+            let next_root = next_tree.root();
+            writer.push_digest64(&next_root);
+            ch.observe_digest64(&next_root);
+            let ood_pts = ch.sample_ext5_vec(params.ood_samples);
+            let ood_vals: Vec<Ext5> = ood_pts.par_iter().map(|&z| horner_eval(&h, z)).collect();
+            for &yv in &ood_vals {
+                writer.push_ext5(yv);
+                ch.observe_tagged_ext5(WhirDomain::Ood, yv);
+            }
+            Some((next_tree, next_lde, ood_pts, ood_vals))
+        } else {
+            writer.push_ext5_slice(&h);
+            ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &h);
+            None
+        };
+        if params.query_pow_bits > 0 {
+            let nonce = ch.grind_pow(params.query_pow_bits);
+            writer.push_val(nonce);
+        }
+        let queries = ch.sample_indices(log_leaves, params.queries[r]);
+        let (opening_bytes, _) = if r == 0 {
+            let lde = cur_base_lde.as_ref().unwrap();
+            cur_tree.open_pruned(&queries, |idx, buf| {
+                write_base_leaf_payload(lde, idx, k, buf);
+            })
+        } else {
+            let lde = cur_ext_lde.as_ref().unwrap();
+            cur_tree.open_pruned(&queries, |idx, buf| {
+                write_ext5_leaf_payload(lde, idx, k, buf);
+            })
+        };
+        writer.push_opening(opening_bytes);
+
+        let mut ys = Vec::with_capacity(queries.len());
+        let mut folded_vals = Vec::with_capacity(queries.len());
+        for &q in &queries {
+            let x_base = coset_base_point(q, log_leaves, log_domain);
+            let lane_vals = if r == 0 {
+                let lde = cur_base_lde.as_ref().unwrap();
+                let mut buf = Vec::new();
+                write_base_leaf_payload(lde, q, k, &mut buf);
+                decode_and_combine_zk_base_leaf(&buf, params.num_cols, k, gamma, zook_rho).unwrap()
+            } else {
+                let lde = cur_ext_lde.as_ref().unwrap();
+                let mut buf = Vec::new();
+                write_ext5_leaf_payload(lde, q, k, &mut buf);
+                decode_ext5_leaf(&buf, k).unwrap()
+            };
+            let (fv, y) = fold_coset_ext5(lane_vals, x_base, &alphas);
+            folded_vals.push(fv);
+            ys.push(y);
+        }
+        if let Some((next_tree, next_lde, ood_pts, ood_vals)) = next_step {
+            let shift_rand = ch.sample_ext5();
+            let mut sr_pow = shift_rand;
+            for (&z, &yv) in ood_pts.iter().zip(&ood_vals) {
+                add_pow_weight_table(&mut w, sr_pow, z);
+                claim += sr_pow * yv;
+                sr_pow *= shift_rand;
+            }
+            for (&y, &fv) in ys.iter().zip(&folded_vals) {
+                add_pow_weight_table(&mut w, sr_pow, y);
+                claim += sr_pow * fv;
+                sr_pow *= shift_rand;
+            }
+            cur_base_lde = None;
+            cur_ext_lde = Some(next_lde);
+            cur_tree = next_tree;
+        } else {
+            for (qi, (&y, &fv)) in ys.iter().zip(&folded_vals).enumerate() {
+                assert_eq!(horner_eval(&h, y), fv, "ZK multi prover final query {qi} mismatch");
+            }
+        }
+    }
+
+    let _tail = prove_sumcheck_rounds(
+        &mut h,
+        &mut w,
+        &mut claim,
+        params.final_log_len,
+        &mut writer,
+        &mut ch,
+    );
+    (writer.into_proof(), root0, targets, mask_target)
+}
+
+/// Verifies a hiding multi-column `v7-whir-128-zk` proof matching
+/// `CertiWhir.verifyZkMulti` **bit-for-bit**.
+pub fn verify_whir_zk_multi(
+    params: &WhirParams,
+    proof: &[u8],
+    eval_point: &[Ext5],
+    targets: &[Ext5],
+) -> Result<(Digest64, Ext5), WireError> {
+    params.validate()?;
+    if eval_point.len() != params.log_n || targets.len() != params.num_cols {
+        return Err(WireError::InvalidParams("eval_point/targets length mismatch"));
+    }
+    let mut reader = ProofReader::new(proof, HEADER_ZK)?;
+    let init_seed = build_whir_multi_init_seed(
+        HEADER_ZK,
+        &params.init_seed_scalars(ZK_LEAF_SALT_BYTES),
+        &params.queries,
+        eval_point,
+        targets,
+    );
+    let mut ch = WhirChallenger::new_v7_compat(&init_seed);
+
+    let root0 = reader.read_digest64()?;
+    ch.observe_digest64(&root0);
+    let zook_rho = ch.sample_ext5();
+    let mask_target = reader.read_ext5()?;
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, mask_target);
+    let gamma = ch.sample_ext5();
+    let mut claim = zook_rho * mask_target;
+    let mut gp = Ext5::ONE;
+    for &tc in targets {
+        claim += gp * tc;
+        gp *= gamma;
+    }
+
+    let k = params.folding_factor;
+    let num_rounds = params.num_rounds();
+    let mut all_folds: Vec<Ext5> = Vec::with_capacity(params.log_n);
+    let mut glued: Vec<GluedClaim> = Vec::new();
+
+    let ood0_pts = ch.sample_ext5_vec(params.ood_samples);
+    let ood0_vals = reader.read_ext5_vec(params.ood_samples)?;
+    for &yv in &ood0_vals {
+        ch.observe_tagged_ext5(WhirDomain::Ood, yv);
+    }
+    let comb_rand = ch.sample_ext5();
+    let mut cr_pow = comb_rand;
+    for (&z, &yv) in ood0_pts.iter().zip(&ood0_vals) {
+        glued.push(GluedClaim {
+            scalar: cr_pow,
+            fold_start: 0,
+            y: z,
+        });
+        claim += cr_pow * yv;
+        cr_pow *= comb_rand;
+    }
+
+    let mut current_root = root0;
+    let mut residual = Vec::new();
+    for r in 0..num_rounds {
+        let log_leaves = params.log_leaves_at_round(r);
+        let log_domain = params.log_domain_at_round(r);
+        let alphas = verify_sumcheck_rounds(&mut claim, k, &mut reader, &mut ch)?;
+        all_folds.extend_from_slice(&alphas);
+        let is_final = r + 1 == num_rounds;
+        let next_step = if !is_final {
+            let next_root = reader.read_digest64()?;
+            ch.observe_digest64(&next_root);
+            let ood_pts = ch.sample_ext5_vec(params.ood_samples);
+            let ood_vals = reader.read_ext5_vec(params.ood_samples)?;
+            for &yv in &ood_vals {
+                ch.observe_tagged_ext5(WhirDomain::Ood, yv);
+            }
+            Some((next_root, ood_pts, ood_vals))
+        } else {
+            let res_len = 1usize << params.final_log_len;
+            residual = reader.read_ext5_vec(res_len)?;
+            ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &residual);
+            None
+        };
+        if params.query_pow_bits > 0 {
+            let nonce = reader.read_val()?;
+            ch.check_pow(params.query_pow_bits, nonce)?;
+        }
+        let queries = ch.sample_indices(log_leaves, params.queries[r]);
+        let payload_bytes = if r == 0 {
+            (params.num_cols + ZOOK_MASK_BASE_COLS) * (1usize << k) * VAL_BYTES
+        } else {
+            (1usize << k) * EXT5_BYTES
+        };
+        let opened = verify_pruned_opening(
+            &mut reader,
+            &current_root,
+            log_leaves,
+            &queries,
+            payload_bytes,
+            true,
+        )?;
+        let mut ys = Vec::with_capacity(queries.len());
+        let mut folded_vals = Vec::with_capacity(queries.len());
+        for (q, payload) in queries.iter().zip(opened.iter()) {
+            let x_base = coset_base_point(*q, log_leaves, log_domain);
+            let lane_vals = if r == 0 {
+                decode_and_combine_zk_base_leaf(payload, params.num_cols, k, gamma, zook_rho)?
+            } else {
+                decode_ext5_leaf(payload, k)?
+            };
+            let (fv, y) = fold_coset_ext5(lane_vals, x_base, &alphas);
+            folded_vals.push(fv);
+            ys.push(y);
+        }
+        if let Some((next_root, ood_pts, ood_vals)) = next_step {
+            let shift_rand = ch.sample_ext5();
+            let mut sr_pow = shift_rand;
+            let fold_start = all_folds.len();
+            for (&z, &yv) in ood_pts.iter().zip(&ood_vals) {
+                glued.push(GluedClaim {
+                    scalar: sr_pow,
+                    fold_start,
+                    y: z,
+                });
+                claim += sr_pow * yv;
+                sr_pow *= shift_rand;
+            }
+            for (&y, &fv) in ys.iter().zip(&folded_vals) {
+                glued.push(GluedClaim {
+                    scalar: sr_pow,
+                    fold_start,
+                    y,
+                });
+                claim += sr_pow * fv;
+                sr_pow *= shift_rand;
+            }
+            current_root = next_root;
+        } else {
+            for (qi, (&y, &fv)) in ys.iter().zip(&folded_vals).enumerate() {
+                if horner_eval(&residual, y) != fv {
+                    return Err(WireError::QueryMismatch {
+                        round: r,
+                        query: qi,
+                    });
+                }
+            }
+        }
+    }
+    let tail = verify_sumcheck_rounds(&mut claim, params.final_log_len, &mut reader, &mut ch)?;
+    reader.finish()?;
+    all_folds.extend_from_slice(&tail);
+    let mut terminal_weight = eq_eval(eval_point, &all_folds);
+    for g in &glued {
+        terminal_weight += g.scalar * pow_weight_eval(g.y, &all_folds[g.fold_start..]);
+    }
+    if terminal_weight * mle_eval(&residual, &tail) != claim {
+        return Err(WireError::TerminalMismatch);
+    }
+    Ok((root0, mask_target))
 }

@@ -32,9 +32,13 @@ pub use hop4_air::{
     prove_hop4_zk_odd_coset, verify_hop4_transparent, verify_hop4_zk, verify_hop4_zk_odd_coset,
 };
 pub use transcript::WhirDomain;
-pub use whir::{WhirParams, WhirProofStats, prove_whir, verify_whir, verify_whir_checked};
+pub use whir::{
+    WhirParams, WhirProofStats, prove_whir, prove_whir_multi, verify_whir, verify_whir_checked,
+    verify_whir_multi,
+};
 pub use wire::{HEADER_TRANSPARENT, HEADER_ZK, IX_VERSION, WireError};
 pub use zook::{
-    prove_whir_zk, prove_whir_zk_odd_coset, verify_whir_zk, verify_whir_zk_checked,
-    verify_whir_zk_odd_coset, verify_whir_zk_odd_coset_checked,
+    prove_whir_zk, prove_whir_zk_multi, prove_whir_zk_odd_coset, verify_whir_zk,
+    verify_whir_zk_checked, verify_whir_zk_multi, verify_whir_zk_odd_coset,
+    verify_whir_zk_odd_coset_checked,
 };

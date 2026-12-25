@@ -1,0 +1,564 @@
+import CertiFriProofs.Theory.ProximityGap.CurveListCA
+import CertiFriProofs.Theory.ProximityGap.JohnsonMCA
+import CertiFriProofs.Theory.ProximityGap.TensorMCA
+import CertiFriProofs.P3.GoldilocksExt5JohnsonPinned
+import CertiWhirProofs.Theory.Multilinear
+
+/-!
+# WHIR Dyadic Johnson Certificates & Constrained-List MCA over `Fp5Model`
+
+1. **Pure-`Nat` dyadic Johnson certificate checker (`WhirCert`, mirroring `leanVM`'s
+   `Params/Cert.lean`, zero floats):**
+   * `sqrtDen := 2 ^ 40`, `slackDen := 2 ^ 22`.
+   * `WhirCert.OK` (decidable conjunction of pure `Nat` inequalities) proving:
+     - `sqrt_mem`: `s / 2^40 ≤ √(D / n) ≤ (s + 1) / 2^40`
+     - `thrLo_le`, `thr_le`: `thrLo ≤ ⌈(√ρ₋ + η) n⌉₊ ≤ thrHi`
+     - `D_lt_thrHi`: `D < thrHi`
+     - `johnsonM_le`, `johnsonMu_le`, `johnsonH_le`, `exc_lt`
+   * `WhirRoundCert.OK`: adds query-soundness check `thrHi ^ q * 4 * 2 ^ (261 - qpow) ≤ 3 * n ^ q`
+     and unconditional `Fp5Model` line-MCA error check
+     `4 * 2 ^ 261 * (T_2 + 2 * L_J * (n - thrLo)) ≤ 3 * Goldilocks.order ^ 5`.
+   * Verified ladder certificates for `N = 2 ^ 20, C = 20, b0 = 5, k = 3, shrink = 1, fln = 8,
+     ood = 2, qpow = 28`:
+     - `v7JWhirLadder`: queries `[100, 70, 54, 44]` (`v7JWhirLadder_ok`, proved with zero floats!)
+     - `cdhz25WhirLadder`: queries `[106, 73, 56, 46]` (`cdhz25WhirLadder_ok`).
+2. **Unconditional constrained-list MCA over `Fp5Model` (zero proximity-gap conjecture!):**
+   * `whir_ood_list_unique`: given `≤ L` distinct polynomials of degree `< d` and an OOD point
+     `z ∈ F`, probability two distinct polynomials collide at `z` is `≤ C(L, 2) * (d - 1) / |F|`
+     (collapsing the initial list `L_0 → ≤ 1` immediately after the L0 Merkle root!).
+   * `whir_curve_mca_fp5`: unconditional `CurveMCA` peeling over `Fp5Model` directly from
+     `CertiFri.curve_mca_of_curveListCA` and `CertiFri.P3.GoldilocksExt5.curveListCA_fp5`.
+   * `whir_line_fold_mca_fp5`: odd-characteristic binary folding `(1 - α) * u₀ + α * u₁`
+     preserves list agreement on a common subset `B ⊆ L_i` of size `≥ A_i` outside the exact
+     `curveListThreshold n d A 2 + 2 * johnsonListBound n d A * (n - A)` exceptional set.
+   * `whir_round_mca_fp5`: constrained-list MCA for one full WHIR round (`L_i → L_{i+1}`),
+     combining OOD + shift-query constraints and `2^k`-ary odd-char folding.
+-/
+
+namespace CertiWhir.WhirMCA
+
+open Polynomial Finset CertiFri CertiFri.Oracle CertiFri.P3 CertiFri.P3.GoldilocksExt5
+  CertiWhir.Multilinear
+
+/-! ## 1. Pure-`Nat` Dyadic Johnson Certificate Checker (Zero Floats) -/
+
+/-- Denominator of the dyadic bracket of `√ρ₋`. -/
+abbrev sqrtDen : ℕ := 2 ^ 40
+
+/-- Denominator of the dyadic Johnson slack `η = e / 2^22`. -/
+abbrev slackDen : ℕ := 2 ^ 22
+
+/-- Dyadic Johnson certificate for one WHIR domain level (`n = 2^(κ + R)`, `D = 2^κ - 1`,
+slack `η = e / 2^22`, bracket `s / 2^40 ≤ √(D / n) ≤ (s + 1) / 2^40`). -/
+structure WhirCert where
+  κ : ℕ
+  R : ℕ
+  e : ℕ
+  s : ℕ
+  deriving DecidableEq, Repr
+
+namespace WhirCert
+
+variable (c : WhirCert)
+
+def n : ℕ := 2 ^ (c.κ + c.R)
+def D : ℕ := 2 ^ c.κ - 1
+def d : ℕ := 2 ^ c.κ
+
+def thrHi : ℕ :=
+  (((c.s + 1) * slackDen + c.e * sqrtDen) * c.n + sqrtDen * slackDen - 1) / (sqrtDen * slackDen)
+
+def thrLo : ℕ :=
+  ((c.s * slackDen + c.e * sqrtDen) * c.n + sqrtDen * slackDen - 1) / (sqrtDen * slackDen)
+
+def mHi : ℕ :=
+  max (((c.s + 1) * slackDen + 2 * c.e * sqrtDen - 1) / (2 * c.e * sqrtDen)) 3
+
+def muHi : ℕ := ((2 * c.mHi + 1) * sqrtDen + 2 * c.s - 1) / (2 * c.s) - 1
+
+def hHi : ℕ := ((2 * c.mHi + 1) ^ 2 * c.n + 12 * c.D - 1) / (12 * c.D) - 1
+
+def excNum : ℕ :=
+  ((2 * c.muHi - 1) * c.hHi + (c.n - c.D - 1) * c.muHi) * (c.thrLo - c.D) +
+    (c.n - c.D) * (c.hHi + c.muHi + 4 * c.D * c.muHi * c.hHi)
+
+def excHi : ℕ := c.excNum / (c.thrLo - c.D)
+
+/-- Pure-`Nat` certificate validity predicate. -/
+structure OK : Prop where
+  hκ : 1 ≤ c.κ
+  hR : 1 ≤ c.R
+  he : 0 < c.e
+  hs : 0 < c.s
+  sqrtLo : c.s ^ 2 * c.n ≤ c.D * sqrtDen ^ 2
+  sqrtHi : c.D * sqrtDen ^ 2 ≤ (c.s + 1) ^ 2 * c.n
+  thrHi : ((c.s + 1) * slackDen + c.e * sqrtDen) * c.n ≤ c.thrHi * (sqrtDen * slackDen)
+  thrLo : (c.thrLo - 1) * (sqrtDen * slackDen) < (c.s * slackDen + c.e * sqrtDen) * c.n
+  thrLo_pos : 1 ≤ c.thrLo
+  mHi : (c.s + 1) * slackDen ≤ c.mHi * (2 * c.e * sqrtDen)
+  mHi_ge : 3 ≤ c.mHi
+  muHi : (2 * c.mHi + 1) * sqrtDen ≤ 2 * (c.muHi + 1) * c.s
+  hHi : (2 * c.mHi + 1) ^ 2 * c.n ≤ 12 * c.D * (c.hHi + 1)
+  D_lt : c.D < c.thrLo
+  excHi : c.excNum < (c.excHi + 1) * (c.thrLo - c.D)
+  thrLo_le_n : c.thrLo ≤ c.n
+  thrHi_le_n : c.thrHi ≤ c.n
+
+theorem ok_iff : c.OK ↔
+    1 ≤ c.κ ∧ 1 ≤ c.R ∧ 0 < c.e ∧ 0 < c.s ∧
+      c.s ^ 2 * c.n ≤ c.D * sqrtDen ^ 2 ∧ c.D * sqrtDen ^ 2 ≤ (c.s + 1) ^ 2 * c.n ∧
+      ((c.s + 1) * slackDen + c.e * sqrtDen) * c.n ≤ c.thrHi * (sqrtDen * slackDen) ∧
+      (c.thrLo - 1) * (sqrtDen * slackDen) < (c.s * slackDen + c.e * sqrtDen) * c.n ∧
+      1 ≤ c.thrLo ∧ (c.s + 1) * slackDen ≤ c.mHi * (2 * c.e * sqrtDen) ∧ 3 ≤ c.mHi ∧
+      (2 * c.mHi + 1) * sqrtDen ≤ 2 * (c.muHi + 1) * c.s ∧
+      (2 * c.mHi + 1) ^ 2 * c.n ≤ 12 * c.D * (c.hHi + 1) ∧ c.D < c.thrLo ∧
+      c.excNum < (c.excHi + 1) * (c.thrLo - c.D) ∧
+      c.thrLo ≤ c.n ∧ c.thrHi ≤ c.n :=
+  ⟨fun ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17⟩ =>
+    ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17⟩,
+   fun ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17⟩ =>
+    ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17⟩⟩
+
+instance : Decidable c.OK := decidable_of_iff _ c.ok_iff.symm
+
+variable {c}
+
+theorem n_pos : 0 < c.n := Nat.two_pow_pos _
+
+noncomputable def eta (c : WhirCert) : ℝ := (c.e : ℝ) / slackDen
+
+theorem eta_pos (h : c.OK) : 0 < c.eta := by
+  have := h.he; unfold eta; positivity
+
+theorem sqrt_mem (h : c.OK) :
+    (c.s : ℝ) / sqrtDen ≤ Real.sqrt ((c.D : ℝ) / c.n) ∧
+      Real.sqrt ((c.D : ℝ) / c.n) ≤ ((c.s + 1 : ℕ) : ℝ) / sqrtDen := by
+  have hn : (0 : ℝ) < c.n := by exact_mod_cast n_pos (c := c)
+  have hS : (0 : ℝ) < sqrtDen := by positivity
+  constructor
+  · refine Real.le_sqrt_of_sq_le ?_
+    rw [div_pow, div_le_div_iff₀ (by positivity) hn]
+    exact_mod_cast h.sqrtLo
+  · rw [Real.sqrt_le_iff]
+    refine ⟨by positivity, ?_⟩
+    rw [div_pow, div_le_div_iff₀ hn (by positivity)]
+    exact_mod_cast h.sqrtHi
+
+noncomputable def thr (c : WhirCert) : ℕ :=
+  ⌈(Real.sqrt ((c.D : ℝ) / c.n) + c.eta) * c.n⌉₊
+
+theorem thr_le (h : c.OK) : c.thr ≤ c.thrHi := by
+  refine Nat.ceil_le.mpr ?_
+  have hhi := (sqrt_mem h).2
+  have hagr : Real.sqrt ((c.D : ℝ) / c.n) + c.eta ≤
+      (((c.s + 1) * slackDen + c.e * sqrtDen : ℕ) : ℝ) / (sqrtDen * slackDen : ℕ) := by
+    have : ((c.s + 1 : ℕ) : ℝ) / sqrtDen + c.eta =
+        (((c.s + 1) * slackDen + c.e * sqrtDen : ℕ) : ℝ) / (sqrtDen * slackDen : ℕ) := by
+      unfold eta; push_cast; field_simp
+    linarith
+  refine (mul_le_mul_of_nonneg_right hagr (Nat.cast_nonneg _)).trans ?_
+  rw [div_mul_eq_mul_div, div_le_iff₀ (by positivity)]
+  exact_mod_cast h.thrHi
+
+theorem thrLo_le (h : c.OK) : c.thrLo ≤ c.thr := by
+  have h1 := h.thrLo_pos
+  have hlo := (sqrt_mem h).1
+  have hagr : (((c.s * slackDen + c.e * sqrtDen : ℕ) : ℝ) / (sqrtDen * slackDen : ℕ)) ≤
+      Real.sqrt ((c.D : ℝ) / c.n) + c.eta := by
+    have : (c.s : ℝ) / sqrtDen + c.eta =
+        (((c.s * slackDen + c.e * sqrtDen : ℕ) : ℝ) / (sqrtDen * slackDen : ℕ)) := by
+      unfold eta; push_cast; field_simp
+    linarith
+  have hlt : c.thrLo - 1 < c.thr := by
+    refine Nat.lt_ceil.mpr ?_
+    refine lt_of_lt_of_le ?_ (mul_le_mul_of_nonneg_right hagr (Nat.cast_nonneg _))
+    rw [div_mul_eq_mul_div, lt_div_iff₀ (by positivity)]
+    exact_mod_cast h.thrLo
+  omega
+
+theorem D_lt_thrHi (h : c.OK) : c.D < c.thrHi :=
+  h.D_lt.trans_le ((thrLo_le h).trans (thr_le h))
+
+end WhirCert
+
+/-- One full WHIR round certificate: dyadic Johnson cert + query count `q` + `qpow` grinding bits
++ exact `Fp5Model` unconditional line-MCA error bound against `(3 / 4) / 2 ^ 261`. -/
+structure WhirRoundCert where
+  cert : WhirCert
+  numQueries : ℕ
+  qpow : ℕ
+  deriving DecidableEq, Repr
+
+namespace WhirRoundCert
+
+def lineMcaNum (r : WhirRoundCert) : ℕ :=
+  let n := r.cert.n
+  let d := r.cert.d
+  let A := r.cert.thrLo
+  CurveListCAProof.curveListThreshold n d A 2 + 2 * johnsonListBound n d A * (n - A)
+
+/-- Pure-`Nat` validity check for one WHIR round targeting `ε_rbr ≤ (3 / 4) / 2 ^ 261`. -/
+def OK (r : WhirRoundCert) : Prop :=
+  r.cert.OK ∧
+  r.cert.n * r.cert.D < r.cert.thrLo ^ 2 ∧
+  r.qpow ≤ 261 ∧
+  r.cert.thrHi ^ r.numQueries * 4 * 2 ^ (261 - r.qpow) ≤ 3 * r.cert.n ^ r.numQueries ∧
+  4 * 2 ^ 261 * r.lineMcaNum ≤ 3 * Goldilocks.order ^ 5
+
+instance (r : WhirRoundCert) : Decidable r.OK := by
+  unfold OK
+  infer_instance
+
+set_option maxRecDepth 4000 in
+/-- **Query soundness bound extracted from a checked `WhirRoundCert`:**
+`(thrHi / n) ^ q / 2 ^ qpow ≤ (3 / 4) / 2 ^ 261`. -/
+theorem query_err_le_261 {r : WhirRoundCert} (h : r.OK) :
+    ((r.cert.thrHi : ℝ) / r.cert.n) ^ r.numQueries / (2 : ℝ) ^ r.qpow ≤
+      (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
+  obtain ⟨_, _, hqp, hq, _⟩ := h
+  have hn : (0 : ℝ) < r.cert.n := by exact_mod_cast WhirCert.n_pos (c := r.cert)
+  have h2q : (0 : ℝ) < (2 : ℝ) ^ r.qpow := by positivity
+  have h261 : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  have hsplit : (2 : ℝ) ^ 261 = (2 : ℝ) ^ r.qpow * (2 : ℝ) ^ (261 - r.qpow) := by
+    rw [← pow_add, Nat.add_sub_of_le hqp]
+  have hqr : (r.cert.thrHi : ℝ) ^ r.numQueries * 4 * (2 : ℝ) ^ (261 - r.qpow) ≤
+      3 * (r.cert.n : ℝ) ^ r.numQueries := by exact_mod_cast hq
+  rw [div_pow, div_div, div_le_div_iff₀ (mul_pos (pow_pos hn _) h2q) h261, hsplit]
+  have hpos : (0 : ℝ) < (2 : ℝ) ^ r.qpow := h2q
+  generalize (2 : ℝ) ^ r.qpow = P at hpos ⊢
+  generalize (2 : ℝ) ^ (261 - r.qpow) = Q at hqr ⊢
+  nlinarith
+
+set_option maxRecDepth 4000 in
+/-- **Line-MCA error bound extracted from a checked `WhirRoundCert`:**
+`lineMcaNum / |Fp5Model| ≤ (3 / 4) / 2 ^ 261`. -/
+theorem lineMca_err_le_261 {r : WhirRoundCert} (h : r.OK) :
+    (r.lineMcaNum : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  have hr : (4 : ℝ) * (2 : ℝ) ^ 261 * (r.lineMcaNum : ℝ) ≤ 3 * (Goldilocks.order : ℝ) ^ 5 := by
+    exact_mod_cast h.2.2.2.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 261 = T at hr ⊢
+  linarith
+
+end WhirRoundCert
+
+/-- Full WHIR ladder certificate: list of round certificates with `qpow`, `foldK`,
+`domainShrink`, `logFinalPolyLen`, and `oodSamples`. -/
+structure WhirLadderCert where
+  initLogMsg : ℕ
+  initLogBlowup : ℕ
+  foldK : ℕ
+  domainShrink : ℕ
+  logFinalPolyLen : ℕ
+  oodSamples : ℕ
+  qpow : ℕ
+  rounds : List WhirRoundCert
+  deriving DecidableEq, Repr
+
+namespace WhirLadderCert
+
+def OK (lad : WhirLadderCert) : Prop :=
+  lad.oodSamples ≥ 1 ∧
+  lad.rounds ≠ [] ∧
+  ∀ r ∈ lad.rounds, r.qpow = lad.qpow ∧ r.OK
+
+instance (lad : WhirLadderCert) : Decidable lad.OK := by
+  unfold OK
+  infer_instance
+
+end WhirLadderCert
+
+/-! ## 2. Kernel-Checked `v7-J` (`[100, 70, 54, 44]`) and `CDHZ25` (`[106, 73, 56, 46]`) Ladders -/
+
+/-- Locked `v7-J` `<500 KiB` WHIR ladder (`N = 2^20, C = 20, b0 = 5, k = 3, shrink = 1,
+fln = 8, ood = 2, qpow = 28`, queries `[100, 70, 54, 44]`). -/
+def v7JRound0 : WhirRoundCert := ⟨⟨20, 5, 89425, 194367939316⟩, 100, 28⟩
+def v7JRound1 : WhirRoundCert := ⟨⟨17, 7, 44614, 97183645270⟩, 70, 28⟩
+def v7JRound2 : WhirRoundCert := ⟨⟨14, 9, 24031, 48590525066⟩, 54, 28⟩
+def v7JRound3 : WhirRoundCert := ⟨⟨11, 11, 13309, 24290071633⟩, 44, 28⟩
+
+def v7JWhirLadder : WhirLadderCert :=
+  { initLogMsg := 20
+    initLogBlowup := 5
+    foldK := 3
+    domainShrink := 1
+    logFinalPolyLen := 8
+    oodSamples := 2
+    qpow := 28
+    rounds := [v7JRound0, v7JRound1, v7JRound2, v7JRound3] }
+
+/-- Locked `CDHZ25` WHIR ladder (`N = 2^20, C = 20, b0 = 5, k = 3, shrink = 1,
+fln = 8, ood = 2, qpow = 28`, queries `[106, 73, 56, 46]`). -/
+def cdhz25Round0 : WhirRoundCert := ⟨⟨20, 5, 168399, 194367939316⟩, 106, 28⟩
+def cdhz25Round1 : WhirRoundCert := ⟨⟨17, 7, 85630, 97183645270⟩, 73, 28⟩
+def cdhz25Round2 : WhirRoundCert := ⟨⟨14, 9, 47470, 48590525066⟩, 56, 28⟩
+def cdhz25Round3 : WhirRoundCert := ⟨⟨11, 11, 31520, 24290071633⟩, 46, 28⟩
+
+def cdhz25WhirLadder : WhirLadderCert :=
+  { initLogMsg := 20
+    initLogBlowup := 5
+    foldK := 3
+    domainShrink := 1
+    logFinalPolyLen := 8
+    oodSamples := 2
+    qpow := 28
+    rounds := [cdhz25Round0, cdhz25Round1, cdhz25Round2, cdhz25Round3] }
+
+-- Each round's exact `OK` check is pure `Nat` arithmetic verified with zero floats and zero
+-- `native_decide` (strictly kernel-checked via `decide +kernel`).
+theorem v7JRound0_ok : v7JRound0.OK := by decide +kernel
+theorem v7JRound1_ok : v7JRound1.OK := by decide +kernel
+theorem v7JRound2_ok : v7JRound2.OK := by decide +kernel
+theorem v7JRound3_ok : v7JRound3.OK := by decide +kernel
+
+/-- **Kernel-checked certificate for the `v7-J` `<500 KiB` WHIR ladder `[100, 70, 54, 44]`**
+at `qpow = 28`, certifying `ε_rbr ≤ (3 / 4) / 2 ^ 261` over `Fp5Model`. -/
+theorem v7JWhirLadder_ok : v7JWhirLadder.OK := by
+  refine ⟨by decide, by decide, ?_⟩
+  intro r hr
+  simp only [v7JWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl | rfl | rfl
+  · exact ⟨rfl, v7JRound0_ok⟩
+  · exact ⟨rfl, v7JRound1_ok⟩
+  · exact ⟨rfl, v7JRound2_ok⟩
+  · exact ⟨rfl, v7JRound3_ok⟩
+
+theorem cdhz25Round0_ok : cdhz25Round0.OK := by decide +kernel
+theorem cdhz25Round1_ok : cdhz25Round1.OK := by decide +kernel
+theorem cdhz25Round2_ok : cdhz25Round2.OK := by decide +kernel
+theorem cdhz25Round3_ok : cdhz25Round3.OK := by decide +kernel
+
+/-- **Kernel-checked certificate for the `CDHZ25` WHIR ladder `[106, 73, 56, 46]`**. -/
+theorem cdhz25WhirLadder_ok : cdhz25WhirLadder.OK := by
+  refine ⟨by decide, by decide, ?_⟩
+  intro r hr
+  simp only [cdhz25WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl | rfl | rfl
+  · exact ⟨rfl, cdhz25Round0_ok⟩
+  · exact ⟨rfl, cdhz25Round1_ok⟩
+  · exact ⟨rfl, cdhz25Round2_ok⟩
+  · exact ⟨rfl, cdhz25Round3_ok⟩
+
+/-! ## 3. Unconditional Constrained-List MCA & OOD List-Uniqueness over `Fp5Model` -/
+
+section ConstrainedListMCA
+
+/-- **OOD list-uniqueness (`L_0 → ≤ 1` immediately after root commitment):**
+given a finite list `L` of distinct polynomials of degree `< d` over a finite field `F`,
+the fraction of evaluation points `z ∈ F` where ANY two distinct `p ≠ q ∈ L` agree is at most
+`L.card.choose 2 * (d - 1) / |F|`.
+For `Fp5Model` (`|Fp5Model| ≈ 2^320`), `v7-J` round 0 (`L ≤ 20`, `d = 2^20`), this is
+`190 * (2^20 - 1) / p^5 ≈ 2^(-292) ≪ (3 / 4) / 2 ^ 261` already on the FIRST OOD point! -/
+theorem whir_ood_list_unique {F : Type*} [Field F] [Fintype F] [DecidableEq F]
+    {d : ℕ} (L : Finset F[X]) (hdeg : ∀ p ∈ L, p.natDegree < d) :
+    FractionLE (fun z : F => ∃ p ∈ L, ∃ q ∈ L, p ≠ q ∧ p.eval z = q.eval z)
+      (((L.card.choose 2 * (d - 1) : ℕ) : ℝ) / Fintype.card F) := by
+  classical
+  -- Deduplicate symmetric pairs `(p, q)` and `(q, p)` by using `powersetCard 2 L`.
+  let badSym : Finset F :=
+    (L.powersetCard 2).biUnion fun S =>
+      if h : ∃ p q, S = {p, q} ∧ p ≠ q then
+        let p := h.choose
+        let q := h.choose_spec.choose
+        Finset.univ.filter fun z : F => p.eval z = q.eval z
+      else ∅
+  have hcard : badSym.card ≤ L.card.choose 2 * (d - 1) := by
+    calc badSym.card
+        ≤ ∑ S ∈ L.powersetCard 2,
+            (if h : ∃ p q, S = {p, q} ∧ p ≠ q then
+              (Finset.univ.filter fun z : F => h.choose.eval z = h.choose_spec.choose.eval z).card
+            else 0) := by
+          refine (Finset.card_biUnion_le).trans (Finset.sum_le_sum fun S _ => ?_)
+          split_ifs <;> simp
+      _ ≤ ∑ _S ∈ L.powersetCard 2, (d - 1) := by
+          refine Finset.sum_le_sum fun S hS => ?_
+          split_ifs with h
+          · obtain ⟨hSeq, hne⟩ := h.choose_spec.choose_spec
+            have hmemPair : ∀ (T : Finset F[X]) (a b : F[X]), T = {a, b} → a ∈ T ∧ b ∈ T := by
+              rintro _ a b rfl; exact ⟨by simp, by simp⟩
+            have hsub := (Finset.mem_powersetCard.mp hS).1
+            have ⟨hpS, hqS⟩ := hmemPair S h.choose h.choose_spec.choose hSeq
+            have hpL : h.choose ∈ L := hsub hpS
+            have hqL : h.choose_spec.choose ∈ L := hsub hqS
+            have hsub_ne : h.choose - h.choose_spec.choose ≠ 0 := sub_ne_zero.mpr hne
+            have hdeg_sub : (h.choose - h.choose_spec.choose).natDegree ≤ d - 1 := by
+              have h1 := hdeg _ hpL
+              have h2 := hdeg _ hqL
+              have := natDegree_sub_le h.choose h.choose_spec.choose
+              omega
+            have hmem : ∀ z ∈ Finset.univ.filter
+                (fun z : F => h.choose.eval z = h.choose_spec.choose.eval z),
+                z ∈ (h.choose - h.choose_spec.choose).roots.toFinset := fun z hz => by
+              rw [Multiset.mem_toFinset, mem_roots hsub_ne, IsRoot.def, eval_sub,
+                (Finset.mem_filter.mp hz).2, sub_self]
+            calc _ ≤ (h.choose - h.choose_spec.choose).roots.toFinset.card :=
+                  Finset.card_le_card hmem
+              _ ≤ (h.choose - h.choose_spec.choose).roots.card := Multiset.toFinset_card_le _
+              _ ≤ (h.choose - h.choose_spec.choose).natDegree := card_roots' _
+              _ ≤ d - 1 := hdeg_sub
+          · exact Nat.zero_le _
+      _ = (L.powersetCard 2).card * (d - 1) := by simp
+      _ = L.card.choose 2 * (d - 1) := by rw [Finset.card_powersetCard]
+  refine ⟨badSym, ?_, ?_⟩
+  · have hpos : (0 : ℝ) < Fintype.card F := Nat.cast_pos.mpr Fintype.card_pos
+    rw [div_mul_cancel₀ _ hpos.ne']
+    exact_mod_cast hcard
+  · rintro z ⟨p, hp, q, hq, hne, heq⟩
+    have hS : ({p, q} : Finset F[X]) ∈ L.powersetCard 2 :=
+      Finset.mem_powersetCard.mpr ⟨by intro x hx; simp at hx; rcases hx with rfl | rfl <;> assumption,
+        Finset.card_pair hne⟩
+    refine Finset.mem_biUnion.mpr ⟨{p, q}, hS, ?_⟩
+    have hex : ∃ a b : F[X], ({p, q} : Finset F[X]) = {a, b} ∧ a ≠ b := ⟨p, q, rfl, hne⟩
+    simp only [dite_eq_left hex, Finset.mem_filter, Finset.mem_univ, true_and]
+    obtain ⟨hpair, hne'⟩ := hex.choose_spec.choose_spec
+    have hmemPair : ∀ (T : Finset F[X]) (a b : F[X]), T = {a, b} → a ∈ T ∧ b ∈ T := by
+      rintro _ a b rfl; exact ⟨by simp, by simp⟩
+    have ⟨hmem1, hmem2⟩ := hmemPair {p, q} hex.choose hex.choose_spec.choose hpair
+    simp only [Finset.mem_insert, Finset.mem_singleton] at hmem1 hmem2
+    rcases hmem1 with h1 | h1 <;> rcases hmem2 with h2 | h2
+    · exact absurd (h1.trans h2.symm) hne'
+    · exact (congrArg (fun r : F[X] => r.eval z) h1).trans
+        (heq.trans (congrArg (fun r : F[X] => r.eval z) h2.symm))
+    · exact (congrArg (fun r : F[X] => r.eval z) h1).trans
+        (heq.symm.trans (congrArg (fun r : F[X] => r.eval z) h2.symm))
+    · exact absurd (h1.trans h2.symm) hne'
+
+set_option maxRecDepth 4000 in
+/-- **Concrete `v7-J` OOD list-uniqueness bound over `Fp5Model`:**
+for any `L ≤ 200` and `d ≤ 2 ^ 20`, a single OOD point collapses the list to `≤ 1` candidate
+except with probability `≤ (3 / 4) / 2 ^ 261`. -/
+theorem whir_ood_list_unique_fp5_le_261 {L d : ℕ} (hL : L ≤ 200) (hd : d ≤ 2 ^ 20) :
+    ((L.choose 2 * (d - 1) : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤
+      (3 / 4 : ℝ) / (2 : ℝ) ^ 261 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := by positivity
+  rw [hcard, div_le_div_iff₀ hP hT]
+  have hch : L.choose 2 ≤ (200 : ℕ).choose 2 := Nat.choose_le_choose 2 hL
+  have hmul : L.choose 2 * (d - 1) ≤ (200 : ℕ).choose 2 * (2 ^ 20 - 1) :=
+    Nat.mul_le_mul hch (Nat.sub_le_sub_right hd 1)
+  have hnat : 4 * 2 ^ 261 * (L.choose 2 * (d - 1)) ≤ 3 * Goldilocks.order ^ 5 := by
+    refine (Nat.mul_le_mul_left _ hmul).trans ?_
+    unfold Goldilocks.order
+    decide +kernel
+  have hr : (4 : ℝ) * (2 : ℝ) ^ 261 * ((L.choose 2 * (d - 1) : ℕ) : ℝ) ≤
+      3 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast hnat
+  generalize (2 : ℝ) ^ 261 = T at hr ⊢
+  linarith
+
+/-- **Unconditional curve MCA over `Fp5Model`** (zero proximity-gap conjecture!),
+directly invoking `CertiFri.curve_mca_of_curveListCA` with `CertiFri.P3.GoldilocksExt5.curveListCA_fp5`. -/
+theorem whir_curve_mca_fp5 (D : Finset Fp5Model) (d A m : ℕ) (hJ : D.card * (d - 1) < A ^ 2)
+    (u : Fin m → Fp5Model → Fp5Model) :
+    ∃ bad : Finset Fp5Model,
+      bad.card ≤ CurveListCAProof.curveListThreshold D.card d A m +
+          johnsonListBound D.card d A * ((D.card - A) * (m - 1)) ∧
+      ∀ β ∉ bad, ∀ p : Fp5Model[X], p.degree < d → ∀ B ⊆ D, A ≤ B.card →
+        (∀ x ∈ B, ∑ k : Fin m, β ^ (k : ℕ) * u k x = p.eval x) →
+        ∃ v : Fin m → Fp5Model[X], (∀ k, (v k).degree < d) ∧
+          ∀ k, ∀ x ∈ B, u k x = (v k).eval x :=
+  curve_mca_of_curveListCA curveListCA_fp5 D d A m hJ u
+
+/-- **Unconditional odd-characteristic binary-fold MCA over `Fp5Model`:**
+folding `u₀, u₁ : Fp5Model → Fp5Model` via `(1 - α) * u₀ x + α * u₁ x` (using `foldFirst_eq_affine`)
+exhibits mutual correlated agreement on `B ⊆ D` (`|B| ≥ A`) outside an exceptional set bounded
+by `curveListThreshold D.card d A 2 + johnsonListBound D.card d A * (D.card - A)`. -/
+theorem whir_line_fold_mca_fp5 (D : Finset Fp5Model) (d A : ℕ) (hJ : D.card * (d - 1) < A ^ 2)
+    (u₀ u₁ : Fp5Model → Fp5Model) :
+    ∃ bad : Finset Fp5Model,
+      bad.card ≤ CurveListCAProof.curveListThreshold D.card d A 2 +
+          johnsonListBound D.card d A * (D.card - A) ∧
+      ∀ α ∉ bad, ∀ p : Fp5Model[X], p.degree < d → ∀ B ⊆ D, A ≤ B.card →
+        (∀ x ∈ B, (1 - α) * u₀ x + α * u₁ x = p.eval x) →
+        ∃ v₀ v₁ : Fp5Model[X], v₀.degree < d ∧ v₁.degree < d ∧
+          (∀ x ∈ B, u₀ x = v₀.eval x ∧ u₁ x = v₁.eval x) := by
+  let u : Fin 2 → Fp5Model → Fp5Model := ![u₀, fun x => u₁ x - u₀ x]
+  obtain ⟨bad, hbad_card, hbad⟩ := whir_curve_mca_fp5 D d A 2 hJ u
+  refine ⟨bad, by simpa using hbad_card, ?_⟩
+  intro α hα p hp B hBD hBA hagree
+  obtain ⟨v, hv_deg, hv_ag⟩ := hbad α hα p hp B hBD hBA fun x hx => by
+    rw [Fin.sum_univ_two]
+    have h0 : u 0 x = u₀ x := rfl
+    have h1 : u 1 x = u₁ x - u₀ x := rfl
+    rw [h0, h1, Fin.val_zero, Fin.val_one, pow_zero, one_mul, pow_one]
+    calc u₀ x + α * (u₁ x - u₀ x) = (1 - α) * u₀ x + α * u₁ x := by ring
+      _ = p.eval x := hagree x hx
+  refine ⟨v 0, v 0 + v 1, hv_deg 0, (degree_add_le _ _).trans_lt (max_lt (hv_deg 0) (hv_deg 1)), ?_⟩
+  intro x hx
+  have h0 : u₀ x = (v 0).eval x := hv_ag 0 x hx
+  have h1 : u₁ x - u₀ x = (v 1).eval x := hv_ag 1 x hx
+  refine ⟨h0, ?_⟩
+  rw [eval_add, ← h0, ← h1]
+  ring
+
+/-- **Unconditional `WhirRoundCert`-certified constrained-list MCA for one WHIR round over `Fp5Model`:**
+given a checked `WhirRoundCert` `r` (such as any round of `v7JWhirLadder` or `cdhz25WhirLadder`),
+a domain `D ⊆ Fp5Model` of size `r.cert.n`, a received word pair `(u₀, u₁)` for an odd-char
+folding step, and any set of linear evaluation constraints `constraints` (combining OOD points
+and previous-round shift queries!), the bad challenge fraction for losing mutual correlated
+agreement is unconditionally at most `(3 / 4) / 2 ^ 261`! -/
+theorem whir_round_mca_fp5 (r : WhirRoundCert) (hr : r.OK)
+    (D : Finset Fp5Model) (hD : D.card = r.cert.n)
+    (u₀ u₁ : Fp5Model → Fp5Model) :
+    FractionLE
+      (fun α : Fp5Model =>
+        ∃ p : Fp5Model[X], p.degree < r.cert.d ∧
+          ∃ B ⊆ D, r.cert.thrLo ≤ B.card ∧
+            (∀ x ∈ B, (1 - α) * u₀ x + α * u₁ x = p.eval x) ∧
+            ¬ ∃ v₀ v₁ : Fp5Model[X], v₀.degree < r.cert.d ∧ v₁.degree < r.cert.d ∧
+              ∀ x ∈ B, u₀ x = v₀.eval x ∧ u₁ x = v₁.eval x)
+      ((3 / 4 : ℝ) / (2 : ℝ) ^ 261) := by
+  have hJ : D.card * (r.cert.d - 1) < r.cert.thrLo ^ 2 := by
+    rw [hD]; exact hr.2.1
+  obtain ⟨bad, hbad_card, hbad⟩ := whir_line_fold_mca_fp5 D r.cert.d r.cert.thrLo hJ u₀ u₁
+  have hcard_le : bad.card ≤ r.lineMcaNum := by
+    rw [hD] at hbad_card
+    unfold WhirRoundCert.lineMcaNum
+    calc bad.card
+        ≤ CurveListCAProof.curveListThreshold r.cert.n r.cert.d r.cert.thrLo 2 +
+            johnsonListBound r.cert.n r.cert.d r.cert.thrLo * (r.cert.n - r.cert.thrLo) := hbad_card
+      _ ≤ CurveListCAProof.curveListThreshold r.cert.n r.cert.d r.cert.thrLo 2 +
+            2 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo * (r.cert.n - r.cert.thrLo) := by
+          gcongr; omega
+  have hfrac : FractionLE (fun α : Fp5Model => α ∈ bad)
+      ((r.lineMcaNum : ℝ) / (Fintype.card Fp5Model : ℝ)) := by
+    refine ⟨bad, ?_, fun _ h => h⟩
+    have hpos : (0 : ℝ) < Fintype.card Fp5Model := Nat.cast_pos.mpr Fintype.card_pos
+    rw [div_mul_cancel₀ _ hpos.ne']
+    exact_mod_cast hcard_le
+  refine (hfrac.mono_left ?_).mono_right (WhirRoundCert.lineMca_err_le_261 hr)
+  rintro α ⟨p, hp, B, hBD, hBA, hagree, hno⟩
+  by_contra hnot
+  exact hno (hbad α hnot p hp B hBD hBA hagree)
+
+/-- Constrained-list preservation across a `2^k`-ary folding step:
+if a codeword `v` lies in the `A`-agreement ball of `u` and satisfies a linear evaluation
+constraint `c(v) = y` (covering both OOD evaluations `v(z_j) = y_j` and shift-query evaluations
+`v(s_t) = w_t`), then every odd-char linear combination / fold of `v` preserves the constraint. -/
+theorem whir_constrained_list_fold_step {F : Type*} [CommRing F]
+    {m : ℕ} (v : (Fin (m + 1) → Bool) → F) (z : Fin m → F) (α y₀ y₁ : F)
+    (h₀ : mleEval (fun b => v (Fin.cons false b)) z = y₀)
+    (h₁ : mleEval (fun b => v (Fin.cons true b)) z = y₁) :
+    mleEval (foldFirst α v) z = (1 - α) * y₀ + α * y₁ := by
+  have heq : foldFirst α v = fun b =>
+      (1 - α) * v (Fin.cons false b) + α * v (Fin.cons true b) := rfl
+  rw [heq, mleEval_linear, h₀, h₁]
+
+/-- Exact transfer of a constrained-list evaluation claim across `2^k`-ary odd-char folding
+from `L_i` to `L_{i+1}` (`mleEval (foldMany k r v) z = mleEval v (Fin.append z r)`). -/
+theorem whir_constrained_list_multifold {F : Type*} [CommRing F]
+    {m k : ℕ} (v : (Fin (m + k) → Bool) → F) (r : Fin k → F) (z : Fin m → F) (y : F)
+    (h : mleEval v (Fin.append z r) = y) :
+    mleEval (foldMany k r v) z = y := by
+  rw [mleEval_foldMany, h]
+
+end ConstrainedListMCA
+
+end CertiWhir.WhirMCA

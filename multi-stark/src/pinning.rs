@@ -391,13 +391,27 @@ where
         fixed: &[Option<Vec<SC::Challenge>>],
         point: SC::Challenge,
     ) -> ShardPins<SC::Challenge> {
+        let active_fixed: Vec<Option<Vec<SC::Challenge>>> = stage_1
+            .active_indices
+            .iter()
+            .map(|&ci| fixed[ci].clone())
+            .collect();
+        if let Some(pins) = self.config.accelerated_stage_1_pins(
+            &stage_1.stage_1_trace_data,
+            &stage_1.log_degrees,
+            &active_fixed,
+            point,
+        ) {
+            return pins;
+        }
         let pcs = self.config.pcs();
         stage_1
             .active_indices
             .iter()
             .zip(&stage_1.log_degrees)
+            .zip(active_fixed)
             .enumerate()
-            .map(|(pos, (&ci, &log_degree))| {
+            .map(|(pos, ((&_ci, &log_degree), fixed_row))| {
                 let degree = 1 << log_degree;
                 let poly_degree = if self.config.is_zk() {
                     degree << 1
@@ -408,7 +422,7 @@ where
                     .natural_domain_for_degree(degree)
                     .create_disjoint_domain(poly_degree);
                 let evals = pcs.get_evaluations_on_domain(&stage_1.stage_1_trace_data, pos, coset);
-                let mut row = fixed[ci].clone().unwrap_or_default();
+                let mut row = fixed_row.unwrap_or_default();
                 row.extend(evaluate_columns(&evals, coset.first_point(), point));
                 row
             })

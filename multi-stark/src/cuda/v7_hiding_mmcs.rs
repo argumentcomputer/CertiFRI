@@ -179,6 +179,24 @@ impl<M> CudaV7HidingMmcsData<M> {
                 .expect("v7-zk retained_traces lock poisoned") = traces;
         }
     }
+
+    pub(crate) fn release_all_device_traces(&self) {
+        match self {
+            Self::Cuda { resident, .. } => {
+                for lde in resident.iter() {
+                    // SAFETY: called between prover stages once lookup scans finished.
+                    unsafe { lde.release_trace() };
+                }
+            }
+            Self::Hybrid { resident, .. } => {
+                for lde in resident.iter().flatten() {
+                    // SAFETY: called between prover stages once lookup scans finished.
+                    unsafe { lde.release_trace() };
+                }
+            }
+            Self::Cpu(_) => {}
+        }
+    }
 }
 
 /// CUDA salted `BLAKE2b-512` hiding MMCS (`64 B` digests, `64 B` per-leaf salts)
@@ -746,6 +764,33 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                         .as_ref()
                 })
                 .collect(),
+        }
+    }
+
+    fn get_matrix_heights<M: Matrix<Goldilocks>>(
+        &self,
+        prover_data: &Self::ProverData<M>,
+    ) -> Vec<usize> {
+        match prover_data {
+            CudaV7HidingMmcsData::Cpu(cpu) => self.cpu.get_matrix_heights(cpu),
+            CudaV7HidingMmcsData::Cuda { resident, .. } => {
+                resident.iter().map(CudaLde::height).collect()
+            }
+            CudaV7HidingMmcsData::Hybrid { dimensions, .. } => {
+                dimensions.iter().map(|d| d.height).collect()
+            }
+        }
+    }
+
+    fn get_max_height<M: Matrix<Goldilocks>>(&self, prover_data: &Self::ProverData<M>) -> usize {
+        match prover_data {
+            CudaV7HidingMmcsData::Cpu(cpu) => self.cpu.get_max_height(cpu),
+            CudaV7HidingMmcsData::Cuda { resident, .. } => {
+                resident.iter().map(CudaLde::height).max().unwrap_or(0)
+            }
+            CudaV7HidingMmcsData::Hybrid { dimensions, .. } => {
+                dimensions.iter().map(|d| d.height).max().unwrap_or(0)
+            }
         }
     }
 

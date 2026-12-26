@@ -616,7 +616,7 @@ impl CudaDft {
         if ldes.is_empty() {
             return;
         }
-        assert!(ext_degree == 2 || ext_degree == 3);
+        assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
         Self::validate_dimensions(quotient_size, ext_degree);
         let column_temp_bytes =
             sppark::padded_column_stride(quotient_size).saturating_mul(size_of::<Goldilocks>());
@@ -665,6 +665,72 @@ impl CudaDft {
                 )
             };
             check_cuda(status, "batched quotient forward NTT");
+            start = end;
+        }
+    }
+
+    /// Phase B1 (ZK) of deferred quotient LDE: transforms staged quotient buffers
+    /// at `values + 2 * ext_degree * quotient_size` (height `quotient_size`,
+    /// width `ext_degree`) in-place across same-`quotient_size` handles.
+    pub(crate) fn quotient_forward_zk_batch(
+        &self,
+        ldes: &[&CudaLde],
+        quotient_size: usize,
+        ext_degree: usize,
+        max_batch_temp_bytes: usize,
+    ) {
+        if ldes.is_empty() {
+            return;
+        }
+        assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
+        Self::validate_dimensions(quotient_size, ext_degree);
+        let column_temp_bytes =
+            sppark::padded_column_stride(quotient_size).saturating_mul(size_of::<Goldilocks>());
+        let mut start = 0usize;
+        while start < ldes.len() {
+            let mut end = start + 1;
+            let mut total_width = ext_degree;
+            while end < ldes.len() {
+                let next_width = total_width.saturating_add(ext_degree);
+                if next_width > 65535
+                    || next_width.saturating_mul(column_temp_bytes) > max_batch_temp_bytes
+                {
+                    break;
+                }
+                total_width = next_width;
+                end += 1;
+            }
+            let slice = &ldes[start..end];
+            let _span = tracing::info_span!(
+                "cuda/quotient_forward_zk_batch",
+                device = self.device_id,
+                count = slice.len(),
+                quotient_size,
+                total_width
+            )
+            .entered();
+            for lde in slice {
+                assert_eq!(
+                    lde.device_id, self.device_id,
+                    "batched ZK quotient forward NTT device mismatch"
+                );
+            }
+            Self::validate_dimensions(quotient_size, total_width);
+            let plan = self.forward_plan(quotient_size, total_width);
+            let handles: Vec<*mut c_void> = slice.iter().map(|lde| lde.handle.as_ptr()).collect();
+            // SAFETY: every handle holds staged ZK quotient evaluations at
+            // `values + 2 * ext_degree * quotient_size` and stays live synchronously.
+            let status = unsafe {
+                multi_stark_cuda_quotient_forward_zk_batch(
+                    self.device_id,
+                    handles.as_ptr(),
+                    slice.len(),
+                    quotient_size,
+                    ext_degree,
+                    plan.raw(),
+                )
+            };
+            check_cuda(status, "batched ZK quotient forward NTT");
             start = end;
         }
     }
@@ -2220,7 +2286,7 @@ impl CudaLde {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CudaConstraintNode {
+pub(crate) struct CudaConstraintNode {
     value: u64,
     a: u32,
     b: u32,
@@ -2232,12 +2298,12 @@ struct CudaConstraintNode {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CudaConstraintLookup {
-    multiplicity: u32,
-    arg_start: u32,
-    arg_count: u32,
-    emit_after: u32,
-    output: u32,
+pub(crate) struct CudaConstraintLookup {
+    pub(crate) multiplicity: u32,
+    pub(crate) arg_start: u32,
+    pub(crate) arg_count: u32,
+    pub(crate) emit_after: u32,
+    pub(crate) output: u32,
 }
 
 #[repr(C)]
@@ -2283,11 +2349,11 @@ struct ScheduledQuotientSlots {
     open_groups: usize,
 }
 
-struct EncodedLookupGraph {
-    nodes: Vec<CudaConstraintNode>,
-    slot_count: usize,
-    lookups: Vec<CudaConstraintLookup>,
-    args: Vec<u32>,
+pub(crate) struct EncodedLookupGraph {
+    pub(crate) nodes: Vec<CudaConstraintNode>,
+    pub(crate) slot_count: usize,
+    pub(crate) lookups: Vec<CudaConstraintLookup>,
+    pub(crate) args: Vec<u32>,
 }
 
 const DEFAULT_QUOTIENT_REMAT_TARGET: usize = 192;
@@ -3250,7 +3316,7 @@ pub(crate) fn quotient_lde_memory_upper_bound(
     ext_degree: usize,
     group_size: usize,
 ) -> (usize, usize) {
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
     let plan = encode_quotient_plan(graph, group_size.max(1), ext_degree);
     let slot_count = plan.slot_count;
     let align8 = |bytes: usize| bytes.saturating_add(7) & !7;
@@ -3525,7 +3591,9 @@ fn encode_lookup_nodes_with_target(
     Some(encoded)
 }
 
-fn encode_lookup_nodes(graph: &ConstraintGraph<Goldilocks>) -> Option<Arc<EncodedLookupGraph>> {
+pub(crate) fn encode_lookup_nodes(
+    graph: &ConstraintGraph<Goldilocks>,
+) -> Option<Arc<EncodedLookupGraph>> {
     encode_lookup_nodes_with_target(graph, configured_remat_target())
 }
 
@@ -3544,7 +3612,7 @@ pub(crate) fn lookup_graph_lde_memory_upper_bound(
     log_blowup: usize,
     ext_degree: usize,
 ) -> Option<(usize, usize)> {
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
     let encoded = encode_lookup_nodes(graph)?;
     let slot_count = encoded.slot_count;
     let lookup_count = encoded.lookups.len();
@@ -4082,7 +4150,7 @@ pub(crate) fn quotient_gather_slices_batch(
     }
     assert_eq!(ldes.len(), quotient_sizes.len());
     assert_eq!(ldes.len(), quotient_degrees.len());
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
     assert!(log_blowup >= 1);
     let _span = tracing::info_span!(
         "cuda/quotient_gather_slices_batch",
@@ -9870,6 +9938,15 @@ unsafe extern "C" {
     ) -> i32;
 
     fn multi_stark_cuda_quotient_forward_batch(
+        device_id: i32,
+        handles: *const *mut c_void,
+        count: usize,
+        quotient_size: usize,
+        ext_degree: usize,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_quotient_forward_zk_batch(
         device_id: i32,
         handles: *const *mut c_void,
         count: usize,

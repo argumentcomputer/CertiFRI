@@ -173,6 +173,50 @@ struct V7QuotientLookup {
 };
 static_assert(sizeof(V7QuotientLookup) == 28, "V7QuotientLookup ABI size");
 
+struct V7ConstraintLookup {
+    uint32_t multiplicity;
+    uint32_t arg_start;
+    uint32_t arg_count;
+    uint32_t emit_after;
+    uint32_t output;
+};
+static_assert(sizeof(V7ConstraintLookup) == 20, "V7ConstraintLookup ABI size");
+
+struct V7InterpolationBlockDesc {
+    const uint64_t* values;
+    const uint64_t* coset;
+    const Ext5* inv0;
+    const Ext5* inv1;
+    Ext5* partial0;
+    Ext5* partial1;
+    size_t width;
+    size_t column_begin;
+    size_t row_begin;
+    size_t row_end;
+};
+
+struct V7InterpolationFinishDesc {
+    Ext5* output;
+    const Ext5* partials;
+    size_t partial_rows;
+    size_t width;
+    size_t column;
+    Ext5 scale;
+};
+
+constexpr uint32_t V7_MAX_FUSED_REDUCE_PTS = 4U;
+
+struct V7ReducePt {
+    size_t inv_offset;
+    Ext5 y;
+    Ext5 offset;
+};
+
+struct V7ReducePtSet {
+    V7ReducePt pts[V7_MAX_FUSED_REDUCE_PTS];
+    uint32_t count;
+};
+
 // ============================================================================
 // Resident device handles
 // ============================================================================
@@ -717,35 +761,143 @@ cudaError_t v7_batch_inverse_norms(uint64_t* output, const uint64_t* input,
 // Fp^5 FRI interpolation, reduction, and multi-arity folding kernels
 // ============================================================================
 
-__global__ void v7_denominator_norms_kernel(
-    uint64_t* norms, const uint64_t* coset, size_t count, Ext5 point) {
+// Pass 1 of workspace inverse-denominator build: compute adjugate AND norm
+// once, storing adjugate directly in `adj_out` (reusing `w->inv_denoms`) so
+// Pass 3 only scales by `inv_norm` instead of recomputing 4 Frobenius maps!
+__global__ void v7_denominator_norms_and_adj_kernel(
+    Ext5* __restrict__ adj_out, uint64_t* __restrict__ norms,
+    const uint64_t* __restrict__ coset, size_t count, Ext5 point) {
     const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
     for (size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          i < count; i += stride) {
-        norms[i] = ext5_denom_norm(point, coset[i]);
+        const Ext5 diff = {
+            gl_sub(point.c0, coset[i]),
+            gl_canonicalize(point.c1),
+            gl_canonicalize(point.c2),
+            gl_canonicalize(point.c3),
+            gl_canonicalize(point.c4),
+        };
+        Ext5 adj;
+        uint64_t norm = 0ULL;
+        ext5_adjugate_and_norm(diff, adj, norm);
+        adj_out[i] = adj;
+        norms[i] = norm;
     }
 }
 
-__global__ void v7_finish_inverse_denominators_kernel(
-    Ext5* output, const uint64_t* inv_norms, const uint64_t* coset,
-    size_t count, Ext5 point) {
+__global__ void v7_scale_adj_by_inv_norm_kernel(
+    Ext5* __restrict__ adj_inout, const uint64_t* __restrict__ inv_norms,
+    size_t count) {
     const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
     for (size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          i < count; i += stride) {
-        output[i] = ext5_denom_adjugate_scaled(point, coset[i], inv_norms[i]);
+        adj_inout[i] = ext5_mul_base(adj_inout[i], inv_norms[i]);
     }
 }
 
-__global__ void v7_interpolate_lde_columns_kernel(
-    Ext5* output, const uint64_t* values, size_t width, size_t height,
-    const Ext5* inv_denoms, const uint64_t* coset, Ext5 scale) {
+// Coalesced 2D tiled resident barycentric interpolation over Fp^5, pairing up
+// to 2 opening points per matrix so each LDE matrix is read once.
+__global__ void v7_interpolate_lde_blocks_kernel(
+    const V7InterpolationBlockDesc* __restrict__ blocks) {
+    const V7InterpolationBlockDesc d = blocks[blockIdx.x];
+    __shared__ Ext5 sums0[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 sums1[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 weights0[V7_INTERP_ROWS];
+    __shared__ Ext5 weights1[V7_INTERP_ROWS];
+
+    const size_t col = d.column_begin + threadIdx.x;
+    const size_t linear = static_cast<size_t>(threadIdx.y) * V7_INTERP_COLUMNS + threadIdx.x;
+    for (size_t off = linear; d.row_begin + off < d.row_end;
+         off += V7_INTERP_COLUMNS * V7_INTERP_LANES) {
+        const size_t row = d.row_begin + off;
+        const uint64_t x = d.coset[row];
+        weights0[off] = ext5_mul_base(d.inv0[row], x);
+        if (d.inv1 != nullptr) {
+            weights1[off] = ext5_mul_base(d.inv1[row], x);
+        }
+    }
+    __syncthreads();
+
+    Ext5 s0 = ext5_zero();
+    Ext5 s1 = ext5_zero();
+    if (col < d.width) {
+        GlAcc192 a0 = gl_acc192_zero(), a1 = gl_acc192_zero(),
+                 a2 = gl_acc192_zero(), a3 = gl_acc192_zero(),
+                 a4 = gl_acc192_zero();
+        if (d.inv1 != nullptr) {
+            GlAcc192 b0 = gl_acc192_zero(), b1 = gl_acc192_zero(),
+                     b2 = gl_acc192_zero(), b3 = gl_acc192_zero(),
+                     b4 = gl_acc192_zero();
+            for (size_t row = d.row_begin + threadIdx.y; row < d.row_end;
+                 row += V7_INTERP_LANES) {
+                const uint64_t v = d.values[row * d.width + col];
+                const size_t wi = row - d.row_begin;
+                const Ext5 w0 = weights0[wi];
+                const Ext5 w1 = weights1[wi];
+                gl_acc192_madd(a0, w0.c0, v);
+                gl_acc192_madd(a1, w0.c1, v);
+                gl_acc192_madd(a2, w0.c2, v);
+                gl_acc192_madd(a3, w0.c3, v);
+                gl_acc192_madd(a4, w0.c4, v);
+                gl_acc192_madd(b0, w1.c0, v);
+                gl_acc192_madd(b1, w1.c1, v);
+                gl_acc192_madd(b2, w1.c2, v);
+                gl_acc192_madd(b3, w1.c3, v);
+                gl_acc192_madd(b4, w1.c4, v);
+            }
+            s1 = {gl_acc192_reduce(b0), gl_acc192_reduce(b1),
+                  gl_acc192_reduce(b2), gl_acc192_reduce(b3),
+                  gl_acc192_reduce(b4)};
+        } else {
+            for (size_t row = d.row_begin + threadIdx.y; row < d.row_end;
+                 row += V7_INTERP_LANES) {
+                const uint64_t v = d.values[row * d.width + col];
+                const Ext5 w0 = weights0[row - d.row_begin];
+                gl_acc192_madd(a0, w0.c0, v);
+                gl_acc192_madd(a1, w0.c1, v);
+                gl_acc192_madd(a2, w0.c2, v);
+                gl_acc192_madd(a3, w0.c3, v);
+                gl_acc192_madd(a4, w0.c4, v);
+            }
+        }
+        s0 = {gl_acc192_reduce(a0), gl_acc192_reduce(a1),
+              gl_acc192_reduce(a2), gl_acc192_reduce(a3),
+              gl_acc192_reduce(a4)};
+    }
+    sums0[threadIdx.y][threadIdx.x] = s0;
+    sums1[threadIdx.y][threadIdx.x] = s1;
+    __syncthreads();
+
+    for (unsigned int stride = V7_INTERP_LANES / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.y < stride) {
+            sums0[threadIdx.y][threadIdx.x] =
+                ext5_add(sums0[threadIdx.y][threadIdx.x],
+                         sums0[threadIdx.y + stride][threadIdx.x]);
+            if (d.inv1 != nullptr) {
+                sums1[threadIdx.y][threadIdx.x] =
+                    ext5_add(sums1[threadIdx.y][threadIdx.x],
+                             sums1[threadIdx.y + stride][threadIdx.x]);
+            }
+        }
+        __syncthreads();
+    }
+    if (threadIdx.y == 0 && col < d.width) {
+        const size_t at = (d.row_begin / V7_INTERP_ROWS) * d.width + col;
+        d.partial0[at] = sums0[0][threadIdx.x];
+        if (d.inv1 != nullptr) {
+            d.partial1[at] = sums1[0][threadIdx.x];
+        }
+    }
+}
+
+__global__ void v7_finish_lde_interpolation_blocks_kernel(
+    const V7InterpolationFinishDesc* __restrict__ finishes) {
+    const V7InterpolationFinishDesc d = finishes[blockIdx.x];
     extern __shared__ uint64_t shared_raw[];
     Ext5* sums = reinterpret_cast<Ext5*>(shared_raw);
-    const size_t col = static_cast<size_t>(blockIdx.x);
     Ext5 sum = ext5_zero();
-    for (size_t row = threadIdx.x; row < height; row += blockDim.x) {
-        const Ext5 weight = ext5_mul_base(inv_denoms[row], coset[row]);
-        sum = ext5_fmadd_base(sum, weight, values[row * width + col]);
+    for (size_t row = threadIdx.x; row < d.partial_rows; row += blockDim.x) {
+        sum = ext5_add(sum, d.partials[row * d.width + d.column]);
     }
     sums[threadIdx.x] = sum;
     __syncthreads();
@@ -756,7 +908,7 @@ __global__ void v7_interpolate_lde_columns_kernel(
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        output[col] = ext5_mul(sums[0], scale);
+        *d.output = ext5_mul(sums[0], d.scale);
     }
 }
 
@@ -855,24 +1007,158 @@ __global__ void v7_scale_chunk_interp_outputs_kernel(
     }
 }
 
-// Resident batched opening reduction over Fp^5:
-//   output[row] += open_weight * (reduced_y - sum_c col_weights[c] * lde[row, c]) * inv_denoms[row]
-__global__ void v7_accumulate_reduced_opening_kernel(
+// Narrow-matrix multi-point resident opening reduction over Fp^5 (width <= 4)
+// with 192-bit deferred accumulation and compile-time unrolled point count.
+template <int NumPts>
+__global__ void v7_accumulate_reduced_opening_narrow_kernel(
     Ext5* __restrict__ output, const uint64_t* __restrict__ values,
-    size_t width, size_t height, const Ext5* __restrict__ inv_denoms,
-    const Ext5* __restrict__ col_weights, Ext5 reduced_y, Ext5 open_weight) {
+    size_t width, size_t height, size_t row_start,
+    const Ext5* __restrict__ inv_denoms_base,
+    const Ext5* __restrict__ col_weights, V7ReducePtSet pt_set) {
     const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
     for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          row < height; row += stride) {
-        Ext5 compressed = ext5_zero();
+        GlAcc192 a0 = gl_acc192_zero();
+        GlAcc192 a1 = gl_acc192_zero();
+        GlAcc192 a2 = gl_acc192_zero();
+        GlAcc192 a3 = gl_acc192_zero();
+        GlAcc192 a4 = gl_acc192_zero();
         const uint64_t* row_ptr = values + row * width;
         for (size_t c = 0; c < width; ++c) {
-            compressed = ext5_fmadd_base(compressed, col_weights[c], row_ptr[c]);
+            const uint64_t v = row_ptr[c];
+            const Ext5 w = col_weights[c];
+            gl_acc192_madd(a0, w.c0, v);
+            gl_acc192_madd(a1, w.c1, v);
+            gl_acc192_madd(a2, w.c2, v);
+            gl_acc192_madd(a3, w.c3, v);
+            gl_acc192_madd(a4, w.c4, v);
         }
-        const Ext5 term = ext5_mul(
-            open_weight, ext5_mul(ext5_sub(reduced_y, compressed), inv_denoms[row]));
-        output[row] = ext5_add(output[row], term);
+        const Ext5 compressed = {
+            gl_acc192_reduce(a0), gl_acc192_reduce(a1), gl_acc192_reduce(a2),
+            gl_acc192_reduce(a3), gl_acc192_reduce(a4),
+        };
+        Ext5 acc = output[row];
+        const size_t inv_row = row_start + row;
+#pragma unroll
+        for (int p = 0; p < NumPts; ++p) {
+            const Ext5 term = ext5_mul(
+                pt_set.pts[p].offset,
+                ext5_mul(ext5_sub(pt_set.pts[p].y, compressed),
+                         inv_denoms_base[pt_set.pts[p].inv_offset + inv_row]));
+            acc = ext5_add(acc, term);
+        }
+        output[row] = acc;
     }
+}
+
+// Coalesced 1-thread-per-row tiled multi-point resident opening reduction over Fp^5.
+// Each warp (32 threads) processes 32 consecutive rows using a bank-conflict-free
+// 32x17 shared-memory staging tile:
+//   - 100% coalesced 128-byte global matrix loads across column tiles of 16
+//   - 192-bit deferred accumulation (only 5 Goldilocks reductions per row!)
+//   - 100% 32/32 lane utilization on `ext5_mul` + coalesced `inv_denoms`/`output` RMW
+//   - compile-time unrolled `NumPts` (1..4) with zero runtime array indexing
+constexpr unsigned int V7_REDUCE_WARPS = 4;
+constexpr unsigned int V7_REDUCE_THREADS = V7_REDUCE_WARPS * 32U;
+constexpr unsigned int V7_REDUCE_COL_TILE = 16;
+
+template <int NumPts>
+__global__ void v7_accumulate_reduced_opening_tiled_kernel(
+    Ext5* __restrict__ output, const uint64_t* __restrict__ values,
+    size_t width, size_t height, size_t row_start,
+    const Ext5* __restrict__ inv_denoms_base,
+    const Ext5* __restrict__ col_weights, V7ReducePtSet pt_set) {
+    __shared__ uint64_t tile[V7_REDUCE_WARPS][32][V7_REDUCE_COL_TILE + 1];
+    const unsigned int warp_in_block = threadIdx.x >> 5;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int r_sub = lane >> 4;
+    const unsigned int c_sub = lane & 15U;
+    const size_t global_warp =
+        static_cast<size_t>(blockIdx.x) * V7_REDUCE_WARPS + warp_in_block;
+    const size_t warp_stride =
+        static_cast<size_t>(gridDim.x) * V7_REDUCE_WARPS;
+
+    for (size_t row_base = global_warp * 32U; row_base < height;
+         row_base += warp_stride * 32U) {
+        const size_t rem = height - row_base;
+        const unsigned int rows_valid = rem < 32U ? static_cast<unsigned int>(rem) : 32U;
+
+        GlAcc192 a0 = gl_acc192_zero();
+        GlAcc192 a1 = gl_acc192_zero();
+        GlAcc192 a2 = gl_acc192_zero();
+        GlAcc192 a3 = gl_acc192_zero();
+        GlAcc192 a4 = gl_acc192_zero();
+
+        for (size_t c_base = 0; c_base < width; c_base += V7_REDUCE_COL_TILE) {
+            const size_t c_rem = width - c_base;
+            const unsigned int c_len =
+                c_rem < V7_REDUCE_COL_TILE ? static_cast<unsigned int>(c_rem)
+                                           : V7_REDUCE_COL_TILE;
+            if (c_sub < c_len) {
+                for (unsigned int r = r_sub; r < rows_valid; r += 2U) {
+                    tile[warp_in_block][r][c_sub] =
+                        __ldg(values + (row_base + r) * width + c_base + c_sub);
+                }
+            }
+            __syncwarp();
+            if (lane < rows_valid) {
+                for (unsigned int k = 0; k < c_len; ++k) {
+                    const uint64_t v = tile[warp_in_block][lane][k];
+                    const Ext5 w = col_weights[c_base + k];
+                    gl_acc192_madd(a0, w.c0, v);
+                    gl_acc192_madd(a1, w.c1, v);
+                    gl_acc192_madd(a2, w.c2, v);
+                    gl_acc192_madd(a3, w.c3, v);
+                    gl_acc192_madd(a4, w.c4, v);
+                }
+            }
+            __syncwarp();
+        }
+
+        if (lane < rows_valid) {
+            const size_t row = row_base + lane;
+            const Ext5 compressed = {
+                gl_acc192_reduce(a0), gl_acc192_reduce(a1),
+                gl_acc192_reduce(a2), gl_acc192_reduce(a3),
+                gl_acc192_reduce(a4),
+            };
+            Ext5 acc = output[row];
+            const size_t inv_row = row_start + row;
+#pragma unroll
+            for (int p = 0; p < NumPts; ++p) {
+                const Ext5 term = ext5_mul(
+                    pt_set.pts[p].offset,
+                    ext5_mul(ext5_sub(pt_set.pts[p].y, compressed),
+                             inv_denoms_base[pt_set.pts[p].inv_offset + inv_row]));
+                acc = ext5_add(acc, term);
+            }
+            output[row] = acc;
+        }
+    }
+}
+
+template <int NumPts>
+cudaError_t v7_launch_reduce_kernel(
+    Ext5* output, const uint64_t* values, size_t width, size_t height,
+    size_t row_start, const Ext5* inv_denoms, const Ext5* col_weights,
+    const V7ReducePtSet& pt_set) {
+    if (width <= 4U) {
+        v7_accumulate_reduced_opening_narrow_kernel<NumPts><<<
+            v7_blocks_for(height), V7_THREADS, 0, cudaStreamPerThread>>>(
+            output, values, width, height, row_start, inv_denoms, col_weights,
+            pt_set);
+    } else {
+        const size_t warps_needed = (height + 31U) >> 5;
+        const size_t blocks_needed =
+            (warps_needed + V7_REDUCE_WARPS - 1U) / V7_REDUCE_WARPS;
+        const unsigned int grid = static_cast<unsigned int>(
+            blocks_needed < V7_MAX_BLOCKS ? blocks_needed : V7_MAX_BLOCKS);
+        v7_accumulate_reduced_opening_tiled_kernel<NumPts><<<
+            grid, V7_REDUCE_THREADS, 0, cudaStreamPerThread>>>(
+            output, values, width, height, row_start, inv_denoms, col_weights,
+            pt_set);
+    }
+    return cudaGetLastError();
 }
 
 // Chunked (pinned-window) batched opening reduction supporting 1 or 2 points per pass.
@@ -1082,7 +1368,8 @@ __global__ void v7_evaluate_quotient_ext5_kernel(
     const uint64_t* __restrict__ s2_values, size_t s2_width,
     const uint64_t* __restrict__ publics, const uint64_t* __restrict__ selectors,
     const uint64_t* __restrict__ alpha, size_t total_constraints,
-    Ext5 delta_val, size_t quotient_size, size_t next_step,
+    Ext5 delta_val, const Ext5* __restrict__ delta_rows, bool logup_use_first,
+    size_t quotient_size, size_t next_step,
     uint64_t* __restrict__ global_scratch) {
     extern __shared__ uint64_t shared_values[];
     const size_t lane = threadIdx.x;
@@ -1208,7 +1495,9 @@ __global__ void v7_evaluate_quotient_ext5_kernel(
                         if (g + 1 < groups) {
                             target = ext5_load(s2_cur + 5 * (g + 1));
                         } else {
-                            const Ext5 injection = ext5_mul_base(delta_val, sel_last);
+                            const Ext5 eff_delta = delta_rows ? delta_rows[sr] : delta_val;
+                            const uint64_t boundary_sel = logup_use_first ? sel_first : sel_last;
+                            const Ext5 injection = ext5_mul_base(eff_delta, boundary_sel);
                             target = ext5_add(ext5_load(s2_next), injection);
                         }
                         const Ext5 c =
@@ -1230,7 +1519,9 @@ __global__ void v7_evaluate_quotient_ext5_kernel(
             }
         }
         if (lookup_count == 0) {
-            const Ext5 injection = ext5_mul_base(delta_val, sel_last);
+            const Ext5 eff_delta = delta_rows ? delta_rows[sr] : delta_val;
+            const uint64_t boundary_sel = logup_use_first ? sel_first : sel_last;
+            const Ext5 injection = ext5_mul_base(eff_delta, boundary_sel);
             const Ext5 c = ext5_add(
                 ext5_sub(ext5_load(s2_next), ext5_load(s2_cur)), injection);
             v7_accumulate_ext5_constraint(acc, c, alpha, total_constraints, root_count);
@@ -1238,6 +1529,464 @@ __global__ void v7_evaluate_quotient_ext5_kernel(
         const uint64_t inv = selectors[3 * quotient_size + row];
         output[row] = ext5_mul_base(acc, inv);
     }
+}
+
+// ============================================================================
+// v7-zk Device CSPRNG, Interleaving, Telescoping Slicing & Fp^5 LogUp Kernels
+// ============================================================================
+
+// Samples 8 unbiased uniform Goldilocks elements `< GL_P` via keyed BLAKE2b-512
+// counter-mode rejection sampling.
+__device__ __forceinline__ void v7_csprng_sample_gl8(
+    const V7ZkCsprngKeyState& key_state, uint64_t tag, uint64_t block_idx,
+    uint64_t out[8]) {
+    uint64_t ctr = 0ULL;
+    blake2b512_csprng_block(key_state, tag, block_idx, ctr, out);
+    // Rejection probability per word is (2^32 - 1) / 2^64 ~= 2.3e-10; almost
+    // every block passes on ctr == 0 with zero extra compressions.
+#pragma unroll
+    for (unsigned int k = 0; k < 8; ++k) {
+        if (out[k] >= GL_P) {
+            uint64_t refill[8];
+            unsigned int pos = 8U;
+            while (out[k] >= GL_P) {
+                if (pos == 8U) {
+                    ++ctr;
+                    blake2b512_csprng_block(key_state, tag, block_idx, ctr, refill);
+                    pos = 0U;
+                }
+                out[k] = refill[pos++];
+            }
+        }
+    }
+}
+
+// Fills `count` canonical uniform Goldilocks elements (8 per thread) directly on GPU.
+__global__ void v7_zk_fill_csprng_kernel(
+    uint64_t* __restrict__ dst, size_t count, V7ZkCsprngKeyState key_state,
+    uint64_t tag) {
+    const size_t blocks = (count + 7U) >> 3;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t blk = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         blk < blocks; blk += stride) {
+        uint64_t words[8];
+        v7_csprng_sample_gl8(key_state, tag, static_cast<uint64_t>(blk), words);
+        const size_t base = blk << 3;
+        const size_t rem = count - base;
+        const size_t take = rem < 8U ? rem : 8U;
+        for (size_t k = 0; k < take; ++k) {
+            dst[base + k] = words[k];
+        }
+    }
+}
+
+// Interleaves 1x `src` (`height x width`) into even rows `2*r` of `dst`
+// (`(2*height) x width`) and fills odd rows `2*r + 1` with GPU BLAKE2b-512 CSPRNG.
+__global__ void v7_zk_interleave_1x_kernel(
+    uint64_t* __restrict__ dst, const uint64_t* __restrict__ src,
+    size_t height, size_t width, V7ZkCsprngKeyState key_state, uint64_t tag) {
+    const size_t total = height * width;
+    const size_t blocks = (total + 7U) >> 3;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t blk = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         blk < blocks; blk += stride) {
+        uint64_t rnd[8];
+        v7_csprng_sample_gl8(key_state, tag, static_cast<uint64_t>(blk), rnd);
+        const size_t base = blk << 3;
+        const size_t rem = total - base;
+        const size_t take = rem < 8U ? rem : 8U;
+        for (size_t k = 0; k < take; ++k) {
+            const size_t idx = base + k;
+            const size_t r = idx / width;
+            const size_t c = idx - r * width;
+            dst[(2 * r) * width + c] = src ? gl_canonicalize(src[idx]) : 0ULL;
+            dst[(2 * r + 1) * width + c] = rnd[k];
+        }
+    }
+}
+
+// Same as `v7_zk_interleave_1x_kernel`, optionally adding `row0_delta` (Ext5)
+// to every group slot in row 0 (`apply_first_row_delta_shift`) for multi-circuit
+// `v7-zk` Stage-2 boundary masking!
+__global__ void v7_zk_interleave_stage2_kernel(
+    uint64_t* __restrict__ dst, const uint64_t* __restrict__ src,
+    size_t height, size_t width, bool apply_shift,
+    const Ext5* __restrict__ row0_delta_ptr, V7ZkCsprngKeyState key_state,
+    uint64_t tag) {
+    const size_t total = height * width;
+    const size_t blocks = (total + 7U) >> 3;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    const Ext5 delta = apply_shift ? *row0_delta_ptr : ext5_zero();
+    const uint64_t d_coords[5] = {delta.c0, delta.c1, delta.c2, delta.c3, delta.c4};
+    for (size_t blk = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         blk < blocks; blk += stride) {
+        uint64_t rnd[8];
+        v7_csprng_sample_gl8(key_state, tag, static_cast<uint64_t>(blk), rnd);
+        const size_t base = blk << 3;
+        const size_t rem = total - base;
+        const size_t take = rem < 8U ? rem : 8U;
+        for (size_t k = 0; k < take; ++k) {
+            const size_t idx = base + k;
+            const size_t r = idx / width;
+            const size_t c = idx - r * width;
+            uint64_t v = src ? gl_canonicalize(src[idx]) : 0ULL;
+            if (apply_shift && r == 0) {
+                v = gl_canonical_add(v, d_coords[c % 5U]);
+            }
+            dst[(2 * r) * width + c] = v;
+            dst[(2 * r + 1) * width + c] = rnd[k];
+        }
+    }
+}
+
+// Telescoping half-stride `v7-zk` quotient slice gather directly on GPU:
+// reads forward-DFT storage at `transformed = values + 2 * 5 * quotient_size`
+// and writes `low_rows` `[0..n)` and `high_rows` `[n..2n)` into `values` with
+// register-only on-the-fly `BLAKE2b-512` blinding polynomials `tilde_rho`.
+__global__ void v7_gather_shifted_quotient_slices_zk_kernel(
+    uint64_t* __restrict__ values, const uint64_t* __restrict__ transformed,
+    const uint64_t* __restrict__ weights, size_t quotient_size,
+    size_t trace_height, size_t num_slices, uint64_t gen_n,
+    V7ZkCsprngKeyState csprng_key, uint64_t circuit_tag) {
+    const unsigned int log_qsize =
+        static_cast<unsigned int>(__ffsll(quotient_size) - 1);
+    const size_t width = num_slices * 5U;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         row < trace_height; row += stride) {
+        uint64_t prev_rho[5] = {0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+        uint64_t* low_row = values + row * width;
+        uint64_t* high_row = values + (trace_height + row) * width;
+        for (size_t s = 0; s < num_slices; ++s) {
+            const size_t j = s * trace_height + row;
+            const size_t neg = (quotient_size - j) & (quotient_size - 1);
+            const size_t src_idx = v7_reverse_low_bits(neg, log_qsize);
+            const uint64_t w = weights[s];
+            const uint64_t* src = transformed + src_idx * 5U;
+#pragma unroll
+            for (unsigned int c = 0; c < 5U; ++c) {
+                const uint64_t prod = gl_mul(src[c], w);
+                low_row[s * 5U + c] =
+                    s == 0 ? prod : gl_canonical_sub(prod, prev_rho[c]);
+            }
+            if (s + 1 < num_slices) {
+                uint64_t rnd[8];
+                v7_csprng_sample_gl8(
+                    csprng_key, circuit_tag,
+                    static_cast<uint64_t>(s * trace_height + row), rnd);
+#pragma unroll
+                for (unsigned int c = 0; c < 5U; ++c) {
+                    high_row[s * 5U + c] = gl_mul(gen_n, rnd[c]);
+                    prev_rho[c] = rnd[c];
+                }
+            } else {
+#pragma unroll
+                for (unsigned int c = 0; c < 5U; ++c) {
+                    high_row[s * 5U + c] = 0ULL;
+                }
+            }
+        }
+    }
+}
+
+// Fp^5 LogUp lookup message evaluation directly from host-uploaded LookupValues.
+__global__ void v7_lookup_messages_direct_kernel(
+    Ext5* __restrict__ adjugates, uint64_t* __restrict__ norms,
+    const uint64_t* __restrict__ multiplicities,
+    const uint64_t* __restrict__ args, const size_t* __restrict__ arg_offsets,
+    size_t row_count, size_t num_lookups, size_t args_width, Ext5 beta,
+    Ext5 gamma) {
+    const size_t count = row_count * num_lookups;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         idx < count; idx += stride) {
+        if (gl_canonicalize(multiplicities[idx]) == 0ULL) {
+            adjugates[idx] = ext5_zero();
+            norms[idx] = 1ULL;
+            continue;
+        }
+        const size_t row = idx / num_lookups;
+        const size_t lookup = idx - row * num_lookups;
+        Ext5 fp = ext5_zero();
+        for (size_t j = arg_offsets[lookup + 1]; j > arg_offsets[lookup]; --j) {
+            fp = ext5_add_base(ext5_mul(fp, gamma),
+                               args[row * args_width + (j - 1)]);
+        }
+        const Ext5 msg = ext5_add(beta, fp);
+        ext5_adjugate_and_norm(msg, adjugates[idx], norms[idx]);
+    }
+}
+
+// Fp^5 LogUp lookup message evaluation directly from resident 1x traces via the
+// compiled lookup prefix DAG (zero LookupValues host materialization/upload!).
+template <bool UseGlobal>
+__global__ void v7_lookup_messages_graph_kernel(
+    Ext5* __restrict__ adjugates, uint64_t* __restrict__ norms,
+    uint64_t* __restrict__ multiplicities,
+    const V7ConstraintNode* __restrict__ nodes, size_t node_count,
+    size_t slot_count, const V7ConstraintLookup* __restrict__ lookups,
+    size_t lookup_count, const uint32_t* __restrict__ lookup_args,
+    const uint64_t* __restrict__ prep_trace, size_t prep_width,
+    bool prep_is_chunk, const uint64_t* __restrict__ main_trace,
+    size_t main_width, bool main_is_chunk, Ext5 beta, Ext5 gamma,
+    size_t height, size_t row_start, size_t row_count,
+    uint64_t* __restrict__ global_scratch) {
+    extern __shared__ uint64_t shared_values[];
+    const size_t lane = threadIdx.x;
+    const size_t tile = blockDim.x;
+    uint64_t* __restrict__ values =
+        UseGlobal ? (global_scratch +
+                     static_cast<size_t>(blockIdx.x) * slot_count * tile)
+                  : shared_values;
+    for (size_t local_row = static_cast<size_t>(blockIdx.x) * tile + lane;
+         local_row < row_count; local_row += static_cast<size_t>(gridDim.x) * tile) {
+        const size_t row = row_start + local_row;
+        const size_t next = (row + 1) & (height - 1);
+        const size_t prep_cur_r = prep_is_chunk ? local_row : row;
+        const size_t prep_next_r = prep_is_chunk ? local_row + 1 : next;
+        const size_t main_cur_r = main_is_chunk ? local_row : row;
+        const size_t main_next_r = main_is_chunk ? local_row + 1 : next;
+        const uint64_t* prep_cur =
+            prep_trace ? prep_trace + prep_cur_r * prep_width : nullptr;
+        const uint64_t* prep_next =
+            prep_trace ? prep_trace + prep_next_r * prep_width : nullptr;
+        const uint64_t* main_cur = main_trace + main_cur_r * main_width;
+        const uint64_t* main_next = main_trace + main_next_r * main_width;
+
+        size_t next_lookup = 0;
+        uint32_t next_lookup_node =
+            lookup_count > 0 ? __ldg(&lookups[0].emit_after) : 0xffffffffU;
+        for (size_t i = 0; i < node_count; ++i) {
+            const V7ConstraintNode n = nodes[i];
+            uint64_t v = 0ULL;
+            if (n.op >= 6U) {
+                const uint64_t a = values[static_cast<size_t>(n.a) * tile + lane];
+                if (n.op == 9U) {
+                    v = gl_canonical_neg(a);
+                } else {
+                    const uint64_t b = values[static_cast<size_t>(n.b) * tile + lane];
+                    if (n.op == 8U) v = gl_mul(a, b);
+                    else if (n.op == 6U) v = gl_canonical_add(a, b);
+                    else v = gl_canonical_sub(a, b);
+                }
+            } else {
+                switch (n.op) {
+                    case 0U: v = gl_canonicalize(n.value); break;
+                    case 1U: {
+                        const uint64_t* ptr = nullptr;
+                        switch (n.aux) {
+                            case 0U: ptr = prep_cur; break;
+                            case 1U: ptr = prep_next; break;
+                            case 2U: ptr = main_cur; break;
+                            default: ptr = main_next; break;
+                        }
+                        v = gl_canonicalize(__ldg(ptr + n.a));
+                        break;
+                    }
+                    case 2U: v = 0ULL; break;
+                    case 3U: v = static_cast<uint64_t>(row == 0); break;
+                    case 4U: v = static_cast<uint64_t>(row + 1 == height); break;
+                    default: v = static_cast<uint64_t>(row + 1 != height); break;
+                }
+            }
+            values[static_cast<size_t>(n.out) * tile + lane] = v;
+            if (i == next_lookup_node) {
+                do {
+                    const V7ConstraintLookup l = lookups[next_lookup++];
+                    const size_t index = local_row * lookup_count + l.output;
+                    const uint64_t mult =
+                        values[static_cast<size_t>(l.multiplicity) * tile + lane];
+                    multiplicities[index] = mult;
+                    if (mult == 0ULL) {
+                        adjugates[index] = ext5_zero();
+                        norms[index] = 1ULL;
+                    } else {
+                        Ext5 fp = ext5_zero();
+                        for (size_t k = l.arg_count; k > 0; --k) {
+                            const uint32_t arg_slot =
+                                __ldg(lookup_args + l.arg_start + (k - 1));
+                            fp = ext5_add_base(
+                                ext5_mul(fp, gamma),
+                                values[static_cast<size_t>(arg_slot) * tile + lane]);
+                        }
+                        const Ext5 msg = ext5_add(beta, fp);
+                        ext5_adjugate_and_norm(msg, adjugates[index], norms[index]);
+                    }
+                } while (next_lookup < lookup_count &&
+                         __ldg(&lookups[next_lookup].emit_after) == i);
+                next_lookup_node =
+                    next_lookup < lookup_count ? __ldg(&lookups[next_lookup].emit_after)
+                                               : 0xffffffffU;
+            }
+        }
+    }
+}
+
+__global__ void v7_lookup_group_deltas_kernel(
+    Ext5* __restrict__ output, const uint64_t* __restrict__ multiplicities,
+    const Ext5* __restrict__ adjugates, const uint64_t* __restrict__ norm_inverses,
+    size_t row_count, size_t num_lookups, size_t group_size) {
+    const size_t slots = (num_lookups + group_size - 1) / group_size;
+    const size_t total = row_count * slots;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         idx < total; idx += stride) {
+        const size_t row = idx / slots;
+        const size_t slot = idx - row * slots;
+        const size_t begin = slot * group_size;
+        const size_t end =
+            begin + group_size < num_lookups ? begin + group_size : num_lookups;
+        Ext5 delta = ext5_zero();
+        for (size_t l = begin; l < end; ++l) {
+            const size_t mi = row * num_lookups + l;
+            const uint64_t scale = gl_mul(multiplicities[mi], norm_inverses[mi]);
+            delta = ext5_fmadd_base(delta, adjugates[mi], scale);
+        }
+        output[idx] = delta;
+    }
+}
+
+__global__ void v7_scan_ext5_blocks_kernel(
+    Ext5* __restrict__ output, Ext5* __restrict__ sums,
+    const Ext5* __restrict__ input, size_t count) {
+    extern __shared__ uint64_t shared_raw[];
+    Ext5* scan_vals = reinterpret_cast<Ext5*>(shared_raw);
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const Ext5 own = idx < count ? input[idx] : ext5_zero();
+    scan_vals[threadIdx.x] = own;
+    __syncthreads();
+    for (unsigned int stride = 1; stride < blockDim.x; stride <<= 1) {
+        Ext5 prior = ext5_zero();
+        if (threadIdx.x >= stride) prior = scan_vals[threadIdx.x - stride];
+        __syncthreads();
+        if (threadIdx.x >= stride) {
+            scan_vals[threadIdx.x] = ext5_add(scan_vals[threadIdx.x], prior);
+        }
+        __syncthreads();
+    }
+    if (idx < count) output[idx] = ext5_sub(scan_vals[threadIdx.x], own);
+    if (threadIdx.x == blockDim.x - 1) sums[blockIdx.x] = scan_vals[threadIdx.x];
+}
+
+__global__ void v7_add_scan_ext5_offsets_kernel(
+    Ext5* __restrict__ values, const Ext5* __restrict__ offsets, size_t count) {
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx < count) values[idx] = ext5_add(values[idx], offsets[blockIdx.x]);
+}
+
+__global__ void v7_compute_scan_total_kernel(
+    Ext5* __restrict__ total_out, const Ext5* __restrict__ last_scan,
+    const Ext5* __restrict__ last_delta) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        *total_out = ext5_add(*last_scan, *last_delta);
+    }
+}
+
+cudaError_t v7_exclusive_scan_ext5(Ext5* output, const Ext5* input, size_t count) {
+    const size_t blocks = (count + V7_THREADS - 1) / V7_THREADS;
+    Ext5* sums = nullptr;
+    Ext5* offsets = nullptr;
+    cudaError_t status =
+        v7_malloc(reinterpret_cast<void**>(&sums), blocks * sizeof(Ext5));
+    if (status == cudaSuccess) {
+        v7_scan_ext5_blocks_kernel<<<static_cast<unsigned int>(blocks), V7_THREADS,
+                                     V7_THREADS * sizeof(Ext5),
+                                     cudaStreamPerThread>>>(
+            output, sums, input, count);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess && blocks > 1) {
+        status = v7_malloc(reinterpret_cast<void**>(&offsets),
+                           blocks * sizeof(Ext5));
+    }
+    if (status == cudaSuccess && blocks > 1) {
+        status = v7_exclusive_scan_ext5(offsets, sums, blocks);
+    }
+    if (status == cudaSuccess && blocks > 1) {
+        v7_add_scan_ext5_offsets_kernel<<<static_cast<unsigned int>(blocks),
+                                          V7_THREADS, 0, cudaStreamPerThread>>>(
+            output, offsets, count);
+        status = cudaGetLastError();
+    }
+    const cudaError_t f1 = v7_free(offsets);
+    const cudaError_t f2 = v7_free(sums);
+    if (status == cudaSuccess) status = f1;
+    if (status == cudaSuccess) status = f2;
+    return status;
+}
+
+// Helper to choose shared-memory vs global-scratch launch for `v7_evaluate_quotient_ext5_kernel`.
+cudaError_t v7_launch_quotient_kernel(
+    int device_id, Ext5* d_output, const V7ConstraintNode* d_nodes,
+    size_t node_count, size_t slot_count, const V7QuotientRoot* d_roots,
+    size_t root_count, const V7QuotientLookup* d_lookups, size_t lookup_count,
+    const uint32_t* d_args, size_t group_size, const uint64_t* prep_ptr,
+    size_t prep_w, const uint64_t* main_ptr, size_t main_w,
+    const uint64_t* s2_ptr, size_t s2_w, const uint64_t* d_publics,
+    const uint64_t* d_selectors, const uint64_t* d_alpha,
+    size_t constraint_count, Ext5 delta_val, const Ext5* delta_rows,
+    bool logup_use_first, size_t quotient_size, size_t next_step,
+    uint64_t** d_scratch_out) {
+    const size_t eff_slots = slot_count == 0 ? 1 : slot_count;
+    const size_t bytes_per_thread = eff_slots * sizeof(uint64_t);
+    int max_optin = 0;
+    cudaError_t status = cudaDeviceGetAttribute(
+        &max_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device_id);
+    size_t smem_budget = 48 * 1024;
+    if (status == cudaSuccess && max_optin > 48 * 1024) {
+        size_t target = static_cast<size_t>(max_optin) > 96 * 1024
+                            ? 96 * 1024
+                            : static_cast<size_t>(max_optin);
+        if (cudaFuncSetAttribute(
+                v7_evaluate_quotient_ext5_kernel<false>,
+                cudaFuncAttributeMaxDynamicSharedMemorySize,
+                static_cast<int>(target)) == cudaSuccess) {
+            smem_budget = target;
+        } else {
+            (void)cudaGetLastError();
+        }
+    }
+    status = cudaSuccess;
+    size_t chosen_tile = 0;
+    for (size_t candidate : {size_t(128), size_t(64), size_t(32)}) {
+        if (candidate * bytes_per_thread <= smem_budget) {
+            chosen_tile = candidate;
+            break;
+        }
+    }
+    if (chosen_tile != 0) {
+        const size_t smem_bytes = chosen_tile * bytes_per_thread;
+        const size_t blocks = std::min(
+            (quotient_size + chosen_tile - 1) / chosen_tile,
+            static_cast<size_t>(V7_MAX_BLOCKS));
+        v7_evaluate_quotient_ext5_kernel<false>
+            <<<static_cast<unsigned int>(blocks),
+               static_cast<unsigned int>(chosen_tile), smem_bytes,
+               cudaStreamPerThread>>>(
+                d_output, d_nodes, node_count, eff_slots, d_roots, root_count,
+                d_lookups, lookup_count, d_args, group_size, prep_ptr, prep_w,
+                main_ptr, main_w, s2_ptr, s2_w, d_publics, d_selectors, d_alpha,
+                constraint_count, delta_val, delta_rows, logup_use_first,
+                quotient_size, next_step, nullptr);
+        return cudaGetLastError();
+    }
+    constexpr size_t TILE = 128;
+    const size_t blocks =
+        std::min((quotient_size + TILE - 1) / TILE, size_t(256));
+    status = v7_malloc(reinterpret_cast<void**>(d_scratch_out),
+                       blocks * eff_slots * TILE * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        v7_evaluate_quotient_ext5_kernel<true>
+            <<<static_cast<unsigned int>(blocks), static_cast<unsigned int>(TILE),
+               0, cudaStreamPerThread>>>(
+                d_output, d_nodes, node_count, eff_slots, d_roots, root_count,
+                d_lookups, lookup_count, d_args, group_size, prep_ptr, prep_w,
+                main_ptr, main_w, s2_ptr, s2_w, d_publics, d_selectors, d_alpha,
+                constraint_count, delta_val, delta_rows, logup_use_first,
+                quotient_size, next_step, *d_scratch_out);
+        status = cudaGetLastError();
+    }
+    return status;
 }
 
 // ============================================================================
@@ -2095,18 +2844,19 @@ extern "C" int multi_stark_cuda_v7_fri_workspace_create(
     size_t offset = 0;
     for (size_t i = 0; status == cudaSuccess && i < point_count; ++i) {
         const Ext5 pt = ext5_load(points + 5 * i);
-        v7_denominator_norms_kernel<<<v7_blocks_for(counts[i]), V7_THREADS, 0,
-                                      cudaStreamPerThread>>>(
-            norms, w->coset, counts[i], pt);
+        v7_denominator_norms_and_adj_kernel<<<v7_blocks_for(counts[i]),
+                                              V7_THREADS, 0,
+                                              cudaStreamPerThread>>>(
+            w->inv_denoms + offset, norms, w->coset, counts[i], pt);
         status = cudaGetLastError();
         if (status == cudaSuccess) {
             status = v7_batch_inverse_norms(inverses, norms, counts[i]);
         }
         if (status == cudaSuccess) {
-            v7_finish_inverse_denominators_kernel<<<v7_blocks_for(counts[i]),
-                                                    V7_THREADS, 0,
-                                                    cudaStreamPerThread>>>(
-                w->inv_denoms + offset, inverses, w->coset, counts[i], pt);
+            v7_scale_adj_by_inv_norm_kernel<<<v7_blocks_for(counts[i]),
+                                              V7_THREADS, 0,
+                                              cudaStreamPerThread>>>(
+                w->inv_denoms + offset, inverses, counts[i]);
             status = cudaGetLastError();
         }
         offset += counts[i];
@@ -2145,7 +2895,11 @@ extern "C" int multi_stark_cuda_v7_fri_interpolate_batch(
             if (status == cudaSuccess) w->output_capacity = output_count;
         }
     }
-    for (size_t i = 0; status == cudaSuccess && i < task_count; ++i) {
+
+    size_t partial_count = 0;
+    size_t block_count = 0;
+    size_t finish_count = 0;
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
         const auto& t = tasks[i];
         const uint64_t* lde_ptr = nullptr;
         size_t lde_h = 0, lde_w = 0;
@@ -2159,22 +2913,144 @@ extern "C" int multi_stark_cuda_v7_fri_interpolate_batch(
             status = cudaErrorInvalidValue;
             break;
         }
-        const Ext5 scale = ext5_load(t.scale);
-        v7_interpolate_lde_columns_kernel<<<static_cast<unsigned int>(lde_w),
-                                            V7_THREADS,
-                                            V7_THREADS * sizeof(Ext5),
-                                            cudaStreamPerThread>>>(
-            w->output + t.output_offset, lde_ptr, lde_w, t.height,
-            w->inv_denoms + t.inv_offset, w->coset, scale);
+        const bool pair =
+            (i + 1 < task_count) &&
+            tasks[i + 1].lde == t.lde &&
+            tasks[i + 1].height == t.height &&
+            tasks[i + 1].inv_offset <= w->inv_count &&
+            t.height <= w->inv_count - tasks[i + 1].inv_offset &&
+            tasks[i + 1].output_offset <= output_count &&
+            lde_w <= output_count - tasks[i + 1].output_offset;
+        const size_t partial_rows =
+            (t.height + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t col_tiles =
+            (lde_w + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+        partial_count += partial_rows * lde_w * (pair ? 2 : 1);
+        block_count += partial_rows * col_tiles;
+        finish_count += lde_w * (pair ? 2 : 1);
+        i += pair ? 2 : 1;
+    }
+
+    if (status == cudaSuccess) {
+        status = v7_ensure_partials(w, partial_count);
+    }
+
+    V7InterpolationBlockDesc* host_blocks =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationBlockDesc[block_count]
+            : nullptr;
+    V7InterpolationFinishDesc* host_finishes =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationFinishDesc[finish_count]
+            : nullptr;
+    if (status == cudaSuccess && (!host_blocks || !host_finishes)) {
+        status = cudaErrorMemoryAllocation;
+    }
+
+    size_t partial_at = 0;
+    size_t block_at = 0;
+    size_t finish_at = 0;
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
+        const auto& t = tasks[i];
+        const uint64_t* lde_ptr = nullptr;
+        size_t lde_h = 0, lde_w = 0;
+        (void)multi_stark_cuda_lde_inspect(t.lde, &lde_ptr, &lde_h, &lde_w);
+        const bool pair =
+            (i + 1 < task_count) &&
+            tasks[i + 1].lde == t.lde &&
+            tasks[i + 1].height == t.height &&
+            tasks[i + 1].inv_offset <= w->inv_count &&
+            t.height <= w->inv_count - tasks[i + 1].inv_offset &&
+            tasks[i + 1].output_offset <= output_count &&
+            lde_w <= output_count - tasks[i + 1].output_offset;
+        const size_t partial_rows =
+            (t.height + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t one_count = partial_rows * lde_w;
+        Ext5* p0 = w->partials + partial_at;
+        Ext5* p1 = pair ? (p0 + one_count) : nullptr;
+        for (size_t row = 0; row < t.height; row += V7_INTERP_ROWS) {
+            const size_t row_end =
+                row + V7_INTERP_ROWS < t.height ? row + V7_INTERP_ROWS : t.height;
+            for (size_t col = 0; col < lde_w; col += V7_INTERP_COLUMNS) {
+                host_blocks[block_at++] = {
+                    lde_ptr,
+                    w->coset,
+                    w->inv_denoms + t.inv_offset,
+                    pair ? (w->inv_denoms + tasks[i + 1].inv_offset) : nullptr,
+                    p0,
+                    p1,
+                    lde_w,
+                    col,
+                    row,
+                    row_end,
+                };
+            }
+        }
+        const Ext5 scale0 = ext5_load(t.scale);
+        for (size_t col = 0; col < lde_w; ++col) {
+            host_finishes[finish_at++] = {
+                w->output + t.output_offset + col, p0, partial_rows, lde_w, col,
+                scale0};
+        }
+        if (pair) {
+            const auto& u = tasks[i + 1];
+            const Ext5 scale1 = ext5_load(u.scale);
+            for (size_t col = 0; col < lde_w; ++col) {
+                host_finishes[finish_at++] = {
+                    w->output + u.output_offset + col, p1, partial_rows, lde_w,
+                    col, scale1};
+            }
+        }
+        partial_at += one_count * (pair ? 2 : 1);
+        i += pair ? 2 : 1;
+    }
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t blocks_bytes = block_count * sizeof(V7InterpolationBlockDesc);
+    const size_t finishes_bytes =
+        finish_count * sizeof(V7InterpolationFinishDesc);
+    const size_t o_finishes = align64(blocks_bytes);
+    uint8_t* desc_slab = nullptr;
+    V7InterpolationBlockDesc* dev_blocks = nullptr;
+    V7InterpolationFinishDesc* dev_finishes = nullptr;
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&desc_slab),
+                           o_finishes + finishes_bytes);
+    }
+    if (status == cudaSuccess) {
+        dev_blocks = reinterpret_cast<V7InterpolationBlockDesc*>(desc_slab);
+        dev_finishes =
+            reinterpret_cast<V7InterpolationFinishDesc*>(desc_slab + o_finishes);
+        status = cudaMemcpyAsync(dev_blocks, host_blocks, blocks_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_finishes, host_finishes, finishes_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+        v7_interpolate_lde_blocks_kernel<<<static_cast<unsigned int>(block_count),
+                                           block, 0, cudaStreamPerThread>>>(
+            dev_blocks);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        v7_finish_lde_interpolation_blocks_kernel<<<
+            static_cast<unsigned int>(finish_count), V7_THREADS,
+            V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(dev_finishes);
         status = cudaGetLastError();
     }
     if (status == cudaSuccess) {
         status = cudaMemcpyAsync(output, w->output, output_count * sizeof(Ext5),
                                  cudaMemcpyDeviceToHost, cudaStreamPerThread);
     }
-    if (status == cudaSuccess) {
-        status = cudaStreamSynchronize(cudaStreamPerThread);
-    }
+    const cudaError_t freed = v7_free(desc_slab);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_finishes;
+    delete[] host_blocks;
+    if (status == cudaSuccess) status = freed;
+    if (status == cudaSuccess) status = synced;
     return static_cast<int>(status);
 }
 
@@ -2189,28 +3065,69 @@ extern "C" int multi_stark_cuda_v7_fri_reduce_batch(
     if (status != cudaSuccess) return static_cast<int>(status);
     auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
     status = v7_ensure_weights(w, col_weights, weight_count);
-    for (size_t i = 0; status == cudaSuccess && i < task_count; ++i) {
-        const auto& t = tasks[i];
-        auto* r = static_cast<ResidentV7ReducedOpening*>(t.reduced);
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
+        const auto& t0 = tasks[i];
+        auto* r = static_cast<ResidentV7ReducedOpening*>(t0.reduced);
         const uint64_t* lde_ptr = nullptr;
         size_t lde_h = 0, lde_w = 0;
-        if (!r || !t.lde ||
-            multi_stark_cuda_lde_inspect(t.lde, &lde_ptr, &lde_h, &lde_w) != 0 ||
-            !lde_ptr || t.row_start > r->height ||
-            t.height > r->height - t.row_start || t.height > lde_h ||
-            t.inv_offset > w->inv_count ||
-            t.row_start + t.height > w->inv_count - t.inv_offset ||
+        if (!r || !t0.lde ||
+            multi_stark_cuda_lde_inspect(t0.lde, &lde_ptr, &lde_h, &lde_w) != 0 ||
+            !lde_ptr || t0.row_start > r->height ||
+            t0.height > r->height - t0.row_start || t0.height > lde_h ||
+            t0.inv_offset > w->inv_count ||
+            t0.row_start + t0.height > w->inv_count - t0.inv_offset ||
             lde_w > weight_count) {
             status = cudaErrorInvalidValue;
             break;
         }
-        v7_accumulate_reduced_opening_kernel<<<v7_blocks_for(t.height),
-                                               V7_THREADS, 0,
-                                               cudaStreamPerThread>>>(
-            r->values + t.row_start, lde_ptr, lde_w, t.height,
-            w->inv_denoms + t.inv_offset + t.row_start, w->col_weights,
-            ext5_load(t.y), ext5_load(t.offset));
-        status = cudaGetLastError();
+        // Fuse up to 4 consecutive tasks targeting the same `(reduced, lde, height, row_start)`
+        // so each matrix is read once across all its opening points (zeta, zeta_next, z0)!
+        V7ReducePtSet pt_set{};
+        pt_set.pts[0] = {t0.inv_offset, ext5_load(t0.y), ext5_load(t0.offset)};
+        pt_set.count = 1U;
+        size_t j = i + 1;
+        while (j < task_count && pt_set.count < V7_MAX_FUSED_REDUCE_PTS) {
+            const auto& tj = tasks[j];
+            if (tj.reduced != t0.reduced || tj.lde != t0.lde ||
+                tj.height != t0.height || tj.row_start != t0.row_start) {
+                break;
+            }
+            if (tj.inv_offset > w->inv_count ||
+                tj.row_start + tj.height > w->inv_count - tj.inv_offset) {
+                status = cudaErrorInvalidValue;
+                break;
+            }
+            pt_set.pts[pt_set.count++] = {
+                tj.inv_offset, ext5_load(tj.y), ext5_load(tj.offset)};
+            ++j;
+        }
+        if (status != cudaSuccess) break;
+        switch (pt_set.count) {
+            case 1U:
+                status = v7_launch_reduce_kernel<1>(
+                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
+                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                break;
+            case 2U:
+                status = v7_launch_reduce_kernel<2>(
+                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
+                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                break;
+            case 3U:
+                status = v7_launch_reduce_kernel<3>(
+                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
+                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                break;
+            default:
+                status = v7_launch_reduce_kernel<4>(
+                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
+                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                break;
+        }
+        i = j;
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
     }
     return static_cast<int>(status);
 }
@@ -2627,37 +3544,12 @@ extern "C" int multi_stark_cuda_v7_quotient_values(
 
     if (status == cudaSuccess) {
         const Ext5 delta_val = ext5_load(delta);
-        constexpr size_t TILE = 128;
-        const size_t eff_slots = slot_count == 0 ? 1 : slot_count;
-        const size_t smem_bytes = eff_slots * TILE * sizeof(uint64_t);
-        if (smem_bytes <= 32768) {
-            const size_t blocks = std::min((quotient_size + TILE - 1) / TILE,
-                                           static_cast<size_t>(V7_MAX_BLOCKS));
-            v7_evaluate_quotient_ext5_kernel<false>
-                <<<static_cast<unsigned int>(blocks), static_cast<unsigned int>(TILE),
-                   smem_bytes, cudaStreamPerThread>>>(
-                    d_output, d_nodes, node_count, eff_slots, d_roots, root_count,
-                    d_lookups, lookup_count, d_args, group_size, prep_ptr, prep_w,
-                    main_ptr, main_w, s2_ptr, s2_w, d_publics, d_selectors, d_alpha,
-                    constraint_count, delta_val, quotient_size, next_step, nullptr);
-            status = cudaGetLastError();
-        } else {
-            const size_t blocks =
-                std::min((quotient_size + TILE - 1) / TILE, size_t(256));
-            status = v7_malloc(reinterpret_cast<void**>(&d_scratch),
-                               blocks * eff_slots * TILE * sizeof(uint64_t));
-            if (status == cudaSuccess) {
-                v7_evaluate_quotient_ext5_kernel<true>
-                    <<<static_cast<unsigned int>(blocks),
-                       static_cast<unsigned int>(TILE), 0, cudaStreamPerThread>>>(
-                        d_output, d_nodes, node_count, eff_slots, d_roots,
-                        root_count, d_lookups, lookup_count, d_args, group_size,
-                        prep_ptr, prep_w, main_ptr, main_w, s2_ptr, s2_w,
-                        d_publics, d_selectors, d_alpha, constraint_count,
-                        delta_val, quotient_size, next_step, d_scratch);
-                status = cudaGetLastError();
-            }
-        }
+        status = v7_launch_quotient_kernel(
+            device_id, d_output, d_nodes, node_count, slot_count, d_roots,
+            root_count, d_lookups, lookup_count, d_args, group_size, prep_ptr,
+            prep_w, main_ptr, main_w, s2_ptr, s2_w, d_publics, d_selectors,
+            d_alpha, constraint_count, delta_val, nullptr, false, quotient_size,
+            next_step, &d_scratch);
     }
 
     if (status == cudaSuccess) {
@@ -2674,6 +3566,869 @@ extern "C" int multi_stark_cuda_v7_quotient_values(
     (void)v7_free(d_lookups);
     (void)v7_free(d_roots);
     (void)v7_free(d_nodes);
+    if (status == cudaSuccess) status = synced;
+    return static_cast<int>(status);
+}
+
+// ============================================================================
+// Resident v7 / v7-zk Stage-1 Interleave, LogUp Scan, Quotient Eval & ZK Slice
+// ============================================================================
+
+extern "C" int multi_stark_cuda_v7_zk_interleave_1x_to_lde(
+    int device_id, void** output_handle, const uint64_t* host_1x,
+    size_t height, size_t width, size_t log_blowup, bool keep_trace,
+    const uint8_t* seed, uint64_t tag) {
+    if (!output_handle || !host_1x || !seed || !v7_is_power_of_two(height) ||
+        width == 0 || log_blowup >= sizeof(size_t) * 8 ||
+        height > (SIZE_MAX >> (log_blowup + 1))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t ext_height = (height << 1) << log_blowup;
+    if (!v7_product_fits(ext_height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *output_handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    uint64_t* values = nullptr;
+    uint64_t* trace_dev = nullptr;
+    status = v7_malloc(reinterpret_cast<void**>(&values),
+                       ext_height * width * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&trace_dev),
+                           height * width * sizeof(uint64_t));
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(trace_dev, host_1x,
+                                 height * width * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const V7ZkCsprngKeyState key_state =
+            blake2b512_prepare_v7_zk_csprng_key(seed);
+        const size_t blocks = ((height * width) + 7U) >> 3;
+        v7_zk_interleave_1x_kernel<<<v7_blocks_for(blocks), V7_THREADS, 0,
+                                     cudaStreamPerThread>>>(
+            values, trace_dev, height, width, key_state, tag);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess && !keep_trace) {
+        status = v7_free(trace_dev);
+        trace_dev = nullptr;
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer_with_trace(
+            device_id, output_handle, values, ext_height, width, trace_dev,
+            keep_trace ? height : 0);
+        if (wrap_rc == 0) {
+            values = nullptr;
+            trace_dev = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(trace_dev);
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_zk_randomizer_lde_prep(
+    int device_id, void** output_handle, size_t coeff_height, size_t width,
+    size_t log_blowup, const uint8_t* seed, uint64_t tag) {
+    if (!output_handle || !seed || !v7_is_power_of_two(coeff_height) ||
+        width == 0 || log_blowup >= sizeof(size_t) * 8 ||
+        coeff_height > (SIZE_MAX >> log_blowup)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t lde_height = coeff_height << log_blowup;
+    if (!v7_product_fits(lde_height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *output_handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    uint64_t* values = nullptr;
+    const size_t coeff_elems = coeff_height * width;
+    const size_t total_elems = lde_height * width;
+    status = v7_malloc(reinterpret_cast<void**>(&values),
+                       total_elems * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        const V7ZkCsprngKeyState key_state =
+            blake2b512_prepare_v7_zk_csprng_key(seed);
+        const size_t blocks = (coeff_elems + 7U) >> 3;
+        v7_zk_fill_csprng_kernel<<<v7_blocks_for(blocks), V7_THREADS, 0,
+                                   cudaStreamPerThread>>>(
+            values, coeff_elems, key_state, tag);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess && total_elems > coeff_elems) {
+        status = cudaMemsetAsync(values + coeff_elems, 0,
+                                 (total_elems - coeff_elems) * sizeof(uint64_t),
+                                 cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
+            device_id, output_handle, values, lde_height, width);
+        if (wrap_rc == 0) {
+            values = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+// Resident Fp^5 LogUp graph scan -> LDE buffer ready for `coset_lde_in_place_batch`.
+// When `is_zk` is true, interleaves random odd rows (and shifts row 0 by `+total`
+// if `apply_first_row_delta_shift`) directly on GPU!
+extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
+    int device_id, void** output_handle, uint64_t* total_out,
+    const void* nodes, size_t node_count, size_t slot_count,
+    const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
+    size_t lookup_arg_count, const void* preprocessed_handle,
+    const uint64_t* preprocessed_host, size_t preprocessed_width,
+    const void* main_handle, size_t height, size_t group_size,
+    const uint64_t* beta, const uint64_t* gamma, size_t added_bits, bool is_zk,
+    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag) {
+    if (!output_handle || !total_out || !v7_is_power_of_two(height) ||
+        group_size == 0 || !beta || !gamma || added_bits >= sizeof(size_t) * 8 ||
+        (is_zk && !zk_seed)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t base_h = is_zk ? (height << 1) : height;
+    if (base_h > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t extended_height = base_h << added_bits;
+    *output_handle = nullptr;
+    for (unsigned int k = 0; k < 5U; ++k) total_out[k] = 0ULL;
+
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    // Zero-lookup pass-through circuit.
+    if (lookup_count == 0) {
+        const size_t width = 5U;
+        if (!v7_product_fits(extended_height, width)) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        uint64_t* values = nullptr;
+        status = v7_malloc(reinterpret_cast<void**>(&values),
+                           extended_height * width * sizeof(uint64_t));
+        if (status == cudaSuccess) {
+            if (!is_zk) {
+                status = cudaMemsetAsync(values, 0,
+                                         extended_height * width * sizeof(uint64_t),
+                                         cudaStreamPerThread);
+            } else {
+                const V7ZkCsprngKeyState key_state =
+                    blake2b512_prepare_v7_zk_csprng_key(zk_seed);
+                const size_t blocks = ((height * width) + 7U) >> 3;
+                v7_zk_interleave_1x_kernel<<<v7_blocks_for(blocks), V7_THREADS,
+                                             0, cudaStreamPerThread>>>(
+                    values, nullptr, height, width, key_state, zk_tag);
+                status = cudaGetLastError();
+            }
+        }
+        if (status == cudaSuccess) {
+            status = cudaStreamSynchronize(cudaStreamPerThread);
+        }
+        if (status == cudaSuccess) {
+            const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
+                device_id, output_handle, values, extended_height, width);
+            if (wrap_rc == 0) {
+                values = nullptr;
+            } else {
+                status = static_cast<cudaError_t>(wrap_rc);
+            }
+        }
+        (void)v7_free(values);
+        return static_cast<int>(status);
+    }
+
+    if (!nodes || node_count == 0 || slot_count == 0 || !lookups ||
+        (lookup_arg_count > 0 && !lookup_args) || !main_handle) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    const uint64_t* main_trace = nullptr;
+    size_t main_trace_h = 0, main_w = 0;
+    if (multi_stark_cuda_lde_inspect_trace(main_handle, &main_trace,
+                                           &main_trace_h, &main_w) != 0 ||
+        !main_trace || main_trace_h != height) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    const uint64_t* prep_dev_trace = nullptr;
+    size_t prep_trace_h = 0, prep_w = preprocessed_width;
+    if (preprocessed_handle != nullptr) {
+        size_t inspected_w = 0;
+        if (multi_stark_cuda_lde_inspect_trace(preprocessed_handle, &prep_dev_trace,
+                                               &prep_trace_h, &inspected_w) == 0 &&
+            prep_dev_trace != nullptr && prep_trace_h == height) {
+            prep_w = inspected_w;
+        } else {
+            prep_dev_trace = nullptr;
+        }
+    }
+    const bool prep_tiled = (prep_dev_trace == nullptr && preprocessed_host != nullptr && prep_w > 0);
+
+    const size_t groups = (lookup_count + group_size - 1) / group_size;
+    const size_t width = 5U * groups;
+    const size_t count = height * groups;
+    constexpr size_t LOOKUP_ROWS_PER_CHUNK = size_t(1) << 16;
+    const size_t chunk_rows =
+        height < LOOKUP_ROWS_PER_CHUNK ? height : LOOKUP_ROWS_PER_CHUNK;
+    const size_t message_count = chunk_rows * lookup_count;
+    if (!v7_product_fits(extended_height, width) ||
+        !v7_product_fits(height, lookup_count)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t meta_bytes = 0;
+    auto res_meta = [&](size_t n) {
+        const size_t at = meta_bytes;
+        meta_bytes += align64(n);
+        return at;
+    };
+    const size_t o_nodes = res_meta(node_count * sizeof(V7ConstraintNode));
+    const size_t o_lookups = res_meta(lookup_count * sizeof(V7ConstraintLookup));
+    const size_t o_args = res_meta(lookup_arg_count * sizeof(uint32_t));
+
+    size_t work_bytes = 0;
+    auto res_work = [&](size_t n) {
+        const size_t at = work_bytes;
+        work_bytes += align64(n);
+        return at;
+    };
+    const size_t o_adj = res_work(message_count * sizeof(Ext5));
+    const size_t o_norms = res_work(message_count * sizeof(uint64_t));
+    const size_t o_inv = res_work(message_count * sizeof(uint64_t));
+    const size_t o_mult = res_work(message_count * sizeof(uint64_t));
+    const size_t o_deltas = res_work(count * sizeof(Ext5));
+    const size_t o_total = res_work(sizeof(Ext5));
+    const size_t o_scan_tmp = is_zk ? res_work(count * sizeof(Ext5)) : 0;
+
+    uint8_t* meta_slab = nullptr;
+    uint8_t* work_slab = nullptr;
+    uint64_t* values = nullptr;
+    uint64_t* d_scratch = nullptr;
+    uint64_t* prep_chunk = nullptr;
+
+    status = v7_malloc(reinterpret_cast<void**>(&meta_slab), meta_bytes);
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&work_slab), work_bytes);
+    }
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&values),
+                           extended_height * width * sizeof(uint64_t));
+    }
+    if (status == cudaSuccess && prep_tiled) {
+        status = v7_malloc(reinterpret_cast<void**>(&prep_chunk),
+                           (chunk_rows + 1) * prep_w * sizeof(uint64_t));
+    }
+
+    auto* d_nodes = reinterpret_cast<V7ConstraintNode*>(meta_slab + o_nodes);
+    auto* d_lookups =
+        reinterpret_cast<V7ConstraintLookup*>(meta_slab + o_lookups);
+    auto* d_args = reinterpret_cast<uint32_t*>(meta_slab + o_args);
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(d_nodes, nodes,
+                                 node_count * sizeof(V7ConstraintNode),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(d_lookups, lookups,
+                                 lookup_count * sizeof(V7ConstraintLookup),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess && lookup_arg_count > 0) {
+        status = cudaMemcpyAsync(d_args, lookup_args,
+                                 lookup_arg_count * sizeof(uint32_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+
+    auto* d_adj = reinterpret_cast<Ext5*>(work_slab + o_adj);
+    auto* d_norms = reinterpret_cast<uint64_t*>(work_slab + o_norms);
+    auto* d_inv = reinterpret_cast<uint64_t*>(work_slab + o_inv);
+    auto* d_mult = reinterpret_cast<uint64_t*>(work_slab + o_mult);
+    auto* d_deltas = reinterpret_cast<Ext5*>(work_slab + o_deltas);
+    auto* d_total = reinterpret_cast<Ext5*>(work_slab + o_total);
+    Ext5* d_scan =
+        is_zk ? reinterpret_cast<Ext5*>(work_slab + o_scan_tmp)
+              : reinterpret_cast<Ext5*>(values);
+
+    // Choose shared-memory tile vs global scratch for `v7_lookup_messages_graph_kernel`.
+    int max_optin = 0;
+    size_t smem_budget = 48 * 1024;
+    if (status == cudaSuccess &&
+        cudaDeviceGetAttribute(&max_optin,
+                               cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                               device_id) == cudaSuccess &&
+        max_optin > 48 * 1024) {
+        size_t target = static_cast<size_t>(max_optin) > 96 * 1024
+                            ? 96 * 1024
+                            : static_cast<size_t>(max_optin);
+        if (cudaFuncSetAttribute(
+                v7_lookup_messages_graph_kernel<false>,
+                cudaFuncAttributeMaxDynamicSharedMemorySize,
+                static_cast<int>(target)) == cudaSuccess) {
+            smem_budget = target;
+        } else {
+            (void)cudaGetLastError();
+        }
+    }
+    const size_t bytes_per_thread = slot_count * sizeof(uint64_t);
+    size_t tile = 0;
+    for (size_t cand : {size_t(128), size_t(64), size_t(32)}) {
+        if (cand * bytes_per_thread <= smem_budget) {
+            tile = cand;
+            break;
+        }
+    }
+    const bool use_global = (tile == 0);
+    if (use_global) tile = 128;
+    const size_t block_cap = use_global ? 256 : 4096;
+    if (status == cudaSuccess && use_global) {
+        const size_t max_blocks =
+            std::min((chunk_rows + tile - 1) / tile, block_cap);
+        status = v7_malloc(reinterpret_cast<void**>(&d_scratch),
+                           max_blocks * slot_count * tile * sizeof(uint64_t));
+    }
+
+    const Ext5 beta_ext = ext5_load(beta);
+    const Ext5 gamma_ext = ext5_load(gamma);
+
+    for (size_t row_start = 0; status == cudaSuccess && row_start < height;
+         row_start += LOOKUP_ROWS_PER_CHUNK) {
+        const size_t rows = height - row_start < LOOKUP_ROWS_PER_CHUNK
+                                ? height - row_start
+                                : LOOKUP_ROWS_PER_CHUNK;
+        const size_t messages = rows * lookup_count;
+        const size_t blocks = std::min((rows + tile - 1) / tile, block_cap);
+        if (prep_tiled) {
+            status = cudaMemcpyAsync(prep_chunk,
+                                     preprocessed_host + row_start * prep_w,
+                                     rows * prep_w * sizeof(uint64_t),
+                                     cudaMemcpyHostToDevice,
+                                     cudaStreamPerThread);
+            const size_t next_row = (row_start + rows) & (height - 1);
+            if (status == cudaSuccess) {
+                status = cudaMemcpyAsync(prep_chunk + rows * prep_w,
+                                         preprocessed_host + next_row * prep_w,
+                                         prep_w * sizeof(uint64_t),
+                                         cudaMemcpyHostToDevice,
+                                         cudaStreamPerThread);
+            }
+        }
+        if (status == cudaSuccess) {
+            const uint64_t* prep_ptr =
+                prep_tiled ? prep_chunk : prep_dev_trace;
+            if (use_global) {
+                v7_lookup_messages_graph_kernel<true>
+                    <<<static_cast<unsigned int>(blocks),
+                       static_cast<unsigned int>(tile), 0,
+                       cudaStreamPerThread>>>(
+                        d_adj, d_norms, d_mult, d_nodes, node_count, slot_count,
+                        d_lookups, lookup_count, d_args, prep_ptr, prep_w,
+                        prep_tiled, main_trace, main_w, false, beta_ext,
+                        gamma_ext, height, row_start, rows, d_scratch);
+            } else {
+                v7_lookup_messages_graph_kernel<false>
+                    <<<static_cast<unsigned int>(blocks),
+                       static_cast<unsigned int>(tile),
+                       tile * bytes_per_thread, cudaStreamPerThread>>>(
+                        d_adj, d_norms, d_mult, d_nodes, node_count, slot_count,
+                        d_lookups, lookup_count, d_args, prep_ptr, prep_w,
+                        prep_tiled, main_trace, main_w, false, beta_ext,
+                        gamma_ext, height, row_start, rows, nullptr);
+            }
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            status = v7_batch_inverse_norms(d_inv, d_norms, messages);
+        }
+        if (status == cudaSuccess) {
+            v7_lookup_group_deltas_kernel<<<v7_blocks_for(rows * groups),
+                                            V7_THREADS, 0,
+                                            cudaStreamPerThread>>>(
+                d_deltas + row_start * groups, d_mult, d_adj, d_inv, rows,
+                lookup_count, group_size);
+            status = cudaGetLastError();
+        }
+    }
+
+    if (status == cudaSuccess) {
+        status = v7_exclusive_scan_ext5(d_scan, d_deltas, count);
+    }
+    if (status == cudaSuccess) {
+        v7_compute_scan_total_kernel<<<1, 1, 0, cudaStreamPerThread>>>(
+            d_total, d_scan + (count - 1), d_deltas + (count - 1));
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(total_out, d_total, sizeof(Ext5),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess && is_zk) {
+        const V7ZkCsprngKeyState key_state =
+            blake2b512_prepare_v7_zk_csprng_key(zk_seed);
+        const size_t blocks = ((height * width) + 7U) >> 3;
+        v7_zk_interleave_stage2_kernel<<<v7_blocks_for(blocks), V7_THREADS, 0,
+                                         cudaStreamPerThread>>>(
+            values, reinterpret_cast<const uint64_t*>(d_scan), height, width,
+            apply_first_row_delta_shift, d_total, key_state, zk_tag);
+        status = cudaGetLastError();
+    }
+
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    (void)v7_free(prep_chunk);
+    (void)v7_free(d_scratch);
+    (void)v7_free(work_slab);
+    (void)v7_free(meta_slab);
+    if (status == cudaSuccess) status = synced;
+
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
+            device_id, output_handle, values, extended_height, width);
+        if (wrap_rc == 0) {
+            values = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+// Resident Fp^5 LogUp direct scan from host-materialized `LookupValues` (fallback
+// when stage-1 device trace was not retained or lookup graph encoding declined).
+extern "C" int multi_stark_cuda_v7_lookup_direct_scan(
+    int device_id, void** output_handle, uint64_t* total_out,
+    const uint64_t* multiplicities, const uint64_t* args,
+    const size_t* arg_offsets, size_t height, size_t num_lookups,
+    size_t args_width, size_t group_size, const uint64_t* beta,
+    const uint64_t* gamma, size_t added_bits, bool is_zk,
+    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag) {
+    if (!output_handle || !total_out || !v7_is_power_of_two(height) ||
+        group_size == 0 || !beta || !gamma || added_bits >= sizeof(size_t) * 8 ||
+        (is_zk && !zk_seed)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (num_lookups == 0) {
+        return multi_stark_cuda_v7_lookup_graph_scan(
+            device_id, output_handle, total_out, nullptr, 0, 0, nullptr, 0,
+            nullptr, 0, nullptr, nullptr, 0, nullptr, height, group_size, beta,
+            gamma, added_bits, is_zk, apply_first_row_delta_shift, zk_seed,
+            zk_tag);
+    }
+    if (!multiplicities || !arg_offsets || (args_width > 0 && !args)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t base_h = is_zk ? (height << 1) : height;
+    if (base_h > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t extended_height = base_h << added_bits;
+    const size_t groups = (num_lookups + group_size - 1) / group_size;
+    const size_t width = 5U * groups;
+    const size_t count = height * groups;
+    constexpr size_t LOOKUP_ROWS_PER_CHUNK = size_t(1) << 16;
+    const size_t chunk_rows =
+        height < LOOKUP_ROWS_PER_CHUNK ? height : LOOKUP_ROWS_PER_CHUNK;
+    const size_t message_count = chunk_rows * num_lookups;
+    if (!v7_product_fits(extended_height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *output_handle = nullptr;
+
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t work_bytes = 0;
+    auto res_work = [&](size_t n) {
+        const size_t at = work_bytes;
+        work_bytes += align64(n);
+        return at;
+    };
+    const size_t o_dm = res_work(message_count * sizeof(uint64_t));
+    const size_t o_da =
+        args_width ? res_work(chunk_rows * args_width * sizeof(uint64_t)) : 0;
+    const size_t o_off = res_work((num_lookups + 1) * sizeof(size_t));
+    const size_t o_adj = res_work(message_count * sizeof(Ext5));
+    const size_t o_norms = res_work(message_count * sizeof(uint64_t));
+    const size_t o_inv = res_work(message_count * sizeof(uint64_t));
+    const size_t o_deltas = res_work(count * sizeof(Ext5));
+    const size_t o_total = res_work(sizeof(Ext5));
+    const size_t o_scan_tmp = is_zk ? res_work(count * sizeof(Ext5)) : 0;
+
+    uint8_t* work_slab = nullptr;
+    uint64_t* values = nullptr;
+    status = v7_malloc(reinterpret_cast<void**>(&work_slab), work_bytes);
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&values),
+                           extended_height * width * sizeof(uint64_t));
+    }
+
+    auto* dm = reinterpret_cast<uint64_t*>(work_slab + o_dm);
+    auto* da = args_width ? reinterpret_cast<uint64_t*>(work_slab + o_da) : nullptr;
+    auto* d_off = reinterpret_cast<size_t*>(work_slab + o_off);
+    auto* d_adj = reinterpret_cast<Ext5*>(work_slab + o_adj);
+    auto* d_norms = reinterpret_cast<uint64_t*>(work_slab + o_norms);
+    auto* d_inv = reinterpret_cast<uint64_t*>(work_slab + o_inv);
+    auto* d_deltas = reinterpret_cast<Ext5*>(work_slab + o_deltas);
+    auto* d_total = reinterpret_cast<Ext5*>(work_slab + o_total);
+    Ext5* d_scan =
+        is_zk ? reinterpret_cast<Ext5*>(work_slab + o_scan_tmp)
+              : reinterpret_cast<Ext5*>(values);
+
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(d_off, arg_offsets,
+                                 (num_lookups + 1) * sizeof(size_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+
+    const Ext5 beta_ext = ext5_load(beta);
+    const Ext5 gamma_ext = ext5_load(gamma);
+    for (size_t row_start = 0; status == cudaSuccess && row_start < height;
+         row_start += LOOKUP_ROWS_PER_CHUNK) {
+        const size_t rows = height - row_start < LOOKUP_ROWS_PER_CHUNK
+                                ? height - row_start
+                                : LOOKUP_ROWS_PER_CHUNK;
+        const size_t messages = rows * num_lookups;
+        status = cudaMemcpyAsync(dm, multiplicities + row_start * num_lookups,
+                                 messages * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+        if (status == cudaSuccess && args_width > 0) {
+            status = cudaMemcpyAsync(da, args + row_start * args_width,
+                                     rows * args_width * sizeof(uint64_t),
+                                     cudaMemcpyHostToDevice,
+                                     cudaStreamPerThread);
+        }
+        if (status == cudaSuccess) {
+            v7_lookup_messages_direct_kernel<<<v7_blocks_for(messages),
+                                               V7_THREADS, 0,
+                                               cudaStreamPerThread>>>(
+                d_adj, d_norms, dm, da, d_off, rows, num_lookups, args_width,
+                beta_ext, gamma_ext);
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            status = v7_batch_inverse_norms(d_inv, d_norms, messages);
+        }
+        if (status == cudaSuccess) {
+            v7_lookup_group_deltas_kernel<<<v7_blocks_for(rows * groups),
+                                            V7_THREADS, 0,
+                                            cudaStreamPerThread>>>(
+                d_deltas + row_start * groups, dm, d_adj, d_inv, rows,
+                num_lookups, group_size);
+            status = cudaGetLastError();
+        }
+    }
+
+    if (status == cudaSuccess) {
+        status = v7_exclusive_scan_ext5(d_scan, d_deltas, count);
+    }
+    if (status == cudaSuccess) {
+        v7_compute_scan_total_kernel<<<1, 1, 0, cudaStreamPerThread>>>(
+            d_total, d_scan + (count - 1), d_deltas + (count - 1));
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(total_out, d_total, sizeof(Ext5),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess && is_zk) {
+        const V7ZkCsprngKeyState key_state =
+            blake2b512_prepare_v7_zk_csprng_key(zk_seed);
+        const size_t blocks = ((height * width) + 7U) >> 3;
+        v7_zk_interleave_stage2_kernel<<<v7_blocks_for(blocks), V7_THREADS, 0,
+                                         cudaStreamPerThread>>>(
+            values, reinterpret_cast<const uint64_t*>(d_scan), height, width,
+            apply_first_row_delta_shift, d_total, key_state, zk_tag);
+        status = cudaGetLastError();
+    }
+
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    (void)v7_free(work_slab);
+    if (status == cudaSuccess) status = synced;
+
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
+            device_id, output_handle, values, extended_height, width);
+        if (wrap_rc == 0) {
+            values = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+// Evaluates Fp^5 quotient directly into the staged region of the final output
+// `ResidentLde` buffer (zero host copy!), ready for batched `sppark` forward NTT
+// and slice gathering (both non-ZK `v7` and `v7-zk` with optional `delta_rows`).
+extern "C" int multi_stark_cuda_v7_quotient_eval_resident(
+    int device_id, void** output_handle, const void* nodes, size_t node_count,
+    size_t slot_count, const void* roots, size_t root_count,
+    const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
+    size_t lookup_arg_count, size_t group_size,
+    const void* preprocessed_handle, const void* main_handle,
+    const void* stage2_handle, const void* delta_rows_handle,
+    bool logup_use_first, const uint64_t* publics, size_t public_count,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t trace_last,
+    uint64_t vanishing_start, uint64_t vanishing_step, const uint64_t* alpha,
+    size_t constraint_count, const uint64_t* delta, size_t quotient_size,
+    size_t next_step, size_t quotient_degree, size_t log_blowup, bool is_zk) {
+    if (!output_handle || !nodes || node_count == 0 ||
+        (root_count > 0 && !roots) || (lookup_count > 0 && !lookups) ||
+        (lookup_arg_count > 0 && !lookup_args) || group_size == 0 ||
+        !main_handle || !stage2_handle || !publics || public_count < 10 ||
+        !alpha || constraint_count == 0 || !delta ||
+        !v7_is_power_of_two(quotient_size) || !v7_is_power_of_two(next_step) ||
+        next_step > quotient_size || !v7_is_power_of_two(quotient_degree) ||
+        log_blowup == 0 || log_blowup >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    const size_t num_slices = is_zk ? (2U * quotient_degree) : quotient_degree;
+    if (quotient_size % num_slices != 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t trace_height = quotient_size / num_slices;
+    const size_t coeff_height = is_zk ? (2U * trace_height) : trace_height;
+    if (coeff_height > (SIZE_MAX >> log_blowup)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t lde_height = coeff_height << log_blowup;
+    const size_t width = 5U * num_slices;
+    if (!v7_product_fits(lde_height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t staged_offset = (is_zk ? 2U : 1U) * 5U * quotient_size;
+    if (staged_offset + 5U * quotient_size > lde_height * width) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    const uint64_t *prep_ptr = nullptr, *main_ptr = nullptr, *s2_ptr = nullptr;
+    const uint64_t* delta_rows_ptr = nullptr;
+    size_t prep_h = 0, prep_w = 0, main_h = 0, main_w = 0, s2_h = 0, s2_w = 0;
+    if (preprocessed_handle != nullptr) {
+        if (multi_stark_cuda_lde_inspect(preprocessed_handle, &prep_ptr, &prep_h,
+                                         &prep_w) != 0 ||
+            !prep_ptr || prep_h < quotient_size) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    if (multi_stark_cuda_lde_inspect(main_handle, &main_ptr, &main_h, &main_w) != 0 ||
+        !main_ptr || main_h < quotient_size ||
+        multi_stark_cuda_lde_inspect(stage2_handle, &s2_ptr, &s2_h, &s2_w) != 0 ||
+        !s2_ptr || s2_h < quotient_size) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (delta_rows_handle != nullptr) {
+        size_t dh = 0, dw = 0;
+        if (multi_stark_cuda_lde_inspect(delta_rows_handle, &delta_rows_ptr,
+                                         &dh, &dw) != 0 ||
+            !delta_rows_ptr || dh < quotient_size || dw != 5U) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+
+    *output_handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    size_t meta_bytes = 0;
+    auto res_meta = [&](size_t n) {
+        const size_t at = meta_bytes;
+        meta_bytes += align64(n);
+        return at;
+    };
+    const size_t o_nodes = res_meta(node_count * sizeof(V7ConstraintNode));
+    const size_t o_roots = res_meta(root_count * sizeof(V7QuotientRoot));
+    const size_t o_lookups = res_meta(lookup_count * sizeof(V7QuotientLookup));
+    const size_t o_args = res_meta(lookup_arg_count * sizeof(uint32_t));
+    const size_t o_publics = res_meta(public_count * sizeof(uint64_t));
+    const size_t o_alpha = res_meta(5U * constraint_count * sizeof(uint64_t));
+
+    uint8_t* meta_slab = nullptr;
+    uint64_t* d_selectors = nullptr;
+    uint64_t* values = nullptr;
+    uint64_t* d_scratch = nullptr;
+
+    status = v7_malloc(reinterpret_cast<void**>(&meta_slab), meta_bytes);
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&d_selectors),
+                           4U * quotient_size * sizeof(uint64_t));
+    }
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&values),
+                           lde_height * width * sizeof(uint64_t));
+    }
+
+    auto* d_nodes = reinterpret_cast<V7ConstraintNode*>(meta_slab + o_nodes);
+    auto* d_roots = root_count > 0
+                        ? reinterpret_cast<V7QuotientRoot*>(meta_slab + o_roots)
+                        : nullptr;
+    auto* d_lookups =
+        lookup_count > 0
+            ? reinterpret_cast<V7QuotientLookup*>(meta_slab + o_lookups)
+            : nullptr;
+    auto* d_args = lookup_arg_count > 0
+                       ? reinterpret_cast<uint32_t*>(meta_slab + o_args)
+                       : nullptr;
+    auto* d_publics = reinterpret_cast<uint64_t*>(meta_slab + o_publics);
+    auto* d_alpha = reinterpret_cast<uint64_t*>(meta_slab + o_alpha);
+
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_nodes, nodes,
+                                 node_count * sizeof(V7ConstraintNode),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess && root_count > 0)
+        status = cudaMemcpyAsync(d_roots, roots,
+                                 root_count * sizeof(V7QuotientRoot),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess && lookup_count > 0)
+        status = cudaMemcpyAsync(d_lookups, lookups,
+                                 lookup_count * sizeof(V7QuotientLookup),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess && lookup_arg_count > 0)
+        status = cudaMemcpyAsync(d_args, lookup_args,
+                                 lookup_arg_count * sizeof(uint32_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_publics, publics,
+                                 public_count * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_alpha, alpha,
+                                 5U * constraint_count * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = v7_generate_coset_selectors(
+            d_selectors, quotient_size, next_step, coset_shift, coset_generator,
+            trace_last, vanishing_start, vanishing_step);
+    }
+    if (status == cudaSuccess) {
+        const Ext5 delta_val = ext5_load(delta);
+        Ext5* staged_out = reinterpret_cast<Ext5*>(values + staged_offset);
+        status = v7_launch_quotient_kernel(
+            device_id, staged_out, d_nodes, node_count, slot_count, d_roots,
+            root_count, d_lookups, lookup_count, d_args, group_size, prep_ptr,
+            prep_w, main_ptr, main_w, s2_ptr, s2_w, d_publics, d_selectors,
+            d_alpha, constraint_count, delta_val,
+            reinterpret_cast<const Ext5*>(delta_rows_ptr), logup_use_first,
+            quotient_size, next_step, &d_scratch);
+    }
+
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    (void)v7_free(d_scratch);
+    (void)v7_free(d_selectors);
+    (void)v7_free(meta_slab);
+    if (status == cudaSuccess) status = synced;
+
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
+            device_id, output_handle, values, lde_height, width);
+        if (wrap_rc == 0) {
+            values = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+// Phase B2 (ZK) of deferred v7-zk quotient LDE: gathers telescoping blinded
+// shifted slices `[0..2*n)` from transformed storage at `values + 2*5*qsize`
+// and zero-pads `[2*n..lde_height)` for all circuits in one GPU batch.
+extern "C" int multi_stark_cuda_v7_quotient_gather_slices_zk_batch(
+    int device_id, void* const* handles, const size_t* quotient_sizes,
+    const size_t* quotient_degrees, const uint64_t* const* slice_weights,
+    const uint64_t* gen_ns, size_t count, size_t log_blowup,
+    const uint8_t* seed) {
+    if (!handles || !quotient_sizes || !quotient_degrees || !slice_weights ||
+        !gen_ns || !seed || count == 0 || log_blowup == 0 ||
+        log_blowup >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    const V7ZkCsprngKeyState csprng_key =
+        blake2b512_prepare_v7_zk_csprng_key(seed);
+    size_t max_slices = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t num_slices = 2U * quotient_degrees[i];
+        if (num_slices > max_slices) max_slices = num_slices;
+    }
+    uint64_t* d_weights = nullptr;
+    status = v7_malloc(reinterpret_cast<void**>(&d_weights),
+                       max_slices * sizeof(uint64_t));
+
+    for (size_t i = 0; status == cudaSuccess && i < count; ++i) {
+        const uint64_t* val_const = nullptr;
+        size_t lde_h = 0, lde_w = 0;
+        const size_t qsize = quotient_sizes[i];
+        const size_t qdeg = quotient_degrees[i];
+        const size_t num_slices = 2U * qdeg;
+        if (!handles[i] || !slice_weights[i] || !v7_is_power_of_two(qsize) ||
+            !v7_is_power_of_two(qdeg) || qsize % num_slices != 0 ||
+            multi_stark_cuda_lde_inspect(handles[i], &val_const, &lde_h,
+                                         &lde_w) != 0 ||
+            !val_const) {
+            status = cudaErrorInvalidValue;
+            break;
+        }
+        const size_t n = qsize / num_slices;
+        const size_t width = 5U * num_slices;
+        const size_t expected_lde_h = (2U * n) << log_blowup;
+        if (lde_h != expected_lde_h || lde_w != width) {
+            status = cudaErrorInvalidValue;
+            break;
+        }
+        uint64_t* values = const_cast<uint64_t*>(val_const);
+        const uint64_t* transformed = values + 2U * 5U * qsize;
+        status = cudaMemcpyAsync(d_weights, slice_weights[i],
+                                 num_slices * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+        if (status == cudaSuccess) {
+            v7_gather_shifted_quotient_slices_zk_kernel<<<
+                v7_blocks_for(n), V7_THREADS, 0, cudaStreamPerThread>>>(
+                values, transformed, d_weights, qsize, n, num_slices,
+                gl_canonicalize(gen_ns[i]), csprng_key,
+                static_cast<uint64_t>(0x51554f5400000000ULL | i));
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            const size_t coeff_elems = 2U * n * width;
+            const size_t tail_elems = lde_h * width - coeff_elems;
+            status = cudaMemsetAsync(values + coeff_elems, 0,
+                                     tail_elems * sizeof(uint64_t),
+                                     cudaStreamPerThread);
+        }
+        // Sync before reusing `d_weights` on the next circuit.
+        if (status == cudaSuccess && i + 1 < count) {
+            status = cudaStreamSynchronize(cudaStreamPerThread);
+        }
+    }
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    (void)v7_free(d_weights);
     if (status == cudaSuccess) status = synced;
     return static_cast<int>(status);
 }

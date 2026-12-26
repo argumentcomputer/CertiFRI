@@ -31,6 +31,8 @@ namespace v7 {
 
 constexpr uint64_t GL_P = 0xffffffff00000001ULL;
 constexpr uint64_t GL_EPS = 0x00000000ffffffffULL;
+// 2^128 mod p = (2^32 - 1)^2 = 2^64 - 2^33 + 1 < p.
+constexpr uint64_t GL_EPS2 = 0xfffffffe00000001ULL;
 // 2^-1 mod (2^64 - 2^32 + 1) = (P + 1) / 2.
 constexpr uint64_t GL_TWO_INV = 0x7fffffff80000001ULL;
 
@@ -286,37 +288,110 @@ MULTI_STARK_V7_HD Ext5 ext5_fmadd_base(Ext5 acc, Ext5 w, uint64_t s) {
     };
 }
 
+// Exact 192-bit deferred Goldilocks multiply-accumulator `lo + hi*2^64 + ov*2^128`.
+// Accumulates up to `2^64 - 1` unreduced 64x64 products with only a single final
+// reduction modulo `p = 2^64 - 2^32 + 1`.
+struct GlAcc192 {
+    uint64_t lo;
+    uint64_t hi;
+    uint64_t ov;
+};
+
+MULTI_STARK_V7_HD GlAcc192 gl_acc192_zero() {
+    return {0ULL, 0ULL, 0ULL};
+}
+
+MULTI_STARK_V7_HD void gl_acc192_madd(GlAcc192& acc, uint64_t a, uint64_t b) {
+#ifdef __CUDA_ARCH__
+    const uint64_t p_lo = a * b;
+    const uint64_t p_hi = __umul64hi(a, b);
+    asm("add.cc.u64 %0, %0, %3;\n\t"
+        "addc.cc.u64 %1, %1, %4;\n\t"
+        "addc.u64 %2, %2, 0;\n\t"
+        : "+l"(acc.lo), "+l"(acc.hi), "+l"(acc.ov)
+        : "l"(p_lo), "l"(p_hi));
+#else
+    const uint64_t a0 = a & 0xffffffffULL;
+    const uint64_t a1 = a >> 32;
+    const uint64_t b0 = b & 0xffffffffULL;
+    const uint64_t b1 = b >> 32;
+    const uint64_t p00 = a0 * b0;
+    const uint64_t p01 = a0 * b1;
+    const uint64_t p10 = a1 * b0;
+    const uint64_t p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const uint64_t p_lo = (p00 & 0xffffffffULL) | (mid << 32);
+    const uint64_t p_hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    const uint64_t new_lo = acc.lo + p_lo;
+    const uint64_t c0 = new_lo < acc.lo ? 1ULL : 0ULL;
+    const uint64_t hi1 = acc.hi + p_hi;
+    const uint64_t c1 = hi1 < acc.hi ? 1ULL : 0ULL;
+    const uint64_t new_hi = hi1 + c0;
+    const uint64_t c2 = new_hi < hi1 ? 1ULL : 0ULL;
+    acc.lo = new_lo;
+    acc.hi = new_hi;
+    acc.ov += c1 + c2;
+#endif
+}
+
+MULTI_STARK_V7_HD uint64_t gl_acc192_reduce(GlAcc192 acc) {
+    const uint64_t r01 = gl_reduce128(acc.lo, acc.hi);
+    if (acc.ov == 0ULL) {
+        return r01;
+    }
+    return gl_canonical_add(r01, gl_mul(acc.ov, GL_EPS2));
+}
+
 // Product in Fp[X] / (X^5 - 3). Works for arbitrary (possibly non-canonical) u64 inputs
-// and always returns canonical representatives in `[0, p)`.
+// and always returns canonical representatives in `[0, p)` using 192-bit deferred
+// accumulation (5 reductions instead of 25).
 MULTI_STARK_V7_HD Ext5 ext5_mul(Ext5 a, Ext5 b) {
-    const uint64_t s0 = gl_mul(a.c0, b.c0);
-    const uint64_t s1 = gl_canonical_add(gl_mul(a.c0, b.c1), gl_mul(a.c1, b.c0));
-    const uint64_t s2 = gl_canonical_add(
-        gl_canonical_add(gl_mul(a.c0, b.c2), gl_mul(a.c1, b.c1)),
-        gl_mul(a.c2, b.c0));
-    const uint64_t s3 = gl_canonical_add(
-        gl_canonical_add(gl_mul(a.c0, b.c3), gl_mul(a.c1, b.c2)),
-        gl_canonical_add(gl_mul(a.c2, b.c1), gl_mul(a.c3, b.c0)));
-    const uint64_t s4 = gl_canonical_add(
-        gl_canonical_add(
-            gl_canonical_add(gl_mul(a.c0, b.c4), gl_mul(a.c1, b.c3)),
-            gl_canonical_add(gl_mul(a.c2, b.c2), gl_mul(a.c3, b.c1))),
-        gl_mul(a.c4, b.c0));
-    const uint64_t s5 = gl_canonical_add(
-        gl_canonical_add(gl_mul(a.c1, b.c4), gl_mul(a.c2, b.c3)),
-        gl_canonical_add(gl_mul(a.c3, b.c2), gl_mul(a.c4, b.c1)));
-    const uint64_t s6 = gl_canonical_add(
-        gl_canonical_add(gl_mul(a.c2, b.c4), gl_mul(a.c3, b.c3)),
-        gl_mul(a.c4, b.c2));
-    const uint64_t s7 = gl_canonical_add(gl_mul(a.c3, b.c4), gl_mul(a.c4, b.c3));
-    const uint64_t s8 = gl_mul(a.c4, b.c4);
+    const uint64_t b1_3 = gl_mul3(b.c1);
+    const uint64_t b2_3 = gl_mul3(b.c2);
+    const uint64_t b3_3 = gl_mul3(b.c3);
+    const uint64_t b4_3 = gl_mul3(b.c4);
+
+    GlAcc192 r0 = gl_acc192_zero();
+    gl_acc192_madd(r0, a.c0, b.c0);
+    gl_acc192_madd(r0, a.c1, b4_3);
+    gl_acc192_madd(r0, a.c2, b3_3);
+    gl_acc192_madd(r0, a.c3, b2_3);
+    gl_acc192_madd(r0, a.c4, b1_3);
+
+    GlAcc192 r1 = gl_acc192_zero();
+    gl_acc192_madd(r1, a.c0, b.c1);
+    gl_acc192_madd(r1, a.c1, b.c0);
+    gl_acc192_madd(r1, a.c2, b4_3);
+    gl_acc192_madd(r1, a.c3, b3_3);
+    gl_acc192_madd(r1, a.c4, b2_3);
+
+    GlAcc192 r2 = gl_acc192_zero();
+    gl_acc192_madd(r2, a.c0, b.c2);
+    gl_acc192_madd(r2, a.c1, b.c1);
+    gl_acc192_madd(r2, a.c2, b.c0);
+    gl_acc192_madd(r2, a.c3, b4_3);
+    gl_acc192_madd(r2, a.c4, b3_3);
+
+    GlAcc192 r3 = gl_acc192_zero();
+    gl_acc192_madd(r3, a.c0, b.c3);
+    gl_acc192_madd(r3, a.c1, b.c2);
+    gl_acc192_madd(r3, a.c2, b.c1);
+    gl_acc192_madd(r3, a.c3, b.c0);
+    gl_acc192_madd(r3, a.c4, b4_3);
+
+    GlAcc192 r4 = gl_acc192_zero();
+    gl_acc192_madd(r4, a.c0, b.c4);
+    gl_acc192_madd(r4, a.c1, b.c3);
+    gl_acc192_madd(r4, a.c2, b.c2);
+    gl_acc192_madd(r4, a.c3, b.c1);
+    gl_acc192_madd(r4, a.c4, b.c0);
 
     return {
-        gl_canonical_add(s0, gl_mul3(s5)),
-        gl_canonical_add(s1, gl_mul3(s6)),
-        gl_canonical_add(s2, gl_mul3(s7)),
-        gl_canonical_add(s3, gl_mul3(s8)),
-        s4,
+        gl_acc192_reduce(r0),
+        gl_acc192_reduce(r1),
+        gl_acc192_reduce(r2),
+        gl_acc192_reduce(r3),
+        gl_acc192_reduce(r4),
     };
 }
 

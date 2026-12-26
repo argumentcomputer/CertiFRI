@@ -665,6 +665,23 @@ pub trait ProofConfig {
         self.pcs().open(rounds, challenger)
     }
 
+    /// Optional device-resident barycentric evaluation of committed stage-1
+    /// LDEs at the pinning point `point`, avoiding full host LDE downloads
+    /// under [`Self::stage_1_pinning`]. Implementations return `None` to fall
+    /// back to portable host evaluation.
+    fn accelerated_stage_1_pins(
+        &self,
+        _stage_1_data: &PcsData<Self>,
+        _log_degrees: &[usize],
+        _fixed: &[Option<Vec<Self::Challenge>>],
+        _point: Self::Challenge,
+    ) -> Option<crate::pinning::ShardPins<Self::Challenge>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Optional device-resident barycentric evaluation of generated stage-1
     /// witness traces at the pinning point `point`. Implementations return
     /// `None` to fall back to portable host evaluation.

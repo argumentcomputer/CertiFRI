@@ -125,6 +125,10 @@ static __device__ __constant__ uint8_t V7_DOMAIN_PERSONAL_DEV[V7_BLAKE2B_DOMAIN_
 static __device__ __constant__ uint8_t V7_ZK_SALT_PERSONAL_DEV[16] = {
     'i','x','/','v','7','z','k','/','s','a','l','t',0,0,0,0
 };
+
+static __device__ __constant__ uint8_t V7_ZK_CSPRNG_PERSONAL_DEV[16] = {
+    'i','x','/','v','7','z','k','/','c','s','p','r','n','g',0,0
+};
 #endif
 
 // RFC 7693 §2.7 message word permutation schedule SIGMA[0..11][0..15].
@@ -453,6 +457,54 @@ MULTI_STARK_B2B_HD void blake2b512_derive_v7_zk_salt(
     uint64_t out_salt[8]) {
     const V7ZkSaltKeyState key_state = blake2b512_prepare_v7_zk_salt_key(salt_seed);
     blake2b512_derive_v7_zk_salt_keyed(key_state, height, row_index, out_salt);
+}
+
+// Precomputed post-key-block state for Protocol `v7-zk` CSPRNG expansion
+// (`key = seed[32]`, `personal = "ix/v7zk/csprng\0\0"`).
+struct V7ZkCsprngKeyState {
+    uint64_t h[8];
+};
+
+MULTI_STARK_B2B_HD V7ZkCsprngKeyState blake2b512_prepare_v7_zk_csprng_key(
+    const uint8_t seed[32]) {
+    V7ZkCsprngKeyState st{};
+#ifdef __CUDA_ARCH__
+    blake2b512_init_personal(st.h, V7_ZK_CSPRNG_PERSONAL_DEV, 32U);
+#else
+    blake2b512_init_personal(st.h, V7_ZK_CSPRNG_PERSONAL, 32U);
+#endif
+    uint64_t key_block[16];
+    key_block[0] = b2b_load_le64(seed);
+    key_block[1] = b2b_load_le64(seed + 8);
+    key_block[2] = b2b_load_le64(seed + 16);
+    key_block[3] = b2b_load_le64(seed + 24);
+    for (unsigned int i = 4; i < 16; ++i) {
+        key_block[i] = 0ULL;
+    }
+    blake2b512_compress(st.h, key_block, 128ULL, 0ULL, false);
+    return st;
+}
+
+// Single-compression 64-byte CSPRNG block from `(tag, idx, ctr)` (24 bytes):
+// counter after 128-byte padded key block + 24-byte message = 152.
+MULTI_STARK_B2B_HD void blake2b512_csprng_block(
+    const V7ZkCsprngKeyState& key_state, uint64_t tag, uint64_t idx,
+    uint64_t ctr, uint64_t out[8]) {
+    uint64_t h[8];
+    for (unsigned int i = 0; i < 8; ++i) {
+        h[i] = key_state.h[i];
+    }
+    uint64_t m[16];
+    m[0] = tag;
+    m[1] = idx;
+    m[2] = ctr;
+    for (unsigned int i = 3; i < 16; ++i) {
+        m[i] = 0ULL;
+    }
+    blake2b512_compress(h, m, 152ULL, 0ULL, true);
+    for (unsigned int i = 0; i < 8; ++i) {
+        out[i] = h[i];
+    }
 }
 
 // Hashes an arbitrary-length byte buffer under `init_state` into 8 LE `u64`

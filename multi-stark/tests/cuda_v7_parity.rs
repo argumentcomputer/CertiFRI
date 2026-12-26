@@ -684,4 +684,344 @@ mod gpu_v7_tests {
             .verify_batch(&cpu_decoded)
             .expect("CPU v7-zk verifier must accept GPU v7-zk proof bytes");
     }
+
+    #[test]
+    fn gpu_v7_and_v7_zk_wide_multicircuit_resident_parity_and_lazy() {
+        // 4-circuit wide mixed-height STARK exercising:
+        // - wide (> 64 col) warp-coalesced FRI reduction & 2D tiled interpolation
+        // - preprocessed table read by lookup expressions (1x trace retention)
+        // - mixed trace heights (2048, 2048, 2048, 1024)
+        // - zero-lookup pass-through circuit (circuit 2)
+        // - stage_1_pinning + open_with_known + multi-circuit v7-zk boundary mask U(X)
+        // - both `SystemWitness::from_stage_1` and `SystemWitness::from_stage_1_lazy`
+        let h_big = 2048usize;
+        let h_small = 1024usize;
+        let w0 = 72usize;
+        let w1 = 24usize;
+
+        // Preprocessed table on circuit 1 (`h_big` rows × 2 cols: `[key, tag]`).
+        let mut prep_vals = Vec::with_capacity(h_big * 2);
+        for r in 0..h_big {
+            let k = Val::from_u64((r as u64) + 11);
+            let t = Val::from_u64(((r as u64) * 3 + 5) % 97);
+            prep_vals.extend_from_slice(&[k, t]);
+        }
+        let prep1 = RowMajorMatrix::new(prep_vals, 2);
+
+        // Circuit 0 (`h_big × 72`): arithmetic constraints + 8 pushes into lookup channels.
+        let mut c0_constraints = Vec::new();
+        for col in 0u32..24 {
+            c0_constraints.push(
+                Expr::main(col) * Expr::main(col + 24) - Expr::main(col + 48),
+            );
+        }
+        let mut c0_lookups = Vec::new();
+        for g in 0u32..4 {
+            c0_lookups.push(Lookup {
+                multiplicity: Expr::Const(Val::ONE),
+                args: vec![Expr::main(g), Expr::main(g + 48)],
+            });
+        }
+        c0_lookups.push(Lookup {
+            multiplicity: Expr::Const(Val::ONE),
+            args: vec![Expr::main(10), Expr::main(11)],
+        });
+        let c0 = CircuitInputs {
+            main_width: w0,
+            preprocessed: None,
+            constraints: c0_constraints,
+            ext_constraints: vec![],
+            lookups: c0_lookups,
+            lookup_group_size: 2,
+        };
+
+        // Circuit 1 (`h_big × 24` + preprocessed `h_big × 2`): pulls from c0 using preprocessed + main cols.
+        let mut c1_lookups = Vec::new();
+        for g in 0u32..4 {
+            c1_lookups.push(Lookup {
+                multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                args: vec![Expr::main(g), Expr::main(g + 4)],
+            });
+        }
+        c1_lookups.push(Lookup {
+            multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+            args: vec![Expr::preprocessed(0), Expr::preprocessed(1)],
+        });
+        let c1 = CircuitInputs {
+            main_width: w1,
+            preprocessed: Some(prep1),
+            constraints: vec![Expr::main(8) + Expr::preprocessed(0) - Expr::main(9)],
+            ext_constraints: vec![],
+            lookups: c1_lookups,
+            lookup_group_size: 2,
+        };
+
+        // Circuit 2 (`h_big × 8`): zero-lookup pass-through circuit.
+        let c2 = CircuitInputs {
+            main_width: 8,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![],
+            lookup_group_size: 1,
+        };
+
+        // Circuit 3 (`h_small × 4`): smaller height (`1024`) pushing+pulling balanced pairs.
+        let c3 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) + Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![
+                Lookup {
+                    multiplicity: Expr::Const(Val::ONE),
+                    args: vec![Expr::main(0), Expr::main(2)],
+                },
+                Lookup {
+                    multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                    args: vec![Expr::main(0), Expr::main(2)],
+                },
+            ],
+            lookup_group_size: 2,
+        };
+
+        // Build valid witness traces.
+        let mut t0 = vec![Val::ZERO; h_big * w0];
+        let mut t1 = vec![Val::ZERO; h_big * w1];
+        let mut t2 = vec![Val::ZERO; h_big * 8];
+        for r in 0..h_big {
+            for col in 0..24 {
+                let a = Val::from_u64((r as u64) * 7 + (col as u64) + 1);
+                let b = Val::from_u64((r as u64) * 11 + (col as u64) * 3 + 2);
+                t0[r * w0 + col] = a;
+                t0[r * w0 + col + 24] = b;
+                t0[r * w0 + col + 48] = a * b;
+            }
+            // Match c1 preprocessed channel `(k, t)` in main cols 10, 11 of c0.
+            let pk = Val::from_u64((r as u64) + 11);
+            let pt = Val::from_u64(((r as u64) * 3 + 5) % 97);
+            t0[r * w0 + 10] = pk;
+            t0[r * w0 + 11] = pt;
+            t0[r * w0 + 10 + 48] = t0[r * w0 + 10] * t0[r * w0 + 10 + 24];
+            t0[r * w0 + 11 + 48] = t0[r * w0 + 11] * t0[r * w0 + 11 + 24];
+
+            for g in 0..4 {
+                t1[r * w1 + g] = t0[r * w0 + g];
+                t1[r * w1 + g + 4] = t0[r * w0 + g + 48];
+            }
+            let x = Val::from_u64((r as u64) + 19);
+            t1[r * w1 + 8] = x;
+            t1[r * w1 + 9] = x + pk;
+
+            let u = Val::from_u64((r as u64) + 2);
+            let v = Val::from_u64((r as u64) * 5 + 3);
+            t2[r * 8] = u;
+            t2[r * 8 + 1] = v;
+            t2[r * 8 + 2] = u * v;
+        }
+        let mut t3 = vec![Val::ZERO; h_small * 4];
+        for r in 0..h_small {
+            let a = Val::from_u64((r as u64) + 13);
+            let b = Val::from_u64((r as u64) * 2 + 1);
+            t3[r * 4] = a;
+            t3[r * 4 + 1] = b;
+            t3[r * 4 + 2] = a + b;
+        }
+        let traces = vec![
+            RowMajorMatrix::new(t0, w0),
+            RowMajorMatrix::new(t1, w1),
+            RowMajorMatrix::new(t2, 8),
+            RowMajorMatrix::new(t3, 4),
+        ];
+        let circuits = vec![c0, c1, c2, c3];
+
+        // 1. Transparent v7: bit-exact GPU == CPU for both materialized and lazy witnesses.
+        let cp = CommitmentParameters {
+            log_blowup: 3,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 2,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+        let (cpu_sys, cpu_pk) =
+            System::new(GoldilocksBlake2b512V7Config::new(cp, fp), circuits.clone());
+        let (gpu_sys, gpu_pk) =
+            System::new(CudaGoldilocksV7Config::new(cp, fp), circuits.clone());
+        assert_eq!(gpu_sys.vk_digest_64, cpu_sys.vk_digest_64);
+
+        let cpu_proof = cpu_sys.prove_batch(
+            &cpu_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: SystemWitness::from_stage_1(traces.clone(), &cpu_sys),
+            }],
+            vec![],
+        );
+        let cpu_bytes = cpu_proof.to_bytes().unwrap();
+
+        let gpu_proof = gpu_sys.prove_batch(
+            &gpu_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: SystemWitness::from_stage_1(traces.clone(), &gpu_sys),
+            }],
+            vec![],
+        );
+        assert_eq!(
+            gpu_proof.to_bytes().unwrap(),
+            cpu_bytes,
+            "Wide 4-circuit CUDA v7 proof bytes must be 100% bit-identical to CPU"
+        );
+        gpu_sys.verify_batch(&gpu_proof).expect("GPU v7 verify");
+
+        let gpu_lazy_proof = gpu_sys.prove_batch(
+            &gpu_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: SystemWitness::from_stage_1_lazy(traces.clone(), &gpu_sys),
+            }],
+            vec![],
+        );
+        assert_eq!(
+            gpu_lazy_proof.to_bytes().unwrap(),
+            cpu_bytes,
+            "Wide 4-circuit CUDA v7 lazy proof bytes must be 100% bit-identical to CPU"
+        );
+
+        // 2. Protocol v7-zk: GPU materialized + lazy proofs cross-verify cleanly on CPU!
+        let (cpu_zk_sys, _) =
+            System::new(GoldilocksBlake2b512V7ZkConfig::new(cp, fp), circuits.clone());
+        let (gpu_zk_sys, gpu_zk_pk) =
+            System::new(CudaGoldilocksV7ZkConfig::new(cp, fp), circuits);
+        assert_eq!(gpu_zk_sys.vk_digest_64, cpu_zk_sys.vk_digest_64);
+
+        for lazy in [false, true] {
+            let witness = if lazy {
+                SystemWitness::from_stage_1_lazy(traces.clone(), &gpu_zk_sys)
+            } else {
+                SystemWitness::from_stage_1(traces.clone(), &gpu_zk_sys)
+            };
+            let zk_proof = gpu_zk_sys.prove_batch(
+                &gpu_zk_pk,
+                vec![ShardInput {
+                    claims: vec![],
+                    witness,
+                }],
+                vec![],
+            );
+            gpu_zk_sys
+                .verify_batch(&zk_proof)
+                .expect("GPU v7-zk self-verify");
+            let zk_bytes = zk_proof.to_bytes().unwrap();
+            let cpu_decoded = multi_stark::batch::BatchProof::<GoldilocksBlake2b512V7ZkConfig>::from_bytes(&zk_bytes)
+                .expect("decode GPU v7-zk proof under CPU config");
+            cpu_zk_sys
+                .verify_batch(&cpu_decoded)
+                .expect("CPU v7-zk verifier must accept GPU wide 4-circuit proof");
+        }
+    }
+
+    #[test]
+    fn gpu_v7_and_v7_zk_memory_reservation_fallback() {
+        let h = 256usize;
+        let c0 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ONE),
+                args: vec![Expr::main(0), Expr::main(2)],
+            }],
+            lookup_group_size: 2,
+        };
+        let c1 = CircuitInputs {
+            main_width: 2,
+            preprocessed: None,
+            constraints: vec![],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                args: vec![Expr::main(0), Expr::main(1)],
+            }],
+            lookup_group_size: 2,
+        };
+        let mut v0 = Vec::with_capacity(h * 4);
+        let mut v1 = Vec::with_capacity(h * 2);
+        for r in 0..h {
+            let a = Val::from_u64((r as u64) + 5);
+            let b = Val::from_u64((r as u64) * 3 + 9);
+            v0.extend_from_slice(&[a, b, a * b, Val::ZERO]);
+            v1.extend_from_slice(&[a, a * b]);
+        }
+        let traces = vec![RowMajorMatrix::new(v0, 4), RowMajorMatrix::new(v1, 2)];
+        let cp = CommitmentParameters {
+            log_blowup: 3,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 1,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+
+        let (cpu_sys, cpu_pk) =
+            System::new(GoldilocksBlake2b512V7Config::new(cp, fp), vec![c0.clone(), c1.clone()]);
+        let cpu_bytes = cpu_sys
+            .prove_batch(
+                &cpu_pk,
+                vec![ShardInput {
+                    claims: vec![],
+                    witness: SystemWitness::from_stage_1(traces.clone(), &cpu_sys),
+                }],
+                vec![],
+            )
+            .to_bytes()
+            .unwrap();
+
+        // Hold back almost all VRAM so admission cleanly falls back without crashing.
+        let _reserve = multi_stark::cuda::DeviceMemoryReservation::new(0, usize::MAX / 2);
+
+        let (gpu_sys, gpu_pk) =
+            System::new(CudaGoldilocksV7Config::new(cp, fp), vec![c0.clone(), c1.clone()]);
+        let gpu_proof = gpu_sys.prove_batch(
+            &gpu_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: SystemWitness::from_stage_1(traces.clone(), &gpu_sys),
+            }],
+            vec![],
+        );
+        assert_eq!(
+            gpu_proof.to_bytes().unwrap(),
+            cpu_bytes,
+            "Fallback CUDA v7 proof under DeviceMemoryReservation must still be bit-exact"
+        );
+
+        let (cpu_zk_sys, _) =
+            System::new(GoldilocksBlake2b512V7ZkConfig::new(cp, fp), vec![c0.clone(), c1.clone()]);
+        let (gpu_zk_sys, gpu_zk_pk) =
+            System::new(CudaGoldilocksV7ZkConfig::new(cp, fp), vec![c0, c1]);
+        let zk_proof = gpu_zk_sys.prove_batch(
+            &gpu_zk_pk,
+            vec![ShardInput {
+                claims: vec![],
+                witness: SystemWitness::from_stage_1(traces, &gpu_zk_sys),
+            }],
+            vec![],
+        );
+        let zk_bytes = zk_proof.to_bytes().unwrap();
+        let cpu_decoded =
+            multi_stark::batch::BatchProof::<GoldilocksBlake2b512V7ZkConfig>::from_bytes(&zk_bytes)
+                .unwrap();
+        cpu_zk_sys
+            .verify_batch(&cpu_decoded)
+            .expect("Fallback CUDA v7-zk proof under DeviceMemoryReservation must verify on CPU");
+    }
 }

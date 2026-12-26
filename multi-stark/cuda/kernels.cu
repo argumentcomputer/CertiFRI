@@ -8982,7 +8982,7 @@ extern "C" int multi_stark_cuda_quotient_forward_batch(
     size_t ext_degree, const MultiStarkNttPlan* plan) {
     if (handles == nullptr || count == 0 || plan == nullptr ||
         plan->shift_powers != nullptr || !is_power_of_two(quotient_size) ||
-        (ext_degree != 2 && ext_degree != 3)) {
+        (ext_degree != 2 && ext_degree != 3 && ext_degree != 5)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     if (count > UINT32_MAX / ext_degree) {
@@ -9036,6 +9036,69 @@ extern "C" int multi_stark_cuda_quotient_forward_batch(
     return static_cast<int>(status);
 }
 
+// Phase B1 (ZK) of deferred quotient LDE: transforms staged quotient values at
+// `lde->values + 2 * ext_degree * quotient_size` (height `quotient_size`, width
+// `ext_degree`) in-place across `count` same-size circuits in one batched NTT,
+// leaving `[0, 2 * ext_degree * quotient_size)` free for telescoping ZK slices.
+extern "C" int multi_stark_cuda_quotient_forward_zk_batch(
+    int device_id, void* const* handles, size_t count, size_t quotient_size,
+    size_t ext_degree, const MultiStarkNttPlan* plan) {
+    if (handles == nullptr || count == 0 || plan == nullptr ||
+        plan->shift_powers != nullptr || !is_power_of_two(quotient_size) ||
+        (ext_degree != 2 && ext_degree != 3 && ext_degree != 5)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (count > UINT32_MAX / ext_degree) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t total_width = count * ext_degree;
+    const size_t staged_elements = ext_degree * quotient_size;
+    if (!product_fits(quotient_size, total_width) ||
+        staged_elements > SIZE_MAX / 3 ||
+        !plan_matches(plan, quotient_size, total_width, quotient_size)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto* lde = static_cast<const ResidentLde*>(handles[i]);
+        if (lde == nullptr || lde->values == nullptr ||
+            !product_fits(lde->height, lde->width) ||
+            lde->height * lde->width < 3 * staged_elements) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+
+    constexpr size_t STACK_BATCH = 64;
+    MultiStarkLdeGroupItem inline_items[STACK_BATCH];
+    MultiStarkLdeGroupItem* heap_items = nullptr;
+    MultiStarkLdeGroupItem* items = inline_items;
+    if (count > STACK_BATCH) {
+        heap_items = new (std::nothrow) MultiStarkLdeGroupItem[count];
+        if (heap_items == nullptr) {
+            return static_cast<int>(cudaErrorMemoryAllocation);
+        }
+        items = heap_items;
+    }
+    uint32_t col_prefix = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto* lde = static_cast<ResidentLde*>(handles[i]);
+        uint64_t* staged = lde->values + 2 * staged_elements;
+        items[i] = {staged, staged, static_cast<uint32_t>(ext_degree), col_prefix};
+        col_prefix += static_cast<uint32_t>(ext_degree);
+    }
+    status = static_cast<cudaError_t>(
+        multi_stark_sppark_forward_group(device_id, items, count, plan));
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) {
+        status = synced;
+    }
+    delete[] heap_items;
+    return static_cast<int>(status);
+}
+
 // Phase B2 of deferred quotient LDE: scatters transformed quotient coefficients
 // from `lde->values + ext_degree * quotient_size` into `lde->values[0..trace_height*width)`
 // and zero-pads the tail `[trace_height*width, lde_height*width)` for `count`
@@ -9046,7 +9109,7 @@ extern "C" int multi_stark_cuda_quotient_gather_slices_batch(
     size_t count, size_t ext_degree, size_t log_blowup) {
     if (handles == nullptr || quotient_sizes == nullptr ||
         quotient_degrees == nullptr || slice_weights == nullptr || count == 0 ||
-        (ext_degree != 2 && ext_degree != 3) || log_blowup == 0 ||
+        (ext_degree != 2 && ext_degree != 3 && ext_degree != 5) || log_blowup == 0 ||
         log_blowup >= sizeof(size_t) * 8) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
@@ -11512,6 +11575,20 @@ extern "C" int multi_stark_cuda_lde_inspect(const void* handle,
     return static_cast<int>(cudaSuccess);
 }
 
+extern "C" int multi_stark_cuda_lde_inspect_trace(
+    const void* handle, const uint64_t** trace_values_out,
+    size_t* trace_height_out, size_t* width_out) {
+    if (handle == nullptr || trace_values_out == nullptr ||
+        trace_height_out == nullptr || width_out == nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const auto* lde = static_cast<const ResidentLde*>(handle);
+    *trace_values_out = lde->trace_values;
+    *trace_height_out = lde->trace_height;
+    *width_out = lde->width;
+    return static_cast<int>(cudaSuccess);
+}
+
 extern "C" int multi_stark_cuda_lde_wrap_device_buffer(int device_id,
                                                        void** handle_out,
                                                        uint64_t* values,
@@ -11531,6 +11608,30 @@ extern "C" int multi_stark_cuda_lde_wrap_device_buffer(int device_id,
         lde->values = values;
         lde->height = height;
         lde->width = width;
+        *handle_out = lde;
+    }
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_lde_wrap_device_buffer_with_trace(
+    int device_id, void** handle_out, uint64_t* values, size_t height,
+    size_t width, uint64_t* trace_values, size_t trace_height) {
+    if (handle_out == nullptr || values == nullptr || height == 0 ||
+        width == 0 || !product_fits(height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *handle_out = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    ResidentLde* lde = nullptr;
+    if (status == cudaSuccess) {
+        status = create_resident_lde(&lde);
+    }
+    if (status == cudaSuccess) {
+        lde->values = values;
+        lde->height = height;
+        lde->width = width;
+        lde->trace_values = trace_values;
+        lde->trace_height = trace_values != nullptr ? trace_height : 0;
         *handle_out = lde;
     }
     return static_cast<int>(status);

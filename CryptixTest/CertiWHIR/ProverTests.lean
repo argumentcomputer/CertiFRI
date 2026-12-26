@@ -710,4 +710,30 @@ def checkProverMsbAntipodalBlinding : Bool :=
 #guard (proveZkMulti paramsC4Zk colsC4 (makeEvalPoint 7 3) (makeSeed32 1) true).isNone
 #guard (proveZkMulti { paramsC4Zk with queries := [65, 4] } colsC4 ep8 (makeSeed32 1) true).isNone
 
+-- 4F. Pass-4 `P2-1` Negative Controls: `proveZkPrecommittedWith` MUST reject empty, short,
+-- all-zero, and `none` per-round (`r ≥ 1`) salt seeds with `none`, while accepting valid seeds!
+def checkPrecommittedPerRoundSaltGuards : Bool :=
+  let master := makeSeed32 42
+  match commitZkOracle paramsC4Zk colsC4 master true with
+  | none => false
+  | some oracle =>
+    let rejectEmpty :=
+      (proveZkPrecommittedWith paramsC4Zk oracle ep8 (fun _ => some ByteArray.empty) true).isNone
+    let rejectAllZero :=
+      (proveZkPrecommittedWith paramsC4Zk oracle ep8
+        (fun _ => some (ByteArray.mk (Array.replicate 32 0))) true).isNone
+    let rejectShort :=
+      (proveZkPrecommittedWith paramsC4Zk oracle ep8
+        (fun _ => some (ByteArray.mk (Array.replicate 31 0x5A))) true).isNone
+    let rejectNone :=
+      (proveZkPrecommittedWith paramsC4Zk oracle ep8 (fun _ => none) true).isNone
+    let acceptValid :=
+      match proveZkPrecommittedWith paramsC4Zk oracle ep8
+          (fun r => some (deriveSubSeed master 3 r.toUInt64)) true with
+      | some out => verifyZkMulti paramsC4Zk ep8 out.targets out.proof
+      | none => false
+    rejectEmpty && rejectAllZero && rejectShort && rejectNone && acceptValid
+
+#guard checkPrecommittedPerRoundSaltGuards
+
 end CryptixTest.CertiWHIR.ProverTests

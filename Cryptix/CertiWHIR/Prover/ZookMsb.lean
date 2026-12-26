@@ -333,7 +333,14 @@ def proveWhirCore (pAct : WhirParams) (fInit wInit : Array GoldilocksExt5)
           let nextB := pAct.roundBlowup (r + 1)
           let nextLogLeaves := pAct.roundLeaves (r + 1)
           let nextLde ← encodeExt5Poly f1 nextM nextB
-          let nextSalt := saltSeedForRound (r + 1)
+          let nextSalt ←
+            if pAct.mode == .zk || pAct.zkSaltBytes > 0 then
+              match saltSeedForRound (r + 1) with
+              | some roundSaltSeed =>
+                if !isValidZkSeed roundSaltSeed then none else some (some roundSaltSeed)
+              | none => none
+            else
+              some (saltSeedForRound (r + 1))
           let nextTree :=
             if useCutTree then
               MerkleTree.buildCut nextLogLeaves leafDom nextSalt (encodeExt5LeafPayload nextLde k)
@@ -542,19 +549,38 @@ private def dotTargetGammas (gammas targets : Array GoldilocksExt5) : Goldilocks
     | r + 1 => go r (c + 1) (acc.add (gammas[c]!.mul targets[c]!))
   go targets.size 0 GoldilocksExt5.zero
 
+/-- Verify that every intermediate ZK round `r = 1 .. numRounds - 1` supplies a valid
+`≥ 32`-byte non-zero salt seed (`Pass-4 P2-1` fail-closed guard matching
+`csprngBaseVec` / `commitZkOracleWith` / `proveZkMulti`). -/
+def validZkRoundSaltSeedsAux (saltSeedForRound : Nat → Option ByteArray) : Nat → Nat → Bool
+  | 0, _ => true
+  | rem + 1, r =>
+    match saltSeedForRound r with
+    | some roundSaltSeed =>
+      if !isValidZkSeed roundSaltSeed then false
+      else validZkRoundSaltSeedsAux saltSeedForRound rem (r + 1)
+    | none => false
+
+/-- Check all per-round salt seeds (`1 ≤ r < numRounds`) for a ZK prover run. -/
+def validZkRoundSaltSeeds (numRounds : Nat) (saltSeedForRound : Nat → Option ByteArray) : Bool :=
+  validZkRoundSaltSeedsAux saltSeedForRound (numRounds - 1) 1
+
 /-- Prove a hiding multi-column `v7-whir-128-zk` proof (`[0xF9, 0x05, 0x00, 0x06]`) from
 a pre-committed `CommittedZkOracle` and per-round salt seed schedule `saltSeedForRound`.
+Fails closed with `none` if any intermediate round `1 ≤ r < p.zkExtParams.numRounds`
+omits its salt seed or supplies a seed `< 32` bytes or all-zero (`Pass-4 P2-1`).
 Implements exact **`P0-1.1`** Fiat-Shamir order and **`P0-1.2`** unconditional MSB blinding,
 accepted bit-for-bit by `Cryptix.CertiWHIR.VerifyZk.verifyZkMulti`! -/
 def proveZkPrecommittedWith (p : WhirParams) (oracle : CommittedZkOracle)
     (evalPoint : Array GoldilocksExt5) (saltSeedForRound : Nat → Option ByteArray)
     (useCutTree : Bool := true) : Option WhirZkProofOutput := do
+  let pExt := p.zkExtParams
   if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid ||
       evalPoint.size != p.logNumRows ||
-      oracle.extCols.size != p.numCols + zookMaskBaseCols then
+      oracle.extCols.size != p.numCols + zookMaskBaseCols ||
+      !validZkRoundSaltSeeds pExt.numRounds saltSeedForRound then
     none
   else
-    let pExt := p.zkExtParams
     let nExt := 2 ^ pExt.logNumRows
     -- MSB-blinded evaluation point `extPoint = evalPoint ++ [0]` (MSB variable fixed to 0)
     let extPoint := evalPoint.push GoldilocksExt5.zero
@@ -681,5 +707,89 @@ theorem proveZk_3byte_seed_none (p : WhirParams) (col : Array Goldilocks)
     (evalPoint : Array GoldilocksExt5) (useCutTree : Bool) :
     proveZk p col evalPoint (ByteArray.mk #[1, 2, 3]) useCutTree = none :=
   proveZk_short_seed_none p col evalPoint (ByteArray.mk #[1, 2, 3]) useCutTree (by decide)
+
+/-! ## `Pass-4 P2-1` Per-Round Salt Seed Enforcement Theorems -/
+
+private theorem validZkRoundSaltSeedsAux_false_of_invalid
+    (saltSeedForRound : Nat → Option ByteArray) :
+    ∀ (rem start r : Nat), start ≤ r → r < start + rem →
+      (match saltSeedForRound r with
+       | some s => isValidZkSeed s = false
+       | none => True) →
+      validZkRoundSaltSeedsAux saltSeedForRound rem start = false
+  | 0, _, _, _, hlt, _ => by omega
+  | rem + 1, start, r, hle, hlt, hbad => by
+    unfold validZkRoundSaltSeedsAux
+    by_cases heq : r = start
+    · subst heq
+      cases hs : saltSeedForRound r with
+      | none => rfl
+      | some s =>
+        rw [hs] at hbad
+        simp [hbad]
+    · cases hs : saltSeedForRound start with
+      | none => rfl
+      | some s =>
+        by_cases hv : isValidZkSeed s = true
+        · simp only [hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          exact validZkRoundSaltSeedsAux_false_of_invalid saltSeedForRound rem (start + 1) r
+            (by omega) (by omega) hbad
+        · simp [hv]
+
+theorem validZkRoundSaltSeeds_false_of_none {numRounds r : Nat}
+    {saltSeedForRound : Nat → Option ByteArray}
+    (hr1 : 1 ≤ r) (hr2 : r < numRounds) (hnone : saltSeedForRound r = none) :
+    validZkRoundSaltSeeds numRounds saltSeedForRound = false := by
+  unfold validZkRoundSaltSeeds
+  exact validZkRoundSaltSeedsAux_false_of_invalid saltSeedForRound (numRounds - 1) 1 r
+    hr1 (by omega) (by rw [hnone]; trivial)
+
+theorem validZkRoundSaltSeeds_false_of_invalid_seed {numRounds r : Nat}
+    {saltSeedForRound : Nat → Option ByteArray} {seed : ByteArray}
+    (hr1 : 1 ≤ r) (hr2 : r < numRounds)
+    (hsome : saltSeedForRound r = some seed) (hbad : isValidZkSeed seed = false) :
+    validZkRoundSaltSeeds numRounds saltSeedForRound = false := by
+  unfold validZkRoundSaltSeeds
+  exact validZkRoundSaltSeedsAux_false_of_invalid saltSeedForRound (numRounds - 1) 1 r
+    hr1 (by omega) (by rw [hsome]; exact hbad)
+
+theorem proveZkPrecommittedWith_invalid_round_salt_none (p : WhirParams)
+    (oracle : CommittedZkOracle) (evalPoint : Array GoldilocksExt5)
+    (saltSeedForRound : Nat → Option ByteArray) (useCutTree : Bool)
+    {r : Nat} {seed : ByteArray}
+    (hr1 : 1 ≤ r) (hr2 : r < p.zkExtParams.numRounds)
+    (hsome : saltSeedForRound r = some seed) (hbad : isValidZkSeed seed = false) :
+    proveZkPrecommittedWith p oracle evalPoint saltSeedForRound useCutTree = none := by
+  unfold proveZkPrecommittedWith
+  have hf := validZkRoundSaltSeeds_false_of_invalid_seed hr1 hr2 hsome hbad
+  simp [hf]
+
+theorem proveZkPrecommittedWith_empty_round_salt_none (p : WhirParams)
+    (oracle : CommittedZkOracle) (evalPoint : Array GoldilocksExt5)
+    (saltSeedForRound : Nat → Option ByteArray) (useCutTree : Bool)
+    {r : Nat} (hr1 : 1 ≤ r) (hr2 : r < p.zkExtParams.numRounds)
+    (hempty : saltSeedForRound r = some ByteArray.empty) :
+    proveZkPrecommittedWith p oracle evalPoint saltSeedForRound useCutTree = none :=
+  proveZkPrecommittedWith_invalid_round_salt_none p oracle evalPoint saltSeedForRound useCutTree
+    hr1 hr2 hempty (isValidZkSeed_false_of_lt (by decide))
+
+theorem proveZkPrecommittedWith_all_zero_round_salt_none (p : WhirParams)
+    (oracle : CommittedZkOracle) (evalPoint : Array GoldilocksExt5)
+    (saltSeedForRound : Nat → Option ByteArray) (useCutTree : Bool)
+    {r : Nat} {seed : ByteArray} (hr1 : 1 ≤ r) (hr2 : r < p.zkExtParams.numRounds)
+    (hsome : saltSeedForRound r = some seed) (hzero : seed.data.all (· == 0) = true) :
+    proveZkPrecommittedWith p oracle evalPoint saltSeedForRound useCutTree = none :=
+  proveZkPrecommittedWith_invalid_round_salt_none p oracle evalPoint saltSeedForRound useCutTree
+    hr1 hr2 hsome (isValidZkSeed_false_of_all_zero hzero)
+
+theorem proveZkPrecommittedWith_none_round_salt_none (p : WhirParams)
+    (oracle : CommittedZkOracle) (evalPoint : Array GoldilocksExt5)
+    (saltSeedForRound : Nat → Option ByteArray) (useCutTree : Bool)
+    {r : Nat} (hr1 : 1 ≤ r) (hr2 : r < p.zkExtParams.numRounds)
+    (hnone : saltSeedForRound r = none) :
+    proveZkPrecommittedWith p oracle evalPoint saltSeedForRound useCutTree = none := by
+  unfold proveZkPrecommittedWith
+  have hf := validZkRoundSaltSeeds_false_of_none hr1 hr2 hnone
+  simp [hf]
 
 end Cryptix.CertiWHIR.Prover

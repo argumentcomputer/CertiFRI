@@ -6,8 +6,11 @@ import Cryptix.CertiWHIR.Prover
 import Cryptix.Ntt.Goldilocks
 import Cryptix.Merkle.Blake2b8Way
 import Cryptix.CertiBlake2b
+import Cryptix.CertiBlake2b.Proofs
+import Cryptix.CertiBlake2b.P3Bridge
 import Cryptix.Sha3
 import Cryptix.B2M16
+import Cryptix.B2M16.Proofs
 import Cryptix.Hcbpt512
 import Cryptix.BlackQuartz
 import Cryptix.CertiXChaCha20

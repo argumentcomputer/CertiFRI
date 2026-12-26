@@ -1,5 +1,6 @@
 import CryptixProofs.CertiFRI
 import CryptixProofs.CertiWHIR
+import CryptixProofs.CertiBlake2b
 
 /-!
 # CryptixProofs

@@ -1,7 +1,10 @@
 import Cryptix.CertiFRI.P3.V7Transcript
 import Cryptix.CertiFRI.P3.DomainSep
 import Cryptix.CertiBlake2b
+import Cryptix.CertiBlake2b.Proofs
+import Cryptix.CertiBlake2b.P3Bridge
 import Cryptix.B2M16
+import Cryptix.B2M16.Proofs
 import Cryptix.Hcbpt512
 import Cryptix.BlackQuartz
 import Cryptix.CertiXChaCha20
@@ -104,6 +107,43 @@ private def all66LiveTags : List (List UInt8) :=
 #guard (hashChecked 64 ByteArray.empty ByteArray.empty ByteArray.empty katBytesAbc).toOption ==
   some katDigestAbc.toBytes
 
+-- `CertiBlake2b` codec, `hashPair64WithSaltPersonal`, `hashChecked` truncation, & `P3Bridge` checks.
+private def certiBlake2bBridgeChecks : Bool :=
+  let salt := mkSeqBytes 0x11 16
+  let pers := DomainTag.ixB2mNode.personal
+  let key := mkSeqBytes 0x22 32
+  let m0 := ByteArray.empty
+  let m128 := mkSeqBytes 0x00 128
+  let m129 := mkSeqBytes 0x00 129
+  let m257 := mkSeqBytes 0x05 257
+  let d1 := Cryptix.CertiBlake2b.hash m128
+  let d2 := Cryptix.CertiBlake2b.hash m129
+  let pairDirect := hashPair64WithSaltPersonal salt pers d1 d2
+  let pairStream := hashWithSaltPersonal salt pers (d1.toBytes ++ d2.toBytes)
+  let p3Ok :=
+    P3Bridge.toP3Digest (Cryptix.CertiBlake2b.hash m0) == Cryptix.CertiFRI.P3.Blake2b.hash m0 &&
+    P3Bridge.toP3Digest (Cryptix.CertiBlake2b.hash m128) == Cryptix.CertiFRI.P3.Blake2b.hash m128 &&
+    P3Bridge.toP3Digest (Cryptix.CertiBlake2b.hash m129) == Cryptix.CertiFRI.P3.Blake2b.hash m129 &&
+    P3Bridge.toP3Digest (Cryptix.CertiBlake2b.hash m257) == Cryptix.CertiFRI.P3.Blake2b.hash m257 &&
+    P3Bridge.toP3Digest (Cryptix.CertiBlake2b.hashWithPersonal pers m257) ==
+      Cryptix.CertiFRI.P3.Blake2b.hashWithPersonal pers m257 &&
+    P3Bridge.toP3Digest (Cryptix.CertiBlake2b.hashKeyed key pers m257) ==
+      Cryptix.CertiFRI.P3.Blake2b.hashKeyed key pers m257 &&
+    P3Bridge.toP3Digest (hashPair64WithSaltPersonal ByteArray.empty pers d1 d2) ==
+      Cryptix.CertiFRI.P3.Blake2b.hashPair64WithPersonal pers
+        (P3Bridge.toP3Digest d1) (P3Bridge.toP3Digest d2)
+  let checkedOk :=
+    (match hashChecked 32 key salt pers m129 with | .ok b => b.size == 32 | .error _ => false) &&
+    (match hashChecked 1 key salt pers m0 with | .ok b => b.size == 1 | .error _ => false) &&
+    (hashChecked 64 key salt pers m129).toOption ==
+      some (hashKeyedWithSaltPersonal key salt pers m129).toBytes
+  Cryptix.CertiBlake2b.Digest64.ofBytes? d1.toBytes == some d1 &&
+  Cryptix.CertiBlake2b.Digest64.ofBytesAt? (d1.toBytes ++ d2.toBytes) 64 == some d2 &&
+  pairDirect == pairStream &&
+  p3Ok && checkedOk
+
+#guard certiBlake2bBridgeChecks
+
 end DomainDisjointness
 
 /-! ## 2. `Cryptix.B2M16` (`E9 08` Streaming Merkle Tree) -/
@@ -123,6 +163,22 @@ private def b2mRoundtrip (len : Nat) : Bool :=
 #guard b2mRoundtrip 16384
 #guard b2mRoundtrip 16385
 #guard b2mRoundtrip 32768
+#guard b2mRoundtrip 49153
+#guard b2mRoundtrip 81920
+
+private def b2mStreamMatchesRoot (len : Nat) : Bool :=
+  let data := mkSeqBytes 0x73 len
+  streamRoot data == root data
+
+#guard b2mStreamMatchesRoot 0
+#guard b2mStreamMatchesRoot 1
+#guard b2mStreamMatchesRoot 16384
+#guard b2mStreamMatchesRoot 16385
+#guard b2mStreamMatchesRoot 32768
+#guard b2mStreamMatchesRoot 32769
+#guard b2mStreamMatchesRoot 49153
+#guard b2mStreamMatchesRoot 65536
+#guard b2mStreamMatchesRoot 81920
 
 private def b2mNegativeControls : Bool :=
   let data := mkSeqBytes 0x51 16385

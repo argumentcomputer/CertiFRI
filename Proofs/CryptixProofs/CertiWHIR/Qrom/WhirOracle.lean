@@ -998,14 +998,100 @@ def absorb2Key (r : UInt64) (st d0 d1 : Digest64) : WhirQromX :=
     (BoundedBytes.ofByteArray (absorbMsg r st (digest64PairBytes d0 d1))
       (absorbMsg_digest64Pair_size_le r st d0 d1))
 
-/-- Coupled Round-0 PoW parent lookup: given `st` (Round-8 squeezed state), returns the unique
-`yPow` from `D (powKey nonce stPrev) = some yPow` chained through
-`D (absorb1Key 8 stPrev (yPow 0)) = some yAbs` with `yAbs 0 = st`. -/
-noncomputable def powParentOfDb (D : WhirQromX → Option WhirQromY) (st : Digest64) :
+/-- Serialize an `Array GoldilocksExt5` as concatenated 40-byte canonical encodings (matching
+the residual polynomial absorption loop in `verifyWhirCoreWith`). -/
+def encodeExt5Arr (xs : Array GoldilocksExt5) : ByteArray :=
+  xs.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty
+
+private theorem foldl_pushExt5_size : ∀ (l : List GoldilocksExt5) (init : ByteArray),
+    (l.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) init).size = init.size + 40 * l.length
+  | [], init => by simp
+  | x :: tl, init => by
+    rw [List.foldl_cons, foldl_pushExt5_size, goldilocksExt5_pushBytes_size, List.length_cons]
+    omega
+
+theorem encodeExt5Arr_size (xs : Array GoldilocksExt5) :
+    (encodeExt5Arr xs).size = 40 * xs.size := by
+  unfold encodeExt5Arr
+  rw [← Array.foldl_toList, foldl_pushExt5_size]
+  have h0 : ByteArray.empty.size = 0 := rfl
+  rw [h0, zero_add, Array.length_toList]
+
+theorem encodeExt5Arr_injective : Function.Injective encodeExt5Arr := by
+  have hlist : ∀ (l1 l2 : List GoldilocksExt5),
+      l1.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty =
+      l2.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty → l1 = l2 := by
+    intro l1
+    induction l1 using List.reverseRecOn with
+    | nil =>
+      intro l2 h
+      cases l2 with
+      | nil => rfl
+      | cons y tl2 =>
+        have hsz := congrArg ByteArray.size h
+        rw [foldl_pushExt5_size, foldl_pushExt5_size] at hsz
+        simp at hsz
+    | append_singleton xs1 x1 ih =>
+      intro l2 h
+      induction l2 using List.reverseRecOn with
+      | nil =>
+        have hsz := congrArg ByteArray.size h
+        rw [foldl_pushExt5_size, foldl_pushExt5_size] at hsz
+        simp at hsz
+      | append_singleton xs2 x2 _ =>
+        simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at h
+        obtain ⟨hpref, hx⟩ := goldilocksExt5_pushBytes_injective_both h
+        rw [ih xs2 hpref, hx]
+  intro a b h
+  unfold encodeExt5Arr at h
+  rw [← Array.foldl_toList, ← Array.foldl_toList] at h
+  exact Array.toList_inj.mp (hlist a.toList b.toList h)
+
+noncomputable def decodeExt5Arr (len : ℕ) (bs : ByteArray) : Option (Array GoldilocksExt5) := by
+  classical
+  exact if h : ∃ arr : Array GoldilocksExt5, arr.size = len ∧ encodeExt5Arr arr = bs then
+    some h.choose
+  else none
+
+theorem decodeExt5Arr_eq {len : ℕ} {arr : Array GoldilocksExt5} (hsz : arr.size = len) :
+    decodeExt5Arr len (encodeExt5Arr arr) = some arr := by
+  classical
+  have hex : ∃ arr' : Array GoldilocksExt5, arr'.size = len ∧ encodeExt5Arr arr' = encodeExt5Arr arr :=
+    ⟨arr, hsz, rfl⟩
+  unfold decodeExt5Arr
+  rw [dite_eq_left hex]
+  exact congrArg some (encodeExt5Arr_injective hex.choose_spec.2)
+
+/-- PoW-coupled squeeze rounds across all 4 WHIR rounds (`r ∈ {8, 14, 20, 25}`). -/
+def isWhirPowRound (r : UInt64) : Bool :=
+  r == 8 || r == 14 || r == 20 || r == 25
+
+/-- Non-PoW absorb-coupled squeeze rounds across Setup, Rounds `0..3`, and Terminal Sumcheck
+(`r ∈ {1..6, 9..12, 15..18, 21..23, 26..34}`). -/
+def isWhirAbsSqzRound (r : UInt64) : Bool :=
+  (1 ≤ r.toNat && r.toNat ≤ 6) ||
+  (9 ≤ r.toNat && r.toNat ≤ 12) ||
+  (15 ≤ r.toNat && r.toNat ≤ 18) ||
+  (21 ≤ r.toNat && r.toNat ≤ 23) ||
+  (26 ≤ r.toNat && r.toNat ≤ 34)
+
+theorem isWhirPowRound_disjoint_absSqz {r : UInt64}
+    (habs : isWhirAbsSqzRound r = true) : isWhirPowRound r = false := by
+  unfold isWhirAbsSqzRound at habs
+  unfold isWhirPowRound
+  simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at habs
+  have hne : r ≠ 8 ∧ r ≠ 14 ∧ r ≠ 20 ∧ r ≠ 25 := by
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> intro h <;> subst h <;> simp at habs
+  simp [hne.1, hne.2.1, hne.2.2.1, hne.2.2.2]
+
+/-- Coupled PoW parent lookup for any PoW-coupled round `r ∈ {8, 14, 20, 25}`:
+given squeezed state `st`, returns the unique `yPow` from `D (powKey nonce stPrev) = some yPow`
+chained through `D (absorb1Key r stPrev (yPow 0)) = some yAbs` with `yAbs 0 = st`. -/
+noncomputable def powParentOfDb (D : WhirQromX → Option WhirQromY) (r : UInt64) (st : Digest64) :
     Option WhirQromY := by
   classical
   exact if h : ∃ t : Digest64 × Digest64 × UInt64 × WhirQromY × WhirQromY,
-      D (absorb1Key 8 t.1 t.2.1) = some t.2.2.2.1 ∧ t.2.2.2.1 0 = st ∧
+      D (absorb1Key r t.1 t.2.1) = some t.2.2.2.1 ∧ t.2.2.2.1 0 = st ∧
       D (powKey t.2.2.1 t.1) = some t.2.2.2.2 ∧ t.2.2.2.2 0 = t.2.1 then
     some h.choose.2.2.2.2
   else none
@@ -1027,16 +1113,16 @@ theorem absorb1Key_injective {r₁ r₂ : UInt64} {st₁ st₂ d₁ d₂ : Diges
   exact ⟨congrArg Prod.fst htup, congrArg (fun t => t.2.1) htup,
     digest64Bytes_injective (congrArg (fun t => t.2.2) htup)⟩
 
-/-- Under `¬ DbHasCollision whirObs D`, `powParentOfDb D st` uniquely recovers `yPow`. -/
+/-- Under `¬ DbHasCollision whirObs D`, `powParentOfDb D r st` uniquely recovers `yPow`. -/
 theorem powParentOfDb_eq_of_noCol {D : WhirQromX → Option WhirQromY}
     (hNoCol : ¬ DbHasCollision whirObs D)
-    {stPrev dPow st : Digest64} {nonce : UInt64} {yAbs yPow : WhirQromY}
-    (hAbs : D (absorb1Key 8 stPrev dPow) = some yAbs) (hAbs0 : yAbs 0 = st)
+    {r : UInt64} {stPrev dPow st : Digest64} {nonce : UInt64} {yAbs yPow : WhirQromY}
+    (hAbs : D (absorb1Key r stPrev dPow) = some yAbs) (hAbs0 : yAbs 0 = st)
     (hPow : D (powKey nonce stPrev) = some yPow) (hPow0 : yPow 0 = dPow) :
-    powParentOfDb D st = some yPow := by
+    powParentOfDb D r st = some yPow := by
   classical
   have hex : ∃ t : Digest64 × Digest64 × UInt64 × WhirQromY × WhirQromY,
-      D (absorb1Key 8 t.1 t.2.1) = some t.2.2.2.1 ∧ t.2.2.2.1 0 = st ∧
+      D (absorb1Key r t.1 t.2.1) = some t.2.2.2.1 ∧ t.2.2.2.1 0 = st ∧
       D (powKey t.2.2.1 t.1) = some t.2.2.2.2 ∧ t.2.2.2.2 0 = t.2.1 :=
     ⟨(stPrev, dPow, nonce, yAbs, yPow), hAbs, hAbs0, hPow, hPow0⟩
   unfold powParentOfDb
@@ -1047,7 +1133,7 @@ theorem powParentOfDb_eq_of_noCol {D : WhirQromX → Option WhirQromY}
   rw [hch] at hspec
   obtain ⟨hAbs', hAbs0', hPow', hPow0'⟩ := hspec
   dsimp only at hAbs' hAbs0' hPow' hPow0'
-  have hAbsKey : absorb1Key 8 stPrev' dPow' = absorb1Key 8 stPrev dPow := by
+  have hAbsKey : absorb1Key r stPrev' dPow' = absorb1Key r stPrev dPow := by
     by_contra hne
     exact hNoCol ⟨_, _, hne, yAbs', yAbs, st, hAbs', hAbs, by simp [whirObs, hAbs0'],
       by simp [whirObs, hAbs0]⟩
@@ -1108,10 +1194,10 @@ ever unfolding 12-round RFC 7693 `BLAKE2b-512`; every verifier query hits `D x =
 def whirFallbackDigest : Digest64 := V7Challenger.zeroDigest
 
 /-- **Unified hash-only executable `WhirHashOracle` backed by `D : WhirQromX → Option WhirQromY`:**
-every `.compress` and `.hash` call (including `V7Challenger` XOF squeezes for rounds `1..6`
-coupled with their `.whirAbsorb` parent, round `8` coupled with its `.whirPow` parent, and all
-other rounds via `squeezeBaseKey`) reads directly from the SAME `.compress`/`.hash` database `D`
-inspected by `WhirDbBad`! -/
+every `.compress` and `.hash` call (including `V7Challenger` XOF squeezes across ALL 4 WHIR rounds
+and terminal sumcheck — coupled with their `.whirAbsorb` parent on `isWhirAbsSqzRound` and with
+their `.whirPow` parent on `isWhirPowRound ∈ {8, 14, 20, 25}`) reads directly from the SAME
+`.compress`/`.hash` database `D` inspected by `WhirDbBad`! -/
 noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHashOracle where
   compressPair dom l r :=
     match D (.compress dom l r) with
@@ -1122,14 +1208,14 @@ noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHash
       match decodeSqueezeMsg bs with
       | some (r, st, ctr) =>
         if hctr : ctr.toNat < 24 then
-          if r == 8 then
-            match powParentOfDb D st with
+          if isWhirPowRound r then
+            match powParentOfDb D r st with
             | some yPow => yPow ⟨ctr.toNat + 1, by omega⟩
             | none =>
               match D (squeezeBaseKey r st) with
               | some y => y ⟨ctr.toNat, by omega⟩
               | none => whirFallbackDigest
-          else if 1 ≤ r.toNat ∧ r.toNat ≤ 6 then
+          else if isWhirAbsSqzRound r then
             match absorbParentYOfDb D r st with
             | some yAbs => yAbs ⟨ctr.toNat + 1, by omega⟩
             | none =>
@@ -1142,11 +1228,12 @@ noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHash
             | none => whirFallbackDigest
         else whirFallbackDigest
       | none => whirFallbackDigest
-    else if h : bs.size ≤ whirMaxHashBytes then
-      match D (.hash dom (BoundedBytes.ofByteArray bs h)) with
-      | some y => y 0
-      | none => whirFallbackDigest
-    else whirFallbackDigest
+    else @dite _ (bs.size ≤ whirMaxHashBytes) (Classical.propDecidable _)
+      (fun h =>
+        match D (.hash dom (BoundedBytes.ofByteArray bs h)) with
+        | some y => y 0
+        | none => whirFallbackDigest)
+      (fun _ => whirFallbackDigest)
 
 theorem whirOracleOfDb_compressPair_some {D : WhirQromX → Option WhirQromY}
     {dom : Blake2bDomain} {l r : Digest64} {y : WhirQromY}
@@ -1167,51 +1254,51 @@ theorem whirOracleOfDb_hashBytes_ne_sqz {D : WhirQromX → Option WhirQromY}
 
 theorem whirOracleOfDb_hashBytes_sqz_other {D : WhirQromX → Option WhirQromY}
     {r ctr : UInt64} {st : Digest64} {y : WhirQromY}
-    (hr8 : r ≠ 8) (hr16 : ¬ (1 ≤ r.toNat ∧ r.toNat ≤ 6)) (hctr : ctr.toNat < 24)
+    (hrPow : isWhirPowRound r = false) (hrAbs : isWhirAbsSqzRound r = false) (hctr : ctr.toNat < 24)
     (hy : D (squeezeBaseKey r st) = some y) :
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) = y ⟨ctr.toNat, by omega⟩ := by
-  have hr8b : (r == 8) = false := beq_false_of_ne hr8
   unfold whirOracleOfDb
   dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
   dsimp only
-  rw [dite_eq_left hctr, hr8b, ite_eq_right Bool.false_ne_true, ite_eq_right hr16, hy]
+  rw [dite_eq_left hctr, hrPow, ite_eq_right Bool.false_ne_true, hrAbs,
+    ite_eq_right Bool.false_ne_true, hy]
 
-theorem whirOracleOfDb_hashBytes_sqz_1to6 {D : WhirQromX → Option WhirQromY}
+theorem whirOracleOfDb_hashBytes_sqz_abs {D : WhirQromX → Option WhirQromY}
     {r ctr : UInt64} {st : Digest64} {yAbs : WhirQromY}
-    (hr16 : 1 ≤ r.toNat ∧ r.toNat ≤ 6) (hctr : ctr.toNat < 24)
+    (hrAbs : isWhirAbsSqzRound r = true) (hctr : ctr.toNat < 24)
     (hap : absorbParentYOfDb D r st = some yAbs) :
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) =
       yAbs ⟨ctr.toNat + 1, by omega⟩ := by
-  have hr8 : r ≠ 8 := fun h => by subst h; simp at hr16
-  have hr8b : (r == 8) = false := beq_false_of_ne hr8
+  have hrPow := isWhirPowRound_disjoint_absSqz hrAbs
   unfold whirOracleOfDb
   dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
   dsimp only
-  rw [dite_eq_left hctr, hr8b, ite_eq_right Bool.false_ne_true, ite_eq_left hr16, hap]
+  rw [dite_eq_left hctr, hrPow, ite_eq_right Bool.false_ne_true, hrAbs, ite_eq_left rfl, hap]
 
-theorem whirOracleOfDb_hashBytes_sqz_8 {D : WhirQromX → Option WhirQromY}
-    {ctr : UInt64} {st : Digest64} {yPow : WhirQromY}
-    (hctr : ctr.toNat < 24) (hpp : powParentOfDb D st = some yPow) :
-    (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg 8 st ctr) =
+theorem whirOracleOfDb_hashBytes_sqz_pow {D : WhirQromX → Option WhirQromY}
+    {r ctr : UInt64} {st : Digest64} {yPow : WhirQromY}
+    (hrPow : isWhirPowRound r = true) (hctr : ctr.toNat < 24)
+    (hpp : powParentOfDb D r st = some yPow) :
+    (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) =
       yPow ⟨ctr.toNat + 1, by omega⟩ := by
   unfold whirOracleOfDb
   dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
   dsimp only
-  rw [dite_eq_left hctr, show ((8 : UInt64) == 8) = true from rfl, ite_eq_left rfl, hpp]
+  rw [dite_eq_left hctr, hrPow, ite_eq_left rfl, hpp]
 
 attribute [irreducible] whirOracleOfDb
 
-/-- **Explicit DB-Alignment Theorem (`whirOracleOfDb_queries_hit_db` — `P0-1.B` Non-Vacuity!):**
+/-- **Explicit DB-Alignment Theorem (`whirOracleOfDb_queries_hit_db` — `P0-1`):**
 Proves that EVERY oracle call executed by `verifyTransparentMultiWith` / `verifyZkMultiWith`
 (Merkle `compressPair`, Merkle `hashRows`, `chInitWith`, `chFlushWith`, `observeTaggedWith`,
-`powDigestWith`, and `chSqueezeBlockWith` across Round-0 rounds `1..6`, Round-8 PoW+Query,
-and Round-1..3 rounds `≥ 9`) hits the EXACT `.compress`/`.hash` entries of `D`! -/
+`powDigestWith`, and `chSqueezeBlockWith` across ALL 4 WHIR rounds `0..3` and terminal sumcheck)
+hits the EXACT `.compress`/`.hash` entries of `D`! -/
 theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
     -- (1) Merkle 2-to-1 compression hits `D (.compress .whirNode l r)`
     (∀ (leafDom : Blake2bDomain) (l r : Digest64) (y : WhirQromY),
@@ -1244,9 +1331,9 @@ theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
     (∀ (ch : V7Challenger) (nonce : Goldilocks), ch.pending.size = 0 → ∀ (yPow : WhirQromY),
       D (powKey nonce.val ch.state) = some yPow →
       powDigestWith (whirOracleOfDb D) ch nonce = (ch, yPow 0)) ∧
-    -- (7) `chSqueezeBlockWith` (`1 ≤ c.round ≤ 6`, collision-free `D`) hits coupled `.whirAbsorb` parent
+    -- (7) `chSqueezeBlockWith` (`isWhirAbsSqzRound`, collision-free `D`) hits coupled `.whirAbsorb` parent
     (∀ (c : V7Challenger), c.pending.size = 0 → c.squeezeDomain = .whirSqueeze →
-      (1 ≤ c.round.toNat ∧ c.round.toNat ≤ 6) → ∀ (hctr : c.squeezeCtr.toNat < 24),
+      isWhirAbsSqzRound c.round = true → ∀ (hctr : c.squeezeCtr.toNat < 24),
       ¬ DbHasCollision whirObs D →
       ∀ (stPrev : Digest64) (pend : ByteArray)
         (hsz : (absorbMsg c.round stPrev pend).size ≤ whirMaxHashBytes) (yAbs : WhirQromY),
@@ -1254,18 +1341,18 @@ theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
       yAbs 0 = c.state →
       (chSqueezeBlockWith (whirOracleOfDb D) c).2 =
         digest64Words (yAbs ⟨c.squeezeCtr.toNat + 1, by omega⟩)) ∧
-    -- (8) `chSqueezeBlockWith` (`c.round = 8`, collision-free `D`) hits coupled `D (powKey nonce stPrev)`
+    -- (8) `chSqueezeBlockWith` (`isWhirPowRound ∈ {8, 14, 20, 25}`, collision-free `D`) hits coupled `D (powKey nonce stPrev)`
     (∀ (c : V7Challenger), c.pending.size = 0 → c.squeezeDomain = .whirSqueeze →
-      c.round = 8 → ∀ (hctr : c.squeezeCtr.toNat < 24),
+      isWhirPowRound c.round = true → ∀ (hctr : c.squeezeCtr.toNat < 24),
       ¬ DbHasCollision whirObs D →
       ∀ (stPrev dPow : Digest64) (nonce : UInt64) (yAbs yPow : WhirQromY),
-      D (absorb1Key 8 stPrev dPow) = some yAbs → yAbs 0 = c.state →
+      D (absorb1Key c.round stPrev dPow) = some yAbs → yAbs 0 = c.state →
       D (powKey nonce stPrev) = some yPow → yPow 0 = dPow →
       (chSqueezeBlockWith (whirOracleOfDb D) c).2 =
         digest64Words (yPow ⟨c.squeezeCtr.toNat + 1, by omega⟩)) ∧
-    -- (9) `chSqueezeBlockWith` (other rounds, e.g. Round-1..3 `c.round ≥ 9`) hits `D (squeezeBaseKey c.round c.state)`
+    -- (9) `chSqueezeBlockWith` (other rounds) hits `D (squeezeBaseKey c.round c.state)`
     (∀ (c : V7Challenger), c.pending.size = 0 → c.squeezeDomain = .whirSqueeze →
-      c.round ≠ 8 → ¬ (1 ≤ c.round.toNat ∧ c.round.toNat ≤ 6) →
+      isWhirPowRound c.round = false → isWhirAbsSqzRound c.round = false →
       ∀ (hctr : c.squeezeCtr.toNat < 24) (y : WhirQromY),
       D (squeezeBaseKey c.round c.state) = some y →
       (chSqueezeBlockWith (whirOracleOfDb D) c).2 = digest64Words (y ⟨c.squeezeCtr.toNat, by omega⟩)) := by
@@ -1308,7 +1395,7 @@ theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
     rw [hmsg]
     unfold powKey at hyPow
     rw [whirOracleOfDb_hashBytes_ne_sqz (by decide) (powMsg_size_le nonce.val ch.state) hyPow]
-  · intro c hemp hsq hr16 hctr hNoCol stPrev pend hsz yAbs hAbs hAbs0
+  · intro c hemp hsq hrAbs hctr hNoCol stPrev pend hsz yAbs hAbs hAbs0
     have hfl : chFlushWith (whirOracleOfDb D) c = c := by
       unfold chFlushWith; simp [hemp]
     have hap := absorbParentYOfDb_eq_of_noCol hNoCol hAbs hAbs0
@@ -1317,18 +1404,18 @@ theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
     rw [hfl, hsq]
     have hmsg : pushU64LE (pushDigest64 (pushU64LE ByteArray.empty c.round) c.state) c.squeezeCtr =
         squeezeMsg c.round c.state c.squeezeCtr := rfl
-    rw [hmsg, whirOracleOfDb_hashBytes_sqz_1to6 hr16 hctr hap]
-  · intro c hemp hsq hr8 hctr hNoCol stPrev dPow nonce yAbs yPow hAbs hAbs0 hPow hPow0
+    rw [hmsg, whirOracleOfDb_hashBytes_sqz_abs hrAbs hctr hap]
+  · intro c hemp hsq hrPow hctr hNoCol stPrev dPow nonce yAbs yPow hAbs hAbs0 hPow hPow0
     have hfl : chFlushWith (whirOracleOfDb D) c = c := by
       unfold chFlushWith; simp [hemp]
     have hpp := powParentOfDb_eq_of_noCol hNoCol hAbs hAbs0 hPow hPow0
     unfold chSqueezeBlockWith
     dsimp only
-    rw [hfl, hsq, hr8]
-    have hmsg : pushU64LE (pushDigest64 (pushU64LE ByteArray.empty 8) c.state) c.squeezeCtr =
-        squeezeMsg 8 c.state c.squeezeCtr := rfl
-    rw [hmsg, whirOracleOfDb_hashBytes_sqz_8 hctr hpp]
-  · intro c hemp hsq hr8 hr16 hctr y hy
+    rw [hfl, hsq]
+    have hmsg : pushU64LE (pushDigest64 (pushU64LE ByteArray.empty c.round) c.state) c.squeezeCtr =
+        squeezeMsg c.round c.state c.squeezeCtr := rfl
+    rw [hmsg, whirOracleOfDb_hashBytes_sqz_pow hrPow hctr hpp]
+  · intro c hemp hsq hrPow hrAbs hctr y hy
     have hfl : chFlushWith (whirOracleOfDb D) c = c := by
       unfold chFlushWith; simp [hemp]
     unfold chSqueezeBlockWith
@@ -1336,7 +1423,7 @@ theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
     rw [hfl, hsq]
     have hmsg : pushU64LE (pushDigest64 (pushU64LE ByteArray.empty c.round) c.state) c.squeezeCtr =
         squeezeMsg c.round c.state c.squeezeCtr := rfl
-    rw [hmsg, whirOracleOfDb_hashBytes_sqz_other hr8 hr16 hctr hy]
+    rw [hmsg, whirOracleOfDb_hashBytes_sqz_other hrPow hrAbs hctr hy]
 
 /-! ## 4. `dbTouchedDigests`, Deterministic `dbPreimage` & Merkle Leaf Extraction -/
 

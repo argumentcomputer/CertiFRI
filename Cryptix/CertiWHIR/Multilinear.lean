@@ -182,16 +182,13 @@ def univariateWeightTableLsb (z : GoldilocksExt5) (m : Nat) : Array GoldilocksEx
   powersExt5 z len
 
 /-- Evaluate a univariate polynomial in monomial basis `c_0 + c_1 X + ...` at `x`
-using Horner's method. -/
+using Horner's method (total structural recursion). -/
 def evalUnivariateHorner (coeffs : Array GoldilocksExt5) (x : GoldilocksExt5) :
     GoldilocksExt5 :=
-  Id.run do
-    let mut acc := GoldilocksExt5.zero
-    let mut i := coeffs.size
-    while i > 0 do
-      i := i - 1
-      acc := (acc.mul x).add coeffs[i]!
-    return acc
+  let rec go : Nat → GoldilocksExt5 → GoldilocksExt5
+    | 0, acc => acc
+    | i + 1, acc => go i ((acc.mul x).add coeffs[i]!)
+  go coeffs.size GoldilocksExt5.zero
 
 /-- Dot product `∑_i a[i] * b[i]` in `GoldilocksExt5`. -/
 def dotExt5 (a b : Array GoldilocksExt5) : Option GoldilocksExt5 :=

@@ -225,20 +225,28 @@ impl WhirParams {
         Ok(())
     }
 
-    /// Validates structural and MSB-blinding zero-knowledge consistency (`P0-1.2` + `P1-1.1` + `P0-1.A`):
-    /// validates `self`, validates `self.zk_ext_params()`, and enforces `q_0 * 2^k + 1 <= 2^log_n`
-    /// (accounting for Round-0 coset openings plus the 1 additional `ExtraMaskOpening` linear
-    /// functional on `P_{c,rnd}`!) so Round-0 MSB-blinded openings achieve exact `tvDist = 0`.
+    /// Validates structural and MSB-blinding zero-knowledge consistency (`P0-1.2` + `P1-1.1` + `P0-1.A` + `P1-1`):
+    /// validates `self`, validates `self.zk_ext_params()`, and enforces
+    /// `q_0 * 2^k + 5 * (ood_samples + 2) <= 2^log_n` (accounting for Round-0 coset openings,
+    /// `ood_samples` `Ext5` OOD evaluations (`5 * ood_samples` `Fp` equations), and up to `2` extra
+    /// `Ext5` openings such as `col_evals_ext` / `r_dots` / `ExtraMaskOpening`) so Round-0 MSB-blinded
+    /// openings achieve exact `tvDist = 0` conditioned on non-zero Fiat-Shamir challenges
+    /// (`tvDist <= (m + 3) / p^5 ≈ 2^-315` unconditionally, matching `WhirZk.lean`'s `hρ : ρ ≠ 0`).
     pub fn validate_zk(&self) -> Result<(), WireError> {
         self.validate()?;
         self.zk_ext_params().validate()?;
-        let r0_points = (self.queries[0] as u128)
+        let r0_fp_eqs = (self.queries[0] as u128)
             .checked_mul(1u128 << self.folding_factor)
-            .and_then(|p| p.checked_add(1))
+            .and_then(|p| {
+                let ood_and_extra = (self.ood_samples as u128)
+                    .checked_add(2)?
+                    .checked_mul(5)?;
+                p.checked_add(ood_and_extra)
+            })
             .ok_or(WireError::InvalidParams("ZK round-0 points overflow"))?;
-        if r0_points > (1u128 << self.log_n) {
+        if r0_fp_eqs > (1u128 << self.log_n) {
             return Err(WireError::InvalidParams(
-                "ZK MSB-blinding budget violated: q_0 * 2^k + 1 > 2^log_n",
+                "ZK MSB-blinding budget violated: q_0 * 2^k + 5 * (ood_samples + 2) > 2^log_n",
             ));
         }
         Ok(())

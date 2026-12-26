@@ -36,6 +36,15 @@ open Cryptix.CertiWHIR
 
 /-! ## Constants & Deterministic `BLAKE2b-512` CSPRNG -/
 
+/-- Minimum required entropy length in bytes for ZK blinding/salt seeds (`256` bits, `P1-2`). -/
+def minZkSeedBytes : Nat := 32
+
+/-- Predicate enforcing that a caller-supplied ZK seed has at least `32` bytes (`256` bits)
+and is not all-zero (`P1-2`: prevents any ZK prover entry point from failing open on empty,
+short, or zero-entropy seeds). -/
+def isValidZkSeed (seed : ByteArray) : Bool :=
+  decide (minZkSeedBytes ≤ seed.size) && !(seed.data.all (· == 0))
+
 /-- Number of extra base-field columns encoding the `GoldilocksExt5` ZOOK masking polynomial `g_ext`. -/
 def zookMaskBaseCols : Nat := 5
 
@@ -97,9 +106,12 @@ private def csprngChunk (h1 : Digest64) (chunkIdx : UInt64) (chunkLen : Nat)
 
 /-- Deterministic keyed `BLAKE2b-512` Goldilocks CSPRNG vector matching Rust
 `whir_prover::zook::csprng_val_vec` (chunk size `4096`, `personal = "ix/v7zk/csprng\0\0"`,
-exact `< p` rejection sampling, zero modulo bias). -/
+exact `< p` rejection sampling, zero modulo bias). Fails closed with `none` if `seed`
+is `< 32` bytes or all-zero (`P1-2`). -/
 def csprngBaseVec (seed : ByteArray) (count : Nat) : Option (Array Goldilocks) :=
-  if count == 0 then
+  if !isValidZkSeed seed then
+    none
+  else if count == 0 then
     some #[]
   else
     let key32 := normalizeSeed32 seed
@@ -406,10 +418,12 @@ end CommittedZkOracle
 
 /-- Commit a Round-0 MSB-blinded `(C + 5)`-column salted Merkle oracle with explicit
 MSB randomizers `msbRands` (`C` cols of length `N`), `5` mask base columns `maskCols`
-(length `2 * N`), and 32-byte `saltSeed0`. -/
+(length `2 * N`), and non-zero `≥ 32`-byte `saltSeed0` (`P1-2` fail-closed). -/
 def commitZkOracleWith (p : WhirParams) (cols msbRands maskCols : Array (Array Goldilocks))
     (saltSeed0 : ByteArray) (useCutTree : Bool := true) : Option CommittedZkOracle := do
-  if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid then
+  if !isValidZkSeed saltSeed0 then
+    none
+  else if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid then
     none
   else if cols.size != p.numCols || msbRands.size != p.numCols ||
       maskCols.size != zookMaskBaseCols then
@@ -450,10 +464,13 @@ def commitZkOracleWith (p : WhirParams) (cols msbRands maskCols : Array (Array G
       }
 
 /-- Commit a Round-0 MSB-blinded `(C + 5)`-column salted Merkle oracle deterministically
-from `masterSeed : ByteArray` using keyed `BLAKE2b-512` CSPRNG randomness (`P0-1.2`). -/
+from `masterSeed : ByteArray` using keyed `BLAKE2b-512` CSPRNG randomness (`P0-1.2`).
+Fails closed with `none` if `masterSeed.size < 32` or `masterSeed` is all-zero (`P1-2`). -/
 def commitZkOracle (p : WhirParams) (cols : Array (Array Goldilocks))
     (masterSeed : ByteArray) (useCutTree : Bool := true) : Option CommittedZkOracle := do
-  if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid || cols.size != p.numCols then
+  if !isValidZkSeed masterSeed then
+    none
+  else if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid || cols.size != p.numCols then
     none
   else
     let nBase := 2 ^ p.logNumRows
@@ -583,20 +600,86 @@ def proveZkPrecommittedWith (p : WhirParams) (oracle : CommittedZkOracle)
 /-- Prove a hiding multi-column `v7-whir-128-zk` proof (`[0xF9, 0x05, 0x00, 0x06]`) from
 witness columns `cols` and deterministic `masterSeed : ByteArray` (deriving all MSB
 randomizers, `5` ZOOK mask columns, and `64 B` per-round leaf salt seeds via keyed
-`BLAKE2b-512`). Accepted by `Cryptix.CertiWHIR.VerifyZk.verifyZkMulti`! -/
+`BLAKE2b-512`). Fails closed with `none` if `masterSeed.size < 32` or `masterSeed` is
+all-zero (`P1-2`). Accepted by `Cryptix.CertiWHIR.VerifyZk.verifyZkMulti`! -/
 def proveZkMulti (p : WhirParams) (cols : Array (Array Goldilocks))
     (evalPoint : Array GoldilocksExt5) (masterSeed : ByteArray)
     (useCutTree : Bool := true) : Option WhirZkProofOutput := do
-  let oracle ← commitZkOracle p cols masterSeed useCutTree
-  let saltForRound : Nat → Option ByteArray := fun r =>
-    some (deriveSubSeed masterSeed 3 r.toUInt64)
-  proveZkPrecommittedWith p oracle evalPoint saltForRound useCutTree
+  if !isValidZkSeed masterSeed then
+    none
+  else
+    let oracle ← commitZkOracle p cols masterSeed useCutTree
+    let saltForRound : Nat → Option ByteArray := fun r =>
+      some (deriveSubSeed masterSeed 3 r.toUInt64)
+    proveZkPrecommittedWith p oracle evalPoint saltForRound useCutTree
 
 /-- Prove a hiding single-target `v7-whir-128-zk` proof (`[0xF9, 0x05, 0x00, 0x06]`) for
-a single base-field witness column `col`. Accepted by `Cryptix.CertiWHIR.VerifyZk.verifyZk`! -/
+a single base-field witness column `col`. Fails closed with `none` if `masterSeed.size < 32`
+or `masterSeed` is all-zero (`P1-2`). Accepted by `Cryptix.CertiWHIR.VerifyZk.verifyZk`! -/
 def proveZk (p : WhirParams) (col : Array Goldilocks)
     (evalPoint : Array GoldilocksExt5) (masterSeed : ByteArray)
     (useCutTree : Bool := true) : Option WhirZkProofOutput :=
-  proveZkMulti p #[col] evalPoint masterSeed useCutTree
+  if !isValidZkSeed masterSeed then
+    none
+  else
+    proveZkMulti p #[col] evalPoint masterSeed useCutTree
+
+/-! ## `P1-2` Fail-Closed Seed Enforcement Theorems -/
+
+theorem isValidZkSeed_false_of_lt {seed : ByteArray} (hlt : seed.size < 32) :
+    isValidZkSeed seed = false := by
+  unfold isValidZkSeed minZkSeedBytes
+  have h : ¬ (32 ≤ seed.size) := Nat.not_le_of_lt hlt
+  simp [h]
+
+theorem isValidZkSeed_false_of_all_zero {seed : ByteArray}
+    (hzero : seed.data.all (· == 0) = true) :
+    isValidZkSeed seed = false := by
+  unfold isValidZkSeed
+  rw [hzero]
+  simp
+
+theorem commitZkOracle_short_seed_none (p : WhirParams) (cols : Array (Array Goldilocks))
+    (seed : ByteArray) (useCutTree : Bool) (hlt : seed.size < 32) :
+    commitZkOracle p cols seed useCutTree = none := by
+  unfold commitZkOracle
+  simp [isValidZkSeed_false_of_lt hlt]
+
+theorem commitZkOracle_all_zero_seed_none (p : WhirParams) (cols : Array (Array Goldilocks))
+    (seed : ByteArray) (useCutTree : Bool) (hzero : seed.data.all (· == 0) = true) :
+    commitZkOracle p cols seed useCutTree = none := by
+  unfold commitZkOracle
+  simp [isValidZkSeed_false_of_all_zero hzero]
+
+theorem proveZkMulti_short_seed_none (p : WhirParams) (cols : Array (Array Goldilocks))
+    (evalPoint : Array GoldilocksExt5) (seed : ByteArray) (useCutTree : Bool)
+    (hlt : seed.size < 32) :
+    proveZkMulti p cols evalPoint seed useCutTree = none := by
+  unfold proveZkMulti
+  simp [isValidZkSeed_false_of_lt hlt]
+
+theorem proveZkMulti_empty_seed_none (p : WhirParams) (cols : Array (Array Goldilocks))
+    (evalPoint : Array GoldilocksExt5) (useCutTree : Bool) :
+    proveZkMulti p cols evalPoint ByteArray.empty useCutTree = none :=
+  proveZkMulti_short_seed_none p cols evalPoint ByteArray.empty useCutTree (by decide)
+
+theorem proveZkMulti_all_zero_seed_none (p : WhirParams) (cols : Array (Array Goldilocks))
+    (evalPoint : Array GoldilocksExt5) (seed : ByteArray) (useCutTree : Bool)
+    (hzero : seed.data.all (· == 0) = true) :
+    proveZkMulti p cols evalPoint seed useCutTree = none := by
+  unfold proveZkMulti
+  simp [isValidZkSeed_false_of_all_zero hzero]
+
+theorem proveZk_short_seed_none (p : WhirParams) (col : Array Goldilocks)
+    (evalPoint : Array GoldilocksExt5) (seed : ByteArray) (useCutTree : Bool)
+    (hlt : seed.size < 32) :
+    proveZk p col evalPoint seed useCutTree = none := by
+  unfold proveZk
+  simp [isValidZkSeed_false_of_lt hlt]
+
+theorem proveZk_3byte_seed_none (p : WhirParams) (col : Array Goldilocks)
+    (evalPoint : Array GoldilocksExt5) (useCutTree : Bool) :
+    proveZk p col evalPoint (ByteArray.mk #[1, 2, 3]) useCutTree = none :=
+  proveZk_short_seed_none p col evalPoint (ByteArray.mk #[1, 2, 3]) useCutTree (by decide)
 
 end Cryptix.CertiWHIR.Prover

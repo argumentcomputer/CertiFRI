@@ -690,31 +690,126 @@ fn p1_1_1_validate_rejects_bad_params() {
     };
     assert!(bad_ll.validate().is_err(), "must reject log_leaves == 0");
 
-    // 5. ZK MSB-blinding budget exceeded (`q_0 * 2^k + 1 > 2^log_n`, P0-1.A Leak 3).
-    //    Even exact equality `q_0 * 2^k == 2^log_n` (4 * 4 = 16) MUST be rejected because
-    //    `ExtraMaskOpening` consumes 1 extra linear functional on `P_{c,rnd}`!
+    // 5. ZK MSB-blinding budget exceeded (`q_0 * 2^k + 5 * (ood_samples + 2) > 2^log_n`, P0-1.A + P1-1).
     let bad_zk_budget_exact = WhirParams {
-        log_n: 4,
+        log_n: 5,
         num_cols: 1,
         initial_log_inv_rate: 2,
         folding_factor: 2,
         domain_shrink: 1,
-        final_log_len: 2,
+        final_log_len: 3,
         ood_samples: 1,
         query_pow_bits: 0,
-        queries: vec![4], // 4 * 4 + 1 = 17 > 16 = 2^4!
+        queries: vec![5], // 5 * 4 + 5 * (1 + 2) = 35 > 32 = 2^5!
     };
     bad_zk_budget_exact.validate().unwrap();
     assert!(
         bad_zk_budget_exact.validate_zk().is_err(),
-        "must reject ZK params with q_0 * 2^k + 1 > 2^log_n (P0-1.A)"
+        "must reject ZK params with q_0 * 2^k + 5 * (ood_samples + 2) > 2^log_n (P1-1)"
     );
 
     let ok_zk_budget = WhirParams {
-        queries: vec![3], // 3 * 4 + 1 = 13 <= 16 = 2^4!
+        queries: vec![4], // 4 * 4 + 5 * (1 + 2) = 31 <= 32 = 2^5!
         ..bad_zk_budget_exact
     };
     ok_zk_budget.validate_zk().unwrap();
+}
+
+/// Regression test for `P1-1` (Carbon Pass-3 counterexample):
+/// `validate_hop4_zk_params`, `verify_hop4_zk`, and `prove_hop4_zk` MUST reject the exact
+/// `310-Fp`-leakage counterexample (`num_cols=20, log_n=10, initial_log_inv_rate=12, k=1,
+/// domain_shrink=1, final_log_len=8, ood_samples=2, queries=[507, 1]`) as well as any custom
+/// config violating `q_0 * 2^k + 5 * (ood_samples + 2) + total_slots <= 2^log_n` OR
+/// `2^(num_rounds * k) > total_slots`, while BOTH locked `2^20` presets (`v7_j_2p20_zk`,
+/// `cdhz25_2p20_zk`) STILL PASS!
+#[test]
+fn p1_1_hop4_zk_counterexample_rejected_and_presets_pass() {
+    use whir_prover::hop4_air::validate_hop4_zk_params;
+
+    // 1. Both locked 2^20 presets MUST PASS `validate_hop4_zk_params`!
+    let v7j_zk = WhirParams::v7_j_2p20_zk(28);
+    let cdhz_zk = WhirParams::cdhz25_2p20_zk(28);
+    validate_hop4_zk_params(&v7j_zk).expect("locked v7_j_2p20_zk must pass Hop-4 ZK validation");
+    validate_hop4_zk_params(&cdhz_zk).expect("locked cdhz25_2p20_zk must pass Hop-4 ZK validation");
+
+    // 2. Carbon's exact counterexample MUST be rejected by `validate_zk`, `validate_hop4_zk_params`,
+    //    `verify_hop4_zk`, AND `prove_hop4_zk`!
+    let counterexample = WhirParams {
+        log_n: 10,
+        num_cols: 20,
+        initial_log_inv_rate: 12,
+        folding_factor: 1,
+        domain_shrink: 1,
+        final_log_len: 8,
+        ood_samples: 2,
+        query_pow_bits: 0,
+        queries: vec![507, 1],
+    };
+    counterexample.validate().unwrap();
+    assert!(
+        counterexample.validate_zk().is_err(),
+        "P1-1: validate_zk must reject counterexample (507*2 + 20 = 1034 > 1024)"
+    );
+    assert!(
+        validate_hop4_zk_params(&counterexample).is_err(),
+        "P1-1: validate_hop4_zk_params must reject Carbon's exact counterexample"
+    );
+    let bad_inst = Hop4Instance {
+        params: counterexample.clone(),
+    };
+    assert!(
+        verify_hop4_zk(&bad_inst, &[]).is_err(),
+        "P1-1: verify_hop4_zk must reject counterexample before parsing"
+    );
+    let wit = Hop4Witness::generate_valid(10, 20);
+    let prove_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prove_hop4_zk(&bad_inst, &wit)
+    }));
+    assert!(
+        prove_res.is_err(),
+        "P1-1: prove_hop4_zk must reject Carbon's exact counterexample"
+    );
+
+    // 3. Even when `validate_zk` passes (`q_0 * 2^k + 5 * (ood + 2) <= N`), violating
+    //    `+ total_slots <= N` OR `2^(num_rounds * k) > total_slots` MUST be rejected!
+    let bad_slots_sum = WhirParams {
+        log_n: 10,
+        num_cols: 20,
+        initial_log_inv_rate: 3,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: 1,
+        ood_samples: 2,
+        query_pow_bits: 0,
+        // 100 * 8 + 20 = 820 <= 1024 (passes validate_zk),
+        // 2^(3*3) = 512 > 250 (passes residual mixing),
+        // BUT 820 + 250 = 1070 > 1024 (violates combined Hop-4 mask budget)!
+        queries: vec![100, 8, 6],
+    };
+    bad_slots_sum.validate_zk().unwrap();
+    assert!(
+        validate_hop4_zk_params(&bad_slots_sum).is_err(),
+        "P1-1: must reject Hop-4 config exceeding N - total_slots"
+    );
+
+    let bad_residual_mix = WhirParams {
+        log_n: 10,
+        num_cols: 20,
+        initial_log_inv_rate: 3,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: 4,
+        ood_samples: 2,
+        query_pow_bits: 0,
+        // 12 * 8 + 20 + 250 = 366 <= 1024 (passes combined budget),
+        // BUT 2^(2 * 3) = 64 <= 250 = total_slots (violates terminal residual mixing)!
+        queries: vec![12, 8],
+    };
+    bad_residual_mix.validate_zk().unwrap();
+    assert!(
+        validate_hop4_zk_params(&bad_residual_mix).is_err(),
+        "P1-1: must reject Hop-4 config with 2^(num_rounds * k) <= total_slots"
+    );
 }
 
 #[test]
@@ -738,10 +833,10 @@ fn presets_validate_and_hop4_air_roundtrip_and_reject() {
         initial_log_inv_rate: 3,
         folding_factor: 3,
         domain_shrink: 1,
-        final_log_len: 4,
+        final_log_len: 1,
         ood_samples: 2,
         query_pow_bits: 8,
-        queries: vec![12, 8],
+        queries: vec![12, 8, 6],
     };
     let inst = Hop4Instance { params };
     let wit = Hop4Witness::generate_valid(10, 20);
@@ -842,10 +937,10 @@ fn p0_1_a_hop4_zk_zero_plaintext_witness_leakage() {
         initial_log_inv_rate: 3,
         folding_factor: 3,
         domain_shrink: 1,
-        final_log_len: 4,
+        final_log_len: 1,
         ood_samples: 2,
         query_pow_bits: 4,
-        queries: vec![12, 8],
+        queries: vec![12, 8, 6],
     };
     let inst = Hop4Instance { params: params.clone() };
     let wit_a = Hop4Witness::generate_valid_with_seed(10, 20, 1);
@@ -1041,10 +1136,10 @@ fn backend_dispatch_and_raw_merkle_tree_parity() {
         initial_log_inv_rate: 3,
         folding_factor: 3,
         domain_shrink: 1,
-        final_log_len: 4,
+        final_log_len: 1,
         ood_samples: 2,
         query_pow_bits: 4,
-        queries: vec![12, 8],
+        queries: vec![12, 8, 6],
     };
     let inst = Hop4Instance {
         params: hop4_params,
@@ -1103,10 +1198,10 @@ fn cuda_bit_identical_whir_and_hop4_parity() {
         initial_log_inv_rate: 3,
         folding_factor: 3,
         domain_shrink: 1,
-        final_log_len: 4,
+        final_log_len: 1,
         ood_samples: 2,
         query_pow_bits: 8,
-        queries: vec![12, 8],
+        queries: vec![12, 8, 6],
     };
     let inst = Hop4Instance {
         params: hop4_params,

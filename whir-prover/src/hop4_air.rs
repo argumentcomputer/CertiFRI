@@ -7,29 +7,35 @@
 //!    mode, together with the 5 base columns of `g_ext`) are committed in `root_0`
 //!    and absorbed into the Hop-4 transcript BEFORE sampling any LogUp (`α_lu`) or
 //!    AIR (`τ, ζ`) challenges.
-//! 2. **Genuine GKR Rational LogUp (`P1-1.1`) + Exact `tvDist = 0` ZK-GKR (`P0-1.A`):**
+//! 2. **Genuine GKR Rational LogUp (`P1-1.1`) + ZK-GKR (`P0-1.A`, `P2-1`):**
 //!    - Proves `Σ_{x ∈ {0,1}^m} (1 / (α_lu - q(x)) - m(x) / (α_lu - t(x))) = 0` with
 //!      `∏_x (α_lu - q(x))(α_lu - t(x)) != 0` via a binary fractional-addition GKR tree.
 //!    - In ZK mode (`prove_hop4_zk`), ZERO raw witness data is revealed anywhere in
-//!      `air_section`:
+//!      `air_section` (achieving exact `tvDist = 0` conditioned on non-zero Fiat-Shamir
+//!      challenges `y_0, y_{l+1}, z_m, zook_rho != 0`, and unconditional
+//!      `tvDist <= (m + 3) / p^5 ≈ 2^-315`, matching `WhirZk.lean`'s `hρ : ρ ≠ 0`):
 //!      * `α_lu ∉ Fp` is checked (so `α_lu - q(x) ≠ 0` and `α_lu - t(x) ≠ 0` holds
 //!        unconditionally for all base-field `q, t` without exposing raw `den_0`);
-//!      * `v_den_0 = (1 - y_0) * den_0 + y_0 * r_{d,0}` is uniformly blinded (`tvDist = 0`);
+//!      * `v_den_0 = (1 - y_0) * den_0 + y_0 * r_{d,0}` is uniformly blinded (`tvDist = 0`
+//!        for `y_0 != 0`; verifier rejects `y_0 == 1`, and `Pr[y_0 = 0] = 1/p^5`);
 //!      * Every GKR layer `l ∈ [0, m)` lifts to an `(l + 1)`-round degree-3 sumcheck
 //!        over `(x_0..x_{l-1}, y)` masked by a fresh ZOOK polynomial `G_l` committed
 //!        inside `g_ext[N .. 2N]` (`root_0`), emitting ONLY uniformly blinded layer
-//!        quads `[n̂0, n̂1, d̂0, d̂1] = (1 - y_{l+1}) * raw + y_{l+1} * fresh_r`;
+//!        quads `[n̂0, n̂1, d̂0, d̂1] = (1 - y_{l+1}) * raw + y_{l+1} * fresh_r`
+//!        (`tvDist = 0` conditioned on `y_{l+1} != 0`);
 //!      * All mask spillover terms `y_l * (R_num,l + λ_l R_den,l)` cancel via committed
 //!        `offset_l = ∑ G_l - spill_l`, and all `2m + 2` linear functionals on `g_ext`
 //!        are batched under random `η` and cryptographically authenticated inside
 //!        WHIR-ZK via ONE `ExtraMaskOpening` (zero extra columns, zero extra trees!).
-//! 3. **Exact `tvDist = 0` Outer AIR Sumcheck (`P0-1.A`):**
+//! 3. **ZK Outer AIR Sumcheck (`P0-1.A`, `P2-1`):**
 //!    In ZK mode, the outer AIR + LogUp-leaf sumcheck runs over all `m + 1` variables
 //!    `(x_0..x_{m-1}, x_m)` with `(1 - x_m)` selecting the witness half (`x_m = 0`),
-//!    masked by committed `g_air` in `g_ext`. At the final challenge `z_ext = (z_lo, z_m)`,
-//!    ONLY the MSB-blinded evaluations `col_evals_ext[c] = P̃_{c,ext}(z_lo, z_m) =
-//!    (1 - z_m) * P̃_c(z_lo) + z_m * R̃_c(z_lo)` are transmitted and opened directly by
-//!    WHIR-ZK at `(z_lo, z_m)` — raw unblinded `P̃_c(z_lo)` is NEVER transmitted!
+//!    masked by committed `g_air` in `g_ext`. At the final challenge `z_ext = (z_lo, z_m)`
+//!    (verifier rejects `z_m == 1`; `tvDist = 0` conditioned on `z_m != 0`, unconditional
+//!    `tvDist <= (m + 3) / p^5 ≈ 2^-315`), ONLY the MSB-blinded evaluations
+//!    `col_evals_ext[c] = P̃_{c,ext}(z_lo, z_m) = (1 - z_m) * P̃_c(z_lo) + z_m * R̃_c(z_lo)`
+//!    are transmitted and opened directly by WHIR-ZK at `(z_lo, z_m)` — raw unblinded
+//!    `P̃_c(z_lo)` is NEVER transmitted!
 
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use rayon::prelude::*;
@@ -702,7 +708,9 @@ fn run_hop4_outer_verify_transparent(
 }
 
 /* ============================================================================
- * Exact `tvDist = 0` Zero-Knowledge Hop-4 GKR-LogUp + Outer AIR (`P0-1.A` Fix)
+ * Zero-Knowledge Hop-4 GKR-LogUp + Outer AIR (`P0-1.A` / `P1-1` / `P2-1`)
+ * Exact `tvDist = 0` conditioned on non-zero Fiat-Shamir challenges
+ * (`y_0, y_{l+1}, z_m, zook_rho != 0`); unconditional `tvDist <= (m + 3)/p^5`.
  * ============================================================================ */
 
 /// Deterministic slot allocation inside the MSB half `g_ext[N .. N + total_slots]`
@@ -752,27 +760,61 @@ impl Hop4ZkMaskLayout {
     }
 }
 
-/// Validates Hop-4 ZK parameter budgets (Round-0 blinding + MSB-half `g_ext` mask slots
-/// + `10` extra `Fp`-linear functionals for `col_evals_ext` and `r_dots` on `P_{c,rnd}`).
-fn validate_hop4_zk_params(params: &WhirParams) -> Result<Hop4ZkMaskLayout, WireError> {
+/// Internal helper validating Hop-4 ZK parameter budgets and returning the deterministic
+/// MSB-half `g_ext` slot layout (`P1-1` hardened):
+/// 1. `params.validate_zk()?` (structural + Round-0 per-column `q_0 * 2^k + 5 * (ood_samples + 2) <= 2^log_n`),
+/// 2. `params.num_cols == 20`,
+/// 3. Combined Round-0 + OOD + `ExtraMaskOpening` + `air_section`/`gkr_logup` slot budget:
+///    `q_0 * 2^k + 5 * (ood_samples + 2) + total_slots <= 2^log_n` (enforcing BOTH the per-column
+///    `Fp` blinding budget AND the `g_ext` MSB-half `Ext5` slot budget `5 * (q_0 * 2^k + ood_samples + 2 + total_slots) <= 5 * 2^log_n`),
+/// 4. Terminal residual mixing bound: `2^(num_rounds * k) > total_slots`, guaranteeing that EVERY
+///    coordinate of the plaintext WHIR terminal residual averages at least one unconsumed fresh
+///    MSB blinding slot from `g_ext[N + total_slots .. 2N)`.
+fn validate_hop4_zk_layout(params: &WhirParams) -> Result<Hop4ZkMaskLayout, WireError> {
     params.validate_zk()?;
-    let n = 1usize << params.log_n;
+    if params.num_cols != 20 {
+        return Err(WireError::InvalidParams("Hop-4 ZK requires num_cols == 20"));
+    }
+    let n = 1u128 << params.log_n;
     let layout = Hop4ZkMaskLayout::new(params.log_n);
-    if layout.total_slots() > n {
+    let total_slots = layout.total_slots() as u128;
+    if total_slots > n {
         return Err(WireError::InvalidParams(
             "Hop-4 ZK mask layout exceeds 2^log_n MSB slots",
         ));
     }
-    let r0_fp_functionals = (params.queries[0] as u128)
+    let r0_fp_and_slots = (params.queries[0] as u128)
         .checked_mul(1u128 << params.folding_factor)
-        .and_then(|v| v.checked_add(10))
+        .and_then(|v| {
+            let ood_and_extra = (params.ood_samples as u128)
+                .checked_add(2)?
+                .checked_mul(5)?;
+            v.checked_add(ood_and_extra)?.checked_add(total_slots)
+        })
         .ok_or(WireError::InvalidParams("Hop-4 ZK blinding budget overflow"))?;
-    if r0_fp_functionals > (n as u128) {
+    if r0_fp_and_slots > n {
         return Err(WireError::InvalidParams(
-            "Hop-4 ZK blinding budget violated: q_0 * 2^k + 10 > 2^log_n",
+            "Hop-4 ZK blinding budget violated: q_0 * 2^k + 5 * (ood_samples + 2) + total_slots > 2^log_n",
+        ));
+    }
+    let fold_bits = params
+        .num_rounds()
+        .checked_mul(params.folding_factor)
+        .ok_or(WireError::InvalidParams("Hop-4 ZK fold_bits overflow"))?;
+    if fold_bits >= 128 || (1u128 << fold_bits) <= total_slots {
+        return Err(WireError::InvalidParams(
+            "Hop-4 ZK residual mixing violated: 2^(num_rounds * k) <= total_slots",
         ));
     }
     Ok(layout)
+}
+
+/// Validates Hop-4 ZK parameter budgets (`P1-1` hardened): checks `validate_zk()`,
+/// `num_cols == 20`, the full per-column & `air_section`/`gkr_logup`/`ood_samples` mask budget,
+/// and `2^(num_rounds * k) > total_slots` so every terminal residual coordinate mixes unconsumed
+/// fresh MSB blinding slots.
+pub fn validate_hop4_zk_params(params: &WhirParams) -> Result<(), WireError> {
+    validate_hop4_zk_layout(params).map(|_| ())
 }
 
 fn add_zook_sum_weights(w_slots: &mut [Ext5], poly_off: usize, num_vars: usize, scale: Ext5) {
@@ -937,7 +979,9 @@ fn read_oracle_zook_poly(
     ZookMaskPoly::from_flat_slice(num_vars, 3, &slice)
 }
 
-/// Proves the exact `tvDist = 0` ZK `log_n`-layer binary GKR Rational LogUp reduction:
+/// Proves the ZK `log_n`-layer binary GKR Rational LogUp reduction (`tvDist = 0`
+/// conditioned on non-zero Fiat-Shamir challenges `y_0, y_{l+1} != 0`; unconditional
+/// `tvDist <= (m + 3) / p^5 ≈ 2^-315`):
 /// - NEVER reveals raw `den_0`, raw GKR sumcheck polynomials, or raw `[n0, n1, d0, d1]` quads!
 /// - Every layer's sumcheck is masked by committed `G_l` in `g_ext`, and every layer's quad
 ///   is blinded at a random `y_{l+1}` by fresh committed `(rn0, rn1, rd0, rd1)` in `g_ext`.
@@ -1264,7 +1308,7 @@ fn run_hop4_outer_prove_zk(
     writer.push_digest64(root0);
     ch.observe_digest64(root0);
 
-    // 2. Exact `tvDist = 0` ZK-GKR Rational LogUp (`P0-1.A` Leak 1 closed!).
+    // 2. ZK-GKR Rational LogUp (`P0-1.A` Leak 1 closed; `tvDist = 0` for non-zero challenges!).
     let alpha_lu = ch.sample_ext5();
     let (r_lu, y_m, v_num, v_den, gkr_records) = prove_gkr_logup_zk(
         &cols[16],
@@ -1717,7 +1761,7 @@ pub fn prove_hop4_zk(
     witness: &Hop4Witness,
 ) -> (Vec<u8>, Digest64, Hop4ProofStats) {
     let t0 = std::time::Instant::now();
-    let layout = validate_hop4_zk_params(&instance.params).expect("valid Hop-4 ZK params");
+    let layout = validate_hop4_zk_layout(&instance.params).expect("valid Hop-4 ZK params");
     let oracle = commit_zk_oracle(&instance.params, &witness.cols, true);
     let root0 = oracle.root0;
     let outer = run_hop4_outer_prove_zk(
@@ -1771,7 +1815,7 @@ pub fn prove_hop4_zk_cuda(
     witness: &Hop4Witness,
 ) -> (Vec<u8>, Digest64, Hop4ProofStats) {
     let t0 = std::time::Instant::now();
-    let layout = validate_hop4_zk_params(&instance.params).expect("valid Hop-4 ZK params");
+    let layout = validate_hop4_zk_layout(&instance.params).expect("valid Hop-4 ZK params");
     let ctx = crate::cuda::CudaContext::default();
     let oracle = ctx
         .commit_zk_oracle(&instance.params, &witness.cols, true)
@@ -1814,7 +1858,7 @@ pub fn verify_hop4_zk(
     proof: &[u8],
 ) -> Result<(Digest64, f64), WireError> {
     let t0 = std::time::Instant::now();
-    let layout = validate_hop4_zk_params(&instance.params)?;
+    let layout = validate_hop4_zk_layout(&instance.params)?;
     let (air_section, whir_proof) = unpack_hop4_envelope(proof, HEADER_ZK)?;
     let outer = run_hop4_outer_verify_zk(&instance.params, &air_section, layout)?;
     let extra = ExtraMaskOpening {

@@ -169,11 +169,11 @@ theorem digest64Words_eq_ofFn (d : Digest64) :
     interval_cases i <;> rfl
 
 /-- A freshly flushed `V7Challenger` (`squeezeCtr = 0, outPos = 8, outWords = #[]`) aligns with
-`xofWords (fun i => y i.castSucc)` at position `0` for non-Round-0 rounds (`r ≠ 8` and `r ∉ [1..6]`)
-when `D (squeezeBaseKey c.round c.state) = some y`. -/
+`xofWords (fun i => y i.castSucc)` at position `0` for non-coupled rounds when
+`D (squeezeBaseKey c.round c.state) = some y`. -/
 theorem xofStreamAligned_sqz_zero {D : WhirQromX → Option WhirQromY} {c : V7Challenger}
     {y : WhirQromY} (hemp : c.pending.size = 0) (hsq : c.squeezeDomain = .whirSqueeze)
-    (hr8 : c.round ≠ 8) (hr16 : ¬ (1 ≤ c.round.toNat ∧ c.round.toNat ≤ 6))
+    (hrPow : isWhirPowRound c.round = false) (hrAbs : isWhirAbsSqzRound c.round = false)
     (hctr0 : c.squeezeCtr = 0) (hout8 : c.outPos = 8) (hwsz : c.outWords.size ≤ 8)
     (hy : D (squeezeBaseKey c.round c.state) = some y) :
     XofStreamAligned (whirOracleOfDb D) (xofWords fun i : Fin 24 => y i.castSucc) c 0 := by
@@ -183,7 +183,7 @@ theorem xofStreamAligned_sqz_zero {D : WhirQromX → Option WhirQromY} {c : V7Ch
     rw [Nat.toUInt64_eq, UInt64.toNat_ofNat']; omega
   have hq : (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg c.round c.state ctr.toUInt64) =
       y ⟨ctr, by omega⟩ := by
-    simpa [htoNat] using whirOracleOfDb_hashBytes_sqz_other hr8 hr16 (by omega : ctr.toUInt64.toNat < 24) hy
+    simpa [htoNat] using whirOracleOfDb_hashBytes_sqz_other hrPow hrAbs (by omega : ctr.toUInt64.toNat < 24) hy
   rw [hq, digest64Words_eq_ofFn]
   apply Array.ext
   · simp
@@ -194,14 +194,14 @@ theorem xofStreamAligned_sqz_zero {D : WhirQromX → Option WhirQromY} {c : V7Ch
     have hmod : (ctr * 8 + i) % 8 = i := by omega
     simp [hdiv, hmod]
 
-/-- A freshly flushed Round-`1..6` `V7Challenger` aligns with `xofWords (fun i => yAbs i.succ)` at
-position `0` under `¬ DbHasCollision whirObs D`, reading directly from its `.whirAbsorb` parent! -/
+/-- A freshly flushed `isWhirAbsSqzRound` `V7Challenger` aligns with `xofWords (fun i => yAbs i.succ)`
+at position `0` under `¬ DbHasCollision whirObs D`, reading directly from its `.whirAbsorb` parent! -/
 theorem xofStreamAligned_abs_zero {D : WhirQromX → Option WhirQromY} {c : V7Challenger}
     (hNoCol : ¬ DbHasCollision whirObs D)
     {stPrev : Digest64} {pend : ByteArray}
     {hsz : (absorbMsg c.round stPrev pend).size ≤ whirMaxHashBytes} {yAbs : WhirQromY}
     (hemp : c.pending.size = 0) (hsq : c.squeezeDomain = .whirSqueeze)
-    (hr16 : 1 ≤ c.round.toNat ∧ c.round.toNat ≤ 6)
+    (hrAbs : isWhirAbsSqzRound c.round = true)
     (hctr0 : c.squeezeCtr = 0) (hout8 : c.outPos = 8) (hwsz : c.outWords.size ≤ 8)
     (hAbs : D (.hash .whirAbsorb (BoundedBytes.ofByteArray (absorbMsg c.round stPrev pend) hsz)) =
       some yAbs)
@@ -214,7 +214,7 @@ theorem xofStreamAligned_abs_zero {D : WhirQromX → Option WhirQromY} {c : V7Ch
     rw [Nat.toUInt64_eq, UInt64.toNat_ofNat']; omega
   have hq : (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg c.round c.state ctr.toUInt64) =
       yAbs ⟨ctr + 1, by omega⟩ := by
-    simpa [htoNat] using whirOracleOfDb_hashBytes_sqz_1to6 hr16 (by omega : ctr.toUInt64.toNat < 24) hap
+    simpa [htoNat] using whirOracleOfDb_hashBytes_sqz_abs hrAbs (by omega : ctr.toUInt64.toNat < 24) hap
   rw [hq, digest64Words_eq_ofFn]
   apply Array.ext
   · simp
@@ -225,14 +225,15 @@ theorem xofStreamAligned_abs_zero {D : WhirQromX → Option WhirQromY} {c : V7Ch
     have hmod : (ctr * 8 + i) % 8 = i := by omega
     simp [hdiv, hmod]
 
-/-- A freshly flushed Round-8 `V7Challenger` aligns with `xofWords (fun i => yPow i.succ)` at
-position `0` under `¬ DbHasCollision whirObs D`. -/
+/-- A freshly flushed `isWhirPowRound` (`r ∈ {8, 14, 20, 25}`) `V7Challenger` aligns with
+`xofWords (fun i => yPow i.succ)` at position `0` under `¬ DbHasCollision whirObs D`. -/
 theorem xofStreamAligned_pow_zero {D : WhirQromX → Option WhirQromY} {c : V7Challenger}
     (hNoCol : ¬ DbHasCollision whirObs D)
     {stPrev dPow : Digest64} {nonce : UInt64} {yAbs yPow : WhirQromY}
     (hemp : c.pending.size = 0) (hsq : c.squeezeDomain = .whirSqueeze)
-    (hr8 : c.round = 8) (hctr0 : c.squeezeCtr = 0) (hout8 : c.outPos = 8) (hwsz : c.outWords.size ≤ 8)
-    (hAbs : D (absorb1Key 8 stPrev dPow) = some yAbs) (hAbs0 : yAbs 0 = c.state)
+    (hrPow : isWhirPowRound c.round = true) (hctr0 : c.squeezeCtr = 0) (hout8 : c.outPos = 8)
+    (hwsz : c.outWords.size ≤ 8)
+    (hAbs : D (absorb1Key c.round stPrev dPow) = some yAbs) (hAbs0 : yAbs 0 = c.state)
     (hPow : D (powKey nonce stPrev) = some yPow) (hPow0 : yPow 0 = dPow) :
     XofStreamAligned (whirOracleOfDb D) (xofWords fun i : Fin 24 => yPow i.succ) c 0 := by
   have hpp := powParentOfDb_eq_of_noCol hNoCol hAbs hAbs0 hPow hPow0
@@ -242,8 +243,7 @@ theorem xofStreamAligned_pow_zero {D : WhirQromX → Option WhirQromY} {c : V7Ch
     rw [Nat.toUInt64_eq, UInt64.toNat_ofNat']; omega
   have hq : (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg c.round c.state ctr.toUInt64) =
       yPow ⟨ctr + 1, by omega⟩ := by
-    rw [hr8]
-    simpa [htoNat] using whirOracleOfDb_hashBytes_sqz_8 (by omega : ctr.toUInt64.toNat < 24) hpp
+    simpa [htoNat] using whirOracleOfDb_hashBytes_sqz_pow hrPow (by omega : ctr.toUInt64.toNat < 24) hpp
   rw [hq, digest64Words_eq_ofFn]
   apply Array.ext
   · simp

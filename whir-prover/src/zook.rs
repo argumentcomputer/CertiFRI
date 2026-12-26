@@ -3,12 +3,15 @@
 //! and `Cryptix.CertiWHIR.verifyZk` **bit-for-bit**!
 //!
 //! ## Security guarantees (closes `P0-1.1` and `P0-1.2`):
-//! 1. **Unconditional MSB Witness Blinding (`P0-1.2`):**
+//! 1. **Unconditional MSB Witness Blinding (`P0-1.2`, `P2-1`):**
 //!    Every witness column `P_col` (length `N = 2^m`) is unconditionally blinded in
 //!    the MSB variable (`P_ext(X) = P_col(X) + X^N P_rnd(X)`, length `2*N = 2^(m+1)`,
 //!    evaluated at `ext_point = eval_point ++ [0]`). Because `x^N != 0` on the shifted
-//!    coset `7 * <omega_D>` and `q_0 * 2^k <= N`, ALL Round-0 coset evaluations
-//!    (including antipodal pairs `(x, -x)`) are jointly uniformly random (`tvDist = 0`).
+//!    coset `7 * <omega_D>` and `q_0 * 2^k + 5 * (ood_samples + 2) <= N`, ALL Round-0
+//!    coset evaluations (including antipodal pairs `(x, -x)`) are jointly uniformly random
+//!    (`tvDist = 0` for the Round-0 openings, and `tvDist = 0` for the full algebraic view
+//!    conditioned on non-zero Fiat-Shamir challenges such as `zook_rho != 0`, matching
+//!    `WhirZk.lean`'s `hρ : ρ ≠ 0`, i.e. unconditional `tvDist <= (m + 3)/p^5 ≈ 2^-315`).
 //!    Raw unblinded witness columns are NEVER opened!
 //! 2. **Strict ZOOK Fiat-Shamir Order (`P0-1.1`):**
 //!    `root_0` (`64 B`, committing `C` MSB-blinded witness columns + `5` base columns
@@ -103,7 +106,9 @@ pub fn msb_blind_column_with_rand(col: &[Val], rnd: &[Val]) -> Vec<Val> {
 ///
 /// On the Round-0 coset `7 * <omega_D>`, `x^N != 0` everywhere, so any `t <= N`
 /// distinct coset evaluations — including antipodal pairs `(x, -x)` — are jointly
-/// uniform with exact `tvDist = 0`!
+/// uniform (`tvDist = 0` on the Round-0 evaluations; full-view `tvDist = 0` conditioned
+/// on non-zero Fiat-Shamir challenges such as `zook_rho != 0`, unconditional
+/// `tvDist <= (m + 3)/p^5 ≈ 2^-315`, matching `WhirZk.lean`'s `hρ : ρ ≠ 0`).
 pub fn msb_blind_column(col: &[Val]) -> Vec<Val> {
     let rnd = csprng_val_vec(col.len());
     msb_blind_column_with_rand(col, &rnd)
@@ -227,11 +232,14 @@ pub fn commit_zk_oracle(
 }
 
 /// Optional extra linear-functional opening bundled into WHIR-ZK for `hop4_air`:
-/// opens the witness columns at `(eval_point, msb_coord)` (with `msb_coord != 0` in Hop-4 ZK
-/// so raw unblinded `P̃_c(eval_point)` is NEVER revealed!) AND opens an arbitrary MSB-half
-/// sparse weight `W` (supported exclusively on `b_m = 1`, indices `N .. N + msb_weights.len()`)
-/// against `(r_dots[0..C], mask_eval)`, cryptographically authenticating ALL Hop-4 ZK-GKR and
-/// outer AIR ZOOK mask equations via `root_0` with zero extra columns and zero extra Merkle trees!
+/// opens the witness columns at `(eval_point, msb_coord)` (with random `msb_coord = z_m`
+/// in Hop-4 ZK, where the verifier explicitly rejects `z_m == 1` and `z_m != 0` holds
+/// except with probability `1/p^5 ≈ 2^-320`, giving exact `tvDist = 0` conditioned on
+/// non-zero Fiat-Shamir challenges and unconditional `tvDist <= (m + 3)/p^5 ≈ 2^-315`)
+/// AND opens an arbitrary MSB-half sparse weight `W` (supported exclusively on `b_m = 1`,
+/// indices `N .. N + msb_weights.len()`) against `(r_dots[0..C], mask_eval)`,
+/// cryptographically authenticating ALL Hop-4 ZK-GKR and outer AIR ZOOK mask equations
+/// via `root_0` with zero extra columns and zero extra Merkle trees!
 #[derive(Clone, Debug)]
 pub struct ExtraMaskOpening<'a> {
     /// MSB evaluation coordinate `z_m` appended to `eval_point` (`ext_point = eval_point ++ [msb_coord]`).
@@ -301,7 +309,8 @@ pub fn prove_whir_zk_precommitted(
 
     // MSB-blinded evaluation point: `ext_point = eval_point ++ [msb_coord]`.
     // In standalone WHIR-ZK (`extra_mask = None`), `msb_coord = 0` (`P̃_{c,ext}(z, 0) = P̃_c(z)`).
-    // In Hop-4 ZK (`extra_mask = Some(em)`), `msb_coord = z_m != 0` so raw `P̃_c(z)` is never exposed!
+    // In Hop-4 ZK (`extra_mask = Some(em)`), `msb_coord = z_m` (verifier rejects `z_m == 1`;
+    // `z_m != 0` except with probability `1/p^5`, matching `WhirZk.lean`'s `hρ : ρ ≠ 0`).
     let msb_coord = match &extra_mask {
         Some(em) => em.msb_coord,
         None => Ext5::ZERO,

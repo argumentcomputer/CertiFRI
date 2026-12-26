@@ -1,21 +1,31 @@
 import CryptixProofs.CertiWHIR.Qrom.WhirQrom
 
 /-!
-# Constructive Non-Vacuity Witness for Unified Hash-Only `WhirForgeTransparent` (`P0-1.B`)
+# Constructive Non-Vacuity Witnesses for Direct `WhirForgeTransparent` (`P0-1`)
 
-Closes the non-vacuity requirement of Carbon Pass-2 audit **`P0-1.B`**:
-constructs a concrete collision-free database `nvDb : WhirQromX → Option WhirQromY`
-(`¬ DbHasCollision whirObs nvDb`), concrete `(nvEvalPoint, nvTargets)`, and a concrete
-`19,940`-byte proof `nvProof` at locked `v7JParams .transparent` such that:
+Closes the non-vacuity requirement of Carbon Pass-3 audit **`P0-1`** for the strengthened
+direct `WhirForgeTransparent` predicate (with ZERO `round1EntryClaim`, ZERO `round0TranscriptKeysInDb`,
+and ZERO `round0MerkleKeysInDb` wrapper assumptions):
 
-1. Executable `Cryptix.CertiWHIR.verifyTransparentMultiWith (whirOracleOfDb nvDb)` accepts (`= true`),
-2. Every Round-0 transcript `.hash` query (`r = 1..8`, `.whirOod`, `.whirSumcheck`, `.whirPow`)
-   and every Round-0 Merkle `.hash` / `.compress` query executed by `verifyTransparentMultiWith`
-   is recorded in `nvDb`,
-3. Round-1 entry claim holds for `0 ∈ dbRound1JohnsonList nvDb`,
-4. NO valid committed transparent opening exists in `nvDb` for `(nvEvalPoint, nvTargets, nvRoot0)`,
-5. Therefore **`whirForgeTransparent_nonvacuous`** proves `WhirForgeTransparent` is genuinely
-   non-vacuous on collision-free databases (with strict axiom fence `[propext, Classical.choice, Quot.sound]`).
+1. **`whirForgeTransparent_nonvacuous`** (exact backwards-compatible signature):
+   constructs a concrete collision-free database `nvDb : WhirQromX → Option WhirQromY`
+   (`¬ DbHasCollision whirObs nvDb`), `(nvEvalPoint, nvTargets)`, and a `19,940`-byte proof
+   `nvProof` at locked `v7JParams .transparent` accepted by executable
+   `Cryptix.CertiWHIR.verifyTransparentMultiWith (whirOracleOfDb nvDb)` with NO valid committed
+   transparent opening in `nvDb`.
+2. **`whirForgeTransparent_round1_to_term_nonvacuous`** (`P0-1` Round `1..3`/terminal coverage witness):
+   constructs a concrete collision-free database `emptyDB` (`¬ DbHasCollision whirObs emptyDB`),
+   `(nvEvalPoint, nvTargetsR1)`, and a `19,940`-byte proof `nvProofR1` at locked `v7JParams .transparent`
+   where:
+   * Executable `verifyTransparentMultiWith (whirOracleOfDb emptyDB)` accepts (`= true`),
+   * Round `0` exits with `claimAfter0 = 1 ≠ 0` (and Round `1` step `0` drops the claim `1 ↦ 0`),
+   * Every `P₁ ∈ dbRound1JohnsonList emptyDB nvP v7JRound1 zeroDigest` satisfies
+     `whirClaimSum wt (polyTable 17 P₁) = 0 ≠ 1` (proving the obsolete Pass-2 `round1EntryClaim`
+     assumption is `False` on this run!), AND
+   * `WhirForgeTransparent` HOLDS — proving Round `1..3` / terminal forgeries ARE genuinely
+     in `WhirForgeTransparent` (not `False`)!
+
+Strict axiom fences `⊆ [propext, Classical.choice, Quot.sound]`.
 -/
 
 namespace Cryptix.CertiWHIR.Qrom
@@ -643,19 +653,65 @@ private theorem whirOracleOfDb_compressPair_none {D : WhirQromX → Option WhirQ
     (whirOracleOfDb D).compressPair dom l r = V7Challenger.zeroDigest := by
   unfold whirOracleOfDb; dsimp only; rw [hnone]; rfl
 
+private theorem nvDb_powParent_ge9 {r : UInt64} {st : Digest64} (hr : 9 ≤ r.toNat) :
+    powParentOfDb nvDb r st = none := by
+  classical
+  unfold powParentOfDb
+  rw [dite_eq_right]
+  rintro ⟨⟨stPrev, dPow, nonce, yAbs, yPow⟩, hAbs, _⟩
+  have hnone := nvDb_abs_ge9 hr (absorbMsg_digest64_size_le r stPrev dPow)
+  change nvDb (absorb1Key r stPrev dPow) = some yAbs at hAbs
+  unfold absorb1Key at hAbs
+  rw [hnone] at hAbs; cases hAbs
+
+private theorem nvDb_absorbParent_ge9 {r : UInt64} {st : Digest64} (hr : 9 ≤ r.toNat) :
+    absorbParentYOfDb nvDb r st = none := by
+  classical
+  unfold absorbParentYOfDb
+  rw [dite_eq_right]
+  rintro ⟨⟨bb, yAbs⟩, hAbs, _, stPrev, pend, hdec⟩
+  have hcheck : ∀ (r0 : UInt64) (s0 : Digest64) (p0 : ByteArray)
+      (hsz0 : (absorbMsg r0 s0 p0).size ≤ whirMaxHashBytes),
+      r0.toNat ≤ 8 → bb = BoundedBytes.ofByteArray (absorbMsg r0 s0 p0) hsz0 → False := by
+    intro r0 s0 p0 hsz0 hr0 hbb
+    change decodeAbsorbMsg bb.toByteArray = some (r, stPrev, pend) at hdec
+    rw [hbb, BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg] at hdec
+    have hrEq : r0 = r := (Prod.mk.inj (Option.some.inj hdec)).1
+    subst hrEq; omega
+  dsimp only [nvDb] at hAbs
+  by_cases h0 : bb = nvAbs0BB; · exact hcheck 0 _ _ _ (by decide) h0
+  rw [ite_eq_right h0] at hAbs
+  by_cases h1 : bb = nvAbs1BB; · exact hcheck 1 _ _ _ (by decide) h1
+  rw [ite_eq_right h1] at hAbs
+  by_cases h2 : bb = nvAbs2BB; · exact hcheck 2 _ _ _ (by decide) h2
+  rw [ite_eq_right h2] at hAbs
+  by_cases h3 : bb = nvAbs3BB; · exact hcheck 3 _ _ _ (by decide) h3
+  rw [ite_eq_right h3] at hAbs
+  by_cases h4 : bb = nvAbs4BB; · exact hcheck 4 _ _ _ (by decide) h4
+  rw [ite_eq_right h4] at hAbs
+  by_cases h5 : bb = nvAbs5BB; · exact hcheck 5 _ _ _ (by decide) h5
+  rw [ite_eq_right h5] at hAbs
+  by_cases h6 : bb = nvAbs6BB; · exact hcheck 6 _ _ _ (by decide) h6
+  rw [ite_eq_right h6] at hAbs
+  by_cases h7 : bb = nvAbs7BB; · exact hcheck 7 _ _ _ (by decide) h7
+  rw [ite_eq_right h7] at hAbs
+  by_cases h8 : bb = nvAbs8BB; · exact hcheck 8 _ _ _ (by decide) h8
+  rw [ite_eq_right h8] at hAbs
+  cases hAbs
+
 private theorem whirOracleOfDb_sqz_ge9 {r ctr : UInt64} {st : Digest64} (hr : 9 ≤ r.toNat) :
     nvH.hashBytes .whirSqueeze (squeezeMsg r st ctr) = V7Challenger.zeroDigest := by
-  have hr8 : r ≠ 8 := fun h => by subst h; simp at hr
-  have hr8b : (r == 8) = false := beq_false_of_ne hr8
-  have hr16 : ¬ (1 ≤ r.toNat ∧ r.toNat ≤ 6) := by omega
   unfold nvH whirOracleOfDb; dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
   dsimp only
   by_cases hctr : ctr.toNat < 24
-  · rw [dite_eq_left hctr, hr8b, ite_eq_right Bool.false_ne_true, ite_eq_right hr16]
+  · rw [dite_eq_left hctr]
     have hnone : nvDb (squeezeBaseKey r st) = none := by simp [nvDb, squeezeBaseKey]
-    rw [hnone]; rfl
+    split_ifs
+    · rw [nvDb_powParent_ge9 hr, hnone]; rfl
+    · rw [nvDb_absorbParent_ge9 hr, hnone]; rfl
+    · rw [hnone]; rfl
   · rw [dite_eq_right hctr]; rfl
 
 theorem nvH_hash_seed : nvH.hashBytes .whirTranscriptInit nvSeedPreimage = nvTag 1 :=
@@ -1130,12 +1186,13 @@ private theorem chSampleU64With_of_zeroSqueeze_gen (H : WhirHashOracle) {c : V7C
     dsimp only
     rw [hsq]; rfl
 
-theorem chSampleU64With_of_zeroSqueeze {c : V7Challenger} (hz : ZeroSqueezeCh c) :
-    ∃ c', chSampleU64With nvH c = (c', 0) ∧ ZeroSqueezeCh c' ∧
+theorem chSampleU64With_of_zeroSqueeze {H : WhirHashOracle} {c : V7Challenger}
+    (hz : ZeroSqueezeChWith H c) :
+    ∃ c', chSampleU64With H c = (c', 0) ∧ ZeroSqueezeChWith H c' ∧
       c'.round = c.round ∧ c'.state = c.state := by
   obtain ⟨hp, ha, hs, hw, hsqz⟩ := hz
   obtain ⟨c', h1, hp', ha', hs', hw', hr', hst'⟩ :=
-    chSampleU64With_of_zeroSqueeze_gen nvH hp hs hw hsqz
+    chSampleU64With_of_zeroSqueeze_gen H hp hs hw hsqz
   exact ⟨c', h1, ⟨hp', ha'.trans ha, hs', hw', by rw [hr', hst']; exact hsqz⟩, hr', hst'⟩
 
 private theorem chSampleBaseAuxWith_succ (H : WhirHashOracle) (n : Nat) (c : V7Challenger) :
@@ -1153,9 +1210,10 @@ private theorem chSampleBaseAuxWith_sampleFuel_of_some {H : WhirHashOracle} {c c
   dsimp only
   rw [h2]
 
-theorem sampleBase_of_zeroSqueeze {c : V7Challenger} (hz : ZeroSqueezeCh c) :
-    ∃ c', chSampleBaseAuxWith nvH sampleFuel c = (c', some Goldilocks.zero) ∧
-      ZeroSqueezeCh c' ∧ c'.round = c.round ∧ c'.state = c.state := by
+theorem sampleBase_of_zeroSqueeze {H : WhirHashOracle} {c : V7Challenger}
+    (hz : ZeroSqueezeChWith H c) :
+    ∃ c', chSampleBaseAuxWith H sampleFuel c = (c', some Goldilocks.zero) ∧
+      ZeroSqueezeChWith H c' ∧ c'.round = c.round ∧ c'.state = c.state := by
   obtain ⟨c', hc', hz', hr, hs⟩ := chSampleU64With_of_zeroSqueeze hz
   have h0 : Goldilocks.ofCanonical? 0 = some Goldilocks.zero := by decide
   exact ⟨c', chSampleBaseAuxWith_sampleFuel_of_some hc' h0, hz', hr, hs⟩
@@ -1175,9 +1233,10 @@ private theorem sampleChallengeExt5With_of_five {H : WhirHashOracle}
   rw [h4]; dsimp only
   rw [h5]
 
-theorem sampleChallengeExt5With_of_zeroSqueeze {c : V7Challenger} (hz : ZeroSqueezeCh c) :
-    ∃ c', sampleChallengeExt5With nvH c = some (c', GoldilocksExt5.zero) ∧
-      ZeroSqueezeCh c' ∧ c'.round = c.round ∧ c'.state = c.state := by
+theorem sampleChallengeExt5With_of_zeroSqueeze {H : WhirHashOracle} {c : V7Challenger}
+    (hz : ZeroSqueezeChWith H c) :
+    ∃ c', sampleChallengeExt5With H c = some (c', GoldilocksExt5.zero) ∧
+      ZeroSqueezeChWith H c' ∧ c'.round = c.round ∧ c'.state = c.state := by
   obtain ⟨c1, h1, hz1, hr1, hs1⟩ := sampleBase_of_zeroSqueeze hz
   obtain ⟨c2, h2, hz2, hr2, hs2⟩ := sampleBase_of_zeroSqueeze hz1
   obtain ⟨c3, h3, hz3, hr3, hs3⟩ := sampleBase_of_zeroSqueeze hz2
@@ -1210,27 +1269,29 @@ private theorem foldl_zero_u64_push {α : Type} (step : α → α × UInt64) (P 
     rw [h0m]
     exact Prod.ext rfl (array_append_replicate_push acc k 0)
 
-private theorem sampleQueryIndicesWith_loop_zero
-    (k : Nat) (acc : Array Nat) (c : V7Challenger) (mask : UInt64) (hz : ZeroSqueezeCh c) :
+private theorem sampleQueryIndicesWith_loop_zero {H : WhirHashOracle}
+    (k : Nat) (acc : Array Nat) (c : V7Challenger) (mask : UInt64)
+    (hz : ZeroSqueezeChWith H c) :
     ∃ c',
       (List.range k).foldl (fun (st : V7Challenger × Array Nat) _ =>
-        let (next, w) := chSampleU64With nvH st.1
+        let (next, w) := chSampleU64With H st.1
         (next, st.2.push (w &&& mask).toNat)) (c, acc) =
         (c', acc ++ Array.replicate k 0) ∧
-      ZeroSqueezeCh c' ∧ c'.round = c.round ∧ c'.state = c.state := by
+      ZeroSqueezeChWith H c' ∧ c'.round = c.round ∧ c'.state = c.state := by
   obtain ⟨c', h1, hz', hr', hs'⟩ :=
-    foldl_zero_u64_push (chSampleU64With nvH)
-      (fun s => ZeroSqueezeCh s ∧ s.round = c.round ∧ s.state = c.state)
+    foldl_zero_u64_push (chSampleU64With H)
+      (fun s => ZeroSqueezeChWith H s ∧ s.round = c.round ∧ s.state = c.state)
       (fun s ⟨hzs, hrs, hss⟩ => by
         obtain ⟨s', h, hzs', hrs', hss'⟩ := chSampleU64With_of_zeroSqueeze hzs
         exact ⟨s', h, hzs', hrs'.trans hrs, hss'.trans hss⟩)
       mask k acc c ⟨hz, rfl, rfl⟩
   exact ⟨c', h1, hz', hr', hs'⟩
 
-theorem sampleQueryIndicesWith_of_zeroSqueeze {c : V7Challenger} (hz : ZeroSqueezeCh c)
+theorem sampleQueryIndicesWith_of_zeroSqueeze {H : WhirHashOracle} {c : V7Challenger}
+    (hz : ZeroSqueezeChWith H c)
     {logLeaves count : Nat} (hl : logLeaves < 64) :
-    ∃ c', sampleQueryIndicesWith nvH c logLeaves count = some (c', Array.replicate count 0) ∧
-      ZeroSqueezeCh c' ∧ c'.round = c.round ∧ c'.state = c.state := by
+    ∃ c', sampleQueryIndicesWith H c logLeaves count = some (c', Array.replicate count 0) ∧
+      ZeroSqueezeChWith H c' ∧ c'.round = c.round ∧ c'.state = c.state := by
   unfold sampleQueryIndicesWith
   have hge : ¬ (logLeaves ≥ 64) := by omega
   rw [ite_eq_right hge]
@@ -1242,15 +1303,15 @@ theorem sampleQueryIndicesWith_of_zeroSqueeze {c : V7Challenger} (hz : ZeroSquee
       let mut cur := c
       let mut out := Array.mkEmpty count
       for _ in [0:count] do
-        let (next, w) := chSampleU64With nvH cur
+        let (next, w) := chSampleU64With H cur
         cur := next
         out := out.push (w &&& mask).toNat
       return some (cur, out)) =
     some ((List.range count).foldl (fun (st : V7Challenger × Array Nat) _ =>
-      let (next, w) := chSampleU64With nvH st.1
+      let (next, w) := chSampleU64With H st.1
       (next, st.2.push (w &&& mask).toNat)) (c, Array.mkEmpty count)) := by
     change some ((forIn (m := Id) [0:count] (c, Array.mkEmpty count) (fun _ st =>
-      let (next, w) := chSampleU64With nvH st.1
+      let (next, w) := chSampleU64With H st.1
       pure (ForInStep.yield (next, st.2.push (w &&& mask).toNat)))).run) = _
     rw [range_zero_forIn_eq_list, list_forIn_id_yield_eq_foldl]
   rw [hfor, hloop]
@@ -1260,7 +1321,7 @@ private theorem nvY_succ (tag : UInt64) (i : Nat) (hi : i + 1 < 25) :
     nvY tag ⟨i + 1, hi⟩ = V7Challenger.zeroDigest := by
   unfold nvY; rw [ite_eq_right]; intro h; exact Nat.succ_ne_zero i (congrArg Fin.val h)
 
-private theorem whirOracleOfDb_hashBytes_sqz_ge24 {D : WhirQromX → Option WhirQromY}
+private theorem nv_hashBytes_sqz_ge24 {D : WhirQromX → Option WhirQromY}
     {r ctr : UInt64} {st : Digest64} (hge : ¬ ctr.toNat < 24) :
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) = V7Challenger.zeroDigest := by
   unfold whirOracleOfDb; dsimp only
@@ -1277,18 +1338,20 @@ private theorem nvH_sqz_r2to6 {r : UInt64} {stPrev : Digest64} {pend : ByteArray
   by_cases hctr : ctr.toNat < 24
   · have hap : absorbParentYOfDb nvDb r (nvTag tag) = some (nvY tag) :=
       absorbParentYOfDb_eq_of_noCol nvDb_noCollision hDb rfl
-    exact (whirOracleOfDb_hashBytes_sqz_1to6 hr16 hctr hap).trans (nvY_succ tag ctr.toNat (by omega))
-  · exact whirOracleOfDb_hashBytes_sqz_ge24 hctr
+    have hrAbs : isWhirAbsSqzRound r = true := by
+      unfold isWhirAbsSqzRound; simp [hr16.1, hr16.2]
+    exact (whirOracleOfDb_hashBytes_sqz_abs hrAbs hctr hap).trans (nvY_succ tag ctr.toNat (by omega))
+  · exact nv_hashBytes_sqz_ge24 hctr
 
 private theorem nvH_sqz_r8 (ctr : UInt64) :
     nvH.hashBytes .whirSqueeze (squeezeMsg 8 (nvTag 13) ctr) = V7Challenger.zeroDigest := by
   rw [nvH_eq]
   by_cases hctr : ctr.toNat < 24
-  · have hpp : powParentOfDb nvDb (nvTag 13) = some (nvY 12) :=
-      powParentOfDb_eq_of_noCol nvDb_noCollision (stPrev := nvTag 11) (dPow := nvTag 12)
+  · have hpp : powParentOfDb nvDb 8 (nvTag 13) = some (nvY 12) :=
+      powParentOfDb_eq_of_noCol nvDb_noCollision (r := 8) (stPrev := nvTag 11) (dPow := nvTag 12)
         (nonce := 0) nvDb_abs8 rfl nvDb_pow0 rfl
-    exact (whirOracleOfDb_hashBytes_sqz_8 hctr hpp).trans (nvY_succ 12 ctr.toNat (by omega))
-  · exact whirOracleOfDb_hashBytes_sqz_ge24 hctr
+    exact (whirOracleOfDb_hashBytes_sqz_pow (by decide) hctr hpp).trans (nvY_succ 12 ctr.toNat (by omega))
+  · exact nv_hashBytes_sqz_ge24 hctr
 
 /-- Helper for `ZeroSqueezeCh` on rounds `2..6` and `8`. -/
 theorem zeroSqueezeCh_of_r2to6 {r : UInt64} {stPrev : Digest64} {pend : ByteArray} {tag : UInt64}
@@ -1362,14 +1425,14 @@ private theorem nvH_sqz_r1_0 :
   have hap : absorbParentYOfDb nvDb 1 (nvTag 3) = some nvY1 :=
     absorbParentYOfDb_eq_of_noCol nvDb_noCollision (r := 1) (stPrev := nvTag 2)
       (pend := digest64Bytes nvRoot0) nvDb_abs1 rfl
-  rw [nvH_eq, whirOracleOfDb_hashBytes_sqz_1to6 (by decide) (by decide) hap]; rfl
+  rw [nvH_eq, whirOracleOfDb_hashBytes_sqz_abs (by decide) (by decide) hap]; rfl
 
 private theorem nvH_sqz_r1_1 :
     nvH.hashBytes .whirSqueeze (squeezeMsg 1 (nvTag 3) 1) = V7Challenger.zeroDigest := by
   have hap : absorbParentYOfDb nvDb 1 (nvTag 3) = some nvY1 :=
     absorbParentYOfDb_eq_of_noCol nvDb_noCollision (r := 1) (stPrev := nvTag 2)
       (pend := digest64Bytes nvRoot0) nvDb_abs1 rfl
-  rw [nvH_eq, whirOracleOfDb_hashBytes_sqz_1to6 (by decide) (by decide) hap]; rfl
+  rw [nvH_eq, whirOracleOfDb_hashBytes_sqz_abs (by decide) (by decide) hap]; rfl
 
 private theorem byteArray_empty_append_nv (b : ByteArray) : ByteArray.empty ++ b = b := by
   apply ByteArray.ext; apply Array.ext <;> simp
@@ -3420,252 +3483,7 @@ theorem nv_verify_accepts :
   rw [nv_verifyWhirCore_accepts hsc0 hoods1 hpow0 hqs0 hsh0 hzt6 hrt6,
     Bool.not_true, ite_eq_right Bool.false_ne_true]
 
-/-! ## 6. `WhirCommittedRunTransparent`, `¬ ExistsValidWhirOpeningTransparent`, & `whirForgeTransparent_nonvacuous` -/
-
-/-- Backward induction: ANY `whirClimbFold nvH 0 d path = nvTag k` (`23 + path.length ≤ k ≤ 45`)
-forces EVERY pair in `whirClimbPairs` to hit a recorded `.compress .whirNode` entry in `nvDb`! -/
-theorem nv_climb_pairs_in_db :
-    ∀ (path : List Digest64) (d : Digest64) (k : UInt64),
-      23 + path.length ≤ k.toNat → k.toNat ≤ 45 →
-      whirClimbFold nvH 0 d path = nvTag k →
-      d = nvTag (k - path.length.toUInt64) ∧
-      ∀ p ∈ whirClimbPairs nvH 0 d path, (nvDb (.compress .whirNode p.1 p.2)).isSome := by
-  intro path
-  induction path with
-  | nil =>
-    intro d k _ _ hcl
-    simp only [whirClimbFold, List.length_nil, show (0 : Nat).toUInt64 = 0 from rfl, sub_zero] at hcl ⊢
-    exact ⟨hcl, fun _ hp => by cases hp⟩
-  | cons sib rest ih =>
-    intro d k hlo hhi hcl
-    simp only [whirClimbFold, Nat.zero_mod, ↓reduceIte, Nat.zero_div] at hcl
-    obtain ⟨hdNext, hrestPairs⟩ := ih (nvH.compressPair .whirNode d sib) k
-      (by simp at hlo; omega) hhi hcl
-    have hrestNat : rest.length.toUInt64.toNat = rest.length :=
-      nat_toUInt64_toNat_of_lt (by simp at hlo; omega)
-    have hge24 : 24 ≤ (k - rest.length.toUInt64).toNat := by
-      rw [uint64_toNat_sub_of_le (by rw [hrestNat]; simp at hlo; omega), hrestNat]
-      simp at hlo; omega
-    have hle45 : (k - rest.length.toUInt64).toNat ≤ 45 := by
-      rw [uint64_toNat_sub_of_le (by rw [hrestNat]; simp at hlo; omega), hrestNat]
-      omega
-    have hdbSome : ∃ y, nvDb (.compress .whirNode d sib) = some y ∧ y 0 = nvTag (k - rest.length.toUInt64) := by
-      rw [nvH_eq] at hdNext
-      cases hq : nvDb (.compress .whirNode d sib) with
-      | none =>
-        exfalso
-        have hz := whirOracleOfDb_compressPair_none hq
-        rw [hz] at hdNext
-        exact nvTag_ne_zero (by intro h0; rw [h0] at hge24; simp at hge24) hdNext.symm
-      | some y =>
-        exact ⟨y, rfl, (whirOracleOfDb_compressPair_some hq).symm.trans hdNext⟩
-    obtain ⟨y, hy, hy0⟩ := hdbSome
-    obtain ⟨k', hk', _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hge, _⟩ := nvDb_y0_spec hy
-    have hkEq : k' = k - rest.length.toUInt64 := nvTag_inj (hk'.symm.trans hy0)
-    subst hkEq
-    have hxEq := hge hge24
-    injection hxEq with _ hdEq _
-    have hsubEq : k - rest.length.toUInt64 - 1 = k - (sib :: rest).length.toUInt64 := by
-      have hlen : (sib :: rest).length = rest.length + 1 := rfl
-      rw [hlen] at hlo ⊢
-      apply uint64_eq_of_toNat_eq
-      have h1 : (1 : UInt64).toNat = 1 := rfl
-      have hrL : rest.length.toUInt64.toNat = rest.length := nat_toUInt64_toNat_of_lt (by omega)
-      have hsL : (rest.length + 1).toUInt64.toNat = rest.length + 1 := nat_toUInt64_toNat_of_lt (by omega)
-      rw [uint64_toNat_sub_of_le (by show (1 : UInt64).toNat ≤ _; omega),
-        uint64_toNat_sub_of_le (by show rest.length.toUInt64.toNat ≤ k.toNat; omega),
-        uint64_toNat_sub_of_le (by show (rest.length + 1).toUInt64.toNat ≤ k.toNat; omega),
-        h1, hrL, hsL]
-      omega
-    refine ⟨by rw [hdEq, hsubEq], fun p hp => ?_⟩
-    simp only [whirClimbPairs, Nat.zero_mod, ↓reduceIte, Nat.zero_div, List.mem_cons] at hp
-    rcases hp with rfl | hp'
-    · rw [hy]; rfl
-    · exact hrestPairs p hp'
-
-/-- All Round-0 Merkle queries for ANY accepted `prunedMmcs` opening under `nvRoot0` at `queries = 0^100`
-are recorded in `nvDb`! -/
-theorem nv_round0Merkle_recorded
-    {openedRows0 : Array (Array (Array ByteArray))} {siblings0 : Array Digest64}
-    (hvm : (prunedMmcs (whirMerkleHasherWith nvH .whirLeaf)).verifyMultiBatch nvRoot0
-      #[{ width := 1, logHeight := 22 }] (Array.replicate 100 0) openedRows0 ⟨siblings0⟩ = true)
-    (hrow : ∀ i (_hi : i < 100), ∃ lf salt,
-      openedRows0[i]? = some #[#[lf]] ∧ lf = nvLeaf0Bytes ++ salt ∧ salt.size = 0) :
-    round0MerkleKeysInDb nvDb .whirLeaf 22 (Array.replicate 100 0) openedRows0 siblings0 := by
-  intro q idx leaf hsz hqi hor
-  have hqLt : q < 100 := by
-    have := (Array.getElem?_eq_some_iff.mp hqi).1; simpa using this
-  have hidx0 : idx = 0 := by
-    rw [Array.getElem?_eq_getElem (by simp [hqLt]), Array.getElem_replicate] at hqi
-    exact (Option.some.inj hqi).symm
-  subst hidx0
-  obtain ⟨lf, salt, hor', hlfEq, hs0⟩ := hrow q hqLt
-  have hleafEq : leaf = nvLeaf0Bytes := by
-    have h1 := Option.some.inj (hor.symm.trans hor')
-    have h2 : leaf = lf := by
-      have h1' := congrArg (fun a => a[0]!) h1
-      exact congrArg (fun a => a[0]!) h1'
-    have hsEmp : salt = ByteArray.empty := by
-      apply ByteArray.ext; apply Array.ext
-      · exact hs0
-      · intro i hi _; exfalso; change i < salt.size at hi; omega
-    rw [h2, hlfEq, hsEmp]
-    apply ByteArray.ext; apply Array.ext <;> simp
-  refine ⟨?_, ?_⟩
-  · have hbb : BoundedBytes.ofByteArray leaf hsz = nvLeaf0BB := by
-      subst hleafEq; rfl
-    rw [hbb, nvDb_leaf0]; rfl
-  · intro paths path hrest hpath
-    rw [← nvH_eq] at hrest ⊢
-    obtain ⟨paths', hrest', hver⟩ := prunedMmcs_accepts hvm
-    have hpEq : paths = paths' := Option.some.inj (hrest.symm.trans hrest')
-    subst hpEq
-    simp only [Merkle.verifyOpenings, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
-      List.mem_range] at hver
-    have hop := hver.2 q (by simpa using hqLt)
-    rw [hqi, hor, hpath] at hop
-    obtain ⟨_, hlen, hroot⟩ := Merkle.verifyOpening_eq_true hop
-    have hmax : Merkle.maxLogHeight [{ width := 1, logHeight := 22 }] = 22 := rfl
-    have hgd : Merkle.groupDigest (whirMerkleHasherWith nvH .whirLeaf)
-        [{ width := 1, logHeight := 22 }] [#[leaf]] 22 = nvH.hashBytes .whirLeaf leaf := by
-      simp [Merkle.groupDigest, Merkle.groupRows, whirMerkleHasherWith]
-    have hlenEq : path.length = 22 := by simpa [hmax] using hlen
-    have hclimbAux : ∀ (p : List Digest64) (h idx' : Nat) (dig : Digest64),
-        p.length ≤ h → h ≤ 22 →
-        Merkle.climb (whirMerkleHasherWith nvH .whirLeaf)
-          [{ width := 1, logHeight := 22 }] [#[leaf]] h idx' dig p =
-        whirClimbFold nvH idx' dig p := by
-      intro p; induction p with
-      | nil => intros; rfl
-      | cons sib rest ih =>
-        intro h idx' dig hpl hle
-        have hlt : h - 1 < 22 := by simp at hpl; omega
-        have hhf : Merkle.hasHeight [{ width := 1, logHeight := 22 }] (h - 1) = false := by
-          simp [Merkle.hasHeight, Nat.ne_of_gt hlt]
-        simp only [Merkle.climb, Merkle.inject, hhf, Bool.false_eq_true, ↓reduceIte,
-          Merkle.parent, whirMerkleHasherWith, whirClimbFold]
-        split_ifs
-        · exact ih (h - 1) (idx' / 2) _ (by simp at hpl; omega) (by omega)
-        · exact ih (h - 1) (idx' / 2) _ (by simp at hpl; omega) (by omega)
-    have hcl : whirClimbFold nvH 0 (nvH.hashBytes .whirLeaf leaf) path = nvRoot0 := by
-      have h1 : Merkle.climb (whirMerkleHasherWith nvH .whirLeaf)
-          [{ width := 1, logHeight := 22 }] [#[leaf]] 22 0
-          (nvH.hashBytes .whirLeaf leaf) path = nvRoot0 := by
-        simpa [hmax, hgd] using hroot
-      rwa [hclimbAux path 22 0 _ hlenEq.le le_rfl] at h1
-    exact (nv_climb_pairs_in_db path (nvH.hashBytes .whirLeaf leaf) 45
-      (by rw [hlenEq]; decide) (by decide) hcl).2
-
-private theorem isSome_of_key_eq {D : WhirQromX → Option WhirQromY} {k1 k2 : WhirQromX} {y : WhirQromY}
-    (h : D k2 = some y) (hk : k1 = k2) : (D k1).isSome = true := by
-  rw [hk, h]; rfl
-
-private theorem round0TranscriptRestKeys_of_eq
-    {D : WhirQromX → Option WhirQromY} {H : WhirHashOracle} (hH : H = whirOracleOfDb D)
-    {st1 : Digest64} {ood0v0 ood0v1 : GoldilocksExt5} {c0s c2s : Fin 3 → GoldilocksExt5}
-    {root1 : Digest64} {ood1v0 ood1v1 : GoldilocksExt5} {nonce : Goldilocks} {nval : UInt64}
-    (hnval : nonce.val = nval)
-    {dO00 dO01 st2 dS0 st3 dS1 st4 dS2 st5 st6 dO10 dO11 st7 dPow : Digest64}
-    (hdO00R : dO00 = H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty ood0v0))
-    (hdO01R : dO01 = H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty ood0v1))
-    (hst2R : st2 = H.hashBytes .whirAbsorb (absorbMsg 2 st1 (digest64PairBytes dO00 dO01)))
-    (hdS0R : dS0 = H.hashBytes .whirSumcheck (encodeSumcheckRound (c0s 0) (c2s 0)))
-    (hst3R : st3 = H.hashBytes .whirAbsorb (absorbMsg 3 st2 (digest64Bytes dS0)))
-    (hdS1R : dS1 = H.hashBytes .whirSumcheck (encodeSumcheckRound (c0s 1) (c2s 1)))
-    (hst4R : st4 = H.hashBytes .whirAbsorb (absorbMsg 4 st3 (digest64Bytes dS1)))
-    (hdS2R : dS2 = H.hashBytes .whirSumcheck (encodeSumcheckRound (c0s 2) (c2s 2)))
-    (hst5R : st5 = H.hashBytes .whirAbsorb (absorbMsg 5 st4 (digest64Bytes dS2)))
-    (hst6R : st6 = H.hashBytes .whirAbsorb (absorbMsg 6 st5 (digest64Bytes root1)))
-    (hdO10R : dO10 = H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty ood1v0))
-    (hdO11R : dO11 = H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty ood1v1))
-    (hst7R : st7 = H.hashBytes .whirAbsorb (absorbMsg 7 st6 (digest64PairBytes dO10 dO11)))
-    (hdPowR : dPow = H.hashBytes .whirPow (powMsg nval st7))
-    (hO00S : (D (ext5HashKey .whirOod ood0v0)).isSome)
-    (hO01S : (D (ext5HashKey .whirOod ood0v1)).isSome)
-    (hA2S : (D (absorb2Key 2 st1 dO00 dO01)).isSome)
-    (hS0S : (D (scHashKey (c0s 0) (c2s 0))).isSome)
-    (hA3S : (D (absorb1Key 3 st2 dS0)).isSome)
-    (hS1S : (D (scHashKey (c0s 1) (c2s 1))).isSome)
-    (hA4S : (D (absorb1Key 4 st3 dS1)).isSome)
-    (hS2S : (D (scHashKey (c0s 2) (c2s 2))).isSome)
-    (hA5S : (D (absorb1Key 5 st4 dS2)).isSome)
-    (hA6S : (D (absorb1Key 6 st5 root1)).isSome)
-    (hO10S : (D (ext5HashKey .whirOod ood1v0)).isSome)
-    (hO11S : (D (ext5HashKey .whirOod ood1v1)).isSome)
-    (hA7S : (D (absorb2Key 7 st6 dO10 dO11)).isSome)
-    (hPowS : (D (powKey nval st7)).isSome)
-    (hA8S : (D (absorb1Key 8 st7 dPow)).isSome) :
-    round0TranscriptRestKeysInDb D st1 ood0v0 ood0v1 c0s c2s root1 ood1v0 ood1v1 nonce := by
-  subst hH
-  have h : ∀ (w : Round0RestDigests),
-      w.dO00 = dO00 → w.dO01 = dO01 → w.st2 = st2 → w.dS0 = dS0 → w.st3 = st3 →
-      w.dS1 = dS1 → w.st4 = st4 → w.dS2 = dS2 → w.st5 = st5 → w.st6 = st6 →
-      w.dO10 = dO10 → w.dO11 = dO11 → w.st7 = st7 → w.dPow = dPow →
-      Round0TranscriptRestKeys D st1 ood0v0 ood0v1 c0s c2s root1 ood1v0 ood1v1 nonce w := by
-    intro w h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14
-    exact
-      { hdO00R := by rw [h1]; exact hdO00R
-        hdO01R := by rw [h2]; exact hdO01R
-        hst2R := by rw [h1, h2, h3]; exact hst2R
-        hdS0R := by rw [h4]; exact hdS0R
-        hst3R := by rw [h3, h4, h5]; exact hst3R
-        hdS1R := by rw [h6]; exact hdS1R
-        hst4R := by rw [h5, h6, h7]; exact hst4R
-        hdS2R := by rw [h8]; exact hdS2R
-        hst5R := by rw [h7, h8, h9]; exact hst5R
-        hst6R := by rw [h9, h10]; exact hst6R
-        hdO10R := by rw [h11]; exact hdO10R
-        hdO11R := by rw [h12]; exact hdO11R
-        hst7R := by rw [h10, h11, h12, h13]; exact hst7R
-        hdPowR := by rw [h13, h14, hnval]; exact hdPowR
-        hO00S := hO00S
-        hO01S := hO01S
-        hA2S := by rw [h1, h2]; exact hA2S
-        hS0S := hS0S
-        hA3S := by rw [h3, h4]; exact hA3S
-        hS1S := hS1S
-        hA4S := by rw [h5, h6]; exact hA4S
-        hS2S := hS2S
-        hA5S := by rw [h7, h8]; exact hA5S
-        hA6S := by rw [h9]; exact hA6S
-        hO10S := hO10S
-        hO11S := hO11S
-        hA7S := by rw [h10, h11, h12]; exact hA7S
-        hPowS := by rw [h13, hnval]; exact hPowS
-        hA8S := by rw [h13, h14]; exact hA8S }
-  exact ⟨⟨dO00, dO01, st2, dS0, st3, dS1, st4, dS2, st5, st6, dO10, dO11, st7, dPow⟩,
-    h _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
-
-private theorem nv_round0TranscriptKeysInDb
-    {c0s c2s : Fin 3 → GoldilocksExt5}
-    (hc0c2 : ∀ j : Fin 3, c0s j = GoldilocksExt5.zero ∧ c2s j = GoldilocksExt5.zero) :
-    round0TranscriptKeysInDb nvDb nvCh0.state nvRoot0 none
-      GoldilocksExt5.zero GoldilocksExt5.zero c0s c2s V7Challenger.zeroDigest
-      GoldilocksExt5.zero GoldilocksExt5.zero Goldilocks.zero := by
-  unfold round0TranscriptKeysInDb; dsimp only
-  rw [← nvH_eq, show nvCh0.state = nvTag 2 from rfl]
-  refine ⟨isSome_of_key_eq nvDb_abs1 rfl, ?_⟩
-  rw [nvH_hash_abs1]
-  exact round0TranscriptRestKeys_of_eq nvH_eq (nval := 0) rfl
-    nvH_hash_ood0.symm nvH_hash_ood0.symm nvH_hash_abs2.symm
-    (by rw [(hc0c2 0).1, (hc0c2 0).2]; exact nvH_hash_sc0.symm)
-    nvH_hash_abs3.symm
-    (by rw [(hc0c2 1).1, (hc0c2 1).2]; exact nvH_hash_sc0.symm)
-    nvH_hash_abs4.symm
-    (by rw [(hc0c2 2).1, (hc0c2 2).2]; exact nvH_hash_sc0.symm)
-    nvH_hash_abs5.symm nvH_hash_abs6.symm nvH_hash_ood0.symm nvH_hash_ood0.symm
-    nvH_hash_abs7.symm nvH_hash_pow0.symm
-    (isSome_of_key_eq nvDb_ood0 rfl) (isSome_of_key_eq nvDb_ood0 rfl)
-    (isSome_of_key_eq nvDb_abs2 rfl)
-    (by rw [(hc0c2 0).1, (hc0c2 0).2]; exact isSome_of_key_eq nvDb_sc0 rfl)
-    (isSome_of_key_eq nvDb_abs3 rfl)
-    (by rw [(hc0c2 1).1, (hc0c2 1).2]; exact isSome_of_key_eq nvDb_sc0 rfl)
-    (isSome_of_key_eq nvDb_abs4 rfl)
-    (by rw [(hc0c2 2).1, (hc0c2 2).2]; exact isSome_of_key_eq nvDb_sc0 rfl)
-    (isSome_of_key_eq nvDb_abs5 rfl) (isSome_of_key_eq nvDb_abs6 rfl)
-    (isSome_of_key_eq nvDb_ood0 rfl) (isSome_of_key_eq nvDb_ood0 rfl)
-    (isSome_of_key_eq nvDb_abs7 rfl) (isSome_of_key_eq nvDb_pow0 rfl)
-    (isSome_of_key_eq nvDb_abs8 rfl)
+/-! ## 6. Non-Opening Proof & Headline `whirForgeTransparent_nonvacuous` -/
 
 private theorem dbExtractMerkleNode_zero (D : WhirQromX → Option WhirQromY) (root : Digest64)
     (i : Nat) : dbExtractMerkleNode D root 0 i = some root := rfl
@@ -3690,234 +3508,6 @@ private theorem dbExtractMerkleNode_none_of_preimage_none {D : WhirQromX → Opt
       rw [hpre]; rfl
     | succ d' =>
       rw [ih (i / 2) (by omega), Option.bind_none]
-
-private theorem nv_dbExtractRound1Word_zero (x : Fp5Model) :
-    dbExtractRound1Word nvDb nvP V7Challenger.zeroDigest x = 0 := by
-  classical
-  unfold dbExtractRound1Word; dsimp only
-  split_ifs with hx
-  · have hlf : dbExtractMerkleLeaf nvDb nvP.mode.leafDomain V7Challenger.zeroDigest
-        (nvP.roundLeaves 1) hx.choose.1.val = none := by
-      unfold dbExtractMerkleLeaf
-      rw [dbExtractMerkleNode_none_of_preimage_none nvDb_zeroDigest_preimage
-        (nvP.roundLeaves 1) _ (by decide), Option.bind_none]
-    rw [hlf]
-  · rfl
-
-private theorem round1EntryClaim_of_zero {ctx : WhirQromCtx} {D : WhirQromX → Option WhirQromY}
-    {p : WhirParams} {rc1 : WhirMCA.WhirRoundCert}
-    {combRand ood0Pt0 ood0Pt1 α0 α1 α2 : GoldilocksExt5}
-    {root1 : Digest64} {ood1Pt0 ood1Pt1 : GoldilocksExt5}
-    {foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5)}
-    {shiftRand0 claimAfter0 : GoldilocksExt5}
-    (hp : ctx.pAct = p) (hrc : ctx.rc1 = rc1)
-    (hw0 : ∀ x, dbExtractRound1Word D p root1 x = 0)
-    (hdom : p.roundDomain 1 = p.roundLeaves 1 + 3)
-    (h32 : p.roundDomain 1 ≤ 32)
-    (hthr : rc1.cert.thrLo ≤ 2 ^ (p.roundDomain 1))
-    (hcl : GoldilocksExt5.toModel claimAfter0 = 0) :
-    round1EntryClaim ctx D combRand ood0Pt0 ood0Pt1 α0 α1 α2 root1 ood1Pt0 ood1Pt1
-      foldedQueries shiftRand0 claimAfter0 := by
-  unfold round1EntryClaim
-  rw [hp, hrc]
-  refine ⟨0, ?_, ?_⟩
-  · rw [dbRound1JohnsonList, mem_singleJohnsonList]
-    refine ⟨by simp, ?_⟩
-    rw [Finset.filter_true_of_mem (fun x _ => by rw [hw0 x, Polynomial.eval_zero]),
-      cosetDom0_card hdom h32]
-    exact hthr
-  · have hcs : ∀ {m : Nat} (w : (Fin m → Bool) → Fp5Model),
-        whirClaimSum w (polyTable m (0 : Fp5Model[X])) = 0 := fun w => by
-      unfold whirClaimSum polyTable; simp
-    rw [hcl, hcs]
-    simp only [Polynomial.eval_zero, mul_zero, Finset.sum_const_zero, add_zero]
-
-private theorem nv_round1EntryClaim_of_zero
-    {combRand ood0Pt0 ood0Pt1 α0 α1 α2 ood1Pt0 ood1Pt1 shiftRand0 claimAfter0 : GoldilocksExt5}
-    {foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5)}
-    (hcl : GoldilocksExt5.toModel claimAfter0 = 0) :
-    round1EntryClaim
-      { p := nvP, rc0 := v7JRound0, rc1 := v7JRound1,
-        evalPointArr := nvEvalPoint, targetsArr := nvTargets }
-      nvDb combRand ood0Pt0 ood0Pt1 α0 α1 α2 V7Challenger.zeroDigest
-      ood1Pt0 ood1Pt1 foldedQueries shiftRand0 claimAfter0 :=
-  round1EntryClaim_of_zero (p := nvP) (rc1 := v7JRound1) rfl rfl
-    nv_dbExtractRound1Word_zero (by decide) (by decide)
-    (by rw [show nvP.roundDomain 1 = v7JRound1.cert.κ + v7JRound1.cert.R from rfl]; exact v7JRound1_ok.1.thrLo_le_n)
-    hcl
-
-/-- **`nvDb` satisfies `WhirCommittedRunTransparent (v7JTransCtx nvEvalPoint nvTargets) nvDb nvProof`!** -/
-theorem nv_committedRun :
-    WhirCommittedRunTransparent (v7JTransCtx nvEvalPoint nvTargets) nvDb nvProof := by
-  refine ⟨by rw [← nvH_eq]; exact nv_verify_accepts, ?_⟩
-  dsimp only [v7JTransCtx]
-  rw [← nvH_eq]
-  intro cur1 cur2 ch2 ch3 ch4 claim0 r0 bg baseOods combRand
-    c1 c2 c3 c4 c5 t1 t3 t4 t5 t6 claim1 claimAfter0 roundAlphas root1 oods1
-    queries0 payloads0 foldedQueries0 shiftRand0 c0s c2s nonce tPow dPow openedRows0 siblings0
-    hr0 hbg hoods0 hcomb hsc hscW hr1 hoods1 hnonce hpowDig ht4 hqs hopen hvm hrow hshift hclA
-  -- Collapse every deterministic Round-0 value to our concrete witness
-  obtain ⟨ch4', t1', t3', t4', t5', t6', hcomb', _, _, _, hsc0', _, _, _,
-    hoods1', _, _, _, _, _, hpow0', hqs0', hsh0', _, _, _⟩ := nv_round0_transcript_steps
-  have hch0 : initWhirChallengerMultiWith nvH nvP nvEvalPoint nvTargets = nvCh0 :=
-    initWhirChallengerMultiWith_nv
-  rw [nvProof_size] at hr0
-  rcases Prod.mk.inj (Option.some.inj (hr0.symm.trans nvProof_readRoot0)) with ⟨rfl, rfl⟩
-  rw [hch0] at hbg
-  rcases Prod.mk.inj (Option.some.inj (hbg.symm.trans nv_sample_batchGamma)) with ⟨rfl, rfl⟩
-  rcases Prod.mk.inj (Option.some.inj (hoods0.symm.trans nv_readOod0)) with ⟨rfl, h1⟩
-  rcases Prod.mk.inj h1 with ⟨rfl, rfl⟩
-  rcases Prod.mk.inj (Option.some.inj (hcomb.symm.trans hcomb')) with ⟨rfl, rfl⟩
-  obtain ⟨curs, chs, sigmas, hcurs0, _, _, hscSteps⟩ := hscW
-  have hc0c2 : ∀ j : Fin 3, c0s j = GoldilocksExt5.zero ∧ c2s j = GoldilocksExt5.zero := by
-    have hcurStep : ∀ j : Fin 3,
-        curs j.castSucc = ⟨nvProof, 148 + 80 * j.val, 19940⟩ →
-        c0s j = GoldilocksExt5.zero ∧ c2s j = GoldilocksExt5.zero ∧
-        curs j.succ = ⟨nvProof, 148 + 80 * (j.val + 1), 19940⟩ := fun j hj => by
-      obtain ⟨cMid, h1, h2, _⟩ := hscSteps j
-      rw [hj] at h1
-      have hr1' := nvProof_readFrontExt5 (f := 148 + 80 * j.val) (b := 19940) (by omega) (by omega) (by omega) (by omega)
-      rcases Prod.mk.inj (Option.some.inj (h1.symm.trans hr1')) with ⟨rfl, hc0⟩
-      have hr2' := nvProof_readFrontExt5 (f := 148 + 80 * j.val + 40) (b := 19940) (by omega) (by omega) (by omega) (by omega)
-      rcases Prod.mk.inj (Option.some.inj (h2.symm.trans hr2')) with ⟨hcs, hc2⟩
-      exact ⟨hc0, hc2, by rw [hcs]; exact congrArg (fun x => TwoCursor.mk nvProof x 19940) (by omega)⟩
-    have hs0 := hcurStep 0 hcurs0
-    have hs1 := hcurStep 1 hs0.2.2
-    have hs2 := hcurStep 2 hs1.2.2
-    intro j; fin_cases j
-    · exact ⟨hs0.1, hs0.2.1⟩
-    · exact ⟨hs1.1, hs1.2.1⟩
-    · exact ⟨hs2.1, hs2.2.1⟩
-  -- Extract `c1, t1, roundAlphas` from `runSumcheckRoundsWith_extract hsc`
-  obtain ⟨halSz, curs', chs', sigmas', c0s', c2s', hcur0', hcurL', hch0', hchL', _, hsigL', hstep'⟩ :=
-    runSumcheckRoundsWith_extract hsc
-  have hc1Eq : c1 = ⟨nvProof, 388, 19940⟩ := by
-    have hcurS : ∀ j : Fin 3, curs' j.castSucc = ⟨nvProof, 148 + 80 * j.val, 19940⟩ →
-        curs' j.succ = ⟨nvProof, 148 + 80 * (j.val + 1), 19940⟩ := fun j hj => by
-      obtain ⟨cMid, h1, h2, _, _⟩ := hstep' j
-      rw [hj] at h1
-      rcases Prod.mk.inj (Option.some.inj (h1.symm.trans
-        (nvProof_readFrontExt5 (by omega) (by omega) (by omega) (by omega)))) with ⟨rfl, _⟩
-      rcases Prod.mk.inj (Option.some.inj (h2.symm.trans
-        (nvProof_readFrontExt5 (by omega) (by omega) (by omega) (by omega)))) with ⟨hcs, _⟩
-      rw [hcs]; exact congrArg (fun x => TwoCursor.mk nvProof x 19940) (by omega)
-    have h3 := hcurS 2 (hcurS 1 (hcurS 0 hcur0'))
-    rw [← hcurL']; exact h3
-  subst hc1Eq
-  rcases Prod.mk.inj (Option.some.inj (hr1.symm.trans
-    (nvProof_readFrontDigest64 (by omega) (by omega) (by omega) (by omega)))) with ⟨rfl, rfl⟩
-  -- `c0s', c2s'` are all zero, so `t1 = t1'` and `roundAlphas = #[0, 0, 0]`!
-  have ht1Eq : t1 = t1' := by
-    obtain ⟨_, curs0, chs0, _, c0s0, c2s0, hcur00, _, hch00, hchL0, _, _, hstep0⟩ :=
-      runSumcheckRoundsWith_extract hsc0'
-    have hall : ∀ j : Fin 4, curs' j = curs0 j ∧ chs' j = chs0 j := by
-      intro j; induction j using Fin.induction with
-      | zero => exact ⟨hcur0'.trans hcur00.symm, hch0'.trans hch00.symm⟩
-      | succ j ih =>
-        obtain ⟨cm1, a1, b1, c1', _⟩ := hstep' j
-        obtain ⟨cm0, a0, b0, c0', _⟩ := hstep0 j
-        rw [ih.1] at a1; rcases Prod.mk.inj (Option.some.inj (a1.symm.trans a0)) with ⟨rfl, hc0Eq⟩
-        rcases Prod.mk.inj (Option.some.inj (b1.symm.trans b0)) with ⟨hcEq, hc2Eq⟩
-        rw [ih.2, hc0Eq, hc2Eq] at c1'
-        rcases Prod.mk.inj (Option.some.inj (c1'.symm.trans c0')) with ⟨htEq, _⟩
-        exact ⟨hcEq, htEq⟩
-    exact hchL'.symm.trans ((hall (Fin.last 3)).2.trans hchL0)
-  subst ht1Eq
-  rcases Prod.mk.inj (Option.some.inj (hoods1.symm.trans hoods1')) with ⟨rfl, h2⟩
-  rcases Prod.mk.inj h2 with ⟨rfl, rfl⟩
-  rcases Prod.mk.inj (Option.some.inj (hnonce.symm.trans
-    (nvProof_readFrontBase (by omega) (by omega) (by omega) (by omega)))) with ⟨rfl, rfl⟩
-  obtain ⟨nonce', tPow', dPow', hnr', hpd', _, ht4'⟩ :=
-    checkRoundPowWith_extract (by decide : (28 : Nat) ≠ 0) hpow0'
-  rcases Prod.mk.inj (Option.some.inj (hnr'.symm.trans
-    (nvProof_readFrontBase (by omega) (by omega) (by omega) (by omega)))) with ⟨_, rfl⟩
-  rcases Prod.mk.inj (hpowDig.symm.trans hpd') with ⟨rfl, rfl⟩
-  have ht4Eq : t4 = t4' := ht4.trans ht4'.symm
-  subst ht4Eq
-  rcases Prod.mk.inj (Option.some.inj (hqs.symm.trans hqs0')) with ⟨rfl, rfl⟩
-  rcases Prod.mk.inj (Option.some.inj (hshift.symm.trans hsh0')) with ⟨rfl, rfl⟩
-  rcases Prod.mk.inj (Option.some.inj (hopen.symm.trans nv_open0)) with ⟨_, rfl⟩
-  -- Check `claim1 = 0` directly from step 2 (`c0s' 2 = 0` and `roundAlphas[2]! = 0`)!
-  have halEq : roundAlphas = Array.replicate 3 GoldilocksExt5.zero := by
-    obtain ⟨halSz0, curs0, chs0, _, c0s0, c2s0, hcur00, _, hch00, _, _, _, hstep0⟩ :=
-      runSumcheckRoundsWith_extract hsc0'
-    have hall : ∀ j : Fin 4, curs' j = curs0 j ∧ chs' j = chs0 j := by
-      intro j; induction j using Fin.induction with
-      | zero => exact ⟨hcur0'.trans hcur00.symm, hch0'.trans hch00.symm⟩
-      | succ j ih =>
-        obtain ⟨cm1, a1, b1, c1', _⟩ := hstep' j
-        obtain ⟨cm0, a0, b0, c0', _⟩ := hstep0 j
-        rw [ih.1] at a1; rcases Prod.mk.inj (Option.some.inj (a1.symm.trans a0)) with ⟨rfl, hc0Eq⟩
-        rcases Prod.mk.inj (Option.some.inj (b1.symm.trans b0)) with ⟨hcEq, hc2Eq⟩
-        rw [ih.2, hc0Eq, hc2Eq] at c1'
-        rcases Prod.mk.inj (Option.some.inj (c1'.symm.trans c0')) with ⟨htEq, _⟩
-        exact ⟨hcEq, htEq⟩
-    apply Array.ext
-    · simp [halSz]
-    · intro k hk1 hk2
-      have hk3 : k < 3 := by simpa using hk2
-      let j : Fin 3 := ⟨k, hk3⟩
-      obtain ⟨cm1, a1, b1, c1', _⟩ := hstep' j
-      obtain ⟨cm0, a0, b0, c0', _⟩ := hstep0 j
-      rw [(hall j.castSucc).1] at a1
-      rcases Prod.mk.inj (Option.some.inj (a1.symm.trans a0)) with ⟨rfl, hc0Eq⟩
-      rcases Prod.mk.inj (Option.some.inj (b1.symm.trans b0)) with ⟨_, hc2Eq⟩
-      rw [(hall j.castSucc).2, hc0Eq, hc2Eq] at c1'
-      rcases Prod.mk.inj (Option.some.inj (c1'.symm.trans c0')) with ⟨_, haEq⟩
-      simpa [j] using haEq
-  have hcl1Zero : GoldilocksExt5.toModel claim1 = 0 := by
-    obtain ⟨cm2, a2, _, _, hev2⟩ := hstep' 2
-    have hcur2 : curs' (2 : Fin 3).castSucc = ⟨nvProof, 308, 19940⟩ := by
-      have hcurS : ∀ j : Fin 3, curs' j.castSucc = ⟨nvProof, 148 + 80 * j.val, 19940⟩ →
-          curs' j.succ = ⟨nvProof, 148 + 80 * (j.val + 1), 19940⟩ := fun j hj => by
-        obtain ⟨cMid, h1, h2, _, _⟩ := hstep' j
-        rw [hj] at h1
-        rcases Prod.mk.inj (Option.some.inj (h1.symm.trans
-          (nvProof_readFrontExt5 (by omega) (by omega) (by omega) (by omega)))) with ⟨rfl, _⟩
-        rcases Prod.mk.inj (Option.some.inj (h2.symm.trans
-          (nvProof_readFrontExt5 (by omega) (by omega) (by omega) (by omega)))) with ⟨hcs, _⟩
-        rw [hcs]; congr 1
-      exact hcurS 1 (hcurS 0 hcur0')
-    rw [hcur2] at a2
-    rcases Prod.mk.inj (Option.some.inj (a2.symm.trans
-      (nvProof_readFrontExt5 (by omega) (by omega) (by omega) (by omega)))) with ⟨_, hc0_2⟩
-    have ha2 : roundAlphas[(2 : Fin 3).val]'(by omega) = GoldilocksExt5.zero := by
-      simp [halEq]
-    rw [← hsigL']
-    change GoldilocksExt5.toModel (sigmas' (2 : Fin 3).succ) = 0
-    rw [hev2, hc0_2, ha2]
-    unfold sumcheckEvalDeg2
-    rw [nv_zero_mul, nv_zero_add]
-    exact GoldilocksExt5.toModel_zero
-  have hclAZero : GoldilocksExt5.toModel claimAfter0 = 0 := by
-    have hz0 : GoldilocksExt5.zero.toModel = 0 := GoldilocksExt5.toModel_zero
-    rw [hclA, hcl1Zero, zero_add]
-    have hs1 : ∑ i : Fin 2, (GoldilocksExt5.toModel GoldilocksExt5.zero) ^ (1 + i.val) *
-        GoldilocksExt5.toModel (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
-          (GoldilocksExt5.zero, GoldilocksExt5.zero)])[i.val].2 = 0 :=
-      Finset.sum_eq_zero fun i _ => by rw [hz0, zero_pow (by omega), zero_mul]
-    have hs2 : ∑ j : Fin foldedQueries0.size,
-        (GoldilocksExt5.toModel GoldilocksExt5.zero) ^ (1 + 2 + j.val) *
-          GoldilocksExt5.toModel foldedQueries0[j.val].2 = 0 :=
-      Finset.sum_eq_zero fun j _ => by rw [hz0, zero_pow (by omega), zero_mul]
-    simpa [hs1, hs2]
-  refine ⟨?_, ?_, ?_⟩
-  · -- (1) `round0TranscriptKeysInDb`
-    rw [hch0,
-      show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
-        (GoldilocksExt5.zero, GoldilocksExt5.zero)])[0]!.2 = GoldilocksExt5.zero from rfl,
-      show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
-        (GoldilocksExt5.zero, GoldilocksExt5.zero)])[1]!.2 = GoldilocksExt5.zero from rfl]
-    exact nv_round0TranscriptKeysInDb hc0c2
-  · -- (2) `round0MerkleKeysInDb`
-    exact nv_round0Merkle_recorded hvm (fun i hi => by
-      obtain ⟨lf, salt, a, b, _, d⟩ := hrow i (by simpa using hi)
-      rw [getElem!_pos _ i (by simp [hi]), Array.getElem_replicate] at b
-      exact ⟨lf, salt, a, b, d⟩)
-  · -- (3) `round1EntryClaim` with `P₁ = 0`!
-    exact nv_round1EntryClaim_of_zero hclAZero
-
-/-! ## 7. Non-Opening Proof & Headline `whirForgeTransparent_nonvacuous` -/
 
 private theorem byteArray_extract_all (bs : ByteArray) : bs.extract 0 bs.size = bs := by
   apply ByteArray.ext; apply Array.ext
@@ -4084,11 +3674,10 @@ theorem nv_noValidOpening :
   rw [h1] at hev
   exact zero_ne_one hev
 
-/-- **Constructive Non-Vacuity Theorem (`whirForgeTransparent_nonvacuous` — `P0-1.B`):**
+/-- **Constructive Non-Vacuity Theorem (`whirForgeTransparent_nonvacuous` — `P0-1`):**
 Exhibits concrete `(evalPointArr, targetsArr, proof, D)` at locked `v7JParams .transparent`
 satisfying BOTH `¬ DbHasCollision whirObs D` AND `WhirForgeTransparent` (executable
-`verifyTransparentMultiWith (whirOracleOfDb D) = true` + all Round-0 `.hash`/`.compress` keys
-recorded in `D` + Round-1 entry claim + `¬ ExistsValidWhirOpeningTransparent`)! -/
+`verifyTransparentMultiWith (whirOracleOfDb D) = true` AND `¬ ExistsValidWhirOpeningTransparent`)! -/
 theorem whirForgeTransparent_nonvacuous :
     ∃ (evalPointArr targetsArr : Array GoldilocksExt5) (proof : ByteArray)
       (D : WhirQromX → Option WhirQromY),
@@ -4097,12 +3686,1410 @@ theorem whirForgeTransparent_nonvacuous :
         WhirForgeTransparent (v7JTransCtx evalPointArr targetsArr) (fun _ => proof) (w, D) :=
   ⟨nvEvalPoint, nvTargets, nvProof, nvDb, nvDb_noCollision, fun _ =>
     ⟨nvRoot0, by unfold proofRoot0; rw [nvProof_size, nvProof_readRoot0]; rfl,
-      nv_committedRun, nv_noValidOpening⟩⟩
+      by rw [← nvH_eq]; exact nv_verify_accepts, nv_noValidOpening⟩⟩
+
+/-! ## 7. Round `1..3` / Terminal Forgery Non-Vacuity (`whirForgeTransparent_round1_to_term_nonvacuous`, `P0-1`)
+
+Demonstrates constructively that the strengthened Pass-3 `WhirForgeTransparent` predicate
+genuinely INCLUDES Round `1..3` / terminal forgeries (where the obsolete Pass-2 `round1EntryClaim`
+wrapper is provably `False`):
+
+* On `emptyDB` (`¬ DbHasCollision whirObs emptyDB`), `nvTargetsR1 = #[1, 0, ..., 0]`, and `nvProofR1`:
+  - Round `0` enters with `claim0 = 1` and exits with `claimAfter0 = 1 ≠ 0` (`root1 = zeroDigest`),
+  - Round `1` step `0` drops the sumcheck claim from `1 ↦ 0` (`c0 = 0, c2 = 0, α = 0`),
+  - Rounds `1..3` and Terminal Sumcheck complete and accept (`verifyTransparentMultiWith = true`),
+  - NO valid committed Round-0 opening exists in `emptyDB`, AND
+  - NO polynomial `P₁ ∈ dbRound1JohnsonList emptyDB nvP v7JRound1 zeroDigest` matches `claimAfter0 = 1`
+    for ANY multilinear weight `wt`! -/
+
+noncomputable def emptyH : WhirHashOracle := whirOracleOfDb emptyDB
+
+private theorem emptyH_eq : emptyH = whirOracleOfDb emptyDB := rfl
+
+theorem emptyDB_noCollision : ¬ DbHasCollision whirObs emptyDB := by
+  rintro ⟨_, _, _, _, _, _, h1, _⟩; cases h1
+
+theorem emptyDB_preimage_none (d : Digest64) : dbPreimage emptyDB d = none := by
+  cases hp : dbPreimage emptyDB d with
+  | none => rfl
+  | some x => obtain ⟨y, hy, _⟩ := dbPreimage_eq_some_iff hp; cases hy
+
+private theorem emptyDB_powParent_none (r : UInt64) (st : Digest64) :
+    powParentOfDb emptyDB r st = none := by
+  classical
+  unfold powParentOfDb; rw [dite_eq_right]; rintro ⟨_, h, _⟩; cases h
+
+private theorem emptyDB_absorbParent_none (r : UInt64) (st : Digest64) :
+    absorbParentYOfDb emptyDB r st = none := by
+  classical
+  unfold absorbParentYOfDb; rw [dite_eq_right]; rintro ⟨_, h, _⟩; cases h
+
+theorem emptyH_compressPair (dom : Blake2bDomain) (l r : Digest64) :
+    emptyH.compressPair dom l r = V7Challenger.zeroDigest := by
+  unfold emptyH whirOracleOfDb; rfl
+
+theorem emptyH_hashBytes (dom : Blake2bDomain) (bs : ByteArray) :
+    emptyH.hashBytes dom bs = V7Challenger.zeroDigest := by
+  unfold emptyH whirOracleOfDb; dsimp only
+  by_cases hdom : (dom == .whirSqueeze) = true
+  · rw [hdom, ite_eq_left rfl]
+    cases hdec : decodeSqueezeMsg bs with
+    | none => rfl
+    | some t =>
+      rcases t with ⟨r, st, ctr⟩; dsimp only
+      by_cases hctr : ctr.toNat < 24
+      · rw [dite_eq_left hctr]
+        split_ifs
+        · rw [emptyDB_powParent_none r st]; rfl
+        · rw [emptyDB_absorbParent_none r st]; rfl
+        · rfl
+      · rw [dite_eq_right hctr]; rfl
+  · rw [ite_eq_right hdom]
+    by_cases hsz : bs.size ≤ whirMaxHashBytes
+    · rw [dite_eq_left hsz]; rfl
+    · rw [dite_eq_right hsz]; rfl
+
+attribute [irreducible] emptyH
+
+private theorem chFlushWith_emptyH {c : V7Challenger}
+    (hdom : c.absorbDomain = .whirAbsorb) (hsdom : c.squeezeDomain = .whirSqueeze)
+    (hne : c.pending.size ≠ 0) :
+    let cFl := chFlushWith emptyH c
+    cFl =
+      { c with
+        state := V7Challenger.zeroDigest, round := c.round + 1,
+        pending := ByteArray.empty, squeezeCtr := 0, outWords := #[], outPos := 8 } ∧
+    ZeroSqueezeChWith emptyH cFl := by
+  have hfl := chFlushWith_of_hash_update hdom hne (emptyH_hashBytes .whirAbsorb _)
+  refine ⟨hfl, ?_⟩
+  rw [hfl]
+  exact zeroSqueezeChWith_of_flush (H := emptyH) hdom hsdom (fun _ => emptyH_hashBytes .whirSqueeze _)
+
+def nvTargetsR1 : Array GoldilocksExt5 :=
+  #[GoldilocksExt5.one] ++ Array.replicate 19 GoldilocksExt5.zero
+
+def nvScOneZero : ByteArray := nvExt5Bytes GoldilocksExt5.one ++ nvZeroBytes 40
+
+theorem nvScOneZero_size : nvScOneZero.size = 80 := by
+  unfold nvScOneZero; rw [byteArray_size_append_eq, nvExt5Bytes_size, nvZeroBytes_size]
+
+def nvScOneZero3 : ByteArray := (nvScOneZero ++ nvScOneZero) ++ nvScOneZero
+
+theorem nvScOneZero3_size : nvScOneZero3.size = 240 := by
+  unfold nvScOneZero3
+  rw [byteArray_size_append_eq, byteArray_size_append_eq, nvScOneZero_size]
+
+/-- Concrete 19,940-byte Round-1..Terminal forgery proof on `emptyDB`:
+* `[0..4)`: transparent header `[0xF9, 0x04, 0x00, 0x06]`
+* `[4..148)`: `144` zero bytes (`root0 = zeroDigest` + 2 zero OOD0 values)
+* `[148..388)`: three `(c0 = 1, c2 = 0)` Round-0 sumcheck messages (`claimAfter0 = 1`)
+* `[388..13668)`: `13,280` zero bytes (Round-1 step `0` reads `(0, 0)` dropping claim `1 ↦ 0`; rest all `0`)
+* `[13668..13988)`: `nvLeaf3Bytes` (`320 B`)
+* `[13988..19940)`: `5,952` zero bytes (Rounds `2, 1, 0` back-cursor openings) -/
+def nvProofR1 : ByteArray :=
+  ((((transparentHeaderPrefix ++ nvZeroBytes 144) ++ nvScOneZero3) ++
+    nvZeroBytes (13668 - 388)) ++ nvLeaf3Bytes) ++ nvZeroBytes (19940 - 13988)
+
+private theorem nvProofR1_prefix_sizes :
+    (transparentHeaderPrefix ++ nvZeroBytes 144).size = 148 ∧
+    ((transparentHeaderPrefix ++ nvZeroBytes 144) ++ nvScOneZero3).size = 388 ∧
+    (((transparentHeaderPrefix ++ nvZeroBytes 144) ++ nvScOneZero3) ++
+      nvZeroBytes (13668 - 388)).size = 13668 ∧
+    ((((transparentHeaderPrefix ++ nvZeroBytes 144) ++ nvScOneZero3) ++
+      nvZeroBytes (13668 - 388)) ++ nvLeaf3Bytes).size = 13988 := by
+  have h1 : transparentHeaderPrefix.size = 4 := rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [byteArray_size_append_eq, nvZeroBytes_size, h1]
+  · rw [byteArray_size_append_eq, byteArray_size_append_eq, nvZeroBytes_size, nvScOneZero3_size, h1]
+  · rw [byteArray_size_append_eq, byteArray_size_append_eq, byteArray_size_append_eq,
+      nvZeroBytes_size, nvScOneZero3_size, nvZeroBytes_size, h1]
+  · rw [byteArray_size_append_eq, byteArray_size_append_eq, byteArray_size_append_eq,
+      byteArray_size_append_eq, nvZeroBytes_size, nvScOneZero3_size, nvZeroBytes_size,
+      nvLeaf3Bytes_size, h1]
+
+theorem nvProofR1_size : nvProofR1.size = 19940 := by
+  unfold nvProofR1
+  rw [byteArray_size_append_eq, nvProofR1_prefix_sizes.2.2.2, nvZeroBytes_size]
+
+private theorem nvProofR1_byte_zero {i : Nat}
+    (hi : (4 ≤ i ∧ i < 148) ∨ (388 ≤ i ∧ i < 13668) ∨ (13988 ≤ i ∧ i < 19940)) :
+    nvProofR1.data[i]'(by rw [← ByteArray.size, nvProofR1_size]; omega) = 0 := by
+  obtain ⟨hs1, hs2, hs3, hs4⟩ := nvProofR1_prefix_sizes
+  set p1 := transparentHeaderPrefix ++ nvZeroBytes 144
+  set p2 := p1 ++ nvScOneZero3
+  set p3 := p2 ++ nvZeroBytes (13668 - 388)
+  set p4 := p3 ++ nvLeaf3Bytes
+  have hdata : nvProofR1.data = p4.data ++ (nvZeroBytes (19940 - 13988)).data := by
+    change (p4 ++ nvZeroBytes (19940 - 13988)).data = _; rw [ByteArray.data_append]
+  have hidx : nvProofR1.data[i]'(by rw [← ByteArray.size, nvProofR1_size]; omega) =
+      (p4.data ++ (nvZeroBytes (19940 - 13988)).data)[i]'(by rw [← hdata, ← ByteArray.size, nvProofR1_size]; omega) := by
+    congr 1
+  rw [hidx]
+  rcases hi with ⟨hlo, hhi⟩ | ⟨hlo, hhi⟩ | ⟨hlo, hhi⟩
+  · rw [Array.getElem_append_left (by change i < p4.size; omega)]
+    have h4 : p4.data = p3.data ++ nvLeaf3Bytes.data := ByteArray.data_append ..
+    have hi4 : p4.data[i]'(by change i < p4.size; omega) =
+        (p3.data ++ nvLeaf3Bytes.data)[i]'(by rw [← h4]; change i < p4.size; omega) := by congr 1
+    rw [hi4, Array.getElem_append_left (by change i < p3.size; omega)]
+    have h3 : p3.data = p2.data ++ (nvZeroBytes (13668 - 388)).data := ByteArray.data_append ..
+    have hi3 : p3.data[i]'(by change i < p3.size; omega) =
+        (p2.data ++ (nvZeroBytes (13668 - 388)).data)[i]'(by rw [← h3]; change i < p3.size; omega) := by congr 1
+    rw [hi3, Array.getElem_append_left (by change i < p2.size; omega)]
+    have h2 : p2.data = p1.data ++ nvScOneZero3.data := ByteArray.data_append ..
+    have hi2 : p2.data[i]'(by change i < p2.size; omega) =
+        (p1.data ++ nvScOneZero3.data)[i]'(by rw [← h2]; change i < p2.size; omega) := by congr 1
+    rw [hi2, Array.getElem_append_left (by change i < p1.size; omega)]
+    have h1 : p1.data = transparentHeaderPrefix.data ++ (nvZeroBytes 144).data := ByteArray.data_append ..
+    have hi1 : p1.data[i]'(by change i < p1.size; omega) =
+        (transparentHeaderPrefix.data ++ (nvZeroBytes 144).data)[i]'(by rw [← h1]; change i < p1.size; omega) := by congr 1
+    rw [hi1, Array.getElem_append_right (by change transparentHeaderPrefix.size ≤ i; exact hlo)]
+    simp [nvZeroBytes]
+  · rw [Array.getElem_append_left (by change i < p4.size; omega)]
+    have h4 : p4.data = p3.data ++ nvLeaf3Bytes.data := ByteArray.data_append ..
+    have hi4 : p4.data[i]'(by change i < p4.size; omega) =
+        (p3.data ++ nvLeaf3Bytes.data)[i]'(by rw [← h4]; change i < p4.size; omega) := by congr 1
+    rw [hi4, Array.getElem_append_left (by change i < p3.size; omega)]
+    have h3 : p3.data = p2.data ++ (nvZeroBytes (13668 - 388)).data := ByteArray.data_append ..
+    have hi3 : p3.data[i]'(by change i < p3.size; omega) =
+        (p2.data ++ (nvZeroBytes (13668 - 388)).data)[i]'(by rw [← h3]; change i < p3.size; omega) := by congr 1
+    rw [hi3, Array.getElem_append_right (by change p2.size ≤ i; omega)]
+    simp [nvZeroBytes]
+  · rw [Array.getElem_append_right (by change p4.size ≤ i; omega)]
+    simp [nvZeroBytes]
+
+private theorem nvProofR1_get!_scSlice (k : Nat) (hk : k < 3) (j : Nat) (hj : j < 80) :
+    nvProofR1.get! (148 + 80 * k + j) = nvScOneZero.get! j := by
+  obtain ⟨hs1, hs2, hs3, hs4⟩ := nvProofR1_prefix_sizes
+  set p1 := transparentHeaderPrefix ++ nvZeroBytes 144
+  set p2 := p1 ++ nvScOneZero3
+  set p3 := p2 ++ nvZeroBytes (13668 - 388)
+  set p4 := p3 ++ nvLeaf3Bytes
+  have hlt : 148 + 80 * k + j < 19940 := by omega
+  rw [show nvProofR1 = p4 ++ nvZeroBytes (19940 - 13988) from rfl,
+    byteArray_get!_append p4 _ _ (by rw [hs4, nvZeroBytes_size]; omega),
+    ite_eq_left (by omega : 148 + 80 * k + j < p4.size),
+    show p4 = p3 ++ nvLeaf3Bytes from rfl,
+    byteArray_get!_append p3 _ _ (by rw [hs3, nvLeaf3Bytes_size]; omega),
+    ite_eq_left (by omega : 148 + 80 * k + j < p3.size),
+    show p3 = p2 ++ nvZeroBytes (13668 - 388) from rfl,
+    byteArray_get!_append p2 _ _ (by rw [hs2, nvZeroBytes_size]; omega),
+    ite_eq_left (by omega : 148 + 80 * k + j < p2.size),
+    show p2 = p1 ++ nvScOneZero3 from rfl,
+    byteArray_get!_append p1 _ _ (by rw [hs1, nvScOneZero3_size]; omega),
+    ite_eq_right (by omega : ¬ 148 + 80 * k + j < p1.size),
+    show 148 + 80 * k + j - p1.size = 80 * k + j by omega]
+  unfold nvScOneZero3
+  rw [byteArray_get!_append (nvScOneZero ++ nvScOneZero) nvScOneZero _
+    (by rw [byteArray_size_append_eq, nvScOneZero_size]; omega)]
+  have h2sz : (nvScOneZero ++ nvScOneZero).size = 160 := by
+    rw [byteArray_size_append_eq, nvScOneZero_size]
+  split_ifs with h160
+  · rw [byteArray_get!_append nvScOneZero nvScOneZero _ (by rw [nvScOneZero_size]; omega),
+      nvScOneZero_size]
+    split_ifs <;> exact congrArg nvScOneZero.get! (by omega)
+  · rw [h2sz]; exact congrArg nvScOneZero.get! (by omega)
+
+theorem nvProofR1_extract_zero {lo hi : Nat}
+    (hr : (4 ≤ lo ∧ hi ≤ 148) ∨ (388 ≤ lo ∧ hi ≤ 13668) ∨ (13988 ≤ lo ∧ hi ≤ 19940)) :
+    nvProofR1.extract lo hi = nvZeroBytes (hi - lo) := by
+  refine byteArray_extract_eq_of_getElem (by rw [nvProofR1_size]; omega) (by rw [nvZeroBytes_size]) ?_
+  intro i hi1
+  rw [nvZeroBytes_size] at hi1
+  rw [nvProofR1_byte_zero (by omega)]
+  simp [nvZeroBytes]
+
+theorem nvProofR1_extract_leaf3 : nvProofR1.extract 13668 13988 = nvLeaf3Bytes := by
+  obtain ⟨_, _, hs3, hs4⟩ := nvProofR1_prefix_sizes
+  set p1 := transparentHeaderPrefix ++ nvZeroBytes 144
+  set p2 := p1 ++ nvScOneZero3
+  set p3 := p2 ++ nvZeroBytes (13668 - 388)
+  set p4 := p3 ++ nvLeaf3Bytes
+  refine byteArray_extract_eq_of_getElem (by rw [nvProofR1_size]; decide) (by rw [nvLeaf3Bytes_size]) ?_
+  intro i hi2
+  have hlt : i < 320 := by rw [nvLeaf3Bytes_size] at hi2; exact hi2
+  have hdata : nvProofR1.data = p4.data ++ (nvZeroBytes (19940 - 13988)).data := by
+    change (p4 ++ nvZeroBytes (19940 - 13988)).data = _; rw [ByteArray.data_append]
+  have hidx : nvProofR1.data[13668 + i]'(by rw [← ByteArray.size, nvProofR1_size]; omega) =
+      (p4.data ++ (nvZeroBytes (19940 - 13988)).data)[13668 + i]'(by rw [← hdata, ← ByteArray.size, nvProofR1_size]; omega) := by
+    congr 1
+  rw [hidx, Array.getElem_append_left (by change 13668 + i < p4.size; omega)]
+  have h4 : p4.data = p3.data ++ nvLeaf3Bytes.data := ByteArray.data_append ..
+  have hi4 : p4.data[13668 + i]'(by change 13668 + i < p4.size; omega) =
+      (p3.data ++ nvLeaf3Bytes.data)[13668 + i]'(by rw [← h4]; change 13668 + i < p4.size; omega) := by
+    congr 1
+  rw [hi4, Array.getElem_append_right (by change p3.size ≤ 13668 + i; omega)]
+  have hk : 13668 + i - p3.data.size = i := by change 13668 + i - p3.size = i; omega
+  simp only [hk]
+
+theorem nvProofR1_init :
+    TwoCursor.init nvProofR1 = some (.transparent, ⟨nvProofR1, 4, 19940⟩) := by
+  obtain ⟨hs1, hs2, hs3, hs4⟩ := nvProofR1_prefix_sizes
+  set p1 := transparentHeaderPrefix ++ nvZeroBytes 144
+  set p2 := p1 ++ nvScOneZero3
+  set p3 := p2 ++ nvZeroBytes (13668 - 388)
+  set p4 := p3 ++ nvLeaf3Bytes
+  have hb : ∀ i (hi : i < 4), nvProofR1[i]! = transparentHeaderPrefix[i]! := fun i hi => by
+    rw [getElem!_pos nvProofR1 i (by rw [nvProofR1_size]; omega),
+      getElem!_pos transparentHeaderPrefix i (by change i < 4; exact hi)]
+    change nvProofR1.data[i]'(by rw [← ByteArray.size, nvProofR1_size]; omega) =
+      transparentHeaderPrefix.data[i]'(by change i < 4; exact hi)
+    have hdata : nvProofR1.data = p4.data ++ (nvZeroBytes (19940 - 13988)).data := by
+      change (p4 ++ nvZeroBytes (19940 - 13988)).data = _; rw [ByteArray.data_append]
+    have hidx : nvProofR1.data[i]'(by rw [← ByteArray.size, nvProofR1_size]; omega) =
+        (p4.data ++ (nvZeroBytes (19940 - 13988)).data)[i]'(by rw [← hdata, ← ByteArray.size, nvProofR1_size]; omega) := by
+      congr 1
+    rw [hidx, Array.getElem_append_left (by change i < p4.size; omega)]
+    have h4 : p4.data = p3.data ++ nvLeaf3Bytes.data := ByteArray.data_append ..
+    have hi4 : p4.data[i]'(by change i < p4.size; omega) =
+        (p3.data ++ nvLeaf3Bytes.data)[i]'(by rw [← h4]; change i < p4.size; omega) := by congr 1
+    rw [hi4, Array.getElem_append_left (by change i < p3.size; omega)]
+    have h3 : p3.data = p2.data ++ (nvZeroBytes (13668 - 388)).data := ByteArray.data_append ..
+    have hi3 : p3.data[i]'(by change i < p3.size; omega) =
+        (p2.data ++ (nvZeroBytes (13668 - 388)).data)[i]'(by rw [← h3]; change i < p3.size; omega) := by congr 1
+    rw [hi3, Array.getElem_append_left (by change i < p2.size; omega)]
+    have h2 : p2.data = p1.data ++ nvScOneZero3.data := ByteArray.data_append ..
+    have hi2 : p2.data[i]'(by change i < p2.size; omega) =
+        (p1.data ++ nvScOneZero3.data)[i]'(by rw [← h2]; change i < p2.size; omega) := by congr 1
+    rw [hi2, Array.getElem_append_left (by change i < p1.size; omega)]
+    have h1 : p1.data = transparentHeaderPrefix.data ++ (nvZeroBytes 144).data := ByteArray.data_append ..
+    have hi1 : p1.data[i]'(by change i < p1.size; omega) =
+        (transparentHeaderPrefix.data ++ (nvZeroBytes 144).data)[i]'(by rw [← h1]; change i < p1.size; omega) := by congr 1
+    rw [hi1, Array.getElem_append_left (by change i < transparentHeaderPrefix.size; exact hi)]
+  unfold TwoCursor.init
+  rw [nvProofR1_size, hb 0 (by decide), hb 1 (by decide), hb 2 (by decide), hb 3 (by decide)]
+  rfl
+
+attribute [irreducible] nvProofR1
+
+private theorem readFrontExt5_zero_of_get! {bs : ByteArray} {f b : Nat}
+    (hle : f + 40 ≤ b) (hb : b ≤ bs.size) (hz : ∀ j < 40, bs.get! (f + j) = 0) :
+    (TwoCursor.mk bs f b).readFrontExt5 = some (⟨bs, f + 40, b⟩, GoldilocksExt5.zero) := by
+  unfold TwoCursor.readFrontExt5
+  have hcond : (f + 40 ≤ b && b ≤ bs.size) = true := by simp [hle, hb]
+  rw [hcond, ite_eq_left rfl]
+  have hzero : GoldilocksExt5.ofBytesAt? bs f = some GoldilocksExt5.zero := by
+    unfold GoldilocksExt5.ofBytesAt?
+    rw [ite_eq_left (by omega : f + 40 ≤ bs.size)]
+    have hword : ∀ (off : Nat), off + 8 ≤ 40 →
+        let b (j : Nat) : UInt64 := (bs.get! (f + off + j)).toUInt64
+        b 0 ||| (b 1 <<< 8) ||| (b 2 <<< 16) ||| (b 3 <<< 24) |||
+          (b 4 <<< 32) ||| (b 5 <<< 40) ||| (b 6 <<< 48) ||| (b 7 <<< 56) = 0 := fun off hoff => by
+      dsimp only
+      have h0 := hz (off + 0) (by omega); have h1 := hz (off + 1) (by omega)
+      have h2 := hz (off + 2) (by omega); have h3 := hz (off + 3) (by omega)
+      have h4 := hz (off + 4) (by omega); have h5 := hz (off + 5) (by omega)
+      have h6 := hz (off + 6) (by omega); have h7 := hz (off + 7) (by omega)
+      simp only [Nat.add_assoc, h0, h1, h2, h3, h4, h5, h6, h7]; decide
+    have hw0 : (bs.get! (f + 0)).toUInt64 ||| ((bs.get! (f + 1)).toUInt64 <<< 8) |||
+        ((bs.get! (f + 2)).toUInt64 <<< 16) ||| ((bs.get! (f + 3)).toUInt64 <<< 24) |||
+        ((bs.get! (f + 4)).toUInt64 <<< 32) ||| ((bs.get! (f + 5)).toUInt64 <<< 40) |||
+        ((bs.get! (f + 6)).toUInt64 <<< 48) ||| ((bs.get! (f + 7)).toUInt64 <<< 56) = 0 := by
+      have h := hword 0 (by omega); simpa only [Nat.add_zero] using h
+    dsimp only
+    rw [hw0, hword 8 (by omega), hword 16 (by omega), hword 24 (by omega), hword 32 (by omega)]
+    decide
+  rw [hzero]; rfl
+
+theorem nvProofR1_readFrontExt5_zero {f b : Nat}
+    (hr : (4 ≤ f ∧ f + 40 ≤ 148) ∨ (388 ≤ f ∧ f + 40 ≤ 13668))
+    (hle : f + 40 ≤ b) (hb : b ≤ 19940) :
+    (TwoCursor.mk nvProofR1 f b).readFrontExt5 =
+      some (⟨nvProofR1, f + 40, b⟩, GoldilocksExt5.zero) :=
+  readFrontExt5_zero_of_get! hle (by rw [nvProofR1_size]; exact hb) fun j hj => by
+    rw [byteArray_get!_eq_data (by rw [nvProofR1_size]; omega)]
+    exact nvProofR1_byte_zero (by omega)
+
+theorem nvProofR1_readFrontExt5_scOne (k : Nat) (hk : k < 3) :
+    (TwoCursor.mk nvProofR1 (148 + 80 * k) 19940).readFrontExt5 =
+      some (⟨nvProofR1, 148 + 80 * k + 40, 19940⟩, GoldilocksExt5.one) := by
+  unfold TwoCursor.readFrontExt5
+  have hcond : (148 + 80 * k + 40 ≤ 19940 && 19940 ≤ nvProofR1.size) = true := by
+    rw [nvProofR1_size]; simp; omega
+  rw [hcond, ite_eq_left rfl]
+  have hof : GoldilocksExt5.ofBytesAt? nvProofR1 (148 + 80 * k) = some GoldilocksExt5.one :=
+    goldilocksExt5_ofBytesAt?_of_slice nvProofR1 (148 + 80 * k) GoldilocksExt5.one
+      (by rw [nvProofR1_size]; omega) fun j hj => by
+        rw [nvProofR1_get!_scSlice k hk j (by omega)]
+        unfold nvScOneZero
+        rw [byteArray_get!_append _ _ j (by rw [nvExt5Bytes_size, nvZeroBytes_size]; omega),
+          ite_eq_left (by rw [nvExt5Bytes_size]; exact hj)]
+  rw [hof]; rfl
+
+theorem nvProofR1_readFrontExt5_scZero (k : Nat) (hk : k < 3) :
+    (TwoCursor.mk nvProofR1 (148 + 80 * k + 40) 19940).readFrontExt5 =
+      some (⟨nvProofR1, 148 + 80 * (k + 1), 19940⟩, GoldilocksExt5.zero) := by
+  have h := readFrontExt5_zero_of_get! (bs := nvProofR1) (f := 148 + 80 * k + 40) (b := 19940)
+    (by omega) (by rw [nvProofR1_size]) fun j hj => by
+      rw [show 148 + 80 * k + 40 + j = 148 + 80 * k + (40 + j) by omega,
+        nvProofR1_get!_scSlice k hk (40 + j) (by omega)]
+      unfold nvScOneZero
+      rw [byteArray_get!_append _ _ (40 + j) (by rw [nvExt5Bytes_size, nvZeroBytes_size]; omega),
+        ite_eq_right (by rw [nvExt5Bytes_size]; omega), nvExt5Bytes_size,
+        show 40 + j - 40 = j by omega,
+        byteArray_get!_eq_data (by rw [nvZeroBytes_size]; exact hj)]
+      simp [nvZeroBytes]
+  simpa only [show 148 + 80 * k + 40 + 40 = 148 + 80 * (k + 1) by omega] using h
+
+theorem nvProofR1_readFrontBase {f b : Nat} (hlo : 388 ≤ f) (hfHi : f + 8 ≤ 13668)
+    (hle : f + 8 ≤ b) (hb : b ≤ 19940) :
+    (TwoCursor.mk nvProofR1 f b).readFrontBase = some (⟨nvProofR1, f + 8, b⟩, Goldilocks.zero) := by
+  unfold TwoCursor.readFrontBase TwoCursor.readFrontU64 TwoCursor.getU64LE
+  have hcond : (f + 8 ≤ b && b ≤ nvProofR1.size) = true := by
+    rw [nvProofR1_size]; simp [hle, hb]
+  dsimp only; rw [hcond, ite_eq_left rfl]; simp only [Option.bind_eq_bind, Option.bind_some]
+  have hw : LittleEndian.word64 nvProofR1 f = 0 := by
+    unfold LittleEndian.word64
+    have hb_zero : ∀ j < 8, LittleEndian.byteOrZero nvProofR1 (f + j) = 0 := fun j hj => by
+      unfold LittleEndian.byteOrZero
+      rw [dite_eq_left (by rw [nvProofR1_size]; omega)]
+      exact nvProofR1_byte_zero (Or.inr (Or.inl ⟨by omega, by omega⟩))
+    have h0 := hb_zero 0 (by omega); simp only [Nat.add_zero] at h0
+    rw [h0, hb_zero 1 (by omega), hb_zero 2 (by omega), hb_zero 3 (by omega),
+      hb_zero 4 (by omega), hb_zero 5 (by omega), hb_zero 6 (by omega), hb_zero 7 (by omega)]
+    decide
+  have hc0 : Goldilocks.ofCanonical? 0 = some Goldilocks.zero := by decide
+  rw [hw, hc0]; rfl
+
+theorem nvProofR1_readFrontDigest64 {f b : Nat}
+    (hr : (4 ≤ f ∧ f + 64 ≤ 148) ∨ (388 ≤ f ∧ f + 64 ≤ 13668))
+    (hle : f + 64 ≤ b) (hb : b ≤ 19940) :
+    (TwoCursor.mk nvProofR1 f b).readFrontDigest64 =
+      some (⟨nvProofR1, f + 64, b⟩, V7Challenger.zeroDigest) := by
+  unfold TwoCursor.readFrontDigest64 TwoCursor.readFrontBytes
+  have hcond : (f + 64 ≤ b && b ≤ nvProofR1.size) = true := by
+    rw [nvProofR1_size]; simp [hle, hb]
+  dsimp only; rw [hcond, ite_eq_left rfl]; simp only [Option.bind_eq_bind, Option.bind_some]
+  rw [nvProofR1_extract_zero (by rcases hr with ⟨h1, h2⟩ | ⟨h1, h2⟩; exact Or.inl ⟨h1, h2⟩; exact Or.inr (Or.inl ⟨h1, h2⟩))]
+  have hsz : f + 64 - f = 64 := by omega
+  rw [hsz]
+  have hdig : Digest64.ofBytes? (nvZeroBytes 64) = some V7Challenger.zeroDigest := by decide
+  rw [hdig]; rfl
+
+theorem nvProofR1_readBackBytes_zero {f b n : Nat}
+    (hr : (388 ≤ b - n ∧ b ≤ 13668) ∨ (13988 ≤ b - n ∧ b ≤ 19940)) (hle : f + n ≤ b) :
+    (TwoCursor.mk nvProofR1 f b).readBackBytes n = some (⟨nvProofR1, f, b - n⟩, nvZeroBytes n) := by
+  have hb : b ≤ 19940 := by omega
+  simp only [TwoCursor.readBackBytes, nvProofR1_size, hle, hb, decide_true, Bool.and_self, ↓reduceIte]
+  rw [nvProofR1_extract_zero (by rcases hr with ⟨h1, h2⟩ | ⟨h1, h2⟩; exact Or.inr (Or.inl ⟨h1, h2⟩); exact Or.inr (Or.inr ⟨h1, h2⟩))]
+  have hsz : b - (b - n) = n := by omega
+  rw [hsz]
+
+theorem nvProofR1_readBackLeaf3 {f : Nat} (hf : f + 320 ≤ 13988) :
+    (TwoCursor.mk nvProofR1 f 13988).readBackBytes 320 = some (⟨nvProofR1, f, 13668⟩, nvLeaf3Bytes) := by
+  simp only [TwoCursor.readBackBytes, nvProofR1_size, hf, show 13988 ≤ 19940 by decide,
+    decide_true, Bool.and_self, ↓reduceIte, show 13988 - 320 = 13668 by rfl]
+  rw [nvProofR1_extract_leaf3]
+
+theorem nvProofR1_readBackDigest64 {f b : Nat}
+    (hr : (388 ≤ b - 64 ∧ b ≤ 13668) ∨ (13988 ≤ b - 64 ∧ b ≤ 19940)) (hle : f + 64 ≤ b) :
+    (TwoCursor.mk nvProofR1 f b).readBackDigest64 =
+      some (⟨nvProofR1, f, b - 64⟩, V7Challenger.zeroDigest) := by
+  unfold TwoCursor.readBackDigest64
+  rw [nvProofR1_readBackBytes_zero hr hle]; simp only [Option.bind_eq_bind, Option.bind_some]
+  have hdig : Digest64.ofBytes? (nvZeroBytes 64) = some V7Challenger.zeroDigest := by decide
+  rw [hdig]; rfl
+
+private theorem nvR1_readAndVerifyPrunedOpening {f b logLeaves qCount payloadBytes : Nat}
+    (hq : 0 < qCount) (hl : 0 < logLeaves) (leaf : ByteArray)
+    (hread : (TwoCursor.mk nvProofR1 f b).readBackBytes payloadBytes =
+      some (⟨nvProofR1, f, b - payloadBytes⟩, leaf))
+    (hsibRange : (388 ≤ b - (payloadBytes + 64 * logLeaves) ∧ b - payloadBytes ≤ 13668) ∨
+      (13988 ≤ b - (payloadBytes + 64 * logLeaves) ∧ b - payloadBytes ≤ 19940))
+    (hle : f + (payloadBytes + 64 * logLeaves) ≤ b) :
+    readAndVerifyPrunedOpeningWith emptyH ⟨nvProofR1, f, b⟩ V7Challenger.zeroDigest logLeaves
+      (Array.replicate qCount 0) payloadBytes 0 .whirLeaf =
+      some (⟨nvProofR1, f, b - (payloadBytes + 64 * logLeaves)⟩, Array.replicate qCount leaf) := by
+  unfold readAndVerifyPrunedOpeningWith
+  have hemp : (Array.replicate qCount 0).isEmpty = false := by simp [Array.isEmpty]; omega
+  have hall : (Array.replicate qCount 0).all (· < 2 ^ logLeaves) = true := by
+    rw [Array.all_eq_true]; intro i hi; simp [Array.getElem_replicate]
+  simp only [hemp, Bool.false_eq_true, ↓reduceIte, hall, Bool.not_true,
+    nv_uniqueSortedIndices_zero hq, nv_countMissingSiblings_zero]
+  have happ : leaf ++ ByteArray.empty = leaf := by
+    apply ByteArray.ext; apply Array.ext <;> simp
+  have hlu : lookupBytes [(0, leaf)] 0 = some leaf := rfl
+  simp only [List.forIn_cons, List.forIn_nil, Nat.lt_irrefl, ↓reduceIte,
+    Option.bind_eq_bind, Option.bind_some, hread, happ, Option.pure_def,
+    range_zero_forIn_eq_list, Array.mkEmpty_eq]
+  rw [list_range_forIn_option_fin
+    (fun i : Fin (logLeaves + 1) => (TwoCursor.mk nvProofR1 f (b - payloadBytes - 64 * i.val),
+      Array.replicate i.val V7Challenger.zeroDigest))]
+  · simp only [Fin.last, Option.bind_some]
+    rw [← Array.forIn_toList, Array.toList_replicate,
+      list_forIn_option_fin (fun i : Fin ((List.replicate qCount 0).length + 1) =>
+        (Array.replicate i.val #[#[leaf]], Array.replicate i.val leaf))]
+    · simp only [Fin.last, List.length_replicate, Option.bind_some]
+      have hvm := prunedMmcs_verifyMultiBatch_allZero (whirMerkleHasherWith emptyH .whirLeaf)
+        (logLeaves := logLeaves) hq leaf V7Challenger.zeroDigest (fun _ => V7Challenger.zeroDigest)
+        (by simp [whirMerkleHasherWith, emptyH_hashBytes])
+        (fun _ _ => emptyH_compressPair .whirNode _ _) rfl
+      rw [hvm, ite_eq_left rfl]
+      congr 2; congr 1; omega
+    · simp
+    · intro i
+      dsimp only
+      have hget : (List.replicate qCount 0)[i.val]'i.isLt = 0 := List.getElem_replicate _
+      rw [hget, hlu]
+      simp only [Option.bind_some]
+      exact congrArg (fun p => some (ForInStep.yield p))
+        (Prod.ext (array_replicate_push i.val #[#[leaf]]) (array_replicate_push i.val leaf))
+  · simp
+  · intro i
+    simp only [Fin.val_castSucc, Fin.val_succ]
+    have hi : i.val < logLeaves := i.isLt
+    have hrg : (388 ≤ b - payloadBytes - 64 * i.val - 64 ∧ b - payloadBytes - 64 * i.val ≤ 13668) ∨
+        (13988 ≤ b - payloadBytes - 64 * i.val - 64 ∧ b - payloadBytes - 64 * i.val ≤ 19940) := by
+      rcases hsibRange with ⟨h1, h2⟩ | ⟨h1, h2⟩
+      · exact Or.inl ⟨by omega, by omega⟩
+      · exact Or.inr ⟨by omega, by omega⟩
+    have hrb := nvProofR1_readBackDigest64 (f := f) (b := b - payloadBytes - 64 * i.val) hrg (by omega)
+    rw [hrb, Option.bind_some]
+    exact congrArg (fun p => some (ForInStep.yield p))
+      (Prod.ext (congrArg (TwoCursor.mk nvProofR1 f) (by omega))
+        (array_replicate_push i.val V7Challenger.zeroDigest))
+
+private theorem nvR1_combineBaseColsLeaf_zero :
+    combineBaseColsLeaf (Array.replicate 20 (Array.replicate 8 Goldilocks.zero))
+      GoldilocksExt5.zero 8 = some (Array.replicate 8 GoldilocksExt5.zero) := by
+  have hemb0 : GoldilocksExt5.embed Goldilocks.zero = GoldilocksExt5.zero := by decide
+  have hall : (Array.replicate 20 (Array.replicate 8 Goldilocks.zero)).all (fun col => col.size == 8) = true := by
+    rw [Array.all_eq_true]; intro i hi; simp [Array.getElem_replicate]
+  unfold combineBaseColsLeaf
+  have hemp : (Array.replicate 20 (Array.replicate 8 Goldilocks.zero)).isEmpty = false := by
+    simp [Array.isEmpty]
+  rw [hemp, ite_eq_right Bool.false_ne_true, hall]
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Array.size_replicate]
+  congr 1
+  have hinner : ∀ u < 8,
+      (forIn (m := Id) (List.range 20) GoldilocksExt5.zero (fun (c : Nat) (acc : GoldilocksExt5) =>
+        pure (ForInStep.yield (acc.add ((powersExt5 GoldilocksExt5.zero 20)[c]!.mul
+          (GoldilocksExt5.embed (((Array.replicate 20 (Array.replicate 8 Goldilocks.zero))[c]!)[u]!))))))).run =
+        GoldilocksExt5.zero := fun u hu => by
+    exact list_range_forIn_id_fin (fun _ : Fin 21 => GoldilocksExt5.zero) rfl (fun i => by
+      dsimp only [Pure.pure, Id.run]
+      rw [getElem!_pos (Array.replicate 20 (Array.replicate 8 Goldilocks.zero)) i.val (by simp),
+        Array.getElem_replicate, getElem!_pos _ u (by simp; omega), Array.getElem_replicate,
+        hemb0, nv_mul_zero, nv_zero_add])
+  change (forIn (m := Id) [0:8] (Array.mkEmpty 8) _).run = _
+  simp only [range_zero_forIn_eq_list, Array.mkEmpty_eq]
+  exact list_range_forIn_id_fin (fun i : Fin 9 => Array.replicate i.val GoldilocksExt5.zero) rfl (fun i => by
+    simp only [Fin.val_castSucc, Fin.val_succ]
+    have hi := hinner i.val i.isLt
+    change (do
+      let __s_1 ← forIn (m := Id) (List.range 20) GoldilocksExt5.zero (fun (c : Nat) (acc : GoldilocksExt5) =>
+        pure (ForInStep.yield (acc.add ((powersExt5 GoldilocksExt5.zero 20)[c]!.mul
+          (GoldilocksExt5.embed (((Array.replicate 20 (Array.replicate 8 Goldilocks.zero))[c]!)[i.val]!))))))
+      pure (ForInStep.yield ((Array.replicate i.val GoldilocksExt5.zero).push __s_1))).run = _
+    rw [Id.run_bind, hi]
+    exact congrArg ForInStep.yield (array_replicate_push i.val GoldilocksExt5.zero))
+
+private theorem nvR1_hfq_r0 : ∀ (n : Nat) (acc : Array (GoldilocksExt5 × GoldilocksExt5)),
+    n ≤ 100 →
+    forIn (m := Option) (List.range n) acc (fun i out =>
+      (decodeBaseColsLeaf (Array.replicate 100 nvLeaf0Bytes)[i]! 20 8).bind fun cols =>
+        (combineBaseColsLeaf (cols.extract 0 20) GoldilocksExt5.zero 8).bind fun combinedVals =>
+          (cosetLeafPoint 25 22 (Array.replicate 100 0)[i]!).bind fun xLeaf =>
+            (foldCosetLeaf combinedVals xLeaf (Array.replicate 3 GoldilocksExt5.zero)).bind fun __x =>
+              pure (ForInStep.yield (out.push (GoldilocksExt5.embed __x.2, __x.1)))) =
+    some (acc ++ Array.replicate n (GoldilocksExt5.embed nvFoldedPt, GoldilocksExt5.zero)) := by
+  intro n; induction n with
+  | zero => intro acc _; simp
+  | succ n ih =>
+    intro acc hn
+    rw [List.range_succ, list_forIn_option_append_of_yield _ (fun i out r hr => by
+        rcases Option.bind_eq_some_iff.mp hr with ⟨_, _, hr⟩
+        rcases Option.bind_eq_some_iff.mp hr with ⟨_, _, hr⟩
+        rcases Option.bind_eq_some_iff.mp hr with ⟨_, _, hr⟩
+        rcases Option.bind_eq_some_iff.mp hr with ⟨_, _, hr⟩
+        exact ⟨_, Option.some.inj hr.symm⟩),
+      ih acc (by omega), Option.bind_some]
+    simp only [List.forIn_cons, List.forIn_nil]
+    rw [getElem!_pos _ n (by simp; omega), getElem!_pos _ n (by simp; omega),
+      Array.getElem_replicate, Array.getElem_replicate]
+    have hdec := nv_decodeBaseColsLeaf_zero 20 8
+    change decodeBaseColsLeaf nvLeaf0Bytes 20 8 =
+      some (Array.replicate 20 (Array.replicate 8 Goldilocks.zero)) at hdec
+    have hextr : (Array.replicate 20 (Array.replicate 8 Goldilocks.zero)).extract 0 20 =
+        Array.replicate 20 (Array.replicate 8 Goldilocks.zero) := by
+      apply Array.ext; simp; intro k hk1 hk2; simp
+    rw [hdec]; simp only [Option.bind_eq_bind, Option.bind_some]
+    rw [hextr, nvR1_combineBaseColsLeaf_zero]; simp only [Option.bind_some]
+    rw [nv_cosetLeafPoint_zero 25 22 (by decide) (by decide)]; simp only [Option.bind_some]
+    rw [nv_foldCosetLeaf_zero]; simp only [Option.bind_some, Option.pure_def]
+    exact congrArg some (array_append_replicate_push acc n (GoldilocksExt5.embed nvFoldedPt, GoldilocksExt5.zero))
+
+private theorem nvR1_scCh_step (ch : V7Challenger) (hz : ZeroSqueezeChWith emptyH ch)
+    (c0 c2 : GoldilocksExt5) :
+    ∃ ch', sampleChallengeExt5With emptyH
+      (observeTaggedWith emptyH ch .whirSumcheck (encodeSumcheckRound c0 c2)) =
+      some (ch', GoldilocksExt5.zero) ∧ ZeroSqueezeChWith emptyH ch' := by
+  have hobs : observeTaggedWith emptyH ch .whirSumcheck (encodeSumcheckRound c0 c2) =
+      { ch with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold observeTaggedWith V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [emptyH_hashBytes, hz.1, byteArray_empty_append_nv]; rfl
+  have hfl := chFlushWith_emptyH
+    (c := { ch with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    hz.2.1 hz.2.2.1 (by rw [digest64Bytes_size]; decide)
+  obtain ⟨ch', hs, hz', _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hfl.2
+  exact ⟨ch', by rw [hobs, sampleChallengeExt5With_eq_flush]; exact hs, hz'⟩
+
+private theorem nvR1_runSumcheck_zero :
+    ∀ (k f b : Nat) (ch : V7Challenger),
+      388 ≤ f → f + 80 * k ≤ 13668 → f + 80 * k ≤ b → b ≤ 19940 →
+      ZeroSqueezeChWith emptyH ch →
+      ∃ ch',
+        runSumcheckRoundsWith emptyH ⟨nvProofR1, f, b⟩ ch GoldilocksExt5.zero k =
+          some (⟨nvProofR1, f + 80 * k, b⟩, ch', GoldilocksExt5.zero,
+            Array.replicate k GoldilocksExt5.zero) ∧
+        ZeroSqueezeChWith emptyH ch' := by
+  have hchain : ∀ (k : Nat) (ch : V7Challenger), ZeroSqueezeChWith emptyH ch →
+      ∃ chs : Fin (k + 1) → V7Challenger, chs 0 = ch ∧
+        (∀ i : Fin k, sampleChallengeExt5With emptyH
+          (observeTaggedWith emptyH (chs i.castSucc) .whirSumcheck
+            (encodeSumcheckRound GoldilocksExt5.zero GoldilocksExt5.zero)) =
+          some (chs i.succ, GoldilocksExt5.zero)) ∧
+        ZeroSqueezeChWith emptyH (chs (Fin.last k)) := by
+    intro k; induction k with
+    | zero => intro ch hz; exact ⟨fun _ => ch, rfl, fun i => Fin.elim0 i, hz⟩
+    | succ k ih =>
+      intro ch hz
+      obtain ⟨chs, h0, hsteps, hzL⟩ := ih ch hz
+      obtain ⟨chF, hstepF, hzF⟩ := nvR1_scCh_step (chs (Fin.last k)) hzL GoldilocksExt5.zero GoldilocksExt5.zero
+      refine ⟨Fin.snoc chs chF, by simpa [Fin.snoc] using h0, fun i => ?_, by simpa [Fin.snoc_last] using hzF⟩
+      refine Fin.lastCases (by simpa [Fin.snoc_last, Fin.snoc_castSucc] using hstepF) (fun j => ?_) i
+      simpa only [Fin.succ_castSucc, Fin.snoc_castSucc] using hsteps j
+  intro k f b ch hlo hfHi hle hb hz
+  obtain ⟨chs, h0, hsteps, hzL⟩ := hchain k ch hz
+  refine ⟨chs (Fin.last k), ?_, hzL⟩
+  let curs : Fin (k + 1) → TwoCursor := fun i => ⟨nvProofR1, f + 80 * i.val, b⟩
+  have hrun := runSumcheckRoundsWith_of_zero_steps k curs chs (fun i => by
+    have hi : i.val < k := i.isLt
+    refine ⟨⟨nvProofR1, f + 80 * i.val + 40, b⟩, ?_, ?_, hsteps i⟩
+    · simpa [curs] using nvProofR1_readFrontExt5_zero (f := f + 80 * i.val) (b := b)
+        (Or.inr ⟨by omega, by omega⟩) (by omega) hb
+    · have hadd : f + 80 * i.val + 40 + 40 = f + 80 * (i.val + 1) := by omega
+      simpa [curs, hadd] using nvProofR1_readFrontExt5_zero (f := f + 80 * i.val + 40) (b := b)
+        (Or.inr ⟨by omega, by omega⟩) (by omega) hb)
+  simpa [curs, h0, Fin.last] using hrun
+
+private theorem nvR1_runSumcheck_oneStay (ch : V7Challenger) (hz : ZeroSqueezeChWith emptyH ch) :
+    ∃ ch',
+      runSumcheckRoundsWith emptyH ⟨nvProofR1, 148, 19940⟩ ch GoldilocksExt5.one 3 =
+        some (⟨nvProofR1, 388, 19940⟩, ch', GoldilocksExt5.one, Array.replicate 3 GoldilocksExt5.zero) ∧
+      ZeroSqueezeChWith emptyH ch' := by
+  have hstep1 :
+      sumcheckCheckDeg2 GoldilocksExt5.one GoldilocksExt5.one
+        (sumcheckRecoverC1 GoldilocksExt5.one GoldilocksExt5.one GoldilocksExt5.zero)
+        GoldilocksExt5.zero = true ∧
+      sumcheckEvalDeg2 GoldilocksExt5.one
+        (sumcheckRecoverC1 GoldilocksExt5.one GoldilocksExt5.one GoldilocksExt5.zero)
+        GoldilocksExt5.zero GoldilocksExt5.zero = GoldilocksExt5.one := by decide
+  obtain ⟨c1, hs1, hz1⟩ := nvR1_scCh_step ch hz GoldilocksExt5.one GoldilocksExt5.zero
+  obtain ⟨c2, hs2, hz2⟩ := nvR1_scCh_step c1 hz1 GoldilocksExt5.one GoldilocksExt5.zero
+  obtain ⟨c3, hs3, hz3⟩ := nvR1_scCh_step c2 hz2 GoldilocksExt5.one GoldilocksExt5.zero
+  let chs : Fin 4 → V7Challenger := ![ch, c1, c2, c3]
+  refine ⟨c3, ?_, hz3⟩
+  unfold runSumcheckRoundsWith
+  simp only [range_zero_forIn_eq_list, Array.mkEmpty_eq]
+  rw [list_range_forIn_option_fin
+    (fun i : Fin 4 => (TwoCursor.mk nvProofR1 (148 + 80 * i.val) 19940, chs i,
+      GoldilocksExt5.one, Array.replicate i.val GoldilocksExt5.zero))]
+  · rfl
+  · rfl
+  · intro i
+    have hi : i.val < 3 := i.isLt
+    have hr1 := nvProofR1_readFrontExt5_scOne i.val hi
+    have hr2 := nvProofR1_readFrontExt5_scZero i.val hi
+    have hsc : sampleChallengeExt5With emptyH
+        (observeTaggedWith emptyH (chs i.castSucc) .whirSumcheck
+          (encodeSumcheckRound GoldilocksExt5.one GoldilocksExt5.zero)) =
+        some (chs i.succ, GoldilocksExt5.zero) := by
+      fin_cases i; exact hs1; exact hs2; exact hs3
+    dsimp only
+    simp only [Fin.val_castSucc, Fin.val_succ]
+    rw [Option.bind_eq_bind, hr1, Option.bind_some, Option.bind_eq_bind, hr2, Option.bind_some]
+    dsimp only
+    rw [hstep1.1, Bool.not_true, ite_eq_right Bool.false_ne_true,
+      Option.bind_eq_bind, hsc, Option.bind_some, hstep1.2]
+    simp only [Option.pure_def]
+    exact congrArg (fun p => some (ForInStep.yield p))
+      (Prod.ext rfl (Prod.ext rfl (Prod.ext rfl (array_replicate_push i.val GoldilocksExt5.zero))))
+
+private theorem nvR1_runSumcheck_oneDrop (ch : V7Challenger) (hz : ZeroSqueezeChWith emptyH ch) :
+    ∃ ch',
+      runSumcheckRoundsWith emptyH ⟨nvProofR1, 540, 17252⟩ ch GoldilocksExt5.one 3 =
+        some (⟨nvProofR1, 780, 17252⟩, ch', GoldilocksExt5.zero, Array.replicate 3 GoldilocksExt5.zero) ∧
+      ZeroSqueezeChWith emptyH ch' := by
+  have hdrop :
+      sumcheckCheckDeg2 GoldilocksExt5.one GoldilocksExt5.zero
+        (sumcheckRecoverC1 GoldilocksExt5.one GoldilocksExt5.zero GoldilocksExt5.zero)
+        GoldilocksExt5.zero = true ∧
+      sumcheckEvalDeg2 GoldilocksExt5.zero
+        (sumcheckRecoverC1 GoldilocksExt5.one GoldilocksExt5.zero GoldilocksExt5.zero)
+        GoldilocksExt5.zero GoldilocksExt5.zero = GoldilocksExt5.zero := by decide
+  obtain ⟨c1, hs1, hz1⟩ := nvR1_scCh_step ch hz GoldilocksExt5.zero GoldilocksExt5.zero
+  obtain ⟨c2, hs2, hz2⟩ := nvR1_scCh_step c1 hz1 GoldilocksExt5.zero GoldilocksExt5.zero
+  obtain ⟨c3, hs3, hz3⟩ := nvR1_scCh_step c2 hz2 GoldilocksExt5.zero GoldilocksExt5.zero
+  let chs : Fin 4 → V7Challenger := ![ch, c1, c2, c3]
+  refine ⟨c3, ?_, hz3⟩
+  unfold runSumcheckRoundsWith
+  simp only [range_zero_forIn_eq_list, Array.mkEmpty_eq]
+  rw [list_range_forIn_option_fin
+    (fun i : Fin 4 => (TwoCursor.mk nvProofR1 (540 + 80 * i.val) 17252, chs i,
+      if i.val = 0 then GoldilocksExt5.one else GoldilocksExt5.zero,
+      Array.replicate i.val GoldilocksExt5.zero))]
+  · rfl
+  · rfl
+  · intro i
+    have hr1 := nvProofR1_readFrontExt5_zero (f := 540 + 80 * i.val) (b := 17252)
+      (Or.inr ⟨by omega, by omega⟩) (by omega) (by decide)
+    have hr2 : (TwoCursor.mk nvProofR1 (540 + 80 * i.val + 40) 17252).readFrontExt5 =
+        some (⟨nvProofR1, 540 + 80 * (i.val + 1), 17252⟩, GoldilocksExt5.zero) := by
+      simpa only [show 540 + 80 * i.val + 40 + 40 = 540 + 80 * (i.val + 1) by omega] using
+        nvProofR1_readFrontExt5_zero (f := 540 + 80 * i.val + 40) (b := 17252)
+          (Or.inr ⟨by omega, by omega⟩) (by omega) (by decide)
+    have hsc : sampleChallengeExt5With emptyH
+        (observeTaggedWith emptyH (chs i.castSucc) .whirSumcheck
+          (encodeSumcheckRound GoldilocksExt5.zero GoldilocksExt5.zero)) =
+        some (chs i.succ, GoldilocksExt5.zero) := by
+      fin_cases i; exact hs1; exact hs2; exact hs3
+    dsimp only
+    simp only [Fin.val_castSucc, Fin.val_succ]
+    rw [Option.bind_eq_bind, hr1, Option.bind_some, Option.bind_eq_bind, hr2, Option.bind_some]
+    dsimp only
+    fin_cases i
+    · simp only [↓reduceIte, Nat.succ_ne_zero]
+      rw [hdrop.1, Bool.not_true, ite_eq_right Bool.false_ne_true,
+        Option.bind_eq_bind, hsc, Option.bind_some, hdrop.2]
+      simp only [Option.pure_def]
+      exact congrArg (fun p => some (ForInStep.yield p))
+        (Prod.ext rfl (Prod.ext rfl (Prod.ext rfl (array_replicate_push 0 GoldilocksExt5.zero))))
+    · simp only [↓reduceIte, Nat.succ_ne_zero]
+      rw [nv_sumcheck_step_zero.1, nv_sumcheck_step_zero.2.1, Bool.not_true,
+        ite_eq_right Bool.false_ne_true, Option.bind_eq_bind, hsc, Option.bind_some,
+        nv_sumcheck_step_zero.2.2]
+      simp only [Option.pure_def]
+      exact congrArg (fun p => some (ForInStep.yield p))
+        (Prod.ext rfl (Prod.ext rfl (Prod.ext rfl (array_replicate_push 1 GoldilocksExt5.zero))))
+    · simp only [show (2 : Nat) ≠ 0 by decide, ↓reduceIte, Nat.succ_ne_zero]
+      rw [nv_sumcheck_step_zero.1, nv_sumcheck_step_zero.2.1, Bool.not_true,
+        ite_eq_right Bool.false_ne_true, Option.bind_eq_bind, hsc, Option.bind_some,
+        nv_sumcheck_step_zero.2.2]
+      simp only [Option.pure_def]
+      exact congrArg (fun p => some (ForInStep.yield p))
+        (Prod.ext rfl (Prod.ext rfl (Prod.ext rfl (array_replicate_push 2 GoldilocksExt5.zero))))
+
+private theorem nvR1_readOod {f b : Nat} {ch : V7Challenger}
+    (hr : (4 ≤ f ∧ f + 80 ≤ 148) ∨ (388 ≤ f ∧ f + 80 ≤ 13668))
+    (hle : f + 80 ≤ b) (hb : b ≤ 19940) (hz : ZeroSqueezeChWith emptyH ch) :
+    ∃ ch',
+      readOodSamplesWith emptyH ⟨nvProofR1, f, b⟩ ch 2 =
+        some (⟨nvProofR1, f + 80, b⟩, ch',
+          #[(GoldilocksExt5.zero, GoldilocksExt5.zero), (GoldilocksExt5.zero, GoldilocksExt5.zero)]) ∧
+      ch'.absorbDomain = .whirAbsorb ∧ ch'.squeezeDomain = .whirSqueeze ∧
+      ch'.pending = digest64PairBytes V7Challenger.zeroDigest V7Challenger.zeroDigest := by
+  obtain ⟨c1, h1, hz1, _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hz
+  obtain ⟨c2, h2, hz2, _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hz1
+  have hobs1 : observeTaggedWith emptyH c2 .whirOod
+      (GoldilocksExt5.pushBytes ByteArray.empty GoldilocksExt5.zero) =
+      { c2 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold observeTaggedWith V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [emptyH_hashBytes, hz2.1, byteArray_empty_append_nv]; rfl
+  have hobs2 : observeTaggedWith emptyH
+      { c2 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } .whirOod
+      (GoldilocksExt5.pushBytes ByteArray.empty GoldilocksExt5.zero) =
+      { c2 with
+        pending := digest64PairBytes V7Challenger.zeroDigest V7Challenger.zeroDigest,
+        outWords := #[], outPos := 8 } := by
+    unfold observeTaggedWith V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [emptyH_hashBytes]; rfl
+  have hr0 := nvProofR1_readFrontExt5_zero (f := f) (b := b) (by omega) (by omega) hb
+  have hr1 := nvProofR1_readFrontExt5_zero (f := f + 40) (b := b) (by omega) (by omega) hb
+  refine ⟨{ c2 with
+      pending := digest64PairBytes V7Challenger.zeroDigest V7Challenger.zeroDigest,
+      outWords := #[], outPos := 8 }, ?_, hz2.2.1, hz2.2.2.1, rfl⟩
+  unfold readOodSamplesWith
+  simp only [range_zero_forIn_eq_list, show List.range 2 = [0, 1] from rfl,
+    List.forIn_cons, List.forIn_nil, h1, h2, hr0, hr1,
+    Option.bind_eq_bind, Option.bind_some, Option.pure_def, hobs1, hobs2]
+  exact congrArg some (Prod.ext (congrArg (fun x => TwoCursor.mk nvProofR1 x b) (by omega)) rfl)
+
+private theorem nvR1_postSc_mid {f b qCount logL : Nat} {t1 : V7Challenger}
+    (hlo : 388 ≤ f) (hfHi : f + 152 ≤ 13668) (hbLo : 13988 ≤ b - (320 + 64 * logL))
+    (hle : f + 152 + (320 + 64 * logL) ≤ b) (hb : b ≤ 19940) (hq : 0 < qCount) (hl : 0 < logL)
+    (hl64 : logL < 64) (hzt1 : ZeroSqueezeChWith emptyH t1) :
+    ∃ (t3 t4 t5 t6 : V7Challenger),
+      ZeroSqueezeChWith emptyH t6 ∧
+      (TwoCursor.mk nvProofR1 f b).readFrontDigest64 =
+        some (⟨nvProofR1, f + 64, b⟩, V7Challenger.zeroDigest) ∧
+      readOodSamplesWith emptyH ⟨nvProofR1, f + 64, b⟩ (t1.observeDigest64 V7Challenger.zeroDigest) 2 =
+        some (⟨nvProofR1, f + 144, b⟩, t3,
+          #[(GoldilocksExt5.zero, GoldilocksExt5.zero), (GoldilocksExt5.zero, GoldilocksExt5.zero)]) ∧
+      checkRoundPowWith emptyH ⟨nvProofR1, f + 144, b⟩ t3 28 = some (⟨nvProofR1, f + 152, b⟩, t4) ∧
+      sampleQueryIndicesWith emptyH t4 logL qCount = some (t5, Array.replicate qCount 0) ∧
+      readAndVerifyPrunedOpeningWith emptyH ⟨nvProofR1, f + 152, b⟩ V7Challenger.zeroDigest
+        logL (Array.replicate qCount 0) 320 0 .whirLeaf =
+        some (⟨nvProofR1, f + 152, b - (320 + 64 * logL)⟩, Array.replicate qCount (nvZeroBytes 320)) ∧
+      sampleChallengeExt5With emptyH t5 = some (t6, GoldilocksExt5.zero) := by
+  have hrd := nvProofR1_readFrontDigest64 (f := f) (b := b) (Or.inr ⟨hlo, by omega⟩) (by omega) hb
+  have hobsR : t1.observeDigest64 V7Challenger.zeroDigest =
+      { t1 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [hzt1.1, byteArray_empty_append_nv]; rfl
+  have hflR := chFlushWith_emptyH
+    (c := { t1 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    hzt1.2.1 hzt1.2.2.1 (by rw [digest64Bytes_size]; decide)
+  obtain ⟨t3, hoods, ht3a, ht3s, ht3p⟩ :=
+    nvR1_readOod (f := f + 64) (b := b) (Or.inr ⟨by omega, by omega⟩) (by omega) hb hflR.2
+  have hoods' : readOodSamplesWith emptyH ⟨nvProofR1, f + 64, b⟩ (t1.observeDigest64 V7Challenger.zeroDigest) 2 =
+      some (⟨nvProofR1, f + 144, b⟩, t3,
+        #[(GoldilocksExt5.zero, GoldilocksExt5.zero), (GoldilocksExt5.zero, GoldilocksExt5.zero)]) := by
+    rw [show f + 64 + 80 = f + 144 by omega] at hoods
+    unfold readOodSamplesWith at hoods ⊢
+    simp only [range_zero_forIn_eq_list, show List.range 2 = [0, 1] from rfl,
+      List.forIn_cons, List.forIn_nil] at hoods ⊢
+    rwa [sampleChallengeExt5With_eq_flush, hobsR]
+  have hflP := chFlushWith_emptyH ht3a ht3s (by rw [ht3p, digest64PairBytes_size]; decide)
+  let t4 := (chFlushWith emptyH t3).observeDigest64 V7Challenger.zeroDigest
+  have hpow : checkRoundPowWith emptyH ⟨nvProofR1, f + 144, b⟩ t3 28 = some (⟨nvProofR1, f + 152, b⟩, t4) :=
+    checkRoundPowWith_of_step rfl
+      (nvProofR1_readFrontBase (f := f + 144) (b := b) (by omega) (by omega) (by omega) hb)
+      (powDigestWith_of_hash (emptyH_hashBytes .whirPow _) rfl rfl (by rw [hflP.1]))
+      checkPowDigest_zero
+  have hobsQ : t4 =
+      { chFlushWith emptyH t3 with
+        pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold t4 V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [hflP.2.1, byteArray_empty_append_nv]; rfl
+  have hflQ := chFlushWith_emptyH
+    (c :=
+      { chFlushWith emptyH t3 with
+        pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    hflP.2.2.1 hflP.2.2.2.1 (by rw [digest64Bytes_size]; decide)
+  obtain ⟨t5, hqs5, hzt5, _, _⟩ := sampleQueryIndicesWith_of_zeroSqueeze hflQ.2 hl64
+  rw [← hobsQ, ← sampleQueryIndicesWith_eq_flush emptyH t4 logL qCount hq] at hqs5
+  obtain ⟨t6, hsh6, hzt6, _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hzt5
+  have hopen := nvR1_readAndVerifyPrunedOpening (f := f + 152) (b := b) (logLeaves := logL)
+    (qCount := qCount) (payloadBytes := 320) hq hl (nvZeroBytes 320)
+    (nvProofR1_readBackBytes_zero (Or.inr ⟨by omega, hb⟩) (by omega))
+    (Or.inr ⟨hbLo, by omega⟩) (by omega)
+  exact ⟨t3, t4, t5, t6, hzt6, hrd, hoods', hpow, hqs5, hopen, hsh6⟩
+
+private theorem nvR1_glued_const (claim : GoldilocksExt5) (qCount foldStart : Nat)
+    (glued : Array GluedClaim) (hq : 0 < qCount) :
+    let glA := glued ++ Array.replicate 2 { foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero }
+    let glB := glA ++ Array.replicate qCount { foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.embed nvFoldedPt }
+    (List.range 2).foldl (fun (st : GoldilocksExt5 × Array GluedClaim) i =>
+      let (oodPt, oodVal) := (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+        (GoldilocksExt5.zero, GoldilocksExt5.zero)])[i]!
+      let sc := (powersExt5 GoldilocksExt5.zero (2 + qCount + 1))[1 + i]!
+      (st.1.add (sc.mul oodVal), st.2.push { foldStart := foldStart, scalar := sc, point := oodPt }))
+      (claim, glued) = (claim, glA) ∧
+    (List.range qCount).foldl (fun (st : GoldilocksExt5 × Array GluedClaim) j =>
+      let (pt, fv) := (Array.replicate qCount (GoldilocksExt5.embed nvFoldedPt, GoldilocksExt5.zero))[j]!
+      let sc := (powersExt5 GoldilocksExt5.zero (2 + qCount + 1))[1 + 2 + j]!
+      (st.1.add (sc.mul fv), st.2.push { foldStart := foldStart, scalar := sc, point := pt }))
+      (claim, glA) = (claim, glB) := by
+  have hadd0 : claim.add GoldilocksExt5.zero = claim := by
+    apply goldilocksExt5_toModel_injective
+    change GoldilocksExt5.toModel (claim + 0) = GoldilocksExt5.toModel claim
+    rw [GoldilocksExt5.toModel_add, GoldilocksExt5.toModel_zero, add_zero]
+  have hsp0 : ∀ k < 2 + qCount, (powersExt5 GoldilocksExt5.zero (2 + qCount + 1))[1 + k]! =
+      GoldilocksExt5.zero := fun k hk => by
+    rw [nv_powersExt5_zero, getElem!_pos _ (1 + k) (by simp; omega),
+      Array.getElem_append_right (by simp)]; simp
+  refine ⟨?_, ?_⟩
+  · rw [show List.range 2 = [0, 1] from rfl]
+    simp only [List.foldl_cons, List.foldl_nil, hsp0 0 (by omega), hsp0 1 (by omega),
+      show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+        (GoldilocksExt5.zero, GoldilocksExt5.zero)])[0]! = (GoldilocksExt5.zero, GoldilocksExt5.zero) from rfl,
+      show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+        (GoldilocksExt5.zero, GoldilocksExt5.zero)])[1]! = (GoldilocksExt5.zero, GoldilocksExt5.zero) from rfl,
+      nv_mul_zero, hadd0]
+    have h1 := array_append_replicate_push glued 0
+      ({ foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero } : GluedClaim)
+    have h2 := array_append_replicate_push glued 1
+      ({ foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero } : GluedClaim)
+    simp only [Array.replicate_zero, Array.append_empty] at h1
+    exact congrArg (claim, ·) (by rw [h1, h2])
+  · have hgen : ∀ k ≤ qCount,
+        (List.range k).foldl (fun (st : GoldilocksExt5 × Array GluedClaim) j =>
+          let (pt, fv) := (Array.replicate qCount (GoldilocksExt5.embed nvFoldedPt, GoldilocksExt5.zero))[j]!
+          let sc := (powersExt5 GoldilocksExt5.zero (2 + qCount + 1))[1 + 2 + j]!
+          (st.1.add (sc.mul fv), st.2.push { foldStart := foldStart, scalar := sc, point := pt }))
+          (claim, glued ++ Array.replicate 2 { foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero }) =
+        (claim, (glued ++ Array.replicate 2 { foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero }) ++
+          Array.replicate k { foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.embed nvFoldedPt }) := by
+      intro k; induction k with
+      | zero => intro _; simp
+      | succ k ihk =>
+        intro hk
+        rw [List.range_succ, List.foldl_append, ihk (by omega), List.foldl_cons, List.foldl_nil]
+        dsimp only
+        rw [getElem!_pos _ k (by simp; omega), Array.getElem_replicate,
+          show 1 + 2 + k = 1 + (2 + k) by omega, hsp0 (2 + k) (by omega), nv_mul_zero, hadd0]
+        exact congrArg (claim, ·) (array_append_replicate_push _ k
+          ({ foldStart := foldStart, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.embed nvFoldedPt } : GluedClaim))
+    exact hgen qCount le_rfl
+
+/-- **Executable Acceptance on `(emptyDB, nvP, nvEvalPoint, nvTargetsR1, nvProofR1)`:**
+Round `0` exits with `claimAfter0 = 1`, Round `1` step `0` drops `1 ↦ 0`, and Rounds `1..3` +
+Terminal Sumcheck accept! -/
+theorem nvR1_verify_accepts :
+    Cryptix.CertiWHIR.verifyTransparentMultiWith emptyH nvP nvEvalPoint nvTargetsR1 nvProofR1 = true := by
+  have hch0 : initWhirChallengerMultiWith emptyH nvP nvEvalPoint nvTargetsR1 =
+      { absorbDomain := .whirAbsorb, squeezeDomain := .whirSqueeze,
+        state := V7Challenger.zeroDigest, round := 0, pending := ByteArray.empty,
+        squeezeCtr := 0, outWords := #[], outPos := 8 } :=
+    initWhirChallengerMultiWith_of_hash (emptyH_hashBytes .whirTranscriptInit _)
+      (emptyH_hashBytes .whirAbsorb _) rfl rfl
+  have hobs0 : (initWhirChallengerMultiWith emptyH nvP nvEvalPoint nvTargetsR1).observeDigest64
+      V7Challenger.zeroDigest =
+      { absorbDomain := .whirAbsorb, squeezeDomain := .whirSqueeze,
+        state := V7Challenger.zeroDigest, round := 0,
+        pending := digest64Bytes V7Challenger.zeroDigest,
+        squeezeCtr := 0, outWords := #[], outPos := 8 } := by
+    rw [hch0]; unfold V7Challenger.observeDigest64 V7Challenger.observeBytes; simp [digest64Bytes]
+  have hfl1 := chFlushWith_emptyH
+    (c :=
+      { absorbDomain := .whirAbsorb, squeezeDomain := .whirSqueeze,
+        state := V7Challenger.zeroDigest, round := 0,
+        pending := digest64Bytes V7Challenger.zeroDigest,
+        squeezeCtr := 0, outWords := #[], outPos := 8 })
+    rfl rfl (by rw [digest64Bytes_size]; decide)
+  obtain ⟨ch2, hbg0, hzch2, _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hfl1.2
+  have hbg : sampleChallengeExt5With emptyH
+      ((initWhirChallengerMultiWith emptyH nvP nvEvalPoint nvTargetsR1).observeDigest64
+        V7Challenger.zeroDigest) = some (ch2, GoldilocksExt5.zero) := by
+    rw [hobs0, sampleChallengeExt5With_eq_flush]; exact hbg0
+  obtain ⟨ch3, hoods0, hch3a, hch3s, hch3p⟩ :=
+    nvR1_readOod (f := 68) (b := 19940) (Or.inl ⟨by decide, by decide⟩) (by decide) (by decide) hzch2
+  have hfl2 := chFlushWith_emptyH hch3a hch3s (by rw [hch3p, digest64PairBytes_size]; decide)
+  obtain ⟨ch4, hcomb0, hzch4, _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hfl2.2
+  have hcomb : sampleChallengeExt5With emptyH ch3 = some (ch4, GoldilocksExt5.zero) := by
+    rw [sampleChallengeExt5With_eq_flush]; exact hcomb0
+  -- Batched target = 1, claim0 = 1
+  have hbt_fold :
+      forIn (m := Option) [0:nvTargetsR1.size] GoldilocksExt5.zero (fun c acc =>
+        pure (ForInStep.yield (acc.add ((powersExt5 GoldilocksExt5.zero nvTargetsR1.size)[c]!.mul
+          nvTargetsR1[c]!)))) = some GoldilocksExt5.one := by
+    rw [option_forIn_range_yield_eq_foldl]
+    have hsz : nvTargetsR1.size = 20 := by simp [nvTargetsR1]
+    rw [hsz, nv_powersExt5_zero]
+    have hstep : ∀ k ≤ 19,
+        (List.range k).foldl (fun (acc : GoldilocksExt5) i =>
+          acc.add ((#[GoldilocksExt5.one] ++ Array.replicate 19 GoldilocksExt5.zero)[1 + i]!.mul
+            nvTargetsR1[1 + i]!)) GoldilocksExt5.one = GoldilocksExt5.one := by
+      intro k; induction k with
+      | zero => intro _; rfl
+      | succ k ih =>
+        intro hk
+        rw [List.range_succ, List.foldl_append, ih (by omega), List.foldl_cons, List.foldl_nil]
+        rw [getElem!_pos _ (1 + k) (by simp; omega), Array.getElem_append_right (by simp),
+          Array.getElem_replicate, nv_zero_mul]
+        decide
+    have hsplit : List.range 20 = [0] ++ (List.range 19).map (fun i => 1 + i) := by decide
+    rw [hsplit, List.foldl_append, List.foldl_cons, List.foldl_nil, List.foldl_map]
+    have h0 : GoldilocksExt5.zero.add
+        ((#[GoldilocksExt5.one] ++ Array.replicate 19 GoldilocksExt5.zero)[0]!.mul nvTargetsR1[0]!) =
+        GoldilocksExt5.one := by decide
+    rw [h0, hstep 19 le_rfl]
+  have hcl0_fold :
+      forIn (m := Option) [0:(#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+          (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size] GoldilocksExt5.one (fun i acc =>
+        pure (ForInStep.yield (acc.add ((powersExt5 GoldilocksExt5.zero
+          ((#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+            (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size + 1))[1 + i]!.mul
+          (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+            (GoldilocksExt5.zero, GoldilocksExt5.zero)])[i]!.2)))) = some GoldilocksExt5.one := by
+    rw [option_forIn_range_yield_eq_foldl]; decide
+  -- Round 0 (`claim = 1 -> 1`)
+  obtain ⟨t1R0, hsc0, hzt1R0⟩ := nvR1_runSumcheck_oneStay ch4 hzch4
+  have hrd0 := nvProofR1_readFrontDigest64 (f := 388) (b := 19940) (Or.inr ⟨by decide, by decide⟩) (by decide) (by decide)
+  have hobsR0 : t1R0.observeDigest64 V7Challenger.zeroDigest =
+      { t1R0 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold V7Challenger.observeDigest64 V7Challenger.observeBytes; rw [hzt1R0.1, byteArray_empty_append_nv]; rfl
+  have hflR0 := chFlushWith_emptyH
+    (c := { t1R0 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    hzt1R0.2.1 hzt1R0.2.2.1 (by rw [digest64Bytes_size]; decide)
+  obtain ⟨t3R0, hoods1_0, ht3R0a, ht3R0s, ht3R0p⟩ :=
+    nvR1_readOod (f := 452) (b := 19940) (Or.inr ⟨by decide, by decide⟩) (by decide) (by decide) hflR0.2
+  have hoods1 : readOodSamplesWith emptyH ⟨nvProofR1, 452, 19940⟩ (t1R0.observeDigest64 V7Challenger.zeroDigest) 2 =
+      some (⟨nvProofR1, 532, 19940⟩, t3R0,
+        #[(GoldilocksExt5.zero, GoldilocksExt5.zero), (GoldilocksExt5.zero, GoldilocksExt5.zero)]) := by
+    unfold readOodSamplesWith at hoods1_0 ⊢
+    simp only [range_zero_forIn_eq_list, show List.range 2 = [0, 1] from rfl,
+      List.forIn_cons, List.forIn_nil] at hoods1_0 ⊢
+    rwa [sampleChallengeExt5With_eq_flush, hobsR0]
+  have hflP0 := chFlushWith_emptyH ht3R0a ht3R0s (by rw [ht3R0p, digest64PairBytes_size]; decide)
+  let t4R0 := (chFlushWith emptyH t3R0).observeDigest64 V7Challenger.zeroDigest
+  have hpow0 : checkRoundPowWith emptyH ⟨nvProofR1, 532, 19940⟩ t3R0 28 = some (⟨nvProofR1, 540, 19940⟩, t4R0) :=
+    checkRoundPowWith_of_step rfl
+      (nvProofR1_readFrontBase (f := 532) (b := 19940) (by decide) (by decide) (by decide) (by decide))
+      (powDigestWith_of_hash (emptyH_hashBytes .whirPow _) rfl rfl (by rw [hflP0.1]))
+      checkPowDigest_zero
+  have hobsQ0 : t4R0 =
+      { chFlushWith emptyH t3R0 with
+        pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold t4R0 V7Challenger.observeDigest64 V7Challenger.observeBytes; rw [hflP0.2.1, byteArray_empty_append_nv]; rfl
+  have hflQ0 := chFlushWith_emptyH
+    (c :=
+      { chFlushWith emptyH t3R0 with
+        pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    hflP0.2.2.1 hflP0.2.2.2.1 (by rw [digest64Bytes_size]; decide)
+  obtain ⟨t5R0, hqs0, hzt5R0, _, _⟩ := sampleQueryIndicesWith_of_zeroSqueeze hflQ0.2 (by decide : 22 < 64)
+  rw [← hobsQ0, ← sampleQueryIndicesWith_eq_flush emptyH t4R0 22 100 (by decide)] at hqs0
+  obtain ⟨t6R0, hsh0, hzt6R0, _, _⟩ := sampleChallengeExt5With_of_zeroSqueeze hzt5R0
+  have hopen0 := nvR1_readAndVerifyPrunedOpening (f := 540) (b := 19940) (logLeaves := 22)
+    (qCount := 100) (payloadBytes := 1280) (by decide) (by decide) nvLeaf0Bytes
+    (nvProofR1_readBackBytes_zero (Or.inr ⟨by decide, by decide⟩) (by decide))
+    (Or.inr ⟨by decide, by decide⟩) (by decide)
+  let gl0A : Array GluedClaim := #[] ++ Array.replicate 2 { foldStart := 3, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero }
+  let gl0 : Array GluedClaim := gl0A ++ Array.replicate 100 { foldStart := 3, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.embed nvFoldedPt }
+  obtain ⟨hgl0A, hgl0B⟩ := nvR1_glued_const GoldilocksExt5.one 100 3 #[] (by decide)
+  -- Round 1 (`claim = 1 -> 0`!)
+  obtain ⟨t1R1, hscR1, hzt1R1⟩ := nvR1_runSumcheck_oneDrop t6R0 hzt6R0
+  obtain ⟨t3R1, t4R1, t5R1, chR1, hzR1, hrdR1, hoodsR1, hpowR1, hqsR1, hopenR1, hshR1⟩ :=
+    nvR1_postSc_mid (f := 780) (b := 17252) (qCount := 70) (logL := 21)
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hzt1R1
+  let gl1A := gl0 ++ Array.replicate 2 { foldStart := 6, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero }
+  let gl1 := gl1A ++ Array.replicate 70 { foldStart := 6, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.embed nvFoldedPt }
+  obtain ⟨hgl1A, hgl1B⟩ := nvR1_glued_const GoldilocksExt5.zero 70 6 gl0 (by decide)
+  -- Round 2 (`claim = 0 -> 0`)
+  obtain ⟨t1R2, hscR2, hzt1R2⟩ := nvR1_runSumcheck_zero 3 932 15588 chR1
+    (by decide) (by decide) (by decide) (by decide) hzR1
+  obtain ⟨t3R2, t4R2, t5R2, chR2, hzR2, hrdR2, hoodsR2, hpowR2, hqsR2, hopenR2, hshR2⟩ :=
+    nvR1_postSc_mid (f := 1172) (b := 15588) (qCount := 54) (logL := 20)
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hzt1R2
+  let gl2A := gl1 ++ Array.replicate 2 { foldStart := 9, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.zero }
+  let gl2 := gl2A ++ Array.replicate 54 { foldStart := 9, scalar := GoldilocksExt5.zero, point := GoldilocksExt5.embed nvFoldedPt }
+  obtain ⟨hgl2A, hgl2B⟩ := nvR1_glued_const GoldilocksExt5.zero 54 9 gl1 (by decide)
+  have hgl2 : ∀ g ∈ gl2.toList, g.foldStart ≤ 20 := fun g hg => by
+    have hmem : ∀ {a b : Array GluedClaim}, (∀ x ∈ a.toList, x.foldStart ≤ 20) →
+        (∀ x ∈ b.toList, x.foldStart ≤ 20) → ∀ x ∈ (a ++ b).toList, x.foldStart ≤ 20 := by
+      intro a b ha hb x hx
+      rw [Array.toList_append, List.mem_append] at hx
+      exact hx.elim (ha x) (hb x)
+    have hrep : ∀ (n fs : Nat) (pt : GoldilocksExt5), fs ≤ 20 →
+        ∀ x ∈ (Array.replicate n ({ foldStart := fs, scalar := GoldilocksExt5.zero, point := pt } : GluedClaim)).toList,
+          x.foldStart ≤ 20 := fun n fs pt hfs x hx => by
+      rw [Array.toList_replicate] at hx; rw [List.eq_of_mem_replicate hx]; exact hfs
+    exact hmem (hmem (hmem (hmem (hmem (hmem (fun _ hx => by cases hx)
+      (hrep 2 3 _ (by decide))) (hrep 100 3 _ (by decide)))
+      (hrep 2 6 _ (by decide))) (hrep 70 6 _ (by decide)))
+      (hrep 2 9 _ (by decide))) (hrep 54 9 _ (by decide)) g hg
+  -- Round 3 (`isFinal = true`, `claim = 0 -> 0`)
+  obtain ⟨t1_3, hsc3, hzt1_3⟩ := nvR1_runSumcheck_zero 3 1324 13988 chR2
+    (by decide) (by decide) (by decide) (by decide) hzR2
+  let resBytes := (List.range 256).foldl
+    (fun b _ => GoldilocksExt5.pushBytes b GoldilocksExt5.zero) ByteArray.empty
+  have hobsRes : observeTaggedWith emptyH t1_3 .whirSumcheck resBytes =
+      { t1_3 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold observeTaggedWith V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [emptyH_hashBytes, hzt1_3.1, byteArray_empty_append_nv]; rfl
+  have hfl24 := chFlushWith_emptyH
+    (c := { t1_3 with pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    hzt1_3.2.1 hzt1_3.2.2.1 (by rw [digest64Bytes_size]; decide)
+  let t4_3 := (chFlushWith emptyH (observeTaggedWith emptyH t1_3 .whirSumcheck resBytes)).observeDigest64
+    V7Challenger.zeroDigest
+  have hpow3 : checkRoundPowWith emptyH ⟨nvProofR1, 11804, 13988⟩
+      (observeTaggedWith emptyH t1_3 .whirSumcheck resBytes) 28 = some (⟨nvProofR1, 11812, 13988⟩, t4_3) :=
+    checkRoundPowWith_of_step rfl
+      (nvProofR1_readFrontBase (f := 11804) (b := 13988) (by decide) (by decide) (by decide) (by decide))
+      (powDigestWith_of_hash (emptyH_hashBytes .whirPow _) rfl rfl (by rw [hobsRes, hfl24.1]))
+      checkPowDigest_zero
+  have hobsQ3 : t4_3 =
+      { chFlushWith emptyH (observeTaggedWith emptyH t1_3 .whirSumcheck resBytes) with
+        pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 } := by
+    unfold t4_3 V7Challenger.observeDigest64 V7Challenger.observeBytes
+    rw [hobsRes, hfl24.2.1, byteArray_empty_append_nv]; rfl
+  have hfl25 := chFlushWith_emptyH
+    (c :=
+      { chFlushWith emptyH (observeTaggedWith emptyH t1_3 .whirSumcheck resBytes) with
+        pending := digest64Bytes V7Challenger.zeroDigest, outWords := #[], outPos := 8 })
+    (by rw [hobsRes]; exact hfl24.2.2.1) (by rw [hobsRes]; exact hfl24.2.2.2.1)
+    (by rw [digest64Bytes_size]; decide)
+  obtain ⟨t5_3, hqs3, hzt5_3, _, _⟩ := sampleQueryIndicesWith_of_zeroSqueeze hfl25.2 (by decide : 19 < 64)
+  rw [← hobsQ3, ← sampleQueryIndicesWith_eq_flush emptyH t4_3 19 44 (by decide)] at hqs3
+  have hopen3 := nvR1_readAndVerifyPrunedOpening (f := 11812) (b := 13988) (logLeaves := 19)
+    (qCount := 44) (payloadBytes := 320) (by decide) (by decide) nvLeaf3Bytes
+    (nvProofR1_readBackLeaf3 (by decide)) (Or.inl ⟨by decide, by decide⟩) (by decide)
+  obtain ⟨tFin, hscFin, _⟩ := nvR1_runSumcheck_zero 8 11812 12452 t5_3
+    (by decide) (by decide) (by decide) (by decide) hzt5_3
+  -- Assemble `verifyTransparentMultiWith` acceptance!
+  unfold verifyTransparentMultiWith
+  rw [Option.isSome_iff_exists]; refine ⟨(), ?_⟩
+  have hg : (nvP.mode != .transparent || !nvP.shapeValid ||
+      nvEvalPoint.size != nvP.logNumRows || nvTargetsR1.size != nvP.numCols) = false := by
+    have hsh : nvP.shapeValid = true := by decide
+    have hsz1 : nvEvalPoint.size = 20 := by simp [nvEvalPoint]
+    have hsz2 : nvTargetsR1.size = 20 := by simp [nvTargetsR1]
+    rw [hsh, hsz1, hsz2]; rfl
+  dsimp only
+  rw [hg, ite_eq_right Bool.false_ne_true, Option.bind_eq_bind, nvProofR1_init, Option.bind_some,
+    show (WhirMode.transparent != WhirMode.transparent) = false from rfl,
+    ite_eq_right Bool.false_ne_true, Option.bind_eq_bind,
+    nvProofR1_readFrontDigest64 (f := 4) (b := 19940) (Or.inl ⟨by decide, by decide⟩) (by decide) (by decide),
+    Option.bind_some, Option.bind_eq_bind, hbg, Option.bind_some, Option.bind_eq_bind, hbt_fold,
+    Option.bind_some, Option.bind_eq_bind, show nvP.oodSamples = 2 from rfl, hoods0, Option.bind_some,
+    Option.bind_eq_bind, hcomb, Option.bind_some, hcl0_fold, Option.bind_some]
+  suffices hcore : verifyWhirCoreWith emptyH nvP ⟨nvProofR1, 148, 19940⟩ ch4 nvEvalPoint
+      GoldilocksExt5.one V7Challenger.zeroDigest GoldilocksExt5.zero
+      #[(GoldilocksExt5.zero, GoldilocksExt5.zero), (GoldilocksExt5.zero, GoldilocksExt5.zero)]
+      GoldilocksExt5.zero none = true by
+    rw [hcore, Bool.not_true, ite_eq_right Bool.false_ne_true]
+  unfold verifyWhirCoreWith
+  rw [Option.isSome_iff_exists]; refine ⟨(), ?_⟩; dsimp only
+  rw [range_zero_forIn_eq_list, show nvP.numRounds = 4 from rfl]
+  let loopSt : Fin 5 →
+      TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
+        Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5 := fun i =>
+    match i.val with
+    | 0 => (TwoCursor.mk nvProofR1 148 19940, ch4, GoldilocksExt5.one, V7Challenger.zeroDigest, #[], #[], #[])
+    | 1 => (TwoCursor.mk nvProofR1 540 17252, t6R0, GoldilocksExt5.one, V7Challenger.zeroDigest,
+        Array.replicate 3 GoldilocksExt5.zero, gl0, #[])
+    | 2 => (TwoCursor.mk nvProofR1 932 15588, chR1, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+        Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero, gl1, #[])
+    | 3 => (TwoCursor.mk nvProofR1 1324 13988, chR2, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+        (Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero) ++
+          Array.replicate 3 GoldilocksExt5.zero, gl2, #[])
+    | _ => (TwoCursor.mk nvProofR1 11812 12452, t5_3, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+        Array.replicate 12 GoldilocksExt5.zero, gl2, Array.replicate 256 GoldilocksExt5.zero)
+  rw [list_range_forIn_option_fin loopSt]
+  · rw [show loopSt (Fin.last 4) =
+      (TwoCursor.mk nvProofR1 11812 12452, t5_3, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+        Array.replicate 12 GoldilocksExt5.zero, gl2, Array.replicate 256 GoldilocksExt5.zero) from rfl,
+      Option.bind_eq_bind, Option.bind_some]
+    have hscFin' : runSumcheckRoundsWith emptyH
+        (TwoCursor.mk nvProofR1 11812 12452) t5_3 GoldilocksExt5.zero nvP.logFinalPolyLen =
+        some (TwoCursor.mk nvProofR1 12452 12452, tFin, GoldilocksExt5.zero,
+          Array.replicate 8 GoldilocksExt5.zero) := by
+      have h12452 : 11812 + 80 * 8 = 12452 := by omega
+      rw [h12452] at hscFin; exact hscFin
+    change (runSumcheckRoundsWith emptyH (TwoCursor.mk nvProofR1 11812 12452) t5_3
+      GoldilocksExt5.zero nvP.logFinalPolyLen).bind _ = some ()
+    rw [hscFin', Option.bind_some]
+    have hfinT : (TwoCursor.mk nvProofR1 12452 12452).finish = true := by unfold TwoCursor.finish; simp
+    change (if (!(TwoCursor.mk nvProofR1 12452 12452).finish) = true then _ else _) = some ()
+    rw [hfinT, Bool.not_true, ite_eq_right Bool.false_ne_true]
+    have hfpEq : Array.replicate 12 GoldilocksExt5.zero ++ Array.replicate 8 GoldilocksExt5.zero =
+        nvEvalPoint := by
+      apply Array.ext; simp [nvEvalPoint]
+      intro i hi1 hi2
+      by_cases hi : i < 12
+      · rw [Array.getElem_append_left (by simp [hi]), Array.getElem_replicate]; simp [nvEvalPoint]
+      · rw [Array.getElem_append_right (by simp; omega), Array.getElem_replicate]; simp [nvEvalPoint]
+    rw [hfpEq, show (nvEvalPoint.size != nvEvalPoint.size) = false by simp,
+      ite_eq_right Bool.false_ne_true]
+    obtain ⟨bw, hbw⟩ : ∃ bw, eqEval nvEvalPoint nvEvalPoint = some bw := by unfold eqEval; simp
+    rw [Option.bind_eq_bind, hbw, Option.bind_some]
+    obtain ⟨bw', hbw'⟩ : ∃ bw',
+        forIn (m := Option) [0:(#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+            (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size] bw (fun i a =>
+          let (oodPt, _) := (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+            (GoldilocksExt5.zero, GoldilocksExt5.zero)])[i]!
+          let wOod := univariateWeightEval oodPt nvEvalPoint
+          pure (ForInStep.yield (a.add ((powersExt5 GoldilocksExt5.zero
+            ((#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+              (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size + 1))[1 + i]!.mul wOod)))) =
+        some bw' := by
+      rw [option_forIn_range_yield_eq_foldl]; exact ⟨_, rfl⟩
+    rw [Option.bind_eq_bind, hbw', Option.bind_some]
+    obtain ⟨tw, htw⟩ := nv_evalGluedWeight_some nvEvalPoint gl2 bw' (by simpa [nvEvalPoint] using hgl2)
+    rw [htw, Option.bind_some, nv_mleEval_zero_256, Option.bind_some, nv_mul_zero,
+      show (GoldilocksExt5.zero != GoldilocksExt5.zero) = false from rfl,
+      ite_eq_right Bool.false_ne_true]
+  · rfl
+  · rintro ⟨_ | _ | _ | _ | i, hi⟩
+    · -- `r = 0`: enters with `claim = 1`, exits with `claim = 1`!
+      rw [show (⟨0, hi⟩ : Fin 4).val = 0 from rfl,
+        show loopSt (Fin.castSucc ⟨0, hi⟩) =
+          (TwoCursor.mk nvProofR1 148 19940, ch4, GoldilocksExt5.one, V7Challenger.zeroDigest, #[], #[], #[]) from rfl,
+        show loopSt (Fin.succ ⟨0, hi⟩) =
+          (TwoCursor.mk nvProofR1 540 17252, t6R0, GoldilocksExt5.one, V7Challenger.zeroDigest,
+            Array.replicate 3 GoldilocksExt5.zero, gl0, #[]) from rfl]
+      rw [show nvP.queries[0]? = some 100 from rfl, Option.bind_eq_bind, Option.bind_some,
+        show nvP.foldingFactor = 3 from rfl, hsc0, Option.bind_eq_bind, Option.bind_some,
+        show ((0 : Nat) + 1 == 4) = false from rfl, ite_eq_right Bool.false_ne_true,
+        hrd0, Option.bind_eq_bind, Option.bind_some,
+        show nvP.oodSamples = 2 from rfl, hoods1, Option.bind_eq_bind, Option.bind_some,
+        show nvP.queryPowBits = 28 from rfl, hpow0, Option.bind_eq_bind, Option.bind_some,
+        show nvP.roundLeaves 0 = 22 from rfl, hqs0, Option.bind_eq_bind, Option.bind_some,
+        show ((0 : Nat) == 0) = true from rfl, ite_eq_left rfl,
+        show nvP.numCols * 2 ^ 3 * 8 = 1280 from rfl,
+        show nvP.zkSaltBytes = 0 from rfl, show nvP.mode.leafDomain = .whirLeaf from rfl,
+        hopen0, Option.bind_eq_bind, Option.bind_some,
+        Array.size_replicate, range_zero_forIn_eq_list, Option.bind_eq_bind]
+      conv_lhs =>
+        arg 1
+        simp only [show (⟨0, hi⟩ : Fin 4).val = 0 from rfl,
+          show ((0 : Nat) == 0) = true from rfl, show nvP.foldingFactor = 3 from rfl,
+          show (2 ^ 3 : Nat) = 8 from rfl, show nvP.numCols = 20 from rfl,
+          show nvP.roundDomain 0 = 25 from rfl, show nvP.roundLeaves 0 = 22 from rfl,
+          ↓reduceIte, Option.bind_eq_bind, Option.bind_some]
+      rw [nvR1_hfq_r0 100 (Array.mkEmpty 100) le_rfl, Option.bind_some,
+        ite_eq_right Bool.false_ne_true, hsh0, Option.bind_eq_bind, Option.bind_some]
+      simp only [Array.mkEmpty_eq, Array.empty_append, Array.size_replicate,
+        show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+          (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size = 2 from rfl]
+      rw [Option.bind_eq_bind, option_forIn_range_yield_eq_foldl, hgl0A, Option.bind_some,
+        show ((GoldilocksExt5.one, gl0A).1, (GoldilocksExt5.one, gl0A).2) = (GoldilocksExt5.one, gl0A) from rfl,
+        option_forIn_range_yield_eq_foldl, hgl0B, Option.bind_some]
+      rfl
+    · -- `r = 1`: enters with `claim = 1`, drops to `claim = 0` at step 0!
+      rw [show (⟨1, hi⟩ : Fin 4).val = 1 from rfl,
+        show loopSt (Fin.castSucc ⟨1, hi⟩) =
+          (TwoCursor.mk nvProofR1 540 17252, t6R0, GoldilocksExt5.one, V7Challenger.zeroDigest,
+            Array.replicate 3 GoldilocksExt5.zero, gl0, #[]) from rfl,
+        show loopSt (Fin.succ ⟨1, hi⟩) =
+          (TwoCursor.mk nvProofR1 932 15588, chR1, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+            Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero, gl1, #[]) from rfl]
+      rw [show nvP.queries[1]? = some 70 from rfl, Option.bind_eq_bind, Option.bind_some,
+        show nvP.foldingFactor = 3 from rfl, hscR1, Option.bind_eq_bind, Option.bind_some,
+        show ((1 : Nat) + 1 == 4) = false from rfl, ite_eq_right Bool.false_ne_true,
+        hrdR1, Option.bind_eq_bind, Option.bind_some,
+        show nvP.oodSamples = 2 from rfl, hoodsR1, Option.bind_eq_bind, Option.bind_some,
+        show nvP.queryPowBits = 28 from rfl, hpowR1, Option.bind_eq_bind, Option.bind_some,
+        show nvP.roundLeaves 1 = 21 from rfl, hqsR1, Option.bind_eq_bind, Option.bind_some,
+        show ((1 : Nat) == 0) = false from rfl, ite_eq_right Bool.false_ne_true,
+        show (2 ^ 3 * 40 : Nat) = 320 from rfl,
+        show nvP.zkSaltBytes = 0 from rfl, show nvP.mode.leafDomain = .whirLeaf from rfl,
+        hopenR1, Option.bind_eq_bind, Option.bind_some,
+        Array.size_replicate, range_zero_forIn_eq_list, Option.bind_eq_bind]
+      conv_lhs =>
+        arg 1
+        simp only [show (⟨1, hi⟩ : Fin 4).val = 1 from rfl,
+          show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+          show nvP.foldingFactor = 3 from rfl, show (2 ^ 3 : Nat) = 8 from rfl,
+          show nvP.roundDomain 1 = 24 from rfl, show nvP.roundLeaves 1 = 21 from rfl]
+      rw [nv_hfq_ext5 (nvZeroBytes 320) GoldilocksExt5.zero (nv_decodeExt5Leaf_zero 8) 70 24 21 70
+        (Array.mkEmpty 70) (by decide) (by decide) le_rfl, Option.bind_some,
+        ite_eq_right Bool.false_ne_true, hshR1, Option.bind_eq_bind, Option.bind_some]
+      simp only [Array.mkEmpty_eq, Array.empty_append, Array.size_replicate, Array.size_append,
+        show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+          (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size = 2 from rfl]
+      rw [Option.bind_eq_bind, option_forIn_range_yield_eq_foldl, hgl1A, Option.bind_some,
+        show ((GoldilocksExt5.zero, gl1A).1, (GoldilocksExt5.zero, gl1A).2) = (GoldilocksExt5.zero, gl1A) from rfl,
+        option_forIn_range_yield_eq_foldl, hgl1B, Option.bind_some]
+      rfl
+    · -- `r = 2`
+      rw [show (⟨2, hi⟩ : Fin 4).val = 2 from rfl,
+        show loopSt (Fin.castSucc ⟨2, hi⟩) =
+          (TwoCursor.mk nvProofR1 932 15588, chR1, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+            Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero, gl1, #[]) from rfl,
+        show loopSt (Fin.succ ⟨2, hi⟩) =
+          (TwoCursor.mk nvProofR1 1324 13988, chR2, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+            (Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero) ++
+              Array.replicate 3 GoldilocksExt5.zero, gl2, #[]) from rfl]
+      rw [show nvP.queries[2]? = some 54 from rfl, Option.bind_eq_bind, Option.bind_some,
+        show nvP.foldingFactor = 3 from rfl, hscR2, Option.bind_eq_bind, Option.bind_some,
+        show ((2 : Nat) + 1 == 4) = false from rfl, ite_eq_right Bool.false_ne_true,
+        hrdR2, Option.bind_eq_bind, Option.bind_some,
+        show nvP.oodSamples = 2 from rfl, hoodsR2, Option.bind_eq_bind, Option.bind_some,
+        show nvP.queryPowBits = 28 from rfl, hpowR2, Option.bind_eq_bind, Option.bind_some,
+        show nvP.roundLeaves 2 = 20 from rfl, hqsR2, Option.bind_eq_bind, Option.bind_some,
+        show ((2 : Nat) == 0) = false from rfl, ite_eq_right Bool.false_ne_true,
+        show (2 ^ 3 * 40 : Nat) = 320 from rfl,
+        show nvP.zkSaltBytes = 0 from rfl, show nvP.mode.leafDomain = .whirLeaf from rfl,
+        hopenR2, Option.bind_eq_bind, Option.bind_some,
+        Array.size_replicate, range_zero_forIn_eq_list, Option.bind_eq_bind]
+      conv_lhs =>
+        arg 1
+        simp only [show (⟨2, hi⟩ : Fin 4).val = 2 from rfl,
+          show ((2 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+          show nvP.foldingFactor = 3 from rfl, show (2 ^ 3 : Nat) = 8 from rfl,
+          show nvP.roundDomain 2 = 23 from rfl, show nvP.roundLeaves 2 = 20 from rfl]
+      rw [nv_hfq_ext5 (nvZeroBytes 320) GoldilocksExt5.zero (nv_decodeExt5Leaf_zero 8) 54 23 20 54
+        (Array.mkEmpty 54) (by decide) (by decide) le_rfl, Option.bind_some,
+        ite_eq_right Bool.false_ne_true, hshR2, Option.bind_eq_bind, Option.bind_some]
+      simp only [Array.mkEmpty_eq, Array.empty_append, Array.size_replicate, Array.size_append,
+        show (#[(GoldilocksExt5.zero, GoldilocksExt5.zero),
+          (GoldilocksExt5.zero, GoldilocksExt5.zero)]).size = 2 from rfl]
+      rw [Option.bind_eq_bind, option_forIn_range_yield_eq_foldl, hgl2A, Option.bind_some,
+        show ((GoldilocksExt5.zero, gl2A).1, (GoldilocksExt5.zero, gl2A).2) = (GoldilocksExt5.zero, gl2A) from rfl,
+        option_forIn_range_yield_eq_foldl, hgl2B, Option.bind_some]
+      rfl
+    · -- `r = 3` (`isFinal = true`)
+      rw [show (⟨3, hi⟩ : Fin 4).val = 3 from rfl,
+        show loopSt (Fin.castSucc ⟨3, hi⟩) =
+          (TwoCursor.mk nvProofR1 1324 13988, chR2, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+            (Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero) ++
+              Array.replicate 3 GoldilocksExt5.zero, gl2, #[]) from rfl,
+        show loopSt (Fin.succ ⟨3, hi⟩) =
+          (TwoCursor.mk nvProofR1 11812 12452, t5_3, GoldilocksExt5.zero, V7Challenger.zeroDigest,
+            Array.replicate 12 GoldilocksExt5.zero, gl2, Array.replicate 256 GoldilocksExt5.zero) from rfl]
+      rw [show nvP.queries[3]? = some 44 from rfl, Option.bind_eq_bind, Option.bind_some,
+        show nvP.foldingFactor = 3 from rfl, hsc3, Option.bind_eq_bind, Option.bind_some,
+        show ((3 : Nat) + 1 == 4) = true from rfl, ite_eq_left rfl,
+        show nvP.logFinalPolyLen = 8 from rfl, show (2 ^ 8 : Nat) = 256 from rfl,
+        show (1324 + 80 * 3 : Nat) = 1564 by omega, range_zero_forIn_eq_list, Option.bind_eq_bind]
+      rw [list_range_forIn_option_fin
+        (fun k : Fin 257 => (TwoCursor.mk nvProofR1 (1564 + 40 * k.val) 13988,
+          Array.replicate k.val GoldilocksExt5.zero,
+          (List.range k.val).foldl (fun b _ => GoldilocksExt5.pushBytes b GoldilocksExt5.zero) ByteArray.empty))]
+      · rw [Option.bind_some, show (Fin.last 256).val = 256 from rfl,
+          show (1564 + 40 * 256 : Nat) = 11804 by omega,
+          show nvP.queryPowBits = 28 from rfl, hpow3, Option.bind_eq_bind, Option.bind_some,
+          show nvP.roundLeaves 3 = 19 from rfl, hqs3, Option.bind_eq_bind, Option.bind_some,
+          show ((3 : Nat) == 0) = false from rfl, ite_eq_right Bool.false_ne_true,
+          show (2 ^ 3 * 40 : Nat) = 320 from rfl,
+          show nvP.zkSaltBytes = 0 from rfl, show nvP.mode.leafDomain = .whirLeaf from rfl,
+          hopen3, Option.bind_eq_bind, Option.bind_some,
+          Array.size_replicate, range_zero_forIn_eq_list, Option.bind_eq_bind]
+        conv_lhs =>
+          arg 1
+          simp only [show ((3 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+            show nvP.foldingFactor = 3 from rfl, show (2 ^ 3 : Nat) = 8 from rfl,
+            show nvP.roundDomain 3 = 22 from rfl, show nvP.roundLeaves 3 = 19 from rfl]
+        rw [nv_hfq_ext5 nvLeaf3Bytes nvFinVal nv_decodeExt5Leaf_leaf3 44 22 19 44
+          (Array.mkEmpty 44) (by decide) (by decide) le_rfl, Option.bind_some,
+          Array.mkEmpty_eq, Array.empty_append, ite_eq_left rfl,
+          ← Array.forIn_toList, Array.toList_replicate, Option.bind_eq_bind]
+        rw [list_forIn_option_fin (fun _ : Fin ((List.replicate 44 (GoldilocksExt5.embed nvFoldedPt, nvFinVal)).length + 1) => PUnit.unit)]
+        · rw [Option.bind_some]
+          have h12 : ((Array.replicate 3 GoldilocksExt5.zero ++ Array.replicate 3 GoldilocksExt5.zero) ++
+              Array.replicate 3 GoldilocksExt5.zero) ++ Array.replicate 3 GoldilocksExt5.zero =
+              Array.replicate 12 GoldilocksExt5.zero := by apply Array.ext <;> simp
+          rw [show (13988 - (320 + 64 * 19) : Nat) = 12452 by omega, h12]; rfl
+        · rfl
+        · intro k
+          simp only [List.getElem_replicate, nvFinVal_eq,
+            bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Option.pure_def]
+      · simp [Array.mkEmpty_eq]
+      · intro k
+        have hrk := nvProofR1_readFrontExt5_zero (f := 1564 + 40 * k.val) (b := 13988)
+          (Or.inr ⟨by omega, by omega⟩) (by omega) (by decide)
+        simp only [Fin.val_castSucc, Fin.val_succ, hrk, Option.bind_eq_bind, Option.bind_some,
+          Option.pure_def, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+          Option.some.injEq, ForInStep.yield.injEq, Prod.mk.injEq]
+        exact ⟨by congr 1, array_replicate_push k.val GoldilocksExt5.zero, trivial⟩
+    · omega
+
+theorem nvR1_noValidOpening :
+    ¬ ExistsValidWhirOpeningTransparent emptyDB nvP v7JRound0 nvEvalPoint nvTargetsR1
+        V7Challenger.zeroDigest := by
+  have hw0 : ∀ x, dbExtractTransCols emptyDB nvP V7Challenger.zeroDigest 0 x = 0 := fun x =>
+    dbExtractBaseCol_eq_zero_of_leaves x fun idx => Or.inl (by
+      unfold dbExtractMerkleLeaf
+      rw [dbExtractMerkleNode_none_of_preimage_none (emptyDB_preimage_none _)
+        (nvP.roundLeaves 0) _ (by decide), Option.bind_none])
+  rintro ⟨v, hvDeg, ⟨B, hBsub, hBcard, hBag⟩, hvEval⟩
+  have hv0 : v 0 = 0 := by
+    by_contra hne
+    have hdeg : (v 0).natDegree < v7JRound0.cert.d := by
+      have hd := hvDeg 0; rw [Polynomial.degree_eq_natDegree hne] at hd; exact_mod_cast hd
+    have hroots : B ⊆ (v 0).roots.toFinset := fun x hx => by
+      rw [Multiset.mem_toFinset, Polynomial.mem_roots hne, Polynomial.IsRoot.def,
+        ← hBag 0 x hx, hw0 x]
+    have hle : B.card ≤ (v 0).natDegree :=
+      (Finset.card_le_card hroots).trans
+        ((Multiset.toFinset_card_le _).trans (Polynomial.card_roots' _))
+    have hdle : v7JRound0.cert.d ≤ B.card := by
+      have hDlt := v7JRound0_ok.1.D_lt
+      have hpos : 0 < 2 ^ v7JRound0.cert.κ := Nat.two_pow_pos _
+      unfold WhirMCA.WhirCert.D at hDlt; unfold WhirMCA.WhirCert.d; omega
+    omega
+  have hev := hvEval 0
+  rw [hv0] at hev
+  have h0mle : Multilinear.mleEval (polyTable nvP.logNumRows (0 : Fp5Model[X]))
+      (arrayToFinExt5 nvP.logNumRows nvEvalPoint) = 0 := by
+    unfold Multilinear.mleEval polyTable; simp
+  rw [h0mle] at hev
+  simp only [Fin.val_zero] at hev
+  have h1 : GoldilocksExt5.toModel nvTargetsR1[0]! = (1 : Fp5Model) := by
+    have : nvTargetsR1[0]! = GoldilocksExt5.one := rfl
+    rw [this]; exact GoldilocksExt5.toModel_one
+  rw [h1] at hev
+  exact zero_ne_one hev
+
+private theorem noRound1Entry_of_word_zero {D : WhirQromX → Option WhirQromY}
+    {p : WhirParams} {rc1 : WhirMCA.WhirRoundCert} {root1 : Digest64} {m : ℕ}
+    (hrc : rc1.OK)
+    (hw0 : ∀ x, dbExtractRoundWord D p 1 root1 x = 0)
+    (wt : (Fin m → Bool) → Fp5Model) :
+    ¬ ∃ P₁ ∈ dbRound1JohnsonList D p rc1 root1,
+      GoldilocksExt5.toModel GoldilocksExt5.one = whirClaimSum wt (polyTable m P₁) := by
+  rintro ⟨P₁, hP₁L, hcl⟩
+  rw [dbRound1JohnsonList, dbRoundJohnsonList, mem_singleJohnsonList] at hP₁L
+  obtain ⟨hdeg, hcard⟩ := hP₁L
+  have hP₁0 : P₁ = 0 := by
+    by_contra hne
+    have hd : P₁.natDegree < rc1.cert.d := by
+      rw [Polynomial.degree_eq_natDegree hne] at hdeg; exact_mod_cast hdeg
+    have hsub : (cosetDom0 (p.roundDomain 1) (p.roundLeaves 1)).filter
+        (fun x => dbExtractRoundWord D p 1 root1 x = P₁.eval x) ⊆
+        P₁.roots.toFinset := fun x hx => by
+      rw [Finset.mem_filter] at hx
+      rw [Multiset.mem_toFinset, Polynomial.mem_roots hne, Polynomial.IsRoot.def, ← hx.2, hw0 x]
+    have hle : rc1.cert.thrLo ≤ P₁.natDegree :=
+      hcard.trans ((Finset.card_le_card hsub).trans
+        ((Multiset.toFinset_card_le _).trans (Polynomial.card_roots' _)))
+    have hdle : rc1.cert.d ≤ rc1.cert.thrLo := by
+      have hDlt := hrc.1.D_lt
+      have hpos : 0 < 2 ^ rc1.cert.κ := Nat.two_pow_pos _
+      unfold WhirMCA.WhirCert.D at hDlt; unfold WhirMCA.WhirCert.d; omega
+    omega
+  rw [hP₁0] at hcl
+  have hz : whirClaimSum wt (polyTable m (0 : Fp5Model[X])) = 0 :=
+    Finset.sum_eq_zero fun b _ => by simp [polyTable]
+  have hone : GoldilocksExt5.toModel GoldilocksExt5.one = 1 := GoldilocksExt5.toModel_one
+  rw [hz, hone] at hcl
+  exact one_ne_zero hcl
+
+private theorem dbExtractRoundWord_eq_zero_of_preimage_none {D : WhirQromX → Option WhirQromY}
+    {p : WhirParams} {r : ℕ} {root : Digest64}
+    (hpre : dbPreimage D root = none) (hpos : 0 < p.roundLeaves r) (x : Fp5Model) :
+    dbExtractRoundWord D p r root x = 0 := by
+  classical
+  unfold dbExtractRoundWord; dsimp only
+  split_ifs with hx
+  · have hlf : dbExtractMerkleLeaf D p.mode.leafDomain root (p.roundLeaves r) hx.choose.1.val = none := by
+      unfold dbExtractMerkleLeaf
+      rw [dbExtractMerkleNode_none_of_preimage_none hpre (p.roundLeaves r) _ hpos, Option.bind_none]
+    rw [hlf]
+  · rfl
+
+theorem nvR1_noRound1Entry (wt : (Fin 17 → Bool) → Fp5Model) :
+    ¬ ∃ P₁ ∈ dbRound1JohnsonList emptyDB nvP v7JRound1 V7Challenger.zeroDigest,
+      GoldilocksExt5.toModel GoldilocksExt5.one = whirClaimSum wt (polyTable 17 P₁) :=
+  noRound1Entry_of_word_zero (D := emptyDB) (p := nvP) (rc1 := v7JRound1)
+    (root1 := V7Challenger.zeroDigest) (m := 17) v7JRound1_ok
+    (dbExtractRoundWord_eq_zero_of_preimage_none (emptyDB_preimage_none _) (by decide)) wt
+
+/-- **Constructive Round `1..3` / Terminal Forgery Non-Vacuity Theorem (`P0-1`):**
+Exhibits concrete collision-free `(evalPointArr, targetsArr, proof, D)` at locked
+`v7JParams .transparent` where `WhirForgeTransparent` HOLDS while the obsolete Pass-2
+`round1EntryClaim` (`∃ P₁ ∈ dbRound1JohnsonList, claimAfter0 = whirClaimSum wt (polyTable 17 P₁)`)
+is provably `False` for EVERY weight `wt`! -/
+theorem whirForgeTransparent_round1_to_term_nonvacuous :
+    ∃ (evalPointArr targetsArr : Array GoldilocksExt5) (proof : ByteArray)
+      (D : WhirQromX → Option WhirQromY),
+      ¬ DbHasCollision whirObs D ∧
+      (∀ w : WhirQromX × Unit,
+        WhirForgeTransparent (v7JTransCtx evalPointArr targetsArr) (fun _ => proof) (w, D)) ∧
+      (∀ wt : (Fin 17 → Bool) → Fp5Model,
+        ¬ ∃ P₁ ∈ dbRound1JohnsonList D nvP v7JRound1 V7Challenger.zeroDigest,
+          GoldilocksExt5.toModel GoldilocksExt5.one = whirClaimSum wt (polyTable 17 P₁)) :=
+  ⟨nvEvalPoint, nvTargetsR1, nvProofR1, emptyDB, emptyDB_noCollision,
+    fun _ => ⟨V7Challenger.zeroDigest,
+      by unfold proofRoot0
+         rw [nvProofR1_size, nvProofR1_readFrontDigest64 (f := 4) (b := 19940)
+           (Or.inl ⟨by decide, by decide⟩) (by decide) (by decide)]; rfl,
+      by rw [← emptyH_eq]; exact nvR1_verify_accepts, nvR1_noValidOpening⟩,
+    nvR1_noRound1Entry⟩
 
 /--
 info: 'Cryptix.CertiWHIR.Qrom.whirForgeTransparent_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
 #print axioms Cryptix.CertiWHIR.Qrom.whirForgeTransparent_nonvacuous
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.whirForgeTransparent_round1_to_term_nonvacuous' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.whirForgeTransparent_round1_to_term_nonvacuous
 
 end Cryptix.CertiWHIR.Qrom

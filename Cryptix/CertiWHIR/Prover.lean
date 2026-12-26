@@ -162,17 +162,16 @@ def proveTransparent (p : WhirParams) (col : Array Goldilocks)
     Option WhirProofOutput :=
   proveTransparentMulti p #[col] evalPoint useCutTree
 
-/-! ## Unified Mode-Dispatching Prover Entry Points (`P1-1.A` Hardened) -/
+/-! ## Unified Mode-Dispatching Prover Entry Points (`P1-1.A` / `P1-2` Hardened) -/
 
-/-- Minimum required entropy length in bytes for ZK blinding/salt seeds (`256` bits). -/
-def minZkSeedBytes : Nat := 32
-
-/-- Validate that a caller-supplied ZK seed has at least `32` bytes (`256` bits),
-failing closed with `.error` on empty or short seeds so `.zk` mode can never silently
-fall back to a zero-entropy `0x00^32` key. -/
+/-- Validate that a caller-supplied ZK seed has at least `32` bytes (`256` bits) and is
+not all-zero, failing closed with `.error` on empty, short, or all-zero seeds so `.zk`
+mode can never silently fall back to a zero-entropy `0x00^32` key. -/
 def validateZkSeed (zkSeed : ByteArray) : Except String ByteArray :=
   if zkSeed.size < minZkSeedBytes then
     .error s!"CertiWHIR.Prover: .zk mode requires zkSeed.size >= {minZkSeedBytes} (got {zkSeed.size} bytes)"
+  else if zkSeed.data.all (· == 0) then
+    .error "CertiWHIR.Prover: .zk mode rejects all-zero zkSeed"
   else
     .ok zkSeed
 

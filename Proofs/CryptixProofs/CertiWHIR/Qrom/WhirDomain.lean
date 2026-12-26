@@ -1147,15 +1147,15 @@ noncomputable def dbExtractZkCols (D : WhirQromX → Option WhirQromY)
   fun c => dbExtractBaseCol D p.mode.leafDomain root0
     (pAct.roundDomain 0) (pAct.roundLeaves 0) (p.numCols + 5) p.zkSaltBytes c.val
 
-/-- Deterministically extract the Round-1 `GoldilocksExt5` received word on Round-1 coset domain
-`cosetDom0 (pAct.roundDomain 1) (pAct.roundLeaves 1)` from `(D, root1)`. -/
-noncomputable def dbExtractRound1Word (D : WhirQromX → Option WhirQromY)
-    (pAct : WhirParams) (root1 : Digest64) (x : Fp5Model) : Fp5Model := by
+/-- Deterministically extract the Round-`r` (`r ≥ 1`) `GoldilocksExt5` received word on the
+Round-`r` coset domain `cosetDom0 (pAct.roundDomain r) (pAct.roundLeaves r)` from `(D, root)`. -/
+noncomputable def dbExtractRoundWord (D : WhirQromX → Option WhirQromY)
+    (pAct : WhirParams) (r : ℕ) (root : Digest64) (x : Fp5Model) : Fp5Model := by
   classical
-  let logDom1 := pAct.roundDomain 1
-  let logLeaves1 := pAct.roundLeaves 1
-  exact if h : ∃ q : Fin (2 ^ logLeaves1) × Fin 8, cosetDom0Pt logDom1 logLeaves1 q.1 q.2 = x then
-    match dbExtractMerkleLeaf D pAct.mode.leafDomain root1 logLeaves1 h.choose.1.val with
+  let logDom := pAct.roundDomain r
+  let logLeaves := pAct.roundLeaves r
+  exact if h : ∃ q : Fin (2 ^ logLeaves) × Fin 8, cosetDom0Pt logDom logLeaves q.1 q.2 = x then
+    match dbExtractMerkleLeaf D pAct.mode.leafDomain root logLeaves h.choose.1.val with
     | some leafBytes =>
       if leafBytes.size == 8 * 40 + pAct.zkSaltBytes then
         match decodeExt5Leaf (leafBytes.extract 0 (8 * 40)) 8 with
@@ -1165,14 +1165,24 @@ noncomputable def dbExtractRound1Word (D : WhirQromX → Option WhirQromY)
     | none => 0
   else 0
 
-/-- Canonical Round-1 Johnson list extracted deterministically from `(D, pAct, rc1, root1)`. -/
-noncomputable def dbRound1JohnsonList (D : WhirQromX → Option WhirQromY)
-    (pAct : WhirParams) (rc1 : WhirMCA.WhirRoundCert) (root1 : Digest64) : Finset Fp5Model[X] :=
-  singleJohnsonList (cosetDom0 (pAct.roundDomain 1) (pAct.roundLeaves 1))
-    rc1.cert.d rc1.cert.thrLo (dbExtractRound1Word D pAct root1)
+/-- Canonical Round-`r` (`r ≥ 1`) Johnson list extracted deterministically from `(D, pAct, rc, root)`. -/
+noncomputable def dbRoundJohnsonList (D : WhirQromX → Option WhirQromY)
+    (pAct : WhirParams) (r : ℕ) (rc : WhirMCA.WhirRoundCert) (root : Digest64) :
+    Finset Fp5Model[X] :=
+  singleJohnsonList (cosetDom0 (pAct.roundDomain r) (pAct.roundLeaves r))
+    rc.cert.d rc.cert.thrLo (dbExtractRoundWord D pAct r root)
 
-/-- Invariance of `dbExtractBaseCol`, `dbExtractZkMaskCol`, `dbExtractRound1Word`, and
-`dbRound1JohnsonList` under fresh insert `u 0 ∉ dbTouchedDigests D` when root is mentioned in `D`! -/
+/-- Round-1 specialization of `dbExtractRoundWord`. -/
+noncomputable abbrev dbExtractRound1Word (D : WhirQromX → Option WhirQromY) (pAct : WhirParams) (root1 : Digest64) :=
+  dbExtractRoundWord D pAct 1 root1
+
+/-- Round-1 specialization of `dbRoundJohnsonList`. -/
+noncomputable abbrev dbRound1JohnsonList (D : WhirQromX → Option WhirQromY) (pAct : WhirParams)
+    (rc1 : WhirMCA.WhirRoundCert) (root1 : Digest64) :=
+  dbRoundJohnsonList D pAct 1 rc1 root1
+
+/-- Invariance of `dbExtractBaseCol`, `dbExtractZkMaskCol`, `dbExtractRoundWord`, and
+`dbRoundJohnsonList` under fresh insert `u 0 ∉ dbTouchedDigests D` when root is mentioned in `D`! -/
 theorem dbExtractBaseCol_update_of_not_touched {D : WhirQromX → Option WhirQromY}
     {xNew : WhirQromX} {u : WhirQromY} {leafDom : Blake2bDomain} {root0 : Digest64}
     (hNoCol : ¬ DbHasCollision whirObs D) (hxNone : D xNew = none)
@@ -1202,19 +1212,37 @@ theorem dbExtractZkMaskCol_update_of_not_touched {D : WhirQromX → Option WhirQ
   · rw [dbExtractMerkleLeaf_update_of_not_touched hNoCol hxNone hu hroot]
   · rfl
 
+theorem dbExtractRoundWord_update_of_not_touched {D : WhirQromX → Option WhirQromY}
+    {xNew : WhirQromX} {u : WhirQromY} {pAct : WhirParams} {r : ℕ} {root : Digest64}
+    (hNoCol : ¬ DbHasCollision whirObs D) (hxNone : D xNew = none)
+    (hu : u 0 ∉ dbTouchedDigests D) (hroot : root ∈ dbMentionedDigests D) :
+    dbExtractRoundWord (Function.update D xNew (some u)) pAct r root =
+    dbExtractRoundWord D pAct r root := by
+  classical
+  funext x
+  unfold dbExtractRoundWord
+  dsimp only
+  split_ifs with h
+  · rw [dbExtractMerkleLeaf_update_of_not_touched hNoCol hxNone hu hroot]
+  · rfl
+
+theorem dbRoundJohnsonList_update_of_not_touched {D : WhirQromX → Option WhirQromY}
+    {xNew : WhirQromX} {u : WhirQromY} {pAct : WhirParams} {r : ℕ}
+    {rc : WhirMCA.WhirRoundCert} {root : Digest64}
+    (hNoCol : ¬ DbHasCollision whirObs D) (hxNone : D xNew = none)
+    (hu : u 0 ∉ dbTouchedDigests D) (hroot : root ∈ dbMentionedDigests D) :
+    dbRoundJohnsonList (Function.update D xNew (some u)) pAct r rc root =
+    dbRoundJohnsonList D pAct r rc root := by
+  unfold dbRoundJohnsonList
+  rw [dbExtractRoundWord_update_of_not_touched hNoCol hxNone hu hroot]
+
 theorem dbExtractRound1Word_update_of_not_touched {D : WhirQromX → Option WhirQromY}
     {xNew : WhirQromX} {u : WhirQromY} {pAct : WhirParams} {root1 : Digest64}
     (hNoCol : ¬ DbHasCollision whirObs D) (hxNone : D xNew = none)
     (hu : u 0 ∉ dbTouchedDigests D) (hroot : root1 ∈ dbMentionedDigests D) :
     dbExtractRound1Word (Function.update D xNew (some u)) pAct root1 =
-    dbExtractRound1Word D pAct root1 := by
-  classical
-  funext x
-  unfold dbExtractRound1Word
-  dsimp only
-  split_ifs with h
-  · rw [dbExtractMerkleLeaf_update_of_not_touched hNoCol hxNone hu hroot]
-  · rfl
+    dbExtractRound1Word D pAct root1 :=
+  dbExtractRoundWord_update_of_not_touched hNoCol hxNone hu hroot
 
 theorem dbRound1JohnsonList_update_of_not_touched {D : WhirQromX → Option WhirQromY}
     {xNew : WhirQromX} {u : WhirQromY} {pAct : WhirParams} {rc1 : WhirMCA.WhirRoundCert}
@@ -1222,9 +1250,8 @@ theorem dbRound1JohnsonList_update_of_not_touched {D : WhirQromX → Option Whir
     (hNoCol : ¬ DbHasCollision whirObs D) (hxNone : D xNew = none)
     (hu : u 0 ∉ dbTouchedDigests D) (hroot : root1 ∈ dbMentionedDigests D) :
     dbRound1JohnsonList (Function.update D xNew (some u)) pAct rc1 root1 =
-    dbRound1JohnsonList D pAct rc1 root1 := by
-  unfold dbRound1JohnsonList
-  rw [dbExtractRound1Word_update_of_not_touched hNoCol hxNone hu hroot]
+    dbRound1JohnsonList D pAct rc1 root1 :=
+  dbRoundJohnsonList_update_of_not_touched hNoCol hxNone hu hroot
 
 private theorem byteArray_extract_append_left (a b : ByteArray) :
     (a ++ b).extract 0 a.size = a := by
@@ -1235,6 +1262,37 @@ private theorem byteArray_extract_append_left (a b : ByteArray) :
     have hi : i < a.size := hi2
     change ((a ++ b).extract 0 a.size)[i]'hi1 = a[i]'hi2
     simp [ByteArray.getElem_append_left hi]
+
+/-- Exact evaluation of `dbExtractRoundWord` at `cosetDom0Pt` for any round `r ≥ 1` when leaf `idx`
+is extracted in `D` as `payload ++ salt` (`payload.size = 8 * 40`, `salt.size = pAct.zkSaltBytes`)
+and decodes via `decodeExt5Leaf`. -/
+theorem dbExtractRoundWord_at_leaf {D : WhirQromX → Option WhirQromY} {pAct : WhirParams}
+    {r : ℕ} {root : Digest64}
+    (hdom : pAct.roundDomain r = pAct.roundLeaves r + 3)
+    (h32 : pAct.roundDomain r ≤ 32)
+    (idx : Fin (2 ^ pAct.roundLeaves r)) (u : Fin 8)
+    {payload salt : ByteArray} {vals : Array GoldilocksExt5}
+    (hleaf : dbExtractMerkleLeaf D pAct.mode.leafDomain root (pAct.roundLeaves r) idx.val =
+      some (payload ++ salt))
+    (hpSz : payload.size = 8 * 40) (hsSz : salt.size = pAct.zkSaltBytes)
+    (hdec : decodeExt5Leaf payload 8 = some vals) :
+    dbExtractRoundWord D pAct r root
+      (cosetDom0Pt (pAct.roundDomain r) (pAct.roundLeaves r) idx u) =
+    GoldilocksExt5.toModel vals[u.val]! := by
+  classical
+  have hex : ∃ q : Fin (2 ^ pAct.roundLeaves r) × Fin 8,
+      cosetDom0Pt (pAct.roundDomain r) (pAct.roundLeaves r) q.1 q.2 =
+      cosetDom0Pt (pAct.roundDomain r) (pAct.roundLeaves r) idx u := ⟨(idx, u), rfl⟩
+  unfold dbExtractRoundWord
+  dsimp only
+  rw [dite_eq_left hex]
+  have hp : hex.choose = (idx, u) := cosetDom0Pt_inj hdom h32 hex.choose_spec
+  rw [hp, hleaf]
+  have hszEq : (payload ++ salt).size = 8 * 40 + pAct.zkSaltBytes := by
+    rw [ByteArray.size_append, hpSz, hsSz]
+  have hext : (payload ++ salt).extract 0 (8 * 40) = payload := by
+    rw [← hpSz]; exact byteArray_extract_append_left payload salt
+  simp only [hszEq, beq_self_eq_true, ↓reduceIte, hext, hdec]
 
 /-- Exact evaluation of `dbExtractBaseCol` at `cosetDom0Pt logDom logLeaves idx u` when leaf `idx`
 is extracted in `D` as `payload ++ salt` (`payload.size = numBaseCols * 8 * 8`, `salt.size = saltBytes`)

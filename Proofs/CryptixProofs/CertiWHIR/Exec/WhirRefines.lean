@@ -2118,7 +2118,7 @@ theorem readOodSamplesWith_extract {H : WhirHashOracle} {cur cur' : TwoCursor}
   unfold Cryptix.CertiWHIR.readOodSamplesWith at h
   rcases Option.bind_eq_some_iff.mp h with ⟨⟨tMid, pts⟩, hloop1, hrest⟩
   rcases Option.bind_eq_some_iff.mp hrest with ⟨⟨cFin, tFin, smps⟩, hloop2, hret⟩
-  simp only [Option.pure_def, Option.some.injEq, Prod.mk.injEq] at hret
+  simp only [Option.some.injEq, Prod.mk.injEq] at hret
   obtain ⟨rfl, rfl, rfl⟩ := hret
   rw [range_zero_forIn_eq_list, List.range_eq_range'] at hloop1 hloop2
   have hL1 : ∀ (n start : Nat) (t0 t1 : V7Challenger) (p0 p1 : Array GoldilocksExt5),
@@ -2367,7 +2367,7 @@ theorem readAndVerifyPrunedOpeningWith_extract {H : WhirHashOracle} {c c' : TwoC
     payloads.size = queries.size ∧
     ∃ (openedRows : Array (Array (Array ByteArray))) (siblings : Array Digest64),
       openedRows.size = queries.size ∧
-      (∀ i (hi : i < queries.size),
+      (∀ i (_hi : i < queries.size),
         ∃ (leafBytes salt : ByteArray),
           openedRows[i]? = some #[#[leafBytes]] ∧
           leafBytes = payloads[i]! ++ salt ∧
@@ -3450,5 +3450,1121 @@ theorem whir_batch_peel_const {n : ℕ} (hn : n + 1 ≤ 200)
             exact congrArg (d0 + ·) (Finset.sum_congr rfl fun j _ => by
               rw [Nat.add_comm 1 j.val, mul_comm])
       _ = 0 := hsum
+
+/-! ## 7. Terminal Polynomial, Weight Evaluation & Full 4-Round Core Extraction (`P0-1`) -/
+
+theorem polyOfArrayExt5_eval (arr : Array GoldilocksExt5) (z : Fp5Model) :
+    (polyOfArrayExt5 arr).eval z =
+      ∑ i : Fin arr.size, GoldilocksExt5.toModel arr[i.val] * z ^ i.val := by
+  unfold polyOfArrayExt5
+  rw [← Polynomial.coe_evalRingHom, map_sum]
+  refine Finset.sum_congr rfl fun i _ => by simp
+
+/-- Exact refinement of total structural `evalUnivariateHorner` to `(polyOfArrayExt5 coeffs).eval`. -/
+theorem evalUnivariateHorner_refines (coeffs : Array GoldilocksExt5) (x : GoldilocksExt5) :
+    GoldilocksExt5.toModel (evalUnivariateHorner coeffs x) =
+      (polyOfArrayExt5 coeffs).eval (GoldilocksExt5.toModel x) := by
+  unfold evalUnivariateHorner
+  have hgo : ∀ (n : ℕ) (hn : n ≤ coeffs.size) (acc : GoldilocksExt5),
+      GoldilocksExt5.toModel (evalUnivariateHorner.go coeffs x n acc) =
+        GoldilocksExt5.toModel acc * (GoldilocksExt5.toModel x) ^ n +
+        ∑ i : Fin n, GoldilocksExt5.toModel (coeffs[i.val]'(by omega)) *
+          (GoldilocksExt5.toModel x) ^ i.val := by
+    intro n
+    induction n with
+    | zero =>
+      intro _ acc
+      simp [evalUnivariateHorner.go]
+    | succ n ih =>
+      intro hn acc
+      unfold evalUnivariateHorner.go
+      rw [ih (by omega)]
+      change (GoldilocksExt5.toModel (acc * x + coeffs[n]!)) *
+          (GoldilocksExt5.toModel x) ^ n + _ = _
+      rw [GoldilocksExt5.toModel_add, GoldilocksExt5.toModel_mul,
+        getElem!_pos coeffs n (by omega), Fin.sum_univ_castSucc]
+      simp only [Fin.val_castSucc, Fin.val_last, pow_succ]
+      ring
+  rw [hgo coeffs.size le_rfl GoldilocksExt5.zero, polyOfArrayExt5_eval,
+    show GoldilocksExt5.toModel GoldilocksExt5.zero = 0 from GoldilocksExt5.toModel_zero,
+    zero_mul, zero_add]
+
+/-- Exact refinement of executable `eqEval` to `Multilinear.eqPoly`. -/
+theorem eqEval_refines {x y : Array GoldilocksExt5} {v : GoldilocksExt5}
+    (h : Cryptix.CertiWHIR.eqEval x y = some v) :
+    ∃ hsz : x.size = y.size,
+      GoldilocksExt5.toModel v =
+        eqPoly (fun i : Fin x.size => GoldilocksExt5.toModel x[i.val])
+          (fun i : Fin x.size => GoldilocksExt5.toModel (y[i.val]'(by omega))) := by
+  unfold Cryptix.CertiWHIR.eqEval at h
+  by_cases hne : (x.size != y.size) = true
+  · simp [hne] at h
+  · have hsz : x.size = y.size := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hne)
+    simp only [Bool.eq_false_iff.mpr hne, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+    refine ⟨hsz, ?_⟩
+    let step : GoldilocksExt5 → ℕ → GoldilocksExt5 := fun acc i =>
+      acc.mul (((GoldilocksExt5.one.sub x[i]!).mul (GoldilocksExt5.one.sub y[i]!)).add (x[i]!.mul y[i]!))
+    have hrun : (List.range x.size).foldl step GoldilocksExt5.one = v := by
+      have h1 : (forIn (m := Id) [0:x.size] GoldilocksExt5.one
+          (fun i acc => pure (ForInStep.yield (step acc i)))).run = v := h
+      rw [range_zero_forIn_eq_list,
+        list_forIn_id_yield_eq_foldl (List.range x.size) GoldilocksExt5.one (fun i acc => step acc i)] at h1
+      exact h1
+    have hloop : ∀ (k : ℕ) (hk : k ≤ x.size),
+        GoldilocksExt5.toModel ((List.range k).foldl step GoldilocksExt5.one) =
+          ∏ i : Fin k,
+            ((1 - GoldilocksExt5.toModel (x[i.val]'(by omega))) *
+              (1 - GoldilocksExt5.toModel (y[i.val]'(by omega))) +
+              GoldilocksExt5.toModel (x[i.val]'(by omega)) *
+              GoldilocksExt5.toModel (y[i.val]'(by omega))) := by
+      intro k
+      induction k with
+      | zero =>
+        intro _
+        simp only [List.range_zero, List.foldl_nil, Finset.univ_eq_empty, Finset.prod_empty]
+        exact GoldilocksExt5.toModel_one
+      | succ k ih =>
+        intro hk
+        rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+          Fin.prod_univ_castSucc]
+        dsimp only [step]
+        change GoldilocksExt5.toModel (_ * _) = _
+        rw [GoldilocksExt5.toModel_mul, ih (by omega), eqFactor_refines,
+          getElem!_pos x k (by omega), getElem!_pos y k (by omega)]
+        simp only [Fin.val_castSucc, Fin.val_last]
+    rw [← hrun, hloop x.size le_rfl]
+    unfold eqPoly
+    refine Finset.prod_congr rfl fun i _ => by ring
+
+/-- Exact refinement of executable `univariateWeightEval` (`#431` `powEval`). -/
+theorem univariateWeightEval_refines (z : GoldilocksExt5) (suffix : Array GoldilocksExt5) :
+    GoldilocksExt5.toModel (Cryptix.CertiWHIR.univariateWeightEval z suffix) =
+      ∏ j : Fin suffix.size,
+        ((1 - GoldilocksExt5.toModel suffix[j.val]) +
+          GoldilocksExt5.toModel suffix[j.val] * (GoldilocksExt5.toModel z) ^ (2 ^ j.val)) := by
+  unfold Cryptix.CertiWHIR.univariateWeightEval
+  let step : (GoldilocksExt5 × GoldilocksExt5) → GoldilocksExt5 → (GoldilocksExt5 × GoldilocksExt5) :=
+    fun s sj => (s.1.mul ((GoldilocksExt5.one.sub sj).add (sj.mul s.2)), s.2.mul s.2)
+  have hrun : ((forIn (m := Id) suffix (GoldilocksExt5.one, z)
+      (fun sj s => pure (ForInStep.yield (step s sj)))).run).1 =
+      (suffix.toList.foldl step (GoldilocksExt5.one, z)).1 := by
+    rw [← Array.forIn_toList,
+      list_forIn_id_yield_eq_foldl suffix.toList (GoldilocksExt5.one, z) (fun sj s => step s sj)]
+  have hloop : ∀ (l : List GoldilocksExt5) (acc zp : GoldilocksExt5),
+      GoldilocksExt5.toModel (l.foldl step (acc, zp)).1 =
+        GoldilocksExt5.toModel acc *
+          ∏ j : Fin l.length,
+            ((1 - GoldilocksExt5.toModel l[j.val]) +
+              GoldilocksExt5.toModel l[j.val] * (GoldilocksExt5.toModel zp) ^ (2 ^ j.val)) := by
+    intro l
+    induction l with
+    | nil => intro acc _; simp
+    | cons a tl ih =>
+      intro acc zp
+      rw [List.foldl_cons, ih]
+      dsimp only [step]
+      change GoldilocksExt5.toModel (acc * ((1 - a) + a * zp)) * _ = _
+      rw [GoldilocksExt5.toModel_mul, GoldilocksExt5.toModel_add, GoldilocksExt5.toModel_sub,
+        GoldilocksExt5.toModel_one, GoldilocksExt5.toModel_mul,
+        show GoldilocksExt5.toModel (zp.mul zp) = (GoldilocksExt5.toModel zp) ^ 2 by
+          change GoldilocksExt5.toModel (zp * zp) = _; rw [GoldilocksExt5.toModel_mul, sq]]
+      simp only [List.length_cons, Fin.prod_univ_succ, List.getElem_cons_zero,
+        List.getElem_cons_succ, Fin.val_zero, Fin.val_succ, pow_zero, pow_one, pow_succ', pow_mul]
+      ring
+  change GoldilocksExt5.toModel (((forIn (m := Id) suffix (GoldilocksExt5.one, z)
+      (fun sj s => pure (ForInStep.yield (step s sj)))).run).1) = _
+  rw [hrun, hloop suffix.toList GoldilocksExt5.one z,
+    show GoldilocksExt5.toModel GoldilocksExt5.one = 1 from GoldilocksExt5.toModel_one, one_mul]
+  refine Fintype.prod_equiv (finCongr (Array.length_toList (xs := suffix))) _ _ fun j => by
+    simp
+
+/-- Exact refinement of executable `evalGluedWeight`. -/
+theorem evalGluedWeight_refines {fullPoint : Array GoldilocksExt5} {glued : Array GluedClaim}
+    {baseW termW : GoldilocksExt5}
+    (h : Cryptix.CertiWHIR.evalGluedWeight fullPoint glued baseW = some termW) :
+    (∀ i : Fin glued.size, glued[i.val].foldStart ≤ fullPoint.size) ∧
+    GoldilocksExt5.toModel termW =
+      GoldilocksExt5.toModel baseW +
+        ∑ i : Fin glued.size,
+          GoldilocksExt5.toModel glued[i.val].scalar *
+            GoldilocksExt5.toModel
+              (Cryptix.CertiWHIR.univariateWeightEval glued[i.val].point
+                (fullPoint.extract glued[i.val].foldStart fullPoint.size)) := by
+  unfold Cryptix.CertiWHIR.evalGluedWeight at h
+  dsimp only at h
+  rw [← Array.forIn_toList] at h
+  have hloop : ∀ (l : List GluedClaim) (acc fin : GoldilocksExt5),
+      forIn (m := Option) l acc (fun g acc => do
+        if g.foldStart > fullPoint.size then failure
+        let suffix := fullPoint.extract g.foldStart fullPoint.size
+        let wv := univariateWeightEval g.point suffix
+        pure (ForInStep.yield (acc.add (g.scalar.mul wv)))) = some fin →
+      (∀ i : Fin l.length, l[i.val].foldStart ≤ fullPoint.size) ∧
+      GoldilocksExt5.toModel fin =
+        GoldilocksExt5.toModel acc +
+          ∑ i : Fin l.length,
+            GoldilocksExt5.toModel l[i.val].scalar *
+              GoldilocksExt5.toModel
+                (univariateWeightEval l[i.val].point
+                  (fullPoint.extract l[i.val].foldStart fullPoint.size)) := by
+    intro l
+    induction l with
+    | nil =>
+      intro acc fin hf
+      simp only [List.forIn_nil, Option.pure_def, Option.some.injEq] at hf
+      subst hf
+      exact ⟨fun i => Fin.elim0 i, by simp⟩
+    | cons g tl ih =>
+      intro acc fin hf
+      simp only [List.forIn_cons] at hf
+      by_cases hgt : g.foldStart > fullPoint.size
+      · simp [hgt, failure] at hf
+      · simp only [hgt, ↓reduceIte] at hf
+        obtain ⟨hfs, hsum⟩ := ih _ fin hf
+        refine ⟨fun i => ?_, ?_⟩
+        · refine Fin.cases (by simp; omega) (fun j => hfs j) i
+        · rw [hsum]
+          simp only [List.length_cons, Fin.sum_univ_succ, Fin.val_zero, Fin.val_succ,
+            List.getElem_cons_zero, List.getElem_cons_succ]
+          change GoldilocksExt5.toModel (acc + g.scalar * _) + _ = _
+          rw [GoldilocksExt5.toModel_add, GoldilocksExt5.toModel_mul, add_assoc]
+  rcases Option.bind_eq_some_iff.mp h with ⟨fin', hfor, hret⟩
+  injection hret with hEq; subst hEq
+  obtain ⟨hfs, hsum⟩ := hloop glued.toList baseW fin' hfor
+  refine ⟨fun i => hfs ⟨i.val, by simp⟩, ?_⟩
+  rw [hsum]
+  refine congrArg (GoldilocksExt5.toModel baseW + ·) ?_
+  refine Fintype.sum_equiv (finCongr (Array.length_toList (xs := glued))) _ _ fun i => by
+    simp
+
+/-- Exact refinement of one `foldEvalStep` on a length-`2^(m+1)` array. -/
+private theorem foldEvalStep_refines {m : ℕ} {evals next : Array GoldilocksExt5} {α : GoldilocksExt5}
+    (hsz : evals.size = 2 ^ (m + 1)) (h : Cryptix.CertiWHIR.foldEvalStep evals α = some next) :
+    ∃ hnextSz : next.size = 2 ^ m,
+      ∀ b : Fin m → Bool,
+        GoldilocksExt5.toModel (next[natOfBits b]'(by rw [hnextSz]; exact natOfBits_lt b)) =
+          foldFirst (GoldilocksExt5.toModel α)
+            (fun x : Fin (m + 1) → Bool =>
+              GoldilocksExt5.toModel (evals[natOfBits x]'(by rw [hsz]; exact natOfBits_lt x))) b := by
+  unfold Cryptix.CertiWHIR.foldEvalStep at h
+  have h2m : 0 < 2 ^ m := Nat.two_pow_pos m
+  have hne0 : (evals.size == 0) = false := beq_false_of_ne (by rw [hsz, pow_succ]; omega)
+  have hev : (evals.size % 2 != 0) = false := by
+    rw [bne_eq_false_iff_eq, hsz, pow_succ]; exact Nat.mul_mod_left (2 ^ m) 2
+  have hhalf : evals.size / 2 = 2 ^ m := by
+    rw [hsz, pow_succ]; exact Nat.mul_div_cancel _ two_pos
+  simp only [hne0, hev, Bool.or_self, Bool.false_eq_true, ↓reduceIte, hhalf, Option.some.injEq] at h
+  let step : Array GoldilocksExt5 → ℕ → Array GoldilocksExt5 :=
+    fun out i => out.push (foldPair α evals[2 * i]! evals[2 * i + 1]!)
+  have hrun : (List.range (2 ^ m)).foldl step (Array.mkEmpty (2 ^ m)) = next := by
+    have h1 : (forIn (m := Id) [0:2 ^ m] (Array.mkEmpty (2 ^ m))
+        (fun i out => pure (ForInStep.yield (step out i)))).run = next := h
+    rw [range_zero_forIn_eq_list,
+      list_forIn_id_yield_eq_foldl (List.range (2 ^ m)) _ (fun i out => step out i)] at h1
+    exact h1
+  have hloop : ∀ k : ℕ,
+      ∃ hks : ((List.range k).foldl step (Array.mkEmpty (2 ^ m))).size = k,
+        ∀ i (hi : i < k),
+          ((List.range k).foldl step (Array.mkEmpty (2 ^ m)))[i]'(by rw [hks]; exact hi) =
+            foldPair α evals[2 * i]! evals[2 * i + 1]! := by
+    intro k
+    induction k with
+    | zero => exact ⟨by simp, fun _ hi => by omega⟩
+    | succ k ih =>
+      rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      obtain ⟨hks, hget⟩ := ih
+      dsimp only [step]
+      refine ⟨by rw [Array.size_push, hks], fun i hi => ?_⟩
+      by_cases hlt : i < k
+      · rw [Array.getElem_push_lt (by rw [hks]; exact hlt)]
+        exact hget i hlt
+      · have heq : i = k := by omega
+        subst heq
+        set arr := (List.range i).foldl step (Array.mkEmpty (2 ^ m))
+        have hidx : (arr.push (foldPair α evals[2 * i]! evals[2 * i + 1]!))[i]'(by rw [Array.size_push, hks]; omega) =
+            (arr.push (foldPair α evals[2 * i]! evals[2 * i + 1]!))[arr.size]'(by simp) :=
+          array_getElem_congr _ _ _ hks.symm
+        rw [hidx, Array.getElem_push_eq]
+  obtain ⟨hks, hget⟩ := hloop (2 ^ m)
+  rw [hrun] at hks
+  refine ⟨hks, fun b => ?_⟩
+  have hlt := natOfBits_lt b
+  have hgb := hget (natOfBits b) hlt
+  have hgb' : next[natOfBits b]'(by rw [hks]; exact hlt) =
+      foldPair α evals[2 * natOfBits b]! evals[2 * natOfBits b + 1]! := by
+    subst hrun; exact hgb
+  rw [hgb', foldPair_refines,
+    getElem!_pos evals (2 * natOfBits b) (by rw [hsz, pow_succ]; omega),
+    getElem!_pos evals (2 * natOfBits b + 1) (by rw [hsz, pow_succ]; omega)]
+  unfold foldFirst
+  have h0 : natOfBits (Fin.cons false b) = 2 * natOfBits b := by rw [natOfBits_cons]; simp
+  have h1 : natOfBits (Fin.cons true b) = 2 * natOfBits b + 1 := by rw [natOfBits_cons]; simp; omega
+  congr 2
+  · exact congrArg GoldilocksExt5.toModel (array_getElem_congr evals _ _ h0.symm)
+  · exact congrArg GoldilocksExt5.toModel (array_getElem_congr evals _ _ h1.symm)
+
+/-- Exact refinement of executable `mleEval` to `Multilinear.mleEval (polyTable m (polyOfArrayExt5 evals))`. -/
+theorem mleEval_refines {evals point : Array GoldilocksExt5} {v : GoldilocksExt5}
+    (h : Cryptix.CertiWHIR.mleEval evals point = some v) :
+    ∃ _hsz : evals.size = 2 ^ point.size,
+      GoldilocksExt5.toModel v =
+        Multilinear.mleEval (polyTable point.size (polyOfArrayExt5 evals))
+          (fun i : Fin point.size => GoldilocksExt5.toModel point[i.val]) := by
+  unfold Cryptix.CertiWHIR.mleEval Cryptix.CertiWHIR.foldEvals at h
+  by_cases hne : (evals.size != 2 ^ point.size) = true
+  · simp [hne] at h
+  · have hsz : evals.size = 2 ^ point.size := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hne)
+    simp only [Bool.eq_false_iff.mpr hne, Bool.false_eq_true, ↓reduceIte] at h
+    rcases Option.bind_eq_some_iff.mp h with ⟨finArr, hfor, hfin⟩
+    rw [← Array.forIn_toList] at hfor
+    have hloop : ∀ (l : List GoldilocksExt5) (cur fin : Array GoldilocksExt5)
+        (hcs : cur.size = 2 ^ l.length),
+        forIn (m := Option) l cur (fun α c =>
+          match foldEvalStep c α with
+          | some next => pure (ForInStep.yield next)
+          | none => do failure; pure (ForInStep.yield c)) = some fin →
+        ∃ hfin1 : fin.size = 1,
+          GoldilocksExt5.toModel (fin[0]'(by omega)) =
+            Multilinear.mleEval
+              (fun b : Fin l.length → Bool =>
+                GoldilocksExt5.toModel (cur[natOfBits b]'(by rw [hcs]; exact natOfBits_lt b)))
+              (fun i : Fin l.length => GoldilocksExt5.toModel l[i.val]) := by
+      intro l
+      induction l with
+      | nil =>
+        intro cur fin hcs hf
+        simp only [List.forIn_nil, Option.pure_def, Option.some.injEq] at hf
+        subst hf
+        refine ⟨by simpa using hcs, ?_⟩
+        unfold Multilinear.mleEval eqPoly
+        simp only [List.length_nil]
+        rw [Fintype.sum_unique]
+        simp [natOfBits_zero]
+      | cons a tl ih =>
+        intro cur fin hcs hf
+        simp only [List.forIn_cons] at hf
+        cases hs : foldEvalStep cur a with
+        | none => simp [hs, failure] at hf
+        | some next =>
+          simp only [hs, Option.pure_def, opt_bind_some] at hf
+          obtain ⟨hnextSz, hnextRef⟩ := foldEvalStep_refines (m := tl.length) (by simpa using hcs) hs
+          obtain ⟨hfin1, hfinEq⟩ := ih next fin hnextSz hf
+          refine ⟨hfin1, ?_⟩
+          rw [hfinEq]
+          have hfEq : (fun b : Fin tl.length → Bool =>
+                GoldilocksExt5.toModel (next[natOfBits b]'(by rw [hnextSz]; exact natOfBits_lt b))) =
+              foldFirst (GoldilocksExt5.toModel a)
+                (fun x : Fin (tl.length + 1) → Bool =>
+                  GoldilocksExt5.toModel (cur[natOfBits x]'(by rw [hcs]; exact natOfBits_lt x))) := by
+            funext b; exact hnextRef b
+          rw [hfEq, mleEval_foldFirst]
+          congr 1
+          funext i
+          refine Fin.cases ?_ ?_ i <;> simp
+    obtain ⟨hfin1, hfinEq⟩ := hloop point.toList evals finArr (by simpa using hsz) hfor
+    simp only [hfin1, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hfin
+    rw [← hfin, getElem!_pos finArr 0 (by omega), hfinEq]
+    refine ⟨hsz, ?_⟩
+    have hptEq : ∀ (n m : ℕ) (heq : n = m)
+        (f : (Fin n → Bool) → Fp5Model) (g : (Fin m → Bool) → Fp5Model)
+        (z : Fin n → Fp5Model) (w : Fin m → Fp5Model),
+        (∀ b : Fin n → Bool, f b = g (b ∘ (finCongr heq).symm)) →
+        (∀ i : Fin n, z i = w (finCongr heq i)) →
+        Multilinear.mleEval f z = Multilinear.mleEval g w := by
+      intro n m heq; subst heq; intro f g z w hfg hzw
+      congr 1
+      · funext b; exact hfg b
+      · funext i; exact hzw i
+    refine hptEq point.toList.length point.size (Array.length_toList (xs := point)) _ _ _ _ ?_ ?_
+    · intro b
+      unfold polyTable
+      rw [coeff_polyOfArrayExt5, dite_eq_left (by rw [hsz]; exact natOfBits_lt _)]
+      exact congrArg GoldilocksExt5.toModel (array_getElem_congr evals _ _ (by
+        unfold natOfBits
+        exact Fintype.sum_equiv (finCongr (Array.length_toList (xs := point))) _ _ fun i => by simp))
+    · intro i; simp
+
+/-- Intermediate-round (`r ∈ {0, 1, 2}`) execution witness extracted from `verifyWhirCoreWith`. -/
+structure WhirInterRoundData (H : WhirHashOracle) (p : WhirParams) (r : ℕ)
+    (curIn : TwoCursor) (chIn : V7Challenger) (claimIn : GoldilocksExt5)
+    (rootIn : Digest64) (batchGamma : GoldilocksExt5) (zookRhoOpt : Option GoldilocksExt5)
+    (qCount foldStart : ℕ) where
+  c1 : TwoCursor
+  c2 : TwoCursor
+  c3 : TwoCursor
+  c4 : TwoCursor
+  c5 : TwoCursor
+  t1 : V7Challenger
+  t3 : V7Challenger
+  t4 : V7Challenger
+  t5 : V7Challenger
+  t6 : V7Challenger
+  claim1 : GoldilocksExt5
+  claimOut : GoldilocksExt5
+  roundAlphas : Array GoldilocksExt5
+  nextRoot : Digest64
+  nextOod : Array (GoldilocksExt5 × GoldilocksExt5)
+  queries : Array ℕ
+  payloads : Array ByteArray
+  foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5)
+  shiftRand : GoldilocksExt5
+  gluedAdded : Array GluedClaim
+  hsc : runSumcheckRoundsWith H curIn chIn claimIn p.foldingFactor = some (c1, t1, claim1, roundAlphas)
+  hroot : c1.readFrontDigest64 = some (c2, nextRoot)
+  hoods : readOodSamplesWith H c2 (t1.observeDigest64 nextRoot) p.oodSamples = some (c3, t3, nextOod)
+  hpow : checkRoundPowWith H c3 t3 p.queryPowBits = some (c4, t4)
+  hqs : sampleQueryIndicesWith H t4 (p.roundLeaves r) qCount = some (t5, queries)
+  hopen : readAndVerifyPrunedOpeningWith H c4 rootIn (p.roundLeaves r) queries
+    (if r == 0 then whirRound0Cols p.numCols zookRhoOpt * (2 ^ p.foldingFactor) * 8
+     else (2 ^ p.foldingFactor) * 40) p.zkSaltBytes p.mode.leafDomain = some (c5, payloads)
+  hfqSz : foldedQueries.size = queries.size
+  hfqProps : ∀ i (hi : i < queries.size),
+    ∃ (combinedVals : Array GoldilocksExt5) (xLeaf foldedPtBase : Goldilocks) (foldedVal : GoldilocksExt5),
+      (if r == 0 then
+        ∃ cols baseComb,
+          decodeBaseColsLeaf payloads[i]! (whirRound0Cols p.numCols zookRhoOpt) (2 ^ p.foldingFactor) = some cols ∧
+          combineBaseColsLeaf (cols.extract 0 p.numCols) batchGamma (2 ^ p.foldingFactor) = some baseComb ∧
+          combinedVals = whirRound0CombinedVals p cols baseComb zookRhoOpt
+       else
+        decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some combinedVals) ∧
+      cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]! = some xLeaf ∧
+      foldCosetLeaf combinedVals xLeaf roundAlphas = some (foldedVal, foldedPtBase) ∧
+      foldedQueries[i]'(by omega) = (GoldilocksExt5.embed foldedPtBase, foldedVal)
+  hshift : sampleChallengeExt5With H t5 = some (t6, shiftRand)
+  hclOut : GoldilocksExt5.toModel claimOut =
+    GoldilocksExt5.toModel claim1 +
+    (∑ i : Fin nextOod.size, (GoldilocksExt5.toModel shiftRand) ^ (1 + i.val) *
+      GoldilocksExt5.toModel nextOod[i.val].2) +
+    (∑ j : Fin foldedQueries.size, (GoldilocksExt5.toModel shiftRand) ^ (1 + nextOod.size + j.val) *
+      GoldilocksExt5.toModel foldedQueries[j.val].2)
+  hglSz : gluedAdded.size = nextOod.size + foldedQueries.size
+  hglOod : ∀ i (hi : i < nextOod.size),
+    let sc := (powersExt5 shiftRand (nextOod.size + foldedQueries.size + 1))[1 + i]!
+    gluedAdded[i]'(by omega) = { foldStart := foldStart, scalar := sc, point := (nextOod[i]'hi).1 }
+  hglQ : ∀ j (hj : j < foldedQueries.size),
+    let sc := (powersExt5 shiftRand (nextOod.size + foldedQueries.size + 1))[1 + nextOod.size + j]!
+    gluedAdded[nextOod.size + j]'(by omega) =
+      { foldStart := foldStart, scalar := sc, point := (foldedQueries[j]'hj).1 }
+
+/-- Final-round (`r = 3`) execution witness extracted from `verifyWhirCoreWith`. -/
+structure WhirFinalRoundData (H : WhirHashOracle) (p : WhirParams) (r : ℕ)
+    (curIn : TwoCursor) (chIn : V7Challenger) (claimIn : GoldilocksExt5)
+    (rootIn : Digest64) (qCount : ℕ) where
+  c1 : TwoCursor
+  c2 : TwoCursor
+  c4 : TwoCursor
+  c5 : TwoCursor
+  t1 : V7Challenger
+  t4 : V7Challenger
+  t5 : V7Challenger
+  claimOut : GoldilocksExt5
+  roundAlphas : Array GoldilocksExt5
+  residual : Array GoldilocksExt5
+  resBytes : ByteArray
+  queries : Array ℕ
+  payloads : Array ByteArray
+  foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5)
+  hsc : runSumcheckRoundsWith H curIn chIn claimIn p.foldingFactor = some (c1, t1, claimOut, roundAlphas)
+  hresSz : residual.size = 2 ^ p.logFinalPolyLen
+  hresRead : ∃ curs : Fin (2 ^ p.logFinalPolyLen + 1) → TwoCursor,
+    curs 0 = c1 ∧ curs (Fin.last _) = c2 ∧
+    ∀ i : Fin (2 ^ p.logFinalPolyLen),
+      (curs i.castSucc).readFrontExt5 = some (curs i.succ, residual[i.val]'(by omega))
+  hresBytes : resBytes = residual.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty
+  hpow : checkRoundPowWith H c2 (observeTaggedWith H t1 .whirSumcheck resBytes) p.queryPowBits =
+    some (c4, t4)
+  hqs : sampleQueryIndicesWith H t4 (p.roundLeaves r) qCount = some (t5, queries)
+  hopen : readAndVerifyPrunedOpeningWith H c4 rootIn (p.roundLeaves r) queries
+    ((2 ^ p.foldingFactor) * 40) p.zkSaltBytes p.mode.leafDomain = some (c5, payloads)
+  hfqSz : foldedQueries.size = queries.size
+  hfqProps : ∀ i (hi : i < queries.size),
+    ∃ (vals : Array GoldilocksExt5) (xLeaf foldedPtBase : Goldilocks) (foldedVal : GoldilocksExt5),
+      decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some vals ∧
+      cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]! = some xLeaf ∧
+      foldCosetLeaf vals xLeaf roundAlphas = some (foldedVal, foldedPtBase) ∧
+      foldedQueries[i]'(by omega) = (GoldilocksExt5.embed foldedPtBase, foldedVal) ∧
+      foldedVal = evalUnivariateHorner residual (GoldilocksExt5.embed foldedPtBase)
+
+/-- Terminal sumcheck & evaluation check extracted from `verifyWhirCoreWith`. -/
+structure WhirTermData (H : WhirHashOracle) (p : WhirParams)
+    (curIn : TwoCursor) (chIn : V7Challenger) (evalPoint : Array GoldilocksExt5)
+    (claimIn : GoldilocksExt5) (baseOodSamples : Array (GoldilocksExt5 × GoldilocksExt5))
+    (combRand : GoldilocksExt5) (allFolds : Array GoldilocksExt5)
+    (glued : Array GluedClaim) (residual : Array GoldilocksExt5) where
+  cFin : TwoCursor
+  tFin : V7Challenger
+  claimFin : GoldilocksExt5
+  tail : Array GoldilocksExt5
+  baseW0 : GoldilocksExt5
+  baseW : GoldilocksExt5
+  termW : GoldilocksExt5
+  resEval : GoldilocksExt5
+  hsc : runSumcheckRoundsWith H curIn chIn claimIn p.logFinalPolyLen = some (cFin, tFin, claimFin, tail)
+  hfin : cFin.finish = true
+  hfullSz : (allFolds ++ tail).size = evalPoint.size
+  heq : Cryptix.CertiWHIR.eqEval evalPoint (allFolds ++ tail) = some baseW0
+  hbaseW : GoldilocksExt5.toModel baseW =
+    GoldilocksExt5.toModel baseW0 +
+      ∑ i : Fin baseOodSamples.size,
+        (GoldilocksExt5.toModel combRand) ^ (1 + i.val) *
+          GoldilocksExt5.toModel
+            (Cryptix.CertiWHIR.univariateWeightEval baseOodSamples[i.val].1 (allFolds ++ tail))
+  htermW : Cryptix.CertiWHIR.evalGluedWeight (allFolds ++ tail) glued baseW = some termW
+  hresEval : Cryptix.CertiWHIR.mleEval residual tail = some resEval
+  hcheck : claimFin = termW.mul resEval
+
+private theorem baseW_fold_refines (baseW0 combRand : GoldilocksExt5)
+    (baseOodSamples : Array (GoldilocksExt5 × GoldilocksExt5))
+    (fullPoint : Array GoldilocksExt5) :
+    let combPows := powersExt5 combRand (baseOodSamples.size + 1)
+    GoldilocksExt5.toModel
+      ((List.range baseOodSamples.size).foldl (fun acc i =>
+        acc.add (combPows[1 + i]!.mul
+          (univariateWeightEval baseOodSamples[i]!.1 fullPoint))) baseW0) =
+    GoldilocksExt5.toModel baseW0 +
+      ∑ i : Fin baseOodSamples.size,
+        (GoldilocksExt5.toModel combRand) ^ (1 + i.val) *
+          GoldilocksExt5.toModel
+            (univariateWeightEval baseOodSamples[i.val].1 fullPoint) := by
+  intro combPows
+  have hcp := powersExt5_refines combRand (baseOodSamples.size + 1)
+  have hloop : ∀ (k : ℕ) (hk : k ≤ baseOodSamples.size),
+      GoldilocksExt5.toModel
+        ((List.range k).foldl (fun acc i =>
+          acc.add (combPows[1 + i]!.mul
+            (univariateWeightEval baseOodSamples[i]!.1 fullPoint))) baseW0) =
+      GoldilocksExt5.toModel baseW0 +
+        ∑ i : Fin k,
+          (GoldilocksExt5.toModel combRand) ^ (1 + i.val) *
+            GoldilocksExt5.toModel
+              (univariateWeightEval (baseOodSamples[i.val]'(by omega)).1 fullPoint) := by
+    intro k
+    induction k with
+    | zero => intro _; simp
+    | succ k ih =>
+      intro hk
+      rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+        Fin.sum_univ_castSucc]
+      change GoldilocksExt5.toModel (_ + combPows[1 + k]! * _) = _
+      have hlt : 1 + k < combPows.size := by rw [hcp.1]; omega
+      rw [GoldilocksExt5.toModel_add, ih (by omega), GoldilocksExt5.toModel_mul,
+        getElem!_pos combPows (1 + k) hlt, hcp.2 (1 + k) hlt,
+        getElem!_pos baseOodSamples k (by omega)]
+      simp only [Fin.val_castSucc, Fin.val_last, add_assoc]
+  exact hloop baseOodSamples.size le_rfl
+
+/-- Extract one intermediate round (`r + 1 ≠ p.numRounds`) from the body of `verifyWhirCoreWith`. -/
+private theorem whirCore_interRound_step_extract {H : WhirHashOracle} {p : WhirParams}
+    {r qCount : ℕ} {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5}
+    (hnotFin : (r + 1 == p.numRounds) = false) (hqr : p.queries[r]? = some qCount)
+    {cur : TwoCursor} {ch : V7Challenger} {claim : GoldilocksExt5} {curRoot : Digest64}
+    {allFolds : Array GoldilocksExt5} {glued : Array GluedClaim} {residual : Array GoldilocksExt5}
+    {stepOut : ForInStep (TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
+      Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5)}
+    (hstep : (do
+        let qCount' ← p.queries[r]?
+        let logDom := p.roundDomain r
+        let logLeaves := p.roundLeaves r
+        let (c1, t1, claim1, roundAlphas) ← runSumcheckRoundsWith H cur ch claim p.foldingFactor
+        let allFolds1 := allFolds ++ roundAlphas
+        let isFinal := r + 1 == p.numRounds
+        let (cur2, ch2, nextRoot, nextOod, residual1) ←
+          if isFinal then do
+            let mut cur' := c1
+            let mut resVals := Array.mkEmpty (2 ^ p.logFinalPolyLen)
+            let mut resBytes := ByteArray.empty
+            for _ in [0:2 ^ p.logFinalPolyLen] do
+              let (c2, coeff) ← cur'.readFrontExt5
+              cur' := c2
+              resVals := resVals.push coeff
+              resBytes := GoldilocksExt5.pushBytes resBytes coeff
+            pure (cur', observeTaggedWith H t1 .whirSumcheck resBytes, curRoot, #[], resVals)
+          else do
+            let (c2, nr) ← c1.readFrontDigest64
+            let (c3, t3, oods) ← readOodSamplesWith H c2 (t1.observeDigest64 nr) p.oodSamples
+            pure (c3, t3, nr, oods, residual)
+        let (c4, t4) ← checkRoundPowWith H cur2 ch2 p.queryPowBits
+        let (t5, queries) ← sampleQueryIndicesWith H t4 logLeaves qCount'
+        let r0Cols := match zookRhoOpt with | some _ => p.numCols + 5 | none => p.numCols
+        let payloadBytes := if r == 0 then r0Cols * (2 ^ p.foldingFactor) * 8 else (2 ^ p.foldingFactor) * 40
+        let (c5, payloads) ← readAndVerifyPrunedOpeningWith H c4 curRoot logLeaves queries
+          payloadBytes p.zkSaltBytes p.mode.leafDomain
+        let mut foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5) := Array.mkEmpty queries.size
+        for i in [0:queries.size] do
+          let qIdx := queries[i]!
+          let payload := payloads[i]!
+          let combinedVals ←
+            if r == 0 then
+              let cols ← decodeBaseColsLeaf payload r0Cols (2 ^ p.foldingFactor)
+              let witnessCols := cols.extract 0 p.numCols
+              let baseComb ← combineBaseColsLeaf witnessCols batchGamma (2 ^ p.foldingFactor)
+              match zookRhoOpt with
+              | some zookRho =>
+                let mut out := Array.mkEmpty (2 ^ p.foldingFactor)
+                for u in [0:2 ^ p.foldingFactor] do
+                  let maskVal : GoldilocksExt5 :=
+                    ⟨(cols[p.numCols]!)[u]!, (cols[p.numCols + 1]!)[u]!, (cols[p.numCols + 2]!)[u]!,
+                     (cols[p.numCols + 3]!)[u]!, (cols[p.numCols + 4]!)[u]!⟩
+                  out := out.push (baseComb[u]!.add (zookRho.mul maskVal))
+                some out
+              | none => some baseComb
+            else
+              decodeExt5Leaf payload (2 ^ p.foldingFactor)
+          let xLeaf ← cosetLeafPoint logDom logLeaves qIdx
+          let (foldedVal, foldedPtBase) ← foldCosetLeaf combinedVals xLeaf roundAlphas
+          foldedQueries := foldedQueries.push (GoldilocksExt5.embed foldedPtBase, foldedVal)
+        if isFinal then do
+          for (foldedPt, foldedVal) in foldedQueries do
+            if foldedVal != evalUnivariateHorner residual1 foldedPt then failure
+          pure (ForInStep.yield (c5, t5, claim1, curRoot, allFolds1, glued, residual1))
+        else do
+          let (t6, shiftRand) ← sampleChallengeExt5With H t5
+          let totalClaims := nextOod.size + foldedQueries.size
+          let shiftPows := powersExt5 shiftRand (totalClaims + 1)
+          let foldStart := allFolds1.size
+          let mut claim' := claim1
+          let mut glued' := glued
+          for i in [0:nextOod.size] do
+            let (oodPt, oodVal) := nextOod[i]!
+            let sc := shiftPows[1 + i]!
+            claim' := claim'.add (sc.mul oodVal)
+            glued' := glued'.push { foldStart := foldStart, scalar := sc, point := oodPt }
+          for j in [0:foldedQueries.size] do
+            let (pt, fv) := foldedQueries[j]!
+            let sc := shiftPows[1 + nextOod.size + j]!
+            claim' := claim'.add (sc.mul fv)
+            glued' := glued'.push { foldStart := foldStart, scalar := sc, point := pt }
+          pure (ForInStep.yield (c5, t6, claim', nextRoot, allFolds1, glued', residual1))) =
+      some stepOut) :
+    ∃ (rd : WhirInterRoundData H p r cur ch claim curRoot batchGamma zookRhoOpt qCount
+        (allFolds.size + p.foldingFactor)),
+      stepOut = ForInStep.yield (rd.c5, rd.t6, rd.claimOut, rd.nextRoot, allFolds ++ rd.roundAlphas,
+        glued ++ rd.gluedAdded, residual) := by
+  simp only [hqr, opt_bind_some, hnotFin, Bool.false_eq_true, ↓reduceIte] at hstep
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c1, t1, claim1, roundAlphas⟩, hsc, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c2, nr⟩, hr1, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c3, t3, oods⟩, hoods, hstep⟩
+  simp only [Option.pure_def, opt_bind_some] at hstep
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c4, t4⟩, hpow, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨t5, queries⟩, hqs, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c5, payloads⟩, hopen, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨foldedQueries, hfoldLoop, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨t6, shiftRand⟩, hshift, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨claimMid, gluedMid⟩, hgl1, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨claimOut, gluedOut⟩, hgl2, hfin⟩
+  simp only [Option.some.injEq] at hfin
+  have halSz : roundAlphas.size = p.foldingFactor := (runSumcheckRoundsWith_extract hsc).1
+  have hfsEq : (allFolds ++ roundAlphas).size = allFolds.size + p.foldingFactor := by
+    rw [Array.size_append, halSz]
+  -- Extract foldedQueries via `option_forIn_range_inv`
+  have hfoldProps : ∃ (hfqSz : foldedQueries.size = queries.size),
+      ∀ i (hi : i < queries.size),
+        ∃ (combinedVals : Array GoldilocksExt5) (xLeaf foldedPtBase : Goldilocks) (foldedVal : GoldilocksExt5),
+          (if r == 0 then
+            ∃ cols baseComb,
+              decodeBaseColsLeaf payloads[i]! (whirRound0Cols p.numCols zookRhoOpt) (2 ^ p.foldingFactor) = some cols ∧
+              combineBaseColsLeaf (cols.extract 0 p.numCols) batchGamma (2 ^ p.foldingFactor) = some baseComb ∧
+              combinedVals = whirRound0CombinedVals p cols baseComb zookRhoOpt
+           else
+            decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some combinedVals) ∧
+          cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]! = some xLeaf ∧
+          foldCosetLeaf combinedVals xLeaf roundAlphas = some (foldedVal, foldedPtBase) ∧
+          foldedQueries[i]'(by omega) = (GoldilocksExt5.embed foldedPtBase, foldedVal) := by
+    let P : (k : Nat) → k ≤ queries.size → Array (GoldilocksExt5 × GoldilocksExt5) → Prop :=
+      fun k _ acc =>
+        ∃ hsz : acc.size = k,
+          ∀ i (hi : i < k),
+            ∃ (combinedVals : Array GoldilocksExt5) (xLeaf foldedPtBase : Goldilocks) (foldedVal : GoldilocksExt5),
+              (if r == 0 then
+                ∃ cols baseComb,
+                  decodeBaseColsLeaf payloads[i]! (whirRound0Cols p.numCols zookRhoOpt) (2 ^ p.foldingFactor) = some cols ∧
+                  combineBaseColsLeaf (cols.extract 0 p.numCols) batchGamma (2 ^ p.foldingFactor) = some baseComb ∧
+                  combinedVals = whirRound0CombinedVals p cols baseComb zookRhoOpt
+               else
+                decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some combinedVals) ∧
+              cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]! = some xLeaf ∧
+              foldCosetLeaf combinedVals xLeaf roundAlphas = some (foldedVal, foldedPtBase) ∧
+              acc[i]'(by omega) = (GoldilocksExt5.embed foldedPtBase, foldedVal)
+    refine option_forIn_range_inv queries.size _ (Array.mkEmpty queries.size) foldedQueries P
+      ⟨by simp, fun _ hi => by omega⟩ ?_ hfoldLoop
+    intro i hi acc s ⟨hsz, hall⟩ hst
+    have hcv : ∃ (combinedVals : Array GoldilocksExt5),
+        (if r == 0 then
+          ∃ cols baseComb,
+            decodeBaseColsLeaf payloads[i]! (whirRound0Cols p.numCols zookRhoOpt) (2 ^ p.foldingFactor) = some cols ∧
+            combineBaseColsLeaf (cols.extract 0 p.numCols) batchGamma (2 ^ p.foldingFactor) = some baseComb ∧
+            combinedVals = whirRound0CombinedVals p cols baseComb zookRhoOpt
+         else
+          decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some combinedVals) ∧
+        (do
+          let xLeaf ← cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]!
+          let (foldedVal, foldedPtBase) ← foldCosetLeaf combinedVals xLeaf roundAlphas
+          pure (ForInStep.yield (acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal)))) = some s := by
+      by_cases hr0 : (r == 0) = true
+      · simp only [hr0, ↓reduceIte] at hst ⊢
+        rcases Option.bind_eq_some_iff.mp hst with ⟨cols, hdec, hst⟩
+        rcases Option.bind_eq_some_iff.mp hst with ⟨baseComb, hbc, hst⟩
+        cases zookRhoOpt with
+        | none => exact ⟨baseComb, ⟨cols, baseComb, hdec, hbc, rfl⟩, hst⟩
+        | some zookRho =>
+          rcases Option.bind_eq_some_iff.mp hst with ⟨out, hout, hst⟩
+          have hout' : forIn (m := Option) [0:2 ^ p.foldingFactor]
+              (Array.mkEmpty (2 ^ p.foldingFactor))
+              (fun u acc => pure (ForInStep.yield (acc.push (baseComb[u]!.add (zookRho.mul
+                ⟨(cols[p.numCols]!)[u]!, (cols[p.numCols + 1]!)[u]!,
+                 (cols[p.numCols + 2]!)[u]!, (cols[p.numCols + 3]!)[u]!,
+                 (cols[p.numCols + 4]!)[u]!⟩))))) = some out := hout
+          rw [option_forIn_range_yield_eq_foldl, Option.some.injEq] at hout'
+          exact ⟨out, ⟨cols, baseComb, hdec, hbc, hout'.symm⟩, hst⟩
+      · have hr0f := Bool.eq_false_iff.mpr hr0
+        simp only [hr0f, Bool.false_eq_true, ↓reduceIte] at hst ⊢
+        rcases Option.bind_eq_some_iff.mp hst with ⟨vals, hdec, hst⟩
+        exact ⟨vals, hdec, hst⟩
+    obtain ⟨combinedVals, hcvP, hst'⟩ := hcv
+    rcases Option.bind_eq_some_iff.mp hst' with ⟨xLeaf, hxLeaf, hst'⟩
+    rcases Option.bind_eq_some_iff.mp hst' with ⟨⟨foldedVal, foldedPtBase⟩, hfold, hst'⟩
+    simp only [Option.pure_def, Option.some.injEq] at hst'
+    refine ⟨acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal), hst'.symm, by simp [hsz], ?_⟩
+    intro j hj
+    by_cases hlt : j < i
+    · obtain ⟨cv, xl, fp, fv, h1, h2, h3, h4⟩ := hall j hlt
+      exact ⟨cv, xl, fp, fv, h1, h2, h3, by rw [Array.getElem_push_lt (by omega)]; exact h4⟩
+    · have hji : j = i := by omega
+      subst hji
+      refine ⟨combinedVals, xLeaf, foldedPtBase, foldedVal, hcvP, hxLeaf, hfold, ?_⟩
+      have hidx : (acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal))[j]'(by simp [hsz]) =
+          (acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal))[acc.size]'(by simp) :=
+        array_getElem_congr _ _ _ hsz.symm
+      rw [hidx, Array.getElem_push_eq]
+  obtain ⟨hfqSz, hfqProps⟩ := hfoldProps
+  -- Extract `claimOut` and `gluedAdded`
+  let shiftPows := powersExt5 shiftRand (oods.size + foldedQueries.size + 1)
+  have hsp := powersExt5_refines shiftRand (oods.size + foldedQueries.size + 1)
+  have hgl1P : ∃ (add1 : Array GluedClaim) (ha1Sz : add1.size = oods.size),
+      gluedMid = glued ++ add1 ∧
+      (∀ i (hi : i < oods.size),
+        add1[i]'(by omega) =
+          { foldStart := allFolds.size + p.foldingFactor, scalar := shiftPows[1 + i]!,
+            point := (oods[i]'hi).1 }) ∧
+      GoldilocksExt5.toModel claimMid =
+        GoldilocksExt5.toModel claim1 +
+          ∑ i : Fin oods.size,
+            (GoldilocksExt5.toModel shiftRand) ^ (1 + i.val) *
+              GoldilocksExt5.toModel oods[i.val].2 := by
+    refine option_forIn_range_inv oods.size _ (claim1, glued) (claimMid, gluedMid)
+      (fun k hk s => ∃ (add1 : Array GluedClaim) (haSz : add1.size = k),
+        s.2 = glued ++ add1 ∧
+        (∀ i (hi : i < k),
+          add1[i]'(by omega) =
+            { foldStart := allFolds.size + p.foldingFactor, scalar := shiftPows[1 + i]!,
+              point := (oods[i]'(by omega)).1 }) ∧
+        GoldilocksExt5.toModel s.1 =
+          GoldilocksExt5.toModel claim1 +
+            ∑ i : Fin k,
+              (GoldilocksExt5.toModel shiftRand) ^ (1 + i.val) *
+                GoldilocksExt5.toModel (oods[i.val]'(by omega)).2)
+      ⟨#[], rfl, by simp, fun _ hi => by omega, by simp⟩ ?_ hgl1
+    intro i hi s step ⟨add1, haSz, hglEq, haGet, hcl⟩ hst
+    simp only [Option.some.injEq] at hst
+    let gNew : GluedClaim :=
+      { foldStart := allFolds.size + p.foldingFactor, scalar := shiftPows[1 + i]!,
+        point := (oods[i]'hi).1 }
+    refine ⟨_, hst.symm, add1.push gNew, by simp [haSz], ?_, ?_, ?_⟩
+    · rw [hglEq, ← Array.append_push, hfsEq, getElem!_pos oods i hi]
+    · intro j hj
+      by_cases hlt : j < i
+      · rw [Array.getElem_push_lt (by omega)]; exact haGet j hlt
+      · have hji : j = i := by omega
+        subst hji
+        have hidx : (add1.push gNew)[j]'(by simp [haSz]) = (add1.push gNew)[add1.size]'(by simp) :=
+          array_getElem_congr _ _ _ haSz.symm
+        rw [hidx, Array.getElem_push_eq]
+    · change GoldilocksExt5.toModel (s.1 + shiftPows[1 + i]! * oods[i]!.2) = _
+      have hltp : 1 + i < shiftPows.size := by rw [hsp.1]; omega
+      rw [GoldilocksExt5.toModel_add, hcl, GoldilocksExt5.toModel_mul,
+        getElem!_pos shiftPows (1 + i) hltp, getElem!_pos oods i hi,
+        hsp.2 (1 + i) hltp, Fin.sum_univ_castSucc]
+      simp only [Fin.val_castSucc, Fin.val_last, add_assoc]
+  obtain ⟨add1, ha1Sz, hglMidEq, ha1Get, hclMid⟩ := hgl1P
+  have hgl2P : ∃ (add2 : Array GluedClaim) (ha2Sz : add2.size = foldedQueries.size),
+      gluedOut = gluedMid ++ add2 ∧
+      (∀ j (hj : j < foldedQueries.size),
+        add2[j]'(by omega) =
+          { foldStart := allFolds.size + p.foldingFactor, scalar := shiftPows[1 + oods.size + j]!,
+            point := (foldedQueries[j]'hj).1 }) ∧
+      GoldilocksExt5.toModel claimOut =
+        GoldilocksExt5.toModel claimMid +
+          ∑ j : Fin foldedQueries.size,
+            (GoldilocksExt5.toModel shiftRand) ^ (1 + oods.size + j.val) *
+              GoldilocksExt5.toModel foldedQueries[j.val].2 := by
+    refine option_forIn_range_inv foldedQueries.size _ (claimMid, gluedMid) (claimOut, gluedOut)
+      (fun k hk s => ∃ (add2 : Array GluedClaim) (haSz : add2.size = k),
+        s.2 = gluedMid ++ add2 ∧
+        (∀ j (hj : j < k),
+          add2[j]'(by omega) =
+            { foldStart := allFolds.size + p.foldingFactor, scalar := shiftPows[1 + oods.size + j]!,
+              point := (foldedQueries[j]'(by omega)).1 }) ∧
+        GoldilocksExt5.toModel s.1 =
+          GoldilocksExt5.toModel claimMid +
+            ∑ j : Fin k,
+              (GoldilocksExt5.toModel shiftRand) ^ (1 + oods.size + j.val) *
+                GoldilocksExt5.toModel (foldedQueries[j.val]'(by omega)).2)
+      ⟨#[], rfl, by simp, fun _ hj => by omega, by simp⟩ ?_ hgl2
+    intro j hj s step ⟨add2, haSz, hglEq, haGet, hcl⟩ hst
+    simp only [Option.some.injEq] at hst
+    let gNew : GluedClaim :=
+      { foldStart := allFolds.size + p.foldingFactor, scalar := shiftPows[1 + oods.size + j]!,
+        point := (foldedQueries[j]'hj).1 }
+    refine ⟨_, hst.symm, add2.push gNew, by simp [haSz], ?_, ?_, ?_⟩
+    · rw [hglEq, ← Array.append_push, hfsEq, getElem!_pos foldedQueries j hj]
+    · intro l hl
+      by_cases hlt : l < j
+      · rw [Array.getElem_push_lt (by omega)]; exact haGet l hlt
+      · have hlj : l = j := by omega
+        subst hlj
+        have hidx : (add2.push gNew)[l]'(by simp [haSz]) = (add2.push gNew)[add2.size]'(by simp) :=
+          array_getElem_congr _ _ _ haSz.symm
+        rw [hidx, Array.getElem_push_eq]
+    · change GoldilocksExt5.toModel (s.1 + shiftPows[1 + oods.size + j]! * foldedQueries[j]!.2) = _
+      have hltp : 1 + oods.size + j < shiftPows.size := by rw [hsp.1]; omega
+      rw [GoldilocksExt5.toModel_add, hcl, GoldilocksExt5.toModel_mul,
+        getElem!_pos shiftPows (1 + oods.size + j) hltp, getElem!_pos foldedQueries j hj,
+        hsp.2 (1 + oods.size + j) hltp, Fin.sum_univ_castSucc]
+      simp only [Fin.val_castSucc, Fin.val_last, add_assoc]
+  obtain ⟨add2, ha2Sz, hglOutEq, ha2Get, hclOut⟩ := hgl2P
+  refine ⟨{
+    c1 := c1, c2 := c2, c3 := c3, c4 := c4, c5 := c5,
+    t1 := t1, t3 := t3, t4 := t4, t5 := t5, t6 := t6,
+    claim1 := claim1, claimOut := claimOut, roundAlphas := roundAlphas,
+    nextRoot := nr, nextOod := oods, queries := queries, payloads := payloads,
+    foldedQueries := foldedQueries, shiftRand := shiftRand,
+    gluedAdded := add1 ++ add2,
+    hsc := hsc, hroot := hr1, hoods := hoods, hpow := hpow, hqs := hqs, hopen := hopen,
+    hfqSz := hfqSz, hfqProps := hfqProps, hshift := hshift,
+    hclOut := by rw [hclOut, hclMid],
+    hglSz := by rw [Array.size_append, ha1Sz, ha2Sz],
+    hglOod := fun i hi => by
+      rw [Array.getElem_append_left (by omega)]
+      exact ha1Get i hi,
+    hglQ := fun j hj => by
+      rw [Array.getElem_append_right (by omega)]
+      have hsub : oods.size + j - add1.size = j := by omega
+      exact (array_getElem_congr add2 _ _ hsub).trans (ha2Get j hj) }, ?_⟩
+  rw [← hfin, hglOutEq, hglMidEq, Array.append_assoc]
+
+/-- Extract the final round (`r + 1 = p.numRounds`, `r ≠ 0`) from the body of `verifyWhirCoreWith`. -/
+private theorem whirCore_finalRound_step_extract {H : WhirHashOracle} {p : WhirParams}
+    {r qCount : ℕ} {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5}
+    (hrNe0 : (r == 0) = false) (hFin : (r + 1 == p.numRounds) = true) (hqr : p.queries[r]? = some qCount)
+    {cur : TwoCursor} {ch : V7Challenger} {claim : GoldilocksExt5} {curRoot : Digest64}
+    {allFolds : Array GoldilocksExt5} {glued : Array GluedClaim} {residual : Array GoldilocksExt5}
+    {stepOut : ForInStep (TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
+      Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5)}
+    (hstep : (do
+        let qCount' ← p.queries[r]?
+        let logDom := p.roundDomain r
+        let logLeaves := p.roundLeaves r
+        let (c1, t1, claim1, roundAlphas) ← runSumcheckRoundsWith H cur ch claim p.foldingFactor
+        let allFolds1 := allFolds ++ roundAlphas
+        let isFinal := r + 1 == p.numRounds
+        let (cur2, ch2, nextRoot, nextOod, residual1) ←
+          if isFinal then do
+            let mut cur' := c1
+            let mut resVals := Array.mkEmpty (2 ^ p.logFinalPolyLen)
+            let mut resBytes := ByteArray.empty
+            for _ in [0:2 ^ p.logFinalPolyLen] do
+              let (c2, coeff) ← cur'.readFrontExt5
+              cur' := c2
+              resVals := resVals.push coeff
+              resBytes := GoldilocksExt5.pushBytes resBytes coeff
+            pure (cur', observeTaggedWith H t1 .whirSumcheck resBytes, curRoot, #[], resVals)
+          else do
+            let (c2, nr) ← c1.readFrontDigest64
+            let (c3, t3, oods) ← readOodSamplesWith H c2 (t1.observeDigest64 nr) p.oodSamples
+            pure (c3, t3, nr, oods, residual)
+        let (c4, t4) ← checkRoundPowWith H cur2 ch2 p.queryPowBits
+        let (t5, queries) ← sampleQueryIndicesWith H t4 logLeaves qCount'
+        let r0Cols := match zookRhoOpt with | some _ => p.numCols + 5 | none => p.numCols
+        let payloadBytes := if r == 0 then r0Cols * (2 ^ p.foldingFactor) * 8 else (2 ^ p.foldingFactor) * 40
+        let (c5, payloads) ← readAndVerifyPrunedOpeningWith H c4 curRoot logLeaves queries
+          payloadBytes p.zkSaltBytes p.mode.leafDomain
+        let mut foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5) := Array.mkEmpty queries.size
+        for i in [0:queries.size] do
+          let qIdx := queries[i]!
+          let payload := payloads[i]!
+          let combinedVals ←
+            if r == 0 then
+              let cols ← decodeBaseColsLeaf payload r0Cols (2 ^ p.foldingFactor)
+              let witnessCols := cols.extract 0 p.numCols
+              let baseComb ← combineBaseColsLeaf witnessCols batchGamma (2 ^ p.foldingFactor)
+              match zookRhoOpt with
+              | some zookRho =>
+                let mut out := Array.mkEmpty (2 ^ p.foldingFactor)
+                for u in [0:2 ^ p.foldingFactor] do
+                  let maskVal : GoldilocksExt5 :=
+                    ⟨(cols[p.numCols]!)[u]!, (cols[p.numCols + 1]!)[u]!, (cols[p.numCols + 2]!)[u]!,
+                     (cols[p.numCols + 3]!)[u]!, (cols[p.numCols + 4]!)[u]!⟩
+                  out := out.push (baseComb[u]!.add (zookRho.mul maskVal))
+                some out
+              | none => some baseComb
+            else
+              decodeExt5Leaf payload (2 ^ p.foldingFactor)
+          let xLeaf ← cosetLeafPoint logDom logLeaves qIdx
+          let (foldedVal, foldedPtBase) ← foldCosetLeaf combinedVals xLeaf roundAlphas
+          foldedQueries := foldedQueries.push (GoldilocksExt5.embed foldedPtBase, foldedVal)
+        if isFinal then do
+          for (foldedPt, foldedVal) in foldedQueries do
+            if foldedVal != evalUnivariateHorner residual1 foldedPt then failure
+          pure (ForInStep.yield (c5, t5, claim1, curRoot, allFolds1, glued, residual1))
+        else do
+          let (t6, shiftRand) ← sampleChallengeExt5With H t5
+          let totalClaims := nextOod.size + foldedQueries.size
+          let shiftPows := powersExt5 shiftRand (totalClaims + 1)
+          let foldStart := allFolds1.size
+          let mut claim' := claim1
+          let mut glued' := glued
+          for i in [0:nextOod.size] do
+            let (oodPt, oodVal) := nextOod[i]!
+            let sc := shiftPows[1 + i]!
+            claim' := claim'.add (sc.mul oodVal)
+            glued' := glued'.push { foldStart := foldStart, scalar := sc, point := oodPt }
+          for j in [0:foldedQueries.size] do
+            let (pt, fv) := foldedQueries[j]!
+            let sc := shiftPows[1 + nextOod.size + j]!
+            claim' := claim'.add (sc.mul fv)
+            glued' := glued'.push { foldStart := foldStart, scalar := sc, point := pt }
+          pure (ForInStep.yield (c5, t6, claim', nextRoot, allFolds1, glued', residual1))) =
+      some stepOut) :
+    ∃ (rd : WhirFinalRoundData H p r cur ch claim curRoot qCount),
+      stepOut = ForInStep.yield (rd.c5, rd.t5, rd.claimOut, curRoot, allFolds ++ rd.roundAlphas, glued, rd.residual) := by
+  simp only [hqr, opt_bind_some, hFin, ↓reduceIte, hrNe0, Bool.false_eq_true] at hstep
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c1, t1, claim1, roundAlphas⟩, hsc, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c2, resVals, resBytes⟩, hresLoop, hstep⟩
+  simp only [Option.pure_def, opt_bind_some] at hstep
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c4, t4⟩, hpow, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨t5, queries⟩, hqs, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨⟨c5, payloads⟩, hopen, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨foldedQueries, hfoldLoop, hstep⟩
+  rcases Option.bind_eq_some_iff.mp hstep with ⟨_, hcheckLoop, hfin⟩
+  simp only [Option.some.injEq] at hfin
+  -- Extract residual read loop
+  have hresP : ∃ (hsz : resVals.size = 2 ^ p.logFinalPolyLen),
+      resBytes = resVals.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty ∧
+      ∃ curs : Fin (2 ^ p.logFinalPolyLen + 1) → TwoCursor,
+        curs 0 = c1 ∧ curs (Fin.last _) = c2 ∧
+        ∀ i : Fin (2 ^ p.logFinalPolyLen),
+          (curs i.castSucc).readFrontExt5 = some (curs i.succ, resVals[i.val]'(by omega)) := by
+    let P : (k : ℕ) → k ≤ 2 ^ p.logFinalPolyLen → TwoCursor × Array GoldilocksExt5 × ByteArray → Prop :=
+      fun k _ s => ∃ hsz : s.2.1.size = k,
+        s.2.2 = s.2.1.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty ∧
+        ∃ curs : Fin (k + 1) → TwoCursor,
+          curs 0 = c1 ∧ curs (Fin.last k) = s.1 ∧
+          ∀ i : Fin k,
+            (curs i.castSucc).readFrontExt5 = some (curs i.succ, s.2.1[i.val]'(by omega))
+    refine option_forIn_range_inv (2 ^ p.logFinalPolyLen) _
+      (c1, Array.mkEmpty (2 ^ p.logFinalPolyLen), ByteArray.empty) (c2, resVals, resBytes) P
+      ⟨by simp, by simp, fun _ => c1, rfl, rfl, fun i => Fin.elim0 i⟩ ?_ hresLoop
+    intro i hi s step ⟨hsz, hbs, curs, hc0, hcL, hst⟩ hm
+    rcases Option.bind_eq_some_iff.mp hm with ⟨⟨cNext, coeff⟩, hread, hret⟩
+    simp only [Option.pure_def, Option.some.injEq] at hret
+    refine ⟨(cNext, s.2.1.push coeff, GoldilocksExt5.pushBytes s.2.2 coeff), hret.symm,
+      by simp [hsz], ?_, Fin.snoc curs cNext, by simpa [Fin.snoc] using hc0, by simp [Fin.snoc], ?_⟩
+    · rw [Array.foldl_push, hbs]
+    · intro j
+      refine Fin.lastCases ?_ (fun j' => ?_) j
+      · have h1 : (Fin.snoc (α := fun _ => TwoCursor) curs cNext) (Fin.last i).castSucc =
+            curs (Fin.last i) := Fin.snoc_castSucc (α := fun _ => TwoCursor) cNext curs (Fin.last i)
+        have h2 : (Fin.snoc (α := fun _ => TwoCursor) curs cNext) (Fin.last i).succ = cNext :=
+          Fin.snoc_last (α := fun _ => TwoCursor) cNext curs
+        have hidx : (s.2.1.push coeff)[i]'(by simp [hsz]) = (s.2.1.push coeff)[s.2.1.size]'(by simp) :=
+          array_getElem_congr _ _ _ hsz.symm
+        simp only [Fin.val_last]
+        rw [h1, h2, hcL, hidx, Array.getElem_push_eq]
+        exact hread
+      · have h1 : (Fin.snoc (α := fun _ => TwoCursor) curs cNext) j'.castSucc.castSucc =
+            curs j'.castSucc := Fin.snoc_castSucc (α := fun _ => TwoCursor) cNext curs j'.castSucc
+        have h2 : (Fin.snoc (α := fun _ => TwoCursor) curs cNext) j'.castSucc.succ = curs j'.succ := by
+          rw [← Fin.castSucc_succ]; exact Fin.snoc_castSucc (α := fun _ => TwoCursor) cNext curs j'.succ
+        simp only [Fin.val_castSucc]
+        rw [h1, h2, Array.getElem_push_lt (by rw [hsz]; exact j'.isLt)]
+        exact hst j'
+  obtain ⟨hresSz, hresBs, hresRead⟩ := hresP
+  -- Extract foldedQueries check loop
+  have hchkAll : ∀ p ∈ foldedQueries.toList, p.2 = evalUnivariateHorner resVals p.1 := by
+    rw [← Array.forIn_toList] at hcheckLoop
+    have hinv : ∀ (l : List (GoldilocksExt5 × GoldilocksExt5)),
+        forIn (m := Option) l () (fun p _ => do
+          if p.2 != evalUnivariateHorner resVals p.1 then failure
+          pure (ForInStep.yield ())) = some () →
+        ∀ p ∈ l, p.2 = evalUnivariateHorner resVals p.1 := by
+      intro l
+      induction l with
+      | nil => intro _ _ hp; cases hp
+      | cons a tl ih =>
+        intro hf p hp
+        simp only [List.forIn_cons] at hf
+        by_cases hne : (a.2 != evalUnivariateHorner resVals a.1) = true
+        · simp [hne, failure] at hf
+        · have heq : a.2 = evalUnivariateHorner resVals a.1 :=
+            bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hne)
+          simp only [Bool.eq_false_iff.mpr hne, Bool.false_eq_true, ↓reduceIte,
+            Option.pure_def, opt_bind_some] at hf
+          rcases List.mem_cons.mp hp with rfl | hmem
+          · exact heq
+          · exact ih hf p hmem
+    exact hinv foldedQueries.toList hcheckLoop
+  -- Extract foldedQueries values
+  have hfoldProps : ∃ (hfqSz : foldedQueries.size = queries.size),
+      ∀ i (hi : i < queries.size),
+        ∃ (vals : Array GoldilocksExt5) (xLeaf foldedPtBase : Goldilocks) (foldedVal : GoldilocksExt5),
+          decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some vals ∧
+          cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]! = some xLeaf ∧
+          foldCosetLeaf vals xLeaf roundAlphas = some (foldedVal, foldedPtBase) ∧
+          foldedQueries[i]'(by omega) = (GoldilocksExt5.embed foldedPtBase, foldedVal) ∧
+          foldedVal = evalUnivariateHorner resVals (GoldilocksExt5.embed foldedPtBase) := by
+    let P : (k : Nat) → k ≤ queries.size → Array (GoldilocksExt5 × GoldilocksExt5) → Prop :=
+      fun k _ acc =>
+        ∃ hsz : acc.size = k,
+          ∀ i (hi : i < k),
+            ∃ (vals : Array GoldilocksExt5) (xLeaf foldedPtBase : Goldilocks) (foldedVal : GoldilocksExt5),
+              decodeExt5Leaf payloads[i]! (2 ^ p.foldingFactor) = some vals ∧
+              cosetLeafPoint (p.roundDomain r) (p.roundLeaves r) queries[i]! = some xLeaf ∧
+              foldCosetLeaf vals xLeaf roundAlphas = some (foldedVal, foldedPtBase) ∧
+              acc[i]'(by omega) = (GoldilocksExt5.embed foldedPtBase, foldedVal)
+    have hcore := option_forIn_range_inv queries.size _ (Array.mkEmpty queries.size) foldedQueries P
+      ⟨by simp, fun _ hi => by omega⟩ (fun i hi acc s ⟨hsz, hall⟩ hst => by
+        rcases Option.bind_eq_some_iff.mp hst with ⟨vals, hdec, hst⟩
+        rcases Option.bind_eq_some_iff.mp hst with ⟨xLeaf, hxLeaf, hst⟩
+        rcases Option.bind_eq_some_iff.mp hst with ⟨⟨foldedVal, foldedPtBase⟩, hfold, hst⟩
+        simp only [Option.some.injEq] at hst
+        refine ⟨acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal), hst.symm, by simp [hsz], ?_⟩
+        intro j hj
+        by_cases hlt : j < i
+        · obtain ⟨vs, xl, fp, fv, h1, h2, h3, h4⟩ := hall j hlt
+          exact ⟨vs, xl, fp, fv, h1, h2, h3, by rw [Array.getElem_push_lt (by omega)]; exact h4⟩
+        · have hji : j = i := by omega
+          subst hji
+          refine ⟨vals, xLeaf, foldedPtBase, foldedVal, hdec, hxLeaf, hfold, ?_⟩
+          have hidx : (acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal))[j]'(by simp [hsz]) =
+              (acc.push (GoldilocksExt5.embed foldedPtBase, foldedVal))[acc.size]'(by simp) :=
+            array_getElem_congr _ _ _ hsz.symm
+          rw [hidx, Array.getElem_push_eq]) hfoldLoop
+    obtain ⟨hfqSz, hall⟩ := hcore
+    refine ⟨hfqSz, fun i hi => ?_⟩
+    obtain ⟨vals, xLeaf, fp, fv, h1, h2, h3, h4⟩ := hall i hi
+    have hmem : (GoldilocksExt5.embed fp, fv) ∈ foldedQueries.toList := by
+      rw [← h4]; exact Array.getElem_mem_toList (by omega)
+    exact ⟨vals, xLeaf, fp, fv, h1, h2, h3, h4, hchkAll _ hmem⟩
+  obtain ⟨hfqSz, hfqProps⟩ := hfoldProps
+  exact ⟨{
+    c1 := c1, c2 := c2, c4 := c4, c5 := c5, t1 := t1, t4 := t4, t5 := t5,
+    claimOut := claim1, roundAlphas := roundAlphas, residual := resVals, resBytes := resBytes,
+    queries := queries, payloads := payloads, foldedQueries := foldedQueries,
+    hsc := hsc, hresSz := hresSz, hresRead := hresRead, hresBytes := hresBs,
+    hpow := hpow, hqs := hqs, hopen := hopen, hfqSz := hfqSz, hfqProps := hfqProps }, hfin.symm⟩
+
+/-- **Full 4-Round + Terminal Sumcheck Extraction (`verifyWhirCoreWith_full4_extract` — `P0-1`):**
+Unpacks ALL 4 WHIR rounds `r = 0, 1, 2, 3`, the residual polynomial, ALL glued weight claims,
+the terminal `p.logFinalPolyLen` sumcheck rounds, `cFin.finish = true`, `termW`, `resEval`,
+and `claimFin = termW.mul resEval` directly from `verifyWhirCoreWith = true` when `p.numRounds = 4`! -/
+theorem verifyWhirCoreWith_full4_extract {H : WhirHashOracle} {p : WhirParams}
+    {curInit : TwoCursor} {chInit : V7Challenger} {evalPoint : Array GoldilocksExt5}
+    {claimInit : GoldilocksExt5} {root0 : Digest64} {batchGamma : GoldilocksExt5}
+    {baseOodSamples : Array (GoldilocksExt5 × GoldilocksExt5)} {combRand : GoldilocksExt5}
+    {zookRhoOpt : Option GoldilocksExt5}
+    (hrounds : p.numRounds = 4) {q0 q1 q2 q3 : ℕ}
+    (hq0 : p.queries[0]? = some q0) (hq1 : p.queries[1]? = some q1)
+    (hq2 : p.queries[2]? = some q2) (hq3 : p.queries[3]? = some q3)
+    (hacc : Cryptix.CertiWHIR.verifyWhirCoreWith H p curInit chInit evalPoint claimInit root0
+      batchGamma baseOodSamples combRand zookRhoOpt = true) :
+    ∃ (rd0 : WhirInterRoundData H p 0 curInit chInit claimInit root0 batchGamma zookRhoOpt q0
+          p.foldingFactor)
+      (rd1 : WhirInterRoundData H p 1 rd0.c5 rd0.t6 rd0.claimOut rd0.nextRoot batchGamma zookRhoOpt q1
+          (p.foldingFactor + p.foldingFactor))
+      (rd2 : WhirInterRoundData H p 2 rd1.c5 rd1.t6 rd1.claimOut rd1.nextRoot batchGamma zookRhoOpt q2
+          (p.foldingFactor + p.foldingFactor + p.foldingFactor))
+      (rd3 : WhirFinalRoundData H p 3 rd2.c5 rd2.t6 rd2.claimOut rd2.nextRoot q3)
+      (_td : WhirTermData H p rd3.c5 rd3.t5 evalPoint rd3.claimOut baseOodSamples combRand
+          (((rd0.roundAlphas ++ rd1.roundAlphas) ++ rd2.roundAlphas) ++ rd3.roundAlphas)
+          ((rd0.gluedAdded ++ rd1.gluedAdded) ++ rd2.gluedAdded) rd3.residual),
+      True := by
+  unfold Cryptix.CertiWHIR.verifyWhirCoreWith at hacc
+  rw [Option.isSome_iff_exists] at hacc
+  obtain ⟨_, hrun⟩ := hacc
+  rcases Option.bind_eq_some_iff.mp hrun with ⟨stAfter, hforRounds, hterm⟩
+  rw [range_zero_forIn_eq_list, show List.range p.numRounds = [0, 1, 2, 3] by rw [hrounds]; rfl] at hforRounds
+  simp only [List.forIn_cons, List.forIn_nil] at hforRounds
+  rcases Option.bind_eq_some_iff.mp hforRounds with ⟨step0, hstep0, hforRounds⟩
+  obtain ⟨rd0, rfl⟩ := whirCore_interRound_step_extract
+    (beq_false_of_ne (by omega : 0 + 1 ≠ p.numRounds)) hq0 hstep0
+  simp only [Array.empty_append] at hforRounds ⊢
+  rcases Option.bind_eq_some_iff.mp hforRounds with ⟨step1, hstep1, hforRounds⟩
+  obtain ⟨rd1', rfl⟩ := whirCore_interRound_step_extract
+    (beq_false_of_ne (by omega : 1 + 1 ≠ p.numRounds)) hq1 hstep1
+  have hal0Sz : rd0.roundAlphas.size = p.foldingFactor := (runSumcheckRoundsWith_extract rd0.hsc).1
+  have hal1Sz : rd1'.roundAlphas.size = p.foldingFactor := (runSumcheckRoundsWith_extract rd1'.hsc).1
+  rcases Option.bind_eq_some_iff.mp hforRounds with ⟨step2, hstep2, hforRounds⟩
+  obtain ⟨rd2', rfl⟩ := whirCore_interRound_step_extract
+    (beq_false_of_ne (by omega : 2 + 1 ≠ p.numRounds)) hq2 hstep2
+  have hsz01 : (rd0.roundAlphas ++ rd1'.roundAlphas).size = p.foldingFactor + p.foldingFactor := by
+    rw [Array.size_append]; omega
+  rcases Option.bind_eq_some_iff.mp hforRounds with ⟨step3, hstep3, hforRounds⟩
+  obtain ⟨rd3, rfl⟩ := whirCore_finalRound_step_extract rfl (beq_iff_eq.mpr (by omega)) hq3 hstep3
+  simp only [Option.pure_def, Option.some.injEq] at hforRounds
+  subst hforRounds
+  -- Peel Terminal Sumcheck & Final Evaluation Check
+  rcases Option.bind_eq_some_iff.mp hterm with ⟨⟨cFin, tFin, claimFin, tail⟩, hscFin, hterm⟩
+  by_cases hfinB : (!cFin.finish) = true
+  · simp [hfinB, failure] at hterm
+  · have hfinT : cFin.finish = true := by
+      have hf := Bool.eq_false_iff.mpr hfinB; simp at hf; exact hf
+    simp only [hfinT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hterm
+    by_cases hszB : (((((rd0.roundAlphas ++ rd1'.roundAlphas) ++ rd2'.roundAlphas) ++ rd3.roundAlphas) ++ tail).size !=
+        evalPoint.size) = true
+    · rw [ite_eq_left hszB] at hterm; cases hterm
+    · have hfullSz : ((((rd0.roundAlphas ++ rd1'.roundAlphas) ++ rd2'.roundAlphas) ++ rd3.roundAlphas) ++ tail).size =
+          evalPoint.size := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hszB)
+      rw [ite_eq_right hszB] at hterm
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨baseW0, heqW, hterm⟩
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨baseW, hbaseLoop, hterm⟩
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨termW, htermW, hterm⟩
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨resEval, hresEval, hterm⟩
+      by_cases hchkB : (claimFin != termW.mul resEval) = true
+      · rw [ite_eq_left hchkB] at hterm; cases hterm
+      · have hchkEq : claimFin = termW.mul resEval :=
+          bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hchkB)
+        rw [option_forIn_range_yield_eq_foldl, Option.some.injEq] at hbaseLoop
+        have hbaseRef : GoldilocksExt5.toModel baseW =
+            GoldilocksExt5.toModel baseW0 +
+              ∑ i : Fin baseOodSamples.size,
+                (GoldilocksExt5.toModel combRand) ^ (1 + i.val) *
+                  GoldilocksExt5.toModel
+                    (univariateWeightEval baseOodSamples[i.val].1
+                      ((((rd0.roundAlphas ++ rd1'.roundAlphas) ++ rd2'.roundAlphas) ++ rd3.roundAlphas) ++ tail)) := by
+          rw [← hbaseLoop]
+          exact baseW_fold_refines baseW0 combRand baseOodSamples _
+        -- Cast `rd0`, `rd1'`, `rd2'` to the exact arithmetic `foldStart` indices (`k`, `k + k`, `k + k + k`)
+        have hcast : ∀ {n0 n1 n2 : ℕ} (h0 : (#[] : Array GoldilocksExt5).size + p.foldingFactor = n0)
+            (h1 : rd0.roundAlphas.size = n1)
+            (h2 : (rd0.roundAlphas ++ rd1'.roundAlphas).size = n2),
+            ∃ (r0 : WhirInterRoundData H p 0 curInit chInit claimInit root0 batchGamma zookRhoOpt q0 n0)
+              (r1 : WhirInterRoundData H p 1 r0.c5 r0.t6 r0.claimOut r0.nextRoot batchGamma zookRhoOpt q1
+                (n1 + p.foldingFactor))
+              (r2 : WhirInterRoundData H p 2 r1.c5 r1.t6 r1.claimOut r1.nextRoot batchGamma zookRhoOpt q2
+                (n2 + p.foldingFactor))
+              (r3 : WhirFinalRoundData H p 3 r2.c5 r2.t6 r2.claimOut r2.nextRoot q3)
+              (td : WhirTermData H p r3.c5 r3.t5 evalPoint r3.claimOut baseOodSamples combRand
+                  (((r0.roundAlphas ++ r1.roundAlphas) ++ r2.roundAlphas) ++ r3.roundAlphas)
+                  ((r0.gluedAdded ++ r1.gluedAdded) ++ r2.gluedAdded) r3.residual),
+              True := by
+          intro n0 n1 n2 h0 h1 h2
+          subst h0 h1 h2
+          exact ⟨rd0, rd1', rd2', rd3, {
+            cFin := cFin, tFin := tFin, claimFin := claimFin, tail := tail,
+            baseW0 := baseW0, baseW := baseW, termW := termW, resEval := resEval,
+            hsc := hscFin, hfin := hfinT, hfullSz := hfullSz, heq := heqW,
+            hbaseW := hbaseRef, htermW := htermW, hresEval := hresEval, hcheck := hchkEq }, trivial⟩
+        obtain ⟨r0, r1, r2, r3, td, _⟩ := hcast (Nat.zero_add p.foldingFactor) hal0Sz hsz01
+        exact ⟨r0, r1, r2, r3, td, trivial⟩
 
 end Cryptix.CertiWHIR.Exec.Refines

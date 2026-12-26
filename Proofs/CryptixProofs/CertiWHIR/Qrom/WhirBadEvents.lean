@@ -25,11 +25,13 @@ open scoped BigOperators
 def arrayToFinExt5 (n : ℕ) (arr : Array GoldilocksExt5) : Fin n → Fp5Model :=
   fun i => GoldilocksExt5.toModel arr[i.val]!
 
-/-- Parameters and public instance fixed for a unified hash-only QROM soundness game. -/
+/-- Parameters and public instance fixed for a unified hash-only 4-round WHIR QROM soundness game. -/
 structure WhirQromCtx where
   p : WhirParams
   rc0 : WhirMCA.WhirRoundCert
   rc1 : WhirMCA.WhirRoundCert
+  rc2 : WhirMCA.WhirRoundCert
+  rc3 : WhirMCA.WhirRoundCert
   evalPointArr : Array GoldilocksExt5
   targetsArr : Array GoldilocksExt5
 
@@ -41,19 +43,38 @@ def pAct (ctx : WhirQromCtx) : WhirParams :=
   | .transparent => ctx.p
   | .zk => ctx.p.zkExtParams
 
-/-- Number of hypercube variables after Round-0 folding (`k = 3`: `17` transparent, `18` ZK). -/
-def m1 (ctx : WhirQromCtx) : ℕ :=
-  match ctx.p.mode with
-  | .transparent => ctx.p.logNumRows - 3
-  | .zk => ctx.p.logNumRows - 2
+/-- Round certificate indexed by `r : Fin 4` (`rc0, rc1, rc2, rc3`). -/
+def rcAt (ctx : WhirQromCtx) : Fin 4 → WhirMCA.WhirRoundCert
+  | ⟨0, _⟩ => ctx.rc0
+  | ⟨1, _⟩ => ctx.rc1
+  | ⟨2, _⟩ => ctx.rc2
+  | ⟨3, _⟩ => ctx.rc3
 
-/-- Number of Round-0 active hypercube variables (`m1 + 3` definitionally: `20` transparent, `21` ZK). -/
+/-- Active terminal polynomial log-length (`8` transparent, `9` ZK). -/
+def fln (ctx : WhirQromCtx) : ℕ := ctx.pAct.logFinalPolyLen
+
+/-- Number of hypercube variables after Round `3` (`fln`: `8` trans, `9` ZK). -/
+def m4 (ctx : WhirQromCtx) : ℕ := ctx.fln
+/-- Number of hypercube variables entering Round `3` (`fln + 3`: `11` trans, `12` ZK). -/
+def m3 (ctx : WhirQromCtx) : ℕ := ctx.m4 + 3
+/-- Number of hypercube variables entering Round `2` (`fln + 6`: `14` trans, `15` ZK). -/
+def m2 (ctx : WhirQromCtx) : ℕ := ctx.m3 + 3
+/-- Number of hypercube variables entering Round `1` (`fln + 9`: `17` trans, `18` ZK). -/
+def m1 (ctx : WhirQromCtx) : ℕ := ctx.m2 + 3
+/-- Number of hypercube variables entering Round `0` (`fln + 12`: `20` trans, `21` ZK). -/
 def m0 (ctx : WhirQromCtx) : ℕ := ctx.m1 + 3
+
+def logDomAt (ctx : WhirQromCtx) (r : Fin 4) : ℕ := ctx.pAct.roundDomain r.val
+def logLeavesAt (ctx : WhirQromCtx) (r : Fin 4) : ℕ := ctx.pAct.roundLeaves r.val
 
 def logDom0 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundDomain 0
 def logLeaves0 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundLeaves 0
 def logDom1 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundDomain 1
 def logLeaves1 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundLeaves 1
+def logDom2 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundDomain 2
+def logLeaves2 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundLeaves 2
+def logDom3 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundDomain 3
+def logLeaves3 (ctx : WhirQromCtx) : ℕ := ctx.pAct.roundLeaves 3
 
 /-- Active evaluation point in `Fin ctx.m0 → Fp5Model` (`evalPoint` in transparent, `evalPoint ++ [0]` in ZK). -/
 def evalPt (ctx : WhirQromCtx) : Fin ctx.m0 → Fp5Model :=
@@ -66,54 +87,73 @@ def evalPt (ctx : WhirQromCtx) : Fin ctx.m0 → Fp5Model :=
 def targets (ctx : WhirQromCtx) : Fin 20 → Fp5Model :=
   arrayToFinExt5 20 ctx.targetsArr
 
-/-- Parameter and certificate consistency requirements satisfied by all 4 locked presets. -/
+/-- Parameter and certificate consistency requirements satisfied by all 4 locked presets across ALL
+4 rounds `0..3` and terminal sumcheck (`P0-1`). -/
 structure OK (ctx : WhirQromCtx) : Prop where
   numCols20 : ctx.p.numCols = 20
   foldK3 : ctx.p.foldingFactor = 3
   ood2 : ctx.p.oodSamples = 2
-  roundsGe2 : 2 ≤ ctx.p.numRounds
+  numRounds4 : ctx.p.numRounds = 4
   shapeOk : ctx.p.shapeValid = true
-  logRowsGe3 : 3 ≤ ctx.p.logNumRows
-  q0Eq : ctx.pAct.queries[0]? = some ctx.rc0.numQueries
-  q0Pos : 0 < ctx.rc0.numQueries
-  q0Bound : ctx.rc0.numQueries + 60 ≤ 192
-  qpowPos : 0 < ctx.rc0.qpow
-  qpowLt : ctx.rc0.qpow < 64
-  qpowEq : ctx.pAct.queryPowBits = ctx.rc0.qpow
-  dom0Eq : ctx.logDom0 = ctx.logLeaves0 + 3
-  dom0Le32 : ctx.logDom0 ≤ 32
-  n0Eq : ctx.rc0.cert.n = 2 ^ ctx.logDom0
+  flnPos : 1 ≤ ctx.fln
+  flnLe9 : ctx.fln ≤ 9
+  m0EqAct : ctx.m0 = ctx.pAct.logNumRows
+  qEq : ∀ r : Fin 4, ctx.pAct.queries[r.val]? = some (ctx.rcAt r).numQueries
+  qPos : ∀ r : Fin 4, 0 < (ctx.rcAt r).numQueries
+  qBound : ∀ r : Fin 4, (ctx.rcAt r).numQueries + 60 ≤ 192
+  qpowPos : ∀ r : Fin 4, 0 < (ctx.rcAt r).qpow
+  qpowLt : ∀ r : Fin 4, (ctx.rcAt r).qpow < 64
+  qpowEq : ∀ r : Fin 4, ctx.pAct.queryPowBits = (ctx.rcAt r).qpow
+  domEq : ∀ r : Fin 4, ctx.logDomAt r = ctx.logLeavesAt r + 3
+  domLe32 : ∀ r : Fin 4, ctx.logDomAt r ≤ 32
+  nEq : ∀ r : Fin 4, (ctx.rcAt r).cert.n = 2 ^ ctx.logDomAt r
   d0Eq : ctx.rc0.cert.d = 2 ^ ctx.m0
-  κ0Ge3 : 3 ≤ ctx.rc0.cert.κ
-  dom1Eq : ctx.logDom1 = ctx.logLeaves1 + 3
-  dom1Le32 : ctx.logDom1 ≤ 32
-  n1Eq : ctx.rc1.cert.n = 2 ^ ctx.logDom1
   d1Eq : ctx.rc1.cert.d = 2 ^ ctx.m1
-  d0Div8 : ctx.rc0.cert.d = 8 * ctx.rc1.cert.d
+  d2Eq : ctx.rc2.cert.d = 2 ^ ctx.m2
+  d3Eq : ctx.rc3.cert.d = 2 ^ ctx.m3
+  κGe3 : ∀ r : Fin 4, 3 ≤ (ctx.rcAt r).cert.κ
   step0Ok : ctx.rc0.step0OK
-  sub1Ok : ctx.rc0.subFoldOK 1
-  sub2Ok : ctx.rc0.subFoldOK 2
-  sub3Ok : ctx.rc0.subFoldOK 3
-  rc1Ok : ctx.rc1.OK
-  rc1OodShift : ctx.rc1.oodShiftOK
+  rcOk : ∀ r : Fin 4, (ctx.rcAt r).OK
+  sub1Ok : ∀ r : Fin 4, (ctx.rcAt r).subFoldOK 1
+  sub2Ok : ∀ r : Fin 4, (ctx.rcAt r).subFoldOK 2
+  sub3Ok : ∀ r : Fin 4, (ctx.rcAt r).subFoldOK 3
+  oodShiftOk : ∀ r : Fin 4, (ctx.rcAt r).oodShiftOK
 
 theorem OK.m0_eq_trans {ctx : WhirQromCtx} (h : ctx.OK) (ht : ctx.p.mode = .transparent) :
     ctx.m0 = ctx.p.logNumRows := by
-  have h3 := h.logRowsGe3
-  simp only [m0, m1, ht]; omega
+  have hm := h.m0EqAct; unfold pAct at hm; rw [ht] at hm; exact hm
 
 theorem OK.m0_eq_zk {ctx : WhirQromCtx} (h : ctx.OK) (hz : ctx.p.mode = .zk) :
     ctx.m0 = ctx.p.logNumRows + 1 := by
-  have h3 := h.logRowsGe3
-  simp only [m0, m1, hz]; omega
+  have hm := h.m0EqAct; unfold pAct at hm; rw [hz] at hm; exact hm
+
+theorem OK.domAt_card {ctx : WhirQromCtx} (h : ctx.OK) (r : Fin 4) :
+    (cosetDom0 (ctx.logDomAt r) (ctx.logLeavesAt r)).card = (ctx.rcAt r).cert.n := by
+  rw [cosetDom0_card (h.domEq r) (h.domLe32 r), h.nEq r]
 
 theorem OK.dom0_card {ctx : WhirQromCtx} (h : ctx.OK) :
-    (cosetDom0 ctx.logDom0 ctx.logLeaves0).card = ctx.rc0.cert.n := by
-  rw [cosetDom0_card h.dom0Eq h.dom0Le32, h.n0Eq]
+    (cosetDom0 ctx.logDom0 ctx.logLeaves0).card = ctx.rc0.cert.n := h.domAt_card 0
 
 theorem OK.dom1_card {ctx : WhirQromCtx} (h : ctx.OK) :
-    (cosetDom0 ctx.logDom1 ctx.logLeaves1).card = ctx.rc1.cert.n := by
-  rw [cosetDom0_card h.dom1Eq h.dom1Le32, h.n1Eq]
+    (cosetDom0 ctx.logDom1 ctx.logLeaves1).card = ctx.rc1.cert.n := h.domAt_card 1
+
+theorem OK.dom2_card {ctx : WhirQromCtx} (h : ctx.OK) :
+    (cosetDom0 ctx.logDom2 ctx.logLeaves2).card = ctx.rc2.cert.n := h.domAt_card 2
+
+theorem OK.dom3_card {ctx : WhirQromCtx} (h : ctx.OK) :
+    (cosetDom0 ctx.logDom3 ctx.logLeaves3).card = ctx.rc3.cert.n := h.domAt_card 3
+
+theorem OK.d0Div8 {ctx : WhirQromCtx} (h : ctx.OK) : ctx.rc0.cert.d = 8 * ctx.rc1.cert.d := by
+  rw [h.d0Eq, h.d1Eq, m0, pow_add]; ring
+
+theorem OK.d1Div8 {ctx : WhirQromCtx} (h : ctx.OK) : ctx.rc1.cert.d = 8 * ctx.rc2.cert.d := by
+  rw [h.d1Eq, h.d2Eq, m1, pow_add]; ring
+
+theorem OK.d2Div8 {ctx : WhirQromCtx} (h : ctx.OK) : ctx.rc2.cert.d = 8 * ctx.rc3.cert.d := by
+  rw [h.d2Eq, h.d3Eq, m2, pow_add]; ring
+
+theorem OK.d3Div8 {ctx : WhirQromCtx} (h : ctx.OK) : ctx.rc3.cert.d = 8 * 2 ^ ctx.m4 := by
+  rw [h.d3Eq, m3, pow_add]; ring
 
 end WhirQromCtx
 
@@ -189,6 +229,129 @@ theorem whirClaimSum_whirWeight0 {m : ℕ} (evalPt : Fin m → Fp5Model)
     fun b => by ring
   simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
   rw [eval_eq_tensorEval_polyTable hP z0, eval_eq_tensorEval_polyTable hP z1]
+  rfl
+
+/-- Shifted multilinear weight entering Round `r + 1` after gluing 2 OOD points `(z0, z1)` and
+`q` folded query points `qPts` onto `wt3` with powers `sr, sr^2, sr^3, ...`. -/
+noncomputable def whirWeightShift {m q : ℕ} (wt3 : (Fin m → Bool) → Fp5Model)
+    (sr z0 z1 : Fp5Model) (qPts : Fin q → Fp5Model) : (Fin m → Bool) → Fp5Model :=
+  fun b =>
+    wt3 b +
+    sr * tensorBasis b (tensorPoint z0) +
+    sr ^ 2 * tensorBasis b (tensorPoint z1) +
+    ∑ j : Fin q, sr ^ (3 + j.val) * tensorBasis b (tensorPoint (qPts j))
+
+/-- Exact inner-product expansion of `whirClaimSum (whirWeightShift ...) (polyTable m P)`. -/
+theorem whirClaimSum_whirWeightShift {m q : ℕ} (wt3 : (Fin m → Bool) → Fp5Model)
+    (sr z0 z1 : Fp5Model) (qPts : Fin q → Fp5Model) {P : Fp5Model[X]}
+    (hP : P.degree < (2 ^ m : ℕ)) :
+    whirClaimSum (whirWeightShift wt3 sr z0 z1 qPts) (polyTable m P) =
+      whirClaimSum wt3 (polyTable m P) +
+      sr * P.eval z0 +
+      sr ^ 2 * P.eval z1 +
+      ∑ j : Fin q, sr ^ (3 + j.val) * P.eval (qPts j) := by
+  unfold whirClaimSum whirWeightShift
+  have hterm : ∀ b : Fin m → Bool,
+      (wt3 b + sr * tensorBasis b (tensorPoint z0) + sr ^ 2 * tensorBasis b (tensorPoint z1) +
+        ∑ j : Fin q, sr ^ (3 + j.val) * tensorBasis b (tensorPoint (qPts j))) * polyTable m P b =
+      (wt3 b * polyTable m P b +
+        sr * (polyTable m P b * tensorBasis b (tensorPoint z0)) +
+        sr ^ 2 * (polyTable m P b * tensorBasis b (tensorPoint z1))) +
+      ∑ j : Fin q, sr ^ (3 + j.val) * (polyTable m P b * tensorBasis b (tensorPoint (qPts j))) := by
+    intro b
+    rw [add_mul, Finset.sum_mul]
+    congr 1
+    · ring
+    · refine Finset.sum_congr rfl fun j _ => by ring
+  simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+  rw [Finset.sum_comm]
+  simp_rw [← Finset.mul_sum, eval_eq_tensorEval_polyTable hP]
+  rfl
+
+/-- Exact MLE of `b ↦ tensorBasis b (tensorPoint z)` at `s : Fin m → Fp5Model`:
+equals `∏ j, ((1 - s j) + s j * z ^ (2 ^ j))`, matching executable `univariateWeightEval`! -/
+theorem mleEval_tensorBasis_tensorPoint : ∀ {m : ℕ} (z : Fp5Model) (s : Fin m → Fp5Model),
+    Multilinear.mleEval (fun b : Fin m → Bool => tensorBasis b (tensorPoint z)) s =
+      ∏ j : Fin m, ((1 - s j) + s j * z ^ (2 ^ j.val))
+  | 0, _, _ => by
+    unfold Multilinear.mleEval eqPoly tensorBasis
+    simp
+  | m + 1, z, s => by
+    have hs : s = Fin.cons (s 0) (s ∘ Fin.succ) := by
+      funext i; refine Fin.cases ?_ ?_ i <;> simp
+    have hfold :
+        foldFirst (s 0) (fun b : Fin (m + 1) → Bool => tensorBasis b (tensorPoint z)) =
+        fun b : Fin m → Bool => ((1 - s 0) + s 0 * z) * tensorBasis b (tensorPoint (z ^ 2)) := by
+      funext b
+      unfold foldFirst tensorBasis tensorPoint
+      dsimp only
+      rw [Fin.prod_univ_succ, Fin.prod_univ_succ]
+      simp only [Fin.cons_zero, Fin.cons_succ, Fin.val_zero, Fin.val_succ, pow_zero, pow_one,
+        Bool.false_eq_true, ↓reduceIte, one_mul, pow_succ', pow_mul]
+      ring
+    have hlin : ∀ (c : Fp5Model) (f : (Fin m → Bool) → Fp5Model) (t : Fin m → Fp5Model),
+        Multilinear.mleEval (fun b => c * f b) t = c * Multilinear.mleEval f t := fun c f t => by
+      unfold Multilinear.mleEval
+      rw [Finset.mul_sum]
+      refine Finset.sum_congr rfl fun b _ => by ring
+    conv_lhs => rw [hs, ← mleEval_foldFirst, hfold]
+    rw [hlin, mleEval_tensorBasis_tensorPoint (z ^ 2) (s ∘ Fin.succ), Fin.prod_univ_succ]
+    simp only [Fin.val_zero, pow_zero, pow_one, Fin.val_succ, Function.comp_apply, pow_succ',
+      pow_mul]
+
+/-- Exact MLE of `whirWeight0`: equals `eqPoly evalPt s + combRand * univW z0 s + combRand^2 * univW z1 s`. -/
+theorem mleEval_whirWeight0 {m : ℕ} (evalPt : Fin m → Fp5Model) (combRand z0 z1 : Fp5Model)
+    (s : Fin m → Fp5Model) :
+    Multilinear.mleEval (whirWeight0 evalPt combRand z0 z1) s =
+      eqPoly evalPt s +
+      combRand * (∏ j : Fin m, ((1 - s j) + s j * z0 ^ (2 ^ j.val))) +
+      combRand ^ 2 * (∏ j : Fin m, ((1 - s j) + s j * z1 ^ (2 ^ j.val))) := by
+  unfold Multilinear.mleEval whirWeight0
+  have hterm : ∀ b : Fin m → Bool,
+      (eqPoly (fun i => bitF (b i)) evalPt + combRand * tensorBasis b (tensorPoint z0) +
+        combRand ^ 2 * tensorBasis b (tensorPoint z1)) * eqPoly (fun i => bitF (b i)) s =
+      eqPoly (fun i => bitF (b i)) evalPt * eqPoly (fun i => bitF (b i)) s +
+      combRand * (tensorBasis b (tensorPoint z0) * eqPoly (fun i => bitF (b i)) s) +
+      combRand ^ 2 * (tensorBasis b (tensorPoint z1) * eqPoly (fun i => bitF (b i)) s) :=
+    fun b => by ring
+  simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+  change Multilinear.mleEval (fun b => eqPoly (fun i => bitF (b i)) evalPt) s +
+      combRand * Multilinear.mleEval (fun b => tensorBasis b (tensorPoint z0)) s +
+      combRand ^ 2 * Multilinear.mleEval (fun b => tensorBasis b (tensorPoint z1)) s = _
+  rw [mleEval_eqPoly, mleEval_tensorBasis_tensorPoint, mleEval_tensorBasis_tensorPoint]
+
+/-- Exact MLE of `whirWeightShift`. -/
+theorem mleEval_whirWeightShift {m q : ℕ} (wt3 : (Fin m → Bool) → Fp5Model)
+    (sr z0 z1 : Fp5Model) (qPts : Fin q → Fp5Model) (s : Fin m → Fp5Model) :
+    Multilinear.mleEval (whirWeightShift wt3 sr z0 z1 qPts) s =
+      Multilinear.mleEval wt3 s +
+      sr * (∏ j : Fin m, ((1 - s j) + s j * z0 ^ (2 ^ j.val))) +
+      sr ^ 2 * (∏ j : Fin m, ((1 - s j) + s j * z1 ^ (2 ^ j.val))) +
+      ∑ i : Fin q, sr ^ (3 + i.val) * (∏ j : Fin m, ((1 - s j) + s j * (qPts i) ^ (2 ^ j.val))) := by
+  unfold Multilinear.mleEval whirWeightShift
+  have hterm : ∀ b : Fin m → Bool,
+      (wt3 b + sr * tensorBasis b (tensorPoint z0) + sr ^ 2 * tensorBasis b (tensorPoint z1) +
+        ∑ i : Fin q, sr ^ (3 + i.val) * tensorBasis b (tensorPoint (qPts i))) *
+        eqPoly (fun i => bitF (b i)) s =
+      (wt3 b * eqPoly (fun i => bitF (b i)) s +
+        sr * (tensorBasis b (tensorPoint z0) * eqPoly (fun i => bitF (b i)) s) +
+        sr ^ 2 * (tensorBasis b (tensorPoint z1) * eqPoly (fun i => bitF (b i)) s)) +
+      ∑ i : Fin q, sr ^ (3 + i.val) *
+        (tensorBasis b (tensorPoint (qPts i)) * eqPoly (fun i => bitF (b i)) s) := by
+    intro b
+    rw [add_mul, Finset.sum_mul]
+    congr 1
+    · ring
+    · refine Finset.sum_congr rfl fun i _ => by ring
+  simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+  rw [Finset.sum_comm]
+  simp_rw [← Finset.mul_sum]
+  change Multilinear.mleEval wt3 s +
+      sr * Multilinear.mleEval (fun b => tensorBasis b (tensorPoint z0)) s +
+      sr ^ 2 * Multilinear.mleEval (fun b => tensorBasis b (tensorPoint z1)) s +
+      ∑ i : Fin q, sr ^ (3 + i.val) *
+        Multilinear.mleEval (fun b => tensorBasis b (tensorPoint (qPts i))) s = _
+  simp_rw [mleEval_tensorBasis_tensorPoint]
   rfl
 
 /-- Exact degree-`≤ 2` honest sumcheck step polynomial for `(w, f)`. -/
@@ -429,6 +592,40 @@ theorem fractionLE_scStepBad {m : ℕ} (L : Finset Fp5Model[X]) {Lmax : ℕ} (hL
       exact hne (by linear_combination -h1 + h2 + h00)
     · simp only [Q, Polynomial.eval_sub, sumcheckStepPoly_eval, hev, sub_self]
   · gcongr
+
+set_option maxRecDepth 4000 in
+/-- Terminal sumcheck singleton-polynomial `scStepBad` bound `≤ (3 / 4) / 2 ^ 261`. -/
+theorem fractionLE_termScStepBad {m : ℕ} (P : Fp5Model[X])
+    (polyOf : Fp5Model[X] → (Fin (m + 1) → Bool) → Fp5Model)
+    (w : (Fin (m + 1) → Bool) → Fp5Model) (claim c0 c2 : Fp5Model) :
+    FractionLE (scStepBad {P} polyOf w claim c0 c2) ((3 / 4 : ℝ) / (2 : ℝ) ^ 261) := by
+  have h1 := fractionLE_scStepBad (L := {P}) (Lmax := 1) (by simp) polyOf w claim c0 c2
+  refine h1.mono_right ?_
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 261 := pow_pos (by norm_num) 261
+  rw [hcard]
+  refine (div_le_div_iff₀ hP hT).mpr ?_
+  have hord : (2 : ℝ) ^ 63 ≤ (Goldilocks.order : ℝ) := by
+    have : 2 ^ 63 ≤ Goldilocks.order := by unfold Goldilocks.order; norm_num
+    exact_mod_cast this
+  have hpow : (2 : ℝ) ^ 315 ≤ (Goldilocks.order : ℝ) ^ 5 := by
+    calc (2 : ℝ) ^ 315 = ((2 : ℝ) ^ 63) ^ 5 := by rw [← pow_mul]
+      _ ≤ (Goldilocks.order : ℝ) ^ 5 := pow_le_pow_left₀ (by positivity) hord 5
+  have h261 : (2 : ℝ) ^ 261 * (2 : ℝ) ^ 54 = (2 : ℝ) ^ 315 := by rw [← pow_add]
+  have h54 : (16 : ℝ) ≤ (2 : ℝ) ^ 54 :=
+    (by norm_num : (16 : ℝ) = (2 : ℝ) ^ 4).trans_le (pow_le_pow_right₀ (by norm_num) (by omega))
+  have h16 : (16 : ℝ) * (2 : ℝ) ^ 261 ≤ (2 : ℝ) ^ 315 := by
+    calc (16 : ℝ) * (2 : ℝ) ^ 261 ≤ (2 : ℝ) ^ 54 * (2 : ℝ) ^ 261 :=
+          mul_le_mul_of_nonneg_right h54 hT.le
+      _ = (2 : ℝ) ^ 315 := by rw [mul_comm, h261]
+  have hcast : ((2 * 1 : ℕ) : ℝ) = 2 := by norm_num
+  rw [hcast]
+  have hle : (16 : ℝ) * (2 : ℝ) ^ 261 ≤ (Goldilocks.order : ℝ) ^ 5 := h16.trans hpow
+  generalize (2 : ℝ) ^ 261 = T at hT hle ⊢
+  linarith only [hT, hle]
 
 /-- Combined sub-fold line-MCA + sumcheck-step bound `≤ (3 / 4) / 2 ^ 261` (`rc0.subFoldOK s`). -/
 theorem fractionLE_subFold_and_sc {m : ℕ} (rc : WhirMCA.WhirRoundCert) (s : ℕ)

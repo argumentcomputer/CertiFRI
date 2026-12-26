@@ -45,17 +45,17 @@ use super::v7_hiding_mmcs::{
 use super::v7_pcs::{
     CudaV7FriWorkspace, CudaV7ReducedOpening, ext5_from_goldilocks, ext5_to_u64,
     v7_accelerated_quotient_values_from_ldes, v7_accelerated_stage_1_pins_from_ldes,
-    v7_accelerated_witness_pins, v7_batch_temp_cap, v7_fri_fold_resident, v7_lookup_scan_circuit,
-    v7_quotient_eval_resident_circuit, v7_quotient_gather_slices_zk_batch,
-    v7_zk_interleave_1x_to_lde, v7_zk_randomizer_lde_prep,
+    v7_accelerated_witness_pins, v7_batch_temp_cap, v7_coset_selectors, v7_fri_fold_resident,
+    v7_lookup_scan_circuit, v7_quotient_gather_slices_zk_batch, v7_zk_interleave_1x_to_lde,
+    v7_zk_randomizer_lde_prep,
 };
 use super::v7_plan::{
     V7_EXT5_DEGREE, V7CommitPlacement, V7FriWorkspacePlan, V7InterpolationTask, V7MemoryPlan,
     V7ReductionTask,
 };
 use super::{
-    CudaDft, CudaLde, lookup_graph_lde_memory_upper_bound, quotient_graph_supported,
-    quotient_lde_memory_upper_bound, raw_u64,
+    CudaCosetSelectors, CudaDft, CudaLde, lookup_graph_lde_memory_upper_bound,
+    quotient_graph_supported, quotient_lde_memory_upper_bound, raw_u64,
 };
 use crate::config::{BatchRowBudget, ProofConfig, ProtocolVersion, TranscriptMode};
 use crate::p3_adapter::cap::{CapValidatingMmcs, validate_fri_commitment_caps};
@@ -612,22 +612,19 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
             0,
             super::minimum_free_bytes(),
         );
-        let free_after_evict = if fri_plan.fits_resident {
+        let phase1_needed = fri_plan
+            .reduced_bytes
+            .saturating_add(fri_plan.inv_denom_bytes)
+            .saturating_add(fri_plan.coset_bytes)
+            .saturating_add(super::minimum_free_bytes());
+        let free_after_evict = if initial_free >= phase1_needed {
             initial_free
         } else {
-            self.mmcs.ensure_device_headroom_batch(
-                &datas_ref,
-                fri_plan
-                    .total_bytes
-                    .saturating_add(super::minimum_free_bytes()),
-            )
+            self.mmcs
+                .ensure_device_headroom_batch(&datas_ref, phase1_needed)
         };
-        let use_gpu_fri = global_max_height > final_fri_height
-            && total_inv_elems > 0
-            && fri_plan
-                .total_bytes
-                .saturating_add(super::minimum_free_bytes())
-                <= free_after_evict;
+        let use_gpu_fri =
+            global_max_height > final_fri_height && total_inv_elems > 0 && phase1_needed <= free_after_evict;
 
         if use_gpu_fri {
             let (mut workspace, inv_offsets, coset) =
@@ -927,6 +924,14 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
 
             let fri_inputs: Vec<CudaV7ReducedOpening> =
                 gpu_reduced.into_iter().rev().flatten().collect();
+            let fri_phase2_need = fri_plan
+                .fold_and_tree_bytes
+                .saturating_add(super::minimum_free_bytes());
+            if super::device_memory_info(device_id).0 < fri_phase2_need {
+                let _ = self
+                    .mmcs
+                    .ensure_device_headroom_batch(&datas_ref, fri_phase2_need);
+            }
             let fri_proof = tracing::info_span!("stark/fri_commit_and_open").in_scope(|| {
                 prove_fri_v7_zk_cuda_resident(
                     &self.fri,
@@ -1525,6 +1530,7 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
     type Pcs = CudaV7ZkPcs;
     type Challenge = ExtVal5;
     type Challenger = Blake2b512V7Challenger<ExtVal5>;
+    const NEEDS_CANONICALIZATION: bool = false;
 
     fn pcs(&self) -> &Self::Pcs {
         &self.pcs
@@ -1645,6 +1651,126 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             self.commitment_params.cap_height,
             max_log_lde_height,
         ) == Some(commit.num_roots())
+    }
+
+    fn commit_main_streaming(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                crate::witness::TraceSource<Val>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        let inner = self.pcs.inner().inner();
+        let log_blowup = self.commitment_params.log_blowup;
+        let device_id = inner.device_id();
+        let items: Vec<(
+            TwoAdicMultiplicativeCoset<Val>,
+            crate::witness::TraceSource<Val>,
+            bool,
+        )> = evaluations
+            .map(|(domain, trace, retain_1x)| (domain.into_inner(), trace, retain_1x))
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        let all_supported = items.iter().all(|(_, src, _)| {
+            let h2 = src.height().checked_shl(1).unwrap_or(0);
+            h2 > 0 && CudaDft::supports_cuda_coset_lde(h2, src.width(), log_blowup)
+        });
+        let lde_dims: Vec<Dimensions> = items
+            .iter()
+            .map(|(_, src, _)| Dimensions {
+                width: src.width(),
+                height: (src.height() << 1) << log_blowup,
+            })
+            .collect();
+        let max_scratch = if all_supported {
+            items
+                .iter()
+                .map(|(d, src, _)| {
+                    inner
+                        .dft()
+                        .lde_plan(
+                            src.height() << 1,
+                            src.width(),
+                            log_blowup,
+                            Val::GENERATOR / d.shift(),
+                        )
+                        .scratch_bytes()
+                })
+                .max()
+                .unwrap_or(0)
+        } else {
+            usize::MAX
+        };
+        let (free_bytes, _) = super::device_memory_info(device_id);
+        let plan = V7MemoryPlan::plan_commit(
+            &lde_dims,
+            free_bytes,
+            0,
+            super::minimum_free_bytes(),
+            max_scratch,
+        );
+        if !all_supported || plan.placement != V7CommitPlacement::Resident {
+            let materialized = items
+                .into_iter()
+                .map(|(domain, src, _)| (domain, src.materialize()));
+            return Some(
+                <CudaV7HidingTensorTwoAdicFriPcs<CudaDft, CudaV7HidingChallengeMmcs<ExtVal5>> as Pcs<
+                    ExtVal5,
+                    Blake2b512V7Challenger<ExtVal5>,
+                >>::commit(inner, materialized),
+            );
+        }
+        let retained_source_bytes: usize = items
+            .iter()
+            .filter(|(_, _, retain)| *retain)
+            .map(|(_, src, _)| {
+                src.height()
+                    .saturating_mul(src.width())
+                    .saturating_mul(size_of::<Val>())
+            })
+            .sum();
+        let allow_retain = plan.total_resident_bytes.saturating_add(retained_source_bytes)
+            <= plan.available_after_reserve;
+        let interleave_seed = random_seed();
+        let mut ldes = Vec::with_capacity(items.len());
+        let mut groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+            std::collections::BTreeMap::new();
+        for (idx, (domain, src, retain)) in items.into_iter().enumerate() {
+            let mat = src.materialize();
+            let shift = Val::GENERATOR / domain.shift();
+            let base_h = mat.height() << 1;
+            groups
+                .entry((base_h, raw_u64(shift)))
+                .or_insert_with(|| (shift, Vec::new()))
+                .1
+                .push(idx);
+            ldes.push(v7_zk_interleave_1x_to_lde(
+                device_id,
+                &mat,
+                log_blowup,
+                allow_retain && retain,
+                &interleave_seed,
+                0x5354_4731_0000_0000u64 | (idx as u64),
+            ));
+        }
+        let batch_temp_cap = v7_batch_temp_cap(device_id, 0).max(max_scratch);
+        for ((base_h, _), (shift, indices)) in groups {
+            let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
+            inner
+                .dft()
+                .coset_lde_in_place_batch(&refs, base_h, log_blowup, shift, batch_temp_cap);
+        }
+        let salt_seed = random_seed();
+        Some(if inner.spill_dir().is_some() {
+            inner.mmcs().commit_cuda_spillable_with_seed(ldes, salt_seed)
+        } else {
+            inner.mmcs().commit_cuda_resident_with_seed(ldes, salt_seed)
+        })
     }
 
     fn device_memory_free_bytes(&self) -> Option<usize> {
@@ -1823,12 +1949,91 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
         }
 
         let interleave_seed = random_seed();
-        let mut ldes = Vec::with_capacity(num_active + usize::from(use_zk_acc_mask));
-        let mut intermediates = Vec::with_capacity(num_active);
-        for (pos, input) in inputs.iter().enumerate() {
+        const SMALL_PARALLEL_LOOKUP_BYTES: usize = 16usize << 20;
+        const PARALLEL_LOOKUP_WORKERS: usize = 4;
+        const PARALLEL_LOOKUP_MIN_BATCH: usize = 4;
+        const PARALLEL_LOOKUP_MAX_BATCH: usize = 16;
+
+        let mut scan_results: Vec<Option<(CudaLde, ExtVal5, bool)>> =
+            (0..num_active).map(|_| None).collect();
+        let is_small_parallel = |idx: usize| -> bool {
+            let input = &inputs[idx];
+            let (height, num_lookups, ..) = input.lookup_values.cuda_parts();
+            if num_lookups == 0 {
+                return false;
+            }
+            let Some(mlde) = input.stage_1.0.resident(input.stage_1.1) else {
+                return false;
+            };
+            if !mlde.has_device_trace() {
+                return false;
+            }
+            let group_size = input.circuit.lookup_group_size.max(1);
+            let prep_w = input
+                .preprocessed
+                .and_then(|(d, i)| d.resident(i))
+                .map_or(0, CudaLde::width);
+            let Some((out_bytes, tmp_bytes)) = lookup_graph_lde_memory_upper_bound(
+                &input.circuit.graph,
+                height,
+                mlde.width(),
+                prep_w,
+                group_size,
+                log_blowup + 1,
+                V7_EXT5_DEGREE,
+            ) else {
+                return false;
+            };
+            out_bytes.saturating_add(tmp_bytes) <= SMALL_PARALLEL_LOOKUP_BYTES
+        };
+
+        let mut cursor = 0usize;
+        while cursor < num_active {
+            let mut batch_end = cursor;
+            while batch_end < num_active
+                && batch_end - cursor < PARALLEL_LOOKUP_MAX_BATCH
+                && is_small_parallel(batch_end)
+            {
+                batch_end += 1;
+            }
+            if batch_end - cursor >= PARALLEL_LOOKUP_MIN_BATCH {
+                let batch_indices: Vec<usize> = (cursor..batch_end).collect();
+                let outputs = super::bounded_parallel_map(
+                    &batch_indices,
+                    PARALLEL_LOOKUP_WORKERS,
+                    |&pos| {
+                        let input = &inputs[pos];
+                        let main_lde = input.stage_1.0.resident(input.stage_1.1);
+                        let prep_lde = input.preprocessed.and_then(|(d, i)| d.resident(i));
+                        (
+                            pos,
+                            v7_lookup_scan_circuit(
+                                device_id,
+                                input.circuit,
+                                input.lookup_values,
+                                prep_lde,
+                                main_lde,
+                                lookup_challenge,
+                                fingerprint_challenge,
+                                log_blowup,
+                                true,
+                                use_zk_acc_mask,
+                                Some(&interleave_seed),
+                                0x5354_4732_0000_0000u64 | (pos as u64),
+                            ),
+                        )
+                    },
+                );
+                for (pos, res) in outputs {
+                    scan_results[pos] = Some(res?);
+                }
+                cursor = batch_end;
+                continue;
+            }
+            let input = &inputs[cursor];
             let main_lde = input.stage_1.0.resident(input.stage_1.1);
-            let prep_lde = input.preprocessed.and_then(|(d, idx)| d.resident(idx));
-            let (lde, delta, _needs_lde) = v7_lookup_scan_circuit(
+            let prep_lde = input.preprocessed.and_then(|(d, i)| d.resident(i));
+            let res = v7_lookup_scan_circuit(
                 device_id,
                 input.circuit,
                 input.lookup_values,
@@ -1840,8 +2045,16 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 true,
                 use_zk_acc_mask,
                 Some(&interleave_seed),
-                0x5354_4732_0000_0000u64 | (pos as u64),
+                0x5354_4732_0000_0000u64 | (cursor as u64),
             )?;
+            scan_results[cursor] = Some(res);
+            cursor += 1;
+        }
+
+        let mut ldes = Vec::with_capacity(num_active + usize::from(use_zk_acc_mask));
+        let mut intermediates = Vec::with_capacity(num_active);
+        for res in scan_results {
+            let (lde, delta, _needs_lde) = res?;
             accumulator += delta;
             intermediates.push(accumulator);
             ldes.push(lde);
@@ -2040,67 +2253,168 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             Radix2DitParallel::<Val>::default().idft_batch(u_nat)
         });
 
-        let mut ldes = Vec::with_capacity(inputs.len() + 1);
-        let mut q_sizes = Vec::with_capacity(inputs.len());
-        let mut q_degs = Vec::with_capacity(inputs.len());
-        for input in inputs {
-            let main = input.stage_1.0.resident(input.stage_1.1)?;
-            let s2 = input.stage_2.0.resident(input.stage_2.1)?;
-            let prep = input.preprocessed.and_then(|(d, idx)| d.resident(idx));
+        // Phase A (batched ZK): group circuits sharing `(quotient_size, next_step, selectors)`
+        // and evaluate via packed bytecode (plus direct PTX JIT for single-circuit v7-zk).
+        let mut lde_slots: Vec<Option<CudaLde>> = (0..inputs.len()).map(|_| None).collect();
+        let mut q_sizes = vec![0usize; inputs.len()];
+        let mut q_degs = vec![0usize; inputs.len()];
+        type QuotientGroupKey = (usize, usize, u64, u64, u64, u64, u64);
+        let mut groups: std::collections::BTreeMap<
+            QuotientGroupKey,
+            (CudaCosetSelectors, Vec<usize>),
+        > = std::collections::BTreeMap::new();
+        for (idx, input) in inputs.iter().enumerate() {
+            let trace_dom = input.trace_domain.into_inner();
+            let quot_dom = input.quotient_domain.into_inner();
+            let qsize = quot_dom.size();
+            let next_step = qsize / trace_dom.size();
             let qdeg = input.circuit.quotient_degree_for(true);
-            let qsize = PolynomialSpace::size(&input.quotient_domain);
-            let delta_rows_lde: Option<CudaLde> =
-                if let (Some(mask), Some(tu)) = (input.zk_boundary_mask, tilde_u.as_ref()) {
-                    let m_h = tu.height();
-                    let u_w = tu.width();
-                    let pos = mask.active_pos;
-                    let num_active = mask.num_active;
-                    let inv_n =
-                        Val::from_usize(PolynomialSpace::size(&input.trace_domain)).inverse();
-                    let delta_tilde: [Val; V7_EXT5_DEGREE] = core::array::from_fn(|k| {
-                        input.lookup_publics[3 * V7_EXT5_DEGREE + k]
-                            - input.lookup_publics[2 * V7_EXT5_DEGREE + k]
-                    });
-                    let mut d_eff_vals = vec![Val::ZERO; m_h * V7_EXT5_DEGREE];
-                    for r in 0..m_h {
-                        for k in 0..V7_EXT5_DEGREE {
-                            let mut v = if r == 0 { delta_tilde[k] } else { Val::ZERO };
-                            if pos + 1 < num_active {
-                                v -= tu.values[r * u_w + pos * V7_EXT5_DEGREE + k];
-                            }
-                            if pos > 0 {
-                                v += tu.values[r * u_w + (pos - 1) * V7_EXT5_DEGREE + k];
-                            }
-                            d_eff_vals[r * V7_EXT5_DEGREE + k] = v * inv_n;
-                        }
-                    }
-                    let d_eff_shifted = RowMajorMatrix::new(d_eff_vals, V7_EXT5_DEGREE);
-                    let added_bits = log2_strict_usize(qsize) - log2_strict_usize(m_h);
-                    Some(dft.shifted_coeffs_to_lde_resident(&d_eff_shifted, added_bits))
-                } else {
-                    None
-                };
-
-            let lde = v7_quotient_eval_resident_circuit(
-                input.circuit,
-                &input.lookup_publics,
-                input.trace_domain.into_inner(),
-                input.quotient_domain.into_inner(),
-                prep,
-                main,
-                s2,
-                delta_rows_lde.as_ref(),
-                use_zk_acc_mask,
-                alpha,
-                input.constraint_count,
-                qdeg,
-                log_blowup,
-                true,
+            q_sizes[idx] = qsize;
+            q_degs[idx] = qdeg;
+            let selectors = v7_coset_selectors(trace_dom, quot_dom);
+            let key = (
+                qsize,
+                next_step,
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
             );
-            drop(delta_rows_lde);
-            q_sizes.push(qsize);
-            q_degs.push(qdeg);
-            ldes.push(lde);
+            groups
+                .entry(key)
+                .or_insert_with(|| (selectors, Vec::new()))
+                .1
+                .push(idx);
+        }
+
+        let mut alpha_cache: std::collections::HashMap<usize, Vec<Val>> =
+            std::collections::HashMap::new();
+        for input in inputs {
+            alpha_cache.entry(input.constraint_count).or_insert_with(|| {
+                let n = input.constraint_count;
+                let mut powers = Vec::with_capacity(n);
+                let mut power = <ExtVal5 as PrimeCharacteristicRing>::ONE;
+                for _ in 0..n {
+                    powers.push(power);
+                    power *= alpha;
+                }
+                powers.reverse();
+                let mut flat = Vec::with_capacity(V7_EXT5_DEGREE * n);
+                for coord in 0..V7_EXT5_DEGREE {
+                    flat.extend(powers.iter().map(|x| {
+                        <ExtVal5 as BasedVectorSpace<Val>>::as_basis_coefficients_slice(x)[coord]
+                    }));
+                }
+                flat
+            });
+        }
+
+        for ((qsize, next_step, ..), (selectors, indices)) in groups {
+            let delta_rows_ldes: Vec<Option<CudaLde>> = indices
+                .iter()
+                .map(|&idx| {
+                    let input = &inputs[idx];
+                    if let (Some(mask), Some(tu)) = (input.zk_boundary_mask, tilde_u.as_ref()) {
+                        let m_h = tu.height();
+                        let u_w = tu.width();
+                        let pos = mask.active_pos;
+                        let num_active = mask.num_active;
+                        let inv_n =
+                            Val::from_usize(PolynomialSpace::size(&input.trace_domain)).inverse();
+                        let delta_tilde: [Val; V7_EXT5_DEGREE] = core::array::from_fn(|k| {
+                            input.lookup_publics[3 * V7_EXT5_DEGREE + k]
+                                - input.lookup_publics[2 * V7_EXT5_DEGREE + k]
+                        });
+                        let mut d_eff_vals = vec![Val::ZERO; m_h * V7_EXT5_DEGREE];
+                        for r in 0..m_h {
+                            for k in 0..V7_EXT5_DEGREE {
+                                let mut v = if r == 0 { delta_tilde[k] } else { Val::ZERO };
+                                if pos + 1 < num_active {
+                                    v -= tu.values[r * u_w + pos * V7_EXT5_DEGREE + k];
+                                }
+                                if pos > 0 {
+                                    v += tu.values[r * u_w + (pos - 1) * V7_EXT5_DEGREE + k];
+                                }
+                                d_eff_vals[r * V7_EXT5_DEGREE + k] = v * inv_n;
+                            }
+                        }
+                        let d_eff_shifted = RowMajorMatrix::new(d_eff_vals, V7_EXT5_DEGREE);
+                        let added_bits = log2_strict_usize(qsize) - log2_strict_usize(m_h);
+                        Some(dft.shifted_coeffs_to_lde_resident(&d_eff_shifted, added_bits))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            let deltas: Vec<[Val; V7_EXT5_DEGREE]> = indices
+                .iter()
+                .zip(&delta_rows_ldes)
+                .map(|(&idx, dr)| {
+                    if dr.is_some() {
+                        [Val::ZERO; V7_EXT5_DEGREE]
+                    } else {
+                        let input = &inputs[idx];
+                        let trace_dom = input.trace_domain.into_inner();
+                        let n = Val::from_usize(trace_dom.size());
+                        let g = Val::two_adic_generator(trace_dom.size().ilog2() as usize);
+                        let norm = (n * g).inverse();
+                        core::array::from_fn(|c| {
+                            (input.lookup_publics[3 * V7_EXT5_DEGREE + c]
+                                - input.lookup_publics[2 * V7_EXT5_DEGREE + c])
+                                * norm
+                        })
+                    }
+                })
+                .collect();
+
+            let batch_items: Vec<super::CudaQuotientEvalItem<'_>> = indices
+                .iter()
+                .zip(&deltas)
+                .map(|(&idx, delta)| {
+                    let input = &inputs[idx];
+                    super::CudaQuotientEvalItem {
+                        graph: &input.circuit.graph,
+                        preprocessed: input.preprocessed.and_then(|(d, i)| d.resident(i)),
+                        main: input
+                            .stage_1
+                            .0
+                            .resident(input.stage_1.1)
+                            .expect("resident v7-zk stage1 matrix missing"),
+                        stage2: input
+                            .stage_2
+                            .0
+                            .resident(input.stage_2.1)
+                            .expect("resident v7-zk stage2 matrix missing"),
+                        publics: &input.lookup_publics,
+                        alpha: &alpha_cache[&input.constraint_count],
+                        delta: delta.as_slice(),
+                        group_size: input.circuit.lookup_group_size,
+                        quotient_degree: q_degs[idx],
+                    }
+                })
+                .collect();
+            let delta_refs: Vec<Option<&CudaLde>> =
+                delta_rows_ldes.iter().map(Option::as_ref).collect();
+            let batch_ldes = super::quotient_eval_batch_zk_resident_ext5(
+                dft,
+                &batch_items,
+                &delta_refs,
+                use_zk_acc_mask,
+                selectors,
+                qsize,
+                next_step,
+                log_blowup,
+            );
+            drop(delta_rows_ldes);
+            for (idx, lde) in indices.into_iter().zip(batch_ldes) {
+                lde_slots[idx] = Some(lde);
+            }
+        }
+        let mut ldes: Vec<CudaLde> = Vec::with_capacity(inputs.len() + 1);
+        for slot in lde_slots {
+            ldes.push(slot.unwrap());
         }
 
         // Phase B1 (ZK): Batched forward NTT on staged quotient evaluations grouped by `quotient_size`.

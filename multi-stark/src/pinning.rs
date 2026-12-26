@@ -252,6 +252,9 @@ where
     F: TwoAdicField,
     EF: Field + Algebra<F>,
 {
+    if let Some(mat) = generator.as_host_matrix() {
+        return evaluate_columns(mat, shift, z);
+    }
     let width = generator.width();
     let tile_rows = (tile_cells / width.max(1)).max(1);
     evaluate_rows(

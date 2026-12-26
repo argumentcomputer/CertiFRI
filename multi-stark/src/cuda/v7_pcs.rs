@@ -21,7 +21,8 @@ use p3_commit::{Mmcs, OpenedValues, Pcs, PeriodicLdeTable, PolynomialSpace};
 use p3_dft::{Radix2DFTSmallBatch, TwoAdicSubgroupDft};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
-    BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField, dot_product,
+    BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField,
+    batch_multiplicative_inverse, dot_product,
 };
 use p3_fri::verifier::FriError;
 use p3_fri::{
@@ -41,7 +42,9 @@ use p3_util::linear_map::LinearMap;
 use p3_util::{log2_strict_usize, reverse_slice_index_bits};
 
 use super::pcs::bit_reversed_coset;
-use super::v7_mmcs::{CudaV7ChallengeMmcs, CudaV7FriMmcs, CudaV7Mmcs, CudaV7MmcsData};
+use super::v7_mmcs::{
+    CudaV7ChallengeMmcs, CudaV7FriMmcs, CudaV7Mmcs, CudaV7MmcsData, V7TruncatedMerkleTree,
+};
 use super::v7_plan::{
     BLAKE2B_IV, V7_DEFAULT_HOST_WINDOW_BYTES, V7_DIGEST_WORDS, V7_EXT5_DEGREE, V7CommitPlacement,
     V7CudaDomain, V7FriWorkspacePlan, V7HostWindowPlan, V7InterpolationTask, V7MemoryPlan,
@@ -172,6 +175,23 @@ unsafe extern "C" {
         num_points: usize,
     ) -> i32;
 
+    fn multi_stark_cuda_v7_fri_chunk_buf_prepare(
+        device_id: i32,
+        handle: *mut c_void,
+        elements: usize,
+        out_dev_ptr: *mut *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_v7_fri_chunk_interp_add_device(
+        device_id: i32,
+        handle: *mut c_void,
+        width: usize,
+        row_start: usize,
+        row_count: usize,
+        inv_offsets: *const usize,
+        num_points: usize,
+    ) -> i32;
+
     fn multi_stark_cuda_v7_fri_chunk_interp_finish(
         device_id: i32,
         handle: *mut c_void,
@@ -211,6 +231,7 @@ unsafe extern "C" {
         g_inv: u64,
     ) -> i32;
 
+    #[allow(dead_code)]
     fn multi_stark_cuda_v7_quotient_values(
         device_id: i32,
         output: *mut u64,
@@ -442,6 +463,7 @@ fn blake2b512_compress_non_final(h: &mut [u64; 8], block: &[u8; 128], t_lo: u64,
 /// `BLAKE2b-512` proof-of-work witness matching `bits` trailing zero bits in
 /// the first squeezed `u64` word, returning `None` if no CUDA device is
 /// available or the kernel returns an error.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn v7_blake2b_grind_gpu(
     device_id: i32,
@@ -486,7 +508,10 @@ pub fn v7_blake2b_grind_gpu(
     let squeeze_dom_id = V7CudaDomain::from_blake2b(squeeze_domain).id();
 
     let mask = (1u64 << bits) - 1;
-    let window_shift = bits.saturating_add(2).clamp(22, 27);
+    // Bounded 2^26 (~67M = ~9 ms on Blackwell) windows with full 65535-block
+    // saturation keep overshoot past the smallest valid witness <= 4.5 ms avg
+    // without register spilling or volatile L2 contention (~40 ms avg at qpow=28).
+    let window_shift = bits.saturating_sub(2).clamp(22, 26);
     let window = 1u64 << window_shift;
     let mut base = 0u64;
     while base < order {
@@ -901,8 +926,68 @@ impl CudaV7FriWorkspace {
             .collect()
     }
 
-    /// Streams rows `0..h` of a [`crate::witness::TraceGenerator`] through
-    /// bounded GPU windows to compute `Fp^5` barycentric evaluation at `inv_offset`.
+    /// Streams rows `0..h` of a host [`RowMajorMatrix`] through bounded GPU
+    /// windows to compute `Fp^5` barycentric evaluation at `inv_offset`.
+    #[allow(dead_code)]
+    pub(crate) fn interpolate_host(
+        &mut self,
+        mat: &RowMajorMatrix<Val>,
+        h: usize,
+        inv_offset: usize,
+        scale: ExtVal5,
+    ) -> Vec<ExtVal5> {
+        let width = mat.width();
+        if width == 0 {
+            return Vec::new();
+        }
+        let status = unsafe {
+            multi_stark_cuda_v7_fri_chunk_interp_begin(self.device_id, self.handle.as_ptr(), width)
+        };
+        check_cuda(status, "v7 host interp begin");
+
+        let (free_bytes, _) = super::device_memory_info(self.device_id);
+        let plan = V7HostWindowPlan::plan(h, width, 64usize << 20, free_bytes);
+        let inv_offs = [inv_offset];
+        let mut row_start = 0usize;
+        while row_start < h {
+            let rows = plan.window_rows.min(h - row_start);
+            let slice = &mat.values[row_start * width..(row_start + rows) * width];
+            let st = unsafe {
+                multi_stark_cuda_v7_fri_chunk_interp_add(
+                    self.device_id,
+                    self.handle.as_ptr(),
+                    slice.as_ptr().cast(),
+                    width,
+                    row_start,
+                    rows,
+                    inv_offs.as_ptr(),
+                    1,
+                )
+            };
+            check_cuda(st, "v7 host interp add");
+            row_start += rows;
+        }
+
+        let scales_raw = [ext5_to_u64(scale)];
+        let mut out_raw = vec![[0u64; 5]; width];
+        let st = unsafe {
+            multi_stark_cuda_v7_fri_chunk_interp_finish(
+                self.device_id,
+                self.handle.as_ptr(),
+                out_raw.as_mut_ptr().cast(),
+                width,
+                scales_raw.as_ptr().cast(),
+                1,
+            )
+        };
+        check_cuda(st, "v7 host interp finish");
+        out_raw.iter().map(|w| ext5_from_u64(w)).collect()
+    }
+
+    /// Evaluates rows `0..h` of a [`crate::witness::TraceGenerator`] at
+    /// `inv_offset` in `Fp^5`, generating directly into GPU VRAM via
+    /// `write_device_rows` (zero PCIe transfer!) and falling back to host
+    /// window streaming only when the generator does not support device writes.
     pub(crate) fn interpolate_generated(
         &mut self,
         generator: &dyn crate::witness::TraceGenerator<Val>,
@@ -919,20 +1004,44 @@ impl CudaV7FriWorkspace {
         };
         check_cuda(status, "v7 generated interp begin");
 
-        let (free_bytes, _) = super::device_memory_info(self.device_id);
-        let plan = V7HostWindowPlan::plan(h, width, V7_DEFAULT_HOST_WINDOW_BYTES, free_bytes);
-        let mut buf = vec![Val::ZERO; plan.window_rows * width];
+        const PIN_GPU_CHUNK_BYTES: usize = 256 << 20;
+        let row_bytes = width.saturating_mul(size_of::<u64>()).max(size_of::<u64>());
+        let gpu_chunk_rows = (PIN_GPU_CHUNK_BYTES / row_bytes).clamp(1, h);
         let inv_offs = [inv_offset];
         let mut row_start = 0usize;
+        let mut host_fallback = false;
         while row_start < h {
-            let rows = plan.window_rows.min(h - row_start);
-            let slice = &mut buf[..rows * width];
-            generator.write_rows(row_start, slice);
-            let st = unsafe {
-                multi_stark_cuda_v7_fri_chunk_interp_add(
+            let rows = gpu_chunk_rows.min(h - row_start);
+            let elements = rows * width;
+            let mut dev_ptr = core::ptr::null_mut();
+            let prep = unsafe {
+                multi_stark_cuda_v7_fri_chunk_buf_prepare(
                     self.device_id,
                     self.handle.as_ptr(),
-                    slice.as_ptr().cast(),
+                    elements,
+                    &mut dev_ptr,
+                )
+            };
+            if prep != 0 || dev_ptr.is_null() {
+                host_fallback = true;
+                break;
+            }
+            let view = super::DeviceTraceView {
+                device_id: self.device_id,
+                output: dev_ptr,
+                first: row_start,
+                rows,
+                width,
+                _borrow: PhantomData,
+            };
+            if generator.write_device_rows(view).is_err() {
+                host_fallback = true;
+                break;
+            }
+            let st = unsafe {
+                multi_stark_cuda_v7_fri_chunk_interp_add_device(
+                    self.device_id,
+                    self.handle.as_ptr(),
                     width,
                     row_start,
                     rows,
@@ -940,8 +1049,32 @@ impl CudaV7FriWorkspace {
                     1,
                 )
             };
-            check_cuda(st, "v7 generated interp add");
+            check_cuda(st, "v7 generated device interp add");
             row_start += rows;
+        }
+        if host_fallback && row_start < h {
+            let (free_bytes, _) = super::device_memory_info(self.device_id);
+            let plan = V7HostWindowPlan::plan(h, width, V7_DEFAULT_HOST_WINDOW_BYTES, free_bytes);
+            let mut buf = vec![Val::ZERO; plan.window_rows * width];
+            while row_start < h {
+                let rows = plan.window_rows.min(h - row_start);
+                let slice = &mut buf[..rows * width];
+                generator.write_rows(row_start, slice);
+                let st = unsafe {
+                    multi_stark_cuda_v7_fri_chunk_interp_add(
+                        self.device_id,
+                        self.handle.as_ptr(),
+                        slice.as_ptr().cast(),
+                        width,
+                        row_start,
+                        rows,
+                        inv_offs.as_ptr(),
+                        1,
+                    )
+                };
+                check_cuda(st, "v7 generated host interp add");
+                row_start += rows;
+            }
         }
 
         let scales_raw = [ext5_to_u64(scale)];
@@ -1081,7 +1214,7 @@ pub(crate) fn v7_quotient_values_resident(
     let mut output_raw = vec![[0u64; 5]; quotient_size];
     let prep_ptr = preprocessed.map_or(core::ptr::null(), CudaLde::raw_handle);
     let status = unsafe {
-        multi_stark_cuda_v7_quotient_values(
+        super::multi_stark_cuda_quotient_values_ext5(
             main.device_id(),
             output_raw.as_mut_ptr().cast(),
             plan.nodes.as_ptr().cast(),
@@ -1355,10 +1488,11 @@ pub(crate) fn v7_lookup_scan_circuit(
         && plde.has_device_trace()
     {
         Some((plde.raw_handle(), core::ptr::null(), plde.width()))
-    } else if let Some(pp) = circuit.preprocessed.as_deref() {
-        Some((core::ptr::null(), pp.values.as_ptr().cast(), pp.width()))
     } else {
-        None
+        circuit
+            .preprocessed
+            .as_deref()
+            .map(|pp| (core::ptr::null(), pp.values.as_ptr().cast(), pp.width()))
     };
 
     if let (Some(mlde), Some((prep_handle, prep_host, prep_w))) = (main_lde, prep_ready)
@@ -1444,7 +1578,7 @@ pub(crate) fn v7_lookup_scan_circuit(
 
 /// Evaluates one circuit's `Fp^5` quotient directly into the staged region of
 /// its output [`CudaLde`] buffer (zero host round-trip).
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn v7_quotient_eval_resident_circuit(
     circuit: &crate::system::Circuit<Val>,
     lookup_publics: &[Val],
@@ -1696,8 +1830,183 @@ pub(crate) fn v7_accelerated_stage_1_pins_from_ldes(
     Some(pins)
 }
 
-/// GPU-accelerated `ExtVal5` barycentric evaluation of generated stage-1 witness
-/// traces at pinning point `point` (matching `evaluate_generated_pins_cuda`).
+type V7HostPinWeights = std::sync::Arc<(Vec<[u64; 5]>, ExtVal5)>;
+
+struct V7BatchPinsCache {
+    key: (i32, [u64; 5]),
+    workspaces: std::collections::HashMap<(usize, u64), (CudaV7FriWorkspace, ExtVal5)>,
+    host_weights: std::collections::HashMap<(usize, u64), V7HostPinWeights>,
+}
+
+enum V7BatchPinsSlot {
+    Inactive,
+    Empty,
+    Warm(V7BatchPinsCache),
+}
+
+std::thread_local! {
+    static V7_BATCH_PINS_CACHE: std::cell::RefCell<V7BatchPinsSlot> =
+        const { std::cell::RefCell::new(V7BatchPinsSlot::Inactive) };
+}
+
+pub(crate) struct V7BatchPinsCacheGuard {
+    prev: V7BatchPinsSlot,
+}
+
+impl Drop for V7BatchPinsCacheGuard {
+    fn drop(&mut self) {
+        let prev = core::mem::replace(&mut self.prev, V7BatchPinsSlot::Inactive);
+        V7_BATCH_PINS_CACHE.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+pub(crate) fn enter_v7_batch_pins_cache_scope() -> V7BatchPinsCacheGuard {
+    let prev = V7_BATCH_PINS_CACHE.with(|cell| cell.replace(V7BatchPinsSlot::Empty));
+    V7BatchPinsCacheGuard { prev }
+}
+
+/// Exact 192-bit (`hi * 2^128 + lo`) modular reduction into Goldilocks `Val`
+/// (`P = 2^64 - 2^32 + 1`, where `2^64 ≡ 2^32 - 1` and `2^128 ≡ -2^32 mod P`).
+#[inline]
+fn reduce_u192_goldilocks(lo: u128, hi: u64) -> Val {
+    let b = lo.to_le_bytes();
+    let a0 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    let a1 = u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+    Val::new(a0) + Val::new(a1) * Val::new(0xFFFF_FFFF) - Val::new(hi) * Val::new(1u64 << 32)
+}
+
+/// Precomputes the `ExtVal5` barycentric weights `x_i / (z - x_i)` as unpacked
+/// `[u64; 5]` canonical limbs plus outer normalization factor for
+/// `(height, shift, z)` in parallel 4096-row blocks, so every host trace of the
+/// same `(height, shift)` across all shards reuses them with zero extra inversions.
+fn v7_build_host_barycentric_weights(height: usize, shift: Val, z: ExtVal5) -> V7HostPinWeights {
+    let log_n = log2_strict_usize(height);
+    let generator = Val::two_adic_generator(log_n);
+    const BLOCK_ROWS: usize = 4096;
+    let block_rows = BLOCK_ROWS.min(height);
+    let mut weights = vec![[0u64; 5]; height];
+    weights
+        .par_chunks_mut(block_rows)
+        .enumerate()
+        .for_each(|(block, out_chunk)| {
+            let first = block * block_rows;
+            let len = out_chunk.len();
+            let start = shift * generator.exp_u64(u64::try_from(first).expect("row index fits u64"));
+            let mut points = Vec::with_capacity(len);
+            let mut diffs = Vec::with_capacity(len);
+            let mut cur = start;
+            for _ in 0..len {
+                points.push(cur);
+                diffs.push(z - ExtVal5::from(cur));
+                cur *= generator;
+            }
+            let invs = batch_multiplicative_inverse(&diffs);
+            for ((slot, inv), x) in out_chunk.iter_mut().zip(invs).zip(points) {
+                *slot = ext5_to_u64(inv * x);
+            }
+        });
+    let shift_pow = shift.exp_power_of_2(log_n);
+    let factor = (z.exp_power_of_2(log_n) - ExtVal5::from(shift_pow))
+        * ExtVal5::from((Val::from_usize(height) * shift_pow).inverse());
+    std::sync::Arc::new((weights, factor))
+}
+
+/// Zero-skip 192-bit deferred-accumulation CPU `ExtVal5` barycentric evaluation
+/// of a dense host [`RowMajorMatrix<Val>`] using cached unpacked `[u64; 5]`
+/// weights: performs ZERO modular reductions inside the inner row loop and skips
+/// zero cells immediately, reducing each column's 192-bit limbs only once per
+/// Rayon worker thread.
+fn v7_evaluate_host_matrix_with_weights(
+    mat: &RowMajorMatrix<Val>,
+    weights: &[[u64; 5]],
+    factor: ExtVal5,
+) -> Vec<ExtVal5> {
+    let height = mat.height();
+    let width = mat.width();
+    if width == 0 {
+        return Vec::new();
+    }
+    if height == 0 {
+        return vec![<ExtVal5 as PrimeCharacteristicRing>::ZERO; width];
+    }
+    debug_assert_eq!(weights.len(), height);
+    const BLOCK_ROWS: usize = 4096;
+    let block_rows = BLOCK_ROWS.min(height);
+    let num_blocks = height.div_ceil(block_rows);
+    let (sum_lo, sum_hi): (Vec<[u128; 5]>, Vec<[u64; 5]>) = (0..num_blocks)
+        .into_par_iter()
+        .par_fold_reduce(
+            || (vec![[0u128; 5]; width], vec![[0u64; 5]; width]),
+            |(mut acc_lo, mut acc_hi), block| {
+                let first = block * block_rows;
+                let len = block_rows.min(height - first);
+                let rows = &mat.values[first * width..(first + len) * width];
+                let w_slice = &weights[first..first + len];
+                for (row, w) in rows.chunks_exact(width).zip(w_slice) {
+                    let w0 = u128::from(w[0]);
+                    let w1 = u128::from(w[1]);
+                    let w2 = u128::from(w[2]);
+                    let w3 = u128::from(w[3]);
+                    let w4 = u128::from(w[4]);
+                    for (c, &cell) in row.iter().enumerate() {
+                        let v = raw_u64(cell);
+                        if v == 0 {
+                            continue;
+                        }
+                        let v128 = u128::from(v);
+                        let lo = &mut acc_lo[c];
+                        let hi = &mut acc_hi[c];
+                        let (s0, c0) = lo[0].overflowing_add(v128 * w0);
+                        lo[0] = s0;
+                        hi[0] += u64::from(c0);
+                        let (s1, c1) = lo[1].overflowing_add(v128 * w1);
+                        lo[1] = s1;
+                        hi[1] += u64::from(c1);
+                        let (s2, c2) = lo[2].overflowing_add(v128 * w2);
+                        lo[2] = s2;
+                        hi[2] += u64::from(c2);
+                        let (s3, c3) = lo[3].overflowing_add(v128 * w3);
+                        lo[3] = s3;
+                        hi[3] += u64::from(c3);
+                        let (s4, c4) = lo[4].overflowing_add(v128 * w4);
+                        lo[4] = s4;
+                        hi[4] += u64::from(c4);
+                    }
+                }
+                (acc_lo, acc_hi)
+            },
+            |(mut l_lo, mut l_hi), (r_lo, r_hi)| {
+                for c in 0..width {
+                    for k in 0..5 {
+                        let (s, carry) = l_lo[c][k].overflowing_add(r_lo[c][k]);
+                        l_lo[c][k] = s;
+                        l_hi[c][k] = l_hi[c][k].wrapping_add(r_hi[c][k]).wrapping_add(u64::from(carry));
+                    }
+                }
+                (l_lo, l_hi)
+            },
+        );
+    (0..width)
+        .map(|c| {
+            let coeffs = [
+                reduce_u192_goldilocks(sum_lo[c][0], sum_hi[c][0]),
+                reduce_u192_goldilocks(sum_lo[c][1], sum_hi[c][1]),
+                reduce_u192_goldilocks(sum_lo[c][2], sum_hi[c][2]),
+                reduce_u192_goldilocks(sum_lo[c][3], sum_hi[c][3]),
+                reduce_u192_goldilocks(sum_lo[c][4], sum_hi[c][4]),
+            ];
+            ExtVal5::from_basis_coefficients_slice(&coeffs).expect("ext5 basis") * factor
+        })
+        .collect()
+}
+
+/// GPU-accelerated `ExtVal5` barycentric evaluation of stage-1 witness traces
+/// (both [`TraceSource::Host`] and [`TraceSource::Generated`]) at pinning point
+/// `point`, overlapping GPU `Generated` evaluation with SIMD CPU `Host`
+/// evaluation via `std::thread::scope` and caching one [`CudaV7FriWorkspace`] per
+/// `(height, shift)` across all shards inside [`super::enter_batch_pins_cache_scope`].
 pub(crate) fn v7_accelerated_witness_pins(
     device_id: i32,
     traces: &[crate::witness::TraceSource<Val>],
@@ -1706,78 +2015,217 @@ pub(crate) fn v7_accelerated_witness_pins(
     point: ExtVal5,
 ) -> Option<crate::pinning::ShardPins<ExtVal5>> {
     const MIN_GPU_PIN_ROWS: usize = 1 << 10;
-    let has_eligible = traces.iter().any(|t| {
-        matches!(
-            t,
-            crate::witness::TraceSource::Generated(g)
-                if g.height() >= MIN_GPU_PIN_ROWS && g.width() > 0
-        )
+    let is_gpu_gen = |t: &crate::witness::TraceSource<Val>| match t {
+        crate::witness::TraceSource::Generated(g) => {
+            g.as_host_matrix().is_none() && g.height() >= MIN_GPU_PIN_ROWS && g.width() > 0
+        }
+        crate::witness::TraceSource::Host(_) => false,
+    };
+    let has_eligible = traces.iter().any(|t| match t {
+        crate::witness::TraceSource::Host(mat) => mat.height() >= 1024 && mat.width() > 0,
+        crate::witness::TraceSource::Generated(g) => {
+            g.height() >= MIN_GPU_PIN_ROWS && g.width() > 0
+        }
     });
     if !has_eligible {
         return None;
     }
-    let mut workspaces: std::collections::HashMap<(usize, u64), (CudaV7FriWorkspace, ExtVal5)> =
-        std::collections::HashMap::new();
-    let pins = traces
-        .iter()
-        .zip(shifts)
-        .zip(fixed)
-        .map(|((trace, &shift), fixed_row)| {
-            let mut row = fixed_row.clone().unwrap_or_default();
-            match trace {
-                crate::witness::TraceSource::Host(mat) => {
-                    row.extend(crate::pinning::evaluate_columns(mat, shift, point));
-                }
-                crate::witness::TraceSource::Generated(generator) => {
-                    let height = generator.height();
-                    let width = generator.width();
-                    if height >= MIN_GPU_PIN_ROWS && width > 0 {
-                        let key = (height, raw_u64(shift));
-                        let (ws, scale) = workspaces.entry(key).or_insert_with(|| {
-                            let log_n = log2_strict_usize(height);
-                            let g = Val::two_adic_generator(log_n);
-                            let mut coset = vec![Val::ZERO; height];
-                            const COSET_CHUNK: usize = 1 << 14;
-                            if height >= COSET_CHUNK * 2 {
-                                coset.par_chunks_mut(COSET_CHUNK).enumerate().for_each(
-                                    |(idx, chunk)| {
-                                        let mut cur =
-                                            shift * g.exp_u64((idx * COSET_CHUNK) as u64);
-                                        for slot in chunk {
-                                            *slot = cur;
-                                            cur *= g;
-                                        }
-                                    },
-                                );
-                            } else {
-                                let mut cur = shift;
-                                for slot in &mut coset {
-                                    *slot = cur;
-                                    cur *= g;
-                                }
-                            }
-                            let ws =
-                                CudaV7FriWorkspace::new(device_id, &[point], &[height], &coset);
-                            let shift_pow = shift.exp_power_of_2(log_n);
-                            let scale = (point.exp_power_of_2(log_n) - ExtVal5::from(shift_pow))
-                                * ExtVal5::from((Val::from_usize(height) * shift_pow).inverse());
-                            (ws, scale)
-                        });
-                        row.extend(ws.interpolate_generated(generator.as_ref(), height, 0, *scale));
-                    } else {
-                        row.extend(crate::pinning::evaluate_generated(
-                            generator.as_ref(),
-                            shift,
-                            point,
-                            crate::pinning::PIN_TILE_CELLS,
-                        ));
-                    }
+
+    let cache_key = (device_id, ext5_to_u64(point));
+    fn get_or_build_ws(
+        workspaces: &mut std::collections::HashMap<(usize, u64), (CudaV7FriWorkspace, ExtVal5)>,
+        device_id: i32,
+        point: ExtVal5,
+        height: usize,
+        shift: Val,
+    ) -> &mut (CudaV7FriWorkspace, ExtVal5) {
+        let key = (height, raw_u64(shift));
+        workspaces.entry(key).or_insert_with(|| {
+            let log_n = log2_strict_usize(height);
+            let g = Val::two_adic_generator(log_n);
+            let mut coset = vec![Val::ZERO; height];
+            const COSET_CHUNK: usize = 1 << 14;
+            if height >= COSET_CHUNK * 2 {
+                coset
+                    .par_chunks_mut(COSET_CHUNK)
+                    .enumerate()
+                    .for_each(|(idx, chunk)| {
+                        let mut cur = shift * g.exp_u64((idx * COSET_CHUNK) as u64);
+                        for slot in chunk {
+                            *slot = cur;
+                            cur *= g;
+                        }
+                    });
+            } else {
+                let mut cur = shift;
+                for slot in &mut coset {
+                    *slot = cur;
+                    cur *= g;
                 }
             }
-            row
+            let ws = CudaV7FriWorkspace::new(device_id, &[point], &[height], &coset);
+            let shift_pow = shift.exp_power_of_2(log_n);
+            let scale = (point.exp_power_of_2(log_n) - ExtVal5::from(shift_pow))
+                * ExtVal5::from((Val::from_usize(height) * shift_pow).inverse());
+            (ws, scale)
         })
-        .collect();
-    Some(pins)
+    }
+
+    let eval_with = |workspaces: &mut std::collections::HashMap<
+        (usize, u64),
+        (CudaV7FriWorkspace, ExtVal5),
+    >,
+                     host_weights: &mut std::collections::HashMap<(usize, u64), V7HostPinWeights>| {
+        let mut gpu_indices = Vec::new();
+        let mut cpu_items: Vec<(usize, Option<V7HostPinWeights>)> = Vec::new();
+        for (idx, trace) in traces.iter().enumerate() {
+            if is_gpu_gen(trace) {
+                gpu_indices.push(idx);
+            } else {
+                let host_mat = match trace {
+                    crate::witness::TraceSource::Host(mat) => Some(mat),
+                    crate::witness::TraceSource::Generated(g) => g.as_host_matrix(),
+                };
+                let cached_w = host_mat.and_then(|mat| {
+                    let h = mat.height();
+                    if h == 0 || mat.width() == 0 {
+                        return None;
+                    }
+                    let shift = shifts[idx];
+                    let entry = host_weights
+                        .entry((h, raw_u64(shift)))
+                        .or_insert_with(|| v7_build_host_barycentric_weights(h, shift, point));
+                    Some(std::sync::Arc::clone(entry))
+                });
+                cpu_items.push((idx, cached_w));
+            }
+        }
+
+        // Overlap GPU device-generated trace evaluation (on the caller thread so
+        // `CudaV7FriWorkspace` stays on its owning thread/stream) with 32-core
+        // SIMD CPU host-matrix evaluation using cached barycentric weights!
+        let diag = super::memory_diagnostics_enabled();
+        let (gpu_results, cpu_results) = std::thread::scope(|scope| {
+            let cpu_handle = (!cpu_items.is_empty()).then(|| {
+                scope.spawn(|| {
+                    let t_cpu = std::time::Instant::now();
+                    let mut out = Vec::with_capacity(cpu_items.len());
+                    for &(idx, ref cached_w) in &cpu_items {
+                        let shift = shifts[idx];
+                        let vals = match &traces[idx] {
+                            crate::witness::TraceSource::Host(mat) => {
+                                if let Some(wf) = cached_w.as_ref() {
+                                    v7_evaluate_host_matrix_with_weights(mat, &wf.0, wf.1)
+                                } else {
+                                    vec![<ExtVal5 as PrimeCharacteristicRing>::ZERO; mat.width()]
+                                }
+                            }
+                            crate::witness::TraceSource::Generated(generator) => {
+                                if let Some(mat) = generator.as_host_matrix() {
+                                    if let Some(wf) = cached_w.as_ref() {
+                                        v7_evaluate_host_matrix_with_weights(mat, &wf.0, wf.1)
+                                    } else {
+                                        vec![
+                                            <ExtVal5 as PrimeCharacteristicRing>::ZERO;
+                                            mat.width()
+                                        ]
+                                    }
+                                } else {
+                                    crate::pinning::evaluate_generated(
+                                        generator.as_ref(),
+                                        shift,
+                                        point,
+                                        crate::pinning::PIN_TILE_CELLS,
+                                    )
+                                }
+                            }
+                        };
+                        out.push((idx, vals));
+                    }
+                    (out, t_cpu.elapsed().as_secs_f64())
+                })
+            });
+            let t_gpu = std::time::Instant::now();
+            let mut gpu_out = Vec::with_capacity(gpu_indices.len());
+            for &idx in &gpu_indices {
+                let shift = shifts[idx];
+                let crate::witness::TraceSource::Generated(generator) = &traces[idx] else {
+                    unreachable!();
+                };
+                let height = generator.height();
+                let (ws, scale) = get_or_build_ws(workspaces, device_id, point, height, shift);
+                gpu_out.push((
+                    idx,
+                    ws.interpolate_generated(generator.as_ref(), height, 0, *scale),
+                ));
+            }
+            let gpu_s = t_gpu.elapsed().as_secs_f64();
+            let (cpu_out, cpu_s) = cpu_handle.map_or_else(
+                || (Vec::new(), 0.0),
+                |h| h.join().expect("v7 host pin evaluation panicked"),
+            );
+            if diag {
+                eprintln!(
+                    "[multi-stark/cuda] v7 pins: gpu_mats={} gpu={:.3}s cpu_mats={} cpu={:.3}s",
+                    gpu_indices.len(),
+                    gpu_s,
+                    cpu_items.len(),
+                    cpu_s,
+                );
+            }
+            (gpu_out, cpu_out)
+        });
+
+        let mut merged: Vec<Option<Vec<ExtVal5>>> = (0..traces.len()).map(|_| None).collect();
+        for (idx, vals) in gpu_results {
+            merged[idx] = Some(vals);
+        }
+        for (idx, vals) in cpu_results {
+            merged[idx] = Some(vals);
+        }
+        merged
+            .into_iter()
+            .zip(fixed)
+            .map(|(vals, fixed_row)| {
+                let mut row = fixed_row.clone().unwrap_or_default();
+                row.extend(vals.expect("every trace pinned"));
+                row
+            })
+            .collect()
+    };
+
+    let scoped = V7_BATCH_PINS_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        match &mut *slot {
+            V7BatchPinsSlot::Inactive => None,
+            V7BatchPinsSlot::Empty => {
+                let mut cache = V7BatchPinsCache {
+                    key: cache_key,
+                    workspaces: std::collections::HashMap::new(),
+                    host_weights: std::collections::HashMap::new(),
+                };
+                let pins = eval_with(&mut cache.workspaces, &mut cache.host_weights);
+                *slot = V7BatchPinsSlot::Warm(cache);
+                Some(pins)
+            }
+            V7BatchPinsSlot::Warm(cache) => {
+                if cache.key != cache_key {
+                    *cache = V7BatchPinsCache {
+                        key: cache_key,
+                        workspaces: std::collections::HashMap::new(),
+                        host_weights: std::collections::HashMap::new(),
+                    };
+                }
+                Some(eval_with(&mut cache.workspaces, &mut cache.host_weights))
+            }
+        }
+    });
+    if let Some(pins) = scoped {
+        return Some(pins);
+    }
+    let mut local_workspaces = std::collections::HashMap::new();
+    let mut local_weights = std::collections::HashMap::new();
+    Some(eval_with(&mut local_workspaces, &mut local_weights))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1815,6 +2263,8 @@ where
     let mut commit_pow_witnesses = Vec::new();
     let final_height = params.blowup() * params.final_poly_len();
 
+    let diag = super::memory_diagnostics_enabled();
+    let t_fri_cf = std::time::Instant::now();
     while codeword.height() > final_height {
         let log_height = log2_strict_usize(codeword.height());
         let next_log_height = inputs.first().map(|i| log2_strict_usize(i.height()));
@@ -1875,12 +2325,16 @@ where
     for &log_arity in &log_arities {
         challenger.observe(Val::from_usize(log_arity));
     }
+    let commit_fold_s = t_fri_cf.elapsed().as_secs_f64();
+    let t_grind = std::time::Instant::now();
     let query_pow_witness = tracing::info_span!("stark/fri_query_grind")
         .in_scope(|| challenger.grind(params.query_proof_of_work_bits));
+    let grind_s = t_grind.elapsed().as_secs_f64();
     let query_indices = iter::repeat_with(|| challenger.sample_bits(log_global_max_height))
         .take(params.num_queries)
         .collect_vec();
 
+    let t_in_open = std::time::Instant::now();
     let input_openings = tracing::info_span!("stark/fri_input_openings").in_scope(|| {
         prover_data_with_opening_points
             .iter()
@@ -1899,6 +2353,8 @@ where
             .collect_vec()
     });
 
+    let in_open_s = t_in_open.elapsed().as_secs_f64();
+    let t_cm_open = std::time::Instant::now();
     let mut current_indices = query_indices;
     let commit_phase_openings = tracing::info_span!("stark/fri_commit_openings").in_scope(|| {
         rounds
@@ -1937,6 +2393,18 @@ where
             })
             .collect_vec()
     });
+
+    let cm_open_s = t_cm_open.elapsed().as_secs_f64();
+    if diag {
+        eprintln!(
+            "[multi-stark/cuda] v7 FRI commit+open: max_h={} commit_fold={:.3}s grind={:.3}s in_open={:.3}s cm_open={:.3}s",
+            1usize << log_global_max_height,
+            commit_fold_s,
+            grind_s,
+            in_open_s,
+            cm_open_s,
+        );
+    }
 
     FriProof {
         commit_phase_commits: commits,
@@ -2115,6 +2583,8 @@ impl<FriMmcs> CudaV7TensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                 .iter()
                 .map(|(d, _)| *d)
                 .collect();
+        let diag = super::memory_diagnostics_enabled();
+        let t_adm = std::time::Instant::now();
         let initial_free = super::device_memory_info(device_id).0;
         let fri_plan = V7FriWorkspacePlan::plan(
             global_max_height,
@@ -2124,24 +2594,27 @@ impl<FriMmcs> CudaV7TensorTwoAdicFriPcs<CudaDft, FriMmcs> {
             0,
             super::minimum_free_bytes(),
         );
-        let free_after_evict = if fri_plan.fits_resident {
+        // Phase 1 (`workspace` + `reduced_openings`) runs before FRI commit trees
+        // allocate and needs all input LDEs resident for GPU `workspace.reduce`;
+        // Phase 2 headroom (`fold_and_tree_bytes`) is ensured right after
+        // `drop(workspace)` so we never evict input LDEs prematurely before reduce.
+        let phase1_needed = fri_plan
+            .reduced_bytes
+            .saturating_add(fri_plan.inv_denom_bytes)
+            .saturating_add(fri_plan.coset_bytes)
+            .saturating_add(super::minimum_free_bytes());
+        let free_after_evict = if initial_free >= phase1_needed {
             initial_free
         } else {
-            self.mmcs.ensure_device_headroom_batch(
-                &datas_ref,
-                fri_plan
-                    .total_bytes
-                    .saturating_add(super::minimum_free_bytes()),
-            )
+            self.mmcs
+                .ensure_device_headroom_batch(&datas_ref, phase1_needed)
         };
-        let use_gpu_fri = global_max_height > final_fri_height
-            && total_inv_elems > 0
-            && fri_plan
-                .total_bytes
-                .saturating_add(super::minimum_free_bytes())
-                <= free_after_evict;
+        let adm_s = t_adm.elapsed().as_secs_f64();
+        let use_gpu_fri =
+            global_max_height > final_fri_height && total_inv_elems > 0 && phase1_needed <= free_after_evict;
 
         if use_gpu_fri {
+            let t_ws = std::time::Instant::now();
             let (mut workspace, inv_offsets, coset) =
                 tracing::info_span!("stark/fri_workspace").in_scope(|| {
                     let coset = bit_reversed_coset::<Val>(log_global_max_height);
@@ -2160,6 +2633,8 @@ impl<FriMmcs> CudaV7TensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                     (ws, inv_offsets, coset)
                 });
 
+            let ws_s = t_ws.elapsed().as_secs_f64();
+            let t_interp = std::time::Instant::now();
             let cpu_round_matrices: Vec<Vec<Option<&RowMajorMatrix<Val>>>> =
                 commitment_data_with_opening_points
                     .iter()
@@ -2331,6 +2806,8 @@ impl<FriMmcs> CudaV7TensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                 })
                 .collect();
 
+            let interp_s = t_interp.elapsed().as_secs_f64();
+            let t_reduce = std::time::Instant::now();
             // Sample mandatory `FriBatching::Tensor` challenges.
             let schedule = FriBatchingSchedule::<ExtVal5>::sample(
                 FriBatching::Tensor,
@@ -2443,8 +2920,28 @@ impl<FriMmcs> CudaV7TensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                 }
             }
 
+            let reduce_s = t_reduce.elapsed().as_secs_f64();
+            if diag {
+                eprintln!(
+                    "[multi-stark/cuda] v7 FRI pre: max_h={} any_cpu={} adm={:.3}s ws={:.3}s interp={:.3}s reduce={:.3}s",
+                    global_max_height,
+                    any_cpu,
+                    adm_s,
+                    ws_s,
+                    interp_s,
+                    reduce_s,
+                );
+            }
             let fri_inputs: Vec<CudaV7ReducedOpening> =
                 gpu_reduced.into_iter().rev().flatten().collect();
+            let fri_phase2_need = fri_plan
+                .fold_and_tree_bytes
+                .saturating_add(super::minimum_free_bytes());
+            if super::device_memory_info(device_id).0 < fri_phase2_need {
+                let _ = self
+                    .mmcs
+                    .ensure_device_headroom_batch(&datas_ref, fri_phase2_need);
+            }
             let fri_proof = tracing::info_span!("stark/fri_commit_and_open").in_scope(|| {
                 prove_fri_v7_cuda_resident(
                     &self.fri,
@@ -2965,6 +3462,7 @@ impl ProofConfig for CudaGoldilocksV7Config {
     type Pcs = CudaV7Pcs;
     type Challenge = ExtVal5;
     type Challenger = Blake2b512V7Challenger<ExtVal5>;
+    const NEEDS_CANONICALIZATION: bool = false;
 
     fn pcs(&self) -> &Self::Pcs {
         &self.pcs
@@ -3021,6 +3519,168 @@ impl ProofConfig for CudaGoldilocksV7Config {
 
     fn batch_row_budget(&self) -> Option<BatchRowBudget> {
         self.batch_row_budget
+    }
+
+    fn commit_main_streaming(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                crate::witness::TraceSource<Val>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        let inner = self.pcs.inner().inner();
+        if inner.spill_dir().is_some() {
+            return None;
+        }
+        let items: Vec<(
+            TwoAdicMultiplicativeCoset<Val>,
+            crate::witness::TraceSource<Val>,
+            bool,
+        )> = evaluations
+            .map(|(domain, trace, retain_1x)| (domain.into_inner(), trace, retain_1x))
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        Some(v7_commit_main_streaming_inner(inner, items, None, None))
+    }
+
+    fn extract_stage_1_tree(
+        &self,
+        data: &crate::config::PcsData<Self>,
+    ) -> Option<crate::config::RetainedStage1Tree> {
+        let inner = self.pcs.inner().inner();
+        if inner.spill_dir().is_some() {
+            return None;
+        }
+        let cap_bytes = super::v7_mmcs::configured_v7_stage1_tree_cap_bytes();
+        inner
+            .mmcs()
+            .extract_truncated_tree(data, cap_bytes)
+            .map(crate::config::RetainedStage1Tree::new)
+    }
+
+    fn commit_main_with_retained_tree(
+        &self,
+        evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
+        retained_tree: crate::config::RetainedStage1Tree,
+    ) -> crate::config::MainCommitResult<Self> {
+        self.commit_main_with_retained(evaluations, Some(retained_tree), None)
+    }
+
+    fn take_stage_1_device_traces(
+        &self,
+        data: &mut crate::config::PcsData<Self>,
+        keep_all: bool,
+        keep_host: bool,
+    ) -> Option<crate::config::RetainedStage1Traces> {
+        let inner = self.pcs.inner().inner();
+        if inner.spill_dir().is_some() {
+            return None;
+        }
+        inner
+            .mmcs()
+            .take_stage_1_device_traces(
+                data,
+                self.commitment_params.log_blowup,
+                keep_all,
+                keep_host,
+            )
+            .map(|(batch, bytes, count)| {
+                crate::config::RetainedStage1Traces::new(batch, bytes, count)
+            })
+    }
+
+    fn take_stage_1_host_traces(
+        &self,
+        data: &mut crate::config::PcsData<Self>,
+    ) -> Vec<Option<RowMajorMatrix<Val>>> {
+        let inner = self.pcs.inner().inner();
+        if inner.spill_dir().is_some() {
+            return Vec::new();
+        }
+        inner.mmcs().take_stage_1_host_traces(data)
+    }
+
+    fn commit_main_with_retained(
+        &self,
+        evaluations: Vec<crate::config::MainTraceEvaluation<Self>>,
+        retained_tree: Option<crate::config::RetainedStage1Tree>,
+        retained_traces: Option<crate::config::RetainedStage1Traces>,
+    ) -> crate::config::MainCommitResult<Self> {
+        let inner = self.pcs.inner().inner();
+        if inner.spill_dir().is_some() || evaluations.is_empty() {
+            return Err(evaluations);
+        }
+        let tree = match retained_tree {
+            Some(tree) => match tree.downcast::<V7TruncatedMerkleTree>() {
+                Ok(tree) => Some(tree),
+                Err(_) => return Err(evaluations),
+            },
+            None => None,
+        };
+        let traces = retained_traces
+            .and_then(|traces| traces.downcast::<super::RetainedDevice1xBatch>().ok());
+        if tree.is_none() && traces.is_none() {
+            return Err(evaluations);
+        }
+        let blowup = self.commitment_params.log_blowup;
+        let blowup_u32 = u32::try_from(blowup).expect("LDE blowup exceeds u32");
+        if let Some(t) = tree.as_ref() {
+            if t.compress_domain() != inner.mmcs().compress_domain()
+                || t.drop_levels() > t.levels().saturating_sub(inner.mmcs().cap_height())
+                || evaluations.len() != t.dimensions().len()
+            {
+                return Err(evaluations);
+            }
+            let shape_ok = evaluations
+                .iter()
+                .zip(t.dimensions())
+                .all(|((_, source, _), expected)| {
+                    source.height().checked_shl(blowup_u32) == Some(expected.height)
+                        && source.width() == expected.width
+                        && CudaDft::supports_cuda_coset_lde(source.height(), source.width(), blowup)
+                });
+            if !shape_ok {
+                return Err(evaluations);
+            }
+        }
+        let device = inner.device_id();
+        let validated_1x = traces.filter(|batch| {
+            batch.device_id == device
+                && batch.traces.len() == evaluations.len()
+                && batch.traces.iter().any(Option::is_some)
+                && batch
+                    .traces
+                    .iter()
+                    .zip(&evaluations)
+                    .all(|(slot, (_, source, _))| match slot {
+                        None => true,
+                        Some(tr) => {
+                            tr.device_id() == device
+                                && tr.height() == source.height()
+                                && tr.width() == source.width()
+                                && CudaDft::supports_cuda_coset_lde(
+                                    tr.height(),
+                                    tr.width(),
+                                    blowup,
+                                )
+                        }
+                    })
+        });
+        if tree.is_none() && validated_1x.is_none() {
+            return Err(evaluations);
+        }
+        let mut orig_domains = Vec::with_capacity(evaluations.len());
+        let mut items = Vec::with_capacity(evaluations.len());
+        for (domain, trace, retain_1x) in evaluations {
+            orig_domains.push(domain);
+            items.push((domain.into_inner(), trace, retain_1x));
+        }
+        Ok(v7_commit_main_streaming_inner(inner, items, tree, validated_1x))
     }
 
     fn device_memory_free_bytes(&self) -> Option<usize> {
@@ -3152,7 +3812,7 @@ impl ProofConfig for CudaGoldilocksV7Config {
             }
         }
         let (free_bytes, _) = super::device_memory_info(device_id);
-        let mem_plan = V7MemoryPlan::plan_commit(
+        let mut mem_plan = V7MemoryPlan::plan_commit(
             &lde_dims,
             free_bytes,
             0,
@@ -3160,16 +3820,112 @@ impl ProofConfig for CudaGoldilocksV7Config {
             max_scratch,
         );
         if mem_plan.placement != V7CommitPlacement::Resident {
+            let needed = mem_plan
+                .total_resident_bytes
+                .saturating_add(super::minimum_free_bytes());
+            let free_after_trunc =
+                mmcs.truncate_device_trees_for_headroom(&[inputs[0].stage_1.0], needed);
+            mem_plan = V7MemoryPlan::plan_commit(
+                &lde_dims,
+                free_after_trunc,
+                0,
+                super::minimum_free_bytes(),
+                max_scratch,
+            );
+        }
+        if mem_plan.placement != V7CommitPlacement::Resident {
             return None;
         }
 
-        let mut ldes = Vec::with_capacity(inputs.len());
-        let mut needs_lde_flags = Vec::with_capacity(inputs.len());
-        let mut intermediates = Vec::with_capacity(inputs.len());
-        for input in inputs {
+        // Run small graph-path lookup circuits in 4-stream parallel waves while
+        // preserving exact deterministic `accumulator += delta` folding order.
+        const SMALL_PARALLEL_LOOKUP_BYTES: usize = 16usize << 20;
+        const PARALLEL_LOOKUP_WORKERS: usize = 4;
+        const PARALLEL_LOOKUP_MIN_BATCH: usize = 4;
+        const PARALLEL_LOOKUP_MAX_BATCH: usize = 16;
+
+        let mut scan_results: Vec<Option<(CudaLde, ExtVal5, bool)>> =
+            (0..inputs.len()).map(|_| None).collect();
+        let is_small_parallel = |idx: usize| -> bool {
+            let input = &inputs[idx];
+            let (height, num_lookups, ..) = input.lookup_values.cuda_parts();
+            if num_lookups == 0 {
+                return false;
+            }
+            let Some(mlde) = input.stage_1.0.resident(input.stage_1.1) else {
+                return false;
+            };
+            if !mlde.has_device_trace() {
+                return false;
+            }
+            let group_size = input.circuit.lookup_group_size.max(1);
+            let prep_w = input
+                .preprocessed
+                .and_then(|(d, idx)| d.resident(idx))
+                .map_or(0, CudaLde::width);
+            let Some((out_bytes, tmp_bytes)) = lookup_graph_lde_memory_upper_bound(
+                &input.circuit.graph,
+                height,
+                mlde.width(),
+                prep_w,
+                group_size,
+                log_blowup,
+                V7_EXT5_DEGREE,
+            ) else {
+                return false;
+            };
+            out_bytes.saturating_add(tmp_bytes) <= SMALL_PARALLEL_LOOKUP_BYTES
+        };
+
+        let diag = super::memory_diagnostics_enabled();
+        let t_s2_scan = std::time::Instant::now();
+        let mut cursor = 0usize;
+        while cursor < inputs.len() {
+            let mut batch_end = cursor;
+            while batch_end < inputs.len()
+                && batch_end - cursor < PARALLEL_LOOKUP_MAX_BATCH
+                && is_small_parallel(batch_end)
+            {
+                batch_end += 1;
+            }
+            if batch_end - cursor >= PARALLEL_LOOKUP_MIN_BATCH {
+                let batch_indices: Vec<usize> = (cursor..batch_end).collect();
+                let outputs = super::bounded_parallel_map(
+                    &batch_indices,
+                    PARALLEL_LOOKUP_WORKERS,
+                    |&idx| {
+                        let input = &inputs[idx];
+                        let main_lde = input.stage_1.0.resident(input.stage_1.1);
+                        let prep_lde = input.preprocessed.and_then(|(d, i)| d.resident(i));
+                        (
+                            idx,
+                            v7_lookup_scan_circuit(
+                                device_id,
+                                input.circuit,
+                                input.lookup_values,
+                                prep_lde,
+                                main_lde,
+                                lookup_challenge,
+                                fingerprint_challenge,
+                                log_blowup,
+                                false,
+                                false,
+                                None,
+                                0,
+                            ),
+                        )
+                    },
+                );
+                for (idx, res) in outputs {
+                    scan_results[idx] = Some(res?);
+                }
+                cursor = batch_end;
+                continue;
+            }
+            let input = &inputs[cursor];
             let main_lde = input.stage_1.0.resident(input.stage_1.1);
-            let prep_lde = input.preprocessed.and_then(|(d, idx)| d.resident(idx));
-            let (lde, delta, needs_lde) = v7_lookup_scan_circuit(
+            let prep_lde = input.preprocessed.and_then(|(d, i)| d.resident(i));
+            let res = v7_lookup_scan_circuit(
                 device_id,
                 input.circuit,
                 input.lookup_values,
@@ -3183,6 +3939,15 @@ impl ProofConfig for CudaGoldilocksV7Config {
                 None,
                 0,
             )?;
+            scan_results[cursor] = Some(res);
+            cursor += 1;
+        }
+
+        let mut ldes = Vec::with_capacity(inputs.len());
+        let mut needs_lde_flags = Vec::with_capacity(inputs.len());
+        let mut intermediates = Vec::with_capacity(inputs.len());
+        for res in scan_results {
+            let (lde, delta, needs_lde) = res?;
             accumulator += delta;
             intermediates.push(accumulator);
             ldes.push(lde);
@@ -3192,6 +3957,8 @@ impl ProofConfig for CudaGoldilocksV7Config {
         // Release 1× stage-1 device traces immediately before running batched NTTs + Merkle.
         inputs[0].stage_1.0.release_all_device_traces();
 
+        let s2_scan_s = t_s2_scan.elapsed().as_secs_f64();
+        let t_s2_ntt = std::time::Instant::now();
         // Batch in-place coset LDE per height group across all circuits needing NTT.
         let mut height_groups: std::collections::BTreeMap<usize, Vec<usize>> =
             std::collections::BTreeMap::new();
@@ -3208,12 +3975,22 @@ impl ProofConfig for CudaGoldilocksV7Config {
             let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
             dft.coset_lde_in_place_batch(&refs, height, log_blowup, Val::GENERATOR, batch_temp_cap);
         }
-
+        let s2_ntt_s = t_s2_ntt.elapsed().as_secs_f64();
+        let t_s2_merkle = std::time::Instant::now();
         let (commit, data) = if inner.spill_dir().is_some() {
             mmcs.commit_cuda_spillable(ldes)
         } else {
             mmcs.commit_cuda_resident(ldes)
         };
+        if diag {
+            eprintln!(
+                "[multi-stark/cuda] v7 s2: circuits={} scan={:.3}s ntt={:.3}s merkle={:.3}s",
+                inputs.len(),
+                s2_scan_s,
+                s2_ntt_s,
+                t_s2_merkle.elapsed().as_secs_f64(),
+            );
+        }
         Some((commit, data, intermediates))
     }
 
@@ -3281,7 +4058,7 @@ impl ProofConfig for CudaGoldilocksV7Config {
         }
 
         let (free_bytes, _) = super::device_memory_info(device_id);
-        let mem_plan = V7MemoryPlan::plan_commit(
+        let mut mem_plan = V7MemoryPlan::plan_commit(
             &lde_dims,
             free_bytes,
             0,
@@ -3289,40 +4066,146 @@ impl ProofConfig for CudaGoldilocksV7Config {
             max_scratch,
         );
         if mem_plan.placement != V7CommitPlacement::Resident {
+            let needed = mem_plan
+                .total_resident_bytes
+                .saturating_add(super::minimum_free_bytes());
+            let free_after_trunc = mmcs.truncate_device_trees_for_headroom(
+                &[inputs[0].stage_1.0, inputs[0].stage_2.0],
+                needed,
+            );
+            mem_plan = V7MemoryPlan::plan_commit(
+                &lde_dims,
+                free_after_trunc,
+                0,
+                super::minimum_free_bytes(),
+                max_scratch,
+            );
+        }
+        if mem_plan.placement != V7CommitPlacement::Resident {
             return None;
         }
 
-        let mut ldes = Vec::with_capacity(inputs.len());
-        let mut q_sizes = Vec::with_capacity(inputs.len());
-        let mut q_degs = Vec::with_capacity(inputs.len());
-        for input in inputs {
-            let main = input.stage_1.0.resident(input.stage_1.1)?;
-            let s2 = input.stage_2.0.resident(input.stage_2.1)?;
-            let prep = input
-                .preprocessed
-                .and_then(|(d, idx)| d.resident(idx));
+        let diag = super::memory_diagnostics_enabled();
+        let t_q_eval = std::time::Instant::now();
+        // Phase A (batched): group circuits sharing `(quotient_size, next_step, selectors)`
+        // and evaluate via packed bytecode + direct PTX JIT (`storage_order = true`).
+        let mut lde_slots: Vec<Option<CudaLde>> = (0..inputs.len()).map(|_| None).collect();
+        let mut q_sizes = vec![0usize; inputs.len()];
+        let mut q_degs = vec![0usize; inputs.len()];
+
+        type QuotientGroupKey = (usize, usize, u64, u64, u64, u64, u64);
+        let mut groups: std::collections::BTreeMap<
+            QuotientGroupKey,
+            (CudaCosetSelectors, Vec<usize>),
+        > = std::collections::BTreeMap::new();
+        for (idx, input) in inputs.iter().enumerate() {
+            let trace_dom = input.trace_domain.into_inner();
+            let quot_dom = input.quotient_domain.into_inner();
+            let qsize = quot_dom.size();
+            let next_step = qsize / trace_dom.size();
             let qdeg = input.circuit.quotient_degree();
-            let lde = v7_quotient_eval_resident_circuit(
-                input.circuit,
-                &input.lookup_publics,
-                input.trace_domain.into_inner(),
-                input.quotient_domain.into_inner(),
-                prep,
-                main,
-                s2,
-                None,
-                false,
-                alpha,
-                input.constraint_count,
-                qdeg,
-                log_blowup,
-                false,
+            q_sizes[idx] = qsize;
+            q_degs[idx] = qdeg;
+            let selectors = v7_coset_selectors(trace_dom, quot_dom);
+            let key = (
+                qsize,
+                next_step,
+                raw_u64(selectors.coset_shift),
+                raw_u64(selectors.coset_generator),
+                raw_u64(selectors.trace_last),
+                raw_u64(selectors.vanishing_start),
+                raw_u64(selectors.vanishing_step),
             );
-            q_sizes.push(PolynomialSpace::size(&input.quotient_domain));
-            q_degs.push(qdeg);
-            ldes.push(lde);
+            groups
+                .entry(key)
+                .or_insert_with(|| (selectors, Vec::new()))
+                .1
+                .push(idx);
         }
 
+        // Precompute alpha power tables once per unique `constraint_count`.
+        let mut alpha_cache: std::collections::HashMap<usize, Vec<Val>> =
+            std::collections::HashMap::new();
+        for input in inputs {
+            alpha_cache.entry(input.constraint_count).or_insert_with(|| {
+                let n = input.constraint_count;
+                let mut powers = Vec::with_capacity(n);
+                let mut power = <ExtVal5 as PrimeCharacteristicRing>::ONE;
+                for _ in 0..n {
+                    powers.push(power);
+                    power *= alpha;
+                }
+                powers.reverse();
+                let mut flat = Vec::with_capacity(V7_EXT5_DEGREE * n);
+                for coord in 0..V7_EXT5_DEGREE {
+                    flat.extend(powers.iter().map(|x| {
+                        <ExtVal5 as BasedVectorSpace<Val>>::as_basis_coefficients_slice(x)[coord]
+                    }));
+                }
+                flat
+            });
+        }
+
+        for ((qsize, next_step, ..), (selectors, indices)) in groups {
+            let deltas: Vec<[Val; V7_EXT5_DEGREE]> = indices
+                .iter()
+                .map(|&idx| {
+                    let input = &inputs[idx];
+                    let trace_dom = input.trace_domain.into_inner();
+                    let n = Val::from_usize(trace_dom.size());
+                    let g = Val::two_adic_generator(trace_dom.size().ilog2() as usize);
+                    let norm = (n * g).inverse();
+                    core::array::from_fn(|c| {
+                        (input.lookup_publics[3 * V7_EXT5_DEGREE + c]
+                            - input.lookup_publics[2 * V7_EXT5_DEGREE + c])
+                            * norm
+                    })
+                })
+                .collect();
+            let batch_items: Vec<super::CudaQuotientEvalItem<'_>> = indices
+                .iter()
+                .zip(&deltas)
+                .map(|(&idx, delta)| {
+                    let input = &inputs[idx];
+                    super::CudaQuotientEvalItem {
+                        graph: &input.circuit.graph,
+                        preprocessed: input.preprocessed.and_then(|(d, i)| d.resident(i)),
+                        main: input
+                            .stage_1
+                            .0
+                            .resident(input.stage_1.1)
+                            .expect("resident v7 stage1 matrix missing"),
+                        stage2: input
+                            .stage_2
+                            .0
+                            .resident(input.stage_2.1)
+                            .expect("resident v7 stage2 matrix missing"),
+                        publics: &input.lookup_publics,
+                        alpha: &alpha_cache[&input.constraint_count],
+                        delta: delta.as_slice(),
+                        group_size: input.circuit.lookup_group_size,
+                        quotient_degree: q_degs[idx],
+                    }
+                })
+                .collect();
+            let batch_ldes = super::quotient_eval_batch_resident(
+                dft,
+                &batch_items,
+                selectors,
+                Val::ZERO,
+                V7_EXT5_DEGREE,
+                qsize,
+                next_step,
+                log_blowup,
+            );
+            for (idx, lde) in indices.into_iter().zip(batch_ldes) {
+                lde_slots[idx] = Some(lde);
+            }
+        }
+        let ldes: Vec<CudaLde> = lde_slots.into_iter().map(Option::unwrap).collect();
+
+        let q_eval_s = t_q_eval.elapsed().as_secs_f64();
+        let t_q_ntt = std::time::Instant::now();
         // Phase B1: Batched forward NTT on staged quotient evaluations grouped by `quotient_size`.
         let batch_temp_cap = v7_batch_temp_cap(device_id, 0).max(max_scratch);
         let mut q_groups: std::collections::BTreeMap<usize, Vec<usize>> =
@@ -3334,7 +4217,8 @@ impl ProofConfig for CudaGoldilocksV7Config {
             let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
             dft.quotient_forward_batch(&refs, qsize, V7_EXT5_DEGREE, batch_temp_cap);
         }
-
+        let q_ntt_s = t_q_ntt.elapsed().as_secs_f64();
+        let t_q_gather = std::time::Instant::now();
         // Phase B2: Batched slice gather + tail zeroing across all circuits.
         let all_refs: Vec<&CudaLde> = ldes.iter().collect();
         quotient_gather_slices_batch(
@@ -3345,7 +4229,8 @@ impl ProofConfig for CudaGoldilocksV7Config {
             V7_EXT5_DEGREE,
             log_blowup,
         );
-
+        let q_gather_s = t_q_gather.elapsed().as_secs_f64();
+        let t_q_lde_ntt = std::time::Instant::now();
         // Phase B3: Batched forward NTT grouped by `lde_height`.
         let mut lde_groups: std::collections::BTreeMap<usize, Vec<usize>> =
             std::collections::BTreeMap::new();
@@ -3356,12 +4241,24 @@ impl ProofConfig for CudaGoldilocksV7Config {
             let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
             dft.forward_in_place_batch(&refs, lde_h, batch_temp_cap);
         }
-
+        let q_lde_ntt_s = t_q_lde_ntt.elapsed().as_secs_f64();
+        let t_q_merkle = std::time::Instant::now();
         let (commit, data) = if inner.spill_dir().is_some() {
             mmcs.commit_cuda_spillable(ldes)
         } else {
             mmcs.commit_cuda_resident(ldes)
         };
+        if diag {
+            eprintln!(
+                "[multi-stark/cuda] v7 quot: circuits={} eval={:.3}s q_ntt={:.3}s gather={:.3}s lde_ntt={:.3}s merkle={:.3}s",
+                inputs.len(),
+                q_eval_s,
+                q_ntt_s,
+                q_gather_s,
+                q_lde_ntt_s,
+                t_q_merkle.elapsed().as_secs_f64(),
+            );
+        }
         Some((commit, data))
     }
 
@@ -3394,5 +4291,416 @@ impl ProofConfig for CudaGoldilocksV7Config {
             alpha,
             constraint_count,
         )
+    }
+}
+
+/// Streaming Stage-1 commitment for [`CudaGoldilocksV7Config`] with concurrent
+/// shape-grouped LDE waves, per-matrix `retain_1x` handling, GPU `TraceGenerator`
+/// support, optional Round-1 [`V7TruncatedMerkleTree`] spot-check reuse, and
+/// optional [`super::RetainedDevice1xBatch`] 1× GPU trace reuse.
+fn v7_commit_main_streaming_inner(
+    inner: &CudaV7TensorTwoAdicFriPcs<CudaDft, CudaV7ChallengeMmcs<ExtVal5>>,
+    items: Vec<(
+        TwoAdicMultiplicativeCoset<Val>,
+        crate::witness::TraceSource<Val>,
+        bool,
+    )>,
+    retained_tree: Option<V7TruncatedMerkleTree>,
+    mut retained_1x: Option<super::RetainedDevice1xBatch>,
+) -> (Commitment64, CudaV7MmcsData<RowMajorMatrix<Val>>) {
+    use std::sync::Arc;
+
+    let blowup = inner.fri.log_blowup;
+    let device = inner.device_id();
+    let dft = inner.dft();
+    let mmcs = inner.mmcs();
+
+    let all_supported = items
+        .iter()
+        .all(|(_, src, _)| CudaDft::supports_cuda_coset_lde(src.height(), src.width(), blowup));
+    let lde_dims: Vec<Dimensions> = items
+        .iter()
+        .map(|(_, src, _)| Dimensions {
+            width: src.width(),
+            height: src.height() << blowup,
+        })
+        .collect();
+    let max_scratch = if all_supported {
+        items
+            .iter()
+            .map(|(d, src, _)| {
+                dft.lde_plan(src.height(), src.width(), blowup, Val::GENERATOR / d.shift())
+                    .scratch_bytes()
+            })
+            .max()
+            .unwrap_or(0)
+    } else {
+        usize::MAX
+    };
+    let (free_bytes, _) = super::device_memory_info(device);
+    let plan = V7MemoryPlan::plan_commit(
+        &lde_dims,
+        free_bytes,
+        0,
+        super::minimum_free_bytes(),
+        max_scratch,
+    );
+    let resident_bytes_needed = if retained_tree.is_some() {
+        plan.lde_bytes.saturating_add(max_scratch)
+    } else {
+        plan.total_resident_bytes
+    };
+    let fits_resident = all_supported
+        && (plan.placement == V7CommitPlacement::Resident
+            || (retained_tree.is_some()
+                && !lde_dims.is_empty()
+                && resident_bytes_needed <= plan.available_after_reserve));
+    if !fits_resident {
+        drop(retained_tree);
+        drop(retained_1x);
+        let materialized = items
+            .into_iter()
+            .map(|(domain, src, _)| (domain, src.materialize()));
+        return <CudaV7TensorTwoAdicFriPcs<CudaDft, CudaV7ChallengeMmcs<ExtVal5>> as Pcs<
+            ExtVal5,
+            Blake2b512V7Challenger<ExtVal5>,
+        >>::commit(inner, materialized);
+    }
+
+    for (domain, src, _) in &items {
+        dft.prepare_coset_lde_constants(src.height(), blowup, Val::GENERATOR / domain.shift());
+    }
+
+    let source_bytes: usize = items
+        .iter()
+        .map(|(_, src, _)| {
+            src.height()
+                .saturating_mul(src.width())
+                .saturating_mul(size_of::<Val>())
+        })
+        .sum();
+    let retain_flags: Vec<bool> = items.iter().map(|(_, _, r)| *r).collect();
+
+    enum V7ShapeGroup {
+        Device1x {
+            shift: Val,
+            indices: Vec<usize>,
+            traces: std::sync::Mutex<Vec<super::Device1xTrace>>,
+        },
+        Host {
+            shift: Val,
+            indices: Vec<usize>,
+        },
+        Generated {
+            shift: Val,
+            indices: Vec<usize>,
+        },
+    }
+    impl V7ShapeGroup {
+        fn first_index(&self) -> usize {
+            match self {
+                Self::Device1x { indices, .. }
+                | Self::Host { indices, .. }
+                | Self::Generated { indices, .. } => indices[0],
+            }
+        }
+    }
+
+    type Dev1xGroup = (Val, Vec<usize>, Vec<super::Device1xTrace>);
+    let mut dev1x_groups: std::collections::BTreeMap<(usize, u64), Dev1xGroup> =
+        std::collections::BTreeMap::new();
+    let mut host_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    let mut gen_groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+
+    for (idx, (domain, src, _)) in items.iter().enumerate() {
+        let shift = Val::GENERATOR / domain.shift();
+        let key = (src.height(), raw_u64(shift));
+        if let Some(tr) = retained_1x.as_mut().and_then(|b| b.traces[idx].take()) {
+            let entry = dev1x_groups
+                .entry(key)
+                .or_insert_with(|| (shift, Vec::new(), Vec::new()));
+            entry.1.push(idx);
+            entry.2.push(tr);
+            continue;
+        }
+        match src {
+            crate::witness::TraceSource::Host(_) => {
+                host_groups
+                    .entry(key)
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(idx);
+            }
+            crate::witness::TraceSource::Generated(_) => {
+                gen_groups
+                    .entry(key)
+                    .or_insert_with(|| (shift, Vec::new()))
+                    .1
+                    .push(idx);
+            }
+        }
+    }
+
+    let mut groups: Vec<V7ShapeGroup> = dev1x_groups
+        .into_values()
+        .map(|(shift, indices, traces)| V7ShapeGroup::Device1x {
+            shift,
+            indices,
+            traces: std::sync::Mutex::new(traces),
+        })
+        .chain(
+            host_groups
+                .into_values()
+                .map(|(shift, indices)| V7ShapeGroup::Host { shift, indices }),
+        )
+        .chain(
+            gen_groups
+                .into_values()
+                .map(|(shift, indices)| V7ShapeGroup::Generated { shift, indices }),
+        )
+        .collect();
+    groups.sort_unstable_by_key(V7ShapeGroup::first_index);
+
+    let temp_reserve = if retained_tree.is_some() {
+        plan.lde_bytes
+    } else {
+        plan.total_resident_bytes
+    };
+    let batch_temp_budget = v7_batch_temp_cap(device, temp_reserve).max(max_scratch);
+    let parallel = source_bytes >= 10_000_000 * size_of::<Val>();
+    let effective_waves = (parallel && groups.len() > 1).then(|| 4usize.min(groups.len()));
+    let per_group_cap = effective_waves.map_or(batch_temp_budget.min(4usize << 30), |w| {
+        (batch_temp_budget / w).min(4usize << 30)
+    });
+
+    let run_group = |group: &V7ShapeGroup| match group {
+        V7ShapeGroup::Device1x {
+            shift,
+            indices,
+            traces,
+        } => {
+            let traces = std::mem::take(
+                &mut *traces
+                    .lock()
+                    .expect("v7 device 1x shape group lock poisoned"),
+            );
+            let sub_keep: Vec<bool> = indices.iter().map(|&i| retain_flags[i]).collect();
+            let ldes =
+                dft.coset_lde_from_device_1x_many(traces, &sub_keep, blowup, *shift, per_group_cap);
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+        V7ShapeGroup::Host { shift, indices } => {
+            let mats: Vec<&RowMajorMatrix<Val>> = indices
+                .iter()
+                .map(|&i| match &items[i].1 {
+                    crate::witness::TraceSource::Host(m) => m,
+                    crate::witness::TraceSource::Generated(_) => unreachable!(),
+                })
+                .collect();
+            let release_all = indices.iter().all(|&i| !retain_flags[i]);
+            let ldes = dft.coset_lde_batch_resident_many(
+                &mats,
+                blowup,
+                *shift,
+                release_all,
+                per_group_cap,
+            );
+            if !release_all {
+                for (&i, lde) in indices.iter().zip(&ldes) {
+                    if !retain_flags[i] {
+                        // SAFETY: shape group LDE finished synchronously.
+                        unsafe { lde.release_trace() };
+                    }
+                }
+            }
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+        V7ShapeGroup::Generated { shift, indices } => {
+            let gens: Vec<Arc<dyn crate::witness::TraceGenerator<Val>>> = indices
+                .iter()
+                .map(|&i| match &items[i].1 {
+                    crate::witness::TraceSource::Generated(g) => Arc::clone(g),
+                    crate::witness::TraceSource::Host(_) => unreachable!(),
+                })
+                .collect();
+            let ldes = dft.generate_coset_lde_many(&gens, blowup, *shift, per_group_cap);
+            for (&i, lde) in indices.iter().zip(&ldes) {
+                if !retain_flags[i] {
+                    // SAFETY: shape group LDE finished synchronously.
+                    unsafe { lde.release_trace() };
+                }
+            }
+            indices.iter().copied().zip(ldes).collect::<Vec<_>>()
+        }
+    };
+
+    let diag = super::memory_diagnostics_enabled();
+    let t_s1_lde = std::time::Instant::now();
+    let (mut dev1x_count, mut host_count, mut gen_count) = (0usize, 0usize, 0usize);
+    for g in &groups {
+        match g {
+            V7ShapeGroup::Device1x { indices, .. } => dev1x_count += indices.len(),
+            V7ShapeGroup::Host { indices, .. } => host_count += indices.len(),
+            V7ShapeGroup::Generated { indices, .. } => gen_count += indices.len(),
+        }
+    }
+    let placed: Vec<Vec<(usize, CudaLde)>> = if let Some(w) = effective_waves {
+        super::bounded_parallel_map(&groups, w, run_group)
+    } else {
+        groups.iter().map(run_group).collect()
+    };
+    let s1_lde_s = t_s1_lde.elapsed().as_secs_f64();
+    let mut lde_slots: Vec<Option<CudaLde>> = (0..items.len()).map(|_| None).collect();
+    for grp in placed {
+        for (idx, lde) in grp {
+            lde_slots[idx] = Some(lde);
+        }
+    }
+    let ldes: Vec<CudaLde> = lde_slots
+        .into_iter()
+        .map(|slot| slot.expect("every v7 streaming trace produced an LDE"))
+        .collect();
+
+    // Trim recoverable 1× device traces if needed to keep Merkle headroom.
+    if retained_tree.is_none() {
+        let max_height = lde_dims.iter().map(|d| d.height).max().unwrap_or(0);
+        let merkle_bytes = max_height.saturating_mul(192);
+        let needed = super::minimum_free_bytes().saturating_add(merkle_bytes);
+        let mut free_now = super::device_memory_info(device).0;
+        if free_now < needed {
+            let mut by_size: Vec<(usize, usize)> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (_, src, _))| {
+                    let recoverable = matches!(src, crate::witness::TraceSource::Host(_))
+                        || ldes[idx].has_generator();
+                    (retain_flags[idx] && ldes[idx].has_device_trace() && recoverable).then_some((
+                        idx,
+                        src.height()
+                            .saturating_mul(src.width())
+                            .saturating_mul(size_of::<Val>()),
+                    ))
+                })
+                .collect();
+            by_size.sort_unstable_by_key(|&(_, bytes)| core::cmp::Reverse(bytes));
+            for (idx, bytes) in by_size {
+                if free_now >= needed {
+                    break;
+                }
+                // SAFETY: LDE construction is complete and matrix has recovery source.
+                unsafe { ldes[idx].release_trace() };
+                free_now = free_now.saturating_add(bytes);
+            }
+        }
+    }
+
+    let retained_traces: Vec<Option<RowMajorMatrix<Val>>> = items
+        .into_iter()
+        .map(|(_, src, _)| match src {
+            crate::witness::TraceSource::Host(m) => Some(m),
+            crate::witness::TraceSource::Generated(_) => None,
+        })
+        .collect();
+
+    let t_s1_merkle = std::time::Instant::now();
+    let has_ret_tree = retained_tree.is_some();
+    let res = mmcs.commit_cuda_streaming(ldes, retained_traces, retained_tree);
+    if diag {
+        eprintln!(
+            "[multi-stark/cuda] v7 s1: dev1x={} host={} gen={} reused_tree={} lde_mib={} lde={:.3}s merkle={:.3}s",
+            dev1x_count,
+            host_count,
+            gen_count,
+            u8::from(has_ret_tree),
+            plan.lde_bytes >> 20,
+            s1_lde_s,
+            t_s1_merkle.elapsed().as_secs_f64(),
+        );
+    }
+    res
+}
+
+/// Zero-copy `O(1)` conversion of a CUDA Protocol `v7` [`crate::batch::BatchProof`]
+/// to its identical portable CPU [`crate::p3_adapter::domain_blake2b::GoldilocksBlake2b512V7Config`]
+/// counterpart (eliminating multi-hundred-MB bincode encode/decode roundtrips).
+#[must_use]
+pub fn cuda_v7_batch_proof_into_cpu(
+    proof: crate::batch::BatchProof<CudaGoldilocksV7Config>,
+) -> crate::batch::BatchProof<crate::p3_adapter::domain_blake2b::GoldilocksBlake2b512V7Config> {
+    use crate::batch::{BatchMessage, BatchPreamble, BatchProof, ShardHeader};
+    use crate::p3_adapter::domain_blake2b::GoldilocksBlake2b512V7Config as CpuV7;
+    use crate::prover::{Commitments, Proof};
+
+    let headers = proof
+        .preamble
+        .headers
+        .into_iter()
+        .map(|h| ShardHeader::<CpuV7> {
+            active: h.active,
+            stage_1_trace: h.stage_1_trace,
+            log_degrees: h.log_degrees,
+            claims: h.claims,
+        })
+        .collect();
+    let messages = proof
+        .preamble
+        .messages
+        .into_iter()
+        .map(|m| BatchMessage::<CpuV7> {
+            args: m.args,
+            multiplicity: m.multiplicity,
+        })
+        .collect();
+    let proofs = proof
+        .proofs
+        .into_iter()
+        .map(|p| {
+            let fri = p.opening_proof;
+            let opening_proof = FriProof {
+                commit_phase_commits: fri.commit_phase_commits,
+                commit_pow_witnesses: fri.commit_pow_witnesses,
+                input_openings: fri
+                    .input_openings
+                    .into_iter()
+                    .map(|io| BatchMultiOpening {
+                        opened_values: io.opened_values,
+                        opening_proof: io.opening_proof,
+                    })
+                    .collect(),
+                commit_phase_openings: fri
+                    .commit_phase_openings
+                    .into_iter()
+                    .map(|step| CommitPhaseMultiStep {
+                        log_arity: step.log_arity,
+                        sibling_values: step.sibling_values,
+                        opening_proof: step.opening_proof,
+                    })
+                    .collect(),
+                final_poly: fri.final_poly,
+                query_pow_witness: fri.query_pow_witness,
+            };
+            Proof::<CpuV7> {
+                active: p.active,
+                commitments: Commitments {
+                    stage_1_trace: p.commitments.stage_1_trace,
+                    stage_2_trace: p.commitments.stage_2_trace,
+                    quotient_chunks: p.commitments.quotient_chunks,
+                },
+                intermediate_accumulators: p.intermediate_accumulators,
+                log_degrees: p.log_degrees,
+                opening_proof,
+                quotient_opened_values: p.quotient_opened_values,
+                preprocessed_opened_values: p.preprocessed_opened_values,
+                stage_1_opened_values: p.stage_1_opened_values,
+                stage_2_opened_values: p.stage_2_opened_values,
+            }
+        })
+        .collect();
+    BatchProof::<CpuV7> {
+        preamble: BatchPreamble { headers, messages },
+        proofs,
+        pinned: proof.pinned,
     }
 }

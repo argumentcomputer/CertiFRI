@@ -831,7 +831,13 @@ where
                     keep_all_1x
                         || (keep_host_1x && matches!(trace, crate::witness::TraceSource::Host(_)))
                 } else {
-                    !lookup.is_materialized() && self.circuits[ci].num_lookups > 0
+                    (!lookup.is_materialized()
+                        || matches!(
+                            self.config.protocol_version(),
+                            crate::config::ProtocolVersion::V7
+                                | crate::config::ProtocolVersion::V7Zk
+                        ))
+                        && self.circuits[ci].num_lookups > 0
                 };
                 (trace_domain, trace, retain_1x)
             });

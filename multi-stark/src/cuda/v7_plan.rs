@@ -389,11 +389,10 @@ pub struct V7FriWorkspacePlan {
 }
 
 impl V7FriWorkspacePlan {
-    /// Computes conservative VRAM bytes for resident `Fp^5` FRI opening and folding:
-    /// - `inv_denoms`: `40 B` per `(point, row)`
-    /// - `coset`: `8 B` per row of `max_height`
-    /// - `reduced_openings`: `<= 2 * max_height * 40 B` across distinct heights
-    /// - `fold_and_tree`: `max_height * (40 B + 128 B)` (`64 B` digests in binary tree!)
+    /// Computes conservative peak VRAM bytes for resident `Fp^5` FRI opening and folding:
+    /// - `reduced_openings`: `<= 2 * max_height * 40 B` across distinct heights (live across both phases)
+    /// - Phase 1 (interpolation + opening reduction): `inv_denoms` (`40 B` per `(point, row)`) + `coset` (`8 B` per row)
+    /// - Phase 2 (after `workspace` is dropped): folding scratch + `64 B`-digest binary FRI tree (`<= max_height / 2` leaves -> `max_height * 64 B`)
     #[must_use]
     pub fn plan(
         max_height: usize,
@@ -406,12 +405,15 @@ impl V7FriWorkspacePlan {
         let inv_denom_bytes = total_inv_elems.saturating_mul(V7_EXT5_BYTES);
         let coset_bytes = max_height.saturating_mul(size_of::<u64>());
         let reduced_bytes = distinct_reduced_rows.saturating_mul(V7_EXT5_BYTES);
-        // Folding scratch (1x codeword + powers) + 64B-digest binary FRI tree (2 * max_height/2 * 64).
+        // Folding scratch + all simultaneously live folded codewords (`<= max_height * 40 B`)
+        // plus the geometric series of simultaneously live 64 B-digest binary FRI commit
+        // trees (`2 * sum_{r>=0} (max_height / 2^(r+1)) * 64 <= max_height * 128 B`).
         let fold_and_tree_bytes = max_height.saturating_mul(V7_EXT5_BYTES + 2 * V7_DIGEST_BYTES);
-        let total_bytes = inv_denom_bytes
+        // `inv_denoms` + `coset` are freed (`drop(workspace)`) before FRI folding/trees allocate.
+        let phase_peak = inv_denom_bytes
             .saturating_add(coset_bytes)
-            .saturating_add(reduced_bytes)
-            .saturating_add(fold_and_tree_bytes);
+            .max(fold_and_tree_bytes);
+        let total_bytes = reduced_bytes.saturating_add(phase_peak);
         let available = free_bytes
             .saturating_sub(reserved_bytes)
             .saturating_sub(min_free_bytes);

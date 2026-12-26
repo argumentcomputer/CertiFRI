@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <new>
+#include <vector>
 
 #include "blake2b512.cuh"
 #include "goldilocks_ext5.cuh"
@@ -66,9 +67,10 @@ using namespace multi_stark_cuda::v7;
 constexpr unsigned int V7_THREADS = 256;
 constexpr unsigned int V7_WARPS_PER_BLOCK = V7_THREADS / 32U;
 constexpr unsigned int V7_MAX_BLOCKS = 65535;
-// Rows with <= 128 Goldilocks elements (1024 bytes) use 1 thread/row;
-// wider rows use 1 warp/row for coalesced 256-byte loads + 4-lane parallel G.
-constexpr size_t V7_SHORT_ROW_WORD_LIMIT = 128;
+// Rows with <= 16 Goldilocks elements (128 bytes) use 1 thread/row;
+// wider rows use 8-rows-per-warp coalesced tiles with 4-lane sub-warp BLAKE2b
+// compression (100% 32/32 lane utilization + zero-bank-conflict SMEM staging).
+constexpr size_t V7_SHORT_ROW_WORD_LIMIT = 16;
 // Bounded host-matrix upload window when hashing host-backed height groups
 // (keeps transient VRAM bounded under `DeviceMemoryReservation`).
 constexpr size_t V7_HOST_WINDOW_BYTES = size_t(32) << 20;
@@ -78,6 +80,9 @@ constexpr size_t V7_HOST_WINDOW_BYTES = size_t(32) << 20;
 constexpr unsigned int V7_INTERP_COLUMNS = 32;
 constexpr unsigned int V7_INTERP_LANES = 8;
 constexpr size_t V7_INTERP_ROWS = 256;
+// 1-point chunk interpolation tile (witness_pins / odd-point FRI tail):
+//   8 * 32 * 40 + 512 * 40 = 30,720 B <= 32 KiB SMEM (higher occupancy + 2x fewer tiles).
+constexpr size_t V7_INTERP_ROWS_1PT = 512;
 
 inline cudaError_t v7_malloc(void** ptr, size_t bytes) {
     return cudaMallocAsync(ptr, bytes, cudaStreamPerThread);
@@ -95,11 +100,12 @@ inline unsigned int v7_blocks_for(size_t work_items) {
     return static_cast<unsigned int>(required < V7_MAX_BLOCKS ? required : V7_MAX_BLOCKS);
 }
 
-inline unsigned int v7_warp_blocks_for(size_t rows) {
-    if (rows == 0) {
+inline unsigned int v7_warp8_blocks_for(size_t items) {
+    if (items == 0) {
         return 0U;
     }
-    const size_t required = (rows + V7_WARPS_PER_BLOCK - 1) / V7_WARPS_PER_BLOCK;
+    const size_t items_per_block = static_cast<size_t>(V7_WARPS_PER_BLOCK) * 8U;
+    const size_t required = (items + items_per_block - 1U) / items_per_block;
     return static_cast<unsigned int>(required < V7_MAX_BLOCKS ? required : V7_MAX_BLOCKS);
 }
 
@@ -206,15 +212,16 @@ struct V7InterpolationFinishDesc {
 
 constexpr uint32_t V7_MAX_FUSED_REDUCE_PTS = 4U;
 
-struct V7ReducePt {
-    size_t inv_offset;
-    Ext5 y;
-    Ext5 offset;
+struct V7ReduceMatrixDesc {
+    const uint64_t* values;
+    size_t width;
+    uint32_t pt_mask;
+    Ext5 offsets[V7_MAX_FUSED_REDUCE_PTS];
 };
 
-struct V7ReducePtSet {
-    V7ReducePt pts[V7_MAX_FUSED_REDUCE_PTS];
-    uint32_t count;
+struct V7ReduceGroupPts {
+    size_t inv_offsets[V7_MAX_FUSED_REDUCE_PTS];
+    Ext5 const_y_sum[V7_MAX_FUSED_REDUCE_PTS];
 };
 
 // ============================================================================
@@ -249,9 +256,83 @@ struct ResidentV7ReducedOpening {
     }
 };
 
+struct V7CosetCacheEntry {
+    int device = -1;
+    size_t count = 0;
+    uint64_t key0 = 0;
+    uint64_t key1 = 0;
+    uint64_t key_last = 0;
+    bool is_bitrev = false;
+    uint64_t* values = nullptr;
+    V7CosetCacheEntry* next = nullptr;
+};
+
+V7CosetCacheEntry* v7_coset_cache = nullptr;
+volatile int v7_coset_cache_lock = 0;
+
+// Persistent device-side cache of FRI / pinning coset arrays (matching v6's
+// `cached_device_constants` so 512 MiB bit-reversed cosets are uploaded once
+// per process instead of re-copied H2D on every trace shard).
+cudaError_t v7_cached_coset_device(int device, const uint64_t* host,
+                                   size_t count, const uint64_t** output) {
+    const uint64_t key0 = host[0];
+    const uint64_t key1 = count > 1 ? host[1] : 0ULL;
+    const uint64_t key_last = host[count - 1];
+    // Standard bit-reversed coset `GENERATOR * <g>` satisfies:
+    //   coset[0] = 7, coset[1] = -7 (mod p), and every smaller power-of-two
+    //   bit-reversed coset is an exact prefix of every larger one.
+    const bool is_bitrev =
+        (count >= 2) && ((count & (count - 1)) == 0) && (key0 == 7ULL) &&
+        (key1 == (GL_P - 7ULL));
+
+    while (__sync_lock_test_and_set(&v7_coset_cache_lock, 1)) {}
+    for (auto* entry = v7_coset_cache; entry != nullptr; entry = entry->next) {
+        if (entry->device != device) continue;
+        if (is_bitrev && entry->is_bitrev && entry->count >= count &&
+            entry->key0 == key0 && entry->key1 == key1) {
+            *output = entry->values;
+            __sync_lock_release(&v7_coset_cache_lock);
+            return cudaSuccess;
+        }
+        if (entry->count == count && entry->key0 == key0 &&
+            entry->key1 == key1 && entry->key_last == key_last) {
+            *output = entry->values;
+            __sync_lock_release(&v7_coset_cache_lock);
+            return cudaSuccess;
+        }
+    }
+    auto* entry = new (std::nothrow) V7CosetCacheEntry;
+    if (!entry) {
+        __sync_lock_release(&v7_coset_cache_lock);
+        return cudaErrorMemoryAllocation;
+    }
+    entry->device = device;
+    entry->count = count;
+    entry->key0 = key0;
+    entry->key1 = key1;
+    entry->key_last = key_last;
+    entry->is_bitrev = is_bitrev;
+    cudaError_t status =
+        cudaMalloc(reinterpret_cast<void**>(&entry->values), count * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        status = cudaMemcpy(entry->values, host, count * sizeof(uint64_t),
+                            cudaMemcpyHostToDevice);
+    }
+    if (status == cudaSuccess) {
+        *output = entry->values;
+        entry->next = v7_coset_cache;
+        v7_coset_cache = entry;
+    } else {
+        if (entry->values != nullptr) (void)cudaFree(entry->values);
+        delete entry;
+    }
+    __sync_lock_release(&v7_coset_cache_lock);
+    return status;
+}
+
 struct ResidentV7FriWorkspace {
     Ext5* inv_denoms = nullptr;
-    uint64_t* coset = nullptr;
+    const uint64_t* coset = nullptr;
     Ext5* output = nullptr;
     Ext5* col_weights = nullptr;
     Ext5* partials = nullptr;
@@ -265,7 +346,7 @@ struct ResidentV7FriWorkspace {
 
     ~ResidentV7FriWorkspace() {
         if (inv_denoms != nullptr) (void)v7_free(inv_denoms);
-        if (coset != nullptr) (void)v7_free(coset);
+        // `coset` is borrowed from persistent `v7_coset_cache`.
         if (output != nullptr) (void)v7_free(output);
         if (col_weights != nullptr) (void)v7_free(col_weights);
         if (partials != nullptr) (void)v7_free(partials);
@@ -353,28 +434,38 @@ __global__ void v7_hash_leaf_group_thread_kernel(
     }
 }
 
-// Wide-row leaf hashing: 1 warp (32 threads) per row with coalesced 256-byte
-// global loads and 4-lane warp-shuffle parallel BLAKE2b-512 compression.
+// Wide-row leaf hashing: 8 rows per warp (one 4-lane sub-warp per row) with
+// coalesced 128-byte global loads, zero-bank-conflict `[17]`-strided shared
+// staging (`8,704 B` per 256-thread block), 100% 32/32 lane utilization inside
+// `blake2b512_compress_warp4` (and `blake2b512_derive_v7_zk_salt_warp4`), and
+// coalesced 256-byte digest writeback.
 __global__ void v7_hash_leaf_group_warp_kernel(
     uint64_t* __restrict__ out_digests, const V7MatrixView* __restrict__ matrices,
     size_t matrix_count, size_t row_count, Blake2bInitState leaf_init,
     bool is_zk, V7ZkSaltKeyState salt_key, uint64_t salt_total_height,
     uint64_t salt_start_row) {
-    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][32];
-    __shared__ uint64_t warp_salt[V7_WARPS_PER_BLOCK][V7_ZK_LEAF_SALT_WORDS];
+    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][8][17];
 
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int sub_id = lane >> 2;
     const unsigned int sub = lane & 3U;
+    const unsigned int half = lane >> 4;
+    const unsigned int col16 = lane & 15U;
     const size_t global_warp =
         static_cast<size_t>(blockIdx.x) * V7_WARPS_PER_BLOCK + warp_in_block;
     const size_t total_warps =
         static_cast<size_t>(gridDim.x) * V7_WARPS_PER_BLOCK;
 
-    uint64_t* buf32 = warp_buf[warp_in_block];
-    uint64_t* salt_smem = warp_salt[warp_in_block];
+    uint64_t (*buf)[17] = warp_buf[warp_in_block];
+    uint64_t* my_buf = buf[sub_id];
 
-    for (size_t row = global_warp; row < row_count; row += total_warps) {
+    for (size_t row_base = global_warp * 8U; row_base < row_count;
+         row_base += total_warps * 8U) {
+        const size_t my_row = row_base + sub_id;
+        const bool my_valid = (my_row < row_count);
+        const bool full_warp8 = (row_base + 8U <= row_count);
+
         uint64_t h_lo = leaf_init.h[sub];
         uint64_t h_hi = leaf_init.h[sub + 4U];
         unsigned int buf_len = 0U;
@@ -382,38 +473,48 @@ __global__ void v7_hash_leaf_group_warp_kernel(
         uint64_t t_hi = 0ULL;
 
         for (size_t m = 0; m < matrix_count; ++m) {
-            const uint64_t* src = matrices[m].values + row * matrices[m].width;
+            const uint64_t* base = matrices[m].values;
             const size_t run_len = matrices[m].width;
             size_t pos = 0;
             while (pos < run_len) {
                 if (buf_len == 16U) {
                     t_lo += 128ULL;
                     if (t_lo < 128ULL) ++t_hi;
-                    blake2b512_compress_warp4(h_lo, h_hi, buf32, t_lo, t_hi, false, lane);
+                    blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
                     __syncwarp();
                     buf_len = 0U;
                 }
-                if (buf_len == 0U && run_len - pos >= 32U) {
-                    buf32[lane] = gl_canonicalize(src[pos + lane]);
-                    __syncwarp();
-                    // First 16 words are guaranteed non-final because words 16..31 follow.
-                    t_lo += 128ULL;
-                    if (t_lo < 128ULL) ++t_hi;
-                    blake2b512_compress_warp4(h_lo, h_hi, buf32, t_lo, t_hi, false, lane);
-                    __syncwarp();
-                    if (lane < 16U) {
-                        buf32[lane] = buf32[lane + 16U];
+                if (buf_len == 0U && run_len - pos >= 16U && full_warp8) {
+#pragma unroll
+                    for (unsigned int r2 = 0U; r2 < 8U; r2 += 2U) {
+                        const unsigned int r = r2 + half;
+                        const uint64_t v =
+                            __ldg(base + (row_base + r) * run_len + pos + col16);
+                        buf[r][col16] = gl_canonicalize(v);
                     }
                     __syncwarp();
                     buf_len = 16U;
-                    pos += 32U;
+                    pos += 16U;
                 } else {
                     const unsigned int space = 16U - buf_len;
                     const size_t rem = run_len - pos;
                     const unsigned int take =
                         rem < space ? static_cast<unsigned int>(rem) : space;
-                    if (lane < take) {
-                        buf32[buf_len + lane] = gl_canonicalize(src[pos + lane]);
+                    if (full_warp8 && take >= 8U) {
+                        if (col16 < take) {
+#pragma unroll
+                            for (unsigned int r2 = 0U; r2 < 8U; r2 += 2U) {
+                                const unsigned int r = r2 + half;
+                                const uint64_t v =
+                                    __ldg(base + (row_base + r) * run_len + pos + col16);
+                                buf[r][buf_len + col16] = gl_canonicalize(v);
+                            }
+                        }
+                    } else if (my_valid) {
+                        const uint64_t* src = base + my_row * run_len + pos;
+                        for (unsigned int k = sub; k < take; k += 4U) {
+                            my_buf[buf_len + k] = gl_canonicalize(__ldg(src + k));
+                        }
                     }
                     __syncwarp();
                     buf_len += take;
@@ -423,67 +524,310 @@ __global__ void v7_hash_leaf_group_warp_kernel(
         }
 
         if (is_zk) {
-            if (lane == 0U) {
-                blake2b512_derive_v7_zk_salt_keyed(
-                    salt_key, salt_total_height,
-                    salt_start_row + static_cast<uint64_t>(row), salt_smem);
+            uint64_t s_lo = 0ULL;
+            uint64_t s_hi = 0ULL;
+            blake2b512_derive_v7_zk_salt_warp4(
+                s_lo, s_hi, salt_key, salt_total_height,
+                salt_start_row + static_cast<uint64_t>(my_valid ? my_row : row_base),
+                lane);
+            if (buf_len == 16U) {
+                t_lo += 128ULL;
+                if (t_lo < 128ULL) ++t_hi;
+                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
+                __syncwarp();
+                buf_len = 0U;
             }
-            __syncwarp();
-            unsigned int sp = 0U;
-            while (sp < V7_ZK_LEAF_SALT_WORDS) {
-                if (buf_len == 16U) {
-                    t_lo += 128ULL;
-                    if (t_lo < 128ULL) ++t_hi;
-                    blake2b512_compress_warp4(h_lo, h_hi, buf32, t_lo, t_hi, false, lane);
-                    __syncwarp();
-                    buf_len = 0U;
+            if (buf_len <= 8U) {
+                // Raw pseudorandom salt words: do NOT canonicalize.
+                my_buf[buf_len + sub] = s_lo;
+                my_buf[buf_len + sub + 4U] = s_hi;
+                __syncwarp();
+                buf_len += 8U;
+            } else {
+                const unsigned int first = 16U - buf_len;
+                if (sub < first) {
+                    my_buf[buf_len + sub] = s_lo;
                 }
-                const unsigned int space = 16U - buf_len;
-                const unsigned int rem = V7_ZK_LEAF_SALT_WORDS - sp;
-                const unsigned int take = rem < space ? rem : space;
-                if (lane < take) {
-                    // Raw pseudorandom salt words: do NOT canonicalize.
-                    buf32[buf_len + lane] = salt_smem[sp + lane];
+                if (sub + 4U < first) {
+                    my_buf[buf_len + sub + 4U] = s_hi;
                 }
                 __syncwarp();
-                buf_len += take;
-                sp += take;
+                t_lo += 128ULL;
+                if (t_lo < 128ULL) ++t_hi;
+                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
+                __syncwarp();
+                if (sub >= first) {
+                    my_buf[sub - first] = s_lo;
+                }
+                if (sub + 4U >= first) {
+                    my_buf[sub + 4U - first] = s_hi;
+                }
+                __syncwarp();
+                buf_len = 8U - first;
             }
         }
 
-        if (lane >= buf_len && lane < 16U) {
-            buf32[lane] = 0ULL;
+        for (unsigned int k = buf_len + sub; k < 16U; k += 4U) {
+            my_buf[k] = 0ULL;
         }
         __syncwarp();
         const uint64_t tail_bytes = static_cast<uint64_t>(buf_len) * 8ULL;
         t_lo += tail_bytes;
         if (t_lo < tail_bytes) ++t_hi;
-        blake2b512_compress_warp4(h_lo, h_hi, buf32, t_lo, t_hi, true, lane);
-        if (lane < 4U) {
-            uint64_t* dst = out_digests + row * V7_DIGEST_WORDS;
-            dst[lane] = h_lo;
-            dst[lane + 4U] = h_hi;
+        blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, true, lane);
+        __syncwarp();
+        my_buf[sub] = h_lo;
+        my_buf[sub + 4U] = h_hi;
+        __syncwarp();
+        if (full_warp8) {
+            const unsigned int wr0 = lane >> 3;
+            const unsigned int wc = lane & 7U;
+            out_digests[(row_base + wr0) * V7_DIGEST_WORDS + wc] = buf[wr0][wc];
+            out_digests[(row_base + wr0 + 4U) * V7_DIGEST_WORDS + wc] = buf[wr0 + 4U][wc];
+        } else if (my_valid) {
+            uint64_t* dst = out_digests + my_row * V7_DIGEST_WORDS;
+            dst[sub] = h_lo;
+            dst[sub + 4U] = h_hi;
         }
         __syncwarp();
     }
 }
 
-// Single-block 128-byte 2-to-1 BLAKE2b-512 Merkle internal node compression.
+// Short-row subset leaf hashing: 1 thread per requested row index.
+__global__ void v7_hash_leaf_subset_thread_kernel(
+    uint64_t* __restrict__ out_digests, const V7MatrixView* __restrict__ matrices,
+    size_t matrix_count, const uint64_t* __restrict__ row_indices,
+    size_t num_rows, Blake2bInitState leaf_init, bool is_zk,
+    V7ZkSaltKeyState salt_key, uint64_t salt_total_height) {
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         idx < num_rows; idx += stride) {
+        const size_t row = static_cast<size_t>(row_indices[idx]);
+        Blake2b512WordHasher hasher;
+        hasher.init(leaf_init);
+        for (size_t m = 0; m < matrix_count; ++m) {
+            const uint64_t* ptr = matrices[m].values + row * matrices[m].width;
+            const size_t width = matrices[m].width;
+            for (size_t c = 0; c < width; ++c) {
+                hasher.push_word(gl_canonicalize(ptr[c]));
+            }
+        }
+        if (is_zk) {
+            uint64_t salt[V7_ZK_LEAF_SALT_WORDS];
+            blake2b512_derive_v7_zk_salt_keyed(
+                salt_key, salt_total_height, static_cast<uint64_t>(row), salt);
+#pragma unroll
+            for (unsigned int s = 0; s < V7_ZK_LEAF_SALT_WORDS; ++s) {
+                hasher.push_word(salt[s]);
+            }
+        }
+        hasher.finalize(out_digests + idx * V7_DIGEST_WORDS);
+    }
+}
+
+// Wide-row subset leaf hashing: 8 requested rows per warp (4-lane sub-warp
+// BLAKE2b-512 compression per row), eliminating D2H bulk row downloads and CPU
+// rehashing during `V7TruncatedMerkleTree::{verify_spot_check,open_multi_proof}`.
+__global__ void v7_hash_leaf_subset_warp_kernel(
+    uint64_t* __restrict__ out_digests, const V7MatrixView* __restrict__ matrices,
+    size_t matrix_count, const uint64_t* __restrict__ row_indices,
+    size_t num_rows, Blake2bInitState leaf_init, bool is_zk,
+    V7ZkSaltKeyState salt_key, uint64_t salt_total_height) {
+    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][8][17];
+
+    const unsigned int warp_in_block = threadIdx.x >> 5;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int sub_id = lane >> 2;
+    const unsigned int sub = lane & 3U;
+    const size_t global_warp =
+        static_cast<size_t>(blockIdx.x) * V7_WARPS_PER_BLOCK + warp_in_block;
+    const size_t total_warps =
+        static_cast<size_t>(gridDim.x) * V7_WARPS_PER_BLOCK;
+
+    uint64_t* my_buf = warp_buf[warp_in_block][sub_id];
+
+    for (size_t idx_base = global_warp * 8U; idx_base < num_rows;
+         idx_base += total_warps * 8U) {
+        const size_t my_idx = idx_base + sub_id;
+        const bool my_valid = (my_idx < num_rows);
+        const size_t my_row =
+            my_valid ? static_cast<size_t>(row_indices[my_idx]) : 0;
+
+        uint64_t h_lo = leaf_init.h[sub];
+        uint64_t h_hi = leaf_init.h[sub + 4U];
+        unsigned int buf_len = 0U;
+        uint64_t t_lo = 0ULL;
+        uint64_t t_hi = 0ULL;
+
+        for (size_t m = 0; m < matrix_count; ++m) {
+            const uint64_t* base = matrices[m].values;
+            const size_t run_len = matrices[m].width;
+            size_t pos = 0;
+            while (pos < run_len) {
+                if (buf_len == 16U) {
+                    t_lo += 128ULL;
+                    if (t_lo < 128ULL) ++t_hi;
+                    blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
+                    __syncwarp();
+                    buf_len = 0U;
+                }
+                const unsigned int space = 16U - buf_len;
+                const size_t rem = run_len - pos;
+                const unsigned int take =
+                    rem < space ? static_cast<unsigned int>(rem) : space;
+                if (my_valid) {
+                    const uint64_t* src = base + my_row * run_len + pos;
+                    for (unsigned int k = sub; k < take; k += 4U) {
+                        my_buf[buf_len + k] = gl_canonicalize(__ldg(src + k));
+                    }
+                }
+                __syncwarp();
+                buf_len += take;
+                pos += take;
+            }
+        }
+
+        if (is_zk) {
+            uint64_t s_lo = 0ULL;
+            uint64_t s_hi = 0ULL;
+            blake2b512_derive_v7_zk_salt_warp4(
+                s_lo, s_hi, salt_key, salt_total_height,
+                static_cast<uint64_t>(my_row), lane);
+            if (buf_len == 16U) {
+                t_lo += 128ULL;
+                if (t_lo < 128ULL) ++t_hi;
+                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
+                __syncwarp();
+                buf_len = 0U;
+            }
+            if (buf_len <= 8U) {
+                my_buf[buf_len + sub] = s_lo;
+                my_buf[buf_len + sub + 4U] = s_hi;
+                __syncwarp();
+                buf_len += 8U;
+            } else {
+                const unsigned int first = 16U - buf_len;
+                if (sub < first) {
+                    my_buf[buf_len + sub] = s_lo;
+                }
+                if (sub + 4U < first) {
+                    my_buf[buf_len + sub + 4U] = s_hi;
+                }
+                __syncwarp();
+                t_lo += 128ULL;
+                if (t_lo < 128ULL) ++t_hi;
+                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
+                __syncwarp();
+                if (sub >= first) {
+                    my_buf[sub - first] = s_lo;
+                }
+                if (sub + 4U >= first) {
+                    my_buf[sub + 4U - first] = s_hi;
+                }
+                __syncwarp();
+                buf_len = 8U - first;
+            }
+        }
+
+        for (unsigned int k = buf_len + sub; k < 16U; k += 4U) {
+            my_buf[k] = 0ULL;
+        }
+        __syncwarp();
+        const uint64_t tail_bytes = static_cast<uint64_t>(buf_len) * 8ULL;
+        t_lo += tail_bytes;
+        if (t_lo < tail_bytes) ++t_hi;
+        blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, true, lane);
+        __syncwarp();
+        if (my_valid) {
+            uint64_t* dst = out_digests + my_idx * V7_DIGEST_WORDS;
+            dst[sub] = h_lo;
+            dst[sub + 4U] = h_hi;
+        }
+        __syncwarp();
+    }
+}
+
+// Single-block 128-byte 2-to-1 BLAKE2b-512 Merkle internal node compression:
+// 8 nodes per warp with coalesced 256-byte global loads/stores, zero-bank-conflict
+// `[17]`-strided SMEM staging, and 100% 32/32 lane utilization via `warp4`.
 // When `adjacent == true`, compresses `(left[2*i], left[2*i + 1])`;
 // when `adjacent == false`, compresses `(left[i], right[i])` (height injection).
 __global__ void v7_compress_digest_pairs_kernel(
-    uint64_t* output, const uint64_t* left,
-    const uint64_t* right, size_t pair_count, bool adjacent,
+    uint64_t* __restrict__ output, const uint64_t* __restrict__ left,
+    const uint64_t* __restrict__ right, size_t pair_count, bool adjacent,
     Blake2bInitState compress_init) {
-    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
-    for (size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         i < pair_count; i += stride) {
-        const uint64_t* lhs = adjacent ? (left + (2 * i) * V7_DIGEST_WORDS)
-                                       : (left + i * V7_DIGEST_WORDS);
-        const uint64_t* rhs = adjacent ? (left + (2 * i + 1) * V7_DIGEST_WORDS)
-                                       : (right + i * V7_DIGEST_WORDS);
-        blake2b512_compress_node(compress_init, lhs, rhs,
-                                 output + i * V7_DIGEST_WORDS);
+    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][8][17];
+
+    const unsigned int warp_in_block = threadIdx.x >> 5;
+    const unsigned int lane = threadIdx.x & 31U;
+    const unsigned int sub_id = lane >> 2;
+    const unsigned int sub = lane & 3U;
+    const size_t global_warp =
+        static_cast<size_t>(blockIdx.x) * V7_WARPS_PER_BLOCK + warp_in_block;
+    const size_t total_warps =
+        static_cast<size_t>(gridDim.x) * V7_WARPS_PER_BLOCK;
+
+    uint64_t (*buf)[17] = warp_buf[warp_in_block];
+    uint64_t* my_buf = buf[sub_id];
+
+    for (size_t pair_base = global_warp * 8U; pair_base < pair_count;
+         pair_base += total_warps * 8U) {
+        const size_t my_pair = pair_base + sub_id;
+        const bool full_warp8 = (pair_base + 8U <= pair_count);
+
+        if (full_warp8) {
+            if (adjacent) {
+                const uint64_t* src = left + pair_base * 16U;
+#pragma unroll
+                for (unsigned int k = 0U; k < 4U; ++k) {
+                    const unsigned int idx = k * 32U + lane;
+                    buf[idx >> 4][idx & 15U] = __ldg(src + idx);
+                }
+            } else {
+                const uint64_t* lsrc = left + pair_base * 8U;
+                const uint64_t* rsrc = right + pair_base * 8U;
+#pragma unroll
+                for (unsigned int k = 0U; k < 2U; ++k) {
+                    const unsigned int idx = k * 32U + lane;
+                    buf[idx >> 3][idx & 7U] = __ldg(lsrc + idx);
+                }
+#pragma unroll
+                for (unsigned int k = 0U; k < 2U; ++k) {
+                    const unsigned int idx = k * 32U + lane;
+                    buf[idx >> 3][8U + (idx & 7U)] = __ldg(rsrc + idx);
+                }
+            }
+        } else if (my_pair < pair_count) {
+            const uint64_t* lhs = adjacent ? (left + (2U * my_pair) * V7_DIGEST_WORDS)
+                                           : (left + my_pair * V7_DIGEST_WORDS);
+            const uint64_t* rhs = adjacent ? (left + (2U * my_pair + 1U) * V7_DIGEST_WORDS)
+                                           : (right + my_pair * V7_DIGEST_WORDS);
+            my_buf[sub] = __ldg(lhs + sub);
+            my_buf[sub + 4U] = __ldg(lhs + sub + 4U);
+            my_buf[8U + sub] = __ldg(rhs + sub);
+            my_buf[8U + sub + 4U] = __ldg(rhs + sub + 4U);
+        }
+        __syncwarp();
+
+        uint64_t h_lo = compress_init.h[sub];
+        uint64_t h_hi = compress_init.h[sub + 4U];
+        blake2b512_compress_warp4(h_lo, h_hi, my_buf, 128ULL, 0ULL, true, lane);
+        __syncwarp();
+
+        my_buf[sub] = h_lo;
+        my_buf[sub + 4U] = h_hi;
+        __syncwarp();
+        if (full_warp8) {
+            const unsigned int wr0 = lane >> 3;
+            const unsigned int wc = lane & 7U;
+            output[(pair_base + wr0) * V7_DIGEST_WORDS + wc] = buf[wr0][wc];
+            output[(pair_base + wr0 + 4U) * V7_DIGEST_WORDS + wc] = buf[wr0 + 4U][wc];
+        } else if (my_pair < pair_count) {
+            uint64_t* dst = output + my_pair * V7_DIGEST_WORDS;
+            dst[sub] = h_lo;
+            dst[sub + 4U] = h_hi;
+        }
+        __syncwarp();
     }
 }
 
@@ -530,7 +874,7 @@ cudaError_t v7_launch_leaf_group(
             out_digests, dev_views, matrix_count, row_count, leaf_init, is_zk,
             salt_key, salt_total_height, salt_start_row);
     } else {
-        v7_hash_leaf_group_warp_kernel<<<v7_warp_blocks_for(row_count), V7_THREADS,
+        v7_hash_leaf_group_warp_kernel<<<v7_warp8_blocks_for(row_count), V7_THREADS,
                                          0, cudaStreamPerThread>>>(
             out_digests, dev_views, matrix_count, row_count, leaf_init, is_zk,
             salt_key, salt_total_height, salt_start_row);
@@ -912,6 +1256,62 @@ __global__ void v7_finish_lde_interpolation_blocks_kernel(
     }
 }
 
+__global__ void v7_interpolate_chunk_tile_1pt_kernel(
+    const uint64_t* __restrict__ chunk_values, const uint64_t* __restrict__ coset,
+    const Ext5* __restrict__ inv0, Ext5* __restrict__ partial0,
+    size_t width, size_t row_start, size_t row_count) {
+    __shared__ Ext5 sums0[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 weights0[V7_INTERP_ROWS_1PT];
+
+    const size_t row_tile = static_cast<size_t>(blockIdx.x);
+    const size_t local_begin = row_tile * V7_INTERP_ROWS_1PT;
+    const size_t local_end =
+        local_begin + V7_INTERP_ROWS_1PT < row_count ? local_begin + V7_INTERP_ROWS_1PT : row_count;
+    const size_t col = static_cast<size_t>(blockIdx.y) * V7_INTERP_COLUMNS + threadIdx.x;
+    const size_t linear = static_cast<size_t>(threadIdx.y) * V7_INTERP_COLUMNS + threadIdx.x;
+
+    for (size_t off = linear; local_begin + off < local_end;
+         off += V7_INTERP_COLUMNS * V7_INTERP_LANES) {
+        const size_t global_row = row_start + local_begin + off;
+        const uint64_t x = __ldg(coset + global_row);
+        weights0[off] = ext5_mul_base(inv0[global_row], x);
+    }
+    __syncthreads();
+
+    GlAcc192 a0[5] = {gl_acc192_zero(), gl_acc192_zero(), gl_acc192_zero(),
+                      gl_acc192_zero(), gl_acc192_zero()};
+    if (col < width) {
+        for (size_t local = local_begin + threadIdx.y; local < local_end;
+             local += V7_INTERP_LANES) {
+            const uint64_t v = gl_canonicalize(__ldg(chunk_values + local * width + col));
+            const Ext5 w0 = weights0[local - local_begin];
+            gl_acc192_madd(a0[0], w0.c0, v);
+            gl_acc192_madd(a0[1], w0.c1, v);
+            gl_acc192_madd(a0[2], w0.c2, v);
+            gl_acc192_madd(a0[3], w0.c3, v);
+            gl_acc192_madd(a0[4], w0.c4, v);
+        }
+    }
+    sums0[threadIdx.y][threadIdx.x] = {
+        gl_acc192_reduce(a0[0]), gl_acc192_reduce(a0[1]),
+        gl_acc192_reduce(a0[2]), gl_acc192_reduce(a0[3]),
+        gl_acc192_reduce(a0[4]),
+    };
+    __syncthreads();
+
+    for (unsigned int stride = V7_INTERP_LANES / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.y < stride) {
+            sums0[threadIdx.y][threadIdx.x] =
+                ext5_add(sums0[threadIdx.y][threadIdx.x],
+                         sums0[threadIdx.y + stride][threadIdx.x]);
+        }
+        __syncthreads();
+    }
+    if (threadIdx.y == 0 && col < width) {
+        partial0[row_tile * width + col] = sums0[0][threadIdx.x];
+    }
+}
+
 __global__ void v7_interpolate_chunk_tile_kernel(
     const uint64_t* chunk_values, const uint64_t* coset,
     const Ext5* inv0, const Ext5* inv1, Ext5* partial0, Ext5* partial1,
@@ -939,18 +1339,38 @@ __global__ void v7_interpolate_chunk_tile_kernel(
     }
     __syncthreads();
 
-    Ext5 s0 = ext5_zero();
-    Ext5 s1 = ext5_zero();
+    GlAcc192 a0[5] = {gl_acc192_zero(), gl_acc192_zero(), gl_acc192_zero(),
+                      gl_acc192_zero(), gl_acc192_zero()};
+    GlAcc192 a1[5] = {gl_acc192_zero(), gl_acc192_zero(), gl_acc192_zero(),
+                      gl_acc192_zero(), gl_acc192_zero()};
     if (col < width) {
         for (size_t local = local_begin + threadIdx.y; local < local_end;
              local += V7_INTERP_LANES) {
-            const uint64_t v = chunk_values[local * width + col];
-            s0 = ext5_fmadd_base(s0, weights0[local - local_begin], v);
+            const uint64_t v = gl_canonicalize(__ldg(chunk_values + local * width + col));
+            const Ext5 w0 = weights0[local - local_begin];
+            gl_acc192_madd(a0[0], w0.c0, v);
+            gl_acc192_madd(a0[1], w0.c1, v);
+            gl_acc192_madd(a0[2], w0.c2, v);
+            gl_acc192_madd(a0[3], w0.c3, v);
+            gl_acc192_madd(a0[4], w0.c4, v);
             if (inv1 != nullptr) {
-                s1 = ext5_fmadd_base(s1, weights1[local - local_begin], v);
+                const Ext5 w1 = weights1[local - local_begin];
+                gl_acc192_madd(a1[0], w1.c0, v);
+                gl_acc192_madd(a1[1], w1.c1, v);
+                gl_acc192_madd(a1[2], w1.c2, v);
+                gl_acc192_madd(a1[3], w1.c3, v);
+                gl_acc192_madd(a1[4], w1.c4, v);
             }
         }
     }
+    const Ext5 s0 = {gl_acc192_reduce(a0[0]), gl_acc192_reduce(a0[1]),
+                     gl_acc192_reduce(a0[2]), gl_acc192_reduce(a0[3]),
+                     gl_acc192_reduce(a0[4])};
+    const Ext5 s1 = (inv1 != nullptr)
+                        ? Ext5{gl_acc192_reduce(a1[0]), gl_acc192_reduce(a1[1]),
+                               gl_acc192_reduce(a1[2]), gl_acc192_reduce(a1[3]),
+                               gl_acc192_reduce(a1[4])}
+                        : ext5_zero();
     sums0[threadIdx.y][threadIdx.x] = s0;
     sums1[threadIdx.y][threadIdx.x] = s1;
     __syncthreads();
@@ -1007,67 +1427,22 @@ __global__ void v7_scale_chunk_interp_outputs_kernel(
     }
 }
 
-// Narrow-matrix multi-point resident opening reduction over Fp^5 (width <= 4)
-// with 192-bit deferred accumulation and compile-time unrolled point count.
-template <int NumPts>
-__global__ void v7_accumulate_reduced_opening_narrow_kernel(
-    Ext5* __restrict__ output, const uint64_t* __restrict__ values,
-    size_t width, size_t height, size_t row_start,
-    const Ext5* __restrict__ inv_denoms_base,
-    const Ext5* __restrict__ col_weights, V7ReducePtSet pt_set) {
-    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
-    for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         row < height; row += stride) {
-        GlAcc192 a0 = gl_acc192_zero();
-        GlAcc192 a1 = gl_acc192_zero();
-        GlAcc192 a2 = gl_acc192_zero();
-        GlAcc192 a3 = gl_acc192_zero();
-        GlAcc192 a4 = gl_acc192_zero();
-        const uint64_t* row_ptr = values + row * width;
-        for (size_t c = 0; c < width; ++c) {
-            const uint64_t v = row_ptr[c];
-            const Ext5 w = col_weights[c];
-            gl_acc192_madd(a0, w.c0, v);
-            gl_acc192_madd(a1, w.c1, v);
-            gl_acc192_madd(a2, w.c2, v);
-            gl_acc192_madd(a3, w.c3, v);
-            gl_acc192_madd(a4, w.c4, v);
-        }
-        const Ext5 compressed = {
-            gl_acc192_reduce(a0), gl_acc192_reduce(a1), gl_acc192_reduce(a2),
-            gl_acc192_reduce(a3), gl_acc192_reduce(a4),
-        };
-        Ext5 acc = output[row];
-        const size_t inv_row = row_start + row;
-#pragma unroll
-        for (int p = 0; p < NumPts; ++p) {
-            const Ext5 term = ext5_mul(
-                pt_set.pts[p].offset,
-                ext5_mul(ext5_sub(pt_set.pts[p].y, compressed),
-                         inv_denoms_base[pt_set.pts[p].inv_offset + inv_row]));
-            acc = ext5_add(acc, term);
-        }
-        output[row] = acc;
-    }
-}
-
-// Coalesced 1-thread-per-row tiled multi-point resident opening reduction over Fp^5.
-// Each warp (32 threads) processes 32 consecutive rows using a bank-conflict-free
-// 32x17 shared-memory staging tile:
-//   - 100% coalesced 128-byte global matrix loads across column tiles of 16
-//   - 192-bit deferred accumulation (only 5 Goldilocks reductions per row!)
-//   - 100% 32/32 lane utilization on `ext5_mul` + coalesced `inv_denoms`/`output` RMW
-//   - compile-time unrolled `NumPts` (1..4) with zero runtime array indexing
+// Coalesced 1-thread-per-row fused multi-matrix resident opening reduction over Fp^5.
+// Processes ALL matrices at the same `(reduced, height, row_start)` in ONE kernel launch:
+//   - 100% coalesced 128-byte global matrix loads across 32x16 bank-conflict-free SMEM tiles
+//   - 192-bit deferred accumulation (only 5 Goldilocks reductions per matrix row!)
+//   - Reads `inv_denoms` and reads+writes `output` EXACTLY ONCE across all matrices in the group!
 constexpr unsigned int V7_REDUCE_WARPS = 4;
 constexpr unsigned int V7_REDUCE_THREADS = V7_REDUCE_WARPS * 32U;
 constexpr unsigned int V7_REDUCE_COL_TILE = 16;
 
 template <int NumPts>
-__global__ void v7_accumulate_reduced_opening_tiled_kernel(
-    Ext5* __restrict__ output, const uint64_t* __restrict__ values,
-    size_t width, size_t height, size_t row_start,
+__global__ void v7_accumulate_reduced_opening_multi_kernel(
+    Ext5* __restrict__ output,
+    const V7ReduceMatrixDesc* __restrict__ mats, size_t mat_count,
+    size_t height, size_t row_start,
     const Ext5* __restrict__ inv_denoms_base,
-    const Ext5* __restrict__ col_weights, V7ReducePtSet pt_set) {
+    const Ext5* __restrict__ col_weights, V7ReduceGroupPts group_pts) {
     __shared__ uint64_t tile[V7_REDUCE_WARPS][32][V7_REDUCE_COL_TILE + 1];
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const unsigned int lane = threadIdx.x & 31U;
@@ -1081,56 +1456,93 @@ __global__ void v7_accumulate_reduced_opening_tiled_kernel(
     for (size_t row_base = global_warp * 32U; row_base < height;
          row_base += warp_stride * 32U) {
         const size_t rem = height - row_base;
-        const unsigned int rows_valid = rem < 32U ? static_cast<unsigned int>(rem) : 32U;
+        const unsigned int rows_valid =
+            rem < 32U ? static_cast<unsigned int>(rem) : 32U;
 
-        GlAcc192 a0 = gl_acc192_zero();
-        GlAcc192 a1 = gl_acc192_zero();
-        GlAcc192 a2 = gl_acc192_zero();
-        GlAcc192 a3 = gl_acc192_zero();
-        GlAcc192 a4 = gl_acc192_zero();
+        Ext5 pt_acc[NumPts];
+#pragma unroll
+        for (int p = 0; p < NumPts; ++p) {
+            pt_acc[p] = ext5_zero();
+        }
 
-        for (size_t c_base = 0; c_base < width; c_base += V7_REDUCE_COL_TILE) {
-            const size_t c_rem = width - c_base;
-            const unsigned int c_len =
-                c_rem < V7_REDUCE_COL_TILE ? static_cast<unsigned int>(c_rem)
-                                           : V7_REDUCE_COL_TILE;
-            if (c_sub < c_len) {
-                for (unsigned int r = r_sub; r < rows_valid; r += 2U) {
-                    tile[warp_in_block][r][c_sub] =
-                        __ldg(values + (row_base + r) * width + c_base + c_sub);
+        for (size_t m = 0; m < mat_count; ++m) {
+            const uint64_t* values = mats[m].values;
+            const size_t width = mats[m].width;
+            const uint32_t pt_mask = mats[m].pt_mask;
+
+            GlAcc192 a0 = gl_acc192_zero();
+            GlAcc192 a1 = gl_acc192_zero();
+            GlAcc192 a2 = gl_acc192_zero();
+            GlAcc192 a3 = gl_acc192_zero();
+            GlAcc192 a4 = gl_acc192_zero();
+
+            if (width <= 4U) {
+                if (lane < rows_valid) {
+                    const uint64_t* row_ptr = values + (row_base + lane) * width;
+                    for (size_t c = 0; c < width; ++c) {
+                        const uint64_t v = __ldg(row_ptr + c);
+                        const Ext5 w = col_weights[c];
+                        gl_acc192_madd(a0, w.c0, v);
+                        gl_acc192_madd(a1, w.c1, v);
+                        gl_acc192_madd(a2, w.c2, v);
+                        gl_acc192_madd(a3, w.c3, v);
+                        gl_acc192_madd(a4, w.c4, v);
+                    }
+                }
+            } else {
+                for (size_t c_base = 0; c_base < width; c_base += V7_REDUCE_COL_TILE) {
+                    const size_t c_rem = width - c_base;
+                    const unsigned int c_len =
+                        c_rem < V7_REDUCE_COL_TILE ? static_cast<unsigned int>(c_rem)
+                                                   : V7_REDUCE_COL_TILE;
+                    const uint64_t* tile_base = values + row_base * width + c_base;
+                    if (c_sub < c_len) {
+                        for (unsigned int r = r_sub; r < rows_valid; r += 2U) {
+                            tile[warp_in_block][r][c_sub] =
+                                __ldg(tile_base + r * width + c_sub);
+                        }
+                    }
+                    __syncwarp();
+                    if (lane < rows_valid) {
+                        for (unsigned int k = 0; k < c_len; ++k) {
+                            const uint64_t v = tile[warp_in_block][lane][k];
+                            const Ext5 w = col_weights[c_base + k];
+                            gl_acc192_madd(a0, w.c0, v);
+                            gl_acc192_madd(a1, w.c1, v);
+                            gl_acc192_madd(a2, w.c2, v);
+                            gl_acc192_madd(a3, w.c3, v);
+                            gl_acc192_madd(a4, w.c4, v);
+                        }
+                    }
+                    __syncwarp();
                 }
             }
-            __syncwarp();
+
             if (lane < rows_valid) {
-                for (unsigned int k = 0; k < c_len; ++k) {
-                    const uint64_t v = tile[warp_in_block][lane][k];
-                    const Ext5 w = col_weights[c_base + k];
-                    gl_acc192_madd(a0, w.c0, v);
-                    gl_acc192_madd(a1, w.c1, v);
-                    gl_acc192_madd(a2, w.c2, v);
-                    gl_acc192_madd(a3, w.c3, v);
-                    gl_acc192_madd(a4, w.c4, v);
+                const Ext5 compressed = {
+                    gl_acc192_reduce(a0), gl_acc192_reduce(a1),
+                    gl_acc192_reduce(a2), gl_acc192_reduce(a3),
+                    gl_acc192_reduce(a4),
+                };
+#pragma unroll
+                for (int p = 0; p < NumPts; ++p) {
+                    if ((pt_mask & (1U << p)) != 0U) {
+                        pt_acc[p] = ext5_add(
+                            pt_acc[p], ext5_mul(mats[m].offsets[p], compressed));
+                    }
                 }
             }
-            __syncwarp();
         }
 
         if (lane < rows_valid) {
             const size_t row = row_base + lane;
-            const Ext5 compressed = {
-                gl_acc192_reduce(a0), gl_acc192_reduce(a1),
-                gl_acc192_reduce(a2), gl_acc192_reduce(a3),
-                gl_acc192_reduce(a4),
-            };
-            Ext5 acc = output[row];
             const size_t inv_row = row_start + row;
+            Ext5 acc = output[row];
 #pragma unroll
             for (int p = 0; p < NumPts; ++p) {
-                const Ext5 term = ext5_mul(
-                    pt_set.pts[p].offset,
-                    ext5_mul(ext5_sub(pt_set.pts[p].y, compressed),
-                             inv_denoms_base[pt_set.pts[p].inv_offset + inv_row]));
-                acc = ext5_add(acc, term);
+                const Ext5 diff = ext5_sub(group_pts.const_y_sum[p], pt_acc[p]);
+                const Ext5 inv = inv_denoms_base[group_pts.inv_offsets[p] + inv_row];
+                acc = ext5_add(acc, ext5_mul(diff, inv));
             }
             output[row] = acc;
         }
@@ -1138,26 +1550,19 @@ __global__ void v7_accumulate_reduced_opening_tiled_kernel(
 }
 
 template <int NumPts>
-cudaError_t v7_launch_reduce_kernel(
-    Ext5* output, const uint64_t* values, size_t width, size_t height,
-    size_t row_start, const Ext5* inv_denoms, const Ext5* col_weights,
-    const V7ReducePtSet& pt_set) {
-    if (width <= 4U) {
-        v7_accumulate_reduced_opening_narrow_kernel<NumPts><<<
-            v7_blocks_for(height), V7_THREADS, 0, cudaStreamPerThread>>>(
-            output, values, width, height, row_start, inv_denoms, col_weights,
-            pt_set);
-    } else {
-        const size_t warps_needed = (height + 31U) >> 5;
-        const size_t blocks_needed =
-            (warps_needed + V7_REDUCE_WARPS - 1U) / V7_REDUCE_WARPS;
-        const unsigned int grid = static_cast<unsigned int>(
-            blocks_needed < V7_MAX_BLOCKS ? blocks_needed : V7_MAX_BLOCKS);
-        v7_accumulate_reduced_opening_tiled_kernel<NumPts><<<
-            grid, V7_REDUCE_THREADS, 0, cudaStreamPerThread>>>(
-            output, values, width, height, row_start, inv_denoms, col_weights,
-            pt_set);
-    }
+cudaError_t v7_launch_reduce_multi_kernel(
+    Ext5* output, const V7ReduceMatrixDesc* dev_mats, size_t mat_count,
+    size_t height, size_t row_start, const Ext5* inv_denoms,
+    const Ext5* col_weights, const V7ReduceGroupPts& group_pts) {
+    const size_t warps_needed = (height + 31U) >> 5;
+    const size_t blocks_needed =
+        (warps_needed + V7_REDUCE_WARPS - 1U) / V7_REDUCE_WARPS;
+    const unsigned int grid = static_cast<unsigned int>(
+        blocks_needed < V7_MAX_BLOCKS ? blocks_needed : V7_MAX_BLOCKS);
+    v7_accumulate_reduced_opening_multi_kernel<NumPts><<<
+        grid, V7_REDUCE_THREADS, 0, cudaStreamPerThread>>>(
+        output, dev_mats, mat_count, height, row_start, inv_denoms,
+        col_weights, group_pts);
     return cudaGetLastError();
 }
 
@@ -2010,9 +2415,11 @@ __global__ void v7_blake2b_grind_kernel(
     const uint64_t stride =
         static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
 
-    for (uint64_t off = tid; off < count; off += stride) {
+    uint32_t iter = 0U;
+    for (uint64_t off = tid; off < count; off += stride, ++iter) {
         const uint64_t w = base + off;
-        if (w >= *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
+        if ((iter & 15U) == 0U && iter > 0U &&
+            w >= *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
             break;
         }
         uint64_t h[8];
@@ -2302,6 +2709,101 @@ extern "C" int multi_stark_cuda_v7_hash_hybrid_height_group(
     return static_cast<int>(status);
 }
 
+extern "C" int multi_stark_cuda_v7_hash_leaf_rows_subset(
+    int device_id, uint64_t* host_digests, const void* const* lde_handles,
+    size_t lde_count, size_t height, const uint64_t* row_indices,
+    size_t num_rows, uint32_t leaf_domain_id, const uint8_t* salt_seed) {
+    if (device_id < 0 || !host_digests || !lde_handles || lde_count == 0 ||
+        !v7_is_power_of_two(height) || !row_indices || num_rows == 0 ||
+        !v7_valid_domain(leaf_domain_id) ||
+        !v7_product_fits(num_rows, V7_DIGEST_BYTES) ||
+        !v7_product_fits(num_rows, sizeof(uint64_t)) ||
+        !v7_product_fits(lde_count, sizeof(V7MatrixView))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t r = 0; r < num_rows; ++r) {
+        if (row_indices[r] >= height) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    V7MatrixView* host_views = new (std::nothrow) V7MatrixView[lde_count];
+    if (!host_views) return static_cast<int>(cudaErrorMemoryAllocation);
+    size_t total_base_words = 0;
+    for (size_t i = 0; i < lde_count; ++i) {
+        const uint64_t* dev_ptr = nullptr;
+        size_t lde_h = 0, lde_w = 0;
+        if (!lde_handles[i] ||
+            multi_stark_cuda_lde_inspect(lde_handles[i], &dev_ptr, &lde_h, &lde_w) != 0 ||
+            !dev_ptr || lde_h != height || lde_w == 0) {
+            delete[] host_views;
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        host_views[i] = {dev_ptr, lde_w};
+        total_base_words += lde_w;
+    }
+
+    cudaError_t status = cudaSetDevice(device_id);
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t views_bytes = lde_count * sizeof(V7MatrixView);
+    const size_t idx_bytes = num_rows * sizeof(uint64_t);
+    const size_t dig_bytes = num_rows * V7_DIGEST_BYTES;
+    const size_t off_idx = align64(views_bytes);
+    const size_t off_dig = off_idx + align64(idx_bytes);
+    const size_t total_bytes = off_dig + dig_bytes;
+
+    uint8_t* dev_slab = nullptr;
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&dev_slab), total_bytes);
+    }
+    V7MatrixView* dev_views =
+        dev_slab ? reinterpret_cast<V7MatrixView*>(dev_slab) : nullptr;
+    uint64_t* dev_indices =
+        dev_slab ? reinterpret_cast<uint64_t*>(dev_slab + off_idx) : nullptr;
+    uint64_t* dev_digests =
+        dev_slab ? reinterpret_cast<uint64_t*>(dev_slab + off_dig) : nullptr;
+
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_views, host_views, views_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_indices, row_indices, idx_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const Blake2bInitState leaf_init =
+            blake2b512_make_domain_state(leaf_domain_id);
+        const bool is_zk = (salt_seed != nullptr);
+        const V7ZkSaltKeyState salt_key =
+            is_zk ? blake2b512_prepare_v7_zk_salt_key(salt_seed)
+                  : V7ZkSaltKeyState{};
+        if (total_base_words <= V7_SHORT_ROW_WORD_LIMIT) {
+            v7_hash_leaf_subset_thread_kernel<<<v7_blocks_for(num_rows),
+                                                V7_THREADS, 0,
+                                                cudaStreamPerThread>>>(
+                dev_digests, dev_views, lde_count, dev_indices, num_rows,
+                leaf_init, is_zk, salt_key, static_cast<uint64_t>(height));
+        } else {
+            v7_hash_leaf_subset_warp_kernel<<<v7_warp8_blocks_for(num_rows),
+                                              V7_THREADS, 0,
+                                              cudaStreamPerThread>>>(
+                dev_digests, dev_views, lde_count, dev_indices, num_rows,
+                leaf_init, is_zk, salt_key, static_cast<uint64_t>(height));
+        }
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(host_digests, dev_digests, dig_bytes,
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    const cudaError_t freed = v7_free(dev_slab);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_views;
+    if (status == cudaSuccess) status = freed;
+    if (status == cudaSuccess) status = synced;
+    return static_cast<int>(status);
+}
+
 extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
     int device_id, void** handle, uint64_t* root,
     const void* const* lde_handles, const uint64_t* const* host_values,
@@ -2408,7 +2910,7 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
         count >>= 1;
         uint64_t* next = tree->digests + word_offset;
 
-        v7_compress_digest_pairs_kernel<<<v7_blocks_for(count), V7_THREADS, 0,
+        v7_compress_digest_pairs_kernel<<<v7_warp8_blocks_for(count), V7_THREADS, 0,
                                           cudaStreamPerThread>>>(
             next, current, current, count, true, compress_init);
         status = cudaGetLastError();
@@ -2421,7 +2923,7 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
             status = fill_height_group(injected_digests, count);
         }
         if (status == cudaSuccess && inject) {
-            v7_compress_digest_pairs_kernel<<<v7_blocks_for(count), V7_THREADS,
+            v7_compress_digest_pairs_kernel<<<v7_warp8_blocks_for(count), V7_THREADS,
                                               0, cudaStreamPerThread>>>(
                 next, next, injected_digests, count, false, compress_init);
             status = cudaGetLastError();
@@ -2544,7 +3046,7 @@ extern "C" int multi_stark_cuda_v7_fri_merkle_create(
         word_offset += count * V7_DIGEST_WORDS;
         count >>= 1;
         uint64_t* next = tree->digests + word_offset;
-        v7_compress_digest_pairs_kernel<<<v7_blocks_for(count), V7_THREADS, 0,
+        v7_compress_digest_pairs_kernel<<<v7_warp8_blocks_for(count), V7_THREADS, 0,
                                           cudaStreamPerThread>>>(
             next, current, current, count, true, compress_init);
         status = cudaGetLastError();
@@ -2825,12 +3327,7 @@ extern "C" int multi_stark_cuda_v7_fri_workspace_create(
     status = v7_malloc(reinterpret_cast<void**>(&w->inv_denoms),
                        inv_count * sizeof(Ext5));
     if (status == cudaSuccess) {
-        status = v7_malloc(reinterpret_cast<void**>(&w->coset),
-                           coset_count * sizeof(uint64_t));
-    }
-    if (status == cudaSuccess) {
-        status = cudaMemcpyAsync(w->coset, coset, coset_count * sizeof(uint64_t),
-                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+        status = v7_cached_coset_device(device_id, coset, coset_count, &w->coset);
     }
     if (status == cudaSuccess) {
         status = v7_malloc(reinterpret_cast<void**>(&norms),
@@ -3065,67 +3562,157 @@ extern "C" int multi_stark_cuda_v7_fri_reduce_batch(
     if (status != cudaSuccess) return static_cast<int>(status);
     auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
     status = v7_ensure_weights(w, col_weights, weight_count);
-    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
-        const auto& t0 = tasks[i];
-        auto* r = static_cast<ResidentV7ReducedOpening*>(t0.reduced);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    // Group ALL tasks across all rounds targeting the same `(reduced, height, row_start)`
+    // and up to 4 unique opening points (`zeta, zeta*g, z0`) into ONE fused multi-matrix
+    // kernel launch per group, reading `inv_denoms` once and reading/writing `output` once.
+    struct ReduceGroup {
+        ResidentV7ReducedOpening* reduced;
+        size_t height;
+        size_t row_start;
+        size_t num_pts;
+        V7ReduceGroupPts group_pts;
+        std::vector<V7ReduceMatrixDesc> mats;
+    };
+    std::vector<ReduceGroup> groups;
+    for (size_t i = 0; i < task_count; ++i) {
+        const auto& t = tasks[i];
+        auto* r = static_cast<ResidentV7ReducedOpening*>(t.reduced);
         const uint64_t* lde_ptr = nullptr;
         size_t lde_h = 0, lde_w = 0;
-        if (!r || !t0.lde ||
-            multi_stark_cuda_lde_inspect(t0.lde, &lde_ptr, &lde_h, &lde_w) != 0 ||
-            !lde_ptr || t0.row_start > r->height ||
-            t0.height > r->height - t0.row_start || t0.height > lde_h ||
-            t0.inv_offset > w->inv_count ||
-            t0.row_start + t0.height > w->inv_count - t0.inv_offset ||
+        if (!r || !t.lde ||
+            multi_stark_cuda_lde_inspect(t.lde, &lde_ptr, &lde_h, &lde_w) != 0 ||
+            !lde_ptr || t.row_start > r->height ||
+            t.height > r->height - t.row_start || t.height > lde_h ||
+            t.inv_offset > w->inv_count ||
+            t.row_start + t.height > w->inv_count - t.inv_offset ||
             lde_w > weight_count) {
-            status = cudaErrorInvalidValue;
-            break;
+            return static_cast<int>(cudaErrorInvalidValue);
         }
-        // Fuse up to 4 consecutive tasks targeting the same `(reduced, lde, height, row_start)`
-        // so each matrix is read once across all its opening points (zeta, zeta_next, z0)!
-        V7ReducePtSet pt_set{};
-        pt_set.pts[0] = {t0.inv_offset, ext5_load(t0.y), ext5_load(t0.offset)};
-        pt_set.count = 1U;
-        size_t j = i + 1;
-        while (j < task_count && pt_set.count < V7_MAX_FUSED_REDUCE_PTS) {
-            const auto& tj = tasks[j];
-            if (tj.reduced != t0.reduced || tj.lde != t0.lde ||
-                tj.height != t0.height || tj.row_start != t0.row_start) {
+        // Find an existing compatible group with room for `t.inv_offset`.
+        ReduceGroup* target = nullptr;
+        size_t pt_idx = 0;
+        for (auto& g : groups) {
+            if (g.reduced != r || g.height != t.height || g.row_start != t.row_start) {
+                continue;
+            }
+            bool found_pt = false;
+            for (size_t p = 0; p < g.num_pts; ++p) {
+                if (g.group_pts.inv_offsets[p] == t.inv_offset) {
+                    pt_idx = p;
+                    found_pt = true;
+                    break;
+                }
+            }
+            if (found_pt) {
+                target = &g;
                 break;
             }
-            if (tj.inv_offset > w->inv_count ||
-                tj.row_start + tj.height > w->inv_count - tj.inv_offset) {
-                status = cudaErrorInvalidValue;
+            if (g.num_pts < V7_MAX_FUSED_REDUCE_PTS) {
+                pt_idx = g.num_pts++;
+                g.group_pts.inv_offsets[pt_idx] = t.inv_offset;
+                g.group_pts.const_y_sum[pt_idx] = ext5_zero();
+                target = &g;
                 break;
             }
-            pt_set.pts[pt_set.count++] = {
-                tj.inv_offset, ext5_load(tj.y), ext5_load(tj.offset)};
-            ++j;
         }
-        if (status != cudaSuccess) break;
-        switch (pt_set.count) {
+        if (target == nullptr) {
+            ReduceGroup ng{};
+            ng.reduced = r;
+            ng.height = t.height;
+            ng.row_start = t.row_start;
+            ng.num_pts = 1;
+            ng.group_pts.inv_offsets[0] = t.inv_offset;
+            for (size_t p = 0; p < V7_MAX_FUSED_REDUCE_PTS; ++p) {
+                ng.group_pts.const_y_sum[p] = ext5_zero();
+            }
+            groups.push_back(std::move(ng));
+            target = &groups.back();
+            pt_idx = 0;
+        }
+        const Ext5 off_val = ext5_load(t.offset);
+        const Ext5 y_val = ext5_load(t.y);
+        target->group_pts.const_y_sum[pt_idx] = ext5_add(
+            target->group_pts.const_y_sum[pt_idx], ext5_mul(off_val, y_val));
+
+        V7ReduceMatrixDesc* mat_desc = nullptr;
+        for (auto& md : target->mats) {
+            if (md.values == lde_ptr && md.width == lde_w) {
+                mat_desc = &md;
+                break;
+            }
+        }
+        if (mat_desc == nullptr) {
+            V7ReduceMatrixDesc md{};
+            md.values = lde_ptr;
+            md.width = lde_w;
+            md.pt_mask = 0U;
+            for (size_t p = 0; p < V7_MAX_FUSED_REDUCE_PTS; ++p) {
+                md.offsets[p] = ext5_zero();
+            }
+            target->mats.push_back(md);
+            mat_desc = &target->mats.back();
+        }
+        mat_desc->pt_mask |= (1U << pt_idx);
+        mat_desc->offsets[pt_idx] = ext5_add(mat_desc->offsets[pt_idx], off_val);
+    }
+
+    // Upload all matrix descriptors across all groups in ONE contiguous slab.
+    size_t total_mats = 0;
+    for (const auto& g : groups) {
+        total_mats += g.mats.size();
+    }
+    V7ReduceMatrixDesc* dev_mats_slab = nullptr;
+    if (total_mats > 0) {
+        std::vector<V7ReduceMatrixDesc> host_slab;
+        host_slab.reserve(total_mats);
+        for (const auto& g : groups) {
+            host_slab.insert(host_slab.end(), g.mats.begin(), g.mats.end());
+        }
+        status = v7_malloc(reinterpret_cast<void**>(&dev_mats_slab),
+                           total_mats * sizeof(V7ReduceMatrixDesc));
+        if (status == cudaSuccess) {
+            status = cudaMemcpyAsync(dev_mats_slab, host_slab.data(),
+                                     total_mats * sizeof(V7ReduceMatrixDesc),
+                                     cudaMemcpyHostToDevice, cudaStreamPerThread);
+        }
+    }
+
+    size_t mat_cursor = 0;
+    for (const auto& g : groups) {
+        if (status != cudaSuccess || g.mats.empty()) break;
+        const V7ReduceMatrixDesc* dm = dev_mats_slab + mat_cursor;
+        mat_cursor += g.mats.size();
+        switch (g.num_pts) {
             case 1U:
-                status = v7_launch_reduce_kernel<1>(
-                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
-                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                status = v7_launch_reduce_multi_kernel<1>(
+                    g.reduced->values + g.row_start, dm, g.mats.size(),
+                    g.height, g.row_start, w->inv_denoms, w->col_weights,
+                    g.group_pts);
                 break;
             case 2U:
-                status = v7_launch_reduce_kernel<2>(
-                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
-                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                status = v7_launch_reduce_multi_kernel<2>(
+                    g.reduced->values + g.row_start, dm, g.mats.size(),
+                    g.height, g.row_start, w->inv_denoms, w->col_weights,
+                    g.group_pts);
                 break;
             case 3U:
-                status = v7_launch_reduce_kernel<3>(
-                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
-                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                status = v7_launch_reduce_multi_kernel<3>(
+                    g.reduced->values + g.row_start, dm, g.mats.size(),
+                    g.height, g.row_start, w->inv_denoms, w->col_weights,
+                    g.group_pts);
                 break;
             default:
-                status = v7_launch_reduce_kernel<4>(
-                    r->values + t0.row_start, lde_ptr, lde_w, t0.height,
-                    t0.row_start, w->inv_denoms, w->col_weights, pt_set);
+                status = v7_launch_reduce_multi_kernel<4>(
+                    g.reduced->values + g.row_start, dm, g.mats.size(),
+                    g.height, g.row_start, w->inv_denoms, w->col_weights,
+                    g.group_pts);
                 break;
         }
-        i = j;
     }
+    const cudaError_t f_slab = v7_free(dev_mats_slab);
+    if (status == cudaSuccess) status = f_slab;
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
     }
@@ -3188,23 +3775,32 @@ extern "C" int multi_stark_cuda_v7_fri_chunk_interp_add(
                                  elements * sizeof(uint64_t),
                                  cudaMemcpyHostToDevice, cudaStreamPerThread);
     }
-    const size_t row_tiles = (row_count + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+    const size_t row_tiles_2pt = (row_count + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+    const size_t row_tiles_1pt = (row_count + V7_INTERP_ROWS_1PT - 1) / V7_INTERP_ROWS_1PT;
     const size_t col_tiles = (width + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
-    const size_t partial_needed = row_tiles * width * (num_points >= 2 ? 2 : 1);
+    const size_t partial_needed =
+        (num_points >= 2) ? (row_tiles_2pt * width * 2) : (row_tiles_1pt * width);
     if (status == cudaSuccess) {
         status = v7_ensure_partials(w, partial_needed);
     }
-    const dim3 grid(static_cast<unsigned int>(row_tiles),
-                    static_cast<unsigned int>(col_tiles));
     const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
     for (size_t p = 0; status == cudaSuccess && p < num_points;) {
         const bool pair = (p + 1 < num_points);
+        const size_t row_tiles = pair ? row_tiles_2pt : row_tiles_1pt;
+        const dim3 grid(static_cast<unsigned int>(row_tiles),
+                        static_cast<unsigned int>(col_tiles));
         Ext5* p0 = w->partials;
         Ext5* p1 = pair ? (w->partials + row_tiles * width) : nullptr;
-        v7_interpolate_chunk_tile_kernel<<<grid, block, 0, cudaStreamPerThread>>>(
-            w->chunk_buf, w->coset, w->inv_denoms + inv_offsets[p],
-            pair ? (w->inv_denoms + inv_offsets[p + 1]) : nullptr, p0, p1,
-            width, row_start, row_count);
+        if (pair) {
+            v7_interpolate_chunk_tile_kernel<<<grid, block, 0, cudaStreamPerThread>>>(
+                w->chunk_buf, w->coset, w->inv_denoms + inv_offsets[p],
+                w->inv_denoms + inv_offsets[p + 1], p0, p1,
+                width, row_start, row_count);
+        } else {
+            v7_interpolate_chunk_tile_1pt_kernel<<<grid, block, 0, cudaStreamPerThread>>>(
+                w->chunk_buf, w->coset, w->inv_denoms + inv_offsets[p], p0,
+                width, row_start, row_count);
+        }
         status = cudaGetLastError();
         if (status == cudaSuccess) {
             v7_accumulate_chunk_interp_partials_kernel<<<
@@ -3223,6 +3819,91 @@ extern "C" int multi_stark_cuda_v7_fri_chunk_interp_add(
         p += pair ? 2 : 1;
     }
     if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_fri_chunk_buf_prepare(
+    int device_id, void* handle, size_t elements, uint64_t** out_dev_ptr) {
+    if (!handle || !out_dev_ptr || elements == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *out_dev_ptr = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
+    status = v7_ensure_chunk_buf(w, elements);
+    if (status == cudaSuccess) {
+        *out_dev_ptr = w->chunk_buf;
+    }
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_fri_chunk_interp_add_device(
+    int device_id, void* handle, size_t width, size_t row_start,
+    size_t row_count, const size_t* inv_offsets, size_t num_points) {
+    if (!handle || !inv_offsets || width == 0 || row_count == 0 ||
+        num_points == 0 || !v7_product_fits(row_count, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
+    const size_t elements = row_count * width;
+    if (row_start + row_count > w->coset_count ||
+        num_points * width > w->output_capacity ||
+        !w->chunk_buf || elements > w->chunk_capacity) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t p = 0; p < num_points; ++p) {
+        if (inv_offsets[p] > w->inv_count ||
+            row_start + row_count > w->inv_count - inv_offsets[p]) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+    }
+    const size_t row_tiles_2pt = (row_count + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+    const size_t row_tiles_1pt = (row_count + V7_INTERP_ROWS_1PT - 1) / V7_INTERP_ROWS_1PT;
+    const size_t col_tiles = (width + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+    const size_t partial_needed =
+        (num_points >= 2) ? (row_tiles_2pt * width * 2) : (row_tiles_1pt * width);
+    status = v7_ensure_partials(w, partial_needed);
+    const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+    for (size_t p = 0; status == cudaSuccess && p < num_points;) {
+        const bool pair = (p + 1 < num_points);
+        const size_t row_tiles = pair ? row_tiles_2pt : row_tiles_1pt;
+        const dim3 grid(static_cast<unsigned int>(row_tiles),
+                        static_cast<unsigned int>(col_tiles));
+        Ext5* p0 = w->partials;
+        Ext5* p1 = pair ? (w->partials + row_tiles * width) : nullptr;
+        if (pair) {
+            v7_interpolate_chunk_tile_kernel<<<grid, block, 0, cudaStreamPerThread>>>(
+                w->chunk_buf, w->coset, w->inv_denoms + inv_offsets[p],
+                w->inv_denoms + inv_offsets[p + 1], p0, p1,
+                width, row_start, row_count);
+        } else {
+            v7_interpolate_chunk_tile_1pt_kernel<<<grid, block, 0, cudaStreamPerThread>>>(
+                w->chunk_buf, w->coset, w->inv_denoms + inv_offsets[p], p0,
+                width, row_start, row_count);
+        }
+        status = cudaGetLastError();
+        if (status == cudaSuccess) {
+            v7_accumulate_chunk_interp_partials_kernel<<<
+                static_cast<unsigned int>(width), V7_THREADS,
+                V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(
+                w->output + p * width, p0, row_tiles, width);
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess && pair) {
+            v7_accumulate_chunk_interp_partials_kernel<<<
+                static_cast<unsigned int>(width), V7_THREADS,
+                V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(
+                w->output + (p + 1) * width, p1, row_tiles, width);
+            status = cudaGetLastError();
+        }
+        p += pair ? 2 : 1;
+    }
+    if (status == cudaSuccess && row_start + row_count < w->coset_count) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
     }
     return static_cast<int>(status);
@@ -3868,37 +4549,71 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
         is_zk ? reinterpret_cast<Ext5*>(work_slab + o_scan_tmp)
               : reinterpret_cast<Ext5*>(values);
 
-    // Choose shared-memory tile vs global scratch for `v7_lookup_messages_graph_kernel`.
-    int max_optin = 0;
+    // Cached per-device shared-memory budget + SM count for `v7_lookup_messages_graph_kernel`.
+    static volatile int lg_props_lock = 0;
+    static bool lg_props_init[64] = {};
+    static size_t lg_smem_budget[64] = {};
+    static size_t lg_sm_count[64] = {};
     size_t smem_budget = 48 * 1024;
-    if (status == cudaSuccess &&
-        cudaDeviceGetAttribute(&max_optin,
-                               cudaDevAttrMaxSharedMemoryPerBlockOptin,
-                               device_id) == cudaSuccess &&
-        max_optin > 48 * 1024) {
-        size_t target = static_cast<size_t>(max_optin) > 96 * 1024
-                            ? 96 * 1024
-                            : static_cast<size_t>(max_optin);
-        if (cudaFuncSetAttribute(
+    size_t sm_count = 64;
+    if (status == cudaSuccess && device_id >= 0 && device_id < 64) {
+        while (__sync_lock_test_and_set(&lg_props_lock, 1)) {}
+        if (!lg_props_init[device_id]) {
+            int max_optin = 0;
+            size_t budget = 48 * 1024;
+            if (cudaDeviceGetAttribute(&max_optin,
+                                       cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                                       device_id) == cudaSuccess &&
+                max_optin > 48 * 1024) {
+                const size_t target = static_cast<size_t>(max_optin) > 96 * 1024
+                                          ? 96 * 1024
+                                          : static_cast<size_t>(max_optin);
+                if (cudaFuncSetAttribute(
+                        v7_lookup_messages_graph_kernel<false>,
+                        cudaFuncAttributeMaxDynamicSharedMemorySize,
+                        static_cast<int>(target)) == cudaSuccess) {
+                    budget = target;
+                } else {
+                    (void)cudaGetLastError();
+                }
+            }
+            (void)cudaFuncSetAttribute(
                 v7_lookup_messages_graph_kernel<false>,
-                cudaFuncAttributeMaxDynamicSharedMemorySize,
-                static_cast<int>(target)) == cudaSuccess) {
-            smem_budget = target;
-        } else {
-            (void)cudaGetLastError();
+                cudaFuncAttributePreferredSharedMemoryCarveout,
+                static_cast<int>(cudaSharedmemCarveoutMaxShared));
+            (void)cudaFuncSetAttribute(
+                v7_lookup_messages_graph_kernel<true>,
+                cudaFuncAttributePreferredSharedMemoryCarveout,
+                static_cast<int>(cudaSharedmemCarveoutMaxL1));
+            int sms = 0;
+            if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount,
+                                       device_id) != cudaSuccess || sms <= 0) {
+                sms = 64;
+                (void)cudaGetLastError();
+            }
+            lg_smem_budget[device_id] = budget;
+            lg_sm_count[device_id] = static_cast<size_t>(sms);
+            lg_props_init[device_id] = true;
         }
+        smem_budget = lg_smem_budget[device_id];
+        sm_count = lg_sm_count[device_id];
+        __sync_lock_release(&lg_props_lock);
     }
     const size_t bytes_per_thread = slot_count * sizeof(uint64_t);
+    // Avoid 1-2 warp/SM occupancy cliffs by requiring >= 2 blocks of 128 (or
+    // >= 4 blocks of 64) to fit in shared memory; otherwise promote to SM-aligned
+    // L1/L2-cached global scratch.
     size_t tile = 0;
-    for (size_t cand : {size_t(128), size_t(64), size_t(32)}) {
-        if (cand * bytes_per_thread <= smem_budget) {
+    for (size_t cand : {size_t(128), size_t(64)}) {
+        const size_t dyn = cand * bytes_per_thread;
+        if (dyn * 2U <= smem_budget) {
             tile = cand;
             break;
         }
     }
     const bool use_global = (tile == 0);
     if (use_global) tile = 128;
-    const size_t block_cap = use_global ? 256 : 4096;
+    const size_t block_cap = use_global ? std::min<size_t>(sm_count * 4U, 4096U) : 4096U;
     if (status == cudaSuccess && use_global) {
         const size_t max_blocks =
             std::min((chunk_rows + tile - 1) / tile, block_cap);

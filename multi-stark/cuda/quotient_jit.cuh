@@ -192,10 +192,10 @@ inline size_t configured_jit_workers() {
                 return parsed > 16 ? 16 : static_cast<size_t>(parsed);
             }
         }
-        // Keep background compilation lean (2 low-priority `nice +15` workers)
-        // so `ptxas` never steals CPU or adds >~3 GiB transient RSS during
-        // concurrent CPU witness execution.
-        return 2;
+        // Keep background compilation lean (`nice +15` workers) while allowing
+        // all top hot circuits (typically 3-4 circuits) to compile in parallel
+        // during Stage-1 Round 0 without stealing CPU from foreground threads.
+        return 4;
     }();
     return val;
 }
@@ -281,21 +281,27 @@ inline unsigned int configured_jit_opt_level() {
     return val;
 }
 
-inline unsigned int configured_jit_max_regs() {
-    static const unsigned int val = []() -> unsigned int {
+inline unsigned int configured_jit_max_regs(unsigned int ext_degree) {
+    static const int env_override = []() -> int {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MAX_REGS");
         if (raw == nullptr || raw[0] == '\0') {
-            return 128U;
+            return -1;
         }
         char* end = nullptr;
         const unsigned long parsed = strtoul(raw, &end, 10);
-        if (end == raw) return 128U;
-        if (parsed == 0) return 0U;
-        if (parsed < 32) return 32U;
-        if (parsed > 255) return 255U;
-        return static_cast<unsigned int>(parsed);
+        if (end == raw) return -1;
+        if (parsed == 0) return 0;
+        if (parsed < 32) return 32;
+        if (parsed > 255) return 255;
+        return static_cast<int>(parsed);
     }();
-    return val;
+    if (env_override >= 0) {
+        return static_cast<unsigned int>(env_override);
+    }
+    // Ext5 (Protocol v7) registers live 5 limbs per extension element; capping
+    // at 128 regs forces 1-2 KB/thread of local-memory spills and slows ptxas
+    // by ~24%, whereas uncapped allocation eliminates spills cleanly on SM 80+.
+    return ext_degree >= 5U ? 0U : 128U;
 }
 
 inline bool jit_enabled() {
@@ -566,6 +572,92 @@ inline void emit_ext3_mul_call_abi(
     b.line("  }");
 }
 
+// Outlined PTX ABI helper for Goldilocks^5 = Fp[X] / (X^5 - 3) multiplication
+// using 160-bit deferred accumulation (only 5 Goldilocks reductions instead of 25).
+inline void emit_ext5_mul_func(PtxBuf& b) {
+    b.line(".func (.param .align 8 .b8 fo[40]) ext5_mul(");
+    b.line("    .param .b64 fa0, .param .b64 fa1, .param .b64 fa2, .param .b64 fa3, .param .b64 fa4,");
+    b.line("    .param .b64 fb0, .param .b64 fb1, .param .b64 fb2, .param .b64 fb3, .param .b64 fb4) {");
+    b.line("  .reg .pred %p0, %p1;");
+    b.line("  .reg .u64 %a0, %a1, %a2, %a3, %a4, %b0, %b1, %b2, %b3, %b4;");
+    b.line("  .reg .u64 %w1, %w2, %w3, %w4;");
+    b.line("  .reg .u64 %kp, %ke, %lo, %hi, %tl, %th, %t0, %t1, %t2, %out;");
+    b.line("  .reg .u32 %c;");
+    b.line("  ld.param.u64 %a0, [fa0];");
+    b.line("  ld.param.u64 %a1, [fa1];");
+    b.line("  ld.param.u64 %a2, [fa2];");
+    b.line("  ld.param.u64 %a3, [fa3];");
+    b.line("  ld.param.u64 %a4, [fa4];");
+    b.line("  ld.param.u64 %b0, [fb0];");
+    b.line("  ld.param.u64 %b1, [fb1];");
+    b.line("  ld.param.u64 %b2, [fb2];");
+    b.line("  ld.param.u64 %b3, [fb3];");
+    b.line("  ld.param.u64 %b4, [fb4];");
+    b.line("  mov.u64 %kp, 0xffffffff00000001U;");
+    b.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+    auto emit_mul3 = [&](const char* dst, const char* src) {
+        emit_canonical_add(b, "%t1", src, src, "%t0", "%kp", "%ke");
+        emit_canonical_add(b, dst, "%t1", src, "%t0", "%kp", "%ke");
+    };
+    emit_mul3("%w1", "%b1");
+    emit_mul3("%w2", "%b2");
+    emit_mul3("%w3", "%b3");
+    emit_mul3("%w4", "%b4");
+
+    auto emit_coord = [&](size_t byte_off, const char* k0, const char* k1,
+                          const char* k2, const char* k3, const char* k4) {
+        const char* ks[5] = {k0, k1, k2, k3, k4};
+        const char* as[5] = {"%a0", "%a1", "%a2", "%a3", "%a4"};
+        b.fmt("  mul.lo.u64 %%lo, %%a0, %s;\n", ks[0]);
+        b.fmt("  mul.hi.u64 %%hi, %%a0, %s;\n", ks[0]);
+        b.line("  mov.u32 %c, 0;");
+        for (int i = 1; i < 5; ++i) {
+            b.fmt("  mul.lo.u64 %%tl, %s, %s;\n", as[i], ks[i]);
+            b.fmt("  mul.hi.u64 %%th, %s, %s;\n", as[i], ks[i]);
+            b.line("  add.cc.u64 %lo, %lo, %tl;");
+            b.line("  addc.cc.u64 %hi, %hi, %th;");
+            b.line("  addc.u32 %c, %c, 0;");
+        }
+        emit_reduce128(b, "%out", "%lo", "%hi", "%t0", "%t1", "%t2", "%kp", "%ke");
+        b.line("  cvt.u64.u32 %t0, %c;");
+        b.line("  shl.b64 %t0, %t0, 32;");
+        emit_canonical_sub(b, "%out", "%out", "%t0", "%ke");
+        if (byte_off == 0) {
+            b.line("  st.param.u64 [fo], %out;");
+        } else {
+            b.fmt("  st.param.u64 [fo+%zu], %%out;\n", byte_off);
+        }
+    };
+    emit_coord(0,  "%b0", "%w4", "%w3", "%w2", "%w1");
+    emit_coord(8,  "%b1", "%b0", "%w4", "%w3", "%w2");
+    emit_coord(16, "%b2", "%b1", "%b0", "%w4", "%w3");
+    emit_coord(24, "%b3", "%b2", "%b1", "%b0", "%w4");
+    emit_coord(32, "%b4", "%b3", "%b2", "%b1", "%b0");
+    b.line("  ret;");
+    b.line("}");
+}
+
+inline void emit_ext5_mul_call_abi(
+    PtxBuf& b, const char* const o[5],
+    const char* const a[5], const char* const b_op[5]) {
+    b.line("  {");
+    b.line("    .param .b64 pa0, pa1, pa2, pa3, pa4;");
+    b.line("    .param .b64 pb0, pb1, pb2, pb3, pb4;");
+    b.line("    .param .align 8 .b8 po[40];");
+    for (int i = 0; i < 5; ++i) {
+        b.fmt("    st.param.u64 [pa%d], %s;\n", i, a[i]);
+    }
+    for (int i = 0; i < 5; ++i) {
+        b.fmt("    st.param.u64 [pb%d], %s;\n", i, b_op[i]);
+    }
+    b.line("    call.uni (po), ext5_mul, (pa0, pa1, pa2, pa3, pa4, pb0, pb1, pb2, pb3, pb4);");
+    b.fmt("    ld.param.u64 %s, [po];\n", o[0]);
+    for (int i = 1; i < 5; ++i) {
+        b.fmt("    ld.param.u64 %s, [po+%d];\n", o[i], i * 8);
+    }
+    b.line("  }");
+}
+
 inline void format_offset_addr(char* out, size_t out_sz, const char* base, size_t byte_off) {
     if (byte_off == 0) {
         snprintf(out, out_sz, "[%s]", base);
@@ -687,7 +779,7 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
         return false;
     }
     const unsigned int opt_level = configured_jit_opt_level();
-    const unsigned int max_regs = configured_jit_max_regs();
+    const unsigned int max_regs = configured_jit_max_regs(e->ext_degree);
     const uint64_t t0 = jit_monotonic_ns();
 
     const std::string cache_path = jit_disk_cache_path(e, opt_level, max_regs);
@@ -747,8 +839,10 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
 
     bool ok = false;
     if (sp_rc == 0 && child > 0) {
-        // Yield CPU immediately to foreground `nice 0` witness-execution threads.
-        (void)setpriority(PRIO_PROCESS, static_cast<id_t>(child), 15);
+        // Yield CPU to foreground `nice 0` Stage-1/ROM threads during Round 0
+        // so background `ptxas` does not slow `s1_r1` while still finishing
+        // well before mega-graph shards run late in Round 2.
+        (void)setpriority(PRIO_PROCESS, static_cast<id_t>(child), 10);
         int wstatus = 0;
         while (waitpid(child, &wstatus, 0) < 0 && errno == EINTR) {}
         if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) {
@@ -801,7 +895,7 @@ inline JitCacheState& jit_cache() {
 
 inline void* jit_worker_thread_main(void* arg) {
     auto* state = static_cast<JitCacheState*>(arg);
-    (void)setpriority(PRIO_PROCESS, 0, 15);
+    (void)setpriority(PRIO_PROCESS, 0, 10);
     for (;;) {
         pthread_mutex_lock(&state->lock);
         while (state->pending_queue.empty()) {

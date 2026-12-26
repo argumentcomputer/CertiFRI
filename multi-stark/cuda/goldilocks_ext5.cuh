@@ -339,6 +339,10 @@ MULTI_STARK_V7_HD uint64_t gl_acc192_reduce(GlAcc192 acc) {
     if (acc.ov == 0ULL) {
         return r01;
     }
+    // 2^128 == -2^32 (mod p), and for all ov <= 0xffffffff, (ov << 32) <= p - 1 < p.
+    if (acc.ov <= 0xffffffffULL) {
+        return gl_canonical_sub(r01, acc.ov << 32);
+    }
     return gl_canonical_add(r01, gl_mul(acc.ov, GL_EPS2));
 }
 
@@ -487,10 +491,12 @@ MULTI_STARK_V7_HD Ext5 ext5_frob4(Ext5 a) {
 
 // Galois adjugate `adj = σ_1(a) * σ_2(a) * σ_3(a) * σ_4(a)` and base-field norm
 // `norm = (a * adj).c0 ∈ GF(p)` satisfying `a * adj = embed(norm)`.
+// Uses `σ_3(a) * σ_4(a) = σ_2(σ_1(a) * σ_2(a)) = σ_2(f12)` to cut 1 full ext5_mul
+// and 2 Frobenius maps (~30% fewer base multiplications).
 MULTI_STARK_V7_HD void ext5_adjugate_and_norm(Ext5 a, Ext5& adj, uint64_t& norm) {
     a = ext5_canonicalize(a);
     const Ext5 f12 = ext5_mul(ext5_frob1(a), ext5_frob2(a));
-    const Ext5 f34 = ext5_mul(ext5_frob3(a), ext5_frob4(a));
+    const Ext5 f34 = ext5_frob2(f12);
     adj = ext5_mul(f12, f34);
     const uint64_t s5 = gl_canonical_add(
         gl_canonical_add(gl_mul(a.c1, adj.c4), gl_mul(a.c2, adj.c3)),

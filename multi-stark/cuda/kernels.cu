@@ -1016,6 +1016,7 @@ struct QuotientLookup {
 
 struct Ext2 { uint64_t c0; uint64_t c1; };
 struct Ext3 { uint64_t c0; uint64_t c1; uint64_t c2; };
+struct Ext5 { uint64_t c0; uint64_t c1; uint64_t c2; uint64_t c3; uint64_t c4; };
 
 struct PendingLookupLde {
     ResidentLde* lde = nullptr;
@@ -1107,6 +1108,115 @@ __device__ __forceinline__ Ext2 canonical_mul_ext_lookup(Ext2 a, Ext2 b, uint64_
 }
 __device__ __forceinline__ Ext3 canonical_mul_ext_lookup(Ext3 a, Ext3 b, uint64_t) {
     return canonical_ext3_mul_ni(a, b);
+}
+
+// Quintic binomial extension F_p[X] / (X^5 - 3) arithmetic (Protocol v7 / v7-zk).
+constexpr uint64_t EXT5_ZETA1 = 1041288259238279555ULL;
+constexpr uint64_t EXT5_ZETA2 = 15820824984080659046ULL;
+constexpr uint64_t EXT5_ZETA3 = 211587555138949697ULL;
+constexpr uint64_t EXT5_ZETA4 = 1373043270956696022ULL;
+
+__device__ __forceinline__ uint64_t canonical_mul3(uint64_t x) {
+    return canonical_add(canonical_add(x, x), x);
+}
+__device__ __forceinline__ Ext5 canonical_ext5_add(Ext5 a, Ext5 b) {
+    return {canonical_add(a.c0, b.c0), canonical_add(a.c1, b.c1),
+            canonical_add(a.c2, b.c2), canonical_add(a.c3, b.c3),
+            canonical_add(a.c4, b.c4)};
+}
+__device__ __forceinline__ Ext5 canonical_ext5_sub(Ext5 a, Ext5 b) {
+    return {canonical_sub(a.c0, b.c0), canonical_sub(a.c1, b.c1),
+            canonical_sub(a.c2, b.c2), canonical_sub(a.c3, b.c3),
+            canonical_sub(a.c4, b.c4)};
+}
+__device__ __forceinline__ Ext5 canonical_ext5_mul(Ext5 a, Ext5 b) {
+    const uint64_t b1_3 = canonical_mul3(b.c1);
+    const uint64_t b2_3 = canonical_mul3(b.c2);
+    const uint64_t b3_3 = canonical_mul3(b.c3);
+    const uint64_t b4_3 = canonical_mul3(b.c4);
+
+    Acc160 r0{0, 0, 0};
+    acc160_madd(r0, a.c0, b.c0);
+    acc160_madd(r0, a.c1, b4_3);
+    acc160_madd(r0, a.c2, b3_3);
+    acc160_madd(r0, a.c3, b2_3);
+    acc160_madd(r0, a.c4, b1_3);
+
+    Acc160 r1{0, 0, 0};
+    acc160_madd(r1, a.c0, b.c1);
+    acc160_madd(r1, a.c1, b.c0);
+    acc160_madd(r1, a.c2, b4_3);
+    acc160_madd(r1, a.c3, b3_3);
+    acc160_madd(r1, a.c4, b2_3);
+
+    Acc160 r2{0, 0, 0};
+    acc160_madd(r2, a.c0, b.c2);
+    acc160_madd(r2, a.c1, b.c1);
+    acc160_madd(r2, a.c2, b.c0);
+    acc160_madd(r2, a.c3, b4_3);
+    acc160_madd(r2, a.c4, b3_3);
+
+    Acc160 r3{0, 0, 0};
+    acc160_madd(r3, a.c0, b.c3);
+    acc160_madd(r3, a.c1, b.c2);
+    acc160_madd(r3, a.c2, b.c1);
+    acc160_madd(r3, a.c3, b.c0);
+    acc160_madd(r3, a.c4, b4_3);
+
+    Acc160 r4{0, 0, 0};
+    acc160_madd(r4, a.c0, b.c4);
+    acc160_madd(r4, a.c1, b.c3);
+    acc160_madd(r4, a.c2, b.c2);
+    acc160_madd(r4, a.c3, b.c1);
+    acc160_madd(r4, a.c4, b.c0);
+
+    return {acc160_reduce(r0), acc160_reduce(r1), acc160_reduce(r2),
+            acc160_reduce(r3), acc160_reduce(r4)};
+}
+__device__ __noinline__ Ext5 canonical_ext5_mul_ni(Ext5 a, Ext5 b) {
+    return canonical_ext5_mul(a, b);
+}
+__device__ __forceinline__ Ext5 canonical_mul_ext_lookup(Ext5 a, Ext5 b, uint64_t) {
+    return canonical_ext5_mul_ni(a, b);
+}
+__device__ __forceinline__ Ext5 ext5_add(Ext5 a, Ext5 b) {
+    return {goldilocks_add(a.c0, b.c0), goldilocks_add(a.c1, b.c1),
+            goldilocks_add(a.c2, b.c2), goldilocks_add(a.c3, b.c3),
+            goldilocks_add(a.c4, b.c4)};
+}
+__device__ __forceinline__ Ext5 ext5_sub(Ext5 a, Ext5 b) {
+    return {goldilocks_sub(a.c0, b.c0), goldilocks_sub(a.c1, b.c1),
+            goldilocks_sub(a.c2, b.c2), goldilocks_sub(a.c3, b.c3),
+            goldilocks_sub(a.c4, b.c4)};
+}
+__device__ __forceinline__ Ext5 ext5_mul(Ext5 a, Ext5 b) {
+    return canonical_ext5_mul(
+        {canonicalize(a.c0), canonicalize(a.c1), canonicalize(a.c2),
+         canonicalize(a.c3), canonicalize(a.c4)},
+        {canonicalize(b.c0), canonicalize(b.c1), canonicalize(b.c2),
+         canonicalize(b.c3), canonicalize(b.c4)});
+}
+__device__ __forceinline__ Ext5 ext5_frob1(Ext5 a) {
+    return {a.c0, canonical_mul(a.c1, EXT5_ZETA1),
+            canonical_mul(a.c2, EXT5_ZETA2), canonical_mul(a.c3, EXT5_ZETA3),
+            canonical_mul(a.c4, EXT5_ZETA4)};
+}
+__device__ __forceinline__ Ext5 ext5_frob2(Ext5 a) {
+    return {a.c0, canonical_mul(a.c1, EXT5_ZETA2),
+            canonical_mul(a.c2, EXT5_ZETA4), canonical_mul(a.c3, EXT5_ZETA1),
+            canonical_mul(a.c4, EXT5_ZETA3)};
+}
+__device__ __forceinline__ void ext5_adjugate_and_norm(
+    Ext5 a, Ext5& adj, uint64_t& norm) {
+    const Ext5 ca = {canonicalize(a.c0), canonicalize(a.c1), canonicalize(a.c2),
+                     canonicalize(a.c3), canonicalize(a.c4)};
+    const Ext5 f12 = canonical_ext5_mul(ext5_frob1(ca), ext5_frob2(ca));
+    const Ext5 f34 = ext5_frob2(f12);
+    adj = canonical_ext5_mul(f12, f34);
+    const uint64_t s5 = canonical_add(
+        canonical_add(canonical_mul(ca.c1, adj.c4), canonical_mul(ca.c2, adj.c3)),
+        canonical_add(canonical_mul(ca.c3, adj.c2), canonical_mul(ca.c4, adj.c1)));
+    norm = canonical_add(canonical_mul(ca.c0, adj.c0), canonical_mul3(s5));
 }
 __device__ __forceinline__ Ext3 ext3_add(Ext3 a, Ext3 b) {
     return {goldilocks_add(a.c0, b.c0), goldilocks_add(a.c1, b.c1),
@@ -1476,6 +1586,221 @@ struct ExtOps<Ext3> {
     }
     __device__ __forceinline__ static Ext3 acc160_reduce_ext(Acc160Type acc) {
         return {acc160_reduce(acc.c0), acc160_reduce(acc.c1), acc160_reduce(acc.c2)};
+    }
+};
+
+template <>
+struct ExtOps<Ext5> {
+    static constexpr size_t D = 5;
+    __device__ __host__ __forceinline__ static Ext5 zero() { return {0, 0, 0, 0, 0}; }
+    __device__ __host__ __forceinline__ static Ext5 one() { return {1, 0, 0, 0, 0}; }
+    __device__ __host__ __forceinline__ static Ext5 from_base(uint64_t x) { return {x, 0, 0, 0, 0}; }
+    __device__ __host__ __forceinline__ static Ext5 load(const uint64_t* p) {
+        return {p[0], p[1], p[2], p[3], p[4]};
+    }
+    __device__ __forceinline__ static Ext5 canonical_load(const uint64_t* p) {
+        return {canonicalize(__ldg(p)), canonicalize(__ldg(p + 1)),
+                canonicalize(__ldg(p + 2)), canonicalize(__ldg(p + 3)),
+                canonicalize(__ldg(p + 4))};
+    }
+    __device__ __host__ __forceinline__ static void store(uint64_t* p, Ext5 v) {
+        p[0] = v.c0;
+        p[1] = v.c1;
+        p[2] = v.c2;
+        p[3] = v.c3;
+        p[4] = v.c4;
+    }
+    __device__ __forceinline__ static Ext5 load_slot(
+        const uint64_t* values, size_t base_slot, size_t tile, size_t lane) {
+        return {
+            values[base_slot * tile + lane],
+            values[(base_slot + 1) * tile + lane],
+            values[(base_slot + 2) * tile + lane],
+            values[(base_slot + 3) * tile + lane],
+            values[(base_slot + 4) * tile + lane],
+        };
+    }
+    __device__ __forceinline__ static void store_slot(
+        uint64_t* values, size_t base_slot, size_t tile, size_t lane, Ext5 v) {
+        values[base_slot * tile + lane] = v.c0;
+        values[(base_slot + 1) * tile + lane] = v.c1;
+        values[(base_slot + 2) * tile + lane] = v.c2;
+        values[(base_slot + 3) * tile + lane] = v.c3;
+        values[(base_slot + 4) * tile + lane] = v.c4;
+    }
+    __device__ __forceinline__ static Ext5 add(Ext5 a, Ext5 b) { return ext5_add(a, b); }
+    __device__ __forceinline__ static Ext5 sub(Ext5 a, Ext5 b) { return ext5_sub(a, b); }
+    __device__ __forceinline__ static Ext5 mul(Ext5 a, Ext5 b, uint64_t) {
+        return ext5_mul(a, b);
+    }
+    __device__ __forceinline__ static Ext5 canonical_add_ext(Ext5 a, Ext5 b) {
+        return canonical_ext5_add(a, b);
+    }
+    __device__ __forceinline__ static Ext5 canonical_sub_ext(Ext5 a, Ext5 b) {
+        return canonical_ext5_sub(a, b);
+    }
+    __device__ __forceinline__ static Ext5 canonical_mul_ext(Ext5 a, Ext5 b, uint64_t) {
+        return canonical_ext5_mul(a, b);
+    }
+    __device__ __forceinline__ static Ext5 scale(Ext5 a, uint64_t s) {
+        return {goldilocks_mul(a.c0, s), goldilocks_mul(a.c1, s),
+                goldilocks_mul(a.c2, s), goldilocks_mul(a.c3, s),
+                goldilocks_mul(a.c4, s)};
+    }
+    __device__ __forceinline__ static Ext5 canonical_scale(Ext5 a, uint64_t s) {
+        return {canonical_mul(a.c0, s), canonical_mul(a.c1, s),
+                canonical_mul(a.c2, s), canonical_mul(a.c3, s),
+                canonical_mul(a.c4, s)};
+    }
+    __device__ __forceinline__ static Ext5 fmadd_base(Ext5 acc, Ext5 w, uint64_t s) {
+        return {goldilocks_add(acc.c0, goldilocks_mul(w.c0, s)),
+                goldilocks_add(acc.c1, goldilocks_mul(w.c1, s)),
+                goldilocks_add(acc.c2, goldilocks_mul(w.c2, s)),
+                goldilocks_add(acc.c3, goldilocks_mul(w.c3, s)),
+                goldilocks_add(acc.c4, goldilocks_mul(w.c4, s))};
+    }
+    __device__ __forceinline__ static Ext5 canonical_fmadd_base(Ext5 acc, Ext5 w, uint64_t s) {
+        return {canonical_add(acc.c0, canonical_mul(w.c0, s)),
+                canonical_add(acc.c1, canonical_mul(w.c1, s)),
+                canonical_add(acc.c2, canonical_mul(w.c2, s)),
+                canonical_add(acc.c3, canonical_mul(w.c3, s)),
+                canonical_add(acc.c4, canonical_mul(w.c4, s))};
+    }
+    __device__ __forceinline__ static Ext5 add_base(Ext5 a, uint64_t s) {
+        return {goldilocks_add(a.c0, s), a.c1, a.c2, a.c3, a.c4};
+    }
+    __device__ __forceinline__ static Ext5 canonical_add_base(Ext5 a, uint64_t s) {
+        return {canonical_add(a.c0, s), a.c1, a.c2, a.c3, a.c4};
+    }
+    __device__ __forceinline__ static void adjugate_and_norm(
+        Ext5 a, uint64_t, Ext5& adj, uint64_t& norm) {
+        ext5_adjugate_and_norm(a, adj, norm);
+    }
+    __device__ __forceinline__ static void canonical_adjugate_and_norm(
+        Ext5 a, uint64_t, Ext5& adj, uint64_t& norm) {
+        ext5_adjugate_and_norm(a, adj, norm);
+    }
+    __device__ __forceinline__ static uint64_t denom_norm(
+        Ext5 point, uint64_t x, uint64_t) {
+        Ext5 adj;
+        uint64_t norm = 0;
+        ext5_adjugate_and_norm(
+            {goldilocks_sub(point.c0, x), point.c1, point.c2, point.c3, point.c4},
+            adj, norm);
+        return norm;
+    }
+    __device__ __forceinline__ static Ext5 denom_adjugate_scaled(
+        Ext5 point, uint64_t x, uint64_t inv_norm) {
+        Ext5 adj;
+        uint64_t norm = 0;
+        ext5_adjugate_and_norm(
+            {goldilocks_sub(point.c0, x), point.c1, point.c2, point.c3, point.c4},
+            adj, norm);
+        const uint64_t inv = canonicalize(inv_norm);
+        return {canonical_mul(adj.c0, inv), canonical_mul(adj.c1, inv),
+                canonical_mul(adj.c2, inv), canonical_mul(adj.c3, inv),
+                canonical_mul(adj.c4, inv)};
+    }
+    __device__ __forceinline__ static void accumulate_base_root(
+        Ext5& acc, uint64_t c, const uint64_t* alpha, size_t total_constraints, size_t ci) {
+        acc.c0 = goldilocks_add(acc.c0, goldilocks_mul(c, alpha[ci]));
+        acc.c1 = goldilocks_add(acc.c1, goldilocks_mul(c, alpha[total_constraints + ci]));
+        acc.c2 = goldilocks_add(acc.c2, goldilocks_mul(c, alpha[2 * total_constraints + ci]));
+        acc.c3 = goldilocks_add(acc.c3, goldilocks_mul(c, alpha[3 * total_constraints + ci]));
+        acc.c4 = goldilocks_add(acc.c4, goldilocks_mul(c, alpha[4 * total_constraints + ci]));
+    }
+    __device__ __forceinline__ static void canonical_accumulate_base_root(
+        Ext5& acc, uint64_t c, const uint64_t* __restrict__ alpha,
+        size_t total_constraints, size_t ci) {
+        acc.c0 = canonical_add(acc.c0, canonical_mul(c, __ldg(alpha + ci)));
+        acc.c1 = canonical_add(acc.c1, canonical_mul(c, __ldg(alpha + total_constraints + ci)));
+        acc.c2 = canonical_add(acc.c2, canonical_mul(c, __ldg(alpha + 2 * total_constraints + ci)));
+        acc.c3 = canonical_add(acc.c3, canonical_mul(c, __ldg(alpha + 3 * total_constraints + ci)));
+        acc.c4 = canonical_add(acc.c4, canonical_mul(c, __ldg(alpha + 4 * total_constraints + ci)));
+    }
+    __device__ __forceinline__ static void accumulate_ext_constraint(
+        Ext5& acc, Ext5 c, const uint64_t* alpha, size_t total_constraints, size_t ci) {
+        const uint64_t cs[5] = {c.c0, c.c1, c.c2, c.c3, c.c4};
+        uint64_t out[5] = {acc.c0, acc.c1, acc.c2, acc.c3, acc.c4};
+#pragma unroll
+        for (size_t d = 0; d < 5; ++d) {
+            const size_t o = d * total_constraints + ci;
+            uint64_t s = 0;
+#pragma unroll
+            for (size_t k = 0; k < 5; ++k) {
+                s = goldilocks_add(s, goldilocks_mul(cs[k], alpha[o + k]));
+            }
+            out[d] = goldilocks_add(out[d], s);
+        }
+        acc = {out[0], out[1], out[2], out[3], out[4]};
+    }
+    __device__ __forceinline__ static void canonical_accumulate_ext_constraint(
+        Ext5& acc, Ext5 c, const uint64_t* __restrict__ alpha,
+        size_t total_constraints, size_t ci) {
+        const uint64_t cs[5] = {c.c0, c.c1, c.c2, c.c3, c.c4};
+        uint64_t out[5] = {acc.c0, acc.c1, acc.c2, acc.c3, acc.c4};
+#pragma unroll
+        for (size_t d = 0; d < 5; ++d) {
+            const size_t o = d * total_constraints + ci;
+            uint64_t s = 0;
+#pragma unroll
+            for (size_t k = 0; k < 5; ++k) {
+                s = canonical_add(s, canonical_mul(cs[k], __ldg(alpha + o + k)));
+            }
+            out[d] = canonical_add(out[d], s);
+        }
+        acc = {out[0], out[1], out[2], out[3], out[4]};
+    }
+    struct Acc160Type {
+        Acc160 c0;
+        Acc160 c1;
+        Acc160 c2;
+        Acc160 c3;
+        Acc160 c4;
+    };
+    __device__ __forceinline__ static Acc160Type acc160_zero() {
+        return {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    }
+    __device__ __forceinline__ static void acc160_madd_base_aos(
+        Acc160Type& acc, uint64_t c, const uint64_t* __restrict__ ra) {
+        acc160_madd(acc.c0, c, __ldg(ra));
+        acc160_madd(acc.c1, c, __ldg(ra + 1));
+        acc160_madd(acc.c2, c, __ldg(ra + 2));
+        acc160_madd(acc.c3, c, __ldg(ra + 3));
+        acc160_madd(acc.c4, c, __ldg(ra + 4));
+    }
+    __device__ __forceinline__ static void acc160_madd_ext_aos(
+        Acc160Type& acc, Ext5 c, const uint64_t* __restrict__ la) {
+        acc160_madd(acc.c0, c.c0, __ldg(la + 0));
+        acc160_madd(acc.c0, c.c1, __ldg(la + 1));
+        acc160_madd(acc.c0, c.c2, __ldg(la + 2));
+        acc160_madd(acc.c0, c.c3, __ldg(la + 3));
+        acc160_madd(acc.c0, c.c4, __ldg(la + 4));
+        acc160_madd(acc.c1, c.c0, __ldg(la + 5));
+        acc160_madd(acc.c1, c.c1, __ldg(la + 6));
+        acc160_madd(acc.c1, c.c2, __ldg(la + 7));
+        acc160_madd(acc.c1, c.c3, __ldg(la + 8));
+        acc160_madd(acc.c1, c.c4, __ldg(la + 9));
+        acc160_madd(acc.c2, c.c0, __ldg(la + 10));
+        acc160_madd(acc.c2, c.c1, __ldg(la + 11));
+        acc160_madd(acc.c2, c.c2, __ldg(la + 12));
+        acc160_madd(acc.c2, c.c3, __ldg(la + 13));
+        acc160_madd(acc.c2, c.c4, __ldg(la + 14));
+        acc160_madd(acc.c3, c.c0, __ldg(la + 15));
+        acc160_madd(acc.c3, c.c1, __ldg(la + 16));
+        acc160_madd(acc.c3, c.c2, __ldg(la + 17));
+        acc160_madd(acc.c3, c.c3, __ldg(la + 18));
+        acc160_madd(acc.c3, c.c4, __ldg(la + 19));
+        acc160_madd(acc.c4, c.c0, __ldg(la + 20));
+        acc160_madd(acc.c4, c.c1, __ldg(la + 21));
+        acc160_madd(acc.c4, c.c2, __ldg(la + 22));
+        acc160_madd(acc.c4, c.c3, __ldg(la + 23));
+        acc160_madd(acc.c4, c.c4, __ldg(la + 24));
+    }
+    __device__ __forceinline__ static Ext5 acc160_reduce_ext(Acc160Type acc) {
+        return {acc160_reduce(acc.c0), acc160_reduce(acc.c1),
+                acc160_reduce(acc.c2), acc160_reduce(acc.c3),
+                acc160_reduce(acc.c4)};
     }
 };
 
@@ -3308,10 +3633,18 @@ __device__ __forceinline__ Ext load_packed_ext_slot(
         base_slot + 1, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
     if constexpr (ExtOps<Ext>::D == 2) {
         return {c0, c1};
-    } else {
+    } else if constexpr (ExtOps<Ext>::D == 3) {
         const uint64_t c2 = load_packed_slot<HasMem>(
             base_slot + 2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
         return {c0, c1, c2};
+    } else {
+        const uint64_t c2 = load_packed_slot<HasMem>(
+            base_slot + 2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        const uint64_t c3 = load_packed_slot<HasMem>(
+            base_slot + 3, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        const uint64_t c4 = load_packed_slot<HasMem>(
+            base_slot + 4, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        return {c0, c1, c2, c3, c4};
     }
 }
 
@@ -3328,6 +3661,13 @@ __device__ __forceinline__ void store_packed_ext_slot(
     if constexpr (ExtOps<Ext>::D == 3) {
         store_packed_slot<HasMem>(
             base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+    } else if constexpr (ExtOps<Ext>::D == 5) {
+        store_packed_slot<HasMem>(
+            base_slot + 2, v.c2, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        store_packed_slot<HasMem>(
+            base_slot + 3, v.c3, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
+        store_packed_slot<HasMem>(
+            base_slot + 4, v.c4, r0, r1, r2, r3, r4, r5, r6, r7, values, tile, lane);
     }
 }
 
@@ -4792,8 +5132,10 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     if (lookup_count > 0) {
         if constexpr (D == 2) {
             emit_ext2_mul_func(ptx);
-        } else {
+        } else if constexpr (D == 3) {
             emit_ext3_mul_func(ptx);
+        } else {
+            emit_ext5_mul_func(ptx);
         }
         ptx.line("");
     }
@@ -4870,19 +5212,27 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         emit_materialize_leaf(leaf, scratch_reg);
         return scratch_reg;
     };
-    auto emit_ext_mul_call = [&](const char* o0, const char* o1, const char* o2,
-                                 const char* a0, const char* a1, const char* a2,
-                                 const char* b0, const char* b1, const char* b2) {
+    static constexpr const char* const LB_REGS[5] = {"%lb0", "%lb1", "%lb2", "%lb3", "%lb4"};
+    static constexpr const char* const LG_REGS[5] = {"%lg0", "%lg1", "%lg2", "%lg3", "%lg4"};
+    static constexpr const char* const LF_REGS[5] = {"%lf0", "%lf1", "%lf2", "%lf3", "%lf4"};
+    static constexpr const char* const LP_REGS[5] = {"%lp0", "%lp1", "%lp2", "%lp3", "%lp4"};
+    static constexpr const char* const LR_REGS[5] = {"%lr0", "%lr1", "%lr2", "%lr3", "%lr4"};
+    static constexpr const char* const LS_REGS[5] = {"%ls0", "%ls1", "%ls2", "%ls3", "%ls4"};
+    static constexpr const char* const LT_REGS[5] = {"%lt0", "%lt1", "%lt2", "%lt3", "%lt4"};
+
+    auto emit_ext_mul_call = [&](const char* const o[5],
+                                 const char* const a[5],
+                                 const char* const b[5]) {
         if constexpr (D == 2) {
-            (void)o2; (void)a2; (void)b2;
-            emit_ext2_mul_call_abi(ptx, o0, o1, a0, a1, b0, b1, "%r_ext_w");
+            emit_ext2_mul_call_abi(ptx, o[0], o[1], a[0], a[1], b[0], b[1], "%r_ext_w");
+        } else if constexpr (D == 3) {
+            emit_ext3_mul_call_abi(ptx, o[0], o[1], o[2], a[0], a[1], a[2], b[0], b[1], b[2]);
         } else {
-            emit_ext3_mul_call_abi(ptx, o0, o1, o2, a0, a1, a2, b0, b1, b2);
+            emit_ext5_mul_call_abi(ptx, o, a, b);
         }
     };
-    auto emit_canonical_load_ext = [&](const char* r0, const char* r1, const char* r2,
+    auto emit_canonical_load_ext = [&](const char* const regs[5],
                                        const char* base, size_t byte_off) {
-        const char* regs[3] = {r0, r1, r2};
         char addr[64];
         for (size_t d = 0; d < D; ++d) {
             format_offset_addr(addr, sizeof(addr), base, byte_off + d * 8);
@@ -4890,8 +5240,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
             emit_canonicalize(ptx, regs[d], "%kp");
         }
     };
-    auto emit_acc160_madd_ext = [&](const char* c0, const char* c1, const char* c2, size_t group) {
-        const char* cs[3] = {c0, c1, c2};
+    auto emit_acc160_madd_ext = [&](const char* const cs[5], size_t group) {
         char addr[64];
         for (size_t d_out = 0; d_out < D; ++d_out) {
             for (size_t d_in = 0; d_in < D; ++d_in) {
@@ -5047,14 +5396,14 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
             const uint32_t beg = lk_start[ci];
             const uint32_t end = beg + lk_len[ci];
             if (beg < end) {
-                emit_canonical_load_ext("%lb0", "%lb1", "%lb2", "%r_pub", 0);
-                emit_canonical_load_ext("%lg0", "%lg1", "%lg2", "%r_pub", D * 8);
+                emit_canonical_load_ext(LB_REGS, "%r_pub", 0);
+                emit_canonical_load_ext(LG_REGS, "%r_pub", D * 8);
                 for (uint32_t l = beg; l < end; ++l) {
                     const QuotientLookup& lk = jit_lookups[l];
                     if (lk.arg_count == 0) {
-                        ptx.line("  mov.u64 %lf0, 0;");
-                        ptx.line("  mov.u64 %lf1, 0;");
-                        if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                        for (size_t d = 0; d < D; ++d) {
+                            ptx.fmt("  mov.u64 %s, 0;\n", LF_REGS[d]);
+                        }
                     } else {
                         for (uint32_t k = lk.arg_count; k > 0; --k) {
                             const uint32_t ad = static_cast<uint32_t>(
@@ -5063,99 +5412,105 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                             const char* ar = resolve_node_reg(ad, "%lm0", abuf, sizeof(abuf));
                             if (k == lk.arg_count) {
                                 ptx.fmt("  mov.u64 %%lf0, %s;\n", ar);
-                                ptx.line("  mov.u64 %lf1, 0;");
-                                if constexpr (D == 3) ptx.line("  mov.u64 %lf2, 0;");
+                                if (lk.arg_count == 1) {
+                                    for (size_t d = 1; d < D; ++d) {
+                                        ptx.fmt("  mov.u64 %s, 0;\n", LF_REGS[d]);
+                                    }
+                                }
+                            } else if (k + 1 == lk.arg_count) {
+                                // First Horner step multiplies a base-field scalar `(%lf0, 0, ..., 0)`
+                                // by `gamma`: `D` inline scalar multiplies instead of an outlined
+                                // extension-field ABI call (5x fewer muls + zero ABI spill for Ext5!).
+                                for (size_t d = D; d-- > 0;) {
+                                    emit_canonical_mul(
+                                        ptx, LF_REGS[d], "%lf0", LG_REGS[d],
+                                        "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                                }
+                                emit_canonical_add(ptx, "%lf0", "%lf0", ar, "%t0", "%kp", "%ke");
                             } else {
-                                emit_ext_mul_call("%lf0", "%lf1", "%lf2",
-                                                  "%lf0", "%lf1", "%lf2",
-                                                  "%lg0", "%lg1", "%lg2");
+                                emit_ext_mul_call(LF_REGS, LF_REGS, LG_REGS);
                                 emit_canonical_add(ptx, "%lf0", "%lf0", ar, "%t0", "%kp", "%ke");
                             }
                         }
                     }
-                    emit_canonical_add(ptx, "%lf0", "%lf0", "%lb0", "%t0", "%kp", "%ke");
-                    emit_canonical_add(ptx, "%lf1", "%lf1", "%lb1", "%t0", "%kp", "%ke");
-                    if constexpr (D == 3) {
-                        emit_canonical_add(ptx, "%lf2", "%lf2", "%lb2", "%t0", "%kp", "%ke");
+                    for (size_t d = 0; d < D; ++d) {
+                        emit_canonical_add(ptx, LF_REGS[d], LF_REGS[d], LB_REGS[d], "%t0", "%kp", "%ke");
                     }
                     char mbuf[32];
                     const char* mr = resolve_node_reg(
                         static_cast<uint32_t>(lk_mult_def[l]), "%lm0", mbuf, sizeof(mbuf));
                     if (lk.flags & QUOTIENT_LOOKUP_FIRST) {
-                        ptx.line("  mov.u64 %lp0, %lf0;");
-                        ptx.line("  mov.u64 %lp1, %lf1;");
-                        if constexpr (D == 3) ptx.line("  mov.u64 %lp2, %lf2;");
+                        for (size_t d = 0; d < D; ++d) {
+                            ptx.fmt("  mov.u64 %s, %s;\n", LP_REGS[d], LF_REGS[d]);
+                        }
                         ptx.fmt("  mov.u64 %%lr0, %s;\n", mr);
-                        ptx.line("  mov.u64 %lr1, 0;");
-                        if constexpr (D == 3) ptx.line("  mov.u64 %lr2, 0;");
+                        for (size_t d = 1; d < D; ++d) {
+                            ptx.fmt("  mov.u64 %s, 0;\n", LR_REGS[d]);
+                        }
                     } else {
                         if (lk.state_slot != QUOTIENT_NO_SLOT) {
                             if (group_state_mem[lk.group] < 0) return false;
                             const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
-                            const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
-                            const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                            for (size_t d = 0; d < D; ++d) emit_mem_load(pregs[d], sb + d);
-                            for (size_t d = 0; d < D; ++d) emit_mem_load(rregs[d], sb + D + d);
+                            for (size_t d = 0; d < D; ++d) emit_mem_load(LP_REGS[d], sb + d);
+                            for (size_t d = 0; d < D; ++d) emit_mem_load(LR_REGS[d], sb + D + d);
                         }
-                        emit_ext_mul_call("%lt0", "%lt1", "%lt2",
-                                          "%lr0", "%lr1", "%lr2",
-                                          "%lf0", "%lf1", "%lf2");
-                        const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
-                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
-                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
+                        const bool prev_was_first_in_group =
+                            (l > beg) && (lk.state_slot == QUOTIENT_NO_SLOT) &&
+                            ((jit_lookups[l - 1].flags & QUOTIENT_LOOKUP_FIRST) != 0) &&
+                            (jit_lookups[l - 1].group == lk.group);
+                        if (prev_was_first_in_group) {
+                            // `LR_REGS` is base-field `(%lr0, 0, ..., 0)` from the immediately
+                            // preceding `QUOTIENT_LOOKUP_FIRST` entry in this group.
+                            for (size_t d = 0; d < D; ++d) {
+                                emit_canonical_mul(
+                                    ptx, LT_REGS[d], "%lr0", LF_REGS[d],
+                                    "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            }
+                        } else {
+                            emit_ext_mul_call(LT_REGS, LR_REGS, LF_REGS);
+                        }
                         for (size_t d = 0; d < D; ++d) {
                             emit_canonical_mul(
-                                ptx, sregs[d], pregs[d], mr, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-                            emit_canonical_add(ptx, rregs[d], tregs[d], sregs[d], "%t0", "%kp", "%ke");
+                                ptx, LS_REGS[d], LP_REGS[d], mr, "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                            emit_canonical_add(ptx, LR_REGS[d], LT_REGS[d], LS_REGS[d], "%t0", "%kp", "%ke");
                         }
-                        emit_ext_mul_call("%lp0", "%lp1", "%lp2",
-                                          "%lp0", "%lp1", "%lp2",
-                                          "%lf0", "%lf1", "%lf2");
+                        emit_ext_mul_call(LP_REGS, LP_REGS, LF_REGS);
                     }
                     if (lk.flags & QUOTIENT_LOOKUP_LAST) {
                         const size_t g = lk.group;
-                        emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", g * D * 8);
+                        emit_canonical_load_ext(LS_REGS, "%r_s2cur", g * D * 8);
                         if (g + 1 < groups) {
-                            emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2cur", (g + 1) * D * 8);
+                            emit_canonical_load_ext(LT_REGS, "%r_s2cur", (g + 1) * D * 8);
                         } else {
                             if (load_delta_from_param) {
                                 ptx.line("  ld.param.u64 %vb, [p_delta];");
                             }
                             const char* delta_base = load_delta_from_param ? "%vb" : "%r_delta";
-                            const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
                             char addr[64];
                             for (size_t d = 0; d < D; ++d) {
                                 format_offset_addr(addr, sizeof(addr), delta_base, d * 8);
                                 ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
                                 emit_canonicalize(ptx, "%va", "%kp");
                                 emit_canonical_mul(
-                                    ptx, tregs[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                                    ptx, LT_REGS[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
                                 format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
                                 ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
                                 emit_canonicalize(ptx, "%va", "%kp");
-                                emit_canonical_add(ptx, tregs[d], "%va", tregs[d], "%t0", "%kp", "%ke");
+                                emit_canonical_add(ptx, LT_REGS[d], "%va", LT_REGS[d], "%t0", "%kp", "%ke");
                             }
                         }
-                        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
-                        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
-                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
                         for (size_t d = 0; d < D; ++d) {
-                            emit_canonical_sub(ptx, sregs[d], tregs[d], sregs[d], "%ke");
+                            emit_canonical_sub(ptx, LS_REGS[d], LT_REGS[d], LS_REGS[d], "%ke");
                         }
-                        emit_ext_mul_call("%lt0", "%lt1", "%lt2",
-                                          "%lp0", "%lp1", "%lp2",
-                                          "%ls0", "%ls1", "%ls2");
+                        emit_ext_mul_call(LT_REGS, LP_REGS, LS_REGS);
                         for (size_t d = 0; d < D; ++d) {
-                            emit_canonical_sub(ptx, tregs[d], tregs[d], rregs[d], "%ke");
+                            emit_canonical_sub(ptx, LT_REGS[d], LT_REGS[d], LR_REGS[d], "%ke");
                         }
-                        emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", g);
+                        emit_acc160_madd_ext(LT_REGS, g);
                     } else if (lk.state_slot != QUOTIENT_NO_SLOT) {
                         const size_t sb = static_cast<size_t>(group_state_mem[lk.group]);
-                        const char* pregs[3] = {"%lp0", "%lp1", "%lp2"};
-                        const char* rregs[3] = {"%lr0", "%lr1", "%lr2"};
-                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + d, pregs[d]);
-                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + D + d, rregs[d]);
+                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + d, LP_REGS[d]);
+                        for (size_t d = 0; d < D; ++d) emit_mem_store(sb + D + d, LR_REGS[d]);
                     }
                 }
             }
@@ -5238,9 +5593,12 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                 if constexpr (D == 2) {
                     ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
                     ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
-                } else {
+                } else if constexpr (D == 3) {
                     ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
                     ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+                } else {
+                    ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi, %acc3_lo, %acc3_hi, %acc4_lo, %acc4_hi;");
+                    ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c, %acc3_c, %acc4_c;");
                 }
             }
             if (chunk_max_reg > 0) {
@@ -5249,8 +5607,13 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
             if (has_lookups) {
                 if constexpr (D == 2) {
                     ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
-                } else {
+                } else if constexpr (D == 3) {
                     ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+                } else {
+                    ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lb3, %lb4, %lg0, %lg1, %lg2, %lg3, %lg4;");
+                    ptx.line("  .reg .u64 %lf0, %lf1, %lf2, %lf3, %lf4, %lp0, %lp1, %lp2, %lp3, %lp4;");
+                    ptx.line("  .reg .u64 %lr0, %lr1, %lr2, %lr3, %lr4, %ls0, %ls1, %ls2, %ls3, %ls4;");
+                    ptx.line("  .reg .u64 %lt0, %lt1, %lt2, %lt3, %lt4, %lm0;");
                 }
             }
             ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
@@ -5322,9 +5685,12 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         if (lookup_count > 0) ptx.line("  .reg .u64 %r_ext_w;");
         ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
         ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
-    } else {
+    } else if constexpr (D == 3) {
         ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
         ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+    } else {
+        ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi, %acc3_lo, %acc3_hi, %acc4_lo, %acc4_hi;");
+        ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c, %acc3_c, %acc4_c;");
     }
     if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
     if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
@@ -5342,14 +5708,21 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     if (!chunked && lookup_count > 0) {
         if constexpr (D == 2) {
             ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
-        } else {
+        } else if constexpr (D == 3) {
             ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+        } else {
+            ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lb3, %lb4, %lg0, %lg1, %lg2, %lg3, %lg4;");
+            ptx.line("  .reg .u64 %lf0, %lf1, %lf2, %lf3, %lf4, %lp0, %lp1, %lp2, %lp3, %lp4;");
+            ptx.line("  .reg .u64 %lr0, %lr1, %lr2, %lr3, %lr4, %ls0, %ls1, %ls2, %ls3, %ls4;");
+            ptx.line("  .reg .u64 %lt0, %lt1, %lt2, %lt3, %lt4, %lm0;");
         }
     } else if (lookup_count == 0) {
         if constexpr (D == 2) {
             ptx.line("  .reg .u64 %ls0, %ls1, %lt0, %lt1;");
-        } else {
+        } else if constexpr (D == 3) {
             ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %lt0, %lt1, %lt2;");
+        } else {
+            ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %ls3, %ls4, %lt0, %lt1, %lt2, %lt3, %lt4;");
         }
     }
 
@@ -5482,22 +5855,20 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     }
 
     if (lookup_count == 0) {
-        const char* sregs[3] = {"%ls0", "%ls1", "%ls2"};
-        const char* tregs[3] = {"%lt0", "%lt1", "%lt2"};
-        emit_canonical_load_ext("%ls0", "%ls1", "%ls2", "%r_s2cur", 0);
-        emit_canonical_load_ext("%lt0", "%lt1", "%lt2", "%r_s2next", 0);
+        emit_canonical_load_ext(LS_REGS, "%r_s2cur", 0);
+        emit_canonical_load_ext(LT_REGS, "%r_s2next", 0);
         ptx.line("  ld.param.u64 %vv, [p_delta];");
         char addr[64];
         for (size_t d = 0; d < D; ++d) {
-            emit_canonical_sub(ptx, tregs[d], tregs[d], sregs[d], "%ke");
+            emit_canonical_sub(ptx, LT_REGS[d], LT_REGS[d], LS_REGS[d], "%ke");
             format_offset_addr(addr, sizeof(addr), "%vv", d * 8);
             ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
             emit_canonicalize(ptx, "%va", "%kp");
             emit_canonical_mul(
                 ptx, "%vb", "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-            emit_canonical_add(ptx, tregs[d], tregs[d], "%vb", "%t0", "%kp", "%ke");
+            emit_canonical_add(ptx, LT_REGS[d], LT_REGS[d], "%vb", "%t0", "%kp", "%ke");
         }
-        emit_acc160_madd_ext("%lt0", "%lt1", "%lt2", 0);
+        emit_acc160_madd_ext(LT_REGS, 0);
     }
 
     // inv = selectors[3 * quotient_size + sr]; output[D * row + d] = reduce(acc[d]) * inv
@@ -5575,7 +5946,7 @@ inline bool load_jit_module_on_gpu_thread(
         if (entry->ptx_source.empty()) return false;
         char err_log[4096] = {};
         const unsigned int opt_level = configured_jit_opt_level();
-        const unsigned int max_regs = configured_jit_max_regs();
+        const unsigned int max_regs = configured_jit_max_regs(entry->ext_degree);
         int opts[4] = {};
         void* opt_vals[4] = {};
         unsigned int num_opts = 0;
@@ -5791,7 +6162,8 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         bool disk_hit = false;
         if (has_ptxas) {
             const std::string cpath = jit_disk_cache_path(
-                prepared, configured_jit_opt_level(), configured_jit_max_regs());
+                prepared, configured_jit_opt_level(),
+                configured_jit_max_regs(prepared->ext_degree));
             if (!cpath.empty() && jit_read_file(cpath.c_str(), &prepared->cubin_bytes)) {
                 std::string().swap(prepared->ptx_source);
                 disk_hit = true;
@@ -8868,6 +9240,26 @@ extern "C" int multi_stark_cuda_quotient_values_ext3(
         next_step);
 }
 
+extern "C" int multi_stark_cuda_quotient_values_ext5(
+    int device_id, uint64_t* output, const void* nodes, size_t node_count,
+    size_t slot_count,
+    const void* roots, size_t root_count, const void* lookups,
+    size_t lookup_count, const uint32_t* lookup_args, size_t lookup_arg_count,
+    size_t group_size, const void* preprocessed_handle, const void* main_handle,
+    const void* stage2_handle, const uint64_t* publics, size_t public_count,
+    uint64_t coset_shift, uint64_t coset_generator, uint64_t trace_last,
+    uint64_t vanishing_start, uint64_t vanishing_step,
+    const uint64_t* alpha, size_t constraint_count,
+    const uint64_t* delta, size_t quotient_size, size_t next_step) {
+    return quotient_values_impl<Ext5>(
+        device_id, output, nodes, node_count, slot_count, roots, root_count,
+        lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
+        preprocessed_handle, main_handle, stage2_handle, publics, public_count,
+        coset_shift, coset_generator, trace_last, vanishing_start,
+        vanishing_step, alpha, constraint_count, delta, 0, quotient_size,
+        next_step);
+}
+
 extern "C" int multi_stark_cuda_quotient_lde(
     int device_id, void** output_handle, const void* nodes, size_t node_count,
     size_t slot_count, const void* roots, size_t root_count,
@@ -9194,7 +9586,9 @@ int quotient_eval_batch_impl(
     int device_id, void** output_handles, const QuotientEvalBatchItem* items,
     size_t count, uint64_t coset_shift, uint64_t coset_generator,
     uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
-    uint64_t ext_w, size_t quotient_size, size_t next_step, size_t log_blowup) {
+    uint64_t ext_w, size_t quotient_size, size_t next_step, size_t log_blowup,
+    const void* const* delta_rows_handles = nullptr,
+    bool logup_use_first = false, bool is_zk = false) {
     constexpr size_t D = ExtOps<Ext>::D;
     if (output_handles == nullptr || items == nullptr || count == 0 ||
         !is_power_of_two(quotient_size) || !is_power_of_two(next_step) ||
@@ -9207,25 +9601,33 @@ int quotient_eval_batch_impl(
     }
     for (size_t idx = 0; idx < count; ++idx) {
         const auto& it = items[idx];
+        const size_t num_slices = is_zk ? (2U * it.quotient_degree) : it.quotient_degree;
         if (it.nodes == nullptr || (it.root_count != 0 && it.roots == nullptr) ||
             it.main_handle == nullptr || it.stage2_handle == nullptr ||
             it.publics == nullptr || it.alpha == nullptr || it.delta == nullptr ||
             it.node_count == 0 || it.slot_count == 0 || it.group_size == 0 ||
             !is_power_of_two(it.quotient_degree) ||
-            it.quotient_degree > quotient_size ||
-            quotient_size % it.quotient_degree != 0 ||
+            num_slices > quotient_size ||
+            quotient_size % num_slices != 0 ||
             (it.lookup_count != 0 && it.lookups == nullptr) ||
             (it.lookup_arg_count != 0 && it.lookup_args == nullptr)) {
             return static_cast<int>(cudaErrorInvalidValue);
         }
-        const size_t trace_height = quotient_size / it.quotient_degree;
-        if (trace_height > (SIZE_MAX >> log_blowup)) {
+        const size_t trace_height = quotient_size / num_slices;
+        const size_t coeff_height = is_zk ? (2U * trace_height) : trace_height;
+        if (coeff_height > (SIZE_MAX >> log_blowup)) {
             return static_cast<int>(cudaErrorInvalidValue);
         }
-        const size_t lde_height = trace_height << log_blowup;
-        const size_t width = D * it.quotient_degree;
+        const size_t lde_height = coeff_height << log_blowup;
+        const size_t width = D * num_slices;
         if (!product_fits(lde_height, width)) {
             return static_cast<int>(cudaErrorInvalidValue);
+        }
+        if (delta_rows_handles != nullptr && delta_rows_handles[idx] != nullptr) {
+            const auto* dl = static_cast<const ResidentLde*>(delta_rows_handles[idx]);
+            if (dl->values == nullptr || dl->width != D || dl->height < quotient_size) {
+                return static_cast<int>(cudaErrorInvalidValue);
+            }
         }
     }
 
@@ -9337,11 +9739,15 @@ int quotient_eval_batch_impl(
     for (size_t idx = 0; status == cudaSuccess && idx < count; ++idx) {
         const auto& it = items[idx];
         const size_t eff_slots = progs[idx].effective_slot_count;
-        jits[idx] = lookup_or_compile_quotient_jit<Ext>(
-            device_id, static_cast<const ConstraintNode*>(it.nodes), it.node_count, it.slot_count,
-            static_cast<const QuotientRoot*>(it.roots), it.root_count,
-            static_cast<const QuotientLookup*>(it.lookups), it.lookup_count,
-            it.lookup_args, it.lookup_arg_count, it.group_size, progs[idx], quotient_size);
+        const bool has_delta_rows =
+            (delta_rows_handles != nullptr && delta_rows_handles[idx] != nullptr);
+        jits[idx] = (!has_delta_rows && !logup_use_first)
+            ? lookup_or_compile_quotient_jit<Ext>(
+                device_id, static_cast<const ConstraintNode*>(it.nodes), it.node_count, it.slot_count,
+                static_cast<const QuotientRoot*>(it.roots), it.root_count,
+                static_cast<const QuotientLookup*>(it.lookups), it.lookup_count,
+                it.lookup_args, it.lookup_arg_count, it.group_size, progs[idx], quotient_size)
+            : nullptr;
         if (jits[idx] != nullptr) {
             size_t sb = 0;
             status = compute_jit_launch(device_id, jits[idx], quotient_size, &blocks_arr[idx], &sb);
@@ -9388,9 +9794,11 @@ int quotient_eval_batch_impl(
         const auto& off = offsets[idx];
         const size_t eff_slots = progs[idx].effective_slot_count;
         const size_t eff_nodes = progs[idx].packed ? progs[idx].packed_node_count : it.node_count;
-        const size_t trace_height = quotient_size / it.quotient_degree;
-        const size_t lde_height = trace_height << log_blowup;
-        const size_t width = D * it.quotient_degree;
+        const size_t num_slices = is_zk ? (2U * it.quotient_degree) : it.quotient_degree;
+        const size_t trace_height = quotient_size / num_slices;
+        const size_t coeff_height = is_zk ? (2U * trace_height) : trace_height;
+        const size_t lde_height = coeff_height << log_blowup;
+        const size_t width = D * num_slices;
         status = create_resident_lde(&ldes[idx]);
         if (status == cudaSuccess) {
             ldes[idx]->height = lde_height;
@@ -9399,10 +9807,14 @@ int quotient_eval_batch_impl(
                                 lde_height * width * sizeof(uint64_t));
         }
         if (status == cudaSuccess) {
-            uint64_t* quotient = ldes[idx]->values + D * quotient_size;
+            uint64_t* quotient = ldes[idx]->values + (is_zk ? 2U : 1U) * D * quotient_size;
             const auto* prep = static_cast<const ResidentLde*>(it.preprocessed_handle);
             const auto* main = static_cast<const ResidentLde*>(it.main_handle);
             const auto* stage2 = static_cast<const ResidentLde*>(it.stage2_handle);
+            const uint64_t* delta_rows_ptr =
+                (delta_rows_handles != nullptr && delta_rows_handles[idx] != nullptr)
+                    ? static_cast<const ResidentLde*>(delta_rows_handles[idx])->values
+                    : nullptr;
             const uint64_t* dn_packed = progs[idx].packed
                 ? reinterpret_cast<const uint64_t*>(allocation + off.on) : nullptr;
             const uint64_t* dc_pool = (progs[idx].packed && progs[idx].const_count != 0)
@@ -9444,7 +9856,8 @@ int quotient_eval_batch_impl(
                     ds, dal,
                     reinterpret_cast<const uint64_t*>(allocation + off.od),
                     ext_w, quotient_size, next_step,
-                    launches[idx].global ? scratch : nullptr, 0, quotient_size, true);
+                    launches[idx].global ? scratch : nullptr, 0, quotient_size, true,
+                    delta_rows_ptr, logup_use_first);
             }
         }
     }
@@ -9496,6 +9909,81 @@ extern "C" int multi_stark_cuda_quotient_eval_batch_ext3(
         device_id, output_handles, items, count, coset_shift, coset_generator,
         trace_last, vanishing_start, vanishing_step, 0, quotient_size,
         next_step, log_blowup);
+}
+
+extern "C" int multi_stark_cuda_quotient_eval_batch_ext5(
+    int device_id, void** output_handles, const QuotientEvalBatchItem* items,
+    size_t count, uint64_t coset_shift, uint64_t coset_generator,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    size_t quotient_size, size_t next_step, size_t log_blowup) {
+    return quotient_eval_batch_impl<Ext5>(
+        device_id, output_handles, items, count, coset_shift, coset_generator,
+        trace_last, vanishing_start, vanishing_step, 0, quotient_size,
+        next_step, log_blowup);
+}
+
+extern "C" int multi_stark_cuda_quotient_eval_batch_zk_ext5(
+    int device_id, void** output_handles, const QuotientEvalBatchItem* items,
+    const void* const* delta_rows_handles, bool logup_use_first,
+    size_t count, uint64_t coset_shift, uint64_t coset_generator,
+    uint64_t trace_last, uint64_t vanishing_start, uint64_t vanishing_step,
+    size_t quotient_size, size_t next_step, size_t log_blowup) {
+    return quotient_eval_batch_impl<Ext5>(
+        device_id, output_handles, items, count, coset_shift, coset_generator,
+        trace_last, vanishing_start, vanishing_step, 0, quotient_size,
+        next_step, log_blowup, delta_rows_handles, logup_use_first, true);
+}
+
+// Non-blocking async pre-warm of PTX JIT compilation for hot quotient circuits
+// before Stage-1 Round 0 starts, so `ptxas` compiles in background during
+// Stage-1 + pinning instead of stalling or missing early trace shards.
+extern "C" int multi_stark_cuda_quotient_jit_prewarm(
+    int device_id, size_t ext_degree, const void* nodes, size_t node_count,
+    size_t slot_count, const void* roots, size_t root_count,
+    const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
+    size_t lookup_arg_count, size_t group_size, size_t total_quotient_rows) {
+    using namespace multi_stark_quotient_jit;
+    if (!jit_enabled() || configured_jit_mode() != JitMode::Auto ||
+        configured_jit_sync()) {
+        return static_cast<int>(cudaSuccess);
+    }
+    if (!nodes || node_count < 32 || slot_count == 0 || group_size == 0 ||
+        total_quotient_rows < configured_jit_min_rows()) {
+        return static_cast<int>(cudaSuccess);
+    }
+    const cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        return static_cast<int>(status);
+    }
+    const auto* c_nodes = static_cast<const ConstraintNode*>(nodes);
+    const auto* c_roots = static_cast<const QuotientRoot*>(roots);
+    const auto* c_lookups = static_cast<const QuotientLookup*>(lookups);
+    size_t unique_roots = 0;
+    for (size_t r = 0; r < root_count; ++r) {
+        if (r == 0 || c_roots[r].node != c_roots[r - 1].node) {
+            ++unique_roots;
+        }
+    }
+    PackedQuotientProgram dummy{};
+    dummy.packed = true;
+    dummy.unique_root_count = unique_roots;
+    if (ext_degree == 2) {
+        (void)lookup_or_compile_quotient_jit<Ext2>(
+            device_id, c_nodes, node_count, slot_count, c_roots, root_count,
+            c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
+            dummy, total_quotient_rows);
+    } else if (ext_degree == 3) {
+        (void)lookup_or_compile_quotient_jit<Ext3>(
+            device_id, c_nodes, node_count, slot_count, c_roots, root_count,
+            c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
+            dummy, total_quotient_rows);
+    } else if (ext_degree == 5) {
+        (void)lookup_or_compile_quotient_jit<Ext5>(
+            device_id, c_nodes, node_count, slot_count, c_roots, root_count,
+            c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
+            dummy, total_quotient_rows);
+    }
+    return static_cast<int>(cudaSuccess);
 }
 
 typedef int (*QuotientBlockLoader)(

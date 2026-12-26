@@ -17,6 +17,13 @@ pub trait TraceGenerator<F: Field>: Send + Sync {
     /// method.
     fn write_rows(&self, first: usize, output: &mut [F]);
 
+    /// Optional zero-copy view of an underlying immutable host matrix (for
+    /// shared host-cached traces during Stage-1 pinning so callers can read
+    /// columns directly without cloning multi-hundred-MiB matrices).
+    fn as_host_matrix(&self) -> Option<&RowMajorMatrix<F>> {
+        None
+    }
+
     /// Fill a device tile synchronously on its owning device and calling stream.
     #[cfg(feature = "cuda")]
     fn write_device_rows(&self, output: crate::cuda::DeviceTraceView<'_>) -> Result<(), String>;

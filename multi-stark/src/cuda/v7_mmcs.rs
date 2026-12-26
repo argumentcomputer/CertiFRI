@@ -11,7 +11,7 @@ use core::mem::size_of;
 use core::ptr::NonNull;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use itertools::Itertools;
 use p3_commit::{BatchOpening, BatchOpeningRef, ExtensionMmcs, Mmcs};
@@ -52,6 +52,18 @@ unsafe extern "C" {
         salt_seed: *const u8,
         salt_total_height: usize,
         salt_start_row: usize,
+    ) -> i32;
+
+    pub(crate) fn multi_stark_cuda_v7_hash_leaf_rows_subset(
+        device_id: i32,
+        host_digests: *mut u64,
+        lde_handles: *const *const c_void,
+        lde_count: usize,
+        height: usize,
+        row_indices: *const u64,
+        num_rows: usize,
+        leaf_domain_id: u32,
+        salt_seed: *const u8,
     ) -> i32;
 
     pub(crate) fn multi_stark_cuda_v7_mixed_merkle_create_from_ldes(
@@ -500,6 +512,538 @@ impl Drop for CudaV7MixedMerkleTree {
     }
 }
 
+/// Default per-shard host RAM cap (`32 MiB`) for Protocol `v7` truncated
+/// `BLAKE2b-512` Merkle trees (`64 B` digests, `2^26` LDE -> `drop_levels = 8`,
+/// ~7 ms D2H copy vs ~118 ms at `512 MiB`, saving ~10 GiB host RAM across
+/// 24 shards while GPU subset leaf hashing rebuilds 187 queries in < 5 ms).
+pub(crate) const DEFAULT_V7_STAGE1_TREE_CAP_BYTES: usize = 32usize << 20;
+
+/// Ephemeral headroom-reclamation cap (`16 MiB`, `~3.5 ms` D2H) used when
+/// truncating single-use Stage-2 or Quotient Merkle trees to make room for FRI.
+const V7_EPHEMERAL_TRUNCATE_CAP_BYTES: usize = 16usize << 20;
+
+/// Per-shard host RAM cap for Protocol `v7` truncated Merkle tree retention.
+/// Honors `MULTI_STARK_STAGE1_TREE_CAP_BYTES` when set, else defaults to
+/// [`DEFAULT_V7_STAGE1_TREE_CAP_BYTES`] (`32 MiB`).
+pub(crate) fn configured_v7_stage1_tree_cap_bytes() -> usize {
+    match std::env::var("MULTI_STARK_STAGE1_TREE_CAP_BYTES") {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .expect("MULTI_STARK_STAGE1_TREE_CAP_BYTES must be a non-negative integer"),
+        Err(_) => DEFAULT_V7_STAGE1_TREE_CAP_BYTES,
+    }
+}
+
+/// Compact host representation of the upper layers of a binary `BLAKE2b-512`
+/// (`64 B`-digest) mixed-height Merkle tree retained between Round 1 and
+/// Round 2 of a multi-shard batch so Round 2 skips rebuilding the Stage-1
+/// Merkle tree.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct V7TruncatedMerkleTree {
+    row_count: usize,
+    drop_levels: usize,
+    upper_digests: Vec<Digest64>,
+    dimensions: Vec<Dimensions>,
+    compress_domain: Blake2bDomain,
+}
+
+impl V7TruncatedMerkleTree {
+    #[must_use]
+    pub(crate) fn choose_drop_levels(
+        row_count: usize,
+        cap_height: usize,
+        max_bytes: usize,
+    ) -> usize {
+        assert!(row_count.is_power_of_two(), "row_count must be power of two");
+        let levels = row_count.trailing_zeros() as usize;
+        let max_drop = levels.saturating_sub(cap_height);
+        for drop_levels in 0..=max_drop {
+            let base = row_count >> drop_levels;
+            let bytes = (2 * base - 1).saturating_mul(V7_DIGEST_BYTES);
+            if bytes <= max_bytes {
+                return drop_levels;
+            }
+        }
+        max_drop
+    }
+
+    #[must_use]
+    pub(crate) fn extract_from_device(
+        tree: &CudaV7MixedMerkleTree,
+        dimensions: Vec<Dimensions>,
+        cap_height: usize,
+        max_bytes: usize,
+        compress_domain: Blake2bDomain,
+    ) -> Self {
+        let row_count = tree.row_count();
+        let drop_levels = Self::choose_drop_levels(row_count, cap_height, max_bytes);
+        let upper_digests = tree.copy_upper(drop_levels);
+        Self {
+            row_count,
+            drop_levels,
+            upper_digests,
+            dimensions,
+            compress_domain,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    #[inline]
+    pub(crate) const fn drop_levels(&self) -> usize {
+        self.drop_levels
+    }
+
+    #[inline]
+    pub(crate) const fn levels(&self) -> usize {
+        self.row_count.trailing_zeros() as usize
+    }
+
+    #[inline]
+    pub(crate) fn dimensions(&self) -> &[Dimensions] {
+        &self.dimensions
+    }
+
+    #[inline]
+    pub(crate) const fn compress_domain(&self) -> Blake2bDomain {
+        self.compress_domain
+    }
+
+    #[inline]
+    fn upper_offset(&self, level: usize) -> usize {
+        debug_assert!(level >= self.drop_levels && level <= self.levels());
+        let base = self.row_count >> self.drop_levels;
+        let level_len = self.row_count >> level;
+        2 * base - 2 * level_len
+    }
+
+    #[inline]
+    pub(crate) fn upper_digest(&self, level: usize, idx: usize) -> Digest64 {
+        let offset = self.upper_offset(level);
+        self.upper_digests[offset + idx]
+    }
+
+    #[must_use]
+    pub(crate) fn cap(&self, cap_height: usize) -> Commitment64 {
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let level = levels - eff;
+        assert!(
+            level >= self.drop_levels,
+            "v7 cap level {level} lies below truncated tree drop_levels {}",
+            self.drop_levels
+        );
+        let start = self.upper_offset(level);
+        let len = self.row_count >> level;
+        MerkleCap::new(self.upper_digests[start..start + len].to_vec())
+    }
+
+    #[inline]
+    fn compress_pair(&self, left: Digest64, right: Digest64) -> Digest64 {
+        self.compress_domain.compress_words(&left, &right)
+    }
+
+    fn rebuild_subtrees(
+        &self,
+        subs: &[usize],
+        mut hash_rows: impl FnMut(usize, &[usize]) -> Vec<Digest64>,
+    ) -> Result<Vec<Vec<Vec<Digest64>>>, usize> {
+        let k = self.drop_levels;
+        debug_assert!(k > 0 && !subs.is_empty());
+        let span0 = 1usize << k;
+        let mut rows0 = Vec::with_capacity(subs.len() * span0);
+        for &sub in subs {
+            let base = sub << k;
+            rows0.extend(base..base + span0);
+        }
+        let hashes0 = hash_rows(self.row_count, &rows0);
+        assert_eq!(hashes0.len(), rows0.len());
+
+        let mut levels_per_sub: Vec<Vec<Vec<Digest64>>> = hashes0
+            .chunks_exact(span0)
+            .map(|chunk| {
+                let mut v = Vec::with_capacity(k);
+                v.push(chunk.to_vec());
+                v
+            })
+            .collect();
+
+        for level in 1..=k {
+            let h_l = self.row_count >> level;
+            let span = 1usize << (k - level);
+            let mut next_per_sub: Vec<Vec<Digest64>> = if levels_per_sub.len() >= 16 && span >= 4 {
+                levels_per_sub
+                    .par_iter()
+                    .map(|sub_levels| {
+                        sub_levels[level - 1]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&[left, right]| self.compress_pair(left, right))
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                levels_per_sub
+                    .iter()
+                    .map(|sub_levels| {
+                        sub_levels[level - 1]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&[left, right]| self.compress_pair(left, right))
+                            .collect()
+                    })
+                    .collect()
+            };
+
+            if self.dimensions.iter().any(|d| d.height == h_l) {
+                let mut rows_l = Vec::with_capacity(subs.len() * span);
+                for &sub in subs {
+                    let base = sub << (k - level);
+                    rows_l.extend(base..base + span);
+                }
+                let inj_hashes = hash_rows(h_l, &rows_l);
+                assert_eq!(inj_hashes.len(), rows_l.len());
+                if next_per_sub.len() >= 16 && span >= 4 {
+                    next_per_sub
+                        .par_iter_mut()
+                        .zip(inj_hashes.par_chunks_exact(span))
+                        .for_each(|(sub_next, inj_chunk)| {
+                            for (dst, &inj) in sub_next.iter_mut().zip(inj_chunk) {
+                                *dst = self.compress_pair(*dst, inj);
+                            }
+                        });
+                } else {
+                    for (sub_next, inj_chunk) in
+                        next_per_sub.iter_mut().zip(inj_hashes.chunks_exact(span))
+                    {
+                        for (dst, &inj) in sub_next.iter_mut().zip(inj_chunk) {
+                            *dst = self.compress_pair(*dst, inj);
+                        }
+                    }
+                }
+            }
+
+            if level < k {
+                for (sub_levels, next) in levels_per_sub.iter_mut().zip(next_per_sub) {
+                    sub_levels.push(next);
+                }
+            } else {
+                for (pos, &sub) in subs.iter().enumerate() {
+                    if next_per_sub[pos][0] != self.upper_digest(k, sub) {
+                        return Err(sub);
+                    }
+                }
+            }
+        }
+        Ok(levels_per_sub)
+    }
+
+    pub(crate) fn verify_spot_check(
+        &self,
+        mut hash_rows: impl FnMut(usize, &[usize]) -> Vec<Digest64>,
+    ) -> bool {
+        let k = self.drop_levels;
+        let base_count = self.row_count >> k;
+        let subs: Vec<usize> = if base_count >= 2 {
+            vec![0, base_count - 1]
+        } else {
+            vec![0]
+        };
+        if k == 0 {
+            let hashes = hash_rows(self.row_count, &subs);
+            if hashes.len() != subs.len() {
+                return false;
+            }
+            for (&row, &digest) in subs.iter().zip(&hashes) {
+                if digest != self.upper_digest(0, row) {
+                    return false;
+                }
+            }
+        } else if self.rebuild_subtrees(&subs, &mut hash_rows).is_err() {
+            return false;
+        }
+
+        let levels = self.levels();
+        for level in (k + 1)..=levels {
+            let h_l = self.row_count >> level;
+            if !self.dimensions.iter().any(|d| d.height == h_l) {
+                continue;
+            }
+            let check_rows: Vec<usize> = if h_l >= 2 { vec![0, h_l - 1] } else { vec![0] };
+            let inj = hash_rows(h_l, &check_rows);
+            if inj.len() != check_rows.len() {
+                return false;
+            }
+            for (&j, &inj_digest) in check_rows.iter().zip(&inj) {
+                let left = self.upper_digest(level - 1, 2 * j);
+                let right = self.upper_digest(level - 1, 2 * j + 1);
+                let pair = self.compress_pair(left, right);
+                if self.compress_pair(pair, inj_digest) != self.upper_digest(level, j) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[must_use]
+    pub(crate) fn open_single_proof(
+        &self,
+        index: usize,
+        cap_height: usize,
+        hash_rows: impl FnMut(usize, &[usize]) -> Vec<Digest64>,
+    ) -> Vec<Digest64> {
+        assert!(index < self.row_count, "v7 truncated Merkle index out of bounds");
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let proof_levels = levels - eff;
+        assert!(self.drop_levels <= proof_levels);
+        let mut proof = Vec::with_capacity(proof_levels);
+        if self.drop_levels > 0 {
+            let sub = index >> self.drop_levels;
+            let rebuilt = self
+                .rebuild_subtrees(&[sub], hash_rows)
+                .expect("v7 truncated Merkle subtree root mismatch during open_batch");
+            let mask = (1usize << self.drop_levels) - 1;
+            let local = index & mask;
+            for (level, layer) in rebuilt[0].iter().enumerate() {
+                proof.push(layer[(local >> level) ^ 1]);
+            }
+        }
+        for level in self.drop_levels..proof_levels {
+            proof.push(self.upper_digest(level, (index >> level) ^ 1));
+        }
+        proof
+    }
+
+    #[must_use]
+    pub(crate) fn open_multi_proof(
+        &self,
+        indices: &[usize],
+        cap_height: usize,
+        hash_rows: impl FnMut(usize, &[usize]) -> Vec<Digest64>,
+    ) -> PrunedMerklePaths<u64, 8> {
+        if indices.is_empty() {
+            return PrunedMerklePaths {
+                sibling_hashes: Vec::new(),
+            };
+        }
+        assert!(indices.iter().all(|&idx| idx < self.row_count));
+        let levels = self.levels();
+        let eff = cap_height.min(levels);
+        let proof_levels = levels - eff;
+        assert!(self.drop_levels <= proof_levels);
+
+        let mut nodes: Vec<usize> = indices.to_vec();
+        nodes.sort_unstable();
+        nodes.dedup();
+
+        let (subs, rebuilt) = if self.drop_levels > 0 {
+            let mut subs: Vec<usize> = nodes.iter().map(|&idx| idx >> self.drop_levels).collect();
+            subs.dedup();
+            let rebuilt = self
+                .rebuild_subtrees(&subs, hash_rows)
+                .expect("v7 truncated Merkle subtree root mismatch during open_multi_batch");
+            (subs, rebuilt)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let mut sibling_hashes = Vec::new();
+        let mut parents = Vec::with_capacity(nodes.len());
+        for level in 0..proof_levels {
+            parents.clear();
+            let mut i = 0;
+            while i < nodes.len() {
+                let group = nodes[i] >> 1;
+                let group_start = group << 1;
+                let mut member = i;
+                for bit in 0..2usize {
+                    let child = group_start + bit;
+                    if member < nodes.len() && nodes[member] == child {
+                        member += 1;
+                    } else {
+                        let sibling = if level < self.drop_levels {
+                            let shift = self.drop_levels - level;
+                            let sub = child >> shift;
+                            let local = child & ((1usize << shift) - 1);
+                            let pos = subs
+                                .binary_search(&sub)
+                                .expect("v7 sibling subtree must be rebuilt");
+                            rebuilt[pos]
+                                .get(level)
+                                .expect("v7 rebuilt subtree covers drop_levels")[local]
+                        } else {
+                            self.upper_digest(level, child)
+                        };
+                        sibling_hashes.push(sibling);
+                    }
+                }
+                parents.push(group);
+                i = member;
+            }
+            core::mem::swap(&mut nodes, &mut parents);
+        }
+
+        PrunedMerklePaths { sibling_hashes }
+    }
+}
+
+/// Merkle tree backing a `CudaV7MmcsData::Hybrid` commitment.
+#[doc(hidden)]
+pub enum V7HybridMerkleTree {
+    Device(CudaV7MixedMerkleTree),
+    Truncated(V7TruncatedMerkleTree),
+}
+
+/// Hashes `rows` of all matrices at `height` in a `CudaV7MmcsData::Hybrid`
+/// commitment using RFC 7693 `BLAKE2b-512` with `leaf_domain`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
+    resident: &[Option<CudaLde>],
+    resident_active: &[AtomicBool],
+    committed_matrices: &[OnceLock<Arc<M>>],
+    spilled_matrices: &[OnceLock<SpilledMatrix>],
+    dimensions: &[Dimensions],
+    leaf_domain: Blake2bDomain,
+    height: usize,
+    rows: &[usize],
+) -> Vec<Digest64> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let group: Vec<usize> = (0..dimensions.len())
+        .filter(|&i| dimensions[i].height == height)
+        .collect();
+    if group.is_empty() {
+        return Vec::new();
+    }
+    let active_ldes: Vec<&CudaLde> = group
+        .iter()
+        .filter_map(|&i| {
+            resident_active[i]
+                .load(Ordering::Acquire)
+                .then(|| resident[i].as_ref())
+                .flatten()
+        })
+        .collect();
+    if active_ldes.len() == group.len() {
+        let device_id = active_ldes[0].device_id();
+        if active_ldes.iter().all(|lde| lde.device_id() == device_id) {
+            let handles: Vec<*const c_void> =
+                active_ldes.iter().map(|lde| lde.raw_handle()).collect();
+            let row_indices: Vec<u64> = rows
+                .iter()
+                .map(|&r| u64::try_from(r).expect("v7 leaf row index fits u64"))
+                .collect();
+            let mut digests = vec![[0u64; V7_DIGEST_WORDS]; rows.len()];
+            let status = unsafe {
+                multi_stark_cuda_v7_hash_leaf_rows_subset(
+                    device_id,
+                    digests.as_mut_ptr().cast(),
+                    handles.as_ptr(),
+                    handles.len(),
+                    height,
+                    row_indices.as_ptr(),
+                    row_indices.len(),
+                    V7CudaDomain::from_blake2b(leaf_domain).id(),
+                    core::ptr::null(),
+                )
+            };
+            check_cuda(status, "v7 resident leaf subset BLAKE2b-512 hashing");
+            return digests;
+        }
+    }
+    let gpu_rows: Vec<Vec<Vec<Goldilocks>>> = if active_ldes.is_empty() {
+        vec![Vec::new(); rows.len()]
+    } else {
+        mixed_lde_open_rows_at_height(active_ldes, height, rows)
+    };
+    let mut gpu_slot = vec![None; group.len()];
+    let mut gpos = 0usize;
+    for (pos, &i) in group.iter().enumerate() {
+        if resident[i].is_some() && resident_active[i].load(Ordering::Acquire) {
+            gpu_slot[pos] = Some(gpos);
+            gpos += 1;
+        }
+    }
+
+    rows.par_iter()
+        .enumerate()
+        .map(|(r_idx, &row)| {
+            let mut st = leaf_domain.state();
+            for (pos, &i) in group.iter().enumerate() {
+                if let Some(gs) = gpu_slot[pos] {
+                    for &elem in &gpu_rows[r_idx][gs] {
+                        st.update(&elem.as_canonical_u64().to_le_bytes());
+                    }
+                } else if let Some(sp) = spilled_matrices[i].get() {
+                    for elem in sp.read_row(row) {
+                        st.update(&elem.as_canonical_u64().to_le_bytes());
+                    }
+                } else {
+                    let mat = committed_matrices[i]
+                        .get()
+                        .expect("v7 hybrid host matrix missing");
+                    for elem in mat.row(row).unwrap() {
+                        st.update(&elem.as_canonical_u64().to_le_bytes());
+                    }
+                }
+            }
+            let hash = st.finalize();
+            let mut out = [0u8; V7_DIGEST_BYTES];
+            out.copy_from_slice(hash.as_bytes());
+            crate::p3_adapter::domain_blake2b::bytes_to_digest64(&out)
+        })
+        .collect()
+}
+
+/// Hashes `rows` of all resident [`CudaLde`] matrices at `height` directly on
+/// GPU via `multi_stark_cuda_v7_hash_leaf_rows_subset`.
+pub(crate) fn v7_hash_resident_height_rows(
+    resident: &[CudaLde],
+    leaf_domain: Blake2bDomain,
+    height: usize,
+    rows: &[usize],
+) -> Vec<Digest64> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let active_ldes: Vec<&CudaLde> = resident.iter().filter(|l| l.height() == height).collect();
+    if active_ldes.is_empty() {
+        return Vec::new();
+    }
+    let device_id = active_ldes[0].device_id();
+    let handles: Vec<*const c_void> = active_ldes.iter().map(|l| l.raw_handle()).collect();
+    let row_indices: Vec<u64> = rows
+        .iter()
+        .map(|&r| u64::try_from(r).expect("v7 leaf row index fits u64"))
+        .collect();
+    let mut digests = vec![[0u64; V7_DIGEST_WORDS]; rows.len()];
+    let status = unsafe {
+        multi_stark_cuda_v7_hash_leaf_rows_subset(
+            device_id,
+            digests.as_mut_ptr().cast(),
+            handles.as_ptr(),
+            handles.len(),
+            height,
+            row_indices.as_ptr(),
+            row_indices.len(),
+            V7CudaDomain::from_blake2b(leaf_domain).id(),
+            core::ptr::null(),
+        )
+    };
+    check_cuda(status, "v7 resident leaf subset BLAKE2b-512 hashing");
+    digests
+}
+
 /// Prover data for [`CudaV7Mmcs`] supporting pure-CPU fallback, pure-GPU
 /// resident LDEs, and hybrid resident/host/spilled storage with VRAM eviction.
 #[allow(clippy::large_enum_variant)]
@@ -509,7 +1053,7 @@ pub enum CudaV7MmcsData<M> {
         resident: Arc<Vec<CudaLde>>,
         materialize: Box<dyn Fn() -> Vec<M> + Send + Sync>,
         committed_matrices: OnceLock<Vec<M>>,
-        tree: CudaV7MixedMerkleTree,
+        tree: RwLock<V7HybridMerkleTree>,
     },
     Hybrid {
         resident: Vec<Option<CudaLde>>,
@@ -519,7 +1063,8 @@ pub enum CudaV7MmcsData<M> {
         committed_matrices: Vec<OnceLock<Arc<M>>>,
         spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
         dimensions: Vec<Dimensions>,
-        tree: CudaV7MixedMerkleTree,
+        retained_traces: Vec<Option<M>>,
+        tree: RwLock<V7HybridMerkleTree>,
     },
 }
 
@@ -677,7 +1222,7 @@ impl CudaV7Mmcs {
                 resident,
                 materialize,
                 committed_matrices: OnceLock::new(),
-                tree,
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
             },
         )
     }
@@ -716,9 +1261,238 @@ impl CudaV7Mmcs {
                 committed_matrices: (0..n).map(|_| OnceLock::new()).collect(),
                 spilled_matrices: (0..n).map(|_| OnceLock::new()).collect(),
                 dimensions,
-                tree,
+                retained_traces: (0..n).map(|_| None).collect(),
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
             },
         )
+    }
+
+    /// Commits resident [`CudaLde`]s from streaming Stage-1 construction with
+    /// optional retained host 1× traces and optional Round-1 [`V7TruncatedMerkleTree`].
+    ///
+    /// When `retained_tree` is provided and passes the `<0.2 ms` spot-check,
+    /// skips rebuilding the Stage-1 `BLAKE2b-512` Merkle tree completely. If the
+    /// spot-check fails (witness changed between rounds), falls back to building
+    /// the real GPU Merkle tree so the caller observes `HeaderMismatch`.
+    #[must_use]
+    pub(crate) fn commit_cuda_streaming(
+        &self,
+        ldes: Vec<CudaLde>,
+        retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>>,
+        retained_tree: Option<V7TruncatedMerkleTree>,
+    ) -> (Commitment64, CudaV7MmcsData<RowMajorMatrix<Goldilocks>>) {
+        let count = ldes.len();
+        assert!(count > 0);
+        assert_eq!(retained_traces.len(), count);
+        let dimensions: Vec<Dimensions> = ldes
+            .iter()
+            .map(|l| Dimensions {
+                width: l.width(),
+                height: l.height(),
+            })
+            .collect();
+        let resident: Vec<Option<CudaLde>> = ldes.into_iter().map(Some).collect();
+        let resident_active: Vec<AtomicBool> = (0..count).map(|_| AtomicBool::new(true)).collect();
+        let committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Goldilocks>>>> =
+            (0..count).map(|_| OnceLock::new()).collect();
+        let spilled_matrices: Vec<OnceLock<SpilledMatrix>> =
+            (0..count).map(|_| OnceLock::new()).collect();
+
+        if let Some(truncated) = retained_tree {
+            let spot_ok = truncated.dimensions() == dimensions.as_slice()
+                && truncated.compress_domain() == self.compress_domain
+                && truncated.verify_spot_check(|height, rows| {
+                    v7_hybrid_hash_height_rows(
+                        &resident,
+                        &resident_active,
+                        &committed_matrices,
+                        &spilled_matrices,
+                        &dimensions,
+                        self.leaf_domain,
+                        height,
+                        rows,
+                    )
+                });
+            if spot_ok {
+                if super::memory_diagnostics_enabled() {
+                    eprintln!(
+                        "[multi-stark/cuda] v7 stage1 reused retained truncated Merkle tree: rows={} drop_levels={}",
+                        truncated.row_count(),
+                        truncated.drop_levels(),
+                    );
+                }
+                let commitment = truncated.cap(self.cap_height);
+                return (
+                    commitment,
+                    CudaV7MmcsData::Hybrid {
+                        resident,
+                        resident_active,
+                        materialize: Box::new(CudaLde::to_row_major_matrix),
+                        materialize_spilled: Box::new(SpilledMatrix::read_all),
+                        committed_matrices,
+                        spilled_matrices,
+                        dimensions,
+                        retained_traces,
+                        tree: RwLock::new(V7HybridMerkleTree::Truncated(truncated)),
+                    },
+                );
+            }
+        }
+
+        let lde_refs: Vec<Option<&CudaLde>> = resident.iter().map(Option::as_ref).collect();
+        let host_refs: Vec<Option<&RowMajorMatrix<Goldilocks>>> = vec![None; count];
+        let prehashed_dims: Vec<Option<Dimensions>> = vec![None; count];
+        let tree = CudaV7MixedMerkleTree::from_hybrid(
+            self.device_id,
+            &lde_refs,
+            &host_refs,
+            &prehashed_dims,
+            &[],
+            self.leaf_domain,
+            self.compress_domain,
+            None,
+        );
+        let commitment = MerkleCap::new(vec![tree.root()]);
+        (
+            commitment,
+            CudaV7MmcsData::Hybrid {
+                resident,
+                resident_active,
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices,
+                spilled_matrices,
+                dimensions,
+                retained_traces,
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
+            },
+        )
+    }
+
+    /// Extracts a compact host [`V7TruncatedMerkleTree`] (bounded by `max_bytes`)
+    /// from a committed CUDA/hybrid `v7` Stage-1 commitment.
+    pub(crate) fn extract_truncated_tree<M>(
+        &self,
+        data: &CudaV7MmcsData<M>,
+        max_bytes: usize,
+    ) -> Option<V7TruncatedMerkleTree> {
+        if max_bytes == 0 {
+            return None;
+        }
+        match data {
+            CudaV7MmcsData::Hybrid {
+                dimensions, tree, ..
+            } => match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                V7HybridMerkleTree::Device(dev) => Some(V7TruncatedMerkleTree::extract_from_device(
+                    dev,
+                    dimensions.clone(),
+                    self.cap_height,
+                    max_bytes,
+                    self.compress_domain,
+                )),
+                V7HybridMerkleTree::Truncated(truncated) => Some(truncated.clone()),
+            },
+            CudaV7MmcsData::Cuda { resident, tree, .. } => {
+                match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => {
+                        let dimensions = resident
+                            .iter()
+                            .map(|lde| Dimensions {
+                                width: lde.width(),
+                                height: lde.height(),
+                            })
+                            .collect();
+                        Some(V7TruncatedMerkleTree::extract_from_device(
+                            dev,
+                            dimensions,
+                            self.cap_height,
+                            max_bytes,
+                            self.compress_domain,
+                        ))
+                    }
+                    V7HybridMerkleTree::Truncated(truncated) => Some(truncated.clone()),
+                }
+            }
+            CudaV7MmcsData::Cpu(_) => None,
+        }
+    }
+
+    /// Detaches 1× device traces from a Round-1 `v7` commitment before its LDEs
+    /// and Merkle tree are dropped.
+    pub(crate) fn take_stage_1_device_traces(
+        &self,
+        data: &mut CudaV7MmcsData<RowMajorMatrix<Goldilocks>>,
+        log_blowup: usize,
+        keep_all: bool,
+        keep_host: bool,
+    ) -> Option<(super::RetainedDevice1xBatch, usize, usize)> {
+        if !keep_all && !keep_host {
+            return None;
+        }
+        let blowup_u32 = u32::try_from(log_blowup).ok()?;
+        let mut total_bytes = 0usize;
+        let mut count = 0usize;
+        let traces: Vec<Option<super::Device1xTrace>> = match data {
+            CudaV7MmcsData::Hybrid {
+                resident,
+                dimensions,
+                retained_traces,
+                ..
+            } => resident
+                .iter()
+                .enumerate()
+                .map(|(idx, slot)| {
+                    let lde = slot.as_ref()?;
+                    let is_host = retained_traces[idx].is_some() && !lde.has_generator();
+                    if !(keep_all || (keep_host && is_host)) {
+                        return None;
+                    }
+                    let trace_height = dimensions[idx].height >> blowup_u32;
+                    // SAFETY: called between batch rounds after Round 1 finished.
+                    let detached = unsafe { lde.take_device_trace(trace_height) }?;
+                    total_bytes = total_bytes.saturating_add(detached.byte_len());
+                    count += 1;
+                    Some(detached)
+                })
+                .collect(),
+            CudaV7MmcsData::Cuda { resident, .. } => resident
+                .iter()
+                .map(|lde| {
+                    let is_host = !lde.has_generator();
+                    if !(keep_all || (keep_host && is_host)) {
+                        return None;
+                    }
+                    let trace_height = lde.height() >> blowup_u32;
+                    // SAFETY: called between batch rounds after Round 1 finished.
+                    let detached = unsafe { lde.take_device_trace(trace_height) }?;
+                    total_bytes = total_bytes.saturating_add(detached.byte_len());
+                    count += 1;
+                    Some(detached)
+                })
+                .collect(),
+            CudaV7MmcsData::Cpu(_) => return None,
+        };
+        (count > 0).then_some((
+            super::RetainedDevice1xBatch {
+                device_id: self.device_id,
+                traces,
+            },
+            total_bytes,
+            count,
+        ))
+    }
+
+    /// Moves any retained host 1× matrices out of `data` so Round 2 can reuse them.
+    pub(crate) fn take_stage_1_host_traces(
+        &self,
+        data: &mut CudaV7MmcsData<RowMajorMatrix<Goldilocks>>,
+    ) -> Vec<Option<RowMajorMatrix<Goldilocks>>> {
+        match data {
+            CudaV7MmcsData::Hybrid {
+                retained_traces, ..
+            } => retained_traces.iter_mut().map(Option::take).collect(),
+            CudaV7MmcsData::Cuda { .. } | CudaV7MmcsData::Cpu(_) => Vec::new(),
+        }
     }
 
     /// Commits mixed resident GPU LDEs and host matrices (streamed in bounded
@@ -854,7 +1628,8 @@ impl CudaV7Mmcs {
                 committed_matrices,
                 spilled_matrices,
                 dimensions,
-                tree,
+                retained_traces: (0..count).map(|_| None).collect(),
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
             },
         )
     }
@@ -869,15 +1644,96 @@ impl CudaV7Mmcs {
         (commit, CudaV7MmcsData::Cpu(data))
     }
 
-    /// Evicts largest hybrid resident LDEs to host RAM (or `spill_dir`) until
-    /// `device_memory_info` (which honors [`super::DeviceMemoryReservation`])
-    /// reports at least `target_free_bytes`.
-    pub(crate) fn ensure_device_headroom_batch<M>(
+    /// Truncates full device-resident `BLAKE2b-512` Merkle trees (4-8 GiB each)
+    /// into compact host [`V7TruncatedMerkleTree`]s until at least
+    /// `target_free_bytes` are free on GPU, leaving every [`CudaLde`] 100%
+    /// resident on device (zero LDE eviction!).
+    pub(crate) fn truncate_device_trees_for_headroom<M>(
         &self,
         datas: &[&CudaV7MmcsData<M>],
         target_free_bytes: usize,
     ) -> usize {
         let mut free_bytes = super::device_memory_info(self.device_id).0;
+        if free_bytes >= target_free_bytes {
+            return free_bytes;
+        }
+        let cap_bytes = configured_v7_stage1_tree_cap_bytes();
+        if cap_bytes == 0 {
+            return free_bytes;
+        }
+        let ephemeral_cap = cap_bytes.min(V7_EPHEMERAL_TRUNCATE_CAP_BYTES);
+        let mut tree_candidates: Vec<(usize, usize)> = Vec::new();
+        for (data_idx, data) in datas.iter().enumerate() {
+            let lock = match data {
+                CudaV7MmcsData::Cuda { tree, .. } | CudaV7MmcsData::Hybrid { tree, .. } => tree,
+                CudaV7MmcsData::Cpu(_) => continue,
+            };
+            if let V7HybridMerkleTree::Device(dev) = &*lock.read().unwrap_or_else(|e| e.into_inner())
+            {
+                tree_candidates.push((data_idx, dev.row_count()));
+            }
+        }
+        tree_candidates.sort_unstable_by_key(|&(_, rows)| Reverse(rows));
+        for (data_idx, _) in tree_candidates {
+            if free_bytes >= target_free_bytes {
+                break;
+            }
+            match datas[data_idx] {
+                CudaV7MmcsData::Cuda { resident, tree, .. } => {
+                    let mut guard = tree.write().unwrap_or_else(|e| e.into_inner());
+                    if let V7HybridMerkleTree::Device(dev) = &*guard {
+                        let dimensions = resident
+                            .iter()
+                            .map(|lde| Dimensions {
+                                width: lde.width(),
+                                height: lde.height(),
+                            })
+                            .collect();
+                        let truncated = V7TruncatedMerkleTree::extract_from_device(
+                            dev,
+                            dimensions,
+                            self.cap_height,
+                            ephemeral_cap,
+                            self.compress_domain,
+                        );
+                        *guard = V7HybridMerkleTree::Truncated(truncated);
+                    }
+                    drop(guard);
+                    free_bytes = super::device_memory_info(self.device_id).0;
+                }
+                CudaV7MmcsData::Hybrid {
+                    dimensions, tree, ..
+                } => {
+                    let mut guard = tree.write().unwrap_or_else(|e| e.into_inner());
+                    if let V7HybridMerkleTree::Device(dev) = &*guard {
+                        let truncated = V7TruncatedMerkleTree::extract_from_device(
+                            dev,
+                            dimensions.clone(),
+                            self.cap_height,
+                            ephemeral_cap,
+                            self.compress_domain,
+                        );
+                        *guard = V7HybridMerkleTree::Truncated(truncated);
+                    }
+                    drop(guard);
+                    free_bytes = super::device_memory_info(self.device_id).0;
+                }
+                CudaV7MmcsData::Cpu(_) => {}
+            }
+        }
+        free_bytes
+    }
+
+    /// Reclaims device VRAM until `device_memory_info` (which honors
+    /// [`super::DeviceMemoryReservation`]) reports at least `target_free_bytes`:
+    /// first truncates full device Merkle trees (freeing 4-8 GiB each with zero
+    /// LDE eviction), and only evicts largest hybrid LDEs if still short.
+    pub(crate) fn ensure_device_headroom_batch<M>(
+        &self,
+        datas: &[&CudaV7MmcsData<M>],
+        target_free_bytes: usize,
+    ) -> usize {
+        let mut free_bytes = self.truncate_device_trees_for_headroom(datas, target_free_bytes);
         if free_bytes >= target_free_bytes {
             return free_bytes;
         }
@@ -1036,7 +1892,14 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
             }
             CudaV7MmcsData::Cuda { resident, tree, .. } => {
                 let opened = mixed_lde_open_row(resident, index);
-                let proof = tree.open_siblings(index);
+                let proof = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_siblings(index),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_single_proof(index, self.cap_height, |height, rows| {
+                            v7_hash_resident_height_rows(resident, self.leaf_domain, height, rows)
+                        })
+                    }
+                };
                 BatchOpening::new(opened, proof)
             }
             CudaV7MmcsData::Hybrid {
@@ -1077,7 +1940,23 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                         }
                     })
                     .collect();
-                let proof = tree.open_siblings(index);
+                let proof = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_siblings(index),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_single_proof(index, self.cap_height, |height, rows| {
+                            v7_hybrid_hash_height_rows(
+                                resident,
+                                resident_active,
+                                committed_matrices,
+                                spilled_matrices,
+                                dimensions,
+                                self.leaf_domain,
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 BatchOpening::new(opened, proof)
             }
         }
@@ -1172,7 +2051,14 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                 } else {
                     mixed_lde_open_rows(resident, indices)
                 };
-                let proof = tree.open_pruned_siblings(indices);
+                let proof = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
+                            v7_hash_resident_height_rows(resident, self.leaf_domain, height, rows)
+                        })
+                    }
+                };
                 (opened, proof)
             }
             CudaV7MmcsData::Hybrid {
@@ -1231,7 +2117,23 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                             .collect()
                     })
                     .collect();
-                let proof = tree.open_pruned_siblings(indices);
+                let proof = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
+                            v7_hybrid_hash_height_rows(
+                                resident,
+                                resident_active,
+                                committed_matrices,
+                                spilled_matrices,
+                                dimensions,
+                                self.leaf_domain,
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 (opened, proof)
             }
         }

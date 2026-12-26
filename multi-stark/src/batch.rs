@@ -117,7 +117,7 @@ use crate::{ensure, ensure_eq};
 
 use crate::traits::{Algebra, Field, Transcript, TwoAdicField};
 use bincode::error::{DecodeError, EncodeError};
-use bincode::serde::{decode_from_slice, encode_to_vec};
+use bincode::serde::{decode_from_slice, encode_into_std_write, encode_to_vec};
 use p3_util::log2_strict_usize;
 use serde::{Deserialize, Serialize};
 
@@ -309,13 +309,48 @@ impl<SC: StarkGenericConfig> BatchProof<SC> {
     /// `Vec<Vec<Vec<Challenge>>>` (shard, active circuit, column). Without
     /// pinning nothing follows the shard proofs.
     pub fn to_bytes(&self) -> Result<Vec<u8>, EncodeError> {
-        let mut proofs = self.proofs.clone();
-        for proof in &mut proofs {
-            SC::canonicalize_proof(proof);
+        self.to_bytes_with_prefix(&[])
+    }
+
+    /// Serializes `prefix` followed by the canonical [`Self::to_bytes`] body
+    /// into a single pre-sized buffer (avoiding repeated Vec doubling copies
+    /// on multi-hundred-MiB multi-shard proofs).
+    pub fn to_bytes_with_prefix(&self, prefix: &[u8]) -> Result<Vec<u8>, EncodeError> {
+        let max_log = self
+            .preamble
+            .headers
+            .iter()
+            .flat_map(|h| h.log_degrees.iter().copied())
+            .max()
+            .unwrap_or(0);
+        let per_shard_est = if max_log >= 18 {
+            10usize << 20
+        } else if max_log >= 12 {
+            1usize << 20
+        } else {
+            4096
+        };
+        let est = prefix.len().saturating_add(
+            self.proofs
+                .len()
+                .max(1)
+                .saturating_mul(per_shard_est)
+                .min(280usize << 20),
+        );
+        let mut bytes = Vec::with_capacity(est);
+        bytes.extend_from_slice(prefix);
+        let cfg = Proof::<SC>::serde_config();
+        if SC::NEEDS_CANONICALIZATION {
+            let mut proofs = self.proofs.clone();
+            for proof in &mut proofs {
+                SC::canonicalize_proof(proof);
+            }
+            encode_into_std_write((&self.preamble, &proofs), &mut bytes, cfg)?;
+        } else {
+            encode_into_std_write((&self.preamble, &self.proofs), &mut bytes, cfg)?;
         }
-        let mut bytes = encode_to_vec((&self.preamble, &proofs), Proof::<SC>::serde_config())?;
         if !self.pinned.is_empty() {
-            bytes.extend(encode_to_vec(&self.pinned, Proof::<SC>::serde_config())?);
+            encode_into_std_write(&self.pinned, &mut bytes, cfg)?;
         }
         Ok(bytes)
     }

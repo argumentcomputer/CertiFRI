@@ -1331,6 +1331,7 @@ where
     type Pcs = V7Pcs<EF>;
     type Challenge = EF;
     type Challenger = Blake2b512V7Challenger<EF>;
+    const NEEDS_CANONICALIZATION: bool = false;
 
     fn pcs(&self) -> &Self::Pcs {
         &self.pcs

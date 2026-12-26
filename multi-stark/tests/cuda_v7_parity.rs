@@ -379,6 +379,11 @@ fn v7_cuda_ffi_structs_and_memory_planner_invariants() {
         fri_plan.fold_and_tree_bytes,
         (1 << 20) * (V7_EXT5_BYTES + 2 * V7_DIGEST_BYTES)
     );
+    assert_eq!(
+        fri_plan.total_bytes,
+        fri_plan.reduced_bytes
+            + (fri_plan.inv_denom_bytes + fri_plan.coset_bytes).max(fri_plan.fold_and_tree_bytes)
+    );
 
     // Window planner threshold check.
     let short_win = V7HostWindowPlan::plan(4096, V7_SHORT_ROW_WORD_LIMIT, V7_DEFAULT_HOST_WINDOW_BYTES, 1 << 30);
@@ -1023,5 +1028,455 @@ mod gpu_v7_tests {
         cpu_zk_sys
             .verify_batch(&cpu_decoded)
             .expect("Fallback CUDA v7-zk proof under DeviceMemoryReservation must verify on CPU");
+    }
+
+    #[test]
+    fn gpu_v7_truncated_merkle_reuse_and_retained_1x_parity() {
+        let h0 = 2048usize;
+        let h1 = 1024usize;
+        let c0 = CircuitInputs {
+            main_width: 18,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ONE),
+                args: vec![Expr::main(0), Expr::main(2)],
+            }],
+            lookup_group_size: 2,
+        };
+        let c1 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                args: vec![Expr::main(0), Expr::main(1)],
+            }],
+            lookup_group_size: 2,
+        };
+        let mut t0 = vec![Val::ZERO; h0 * 18];
+        let mut t1 = vec![Val::ZERO; h1 * 4];
+        for r in 0..h0 {
+            let a = Val::from_u64((r as u64) + 17);
+            let b = Val::from_u64((r as u64) * 9 + 3);
+            t0[r * 18] = a;
+            t0[r * 18 + 1] = b;
+            t0[r * 18 + 2] = a * b;
+            for c in 3..18 {
+                t0[r * 18 + c] = Val::from_u64((r as u64) * 31 + (c as u64));
+            }
+        }
+        // Balance c1 with multiplicity -2 on first half so lookup sums balance with c0's h0 rows.
+        // Simpler: use matching heights h0 for c1 too, plus a third circuit at h1.
+        let mut t1_full = vec![Val::ZERO; h0 * 4];
+        for r in 0..h0 {
+            t1_full[r * 4] = t0[r * 18];
+            t1_full[r * 4 + 1] = t0[r * 18 + 2];
+        }
+        for r in 0..h1 {
+            let x = Val::from_u64((r as u64) * 5 + 1);
+            let y = Val::from_u64((r as u64) * 7 + 2);
+            t1[r * 4] = x;
+            t1[r * 4 + 1] = y;
+            t1[r * 4 + 2] = x * y;
+        }
+        let c2 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![],
+            lookup_group_size: 1,
+        };
+        let circuits = vec![c0, c1, c2];
+        let traces = vec![
+            RowMajorMatrix::new(t0.clone(), 18),
+            RowMajorMatrix::new(t1_full.clone(), 4),
+            RowMajorMatrix::new(t1.clone(), 4),
+        ];
+
+        let cp = CommitmentParameters {
+            log_blowup: 3,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 2,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+        let (cpu_sys, cpu_pk) =
+            System::new(GoldilocksBlake2b512V7Config::new(cp, fp), circuits.clone());
+        let (gpu_sys, gpu_pk) =
+            System::new(CudaGoldilocksV7Config::new(cp, fp), circuits);
+
+        let cpu_proof = cpu_sys
+            .prove_one_shard(
+                &cpu_pk,
+                &[],
+                cpu_sys.prove_stage_1(SystemWitness::from_stage_1(traces.clone(), &cpu_sys)),
+            )
+            .expect("cpu prove_one_shard");
+        let cpu_bytes = cpu_proof.to_bytes().unwrap();
+
+        // Round 1: header-only commit with 1x trace retention + truncated Merkle tree extraction.
+        let mut r1 = gpu_sys.prove_stage_1_header_only_retain_1x(
+            SystemWitness::from_stage_1_lazy(traces.clone(), &gpu_sys),
+            true,
+            true,
+        );
+        let r1_commit = r1.stage_1_trace_commit.clone();
+        let retained_tree = gpu_sys
+            .extract_stage_1_tree(&r1)
+            .expect("GPU v7 must extract truncated stage-1 Merkle tree");
+        let retained_tree_neg = gpu_sys
+            .extract_stage_1_tree(&r1)
+            .expect("GPU v7 must extract second truncated tree for negative test");
+        let retained_1x = gpu_sys
+            .take_stage_1_device_traces(&mut r1, true, true)
+            .expect("GPU v7 must detach retained 1x device traces");
+        let host_traces = gpu_sys.take_stage_1_host_traces(&mut r1);
+        assert_eq!(host_traces.len(), 3);
+        assert!(host_traces.iter().all(Option::is_some));
+        drop(r1);
+
+        // Round 2: recommit using retained truncated Merkle tree + retained 1x device traces.
+        let r2 = gpu_sys.prove_stage_1_with_retained(
+            SystemWitness::from_stage_1_lazy(traces.clone(), &gpu_sys),
+            Some(retained_tree),
+            Some(retained_1x),
+        );
+        assert_eq!(r2.stage_1_trace_commit, r1_commit);
+
+        let gpu_proof = gpu_sys
+            .prove_one_shard(&gpu_pk, &[], r2)
+            .expect("gpu prove_one_shard with reused tree + 1x");
+        assert_eq!(
+            gpu_proof.to_bytes().unwrap(),
+            cpu_bytes,
+            "Round-2 GPU v7 proof with reused truncated Merkle tree + 1x device traces must be bit-exact"
+        );
+        gpu_sys
+            .verify_one_shard(&[], &gpu_proof)
+            .expect("verify GPU v7 reused proof");
+
+        // Negative spot-check: mutate row 0 of trace 0 while passing Round 1's retained_tree.
+        // Spot-check MUST reject the stale tree and rebuild the real commitment for the mutated witness.
+        let mut mutated_t0 = t0;
+        mutated_t0[17] += Val::ONE;
+        let mutated_traces = vec![
+            RowMajorMatrix::new(mutated_t0, 18),
+            RowMajorMatrix::new(t1_full, 4),
+            RowMajorMatrix::new(t1, 4),
+        ];
+        let r2_mut = gpu_sys.prove_stage_1_with_retained_tree(
+            SystemWitness::from_stage_1_lazy(mutated_traces.clone(), &gpu_sys),
+            Some(retained_tree_neg),
+        );
+        assert_ne!(
+            r2_mut.stage_1_trace_commit, r1_commit,
+            "Spot-check must detect mutated Round-2 trace and rebuild real Merkle commitment"
+        );
+        let cpu_mut = cpu_sys.prove_stage_1(SystemWitness::from_stage_1(mutated_traces, &cpu_sys));
+        assert_eq!(
+            r2_mut.stage_1_trace_commit, cpu_mut.stage_1_trace_commit,
+            "Fallback rebuilt Merkle commitment on mutated trace must match CPU bit-for-bit"
+        );
+    }
+
+    #[test]
+    fn gpu_v7_witness_pins_host_and_batch_cache_parity() {
+        use multi_stark::config::ProofConfig;
+        use multi_stark::witness::{TraceGenerator, TraceSource};
+        use std::sync::Arc;
+
+        struct MatGen(RowMajorMatrix<Val>);
+        impl TraceGenerator<Val> for MatGen {
+            fn height(&self) -> usize {
+                self.0.height()
+            }
+            fn width(&self) -> usize {
+                self.0.width()
+            }
+            fn write_rows(&self, first_row: usize, output: &mut [Val]) {
+                let w = self.0.width();
+                let start = first_row * w;
+                output.copy_from_slice(&self.0.values[start..start + output.len()]);
+            }
+            fn write_device_rows(
+                &self,
+                _: multi_stark::cuda::DeviceTraceView<'_>,
+            ) -> Result<(), String> {
+                Err("host-only test generator".into())
+            }
+        }
+
+        let cp = CommitmentParameters {
+            log_blowup: 3,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 0,
+            max_log_arity: 1,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+        let widths = [9usize, 37, 13, 5];
+        let heights = [1024usize, 2048, 4096, 16]; // 16 < 1024 threshold mixes host + GPU
+        let circuits: Vec<CircuitInputs<Val>> = widths
+            .iter()
+            .map(|&w| CircuitInputs {
+                main_width: w,
+                preprocessed: None,
+                constraints: vec![],
+                ext_constraints: vec![],
+                lookups: vec![],
+                lookup_group_size: 1,
+            })
+            .collect();
+        let (cpu_sys, _cpu_pk) =
+            System::new(GoldilocksBlake2b512V7Config::new(cp, fp), circuits.clone());
+        let (gpu_sys, gpu_pk) = System::new(CudaGoldilocksV7Config::new(cp, fp), circuits);
+
+        let make_mat = |h: usize, w: usize, seed: u64| {
+            RowMajorMatrix::new(
+                (0..h * w)
+                    .map(|i| Val::from_u64(seed + (i as u64) * 37 + 11))
+                    .collect(),
+                w,
+            )
+        };
+        let mats: Vec<RowMajorMatrix<Val>> = heights
+            .iter()
+            .zip(&widths)
+            .enumerate()
+            .map(|(k, (&h, &w))| make_mat(h, w, ((k + 1) * 1000) as u64))
+            .collect();
+        let make_mixed_traces = || -> Vec<TraceSource<Val>> {
+            mats.iter()
+                .enumerate()
+                .map(|(k, m)| {
+                    if k % 2 == 0 {
+                        TraceSource::Generated(Arc::new(MatGen(m.clone())))
+                    } else {
+                        TraceSource::Host(m.clone())
+                    }
+                })
+                .collect()
+        };
+        let traces = make_mixed_traces();
+        let shifts = vec![Val::ONE; mats.len()];
+        let fixed: Vec<Option<Vec<ExtVal5>>> = vec![None; mats.len()];
+        let point = words_to_ext5([
+            123_456_789,
+            987_654_321,
+            42_424_242,
+            7_777_777,
+            1_234_567_891,
+        ]);
+
+        let cpu_pins = cpu_sys.witness_pins(
+            SystemWitness::from_stage_1_lazy(mats.clone(), &cpu_sys).into(),
+            &fixed,
+            point,
+        );
+
+        // Direct `witness_pins` parity on GPU (mixed `TraceSource::Generated` + `TraceSource::Host`).
+        let gpu_pins = gpu_sys
+            .config
+            .accelerated_witness_pins(&traces, &shifts, &fixed, point)
+            .expect("GPU v7 accelerated_witness_pins must handle Generated traces");
+        assert_eq!(gpu_pins, cpu_pins);
+
+        // Multi-shard `batch_pins` exercises `enter_batch_pins_cache_scope` & workspace reuse.
+        let s1 = gpu_sys.prove_stage_1_header_only(SystemWitness::from_stage_1_lazy(
+            mats.clone(),
+            &gpu_sys,
+        ));
+        let h0 = s1.header(&[]);
+        drop(s1);
+        let preamble = multi_stark::batch::BatchPreamble {
+            headers: vec![h0.clone(), h0],
+            messages: vec![],
+        };
+        let retained: Vec<Option<multi_stark::prover::Stage1<CudaGoldilocksV7Config>>> =
+            vec![None, None];
+        let batch = gpu_sys
+            .batch_pins(&gpu_pk, &preamble, point, &retained, |_shard| {
+                let base = SystemWitness::from_stage_1_lazy(mats.clone(), &gpu_sys);
+                Ok::<_, ()>(multi_stark::witness::PreparedWitness {
+                    traces: make_mixed_traces(),
+                    lookups: base.lookups,
+                })
+            })
+            .expect("GPU v7 batch_pins");
+        assert_eq!(batch.values(), &[cpu_pins.clone(), cpu_pins]);
+
+        assert!(cpu_sys
+            .config
+            .accelerated_witness_pins(&traces, &shifts, &fixed, point)
+            .is_none());
+    }
+
+    #[test]
+    fn gpu_v7_wide_row_and_edge_width_blake2b_mmcs_parity() {
+        let make_mat = |h: usize, w: usize, seed: u64| {
+            RowMajorMatrix::new(
+                (0..h * w)
+                    .map(|i| Val::from_u64(seed.wrapping_mul(1009) + (i as u64) * 29 + 3))
+                    .collect(),
+                w,
+            )
+        };
+        // Cover every width boundary: <=16 (scalar), 17 (first warp), 31/32/33, 64, 127/128/129, 257, 512,
+        // and mixed heights down to 1!
+        let specs: &[(usize, usize)] = &[
+            (64, 1),
+            (64, 15),
+            (64, 16),
+            (64, 17),
+            (64, 128),
+            (64, 257),
+            (32, 31),
+            (32, 32),
+            (32, 33),
+            (32, 512),
+            (16, 127),
+            (16, 129),
+            (8, 64),
+            (4, 17),
+            (2, 7),
+            (1, 33),
+        ];
+        let mats: Vec<RowMajorMatrix<Val>> = specs
+            .iter()
+            .enumerate()
+            .map(|(k, &(h, w))| make_mat(h, w, (k as u64) + 1))
+            .collect();
+        let dims: Vec<Dimensions> = mats.iter().map(Matrix::dimensions).collect();
+        let indices = [0usize, 1, 7, 15, 31, 32, 62, 63];
+
+        // Transparent v7 MMCS.
+        let cpu_mmcs = V7FieldMmcs::new(
+            SerializingHasher::new(DomainBlake2b512::new(Blake2bDomain::V7MerkleLeaf)),
+            Blake2b512Compression::new(Blake2bDomain::V7MerkleCompress),
+            0,
+        );
+        let (cpu_com, cpu_data) = cpu_mmcs.commit(mats.clone());
+        let gpu_mmcs = CudaV7Mmcs::new(0, 0);
+        let (gpu_com, gpu_data) = gpu_mmcs.commit_host_resident(&mats);
+        assert_eq!(gpu_com, cpu_com, "Edge-width transparent v7 Merkle root mismatch");
+        let (cpu_rows, cpu_mp) = cpu_mmcs.open_multi_batch(&indices, &cpu_data);
+        let (gpu_rows, gpu_mp) = gpu_mmcs.open_multi_batch(&indices, &gpu_data);
+        assert_eq!(gpu_rows, cpu_rows);
+        assert_eq!(gpu_mp.sibling_hashes, cpu_mp.sibling_hashes);
+        cpu_mmcs
+            .verify_multi_batch(&gpu_com, &dims, &indices, &gpu_rows, &gpu_mp)
+            .expect("CPU v7 verifier must accept edge-width GPU proof");
+
+        // Salted v7-zk Hiding MMCS.
+        let seed = [0x6du8; 32];
+        let cpu_h = V7HidingFieldMmcs::new(0);
+        let (cpu_hcom, cpu_hdata) = cpu_h.commit_with_seed(mats.clone(), seed);
+        let gpu_h = CudaV7HidingMmcs::new(0, 0);
+        let (gpu_hcom, gpu_hdata) = gpu_h.commit_host_resident_with_seed(&mats, seed);
+        assert_eq!(gpu_hcom, cpu_hcom, "Edge-width v7-zk hiding Merkle root mismatch");
+        let (cpu_hr, cpu_hmp) = cpu_h.open_multi_batch(&indices, &cpu_hdata);
+        let (gpu_hr, gpu_hmp) = gpu_h.open_multi_batch(&indices, &gpu_hdata);
+        assert_eq!(gpu_hr, cpu_hr);
+        assert_eq!(gpu_hmp.salts, cpu_hmp.salts);
+        assert_eq!(gpu_hmp.pruned.sibling_hashes, cpu_hmp.pruned.sibling_hashes);
+        cpu_h
+            .verify_multi_batch(&gpu_hcom, &dims, &indices, &gpu_hr, &gpu_hmp)
+            .expect("CPU v7-zk verifier must accept edge-width GPU hiding proof");
+    }
+
+    #[test]
+    fn gpu_v7_zk_multicircuit_batched_quotient_with_claims_and_logup_first() {
+        // Exercises `quotient_eval_batch_zk_resident_ext5` with:
+        // - non-empty claims (delta_rows / lookup_publics non-trivial!)
+        // - multiple circuits sharing quotient shape (batched Ext5 ZK quotient kernel)
+        // - cross-verification on CPU `GoldilocksBlake2b512V7ZkConfig`.
+        let h = 512usize;
+        let c0_var = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::main(3),
+                args: vec![Expr::main(0), Expr::main(2)],
+            }],
+            lookup_group_size: 2,
+        };
+        let c1 = CircuitInputs {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) + Expr::main(1) - Expr::main(2)],
+            ext_constraints: vec![],
+            lookups: vec![Lookup {
+                multiplicity: Expr::Const(Val::ZERO - Val::ONE),
+                args: vec![Expr::main(0), Expr::main(3)],
+            }],
+            lookup_group_size: 2,
+        };
+        let mut t0_var = Vec::with_capacity(h * 4);
+        let mut t1 = Vec::with_capacity(h * 4);
+        for r in 0..h {
+            let a = Val::from_u64((r as u64) + 10);
+            let b = Val::from_u64((r as u64) * 3 + 5);
+            let ab = a * b;
+            let mult = if r == 0 { Val::ZERO } else { Val::ONE };
+            t0_var.extend_from_slice(&[a, b, ab, mult]);
+            t1.extend_from_slice(&[a, b, a + b, ab]);
+        }
+        // Row 0 of c0 has multiplicity 0, while row 0 of c1 pulls (999, 888) with -1.
+        // The public claim [999, 888] contributes +1/(beta - fp([999, 888])), balancing the sum to 0.
+        t1[0] = Val::from_u64(999);
+        t1[1] = Val::from_u64(1);
+        t1[2] = Val::from_u64(1000);
+        t1[3] = Val::from_u64(888);
+        let claim_cancel = vec![t1[0], t1[3]];
+
+        let cp = CommitmentParameters {
+            log_blowup: 4,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 2,
+            max_log_arity: 3,
+            num_queries: 16,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 8,
+        };
+        let circuits = vec![c0_var, c1];
+        let traces = vec![RowMajorMatrix::new(t0_var, 4), RowMajorMatrix::new(t1, 4)];
+        let (cpu_zk_sys, _) =
+            System::new(GoldilocksBlake2b512V7ZkConfig::new(cp, fp), circuits.clone());
+        let (gpu_zk_sys, gpu_zk_pk) =
+            System::new(CudaGoldilocksV7ZkConfig::new(cp, fp), circuits);
+
+        let zk_proof = gpu_zk_sys.prove_batch(
+            &gpu_zk_pk,
+            vec![ShardInput {
+                claims: vec![claim_cancel.clone()],
+                witness: SystemWitness::from_stage_1(traces, &gpu_zk_sys),
+            }],
+            vec![],
+        );
+        gpu_zk_sys
+            .verify_batch(&zk_proof)
+            .expect("GPU v7-zk proof with claims must self-verify");
+        let zk_bytes = zk_proof.to_bytes().unwrap();
+        let cpu_decoded =
+            multi_stark::batch::BatchProof::<GoldilocksBlake2b512V7ZkConfig>::from_bytes(&zk_bytes)
+                .unwrap();
+        cpu_zk_sys
+            .verify_batch(&cpu_decoded)
+            .expect("CPU v7-zk verifier must accept GPU v7-zk proof with claims");
     }
 }

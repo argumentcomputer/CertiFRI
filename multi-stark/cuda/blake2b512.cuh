@@ -450,6 +450,59 @@ MULTI_STARK_B2B_HD void blake2b512_derive_v7_zk_salt_keyed(
     }
 }
 
+#if defined(__CUDACC__) || defined(__CUDA__)
+// 4-lane warp-shuffle parallel derivation of the 64-byte `v7-zk` leaf salt for
+// `(height, row_index)` from precomputed `salt_key` (message `{height, row_index,
+// 0..0}`, `t_lo = 144, t_hi = 0, is_last = true`). Returns `salt[sub]` in `s_lo`
+// and `salt[sub + 4]` in `s_hi` with zero shared memory and 100% lane utilization
+// across all 8 4-lane sub-warps in a warp!
+__device__ __forceinline__ void blake2b512_derive_v7_zk_salt_warp4(
+    uint64_t& s_lo, uint64_t& s_hi, const V7ZkSaltKeyState& salt_key,
+    uint64_t height, uint64_t row_index, unsigned int lane) {
+    const unsigned int group = lane & ~3U;
+    const unsigned int sub = lane & 3U;
+
+    const uint64_t h_lo = salt_key.h[sub];
+    const uint64_t h_hi = salt_key.h[sub + 4U];
+    uint64_t a = h_lo;
+    uint64_t b = h_hi;
+    uint64_t c = BLAKE2B_IV_DEV[sub];
+    uint64_t d = BLAKE2B_IV_DEV[sub + 4U];
+    if (sub == 0U) d ^= 144ULL;
+    if (sub == 2U) d ^= 0xffffffffffffffffULL;
+
+#pragma unroll
+    for (unsigned int r = 0; r < 12; ++r) {
+        const uint8_t ix0 = BLAKE2B_SIGMA_DEV[r][2U * sub];
+        const uint8_t iy0 = BLAKE2B_SIGMA_DEV[r][2U * sub + 1U];
+        const uint64_t mx0 =
+            (ix0 == 0U) ? height : ((ix0 == 1U) ? row_index : 0ULL);
+        const uint64_t my0 =
+            (iy0 == 0U) ? height : ((iy0 == 1U) ? row_index : 0ULL);
+        b2b_g(a, b, c, d, mx0, my0);
+
+        b = __shfl_sync(0xffffffffU, b, group | ((sub + 1U) & 3U));
+        c = __shfl_sync(0xffffffffU, c, group | ((sub + 2U) & 3U));
+        d = __shfl_sync(0xffffffffU, d, group | ((sub + 3U) & 3U));
+
+        const uint8_t ix1 = BLAKE2B_SIGMA_DEV[r][8U + 2U * sub];
+        const uint8_t iy1 = BLAKE2B_SIGMA_DEV[r][8U + 2U * sub + 1U];
+        const uint64_t mx1 =
+            (ix1 == 0U) ? height : ((ix1 == 1U) ? row_index : 0ULL);
+        const uint64_t my1 =
+            (iy1 == 0U) ? height : ((iy1 == 1U) ? row_index : 0ULL);
+        b2b_g(a, b, c, d, mx1, my1);
+
+        b = __shfl_sync(0xffffffffU, b, group | ((sub + 3U) & 3U));
+        c = __shfl_sync(0xffffffffU, c, group | ((sub + 2U) & 3U));
+        d = __shfl_sync(0xffffffffU, d, group | ((sub + 1U) & 3U));
+    }
+
+    s_lo = h_lo ^ a ^ c;
+    s_hi = h_hi ^ b ^ d;
+}
+#endif
+
 // Standalone 2-compression 64-byte `v7-zk` leaf salt derivation directly from
 // the 32-byte `salt_seed`.
 MULTI_STARK_B2B_HD void blake2b512_derive_v7_zk_salt(

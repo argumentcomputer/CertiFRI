@@ -581,6 +581,12 @@ pub trait ProofConfig {
         None
     }
 
+    /// Whether [`Self::canonicalize_proof`] performs a non-trivial mutation
+    /// before serialization. Configurations with a no-op `canonicalize_proof`
+    /// may override this to `false` so [`crate::batch::BatchProof::to_bytes`]
+    /// avoids deep-cloning the entire batch proof before encoding.
+    const NEEDS_CANONICALIZATION: bool = true;
+
     /// Normalize any backend-dependent field representatives before proof
     /// serialization. Most fields have canonical in-memory representations;
     /// configurations whose field permits lazy reduction can override this.

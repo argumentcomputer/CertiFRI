@@ -1479,4 +1479,147 @@ mod gpu_v7_tests {
             .verify_batch(&cpu_decoded)
             .expect("CPU v7-zk verifier must accept GPU v7-zk proof with claims");
     }
+
+    /// Stress test proving a realistic 1.85B-cell (`H = 2^21`, `mw = 656`,
+    /// `s2w = 40`, `qdeg = 4`, plus companion `H = 2^20`, `mw = 256`) Protocol
+    /// `v7` shard at full production CDHZ25 parameters (`lb=3, mla=4, lfp=8,
+    /// q=187, qpow=28`) through Round-1 `extract_stage_1_tree` +
+    /// `take_stage_1_device_traces` -> Round-2 `prove_stage_1_with_retained` ->
+    /// `prove_one_shard` -> `verify_one_shard`.
+    ///
+    /// Run on Blackwell with `MULTI_STARK_CUDA_STRESS_2B=1`.
+    #[test]
+    fn gpu_v7_recompute_mega_shard_2m_rows_under_88gib_vram() {
+        if std::env::var("MULTI_STARK_CUDA_STRESS_2B").as_deref() != Ok("1") {
+            return;
+        }
+        use rayon::prelude::*;
+
+        let fill_trace = |height: usize, width: usize, is_big: bool| -> RowMajorMatrix<Val> {
+            let mut vals = vec![Val::ZERO; height * width];
+            vals.par_chunks_mut(width * 4096)
+                .enumerate()
+                .for_each(|(chunk_idx, chunk)| {
+                    let base_row = chunk_idx * 4096;
+                    let chunk_rows = chunk.len() / width;
+                    for i in 0..chunk_rows {
+                        let r = (base_row + i) as u64;
+                        let row = &mut chunk[i * width..(i + 1) * width];
+                        let a = Val::from_u64(r.wrapping_mul(3) + 7);
+                        let b = Val::from_u64(r.wrapping_mul(5) + 11);
+                        let c = Val::from_u64(r.wrapping_mul(7) + 13);
+                        row[0] = a;
+                        row[1] = b;
+                        row[2] = c;
+                        row[3] = a * b * c;
+                        if is_big {
+                            let pair_r = (r & !1) + 1;
+                            row[4] = Val::from_u64(pair_r);
+                            row[5] = if (r & 1) == 0 {
+                                Val::ONE
+                            } else {
+                                Val::ZERO - Val::ONE
+                            };
+                        }
+                        for (col, slot) in row.iter_mut().enumerate().skip(6) {
+                            *slot = Val::from_u64(r.wrapping_mul(17) + (col as u64));
+                        }
+                    }
+                });
+            RowMajorMatrix::new(vals, width)
+        };
+
+        let h_big = 1usize << 21;
+        let w_big = 656usize;
+        let h_med = 1usize << 20;
+        let w_med = 256usize;
+        let lookups_big: Vec<Lookup<Expr<Val>>> = (0u64..32)
+            .map(|k| Lookup {
+                multiplicity: Expr::main(5),
+                args: vec![Expr::main(4), Expr::Const(Val::from_u64(k))],
+            })
+            .collect();
+        let c0 = CircuitInputs {
+            main_width: w_big,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) * Expr::main(2) - Expr::main(3)],
+            ext_constraints: vec![],
+            lookups: lookups_big,
+            lookup_group_size: 4,
+        };
+        let c1 = CircuitInputs {
+            main_width: w_med,
+            preprocessed: None,
+            constraints: vec![Expr::main(0) * Expr::main(1) * Expr::main(2) - Expr::main(3)],
+            ext_constraints: vec![],
+            lookups: vec![],
+            lookup_group_size: 1,
+        };
+        let cp = CommitmentParameters {
+            log_blowup: 3,
+            cap_height: 0,
+        };
+        let fp = FriParameters {
+            log_final_poly_len: 8,
+            max_log_arity: 4,
+            num_queries: 187,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 28,
+        };
+        let (gpu_sys, gpu_pk) =
+            System::new(CudaGoldilocksV7Config::new(cp, fp), vec![c0, c1]);
+
+        let t_fill = std::time::Instant::now();
+        let m0 = fill_trace(h_big, w_big, true);
+        let m1 = fill_trace(h_med, w_med, false);
+        eprintln!("[mega-2B] filled 1.85B-cell traces in {:.2}s", t_fill.elapsed().as_secs_f64());
+
+        let t_r1 = std::time::Instant::now();
+        let mut r1 = gpu_sys.prove_stage_1_header_only_retain_1x(
+            SystemWitness::from_stage_1_lazy(vec![m0, m1], &gpu_sys),
+            true,
+            true,
+        );
+        let r1_s = t_r1.elapsed().as_secs_f64();
+        let r1_commit = r1.stage_1_trace_commit.clone();
+        let retained_tree = gpu_sys
+            .extract_stage_1_tree(&r1)
+            .expect("2M-row recompute shard must extract retained Stage-1 tree");
+        let retained_1x = gpu_sys
+            .take_stage_1_device_traces(&mut r1, true, true)
+            .expect("2M-row recompute shard must detach retained 1x device traces");
+        let host_traces: Vec<RowMajorMatrix<Val>> = gpu_sys
+            .take_stage_1_host_traces(&mut r1)
+            .into_iter()
+            .map(|o| o.expect("retained host trace"))
+            .collect();
+        drop(r1);
+
+        let t_r2 = std::time::Instant::now();
+        let r2 = gpu_sys.prove_stage_1_with_retained(
+            SystemWitness::from_stage_1_lazy(host_traces, &gpu_sys),
+            Some(retained_tree),
+            Some(retained_1x),
+        );
+        assert_eq!(r2.stage_1_trace_commit, r1_commit);
+        let r2_commit_s = t_r2.elapsed().as_secs_f64();
+
+        let t_prove = std::time::Instant::now();
+        let proof = gpu_sys
+            .prove_one_shard(&gpu_pk, &[], r2)
+            .expect("prove 1.85B-cell 2M-row v7 mega-shard");
+        let prove_s = t_prove.elapsed().as_secs_f64();
+
+        let t_ver = std::time::Instant::now();
+        gpu_sys
+            .verify_one_shard(&[], &proof)
+            .expect("verify 1.85B-cell 2M-row v7 mega-shard");
+        let ver_s = t_ver.elapsed().as_secs_f64();
+
+        eprintln!(
+            "[mega-2B] PASS! h_big=2^21(w={w_big})+h_med=2^20(w={w_med}) r1={r1_s:.3}s r2_s1={r2_commit_s:.3}s prove={prove_s:.3}s verify={ver_s:.3}s total={:.3}s proof={}B",
+            r1_s + r2_commit_s + prove_s,
+            proof.to_bytes().unwrap().len(),
+        );
+    }
 }

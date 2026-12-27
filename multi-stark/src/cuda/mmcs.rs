@@ -64,6 +64,7 @@ impl HybridMerkleTree {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn open_siblings(&self, index: usize, cap_height: usize) -> Vec<[u8; 32]> {
         match self {
             Self::Device(tree) => tree.open_siblings(index),
@@ -74,6 +75,7 @@ impl HybridMerkleTree {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn open_pruned_siblings(
         &self,
         indices: &[usize],

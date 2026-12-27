@@ -260,6 +260,65 @@ impl CudaDft {
         )
     }
 
+    /// Generates a 1× trace directly into GPU memory via `generator` into a
+    /// trace-only [`CudaLde`] handle (zero host allocation and zero PCIe).
+    pub(crate) fn generate_trace(&self, generator: Generator) -> CudaLde {
+        let height = generator.height();
+        let width = generator.width();
+        Self::validate_dimensions(height, width);
+        let mut context = Box::new(generator);
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `context` stays pinned on the heap and live across the
+        // synchronous `multi_stark_cuda_trace_generate` call, after which it is
+        // dropped normally.
+        let status = unsafe {
+            multi_stark_cuda_trace_generate(
+                self.device_id,
+                &mut handle,
+                height,
+                width,
+                (&mut *context as *mut Generator).cast(),
+                write_generated_trace,
+            )
+        };
+        drop(context);
+        check_cuda(status, "generated 1x device trace");
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null generated trace handle"),
+            height,
+            width,
+        )
+    }
+
+    /// Wraps an already-resident [`Device1xTrace`] into a trace-only
+    /// [`CudaLde`] handle with zero copy, transferring ownership of its buffer.
+    pub(crate) fn trace_from_device_1x(&self, trace: Device1xTrace) -> CudaLde {
+        assert_eq!(trace.device_id(), self.device_id);
+        let height = trace.height();
+        let width = trace.width();
+        let mut handle = core::ptr::null_mut();
+        let status = unsafe {
+            multi_stark_cuda_trace_from_device_1x(
+                self.device_id,
+                &mut handle,
+                trace.as_ptr(),
+                height,
+                width,
+            )
+        };
+        if status == 0 {
+            core::mem::forget(trace);
+        }
+        check_cuda(status, "wrap Device1xTrace into trace handle");
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null Device1xTrace handle"),
+            height,
+            width,
+        )
+    }
+
     /// [`Self::coset_lde_batch_resident`] over columns `columns` of a trace
     /// from [`Self::upload_trace`]: the same values, without a retained trace.
     pub(crate) fn coset_lde_from_device_trace(
@@ -4748,7 +4807,7 @@ pub(crate) fn quotient_eval_blocks(
     )
     .entered();
     assert!(quotient_graph_supported(graph));
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
     assert!((1..=8).contains(&group_size));
     assert!(publics.len() >= 2 * ext_degree);
     assert_eq!(delta.len(), ext_degree);
@@ -5002,7 +5061,7 @@ pub(crate) fn quotient_eval_regenerated(
     )
     .entered();
     assert!(quotient_graph_supported(graph));
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
     assert!((1..=8).contains(&group_size));
     assert!(publics.len() >= 2 * ext_degree);
     assert_eq!(delta.len(), ext_degree);
@@ -5196,7 +5255,7 @@ pub(crate) fn quotient_eval_regenerated_zk(
     )
     .entered();
     assert!(quotient_graph_supported(graph));
-    assert!(ext_degree == 2 || ext_degree == 3);
+    assert!(ext_degree == 2 || ext_degree == 3 || ext_degree == 5);
     assert!((1..=8).contains(&group_size));
     assert!(publics.len() >= 2 * ext_degree);
     assert_eq!(delta.len(), ext_degree);
@@ -5377,6 +5436,47 @@ pub(crate) fn quotient_slice_panel_lde(
         dft.device_id,
         NonNull::new(handle).expect("CUDA returned a null quotient panel LDE"),
         lde_height,
+        panel_width,
+    )
+}
+
+/// Extracts all `quotient_degree` shifted-coefficient slices from a forward-
+/// transformed GPU quotient buffer into a 1× trace-only [`CudaLde`] handle
+/// (`height = trace_height`, `width = quotient_degree * ext_degree`) without
+/// allocating an expanded LDE buffer.
+pub(crate) fn quotient_shifted_coeffs_from_transformed(
+    dft: &CudaDft,
+    transformed_quotient: &CudaLde,
+    quotient_degree: usize,
+    trace_height: usize,
+) -> CudaLde {
+    let ext_degree = transformed_quotient.width();
+    let quotient_size = transformed_quotient.height();
+    assert_eq!(quotient_size, trace_height * quotient_degree);
+    let panel_width = quotient_degree * ext_degree;
+    let height_inverse = Goldilocks::ONE.div_2exp_u64(log2_strict_usize(quotient_size) as u64);
+    let weight_step = Goldilocks::GENERATOR.exp_u64(trace_height as u64).inverse();
+    let weights: Vec<Goldilocks> = weight_step
+        .powers()
+        .take(quotient_degree)
+        .map(|weight| weight * height_inverse)
+        .collect();
+    let mut handle = core::ptr::null_mut();
+    let status = unsafe {
+        multi_stark_cuda_quotient_shifted_coeffs_from_transformed(
+            dft.device_id,
+            &mut handle,
+            transformed_quotient.raw_handle(),
+            weights.as_ptr().cast(),
+            quotient_degree,
+            trace_height,
+        )
+    };
+    check_cuda(status, "CUDA quotient 1x shifted coefficients");
+    CudaLde::from_raw(
+        dft.device_id,
+        NonNull::new(handle).expect("CUDA returned a null quotient 1x shifted coeffs handle"),
+        trace_height,
         panel_width,
     )
 }
@@ -7244,6 +7344,37 @@ pub(crate) fn barycentric_sums(
         .collect()
 }
 
+/// [`barycentric_sums`] reading directly from a device-resident 1× trace
+/// (`CudaLde` with `trace_values != null`) with zero PCIe upload.
+pub(crate) fn barycentric_device_sums(
+    device_id: i32,
+    trace: &CudaLde,
+    points: &[Goldilocks],
+) -> Vec<Vec<Goldilocks>> {
+    let height = trace.height();
+    let width = trace.width();
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let omega = Goldilocks::two_adic_generator(log2_strict_usize(height));
+    let raw_points: Vec<u64> = points.iter().map(|x| x.as_canonical_u64()).collect();
+    let mut out = vec![0u64; points.len() * width];
+    let status = unsafe {
+        multi_stark_cuda_barycentric_device_sums(
+            device_id,
+            trace.raw_handle(),
+            raw_points.as_ptr(),
+            raw_points.len(),
+            omega.as_canonical_u64(),
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "barycentric LDE rows from device trace");
+    out.chunks_exact(width)
+        .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
+        .collect()
+}
+
 /// One term of [`fri_combine_traces`]: a matrix's contribution
 /// `offset · (Σ_c w_c T_c − y)` to the combined column of `slot`, with
 /// `offset` and `y` extension elements in base coordinates.
@@ -7309,6 +7440,65 @@ pub(crate) fn fri_combine_traces(
         )
     };
     check_cuda(status, "combine traces for the FRI reduction");
+    out.chunks_exact(height * ext_degree)
+        .map(|slot| {
+            RowMajorMatrix::new(
+                slot.iter().map(|&word| Goldilocks::new(word)).collect(),
+                ext_degree,
+            )
+        })
+        .collect()
+}
+
+/// [`fri_combine_traces`] reading directly from device-resident 1× trace
+/// handles (`CudaLde` with `trace_values != null`) with zero PCIe upload.
+pub(crate) fn fri_combine_device_traces(
+    device_id: i32,
+    ext_degree: usize,
+    ext_w: Goldilocks,
+    traces: &[(&CudaLde, Vec<CombineTerm<'_>>)],
+    weights: &[Goldilocks],
+    slot_count: usize,
+) -> Vec<RowMajorMatrix<Goldilocks>> {
+    assert!(!traces.is_empty() && slot_count > 0);
+    assert_eq!(weights.len() % ext_degree, 0);
+    let height = traces[0].0.height();
+    assert!(traces.iter().all(|(trace, _)| trace.height() == height));
+    let handles: Vec<*const c_void> = traces
+        .iter()
+        .map(|(trace, _)| trace.raw_handle())
+        .collect();
+    let term_counts: Vec<usize> = traces.iter().map(|(_, terms)| terms.len()).collect();
+    let terms = traces.iter().flat_map(|(_, terms)| terms);
+    let slots: Vec<usize> = terms.clone().map(|term| term.slot).collect();
+    let mut offsets: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
+    let mut ys: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
+    for term in terms {
+        assert_eq!(term.offset.len(), ext_degree);
+        assert_eq!(term.y.len(), ext_degree);
+        offsets.extend(term.offset.iter().map(PrimeField64::as_canonical_u64));
+        ys.extend(term.y.iter().map(PrimeField64::as_canonical_u64));
+    }
+    let mut out = crate::hugepage::alloc_hugepage_zeroed_u64(slot_count * height * ext_degree);
+    let status = unsafe {
+        multi_stark_cuda_fri_combine_device_traces(
+            device_id,
+            ext_degree,
+            raw_u64(ext_w),
+            height,
+            traces.len(),
+            handles.as_ptr(),
+            weights.as_ptr().cast(),
+            weights.len() / ext_degree,
+            term_counts.as_ptr(),
+            slots.as_ptr(),
+            offsets.as_ptr(),
+            ys.as_ptr(),
+            slot_count,
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "combine device traces for the FRI reduction");
     out.chunks_exact(height * ext_degree)
         .map(|slot| {
             RowMajorMatrix::new(
@@ -10037,6 +10227,23 @@ unsafe extern "C" {
         out: *mut u64,
     ) -> i32;
 
+    fn multi_stark_cuda_fri_combine_device_traces(
+        device_id: i32,
+        ext_degree: usize,
+        ext_w: u64,
+        height: usize,
+        matrix_count: usize,
+        trace_handles: *const *const c_void,
+        weights: *const u64,
+        weight_count: usize,
+        term_counts: *const usize,
+        term_slots: *const usize,
+        term_offsets: *const u64,
+        term_ys: *const u64,
+        slot_count: usize,
+        out: *mut u64,
+    ) -> i32;
+
     fn multi_stark_cuda_barycentric_sums(
         device_id: i32,
         trace: *const u64,
@@ -10048,10 +10255,36 @@ unsafe extern "C" {
         out: *mut u64,
     ) -> i32;
 
+    fn multi_stark_cuda_barycentric_device_sums(
+        device_id: i32,
+        trace_handle: *const c_void,
+        points: *const u64,
+        query_count: usize,
+        omega: u64,
+        out: *mut u64,
+    ) -> i32;
+
     fn multi_stark_cuda_trace_upload(
         device_id: i32,
         handle: *mut *mut c_void,
         host: *const u64,
+        height: usize,
+        width: usize,
+    ) -> i32;
+
+    fn multi_stark_cuda_trace_generate(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        height: usize,
+        width: usize,
+        context: *mut c_void,
+        writer: unsafe extern "C" fn(*mut c_void, i32, *mut u64, usize, usize) -> i32,
+    ) -> i32;
+
+    fn multi_stark_cuda_trace_from_device_1x(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        dev_ptr: *mut u64,
         height: usize,
         width: usize,
     ) -> i32;
@@ -10928,6 +11161,14 @@ unsafe extern "C" {
         chunk_count: usize,
         log_blowup: usize,
         panel_lde_plan: *const RawPlan,
+    ) -> i32;
+    fn multi_stark_cuda_quotient_shifted_coeffs_from_transformed(
+        device_id: i32,
+        output_handle: *mut *mut c_void,
+        transformed_handle: *const c_void,
+        slice_weights: *const u64,
+        quotient_degree: usize,
+        trace_height: usize,
     ) -> i32;
     fn multi_stark_cuda_fri_chunk_interp_begin(
         device_id: i32,
